@@ -15,7 +15,7 @@ constexpr std::uint32_t kUnmeasured=0xffffffffu;
 }
 int main(){
     int failures=0,checks=0;
-    auto check=[&](bool value){++checks;if(!value)++failures;};
+    auto check=[&](bool value){++checks;if(!value){++failures;std::cerr<<"failed check "<<checks<<'\n';}};
     const auto close_to=[](double a,double b,double tolerance=1e-9){return std::fabs(a-b)<=tolerance;};
     const auto summary_of=[&](std::vector<double> degrees,LevelClock::duration step=50ms){
         std::vector<LevelObservation> values;
@@ -54,11 +54,6 @@ int main(){
      s.spread_degrees=kLevelWaveringSpreadDegrees;check(LevelSteadinessOf(s)==LevelSteadiness::wavering);
      s.spread_degrees=std::nextafter(kLevelWaveringSpreadDegrees,100.);check(LevelSteadinessOf(s)==LevelSteadiness::unsettled);
      s.mean_degrees.reset();s.spread_degrees=0.;check(LevelSteadinessOf(s)==LevelSteadiness::unsettled);}
-    // A number is given only for a direction that does not scatter too much: not with a mean that scatters over the limit, not without a mean.
-    {auto s=summary_of({100.-5.,100.+5.});check(LevelDirectionToShow(*s) && close_to(*LevelDirectionToShow(*s),100.,1e-9));
-     s=summary_of({100.-20.,100.+20.});check(LevelDirectionToShow(*s) && close_to(*LevelDirectionToShow(*s),100.,1e-9));
-     s=summary_of({10.,100.,10.,100.});check(s && s->mean_degrees && close_to(*s->mean_degrees,55.,1e-9) && !LevelDirectionToShow(*s));
-     s=summary_of({0.,180.});check(s && !LevelDirectionToShow(*s));}
     check(std::string(LevelSteadinessName(LevelSteadiness::steady))=="steady" && std::string(LevelSteadinessName(LevelSteadiness::wavering))=="wavering" &&
         std::string(LevelSteadinessName(LevelSteadiness::unsettled))=="unsettled");
     // Old values are dropped: exactly one second old and older are out, 999 ms is in, a value after now is out.
@@ -66,6 +61,16 @@ int main(){
      auto s=CircularSummaryOf(v,t0);check(s && s->count==2 && close_to(*s->mean_degrees,15.,1e-9) && s->newest==t0);
      check(!CircularSummaryOf(std::span<const LevelObservation>(v.data(),2),t0));
      s=CircularSummaryOf(v,t0,2001ms);check(s && s->count==4);}
+    // The present run: the values of the window from the newest back, while neighbours are at most the gap apart.
+    {const auto at_ms=[&](std::vector<int> before){std::vector<LevelObservation> v;for(const int b:before)v.push_back({t0-std::chrono::milliseconds(b),1.});return v;};
+     check(LevelRecentRun(at_ms({}),t0).empty());
+     check(LevelRecentRun(at_ms({900,300,250,0}),t0).size()==3);                 // a stop of 600 ms splits off the oldest
+     check(LevelRecentRun(at_ms({900,400,250,0}),t0).size()==4);                 // 500 ms does not
+     check(LevelRecentRun(at_ms({900,399,250,0}),t0).size()==3);                 // 501 ms does
+     check(LevelRecentRun(at_ms({0,250,300,900}),t0).size()==3);                 // given in any order
+     check(LevelRecentRun(at_ms({1000,500,0}),t0).size()==2 && LevelRecentRun(at_ms({1000,500,0}),t0,2s).size()==3);  // outside the window, and the window can be given
+     check(LevelRecentRun(at_ms({700,100,0}),t0,1s,600ms).size()==3 && LevelRecentRun(at_ms({700,100,0}),t0).size()==2); // the gap can be given
+     check(LevelMeanOf(at_ms({400,200,0}),t0) && LevelMeanOf(at_ms({400,200,0}),t0)->count==3 && !LevelMeanOf(at_ms({399,200,0}),t0) && !LevelMeanOf(at_ms({450,0}),t0));}
     // A value that is not a number is skipped.
     {std::vector<LevelObservation> v{{t0,std::nan("")},{t0,30.}};auto s=CircularSummaryOf(v,t0);check(s && s->count==1 && close_to(*s->mean_degrees,30.,1e-9));}
 
@@ -81,12 +86,12 @@ int main(){
      auto r=D810LevelReadingOf(records_of(down),t0);
      check(r.pose==D810LevelPose::downward && r.ready && r.roll && r.roll->count==20 && close_to(*r.roll->mean_degrees,45.,1e-6) && !r.pitch);
      check(r.roll && LevelSteadinessOf(*r.roll)==LevelSteadiness::steady);
-     // Nine values in the window are too few.
-     auto nine=records_of(std::vector<D810LevelSample>(down.begin(),down.begin()+9));check(D810LevelReadingOf(nine,t0).pose==D810LevelPose::downward && !D810LevelReadingOf(nine,t0).ready);
-     auto ten=records_of(std::vector<D810LevelSample>(down.begin(),down.begin()+10));check(D810LevelReadingOf(ten,t0).ready);
-     // Spread over two seconds: only those inside one second count (20 at 100 ms: 10 inside; at 120 ms: 9).
+     // The values must cover 400 ms: 8 values 50 ms apart cover 350 ms, 9 cover 400 ms.
+     auto eight=records_of(std::vector<D810LevelSample>(down.begin(),down.begin()+8));check(D810LevelReadingOf(eight,t0).pose==D810LevelPose::downward && !D810LevelReadingOf(eight,t0).ready);
+     auto nine=records_of(std::vector<D810LevelSample>(down.begin(),down.begin()+9));check(D810LevelReadingOf(nine,t0).ready);
+     // Spread over two seconds: only those inside one second count (20 at 100 ms: 10 inside; at 120 ms: 9, which cover 960 ms).
      auto slow=records_of(down,100ms);auto rs=D810LevelReadingOf(slow,t0);check(rs.ready && rs.roll->count==10);
-     auto slower=records_of(down,120ms);check(!D810LevelReadingOf(slower,t0).ready);
+     auto slower=records_of(down,120ms);auto rl=D810LevelReadingOf(slower,t0);check(rl.ready && rl.roll->count==9);
      // The newest value is more than half a second old: nothing ready.
      check(D810LevelReadingOf(records_of(down),t0+500ms).ready && !D810LevelReadingOf(records_of(down),t0+501ms).ready);
      // Values after now are not used.
@@ -97,10 +102,14 @@ int main(){
      auto r=D810LevelReadingOf(records_of(down),t0);
      check(r.pose==D810LevelPose::downward && r.ready && r.roll && r.roll->mean_degrees && close_to(*r.roll->mean_degrees,55.,1e-6));
      check(r.roll && r.roll->spread_degrees>kLevelWaveringSpreadDegrees && LevelSteadinessOf(*r.roll)==LevelSteadiness::unsettled);}
-    {// Roll measured in some frames but fewer than the least needed: collecting, not "unmeasured". Near horizontal the pitch is ready.
+    {// Roll measured in some frames but not enough for a mean: collecting, not "unmeasured". Near horizontal the pitch is ready.
+     // Here the 9 oldest frames have it: its newest value is 550 ms old, too old for a mean; 10 frames make it 500 ms, which is allowed.
      std::vector<D810LevelSample> some;for(int i=0;i<20;++i)some.push_back(i<9?Sample(Word(2.),Word(1.)):Sample(kUnmeasured,Word(1.)));
      auto r=D810LevelReadingOf(records_of(some),t0);check(r.pose==D810LevelPose::near_horizontal && r.ready && r.pitch && !r.roll && r.roll_collecting);
      some[9]=Sample(Word(2.),Word(1.));r=D810LevelReadingOf(records_of(some),t0);check(r.roll && r.roll->count==10 && !r.roll_collecting);
+     // Only the newest two frames have it: too few values and too short a time.
+     std::vector<D810LevelSample> two;for(int i=0;i<20;++i)two.push_back(i>=18?Sample(Word(2.),Word(1.)):Sample(kUnmeasured,Word(1.)));
+     r=D810LevelReadingOf(records_of(two),t0);check(r.ready && r.pitch && !r.roll && r.roll_collecting);
      std::vector<D810LevelSample> none;for(int i=0;i<20;++i)none.push_back(Sample(kUnmeasured,Word(1.)));
      r=D810LevelReadingOf(records_of(none),t0);check(r.ready && !r.roll && !r.roll_collecting);
      // A roll value older than the window does not count as collecting.
@@ -128,6 +137,48 @@ int main(){
     {// Nothing measured in the newest sample: no value.
      std::vector<D810LevelSample> none(20,Sample(kUnmeasured,kUnmeasured));
      auto r=D810LevelReadingOf(records_of(none),t0);check(r.pose==D810LevelPose::none && !r.ready && !r.roll && !r.pitch);}
+    // How many values make a one-second mean (#440): judged by the time they cover, not by a fixed count, so a slower frame rate
+    // still gives a mean while a burst of frames does not. Times are given in ms before now (t0).
+    {
+        const auto records_at=[&](std::vector<int> before_ms,double roll=45.){
+            std::vector<D810LevelRecord> records;
+            for(const int ms_before:before_ms)records.push_back({t0-std::chrono::milliseconds(ms_before),Sample(Word(roll),kUnmeasured)});
+            return records;
+        };
+        const auto every=[&](int step_ms,int count){std::vector<int> v;for(int i=count-1;i>=0;--i)v.push_back(i*step_ms);return v;};
+        // Frames 130 ms apart: 8 values in the window.
+        {auto r=D810LevelReadingOf(records_at(every(130,8)),t0);check(r.ready && r.roll && r.roll->count==8);}
+        // Frames 330 ms apart: 4 values.
+        {auto r=D810LevelReadingOf(records_at(every(330,4)),t0);check(r.ready && r.roll && r.roll->count==4);}
+        // Frames 500 ms apart: only 2 values fit in the window, too few for a mean.
+        {auto r=D810LevelReadingOf(records_at(every(500,3)),t0);check(r.pose==D810LevelPose::downward && !r.ready && !r.roll);}
+        // The span the values cover: 400 ms is enough, 399 ms is not (3 values).
+        check(D810LevelReadingOf(records_at({400,200,0}),t0).ready && !D810LevelReadingOf(records_at({399,200,0}),t0).ready);
+        // The count: two values are not enough however far apart, three are.
+        check(!D810LevelReadingOf(records_at({450,0}),t0).ready && D810LevelReadingOf(records_at({450,225,0}),t0).ready);
+        // A burst of frames is not a second of values: 10 values within 45 ms. The same spacing for 495 ms is.
+        check(!D810LevelReadingOf(records_at(every(5,10)),t0).ready && D810LevelReadingOf(records_at(every(5,100)),t0).ready);
+        // A gap of 500 ms between two values keeps them in one mean, 501 ms splits them: the older one is then left out.
+        {auto r=D810LevelReadingOf(records_at({899,399,300,200,100,0}),t0);check(r.ready && r.roll && r.roll->count==6);
+         r=D810LevelReadingOf(records_at({900,399,300,200,100,0}),t0);check(!r.ready && !r.roll);}
+        // The newest value may be 500 ms old and no older, however many values there are.
+        {const auto many=records_at(every(5,100));
+         check(D810LevelReadingOf(many,t0+500ms).ready && !D810LevelReadingOf(many,t0+501ms).ready);}
+        // After the frames stopped and came back: the values before the stop are not mixed into the mean of the new ones.
+        // Before the stop 10 degrees (9 values up to 550 ms before the first new value), after it 100 degrees every 50 ms.
+        {std::vector<D810LevelRecord> stopped;
+         for(int ms_at=-950;ms_at<=-550;ms_at+=50)stopped.push_back({t0+std::chrono::milliseconds(ms_at),Sample(Word(10.),kUnmeasured)});
+         for(int ms_at=0;ms_at<=400;ms_at+=50)stopped.push_back({t0+std::chrono::milliseconds(ms_at),Sample(Word(100.),kUnmeasured)});
+         const auto at_ms=[&](int ms_at){return D810LevelReadingOf(stopped,t0+std::chrono::milliseconds(ms_at));};
+         check(!at_ms(100).ready && !at_ms(350).ready);                       // 3 and 8 new values: the old ones do not make up for them
+         auto r=at_ms(400);check(r.ready && r.roll && r.roll->count==9 && close_to(*r.roll->mean_degrees,100.,1e-6));}
+        // A series whose newest value is more than 500 ms old gives no mean (a stale value is not shown), but its values in the
+        // window still count as being collected. Near horizontal the pitch is measured throughout, the roll only up to 600 ms before now.
+        {std::vector<D810LevelRecord> records;
+         for(int ms_before=980;ms_before>=0;ms_before-=20)records.push_back({t0-std::chrono::milliseconds(ms_before),
+             ms_before>=600?Sample(Word(2.),Word(1.)):Sample(kUnmeasured,Word(1.))});
+         auto r=D810LevelReadingOf(records,t0);check(r.pose==D810LevelPose::near_horizontal && r.ready && r.pitch && !r.roll && r.roll_collecting);}
+    }
     // The log fields of the one-second reading.
     {std::vector<D810LevelSample> down;for(int i=0;i<20;++i)down.push_back(Sample(Word(45.),kUnmeasured));
      auto r=D810LevelReadingOf(records_of(down),t0);
@@ -146,6 +197,7 @@ int main(){
      dense.Clear();check(dense.Records().empty());}
     // The working numbers of the scatter words and of the renewal.
     check(kLevelSteadySpreadDegrees==15. && kLevelWaveringSpreadDegrees==26. && kLevelRefresh==1s);
+    check(kLevelWindow==1s && kLevelMinimumValues==3 && kLevelMinimumSpan==400ms && kLevelMaximumGap==500ms && kLevelNewestAge==500ms);
     // The shown text is renewed at most once per second while it shows the same kind of value.
     {LevelHeld<int> held;
      check(LevelHoldStep(held,LevelHoldKind::downward,45,t0)==45);          // the first value is shown at once

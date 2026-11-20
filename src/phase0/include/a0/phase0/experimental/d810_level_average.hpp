@@ -21,10 +21,16 @@
 
 namespace a0::phase0::experimental {
 using LevelClock=std::chrono::steady_clock;
-// The window of the mean, the fewest values it needs and how old its newest value may be.
-// These are working numbers (the preview runs at about 20 frames a second), not accuracy limits.
+// The window of the mean, and what the values in it must be for a mean to be given: at least
+// kLevelMinimumValues of them, covering at least kLevelMinimumSpan of time, with no two neighbours
+// further apart than kLevelMaximumGap, and the newest no older than kLevelNewestAge. Judged by time
+// rather than by a fixed count so that a lower frame rate still gives a mean (the rate of the
+// preview varies), while a burst of frames, or values on both sides of a stop, do not make a "one
+// second" mean. These are working numbers, not accuracy limits.
 inline constexpr auto kLevelWindow=std::chrono::seconds(1);
-inline constexpr std::size_t kLevelMinimumValues=10;
+inline constexpr std::size_t kLevelMinimumValues=3;
+inline constexpr auto kLevelMinimumSpan=std::chrono::milliseconds(400);
+inline constexpr auto kLevelMaximumGap=std::chrono::milliseconds(500);
 inline constexpr auto kLevelNewestAge=std::chrono::milliseconds(500);
 // The words for how settled the direction is, by its circular spread in degrees. Working numbers,
 // not accuracy limits.
@@ -71,11 +77,26 @@ inline LevelSteadiness LevelSteadinessOf(const CircularSummary& summary){
     if(summary.spread_degrees<=kLevelWaveringSpreadDegrees)return LevelSteadiness::wavering;
     return LevelSteadiness::unsettled;
 }
-// The direction a screen may give as a number: the mean, only when the values do not scatter too much.
-// With a mean but a large scatter (or no mean at all) there is none, and no number is shown.
-inline std::optional<double> LevelDirectionToShow(const CircularSummary& summary){
-    if(LevelSteadinessOf(summary)==LevelSteadiness::unsettled)return std::nullopt;
-    return summary.mean_degrees;
+// The values of the window that belong to the present run of frames: the newest one and, going back,
+// each one whose newer neighbour is at most `gap` after it. Values from before a longer stop are left out,
+// so a mean never bridges a stop.
+inline std::vector<LevelObservation> LevelRecentRun(std::span<const LevelObservation> values,LevelClock::time_point now,
+    LevelClock::duration window=kLevelWindow,LevelClock::duration gap=kLevelMaximumGap){
+    std::vector<LevelObservation> inside;
+    for(const auto& v:values)if(v.at<=now && now-v.at<window && std::isfinite(v.degrees))inside.push_back(v);
+    if(inside.empty())return inside;
+    std::stable_sort(inside.begin(),inside.end(),[](const LevelObservation& a,const LevelObservation& b){return a.at<b.at;});
+    std::size_t first=inside.size()-1;
+    while(first>0 && inside[first].at-inside[first-1].at<=gap)--first;
+    inside.erase(inside.begin(),inside.begin()+static_cast<std::ptrdiff_t>(first));
+    return inside;
+}
+// The one-second mean of a series of values: that of the present run, only when it has at least
+// kLevelMinimumValues values covering at least kLevelMinimumSpan and its newest is no older than kLevelNewestAge.
+inline std::optional<CircularSummary> LevelMeanOf(std::span<const LevelObservation> values,LevelClock::time_point now){
+    const auto run=LevelRecentRun(values,now);
+    if(run.size()<kLevelMinimumValues || run.back().at-run.front().at<kLevelMinimumSpan || now-run.back().at>kLevelNewestAge)return std::nullopt;
+    return CircularSummaryOf(run,now);
 }
 inline const char* LevelSteadinessName(LevelSteadiness steadiness){
     return steadiness==LevelSteadiness::steady?"steady":steadiness==LevelSteadiness::wavering?"wavering":"unsettled";
@@ -101,13 +122,13 @@ private:
 };
 
 // What the screen and the log show: the pose of the newest sample, and the circular means over the
-// window of the samples in that same pose. `ready` is false while there are too few such values or
-// the newest is too old; nothing is then shown as a value.
+// window of the samples in that same pose. `ready` is false while they do not make a mean (too few, too
+// short a time, or the newest too old); nothing is then shown as a value.
 struct D810LevelReading {
     D810LevelPose pose{D810LevelPose::none};
     bool ready{};
-    std::optional<CircularSummary> roll,pitch; // measured values only; each with at least kLevelMinimumValues
-    bool roll_collecting{};                    // some roll values are measured in the window, but fewer than kLevelMinimumValues
+    std::optional<CircularSummary> roll,pitch; // measured values only; each a LevelMeanOf, so with enough values over enough time
+    bool roll_collecting{};                    // some roll values are measured in the window, but they do not make a mean yet
 };
 inline D810LevelReading D810LevelReadingOf(std::span<const D810LevelRecord> records,LevelClock::time_point now){
     D810LevelReading reading;
@@ -122,20 +143,15 @@ inline D810LevelReading D810LevelReadingOf(std::span<const D810LevelRecord> reco
         if(r.sample.roll.measured)roll.push_back({r.at,r.sample.roll.degrees});
         if(r.sample.pitch.measured)pitch.push_back({r.at,r.sample.pitch.degrees});
     }
-    const auto enough=[&](const std::vector<LevelObservation>& values)->std::optional<CircularSummary>{
-        auto summary=CircularSummaryOf(values,now);
-        if(!summary || summary->count<kLevelMinimumValues)return std::nullopt;
-        return summary;
-    };
-    reading.roll=enough(roll);reading.pitch=enough(pitch);
+    reading.roll=LevelMeanOf(roll,now);reading.pitch=LevelMeanOf(pitch,now);
     if(!reading.roll){const auto some=CircularSummaryOf(roll,now);reading.roll_collecting=some && some->count>0;}
     // Near horizontal is decided by the pitch, the lens pointing down by the roll.
     reading.ready=reading.pose==D810LevelPose::near_horizontal?reading.pitch.has_value():reading.roll.has_value();
     return reading;
 }
 // The text of the level area of one camera and what kind of value it shows. `reading_shown` is true
-// when a ready reading was shown: its numbers, or (lens down) the words that the direction scatters
-// too much to give one. `line_degrees` is the dial's line in signed degrees (empty: no dial).
+// when a ready reading stands behind the text: near horizontal, its numbers; lens down, the pose (no
+// number of that reading is shown). `line_degrees` is the dial's line in signed degrees (empty: no dial).
 enum class LevelHoldKind {none,horizontal,downward};
 struct D810LevelPresentation {
     std::wstring label,note;

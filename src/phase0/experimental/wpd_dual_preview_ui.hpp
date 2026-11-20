@@ -619,39 +619,35 @@ std::wstring LevelTenths(double degrees){
     std::wstring text=tenths<0?L"-":L"";const auto magnitude=tenths<0?-tenths:tenths;
     return text+std::to_wstring(magnitude/10)+L"."+std::to_wstring(magnitude%10);
 }
-// A body value of 0 to 360 as a whole number of degrees; 359.5 and above read 0.
-std::wstring LevelBodyWhole(double degrees){
-    return std::to_wstring(((std::llround(degrees)%360)+360)%360);
-}
 // The level area of one camera (#440): the first line (one line), up to two lines under it, and the
-// dial's line in signed degrees (empty: no dial). Values are the one-second circular means of the body's
-// values. Nothing here says the camera is level, straight down or aligned, and no pass colour is used.
-// The shown text is renewed once per kLevelRefresh (LevelHoldStep), so a number does not change at every frame.
-inline constexpr const wchar_t* kLevelCheckHint=L"真っすぐかは映像で確認を。";
+// dial's line in signed degrees (empty: no dial). Near horizontal the values are the one-second circular means of the body's
+// values. Lens down the body gives no amount of tilt and no direction is shown (neither a number nor how much the values scatter;
+// both stay in the log), so that text is the same whatever the values do. Nothing here says the camera is level, straight down or
+// aligned, and no pass colour is used. The shown text is renewed once per kLevelRefresh (LevelHoldStep), so a number does not change
+// at every frame.
+inline constexpr const wchar_t* kLevelCheckHint=L"図面に対する傾きは映像で確認を。";
 inline constexpr const wchar_t* kLevelAverageNote=L"本体の値の1秒の平均です。精度は未検証。";
-inline constexpr const wchar_t* kLevelDownwardLabel=L"レンズが下向きです。傾きの量は測れません";
-inline constexpr const wchar_t* kLevelDirection=L"傾きの向き（本体の値の平均）: ";
-inline constexpr const wchar_t* kLevelDirectionUnsettled=L"ばらつきが大きく、向きを出せません。真下にとても近いか、カメラが動いています。";
+inline constexpr const wchar_t* kLevelDownwardLabel=L"レンズ下向き（この向きでは数字を出しません）";
+inline constexpr const wchar_t* kLevelDownwardNote=L"本体が傾きの量を出さない向きです。";
 inline constexpr int kLevelDialRoom=100; // the right end of the area the dial takes when it is drawn
 using LevelPresentation=D810LevelPresentation;
+// Replaced only by --level-ui-smoke: the clock Paint reads for the level text of a camera.
+std::function<Clock::time_point()> level_paint_clock;
+std::array<std::uint64_t,6> Paint(HDC dc,RECT client);
 std::wstring LevelNoteText(){return std::wstring(kLevelAverageNote)+kLevelCheckHint;}
 // The width of the text rows: the dial takes the right end of the area only when it is drawn.
 constexpr int LevelTextWidthOf(int width,bool dial){return dial?width-kLevelDialRoom:width;}
 LevelPresentation LevelPresentationOf(bool active,bool visible,bool waiting,const D810LevelReading& reading){
-    LevelPresentation p;p.label=L"水準器: ";p.note=LevelNoteText();
+    // Where there is no value to describe, the second part is only the reminder.
+    LevelPresentation p;p.label=L"水準器: ";p.note=kLevelCheckHint;
     if(!visible){p.label+=!active?L"停止中":waiting?L"更新待ち（数値非表示）":L"データ未取得 / 利用不可";return p;}
     if(reading.pose==D810LevelPose::none){p.label+=L"値なし（本体が角度を測れていません）";return p;}
     if(reading.pose==D810LevelPose::downward){
-        p.label+=kLevelDownwardLabel;
-        if(!reading.ready || !reading.roll){p.note=std::wstring(kLevelDirection)+L"値を集めています。"+kLevelCheckHint;return p;}
-        p.reading_shown=true;p.kind=LevelHoldKind::downward;
-        // A direction that scatters too much is not given as a number; the words name both possible causes.
-        const auto direction=LevelDirectionToShow(*reading.roll);
-        if(!direction){p.note=std::wstring(kLevelDirectionUnsettled)+kLevelCheckHint;return p;}
-        p.note=std::wstring(kLevelDirection)+LevelBodyWhole(*direction)+L"°（0°がどの向きかは未確認）。ばらつき "+
-            (LevelSteadinessOf(*reading.roll)==LevelSteadiness::steady?L"小":L"中")+L"。"+kLevelCheckHint;
+        p.label+=kLevelDownwardLabel;p.note=std::wstring(kLevelDownwardNote)+kLevelCheckHint;
+        if(reading.ready && reading.roll){p.reading_shown=true;p.kind=LevelHoldKind::downward;}
         return p;
     }
+    p.note=LevelNoteText();
     if(!reading.ready || !reading.pitch || !reading.pitch->mean_degrees || reading.roll_collecting){p.label+=L"値を集めています（1秒の平均）";return p;}
     const bool roll=reading.roll && reading.roll->mean_degrees;
     p.label+=std::wstring(L"左右 ")+(roll?LevelTenths(D810SignedDegrees(*reading.roll->mean_degrees))+L"°":std::wstring(L"測れません"))+
@@ -717,11 +713,11 @@ int RunLevelUiSmoke(){
     // busy machine cannot make a value too old.
     const auto base=Clock::now();
     Camera c;c.frames=1;
-    // Frames 20 ms apart ending at t, alternating between the two given samples. The 20 frames span 380 ms, so all of
-    // them stay inside the one-second window while a scene is checked. Leaves the held text as it is.
+    // Frames 40 ms apart ending at t, alternating between the two given samples. The 20 frames span 760 ms (a mean needs
+    // 400), so all of them stay inside the one-second window while a scene is checked. Leaves the held text as it is.
     const auto set_history=[&](D810LevelSample first,D810LevelSample second,Clock::time_point t,int count=20){
         c.level_history.Clear();
-        for(int i=0;i<count;++i)c.level_history.Add(t-ms(20*(count-1-i)),i%2?second:first);
+        for(int i=0;i<count;++i)c.level_history.Add(t-ms(40*(count-1-i)),i%2?second:first);
         c.level=count%2?first:second;c.last=t;
     };
     // A new scene: 5 s later than the last one, with nothing held from it.
@@ -744,8 +740,11 @@ int RunLevelUiSmoke(){
     const auto no_angle=[](const LevelPresentation& p){ // no degree sign and no digit anywhere: no number was given
         for(const auto& text:{p.label,p.note})for(const wchar_t ch:text)if(ch==L'°' || (ch>=L'0' && ch<=L'9'))return false;
         return true;};
-    const std::wstring near_note=L"本体の値の1秒の平均です。精度は未検証。真っすぐかは映像で確認を。";
-    const std::wstring down_label=L"水準器: レンズが下向きです。傾きの量は測れません";
+    const std::wstring hint=L"図面に対する傾きは映像で確認を。";
+    const std::wstring near_note=L"本体の値の1秒の平均です。精度は未検証。"+hint;
+    const std::wstring down_label=L"水準器: レンズ下向き（この向きでは数字を出しません）";
+    const std::wstring down_note=L"本体が傾きの量を出さない向きです。"+hint;
+    const auto down_shown=[&](const LevelPresentation& p){return p.label==down_label && p.note==down_note && !p.line_degrees && no_angle(p);};
     // Near horizontal: the one-second mean with one decimal, and the dial's line from it.
     clear();check(draw());check(GetPixel(dc,600,134)==RGB(255,200,90));check(amber()>=60);check(green()==0);
     {auto p=presentation();keep(p);check(p.label==L"水準器: 左右 0.0° / 前後 -7.0°" && p.note==near_note && p.line_degrees && *p.line_degrees==0. && p.reading_shown);}
@@ -757,74 +756,65 @@ int RunLevelUiSmoke(){
     // Roll never measured near horizontal: no number for it and no line.
     clear();fill(sample(kNone,word(358.5)),sample(kNone,word(358.5)));check(draw());check(amber()==0);
     {auto p=presentation();keep(p);check(p.label==L"水準器: 左右 測れません / 前後 -1.5°" && !p.line_degrees);}
-    // Roll measured but in too few frames: the same words as for too few values, not "測れません".
-    clear();fill(sample(word(1.),word(0.)),sample(kNone,word(0.)),18);check(!draw());check(amber()==0);
+    // Roll measured but only in the newest two frames: the same words as for too few values, not "測れません".
+    at+=std::chrono::seconds(5);c.level_held=LevelHeld<LevelPresentation>{};c.level_history.Clear();
+    for(int i=0;i<20;++i)c.level_history.Add(at-ms(40*(19-i)),i>=18?sample(word(1.),word(0.)):sample(kNone,word(0.)));
+    c.level=sample(word(1.),word(0.));c.last=at;
+    clear();check(!draw());check(amber()==0);
     {auto p=presentation();keep(p);check(p.label==L"水準器: 値を集めています（1秒の平均）" && p.note==near_note && !p.line_degrees && !p.reading_shown && p.kind==LevelHoldKind::none);}
     // Too few values yet: no number and no line.
     clear();fill(sample(0,0),sample(0,0),5);check(!draw());check(amber()==0);
     {auto p=presentation();keep(p);check(p.label==L"水準器: 値を集めています（1秒の平均）" && p.note==near_note && !p.line_degrees && !p.reading_shown);}
-    // Lens pointing down: no pitch number, no line; the direction as a whole number, and how much the values scatter.
+    // Lens pointing down: no pitch number, no line, and no direction number or scatter word either. The text is the same
+    // whatever the values do, and the values (ready) are what stands behind it.
     clear();fill(sample(word(44.),kNone),sample(word(46.),kNone));check(draw());check(amber()==0);check(green()==0);
-    {auto p=presentation();keep(p);check(p.label==down_label && !p.line_degrees && p.reading_shown && p.kind==LevelHoldKind::downward);
-     check(p.note==L"傾きの向き（本体の値の平均）: 45°（0°がどの向きかは未確認）。ばらつき 小。真っすぐかは映像で確認を。");}
-    clear();fill(sample(word(80.),kNone),sample(word(120.),kNone));check(draw());check(amber()==0);
-    {auto p=presentation();keep(p);check(p.label==down_label && p.note==L"傾きの向き（本体の値の平均）: 100°（0°がどの向きかは未確認）。ばらつき 中。真っすぐかは映像で確認を。");}
-    // The scatter word at its edge: 10 degrees either way is still small. Across 0 and 360 the whole number wraps to 0.
-    clear();fill(sample(word(350.),kNone),sample(word(10.),kNone));check(draw());
-    {auto p=presentation();keep(p);check(p.note==L"傾きの向き（本体の値の平均）: 0°（0°がどの向きかは未確認）。ばらつき 小。真っすぐかは映像で確認を。");}
-    clear();fill(sample(word(359.5),kNone),sample(word(0.5),kNone));check(draw());
-    {auto p=presentation();keep(p);check(p.note==L"傾きの向き（本体の値の平均）: 0°（0°がどの向きかは未確認）。ばらつき 小。真っすぐかは映像で確認を。");}
-    // The values cancel out: no direction, no number; both possible causes are named.
-    const std::wstring unsettled_note=L"ばらつきが大きく、向きを出せません。真下にとても近いか、カメラが動いています。真っすぐかは映像で確認を。";
-    clear();fill(sample(word(10.),kNone),sample(word(190.),kNone));check(draw());check(amber()==0);
-    {auto p=presentation();keep(p);check(p.label==down_label && p.note==unsettled_note && !p.line_degrees && no_angle(p) && p.reading_shown);}
-    // A mean exists but the scatter is above the limit (10 and 100 alternating: mean 55): still no number.
-    clear();fill(sample(word(10.),kNone),sample(word(100.),kNone));check(draw());check(amber()==0);
-    {auto p=presentation();keep(p);check(p.label==down_label && p.note==unsettled_note && !p.line_degrees && no_angle(p) && p.reading_shown);
-     const auto reading=D810LevelReadingOf(c.level_history.Records(),at);
+    {auto p=presentation();keep(p);check(down_shown(p) && p.reading_shown && p.kind==LevelHoldKind::downward);}
+    // Small scatter, medium scatter, across 0 and 360, values that cancel out, a mean whose scatter is over the old limit.
+    const std::vector<std::pair<double,double>> swings{{80.,120.},{350.,10.},{359.5,0.5},{10.,190.},{10.,100.}};
+    for(const auto& pair:swings){
+        clear();fill(sample(word(pair.first),kNone),sample(word(pair.second),kNone));check(draw());check(amber()==0);
+        auto p=presentation();keep(p);check(down_shown(p) && p.reading_shown && p.kind==LevelHoldKind::downward);
+    }
+    // The last of those: the values are ready and unsettled (a mean exists), yet nothing of them is on the screen.
+    {const auto reading=D810LevelReadingOf(c.level_history.Records(),at);
      check(reading.ready && reading.roll && reading.roll->mean_degrees && LevelSteadinessOf(*reading.roll)==LevelSteadiness::unsettled);}
+    // Too few values: the same text, but no reading stands behind it.
     clear();fill(sample(word(44.),kNone),sample(word(46.),kNone),5);check(!draw());check(amber()==0);
-    {auto p=presentation();keep(p);check(p.label==down_label && p.note==L"傾きの向き（本体の値の平均）: 値を集めています。真っすぐかは映像で確認を。" && !p.reading_shown && no_angle(p));}
+    {auto p=presentation();keep(p);check(down_shown(p) && !p.reading_shown && p.kind==LevelHoldKind::none);}
     // No value: nothing measured.
     clear();fill(sample(kNone,kNone),sample(kNone,kNone));check(!draw());check(amber()==0);
-    {auto p=presentation();keep(p);check(p.label==L"水準器: 値なし（本体が角度を測れていません）" && p.note==near_note && !p.line_degrees && !p.reading_shown);}
+    {auto p=presentation();keep(p);check(p.label==L"水準器: 値なし（本体が角度を測れていません）" && p.note==hint && !p.line_degrees && !p.reading_shown);}
     // Stale, stopped and no data keep their words and hide every value.
     fill(sample(0,0),sample(0,0));
     clear();c.last=at-std::chrono::seconds(3);check(!draw());check(amber()==0);
-    {auto p=presentation();keep(p);check(p.label==L"水準器: 更新待ち（数値非表示）" && !p.line_degrees);}
+    {auto p=presentation();keep(p);check(p.label==L"水準器: 更新待ち（数値非表示）" && p.note==hint && !p.line_degrees);}
     set_history(sample(0,0),sample(0,0),at);
     clear();stopping=true;check(!draw());check(amber()==0);
-    {auto p=presentation();keep(p);check(p.label==L"水準器: 停止中");}stopping=false;
+    {auto p=presentation();keep(p);check(p.label==L"水準器: 停止中" && p.note==hint);}stopping=false;
     clear();c.level.reset();check(!draw());check(amber()==0);
-    {auto p=presentation();keep(p);check(p.label==L"水準器: データ未取得 / 利用不可");}
+    {auto p=presentation();keep(p);check(p.label==L"水準器: データ未取得 / 利用不可" && p.note==hint);}
 
-    // The text is renewed once per second. Lens down: a change of the mean and of the word inside the second is not shown.
+    // The text is renewed once per second. Lens down the text does not depend on the values, so what is checked here is that a
+    // change of pose, too few values, a stopped video, a stopped live and missing data each show at once.
     fill(sample(word(44.),kNone),sample(word(46.),kNone));
-    const auto first_text=presentation();const auto t=at;
-    check(first_text.note==L"傾きの向き（本体の値の平均）: 45°（0°がどの向きかは未確認）。ばらつき 小。真っすぐかは映像で確認を。");
+    const auto t=at;
+    check(down_shown(presentation()) && c.level_held.kind==LevelHoldKind::downward);
     const auto at_offset=[&](int after_ms,D810LevelSample first,D810LevelSample second,int count=20){
         at=t+ms(after_ms);set_history(first,second,at,count);return presentation();};
-    {auto p=at_offset(400,sample(word(54.),kNone),sample(word(56.),kNone));keep(p);check(p.label==first_text.label && p.note==first_text.note);
-     p=at_offset(999,sample(word(80.),kNone),sample(word(120.),kNone));keep(p);check(p.note==first_text.note);
-     clear();check(draw());
-     p=at_offset(1000,sample(word(80.),kNone),sample(word(120.),kNone));keep(p);
-     check(p.note==L"傾きの向き（本体の値の平均）: 100°（0°がどの向きかは未確認）。ばらつき 中。真っすぐかは映像で確認を。");
-     // The second runs from the renewal: 400 ms and 999 ms later it still shows 100.
-     p=at_offset(1400,sample(word(44.),kNone),sample(word(46.),kNone));keep(p);check(p.note.find(L"100°")!=std::wstring::npos);
-     p=at_offset(1999,sample(word(44.),kNone),sample(word(46.),kNone));keep(p);check(p.note.find(L"100°")!=std::wstring::npos);
-     p=at_offset(2000,sample(word(44.),kNone),sample(word(46.),kNone));keep(p);check(p.note.find(L"45°")!=std::wstring::npos && p.note.find(L"ばらつき 小")!=std::wstring::npos);
+    {auto p=at_offset(400,sample(word(54.),kNone),sample(word(56.),kNone));keep(p);check(down_shown(p));
+     p=at_offset(1000,sample(word(80.),kNone),sample(word(120.),kNone));keep(p);check(down_shown(p));
      // The pose changed: shown at once, without waiting out the second.
      p=at_offset(2100,sample(0,word(353.)),sample(0,word(353.)));keep(p);check(p.label==L"水準器: 左右 0.0° / 前後 -7.0°" && p.line_degrees);
-     p=at_offset(2200,sample(word(44.),kNone),sample(word(46.),kNone));keep(p);check(p.label==down_label && p.note.find(L"45°")!=std::wstring::npos && !p.line_degrees);
+     p=at_offset(2200,sample(word(44.),kNone),sample(word(46.),kNone));keep(p);check(down_shown(p) && p.reading_shown && !p.line_degrees);
      // Too few values again: at once.
-     p=at_offset(2300,sample(word(44.),kNone),sample(word(46.),kNone),5);keep(p);check(p.note.find(L"値を集めています")!=std::wstring::npos && no_angle(p));
+     p=at_offset(2300,sample(word(44.),kNone),sample(word(46.),kNone),5);keep(p);check(down_shown(p) && !p.reading_shown);
      // The video stopped, the live was stopped, the data went: at once, inside the second of a shown value.
      p=at_offset(2400,sample(word(44.),kNone),sample(word(46.),kNone));keep(p);check(p.reading_shown);
-     c.last=at-std::chrono::seconds(3);p=presentation();keep(p);check(p.label==L"水準器: 更新待ち（数値非表示）");
+     c.last=at-std::chrono::seconds(3);p=presentation();keep(p);check(p.label==L"水準器: 更新待ち（数値非表示）" && p.note==hint);
      set_history(sample(word(44.),kNone),sample(word(46.),kNone),at);p=presentation();keep(p);check(p.reading_shown);
-     stopping=true;p=presentation();keep(p);check(p.label==L"水準器: 停止中");stopping=false;
+     stopping=true;p=presentation();keep(p);check(p.label==L"水準器: 停止中" && p.note==hint);stopping=false;
      p=presentation();keep(p);check(p.reading_shown);
-     c.level.reset();p=presentation();keep(p);check(p.label==L"水準器: データ未取得 / 利用不可");}
+     c.level.reset();p=presentation();keep(p);check(p.label==L"水準器: データ未取得 / 利用不可" && p.note==hint);}
     // Near horizontal: the numbers and the line are held the same way.
     fill(sample(0,word(353.)),sample(0,word(353.)));
     {const auto h=presentation();const auto th=at;
@@ -833,11 +823,10 @@ int RunLevelUiSmoke(){
      auto p=moved(500,10.,354.);keep(p);check(p.label==h.label && p.line_degrees && *p.line_degrees==0.);
      p=moved(999,10.,354.);keep(p);check(p.label==h.label);
      p=moved(1000,10.,354.);keep(p);check(p.label==L"水準器: 左右 10.0° / 前後 -6.0°" && p.line_degrees && std::fabs(*p.line_degrees-10.)<1e-6);}
-    // No text says level, straight down, matching or passed.
-    for(const auto& text:shown)for(const wchar_t* word_not_said:{L"真下です",L"水平です",L"合っています",L"合格",L"OK",L"真下に近い向きです"})check(text.find(word_not_said)==std::wstring::npos);
-    // Rounding and the body value form.
+    // No text says level, straight down, matching or passed, and none names a direction, a scatter or a value that is unchecked.
+    for(const auto& text:shown)for(const wchar_t* word_not_said:{L"真下",L"水平です",L"合っています",L"合格",L"OK",L"ばらつき",L"未確認",L"定まっ",L"揺れ"})check(text.find(word_not_said)==std::wstring::npos);
+    // Rounding.
     check(LevelTenths(1.25)==L"1.3" && LevelTenths(-1.25)==L"-1.3" && LevelTenths(-0.04)==L"0.0" && LevelTenths(0.)==L"0.0" && LevelTenths(-179.94)==L"-179.9");
-    check(LevelBodyWhole(359.5)==L"0" && LevelBodyWhole(359.49)==L"359" && LevelBodyWhole(0.49)==L"0" && LevelBodyWhole(45.5)==L"46" && LevelBodyWhole(45.49)==L"45" && LevelBodyWhole(180.)==L"180");
     for(int i=0;i<100;++i){fill(sample(0,0),sample(0,0));check(draw());}
     GdiFlush();check(GetGuiResources(GetCurrentProcess(),GR_GDIOBJECTS)==resources);
     // Layout at two window widths (default 1400 and 1000, less the frame) with the same actual GDI font as Paint: every first line
@@ -853,13 +842,12 @@ int RunLevelUiSmoke(){
         LevelPresentationOf(true,true,false,reading_of(Pose::near_horizontal,false,std::nullopt,std::nullopt)),
         LevelPresentationOf(true,true,false,reading_of(Pose::downward,false,std::nullopt,std::nullopt)),
         LevelPresentationOf(true,true,false,reading_of(Pose::downward,true,summary_of(358.6,5.),std::nullopt)),
-        LevelPresentationOf(true,true,false,reading_of(Pose::downward,true,summary_of(358.6,20.),std::nullopt)),
-        LevelPresentationOf(true,true,false,reading_of(Pose::downward,true,summary_of(100.,40.),std::nullopt)),
         LevelPresentationOf(true,true,false,reading_of(Pose::downward,true,CircularSummary{20,std::nullopt,0.,std::numeric_limits<double>::infinity(),base},std::nullopt)),
         LevelPresentationOf(true,true,false,reading_of(Pose::none,false,std::nullopt,std::nullopt)),
         LevelPresentationOf(false,false,false,D810LevelReading{}),LevelPresentationOf(true,false,true,D810LevelReading{}),LevelPresentationOf(true,false,false,D810LevelReading{})};
     check(scenes[0].line_degrees && !scenes[1].line_degrees && !scenes[2].line_degrees && scenes[2].label==L"水準器: 値を集めています（1秒の平均）");
-    check(scenes[5].note.find(L"359°")!=std::wstring::npos && scenes[7].note==unsettled_note && no_angle(scenes[7]) && no_angle(scenes[8]));
+    for(int i=4;i<=6;++i)check(down_shown(scenes[i]));
+    for(int i=7;i<=10;++i)check(scenes[i].note==hint && !scenes[i].reading_shown);
     for(const int width:{668,468}){
         LONG widest=0,tallest=0,note_tallest=0;
         for(const auto& scene:scenes){
@@ -869,6 +857,25 @@ int RunLevelUiSmoke(){
             RECT note{0,0,text_width,0};DrawTextW(dc,scene.note.c_str(),-1,&note,DT_CALCRECT|DT_WORDBREAK|DT_NOPREFIX);check(note.bottom<=42);note_tallest=std::max(note_tallest,note.bottom);
         }
         Log("level_ui_width="+std::to_string(width)+" label_width="+std::to_string(widest)+" height="+std::to_string(tallest)+" note_height="+std::to_string(note_tallest));
+    }
+    // Paint reads the clock for a camera's level text after it has taken that camera's lock. A frame that the other camera's worker
+    // delivers while this one's pane is being drawn is then never newer than the time the text is made for. The clock below moves
+    // 100 ms at each read; the second camera's last frame is 50 ms after the first read.
+    {
+        const auto paint_base=at+std::chrono::seconds(10);
+        for(int i=0;i<2;++i){
+            cameras[i]=std::make_unique<Camera>();auto& cam=*cameras[i];
+            const auto last=paint_base+(i==0?-ms(50):ms(50));
+            for(int k=0;k<20;++k)cam.level_history.Add(last-ms(40*(19-k)),sample(0,word(353.)));
+            cam.level=sample(0,word(353.));cam.last=last;cam.frames=1;
+        }
+        int reads=0;
+        level_paint_clock=[&]{return paint_base+ms(100)*reads++;};
+        const auto drawn=Paint(dc,RECT{0,0,1400,960});GdiFlush();
+        level_paint_clock=nullptr;
+        for(int i=0;i<2;++i)check(cameras[i]->level_held.value.label==L"水準器: 左右 0.0° / 前後 -7.0°" && cameras[i]->level_held.kind==LevelHoldKind::horizontal);
+        check(drawn[4]==1 && drawn[5]==1 && reads==2);
+        for(int i=0;i<2;++i)cameras[i].reset();
     }
     SelectObject(dc,old);DeleteObject(bitmap);DeleteDC(dc);
     Log("level_ui_checks="+std::to_string(checks)+" failures="+std::to_string(failures)+" camera_operations=0");return failures?1:0;
@@ -1081,8 +1088,10 @@ std::array<std::uint64_t,6> Paint(HDC dc,RECT client){
 #else
     const bool panel_over_live=false;
 #endif
-    const auto paint_time=Clock::now(); // one time for this paint: the level text is renewed against it
     for(int i=0;i<2;++i){auto& c=*cameras[i];std::lock_guard lock(c.mutex);
+        // The clock is read after this camera's lock: the worker sets c.last under the same lock, so a frame that arrives while the
+        // other pane is drawn can never be newer than this time. The level text of this camera is renewed against it.
+        const auto paint_time=level_paint_clock?level_paint_clock():Clock::now();
         const int pane=client.right/2,left=i*pane+12,top_shift=PreviewTopShift(client.right),top=174+top_shift;
         std::wstring title=i==0?L"CAM-A（左）":L"CAM-B（右）";title+=L"   frames: "+std::to_wstring(c.frames);
         if(c.failed)title+=L"   FAILED";else if(stopping)title+=L"   STOPPED / STOPPING";else if(c.frames)title+=L"   LIVE";else title+=L"   STARTING";
