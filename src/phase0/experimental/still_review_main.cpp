@@ -114,8 +114,8 @@ constexpr int kSeamCropsButton=33;
 static_assert(kSeamCropsButton+1==static_cast<int>(kButtonLabels.size()),"the seam crops button is the last label");
 constexpr const wchar_t* kSeamCropsOn=L"全体表示に戻る";
 constexpr const wchar_t* kSeamCropsOff=L"継ぎ目の上・中・下";
-// Top of each line of text above the image area (Paint draws them, VerifyControlLayout checks them against the buttons).
-constexpr int kSummaryTop=218,kHelpTop=242,kPointHelpTop=266;
+// The smallest outer size of the window of a registered report (v8, v9): its few buttons and its panel fit a narrow, tall screen.
+constexpr int kRegisteredMinWidth=960,kRegisteredMinHeight=720;
 struct Inspector {
     Loaded current;
     unsigned original_decodes{}; // the originals decoded for the manual tools (0 for a fixed-mapping report)
@@ -146,7 +146,9 @@ struct Inspector {
     int displayed_x{},displayed_y{},draft_x{},draft_y{};
     double draft_degrees{},draft_scale{1};
     a0::m2::render::PairRenderParameters preview_parameters{};
-    static constexpr int image_top=294;
+    // Top of each line of text above the image area (Paint draws them, VerifyControlLayout checks them against the buttons) and of the
+    // image area itself. A registered report has no manual tool, so its lines start right under its few buttons.
+    int summary_top=218,help_top=242,point_help_top=266,image_top=294;
     std::vector<review::ReviewCorrespondence> points;
     std::optional<a0::m2::render::Point> pending_a;
     int pick_stage{};
@@ -172,13 +174,17 @@ struct Inspector {
     bool fixed_tools_checked{},layout_failed{},v7_text_shown{},registration_text_shown{};
     // The status lines of a registered report that the right-hand panel shows, the sentence of its confirmed position (v9) and that of the hand amounts.
     unsigned status_lines{},status_lines_shown{};bool confirmed_text_expected{},confirmed_text_shown{},hand_sum_expected{},hand_sum_shown{};
-    unsigned manual_tool_count{},manual_tools_enabled{},manual_refusals{};
+    unsigned manual_tool_count{},manual_tools_enabled{},manual_refusals{},manual_tools_visible{},buttons_visible{};
     // What the smoke saw of the picture and the panel, for the test to judge against its own decode of the saved JPEG (#418): the SHA-256 of the
     // picture the window holds, the panel's text as the control shows it, and, per crop, where it was cut and the SHA-256 of the pixels read back
     // from the drawing surface after the crop was drawn (GetDIBits, every pixel) and of the crop itself.
     std::string picture_sha256,panel_utf8;
     struct CropReadback{unsigned left{},top{},width{},height{},seam_column{};std::string drawn_sha256,crop_sha256;};
     std::array<std::optional<CropReadback>,3> crop_readback;
+    // A registered report's window measured at several outer widths (smoke of the seam crops): what the window did at each, for the test to
+    // judge against the screen's work area and its own geometry.
+    struct WidthStep{int outer_width{};RECT client{},window{},work{},panel{},crops{};unsigned crop_width{};bool controls_fit{},in_work_area{};std::array<std::optional<CropReadback>,3> readback;};
+    std::vector<WidthStep> width_steps;
     // #382 smoke: checked before the stages below, whose counters restart after it.
     unsigned draft_stage{},draft_saved{},draft_rejections{};bool draft_verified{};fs::path draft_parent;
     review::StillAlignmentGeometry draft_parent_geometry{};std::optional<review::StillAlignmentGeometry> draft_estimate;
@@ -189,6 +195,7 @@ struct Inspector {
         viewport={current.image.width,current.image.height,1,1,0,current.image.width/2.0,current.image.height/2.0};
         displayed_x=current.record.translation_x;displayed_y=current.record.translation_y;
         blend=current.record.blend?review::BlendMethod::seam_cut:review::BlendMethod::linear_feather;
+        if(registration){summary_top=56;help_top=80;point_help_top=104;image_top=136;}
     }
     void BlendLabels(){
         SetWindowTextW(buttons[30],show_seam?L"継ぎ目を隠す":L"継ぎ目を表示");
@@ -490,8 +497,26 @@ struct Inspector {
         blend=condition.blend?review::BlendMethod::seam_cut:review::BlendMethod::linear_feather;BlendLabels();
         mode=1;ApplyView(window);++conditions_loaded;status=L"同じ原画像組の保存条件を読み込みました。調整プレビューに反映しています。";
     }
+    // A registered report (v8, v9) has no manual tool: only the views, the seam line and the crops are shown, in one row, with the
+    // text lines under them. The display area takes the width of the window and the panel sits under it, so that nothing is placed
+    // by a fixed x beyond the window's own width.
+    static constexpr int kRegisteredPanelHeight=240,kRegisteredStatusHeight=95;
+    bool IsManualToolButton(size_t i) const {return i>=4 && i!=30 && i!=static_cast<size_t>(kSeamCropsButton);}
+    void HideManualTools(){
+        for(size_t i=0;i<buttons.size();++i)if(IsManualToolButton(i))ShowWindow(buttons[i],SW_HIDE);
+        for(const auto edit:edits)ShowWindow(edit,SW_HIDE);
+    }
+    void LayoutRegistered(const RECT& r){
+        for(int i=0;i<4;++i)MoveWindow(buttons[static_cast<size_t>(i)],12+i*130,12,120,30,TRUE);
+        MoveWindow(buttons[30],535,12,130,30,TRUE);
+        MoveWindow(buttons[kSeamCropsButton],675,12,170,30,TRUE);
+        viewport.view_width=static_cast<unsigned>(std::max(1L,r.right-24));
+        viewport.view_height=static_cast<unsigned>(std::max(1L,r.bottom-kRegisteredStatusHeight-kRegisteredPanelHeight-8-image_top));viewport.Constrain();
+        if(residual_text)MoveWindow(residual_text,12,image_top+static_cast<int>(viewport.view_height)+8,std::max(1,static_cast<int>(r.right)-24),kRegisteredPanelHeight,TRUE);
+    }
     void Layout(HWND window){
         RECT r{};GetClientRect(window,&r);
+        if(registration){LayoutRegistered(r);return;}
         for(int i=0;i<4;++i)if(buttons[i])MoveWindow(buttons[i],12+i*130,12,120,30,TRUE);
         for(int i=4;i<8;++i)if(buttons[i])MoveWindow(buttons[i],12+(i-4)*130,52,120,30,TRUE);
         for(int i=0;i<2;++i)if(edits[i])MoveWindow(edits[i],620+i*170,92,100,28,TRUE);
@@ -510,15 +535,18 @@ struct Inspector {
         if(buttons[32])MoveWindow(buttons[32],670,12,155,30,TRUE);
         if(buttons[9])MoveWindow(buttons[9],835,12,185,30,TRUE);
         // Below the summary and the help line (which run long), right of the point help line; the control-fit check measures all three.
-        if(buttons[kSeamCropsButton])MoveWindow(buttons[kSeamCropsButton],1010,kPointHelpTop-6,170,30,TRUE);
+        if(buttons[kSeamCropsButton])MoveWindow(buttons[kSeamCropsButton],1010,point_help_top-6,170,30,TRUE);
         viewport.view_width=static_cast<unsigned>(std::max(1L,r.right-350));
         viewport.view_height=static_cast<unsigned>(std::max(1L,r.bottom-(image_top+95)));viewport.Constrain();
         if(residual_text)MoveWindow(residual_text,r.right-326,image_top,314,viewport.view_height,TRUE);
     }
-    void VerifyControlLayout(HWND window){
+    // Whether every shown button holds its text and lies in the window, no text line runs under a button or out of the window, and (a
+    // registered report) the panel lies in the window and clear of the display area. A hidden control (WS_VISIBLE off) is not checked.
+    bool ControlsFit(HWND window){
         RECT client{};GetClientRect(window,&client);bool valid=true;
         std::array<RECT,kButtonLabels.size()> placed{};
         for(size_t i=0;i<buttons.size();++i){
+            if(!(GetWindowLongPtrW(buttons[i],GWL_STYLE)&WS_VISIBLE))continue;
             RECT bounds{},inner{};GetWindowRect(buttons[i],&bounds);MapWindowPoints(nullptr,window,reinterpret_cast<POINT*>(&bounds),2);GetClientRect(buttons[i],&inner);placed[i]=bounds;
             wchar_t text[256]{};const int length=GetWindowTextW(buttons[i],text,static_cast<int>(std::size(text)));
             const auto dc=GetDC(buttons[i]);const auto font=reinterpret_cast<HFONT>(SendMessageW(buttons[i],WM_GETFONT,0,0));
@@ -531,8 +559,8 @@ struct Inspector {
         // The text lines above the image are drawn at the window's default font; none of their longest forms may run under a button.
         // The summary is measured both as the saved JPEG and as the adjustment preview (the longer prefix).
         const auto dc=GetDC(window);
-        const std::array<std::pair<std::wstring,int>,6> lines{{{SummaryText(0),kSummaryTop},{SummaryText(1),kSummaryTop},{HelpText(),kHelpTop},
-            {PointHelpText(0),kPointHelpTop},{PointHelpText(1),kPointHelpTop},{PointHelpText(2),kPointHelpTop}}};
+        const std::array<std::pair<std::wstring,int>,6> lines{{{SummaryText(0),summary_top},{SummaryText(1),summary_top},{HelpText(),help_top},
+            {PointHelpText(0),point_help_top},{PointHelpText(1),point_help_top},{PointHelpText(2),point_help_top}}};
         for(const auto& [text,top]:lines){
             SIZE extent{};
             if(!GetTextExtentPoint32W(dc,text.c_str(),static_cast<int>(text.size()),&extent)){valid=false;continue;}
@@ -544,7 +572,41 @@ struct Inspector {
             }
         }
         ReleaseDC(window,dc);
-        if(valid)++layout_verified;else if(crops_smoke)layout_failed=true;else failed=true;
+        if(registration && residual_text){
+            RECT panel{};GetWindowRect(residual_text,&panel);MapWindowPoints(nullptr,window,reinterpret_cast<POINT*>(&panel),2);
+            const RECT area{12,image_top,12+static_cast<LONG>(viewport.view_width),image_top+static_cast<LONG>(viewport.view_height)};
+            RECT overlap{};
+            if(panel.left<0 || panel.top<0 || panel.right>client.right || panel.bottom>client.bottom || IntersectRect(&overlap,&panel,&area)){
+                valid=false;std::cout<<"panel_layout_failure=1\n";
+            }
+        }
+        return valid;
+    }
+    void VerifyControlLayout(HWND window){
+        if(ControlsFit(window))++layout_verified;else if(crops_smoke)layout_failed=true;else failed=true;
+    }
+    // The window at its smallest width, at one more, and at the width it was made with, the crops on screen: each time the controls are
+    // checked, the three crops are drawn and read back, and the rectangles are kept (smoke only).
+    void MeasureWidthSteps(HWND window){
+        RECT work{};SystemParametersInfoW(SPI_GETWORKAREA,0,&work,0);
+        RECT made{};GetWindowRect(window,&made);const int made_width=made.right-made.left,height=made.bottom-made.top;
+        for(const int width:{kRegisteredMinWidth,1000,made_width}){
+            SetWindowPos(window,nullptr,work.left,work.top,width,height,SWP_NOZORDER|SWP_NOACTIVATE);
+            crop_readback={};InvalidateRect(window,nullptr,FALSE);UpdateWindow(window);
+            WidthStep step;step.outer_width=width;step.work=work;GetWindowRect(window,&step.window);GetClientRect(window,&step.client);
+            GetWindowRect(residual_text,&step.panel);MapWindowPoints(nullptr,window,reinterpret_cast<POINT*>(&step.panel),2);
+            step.controls_fit=ControlsFit(window);
+            step.in_work_area=step.window.left>=work.left && step.window.top>=work.top && step.window.right<=work.right && step.window.bottom<=work.bottom;
+            step.crop_width=crops_cell_w;
+            // The area the three crops take, from the crops as they were cut (a crop is the odd width nearest its cell, so it can be a column wider).
+            step.crops={12,image_top,12,image_top};
+            if(crops)for(size_t i=0;i<3;++i){
+                const auto& c=crops->crop[i];
+                step.crops.right=std::max<LONG>(step.crops.right,12+static_cast<LONG>(i*(crops_cell_w+crop_gap)+c.image.width));
+                step.crops.bottom=std::max<LONG>(step.crops.bottom,image_top+static_cast<LONG>(crop_label+c.image.height));
+            }
+            step.readback=crop_readback;width_steps.push_back(step);
+        }
     }
     void StartSave(HWND window){
         if(Busy() || closing)return;ReadDraft();
@@ -593,8 +655,12 @@ struct Inspector {
             if(!zoom_paints[0])return;
             fixed_tools_checked=true;
             const auto is_manual=[](size_t i){return i>=4 && i!=30 && i!=static_cast<size_t>(kSeamCropsButton);};
-            for(size_t i=0;i<buttons.size();++i)if(is_manual(i)){++manual_tool_count;if(IsWindowEnabled(buttons[i]))++manual_tools_enabled;}
-            for(const auto edit:edits)if(IsWindowEnabled(edit))++manual_tools_enabled;
+            const auto shown=[](HWND control){return (GetWindowLongPtrW(control,GWL_STYLE)&WS_VISIBLE)!=0;};
+            for(size_t i=0;i<buttons.size();++i){
+                if(shown(buttons[i]))++buttons_visible;
+                if(is_manual(i)){++manual_tool_count;if(IsWindowEnabled(buttons[i]))++manual_tools_enabled;if(shown(buttons[i]))++manual_tools_visible;}
+            }
+            for(const auto edit:edits){if(IsWindowEnabled(edit))++manual_tools_enabled;if(shown(edit))++manual_tools_visible;}
             for(size_t i=0;i<buttons.size();++i)if(is_manual(i)){
                 const auto count=expected_rejections;expect_rejection=true;click(static_cast<int>(i));expect_rejection=false;
                 if(expected_rejections==count+1)++manual_refusals;
@@ -619,6 +685,7 @@ struct Inspector {
                 <<" manual_tools_refused="<<manual_refusals<<" v7_text_shown="<<v7_text_shown<<" registration_text_shown="<<registration_text_shown
                 <<" status_lines="<<status_lines<<" status_lines_shown="<<status_lines_shown<<" confirmed_position_text_expected="<<confirmed_text_expected<<" confirmed_position_text_shown="<<confirmed_text_shown
                 <<" hand_sum_expected="<<hand_sum_expected<<" hand_sum_shown="<<hand_sum_shown
+                <<" manual_tools_visible="<<manual_tools_visible<<" buttons_visible="<<buttons_visible
                 <<" image_width="<<current.image.width<<" image_height="<<current.image.height<<" image_sha256="<<picture_sha256<<'\n';
             // The panel as the control holds it, one output line per line of the panel, UTF-8, so that a test can compare the sentences themselves.
             if(registration){
@@ -640,6 +707,7 @@ struct Inspector {
                 ++crop_stage;click(kSeamCropsButton);if(!seam_crops)failed=true;
             }else if(crop_stage==1 && crop_paints){
                 if(!CropsMatchComposite())failed=true;
+                if(registration)MeasureWidthSteps(window);
                 ++crop_stage;if(!show_seam)click(30);
             }else if(crop_stage==2 && crop_seam_pixels){
                 ++crop_stage;
@@ -835,9 +903,9 @@ struct Inspector {
         FillRect(dc,&r,static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));SetBkMode(dc,TRANSPARENT);SetTextColor(dc,RGB(240,240,240));
         TextOutW(dc,550,98,L"X (px)",6);TextOutW(dc,735,98,L"Y (px)",6);TextOutW(dc,550,138,L"回転 (度)",6);TextOutW(dc,735,138,L"倍率 (倍)",6);
         const auto summary=SummaryText(mode),help=HelpText(),point_help=PointHelpText(pick_stage);
-        TextOutW(dc,12,kSummaryTop,summary.c_str(),static_cast<int>(summary.size()));
-        TextOutW(dc,12,kHelpTop,help.c_str(),static_cast<int>(help.size()));
-        TextOutW(dc,12,kPointHelpTop,point_help.c_str(),static_cast<int>(point_help.size()));
+        TextOutW(dc,12,summary_top,summary.c_str(),static_cast<int>(summary.size()));
+        TextOutW(dc,12,help_top,help.c_str(),static_cast<int>(help.size()));
+        TextOutW(dc,12,point_help_top,point_help.c_str(),static_cast<int>(point_help.size()));
         if(r.right>350 && r.bottom>image_top+95 && seam_crops)PaintSeamCrops(dc);
         else if(r.right>350 && r.bottom>image_top+95){
             auto pixels=mode?review::CompareReviewBgra(sources[0],sources[1],preview_parameters,viewport,static_cast<review::ReviewComparison>(mode-1)):review::ReviewViewportBgra(current.image,viewport);
@@ -1008,7 +1076,7 @@ LRESULT CALLBACK WindowProc(HWND window,UINT message,WPARAM w,LPARAM l){
     if(message==WM_NCCREATE){app=static_cast<Inspector*>(reinterpret_cast<CREATESTRUCTW*>(l)->lpCreateParams);SetWindowLongPtrW(window,GWLP_USERDATA,reinterpret_cast<LONG_PTR>(app));}
     if(!app)return DefWindowProcW(window,message,w,l);
     try{switch(message){
-    case WM_GETMINMAXINFO:reinterpret_cast<MINMAXINFO*>(l)->ptMinTrackSize={1240,720};return 0;
+    case WM_GETMINMAXINFO:reinterpret_cast<MINMAXINFO*>(l)->ptMinTrackSize=app->registration?POINT{kRegisteredMinWidth,kRegisteredMinHeight}:POINT{1240,720};return 0;
     case WM_SIZE:app->Layout(window);InvalidateRect(window,nullptr,FALSE);return 0;
     case WM_DPICHANGED:{const auto* suggested=reinterpret_cast<RECT*>(l);SetWindowPos(window,nullptr,suggested->left,suggested->top,suggested->right-suggested->left,suggested->bottom-suggested->top,SWP_NOZORDER|SWP_NOACTIVATE);return 0;}
     case WM_COMMAND:
@@ -1158,7 +1226,13 @@ int wmain(int argc,wchar_t** argv){
         if(resume_test && resumed)app->resume_expected=resumed->state;
         const auto instance=GetModuleHandleW(nullptr);WNDCLASSW wc{};wc.lpfnWndProc=WindowProc;wc.hInstance=instance;wc.lpszClassName=L"A0SavedStillReview";wc.hCursor=LoadCursor(nullptr,IDC_HAND);
         if(!RegisterClassW(&wc))throw std::runtime_error("register inspector failed");
-        auto window=CreateWindowExW(0,wc.lpszClassName,L"A0 保存画像の比較・位置/回転/倍率・再Merge（未校正）",WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,CW_USEDEFAULT,CW_USEDEFAULT,1440,1000,nullptr,nullptr,instance,app.get());
+        // The window of a registered report is made no larger than the screen's work area and placed at its corner; the others as before.
+        int made_x=CW_USEDEFAULT,made_y=CW_USEDEFAULT,made_width=1440,made_height=1000;
+        if(app->registration){
+            RECT work{};if(!SystemParametersInfoW(SPI_GETWORKAREA,0,&work,0))throw std::runtime_error("work area unavailable");
+            made_x=work.left;made_y=work.top;made_width=std::min<int>(made_width,work.right-work.left);made_height=std::min<int>(made_height,work.bottom-work.top);
+        }
+        auto window=CreateWindowExW(0,wc.lpszClassName,L"A0 保存画像の比較・位置/回転/倍率・再Merge（未校正）",WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,made_x,made_y,made_width,made_height,nullptr,nullptr,instance,app.get());
         if(!window)throw std::runtime_error("create inspector failed");
         for(int i=0;i<static_cast<int>(kButtonLabels.size());++i){
             app->buttons[static_cast<size_t>(i)]=CreateWindowExW(0,L"BUTTON",kButtonLabels[static_cast<size_t>(i)],WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_PUSHBUTTON,0,0,0,0,window,reinterpret_cast<HMENU>(static_cast<INT_PTR>(kFirstButtonId+i)),instance,nullptr);
@@ -1167,6 +1241,7 @@ int wmain(int argc,wchar_t** argv){
         for(int i=0;i<4;++i){app->edits[i]=CreateWindowExW(WS_EX_CLIENTEDGE,L"EDIT",L"",WS_CHILD|WS_VISIBLE|WS_TABSTOP|ES_AUTOHSCROLL,0,0,0,0,window,reinterpret_cast<HMENU>(static_cast<INT_PTR>(200+i)),instance,nullptr);if(!app->edits[i])throw std::runtime_error("create translation edit failed");}
         app->residual_text=CreateWindowExW(WS_EX_CLIENTEDGE,L"EDIT",L"",WS_CHILD|WS_VISIBLE|WS_TABSTOP|WS_VSCROLL|ES_MULTILINE|ES_READONLY|ES_AUTOVSCROLL,0,0,0,0,window,reinterpret_cast<HMENU>(300),instance,nullptr);
         if(!app->residual_text)throw std::runtime_error("create residual display failed");
+        if(app->registration)app->HideManualTools();
         app->BlendLabels();app->InitialDraft();app->UpdateMeasurements();app->Layout(window);SetTimer(window,1,100,nullptr);
         if(resumed)app->RestoreWork(window,*resumed);
         if(app->smoke)app->VerifyControlLayout(window);
@@ -1186,6 +1261,16 @@ int wmain(int argc,wchar_t** argv){
         for(size_t i=0;i<app->crop_readback.size();++i)if(const auto& r=app->crop_readback[i])
             std::cout<<"seam_crop index="<<i<<" left="<<r->left<<" top="<<r->top<<" width="<<r->width<<" height="<<r->height<<" seam_column="<<r->seam_column
                 <<" drawn_sha256="<<r->drawn_sha256<<" crop_sha256="<<r->crop_sha256<<'\n';
+        // A registered report's window measured at each width (see MeasureWidthSteps); rectangles are left, top, right, bottom.
+        const auto rect_text=[](const RECT& r){return std::to_string(r.left)+","+std::to_string(r.top)+","+std::to_string(r.right)+","+std::to_string(r.bottom);};
+        for(const auto& step:app->width_steps){
+            std::cout<<"layout_step outer_width="<<step.outer_width<<" client_width="<<step.client.right<<" client_height="<<step.client.bottom<<" crop_width="<<step.crop_width
+                <<" ui_controls_fit="<<step.controls_fit<<" window_fits_work_area="<<step.in_work_area<<" window_rect="<<rect_text(step.window)<<" work_area="<<rect_text(step.work)
+                <<" panel_rect="<<rect_text(step.panel)<<" crops_area="<<rect_text(step.crops)<<'\n';
+            for(size_t i=0;i<step.readback.size();++i)if(const auto& r=step.readback[i])
+                std::cout<<"layout_step_crop outer_width="<<step.outer_width<<" index="<<i<<" left="<<r->left<<" top="<<r->top<<" width="<<r->width<<" height="<<r->height<<" seam_column="<<r->seam_column
+                    <<" drawn_sha256="<<r->drawn_sha256<<" crop_sha256="<<r->crop_sha256<<'\n';
+        }
         std::cout<<"draft_verified="<<app->draft_verified<<" draft_revisions="<<app->draft_saved<<" draft_rejections="<<app->draft_rejections<<'\n';
         std::cout<<"fit_paints="<<app->zoom_paints[0]<<" native_paints="<<app->zoom_paints[1]<<" double_paints="<<app->zoom_paints[2]<<" verified_gdi_paints="<<app->verified_paints<<" pan_events="<<app->pan_events<<" revisions="<<app->saved<<" shutter_operations=0 result="<<(pass?"PASS":"FAIL")<<std::endl;
         return pass?0:1;

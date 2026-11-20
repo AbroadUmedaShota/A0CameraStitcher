@@ -25,6 +25,7 @@
 #include <optional>
 #include <set>
 #include <source_location>
+#include <sstream>
 #include <string>
 
 using namespace a0::m2::experimental;
@@ -352,8 +353,7 @@ void CheckPicture(const std::string& out,const BgrImage& jpeg){
 }
 // The crops the window drew: where each was cut (inside the JPEG, centred on the seam column, the rows of DecideSeamCropRows) and every pixel
 // read back from the drawing surface, against the same window of the JPEG decoded here.
-void CheckCrops(const std::string& out,const BgrImage& jpeg,std::uint32_t seam){
-    const auto rows=LinesAfter(out,"seam_crop ");
+void CheckCropRows(const std::vector<std::string>& rows,const BgrImage& jpeg,std::uint32_t seam){
     Check(rows.size()==3);
     if(rows.size()!=3)return;
     std::optional<long long> common;
@@ -376,6 +376,7 @@ void CheckCrops(const std::string& out,const BgrImage& jpeg,std::uint32_t seam){
         Check(cut.size()==64 && cut==expected);       // and the crop that was handed to the draw
     }
 }
+void CheckCrops(const std::string& out,const BgrImage& jpeg,std::uint32_t seam){CheckCropRows(LinesAfter(out,"seam_crop "),jpeg,seam);}
 // The sentences in the panel, in the panel's order, against the ones made here from the record: the status lines, then (a position set by
 // hand and used) the amounts of the hand, a blank line, then the warnings. The position's sentence and the hand's sentence are there only for
 // a position that was given, and are not there otherwise.
@@ -573,6 +574,80 @@ void Registered(const fs::path& root,const fs::path& inspector,const fs::path& f
     if(upright_hand)ChangedJpeg(root,inspector,*upright_hand,"v9-hand");
 }
 
+// ---- The window of a registered report and the window that opens with the crops (the section the third argument "open" runs) ----
+struct Rect4 {long long left{},top{},right{},bottom{};};
+// "left,top,right,bottom" after `name` on an output row.
+std::optional<Rect4> RectOf(const std::string& row,const std::string& name){
+    const auto text=Token(row,name);if(text.empty())return std::nullopt;
+    Rect4 r;char c1=0,c2=0,c3=0;std::istringstream in(text);in>>r.left>>c1>>r.top>>c2>>r.right>>c3>>r.bottom;
+    if(!in || c1!=',' || c2!=',' || c3!=',')return std::nullopt;
+    return r;
+}
+bool Inside(const Rect4& inner,const Rect4& outer){return inner.left>=outer.left && inner.top>=outer.top && inner.right<=outer.right && inner.bottom<=outer.bottom;}
+bool Overlaps(const Rect4& a,const Rect4& b){return a.left<b.right && b.left<a.right && a.top<b.bottom && b.top<a.bottom;}
+// What the window did at each width it was set to (smallest width it is made for, 1000, the width it was made with): the controls fit, the
+// window lies in the screen's work area, the panel lies in the window and clear of the area of the three crops, and the crops drawn at that
+// width are the saved JPEG's pixels. The rectangles are judged here from the numbers the window printed, not from its own verdicts alone.
+void CheckLayoutSteps(const std::string& out,const BgrImage& jpeg,std::uint32_t seam){
+    const auto rows=LinesAfter(out,"layout_step ");
+    const auto crop_rows=LinesAfter(out,"layout_step_crop ");
+    Check(rows.size()==3 && crop_rows.size()==9);
+    if(rows.size()!=3 || crop_rows.size()!=9)return;
+    std::vector<long long> widths;
+    for(size_t step=0;step<3;++step){
+        const auto& row=rows[step];
+        const auto outer=Field(row,"outer_width="),client_w=Field(row,"client_width="),client_h=Field(row,"client_height="),cell=Field(row,"crop_width=");
+        const auto window=RectOf(row,"window_rect="),work=RectOf(row,"work_area="),panel=RectOf(row,"panel_rect="),crops=RectOf(row,"crops_area=");
+        Check(outer && client_w && client_h && cell && window && work && panel && crops);
+        if(!(outer && client_w && client_h && cell && window && work && panel && crops))continue;
+        widths.push_back(*outer);
+        Check(Field(row,"ui_controls_fit=")==1 && Field(row,"window_fits_work_area=")==1);
+        Check(window->right-window->left==*outer && Inside(*window,*work));
+        const Rect4 client{0,0,*client_w,*client_h};
+        Check(Inside(*panel,client) && Inside(*crops,client) && !Overlaps(*panel,*crops));
+        Check(*cell>=33 && crops->right-crops->left>=3**cell);
+        const std::vector<std::string> mine(crop_rows.begin()+static_cast<std::ptrdiff_t>(step*3),crop_rows.begin()+static_cast<std::ptrdiff_t>(step*3+3));
+        CheckCropRows(mine,jpeg,seam);
+        // Each crop lies in its cell's place (the cells are a third of the area less the gaps, 8 pixels apart) and inside the area the window reports.
+        for(size_t i=0;i<mine.size();++i){
+            const auto w=Field(mine[i],"width=");
+            Check(w && Field(mine[i],"outer_width=")==*outer && *w<=*cell+1 && 12+static_cast<long long>(i)*(*cell+8)+*w<=crops->right);
+        }
+    }
+    Check(widths.size()==3 && widths[0]==960 && widths[1]==1000 && widths[2]>=960);
+}
+// A registered report in the window with the seam crops smoke, at three widths. The buttons of the manual tools are hidden (only the four
+// views, the seam line and the crops button are shown), and the window leaves the saved files as they were.
+void RegisteredLayout(const fs::path& root,const fs::path& inspector,const fs::path& report,const std::string& label,const std::vector<fs::path>& guarded){
+    std::cout<<"registered layout: "<<label<<'\n';
+    std::vector<fs::path> watched=guarded;watched.push_back(report.parent_path().parent_path());
+    const auto before=TreeDigest(watched);
+    const auto record=LoadSavedStillReview(report);
+    Check(record.fixed_composite_registration.has_value());
+    if(!record.fixed_composite_registration)return;
+    const auto jpeg=ReadJpeg(record.jpeg);
+    const auto run=RunCaptured(inspector,L"--report \""+report.wstring()+L"\" --seam-crops-smoke",240000,root);
+    Check(Has(run.out,"review_loaded=1 ui_window_visible=1") && !Has(run.err,"still review failed"));
+    Check(Field(run.out,"manual_tools_visible=")==0 && Field(run.out,"buttons_visible=")==6 && Field(run.out,"manual_tools_enabled=")==0);
+    Check(Field(run.out,"ui_controls_fit=")==1 && Field(run.out,"layout_failed=")==0 && Field(run.out,"stage_failed=")==0 && !Has(run.out,"button_layout_failure=") && !Has(run.out,"panel_layout_failure="));
+    CheckLayoutSteps(run.out,jpeg,record.fixed_composite_registration->seam_column);
+    Check(run.code==0);
+    Check(TreeDigest(watched)==before);
+}
+void OpenSection(const fs::path& root,const fs::path& inspector,const fs::path& fixture){
+    namespace rf=registered_review_fixture;
+    fs::create_directories(root);
+    {RECT work{};Check(SystemParametersInfoW(SPI_GETWORKAREA,0,&work,0)!=FALSE);std::cout<<"work_area_width="<<work.right-work.left<<" work_area_height="<<work.bottom-work.top<<'\n';}
+    const auto base_profile=rf::ReadText(fixture/"calibrated-draft.json");
+    const rf::World world(17);
+    const auto settings=rf::MakeSettings(root/"settings-upright",rf::ProfileText(base_profile,false),MountOrientation::normal,rf::TallRaster());
+    const auto frames=rf::TexturedFrames(root,"frames-upright",settings,false,world);
+    const auto made=WriteUncalibratedStillReview(rf::RequestFor(frames,"review",settings,4));
+    const std::vector<fs::path> guarded{settings.folder,fixture};
+    RegisteredLayout(root,inspector,made.report,"v9",guarded);
+    RegisteredLayout(root,inspector,AsV8(root,made,"open"),"v8",guarded);
+}
+
 // A real seam-cut review of a small synthetic pair, written and read back.
 void RealReview(const fs::path& root,const fs::path& inspector){
     const auto gradient=[](std::uint32_t seed){
@@ -643,6 +718,11 @@ int main(int argc,char** argv){
         Hr(CoInitializeEx(nullptr,COINIT_MULTITHREADED));
         const auto root=fs::current_path()/("seam-crops-test-"+std::to_string(GetCurrentProcessId())+"-"+std::to_string(GetTickCount64()));
         fs::create_directories(root);
+        if(argc>3 && std::string(argv[3])=="open"){
+            // The section of the window that opens with the crops and of the registered window's layout (ctest still_review_open_contracts).
+            Check(argc==4);
+            OpenSection(root/"open",fs::path(argv[1]),fs::path(argv[2]));
+        }else{
         Rows();Columns();Pixels();
         Png(root);
         RealReview(root/"real",argc>1?fs::path(argv[1]):fs::path());
@@ -651,6 +731,7 @@ int main(int argc,char** argv){
             // The registered reviews are the contract of #418: running without them is a failure, never a pass.
             std::cerr<<"the registered reviews were not run: pass the StillReview executable and the rig profile v2 fixture folder\n";
             Check(false);
+        }
         }
         std::error_code ignored;fs::remove_all(root,ignored);
     }catch(const std::exception& error){std::cerr<<"exception: "<<error.what()<<'\n';++failures;}

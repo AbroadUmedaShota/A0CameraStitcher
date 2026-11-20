@@ -1489,6 +1489,10 @@ if(BUILD_TESTING)
         # (report v8) reviews with the real writer and opens them in the window and in the export (#418).
         add_test(NAME seam_crops_contracts COMMAND a0_seam_crops_tests $<TARGET_FILE:A0CameraStitcher.StillReview> "${CMAKE_SOURCE_DIR}/tests/fixtures/rig-profile-v2")
         set_tests_properties(seam_crops_contracts PROPERTIES TIMEOUT 1500)
+        # The window of a registered report (v8, v9) on a narrow, tall screen, and the window that opens with the seam crops: the same
+        # executable, run with the third argument "open", does only that section.
+        add_test(NAME still_review_open_contracts COMMAND a0_seam_crops_tests $<TARGET_FILE:A0CameraStitcher.StillReview> "${CMAKE_SOURCE_DIR}/tests/fixtures/rig-profile-v2" open)
+        set_tests_properties(still_review_open_contracts PROPERTIES TIMEOUT 900)
         # The command line of StillReview that makes and revises the fixed composite condition v3 (#417 SRV): the argument reader, the report,
         # the progress notice and the real executable on temporary folders; the third argument is the policy file template of docs/examples.
         # Camera and window free.
