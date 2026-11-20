@@ -1169,6 +1169,11 @@ if(BUILD_TESTING)
     target_link_libraries(a0_d810_preview_tests PRIVATE a0_wpd_live_view_codec ole32 PortableDeviceGuids)
     add_test(NAME d810_preview_contracts COMMAND a0_d810_preview_tests)
     set_tests_properties(d810_preview_contracts PROPERTIES TIMEOUT 15)
+    # The body's level values over about one second (#440): circular mean, spread, pose. No device, no clock.
+    add_executable(a0_d810_level_average_tests tests/d810_level_average_tests.cpp)
+    target_link_libraries(a0_d810_level_average_tests PRIVATE a0_wpd_live_view_codec ole32 PortableDeviceGuids)
+    add_test(NAME d810_level_average_contracts COMMAND a0_d810_level_average_tests)
+    set_tests_properties(d810_level_average_contracts PROPERTIES TIMEOUT 15)
     # Read-only camera settings (#416 stage A): table, property description parser, display, comparison,
     # the read-only gate and the read flow against synthetic bodies. No device, no camera, and independent of
     # A0_BUILD_WPD_DUAL_PREVIEW.
