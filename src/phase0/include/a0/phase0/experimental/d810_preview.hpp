@@ -52,9 +52,11 @@ inline std::span<const unsigned char> D810PreviewJpeg(std::span<const unsigned c
 }
 // The body's level angles in the 384-byte prefix (#440). Positions 52, 56 and 60 are the roll,
 // pitch and yaw values of the public digiCamControl NikonD600Base (fixed commit in NOTICE), which
-// reads only their first two bytes. Each is read here as four bytes, big endian, unsigned 16.16
-// fixed point degrees (0 to 360), the form ExifTool and libgphoto2 use for the same body's angles
-// (PTP_PROTOCOL_REFERENCES.md). No public source describes this prefix's form directly.
+// reads only their first two bytes. Each is read here as four bytes. The 1/65536-degree step is
+// shared with ExifTool (unsigned, still image) and libgphoto2 (signed INT32, property 0xD067); the
+// byte order is the order in which digiCamControl reads this prefix; reading the value as unsigned
+// 0 to 360 is this application's own decision (PTP_PROTOCOL_REFERENCES.md). No public source
+// describes this prefix's form directly.
 // Only a whole part of 0 to 359 is an angle. All ones, and anything else, means the body did not
 // measure that angle; it is never shown or logged as a number.
 struct D810LevelAngle {
