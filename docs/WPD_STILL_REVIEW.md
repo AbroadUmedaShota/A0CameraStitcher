@@ -732,6 +732,8 @@ StillReview の窓は、写像が固定の報告（v7、v8、v9。画素の位�
 - `still_review_launch_contracts`（`tests/still_review_launch_tests.cpp`）は、窓の引数の読み（`StillReviewArgsOf`、`SmokeKindOf`）と、窓を起こすコマンドラインの作り（`InspectorCommandLineOf`）を、窓もファイルも使わずに見る。受け付ける 7 つの形、usage の例外になる形、作ったコマンドラインを `CommandLineToArgvW` で読み戻した引数が元のパスと一致する往復（空白・日本語・`&` `^` `%` `(` `)`・260 字を超える長さ・空白を含む実行ファイルの場所）、空・相対・引用符を含む・報告の名前でないパスの拒否
 - `still_review_open_contracts` は、窓を本番の形（`InspectorCommandLineOf` の出力そのまま、試験の旗なし、起動時に窓を隠す指定）で起こし、`window_mode smoke=0 open_seam_crops=1` の行が出て試験の形にならないこと、試験が窓を閉じると終わることを見る。試験の旗を足した形（`--open-seam-crops --seam-crops-smoke`）では、最初に描くのが 3 枚であること（`opened_with_seam_crops=1 first_paint=crops`）、3 枚の全画素・右の欄の文・道具の断りが `--seam-crops-smoke` と同じに通ることを見る。空白と日本語を含むフォルダ、180° の取付、手で直した位置の報告でも見る
 - 窓が起動時に出す行: `review_loaded=1 …` の次の `window_mode smoke=<0|1> open_seam_crops=<0|1>`（窓が引数から読んだ値）。`--open-seam-crops --seam-crops-smoke` では、最初の描画の後、ほかの命令の前に `opened_with_seam_crops=` と `first_paint=`（`crops` か `whole`）を出す
+- v8・v9 の窓の題は「A0 保存JPEGの確認（継ぎ目・原寸）」に、記録の `pair_id` を付けた形にする。プレビューの撮影結果の見出しと同じく「未校正」と言わず、「合格」と言わず、使えない道具（再Merge・位置/回転/倍率）を案内しない。説明の行と対応点の説明の行も、この窓が保存JPEGの確認用であることと、継ぎ目の線・表示の切り替えだけを言う。v7 以前の窓の題・説明は今のまま
+- 手で直した位置が渡された撮影で、その位置を JPEG が使わなかった報告（同じ条件の手の位置で、条件の位置そのものでなく、`confirmedPositionCheck.used` が偽。段は G4）では、題に「この JPEG は手で直した位置を使っていません」を `pair_id` より前に入れる。右の欄は手で直した量の文を出さず、位置の文（「手で直した位置では…、JPEG は条件の位置で作りました。ライブは手で直した位置のままです」）をちょうど 1 行出す。ライブと JPEG が食い違う状態なので、窓の題と欄の両方がそう言う。smoke の出力 `window_title=`・`help_line=` を試験が固定の文と比べる
 
 ### 行の決め方（※仮定）
 

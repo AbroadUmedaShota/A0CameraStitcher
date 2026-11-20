@@ -704,6 +704,23 @@ void CheckLayoutSteps(const std::string& out,const BgrImage& jpeg,std::uint32_t 
     }
     Check(widths.size()==3 && widths[0]==960 && widths[1]==1000 && widths[2]>=960);
 }
+// What the window of a registered report says of itself (its title and its help line, as the window printed them), against sentences written out
+// here. The title names the capture by its pair id, does not call the report uncalibrated, does not pass the JPEG and does not point to a tool
+// that is off. The phrase that says that the JPEG did not use the hand's position is there exactly when the position was not used, and before the
+// pair id. The help line points to no tool that is off.
+void CheckWords(const std::string& out,const SavedStillReview& record,bool hand_position_not_used){
+    const auto titles=LinesAfter(out,"window_title="),helps=LinesAfter(out,"help_line=");
+    Check(titles.size()==1 && helps.size()==1);
+    if(titles.size()!=1 || helps.size()!=1)return;
+    const auto& title=titles[0];const auto& help=helps[0];
+    const std::string phrase="この JPEG は手で直した位置を使っていません";
+    const auto pair_at=title.find(record.pair_id);
+    Check(!record.pair_id.empty() && pair_at!=std::string::npos);
+    for(const auto* word:{"未校正","再Merge","合格","回転","倍率"})Check(!Has(title,word) && !Has(help,word));
+    Check(Has(title,phrase)==hand_position_not_used);
+    if(hand_position_not_used)Check(title.find(phrase)<pair_at);
+    Check(!help.empty());
+}
 // A registered report in the window with the seam crops smoke, at three widths. The buttons of the manual tools are hidden (only the four
 // views, the seam line and the crops button are shown), and the window leaves the saved files as they were.
 void RegisteredLayout(const fs::path& root,const fs::path& inspector,const fs::path& report,const std::string& label,const std::vector<fs::path>& guarded){
@@ -719,6 +736,7 @@ void RegisteredLayout(const fs::path& root,const fs::path& inspector,const fs::p
     Check(Field(run.out,"manual_tools_visible=")==0 && Field(run.out,"buttons_visible=")==6 && Field(run.out,"manual_tools_enabled=")==0);
     Check(Field(run.out,"ui_controls_fit=")==1 && Field(run.out,"layout_failed=")==0 && Field(run.out,"stage_failed=")==0 && !Has(run.out,"button_layout_failure=") && !Has(run.out,"panel_layout_failure="));
     CheckLayoutSteps(run.out,jpeg,record.fixed_composite_registration->seam_column);
+    CheckWords(run.out,record,false);
     Check(run.code==0);
     Check(TreeDigest(watched)==before);
 }
@@ -748,6 +766,7 @@ void UnusedHandPositionWindow(const fs::path& root,const fs::path& inspector,con
         Check(Field(run.out,"confirmed_position_text_expected=")==1 && Field(run.out,"confirmed_position_text_shown=")==1);
         CheckPicture(run.out,jpeg);
         CheckPanel(run.out,record,Position::unused);
+        CheckWords(run.out,record,true);
         Check(run.code==0);
     }
     Check(TreeDigest(watched)==before);
@@ -792,6 +811,7 @@ void OpenedOnCrops(const fs::path& root,const fs::path& inspector,const fs::path
     CheckPicture(run.out,jpeg);
     CheckCrops(run.out,jpeg,seam);
     CheckPanel(run.out,record,position);
+    CheckWords(run.out,record,false);
     Check(run.code==0);
     Check(Entries(report.parent_path().parent_path())==folders && TreeDigest(watched)==before);
     std::cout<<"child_peak_working_set_bytes="<<run.peak_working_set<<'\n';
@@ -896,6 +916,10 @@ void RealReview(const fs::path& root,const fs::path& inspector){
         const auto run=RunCaptured(inspector,L"--report \""+made.report.wstring()+L"\" --seam-crops-smoke",240000,root);
         Check(run.code==0);
         Check(Has(run.out,"review_loaded=1 ui_window_visible=1") && Field(run.out,"fixed_mapping=")==0 && Field(run.out,"original_decodes=")==2);
+        // The window of a report whose position is placed by hand keeps the title and the help line it always had.
+        {const auto titles=LinesAfter(run.out,"window_title="),helps=LinesAfter(run.out,"help_line=");
+            Check(titles.size()==1 && titles[0]=="A0 保存画像の比較・位置/回転/倍率・再Merge（未校正）");
+            Check(helps.size()==1 && helps[0]=="未校正・操作検証用 / 回転・倍率で周辺を切り取ります。差分は重なり部分のみ。比較不可の範囲は格子表示。");}
     }
 }
 }

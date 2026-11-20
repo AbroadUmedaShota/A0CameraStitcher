@@ -71,6 +71,14 @@ std::string HandSumSentence(const review::SavedFixedCompositeRegistration& recor
     if(position.source!=review::ConfirmedPositionSource::manual || position.condition_sha256!=record.condition_sha256 || !position.manual_entered)return {};
     return a0::phase0::experimental::LiveHandSumText(position.manual_entered);
 }
+// v9: a position was set by hand for this condition and the JPEG was made at the condition's own position all the same (the cheap check
+// refused the hand's position: level G4). The live view kept the hand's position, the JPEG does not have it.
+bool HandPositionNotUsed(const review::SavedFixedCompositeRegistration& record){
+    const auto& capture=record.registration;
+    if(!capture.confirmed_position || !capture.confirmed_check || capture.confirmed_check->used)return false;
+    const auto& position=*capture.confirmed_position;
+    return position.source==review::ConfirmedPositionSource::manual && position.condition_sha256==record.condition_sha256 && !review::IsConditionPosition(position,record.base_pose);
+}
 // UTF-8 of a panel text, with the control's CRLF breaks as LF.
 std::string PanelUtf8(const std::wstring& text){
     std::wstring lf;for(size_t i=0;i<text.size();++i){if(text[i]==L'\r' && i+1<text.size() && text[i+1]==L'\n')continue;lf+=text[i];}
@@ -169,6 +177,7 @@ struct Inspector {
     // open_seam_crops: the window was started to open on the crops (the first view only). opened_with_seam_crops: it did (a report without a seam
     // column cannot). first_paint: the view that was drawn first ("crops" or "whole").
     bool open_seam_crops{},opened_with_seam_crops{};std::string first_paint;
+    std::wstring title; // the window's caption (WindowTitle)
     bool seam_crops{},crops_smoke{};std::optional<review::SeamCrops> crops;std::string crops_for;unsigned crops_cell_w{},crops_cell_h{};
     unsigned crop_stage{},crop_paints{},crop_pixel_failures{},crop_seam_pixels{};
     // #418 review: commands that act on the whole-image view return to it first; counted by the smoke.
@@ -206,6 +215,13 @@ struct Inspector {
         displayed_x=current.record.translation_x;displayed_y=current.record.translation_y;
         blend=current.record.blend?review::BlendMethod::seam_cut:review::BlendMethod::linear_feather;
         if(registration){summary_top=56;help_top=80;point_help_top=104;image_top=136;}
+        title=WindowTitle();
+    }
+    // A registered report's window says what it is (a saved JPEG that is looked at) and, when the JPEG did not use the hand's position, that
+    // it did not; every other window keeps its title.
+    std::wstring WindowTitle() const {
+        if(!registration)return L"A0 保存画像の比較・位置/回転/倍率・再Merge（未校正）";
+        return a0::phase0::experimental::RegisteredWindowTitle(current.record.pair_id,HandPositionNotUsed(*current.record.fixed_composite_registration));
     }
     void BlendLabels(){
         SetWindowTextW(buttons[30],show_seam?L"継ぎ目を隠す":L"継ぎ目を表示");
@@ -913,8 +929,12 @@ struct Inspector {
         else summary+=L"  取付: 通常";
         return summary;
     }
-    static std::wstring HelpText(){return L"未校正・操作検証用 / 回転・倍率で周辺を切り取ります。差分は重なり部分のみ。比較不可の範囲は格子表示。";}
+    std::wstring HelpText() const {
+        if(registration)return a0::phase0::experimental::kRegisteredHelpLine;
+        return L"未校正・操作検証用 / 回転・倍率で周辺を切り取ります。差分は重なり部分のみ。比較不可の範囲は格子表示。";
+    }
     std::wstring PointHelpText(int stage) const {
+        if(registration)return a0::phase0::experimental::kRegisteredSecondHelpLine;
         return stage==1?std::wstring(RoleName(next_point_role))+L"点: Aの目印を左クリック。移動は右ドラッグ。":stage==2?std::wstring(RoleName(next_point_role))+L"点: Bで同じ目印を左クリック。移動は右ドラッグ。":L"F=調整点、V=検証点（候補計算から除外）。2組以上の調整点に加え、離れた場所に検証点を指定してください。";
     }
     void Paint(HWND window,HDC target){
@@ -1256,6 +1276,7 @@ int wmain(int argc,wchar_t** argv){
             made_x=work.left;made_y=work.top;made_width=std::min<int>(made_width,work.right-work.left);made_height=std::min<int>(made_height,work.bottom-work.top);
         }
         auto window=CreateWindowExW(0,wc.lpszClassName,L"A0 保存画像の比較・位置/回転/倍率・再Merge（未校正）",WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,made_x,made_y,made_width,made_height,nullptr,nullptr,instance,app.get());
+        if(window)SetWindowTextW(window,app->title.c_str());
         if(!window)throw std::runtime_error("create inspector failed");
         for(int i=0;i<static_cast<int>(kButtonLabels.size());++i){
             app->buttons[static_cast<size_t>(i)]=CreateWindowExW(0,L"BUTTON",kButtonLabels[static_cast<size_t>(i)],WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_PUSHBUTTON,0,0,0,0,window,reinterpret_cast<HMENU>(static_cast<INT_PTR>(kFirstButtonId+i)),instance,nullptr);
@@ -1279,6 +1300,7 @@ int wmain(int argc,wchar_t** argv){
         std::cout<<"point_pairs="<<app->points.size()<<" point_picks="<<app->point_picks<<" point_proposals="<<app->point_proposals<<" point_applications="<<app->point_applications<<" point_undos="<<app->point_undos<<" outside_point_rejections="<<app->point_rejections<<" verified_marker_pixels="<<app->marker_pixels<<" point_role_changes="<<app->point_role_changes<<" unverified_displays="<<app->unverified_displays<<'\n';
         std::cout<<"overlay_paints="<<app->mode_paints[1]<<" difference_paints="<<app->mode_paints[2]<<" a_paints="<<app->mode_paints[3]<<" b_paints="<<app->mode_paints[4]<<" conditions_loaded="<<app->conditions_loaded<<" invalid_input_rejections="<<app->expected_rejections<<'\n';
         std::cout<<"ui_controls_fit="<<app->layout_verified<<" seam_line_paints="<<app->seam_pixels<<'\n';
+        std::cout<<"window_title="<<PanelUtf8(app->title)<<'\n'<<"help_line="<<PanelUtf8(app->HelpText())<<'\n';
         // The seam crops' own stages and the window layout are reported apart (a narrow screen fails the layout, not the report).
         std::cout<<"fixed_mapping="<<app->fixed_mapping<<" original_decodes="<<app->original_decodes<<" crops_stages_passed="<<app->CropsStagesPassed()<<" crop_stage="<<app->crop_stage<<" crop_paints="<<app->crop_paints
             <<" crop_pixel_failures="<<app->crop_pixel_failures<<" crop_seam_pixels="<<app->crop_seam_pixels<<" crop_returns="<<app->crop_returns<<" crop_guarded="<<app->crop_guarded
