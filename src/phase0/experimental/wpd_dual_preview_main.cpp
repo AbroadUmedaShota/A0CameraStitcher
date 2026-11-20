@@ -1,5 +1,6 @@
 // Development-only WPD A/B preview, private still capture and uncalibrated C.
 #include "a0/phase0/experimental/d810_preview.hpp"
+#include "a0/phase0/experimental/d810_level_average.hpp"
 #include "a0/phase0/experimental/wpd_live_view_transfer.hpp"
 #include "a0/phase0/experimental/preview_back_buffer.hpp"
 #include "a0/phase0/experimental/preview_focus.hpp"
@@ -492,6 +493,7 @@ struct Camera final:WpdLiveViewCommandChannel {
     std::string alias;std::wstring id;std::mutex mutex;ComPtr<IPortableDevice> device;
     Pixels pixels;std::uint64_t frames{},painted{},changed{},last_hash{},paint_sequence{};
     std::optional<D810LevelSample> level;
+    D810LevelHistory level_history; // about the last two seconds of `level`, for the one-second mean (#440)
     std::uint64_t level_frames{},level_missing{},level_painted{},level_paint_sequence{};
     PreviewFocusMailbox focus_mailbox;
     std::wstring focus_status{L"AF / 微調整: 準備中"};
@@ -775,7 +777,8 @@ struct Camera final:WpdLiveViewCommandChannel {
                         focus_status=(focus_mode==3 || focus_mode==4)?L"本体・レンズのAF/MスイッチをAF側にしてください":
                             focus_mode==2?L"AF可 / 微調整にはAF-S設定が必要です":L"AF / 微調整: 操作できます";
                     }last=now;++frames;if(frames>1 && hash!=last_hash)++changed;last_hash=hash;pixels=std::move(next);
-                        level=next_level;if(level && D810LevelPoseOf(*level)!=D810LevelPose::none)++level_frames;else ++level_missing;}
+                        level=next_level;if(level)level_history.Add(now,*level);else level_history.Clear();
+                        if(level && D810LevelPoseOf(*level)!=D810LevelPose::none)++level_frames;else ++level_missing;}
                     std::this_thread::sleep_for(std::chrono::milliseconds(20));
                 }
                 }
