@@ -494,6 +494,7 @@ struct Camera final:WpdLiveViewCommandChannel {
     Pixels pixels;std::uint64_t frames{},painted{},changed{},last_hash{},paint_sequence{};
     std::optional<D810LevelSample> level;
     D810LevelHistory level_history; // about the last two seconds of `level`, for the one-second mean (#440)
+    LevelHeld<D810LevelPresentation> level_held; // the level text as shown, renewed once per second; guarded by `mutex` (#440)
     std::uint64_t level_frames{},level_missing{},level_painted{},level_paint_sequence{};
     PreviewFocusMailbox focus_mailbox;
     std::wstring focus_status{L"AF / 微調整: 準備中"};
