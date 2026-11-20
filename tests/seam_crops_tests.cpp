@@ -380,7 +380,11 @@ void CheckCrops(const std::string& out,const BgrImage& jpeg,std::uint32_t seam){
 // The sentences in the panel, in the panel's order, against the ones made here from the record: the status lines, then (a position set by
 // hand and used) the amounts of the hand, a blank line, then the warnings. The position's sentence and the hand's sentence are there only for
 // a position that was given, and are not there otherwise.
-void CheckPanel(const std::string& out,const SavedStillReview& record,bool by_hand){
+// What the panel says of a position that was given: none (no position), used (the JPEG was made with the hand's position) or unused (the JPEG
+// was made at the condition's own position, the hand's position was not used: the sentence that says so, and no sentence of the hand amounts).
+enum class Position {none,used,unused};
+void CheckPanel(const std::string& out,const SavedStillReview& record,Position position_case){
+    const bool by_hand=position_case==Position::used;
     const auto& registration=*record.fixed_composite_registration;
     StillReviewResult shown;shown.fixed_composite_registration=registration;
     const auto expected=px::DescribeRegistrationReview(shown);
@@ -402,6 +406,15 @@ void CheckPanel(const std::string& out,const SavedStillReview& record,bool by_ha
             Check(hands==1 && at<lines.size() && lines[at]==hand);
         }
         ++at;
+    }else if(position_case==Position::unused){
+        // The sentences are written out here and not made from the record: the hand's amounts are not said, the sentence of a position that the
+        // JPEG used is not said, and the one sentence that says that the JPEG was made at the condition's position is said exactly once.
+        size_t used_sentences=0,not_used_sentences=0;
+        for(const auto& line:lines){
+            if(line.rfind("手で直した位置で JPEG を作りました",0)==0)++used_sentences;
+            if(line.rfind("手で直した位置では",0)==0 && Has(line,"JPEG は条件の位置で作りました") && Has(line,"ライブは手で直した位置のままです"))++not_used_sentences;
+        }
+        Check(hands==0 && used_sentences==0 && not_used_sentences==1 && positions==1);
     }else Check(hands==0 && positions==0);
     Check(at<lines.size() && lines[at].empty());
     ++at;
@@ -493,7 +506,7 @@ void OneRegistered(const fs::path& root,const fs::path& inspector,const fs::path
     // three crops with every pixel read back from the drawing surface, and the sentences of the panel.
     CheckPicture(crops.out,jpeg);
     CheckCrops(crops.out,jpeg,seam);
-    CheckPanel(crops.out,record,expect.by_hand);
+    CheckPanel(crops.out,record,expect.by_hand?Position::used:Position::none);
     Check(Entries(review_folder.parent_path())==before);                                                                             // the refusals wrote nothing
     // The window's whole verdict, as before: the layout check stays. Only a screen too narrow for the buttons may fail it.
     if(Has(crops.out,"button_layout_failure="))std::cout<<"note: the screen is too narrow for the window's buttons; its layout check fails and the run exits 1 (it did the same for every report)\n";
@@ -503,7 +516,7 @@ void OneRegistered(const fs::path& root,const fs::path& inspector,const fs::path
     Check(Has(plain.out,"review_loaded=1 ui_window_visible=1") && !Has(plain.err,"invalid review similarity"));
     Check(plain.code==0);
     CheckPicture(plain.out,jpeg);
-    CheckPanel(plain.out,record,expect.by_hand);
+    CheckPanel(plain.out,record,expect.by_hand?Position::used:Position::none);
     Check(Entries(review_folder.parent_path())==before);
     // After the exports and both window runs the report, the JPEG, the originals, the settings and the profile are the same bytes.
     Check(TreeDigest(watched)==digest_before);
@@ -634,6 +647,36 @@ void RegisteredLayout(const fs::path& root,const fs::path& inspector,const fs::p
     Check(run.code==0);
     Check(TreeDigest(watched)==before);
 }
+// A position set by hand that the JPEG did not use (the cheap check refuses it, so the composite is made at the condition's own position, level
+// G4). The live view keeps the hand's position and the JPEG does not have it: the window says so, and does not say the hand's amounts as if the
+// JPEG had them. The report is checked first for what makes it that case; when it is not, the run fails and the window is not judged.
+void UnusedHandPositionWindow(const fs::path& root,const fs::path& inspector,const fs::path& report,const std::vector<fs::path>& guarded){
+    std::cout<<"registered review: a position set by hand that the JPEG did not use\n";
+    std::vector<fs::path> watched=guarded;watched.push_back(report.parent_path().parent_path());
+    const auto before=TreeDigest(watched);
+    const auto record=LoadSavedStillReview(report);
+    Check(record.fixed_composite_registration.has_value());
+    if(!record.fixed_composite_registration)return;
+    const auto& registration=*record.fixed_composite_registration;
+    const auto& capture=registration.registration;
+    const bool case_holds=capture.confirmed_position && capture.confirmed_check &&
+        capture.confirmed_position->condition_sha256==registration.condition_sha256 && capture.confirmed_position->source==ConfirmedPositionSource::manual &&
+        capture.confirmed_position->manual_entered && !IsConditionPosition(*capture.confirmed_position,registration.base_pose) &&
+        !capture.confirmed_check->used && capture.level.level==GeometryLevel::g4;
+    Check(case_holds);
+    if(!case_holds)return;
+    const auto jpeg=ReadJpeg(record.jpeg);
+    for(const auto* mode:{L"--seam-crops-smoke",L"--smoke"}){
+        const auto run=RunCaptured(inspector,L"--report \""+report.wstring()+L"\" "+mode,240000,root);
+        Check(Has(run.out,"review_loaded=1 ui_window_visible=1") && !Has(run.err,"still review failed"));
+        Check(Field(run.out,"manual_tools_enabled=")==0 && Field(run.out,"hand_sum_expected=")==0 && Field(run.out,"hand_sum_shown=")==0);
+        Check(Field(run.out,"confirmed_position_text_expected=")==1 && Field(run.out,"confirmed_position_text_shown=")==1);
+        CheckPicture(run.out,jpeg);
+        CheckPanel(run.out,record,Position::unused);
+        Check(run.code==0);
+    }
+    Check(TreeDigest(watched)==before);
+}
 void OpenSection(const fs::path& root,const fs::path& inspector,const fs::path& fixture){
     namespace rf=registered_review_fixture;
     fs::create_directories(root);
@@ -646,6 +689,11 @@ void OpenSection(const fs::path& root,const fs::path& inspector,const fs::path& 
     const std::vector<fs::path> guarded{settings.folder,fixture};
     RegisteredLayout(root,inspector,made.report,"v9",guarded);
     RegisteredLayout(root,inspector,AsV8(root,made,"open"),"v8",guarded);
+    // A hand position that the JPEG did not use.
+    auto unused_request=rf::RequestFor(frames,"review-unused",settings,4);
+    unused_request.fixed_composite_registration->confirmed_position=rf::UnusedHandPosition(settings);
+    const auto unused=WriteUncalibratedStillReview(unused_request);
+    UnusedHandPositionWindow(root,inspector,unused.report,guarded);
 }
 
 // A real seam-cut review of a small synthetic pair, written and read back.
