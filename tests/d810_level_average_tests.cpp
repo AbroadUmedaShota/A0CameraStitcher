@@ -54,6 +54,11 @@ int main(){
      s.spread_degrees=kLevelWaveringSpreadDegrees;check(LevelSteadinessOf(s)==LevelSteadiness::wavering);
      s.spread_degrees=std::nextafter(kLevelWaveringSpreadDegrees,100.);check(LevelSteadinessOf(s)==LevelSteadiness::unsettled);
      s.mean_degrees.reset();s.spread_degrees=0.;check(LevelSteadinessOf(s)==LevelSteadiness::unsettled);}
+    // A number is given only for a direction that does not scatter too much: not with a mean that scatters over the limit, not without a mean.
+    {auto s=summary_of({100.-5.,100.+5.});check(LevelDirectionToShow(*s) && close_to(*LevelDirectionToShow(*s),100.,1e-9));
+     s=summary_of({100.-20.,100.+20.});check(LevelDirectionToShow(*s) && close_to(*LevelDirectionToShow(*s),100.,1e-9));
+     s=summary_of({10.,100.,10.,100.});check(s && s->mean_degrees && close_to(*s->mean_degrees,55.,1e-9) && !LevelDirectionToShow(*s));
+     s=summary_of({0.,180.});check(s && !LevelDirectionToShow(*s));}
     check(std::string(LevelSteadinessName(LevelSteadiness::steady))=="steady" && std::string(LevelSteadinessName(LevelSteadiness::wavering))=="wavering" &&
         std::string(LevelSteadinessName(LevelSteadiness::unsettled))=="unsettled");
     // Old values are dropped: exactly one second old and older are out, 999 ms is in, a value after now is out.
@@ -87,6 +92,20 @@ int main(){
      // Values after now are not used.
      auto future=records_of(down);future.push_back({t0+10ms,Sample(Word(200.),0)});
      auto rf=D810LevelReadingOf(future,t0);check(rf.pose==D810LevelPose::downward && rf.ready && rf.roll->count==20);}
+    {// Lens down, the direction swinging far (10 and 100 degrees alternating): a mean exists, the scatter is over the limit.
+     std::vector<D810LevelSample> down;for(int i=0;i<20;++i)down.push_back(Sample(Word(i%2?100.:10.),kUnmeasured));
+     auto r=D810LevelReadingOf(records_of(down),t0);
+     check(r.pose==D810LevelPose::downward && r.ready && r.roll && r.roll->mean_degrees && close_to(*r.roll->mean_degrees,55.,1e-6));
+     check(r.roll && r.roll->spread_degrees>kLevelWaveringSpreadDegrees && LevelSteadinessOf(*r.roll)==LevelSteadiness::unsettled);}
+    {// Roll measured in some frames but fewer than the least needed: collecting, not "unmeasured". Near horizontal the pitch is ready.
+     std::vector<D810LevelSample> some;for(int i=0;i<20;++i)some.push_back(i<9?Sample(Word(2.),Word(1.)):Sample(kUnmeasured,Word(1.)));
+     auto r=D810LevelReadingOf(records_of(some),t0);check(r.pose==D810LevelPose::near_horizontal && r.ready && r.pitch && !r.roll && r.roll_collecting);
+     some[9]=Sample(Word(2.),Word(1.));r=D810LevelReadingOf(records_of(some),t0);check(r.roll && r.roll->count==10 && !r.roll_collecting);
+     std::vector<D810LevelSample> none;for(int i=0;i<20;++i)none.push_back(Sample(kUnmeasured,Word(1.)));
+     r=D810LevelReadingOf(records_of(none),t0);check(r.ready && !r.roll && !r.roll_collecting);
+     // A roll value older than the window does not count as collecting.
+     std::vector<D810LevelSample> old_roll(25,Sample(kUnmeasured,Word(1.)));old_roll[0]=Sample(Word(2.),Word(1.));
+     r=D810LevelReadingOf(records_of(old_roll,100ms),t0);check(r.ready && !r.roll && !r.roll_collecting);}
     {// Lens down across 0 and 360.
      std::vector<D810LevelSample> down;for(int i=0;i<12;++i)down.push_back(Sample(Word(i%2?359.75:0.25),kUnmeasured));
      auto r=D810LevelReadingOf(records_of(down),t0);check(r.ready && r.roll && Gap(*r.roll->mean_degrees,0.)<1e-6);}
@@ -125,5 +144,36 @@ int main(){
      D810LevelHistory dense;for(int i=0;i<1000;++i)dense.Add(t0+i*1ms,Sample(Word(1.),kUnmeasured));
      check(dense.Records().size()==D810LevelHistory::kMaximum && dense.Records().back().at==t0+999ms);
      dense.Clear();check(dense.Records().empty());}
+    // The working numbers of the scatter words and of the renewal.
+    check(kLevelSteadySpreadDegrees==15. && kLevelWaveringSpreadDegrees==26. && kLevelRefresh==1s);
+    // The shown text is renewed at most once per second while it shows the same kind of value.
+    {LevelHeld<int> held;
+     check(LevelHoldStep(held,LevelHoldKind::downward,45,t0)==45);          // the first value is shown at once
+     check(LevelHoldStep(held,LevelHoldKind::downward,47,t0+1ms)==45);      // a small change inside the second is not shown
+     check(LevelHoldStep(held,LevelHoldKind::downward,52,t0+999ms)==45);
+     check(LevelHoldStep(held,LevelHoldKind::downward,52,t0+1000ms)==52);   // the second is up: renewed
+     check(LevelHoldStep(held,LevelHoldKind::downward,53,t0+1999ms)==52);   // the second runs from the renewal
+     check(LevelHoldStep(held,LevelHoldKind::downward,53,t0+2000ms)==53);
+     // Another kind of value (the pose changed) is shown at once, and then held on its own.
+     check(LevelHoldStep(held,LevelHoldKind::horizontal,7,t0+2100ms)==7);
+     check(LevelHoldStep(held,LevelHoldKind::horizontal,8,t0+2200ms)==7);
+     check(LevelHoldStep(held,LevelHoldKind::downward,60,t0+2300ms)==60);
+     // Text that shows no value is never kept, and what follows it is shown at once.
+     check(LevelHoldStep(held,LevelHoldKind::none,-1,t0+2400ms)==-1);
+     check(LevelHoldStep(held,LevelHoldKind::none,-2,t0+2401ms)==-2);
+     check(LevelHoldStep(held,LevelHoldKind::downward,61,t0+2402ms)==61);
+     check(LevelHoldStep(held,LevelHoldKind::none,-3,t0+2403ms)==-3);
+     check(LevelHoldStep(held,LevelHoldKind::downward,62,t0+2404ms)==62);
+     // A clock that goes back renews rather than holding for an unknown time.
+     check(LevelHoldStep(held,LevelHoldKind::downward,63,t0+2000ms)==63);
+     // The interval can be given.
+     LevelHeld<int> quick;LevelHoldStep(quick,LevelHoldKind::downward,1,t0,100ms);
+     check(LevelHoldStep(quick,LevelHoldKind::downward,2,t0+99ms,100ms)==1 && LevelHoldStep(quick,LevelHoldKind::downward,2,t0+100ms,100ms)==2);}
+    {// A text held as a whole: the label, the note and the line stay together.
+     LevelHeld<D810LevelPresentation> held;D810LevelPresentation a,b;a.label=L"a";a.note=L"x";a.line_degrees=1.;b.label=L"b";b.note=L"y";b.line_degrees=2.;
+     a.kind=b.kind=LevelHoldKind::horizontal;
+     check(LevelHoldStep(held,a.kind,a,t0).label==L"a");
+     const auto& kept=LevelHoldStep(held,b.kind,b,t0+500ms);check(kept.label==L"a" && kept.note==L"x" && kept.line_degrees && *kept.line_degrees==1.);
+     check(LevelHoldStep(held,b.kind,b,t0+1000ms).label==L"b");}
     std::cout<<checks<<" checks, "<<failures<<" failures\n";return failures?1:0;
 }

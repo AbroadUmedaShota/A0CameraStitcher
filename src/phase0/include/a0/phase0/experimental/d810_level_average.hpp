@@ -26,9 +26,12 @@ using LevelClock=std::chrono::steady_clock;
 inline constexpr auto kLevelWindow=std::chrono::seconds(1);
 inline constexpr std::size_t kLevelMinimumValues=10;
 inline constexpr auto kLevelNewestAge=std::chrono::milliseconds(500);
-// The words for how settled the direction is, by its circular spread in degrees.
-inline constexpr double kLevelSteadySpreadDegrees=10.;
+// The words for how settled the direction is, by its circular spread in degrees. Working numbers,
+// not accuracy limits.
+inline constexpr double kLevelSteadySpreadDegrees=15.;
 inline constexpr double kLevelWaveringSpreadDegrees=26.;
+// How often the shown text may change while it keeps showing the same kind of value.
+inline constexpr auto kLevelRefresh=std::chrono::seconds(1);
 
 struct LevelObservation {LevelClock::time_point at{};double degrees{};};
 struct CircularSummary {
@@ -68,6 +71,12 @@ inline LevelSteadiness LevelSteadinessOf(const CircularSummary& summary){
     if(summary.spread_degrees<=kLevelWaveringSpreadDegrees)return LevelSteadiness::wavering;
     return LevelSteadiness::unsettled;
 }
+// The direction a screen may give as a number: the mean, only when the values do not scatter too much.
+// With a mean but a large scatter (or no mean at all) there is none, and no number is shown.
+inline std::optional<double> LevelDirectionToShow(const CircularSummary& summary){
+    if(LevelSteadinessOf(summary)==LevelSteadiness::unsettled)return std::nullopt;
+    return summary.mean_degrees;
+}
 inline const char* LevelSteadinessName(LevelSteadiness steadiness){
     return steadiness==LevelSteadiness::steady?"steady":steadiness==LevelSteadiness::wavering?"wavering":"unsettled";
 }
@@ -98,6 +107,7 @@ struct D810LevelReading {
     D810LevelPose pose{D810LevelPose::none};
     bool ready{};
     std::optional<CircularSummary> roll,pitch; // measured values only; each with at least kLevelMinimumValues
+    bool roll_collecting{};                    // some roll values are measured in the window, but fewer than kLevelMinimumValues
 };
 inline D810LevelReading D810LevelReadingOf(std::span<const D810LevelRecord> records,LevelClock::time_point now){
     D810LevelReading reading;
@@ -118,9 +128,31 @@ inline D810LevelReading D810LevelReadingOf(std::span<const D810LevelRecord> reco
         return summary;
     };
     reading.roll=enough(roll);reading.pitch=enough(pitch);
+    if(!reading.roll){const auto some=CircularSummaryOf(roll,now);reading.roll_collecting=some && some->count>0;}
     // Near horizontal is decided by the pitch, the lens pointing down by the roll.
     reading.ready=reading.pose==D810LevelPose::near_horizontal?reading.pitch.has_value():reading.roll.has_value();
     return reading;
+}
+// The text of the level area of one camera and what kind of value it shows. `reading_shown` is true
+// when a ready reading was shown: its numbers, or (lens down) the words that the direction scatters
+// too much to give one. `line_degrees` is the dial's line in signed degrees (empty: no dial).
+enum class LevelHoldKind {none,horizontal,downward};
+struct D810LevelPresentation {
+    std::wstring label,note;
+    std::optional<double> line_degrees;
+    bool reading_shown{};
+    LevelHoldKind kind{LevelHoldKind::none};
+};
+// The text is renewed at most once per interval while it keeps showing the same kind of value, so the
+// last digit does not flicker from frame to frame. A text that shows no value (gathering, no value,
+// stopped, stale, no data) is never kept, and neither is one of another kind (the pose changed): those
+// switch at once. Takes the time it is given and never reads a clock.
+template<class T> struct LevelHeld {LevelHoldKind kind{LevelHoldKind::none};LevelClock::time_point at{};T value{};};
+template<class T> const T& LevelHoldStep(LevelHeld<T>& held,LevelHoldKind kind,const T& fresh,LevelClock::time_point now,
+    LevelClock::duration interval=kLevelRefresh){
+    const bool keep=kind!=LevelHoldKind::none && held.kind==kind && now>=held.at && now-held.at<interval;
+    if(!keep){held.kind=kind;held.at=now;held.value=fresh;}
+    return held.value;
 }
 // The one-second fields for the periodic log. A mean that is not there is written "none".
 inline std::string D810LevelReadingLogFields(const D810LevelReading& reading){
