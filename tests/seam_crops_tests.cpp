@@ -12,9 +12,11 @@
 #include "a0/phase0/experimental/seam_crops_export.hpp"
 #include "a0/phase0/experimental/live_registration_display.hpp"
 #include "a0/phase0/experimental/pair_review_registration.hpp"
+#include "a0/phase0/experimental/still_review_launch.hpp"
 #include "a0/phase0/phase0.hpp"
 #include "registered_review_fixture.hpp"
 #include <Windows.h>
+#include <psapi.h>
 #include <wincodec.h>
 #include <wrl/client.h>
 #include <algorithm>
@@ -268,7 +270,7 @@ DWORD RunInspector(const fs::path& executable,const std::wstring& arguments,DWOR
     CloseHandle(process.hThread);CloseHandle(process.hProcess);return code;
 }
 
-struct Captured {DWORD code{};std::string out,err;};
+struct Captured {DWORD code{};std::string out,err;SIZE_T peak_working_set{};};
 // The inspector run with its standard output and error kept (files in `scratch`), so that a run can be judged by what it printed.
 Captured RunCaptured(const fs::path& executable,const std::wstring& arguments,DWORD timeout_ms,const fs::path& scratch){
     static unsigned serial=0;++serial;
@@ -286,6 +288,32 @@ Captured RunCaptured(const fs::path& executable,const std::wstring& arguments,DW
     if(!CreateProcessW(nullptr,command.data(),nullptr,nullptr,TRUE,0,nullptr,nullptr,&startup,&process)){CloseHandle(out.first);CloseHandle(err.first);throw std::runtime_error("cannot start the inspector");}
     const auto waited=WaitForSingleObject(process.hProcess,timeout_ms);Captured result;result.code=1;
     if(waited==WAIT_OBJECT_0)GetExitCodeProcess(process.hProcess,&result.code);else{TerminateProcess(process.hProcess,2);result.code=2;}
+    CloseHandle(process.hThread);CloseHandle(process.hProcess);CloseHandle(out.first);CloseHandle(err.first);
+    const auto text=[](const fs::path& file){const auto bytes=ReadBytes(file);return std::string(bytes.begin(),bytes.end());};
+    result.out=text(out.second);result.err=text(err.second);return result;
+}
+// The inspector started from a command line as it is, the way the preview starts it: the application named, no shell. `hidden`: the window is
+// asked to be hidden at start (STARTF_USESHOWWINDOW with SW_HIDE), as the preview asks; the inspector shows its window itself.
+// The standard output and error are kept as in RunCaptured, and the peak of the process's working set.
+Captured RunCommandLine(const fs::path& application,const std::wstring& command_line,bool hidden,DWORD timeout_ms,const fs::path& scratch){
+    static unsigned serial=500;++serial;
+    SECURITY_ATTRIBUTES inherit{sizeof(inherit),nullptr,TRUE};
+    const auto open=[&](const wchar_t* name){
+        const auto path=scratch/(std::wstring(name)+std::to_wstring(serial)+L".txt");
+        const HANDLE h=CreateFileW(path.c_str(),GENERIC_WRITE,FILE_SHARE_READ,&inherit,CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);
+        if(h==INVALID_HANDLE_VALUE)throw std::runtime_error("cannot make the output file");
+        return std::pair<HANDLE,fs::path>{h,path};
+    };
+    const auto out=open(L"command-out-"),err=open(L"command-err-");
+    std::wstring command=command_line;
+    STARTUPINFOW startup{};startup.cb=sizeof(startup);startup.dwFlags=STARTF_USESTDHANDLES|(hidden?STARTF_USESHOWWINDOW:0);startup.wShowWindow=SW_HIDE;
+    startup.hStdOutput=out.first;startup.hStdError=err.first;startup.hStdInput=GetStdHandle(STD_INPUT_HANDLE);
+    PROCESS_INFORMATION process{};
+    if(!CreateProcessW(application.c_str(),command.data(),nullptr,nullptr,TRUE,0,nullptr,nullptr,&startup,&process)){CloseHandle(out.first);CloseHandle(err.first);throw std::runtime_error("cannot start the inspector");}
+    const auto waited=WaitForSingleObject(process.hProcess,timeout_ms);Captured result;result.code=1;
+    if(waited==WAIT_OBJECT_0)GetExitCodeProcess(process.hProcess,&result.code);else{TerminateProcess(process.hProcess,2);result.code=2;}
+    PROCESS_MEMORY_COUNTERS counters{};counters.cb=sizeof(counters);
+    if(GetProcessMemoryInfo(process.hProcess,&counters,sizeof(counters)))result.peak_working_set=counters.PeakWorkingSetSize;
     CloseHandle(process.hThread);CloseHandle(process.hProcess);CloseHandle(out.first);CloseHandle(err.first);
     const auto text=[](const fs::path& file){const auto bytes=ReadBytes(file);return std::string(bytes.begin(),bytes.end());};
     result.out=text(out.second);result.err=text(err.second);return result;
@@ -588,6 +616,53 @@ void Registered(const fs::path& root,const fs::path& inspector,const fs::path& f
 }
 
 // ---- The window of a registered report and the window that opens with the crops (the section the third argument "open" runs) ----
+// A window as a person's start gives it: no test flag. It stays open until this test closes it: the output is read until the window says what
+// it is, the window of the process (class A0SavedStillReview) is found and sent WM_CLOSE, and the process must end by itself soon after.
+struct ClosedWindow {bool started{},said_mode{},window_found{},ended{};DWORD code{};std::string out,err;};
+ClosedWindow RunAndClose(const fs::path& application,const std::wstring& command_line,const fs::path& scratch){
+    static unsigned serial=800;++serial;
+    ClosedWindow result;
+    SECURITY_ATTRIBUTES inherit{sizeof(inherit),nullptr,TRUE};
+    const auto open=[&](const wchar_t* name){
+        const auto path=scratch/(std::wstring(name)+std::to_wstring(serial)+L".txt");
+        const HANDLE h=CreateFileW(path.c_str(),GENERIC_WRITE,FILE_SHARE_READ,&inherit,CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);
+        if(h==INVALID_HANDLE_VALUE)throw std::runtime_error("cannot make the output file");
+        return std::pair<HANDLE,fs::path>{h,path};
+    };
+    const auto out=open(L"person-out-"),err=open(L"person-err-");
+    std::wstring command=command_line;
+    STARTUPINFOW startup{};startup.cb=sizeof(startup);startup.dwFlags=STARTF_USESTDHANDLES|STARTF_USESHOWWINDOW;startup.wShowWindow=SW_HIDE;
+    startup.hStdOutput=out.first;startup.hStdError=err.first;startup.hStdInput=GetStdHandle(STD_INPUT_HANDLE);
+    PROCESS_INFORMATION process{};
+    if(!CreateProcessW(application.c_str(),command.data(),nullptr,nullptr,TRUE,0,nullptr,nullptr,&startup,&process)){CloseHandle(out.first);CloseHandle(err.first);throw std::runtime_error("cannot start the inspector");}
+    result.started=true;
+    const auto text=[](const fs::path& file){const auto bytes=ReadBytes(file);return std::string(bytes.begin(),bytes.end());};
+    const auto stop=GetTickCount64()+180000;
+    while(GetTickCount64()<stop){
+        const auto seen=text(out.second);
+        const auto at=seen.find("window_mode ");
+        if(at!=std::string::npos && seen.find('\n',at)!=std::string::npos){result.said_mode=true;break;}
+        if(WaitForSingleObject(process.hProcess,200)==WAIT_OBJECT_0)break;
+    }
+    if(result.said_mode){
+        struct Search {DWORD process_id;HWND found;} search{process.dwProcessId,nullptr};
+        for(int attempt=0;attempt<100 && !search.found;++attempt){
+            EnumWindows([](HWND window,LPARAM parameter){
+                auto* s=reinterpret_cast<Search*>(parameter);DWORD id=0;GetWindowThreadProcessId(window,&id);
+                wchar_t name[64]{};GetClassNameW(window,name,static_cast<int>(std::size(name)));
+                if(id==s->process_id && std::wstring(name)==L"A0SavedStillReview"){s->found=window;return FALSE;}
+                return TRUE;
+            },reinterpret_cast<LPARAM>(&search));
+            if(!search.found)Sleep(100);
+        }
+        result.window_found=search.found!=nullptr;
+        if(search.found)PostMessageW(search.found,WM_CLOSE,0,0);
+    }
+    const auto waited=WaitForSingleObject(process.hProcess,30000);
+    if(waited==WAIT_OBJECT_0){result.ended=true;GetExitCodeProcess(process.hProcess,&result.code);}else{TerminateProcess(process.hProcess,2);result.code=2;}
+    CloseHandle(process.hThread);CloseHandle(process.hProcess);CloseHandle(out.first);CloseHandle(err.first);
+    result.out=text(out.second);result.err=text(err.second);return result;
+}
 struct Rect4 {long long left{},top{},right{},bottom{};};
 // "left,top,right,bottom" after `name` on an output row.
 std::optional<Rect4> RectOf(const std::string& row,const std::string& name){
@@ -677,6 +752,57 @@ void UnusedHandPositionWindow(const fs::path& root,const fs::path& inspector,con
     }
     Check(TreeDigest(watched)==before);
 }
+// The window as the preview starts it for a person: the command line InspectorCommandLineOf makes (the flag that opens on the crops, no test
+// flag), the window asked to be hidden at start. It is not a test run: it shows itself, none of the smoke's stages run, and a failure to open it
+// would be a message box (which would keep the process from ending). This test closes it.
+void PersonsWindow(const fs::path& root,const fs::path& inspector,const fs::path& report,const std::vector<fs::path>& guarded){
+    std::cout<<"window as a person starts it\n";
+    std::vector<fs::path> watched=guarded;watched.push_back(report.parent_path().parent_path());
+    const auto before=TreeDigest(watched);
+    const auto run=RunAndClose(inspector,px::InspectorCommandLineOf(inspector,report,true),root);
+    Check(run.started && run.said_mode && run.window_found && run.ended);
+    Check(Has(run.out,"review_loaded=1 ui_window_visible=1"));
+    Check(Field(run.out,"smoke=")==0 && Field(run.out,"open_seam_crops=")==1);
+    Check(!Has(run.out,"fixed_mapping_window=") && !Has(run.out,"opened_with_seam_crops=") && !Has(run.err,"still review failed"));
+    std::cout<<"persons window: exit code "<<run.code<<'\n';
+    Check(TreeDigest(watched)==before);
+}
+// A window opened on the seam crops with the test flag, from the command line the preview makes with the flag added. The crops are the first
+// view; the picture, the three crops and the panel are the saved JPEG's, judged against the JPEG decoded here; every manual tool is refused;
+// nothing is written.
+void OpenedOnCrops(const fs::path& root,const fs::path& inspector,const fs::path& report,const std::string& label,Position position,bool hidden,const std::vector<fs::path>& guarded){
+    std::cout<<"window opened on the seam crops: "<<label<<'\n';
+    std::vector<fs::path> watched=guarded;watched.push_back(report.parent_path().parent_path());
+    const auto before=TreeDigest(watched);
+    const auto folders=Entries(report.parent_path().parent_path());
+    const auto record=LoadSavedStillReview(report);
+    Check(record.fixed_composite_registration.has_value());
+    if(!record.fixed_composite_registration)return;
+    const auto jpeg=ReadJpeg(record.jpeg);
+    const auto seam=record.fixed_composite_registration->seam_column;
+    const auto run=RunCommandLine(inspector,px::InspectorCommandLineOf(inspector,report,true)+L" --seam-crops-smoke",hidden,240000,root);
+    Check(Has(run.out,"review_loaded=1 ui_window_visible=1") && !Has(run.err,"still review failed"));
+    Check(Has(run.out,"window_mode smoke=1 open_seam_crops=1"));
+    // It opened on the crops, and the crops were what was drawn first (not the whole image first).
+    Check(Field(run.out,"opened_with_seam_crops=")==1 && Token(run.out,"first_paint=")=="crops");
+    Check(run.out.find("opened_with_seam_crops=")!=std::string::npos && run.out.find("opened_with_seam_crops=")<run.out.find("fixed_mapping_window="));
+    const auto tools=Field(run.out,"manual_tools=");
+    Check(tools && *tools>0 && Field(run.out,"manual_tools_refused=")==tools && Field(run.out,"manual_tools_enabled=")==0 && Field(run.out,"original_decodes=")==0);
+    Check(Field(run.out,"crops_stages_passed=")==1 && Field(run.out,"crop_pixel_failures=")==0 && Field(run.out,"crop_stage=")==4 && Field(run.out,"stage_failed=")==0 && Field(run.out,"layout_failed=")==0);
+    CheckPicture(run.out,jpeg);
+    CheckCrops(run.out,jpeg,seam);
+    CheckPanel(run.out,record,position);
+    Check(run.code==0);
+    Check(Entries(report.parent_path().parent_path())==folders && TreeDigest(watched)==before);
+    std::cout<<"child_peak_working_set_bytes="<<run.peak_working_set<<'\n';
+}
+// A saved review copied into a folder of its own (a name with spaces and non-ASCII letters), as the file pair a window opens.
+fs::path CopyReview(const fs::path& folder,const StillReviewResult& made){
+    const auto review=folder/L"review";fs::create_directories(review);
+    fs::copy_file(made.report,review/L"uncalibrated-review.json",fs::copy_options::overwrite_existing);
+    fs::copy_file(made.jpeg,review/L"uncalibrated-review.jpg",fs::copy_options::overwrite_existing);
+    return review/L"uncalibrated-review.json";
+}
 void OpenSection(const fs::path& root,const fs::path& inspector,const fs::path& fixture){
     namespace rf=registered_review_fixture;
     fs::create_directories(root);
@@ -686,6 +812,9 @@ void OpenSection(const fs::path& root,const fs::path& inspector,const fs::path& 
     const auto settings=rf::MakeSettings(root/"settings-upright",rf::ProfileText(base_profile,false),MountOrientation::normal,rf::TallRaster());
     const auto frames=rf::TexturedFrames(root,"frames-upright",settings,false,world);
     const auto made=WriteUncalibratedStillReview(rf::RequestFor(frames,"review",settings,4));
+    auto hand_request=rf::RequestFor(frames,"review-hand",settings,4);
+    hand_request.fixed_composite_registration->confirmed_position=rf::HandPosition(settings);
+    const auto by_hand=WriteUncalibratedStillReview(hand_request);
     const std::vector<fs::path> guarded{settings.folder,fixture};
     RegisteredLayout(root,inspector,made.report,"v9",guarded);
     RegisteredLayout(root,inspector,AsV8(root,made,"open"),"v8",guarded);
@@ -694,6 +823,16 @@ void OpenSection(const fs::path& root,const fs::path& inspector,const fs::path& 
     unused_request.fixed_composite_registration->confirmed_position=rf::UnusedHandPosition(settings);
     const auto unused=WriteUncalibratedStillReview(unused_request);
     UnusedHandPositionWindow(root,inspector,unused.report,guarded);
+    // The window as a person starts it, and the window opened on the crops with the test flag.
+    PersonsWindow(root,inspector,by_hand.report,guarded);
+    OpenedOnCrops(root,inspector,by_hand.report,"upright, a position set by hand",Position::used,true,guarded);
+    OpenedOnCrops(root,inspector,CopyReview(root/L"\u539f\u5bf8 \u78ba\u8a8d \u30d5\u30a9\u30eb\u30c0",by_hand),"a folder with spaces and non-ASCII letters",Position::used,false,guarded);
+    {
+        const auto settings_turned=rf::MakeSettings(root/"settings-turned",rf::ProfileText(base_profile,true),MountOrientation::rotated_180,rf::TallRaster());
+        const auto frames_turned=rf::TexturedFrames(root,"frames-turned",settings_turned,true,world);
+        const auto made_turned=WriteUncalibratedStillReview(rf::RequestFor(frames_turned,"review",settings_turned,4));
+        OpenedOnCrops(root,inspector,made_turned.report,"mounted a half turn, no position",Position::none,false,{settings_turned.folder,fixture});
+    }
 }
 
 // A real seam-cut review of a small synthetic pair, written and read back.

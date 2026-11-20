@@ -16,6 +16,7 @@
 #include "a0/phase0/experimental/recalibration_cli.hpp"
 #endif
 #include "a0/phase0/experimental/seam_crops_export.hpp"
+#include "a0/phase0/experimental/still_review_launch.hpp"
 #include "a0/m2/experimental/seam_crops.hpp"
 #include "a0/m2/stitch_job_manifest.hpp"
 #include <windowsx.h>
@@ -114,6 +115,8 @@ constexpr int kSeamCropsButton=33;
 static_assert(kSeamCropsButton+1==static_cast<int>(kButtonLabels.size()),"the seam crops button is the last label");
 constexpr const wchar_t* kSeamCropsOn=L"全体表示に戻る";
 constexpr const wchar_t* kSeamCropsOff=L"継ぎ目の上・中・下";
+constexpr const wchar_t* kSeamCropsOnStatus=L"継ぎ目の上・中・下を原寸（保存JPEGの1画素＝画面の1画素）で並べています。左から上・中・下。「継ぎ目を表示」で桃色の線を重ねます。";
+constexpr const wchar_t* kSeamCropsNoColumnStatus=L"この保存結果には継ぎ目の列の記録がない（線形 feather の合成）ため、継ぎ目の上・中・下を並べられません。";
 // The smallest outer size of the window of a registered report (v8, v9): its few buttons and its panel fit a narrow, tall screen.
 constexpr int kRegisteredMinWidth=960,kRegisteredMinHeight=720;
 struct Inspector {
@@ -163,6 +166,9 @@ struct Inspector {
     // #418 stage 0: the seam's top, middle and bottom at native size, side by side. Display only; it
     // cuts the saved JPEG (never the comparison preview) and changes no file.
     static constexpr unsigned crop_gap=8,crop_label=24;
+    // open_seam_crops: the window was started to open on the crops (the first view only). opened_with_seam_crops: it did (a report without a seam
+    // column cannot). first_paint: the view that was drawn first ("crops" or "whole").
+    bool open_seam_crops{},opened_with_seam_crops{};std::string first_paint;
     bool seam_crops{},crops_smoke{};std::optional<review::SeamCrops> crops;std::string crops_for;unsigned crops_cell_w{},crops_cell_h{};
     unsigned crop_stage{},crop_paints{},crop_pixel_failures{},crop_seam_pixels{};
     // #418 review: commands that act on the whole-image view return to it first; counted by the smoke.
@@ -188,10 +194,14 @@ struct Inspector {
     // #382 smoke: checked before the stages below, whose counters restart after it.
     unsigned draft_stage{},draft_saved{},draft_rejections{};bool draft_verified{};fs::path draft_parent;
     review::StillAlignmentGeometry draft_parent_geometry{};std::optional<review::StillAlignmentGeometry> draft_estimate;
-    explicit Inspector(Loaded loaded,bool test):current(std::move(loaded)),
+    // `launch` is what the window was started with (a0::phase0::experimental::StillReviewArgsOf): whether it is a test run, and which, is
+    // what it says and never how many arguments there were.
+    explicit Inspector(Loaded loaded,const a0::phase0::experimental::StillReviewArgs& launch):current(std::move(loaded)),
         sources(DecodeSources(current.record,original_decodes)),
         lens(current.record.fixed_composite_lens.has_value()),registration(current.record.fixed_composite_registration.has_value()),
-        fixed_mapping(UsesFixedMapping(current.record)),smoke(test){
+        fixed_mapping(UsesFixedMapping(current.record)),smoke(launch.smoke!=a0::phase0::experimental::StillReviewSmoke::none){
+        crops_smoke=launch.smoke==a0::phase0::experimental::StillReviewSmoke::crops;resume_smoke=launch.smoke==a0::phase0::experimental::StillReviewSmoke::resume;
+        open_seam_crops=launch.open_seam_crops;
         viewport={current.image.width,current.image.height,1,1,0,current.image.width/2.0,current.image.height/2.0};
         displayed_x=current.record.translation_x;displayed_y=current.record.translation_y;
         blend=current.record.blend?review::BlendMethod::seam_cut:review::BlendMethod::linear_feather;
@@ -229,6 +239,12 @@ struct Inspector {
             L" px\r\n明るさの比 A/B: "+a0::phase0::experimental::StillFixed(b->ratio_minimum,3)+L"〜"+a0::phase0::experimental::StillFixed(b->ratio_maximum,3)+L"\r\n"+next;
     }
     bool Busy() const {return save.valid() || work_save.valid();}
+    // The first view of a window started to open on the crops: the same state the crops button gives, and nothing else turned on. A report
+    // without a seam column opens on the whole image and says why.
+    void OpenWithSeamCrops(){
+        if(!review::SeamColumnAtRow(current.record,current.record.height/2)){status=kSeamCropsNoColumnStatus;return;}
+        seam_crops=true;opened_with_seam_crops=true;SetWindowTextW(buttons[kSeamCropsButton],kSeamCropsOn);status=kSeamCropsOnStatus;
+    }
     // The crops are a display of the saved JPEG only. Every other command works on the whole-image view
     // (zoom, comparison, point picking, re-Merge), so it first returns to that view; the crops never
     // stay on screen while the view under them is the one that takes the clicks.
@@ -652,8 +668,9 @@ struct Inspector {
         if(fixed_mapping && !fixed_tools_checked){
             // #418: the window of a fixed-mapping report. The manual tools are off and each is refused by its command; the
             // sentences are the report's own (v8, v9) and not another version's. Nothing is started by the refusals.
-            if(!zoom_paints[0])return;
+            if(opened_with_seam_crops?!crop_paints:!zoom_paints[0])return;
             fixed_tools_checked=true;
+            if(open_seam_crops)std::cout<<"opened_with_seam_crops="<<opened_with_seam_crops<<" first_paint="<<first_paint<<'\n'<<std::flush;
             const auto is_manual=[](size_t i){return i>=4 && i!=30 && i!=static_cast<size_t>(kSeamCropsButton);};
             const auto shown=[](HWND control){return (GetWindowLongPtrW(control,GWL_STYLE)&WS_VISIBLE)!=0;};
             for(size_t i=0;i<buttons.size();++i){
@@ -665,6 +682,9 @@ struct Inspector {
                 const auto count=expected_rejections;expect_rejection=true;click(static_cast<int>(i));expect_rejection=false;
                 if(expected_rejections==count+1)++manual_refusals;
             }
+            // A window that opened on the crops was taken back to the whole image by the first refusal (every command but the crops' own
+            // returns first); that is not one of the returns the crops stages count.
+            if(opened_with_seam_crops)crop_returns=0;
             if(mode || pick_stage || pending_a || proposal || !points.empty() || saved || sessions_saved || Busy() || seam_crops)failed=true;
             picture_sha256=a0::m2::experimental::FixedCompositeBytesSha256(current.image.bgr);
             if(registration){
@@ -702,9 +722,9 @@ struct Inspector {
         if(crops_smoke){
             // #418 stage 0: off at the start; on shows the three crops (their pixels are compared in Paint and in full here);
             // the seam line is drawn over them; off returns to the whole image.
-            if(crop_stage==0 && zoom_paints[0]){
-                if(seam_crops)failed=true;
-                ++crop_stage;click(kSeamCropsButton);if(!seam_crops)failed=true;
+            if(crop_stage==0 && (seam_crops?crop_paints:zoom_paints[0])){
+                if(seam_crops && !opened_with_seam_crops)failed=true;
+                ++crop_stage;if(!seam_crops)click(kSeamCropsButton);if(!seam_crops)failed=true;
             }else if(crop_stage==1 && crop_paints){
                 if(!CropsMatchComposite())failed=true;
                 if(registration)MeasureWidthSteps(window);
@@ -906,6 +926,7 @@ struct Inspector {
         TextOutW(dc,12,summary_top,summary.c_str(),static_cast<int>(summary.size()));
         TextOutW(dc,12,help_top,help.c_str(),static_cast<int>(help.size()));
         TextOutW(dc,12,point_help_top,point_help.c_str(),static_cast<int>(point_help.size()));
+        if(first_paint.empty() && r.right>350 && r.bottom>image_top+95)first_paint=seam_crops?"crops":"whole";
         if(r.right>350 && r.bottom>image_top+95 && seam_crops)PaintSeamCrops(dc);
         else if(r.right>350 && r.bottom>image_top+95){
             auto pixels=mode?review::CompareReviewBgra(sources[0],sources[1],preview_parameters,viewport,static_cast<review::ReviewComparison>(mode-1)):review::ReviewViewportBgra(current.image,viewport);
@@ -1029,10 +1050,10 @@ struct Inspector {
             // Display only (#418 stage 0), so it needs neither a free inspector nor a loaded condition.
             if(pick_stage){status=L"対応点の指定中は切り替えられません。指定を終えるか取り消してください。";InvalidateRect(window,nullptr,FALSE);return;}
             if(!seam_crops && !review::SeamColumnAtRow(current.record,current.record.height/2)){
-                status=L"この保存結果には継ぎ目の列の記録がない（線形 feather の合成）ため、継ぎ目の上・中・下を並べられません。";InvalidateRect(window,nullptr,FALSE);return;
+                status=kSeamCropsNoColumnStatus;InvalidateRect(window,nullptr,FALSE);return;
             }
             seam_crops=!seam_crops;dragging=false;SetWindowTextW(buttons[kSeamCropsButton],seam_crops?kSeamCropsOn:kSeamCropsOff);
-            status=seam_crops?L"継ぎ目の上・中・下を原寸（保存JPEGの1画素＝画面の1画素）で並べています。左から上・中・下。「継ぎ目を表示」で桃色の線を重ねます。":L"全体表示に戻しました。";
+            status=seam_crops?kSeamCropsOnStatus:L"全体表示に戻しました。";
             InvalidateRect(window,nullptr,FALSE);return;
         }
         // A fixed-mapping report has nothing to place by hand: every other command is refused, whoever sends it.
@@ -1211,19 +1232,21 @@ int wmain(int argc,wchar_t** argv){
             for(const auto& p:c.probes)std::cout<<"seam_probe y="<<p.y<<" valid="<<p.valid<<" dx="<<p.dx<<" dy="<<p.dy<<" r="<<p.correlation<<"\n";
             return 0;
         }
-        const bool from_session=argc>=3 && std::wstring(argv[1])==L"--session";
-        const bool resume_test=argc==4 && std::wstring(argv[3])==L"--resume-smoke";
-        const bool crops_test=argc==4 && !from_session && std::wstring(argv[3])==L"--seam-crops-smoke";
-        if(argc<3 || argc>4 || (!from_session && std::wstring(argv[1])!=L"--report") || (argc==4 && (from_session?!resume_test:(std::wstring(argv[3])!=L"--smoke" && !crops_test))))
-            throw std::invalid_argument("usage: StillReview --report <explicit report> [--smoke | --seam-crops-smoke | --blend-compare <new output prefix>] | --session <explicit work file> [--resume-smoke] | --make-fixed-composite-condition <explicit report> --settings-folder <folder> | --make-fixed-composite-condition-v2 <draft rig profile> --settings-folder <folder> --region-um <left,top,right,bottom> --dpi <integer> [--dry-run] | --make-fixed-composite-condition-v3 <kind> --settings-folder <folder> [kind arguments] [--dry-run] (see docs/WPD_STILL_REVIEW.md) | --export-seam-crops <result folder> <new .png file>");
+        // The window's arguments are read in one place (still_review_launch.hpp); whether this is a test run comes from what they say.
+        a0::phase0::experimental::StillReviewArgs launch;
+        try{launch=a0::phase0::experimental::StillReviewArgsOf(std::vector<std::wstring>(argv+1,argv+argc));}
+        catch(const std::invalid_argument&){
+            throw std::invalid_argument("usage: StillReview --report <explicit report> [--open-seam-crops] [--smoke | --seam-crops-smoke | --blend-compare <new output prefix>] | --session <explicit work file> [--resume-smoke] | --make-fixed-composite-condition <explicit report> --settings-folder <folder> | --make-fixed-composite-condition-v2 <draft rig profile> --settings-folder <folder> --region-um <left,top,right,bottom> --dpi <integer> [--dry-run] | --make-fixed-composite-condition-v3 <kind> --settings-folder <folder> [kind arguments] [--dry-run] (see docs/WPD_STILL_REVIEW.md) | --export-seam-crops <result folder> <new .png file>");
+        }
+        const bool from_session=launch.source==a0::phase0::experimental::StillReviewSource::session;
         // Opt out of Windows bitmap scaling so 100% is one physical display
         // pixel per saved image pixel, including on a scaled desktop.
         if(!SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2))throw std::runtime_error("per-monitor pixel display awareness unavailable");
-        std::optional<review::SavedReviewSession> resumed;if(from_session)resumed=review::LoadReviewSession(fs::path(argv[2]));
-        auto initial=Load(from_session?resumed->review.report:fs::path(argv[2]));
+        std::optional<review::SavedReviewSession> resumed;if(from_session)resumed=review::LoadReviewSession(launch.path);
+        auto initial=Load(from_session?resumed->review.report:launch.path);
         if(resumed && initial.record.report_sha256!=resumed->state.review_report_sha256)throw std::invalid_argument("work baseline changed during open");
-        auto app=std::make_unique<Inspector>(std::move(initial),argc==4);app->resume_smoke=resume_test;app->crops_smoke=crops_test;
-        if(resume_test && resumed)app->resume_expected=resumed->state;
+        auto app=std::make_unique<Inspector>(std::move(initial),launch);
+        if(launch.smoke==a0::phase0::experimental::StillReviewSmoke::resume && resumed)app->resume_expected=resumed->state;
         const auto instance=GetModuleHandleW(nullptr);WNDCLASSW wc{};wc.lpfnWndProc=WindowProc;wc.hInstance=instance;wc.lpszClassName=L"A0SavedStillReview";wc.hCursor=LoadCursor(nullptr,IDC_HAND);
         if(!RegisterClassW(&wc))throw std::runtime_error("register inspector failed");
         // The window of a registered report is made no larger than the screen's work area and placed at its corner; the others as before.
@@ -1243,10 +1266,12 @@ int wmain(int argc,wchar_t** argv){
         if(!app->residual_text)throw std::runtime_error("create residual display failed");
         if(app->registration)app->HideManualTools();
         app->BlendLabels();app->InitialDraft();app->UpdateMeasurements();app->Layout(window);SetTimer(window,1,100,nullptr);
+        if(app->open_seam_crops)app->OpenWithSeamCrops();
         if(resumed)app->RestoreWork(window,*resumed);
         if(app->smoke)app->VerifyControlLayout(window);
         ShowWindow(window,SW_SHOWNORMAL);if(!IsWindowVisible(window))ShowWindow(window,SW_SHOW);UpdateWindow(window);
         std::cout<<"review_loaded=1 ui_window_visible="<<(IsWindowVisible(window)!=FALSE)<<" camera_operations=0\n"<<std::flush;
+        std::cout<<"window_mode smoke="<<app->smoke<<" open_seam_crops="<<app->open_seam_crops<<'\n'<<std::flush;
         MSG message{};BOOL result{};while((result=GetMessageW(&message,nullptr,0,0))>0){if(!IsDialogMessageW(window,&message)){TranslateMessage(&message);DispatchMessageW(&message);}}
         if(result<0)throw std::runtime_error("inspector message loop failed");
         const bool pass=app->SmokePassed();
@@ -1277,7 +1302,7 @@ int wmain(int argc,wchar_t** argv){
     }catch(const std::exception& error){
         if(evaluation_inputs){std::cerr<<"error=review-inputs-failed\n";return 1;}
         std::cerr<<"still review failed: "<<error.what()<<'\n';
-        if(!(argc==4 && (std::wstring(argv[3])==L"--smoke" || std::wstring(argv[3])==L"--resume-smoke" || std::wstring(argv[3])==L"--seam-crops-smoke")))MessageBoxW(nullptr,L"確認用レポート・作業ファイルと画像を開けませんでした。参照先が揃い、内容が変更されていないか確認してください。",L"A0 撮影JPEGの確認",MB_OK|MB_ICONERROR);
+        if(a0::phase0::experimental::SmokeKindOf(std::vector<std::wstring>(argv+1,argv+argc))==a0::phase0::experimental::StillReviewSmoke::none)MessageBoxW(nullptr,L"確認用レポート・作業ファイルと画像を開けませんでした。参照先が揃い、内容が変更されていないか確認してください。",L"A0 撮影JPEGの確認",MB_OK|MB_ICONERROR);
         return 1;
     }
 }
