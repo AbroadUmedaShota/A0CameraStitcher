@@ -613,12 +613,23 @@ bool DrawSeamLine(HDC dc,const PixelRect& rect,const Pixels& p,unsigned column){
     const bool drawn=MoveToEx(dc,x,rect.top,nullptr)!=FALSE && LineTo(dc,x,rect.top+rect.height)!=FALSE;
     RestoreDC(dc,saved);return drawn;
 }
+// An angle with one decimal, rounded half away from zero; never "-0.0".
+std::wstring LevelTenths(double degrees){
+    const long long tenths=std::llround(degrees*10.);
+    std::wstring text=tenths<0?L"-":L"";const auto magnitude=tenths<0?-tenths:tenths;
+    return text+std::to_wstring(magnitude/10)+L"."+std::to_wstring(magnitude%10);
+}
 bool DrawLevel(HDC dc,int left,int width,const Camera& c,int y_offset=0){
     const bool active=!stopping && !c.done && !c.failed;
     const auto now=Clock::now();
     const bool visible=D810LevelVisible(c.level,active,c.last,now);
+    const auto pose=visible?D810LevelPoseOf(*c.level):D810LevelPose::none;
+    const bool line=pose==D810LevelPose::near_horizontal && c.level->roll.measured;
     std::wstring text=L"水準器: ";
-    if(visible)text+=L"左右 "+std::to_wstring(c.level->roll_degrees)+L"° / 前後 "+std::to_wstring(c.level->pitch_degrees)+L"°（整数参考値）";
+    if(pose==D810LevelPose::near_horizontal)text+=L"左右 "+(line?LevelTenths(D810SignedDegrees(c.level->roll.degrees))+L"°":std::wstring(L"測れません"))+
+        L" / 前後 "+LevelTenths(D810SignedDegrees(c.level->pitch.degrees))+L"°";
+    else if(pose==D810LevelPose::downward)text+=L"レンズが下向きです。本体はこの向きでは傾きの量を測れません";
+    else if(visible)text+=L"値なし";
     else if(!active)text+=L"停止中";
     else if(c.frames && now-c.last>=std::chrono::seconds(2))text+=L"更新待ち（数値非表示）";
     else text+=L"データ未取得 / 利用不可";
@@ -626,7 +637,7 @@ bool DrawLevel(HDC dc,int left,int width,const Camera& c,int y_offset=0){
     const bool text_drawn=DrawTextW(dc,text.c_str(),-1,&label,DT_LEFT|DT_SINGLELINE|DT_NOPREFIX)>0;
     RECT note{left,128+y_offset,left+width-100,170+y_offset};
     DrawTextW(dc,L"精度・有効性は未検証。大きな前後傾斜・真下向きでは使用できない場合があります。",-1,&note,DT_LEFT|DT_WORDBREAK|DT_NOPREFIX);
-    if(!visible || width<300)return false;
+    if(!line || width<300)return false;
     // Positive roll rotates clockwise in screen coordinates, matching the
     // public driver's RotateTransform. Amber is a reference, never a pass.
     const auto saved=SaveDC(dc);if(!saved)return false;
@@ -636,7 +647,7 @@ bool DrawLevel(HDC dc,int left,int width,const Camera& c,int y_offset=0){
     bool drawn=Ellipse(dc,x-38,y-28,x+39,y+29)!=FALSE;
     drawn=(MoveToEx(dc,x-35,y,nullptr)!=FALSE) && drawn;
     drawn=(LineTo(dc,x+36,y)!=FALSE) && drawn;
-    const double radians=c.level->roll_degrees*std::numbers::pi/180.;
+    const double radians=D810SignedDegrees(c.level->roll.degrees)*std::numbers::pi/180.;
     const int dx=static_cast<int>(std::lround(32*std::cos(radians))),dy=static_cast<int>(std::lround(32*std::sin(radians)));
     SetDCPenColor(dc,RGB(255,200,90));
     drawn=(MoveToEx(dc,x-dx,y-dy,nullptr)!=FALSE) && drawn;
@@ -653,7 +664,8 @@ int RunLevelUiSmoke(){
     auto bitmap=CreateDIBSection(dc,&info,DIB_RGB_COLORS,&bits,nullptr,0);
     if(!bitmap){DeleteDC(dc);return 2;}auto old=SelectObject(dc,bitmap);
     SetBkMode(dc,TRANSPARENT);SetTextColor(dc,RGB(240,240,240));
-    Camera c;c.frames=1;c.last=Clock::now();c.level=D810LevelSample{0,-7};
+    const auto sample=[](std::uint32_t roll,std::uint32_t pitch){return D810LevelSample{D810LevelAngleOf(roll),D810LevelAngleOf(pitch),D810LevelAngleOf(0xffffffffu)};};
+    Camera c;c.frames=1;c.last=Clock::now();c.level=sample(0,0x01610000u);
     // Realize the Japanese fallback font before checking repeated-draw leaks.
     DrawLevel(dc,12,656,c);GdiFlush();
     const auto resources=GetGuiResources(GetCurrentProcess(),GR_GDIOBJECTS);
@@ -661,15 +673,17 @@ int RunLevelUiSmoke(){
     const auto clear=[&]{RECT area{0,0,680,180};FillRect(dc,&area,static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));};
     const auto amber=[&]{unsigned count{};for(int y=100;y<170;++y)for(int x=580;x<680;++x)if(GetPixel(dc,x,y)==RGB(255,200,90))++count;return count;};
     clear();check(DrawLevel(dc,12,656,c));check(GetPixel(dc,600,134)==RGB(255,200,90));check(amber()>=60);
-    clear();c.level=D810LevelSample{90,0};check(DrawLevel(dc,12,656,c));check(GetPixel(dc,620,110)==RGB(255,200,90));check(GetPixel(dc,600,134)!=RGB(255,200,90));
+    clear();c.level=sample(0x005a0000u,0);check(DrawLevel(dc,12,656,c));check(GetPixel(dc,620,110)==RGB(255,200,90));check(GetPixel(dc,600,134)!=RGB(255,200,90));
     clear();c.last=Clock::now()-std::chrono::seconds(3);check(!DrawLevel(dc,12,656,c));check(amber()==0);
     clear();c.last=Clock::now();stopping=true;check(!DrawLevel(dc,12,656,c));check(amber()==0);stopping=false;
     clear();c.level.reset();check(!DrawLevel(dc,12,656,c));check(amber()==0);
-    c.level=D810LevelSample{0,0};
+    // The lens pointing down: no number for the unmeasured pitch, and no line.
+    clear();c.level=sample(0x005a0000u,0xffffffffu);check(!DrawLevel(dc,12,656,c));check(amber()==0);
+    c.level=sample(0,0);
     for(int i=0;i<100;++i){c.last=Clock::now();check(DrawLevel(dc,12,656,c));}
     GdiFlush();check(GetGuiResources(GetCurrentProcess(),GR_GDIOBJECTS)==resources);
     // Default-size layout uses the same actual GDI font as Paint.
-    const std::wstring longest=L"水準器: 左右 -180° / 前後 -180°（整数参考値）";
+    const std::wstring longest=L"水準器: 左右 -179.9° / 前後 -179.9°";
     SIZE extent{};check(GetTextExtentPoint32W(dc,longest.c_str(),static_cast<int>(longest.size()),&extent)!=FALSE && extent.cx<=556 && extent.cy<=22);
     RECT note{0,0,556,0};DrawTextW(dc,L"精度・有効性は未検証。大きな前後傾斜・真下向きでは使用できない場合があります。",-1,&note,DT_CALCRECT|DT_WORDBREAK|DT_NOPREFIX);check(note.bottom<=42);
     Log("level_ui_label_width="+std::to_string(extent.cx)+" height="+std::to_string(extent.cy)+" note_height="+std::to_string(note.bottom));
@@ -1950,7 +1964,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd,UINT message,WPARAM w,LPARAM l){
         if(Clock::now()>=next_report){
             for(const auto& camera:cameras){auto& c=*camera;std::lock_guard lock(c.mutex);
                 std::string state=c.alias+" live_frames="+std::to_string(c.frames)+" painted="+std::to_string(c.painted)+" level_frames="+std::to_string(c.level_frames)+" level_painted="+std::to_string(c.level_painted);
-                if(D810LevelVisible(c.level,!stopping && !c.done && !c.failed,c.last,Clock::now()))state+=" roll_degrees="+std::to_string(c.level->roll_degrees)+" pitch_degrees="+std::to_string(c.level->pitch_degrees)+" level_reference_only=1";
+                if(D810LevelVisible(c.level,!stopping && !c.done && !c.failed,c.last,Clock::now()))state+=D810LevelLogFields(*c.level)+" level_reference_only=1";
                 Log(state);}
             {std::lock_guard lock(merged.mutex);std::ostringstream line;line.imbue(std::locale::classic());
                 line<<"C merged_frames="<<merged.frames<<" painted="<<merged.painted;

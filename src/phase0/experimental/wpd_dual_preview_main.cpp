@@ -775,7 +775,7 @@ struct Camera final:WpdLiveViewCommandChannel {
                         focus_status=(focus_mode==3 || focus_mode==4)?L"本体・レンズのAF/MスイッチをAF側にしてください":
                             focus_mode==2?L"AF可 / 微調整にはAF-S設定が必要です":L"AF / 微調整: 操作できます";
                     }last=now;++frames;if(frames>1 && hash!=last_hash)++changed;last_hash=hash;pixels=std::move(next);
-                        level=next_level;if(level)++level_frames;else ++level_missing;}
+                        level=next_level;if(level && D810LevelPoseOf(*level)!=D810LevelPose::none)++level_frames;else ++level_missing;}
                     std::this_thread::sleep_for(std::chrono::milliseconds(20));
                 }
                 }
