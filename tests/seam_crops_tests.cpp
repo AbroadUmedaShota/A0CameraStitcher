@@ -453,8 +453,8 @@ void CheckPanel(const std::string& out,const SavedStillReview& record,Position p
 
 // A registered review (report v8 or v9) in the window and in the export. The window and the export show the saved JPEG alone: what
 // they show is compared with the JPEG decoded here. The window does not decode the originals, and each manual tool is off and
-// refused. A narrow screen (the window's buttons need 1175 pixels) fails the window's layout check and nothing else; the checks of
-// "it opened" and of what the window did are read from the output, so they hold on any screen width.
+// refused. The window can be made as narrow as 960 pixels, so a narrow screen does not fail its layout check (a window before v8 needs
+// 1180 pixels and does fail it there); the checks of "it opened" and of what the window did are read from the output, so they hold on any screen width.
 // `schema`: the report's version. `by_hand`: the JPEG was made with a position set by hand (v9, level confirmed). Every other report
 // has no position, so the sentences of the position and of the hand amounts are not on the window.
 struct Expect {const char* schema;bool by_hand;};
@@ -536,8 +536,8 @@ void OneRegistered(const fs::path& root,const fs::path& inspector,const fs::path
     CheckCrops(crops.out,jpeg,seam);
     CheckPanel(crops.out,record,expect.by_hand?Position::used:Position::none);
     Check(Entries(review_folder.parent_path())==before);                                                                             // the refusals wrote nothing
-    // The window's whole verdict, as before: the layout check stays. Only a screen too narrow for the buttons may fail it.
-    if(Has(crops.out,"button_layout_failure="))std::cout<<"note: the screen is too narrow for the window's buttons; its layout check fails and the run exits 1 (it did the same for every report)\n";
+    // The window's whole verdict, as before: the layout check stays. A registered window fits a narrow screen, so a failure here is the window's.
+    if(Has(crops.out,"button_layout_failure="))std::cout<<"note: the layout check of the registered window failed; the window is made to fit a narrow screen, so this is a failure of the window\n";
     Check(crops.code==0);
     // The plain --smoke, the one the lens contract uses.
     const auto plain=RunCaptured(inspector,L"--report \""+report.wstring()+L"\" --smoke",240000,root);
@@ -704,6 +704,13 @@ void CheckLayoutSteps(const std::string& out,const BgrImage& jpeg,std::uint32_t 
     }
     Check(widths.size()==3 && widths[0]==960 && widths[1]==1000 && widths[2]>=960);
 }
+// The captions of the input fields (X, Y, rotation, scale) are not drawn in the window of a registered report: its input fields are hidden, and
+// the three crops use the row where the captions would be. The count is the window's own count of what its last paint drew; the test also
+// asks that a paint happened, so that "none drawn" is not "nothing painted".
+void CheckNoCaptions(const std::string& out){
+    Check(Field(out,"edit_labels_drawn=")==0);
+    Check(Field(out,"crop_paints=")>0 || Field(out,"fit_paints=")>0);
+}
 // What the window of a registered report says of itself (its title and its help line, as the window printed them), against sentences written out
 // here. The title names the capture by its pair id, does not call the report uncalibrated, does not pass the JPEG and does not point to a tool
 // that is off. The phrase that says that the JPEG did not use the hand's position is there exactly when the position was not used, and before the
@@ -735,6 +742,7 @@ void RegisteredLayout(const fs::path& root,const fs::path& inspector,const fs::p
     Check(Has(run.out,"review_loaded=1 ui_window_visible=1") && !Has(run.err,"still review failed"));
     Check(Field(run.out,"manual_tools_visible=")==0 && Field(run.out,"buttons_visible=")==6 && Field(run.out,"manual_tools_enabled=")==0);
     Check(Field(run.out,"ui_controls_fit=")==1 && Field(run.out,"layout_failed=")==0 && Field(run.out,"stage_failed=")==0 && !Has(run.out,"button_layout_failure=") && !Has(run.out,"panel_layout_failure="));
+    CheckNoCaptions(run.out);
     CheckLayoutSteps(run.out,jpeg,record.fixed_composite_registration->seam_column);
     CheckWords(run.out,record,false);
     Check(run.code==0);
@@ -764,6 +772,7 @@ void UnusedHandPositionWindow(const fs::path& root,const fs::path& inspector,con
         Check(Has(run.out,"review_loaded=1 ui_window_visible=1") && !Has(run.err,"still review failed"));
         Check(Field(run.out,"manual_tools_enabled=")==0 && Field(run.out,"hand_sum_expected=")==0 && Field(run.out,"hand_sum_shown=")==0);
         Check(Field(run.out,"confirmed_position_text_expected=")==1 && Field(run.out,"confirmed_position_text_shown=")==1);
+        CheckNoCaptions(run.out);
         CheckPicture(run.out,jpeg);
         CheckPanel(run.out,record,Position::unused);
         CheckWords(run.out,record,true);
@@ -808,6 +817,7 @@ void OpenedOnCrops(const fs::path& root,const fs::path& inspector,const fs::path
     const auto tools=Field(run.out,"manual_tools=");
     Check(tools && *tools>0 && Field(run.out,"manual_tools_refused=")==tools && Field(run.out,"manual_tools_enabled=")==0 && Field(run.out,"original_decodes=")==0);
     Check(Field(run.out,"crops_stages_passed=")==1 && Field(run.out,"crop_pixel_failures=")==0 && Field(run.out,"crop_stage=")==4 && Field(run.out,"stage_failed=")==0 && Field(run.out,"layout_failed=")==0);
+    CheckNoCaptions(run.out);
     CheckPicture(run.out,jpeg);
     CheckCrops(run.out,jpeg,seam);
     CheckPanel(run.out,record,position);
@@ -822,6 +832,43 @@ fs::path CopyReview(const fs::path& folder,const StillReviewResult& made){
     fs::copy_file(made.report,review/L"uncalibrated-review.json",fs::copy_options::overwrite_existing);
     fs::copy_file(made.jpeg,review/L"uncalibrated-review.jpg",fs::copy_options::overwrite_existing);
     return review/L"uncalibrated-review.json";
+}
+// A real seam-cut review of a small synthetic pair, written under `root` (the originals in CAM-A and CAM-B, the review in run/review).
+// It is the review of a version before v8: a placement by hand, no registration.
+StillReviewResult MakeSeamCutReview(const fs::path& root){
+    const auto gradient=[](std::uint32_t seed){
+        BgrImage image{64,48,std::vector<std::uint8_t>(64*48*3)};
+        for(std::uint32_t y=0;y<48;++y)for(std::uint32_t x=0;x<64;++x){
+            auto* p=image.bgr.data()+(static_cast<size_t>(y)*64+x)*3;
+            p[0]=static_cast<std::uint8_t>(40+x*2+seed);p[1]=static_cast<std::uint8_t>(60+y*3);p[2]=static_cast<std::uint8_t>(90+((x*5+y*7+seed)%40));
+        }
+        return image;
+    };
+    fs::create_directories(root/"CAM-A");fs::create_directories(root/"CAM-B");
+    WriteJpeg(root/"CAM-A/original.jpg",gradient(0));WriteJpeg(root/"CAM-B/original.jpg",gradient(0));
+    const auto bytes_a=ReadBytes(root/"CAM-A/original.jpg"),bytes_b=ReadBytes(root/"CAM-B/original.jpg");
+    const auto hash=[](const std::vector<char>& b){return a0::phase0::Sha256Hex(std::vector<unsigned char>(b.begin(),b.end()));};
+    StillReviewRequest request{root/"CAM-A/original.jpg",root/"CAM-B/original.jpg",root/"run"/"review",hash(bytes_a),hash(bytes_b),"synthetic-pair-1",{16,12,8,1,9},
+        std::chrono::steady_clock::now()+std::chrono::seconds(60)};
+    request.blend=BlendMethod::seam_cut;
+    fs::create_directories(root/"run");
+    return WriteUncalibratedStillReview(request);
+}
+// The window of a report before v8 does not change: its manual tools are shown, its layout is the wide one, and it draws the captions of its
+// four input fields. The numbers are written out here, from the window's controls: the 34 buttons less the four views, the seam line button and
+// the crops button are the 28 manual buttons; the four input fields; the widest layout puts its last button's right edge at 1180 (a registered
+// window ends at 845); the four captions (X, Y, rotation, scale). The window is read from its own output, so these hold on a narrow screen too,
+// where the window's layout check fails and the run exits 1 (that exit code is not judged here).
+void V7Window(const fs::path& root,const fs::path& inspector){
+    std::cout<<"window of a report before v8\n";
+    const auto made=MakeSeamCutReview(root);
+    const auto run=RunCaptured(inspector,L"--report \""+made.report.wstring()+L"\" --seam-crops-smoke",240000,root);
+    Check(Has(run.out,"review_loaded=1 ui_window_visible=1") && !Has(run.err,"still review failed"));
+    Check(Field(run.out,"fixed_mapping=")==0);
+    Check(Field(run.out,"manual_buttons_shown=")==28 && Field(run.out,"edits_shown=")==4);
+    Check(Field(run.out,"button_right_edge=")==1180);
+    Check(Field(run.out,"edit_labels_drawn=")==4);
+    Check(Field(run.out,"fit_paints=")>0);
 }
 void OpenSection(const fs::path& root,const fs::path& inspector,const fs::path& fixture){
     namespace rf=registered_review_fixture;
@@ -853,27 +900,13 @@ void OpenSection(const fs::path& root,const fs::path& inspector,const fs::path& 
         const auto made_turned=WriteUncalibratedStillReview(rf::RequestFor(frames_turned,"review",settings_turned,4));
         OpenedOnCrops(root,inspector,made_turned.report,"mounted a half turn, no position",Position::none,false,{settings_turned.folder,fixture});
     }
+    V7Window(root/"v7",inspector);
 }
 
 // A real seam-cut review of a small synthetic pair, written and read back.
 void RealReview(const fs::path& root,const fs::path& inspector){
-    const auto gradient=[](std::uint32_t seed){
-        BgrImage image{64,48,std::vector<std::uint8_t>(64*48*3)};
-        for(std::uint32_t y=0;y<48;++y)for(std::uint32_t x=0;x<64;++x){
-            auto* p=image.bgr.data()+(static_cast<size_t>(y)*64+x)*3;
-            p[0]=static_cast<std::uint8_t>(40+x*2+seed);p[1]=static_cast<std::uint8_t>(60+y*3);p[2]=static_cast<std::uint8_t>(90+((x*5+y*7+seed)%40));
-        }
-        return image;
-    };
-    fs::create_directories(root/"CAM-A");fs::create_directories(root/"CAM-B");
-    WriteJpeg(root/"CAM-A/original.jpg",gradient(0));WriteJpeg(root/"CAM-B/original.jpg",gradient(0));
+    const auto made=MakeSeamCutReview(root);
     const auto bytes_a=ReadBytes(root/"CAM-A/original.jpg"),bytes_b=ReadBytes(root/"CAM-B/original.jpg");
-    const auto hash=[](const std::vector<char>& b){return a0::phase0::Sha256Hex(std::vector<unsigned char>(b.begin(),b.end()));};
-    StillReviewRequest request{root/"CAM-A/original.jpg",root/"CAM-B/original.jpg",root/"run"/"review",hash(bytes_a),hash(bytes_b),"synthetic-pair-1",{16,12,8,1,9},
-        std::chrono::steady_clock::now()+std::chrono::seconds(60)};
-    request.blend=BlendMethod::seam_cut;
-    fs::create_directories(root/"run");
-    const auto made=WriteUncalibratedStillReview(request);
     const auto record=LoadSavedStillReview(made.report);
     const auto composite=LoadStillReviewImage(record);
     Check(record.blend && !record.blend->seam_x.empty() && record.width==96 && record.height==44);

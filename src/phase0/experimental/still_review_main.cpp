@@ -190,6 +190,9 @@ struct Inspector {
     // The status lines of a registered report that the right-hand panel shows, the sentence of its confirmed position (v9) and that of the hand amounts.
     unsigned status_lines{},status_lines_shown{};bool confirmed_text_expected{},confirmed_text_shown{},hand_sum_expected{},hand_sum_shown{};
     unsigned manual_tool_count{},manual_tools_enabled{},manual_refusals{},manual_tools_visible{},buttons_visible{};
+    // What the window shows of the manual tools, read from the controls themselves (any report): the manual buttons and the input fields that are
+    // shown, the right edge of the shown buttons, and how many of the four input-field captions the last paint drew (none in a registered window).
+    unsigned manual_buttons_shown{},edits_shown{},edit_labels_drawn{};int button_right_edge{};
     // What the smoke saw of the picture and the panel, for the test to judge against its own decode of the saved JPEG (#418): the SHA-256 of the
     // picture the window holds, the panel's text as the control shows it, and, per crop, where it was cut and the SHA-256 of the pixels read back
     // from the drawing surface after the crop was drawn (GetDIBits, every pixel) and of the crop itself.
@@ -614,7 +617,19 @@ struct Inspector {
         }
         return valid;
     }
+    void ObserveTools(HWND window){
+        const auto shown=[](HWND control){return (GetWindowLongPtrW(control,GWL_STYLE)&WS_VISIBLE)!=0;};
+        manual_buttons_shown=edits_shown=0;button_right_edge=0;
+        for(size_t i=0;i<buttons.size();++i){
+            if(!shown(buttons[i]))continue;
+            if(IsManualToolButton(i))++manual_buttons_shown;
+            RECT bounds{};GetWindowRect(buttons[i],&bounds);MapWindowPoints(nullptr,window,reinterpret_cast<POINT*>(&bounds),2);
+            button_right_edge=std::max<int>(button_right_edge,bounds.right);
+        }
+        for(const auto edit:edits)if(shown(edit))++edits_shown;
+    }
     void VerifyControlLayout(HWND window){
+        ObserveTools(window);
         if(ControlsFit(window))++layout_verified;else if(crops_smoke)layout_failed=true;else failed=true;
     }
     // The window at its smallest width, at one more, and at the width it was made with, the crops on screen: each time the controls are
@@ -941,7 +956,12 @@ struct Inspector {
         RECT r{};GetClientRect(window,&r);a0::phase0::experimental::PreviewBackBuffer frame(target,r.right,r.bottom);
         const auto dc=frame.DrawingContext();if(!dc)return;
         FillRect(dc,&r,static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));SetBkMode(dc,TRANSPARENT);SetTextColor(dc,RGB(240,240,240));
-        TextOutW(dc,550,98,L"X (px)",6);TextOutW(dc,735,98,L"Y (px)",6);TextOutW(dc,550,138,L"回転 (度)",6);TextOutW(dc,735,138,L"倍率 (倍)",6);
+        // The captions of the input fields. A registered window has no input field and its three crops use this row, so it draws none.
+        edit_labels_drawn=0;
+        if(!registration){
+            const auto caption=[&](int x,int y,const wchar_t* text){if(TextOutW(dc,x,y,text,6))++edit_labels_drawn;};
+            caption(550,98,L"X (px)");caption(735,98,L"Y (px)");caption(550,138,L"回転 (度)");caption(735,138,L"倍率 (倍)");
+        }
         const auto summary=SummaryText(mode),help=HelpText(),point_help=PointHelpText(pick_stage);
         TextOutW(dc,12,summary_top,summary.c_str(),static_cast<int>(summary.size()));
         TextOutW(dc,12,help_top,help.c_str(),static_cast<int>(help.size()));
@@ -1300,6 +1320,7 @@ int wmain(int argc,wchar_t** argv){
         std::cout<<"point_pairs="<<app->points.size()<<" point_picks="<<app->point_picks<<" point_proposals="<<app->point_proposals<<" point_applications="<<app->point_applications<<" point_undos="<<app->point_undos<<" outside_point_rejections="<<app->point_rejections<<" verified_marker_pixels="<<app->marker_pixels<<" point_role_changes="<<app->point_role_changes<<" unverified_displays="<<app->unverified_displays<<'\n';
         std::cout<<"overlay_paints="<<app->mode_paints[1]<<" difference_paints="<<app->mode_paints[2]<<" a_paints="<<app->mode_paints[3]<<" b_paints="<<app->mode_paints[4]<<" conditions_loaded="<<app->conditions_loaded<<" invalid_input_rejections="<<app->expected_rejections<<'\n';
         std::cout<<"ui_controls_fit="<<app->layout_verified<<" seam_line_paints="<<app->seam_pixels<<'\n';
+        std::cout<<"window_tools manual_buttons_shown="<<app->manual_buttons_shown<<" edits_shown="<<app->edits_shown<<" button_right_edge="<<app->button_right_edge<<" edit_labels_drawn="<<app->edit_labels_drawn<<'\n';
         std::cout<<"window_title="<<PanelUtf8(app->title)<<'\n'<<"help_line="<<PanelUtf8(app->HelpText())<<'\n';
         // The seam crops' own stages and the window layout are reported apart (a narrow screen fails the layout, not the report).
         std::cout<<"fixed_mapping="<<app->fixed_mapping<<" original_decodes="<<app->original_decodes<<" crops_stages_passed="<<app->CropsStagesPassed()<<" crop_stage="<<app->crop_stage<<" crop_paints="<<app->crop_paints
