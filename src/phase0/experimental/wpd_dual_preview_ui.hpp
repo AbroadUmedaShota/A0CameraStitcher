@@ -649,14 +649,18 @@ bool DrawSeamLine(HDC dc,const PixelRect& rect,const Pixels& p,unsigned column){
 // (after the camera's own lock), the measuring thread and the camera workers change it.
 namespace mtd=a0::m2::experimental::grid_sheet_tilt_display;
 namespace mgst=a0::m2::experimental::grid_sheet_tilt;
-struct MatTiltCamera {std::string alias;mtd::MatTiltRecord record;};
+// `pair`: the number of the newest pair queued for the camera (QueueMatTilt). Only a measurement of that pair settles the record, so a
+// measurement of an earlier pair that is still running neither ends the "measuring" of a later one nor says its picture could not be read.
+struct MatTiltCamera {std::string alias;mtd::MatTiltRecord record;std::uint64_t pair{};};
 std::mutex mat_tilt_mutex;
 std::vector<MatTiltCamera> mat_tilt_board;
-// The record of `alias`, made when it is not there yet. mat_tilt_mutex is held by the caller.
-mtd::MatTiltRecord& MatTiltRecordLocked(const std::string& alias){
-    for(auto& entry:mat_tilt_board)if(entry.alias==alias)return entry.record;
-    mat_tilt_board.push_back({alias,{}});return mat_tilt_board.back().record;
+std::uint64_t mat_tilt_pairs{}; // how many pairs were queued; guarded by mat_tilt_mutex
+// The entry of `alias`, made when it is not there yet. mat_tilt_mutex is held by the caller.
+MatTiltCamera& MatTiltCameraLocked(const std::string& alias){
+    for(auto& entry:mat_tilt_board)if(entry.alias==alias)return entry;
+    mat_tilt_board.push_back({alias,{},0});return mat_tilt_board.back();
 }
+mtd::MatTiltRecord& MatTiltRecordLocked(const std::string& alias){return MatTiltCameraLocked(alias).record;}
 mtd::MatTiltRecord MatTiltSnapshot(const std::string& alias){
     std::lock_guard lock(mat_tilt_mutex);
     for(const auto& entry:mat_tilt_board)if(entry.alias==alias)return entry.record;
@@ -729,15 +733,27 @@ std::string MatTiltLogLine(const std::string& camera,const mtd::MatTiltMeasureme
         line<<" method_spread="<<e.method_spread_deg<<" half_split="<<e.half_split_spread_deg<<" visible="<<e.visible_fraction;}
     return line.str();
 }
-// One measurement ends: the camera's record takes the result with the time the picture was taken, and the log gets its line.
-void SettleMatTiltSource(const MatTiltSource& source,const mtd::MatTiltMeasurement& m,std::uint64_t token){
-    {std::lock_guard lock(mat_tilt_mutex);mtd::SettleMatTilt(MatTiltRecordLocked(source.camera),m.result,source.captured_at,token);}
+// Settles the record of `camera` with a result of pair `pair` while that pair is still the newest one queued for the camera, and says
+// whether it did; a result of an earlier pair leaves the record to the later one. `measuring_only`: and only while the record measures.
+bool SettleMatTiltOfPair(const std::string& camera,std::uint64_t pair,const mtd::MatTiltResult& result,mtd::MatTiltClockTime at,std::uint64_t token,
+    bool measuring_only=false){
+    std::lock_guard lock(mat_tilt_mutex);auto& entry=MatTiltCameraLocked(camera);
+    if(entry.pair!=pair || (measuring_only && !entry.record.measuring))return false;
+    mtd::SettleMatTilt(entry.record,result,at,token);return true;
+}
+// One measurement of pair `pair` ends: the camera's record takes the result with the time the picture was taken (unless a later pair
+// was queued for the camera meanwhile), and the log gets its line.
+void SettleMatTiltSource(const MatTiltSource& source,const mtd::MatTiltMeasurement& m,std::uint64_t token,std::uint64_t pair){
+    (void)SettleMatTiltOfPair(source.camera,pair,m.result,source.captured_at,token);
     Log(MatTiltLogLine(source.camera,m));
 }
-// Measures the given originals one after the other and settles each camera's record.
-void MeasureMatTiltSources(const std::vector<MatTiltSource>& sources,const std::vector<std::uint64_t>& tokens){
-    for(std::size_t i=0;i<sources.size();++i){
-        const auto& source=sources[i];
+// The pair waiting to be measured (it waits for the Live views to run again, and for a measurement before it) and the one running.
+// `tokens`: per source, the body's moves when the pair was queued. `pair`: the number QueueMatTilt gave the pair.
+struct MatTiltJob {std::vector<MatTiltSource> sources;std::vector<std::uint64_t> tokens;std::uint64_t pair{};};
+// Measures the job's originals one after the other and settles each camera's record.
+void MeasureMatTiltSources(const MatTiltJob& job){
+    for(std::size_t i=0;i<job.sources.size();++i){
+        const auto& source=job.sources[i];
         mtd::MatTiltMeasurement m;
         if(!source.profile)m.result=mtd::MatTiltRefused(mtd::MatTiltReason::no_settings);
         else try{
@@ -745,11 +761,9 @@ void MeasureMatTiltSources(const std::vector<MatTiltSource>& sources,const std::
             if(image.bgr.empty())m.result=mtd::MatTiltRefused(mtd::MatTiltReason::picture_unreadable);
             else m=mtd::MeasureMatTilt(source.camera,mgst::ViewOf(image),source.profile);
         }catch(const std::exception&){m=mtd::MatTiltMeasurement{};m.result=mtd::MatTiltRefused(mtd::MatTiltReason::picture_unreadable);}
-        SettleMatTiltSource(source,m,i<tokens.size()?tokens[i]:0);
+        SettleMatTiltSource(source,m,i<job.tokens.size()?job.tokens[i]:0,job.pair);
     }
 }
-// The pair waiting to be measured (it waits for the Live views to run again, and for a measurement before it) and the one running.
-struct MatTiltJob {std::vector<MatTiltSource> sources;std::vector<std::uint64_t> tokens;};
 std::optional<MatTiltJob> mat_tilt_waiting;
 std::future<void> mat_tilt_future;
 bool MatTiltBusy(){return mat_tilt_future.valid() && mat_tilt_future.wait_for(std::chrono::seconds(0))!=std::future_status::ready;}
@@ -767,21 +781,20 @@ private:
     HANDLE thread_;int previous_;bool changed_{};
 };
 // What the measuring thread does with a job: `measure` runs at a low priority (the component's one helper thread runs at the normal
-// one), and whatever ends it (a COM start that fails, an exception from the measuring), every camera of the job is left without
-// "measuring": a record still measuring is settled as a picture that could not be read, and its value before stays.
+// one), and whatever ends it (a COM start that fails, an exception from the measuring), no camera is left "measuring" for this pair: a
+// record this pair has not settled is settled as a picture that could not be read, and its value before stays. A camera a later pair
+// was queued for meanwhile is left to that pair: it keeps saying "measuring" until the later pair's measurement ends.
 void RunMatTiltJob(const MatTiltJob& job,const std::function<void()>& measure){
     {
         const ScopedThreadPriority low(THREAD_PRIORITY_LOWEST);
         try{measure();}
         catch(...){Log("mat_tilt_thread_failed=1");}
     }
-    for(const auto& source:job.sources){
-        bool still_measuring{};
-        std::uint64_t token{};
-        {std::lock_guard lock(mat_tilt_mutex);const auto& record=MatTiltRecordLocked(source.camera);still_measuring=record.measuring;token=record.moves;}
-        if(!still_measuring)continue;
+    for(std::size_t i=0;i<job.sources.size();++i){
+        const auto& source=job.sources[i];
         mtd::MatTiltMeasurement refused;refused.result=mtd::MatTiltRefused(mtd::MatTiltReason::picture_unreadable);
-        SettleMatTiltSource(source,refused,token);
+        if(SettleMatTiltOfPair(source.camera,job.pair,refused.result,source.captured_at,i<job.tokens.size()?job.tokens[i]:0,true))
+            Log(MatTiltLogLine(source.camera,refused));
     }
 }
 // Whether the waiting job may start now: it is there, none runs, the window is not closing, no capture waits for its turn or runs
@@ -794,19 +807,22 @@ bool MatTiltMayStart(){
     return true;
 }
 // A pair capture saved its originals: its cameras say "measuring" at once (a camera without a profile says why at once), and
-// the job waits for AdvanceMatTilt. A pair that was waiting and not started is replaced.
+// the job waits for AdvanceMatTilt. The pair gets the next number and becomes the newest pair of its cameras. A pair that was waiting
+// and not started is replaced, also by a pair with nothing to measure (its cameras belong to the new pair, which has said why).
 void QueueMatTilt(std::vector<MatTiltSource> sources){
     if(sources.empty())return;
     MatTiltJob job;
     {std::lock_guard lock(mat_tilt_mutex);
+        job.pair=++mat_tilt_pairs;
         for(auto& source:sources){
-            auto& record=MatTiltRecordLocked(source.camera);
+            auto& entry=MatTiltCameraLocked(source.camera);entry.pair=job.pair;
+            auto& record=entry.record;
             if(!source.profile){mtd::SettleMatTilt(record,mtd::MatTiltRefused(mtd::MatTiltReason::no_settings),source.captured_at,record.moves);
                 Log("mat_tilt camera="+source.camera+" refusal=not_run state=not_measured direction=none reason=no_settings");continue;}
             job.tokens.push_back(mtd::BeginMatTilt(record));job.sources.push_back(std::move(source));
         }
     }
-    if(!job.sources.empty())mat_tilt_waiting=std::move(job);
+    if(job.sources.empty())mat_tilt_waiting.reset();else mat_tilt_waiting=std::move(job);
 }
 // The closing window is destroyed only when nothing that works for it is left: no capture, no settings read, no hand check, and no
 // measurement of the tilt against the mat (it reads the originals).
@@ -817,9 +833,10 @@ void AdvanceMatTilt(){
     if(mat_tilt_future.valid() && !MatTiltBusy())mat_tilt_future.get();
     if(!MatTiltMayStart())return;
     auto job=std::move(*mat_tilt_waiting);mat_tilt_waiting.reset();
-    {std::lock_guard lock(mat_tilt_mutex);for(const auto& source:job.sources)MatTiltRecordLocked(source.camera).measuring=true;}
+    {std::lock_guard lock(mat_tilt_mutex);
+        for(const auto& source:job.sources){auto& entry=MatTiltCameraLocked(source.camera);if(entry.pair==job.pair)entry.record.measuring=true;}}
     mat_tilt_future=std::async(std::launch::async,[job=std::move(job)]{
-        RunMatTiltJob(job,[&job]{ComScope com;MeasureMatTiltSources(job.sources,job.tokens);});
+        RunMatTiltJob(job,[&job]{ComScope com;MeasureMatTiltSources(job);});
     });
 }
 // The colours of the level area lens down. The warning colour is for a value beyond the range only; no pass colour is used.
@@ -1354,8 +1371,8 @@ int RunLevelUiSmoke(){
             put(std::nullopt);
             MatTiltSource shot{c.alias,{},std::nullopt,{3,17}};
             mtd::MatTiltMeasurement done;done.result=measured(2.0,0.,2.0);
-            std::uint64_t token{};{std::lock_guard lock(mat_tilt_mutex);token=mtd::BeginMatTilt(MatTiltRecordLocked(c.alias));}
-            SettleMatTiltSource(shot,done,token);
+            std::uint64_t token{},pair{};{std::lock_guard lock(mat_tilt_mutex);auto& entry=MatTiltCameraLocked(c.alias);token=mtd::BeginMatTilt(entry.record);pair=entry.pair;}
+            SettleMatTiltSource(shot,done,token,pair);
             const auto r=MatTiltSnapshot(c.alias);
             check_as(r.last && r.last->at.hour==3 && r.last->at.minute==17 && !r.measuring && drawn_words().second==L"補正できる範囲（3.5°）の内です。03:17 の写真。","time of the shot");
         }
@@ -1388,12 +1405,39 @@ int RunLevelUiSmoke(){
                 check(mat_tilt_waiting && mat_tilt_waiting->sources.size()==2 && MatTiltSnapshot(c.alias).measuring && MatTiltSnapshot("CAM-U").measuring);
                 const auto job=std::move(*mat_tilt_waiting);mat_tilt_waiting.reset();
                 RunMatTiltJob(job,[&]{
-                    if(settle_first){mtd::MatTiltMeasurement done;done.result=measured(1.0,1.0,0.);SettleMatTiltSource(job.sources[0],done,job.tokens[0]);}
+                    if(settle_first){mtd::MatTiltMeasurement done;done.result=measured(1.0,1.0,0.);SettleMatTiltSource(job.sources[0],done,job.tokens[0],job.pair);}
                     throw std::runtime_error("measuring failed");});
                 const auto first_record=MatTiltSnapshot(c.alias),second_record=MatTiltSnapshot("CAM-U");
                 check_as(!first_record.measuring && !second_record.measuring && second_record.refused==mtd::MatTiltReason::picture_unreadable && !second_record.last,"failed measuring leaves nothing measuring");
                 check_as(settle_first?(first_record.last && first_record.last->result.tilt_deg==1.0 && !first_record.refused)
                                    :(first_record.last && first_record.last->result.tilt_deg==2.0 && first_record.refused==mtd::MatTiltReason::picture_unreadable),"failed measuring keeps the value before");
+            }
+            // The next pair is queued while the measurement of a pair runs. When that measurement ends, whether it settled both cameras
+            // or failed after the first, the cameras keep saying "measuring" (no refusal, nothing said about a picture) until the next
+            // pair is measured; the next pair's measurement then settles both.
+            for(const bool fails:{false,true}){
+                put(measured(2.0,0.,2.0));
+                {std::lock_guard lock(mat_tilt_mutex);auto& other=MatTiltRecordLocked("CAM-U");other=mtd::MatTiltRecord{};}
+                QueueMatTilt({MatTiltSource{c.alias,{},profile,{4,5}},MatTiltSource{"CAM-U",{},profile,{4,5}}});
+                const auto first=std::move(*mat_tilt_waiting);mat_tilt_waiting.reset();
+                RunMatTiltJob(first,[&]{
+                    mtd::MatTiltMeasurement done;done.result=measured(1.0,1.0,0.);
+                    SettleMatTiltSource(first.sources[0],done,first.tokens[0],first.pair);
+                    QueueMatTilt({MatTiltSource{c.alias,{},profile,{6,7}},MatTiltSource{"CAM-U",{},profile,{6,7}}});
+                    if(fails)throw std::runtime_error("measuring failed");
+                    SettleMatTiltSource(first.sources[1],done,first.tokens[1],first.pair);});
+                {const auto a=MatTiltSnapshot(c.alias),b=MatTiltSnapshot("CAM-U");
+                 check_as(a.measuring && b.measuring && !a.refused && !b.refused && drawn_words().first==L"傾き: 写真から測っています…",
+                     "the next pair keeps measuring when the pair before it ends");
+                 check_as(mat_tilt_waiting && mat_tilt_waiting->sources.size()==2 && mat_tilt_waiting->pair!=first.pair,"the next pair waits");}
+                if(!mat_tilt_waiting)continue;
+                const auto second=std::move(*mat_tilt_waiting);mat_tilt_waiting.reset();
+                RunMatTiltJob(second,[&]{
+                    mtd::MatTiltMeasurement done;done.result=measured(3.0,0.,3.0);
+                    for(std::size_t i=0;i<second.sources.size();++i)SettleMatTiltSource(second.sources[i],done,second.tokens[i],second.pair);});
+                {const auto a=MatTiltSnapshot(c.alias),b=MatTiltSnapshot("CAM-U");
+                 check_as(!a.measuring && !b.measuring && !a.refused && !b.refused && a.last && a.last->result.tilt_deg==3.0 && a.last->at.hour==6 &&
+                     b.last && b.last->result.tilt_deg==3.0,"the next pair's measurement settles both cameras");}
             }
         }
         // The body's level header: only near horizontal marks a value old, and no frame of another pose does.
@@ -1442,8 +1486,14 @@ int RunLevelUiSmoke(){
             QueueMatTilt({MatTiltSource{c.alias,{},profile}});
             check(mat_tilt_waiting && mat_tilt_waiting->sources.size()==1 && MatTiltSnapshot(c.alias).measuring);
             const auto job=std::move(*mat_tilt_waiting);mat_tilt_waiting.reset();
-            MeasureMatTiltSources(job.sources,job.tokens);
+            MeasureMatTiltSources(job);
             {const auto r=MatTiltSnapshot(c.alias);check(!r.measuring && r.refused==mtd::MatTiltReason::picture_unreadable && r.last && r.last->result.tilt_deg==2.0);}
+            // A later pair without settings replaces a pair that waits: the camera says why at once and nothing older is measured.
+            QueueMatTilt({MatTiltSource{c.alias,{},profile}});
+            check(mat_tilt_waiting.has_value());
+            QueueMatTilt({MatTiltSource{c.alias,{},std::nullopt}});
+            {const auto r=MatTiltSnapshot(c.alias);
+             check_as(!mat_tilt_waiting && !r.measuring && r.refused==mtd::MatTiltReason::no_settings,"a pair without settings replaces the pair that waits");}
         }
         {std::lock_guard lock(mat_tilt_mutex);mat_tilt_board.clear();}
         c.alias.clear();
