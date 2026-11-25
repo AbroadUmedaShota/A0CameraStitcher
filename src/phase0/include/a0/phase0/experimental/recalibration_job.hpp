@@ -22,6 +22,14 @@
 //                            that decides it); one other reason, or one that is not known, makes it `rejected`. The gate is told apart by
 //                            the codes of its findings (ClassifySample), not by its state. A gate that did not run, or whose own setting
 //                            is inconsistent (gate-undetermined), is a check that did not work: it is `rejected`.
+//   line not met            the seam gate measured an excess over its line (cause lift, pose or displacement) in the sample, and the estimate
+//                           of the check on the new profile and the estimate of the sample were both `verified`. It is told apart from `rejected`
+//                           and counts like `unverified`: the sentence says how far the seam is from the line (about a tenth of a millimetre in
+//                           the condition's own value), and the person decides after seeing the number and the sample. The line and the gate's
+//                           decision are not changed. kRecalibrationLineNotMetPolicy is the one place that says whether this is offered. When
+//                           either estimate is not `verified` (a doubt, a shortage of marks, an estimate that was not made), the excess stays
+//                           `rejected`. The lines that stop a calibration (tilt, height, the range check, the rows B does not see, the
+//                           right edge) are findings of the computation and are not touched.
 // Nothing about "unchecked" is stored in the condition (its format is not changed): the mark is in the record of the staging folder
 // (recalibration-report.json, and confirmation.json after a confirmation) and in the log.
 //
@@ -72,10 +80,14 @@ enum class UnverifiedPolicy {confirm_with_warning,refuse_to_confirm};
 // (`reject`). The owner's answer is awaited (Q1 of the ruling); `allow_with_warning` makes them `unverified`, a calibration the person may
 // confirm after the warning. kRecalibrationSuspectContentPolicy is the only place that says which; the tests run both values.
 enum class SuspectContentPolicy {reject,allow_with_warning};
+// What a seam over the gate's line means when both estimates are verified (see "line not met" above). `reject` gives the earlier behaviour
+// (a seam over the line is `gate-fail`, never confirmed); `allow_with_warning` offers it with the number, for the person to decide.
+enum class LineNotMetPolicy {reject,allow_with_warning};
 inline constexpr a0::m2::experimental::recalibration::SeamPlacement kRecalibrationSeamPlacement=a0::m2::experimental::recalibration::SeamPlacement::band_center;
 inline constexpr a0::m2::experimental::recalibration::RasterPlacement kRecalibrationRasterPlacement=a0::m2::experimental::recalibration::RasterPlacement::follow_camera_b;
 inline constexpr UnverifiedPolicy kRecalibrationUnverifiedPolicy=UnverifiedPolicy::confirm_with_warning;
 inline constexpr SuspectContentPolicy kRecalibrationSuspectContentPolicy=SuspectContentPolicy::reject;
+inline constexpr LineNotMetPolicy kRecalibrationLineNotMetPolicy=LineNotMetPolicy::allow_with_warning;
 // The time the sample composite may take (the stages it holds are all run). Not a line of acceptance; the 180-second window of a pair
 // capture is for the shutter and is not used here (the design, 2.4).
 inline constexpr std::chrono::seconds kRecalibrationSampleWindow{900};
@@ -140,6 +152,13 @@ inline constexpr std::chrono::seconds kRecalibrationSampleWindow{900};
         ClassifyProposal(proposal,limits).front().klass==FindingClass::unverified;
 }
 
+// The check of the computation on the new profile came out `verified` and within its own line (VerifyCandidate), so the proposal is
+// ready. Anything else (a doubt, a shortage of marks, a pose out of range, an estimate that was not made) is not.
+[[nodiscard]] inline bool CandidateCheckVerified(const a0::m2::experimental::recalibration::Proposal& proposal){
+    return proposal.ready && proposal.verification.performed && proposal.verification.passed &&
+        proposal.verification.state==a0::m2::experimental::content_registration::RegistrationState::verified;
+}
+
 // What the sample composite said, reduced to what the decision needs.
 struct RecalibrationSampleFacts {
     bool composed{};                                              // a v8 record exists
@@ -157,6 +176,8 @@ struct RecalibrationSampleFacts {
     // Why the gate did not run (the reason of its entry in the time budget's skipped stages: time-budget or stage-failed); empty when it
     // ran or when no entry is found. Only carried to the finding, which tells the person what to do next.
     std::string gate_skipped_reason;
+    // CandidateCheckVerified of the proposal that the sample was made from. False (the safe side) unless the caller says so.
+    bool candidate_check_verified{};
 };
 
 // One finding of the gate (the codes of registration_gate.hpp's GateFinding): how it counts, and the code that carries its sentence.
@@ -185,9 +206,12 @@ struct RecalibrationSampleFacts {
 // gate that did not run (`not_run`) is never confirmed, whatever the cause (the time ran short, or the stage failed): that is a check that
 // did not work, not too little to measure; the cause is carried in the finding's reason, and only the sentence differs. The estimate is
 // told apart by all of its reasons.
+// An excess that was measured (cause lift, pose or displacement) is `gate-line-not-met` instead of `gate-fail` only when the policy allows
+// it and both estimates are `verified` (the check of the computation and the sample's own); one that is not, or any other cause, is `gate-fail`.
 [[nodiscard]] inline std::vector<RecalibrationFinding> ClassifySample(const RecalibrationSampleFacts& facts,
     const a0::m2::experimental::content_registration::RegistrationLimits& limits,
-    SuspectContentPolicy policy=kRecalibrationSuspectContentPolicy){
+    SuspectContentPolicy policy=kRecalibrationSuspectContentPolicy,
+    LineNotMetPolicy line_policy=kRecalibrationLineNotMetPolicy){
     namespace cr=a0::m2::experimental::content_registration;
     namespace gate=a0::m2::experimental::registration_gate;
     std::vector<RecalibrationFinding> findings;
@@ -205,7 +229,12 @@ struct RecalibrationSampleFacts {
     const bool unmeasurable=facts.gate==gate::GateState::fail && facts.gate_cause==gate::GateCause::unmeasurable;
     if(facts.gate==gate::GateState::pass){}
     else if(facts.gate==gate::GateState::not_run)add(FindingClass::rejected,"gate-not-run",facts.gate_skipped_reason);
-    else if(facts.gate==gate::GateState::fail && !unmeasurable)add(FindingClass::rejected,"gate-fail");
+    else if(facts.gate==gate::GateState::fail && !unmeasurable){
+        const bool measured_excess=facts.gate_cause==gate::GateCause::lift || facts.gate_cause==gate::GateCause::pose || facts.gate_cause==gate::GateCause::displacement;
+        const bool trusted=facts.candidate_check_verified && facts.estimate==cr::RegistrationState::verified;
+        if(measured_excess && trusted && line_policy==LineNotMetPolicy::allow_with_warning)add(FindingClass::unverified,kGateLineNotMetCode);
+        else add(FindingClass::rejected,"gate-fail");
+    }
     else if(facts.gate==gate::GateState::undetermined || unmeasurable){
         std::vector<std::string> seen;
         for(const auto& symbol:facts.gate_findings){
@@ -256,6 +285,7 @@ struct RecalibrationJobRequest {
     a0::m2::experimental::recalibration::RasterPlacement raster=kRecalibrationRasterPlacement;
     UnverifiedPolicy unverified_policy=kRecalibrationUnverifiedPolicy;
     SuspectContentPolicy suspect_content_policy=kRecalibrationSuspectContentPolicy;
+    LineNotMetPolicy line_not_met_policy=kRecalibrationLineNotMetPolicy;
     a0::m2::experimental::FixedCompositeSha256 hash;
     // The caller says that the live view is stopped for the length of the job. Refused otherwise.
     bool live_view_stopped{false};
@@ -686,6 +716,7 @@ inline bool IsCanonicalOriginal(const fs::path& file,const wchar_t* alias){
         // 5. The sample: the composite that a capture makes, with the candidate as the selection (nothing is written to the settings).
         stage(RecalibrationStage::sample);
         RecalibrationSampleFacts sample;
+        sample.candidate_check_verified=CandidateCheckVerified(proposal);
         PairCompositeOutcome composed;
         try{
             fs::path a=fs::absolute(request.original_a),b=fs::absolute(request.original_b);
@@ -717,6 +748,7 @@ inline bool IsCanonicalOriginal(const fs::path& file,const wchar_t* alias){
             gate_facts.known=true;gate_facts.state=capture.gate.state;gate_facts.cause=capture.gate.cause;
             gate_facts.maximum_px=registration_text_detail::GateMaximum(capture.gate);
             gate_facts.limit_px=out.candidate->condition.seam_gate.limit_px;
+            gate_facts.pitch_mm=out.candidate->condition.raster.dpi?25.4/static_cast<double>(out.candidate->condition.raster.dpi):std::numeric_limits<double>::quiet_NaN();
             gate_facts.measured_share=capture.gate.rows.rows_with_content?
                 static_cast<double>(capture.gate.rows.rows_measured)/static_cast<double>(capture.gate.rows.rows_with_content):std::numeric_limits<double>::quiet_NaN();
             report.level=std::string(m2e::GeometryLevelCode(capture.level.level));
@@ -724,7 +756,7 @@ inline bool IsCanonicalOriginal(const fs::path& file,const wchar_t* alias){
             out.thumbnail=composed.review->thumbnail;
             for(auto& line:DescribeRegistrationReview(*composed.review).log)out.log_lines.push_back(std::move(line));
         }
-        for(auto& f:ClassifySample(sample,out.candidate->condition.registration.limits,request.suspect_content_policy))out.findings.push_back(std::move(f));
+        for(auto& f:ClassifySample(sample,out.candidate->condition.registration.limits,request.suspect_content_policy,request.line_not_met_policy))out.findings.push_back(std::move(f));
 
         // 6. The seam at native size, for the screen (a failure here loses the crops, not the result).
         if(stop_asked())return finish();   // before the crops (the sample is in the staging folder, nothing of it is offered)
@@ -809,7 +841,7 @@ struct RecalibrationConfirmResult {
     }catch(const std::exception&){return stopped("readback-failed");}
 
     result.written=true;result.sequence=candidate.condition.revision.sequence;result.revision_sha256=candidate.sha256;
-    result.message=RecalibrationConfirmedText(result.sequence,result.unverified);
+    result.message=RecalibrationConfirmedText(result.sequence,result.unverified,HasLineNotMet(outcome.findings));
     result.log_lines.push_back("recalibration_confirmed=1 sequence="+std::to_string(result.sequence)+" unverified="+(result.unverified?"1":"0")+
         " acknowledged="+(options.acknowledge_unverified?"1":"0")+" revision_sha256="+result.revision_sha256);
     // The mark of an unchecked calibration is kept beside the report, in the staging folder (the condition's format has no place for it).

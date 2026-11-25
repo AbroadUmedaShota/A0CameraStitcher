@@ -587,6 +587,73 @@ void Decisions() {
         CHECK(Is(f, FindingClass::rejected, "sample-estimate-doubtful") && f[0].reason == "unique-blocks");
         f = one([&](auto& t) { few_anchors(t); t.gate = gate::GateState::fail; });   // a failure beside a doubt stays a failure
         CHECK(f.size() == 2 && f[1].klass == FindingClass::rejected && f[1].code == "gate-fail");
+        // A seam over the gate's line, measured, while the check of the computation and the sample's own estimate were both verified: a
+        // finding that a person decides on (the line and the gate's decision stay the gate's own). Anything else about the estimates, any other
+        // cause, and the policy `reject` give the rejection of before.
+        {
+            const auto nothing = [](auto&) {};
+            const auto over = [&](gate::GateCause cause, auto more) {
+                return one([&](auto& t) { t.candidate_check_verified = true; t.gate = gate::GateState::fail; t.gate_cause = cause; more(t); });
+            };
+            const auto measured_causes = {gate::GateCause::lift, gate::GateCause::pose, gate::GateCause::displacement};
+            for (const auto cause : measured_causes) {
+                f = over(cause, nothing);
+                CHECK(Is(f, FindingClass::unverified, "gate-line-not-met") && f[0].reason.empty());
+                CHECK(DecideVerdict(f, UnverifiedPolicy::confirm_with_warning, true) == RecalibrationVerdict::usable_unverified);
+                CHECK(DecideVerdict(f, UnverifiedPolicy::refuse_to_confirm, true) == RecalibrationVerdict::unusable);
+                CHECK(DecideVerdict(f, UnverifiedPolicy::confirm_with_warning, false) == RecalibrationVerdict::unusable);
+                f = over(cause, [](auto& t) { t.gate_findings = {"nothing-measured", "unconfirmed-content"}; });   // the gate's own findings are not read for an excess
+                CHECK(Is(f, FindingClass::unverified, "gate-line-not-met"));
+                // The policy that gives back the answer of before.
+                auto t = s; t.candidate_check_verified = true; t.gate = gate::GateState::fail; t.gate_cause = cause;
+                f = ClassifySample(t, kLimits, kRecalibrationSuspectContentPolicy, LineNotMetPolicy::reject);
+                CHECK(Is(f, FindingClass::rejected, "gate-fail"));
+                f = ClassifySample(t, kLimits, kRecalibrationSuspectContentPolicy, LineNotMetPolicy::allow_with_warning);
+                CHECK(Is(f, FindingClass::unverified, "gate-line-not-met"));
+                // The check of the computation was not verified (the default of the facts): the excess is a rejection.
+                f = one([&](auto& u) { u.gate = gate::GateState::fail; u.gate_cause = cause; });
+                CHECK(Is(f, FindingClass::rejected, "gate-fail"));
+                // The sample's estimate was not verified: a doubt, a shortage of marks and a pose out of range all leave the excess a rejection.
+                f = over(cause, [&](auto& u) { few_anchors(u); });
+                CHECK(f.size() == 2 && f[0].klass == FindingClass::unverified && f[0].code == "sample-estimate-undetermined" &&
+                    f[1].klass == FindingClass::rejected && f[1].code == "gate-fail" &&
+                    DecideVerdict(f, UnverifiedPolicy::confirm_with_warning, true) == RecalibrationVerdict::unusable);
+                f = over(cause, [](auto& u) { u.estimate = cr::RegistrationState::undetermined; u.estimate_reasons = {"residual-shape"}; });
+                CHECK(f.size() == 2 && f[0].klass == FindingClass::rejected && f[0].code == "sample-estimate-doubtful" && f[1].klass == FindingClass::rejected && f[1].code == "gate-fail");
+                f = over(cause, [](auto& u) { u.estimate = cr::RegistrationState::out_of_envelope; });
+                CHECK(f.size() == 2 && f[0].code == "sample-estimate-out-of-envelope" && f[1].klass == FindingClass::rejected && f[1].code == "gate-fail");
+            }
+            // An excess with no cause is not a measured excess; a seam that could not be measured and a passed gate are not changed by the flag.
+            f = over(gate::GateCause::none, nothing);
+            CHECK(Is(f, FindingClass::rejected, "gate-fail"));
+            f = over(gate::GateCause::unmeasurable, [](auto& u) { u.gate_findings = {"nothing-measured"}; });
+            CHECK(Is(f, FindingClass::unverified, "gate-nothing-measured"));
+            f = over(gate::GateCause::unmeasurable, [](auto& u) { u.gate_findings = {"transition-outside-band"}; });
+            CHECK(Is(f, FindingClass::rejected, "gate-transition-outside-band"));
+            f = one([](auto& t) { t.candidate_check_verified = true; });
+            CHECK(f.empty());
+            // The lines that stop a calibration are findings of the computation and stay stops beside this one.
+            const RecalibrationFinding line_not_met{FindingClass::unverified, "gate-line-not-met", {}};
+            for (const char* stop : {"tilt-exceeded", "height-exceeded", "creation-check-failed", "raster-outside-sheet", "reestimate-displacement", "reestimate-doubtful"})
+                CHECK(DecideVerdict({RecalibrationFinding{FindingClass::rejected, stop, {}}, line_not_met}, UnverifiedPolicy::confirm_with_warning, true) == RecalibrationVerdict::unusable);
+            CHECK(DecideVerdict({RecalibrationFinding{FindingClass::no_candidate, "band-uncovered", {}}, line_not_met}, UnverifiedPolicy::confirm_with_warning, true) == RecalibrationVerdict::unusable);
+            CHECK(DecideVerdict({line_not_met}, UnverifiedPolicy::confirm_with_warning, true) == RecalibrationVerdict::usable_unverified);
+            // The answer in force (one constant, one place).
+            CHECK(kRecalibrationLineNotMetPolicy == LineNotMetPolicy::allow_with_warning);
+            const RecalibrationJobRequest fresh_line;
+            CHECK(fresh_line.line_not_met_policy == kRecalibrationLineNotMetPolicy);
+            // What counts as "the check of the computation was verified": a ready proposal whose check ran, passed and said verified.
+            rc::Proposal p;
+            p.ready = true; p.verification.performed = true; p.verification.passed = true; p.verification.state = cr::RegistrationState::verified;
+            CHECK(CandidateCheckVerified(p));
+            auto not_ready = p; not_ready.ready = false;
+            auto not_run = p; not_run.verification.performed = false;
+            auto not_passed = p; not_passed.verification.passed = false;
+            auto undetermined = p; undetermined.verification.state = cr::RegistrationState::undetermined;
+            auto out_of_range = p; out_of_range.verification.state = cr::RegistrationState::out_of_envelope;
+            CHECK(!CandidateCheckVerified(rc::Proposal{}) && !CandidateCheckVerified(not_ready) && !CandidateCheckVerified(not_run) && !CandidateCheckVerified(not_passed) &&
+                !CandidateCheckVerified(undetermined) && !CandidateCheckVerified(out_of_range));
+        }
         // too-few-points on the sample's estimate, told by the same counts: the blocks that were counted agree and the fine stage stopped on
         // its first measurement (a shortage); more than half of the blocks disagree, or the stop came on the second measurement (a doubt).
         const auto stopped = [](std::uint32_t u, std::uint32_t c, std::uint32_t a, std::uint32_t ca, std::uint32_t outer) {
@@ -1382,6 +1449,44 @@ void UncheckedProfile(const Pair& pair) {
     CHECK(done.written && done.unverified && Active(copy)->file_sha256 == done.revision_sha256);
 }
 
+// A seam that does not reach the gate's line while both estimates were verified: the sample of a flat pair cannot make the gate fail, so the
+// outcome of an unchecked calibration is given the finding that the classification gives (the same steps as the end of the job), and the
+// confirmation and the words that follow are the ones that run.
+void LineNotMetConfirmation(const Pair& pair) {
+    const auto settings = MakeSettings("settings-line-not-met");
+    auto request = Request(settings, pair, "staging-line-not-met", FakeComputation(Fake::ready));
+    const auto base = RunRecalibrationJob(request);
+    CHECK(base.candidate.has_value());
+    if (!base.candidate) return;
+    auto o = base;
+    o.findings = {RecalibrationFinding{FindingClass::unverified, "gate-line-not-met", {}}};
+    o.facts.gate.known = true; o.facts.gate.state = gate::GateState::fail; o.facts.gate.cause = gate::GateCause::lift;
+    o.facts.gate.maximum_px = 2.5; o.facts.gate.limit_px = 1.1; o.facts.gate.pitch_mm = 0.1; o.facts.gate.measured_share = 0.9;
+    o.verdict = DecideVerdict(o.findings, request.unverified_policy, o.candidate.has_value());
+    o.ready = o.verdict != RecalibrationVerdict::unusable;
+    o.screen_lines = RecalibrationScreenLines(o.verdict, o.findings, o.facts);
+    CHECK(o.verdict == RecalibrationVerdict::usable_unverified && o.ready && o.unverified());
+    // The screen: the first line and the reason line say that the line is not reached, with the number in mm; nothing says it passed.
+    CHECK(Has(o.screen_lines.front(), "届いていない校正") && Has(o.screen_lines.front(), "約 0.11 mm") && !Has(o.screen_lines.front(), "未確認"));
+    CHECK(HasLine(o.screen_lines, "細かいずれの線（約 0.11 mm）に届いていません（見本の継ぎ目で測れた最大は 0.25 mm）") && AllPlain(o.screen_lines));
+    for (const auto& l : o.screen_lines) CHECK(!Has(l, "合格") && !Has(l, "保証") && !Has(l, "この校正は使えます"));
+    // Confirmed only with the acknowledgement, like an unchecked one; the words say what was confirmed.
+    const auto before = Snapshot(settings);
+    CHECK(ConfirmRecalibration(o, settings, kHash, {}).reason == "not-acknowledged" && Snapshot(settings) == before);
+    const auto done = ConfirmRecalibration(o, settings, kHash, {true});
+    CHECK(done.written && done.unverified && Active(settings)->file_sha256 == done.revision_sha256);
+    CHECK(Has(done.message, "細かいずれの線に届いていない校正として更新しました") && !Has(done.message, "未確認") && !Has(done.message, "合格"));
+    // A stop line beside it: not usable, not confirmed.
+    auto stopped = o;
+    stopped.findings.push_back(RecalibrationFinding{FindingClass::rejected, "tilt-exceeded", {}});
+    stopped.verdict = DecideVerdict(stopped.findings, request.unverified_policy, true);
+    stopped.ready = stopped.verdict != RecalibrationVerdict::unusable;
+    CHECK(stopped.verdict == RecalibrationVerdict::unusable && !stopped.ready);
+    const auto copy = root / "settings-line-not-met-copy";
+    CopyFolder(settings, copy);
+    CHECK(!ConfirmRecalibration(stopped, copy, kHash, {true}).written);
+}
+
 // ---- 4. The command line ----
 void CommandLine(const Pair& pair, const std::string& exe, bool on) {
     const auto wide = [](const fs::path& p) { return p.wstring(); };
@@ -1679,6 +1784,12 @@ int main(int argc, char** argv) {
         const auto lap = [&](const char* name) { std::cerr << name << " done at " << Since(started) << " s\n"; };
         PlainRecordSelfTest(); lap("check of a record's text");
         Decisions(); lap("decisions");
+        if (argc >= 5 && std::string(argv[4]) == "decisions") {   // the decisions alone (not run by ctest)
+            std::error_code ignored_decisions;
+            fs::remove_all(root, ignored_decisions);
+            std::cout << "recalibration job (decisions only): " << checks << " checks, " << failures << " failures\n";
+            return failures == 0 ? 0 : 1;
+        }
         const auto pair = MakePair("pair");
         lap("frames");
         JobRefusals(pair); lap("refusals");
@@ -1689,6 +1800,7 @@ int main(int argc, char** argv) {
         WholeJob(pair); lap("whole job and confirmation");
         RefusePolicy(pair); lap("refuse policy");
         UncheckedProfile(pair); lap("unchecked profile");
+        LineNotMetConfirmation(pair); lap("line not met, confirmation");
         BeyondEnvelopeInTheReport(pair); lap("the sample's registration beyond the ranges, in the report");
         VerificationDiagnosticsInTheReport(pair); lap("the check's diagnostics, in the report");
         CommandLine(pair, argv[2], std::string(argv[3]) == "on"); lap("command line");
