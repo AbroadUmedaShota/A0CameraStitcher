@@ -720,16 +720,33 @@ int main() {
         set(S::auto_button, L::confirmed, true, std::nullopt, sha, {});
         CheckText(ConfirmedPositionText(record), "ライブで決めた位置で作りました（自動では測れませんでした）", "the live position was used, no estimate");
         set(S::auto_start, L::confirmed, true, 1.5, sha, {});
-        CheckText(ConfirmedPositionText(record), "ライブで決めた位置で作りました（自動で測ると継ぎ目で最大 1.5 px 違います）", "the live position was used, the estimate hit");
+        CheckText(ConfirmedPositionText(record), "ライブで決めた位置で作りました（撮った写真から測った位置とは、継ぎ目で最大 1.5 px 違います）", "the live position was used, the estimate hit");
         Check(!Contains(ConfirmedPositionText(record), "撮影の後の自動調整"), "no adjustment after the shot is named");
         set(S::manual, L::confirmed, true, 2.5, sha, {});
-        CheckText(ConfirmedPositionText(record), "手で直した位置で JPEG を作りました（自動で測ると継ぎ目で最大 2.5 px 違います）", "the hand position was used, the estimate hit");
+        CheckText(ConfirmedPositionText(record), "手で直した位置で JPEG を作りました（撮った写真から測った位置とは、継ぎ目で最大 2.5 px 違います）", "the hand position was used, the estimate hit");
         set(S::manual, L::confirmed, true, 0.0, sha, {});
-        CheckText(ConfirmedPositionText(record), "手で直した位置で JPEG を作りました（自動で測ると継ぎ目で最大 0 px 違います）", "the hand position was used, the same as the estimate");
+        CheckText(ConfirmedPositionText(record), "手で直した位置で JPEG を作りました（撮った写真から測った位置との差は、継ぎ目で 0 px でした）", "the hand position was used, the same as the estimate");
         set(S::manual, L::confirmed, true, std::nullopt, sha, {});
         CheckText(ConfirmedPositionText(record), "手で直した位置で JPEG を作りました（自動では測れませんでした）", "the hand position was used, no estimate");
+        // The number says what it is a difference of, and gives mm when the raster's pitch is known (254 dpi: 0.1 mm for a pixel).
+        record.raster = render::OutputRaster{render::DocumentRegionUm{0, 0, 0, 0}, 254, 0, 0};
+        set(S::auto_button, L::confirmed, true, 2.4567, sha, {});
+        CheckText(ConfirmedPositionText(record), "ライブで決めた位置で作りました（撮った写真から測った位置とは、継ぎ目で最大 2.46 px（約 0.25 mm）違います）", "the difference in px and in mm");
+        set(S::manual, L::confirmed, true, 3.5, sha, {});
+        CheckText(ConfirmedPositionText(record), "手で直した位置で JPEG を作りました（撮った写真から測った位置とは、継ぎ目で最大 3.5 px（約 0.35 mm）違います）", "the hand position, in px and in mm");
+        set(S::auto_button, L::confirmed, true, 0.0, sha, {});
+        CheckText(ConfirmedPositionText(record), "ライブで決めた位置で作りました（撮った写真から測った位置との差は、継ぎ目で 0 px でした）", "no difference is said as a number of zero, without mm");
+        set(S::auto_button, L::confirmed, true, std::nullopt, sha, {});
+        CheckText(ConfirmedPositionText(record), "ライブで決めた位置で作りました（自動では測れませんでした）", "no estimate: not measured");
+        // An estimate that was measured but is beyond the condition's ranges is not "not measured".
+        record.registration.registration.has_estimate = true;
+        record.registration.registration.state = cr::RegistrationState::out_of_envelope;
+        record.registration.registration.exceeded = {cr::EnvelopeComponent::position};
+        CheckText(ConfirmedPositionText(record), "ライブで決めた位置で作りました（撮った写真から測った位置は条件の範囲の外で、継ぎ目の差は出していません）。合わせ直してください（「自動調整」を押す）", "the estimate is beyond the ranges and no difference is given");
+        record.registration = ex::CaptureRegistration{};
+        record.raster = render::OutputRaster{render::DocumentRegionUm{0, 0, 0, 0}, 0, 0, 0};
         set(S::manual, L::g4, false, 1.0, sha, {"seam-outside-overlap-at-level"});
-        CheckText(ConfirmedPositionText(record), "手で直した位置では継ぎ目が重なりの外に出るため、JPEG は条件の位置で作りました。ライブは手で直した位置のままです。自動で測ると継ぎ目で最大 1 px 違います",
+        CheckText(ConfirmedPositionText(record), "手で直した位置では継ぎ目が重なりの外に出るため、JPEG は条件の位置で作りました。ライブは手で直した位置のままです。撮った写真から測った位置とは、継ぎ目で最大 1 px 違います",
                   "the hand position was refused, the seam");
         set(S::manual, L::g4, false, std::nullopt, sha, {"output-uncovered-at-level"});
         CheckText(ConfirmedPositionText(record), "手で直した位置では出力の端が覆われないため、JPEG は条件の位置で作りました。ライブは手で直した位置のままです", "the hand position was refused, the output edge");
@@ -737,7 +754,7 @@ int main() {
         set(S::auto_start, L::g4, false, std::nullopt, sha, {"output-uncovered-at-level"});
         CheckText(ConfirmedPositionText(record), "ライブで決めた位置では出力の端が覆われないため、JPEG は条件の位置で作りました。ライブは決めた位置のままです", "the live position was refused");
         set(S::auto_button, L::g4, false, 0.5, sha, {"seam-outside-overlap-at-level"});
-        CheckText(ConfirmedPositionText(record), "ライブで決めた位置では継ぎ目が重なりの外に出るため、JPEG は条件の位置で作りました。ライブは決めた位置のままです。自動で測ると継ぎ目で最大 0.5 px 違います",
+        CheckText(ConfirmedPositionText(record), "ライブで決めた位置では継ぎ目が重なりの外に出るため、JPEG は条件の位置で作りました。ライブは決めた位置のままです。撮った写真から測った位置とは、継ぎ目で最大 0.5 px 違います",
                   "the live position was refused, the estimate hit");
         set(S::auto_start, L::g4, false, std::nullopt, sha, {});
         CheckText(ConfirmedPositionText(record), "ライブで決めた位置では安い検査に通らないため、JPEG は条件の位置で作りました。ライブは決めた位置のままです", "refused, no reason recorded");
@@ -752,7 +769,7 @@ int main() {
             record.registration.confirmed_position->mapping.pose = record.base_pose;
             CheckText(ConfirmedPositionText(record), "ライブで見ていた条件の位置で作りました（自動では測れませんでした）", "the condition's own position");
             record.registration.confirmed_check->seam_difference_px = 3.25;
-            CheckText(ConfirmedPositionText(record), "ライブで見ていた条件の位置で作りました（自動で測ると継ぎ目で最大 3.25 px 違います）", "the condition's own position, the estimate hit");
+            CheckText(ConfirmedPositionText(record), "ライブで見ていた条件の位置で作りました（撮った写真から測った位置とは、継ぎ目で最大 3.25 px 違います）", "the condition's own position, the estimate hit");
             // A report made before the capture kept the position: the condition's own position at G1 says nothing, as it did.
             record.registration.level.level = L::g1;
             CheckText(ConfirmedPositionText(record), "", "the condition's own position in a report made before");

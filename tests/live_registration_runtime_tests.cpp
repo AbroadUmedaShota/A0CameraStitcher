@@ -597,7 +597,7 @@ void AfterCapture(){
     auto status=rig.runtime->Status();
     CHECK(status.placement.source==LivePlacementSource::auto_start && status.placement.serial==live.placement.serial && SameNine(status.placement.mapping,p));
     CHECK(status.placement.capture && status.placement.capture->made_with_placement && status.placement.capture->difference_px==0.5 && !status.placement.capture->layer_two_dropped);
-    CHECK(Contains(status.state_text,"ライブで決めていた位置で JPEG を作りました（自動で測ると継ぎ目で最大 0.5 px 違います）。ライブの位置は変えていません") &&
+    CHECK(Contains(status.state_text,"ライブで決めていた位置で JPEG を作りました（撮った写真から測った位置とは、継ぎ目で最大 0.5 px 違います）。ライブの位置は変えていません") &&
         !Contains(status.state_text,"撮影の後の自動調整") && !Contains(status.state_text,"移しました") && !Contains(status.state_text,"局所の補正") &&
         Contains(status.state_text,"「自動調整」"));
     // The table on the screen stays P's: no new bake and nothing asked for.
@@ -636,7 +636,7 @@ void AfterCapture(){
     CHECK(rig.runtime->ApplyCapture(condition_position,"G4",kSha,std::nullopt,std::nullopt,1.25));
     (void)rig.Pass();
     status=rig.runtime->Status();
-    CHECK(Contains(status.state_text,"JPEG は条件の位置で作りました。ライブは決めた位置のままです（自動で測ると継ぎ目で最大 1.25 px 違います）") &&
+    CHECK(Contains(status.state_text,"JPEG は条件の位置で作りました。ライブは決めた位置のままです（撮った写真から測った位置とは、継ぎ目で最大 1.25 px 違います）") &&
         !Contains(status.state_text,"移しました") && !Contains(status.state_text,"局所の補正"));
     CHECK(SameNine(rig.runtime->CurrentPlan()->live->baked,p) && SameNine(status.placement.mapping,p) && status.placement.serial==live.placement.serial && rig.jobs.size()==1);
     CHECK(Contains(rig.LogText(),"level=G4 ") && Contains(rig.LogText(),"layer_two_dropped=0 layer_two_max_px=0 seam_difference_px="+LivePlacementNumber(1.25)+" "));
@@ -659,7 +659,7 @@ void AfterCaptureCarried(){
     CHECK(first.runtime->ApplyCapture(condition,"G4",kSha,std::nullopt,std::nullopt,0.5));
     auto status=first.runtime->Status();
     CHECK(status.placement.capture && status.placement.capture->difference_px==0.5 && status.placement.source==LivePlacementSource::fixed_condition &&
-        Contains(status.state_text,"ライブで見ていた条件の位置で JPEG を作りました（自動で測ると継ぎ目で最大 0.5 px 違います）"));
+        Contains(status.state_text,"ライブで見ていた条件の位置で JPEG を作りました（撮った写真から測った位置とは、継ぎ目で最大 0.5 px 違います）"));
     const auto carried=first.runtime->PlacementMachine();
     Rig next(true,Pose{},ex::MountOrientation::normal,carried);
     CHECK(next.runtime->Status().placement.source==LivePlacementSource::fixed_condition && next.runtime->Status().placement.activity==LivePlacementActivity::idle);

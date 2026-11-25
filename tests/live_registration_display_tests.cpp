@@ -336,10 +336,10 @@ void PlacementTexts(){
     note.level="confirmed";note.made_with_placement=true;note.before_source=LivePlacementSource::auto_button;note.difference_px=2.46;
     view.capture=note;
     text=LivePlacementStateText(view);
-    CHECK(Contains(text,"ライブで決めていた位置で JPEG を作りました（自動で測ると継ぎ目で最大 2.46 px 違います）。ライブの位置は変えていません") &&
+    CHECK(Contains(text,"ライブで決めていた位置で JPEG を作りました（撮った写真から測った位置とは、継ぎ目で最大 2.46 px 違います）。ライブの位置は変えていません") &&
         !Contains(text,"撮影の後の自動調整") && !Contains(text,"移しました") && !Contains(text,"局所の補正") && one_line(text) && no_verdict(text));
     view.capture->difference_px=2.0;
-    CHECK(Contains(LivePlacementStateText(view),"（自動で測ると継ぎ目で最大 2 px 違います）"));
+    CHECK(Contains(LivePlacementStateText(view),"（撮った写真から測った位置とは、継ぎ目で最大 2 px 違います）"));
     // Not measured (the estimate was not usable): said so, and never "nan".
     for(const std::optional<double> none:{std::optional<double>{},std::optional<double>{kNaN}}){
         view.capture->difference_px=none;
@@ -349,11 +349,11 @@ void PlacementTexts(){
     // The condition's own position (the live view had nothing decided): the JPEG was made with it.
     view.source=LivePlacementSource::fixed_condition;view.capture->before_source=LivePlacementSource::fixed_condition;view.capture->level="G4";view.capture->difference_px=1.5;
     text=LivePlacementStateText(view);
-    CHECK(Contains(text,"ライブで見ていた条件の位置で JPEG を作りました（自動で測ると継ぎ目で最大 1.5 px 違います）。ライブの位置は変えていません") && one_line(text) && no_verdict(text));
+    CHECK(Contains(text,"ライブで見ていた条件の位置で JPEG を作りました（撮った写真から測った位置とは、継ぎ目で最大 1.5 px 違います）。ライブの位置は変えていません") && one_line(text) && no_verdict(text));
     // G4 because the cheap check refused P: the JPEG has the condition's own position, and the live C keeps P.
     view.source=LivePlacementSource::auto_button;view.capture->before_source=LivePlacementSource::auto_button;view.capture->made_with_placement=false;
     text=LivePlacementStateText(view);
-    CHECK(Contains(text,"ライブで決めていた位置では継ぎ目が重なりの外に出るか出力の端が覆われないため、JPEG は条件の位置で作りました。ライブは決めた位置のままです（自動で測ると継ぎ目で最大 1.5 px 違います）") &&
+    CHECK(Contains(text,"ライブで決めていた位置では継ぎ目が重なりの外に出るか出力の端が覆われないため、JPEG は条件の位置で作りました。ライブは決めた位置のままです（撮った写真から測った位置とは、継ぎ目で最大 1.5 px 違います）") &&
         !Contains(text,"移しました") && one_line(text) && no_verdict(text));
     view.capture->difference_px=std::nullopt;
     text=LivePlacementStateText(view);
@@ -553,10 +553,10 @@ void HandTexts(){
     // position (G4, the cheap check refused the hand-set one). The first of these used to be said as "the live C moved to the JPEG's position".
     view.capture=LivePlacementCaptureNote{};view.capture->level="confirmed";view.capture->difference_px=0.0;
     text=LivePlacementStateText(view);
-    CHECK(Contains(text,"手で直した位置で JPEG を作りました。ライブは手で直した位置のままです") && !Contains(text,"移しました") && !Contains(text,"この位置で撮影します") && one_line(text));
+    CHECK(Contains(text,"手で直した位置で JPEG を作りました（撮った写真から測った位置との差は、継ぎ目で 0 px でした）。ライブは手で直した位置のままです") && !Contains(text,"移しました") && !Contains(text,"この位置で撮影します") && one_line(text));
     view.capture->level="G4";
     text=LivePlacementStateText(view);
-    CHECK(Contains(text,"手で直した位置では継ぎ目が重なりの外に出るか出力の端が覆われないため、JPEG は条件の位置で作りました。ライブは手で直した位置のままです") && !Contains(text,"ライブのCもその位置へ移しました") && one_line(text));
+    CHECK(Contains(text,"手で直した位置では継ぎ目が重なりの外に出るか出力の端が覆われないため、JPEG は条件の位置で作りました。ライブは手で直した位置のままです（撮った写真から測った位置との差は、継ぎ目で 0 px でした）") && !Contains(text,"ライブのCもその位置へ移しました") && one_line(text));
     view.capture.reset();
     // Without the registration.live the way back through an estimate is not named.
     view.live_enabled=false;
@@ -593,7 +593,7 @@ void HandTexts(){
     view.source=LivePlacementSource::after_capture;view.capture=LivePlacementCaptureNote{};view.capture->level="confirmed";view.capture->difference_px=0.0;
     view.capture->before_source=LivePlacementSource::after_capture;
     text=LivePlacementStateText(view);
-    CHECK(Contains(text,"ライブで決めていた位置で JPEG を作りました（自動で測ると継ぎ目で最大 0 px 違います）。ライブの位置は変えていません") &&
+    CHECK(Contains(text,"ライブで決めていた位置で JPEG を作りました（撮った写真から測った位置との差は、継ぎ目で 0 px でした）。ライブの位置は変えていません") &&
         !Contains(text,"条件の位置で作りました") && !Contains(text,"移しました") && one_line(text));
     view.source=LivePlacementSource::auto_button;
     view.capture.reset();
@@ -672,7 +672,7 @@ void StateTextFollowsMachine(){
         CHECK(begin.grant && machine.ApplyCapture(machine.Placement(),"confirmed",sha,std::nullopt,begin.grant->serial));
         view=machine.View();text=text_of(machine);
         CHECK(view.source==LivePlacementSource::manual && view.capture && view.capture->level=="confirmed" && !view.capturing);
-        CHECK(Contains(text,"手で直した位置で JPEG を作りました。ライブは手で直した位置のままです") && !Contains(text,"移しました") && !Contains(text,"条件の位置で描いています") && one_line(text));
+        CHECK(Contains(text,"手で直した位置で JPEG を作りました（自動では測れませんでした）。ライブは手で直した位置のままです") && !Contains(text,"移しました") && !Contains(text,"条件の位置で描いています") && one_line(text));
         // the cheap check refused the hand-set position at the shot: the JPEG has the condition's own, the live C still the hand-set one
         const auto second=machine.BeginCapture(true);
         CHECK(second.admission==LiveCaptureAdmission::accepted && second.grant);
@@ -719,7 +719,7 @@ void StateTextFollowsMachine(){
         CHECK(begin.grant && machine.ApplyCapture(machine.Placement(),"confirmed",sha,std::nullopt,begin.grant->serial,0.75));
         const auto view=machine.View();const auto text=text_of(machine);
         CHECK(view.source==source && view.capture && view.capture->level=="confirmed");
-        CHECK(Contains(text,"ライブで決めていた位置で JPEG を作りました（自動で測ると継ぎ目で最大 0.75 px 違います）。ライブの位置は変えていません") &&
+        CHECK(Contains(text,"ライブで決めていた位置で JPEG を作りました（撮った写真から測った位置とは、継ぎ目で最大 0.75 px 違います）。ライブの位置は変えていません") &&
             !Contains(text,"移しました") && !Contains(text,"条件の位置で作りました") && one_line(text));
         // a result at a level whose mapping the live C did not draw is refused, and the row is what it was
         const auto first=machine.BeginCapture(true);
@@ -733,7 +733,7 @@ void StateTextFollowsMachine(){
         CHECK(again.grant && machine.ApplyCapture(condition_mapping,"G4",sha,std::nullopt,again.grant->serial,0.75));
         const auto kept=text_of(machine);
         CHECK(machine.View().source==source && machine.Serial()==serial &&
-            Contains(kept,"JPEG は条件の位置で作りました。ライブは決めた位置のままです（自動で測ると継ぎ目で最大 0.75 px 違います）") && !Contains(kept,"移しました"));
+            Contains(kept,"JPEG は条件の位置で作りました。ライブは決めた位置のままです（撮った写真から測った位置とは、継ぎ目で最大 0.75 px 違います）") && !Contains(kept,"移しました"));
     }
     // A hand position that waits to be drawn, and an estimate that was asked for: said while they wait.
     {

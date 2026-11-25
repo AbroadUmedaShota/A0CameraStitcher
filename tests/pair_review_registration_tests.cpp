@@ -151,6 +151,7 @@ void SentencesAndMachine() {
         m2e::SavedFixedCompositeRegistration r;
         r.condition_sha256 = sha;
         r.base_pose = base;
+        r.raster = a0::m2::render::OutputRaster{a0::m2::render::DocumentRegionUm{0, 0, 0, 0}, 254, 0, 0};   // 0.1 mm for a pixel
         m2e::ConfirmedPosition p;
         p.mapping = position;
         p.source = source;
@@ -190,14 +191,16 @@ void SentencesAndMachine() {
         const auto& c = r.registration;
         const auto grant = machine.BeginCapture(true).grant;
         CHECK(grant.has_value());
-        // As the window gives it (ApplyCaptureToLivePlacement): the record's difference at the seam goes with the level and the mapping.
+        // As the window gives it (ApplyCaptureToLivePlacement): the record's difference at the seam, the pitch of its pixels and whether its estimate was
+        // beyond the ranges go with the level and the mapping.
         return machine.ApplyCapture(c.level.mapping, std::string(m2e::GeometryLevelCode(c.level.level)), r.condition_sha256, std::nullopt, grant ? std::optional<std::uint64_t>(grant->serial) : std::nullopt,
-                                    c.confirmed_check ? c.confirmed_check->seam_difference_px : std::nullopt);
+                                    c.confirmed_check ? c.confirmed_check->seam_difference_px : std::nullopt, r.raster.dpi ? 25.4 / static_cast<double>(r.raster.dpi) : 0.0,
+                                    ConfirmedEstimateBeyondRange(r));
     };
-    // The number the live row says is the one the record's sentence says, character for character (both from the record's seamDifferencePx).
-    const auto same_number = [](const std::string& record_text, const std::string& live_text, double difference) {
-        const auto said = LivePlacementSeamDifferenceText(difference);
-        return Contains(said, " px ") && Contains(record_text, said) && Contains(live_text, said);
+    // The phrase the live row says is the one the record's sentence says, character for character, and it is the literal that is written here (the
+    // record's seamDifferencePx, said with the pitch of the JPEG's pixels).
+    const auto same_number = [](const std::string& record_text, const std::string& live_text, const std::string& expected) {
+        return Contains(record_text, expected) && Contains(live_text, expected);
     };
     // The live position was used (level confirmed): the live view stays where it was, and it says the record's difference with the record's number.
     {
@@ -207,7 +210,7 @@ void SentencesAndMachine() {
         r.registration.confirmed_check->seam_difference_px = 2.4567;
         CHECK(Contains(ConfirmedPositionText(r), "ライブで決めた位置で作りました"));
         CHECK(apply(machine, r) && LivePlacementSameMapping(machine.Placement(), before.mapping) && machine.Source() == LivePlacementSource::auto_start && machine.Serial() == before.serial);
-        CHECK(machine.Capture() && machine.Capture()->difference_px == 2.4567 && same_number(ConfirmedPositionText(r), LivePlacementStateText(machine.View()), 2.4567));
+        CHECK(machine.Capture() && machine.Capture()->difference_px == 2.4567 && same_number(ConfirmedPositionText(r), LivePlacementStateText(machine.View()), "撮った写真から測った位置とは、継ぎ目で最大 2.46 px（約 0.25 mm）違います"));
     }
     // The hand position was used: it stays by hand.
     {
@@ -216,6 +219,46 @@ void SentencesAndMachine() {
         const auto r = record(m2e::ConfirmedPositionSource::manual, m2e::GeometryLevel::confirmed, true, machine.Placement(), sha, {}, machine.Placement());
         CHECK(Contains(ConfirmedPositionText(r), "手で直した位置で JPEG を作りました"));
         CHECK(apply(machine, r) && machine.Source() == LivePlacementSource::manual && LivePlacementSameMapping(machine.Placement(), before.mapping) && machine.Serial() == before.serial);
+    }
+    // The hand position was used and the record has a difference: the live row of a hand position says it as the record does, in px and in mm.
+    {
+        auto machine = machine_at(true);
+        auto r = record(m2e::ConfirmedPositionSource::manual, m2e::GeometryLevel::confirmed, true, machine.Placement(), sha, {}, machine.Placement());
+        r.registration.confirmed_check->seam_difference_px = 3.5;
+        CHECK(apply(machine, r) && machine.Source() == LivePlacementSource::manual);
+        const auto live = LivePlacementStateText(machine.View());
+        CHECK(same_number(ConfirmedPositionText(r), live, "撮った写真から測った位置とは、継ぎ目で最大 3.5 px（約 0.35 mm）違います"));
+        CHECK(Contains(live, "手で直した位置で JPEG を作りました（撮った写真から測った位置とは、継ぎ目で最大 3.5 px（約 0.35 mm）違います）。ライブは手で直した位置のままです"));
+    }
+    // The hand position was refused by the cheap check and the record has a difference: said after the sentence, as it is for a position that is not by hand.
+    {
+        auto machine = machine_at(true);
+        auto r = record(m2e::ConfirmedPositionSource::manual, m2e::GeometryLevel::g4, false, machine.Placement(), sha, {"seam-outside-overlap-at-level"}, condition);
+        r.registration.confirmed_check->seam_difference_px = 4.3;
+        CHECK(apply(machine, r) && machine.Source() == LivePlacementSource::manual);
+        CHECK(same_number(ConfirmedPositionText(r), LivePlacementStateText(machine.View()), "撮った写真から測った位置とは、継ぎ目で最大 4.3 px（約 0.43 mm）違います"));
+    }
+    // A difference of zero, and an estimate that was measured but is beyond the condition's ranges (so that no difference is given), are said as
+    // what they are, by the record's sentence and by the live row alike (both for a position that is not by hand and for one that is).
+    for (const bool by_hand : {false, true}) {
+        const std::string zero = "撮った写真から測った位置との差は、継ぎ目で 0 px でした";
+        const std::string beyond = "撮った写真から測った位置は条件の範囲の外で、継ぎ目の差は出していません";
+        {
+            auto machine = machine_at(by_hand);
+            auto r = record(by_hand ? m2e::ConfirmedPositionSource::manual : m2e::ConfirmedPositionSource::auto_start, m2e::GeometryLevel::confirmed, true, machine.Placement(), sha, {}, machine.Placement());
+            r.registration.confirmed_check->seam_difference_px = 0.0;
+            CHECK(apply(machine, r));
+            CHECK(same_number(ConfirmedPositionText(r), LivePlacementStateText(machine.View()), zero) && !Contains(LivePlacementStateText(machine.View()), "最大 0 px"));
+        }
+        {
+            auto machine = machine_at(by_hand);
+            auto r = record(by_hand ? m2e::ConfirmedPositionSource::manual : m2e::ConfirmedPositionSource::auto_start, m2e::GeometryLevel::confirmed, true, machine.Placement(), sha, {}, machine.Placement());
+            r.registration.registration.has_estimate = true;
+            r.registration.registration.state = m2e::content_registration::RegistrationState::out_of_envelope;
+            r.registration.registration.exceeded = {m2e::content_registration::EnvelopeComponent::position};
+            CHECK(apply(machine, r));
+            CHECK(same_number(ConfirmedPositionText(r), LivePlacementStateText(machine.View()), beyond) && !Contains(LivePlacementStateText(machine.View()), "測れませんでした"));
+        }
     }
     // The hand position was refused by the cheap check: the JPEG has the condition's position, the live view stays at the hand position.
     {
@@ -235,7 +278,7 @@ void SentencesAndMachine() {
         r.registration.confirmed_check->seam_difference_px = 0.5;
         CHECK(Contains(ConfirmedPositionText(r), "JPEG は条件の位置で作りました。ライブは決めた位置のままです"));
         CHECK(apply(machine, r) && LivePlacementSameMapping(machine.Placement(), before.mapping) && machine.Source() == LivePlacementSource::auto_start && machine.Serial() == before.serial);
-        CHECK(Contains(LivePlacementStateText(machine.View()), "ライブは決めた位置のままです") && same_number(ConfirmedPositionText(r), LivePlacementStateText(machine.View()), 0.5));
+        CHECK(Contains(LivePlacementStateText(machine.View()), "ライブは決めた位置のままです") && same_number(ConfirmedPositionText(r), LivePlacementStateText(machine.View()), "撮った写真から測った位置とは、継ぎ目で最大 0.5 px（約 0.05 mm）違います"));
         const auto g2 = record(m2e::ConfirmedPositionSource::auto_start, m2e::GeometryLevel::g2, false, machine.Placement(), sha, {}, estimate);
         CHECK(!apply(machine, g2) && LivePlacementSameMapping(machine.Placement(), before.mapping) && machine.Serial() == before.serial);
     }
@@ -245,10 +288,10 @@ void SentencesAndMachine() {
         machine.BeginSession(sha, base, true);
         const auto before = machine.View();
         auto r = record(m2e::ConfirmedPositionSource::fixed_condition, m2e::GeometryLevel::g4, false, condition, sha, {}, condition);
-        r.registration.confirmed_check->seam_difference_px = 1.25;
-        CHECK(Contains(ConfirmedPositionText(r), "ライブで見ていた条件の位置で作りました（自動で測ると継ぎ目で最大 1.25 px 違います）"));
+        r.registration.confirmed_check->seam_difference_px = 1.3;
+        CHECK(Contains(ConfirmedPositionText(r), "ライブで見ていた条件の位置で作りました（撮った写真から測った位置とは、継ぎ目で最大 1.3 px（約 0.13 mm）違います）"));
         CHECK(apply(machine, r) && LivePlacementSameMapping(machine.Placement(), condition) && machine.Source() == LivePlacementSource::fixed_condition && machine.Serial() == before.serial);
-        CHECK(same_number(ConfirmedPositionText(r), LivePlacementStateText(machine.View()), 1.25));
+        CHECK(same_number(ConfirmedPositionText(r), LivePlacementStateText(machine.View()), "撮った写真から測った位置とは、継ぎ目で最大 1.3 px（約 0.13 mm）違います"));
     }
     // The condition changed before the shot: the result is not applied to the live view, and the next session goes back to the new condition's position and asks once.
     {
@@ -507,7 +550,7 @@ int main(int argc, char** argv) {
                 // The status row says it, the warning is a notice, and the log has the line next to the first one.
                 const auto lines = DescribeRegistrationReview(review);
                 bool said = false;
-                for (const auto& s : lines.status) said = said || Contains(s, "手で直した位置で JPEG を作りました（自動で測ると継ぎ目で最大 ");
+                for (const auto& s : lines.status) said = said || Contains(s, "手で直した位置で JPEG を作りました（撮った写真から測った位置とは、継ぎ目で最大 ");
                 CHECK(said);
                 CHECK(lines.log.size() >= 3 && Contains(lines.log[1], "pair_review_confirmed_position given=1"));
                 bool notice = false;

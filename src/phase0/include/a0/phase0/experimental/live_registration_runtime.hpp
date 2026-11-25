@@ -411,15 +411,16 @@ public:
     // `layer_two_max_px`: the largest shift of a layer 2 in `mapping` (LivePlacementLayerTwoMaxPx), for the sentence and the log.
     // The capture is over whatever the answer: a hold of P by BeginCapture ends. `given_serial`: the serial of the position that the capture
     // recorded it was given; it must be P's. `seam_difference_px`: the record's difference at the seam between the estimate on the
-    // originals and P (confirmedPositionCheck.seamDifferencePx), said and logged as the record has it.
+    // originals and P (confirmedPositionCheck.seamDifferencePx), said and logged as the record has it. `difference_pitch_mm`: the pitch of the
+    // JPEG's pixels (for the mm in the sentence); `difference_beyond_range`: the estimate on the originals was outside the condition's ranges.
     bool ApplyCapture(const a0::m2::experimental::RegisteredMapping& mapping,const std::string& level,const std::string& condition_sha256,
         std::optional<double> layer_two_max_px=std::nullopt,std::optional<std::uint64_t> given_serial=std::nullopt,
-        std::optional<double> seam_difference_px=std::nullopt){
+        std::optional<double> seam_difference_px=std::nullopt,double difference_pitch_mm=0,bool difference_beyond_range=false){
         std::optional<std::string> line;
         bool applied=false;
         {
             std::lock_guard lock(mutex_);
-            applied=machine_.ApplyCapture(mapping,level,condition_sha256,layer_two_max_px,given_serial,seam_difference_px);
+            applied=machine_.ApplyCapture(mapping,level,condition_sha256,layer_two_max_px,given_serial,seam_difference_px,difference_pitch_mm,difference_beyond_range);
             if(applied){
                 bake_failed_=false;failed_wanted_serial_.reset();
                 line=CaptureLineLocked();

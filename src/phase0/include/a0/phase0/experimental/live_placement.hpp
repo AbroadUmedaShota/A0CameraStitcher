@@ -86,6 +86,8 @@ struct LivePlacementCaptureNote {
     bool layer_two_dropped{false};       // the JPEG was made with layer 2, which the live C does not draw
     std::optional<double> layer_two_max_px;
     std::optional<double> difference_px;
+    double difference_pitch_mm{0};         // the pitch of the JPEG's pixels, to give the difference in mm too (0: unknown)
+    bool difference_beyond_range{false};   // the estimate on the originals was outside the condition's ranges
 };
 
 struct LivePlacementCounters {
@@ -584,10 +586,11 @@ public:
     // changes nothing. `given_serial`, when the capture recorded the position it was given, must be P's serial. `layer_two_max_px`: the
     // largest shift of a layer 2 in `mapping` (LivePlacementLayerTwoMaxPx), kept in the note. `seam_difference_px`: the record's difference
     // at the seam between the estimate on the originals and P (confirmedPositionCheck.seamDifferencePx), kept in the note for the sentence
-    // and the log; empty when the record has none.
+    // and the log; empty when the record has none. `difference_pitch_mm` and `difference_beyond_range` go with it into the note (the sentence's mm,
+    // and why a difference is not given when the estimate was beyond the ranges).
     bool ApplyCapture(const a0::m2::experimental::RegisteredMapping& mapping,const std::string& level,const std::string& condition_sha256,
         std::optional<double> layer_two_max_px=std::nullopt,std::optional<std::uint64_t> given_serial=std::nullopt,
-        std::optional<double> seam_difference_px=std::nullopt){
+        std::optional<double> seam_difference_px=std::nullopt,double difference_pitch_mm=0,bool difference_beyond_range=false){
         capturing_=false;
         if(!configured_ || condition_sha256!=sha_ || !Finite(mapping.pose) || !Finite(mapping.surface))return false;
         if(given_serial && *given_serial!=serial_)return false;
@@ -601,6 +604,8 @@ public:
         note.layer_two_dropped=LivePlacementHasLayerTwo(mapping);
         if(note.layer_two_dropped && layer_two_max_px && std::isfinite(*layer_two_max_px) && *layer_two_max_px>0)note.layer_two_max_px=layer_two_max_px;
         if(seam_difference_px && std::isfinite(*seam_difference_px) && *seam_difference_px>=0)note.difference_px=seam_difference_px;
+        if(std::isfinite(difference_pitch_mm) && difference_pitch_mm>0)note.difference_pitch_mm=difference_pitch_mm;
+        note.difference_beyond_range=difference_beyond_range;
         pending_.reset();in_flight_=false;
         ++revision_;++wanted_serial_;
         activity_=LivePlacementActivity::idle;ask_.reset();

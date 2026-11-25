@@ -1953,6 +1953,17 @@ void ConfirmedCapture(){
         CHECK(p.capture.confirmed_position && SameBits(p.capture.confirmed_position->mapping.pose,position_pose) && p.capture.confirmed_position->source==source &&
             p.capture.confirmed_position->serial==position.serial);
         CHECK(p.capture.confirmed_check && !p.capture.confirmed_check->used && p.capture.confirmed_check->seam_difference_px);
+        // The difference is the one between the estimate and the position that was given, not the condition's own mapping that the JPEG fell to: the value
+        // is the one function's, and it is not the value against the mapping of the level.
+        if(p.capture.confirmed_check && p.capture.confirmed_check->seam_difference_px && p.capture.level.estimate_hit){
+            const cr::PoseModel model_b(g.parameters.camera_b);
+            const auto centre_a=cr::PoseModel(g.parameters.camera_a).Centre({});
+            const auto origin=cr::SurfaceOriginMm(g.raster,seam);
+            const auto frame=cr::FrameOfRaster(g.raster);
+            const double against_position=ex::SeamDifferencePx(model_b,centre_a,origin,frame,*p.capture.level.estimate_hit,ex::ConfirmedMappingOf(position),seam,g.raster.height_pixels);
+            const double against_level=ex::SeamDifferencePx(model_b,centre_a,origin,frame,*p.capture.level.estimate_hit,p.capture.level.mapping,seam,g.raster.height_pixels);
+            CHECK(against_position>0 && against_position!=against_level && *p.capture.confirmed_check->seam_difference_px==against_position);
+        }
         ex::MeasureCaptureRegistrationGate(r,p);
         const auto record=ex::RecordOfCapture(Identity(),r,p,kHash);
         CHECK(Reads(ReportTextV10(record)) && !FindWarning(record.warnings,ex::WarningCode::position_by_hand) && !FindWarning(record.warnings,ex::WarningCode::position_from_live));

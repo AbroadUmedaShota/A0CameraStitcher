@@ -237,7 +237,9 @@ void ApplyCaptureToLivePlacement(const a0::m2::experimental::StillReviewResult& 
     const std::optional<std::uint64_t> given_serial=given?std::optional<std::uint64_t>(given->serial):std::nullopt;
     const auto& check=record.registration.confirmed_check;
     const std::optional<double> difference=check?check->seam_difference_px:std::nullopt;
-    const bool applied=live_runtime && live_runtime->ApplyCapture(level.mapping,code,record.condition_sha256,layer_two_max,given_serial,difference);
+    const double pitch_mm=record.raster.dpi?25.4/static_cast<double>(record.raster.dpi):0.0;
+    const bool applied=live_runtime && live_runtime->ApplyCapture(level.mapping,code,record.condition_sha256,layer_two_max,given_serial,difference,pitch_mm,
+        ConfirmedEstimateBeyondRange(record));
     live_capture_held=false;pending_confirmed.reset(); // the result ends the hold of the position, whatever the answer
     // What the window did with the result. The capture's own lines (pair_review_*) are written from the report that was read back, not from here.
     const std::string source=given?std::string(a0::m2::experimental::ConfirmedPositionSourceCode(given->source)):std::string("none");
@@ -1538,7 +1540,8 @@ int RunPairV3UiSmoke(const std::filesystem::path& fixtures){
                     const auto after=live_runtime->Status();
                     check(after.placement.source==LivePlacementSource::manual && after.placement.serial==given->serial && after.placement.hand_entered && *after.placement.hand_entered==counts &&
                         LivePlacementSameMapping(after.placement.mapping,given->mapping),"hand: after the shot P is still the hand-set position");
-                    check(after.state_text.find("手で直した位置で JPEG を作りました。ライブは手で直した位置のままです")!=std::string::npos && after.state_text.find("移しました")==std::string::npos,
+                    check(after.state_text.find("手で直した位置で JPEG を作りました（")!=std::string::npos && after.state_text.find("）。ライブは手で直した位置のままです")!=std::string::npos &&
+                        after.state_text.find("移しました")==std::string::npos,
                         "hand: the state row says the live C stays at the hand-set position");
                 }
                 // a shot that was not given a position (a calibration's sample, a caller without a window): the report has none
@@ -3731,9 +3734,11 @@ int RunLiveCUiSmoke(){
         const auto after=live_runtime->Status();
         check(after.placement.source==LivePlacementSource::auto_button && after.placement.serial==serial && LivePlacementSameMapping(after.placement.mapping,kept_mapping));
         // The number on the screen is the record's, written as the record's own sentence writes it.
-        check(after.placement.capture && after.placement.capture->difference_px==2.75 &&
-            contains(after.state_text,"ライブで決めていた位置で JPEG を作りました（自動で測ると継ぎ目で最大 2.75 px 違います）。ライブの位置は変えていません") &&
-            contains(ConfirmedPositionText(*made.fixed_composite_registration),"自動で測ると継ぎ目で最大 2.75 px 違います") && !contains(after.state_text,"局所の補正"));
+        const auto& made_record=*made.fixed_composite_registration;
+        const auto said=SeamDifferencePhrase(2.75,made_record.raster.dpi?25.4/static_cast<double>(made_record.raster.dpi):0.0,false);
+        check(after.placement.capture && after.placement.capture->difference_px==2.75 && contains(said,"最大 2.75 px") &&
+            contains(after.state_text,"ライブで決めていた位置で JPEG を作りました（"+said+"）。ライブの位置は変えていません") &&
+            contains(ConfirmedPositionText(made_record),said) && !contains(after.state_text,"局所の補正"));
     }
     // The session that follows the shot (what StartPreview does): the position is carried, drawn into the new plan, and no estimate is asked
     // for; the pair stays admitted and the picture goes on.
