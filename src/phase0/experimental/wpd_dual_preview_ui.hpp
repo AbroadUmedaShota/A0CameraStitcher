@@ -2152,6 +2152,105 @@ void AdvanceCapture(HWND hwnd){
     // of the tilt against the mat (#440), which reads the originals.
     if(MayDestroyWindow())DestroyWindow(hwnd);
 }
+// A picture written as a JPEG of quality 0.95 for --mat-tilt-jpeg-smoke, with an EXIF orientation when `orientation` is not 0. COM must be
+// initialised on the calling thread.
+bool WriteMatTiltSmokeJpeg(const a0::m2::render::BgrImage& image,const std::filesystem::path& file,USHORT orientation){
+    ComPtr<IWICImagingFactory> factory;ComPtr<IWICStream> stream;ComPtr<IWICBitmapEncoder> encoder;ComPtr<IWICBitmapFrameEncode> frame;ComPtr<IPropertyBag2> props;
+    if(FAILED(CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&factory))))return false;
+    if(FAILED(factory->CreateStream(&stream)) || FAILED(stream->InitializeFromFilename(file.c_str(),GENERIC_WRITE)))return false;
+    if(FAILED(factory->CreateEncoder(GUID_ContainerFormatJpeg,nullptr,&encoder)) || FAILED(encoder->Initialize(stream.Get(),WICBitmapEncoderNoCache)))return false;
+    if(FAILED(encoder->CreateNewFrame(&frame,&props)))return false;
+    PROPBAG2 option{};option.pstrName=const_cast<LPOLESTR>(L"ImageQuality");
+    VARIANT quality;VariantInit(&quality);quality.vt=VT_R4;quality.fltVal=0.95f;
+    if(FAILED(props->Write(1,&option,&quality)) || FAILED(frame->Initialize(props.Get())) || FAILED(frame->SetSize(image.width,image.height)))return false;
+    WICPixelFormatGUID format=GUID_WICPixelFormat24bppBGR;
+    if(FAILED(frame->SetPixelFormat(&format)) || format!=GUID_WICPixelFormat24bppBGR)return false;
+    if(orientation){
+        ComPtr<IWICMetadataQueryWriter> writer;PROPVARIANT value;PropVariantInit(&value);value.vt=VT_UI2;value.uiVal=orientation;
+        if(FAILED(frame->GetMetadataQueryWriter(&writer)) || FAILED(writer->SetMetadataByName(L"/app1/ifd/{ushort=274}",&value)))return false;
+    }
+    auto pixels=image.bgr;
+    if(FAILED(frame->WritePixels(image.height,image.width*3,static_cast<UINT>(pixels.size()),pixels.data())))return false;
+    return SUCCEEDED(frame->Commit()) && SUCCEEDED(encoder->Commit());
+}
+// The EXIF orientation a JPEG file carries, 0 when it has none or cannot be read.
+USHORT MatTiltSmokeOrientationOf(const std::filesystem::path& file){
+    ComPtr<IWICImagingFactory> factory;ComPtr<IWICBitmapDecoder> decoder;ComPtr<IWICBitmapFrameDecode> frame;ComPtr<IWICMetadataQueryReader> reader;
+    if(FAILED(CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&factory))))return 0;
+    if(FAILED(factory->CreateDecoderFromFilename(file.c_str(),nullptr,GENERIC_READ,WICDecodeMetadataCacheOnDemand,&decoder)) ||
+        FAILED(decoder->GetFrame(0,&frame)) || FAILED(frame->GetMetadataQueryReader(&reader)))return 0;
+    PROPVARIANT value;PropVariantInit(&value);
+    if(FAILED(reader->GetMetadataByName(L"/app1/ifd/{ushort=274}",&value)))return 0;
+    const USHORT orientation=value.vt==VT_UI2?value.uiVal:0;PropVariantClear(&value);return orientation;
+}
+// --mat-tilt-jpeg-smoke (#440, slow): the tilt against the mat from a saved original, through the reading of the file
+// (DecodeMatTiltOriginal) and MeasureMatTiltSources to the camera's record. Full-size pictures of a grid sheet drawn by the test
+// generator from known poses are written as JPEG files in a temporary folder. The value read from the file agrees with the truth of the
+// drawn pose and has the state of the picture measured before it was written; a file with an EXIF orientation is read in its stored order
+// and measured the same way; a picture that does not fit the profile, a missing file and a file that is not a JPEG give their reasons
+// and leave nothing measuring. No camera, no window, nothing of the machine is read or written.
+int RunMatTiltJpegSmoke(){
+    Log("mat_tilt_jpeg_synthetic=1 camera_operations=0");
+    namespace gs=grid_scene;
+    unsigned checks{},failures{};
+    const auto check=[&](bool ok,const std::string& what){++checks;if(!ok){++failures;Log("mat_tilt_jpeg_failed_check="+what);}};
+    const auto work=std::filesystem::temp_directory_path()/("a0-mat-tilt-jpeg-smoke-"+std::to_string(GetCurrentProcessId())+"-"+std::to_string(GetTickCount64()));
+    try{
+        ComScope com;
+        std::filesystem::create_directories(work);
+        const gs::Rig rig=gs::MakeRig(1.0);
+        const mgst::GridSheetProfile profile{gs::ProjectionOf(rig,gs::MakePose(0,0,1200,180,0.4,-0.3)),rig.width,rig.height};
+        const auto measured_from=[&](const std::filesystem::path& file){
+            {std::lock_guard lock(mat_tilt_mutex);mat_tilt_board.clear();}
+            QueueMatTilt({MatTiltSource{"CAM-T",file,profile,{9,41}}});
+            if(!mat_tilt_waiting)return mtd::MatTiltRecord{};
+            const auto job=std::move(*mat_tilt_waiting);mat_tilt_waiting.reset();
+            MeasureMatTiltSources(job);
+            return MatTiltSnapshot("CAM-T");};
+        struct Case {std::string name;double rx,ry;USHORT orientation;};
+        const std::vector<Case> cases{{"parallel",0.0,0.3,0},{"tilted_with_orientation",1.5,0.0,6},{"beyond_range",0.0,-4.0,0}};
+        for(const auto& c:cases){
+            gs::Scene scene;scene.rig=rig;scene.pose=gs::MakePose(0,0,1200,180,c.rx,c.ry);scene.mat_deg=20;
+            const auto image=gs::Renderer(scene).Render();
+            const auto file=work/(c.name+".jpg");
+            check(WriteMatTiltSmokeJpeg(image,file,c.orientation),c.name+": the JPEG is written");
+            check(MatTiltSmokeOrientationOf(file)==c.orientation,c.name+": the file carries the orientation of the case");
+            const auto decoded=DecodeMatTiltOriginal(file);
+            check(decoded.width==rig.width && decoded.height==rig.height && decoded.bgr.size()==static_cast<std::size_t>(rig.width)*rig.height*3,
+                c.name+": read at the stored size, not turned by the orientation");
+            const auto direct=mtd::MeasureMatTilt("CAM-T",mgst::ViewOf(image),profile);
+            const auto record=measured_from(file);
+            const auto truth=gs::TruthOf(scene.pose);
+            check(!record.measuring && !record.refused && record.last.has_value(),c.name+": a value, nothing left measuring");
+            if(!record.last)continue;
+            const auto& shown=record.last->result;
+            check(shown.state==direct.result.state && direct.result.state!=mtd::MatTiltState::not_measured,c.name+": the state of the picture before it was written");
+            check(std::abs(shown.tilt_deg-truth.tilt_deg)<0.15,c.name+": the tilt from the file is near the drawn tilt");
+            if(shown.state!=mtd::MatTiltState::parallel)check(shown.direction==mtd::MatTiltDirectionOf(truth.lean_screen_deg),c.name+": the word of the drawn lean");
+            check(record.last->at.hour==9 && record.last->at.minute==41,c.name+": the time of the pair is kept");
+            std::ostringstream line;line.imbue(std::locale::classic());
+            line<<"mat_tilt_jpeg_case="<<c.name<<" state="<<mtd::MatTiltStateCode(shown.state)<<" tilt_deg="<<shown.tilt_deg<<" truth_deg="<<truth.tilt_deg<<" direct_deg="<<direct.result.tilt_deg;
+            Log(line.str());
+        }
+        // A small picture (the profile is for the full size), a file that is not there, a file that is not a JPEG.
+        {
+            gs::Scene small;small.rig=gs::MakeRig(0.1);small.pose=gs::MakePose(0,0,1200,180,0,0);
+            const auto file=work/"small.jpg";
+            check(WriteMatTiltSmokeJpeg(gs::Renderer(small).Render(),file,0),"small: the JPEG is written");
+            {std::ofstream out(work/"not_a_jpeg.jpg",std::ios::binary);out<<"not a picture";}
+            const std::vector<std::pair<std::filesystem::path,mtd::MatTiltReason>> refused{{file,mtd::MatTiltReason::picture_settings_mismatch},
+                {work/"missing.jpg",mtd::MatTiltReason::picture_unreadable},{work/"not_a_jpeg.jpg",mtd::MatTiltReason::picture_unreadable}};
+            for(const auto& [path,reason]:refused){
+                const auto record=measured_from(path);
+                check(!record.measuring && !record.last && record.refused==reason,path.filename().string()+": the reason is given and nothing is left measuring");
+            }
+        }
+    }catch(const std::exception& error){++failures;Log(std::string("mat_tilt_jpeg_exception=")+error.what());}
+    {std::lock_guard lock(mat_tilt_mutex);mat_tilt_board.clear();}
+    std::error_code removed;std::filesystem::remove_all(work,removed);
+    Log("mat_tilt_jpeg_checks="+std::to_string(checks)+" failures="+std::to_string(failures));
+    return failures?1:0;
+}
 // --pair-v3-ui-smoke <rig profile v2 fixture folder> (#417 J8w): the pair capture's saving path with the conditions of a setup, through the
 // real SavePairReview and the status row, on a synthetic pair. No camera and no window; the settings folder and the review root are
 // temporary folders, so nothing of the machine is read or written. The frames are flat, so the estimate of B's pose is not trusted

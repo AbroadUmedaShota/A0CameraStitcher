@@ -57,6 +57,7 @@
 #include "a0/phase0/experimental/fixed_composite_lens_text.hpp"
 #include "a0/phase0/experimental/pair_review_registration.hpp"
 #include "a0/phase0/experimental/pair_review_synthetic.hpp"
+#include "../../../tests/grid_sheet_scene.hpp" // #440: the test generator's grid sheet pictures, for --mat-tilt-jpeg-smoke only
 #include "a0/phase0/experimental/preview_button_layout.hpp" // #437: where the buttons stand
 #if defined(A0_ENABLE_WPD_SETTINGS_WRITE)
 #include "a0/phase0/experimental/d810_settings_write_screen.hpp" // #416 stage B, only with A0_BUILD_WPD_SETTINGS_WRITE
@@ -1026,6 +1027,7 @@ int main(int argc,char** argv){
 #endif
 #endif
         if(argc==2 && std::string(argv[1])=="--level-ui-smoke")return RunLevelUiSmoke();
+        if(argc==2 && std::string(argv[1])=="--mat-tilt-jpeg-smoke")return RunMatTiltJpegSmoke();
         if(argc==2 && std::string(argv[1])=="--af-point-ui-smoke")return RunAfPointUiSmoke();
         if(argc==2 && std::string(argv[1])=="--lifecycle-ui-smoke")return RunLifecycleUiSmoke();
         if(argc==2 && std::string(argv[1])=="--fixed-c-ui-smoke")return RunFixedCUiSmoke();

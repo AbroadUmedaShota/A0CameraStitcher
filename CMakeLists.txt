@@ -1615,6 +1615,10 @@ if(BUILD_TESTING)
         target_compile_definitions(A0CameraStitcher.WpdDualPreview PRIVATE UNICODE _UNICODE NOMINMAX)
         add_test(NAME preview_level_ui_contracts COMMAND A0CameraStitcher.WpdDualPreview --level-ui-smoke)
         set_tests_properties(preview_level_ui_contracts PROPERTIES TIMEOUT 15)
+        # The tilt against the mat from saved JPEG originals (#440): full-size pictures of a grid sheet drawn by the test generator
+        # are read through the preview's own file reading and measured to the camera's record (slow: the pictures are drawn).
+        add_test(NAME mat_tilt_jpeg_agreement COMMAND A0CameraStitcher.WpdDualPreview --mat-tilt-jpeg-smoke)
+        set_tests_properties(mat_tilt_jpeg_agreement PROPERTIES TIMEOUT 900 LABELS slow)
         # AF frame display (#426): the body's frame over each picture, on synthetic cameras and our own bitmap.
         add_test(NAME preview_af_point_ui_contracts COMMAND A0CameraStitcher.WpdDualPreview --af-point-ui-smoke)
         set_tests_properties(preview_af_point_ui_contracts PROPERTIES TIMEOUT 30)
