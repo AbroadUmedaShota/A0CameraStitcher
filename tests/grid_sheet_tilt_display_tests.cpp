@@ -134,14 +134,14 @@ void Texts() {
     {
         const auto r = RecordOf(td::MatTiltResultOf(Measured(0.25, {0.25, 0})), {9, 5});
         const auto t = text(r);
-        Check(t.first == "傾き（マットの写真 09:05）: テーブルと平行です（0.5° 以内）" && t.second.empty() && !t.first_grey && !t.warning, "parallel");
+        Check(t.first == "傾き: テーブルと平行です（0.5° 以内）" && t.second == "09:05 の写真で測りました。" && !t.first_grey && !t.warning, "parallel");
         const auto f = td::MatTiltFigureOf(r);
         Check(f.mark == td::MatTiltMark::dot && !f.warning && !f.grey, "parallel: a dot, no warning");
     }
     {
         const auto r = RecordOf(td::MatTiltResultOf(Measured(1.25, {0.0, 1.25})));
         const auto t = text(r);
-        Check(t.first == "傾き（マットの写真 11:42）: 映像の下の方へ 約 1.3°" && t.second == "補正できる範囲（3.5°）の内です。" && !t.first_grey && !t.second_grey && !t.warning, "tilted down");
+        Check(t.first == "傾き: 映像の下の方へ 約 1.3°" && t.second == "補正できる範囲（3.5°）の内です。11:42 の写真。" && !t.first_grey && !t.second_grey && !t.warning, "tilted down");
         const auto f = td::MatTiltFigureOf(r);
         Check(f.mark == td::MatTiltMark::arrow && std::abs(f.tip_fraction - (1.25 - 0.5) / 3.0) < 1e-12 && f.unit.y == 1 && f.unit.x == 0 &&
             !f.filled_head && !f.warning, "tilted: an arrow between the rings in proportion");
@@ -149,7 +149,7 @@ void Texts() {
     {
         const auto r = RecordOf(td::MatTiltResultOf(Measured(4.0, {-4.0, 0.0})));
         const auto t = text(r);
-        Check(t.first == "傾き（マットの写真 11:42）: 映像の左の方へ 約 4.0°" && t.second == "補正できる 3.5° を超えています。" && t.warning && !t.first_grey, "beyond the range");
+        Check(t.first == "傾き: 映像の左の方へ 約 4.0°" && t.second == "補正できる 3.5° を超えています。11:42 の写真。" && t.warning && !t.first_grey, "beyond the range");
         const auto f = td::MatTiltFigureOf(r);
         Check(f.mark == td::MatTiltMark::arrow && f.tip_fraction == 1 && f.filled_head && f.warning && !f.grey, "beyond: stops at the outer ring, warning");
     }
@@ -162,7 +162,8 @@ void Texts() {
     const std::vector<std::pair<td::MatTiltReason, std::string>> reasons{
         {td::MatTiltReason::mat_too_small, "マットの見える所が少ない写真です。図面を外して撮ると測れます。"},
         {td::MatTiltReason::lines_unreadable, "マットの線がうまく読めませんでした（しわ・影・ピントを確かめてください）。"},
-        {td::MatTiltReason::picture_settings_mismatch, "写真と校正の設定が合いません。"}};
+        {td::MatTiltReason::picture_settings_mismatch, "写真と校正の設定が合いません。"},
+        {td::MatTiltReason::picture_unreadable, "写真を読み込めませんでした。もう一度撮ると測り直します。"}};
     for (const auto& [reason, words] : reasons) {
         td::MatTiltRecord r;
         td::SettleMatTilt(r, td::MatTiltRefused(reason), {11, 42}, 0);
@@ -183,25 +184,25 @@ void Records() {
     {
         const auto token = td::BeginMatTilt(r);
         auto t = td::MatTiltTextOf(r);
-        Check(t.first == "傾き: 写真から測っています…" && t.second == "傾き（マットの写真 11:42）: 映像の下の方へ 約 2.0°" && !t.first_grey && t.second_grey && !t.warning, "measuring keeps the last line, grey");
+        Check(t.first == "傾き: 写真から測っています…" && t.second == "傾き: 映像の下の方へ 約 2.0°（11:42 の写真）" && !t.first_grey && t.second_grey && !t.warning, "measuring keeps the last line, grey");
         Check(td::MatTiltFigureOf(r).grey && td::MatTiltFigureOf(r).mark == td::MatTiltMark::arrow, "measuring: the last figure, grey");
         td::SettleMatTilt(r, td::MatTiltRefused(td::MatTiltReason::mat_too_small), {12, 0}, token);
         t = td::MatTiltTextOf(r);
         Check(r.last && SameBits(r.last->result.tilt_deg, 2.0) && r.last->at.hour == 11, "a refused measurement does not remove the last value");
-        Check(t.first == "傾き（マットの写真 11:42）: 映像の下の方へ 約 2.0°" && t.second == "最後の写真はマットが隠れていたので、前の値のままです。" && !t.first_grey && !t.second_grey,
+        Check(t.first == "傾き: 映像の下の方へ 約 2.0°" && t.second == "最後の写真はマットが隠れていたので、前の値（11:42）のままです。" && !t.first_grey && !t.second_grey,
             "refused with a last value: the last line, and why it stays");
     }
     {
         const auto token = td::BeginMatTilt(r);
         td::SettleMatTilt(r, td::MatTiltRefused(td::MatTiltReason::lines_unreadable), {12, 1}, token);
-        Check(td::MatTiltTextOf(r).second == "最後の写真では測れなかったので、前の値のままです。", "refused for another reason: no word about a hidden mat");
+        Check(td::MatTiltTextOf(r).second == "最後の写真では測れなかったので、前の値（11:42）のままです。", "refused for another reason: no word about a hidden mat");
     }
     // The body near horizontal marks the value old; a new value clears the mark.
     td::MarkMatTiltMoved(r);
     {
         const auto t = td::MatTiltTextOf(r);
-        Check(r.stale && t.first == "傾き（マットの写真 11:42・古い）: 映像の下の方へ 約 2.0°" &&
-            t.second == "その後カメラが動いたかもしれません。マットだけを撮り直すと更新します。" && t.first_grey && t.second_grey && !t.warning, "old");
+        Check(r.stale && t.first == "傾き（古い）: 映像の下の方へ 約 2.0°" &&
+            t.second == "11:42 の後にカメラが動いたかもしれません。マットだけを撮り直すと更新します。" && t.first_grey && t.second_grey && !t.warning, "old");
         const auto f = td::MatTiltFigureOf(r);
         Check(f.grey && f.dotted && !f.warning, "old: grey and dotted");
     }
@@ -213,7 +214,7 @@ void Records() {
     {
         const auto token = td::BeginMatTilt(r);
         td::SettleMatTilt(r, other, {13, 7}, token);
-        Check(!r.stale && !r.refused && SameBits(r.last->result.tilt_deg, 3.0) && td::MatTiltTextOf(r).first == "傾き（マットの写真 13:07）: 映像の右の方へ 約 3.0°",
+        Check(!r.stale && !r.refused && SameBits(r.last->result.tilt_deg, 3.0) && td::MatTiltTextOf(r).first == "傾き: 映像の右の方へ 約 3.0°" && td::MatTiltTextOf(r).second.find("13:07 の写真") != std::string::npos,
             "a new value replaces the last one and is not old");
     }
     {
@@ -221,7 +222,7 @@ void Records() {
         const auto token = td::BeginMatTilt(r);
         td::MarkMatTiltMoved(r);
         td::SettleMatTilt(r, tilted, {13, 9}, token);
-        Check(r.stale && td::MatTiltTextOf(r).first.find("・古い") != std::string::npos, "moved while measuring: the new value is old");
+        Check(r.stale && td::MatTiltTextOf(r).first.find("（古い）") != std::string::npos, "moved while measuring: the new value is old");
     }
     {
         td::MatTiltRecord empty;
@@ -233,6 +234,85 @@ void Records() {
         auto b = RecordOf(td::MatTiltResultOf(Measured(5.0, {5.0, 0.0})));
         td::MarkMatTiltMoved(b);
         Check(!td::MatTiltFigureOf(b).warning && td::MatTiltFigureOf(b).grey && !td::MatTiltTextOf(b).warning, "old beyond the range is grey");
+    }
+}
+
+// The number shown is the measured tilt rounded to one decimal; the state is decided by the measured tilt itself. Where the rounded
+// number is the number of a line the tilt has passed, the second line says it passed it by a little. The lines are not compared by
+// the rounded number.
+void Boundaries() {
+    using S = td::MatTiltState;
+    const auto of = [](double tilt) { return RecordOf(td::MatTiltResultOf(Measured(tilt, {tilt, 0.0}))); };
+    // Just above the parallel line: still tilted (the state is of the measured value), shown as about 0.5, with the words.
+    for (const double tilt : {0.501, 0.53, 0.54, 0.549}) {
+        const auto r = of(tilt);
+        const auto t = td::MatTiltTextOf(r);
+        Check(td::MatTiltStateOf(tilt) == S::tilted && r.last->result.state == S::tilted, "above the parallel line is tilted: " + std::to_string(tilt));
+        Check(t.first == "傾き: 映像の右の方へ 約 0.5°", "the number is rounded: " + std::to_string(tilt));
+        Check(t.second == "（0.5° を少し超えています）補正できる範囲（3.5°）の内です。11:42 の写真。", "the words about the parallel line: " + std::to_string(tilt));
+        Check(!t.warning, "no warning colour at the parallel line: " + std::to_string(tilt));
+    }
+    // The next rounded number is not the line: no words.
+    for (const double tilt : {0.56, 0.6, 1.0}) {
+        const auto t = td::MatTiltTextOf(of(tilt));
+        Check(t.second.find("少し超えています") == std::string::npos, "no words once the rounded number has left the line: " + std::to_string(tilt));
+    }
+    // The line itself, and below it, is parallel: no number and no words.
+    for (const double tilt : {0.5, 0.45, 0.0}) {
+        const auto r = of(tilt);
+        Check(r.last->result.state == S::parallel && td::MatTiltBoundaryNote(r.last->result).empty() &&
+            td::MatTiltTextOf(r).second == "11:42 の写真で測りました。", "at or below the parallel line: parallel, no words: " + std::to_string(tilt));
+    }
+    // The range line: the line itself is inside the range and shows 3.5 without words; just above it is beyond, shown as about 3.5.
+    {
+        const auto t = td::MatTiltTextOf(of(3.5));
+        Check(t.first == "傾き: 映像の右の方へ 約 3.5°" && t.second == "補正できる範囲（3.5°）の内です。11:42 の写真。" && !t.warning, "the range line itself is inside the range");
+    }
+    for (const double tilt : {std::nextafter(3.5, 4.0), 3.501, 3.54, 3.549}) {
+        const auto r = of(tilt);
+        const auto t = td::MatTiltTextOf(r);
+        Check(td::MatTiltStateOf(tilt) == S::beyond_range && r.last->result.state == S::beyond_range, "above the range line is beyond the range: " + std::to_string(tilt));
+        Check(t.first == "傾き: 映像の右の方へ 約 3.5°", "the number is rounded at the range line: " + std::to_string(tilt));
+        Check(t.second == "（3.5° を少し超えています）補正できる 3.5° を超えています。11:42 の写真。" && t.warning, "the words about the range line: " + std::to_string(tilt));
+    }
+    for (const double tilt : {3.56, 3.6, 5.0}) {
+        const auto t = td::MatTiltTextOf(of(tilt));
+        Check(t.second.find("少し超えています") == std::string::npos && t.second.find("を超えています。") != std::string::npos,
+            "no words once the rounded number has left the range line: " + std::to_string(tilt));
+    }
+    // Other lines give other words: the words follow the lines they are given.
+    {
+        const td::MatTiltLines other{1.0, 2.0};
+        const auto r = RecordOf(td::MatTiltResultOf(Measured(1.04, {1.04, 0.0}), other));
+        Check(td::MatTiltTextOf(r, other).second == "（1.0° を少し超えています）補正できる範囲（2.0°）の内です。11:42 の写真。", "the words follow the lines");
+    }
+}
+
+// The first line holds no time: it stays as short as it can, so that it stands beside the rings in a narrow window. The time of
+// the picture is on the second line in every state that has a value.
+void FirstLineHoldsNoTime() {
+    const std::vector<double> tilts{0.3, 0.53, 2.0, 3.54, 4.5, 12.3};
+    for (const double tilt : tilts) {
+        auto r = RecordOf(td::MatTiltResultOf(Measured(tilt, {-tilt, -tilt})), {7, 3});
+        const auto fresh = td::MatTiltTextOf(r);
+        Check(fresh.first.find("07:03") == std::string::npos && fresh.second.find("07:03") != std::string::npos,
+            "the time is on the second line: " + std::to_string(tilt));
+        {
+            auto m = r;
+            (void)td::BeginMatTilt(m);
+            Check(td::MatTiltTextOf(m).second.find("07:03") != std::string::npos, "measuring: the time of the value before: " + std::to_string(tilt));
+        }
+        {
+            auto refused = r;
+            const auto token = td::BeginMatTilt(refused);
+            td::SettleMatTilt(refused, td::MatTiltRefused(td::MatTiltReason::lines_unreadable), {8, 0}, token);
+            const auto t = td::MatTiltTextOf(refused);
+            Check(t.first.find("07:03") == std::string::npos && t.second.find("07:03") != std::string::npos, "refused with a value: the time of the value: " + std::to_string(tilt));
+        }
+        td::MarkMatTiltMoved(r);
+        const auto old = td::MatTiltTextOf(r);
+        Check(old.first.find("07:03") == std::string::npos && old.first.rfind("傾き（古い）: ", 0) == 0 && old.second.find("07:03") == 0,
+            "old: the time on the second line: " + std::to_string(tilt));
     }
 }
 
@@ -322,6 +402,8 @@ int main(int argc, char** argv) {
         Directions();
         Texts();
         Records();
+        Boundaries();
+        FirstLineHoldsNoTime();
         Entrance();
     }
     std::cout << checks - failures << '/' << checks << " checks passed\n";

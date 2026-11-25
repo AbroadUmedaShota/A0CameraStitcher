@@ -247,7 +247,7 @@ inline void MarkMatTiltMoved(MatTiltRecord& record) {
     case MatTiltReason::mat_too_small: return "マットの見える所が少ない写真です。図面を外して撮ると測れます。";
     case MatTiltReason::lines_unreadable: return "マットの線がうまく読めませんでした（しわ・影・ピントを確かめてください）。";
     case MatTiltReason::picture_settings_mismatch: return "写真と校正の設定が合いません。";
-    case MatTiltReason::picture_unreadable: return "写真を読み込めませんでした。";
+    case MatTiltReason::picture_unreadable: return "写真を読み込めませんでした。もう一度撮ると測り直します。";
     case MatTiltReason::no_settings:
     case MatTiltReason::none: return "";
     }
@@ -258,19 +258,33 @@ inline void MarkMatTiltMoved(MatTiltRecord& record) {
 // warning: a value beyond the range, shown as it is, in the warning colour.
 struct MatTiltText {std::string first, second; bool first_grey{}, second_grey{}, warning{};};
 
-// The first line of a value: when it was measured and what it says.
+// The first line of a value: what it says. The time of the picture is on the second line, so that the first line stays short enough
+// to stand beside the rings in a narrow window. A value that may no longer hold says so in the head.
 [[nodiscard]] inline std::string MatTiltValueLine(const MatTiltShown& shown, bool stale, const MatTiltLines& lines = kMatTiltLines) {
-    std::string text = "傾き（マットの写真 " + MatTiltClockText(shown.at) + (stale ? "・古い" : "") + "）: ";
+    const std::string head = std::string("傾き") + (stale ? "（古い）" : "") + ": ";
     const auto& r = shown.result;
-    if (r.state == MatTiltState::parallel) return text + "テーブルと平行です（" + MatTiltTenths(lines.parallel_deg) + "° 以内）";
+    if (r.state == MatTiltState::parallel) return head + "テーブルと平行です（" + MatTiltTenths(lines.parallel_deg) + "° 以内）";
     const std::string word = r.direction ? std::string(MatTiltDirectionWord(*r.direction)) : std::string();
-    return text + "映像の" + word + "の方へ 約 " + MatTiltTenths(r.tilt_deg) + "°";
+    return head + "映像の" + word + "の方へ 約 " + MatTiltTenths(r.tilt_deg) + "°";
+}
+// The picture a value was measured from, by the time it was taken.
+[[nodiscard]] inline std::string MatTiltPhotoTime(const MatTiltShown& shown) { return MatTiltClockText(shown.at) + " の写真"; }
+// The state is decided by the measured tilt against the two lines; the number is that tilt rounded to one decimal. When the
+// rounded number is the same as the line the tilt has passed, the words would contradict each other ("about 0.5" beside "more
+// than 0.5"), so this says it has passed the line by a little. Empty otherwise. The lines themselves are never compared by the
+// rounded number.
+[[nodiscard]] inline std::string MatTiltBoundaryNote(const MatTiltResult& r, const MatTiltLines& lines = kMatTiltLines) {
+    if (r.state == MatTiltState::tilted && MatTiltTenths(r.tilt_deg) == MatTiltTenths(lines.parallel_deg))
+        return "（" + MatTiltTenths(lines.parallel_deg) + "° を少し超えています）";
+    if (r.state == MatTiltState::beyond_range && MatTiltTenths(r.tilt_deg) == MatTiltTenths(lines.range_deg))
+        return "（" + MatTiltTenths(lines.range_deg) + "° を少し超えています）";
+    return {};
 }
 [[nodiscard]] inline MatTiltText MatTiltTextOf(const MatTiltRecord& record, const MatTiltLines& lines = kMatTiltLines) {
     MatTiltText t;
     if (record.measuring) {
         t.first = "傾き: 写真から測っています…";
-        if (record.last) t.second = MatTiltValueLine(*record.last, record.stale, lines);
+        if (record.last) t.second = MatTiltValueLine(*record.last, record.stale, lines) + "（" + MatTiltPhotoTime(*record.last) + "）";
         t.second_grey = true;
         return t;
     }
@@ -286,21 +300,29 @@ struct MatTiltText {std::string first, second; bool first_grey{}, second_grey{},
         }
         return t;
     }
-    t.first = MatTiltValueLine(*record.last, record.stale, lines);
+    const auto& shown = *record.last;
+    t.first = MatTiltValueLine(shown, record.stale, lines);
     if (record.stale) {
-        t.second = "その後カメラが動いたかもしれません。マットだけを撮り直すと更新します。";
+        t.second = MatTiltClockText(shown.at) + " の後にカメラが動いたかもしれません。マットだけを撮り直すと更新します。";
         t.first_grey = t.second_grey = true;
         return t;
     }
-    t.warning = record.last->result.state == MatTiltState::beyond_range;
+    t.warning = shown.result.state == MatTiltState::beyond_range;
     if (record.refused) {
-        t.second = *record.refused == MatTiltReason::mat_too_small ? "最後の写真はマットが隠れていたので、前の値のままです。"
-                                                                    : "最後の写真では測れなかったので、前の値のままです。";
+        t.second = std::string(*record.refused == MatTiltReason::mat_too_small ? "最後の写真はマットが隠れていたので、" : "最後の写真では測れなかったので、") +
+            "前の値（" + MatTiltClockText(shown.at) + "）のままです。";
         return t;
     }
-    const auto state = record.last->result.state;
-    if (state == MatTiltState::tilted) t.second = "補正できる範囲（" + MatTiltTenths(lines.range_deg) + "°）の内です。";
-    else if (state == MatTiltState::beyond_range) t.second = "補正できる " + MatTiltTenths(lines.range_deg) + "° を超えています。";
+    switch (shown.result.state) {
+    case MatTiltState::parallel: t.second = MatTiltPhotoTime(shown) + "で測りました。"; break;
+    case MatTiltState::tilted:
+        t.second = MatTiltBoundaryNote(shown.result, lines) + "補正できる範囲（" + MatTiltTenths(lines.range_deg) + "°）の内です。" + MatTiltPhotoTime(shown) + "。";
+        break;
+    case MatTiltState::beyond_range:
+        t.second = MatTiltBoundaryNote(shown.result, lines) + "補正できる " + MatTiltTenths(lines.range_deg) + "° を超えています。" + MatTiltPhotoTime(shown) + "。";
+        break;
+    case MatTiltState::not_measured: break;
+    }
     return t;
 }
 
