@@ -750,17 +750,23 @@ void SettleMatTiltSource(const MatTiltSource& source,const mtd::MatTiltMeasureme
 // The pair waiting to be measured (it waits for the Live views to run again, and for a measurement before it) and the one running.
 // `tokens`: per source, the body's moves when the pair was queued. `pair`: the number QueueMatTilt gave the pair.
 struct MatTiltJob {std::vector<MatTiltSource> sources;std::vector<std::uint64_t> tokens;std::uint64_t pair{};};
-// Measures the job's originals one after the other and settles each camera's record.
-void MeasureMatTiltSources(const MatTiltJob& job){
+// One original with a profile, read from its file as stored and measured by the grid sheet tilt component; a file that cannot be read
+// is refused as such.
+mtd::MatTiltMeasurement MeasureMatTiltOriginal(const MatTiltSource& source){
+    const auto image=DecodeMatTiltOriginal(source.original);
+    if(image.bgr.empty()){mtd::MatTiltMeasurement m;m.result=mtd::MatTiltRefused(mtd::MatTiltReason::picture_unreadable);return m;}
+    return mtd::MeasureMatTilt(source.camera,mgst::ViewOf(image),source.profile);
+}
+using MatTiltMeasureOne=std::function<mtd::MatTiltMeasurement(const MatTiltSource&)>;
+// Measures the job's originals one after the other and settles each camera's record with the token taken when the pair was queued, so
+// a body seen near horizontal since then marks the new value old. `measure_one` is replaced only by --level-ui-smoke.
+void MeasureMatTiltSources(const MatTiltJob& job,const MatTiltMeasureOne& measure_one=MeasureMatTiltOriginal){
     for(std::size_t i=0;i<job.sources.size();++i){
         const auto& source=job.sources[i];
         mtd::MatTiltMeasurement m;
         if(!source.profile)m.result=mtd::MatTiltRefused(mtd::MatTiltReason::no_settings);
-        else try{
-            const auto image=DecodeMatTiltOriginal(source.original);
-            if(image.bgr.empty())m.result=mtd::MatTiltRefused(mtd::MatTiltReason::picture_unreadable);
-            else m=mtd::MeasureMatTilt(source.camera,mgst::ViewOf(image),source.profile);
-        }catch(const std::exception&){m=mtd::MatTiltMeasurement{};m.result=mtd::MatTiltRefused(mtd::MatTiltReason::picture_unreadable);}
+        else try{m=measure_one(source);}
+        catch(const std::exception&){m=mtd::MatTiltMeasurement{};m.result=mtd::MatTiltRefused(mtd::MatTiltReason::picture_unreadable);}
         SettleMatTiltSource(source,m,i<job.tokens.size()?job.tokens[i]:0,job.pair);
     }
 }
@@ -1513,6 +1519,22 @@ int RunLevelUiSmoke(){
             QueueMatTilt({MatTiltSource{c.alias,{},std::nullopt}});
             {const auto r=MatTiltSnapshot(c.alias);
              check_as(!mat_tilt_waiting && !r.measuring && r.refused==mtd::MatTiltReason::no_settings,"a pair without settings replaces the pair that waits");}
+            // The body says near horizontal after the pair was queued and before its value comes: the new value is shown old. A pair
+            // with no such word from the body gives a value that is not old.
+            const auto value_of=[](double tilt){return [tilt](const MatTiltSource&){
+                mgst::GridSheetTiltOutcome o;o.refusal=mgst::GridSheetRefusal::none;mgst::GridSheetTilt t;t.tilt_deg=tilt;t.lean_screen_deg={0.,tilt};o.tilt=t;
+                mtd::MatTiltMeasurement m;m.outcome=o;m.result=mtd::MatTiltResultOf(o);return m;};};
+            for(const bool moved:{true,false}){
+                put(measured(2.0,0.,2.0));
+                QueueMatTilt({MatTiltSource{c.alias,{},profile,{8,9}}});
+                if(moved)MatTiltBodyMoved(c.alias);
+                const auto queued=std::move(*mat_tilt_waiting);mat_tilt_waiting.reset();
+                MeasureMatTiltSources(queued,value_of(1.0));
+                const auto r=MatTiltSnapshot(c.alias);
+                check_as(!r.measuring && r.last && r.last->result.tilt_deg==1.0 && r.stale==moved &&
+                    drawn_words().first==(moved?L"傾き（古い）: 映像の下の方へ 約 1.0°":L"傾き: 映像の下の方へ 約 1.0°"),
+                    moved?"a body moved while its pair waited marks the new value old":"a value with no move since its pair was queued is not old");
+            }
         }
         {std::lock_guard lock(mat_tilt_mutex);mat_tilt_board.clear();}
         c.alias.clear();
