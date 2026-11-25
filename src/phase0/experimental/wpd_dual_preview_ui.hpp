@@ -1290,50 +1290,42 @@ int RunLevelUiSmoke(){
                 }
                 while(pos<text.size() && text[pos]==L' ')++pos;
                 return pos==text.size();};
-            unsigned torn_by_the_system{};
             std::vector<std::wstring> distinct;for(const auto& w:mat_texts)distinct.push_back(w.second);std::sort(distinct.begin(),distinct.end());distinct.erase(std::unique(distinct.begin(),distinct.end()),distinct.end());
             for(int width=120;width<=668;width+=11)for(const auto& t:distinct)check_as(sound(t,width),"second line broken only where allowed");
-            // How often the system's own break alone would tear a glued pair apart (for the log only): the text of a tilt in range, over the widths.
-            for(int width=120;width<=668;width+=11){
-                const std::wstring t=L"補正できる範囲（3.5°）の内です。11:42 の写真。";
-                for(std::size_t k=2;k<=t.size();++k){
-                    RECT prefix{0,0,width,0};DrawTextW(dc,t.c_str(),static_cast<int>(k),&prefix,DT_CALCRECT|DT_WORDBREAK|DT_NOPREFIX);
-                    if(prefix.bottom>30){if(t[k-2]!=L' ' && t[k-1]!=L' ' && !MatTiltNoteMayBreakBetween(t[k-2],t[k-1]))++torn_by_the_system;break;}
-                }
-            }
-            Log("level_ui_mat_system_break_tears="+std::to_string(torn_by_the_system));
             check_as(MatTiltNoteMayBreakBetween(L'5',L'°')==false && MatTiltNoteMayBreakBetween(L'°',L'）')==false && MatTiltNoteMayBreakBetween(L'（',L'3')==false &&
                 MatTiltNoteMayBreakBetween(L'3',L'.')==false && MatTiltNoteMayBreakBetween(L'1',L':')==false && MatTiltNoteMayBreakBetween(L'の',L'写')==true &&
                 MatTiltNoteMayBreakBetween(L'。',L'1')==true && MatTiltNoteMayBreakBetween(L' ',L'を')==true && MatTiltNoteMayBreakBetween(L'°',L' ')==false,"break rule");
             // What is drawn is what the rule gives: the second line of the drawing equals the same text broken by the rule and drawn
-            // straight, at the widths where the system's own break would have torn a number (and at the plain ones).
-            put(measured(2.0,0.,2.0));
+            // straight, at widths where the rule changes the drawing (and at plain ones).
+            put(measured(0.53,0.53,0.));
             const auto texts_here=drawn_words();
-            // The areas where the system's own break would tear "（3.5°）" (found by trying every width), then some plain ones.
-            std::vector<int> parity_widths;
-            for(int width=220;width<=668;++width){
-                const bool rings=MatTiltRingsFit(dc,width,texts_here.first);const int text_width=LevelTextWidthOf(width,rings);
-                const auto& t=texts_here.second;
-                // The first prefix that needs a second row ends with the character the system moved down (a search: rows only grow).
-                const auto rows_over_one=[&](std::size_t k){RECT prefix{0,0,text_width,0};DrawTextW(dc,t.c_str(),static_cast<int>(k),&prefix,DT_CALCRECT|DT_WORDBREAK|DT_NOPREFIX);return prefix.bottom>30;};
-                if(!rows_over_one(t.size()))continue;
-                std::size_t low=2,high=t.size();
-                while(low<high){const auto middle=(low+high)/2;if(rows_over_one(middle))high=middle;else low=middle+1;}
-                if(t[low-2]!=L' ' && t[low-1]!=L' ' && !MatTiltNoteMayBreakBetween(t[low-2],t[low-1]))parity_widths.push_back(width);
+            check_as(texts_here.second.find(L"0.5° を少し超えています")!=std::wstring::npos,"the line with the words about the boundary");
+            // The areas where the second line drawn by the system's own break (the plain text) differs from the broken text: there the
+            // plain text is torn or moved. Some of them are drawn through the real call and compared with the broken text, with two
+            // areas where they do not differ.
+            const auto text_width_of=[&](int width){return LevelTextWidthOf(width,MatTiltRingsFit(dc,width,texts_here.first));};
+            const auto render_note=[&](const std::wstring& text,int text_width){
+                clear();RECT note{12,128,12+text_width,170};const auto old_colour=GetTextColor(dc);SetTextColor(dc,kMatTiltTextColor);
+                DrawTextW(dc,text.c_str(),-1,&note,DT_LEFT|DT_WORDBREAK|DT_NOPREFIX);SetTextColor(dc,old_colour);
+                GdiFlush();const auto* px=static_cast<const std::uint32_t*>(bits);std::vector<std::uint32_t> pixels;
+                for(int y=128;y<170;++y)for(int x=12;x<12+text_width;++x)pixels.push_back(px[y*680+x]);return pixels;};
+            std::vector<int> differing;
+            for(int width=220;width<=668;width+=2){
+                const int text_width=text_width_of(width);
+                if(render_note(texts_here.second,text_width)!=render_note(MatTiltNoteBroken(dc,texts_here.second,text_width),text_width))differing.push_back(width);
             }
-            Log("level_ui_mat_tearing_widths="+std::to_string(parity_widths.size()));
-            check_as(!parity_widths.empty(),"some width where the system's break tears the number");
-            if(parity_widths.size()>6){std::vector<int> some;for(std::size_t i=0;i<6;++i)some.push_back(parity_widths[i*(parity_widths.size()-1)/5]);parity_widths=some;}
+            Log("level_ui_mat_widths_the_rule_changes="+std::to_string(differing.size()));
+            check_as(!differing.empty(),"some width where the rule changes the drawing");
+            std::vector<int> parity_widths;
+            {const std::size_t shown=std::min<std::size_t>(differing.size(),6);
+             for(std::size_t i=0;i<shown;++i)parity_widths.push_back(differing[i*(differing.size()-1)/std::max<std::size_t>(shown-1,1)]);}
             for(const int plain:{668,468})parity_widths.push_back(plain);
             for(const int width:parity_widths){
-                const bool rings=MatTiltRingsFit(dc,width,texts_here.first);
-                const int text_width=LevelTextWidthOf(width,rings);
-                const auto snapshot=[&]{GdiFlush();const auto* px=static_cast<const std::uint32_t*>(bits);std::vector<std::uint32_t> pixels;for(int y=128;y<170;++y)for(int x=12;x<12+text_width;++x)pixels.push_back(px[y*680+x]);return pixels;};
-                clear();(void)DrawMatTiltLevel(dc,12,width,c,0);const auto drawn=snapshot();
-                clear();{RECT note{12,128,12+text_width,170};const auto old_colour=GetTextColor(dc);SetTextColor(dc,kMatTiltTextColor);
-                    const auto reference=MatTiltNoteBroken(dc,texts_here.second,text_width);DrawTextW(dc,reference.c_str(),-1,&note,DT_LEFT|DT_WORDBREAK|DT_NOPREFIX);SetTextColor(dc,old_colour);}
-                const auto expected=snapshot();
-                check_as(drawn==expected,"drawn second line equals the broken text");
+                const int text_width=text_width_of(width);
+                clear();(void)DrawMatTiltLevel(dc,12,width,c,0);
+                GdiFlush();const auto* px=static_cast<const std::uint32_t*>(bits);std::vector<std::uint32_t> drawn;
+                for(int y=128;y<170;++y)for(int x=12;x<12+text_width;++x)drawn.push_back(px[y*680+x]);
+                check_as(drawn==render_note(MatTiltNoteBroken(dc,texts_here.second,text_width),text_width),"drawn second line equals the broken text");
             }
         }
         // Drawn at the narrower width: the rings are there.
