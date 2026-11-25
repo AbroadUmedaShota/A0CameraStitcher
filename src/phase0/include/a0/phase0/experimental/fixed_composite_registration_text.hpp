@@ -526,7 +526,7 @@ inline HeightMm HeightInMm(const ex::RegistrationWarning& w, const RegistrationT
     }
     case C::time_budget: return "時間が足りなかったため、一部の処理を省きました";
     case C::position_by_hand: return "手で直した位置で作りました";
-    case C::position_from_live: return "ライブで決めた位置で作りました（撮影の後の自動調整では位置を決められませんでした）";
+    case C::position_from_live: return "ライブで決めた位置で作りました";
     case C::estimate_beyond_envelope: {
         constexpr std::array<std::pair<const char*, const char*>, 6> kComponents{{{"camera-position", "位置"}, {"camera-rotation", "回り"}, {"camera-tilt", "傾き"},
             {"camera-height", "高さ"}, {"surface-height", "紙の高さ"}, {"surface-tilt", "紙の傾き"}}};
@@ -844,10 +844,12 @@ inline bool DxUnmeasured(const ex::registration_gate::RegistrationGateResult& ga
 }
 
 // ---- The confirmed position (#437, report v9) ----
-// What a person is told about the position the window gave the capture, once the composite is made: whose position the JPEG has, and when
-// the live view and the JPEG differ. Made from the record alone (the position, its check, the level, the condition's hash and base pose), so
-// the window and a saved report say the same. Empty when there is nothing to say: no position was given, it is the condition's own, or the
-// estimate on the originals was used and the position was not.
+// What a person is told about the position the window gave the capture, once the composite is made: whose position the JPEG has, and how far
+// the estimate on the originals is from it at the seam. The capture does not move the position: the JPEG is made with the position the live
+// view drew, and the estimate is only measured. Made from the record alone (the position, its check, the level, the gate, the derived ranges,
+// the condition's hash and base pose), so the window and a saved report say the same. Empty when there is nothing to say: no position was
+// given, or (a report made before the capture kept the position) the estimate on the originals was used and the position was not.
+// "合わせ直してください" is added only on the two existing lines: the gate failed, or the estimate is beyond the condition's ranges.
 [[nodiscard]] inline std::string ConfirmedPositionText(const a0::m2::experimental::SavedFixedCompositeRegistration& record) {
     using namespace registration_text_detail;
     namespace ex2 = a0::m2::experimental;
@@ -860,19 +862,29 @@ inline bool DxUnmeasured(const ex::registration_gate::RegistrationGateResult& ga
         return std::string("撮影の前に固定の合成条件が変わったので、ライブの位置を使わずに、新しい条件で JPEG を作りました。") +
             (by_hand ? "手で直した位置を捨て、ライブは新しい条件の位置に戻し、自動調整を 1 回行います" : "ライブは新しい条件の位置に戻し、自動調整を 1 回行います");
     }
-    if (ex2::IsConditionPosition(position, record.base_pose)) return {};
+    const bool condition_position = ex2::IsConditionPosition(position, record.base_pose);
+    const std::string difference = check.seam_difference_px ? "自動で測ると継ぎ目で最大 " + Q(*check.seam_difference_px, Unit::px) + " 違います"
+                                                            : std::string("自動では測れませんでした");
+    namespace cr = ex2::content_registration;
+    const auto& estimate = capture.registration;
+    const bool trusted = estimate.has_estimate && (estimate.state == cr::RegistrationState::verified || estimate.state == cr::RegistrationState::out_of_envelope);
+    const bool beyond = trusted && (!estimate.exceeded.empty() || capture.surface.exceeded.height || capture.surface.exceeded.tilt);
+    const std::string again = capture.gate.state == ex2::registration_gate::GateState::fail || beyond ? "。合わせ直してください（「自動調整」を押す）" : "";
+    // The JPEG was made with the position the live view drew: the level confirmed, or G4 for the condition's own position.
     if (check.used) {
-        if (!by_hand) return "ライブで決めた位置で作りました（撮影の後の自動調整では位置を決められませんでした）";
-        return "手で直した位置で JPEG を作りました（" +
-            (check.seam_difference_px ? "自動で測ると継ぎ目で最大 " + Q(*check.seam_difference_px, Unit::px) + " 違います" : std::string("自動では測れませんでした")) + "）";
+        if (by_hand) return "手で直した位置で JPEG を作りました（" + difference + "）" + again;
+        return "ライブで決めた位置で作りました（" + difference + "）" + again;
     }
     if (capture.level.level != ex2::GeometryLevel::g4) return {};
+    if (condition_position) return "ライブで見ていた条件の位置で作りました（" + difference + "）" + again;
+    // The cheap check refused the position: G4. The live view keeps the position.
     std::string why = "安い検査に通らないため";
     if (!capture.level.reasons.empty()) {
         why = capture.level.reasons.back() == "output-uncovered-at-level" ? "出力の端が覆われないため" : "継ぎ目が重なりの外に出るため";
     }
-    if (by_hand) return "手で直した位置では" + why + "、JPEG は条件の位置で作りました。ライブは手で直した位置のままです";
-    return "撮影の後の自動調整では位置を決められず、ライブで決めた位置では" + why + "、JPEG は条件の位置で作りました。ライブも条件の位置にしました";
+    const std::string measured = check.seam_difference_px ? "。" + difference : std::string{};
+    if (by_hand) return "手で直した位置では" + why + "、JPEG は条件の位置で作りました。ライブは手で直した位置のままです" + measured + again;
+    return "ライブで決めた位置では" + why + "、JPEG は条件の位置で作りました。ライブは決めた位置のままです" + measured + again;
 }
 
 // The assessment as a heading for the list of warnings (not "合格").

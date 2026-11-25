@@ -1236,44 +1236,66 @@ void ConfirmedLevels(){
         return a.level==b.level && a.reasons==b.reasons && SameBits(a.mapping.pose,b.mapping.pose) && a.mapping.surface.h0_mm==b.mapping.surface.h0_mm &&
             a.mapping.parallax.has_value()==b.mapping.parallax.has_value() && a.beyond_envelope_applied==b.beyond_envelope_applied && a.estimate_hit.has_value()==b.estimate_hit.has_value();
     };
-    // No position, and the condition's own position of any source: the candidates are what they were (also with G3 and with a failing G1).
+    // No position: G1. The condition's own position of any source is the position the live view drew: G4, with no reason; the estimate is only
+    // checked (estimate_hit), also when G1 fails the check.
     const auto none=ex::SelectGeometryLevel(in);
     CHECK(none.level==ex::GeometryLevel::g1 && none.estimate_hit && none.estimate_hit->pose.rx_deg==estimate.rx_deg && !none.estimate_hit->parallax);
     for(const auto source:{ex::ConfirmedPositionSource::fixed_condition,ex::ConfirmedPositionSource::auto_button,ex::ConfirmedPositionSource::manual}){
         const auto own=Position(source,base);
         in.confirmed_position=&own;
-        CHECK(same_decision(ex::SelectGeometryLevel(in),none));
-        in.cover_check=[](const ex::RegisteredMapping& m){return ex::MappingCoverCheck{!m.parallax,true};};
-        CHECK(same_decision(ex::SelectGeometryLevel(in),[&]{auto saved=in;saved.confirmed_position=nullptr;return ex::SelectGeometryLevel(saved);}()));
+        auto own_level=ex::SelectGeometryLevel(in);
+        CHECK(own_level.level==ex::GeometryLevel::g4 && own_level.reasons.empty() && at_base(own_level.mapping) && !own_level.mapping.parallax && !own_level.applied.pose &&
+            !own_level.beyond_envelope_applied && own_level.estimate_hit && SameBits(own_level.estimate_hit->pose,none.estimate_hit->pose) && !own_level.estimate_hit->parallax);
+        in.cover_check=[](const ex::RegisteredMapping& m){return ex::MappingCoverCheck{!m.parallax,true};};   // G1 fails the check, G2 passes it
+        own_level=ex::SelectGeometryLevel(in);
+        CHECK(own_level.level==ex::GeometryLevel::g4 && own_level.reasons.empty() && at_base(own_level.mapping) && own_level.estimate_hit);
         in.cover_check=CoverAll();
     }
     auto untrusted=r.registration.registration;untrusted.state=cr::RegistrationState::undetermined;
     {
         in.registration=&untrusted;in.coarse_shift=ex::UniformShift{3,0.5,-0.25};
         const auto own=Position(ex::ConfirmedPositionSource::auto_button,base);in.confirmed_position=&own;
-        const auto g3=ex::SelectGeometryLevel(in);
-        CHECK(g3.level==ex::GeometryLevel::g3 && !g3.estimate_hit);   // the condition's own position keeps G3
-        in.confirmed_position=nullptr;in.registration=&r.registration.registration;in.coarse_shift.reset();
+        const auto g4=ex::SelectGeometryLevel(in);
+        CHECK(g4.level==ex::GeometryLevel::g4 && g4.reasons.empty() && !g4.estimate_hit);   // the condition's own position is never G3
+        in.confirmed_position=nullptr;
+        CHECK(ex::SelectGeometryLevel(in).level==ex::GeometryLevel::g3);                     // without a position G3, as before
+        in.registration=&r.registration.registration;in.coarse_shift.reset();
     }
-    // An automatic position: G1, G2 as before (and the estimate hits), then the position, then G4. G3 is never a candidate.
+    // An automatic position: the position, then G4. G1 and G2 are only checked (estimate_hit), never the level and never in the reasons; G3 is
+    // never a candidate.
     in.confirmed_position=&auto_position;
     auto d=ex::SelectGeometryLevel(in);
-    CHECK(d.level==ex::GeometryLevel::g1 && d.reasons.empty() && d.estimate_hit && same_decision(d,none));
+    CHECK(d.level==ex::GeometryLevel::confirmed && d.reasons.empty() && d.estimate_hit && SameBits(d.estimate_hit->pose,none.estimate_hit->pose) && !d.estimate_hit->parallax);
+    CHECK(SameBits(d.mapping.pose,kPositionPose) && d.mapping.surface.h0_mm==1 && d.mapping.surface.slope_x==0.002 && d.mapping.surface.slope_y==0 && !d.mapping.parallax);
     in.cover_check=[&](const ex::RegisteredMapping& m){return ex::MappingCoverCheck{is_position(m),true};};   // the estimate's mappings leave the seam outside
     d=ex::SelectGeometryLevel(in);
-    CHECK(d.level==ex::GeometryLevel::confirmed && d.reasons==std::vector<std::string>(2,"seam-outside-overlap-at-level") && !d.estimate_hit);
+    CHECK(d.level==ex::GeometryLevel::confirmed && d.reasons.empty() && !d.estimate_hit);
     CHECK(SameBits(d.mapping.pose,kPositionPose) && d.mapping.surface.h0_mm==1 && d.mapping.surface.slope_x==0.002 && d.mapping.surface.slope_y==0 && !d.mapping.parallax);
     CHECK(d.applied.pose && d.applied.surface && !d.applied.parallax && !d.beyond_envelope_applied);
     in.cover_check=[&](const ex::RegisteredMapping& m){return ex::MappingCoverCheck{at_base(m),true};};       // only the condition's own mapping is covered
     d=ex::SelectGeometryLevel(in);
-    CHECK(d.level==ex::GeometryLevel::g4 && d.reasons==std::vector<std::string>(3,"seam-outside-overlap-at-level") && !d.estimate_hit && !d.applied.pose);
+    CHECK(d.level==ex::GeometryLevel::g4 && d.reasons==std::vector<std::string>{"seam-outside-overlap-at-level"} && !d.estimate_hit && !d.applied.pose);
     in.cover_check=[&](const ex::RegisteredMapping& m){return ex::MappingCoverCheck{true,!is_position(m)};};   // the position's output edge is not covered
     d=ex::SelectGeometryLevel(in);
-    CHECK(d.level==ex::GeometryLevel::g1);   // the estimate's mappings are covered: the position is not asked for
+    CHECK(d.level==ex::GeometryLevel::g4 && d.reasons==std::vector<std::string>{"output-uncovered-at-level"} && d.estimate_hit);   // the estimate is not used instead
     in.cover_check=[&](const ex::RegisteredMapping& m){return ex::MappingCoverCheck{true,!(is_position(m) || SameBits(m.pose,estimate))};};
     d=ex::SelectGeometryLevel(in);
-    CHECK(d.level==ex::GeometryLevel::g4 && d.reasons==std::vector<std::string>(3,"output-uncovered-at-level"));
+    CHECK(d.level==ex::GeometryLevel::g4 && d.reasons==std::vector<std::string>{"output-uncovered-at-level"} && !d.estimate_hit);
     in.cover_check=CoverAll();
+    // Whatever its source, a position at the same place decides the same (the estimate hits, or not).
+    for(const bool hits:{true,false}){
+        if(!hits)in.cover_check=[&](const ex::RegisteredMapping& m){return ex::MappingCoverCheck{is_position(m) || at_base(m),true};};
+        in.confirmed_position=&hand_position;
+        const auto by_hand=ex::SelectGeometryLevel(in);
+        CHECK(by_hand.level==ex::GeometryLevel::confirmed && by_hand.estimate_hit.has_value()==hits);
+        for(const auto source:{ex::ConfirmedPositionSource::auto_start,ex::ConfirmedPositionSource::auto_button,ex::ConfirmedPositionSource::after_capture}){
+            const auto automatic=Position(source,kPositionPose,ex::SurfacePlane{1,0.002,0});
+            in.confirmed_position=&automatic;
+            CHECK(same_decision(ex::SelectGeometryLevel(in),by_hand));
+        }
+        in.cover_check=CoverAll();
+    }
+    in.confirmed_position=&auto_position;
     // Out of range without applyBeyondEnvelope: the estimate is no candidate, the position is the level (scene (a) of the ADR).
     auto far=r.registration.registration;far.pose.rz_deg=base.rz_deg+2.5;in.registration=&far;in.lines=&strict;
     d=ex::SelectGeometryLevel(in);
@@ -1639,23 +1661,28 @@ void ConfirmedCapture(){
     auto none=with(std::nullopt);
     auto p0=ex::PrepareCaptureRegistration(none);
     CHECK(p0.capture.level.level==ex::GeometryLevel::g1 && !p0.capture.confirmed_position && !p0.capture.confirmed_check);
-    // 1. The condition's own position, from any source: the composite's bytes, the level and the estimate are those of the capture without a position.
+    // 1. The condition's own position, from any source, is the position the live view drew: the composite is G4's (the v7 composite), the estimate is
+    // that of the capture without a position, and the difference to it is measured at the seam.
     {
         for(const auto source:{ex::ConfirmedPositionSource::fixed_condition,ex::ConfirmedPositionSource::auto_start}){
             auto r=with(Position(source,request.base_pose));
             auto p=ex::PrepareCaptureRegistration(r);
-            CHECK(p.composite.image.bgr==p0.composite.image.bgr && p.capture.level.level==ex::GeometryLevel::g1 && SameCaptureEstimate(p.capture,p0.capture));
+            CHECK(p.composite.image.bgr==V7Pixels(g,a,b,seam) && p.composite.image.bgr!=p0.composite.image.bgr && p.capture.level.level==ex::GeometryLevel::g4 &&
+                p.capture.level.reasons.empty() && SameCaptureEstimate(p.capture,p0.capture));
             CHECK(p.capture.confirmed_position && p.capture.confirmed_check && !p.capture.confirmed_check->used && p.capture.confirmed_check->seam_difference_px);
-            CHECK(p.capture.level.mapping.parallax.has_value()==p0.capture.level.mapping.parallax.has_value() && SameBits(p.capture.level.mapping.pose,p0.capture.level.mapping.pose));
+            CHECK(!p.capture.level.mapping.parallax && SameBits(p.capture.level.mapping.pose,request.base_pose) && p.capture.level.mapping.surface.IsZero());
+            ex::MeasureCaptureRegistrationGate(r,p);
+            CHECK(Reads(ReportTextV10(ex::RecordOfCapture(Identity(),r,p,kHash))));
         }
     }
-    // 2. An automatic position that is not the condition's, while the estimate is trusted: the estimate is the level, the position is only recorded, and the
-    // estimate does not see it (the same estimate, bit for bit). The difference to the estimate is measured at the seam.
+    // 2. An automatic position that is not the condition's, while the estimate is trusted and hits: the position is the level, the estimate is only measured
+    // and does not see it (the same estimate, bit for bit). The difference to the estimate is measured at the seam.
     {
         auto r=with(Position(ex::ConfirmedPositionSource::auto_button,position_pose,level_position_plane));
         auto p=ex::PrepareCaptureRegistration(r);
-        CHECK(p.capture.level.level==ex::GeometryLevel::g1 && p.composite.image.bgr==p0.composite.image.bgr && SameCaptureEstimate(p.capture,p0.capture));
-        CHECK(p.capture.confirmed_check && !p.capture.confirmed_check->used && p.capture.confirmed_check->seam_difference_px && *p.capture.confirmed_check->seam_difference_px>0);
+        CHECK(p.capture.level.level==ex::GeometryLevel::confirmed && p.capture.level.reasons.empty() && SameCaptureEstimate(p.capture,p0.capture));
+        CHECK(p.composite.image.bgr==render_with(ex::RegisteredMapping{position_pose,level_position_plane,std::nullopt},a,b,seam) && p.composite.image.bgr!=p0.composite.image.bgr);
+        CHECK(p.capture.confirmed_check && p.capture.confirmed_check->used && p.capture.confirmed_check->seam_difference_px && *p.capture.confirmed_check->seam_difference_px>0);
         // The number is the one function's, for the estimate's pose and surface (no layer 2) and the position.
         const cr::PoseModel model_b(g.parameters.camera_b);
         const auto centre_a=cr::PoseModel(g.parameters.camera_a).Centre({});
@@ -1666,7 +1693,7 @@ void ConfirmedCapture(){
         CHECK(p.capture.confirmed_check && p.capture.confirmed_check->seam_difference_px==expected);
         ex::MeasureCaptureRegistrationGate(r,p);
         const auto record=ex::RecordOfCapture(Identity(),r,p,kHash);
-        CHECK(Reads(ReportTextV10(record)) && !FindWarning(record.warnings,ex::WarningCode::position_from_live));
+        CHECK(Reads(ReportTextV10(record)) && FindWarning(record.warnings,ex::WarningCode::position_from_live));
     }
     // 3. A position set by hand, while the estimate is trusted and hits: the position is the level, whatever the estimate says. The estimate is still made (bit for bit the
     // same), its difference to the position is recorded, and the composite's bytes are the render of the position's mapping by another route (the maker and the
@@ -1717,15 +1744,15 @@ void ConfirmedCapture(){
         const auto record=ex::RecordOfCapture(Identity(),r,p,kHash);
         CHECK(Reads(ReportTextV9(record)) && !FindWarning(record.warnings,ex::WarningCode::position_by_hand));
     }
-    // 6. An automatic position, the estimate's mappings refused by the cheap check (scene (b)): the position is the level, with the two reasons of the levels above it; and
-    // when it is refused as well, G4 with three.
+    // 6. An automatic position, the estimate's mappings refused by the cheap check (scene (b)): the position is the level, and the refused estimate gives it no
+    // reason (it was only measured); when the position is refused as well, G4 with the position's one reason.
     {
         const auto position=Position(ex::ConfirmedPositionSource::auto_start,position_pose,position_plane);
         const auto estimate_pose=p0.capture.registration.pose;
         auto r=with(position);
         r.cover_check=[inner=r.cover_check,estimate_pose](const ex::RegisteredMapping& m){auto c=inner(m);if(SameBits(m.pose,estimate_pose))c.seam_covered=false;return c;};
         auto p=ex::PrepareCaptureRegistration(r);
-        CHECK(p.capture.level.level==ex::GeometryLevel::confirmed && p.capture.level.reasons==std::vector<std::string>(2,"seam-outside-overlap-at-level"));
+        CHECK(p.capture.level.level==ex::GeometryLevel::confirmed && p.capture.level.reasons.empty());
         CHECK(p.composite.image.bgr==render_with(ex::RegisteredMapping{position_pose,position_plane,std::nullopt},a,b,seam) && SameCaptureEstimate(p.capture,p0.capture));
         CHECK(p.capture.confirmed_check && p.capture.confirmed_check->used && !p.capture.confirmed_check->seam_difference_px);   // the estimate did not hit
         ex::MeasureCaptureRegistrationGate(r,p);
@@ -1733,7 +1760,7 @@ void ConfirmedCapture(){
         auto r2=r;
         r2.cover_check=[inner=request.cover_check,estimate_pose,position_pose](const ex::RegisteredMapping& m){auto c=inner(m);if(SameBits(m.pose,estimate_pose) || SameBits(m.pose,position_pose))c.seam_covered=false;return c;};
         auto p2=ex::PrepareCaptureRegistration(r2);
-        CHECK(p2.capture.level.level==ex::GeometryLevel::g4 && p2.capture.level.reasons==std::vector<std::string>(3,"seam-outside-overlap-at-level") && p2.composite.image.bgr==V7Pixels(g,a,b,seam));
+        CHECK(p2.capture.level.level==ex::GeometryLevel::g4 && p2.capture.level.reasons==std::vector<std::string>{"seam-outside-overlap-at-level"} && p2.composite.image.bgr==V7Pixels(g,a,b,seam));
         CHECK(p2.capture.confirmed_check && !p2.capture.confirmed_check->used);
         ex::MeasureCaptureRegistrationGate(r2,p2);
         CHECK(Reads(ReportTextV9(ex::RecordOfCapture(Identity(),r2,p2,kHash))));
@@ -1855,6 +1882,80 @@ void ConfirmedCapture(){
             CHECK(pc_.capture.gate.state!=rg::GateState::not_run && p4.capture.gate.state!=rg::GateState::not_run);
             CHECK(pc_.capture.gate.wide_search.has_value()==p4.capture.gate.wide_search.has_value());
         }
+    }
+    const auto estimate_pose=p0.capture.registration.pose;
+    const auto refusing=[](const ex::MappingCoverCheckFunction& inner,const cr::PoseParameters& pose){
+        return ex::MappingCoverCheckFunction([inner,pose](const ex::RegisteredMapping& m){auto c=inner(m);if(SameBits(m.pose,pose))c.seam_covered=false;return c;});
+    };
+    // 10. The JPEG is made with the position the live view drew (the capture does not move it): for each source, with the estimate hitting and not, the
+    // level's mapping is the position bit for bit (the condition's own position is G4, whose mapping it is), and the composite's bytes are the render of the
+    // position by another route (the maker and the renderer called directly).
+    for(const auto source:{ex::ConfirmedPositionSource::fixed_condition,ex::ConfirmedPositionSource::auto_start,ex::ConfirmedPositionSource::auto_button,ex::ConfirmedPositionSource::manual}){
+        const bool own=source==ex::ConfirmedPositionSource::fixed_condition;
+        const auto position=own?Position(source,request.base_pose):Position(source,position_pose,level_position_plane);
+        for(const bool hits:{true,false}){
+            auto r=with(position);
+            if(!hits)r.cover_check=refusing(r.cover_check,estimate_pose);
+            auto p=ex::PrepareCaptureRegistration(r);
+            const auto& level=p.capture.level;
+            CHECK(level.level==(own?ex::GeometryLevel::g4:ex::GeometryLevel::confirmed) && level.reasons.empty() && level.estimate_hit.has_value()==hits);
+            CHECK(SameBits(level.mapping.pose,position.mapping.pose) && std::memcmp(&level.mapping.surface,&position.mapping.surface,sizeof level.mapping.surface)==0 && !level.mapping.parallax);
+            CHECK(p.composite.image.bgr==render_with(ex::ConfirmedMappingOf(position),a,b,seam) && SameCaptureEstimate(p.capture,p0.capture));
+            CHECK(p.capture.confirmed_check && p.capture.confirmed_check->used==!own && p.capture.confirmed_check->seam_difference_px.has_value()==hits);
+            ex::MeasureCaptureRegistrationGate(r,p);
+            CHECK(Reads(ReportTextV10(ex::RecordOfCapture(Identity(),r,p,kHash))));
+        }
+    }
+    // 11. Only the estimate differs: it hits; the cheap check refuses it; it is beyond the ranges, which the condition applies. The JPEG's bytes are the same
+    // three times; the record has the difference the one function gives for the estimate and the position (none when the estimate did not hit), read back the
+    // same; beyond the ranges the record says estimate-beyond-envelope, and only there.
+    {
+        const auto position=Position(ex::ConfirmedPositionSource::auto_button,position_pose,level_position_plane);
+        auto hit=with(position),missed=with(position),beyond=with(position);
+        missed.cover_check=refusing(missed.cover_check,estimate_pose);
+        beyond.lines.envelope.position_mm=beyond.lines.envelope.rotation_deg=beyond.lines.envelope.tilt_deg=beyond.lines.envelope.height_percent=1e-12;
+        beyond.lines.apply_beyond_envelope=true;
+        const cr::PoseModel model_b(g.parameters.camera_b);
+        const auto centre_a=cr::PoseModel(g.parameters.camera_a).Centre({});
+        std::vector<std::vector<std::uint8_t>> bytes;
+        for(auto* r:{&hit,&missed,&beyond}){
+            auto p=ex::PrepareCaptureRegistration(*r);
+            bytes.push_back(p.composite.image.bgr);
+            const auto& check=p.capture.confirmed_check;
+            CHECK(p.capture.level.level==ex::GeometryLevel::confirmed && SameBits(p.capture.level.mapping.pose,position_pose) && check && check->used);
+            CHECK(p.capture.level.estimate_hit.has_value()==(r!=&missed) && SameEstimate(p.capture.registration,p0.capture.registration));
+            if(!check)continue;
+            if(p.capture.level.estimate_hit){
+                const double expected=ex::SeamDifferencePx(model_b,centre_a,cr::SurfaceOriginMm(g.raster,seam),cr::FrameOfRaster(g.raster),*p.capture.level.estimate_hit,
+                    ex::ConfirmedMappingOf(position),seam,g.raster.height_pixels);
+                CHECK(check->seam_difference_px && *check->seam_difference_px==expected && expected>0);
+            }else CHECK(!check->seam_difference_px);
+            ex::MeasureCaptureRegistrationGate(*r,p);
+            const auto record=ex::RecordOfCapture(Identity(),*r,p,kHash);
+            const auto text=ReportTextV10(record);
+            CHECK(Reads(text));
+            if(!Reads(text))continue;
+            const auto back=ex::ReadFixedCompositeRegistrationReport(text,kHash);
+            CHECK(back.registration.confirmed_check && back.registration.confirmed_check->seam_difference_px==check->seam_difference_px);
+            CHECK((FindWarning(record.warnings,ex::WarningCode::estimate_beyond_envelope)!=nullptr)==(r==&beyond));
+        }
+        CHECK(bytes.size()==3 && bytes[0]==bytes[1] && bytes[1]==bytes[2] && bytes[0]!=p0.composite.image.bgr);
+    }
+    // 12. The cheap check refuses the position, whatever its source: G4 (the condition's own mapping) with the position's one reason; the position is recorded
+    // as it was given and not used, and the difference to the estimate is measured.
+    for(const auto source:{ex::ConfirmedPositionSource::auto_start,ex::ConfirmedPositionSource::auto_button,ex::ConfirmedPositionSource::manual}){
+        const auto position=Position(source,position_pose,level_position_plane);
+        auto r=with(position);
+        r.cover_check=refusing(r.cover_check,position_pose);
+        auto p=ex::PrepareCaptureRegistration(r);
+        CHECK(p.capture.level.level==ex::GeometryLevel::g4 && p.capture.level.reasons==std::vector<std::string>{"seam-outside-overlap-at-level"});
+        CHECK(p.composite.image.bgr==V7Pixels(g,a,b,seam) && SameBits(p.capture.level.mapping.pose,request.base_pose) && p.capture.level.mapping.surface.IsZero());
+        CHECK(p.capture.confirmed_position && SameBits(p.capture.confirmed_position->mapping.pose,position_pose) && p.capture.confirmed_position->source==source &&
+            p.capture.confirmed_position->serial==position.serial);
+        CHECK(p.capture.confirmed_check && !p.capture.confirmed_check->used && p.capture.confirmed_check->seam_difference_px);
+        ex::MeasureCaptureRegistrationGate(r,p);
+        const auto record=ex::RecordOfCapture(Identity(),r,p,kHash);
+        CHECK(Reads(ReportTextV10(record)) && !FindWarning(record.warnings,ex::WarningCode::position_by_hand) && !FindWarning(record.warnings,ex::WarningCode::position_from_live));
     }
 }
 
@@ -2144,7 +2245,7 @@ void AppliedSurface(){
         CHECK(!Throws([&]{(void)ex::SelectGeometryLevel(in);}) && ex::SelectGeometryLevel(in).level==ex::GeometryLevel::g4);
     }
     // (i) A plane that turns away from camera A across the seam (f = 1 - slope_x lambda <= 0): decided without a throw, below G1 and G2, with the reason;
-    // a position set by hand is the level and the reason is not the level's.
+    // a given position (automatic or by hand) is the level and the reason is not the level's.
     {
         // slope_x lambda of 1.5 and 2 (f = -0.5 and -1; exactly 1 can round to an f just above 0).
         for(const double f:{-0.5,-1.0}){
@@ -2157,7 +2258,7 @@ void AppliedSurface(){
             const auto live=Position(ex::ConfirmedPositionSource::auto_button,kPositionPose,ex::SurfacePlane{1,0,0});
             in.confirmed_position=&live;
             d=ex::SelectGeometryLevel(in);
-            CHECK(d.level==ex::GeometryLevel::confirmed && d.reasons==std::vector<std::string>{"surface-rule-failed"} && !d.estimate_hit);
+            CHECK(d.level==ex::GeometryLevel::confirmed && d.reasons.empty() && !d.estimate_hit);   // a given position: the reason is not the level's
             const auto hand=Position(ex::ConfirmedPositionSource::manual,kPositionPose,ex::SurfacePlane{1,0,0});
             in.confirmed_position=&hand;
             d=ex::SelectGeometryLevel(in);

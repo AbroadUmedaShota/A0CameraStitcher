@@ -221,7 +221,7 @@ void SentencesAndMachine() {
     {
         auto machine = machine_at(false);
         const auto r = record(m2e::ConfirmedPositionSource::auto_start, m2e::GeometryLevel::g4, false, machine.Placement(), sha, {"output-uncovered-at-level", "output-uncovered-at-level", "output-uncovered-at-level"}, condition);
-        CHECK(Contains(ConfirmedPositionText(r), "ライブも条件の位置にしました"));
+        CHECK(Contains(ConfirmedPositionText(r), "JPEG は条件の位置で作りました。ライブは決めた位置のままです"));
         CHECK(apply(machine, r) && LivePlacementSameMapping(machine.Placement(), condition) && machine.Source() == LivePlacementSource::after_capture);
     }
     // The condition changed before the shot: the result is not applied to the live view, and the next session goes back to the new condition's position and asks once.
@@ -245,8 +245,8 @@ void SentencesAndMachine() {
 // is made with the product's live mouth (LiveAppliedSurfaceOf) on the inputs that the product's estimator makes from the plan of this
 // condition, then it goes through the machine of the window (session, job, accept, drawn, capture) and the grant is given to
 // ComposePairWithSelection, the function the window's SavePairReview calls. The estimated plane and the pose are made up and rounded
-// (those of 1b, with a slope across the width). No level and no `used` is asserted: only that the report is written and read, and its
-// surface.
+// (those of 1b, with a slope across the width). The report is written and read, and its level is confirmed with the grant's mapping bit for bit:
+// the capture does not move the position the live view drew.
 //  (H2-1) the live position: the report is v10, and the position read back has no slope across the width and the mouth's height and slope;
 //  (H2-2) the same position moved once by hand (the product's SolveHandStep on the same model, centre and origin): the same;
 //  (H2-3) the estimated plane itself as the position (the outcome before the mouth): the entrance refuses it and nothing is created.
@@ -348,6 +348,16 @@ void LivePositionThroughTheWriter(const Settings& settings, const m2e::FixedComp
         std::cout << name << ": level " << m2e::GeometryLevelCode(read.level.level) << ", position h0 " << surface.h0_mm << " slope_x " << surface.slope_x << " slope_y " << surface.slope_y << '\n';
         CHECK(surface.slope_x == 0);
         CHECK(SameBits(surface.h0_mm, applied.h0_mm) && SameBits(surface.slope_y, applied.slope_y));
+        // The JPEG is made with the position the live view drew (#437): the level is confirmed and its mapping, read back from the report, is the grant's
+        // bit for bit; the position keeps the grant's serial and source.
+        const auto& p = grant.mapping.pose;
+        const auto& q = read.level.mapping.pose;
+        CHECK(read.level.level == m2e::GeometryLevel::confirmed && read.confirmed_check && read.confirmed_check->used && !read.level.mapping.parallax);
+        CHECK(SameBits(q.rx_deg, p.rx_deg) && SameBits(q.ry_deg, p.ry_deg) && SameBits(q.rz_deg, p.rz_deg) && SameBits(q.tx_mm, p.tx_mm) && SameBits(q.ty_mm, p.ty_mm) &&
+              SameBits(q.tz_percent, p.tz_percent));
+        CHECK(SameBits(read.level.mapping.surface.h0_mm, grant.mapping.surface.h0_mm) && SameBits(read.level.mapping.surface.slope_x, grant.mapping.surface.slope_x) &&
+              SameBits(read.level.mapping.surface.slope_y, grant.mapping.surface.slope_y));
+        CHECK(read.confirmed_position->serial == grant.serial && read.confirmed_position->source == live_position::SourceOf(grant.source));
     };
     // (H2-1)
     written("review-live", grant_of(applied, false), LivePlacementSource::auto_start);

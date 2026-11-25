@@ -248,8 +248,8 @@ void SameAsV7(const Settings& s){
     CHECK(f.assessment.state!=AssessmentState::within_criteria);
 }
 // The confirmed position through the writer (#437, report v9): what is written, read back and drawn with.
-// `textured` is the pair the estimate is trusted on (G1 without a position) and `plain` its capture without one: a position of this condition that
-// was set by hand is the level and changes the JPEG; the condition's own position and another condition's change nothing, byte for byte.
+// `textured` is the pair the estimate is trusted on (G1 without a position) and `plain` its capture without one: a position of this condition is the
+// level (the condition's own: G4) and changes the JPEG; another condition's changes nothing, byte for byte.
 // Flat frames follow: the estimate decides nothing there, so any position of this condition is the level, whatever its source.
 void ConfirmedThroughTheWriter(const Settings& s,const Frames& textured,const Outcome& plain){
     std::cout<<"a confirmed position through the writer\n";
@@ -272,10 +272,14 @@ void ConfirmedThroughTheWriter(const Settings& s,const Frames& textured,const Ou
     const auto registration=[](const Outcome& o)->const CaptureRegistration&{return o.saved.fixed_composite_registration->registration;};
     const content_registration::PoseParameters pose{0.1,0,0.05,0.5,0.25,0};
     const SurfacePlane plane{0.5,0.0,0};
-    // The condition's own position, and a position of another condition: recorded, not used; the JPEG is the capture without a position, byte for byte.
+    // The condition's own position is the position the live view drew: G4 whatever its source (the same JPEG, byte for byte, and not the estimate's), recorded
+    // and measured. A position of another condition: recorded, not used; the JPEG is the capture without a position, byte for byte.
     {
         const auto own=run_with(textured,position(ConfirmedPositionSource::auto_start,base,{},s.loaded.file_sha256));
-        CHECK(own.saved.jpeg_sha256==plain.saved.jpeg_sha256 && registration(own).level.level==registration(plain).level.level && registration(own).confirmed_position && !registration(own).confirmed_check->used);
+        const auto own_fixed=run_with(textured,position(ConfirmedPositionSource::fixed_condition,base,{},s.loaded.file_sha256));
+        CHECK(registration(own).level.level==GeometryLevel::g4 && registration(own_fixed).level.level==GeometryLevel::g4 && own.saved.jpeg_sha256==own_fixed.saved.jpeg_sha256 &&
+            own.saved.jpeg_sha256!=plain.saved.jpeg_sha256);
+        CHECK(registration(own).confirmed_position && !registration(own).confirmed_check->used && registration(own).confirmed_check->seam_difference_px);
         const auto foreign=run_with(textured,position(ConfirmedPositionSource::manual,pose,plane,std::string(64,'e')));
         CHECK(foreign.saved.jpeg_sha256==plain.saved.jpeg_sha256 && registration(foreign).level.level==registration(plain).level.level && registration(foreign).confirmed_position && !registration(foreign).confirmed_check->used);
         CHECK(foreign.text.find("\"source\":\"manual\",\"baseSource\":\"auto-start\"")!=std::string::npos &&
