@@ -71,16 +71,18 @@ enum class LiveAskResult {accepted,busy,disabled,capturing};
 // What the last estimate that was asked for came to. none: no estimate was asked for since the session began (or P was replaced since).
 enum class LivePlacementOutcomeKind {none,placed,not_decided};
 
-// What is known about the shot that made P (after_capture only). `level` is the geometry level of the JPEG ("G1" to "G4"); `before` is P as
-// the live C drew it when the shutter was pressed; the difference is how far P moved from `before` along the seam, in pixels of the JPEG's raster
-// (empty until it was measured on a plan: the machine cannot measure it). It is how far the live C moved, not a difference between the live C
-// and the JPEG: after the shot the live C is drawn with the JPEG's own position. What stays different is layer 2, which the live C does not
-// draw: `layer_two_max_px` is its largest shift in output pixels (the record's ParallaxSummary::max_shift_px), empty when layer 2 is
-// absent or the record gave no usable number.
+// What is known about the last shot (#437: the shot does not move P). `level` is the geometry level of the JPEG ("confirmed", or "G4"; a note
+// read from an older session can have "G1" to "G3"); `before` is P as the live C drew it when the shutter was pressed, and stays P;
+// `made_with_placement`: the JPEG was made with P (the level confirmed, or G4 for the condition's own position), else the cheap check refused P
+// and the JPEG has the condition's own position. `difference_px` is the record's difference at the seam between the estimate on the originals
+// and P, in pixels of the JPEG's raster (confirmedPositionCheck.seamDifferencePx; empty when the estimate was not usable). Layer 2 is never in
+// a JPEG made with P; `layer_two_max_px` is its largest shift in output pixels when a mapping had one (the record's
+// ParallaxSummary::max_shift_px), empty when layer 2 is absent or the record gave no usable number.
 struct LivePlacementCaptureNote {
     std::string level;
     a0::m2::experimental::RegisteredMapping before;
     LivePlacementSource before_source{LivePlacementSource::fixed_condition};
+    bool made_with_placement{false};
     bool layer_two_dropped{false};       // the JPEG was made with layer 2, which the live C does not draw
     std::optional<double> layer_two_max_px;
     std::optional<double> difference_px;
@@ -571,52 +573,42 @@ public:
     void EndCapture(){capturing_=false;}
     [[nodiscard]] bool Capturing() const {return capturing_;}
 
-    // A capture ended with a JPEG made at geometry level `level` with `mapping` (the mapping of that level; layer 2, when it has one, is left out
-    // and noted). The capture is over, whatever the answer. A request that waited, a job that ran and a position that waited are dropped.
-    //  - level "confirmed" (the JPEG was made with P): P stays, source and serial too; `mapping` must be P. The note says so.
-    //  - P is by hand: it stays by hand, at any level the capture can have (confirmed, or G4 when the hand-set position failed the cover
-    //    check and the JPEG was made with the condition's own position). Any other level is refused.
-    //  - otherwise P becomes `mapping` (layer 2 left out), source after-capture. The serial moves only when P's nine numbers or its source change.
+    // A capture ended with a JPEG made at geometry level `level` with `mapping` (the mapping of that level). The capture is over, whatever the
+    // answer. A request that waited, a job that ran and a position that waited are dropped. The capture does not move P (#437): P, its source,
+    // its serial and what was entered by hand stay as they are, whatever the level.
+    //  - level "confirmed" (the JPEG was made with P): `mapping` must be P;
+    //  - level "G4" (the JPEG was made with the condition's own position: P is the condition's own, or the cheap check refused P): `mapping`
+    //    must be the condition's own;
+    //  - any other level (G1 to G3: a JPEG made with a position that the live view did not draw) is refused and changes nothing.
     // `condition_sha256` is the sha of the condition the JPEG was made with: another one than the session's is refused (false) and
-    // changes nothing, because the mapping is B's position against another condition's base pose. `given_serial`, when the capture
-    // recorded the position it was given, must be P's serial. `layer_two_max_px`: the largest shift of that layer 2
-    // (LivePlacementLayerTwoMaxPx); kept in the note for the sentence and the log.
+    // changes nothing. `given_serial`, when the capture recorded the position it was given, must be P's serial. `layer_two_max_px`: the
+    // largest shift of a layer 2 in `mapping` (LivePlacementLayerTwoMaxPx), kept in the note. `seam_difference_px`: the record's difference
+    // at the seam between the estimate on the originals and P (confirmedPositionCheck.seamDifferencePx), kept in the note for the sentence
+    // and the log; empty when the record has none.
     bool ApplyCapture(const a0::m2::experimental::RegisteredMapping& mapping,const std::string& level,const std::string& condition_sha256,
-        std::optional<double> layer_two_max_px=std::nullopt,std::optional<std::uint64_t> given_serial=std::nullopt){
+        std::optional<double> layer_two_max_px=std::nullopt,std::optional<std::uint64_t> given_serial=std::nullopt,
+        std::optional<double> seam_difference_px=std::nullopt){
         capturing_=false;
         if(!configured_ || condition_sha256!=sha_ || !Finite(mapping.pose) || !Finite(mapping.surface))return false;
         if(given_serial && *given_serial!=serial_)return false;
-        const bool confirmed=level==kLiveCaptureConfirmedLevel;
-        const bool by_hand=source_==LivePlacementSource::manual;
-        if(confirmed){if(!LivePlacementSameMapping(mapping,placement_))return false;}
-        else if(by_hand && level!="G4")return false;
-        const bool stays=confirmed || by_hand;
+        const a0::m2::experimental::RegisteredMapping condition{base_,{},std::nullopt};
+        if(level==kLiveCaptureConfirmedLevel){if(!LivePlacementSameMapping(mapping,placement_))return false;}
+        else if(level=="G4"){if(!LivePlacementSameMapping(mapping,condition))return false;}
+        else return false;
         LivePlacementCaptureNote note;
         note.level=level;note.before=placement_;note.before_source=source_;
+        note.made_with_placement=LivePlacementSameMapping(mapping,placement_);
         note.layer_two_dropped=LivePlacementHasLayerTwo(mapping);
         if(note.layer_two_dropped && layer_two_max_px && std::isfinite(*layer_two_max_px) && *layer_two_max_px>0)note.layer_two_max_px=layer_two_max_px;
+        if(seam_difference_px && std::isfinite(*seam_difference_px) && *seam_difference_px>=0)note.difference_px=seam_difference_px;
         pending_.reset();in_flight_=false;
         ++revision_;++wanted_serial_;
         activity_=LivePlacementActivity::idle;ask_.reset();
-        if(stays){
-            note.difference_px=0.0;   // P did not move
-        }else{
-            const a0::m2::experimental::RegisteredMapping next{mapping.pose,mapping.surface,std::nullopt};
-            const bool changed=!LivePlacementSameMapping(placement_,next) || source_!=LivePlacementSource::after_capture;
-            placement_=next;source_=LivePlacementSource::after_capture;
-            ClearHand();hand_returned_=false;hand_discarded_by_condition_=false;
-            beyond_envelope_=false;exceeded_.clear();
-            if(changed)++serial_;
-            outcome_=LivePlacementOutcomeKind::none;outcome_ask_.reset();failure_.clear();
-        }
+        // An estimate that decided nothing before the shot is not what the row says after it: the shot is (a later estimate is said again).
+        if(outcome_==LivePlacementOutcomeKind::not_decided){outcome_=LivePlacementOutcomeKind::none;outcome_ask_.reset();failure_.clear();}
         capture_=std::move(note);
         return true;
     }
-    // How far P moved from before the shot to the mapping of the JPEG along the seam (pixels of the JPEG's raster). Not finite: not measured.
-    void SetCaptureDifference(double pixels){
-        if(capture_ && std::isfinite(pixels) && pixels>=0)capture_->difference_px=pixels;
-    }
-    [[nodiscard]] bool CaptureDifferencePending() const {return capture_ && !capture_->difference_px;}
     [[nodiscard]] const std::optional<LivePlacementCaptureNote>& Capture() const {return capture_;}
 
     [[nodiscard]] const a0::m2::experimental::RegisteredMapping& Placement() const {return placement_;}

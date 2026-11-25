@@ -167,6 +167,16 @@ struct Rig {
 };
 
 bool Usable(const Rig& rig){return !rig.plan.skip && rig.plan.live;}
+// The machine of a session before (the condition kSha, base pose 0) whose start estimate placed P at `mapping`: a runtime that begins from it keeps P
+// and has no table for it yet. (A shot does not move P, #437, so this is how a test begins with a P of its choice.)
+LivePlacementMachine EstimatedAt(const ex::RegisteredMapping& mapping){
+    LivePlacementMachine machine;
+    machine.BeginSession(kSha,Pose{},true);
+    const auto job=machine.BeginJob();
+    if(!job || machine.Accept(*job,Estimate(mapping.pose,mapping.surface))!=LivePlacementMachine::AcceptKind::pending_draw)throw std::logic_error("the estimate was not taken");
+    machine.Committed();
+    return machine;
+}
 bool SameNine(const ex::RegisteredMapping& a,const ex::RegisteredMapping& b){return LivePlacementSameMapping(a,b);}
 
 void Design(){
@@ -474,7 +484,7 @@ void Stopped(){
 }
 
 // A condition without registration.live: nothing is estimated and the button is refused, the sentence says so, A's direction still shows; a shot
-// still sets the position that C is drawn with.
+// keeps the position that C is drawn with.
 void Disabled(){
     Rig rig(false);
     if(!Usable(rig)){Check(false,"plan");return;}
@@ -489,11 +499,14 @@ void Disabled(){
     CHECK(rig.runtime->RequestEstimate(LiveEstimateAsk::button)==LiveAskResult::disabled);
     for(int k=0;k<50;++k)CHECK(!rig.Pass().job_ran);
     CHECK(rig.runtime->Status().placement.activity==LivePlacementActivity::idle && rig.runtime->Status().state_text==status.state_text);
+    // A shot keeps the condition's position (#437): a result at another level is refused, the one made with it is said.
     const ex::RegisteredMapping jpeg{Pose{0.2,0,0.3,1.0,0.5,0},{},std::nullopt};
-    CHECK(rig.runtime->ApplyCapture(jpeg,"G2",kSha));
+    const auto serial=rig.runtime->Status().placement.serial;
+    CHECK(!rig.runtime->ApplyCapture(jpeg,"G2",kSha) && rig.runtime->Status().placement.serial==serial);
+    CHECK(rig.runtime->ApplyCapture(ex::RegisteredMapping{Pose{},{},std::nullopt},"G4",kSha));
     const auto shot=rig.Pass();
-    CHECK(!shot.job_ran && shot.rebaked && rig.runtime->CurrentPlan() && SameNine(rig.runtime->CurrentPlan()->live->baked,jpeg));
-    CHECK(Contains(rig.runtime->Status().state_text,"撮影の後の自動調整で位置を確定しました（G2）") && rig.jobs.empty());
+    CHECK(!shot.job_ran && rig.runtime->Status().placement.serial==serial && rig.runtime->Status().placement.source==LivePlacementSource::fixed_condition);
+    CHECK(Contains(rig.runtime->Status().state_text,"ライブで見ていた条件の位置で JPEG を作りました（自動では測れませんでした）。ライブの位置は変えていません") && rig.jobs.empty());
     // The button is refused for this condition, so the sentence does not tell the person to press it.
     CHECK(!Contains(rig.runtime->Status().state_text,"「自動調整」"));
 }
@@ -561,8 +574,9 @@ void NextSession(){
     CHECK(threw);
 }
 
-// What a shot does: P becomes the mapping that the JPEG was made with, bit for bit and without layer 2, the live C is drawn with it, nothing
-// is asked for, and the sentence and the log say what changed.
+// What a shot does (#437): it does not move P. The JPEG was made with P (level confirmed) or, when the cheap check refused P, with the condition's
+// own position (G4); P, its source and its serial stay, the live C stays drawn with P, nothing is asked for, and the sentence and the log say the
+// record's difference at the seam. A result at a level whose mapping the live C did not draw (G1 to G3), or of another condition, is refused.
 void AfterCapture(){
     Rig rig;
     if(!Usable(rig)){Check(false,"plan");return;}
@@ -570,50 +584,37 @@ void AfterCapture(){
     rig.PlaceFirst(live_pose);
     const auto live=rig.runtime->Status();
     const auto before_plan=rig.runtime->CurrentPlan();
+    const ex::RegisteredMapping p{live_pose,{},std::nullopt};
     ex::RegisteredMapping jpeg{Pose{0.31,-0.12,0.52,2.25,-1.125,0.0},ex::SurfacePlane{3.5,0.0015,-0.0025},std::nullopt};
     ex::ParallaxProfile profile;
     profile.q_px={0.0,0.5,0.0};profile.row_spacing_px=10;profile.a_px=4;profile.l_px=8;
     jpeg.parallax=profile;
-    CHECK(!rig.runtime->ApplyCapture(jpeg,"G1",std::string(64,'9'),0.5));   // not for this condition
-    CHECK(rig.runtime->Status().placement.serial==live.placement.serial && rig.runtime->Status().placement.source==LivePlacementSource::auto_start);
-    CHECK(rig.runtime->ApplyCapture(jpeg,"G1",kSha,0.5));   // layer 2's largest shift, 0.5 px, as the record's summary gives it
+    CHECK(!rig.runtime->ApplyCapture(p,"confirmed",std::string(64,'9'),0.5));   // not for this condition
+    for(const char* level:{"G1","G2","G3"})CHECK(!rig.runtime->ApplyCapture(jpeg,level,kSha,0.5));
+    CHECK(rig.runtime->Status().placement.serial==live.placement.serial && rig.runtime->Status().placement.source==LivePlacementSource::auto_start &&
+        !rig.runtime->Status().placement.capture && rig.Lines("C live_placement_after_capture ")==0);
+    CHECK(rig.runtime->ApplyCapture(p,"confirmed",kSha,std::nullopt,live.placement.serial,0.5));
     auto status=rig.runtime->Status();
-    CHECK(status.placement.source==LivePlacementSource::after_capture && status.placement.serial==live.placement.serial+1);
-    CHECK(SameNine(status.placement.mapping,jpeg) && !status.placement.mapping.parallax);
-    // The sentence: the level, how far the live C moved from where it was before the shot along the seam (in the JPEG's pixels), that the live C
-    // is now at the JPEG's position, and layer 2 with its largest shift (what the live C does not show).
-    const ex::RegisteredMapping jpeg_without_layer_two{jpeg.pose,jpeg.surface,std::nullopt};
-    const double distance=LiveSeamMappingDifferenceOutputPx(rig.plan,ex::RegisteredMapping{live_pose,{},std::nullopt},jpeg_without_layer_two);
-    CHECK(status.placement.capture && status.placement.capture->difference_px && *status.placement.capture->difference_px==distance && distance>0);
-    // The live C against the JPEG's position after the shot: no distance (the number in the sentence is not that one).
-    CHECK(LiveSeamMappingDifferenceOutputPx(rig.plan,status.placement.mapping,jpeg_without_layer_two)==0);
-    {
-        std::ostringstream moved;moved.imbue(std::locale::classic());moved<<std::fixed<<std::setprecision(1)<<distance;
-        CHECK(Contains(status.state_text,"撮影の後の自動調整で位置を確定しました（G1）。撮影の前のライブの位置から継ぎ目で最大 "+moved.str()+" px（JPEGの画素）動かしました。今のライブのCはJPEGと同じ位置です"));
-    }
-    CHECK(!Contains(status.state_text,"違います") && !Contains(status.state_text,"ライブの位置と継ぎ目"));
-    CHECK(Contains(status.state_text,"JPEGの局所の補正（最大 0.5 px）はライブのCには出ません") && Contains(status.state_text,"「自動調整」"));
-    CHECK(status.placement.capture && status.placement.capture->layer_two_dropped && status.placement.capture->layer_two_max_px && *status.placement.capture->layer_two_max_px==0.5);
-    // Not drawn yet: until the next pass the plan is the one before, and nothing is asked for.
-    CHECK(rig.runtime->CurrentPlan()==before_plan && rig.jobs.size()==1);
-    const auto pass=rig.Pass();
-    CHECK(!pass.job_ran && pass.rebaked && rig.jobs.size()==1);
-    const auto drawn=rig.runtime->CurrentPlan();
-    CHECK(drawn && drawn!=before_plan && SameNine(drawn->live->baked,jpeg) && !drawn->live->baked.parallax);
+    CHECK(status.placement.source==LivePlacementSource::auto_start && status.placement.serial==live.placement.serial && SameNine(status.placement.mapping,p));
+    CHECK(status.placement.capture && status.placement.capture->made_with_placement && status.placement.capture->difference_px==0.5 && !status.placement.capture->layer_two_dropped);
+    CHECK(Contains(status.state_text,"ライブで決めていた位置で JPEG を作りました（自動で測ると継ぎ目で最大 0.5 px 違います）。ライブの位置は変えていません") &&
+        !Contains(status.state_text,"撮影の後の自動調整") && !Contains(status.state_text,"移しました") && !Contains(status.state_text,"局所の補正") &&
+        Contains(status.state_text,"「自動調整」"));
+    // The table on the screen stays P's: no new bake and nothing asked for.
+    CHECK(rig.runtime->CurrentPlan()==before_plan && rig.runtime->DrawnWithPlacement(before_plan) && rig.jobs.size()==1);
     for(int k=0;k<100;++k){const auto idle=rig.Pass();CHECK(!idle.job_ran && !idle.rebaked);}
-    CHECK(rig.jobs.size()==1 && rig.runtime->Status().placement.serial==live.placement.serial+1);
-
-    // The live C's mapping IS the JPEG's: B's table of the plan in force is the maker's mapping (the one the JPEG is made with) for the mapping
-    // of the shot, scaled to the live view, at every sample of C (layer 2 is the one thing the live C does not draw).
+    CHECK(rig.runtime->CurrentPlan()==before_plan && rig.jobs.size()==1 && rig.runtime->Status().placement.serial==live.placement.serial);
+    // The live C's mapping IS the JPEG's: B's table of the plan in force is the maker's mapping (the one the JPEG is made with) for P, scaled to the
+    // live view, at every sample of C.
     {
+        const auto drawn=rig.runtime->CurrentPlan();
         const auto& condition=rig.condition.condition;
         const auto& parameters=rig.condition.profile.parameters;
         const cr::PoseModel model(parameters.camera_b);
-        const auto maker=ex::RegisteredDocumentOutputToCamera(condition.raster,parameters.camera_a,parameters.camera_b,model,
-            ex::RegisteredMapping{jpeg.pose,jpeg.surface,std::nullopt},condition.seam.column);
+        const auto maker=ex::RegisteredDocumentOutputToCamera(condition.raster,parameters.camera_a,parameters.camera_b,model,p,condition.seam.column);
         const double pitch=25.4/condition.raster.dpi;
         double worst=0;int n=0,moved=0;
-        for(std::uint32_t y=0;y<drawn->output_height;y+=3)for(std::uint32_t x=0;x<drawn->output_width;x+=3){
+        if(drawn)for(std::uint32_t y=0;y<drawn->output_height;y+=3)for(std::uint32_t x=0;x<drawn->output_width;x+=3){
             const render::Point at{(drawn->grid.left_mm+(x+.5)*drawn->grid.pitch_mm-condition.raster.region_um.left/1000.0)/pitch-.5,
                 (drawn->grid.top_mm+(y+.5)*drawn->grid.pitch_mm-condition.raster.region_um.top/1000.0)/pitch-.5};
             render::Point raw{},got{},fixed_b{};
@@ -622,89 +623,67 @@ void AfterCapture(){
             worst=std::max(worst,std::hypot(want.x-got.x,want.y-got.y));++n;
             if(rig.plan.mapped->camera_b({double(x),double(y)},fixed_b) && std::hypot(fixed_b.x-got.x,fixed_b.y-got.y)>0.5)++moved;
         }
-        std::cerr<<"info the live C's table against the JPEG's maker: "<<n<<" samples, worst "<<worst<<" C px, "<<moved<<" samples moved by the shot from the condition's table\n";
+        std::cerr<<"info the live C's table against the JPEG's maker: "<<n<<" samples, worst "<<worst<<" C px, "<<moved<<" samples away from the condition's table\n";
         CHECK(n>100 && worst<1e-6 && moved>100);
     }
-
-    // The log: what the shot did, once, and P in the one form after it was drawn; the JPEG's side writes the same nine numbers with the same
-    // function.
-    CHECK(rig.Lines("C live_placement_after_capture ")==1 && Contains(rig.LogText(),"level=G1") && Contains(rig.LogText(),"before_source=auto-start") &&
-        Contains(rig.LogText(),LivePlacementFields(ex::RegisteredMapping{live_pose,{},std::nullopt},"before_")) &&
-        Contains(rig.LogText(),LivePlacementLayerTwoFields(true,0.5)+" seam_difference_px="+LivePlacementNumber(distance)+" ") && Contains(rig.LogText(),"layer_two_dropped=1 layer_two_max_px=0.5 "));
-    const std::string expected="C live_placement serial="+std::to_string(live.placement.serial+1)+" source=after-capture "+LivePlacementFields(ex::RegisteredMapping{jpeg.pose,jpeg.surface,std::nullopt})+
-        " condition_sha256="+kSha+" drawn=1";
-    CHECK(Contains(rig.LogText(),expected));
-    CHECK(rig.Lines("C live_placement serial=")==2);
-
-    // A level whose position the condition gave: the sentence says so, and the difference is the one from P before.
+    // The log: what the shot did, once, with P, the level and the record's difference; P is not logged again (it did not change).
+    CHECK(rig.Lines("C live_placement_after_capture ")==1 && Contains(rig.LogText(),"C live_placement_after_capture serial="+std::to_string(live.placement.serial)+" level=confirmed ") &&
+        Contains(rig.LogText(),"before_source=auto-start") && Contains(rig.LogText(),LivePlacementFields(p,"before_")) &&
+        Contains(rig.LogText(),LivePlacementLayerTwoFields(false,std::nullopt)+" seam_difference_px="+LivePlacementNumber(0.5)+" "));
+    CHECK(rig.Lines("C live_placement serial=")==1);
+    // G4: the cheap check refused P, the JPEG has the condition's own position; the live C keeps P and says so, with the difference.
     const ex::RegisteredMapping condition_position{Pose{},{},std::nullopt};
-    CHECK(rig.runtime->ApplyCapture(condition_position,"G4",kSha));
+    CHECK(rig.runtime->ApplyCapture(condition_position,"G4",kSha,std::nullopt,std::nullopt,1.25));
     (void)rig.Pass();
     status=rig.runtime->Status();
-    CHECK(Contains(status.state_text,"JPEGは条件の位置で作りました。ライブのCもその位置へ移しました（撮影の前のライブの位置から継ぎ目で最大 ") && Contains(status.state_text,"px（JPEGの画素）動かしました）") &&
-        !Contains(status.state_text,"局所の補正") && !Contains(status.state_text,"違います"));
-    CHECK(SameNine(rig.runtime->CurrentPlan()->live->baked,condition_position) && rig.jobs.size()==1);
-    CHECK(Contains(rig.LogText(),"level=G4 ") && Contains(rig.LogText(),"layer_two_dropped=0 layer_two_max_px=0 "));
-    // The coarse level.
-    CHECK(rig.runtime->ApplyCapture(ex::RegisteredMapping{Pose{0,0,0,0.5,0.25,0},ex::SurfacePlane{1.0,0,0},std::nullopt},"G3",kSha));
-    CHECK(Contains(rig.runtime->Status().state_text,"JPEGは目安の位置（G3）で作りました。ライブのCもその位置へ移しました（撮影の前のライブの位置から継ぎ目で最大 "));
-    // Layer 2 that the record gave no usable number for (not positive, not finite, or none): the sentence says C does not draw it, with no number,
-    // and the log says "unknown". A layer 2 that moves nothing is not dropped.
-    for(const std::optional<double> number:{std::optional<double>{},std::optional<double>{0.0},std::optional<double>{-1.0},std::optional<double>{std::numeric_limits<double>::quiet_NaN()}}){
-        CHECK(rig.runtime->ApplyCapture(jpeg,"G2",kSha,number));
-        const auto text=rig.runtime->Status().state_text;
-        CHECK(Contains(text,"。局所の補正はライブのCには出ません") && !Contains(text,"局所の補正（") && !Contains(text,"nan"));
-    }
-    CHECK(Contains(rig.LogText(),"layer_two_dropped=1 layer_two_max_px=unknown "));
-    {
-        ex::RegisteredMapping flat=jpeg;
-        flat.parallax=ex::ParallaxProfile{};flat.parallax->q_px={0.0,0.0};
-        CHECK(rig.runtime->ApplyCapture(flat,"G2",kSha,0.5));
-        CHECK(!Contains(rig.runtime->Status().state_text,"局所の補正") && !rig.runtime->Status().placement.capture->layer_two_max_px);
-    }
-    // The button after a shot is a new estimate; it replaces what the shot set.
+    CHECK(Contains(status.state_text,"JPEG は条件の位置で作りました。ライブは決めた位置のままです（自動で測ると継ぎ目で最大 1.25 px 違います）") &&
+        !Contains(status.state_text,"移しました") && !Contains(status.state_text,"局所の補正"));
+    CHECK(SameNine(rig.runtime->CurrentPlan()->live->baked,p) && SameNine(status.placement.mapping,p) && status.placement.serial==live.placement.serial && rig.jobs.size()==1);
+    CHECK(Contains(rig.LogText(),"level=G4 ") && Contains(rig.LogText(),"layer_two_dropped=0 layer_two_max_px=0 seam_difference_px="+LivePlacementNumber(1.25)+" "));
+    // A record with no difference: the sentence says the estimate could not be used, and the log has no number.
+    CHECK(rig.runtime->ApplyCapture(p,"confirmed",kSha));
+    CHECK(Contains(rig.runtime->Status().state_text,"ライブで決めていた位置で JPEG を作りました（自動では測れませんでした）"));
+    // The button after a shot is a new estimate; it replaces P and what was said of the shot.
     rig.script={Estimate(Pose{0.2,0,0.4,2.0,0,0})};
     CHECK(rig.runtime->RequestEstimate(LiveEstimateAsk::button)==LiveAskResult::accepted);
     (void)rig.Pass();
     CHECK(rig.runtime->Status().placement.source==LivePlacementSource::auto_button && !rig.runtime->Status().placement.capture);
 }
 
-// A shot before any plan exists: the distance is measured when the plan is published, and a runtime that begins from the carried machine
-// draws it into its own plan, with no estimate.
+// A shot before any plan exists keeps P; a runtime that begins from the carried machine draws P into its own plan, with no estimate, and still says
+// what the shot did.
 void AfterCaptureCarried(){
     Rig first;
     if(!Usable(first)){Check(false,"plan");return;}
-    const ex::RegisteredMapping jpeg{Pose{0.2,-0.1,0.4,2.0,-1.0,0.1},{},std::nullopt};
-    // No plan yet: the shot cannot be measured, and the sentence leaves the number out.
-    CHECK(first.runtime->ApplyCapture(jpeg,"G2",kSha));
+    const ex::RegisteredMapping condition{Pose{},{},std::nullopt};
+    CHECK(first.runtime->ApplyCapture(condition,"G4",kSha,std::nullopt,std::nullopt,0.5));
     auto status=first.runtime->Status();
-    CHECK(status.placement.capture && !status.placement.capture->difference_px && Contains(status.state_text,"撮影の後の自動調整で位置を確定しました（G2）。今のライブのCはJPEGと同じ位置です") &&
-        !Contains(status.state_text,"動かしました") && !Contains(status.state_text,"動いていません"));
+    CHECK(status.placement.capture && status.placement.capture->difference_px==0.5 && status.placement.source==LivePlacementSource::fixed_condition &&
+        Contains(status.state_text,"ライブで見ていた条件の位置で JPEG を作りました（自動で測ると継ぎ目で最大 0.5 px 違います）"));
     const auto carried=first.runtime->PlacementMachine();
     Rig next(true,Pose{},ex::MountOrientation::normal,carried);
-    CHECK(next.runtime->Status().placement.source==LivePlacementSource::after_capture && next.runtime->Status().placement.activity==LivePlacementActivity::idle);
+    CHECK(next.runtime->Status().placement.source==LivePlacementSource::fixed_condition && next.runtime->Status().placement.activity==LivePlacementActivity::idle);
     next.runtime->PublishBase(next.plan);
     status=next.runtime->Status();
-    CHECK(status.placement.capture && status.placement.capture->difference_px && *status.placement.capture->difference_px>0 && Contains(status.state_text,"px（JPEGの画素）動かしました"));
+    CHECK(status.placement.capture && status.placement.capture->difference_px==0.5 && Contains(status.state_text,"最大 0.5 px 違います"));
     const auto pass=next.Pass();
-    CHECK(!pass.job_ran && pass.rebaked && next.jobs.empty() && SameNine(next.runtime->CurrentPlan()->live->baked,jpeg));
-    CHECK(Contains(next.LogText(),"C live_placement serial="+std::to_string(carried.Serial())+" source=after-capture "+LivePlacementFields(jpeg)));
+    CHECK(!pass.job_ran && next.jobs.empty() && SameNine(next.runtime->Status().placement.mapping,condition));
 }
 
-// A position that the shot set but that cannot be drawn into this plan: the sentence says so and the plan in force stays; no retry.
+// A position carried from a session before that cannot be drawn into this plan: the sentence says so and the plan in force stays; no retry.
 void CaptureCannotBeDrawn(){
-    Rig rig;
+    Rig rig(true,Pose{},ex::MountOrientation::normal,EstimatedAt(ex::RegisteredMapping{Pose{0,0,0.4,3000.0,0.0,0.0},{},std::nullopt}));
     if(!Usable(rig)){Check(false,"plan");return;}
     rig.runtime->PublishBase(rig.plan);
-    CHECK(rig.runtime->ApplyCapture(ex::RegisteredMapping{Pose{0,0,0.4,3000.0,0.0,0.0},{},std::nullopt},"G1",kSha));
     const auto bad=rig.Pass();
     CHECK(!bad.job_ran && !bad.rebaked && bad.rebake_failed);
     const auto status=rig.runtime->Status();
-    CHECK(status.bake_failed && Contains(status.state_text,"撮影JPEGの位置ではCを描けませんでした") && !rig.runtime->CurrentPlan());
+    CHECK(status.bake_failed && Contains(status.state_text,"推定した位置ではCを描けませんでした") && !rig.runtime->CurrentPlan());
     for(int k=0;k<50;++k){const auto again=rig.Pass();CHECK(!again.rebaked && !again.rebake_failed);}
     CHECK(rig.runtime->Status().rebake_failures==1);
-    // The next shot clears it.
-    CHECK(rig.runtime->ApplyCapture(ex::RegisteredMapping{Pose{0,0,0.4,2.0,0.0,0.0},{},std::nullopt},"G2",kSha));
+    // The next estimate clears it.
+    rig.script={Estimate(Pose{0,0,0.4,2.0,0.0,0.0})};
+    CHECK(rig.runtime->RequestEstimate(LiveEstimateAsk::button)==LiveAskResult::accepted);
     CHECK(rig.Pass().rebaked && !rig.runtime->Status().bake_failed);
 }
 
@@ -991,11 +970,9 @@ void PIsDrawnBeforeTheEstimate(){
     }
     // P that cannot be drawn: the bake fails, and the estimate that was left runs all the same.
     {
-        Rig bad_first;
-        bad_first.runtime->PublishBase(bad_first.plan);
-        CHECK(bad_first.runtime->ApplyCapture(ex::RegisteredMapping{Pose{0,0,0.4,3000.0,0.0,0.0},{},std::nullopt},"G1",kSha));
-        CHECK(bad_first.runtime->RequestEstimate(LiveEstimateAsk::button)==LiveAskResult::accepted);
-        Rig next(true,Pose{},ex::MountOrientation::normal,bad_first.runtime->PlacementMachine());
+        auto bad_first=EstimatedAt(ex::RegisteredMapping{Pose{0,0,0.4,3000.0,0.0,0.0},{},std::nullopt});
+        CHECK(bad_first.RequestEstimate(LiveEstimateAsk::button)==LiveAskResult::accepted);
+        Rig next(true,Pose{},ex::MountOrientation::normal,bad_first);
         next.runtime->PublishBase(next.plan);
         next.script={Estimate(Pose{0.1,0,0,0.5,0,0})};
         const auto pass=next.Pass();
@@ -1079,11 +1056,11 @@ void CaptureFreezesTheRuntime(){
     CHECK(rig.runtime->RequestEstimate(LiveEstimateAsk::button)==LiveAskResult::accepted);
     const auto grant=rig.runtime->BeginCapture(Drawn(rig)).grant;
     CHECK(grant && grant->serial==now.serial);
-    CHECK(rig.runtime->ApplyCapture(now.mapping,"confirmed",kSha,std::nullopt,grant->serial));
+    CHECK(rig.runtime->ApplyCapture(now.mapping,"confirmed",kSha,std::nullopt,grant->serial,0.5));
     status=rig.runtime->Status();
     CHECK(status.placement.serial==now.serial && status.placement.source==LivePlacementSource::auto_button && SameNine(status.placement.mapping,now.mapping) && !status.placement.capturing);
     CHECK(status.placement.activity==LivePlacementActivity::idle && status.placement.capture && status.placement.capture->level=="confirmed");
-    CHECK(Contains(rig.LogText(),"C live_placement_after_capture serial="+std::to_string(now.serial)+" level=confirmed before_source=auto-button") && Contains(rig.LogText(),"seam_difference_px=0 "));
+    CHECK(Contains(rig.LogText(),"C live_placement_after_capture serial="+std::to_string(now.serial)+" level=confirmed before_source=auto-button") && Contains(rig.LogText(),"seam_difference_px=0.5 "));
     for(int k=0;k<20;++k){const auto idle=rig.Pass();CHECK(!idle.job_ran && !idle.rebaked);}
     // A hand position stays by hand when the JPEG fell to the condition's position.
     CHECK(rig.runtime->HandStep(H(0,3,0),Drawn(rig),true).outcome==LiveHandOutcome::accepted);
@@ -1153,12 +1130,11 @@ void CaptureDuringTheBakeKeepsP(){
 
 // A bake of P itself that failed: the screen is not drawn with P, so a hand press and a pair capture are refused and change nothing.
 void BakeOfPFailedRefusesHandAndCapture(){
-    Rig rig;
+    Rig rig(true,Pose{},ex::MountOrientation::normal,EstimatedAt(ex::RegisteredMapping{Pose{0,0,0.4,3000.0,0.0,0.0},{},std::nullopt}));   // P that cannot be drawn
     if(!Usable(rig)){Check(false,"plan");return;}
     ConnectTestChecks(rig);
-    rig.PlaceFirst(Pose{0.3,-0.2,0.5,1.5,-1.0,0.0});
+    rig.runtime->PublishBase(rig.plan);
     const auto held=rig.runtime->CurrentPlan();
-    CHECK(rig.runtime->ApplyCapture(ex::RegisteredMapping{Pose{0,0,0.4,3000.0,0.0,0.0},{},std::nullopt},"G1",kSha));   // P that cannot be drawn
     const auto failed=rig.Pass();
     CHECK(failed.rebake_failed && !failed.rebaked && rig.runtime->Status().bake_failed && rig.runtime->CurrentPlan()==held);
     const auto before=rig.runtime->Status().placement;
@@ -1174,9 +1150,9 @@ void BakeOfPFailedRefusesHandAndCapture(){
     CHECK(rig.runtime->Status().bake_failed);
 }
 
-// The result of a capture applied on the same runtime: the table that was on the screen was baked for the P before, so until the new P is
-// drawn a hand press and a pair capture made against that table are refused; once it is drawn they are admitted.
-void OldTableAfterTheCaptureIsNotDrawn(){
+// The result of a capture applied on the same runtime (#437): the shot does not move P, so the table that was on the screen is still P's, and a hand
+// press and a pair capture made against it are admitted at once; a result at a level whose mapping the live C did not draw is refused and changes nothing.
+void TableAfterTheCaptureIsStillP(){
     Rig rig;
     if(!Usable(rig)){Check(false,"plan");return;}
     ConnectTestChecks(rig);
@@ -1187,17 +1163,19 @@ void OldTableAfterTheCaptureIsNotDrawn(){
     CHECK(grant.has_value());
     if(!grant)return;
     const ex::RegisteredMapping jpeg{Pose{0.31,-0.12,0.52,2.25,-1.125,0.0},ex::SurfacePlane{3.5,0.0015,-0.0025},std::nullopt};
-    CHECK(rig.runtime->ApplyCapture(jpeg,"G1",kSha,std::nullopt,grant->serial));
+    CHECK(!rig.runtime->ApplyCapture(jpeg,"G1",kSha,std::nullopt,grant->serial));
+    const auto refused=rig.runtime->Status().placement;
+    CHECK(refused.source==LivePlacementSource::auto_start && SameNine(refused.mapping,grant->mapping) && refused.serial==grant->serial && !refused.capturing && !refused.capture);
+    const auto again=rig.runtime->BeginCapture(old_table).grant;
+    CHECK(again.has_value());
+    if(!again)return;
+    CHECK(rig.runtime->ApplyCapture(again->mapping,"confirmed",kSha,std::nullopt,again->serial));
     const auto applied=rig.runtime->Status().placement;
-    CHECK(applied.source==LivePlacementSource::after_capture && SameNine(applied.mapping,jpeg) && !applied.capturing);
-    CHECK(!rig.runtime->DrawnWithPlacement(old_table));
-    CHECK(rig.runtime->HandStep(H(3,0,0),old_table,true).outcome==LiveHandOutcome::refused_not_drawn);
-    CHECK(rig.runtime->BeginCapture(old_table).admission==LiveCaptureAdmission::not_drawn);
-    CHECK(rig.hand_checks.empty() && !rig.runtime->Status().placement.capturing && rig.runtime->Status().placement.serial==applied.serial);
+    CHECK(applied.source==LivePlacementSource::auto_start && SameNine(applied.mapping,grant->mapping) && applied.serial==grant->serial && !applied.capturing);
+    CHECK(rig.runtime->DrawnWithPlacement(old_table));
     const auto pass=rig.Pass();
-    const auto new_table=rig.runtime->CurrentPlan();
-    CHECK(pass.rebaked && new_table!=old_table && rig.runtime->DrawnWithPlacement(new_table) && !rig.runtime->DrawnWithPlacement(old_table));
-    CHECK(rig.runtime->HandStep(H(3,0,0),new_table,true).outcome==LiveHandOutcome::accepted && rig.hand_checks.size()==1);
+    CHECK(!pass.rebaked && rig.runtime->CurrentPlan()==old_table);
+    CHECK(rig.runtime->HandStep(H(3,0,0),old_table,true).outcome==LiveHandOutcome::accepted && rig.hand_checks.size()==1);
 }
 
 // Fourteen presses of the buttons (the two step sizes, along, across and about the axis) that come in every phase of the drawing of the position before
@@ -1576,7 +1554,7 @@ int main(){
         CaptureFreezesTheRuntime();
         CaptureDuringTheBakeKeepsP();
         BakeOfPFailedRefusesHandAndCapture();
-        OldTableAfterTheCaptureIsNotDrawn();
+        TableAfterTheCaptureIsStillP();
         BurstAcrossTheDrawWindowsOnTheRuntime();
         PressBeforeAnEstimateIsDrawnIsNotStackedOnIt();
         StopDuringTheJobSkipsTheCheck();

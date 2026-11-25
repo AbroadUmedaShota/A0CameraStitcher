@@ -190,15 +190,24 @@ void SentencesAndMachine() {
         const auto& c = r.registration;
         const auto grant = machine.BeginCapture(true).grant;
         CHECK(grant.has_value());
-        return machine.ApplyCapture(c.level.mapping, std::string(m2e::GeometryLevelCode(c.level.level)), r.condition_sha256, std::nullopt, grant ? std::optional<std::uint64_t>(grant->serial) : std::nullopt);
+        // As the window gives it (ApplyCaptureToLivePlacement): the record's difference at the seam goes with the level and the mapping.
+        return machine.ApplyCapture(c.level.mapping, std::string(m2e::GeometryLevelCode(c.level.level)), r.condition_sha256, std::nullopt, grant ? std::optional<std::uint64_t>(grant->serial) : std::nullopt,
+                                    c.confirmed_check ? c.confirmed_check->seam_difference_px : std::nullopt);
     };
-    // The live position was used (level confirmed): the live view stays where it was.
+    // The number the live row says is the one the record's sentence says, character for character (both from the record's seamDifferencePx).
+    const auto same_number = [](const std::string& record_text, const std::string& live_text, double difference) {
+        const auto said = LivePlacementSeamDifferenceText(difference);
+        return Contains(said, " px ") && Contains(record_text, said) && Contains(live_text, said);
+    };
+    // The live position was used (level confirmed): the live view stays where it was, and it says the record's difference with the record's number.
     {
         auto machine = machine_at(false);
         const auto before = machine.View();
-        const auto r = record(m2e::ConfirmedPositionSource::auto_start, m2e::GeometryLevel::confirmed, true, machine.Placement(), sha, {}, machine.Placement());
+        auto r = record(m2e::ConfirmedPositionSource::auto_start, m2e::GeometryLevel::confirmed, true, machine.Placement(), sha, {}, machine.Placement());
+        r.registration.confirmed_check->seam_difference_px = 2.4567;
         CHECK(Contains(ConfirmedPositionText(r), "ライブで決めた位置で作りました"));
         CHECK(apply(machine, r) && LivePlacementSameMapping(machine.Placement(), before.mapping) && machine.Source() == LivePlacementSource::auto_start && machine.Serial() == before.serial);
+        CHECK(machine.Capture() && machine.Capture()->difference_px == 2.4567 && same_number(ConfirmedPositionText(r), LivePlacementStateText(machine.View()), 2.4567));
     }
     // The hand position was used: it stays by hand.
     {
@@ -217,12 +226,29 @@ void SentencesAndMachine() {
         CHECK(apply(machine, r) && machine.Source() == LivePlacementSource::manual && LivePlacementSameMapping(machine.Placement(), before.mapping) && machine.Serial() == before.serial &&
               machine.View().hand_entered == (m2e::HandCounts{3, 0, 0}));
     }
-    // The live position was refused as well: the JPEG has the condition's position and the live view goes to it.
+    // The live position was refused by the cheap check: the JPEG has the condition's position, and the live view stays at the live position (#437), as a
+    // hand position does; a result at a level the live view did not draw is refused.
     {
         auto machine = machine_at(false);
-        const auto r = record(m2e::ConfirmedPositionSource::auto_start, m2e::GeometryLevel::g4, false, machine.Placement(), sha, {"output-uncovered-at-level", "output-uncovered-at-level", "output-uncovered-at-level"}, condition);
+        const auto before = machine.View();
+        auto r = record(m2e::ConfirmedPositionSource::auto_start, m2e::GeometryLevel::g4, false, machine.Placement(), sha, {"output-uncovered-at-level"}, condition);
+        r.registration.confirmed_check->seam_difference_px = 0.5;
         CHECK(Contains(ConfirmedPositionText(r), "JPEG は条件の位置で作りました。ライブは決めた位置のままです"));
-        CHECK(apply(machine, r) && LivePlacementSameMapping(machine.Placement(), condition) && machine.Source() == LivePlacementSource::after_capture);
+        CHECK(apply(machine, r) && LivePlacementSameMapping(machine.Placement(), before.mapping) && machine.Source() == LivePlacementSource::auto_start && machine.Serial() == before.serial);
+        CHECK(Contains(LivePlacementStateText(machine.View()), "ライブは決めた位置のままです") && same_number(ConfirmedPositionText(r), LivePlacementStateText(machine.View()), 0.5));
+        const auto g2 = record(m2e::ConfirmedPositionSource::auto_start, m2e::GeometryLevel::g2, false, machine.Placement(), sha, {}, estimate);
+        CHECK(!apply(machine, g2) && LivePlacementSameMapping(machine.Placement(), before.mapping) && machine.Serial() == before.serial);
+    }
+    // The condition's own position (nothing decided in the live view): the JPEG is made with it at G4, and the live view stays.
+    {
+        LivePlacementMachine machine;
+        machine.BeginSession(sha, base, true);
+        const auto before = machine.View();
+        auto r = record(m2e::ConfirmedPositionSource::fixed_condition, m2e::GeometryLevel::g4, false, condition, sha, {}, condition);
+        r.registration.confirmed_check->seam_difference_px = 1.25;
+        CHECK(Contains(ConfirmedPositionText(r), "ライブで見ていた条件の位置で作りました（自動で測ると継ぎ目で最大 1.25 px 違います）"));
+        CHECK(apply(machine, r) && LivePlacementSameMapping(machine.Placement(), condition) && machine.Source() == LivePlacementSource::fixed_condition && machine.Serial() == before.serial);
+        CHECK(same_number(ConfirmedPositionText(r), LivePlacementStateText(machine.View()), 1.25));
     }
     // The condition changed before the shot: the result is not applied to the live view, and the next session goes back to the new condition's position and asks once.
     {

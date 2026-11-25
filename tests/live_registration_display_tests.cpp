@@ -329,21 +329,39 @@ void PlacementTexts(){
     CHECK(Contains(text,"撮影JPEGの位置ではCを描けませんでした") && Contains(text,"直前") && one_line(text) && no_verdict(text));
     view.source=LivePlacementSource::auto_button;
     CHECK(Contains(LivePlacementStateText(view,true),"推定した位置ではCを描けませんでした"));
-    // After a shot: the level decides what is said. The distance is how far the live C moved from where it was before the shot (the JPEG's
-    // pixels), not a difference between the live C and the JPEG: the live C is at the JPEG's position now. What stays different is layer 2.
-    view.outcome=LivePlacementOutcomeKind::none;view.source=LivePlacementSource::after_capture;
+    // After a shot (#437): the JPEG was made with P, or the cheap check refused P and the JPEG has the condition's own position; either way the live C
+    // keeps P. The record's difference at the seam to the estimate on the originals is said, with the number written as the record's own sentence writes it.
+    view.outcome=LivePlacementOutcomeKind::none;view.source=LivePlacementSource::auto_button;
     LivePlacementCaptureNote note;
-    note.level="G1";note.difference_px=2.46;
+    note.level="confirmed";note.made_with_placement=true;note.before_source=LivePlacementSource::auto_button;note.difference_px=2.46;
     view.capture=note;
     text=LivePlacementStateText(view);
-    CHECK(Contains(text,"撮影の後の自動調整で位置を確定しました（G1）。撮影の前のライブの位置から継ぎ目で最大 2.5 px（JPEGの画素）動かしました。今のライブのCはJPEGと同じ位置です") &&
-        !Contains(text,"局所の補正") && !Contains(text,"違います") && !Contains(text,"ライブの位置と継ぎ目") && one_line(text) && no_verdict(text));
-    view.capture->level="G2";
-    CHECK(Contains(LivePlacementStateText(view),"位置を確定しました（G2）"));
-    // Layer 2: its largest shift when the record gave one; without a number the sentence still says that C does not draw it.
-    view.capture->layer_two_dropped=true;view.capture->layer_two_max_px=0.43;
+    CHECK(Contains(text,"ライブで決めていた位置で JPEG を作りました（自動で測ると継ぎ目で最大 2.46 px 違います）。ライブの位置は変えていません") &&
+        !Contains(text,"撮影の後の自動調整") && !Contains(text,"移しました") && !Contains(text,"局所の補正") && one_line(text) && no_verdict(text));
+    view.capture->difference_px=2.0;
+    CHECK(Contains(LivePlacementStateText(view),"（自動で測ると継ぎ目で最大 2 px 違います）"));
+    // Not measured (the estimate was not usable): said so, and never "nan".
+    for(const std::optional<double> none:{std::optional<double>{},std::optional<double>{kNaN}}){
+        view.capture->difference_px=none;
+        text=LivePlacementStateText(view);
+        CHECK(Contains(text,"ライブで決めていた位置で JPEG を作りました（自動では測れませんでした）。ライブの位置は変えていません") && !Contains(text,"nan") && one_line(text));
+    }
+    // The condition's own position (the live view had nothing decided): the JPEG was made with it.
+    view.source=LivePlacementSource::fixed_condition;view.capture->before_source=LivePlacementSource::fixed_condition;view.capture->level="G4";view.capture->difference_px=1.5;
     text=LivePlacementStateText(view);
-    CHECK(Contains(text,"今のライブのCはJPEGと同じ位置です。JPEGの局所の補正（最大 0.4 px）はライブのCには出ません") && one_line(text) && no_verdict(text));
+    CHECK(Contains(text,"ライブで見ていた条件の位置で JPEG を作りました（自動で測ると継ぎ目で最大 1.5 px 違います）。ライブの位置は変えていません") && one_line(text) && no_verdict(text));
+    // G4 because the cheap check refused P: the JPEG has the condition's own position, and the live C keeps P.
+    view.source=LivePlacementSource::auto_button;view.capture->before_source=LivePlacementSource::auto_button;view.capture->made_with_placement=false;
+    text=LivePlacementStateText(view);
+    CHECK(Contains(text,"ライブで決めていた位置では継ぎ目が重なりの外に出るか出力の端が覆われないため、JPEG は条件の位置で作りました。ライブは決めた位置のままです（自動で測ると継ぎ目で最大 1.5 px 違います）") &&
+        !Contains(text,"移しました") && one_line(text) && no_verdict(text));
+    view.capture->difference_px=std::nullopt;
+    text=LivePlacementStateText(view);
+    CHECK(Contains(text,"ライブは決めた位置のままです") && !Contains(text,"（自動") && one_line(text));
+    // Layer 2 in a note (a JPEG made with P has none): its largest shift when the record gave one; without a number the sentence still says that C does not
+    // draw it; a layer 2 that moves nothing is not dropped.
+    view.capture->layer_two_dropped=true;view.capture->layer_two_max_px=0.43;
+    CHECK(Contains(LivePlacementStateText(view),"。JPEGの局所の補正（最大 0.4 px）はライブのCには出ません"));
     view.capture->layer_two_max_px=12.34;
     CHECK(Contains(LivePlacementStateText(view),"JPEGの局所の補正（最大 12.3 px）はライブのCには出ません"));
     view.capture->layer_two_max_px=kNaN;
@@ -353,42 +371,18 @@ void PlacementTexts(){
     text=LivePlacementStateText(view);
     CHECK(Contains(text,"。局所の補正はライブのCには出ません") && !Contains(text,"局所の補正（"));
     view.capture->layer_two_max_px=0.43;
-    // A layer 2 that moves nothing is not dropped, so no number is said even when one is left in the note.
     view.capture->layer_two_dropped=false;
     CHECK(!Contains(LivePlacementStateText(view),"局所の補正"));
-    // G3 and G4: the JPEG was made with a position that was not estimated, and the live C moved to it too; the movement is in a bracket.
-    view.capture->level="G3";
-    text=LivePlacementStateText(view);
-    CHECK(Contains(text,"確かな位置が出ませんでした。JPEGは目安の位置（G3）で作りました。ライブのCもその位置へ移しました（撮影の前のライブの位置から継ぎ目で最大 2.5 px（JPEGの画素）動かしました）") &&
-        !Contains(text,"位置を確定しました") && !Contains(text,"違います") && !Contains(text,"局所の補正") && one_line(text) && no_verdict(text));
-    view.capture->level="G4";
-    text=LivePlacementStateText(view);
-    CHECK(Contains(text,"JPEGは条件の位置で作りました。ライブのCもその位置へ移しました（撮影の前のライブの位置から継ぎ目で最大 2.5 px") && !Contains(text,"位置を確定しました"));
-    view.capture->layer_two_dropped=true;
-    CHECK(Contains(LivePlacementStateText(view),"動かしました）。JPEGの局所の補正（最大 0.4 px）はライブのCには出ません"));
-    view.capture->layer_two_dropped=false;
-    // The movement: none when the live C did not move; nothing at all when it was not measured.
-    view.capture->difference_px=0.0;
-    CHECK(Contains(LivePlacementStateText(view),"（撮影の前のライブの位置から動いていません）"));
-    view.capture->difference_px=0.04;
-    CHECK(Contains(LivePlacementStateText(view),"撮影の前のライブの位置から動いていません") && !Contains(LivePlacementStateText(view),"動かしました"));
-    view.capture->difference_px=std::nullopt;
-    text=LivePlacementStateText(view);
-    CHECK(Contains(text,"JPEGは条件の位置で作りました。ライブのCもその位置へ移しました") && !Contains(text,"動かしました") && !Contains(text,"動いていません") && !Contains(text,"（撮影"));
-    view.capture->level="G1";
-    text=LivePlacementStateText(view);
-    CHECK(Contains(text,"位置を確定しました（G1）。今のライブのCはJPEGと同じ位置です。紙を替えた時は") && !Contains(text,"動かしました") && !Contains(text,"違います"));
-    view.capture->difference_px=kNaN;
-    CHECK(!Contains(LivePlacementStateText(view),"動かしました") && !Contains(LivePlacementStateText(view),"nan"));
     // The button is named only where it works: a condition without registration.live refuses it.
     view.live_enabled=false;
     text=LivePlacementStateText(view);
-    CHECK(!Contains(text,"「自動調整」") && Contains(text,"位置を確定しました（G1）") && one_line(text));
-    view.capture->level="G4";view.capture->layer_two_dropped=true;
+    CHECK(!Contains(text,"「自動調整」") && Contains(text,"ライブは決めた位置のままです") && one_line(text));
+    view.capture->layer_two_dropped=true;
     text=LivePlacementStateText(view);
     CHECK(!Contains(text,"「自動調整」") && Contains(text,"JPEGの局所の補正（最大 0.4 px）はライブのCには出ません") && text.size()>=std::string("出ません").size() && text.substr(text.size()-std::string("出ません").size())=="出ません");
-    view.live_enabled=true;view.capture->level="G1";view.capture->layer_two_dropped=false;
-    // A shot's position with no note (a carried machine that lost it) is still said.
+    view.live_enabled=true;view.capture->layer_two_dropped=false;
+    // A position that an older session's shot made, carried with no note, is still said.
+    view.source=LivePlacementSource::after_capture;
     view.capture.reset();
     CHECK(Contains(LivePlacementStateText(view),"撮影の後の位置で描いています"));
     // The source words.
@@ -585,20 +579,21 @@ void HandTexts(){
     text=LivePlacementStateText(view);
     CHECK(Contains(text,"前の位置のままです（出どころ: 手で直した位置）") && Contains(text,"「自動調整」を押してください"));
     view.outcome=LivePlacementOutcomeKind::none;view.last_failure.clear();
-    // Back to what it was before the hand steps (the sum came back to 0): said once, with what happens at the next shot.
+    // Back to what it was before the hand steps (the sum came back to 0): said once.
     view.source=LivePlacementSource::auto_button;view.base_source.reset();view.hand_entered.reset();view.hand_returned=true;
     text=LivePlacementStateText(view);
-    CHECK(Contains(text,"手で動かした量が 0 に戻ったので、手で直す前の位置に戻しました。撮影の後の自動調整で位置が変わることがあります") && one_line(text));
+    CHECK(Contains(text,"手で動かした量が 0 に戻ったので、手で直す前の位置に戻しました") && !Contains(text,"撮影の後の自動調整") && one_line(text));
     view.hand_returned=false;
     // A shot that used the position as it was (level confirmed) while the position is an estimate's.
     view.outcome=LivePlacementOutcomeKind::placed;view.outcome_ask=LiveEstimateAsk::button;
-    view.capture=LivePlacementCaptureNote{};view.capture->level="confirmed";
+    view.capture=LivePlacementCaptureNote{};view.capture->level="confirmed";view.capture->before_source=LivePlacementSource::auto_button;
     text=LivePlacementStateText(view);
-    CHECK(Contains(text,"ライブで決めていた位置で JPEG を作りました（撮影の後の自動調整では位置を決められませんでした）。ライブの位置は変えていません") && one_line(text));
-    // The shot after an earlier shot made the position (after_capture), when this one used it as it was (confirmed): not "moved to the JPEG's position".
+    CHECK(Contains(text,"ライブで決めていた位置で JPEG を作りました（自動では測れませんでした）。ライブの位置は変えていません") && one_line(text));
+    // A shot with a position that an older session's shot made (after_capture): not "moved to the JPEG's position".
     view.source=LivePlacementSource::after_capture;view.capture=LivePlacementCaptureNote{};view.capture->level="confirmed";view.capture->difference_px=0.0;
+    view.capture->before_source=LivePlacementSource::after_capture;
     text=LivePlacementStateText(view);
-    CHECK(Contains(text,"ライブで決めていた位置で JPEG を作りました（撮影の後の自動調整では位置を決められませんでした）。ライブの位置は変えていません") &&
+    CHECK(Contains(text,"ライブで決めていた位置で JPEG を作りました（自動で測ると継ぎ目で最大 0 px 違います）。ライブの位置は変えていません") &&
         !Contains(text,"条件の位置で作りました") && !Contains(text,"移しました") && one_line(text));
     view.source=LivePlacementSource::auto_button;
     view.capture.reset();
@@ -616,7 +611,7 @@ void HandTexts(){
     // A layer 2 that is too small to read as a number is said without one; the screen that is not drawn with the position yet says so.
     {
         LivePlacementView shot_view;shot_view.live_enabled=true;shot_view.source=LivePlacementSource::after_capture;
-        shot_view.capture=LivePlacementCaptureNote{};shot_view.capture->level="G1";shot_view.capture->layer_two_dropped=true;shot_view.capture->difference_px=1.0;
+        shot_view.capture=LivePlacementCaptureNote{};shot_view.capture->level="confirmed";shot_view.capture->layer_two_dropped=true;shot_view.capture->difference_px=1.0;
         shot_view.capture->layer_two_max_px=0.03;
         text=LivePlacementStateText(shot_view);
         CHECK(Contains(text,"。局所の補正はライブのCには出ません") && !Contains(text,"最大 0.0") && !Contains(text,"局所の補正（"));
@@ -710,33 +705,35 @@ void StateTextFollowsMachine(){
         press(machine,LiveHandButton::down,true);
         const auto view=machine.View();const auto text=text_of(machine);
         CHECK(view.hand_returned && !view.hand_entered && view.source==before.source && LivePlacementSameMapping(view.mapping,before.mapping));
-        CHECK(Contains(text,"手で動かした量が 0 に戻ったので、手で直す前の位置に戻しました。撮影の後の自動調整で位置が変わることがあります") && !Contains(text,"手で直しました") &&
+        CHECK(Contains(text,"手で動かした量が 0 に戻ったので、手で直す前の位置に戻しました") && !Contains(text,"撮影の後の自動調整") && !Contains(text,"手で直しました") &&
             !Contains(text,"Cは条件の位置で描いています") && one_line(text));
     }
-    // A shot that used an estimate's position as it was (level confirmed): the position and its source stay, and the row does not say "moved".
+    // A shot keeps an estimate's position (#437): at the level confirmed (the JPEG was made with it) and at G4 (the cheap check refused it), the position and
+    // its source stay, the row does not say "moved", and the record's difference is said; a result at G2 is refused.
     {
         auto machine=started();
         placed_by_estimate(machine,0.3);
         const auto source=machine.View().source;
         const auto begin=machine.BeginCapture(true);
         CHECK(begin.admission==LiveCaptureAdmission::accepted && begin.grant && begin.grant->source==source);
-        CHECK(begin.grant && machine.ApplyCapture(machine.Placement(),"confirmed",sha,std::nullopt,begin.grant->serial));
+        CHECK(begin.grant && machine.ApplyCapture(machine.Placement(),"confirmed",sha,std::nullopt,begin.grant->serial,0.75));
         const auto view=machine.View();const auto text=text_of(machine);
         CHECK(view.source==source && view.capture && view.capture->level=="confirmed");
-        CHECK(Contains(text,"ライブで決めていた位置で JPEG を作りました（撮影の後の自動調整では位置を決められませんでした）。ライブの位置は変えていません") &&
+        CHECK(Contains(text,"ライブで決めていた位置で JPEG を作りました（自動で測ると継ぎ目で最大 0.75 px 違います）。ライブの位置は変えていません") &&
             !Contains(text,"移しました") && !Contains(text,"条件の位置で作りました") && one_line(text));
-        // the same after a position that an earlier shot made (after_capture)
+        // a result at a level whose mapping the live C did not draw is refused, and the row is what it was
         const auto first=machine.BeginCapture(true);
         CHECK(first.admission==LiveCaptureAdmission::accepted && first.grant);
         ex::RegisteredMapping made=machine.Placement();made.pose.tx_mm+=0.2;
-        CHECK(first.grant && machine.ApplyCapture(made,"G2",sha,std::nullopt,first.grant->serial));
-        CHECK(machine.View().source==LivePlacementSource::after_capture && Contains(text_of(machine),"撮影の後の自動調整で位置を確定しました（G2）"));
+        CHECK(first.grant && !machine.ApplyCapture(made,"G2",sha,std::nullopt,first.grant->serial) && machine.View().source==source && text_of(machine)==text);
+        // the cheap check refused the position: the JPEG has the condition's own, and the live C keeps the position
         const auto again=machine.BeginCapture(true);
         CHECK(again.admission==LiveCaptureAdmission::accepted && again.grant);
-        CHECK(again.grant && machine.ApplyCapture(machine.Placement(),"confirmed",sha,std::nullopt,again.grant->serial));
+        const auto serial=machine.Serial();
+        CHECK(again.grant && machine.ApplyCapture(condition_mapping,"G4",sha,std::nullopt,again.grant->serial,0.75));
         const auto kept=text_of(machine);
-        CHECK(machine.View().source==LivePlacementSource::after_capture && Contains(kept,"ライブで決めていた位置で JPEG を作りました（撮影の後の自動調整では位置を決められませんでした）。ライブの位置は変えていません") &&
-            !Contains(kept,"条件の位置で作りました") && !Contains(kept,"移しました"));
+        CHECK(machine.View().source==source && machine.Serial()==serial &&
+            Contains(kept,"JPEG は条件の位置で作りました。ライブは決めた位置のままです（自動で測ると継ぎ目で最大 0.75 px 違います）") && !Contains(kept,"移しました"));
     }
     // A hand position that waits to be drawn, and an estimate that was asked for: said while they wait.
     {

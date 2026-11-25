@@ -220,10 +220,11 @@ bool AskLiveEstimate(const std::shared_ptr<const FixedPreviewPlan>& drawn){
     if(result==LiveAskResult::accepted)hand_undrawn=false;
     return true;
 }
-// A shot that ended with a JPEG made with the registered composite (#437 stage 1): the live C is drawn from now on with the mapping that the
-// JPEG was made with (its level's mapping, layer 2 left out), so what C shows after the shot is what the JPEG has. The JPEG itself is not
-// touched; its position is the one the shot estimated. The capture's log line writes that mapping, and layer 2 that the live C does not draw
-// (its largest shift from the record's parallax summary), with the same functions as the live log.
+// A shot that ended with a JPEG made with the registered composite (#437): the JPEG was made with the position the live C drew (or, when the
+// cheap check refused it, with the condition's own), and the live C keeps that position, its source and its serial. The record's difference
+// at the seam between the estimate on the originals and the position is given to the live view as the record has it, for its sentence and
+// its log. The capture's log line writes the JPEG's mapping and the source of the position it was given, with the same functions as the
+// live log.
 void ApplyCaptureToLivePlacement(const a0::m2::experimental::StillReviewResult& review){
     if(!review.fixed_composite_registration)return;
     const auto& record=*review.fixed_composite_registration;
@@ -231,12 +232,16 @@ void ApplyCaptureToLivePlacement(const a0::m2::experimental::StillReviewResult& 
     const std::string code(a0::m2::experimental::GeometryLevelCode(level.level));
     const auto layer_two_max=LivePlacementLayerTwoMaxPx(level.mapping,record.registration.parallax.summary.max_shift_px);
     static_assert(a0::m2::experimental::GeometryLevelCode(a0::m2::experimental::GeometryLevel::confirmed)==kLiveCaptureConfirmedLevel);
-    // A capture that was given a position says which one; level `confirmed` leaves P (and its source and serial) as it is.
-    const std::optional<std::uint64_t> given_serial=record.registration.confirmed_position?std::optional<std::uint64_t>(record.registration.confirmed_position->serial):std::nullopt;
-    const bool applied=live_runtime && live_runtime->ApplyCapture(level.mapping,code,record.condition_sha256,layer_two_max,given_serial);
+    // A capture that was given a position says which one; P (and its source and serial) stays as it is.
+    const auto& given=record.registration.confirmed_position;
+    const std::optional<std::uint64_t> given_serial=given?std::optional<std::uint64_t>(given->serial):std::nullopt;
+    const auto& check=record.registration.confirmed_check;
+    const std::optional<double> difference=check?check->seam_difference_px:std::nullopt;
+    const bool applied=live_runtime && live_runtime->ApplyCapture(level.mapping,code,record.condition_sha256,layer_two_max,given_serial,difference);
     live_capture_held=false;pending_confirmed.reset(); // the result ends the hold of the position, whatever the answer
     // What the window did with the result. The capture's own lines (pair_review_*) are written from the report that was read back, not from here.
-    Log("C ui_apply_capture source=after-capture level="+code+" "+LivePlacementFields(level.mapping)+" condition_sha256="+record.condition_sha256+" "+
+    const std::string source=given?std::string(a0::m2::experimental::ConfirmedPositionSourceCode(given->source)):std::string("none");
+    Log("C ui_apply_capture source="+source+" level="+code+" "+LivePlacementFields(level.mapping)+" condition_sha256="+record.condition_sha256+" "+
         LivePlacementLayerTwoFields(LivePlacementHasLayerTwo(level.mapping),layer_two_max)+" applied_to_live="+(applied?"1":"0")+" quality_accepted=0");
 }
 void LogPreviewChoice(const FixedPreviewChoice& choice){
@@ -1350,31 +1355,55 @@ int RunPairV3UiSmoke(const std::filesystem::path& fixtures){
         check(log_after_first.find("quality_accepted=0")!=std::string::npos && log_after_first.find(work.string())==std::string::npos &&
             log_after_first.find("synthetic-a")==std::string::npos && log_after_first.find("CAM-A")==std::string::npos,"v3: the log has no path and no camera identifier");
 
-        // 1b. The live C after a shot (#437 stage 1): a real review of the shot handed to the window's function, with the condition read as the window
-        //     reads it. The position that C is baked with is the JPEG's own, and B's table is the one that the JPEG's maker gives
-        //     (RegisteredDocumentOutputToCamera, the function that makes B's side of the JPEG, times the view's scale), at the samples of C's grid.
-        //     The flat frames give G4, whose mapping is the condition's own and is zero here; so the same review is also handed over with a mapping
-        //     that moves B (pose, paper plane and a layer 2 that C does not draw), which is the case that tells a table made from the nine numbers
-        //     from one made from the calibration.
+        // 1b. The live C after a shot (#437): a real review of the shot handed to the window's function, with the condition read as the window
+        //     reads it. The JPEG was made with the position that C is drawn with, and the shot does not move it: P, its source and its serial stay,
+        //     and B's table is the one that the JPEG's maker gives (RegisteredDocumentOutputToCamera, the function that makes B's side of the JPEG,
+        //     times the view's scale), at the samples of C's grid. The flat frames give G4, whose mapping is the condition's own and is zero here; so
+        //     the same review is also handed over at the level confirmed with a P that moves B (pose and paper plane, set by an estimate of the live
+        //     view), which is the case that tells a table made from the nine numbers from one made from the calibration. A review at a level whose
+        //     mapping the live C did not draw (G1) is refused and changes nothing.
         const auto live_after_shot=[&](const m2e::StillReviewResult& review,const std::string& what,bool moved_mapping){
             const auto say=[&](bool ok,const char* text){check(ok,(what+": "+text).c_str());};
             const auto& record=*review.fixed_composite_registration;
             fixed_source={};fixed_source.loaded_v3=v3.loaded;
             mount_orientation=m2e::MountOrientation::normal;
             live_placement_carry={};live_runtime.reset();
+            const auto& jpeg_mapping=record.registration.level.mapping;
+            if(moved_mapping){
+                // P was set by an estimate of the live view before the shot (the session is carried into the window's runtime).
+                LivePlacementMachine carried;
+                carried.BeginSession(v3.loaded.file_sha256,v3.loaded.condition.base_pose,true);
+                const auto job=carried.BeginJob();
+                LiveEstimateOutcome outcome;outcome.usable=true;outcome.pose=jpeg_mapping.pose;outcome.surface=jpeg_mapping.surface;outcome.estimated_surface=jpeg_mapping.surface;
+                say(job.has_value() && carried.Accept(*job,outcome)==LivePlacementMachine::AcceptKind::pending_draw,"the live view's estimate is taken");
+                carried.Committed();
+                live_placement_carry=carried;
+            }
             PrepareLiveRuntime();
             say(live_runtime!=nullptr && record.condition_sha256==v3.loaded.file_sha256,"a runtime for the condition of the shot");
             if(live_runtime){
                 const auto plan=PlanFixedPreviewV3(v3.loaded,mount_orientation,400,267);
                 say(!plan.skip && plan.live,"a registered plan for the real profile");
                 live_runtime->PublishBase(plan);
+                const auto before=live_runtime->Status().placement;
+                say(LivePlacementSameMapping(before.mapping,jpeg_mapping),"the JPEG's mapping is the position the live C draws");
+                // A result at a level whose mapping the live C did not draw is refused.
+                {
+                    auto other=review;
+                    auto& level=other.fixed_composite_registration->registration.level;
+                    level.level=m2e::GeometryLevel::g1;level.mapping.pose.tx_mm+=0.5;
+                    ApplyCaptureToLivePlacement(other);
+                    const auto refused=live_runtime->Status().placement;
+                    say(refused.serial==before.serial && refused.source==before.source && LivePlacementSameMapping(refused.mapping,before.mapping) && !refused.capture,
+                        "a result with a position the live C did not draw changes nothing");
+                }
                 ApplyCaptureToLivePlacement(review);
                 const auto status=live_runtime->Status();
-                const auto& jpeg_mapping=record.registration.level.mapping;
-                say(status.placement.source==LivePlacementSource::after_capture && LivePlacementSameMapping(status.placement.mapping,jpeg_mapping) &&
-                    !status.placement.mapping.parallax,"P is the nine numbers of the JPEG's mapping (the real condition sha matched)");
-                say(status.state_text.find("ライブのCもその位置へ移しました")!=std::string::npos || status.state_text.find("今のライブのCはJPEGと同じ位置です")!=std::string::npos,"the sentence says the live C is at the JPEG's position");
-                say((status.state_text.find("局所の補正")!=std::string::npos)==moved_mapping,"layer 2 is in the sentence exactly when the mapping has it");
+                say(status.placement.source==before.source && status.placement.serial==before.serial && LivePlacementSameMapping(status.placement.mapping,jpeg_mapping) &&
+                    !status.placement.mapping.parallax,"P stays the position the JPEG was made with (the real condition sha matched)");
+                say(status.placement.capture && status.placement.capture->made_with_placement && status.state_text.find("ライブの位置は変えていません")!=std::string::npos,
+                    "the sentence says the live C keeps its position");
+                say(status.state_text.find("局所の補正")==std::string::npos,"a JPEG made with P has no layer 2");
                 const LiveFrameSource no_frames{[]{return false;},nullptr};
                 const LiveEstimator never=[&](const LiveJob&,const a0::m2::render::BgrImage&,const a0::m2::render::BgrImage&){check(false,"no estimate is asked for after a shot");return LiveEstimateOutcome{};};
                 (void)live_runtime->RunPass(no_frames,never);
@@ -1410,12 +1439,9 @@ int RunPairV3UiSmoke(const std::filesystem::path& fixtures){
             live_after_shot(*first.review,"live after the real shot (G4)",false);
             auto moved=*first.review;
             auto& level=moved.fixed_composite_registration->registration.level;
-            level.level=m2e::GeometryLevel::g1;
+            level.level=m2e::GeometryLevel::confirmed;
             level.mapping=m2e::RegisteredMapping{m2e::content_registration::PoseParameters{0.2,0.05,0.4,3.0,0.5,0.0},m2e::SurfacePlane{2.0,0.001,-0.001},std::nullopt};
-            m2e::ParallaxProfile layer_two;layer_two.q_px={0.0,0.4,0.0};layer_two.row_spacing_px=100;layer_two.a_px=8;layer_two.l_px=16;layer_two.seam_column=1000;
-            level.mapping.parallax=layer_two;
-            moved.fixed_composite_registration->registration.parallax.summary.max_shift_px=0.4;
-            live_after_shot(moved,"live after the real review with a mapping that moves B (G1)",true);
+            live_after_shot(moved,"live after the real review with a P that moves B (confirmed)",true);
         }
         // 1c. A shot with a hand-set position (#437 stage 2): a hand step through the real runtime and the real check of this condition, a pair capture
         //     that is given the position, the report that the writer wrote (read back from the file), and the two log lines: the live line that was
@@ -2750,7 +2776,8 @@ int RunFixedCUiSmoke(){
 //     a worker's timing. In a section of its own so that other work on this file does not meet it.
 //     - A press that comes while the position that a check of the window was given is not on the screen yet waits, and the presses of a burst (in every
 //       phase: P drawn / a position waits to be drawn / P replaced and not drawn yet / a check runs) end at the position of their sum, to the bit.
-//     - A picture that is not drawn with P for another reason (a shot's result) is not waited for: the press is refused with its sentence and never applied later.
+//     - A picture that is not drawn with P for another reason (a session that carries a position not drawn yet) is not waited for: the press is refused with
+//       its sentence and never applied later. A shot's result keeps P, so a press after it is checked at once.
 //     - The button of the estimate is not accepted while a check runs, presses wait, or an accepted position is not on the screen yet (it waits to be drawn,
 //       or it is P and the picture was not drawn with it), also through the window's own button; nothing is dropped, and the sentence that says so stays
 //       until the hand has stopped moving.
@@ -2923,19 +2950,27 @@ void RunLiveCHandPressSmoke(const std::function<void(bool)>& check,
     check(hand_checks_total==1 && !hand_entered() && !LiveHandBusy());
     live_hand_check_override=nullptr;
 
-    // A pair's result is applied and a press comes before the picture is drawn with the JPEG's position: it is not waited for (nothing of a hand press is on its
-    // way to the screen), so it is refused with its sentence, does not wait, and is never applied on top of the JPEG's position later.
+    // A pair's result is applied (#437: the capture does not move P): the picture is still drawn with P, so a press right after it is checked at once from P and
+    // goes in; a result with a position that the live C did not draw is refused and changes nothing.
     begin();
     check(BeginLiveCapture(DrawnPlanSnapshot()));
-    ApplyCaptureToLivePlacement(shot(jpeg_mapping,m2::GeometryLevel::g2,sha,false));
-    check(!live_runtime->DrawnWithPlacement(DrawnPlanSnapshot()) && !hand_undrawn && !live_runtime->Status().placement.hand_wanted);
+    {
+        const auto before=live_runtime->Status().placement;
+        ApplyCaptureToLivePlacement(shot(jpeg_mapping,m2::GeometryLevel::g2,sha,false));
+        check(!live_runtime->Status().placement.capturing && live_runtime->Status().placement.serial==before.serial && !live_runtime->Status().placement.capture);
+        check(BeginLiveCapture(DrawnPlanSnapshot()));
+        ApplyCaptureToLivePlacement(shot(before.mapping,m2::GeometryLevel::g4,sha,false));
+        const auto after=live_runtime->Status().placement;
+        check(after.serial==before.serial && after.source==before.source && LivePlacementSameMapping(after.mapping,before.mapping) && after.capture && after.capture->level=="G4");
+    }
+    check(live_runtime->DrawnWithPlacement(DrawnPlanSnapshot()) && !hand_undrawn && !live_runtime->Status().placement.hand_wanted);
     PressLiveHand(LiveHandButton::right);
     check(in_flight());
-    check(hand_queued_presses==0 && !hand_run_waits && live_notice==not_drawn_text && logged("route=start") && !logged("route=queue") && !logged("ui_live_hand_overtaken"));
-    check(live_runtime->Status().placement.counters.hand_refused==1);
-    bake();draw();
-    quiet(30);
-    check(!hand_entered() && hand_checks_total==0 && hand_queued_presses==0 && live_notice.empty() && live_runtime->Status().placement.source==LivePlacementSource::after_capture);
+    check(hand_queued_presses==0 && !hand_run_waits && live_notice!=not_drawn_text && logged("route=start") && !logged("route=queue") && !logged("ui_live_hand_overtaken"));
+    check(live_runtime->Status().placement.counters.hand_refused==0);
+    check(settled());
+    check(hand_entered() && *hand_entered()==count_of(LiveHandButton::right,false) && hand_checks_total==1 && hand_queued_presses==0 && live_notice.empty() &&
+        live_runtime->Status().placement.source==LivePlacementSource::manual);
 
     // The button of the estimate while a check runs: it is not accepted and says why; the presses wait on and all of them go in; no estimate was asked for.
     hold_checks();
@@ -3108,20 +3143,23 @@ void RunLiveCHandPressSmoke(const std::function<void(bool)>& check,
         check(settled() && live_notice.empty() && hand_entered() && *hand_entered()==count_of(LiveHandButton::right,false));
     }
 
-    // A pair asked for while the position of an accepted press waits to be drawn: the mark comes down with it, so a press after the shot's result and before the
-    // picture is drawn is refused by the machine and not waited for (it would be added on top of the JPEG's position later).
+    // A pair asked for while the position of an accepted press waits to be drawn: the mark comes down with it and the position that waited is dropped (the
+    // capture is given P, which the picture is drawn with). The shot's result keeps P (#437), so a press after it is checked at once from P and goes in, and
+    // nothing of the dropped press is added later.
     begin();
     PressLiveHand(LiveHandButton::right);
     check(in_flight() && hand_undrawn && live_runtime->Status().placement.hand_wanted.has_value());
     check(BeginLiveCapture(DrawnPlanSnapshot()) && capture_unentered_presses==1 && !hand_undrawn);
-    ApplyCaptureToLivePlacement(shot(jpeg_mapping,m2::GeometryLevel::g2,sha,false));
-    check(!live_runtime->DrawnWithPlacement(DrawnPlanSnapshot()) && !live_runtime->Status().placement.hand_wanted);
+    const auto given=live_runtime->Status().placement;
+    ApplyCaptureToLivePlacement(shot(given.mapping,m2::GeometryLevel::g4,sha,false));
+    check(live_runtime->DrawnWithPlacement(DrawnPlanSnapshot()) && !live_runtime->Status().placement.hand_wanted && live_runtime->Status().placement.serial==given.serial);
     lines.clear();
     PressLiveHand(LiveHandButton::up);
     check(in_flight());
-    check(hand_queued_presses==0 && !hand_run_waits && live_notice==not_drawn_text && logged("route=start") && !logged("route=queue"));
-    bake();draw();quiet(30);
-    check(!hand_entered() && hand_checks_total==1 && live_notice.empty() && live_runtime->Status().placement.source==LivePlacementSource::after_capture);
+    check(hand_queued_presses==0 && !hand_run_waits && live_notice!=not_drawn_text && logged("route=start") && !logged("route=queue"));
+    check(settled());
+    check(hand_entered() && *hand_entered()==count_of(LiveHandButton::up,false) && hand_checks_total==2 && live_notice.empty() &&
+        live_runtime->Status().placement.source==LivePlacementSource::manual);
     capture_unentered_presses=0;
 
     // The result of a check that is taken after its position was already baked and drawn (the worker was quicker than the window's tick): the window's mark
@@ -3647,8 +3685,8 @@ int RunLiveCUiSmoke(){
     }
     check(capture_admitted_soon());
 
-    // A shot that ended with a JPEG (what AdvanceCapture does, without a camera): the loop is stopped, then the live C is set to the mapping
-    // that the JPEG was made with, with layer 2 left out.
+    // A shot that ended with a JPEG (what AdvanceCapture does, without a camera): the loop is stopped, and the JPEG was made with the position the live
+    // C drew, which the shot does not move (#437): P, its source and its serial stay. A result with a position the live C did not draw is refused.
     const m2::RegisteredMapping jpeg_mapping{cr::PoseParameters{0.2,0.05,0.4,3.0,0.5,0.0},m2::SurfacePlane{2.0,0.001,-0.001},std::nullopt};
     const auto shot=[&](m2::RegisteredMapping mapping,m2::GeometryLevel level,const std::string& sha,bool layer_two){
         if(layer_two){m2::ParallaxProfile profile;profile.q_px={0.0,0.4,0.0};profile.row_spacing_px=100;profile.a_px=8;profile.l_px=16;profile.seam_column=1000;mapping.parallax=profile;}
@@ -3660,47 +3698,55 @@ int RunLiveCUiSmoke(){
         return review;
     };
     finish();
+    m2::RegisteredMapping kept_mapping;
     {
         const auto status=live_runtime->Status();
         const auto serial=status.placement.serial;
+        kept_mapping=status.placement.mapping;
         // A shot of another condition's position is refused, and the live C is as it was.
         ApplyCaptureToLivePlacement(shot(jpeg_mapping,m2::GeometryLevel::g1,std::string(64,'9'),true));
         check(live_runtime->Status().placement.serial==serial && live_runtime->Status().placement.source==LivePlacementSource::auto_button);
-        // The shot of this condition. The two lines that it writes carry the nine numbers in the one form.
+        // A shot of this condition at a level whose mapping the live C did not draw (G1) is refused too.
+        ApplyCaptureToLivePlacement(shot(jpeg_mapping,m2::GeometryLevel::g1,std::string(64,'1'),true));
+        check(live_runtime->Status().placement.serial==serial && LivePlacementSameMapping(live_runtime->Status().placement.mapping,kept_mapping) &&
+            !live_runtime->Status().placement.capture);
+        // The shot of this condition made with P (the level confirmed), with the record's difference at the seam to the estimate on the originals. The two
+        // lines that it writes carry the nine numbers in the one form, the source of the position it was given and the record's difference.
+        auto made=shot(kept_mapping,m2::GeometryLevel::confirmed,std::string(64,'1'),false);
+        {
+            auto& record=*made.fixed_composite_registration;
+            m2::ConfirmedPosition given;given.mapping=kept_mapping;given.source=m2::ConfirmedPositionSource::auto_button;given.serial=serial;given.condition_sha256=std::string(64,'1');
+            record.registration.confirmed_position=given;
+            record.registration.confirmed_check=m2::ConfirmedPositionCheck{true,2.75};
+        }
         std::ostringstream captured;
         auto* const original_buffer=std::cout.rdbuf(captured.rdbuf());
-        ApplyCaptureToLivePlacement(shot(jpeg_mapping,m2::GeometryLevel::g1,std::string(64,'1'),true));
+        ApplyCaptureToLivePlacement(made);
         std::cout.rdbuf(original_buffer);
         const auto text=captured.str();
-        const std::string layer_two_fields=LivePlacementLayerTwoFields(true,0.4);   // "layer_two_dropped=1 layer_two_max_px=0.40000000000000002"
-        check(contains(text,"C ui_apply_capture source=after-capture level=G1 "+LivePlacementFields(jpeg_mapping)+" condition_sha256="+std::string(64,'1')+" "+layer_two_fields+" applied_to_live=1"));
-        check(contains(text,"C live_placement_after_capture serial="+std::to_string(serial+1)+" level=G1 before_source=auto-button ") && contains(text,layer_two_fields+" seam_difference_px="));
+        const std::string layer_two_fields=LivePlacementLayerTwoFields(false,std::nullopt);
+        check(contains(text,"C ui_apply_capture source=auto-button level=confirmed "+LivePlacementFields(kept_mapping)+" condition_sha256="+std::string(64,'1')+" "+layer_two_fields+" applied_to_live=1"));
+        check(contains(text,"C live_placement_after_capture serial="+std::to_string(serial)+" level=confirmed before_source=auto-button ") &&
+            contains(text,layer_two_fields+" seam_difference_px="+LivePlacementNumber(2.75)+" "));
         const auto after=live_runtime->Status();
-        check(after.placement.source==LivePlacementSource::after_capture && after.placement.serial==serial+1 && LivePlacementSameMapping(after.placement.mapping,jpeg_mapping) &&
-            !after.placement.mapping.parallax);
-        check(after.placement.capture && after.placement.capture->difference_px && contains(after.state_text,"撮影の後の自動調整で位置を確定しました（G1）") &&
-            contains(after.state_text,"JPEGの局所の補正（最大 0.4 px）はライブのCには出ません") && contains(after.state_text,"JPEGの画素）動かしました。今のライブのCはJPEGと同じ位置です"));
-        // The number on the screen is the one measure that the log and the report use (SeamDifferencePx), here from the position before the shot to the
-        // JPEG's, computed apart from the runtime with the plan's own model, centre and frame.
-        if(const auto plan=live_runtime->BasePlan();plan && plan->live && after.placement.capture && after.placement.capture->difference_px){
-            const auto& context=*plan->live;
-            const double expected=m2::SeamDifferencePx(context.model_b,context.centre_a,context.origin_mm,cr::FrameOfRaster(context.raster),status.placement.mapping,jpeg_mapping,
-                context.seam_column,context.raster.height_pixels);
-            check(*after.placement.capture->difference_px==expected && expected>0);
-        }else check(false);
+        check(after.placement.source==LivePlacementSource::auto_button && after.placement.serial==serial && LivePlacementSameMapping(after.placement.mapping,kept_mapping));
+        // The number on the screen is the record's, written as the record's own sentence writes it.
+        check(after.placement.capture && after.placement.capture->difference_px==2.75 &&
+            contains(after.state_text,"ライブで決めていた位置で JPEG を作りました（自動で測ると継ぎ目で最大 2.75 px 違います）。ライブの位置は変えていません") &&
+            contains(ConfirmedPositionText(*made.fixed_composite_registration),"自動で測ると継ぎ目で最大 2.75 px 違います") && !contains(after.state_text,"局所の補正"));
     }
     // The session that follows the shot (what StartPreview does): the position is carried, drawn into the new plan, and no estimate is asked
     // for; the pair stays admitted and the picture goes on.
     start(true,true,false);
-    check(live_runtime->Status().placement.source==LivePlacementSource::after_capture && live_runtime->Status().placement.activity==LivePlacementActivity::idle);
+    check(live_runtime->Status().placement.source==LivePlacementSource::auto_button && live_runtime->Status().placement.activity==LivePlacementActivity::idle);
     check(wait_for(picture_ready));
-    check(wait_for([&]{const auto plan=drawn_plan();return plan.live && LivePlacementSameMapping(plan.live->baked,jpeg_mapping);}));
+    check(wait_for([&]{const auto plan=drawn_plan();return plan.live && LivePlacementSameMapping(plan.live->baked,kept_mapping);}));
     wait_for([&]{return false;},800);
     const auto jobs_after_shot=live_runtime->Status().placement.counters.jobs;   // the counters are carried with the machine: they only grow when a job begins
-    check(script->calls==0 && contains(state_text(),"撮影の後の自動調整で位置を確定しました（G1）"));
+    check(script->calls==0 && contains(state_text(),"ライブで決めていた位置で JPEG を作りました"));
     paint();
     check(pink(picture_rect())>0);
-    // The button after a shot is one estimate, and it replaces the position of the shot.
+    // The button after a shot is one estimate, and it replaces the position that the shot kept.
     script->mode=3;
     press(304);
     check(wait_for([&]{const auto plan=drawn_plan();return plan.live && plan.live->baked.pose.tx_mm==pose_b.tx_mm;}));
@@ -3754,7 +3800,7 @@ int RunLiveCUiSmoke(){
     live_placement_carry={};live_runtime.reset();
 
     // 4. A condition without registration.live: nothing is estimated, the rows say so, the button is refused like every position request, the
-    //    pair capture stays admitted; a shot still sets the position that C is drawn with.
+    //    pair capture stays admitted; a shot keeps the position that C is drawn with.
     start(false,true);
     check(live_runtime!=nullptr && !live_runtime->Enabled());
     check(wait_for(picture_ready));
@@ -3773,9 +3819,17 @@ int RunLiveCUiSmoke(){
         {std::lock_guard lock(merged.mutex);check(merged.revision==revision && !merged.auto_requested && !merged.position_refusal.empty());}
         check(live_runtime->Status().placement.counters.jobs==0 && script->calls==0);
     }
-    ApplyCaptureToLivePlacement(shot(jpeg_mapping,m2::GeometryLevel::g2,std::string(64,'1'),false));
-    check(wait_for([&]{const auto plan=drawn_plan();return plan.live && LivePlacementSameMapping(plan.live->baked,jpeg_mapping);}));
-    check(script->calls==0 && contains(state_text(),"撮影の後の自動調整で位置を確定しました（G2）") && !contains(state_text(),"局所の補正"));
+    {
+        // A shot keeps the condition's position that C is drawn with (#437): a result at another level is refused, the one made with it is said.
+        const auto before=live_runtime->Status().placement;
+        ApplyCaptureToLivePlacement(shot(jpeg_mapping,m2::GeometryLevel::g2,std::string(64,'1'),false));
+        check(live_runtime->Status().placement.serial==before.serial && !live_runtime->Status().placement.capture);
+        ApplyCaptureToLivePlacement(shot(before.mapping,m2::GeometryLevel::g4,std::string(64,'1'),false));
+        const auto after=live_runtime->Status();
+        check(after.placement.serial==before.serial && after.placement.source==LivePlacementSource::fixed_condition && LivePlacementSameMapping(after.placement.mapping,before.mapping));
+        check(script->calls==0 && contains(after.state_text,"ライブで見ていた条件の位置で JPEG を作りました（自動では測れませんでした）。ライブの位置は変えていません") &&
+            !contains(after.state_text,"局所の補正"));
+    }
     check(capture_admitted_soon());
     finish();
     live_runtime.reset();
@@ -3897,7 +3951,7 @@ int RunLiveCUiSmoke(){
         check(wait_for(hand_settled));
         status=live_runtime->Status();
         check(status.placement.source==LivePlacementSource::fixed_condition && !status.placement.hand_entered && !status.placement.base_source && status.placement.hand_returned &&
-            contains(status.state_text,"手で動かした量が 0 に戻ったので、手で直す前の位置に戻しました。撮影の後の自動調整で位置が変わることがあります"));
+            contains(status.state_text,"手で動かした量が 0 に戻ったので、手で直す前の位置に戻しました") && !contains(status.state_text,"撮影の後の自動調整"));
         // a step that the cover check refuses (a very long way) is refused with its sentence and the position stays: the amount is added until the real check says no
         click_hand(kPreviewHandStep);
         check(!hand_fine);
@@ -4046,19 +4100,30 @@ int RunLiveCUiSmoke(){
     }
 
     // 6d. A pair capture while the screen is not drawn with P. Nothing is run: the plans are set by hand, so that the answer does not depend on a
-    //     worker's timing. P is a position that no table was baked for yet (what a session begins with after a shot).
+    //     worker's timing. P is a position that no table was baked for yet (what a session begins with when it carries an estimate's position).
     {
         live_hand_check_override=nullptr;
+        // The machine of an earlier session of the same condition, whose estimate placed P at `mapping` (the session that follows keeps it).
+        const auto carry_estimate=[&](const m2::RegisteredMapping& mapping){
+            LivePlacementMachine carried;
+            carried.BeginSession(fixed_source.loaded_v3->file_sha256,fixed_source.loaded_v3->condition.base_pose,true);
+            const auto job=carried.BeginJob();
+            LiveEstimateOutcome outcome;outcome.usable=true;outcome.pose=mapping.pose;outcome.surface=mapping.surface;outcome.estimated_surface=mapping.surface;
+            check(job.has_value() && carried.Accept(*job,outcome)==LivePlacementMachine::AcceptKind::pending_draw);
+            carried.Committed();
+            live_placement_carry=carried;
+        };
         live_placement_carry={};live_runtime.reset();
         fixed_source={};fixed_source.loaded_v3=condition(false,std::string(64,'1'));
+        carry_estimate(jpeg_mapping);
         PrepareLiveRuntime();
         const auto plan0=PlanFixedPreviewV3(*fixed_source.loaded_v3,mount_orientation,400,267);
         check(live_runtime && !plan0.skip && plan0.live);
         live_runtime->PublishBase(plan0);
-        ApplyCaptureToLivePlacement(shot(jpeg_mapping,m2::GeometryLevel::g2,std::string(64,'1'),false));
         {
             const auto status=live_runtime->Status();
-            check(status.placement.source==LivePlacementSource::after_capture && !LivePlacementSameMapping(plan0.live->baked,status.placement.mapping));
+            check(status.placement.source==LivePlacementSource::auto_start && LivePlacementSameMapping(status.placement.mapping,jpeg_mapping) &&
+                !LivePlacementSameMapping(plan0.live->baked,status.placement.mapping));
         }
         {std::lock_guard lock(merged.mutex);
             merged.decided=true;merged.mode=PreviewCMode::fixed_composite;merged.fixed_plan=plan0;merged.drawn_plan=std::make_shared<const FixedPreviewPlan>(plan0);
@@ -4088,7 +4153,7 @@ int RunLiveCUiSmoke(){
         check(capture_pending && *capture_pending==2 && stopping && live_capture_held && pending_confirmed);
         if(pending_confirmed){
             const auto status=live_runtime->Status();
-            check(pending_confirmed->serial==status.placement.serial && pending_confirmed->source==m2::ConfirmedPositionSource::after_capture &&
+            check(pending_confirmed->serial==status.placement.serial && pending_confirmed->source==m2::ConfirmedPositionSource::auto_start &&
                 LivePlacementSameMapping(pending_confirmed->mapping,status.placement.mapping) && pending_confirmed->condition_sha256==std::string(64,'1'));
             check(status.placement.capturing && live_notice.empty());
         }
@@ -4101,9 +4166,9 @@ int RunLiveCUiSmoke(){
         {std::lock_guard lock(merged.mutex);
             merged.decided=true;merged.mode=PreviewCMode::fixed_composite;
             merged.pixels=Pixels{4,4,std::vector<unsigned char>(64,90)};merged.source_a=merged.source_b=Clock::now();merged.rendered_revision=merged.revision;}
+        carry_estimate(m2::RegisteredMapping{cr::PoseParameters{0,0,0.4,3000.0,0,0},m2::SurfacePlane{},std::nullopt});
         PrepareLiveRuntime();
         live_runtime->PublishBase(plan0);
-        ApplyCaptureToLivePlacement(shot(m2::RegisteredMapping{cr::PoseParameters{0,0,0.4,3000.0,0,0},m2::SurfacePlane{},std::nullopt},m2::GeometryLevel::g2,std::string(64,'1'),false));
         (void)live_runtime->RunPass(no_frames,never);
         {std::lock_guard lock(merged.mutex);merged.fixed_plan=plan0;merged.drawn_plan=std::make_shared<const FixedPreviewPlan>(plan0);}
         check(live_runtime->Status().bake_failed);
@@ -4162,8 +4227,21 @@ int RunLiveCUiSmoke(){
         PressLiveHand(LiveHandButton::right);
         for(int i=0;i<1000 && LiveHandBusy();++i){std::this_thread::sleep_for(2ms);AdvanceLiveHand();}
         check(!LiveHandBusy() && live_notice.find("この位置では継ぎ目が重なりの外に出るため、動かせません")!=std::string::npos);
-        // a pair asked for while the screen is not drawn with P: the notice stays until P is drawn, then it goes
-        ApplyCaptureToLivePlacement(shot(jpeg_mapping,m2::GeometryLevel::g2,std::string(64,'1'),false));
+        // a pair asked for while the screen is not drawn with P (a session that carries an estimate's position that no table was baked for yet): the notice
+        // stays until P is drawn, then it goes
+        {
+            LivePlacementMachine carried;
+            carried.BeginSession(fixed_source.loaded_v3->file_sha256,fixed_source.loaded_v3->condition.base_pose,true);
+            const auto job=carried.BeginJob();
+            LiveEstimateOutcome outcome;outcome.usable=true;outcome.pose=jpeg_mapping.pose;outcome.surface=jpeg_mapping.surface;outcome.estimated_surface=jpeg_mapping.surface;
+            check(job.has_value() && carried.Accept(*job,outcome)==LivePlacementMachine::AcceptKind::pending_draw);
+            carried.Committed();
+            live_runtime.reset();live_placement_carry=carried;
+            PrepareLiveRuntime();
+            check(live_runtime!=nullptr);
+            if(live_runtime)live_runtime->PublishBase(plan0);
+            {std::lock_guard lock(merged.mutex);merged.fixed_plan=plan0;merged.drawn_plan=std::make_shared<const FixedPreviewPlan>(plan0);}
+        }
         check(!BeginLiveCapture(DrawnPlanSnapshot()) && live_notice==LiveCaptureRefusalText(LiveCaptureAdmission::not_drawn,false));
         AdvanceLiveHand();
         check(live_notice==LiveCaptureRefusalText(LiveCaptureAdmission::not_drawn,false));

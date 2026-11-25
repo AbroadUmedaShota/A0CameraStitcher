@@ -188,16 +188,12 @@ inline constexpr std::string_view kLiveEstimatorUnavailableReason = "live-estima
     }
     return {};
 }
-// How far the live C moved at the shot: the distance between the position it was drawn with before the shot and the one it is drawn with
-// now, along the seam (the largest of the lattice's samples, in pixels of the JPEG's raster). It is not a difference between the live C and
-// the JPEG: after the shot the live C is drawn with the JPEG's own position. Empty difference: nothing is said.
-[[nodiscard]] inline std::string LivePlacementMovedText(const std::optional<double>& difference_px) {
-    if (!difference_px || !std::isfinite(*difference_px)) return {};
-    if (*difference_px < 0.05) return "撮影の前のライブの位置から動いていません";
-    std::ostringstream s;
-    s.imbue(std::locale::classic());
-    s << "撮影の前のライブの位置から継ぎ目で最大 " << std::fixed << std::setprecision(1) << *difference_px << " px（JPEGの画素）動かしました";
-    return s.str();
+// The record's difference at the seam between the estimate on the originals and the position the JPEG was made with (pixels of the JPEG's
+// raster), with the number written as the record's own sentence writes it (ConfirmedPositionText). Empty difference: the estimate was not
+// usable.
+[[nodiscard]] inline std::string LivePlacementSeamDifferenceText(const std::optional<double>& difference_px) {
+    if (!difference_px || !std::isfinite(*difference_px)) return "自動では測れませんでした";
+    return "自動で測ると継ぎ目で最大 " + registration_text_detail::Q(*difference_px, registration_text_detail::Unit::px) + " 違います";
 }
 // The layer 2 that the JPEG has and the live C does not draw: its largest shift when the record gave one (output px, the JPEG's pixels).
 [[nodiscard]] inline std::string LivePlacementLayerTwoText(const LivePlacementCaptureNote& note) {
@@ -209,23 +205,21 @@ inline constexpr std::string_view kLiveEstimatorUnavailableReason = "live-estima
     s << "JPEGの局所の補正（最大 " << std::fixed << std::setprecision(1) << *note.layer_two_max_px << " px）はライブのCには出ません";
     return s.str();
 }
-// What the shot did to the position (after_capture): the JPEG's own estimate decided it (G1, G2), or it did not and the JPEG was made with a
-// position that the condition or the coarse stage gave (G3, G4). Either way the live C is drawn with the JPEG's position from now on, so it
-// is at the same place as the JPEG; what the sentence says moved is the live C, and what stays different is layer 2.
+// What the shot did (#437): the JPEG was made with the position the live view drew, or the cheap check refused that position and the JPEG
+// has the condition's own. Either way the live C keeps its position. The record's difference at the seam to the estimate on the originals is
+// always said (or that the estimate was not usable). A note of an older session (G1 to G3) is said as what it was.
 [[nodiscard]] inline std::string LivePlacementCaptureText(const LivePlacementCaptureNote& note) {
-    const auto moved = LivePlacementMovedText(note.difference_px);
+    const auto difference = LivePlacementSeamDifferenceText(note.difference_px);
     const auto layer_two = LivePlacementLayerTwoText(note);
+    const bool condition = note.before_source == LivePlacementSource::fixed_condition;
     std::string text;
-    // The JPEG was made with the position as it was (the capture's own estimate decided nothing, or the position was set by hand): the live C
-    // did not move to anything.
-    if (note.level == kLiveCaptureConfirmedLevel) return "ライブで決めていた位置で JPEG を作りました（撮影の後の自動調整では位置を決められませんでした）。ライブの位置は変えていません";
-    if (note.level == "G1" || note.level == "G2") {
-        text = "撮影の後の自動調整で位置を確定しました（" + note.level + "）";
-        if (!moved.empty()) text += "。" + moved;
-        text += "。今のライブのCはJPEGと同じ位置です";
+    if (note.made_with_placement || note.level == kLiveCaptureConfirmedLevel) {
+        text = std::string(condition ? "ライブで見ていた条件の位置" : "ライブで決めていた位置") + "で JPEG を作りました（" + difference + "）。ライブの位置は変えていません";
+    } else if (note.level == "G4") {
+        text = "ライブで決めていた位置では継ぎ目が重なりの外に出るか出力の端が覆われないため、JPEG は条件の位置で作りました。ライブは決めた位置のままです";
+        if (note.difference_px) text += "（" + difference + "）";
     } else {
-        text = std::string("撮影の後の自動調整では確かな位置が出ませんでした。JPEGは") + (note.level == "G3" ? "目安の位置（G3）" : "条件の位置") + "で作りました。ライブのCもその位置へ移しました";
-        if (!moved.empty()) text += "（" + moved + "）";
+        text = "撮影の JPEG は位置合わせの段 " + note.level + " で作りました。ライブの位置は変えていません";
     }
     if (!layer_two.empty()) text += "。" + layer_two;
     return text;
@@ -400,7 +394,7 @@ struct LiveHandPressContext {
 }
 // A check that was refused because something moved while it ran: is its amount checked again (with what waits) or is it refused with the sentence?
 // Stale (P or the hand position that waits changed): again. Not drawn: again only when the check began with the screen drawn with P and P is the same
-// one now (the table was laid again), never when it began against a picture that was not drawn with P (an estimate's or a shot's position came in
+// one now (the table was laid again), never when it began against a picture that was not drawn with P (an estimate's position came in
 // between) or when P is another one (what the press saw is gone).
 struct LiveHandRetryContext {
     LiveHandOutcome outcome{LiveHandOutcome::accepted};
@@ -485,12 +479,10 @@ inline std::string Body(const LivePlacementView& view, bool bake_failed) {
         return "位置を決められませんでした（理由: " + LiveEstimateReasonText(view.last_failure) + "）。前の位置のままです（出どころ: " + LivePlacementSourceText(view.source) +
             "）。模様のある所で「自動調整」を押してください";
     if (view.source == LivePlacementSource::manual) return LiveManualStateText(view);
-    if (view.source == LivePlacementSource::after_capture && view.capture) return LivePlacementCaptureText(*view.capture) + hint;
-    // A shot that used the position as it was (level confirmed) leaves the position and its source; the shot is still said.
-    if (view.capture && view.capture->level == kLiveCaptureConfirmedLevel)
-        return "ライブで決めていた位置で JPEG を作りました（撮影の後の自動調整では位置を決められませんでした）。ライブの位置は変えていません" + hint;
+    // A shot leaves the position and its source (#437); what it did is said until the position changes.
+    if (view.capture) return LivePlacementCaptureText(*view.capture) + hint;
     if (view.hand_returned)
-        return "手で動かした量が 0 に戻ったので、手で直す前の位置に戻しました。撮影の後の自動調整で位置が変わることがあります" + hint;
+        return "手で動かした量が 0 に戻ったので、手で直す前の位置に戻しました" + hint;
     if (!view.live_enabled && view.source == LivePlacementSource::fixed_condition) return "Cは固定の写像で描いています（映像からの合わせ込みは条件で無効です）";
     if (view.outcome == LivePlacementOutcomeKind::placed) {
         const bool button = view.outcome_ask && *view.outcome_ask == LiveEstimateAsk::button;
