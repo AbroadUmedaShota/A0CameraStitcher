@@ -3721,6 +3721,7 @@ int RunLiveCUiSmoke(){
             m2::ConfirmedPosition given;given.mapping=kept_mapping;given.source=m2::ConfirmedPositionSource::auto_button;given.serial=serial;given.condition_sha256=std::string(64,'1');
             record.registration.confirmed_position=given;
             record.registration.confirmed_check=m2::ConfirmedPositionCheck{true,2.75};
+            record.raster=a0::m2::render::OutputRaster{a0::m2::render::DocumentRegionUm{0,0,0,0},127,0,0};   // 0.2 mm for a pixel
         }
         std::ostringstream captured;
         auto* const original_buffer=std::cout.rdbuf(captured.rdbuf());
@@ -3736,7 +3737,7 @@ int RunLiveCUiSmoke(){
         // The number on the screen is the record's, written as the record's own sentence writes it.
         const auto& made_record=*made.fixed_composite_registration;
         const auto said=SeamDifferencePhrase(2.75,made_record.raster.dpi?25.4/static_cast<double>(made_record.raster.dpi):0.0,false);
-        check(after.placement.capture && after.placement.capture->difference_px==2.75 && contains(said,"最大 2.75 px") &&
+        check(after.placement.capture && after.placement.capture->difference_px==2.75 && contains(said,"最大 2.75 px（約 0.55 mm）違います") &&
             contains(after.state_text,"ライブで決めていた位置で JPEG を作りました（"+said+"）。ライブの位置は変えていません") &&
             contains(ConfirmedPositionText(made_record),said) && !contains(after.state_text,"局所の補正"));
     }
