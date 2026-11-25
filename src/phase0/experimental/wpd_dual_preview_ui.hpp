@@ -1468,6 +1468,25 @@ int RunLevelUiSmoke(){
              closing=true;preview_joined=true;check_as(!MayDestroyWindow(),"the closing window waits for a measurement");
              running.set_value();check(MayDestroyWindow());mat_tilt_future.get();check(MayDestroyWindow());
              closing=false;check(!MayDestroyWindow());}
+            // AdvanceMatTilt, the step the capture's timer calls, with a pair waiting: it starts nothing while a capture waits or runs or
+            // the window closes, and starts the pair at once when nothing holds it (the original here cannot be read).
+            {
+                const mgst::GridSheetProfile profile{mr::CameraProjection(mr::CameraIntrinsics(10000,10000,3680,2456),mr::LensDistortion(0,0,0,0,0),
+                    mr::Matrix3{1,0,0,0,1,0,0,0,1}),7360,4912};
+                put(measured(2.0,0.,2.0));
+                QueueMatTilt({MatTiltSource{c.alias,{},profile,{5,6}}});
+                const auto held=[&]{AdvanceMatTilt();return mat_tilt_waiting.has_value() && !mat_tilt_future.valid() && MatTiltSnapshot(c.alias).measuring;};
+                capture_pending=2;check_as(held(),"AdvanceMatTilt starts nothing while a capture waits");capture_pending.reset();
+                {std::promise<CaptureUiOutcome> pending;capture_future=pending.get_future();
+                 check_as(held(),"AdvanceMatTilt starts nothing while a capture runs");pending.set_value(CaptureUiOutcome{});capture_future.get();}
+                closing=true;check_as(held(),"AdvanceMatTilt starts nothing while the window closes");closing=false;
+                AdvanceMatTilt();
+                check_as(!mat_tilt_waiting && mat_tilt_future.valid(),"AdvanceMatTilt starts the waiting pair");
+                if(mat_tilt_future.valid()){mat_tilt_future.wait();AdvanceMatTilt();}
+                const auto r=MatTiltSnapshot(c.alias);
+                check_as(!mat_tilt_future.valid() && !r.measuring && r.refused==mtd::MatTiltReason::picture_unreadable && r.last && r.last->result.tilt_deg==2.0,
+                    "the started pair is measured and its end taken");
+            }
             preview_joined=joined;mat_tilt_waiting.reset();
             for(int i=0;i<2;++i)cameras[i].reset();
         }
@@ -2152,9 +2171,13 @@ int RunPairV3UiSmoke(const std::filesystem::path& fixtures){
 
         // 1. A condition v3: the registered composite and the report v8, the sentences on the status row, the lines in the log.
         const auto v3=ps::MakeSettings(work/"settings-v3",profile,m2e::MountOrientation::normal,raster);
+        // The local clock in minutes of the day, read here without MatTiltLocalTime, around the capture.
+        const auto minute_of_day=[]{const std::time_t now=std::time(nullptr);std::tm local{};return localtime_s(&local,&now)==0?local.tm_hour*60+local.tm_min:-1;};
+        const auto minute_before=minute_of_day();
         const auto first_started=Clock::now();
         const auto first=capture(v3.folder);
         const auto first_took=Clock::now()-first_started;
+        const auto minute_after=minute_of_day();
         check(first.capture.success && first.capture.closed && first.review && !first.composite_skip,"v3: a composite is made");
         // The tilt against the mat is measured from A's original with A's camera and from B's original with B's camera (#440).
         {
@@ -2169,6 +2192,13 @@ int RunPairV3UiSmoke(const std::filesystem::path& fixtures){
                 check(sources[0].profile && sources[1].profile && camera_a.document_to_image!=camera_b.document_to_image &&
                     sources[0].profile->projection.document_to_image==camera_a.document_to_image && sources[1].profile->projection.document_to_image==camera_b.document_to_image &&
                     sources[0].profile->picture_width==7360 && sources[0].profile->picture_height==4912,"v3: each camera is measured with its own profile");
+            }
+            // The time shown under the tilt is the time the pair was taken: between the clock just before the capture and just after it
+            // (across midnight, on either side of it).
+            for(const auto& source:sources){
+                const int at=source.captured_at.hour*60+source.captured_at.minute;
+                check(minute_before>=0 && minute_after>=0 &&
+                    (minute_before<=minute_after?(at>=minute_before && at<=minute_after):(at>=minute_before || at<=minute_after)),"v3: the tilt sources carry the time of the capture");
             }
         }
         if(first.review){
