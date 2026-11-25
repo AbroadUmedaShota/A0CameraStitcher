@@ -90,6 +90,7 @@ struct GridSheetDetectionSettings {
     std::uint32_t fit_max_points{45000};    // a fit step uses at most about this many points
     std::uint32_t fit_iterations{6};        // steps per gate
     double fit_settle_px{0.05};             // the last step of the last gate may move a point's line by at most this: the fit settled
+    double fit_restart_deg{0.05};           // the last stage run again from the line intersections' lattice may end at most this far (lean, degrees) from the fit's lean: the fit has one answer
     std::uint32_t fit_min_inliers{200};
     double final_gate_px{2.5};              // distance to a lattice line for a point to count
     // lines, nodes, coverage, flatness
@@ -139,7 +140,7 @@ enum class GridSheetRefusal {
     picture_not_profile_size,   // the picture is not the size of the profile's pictures (a reduced copy, a live frame)
     too_few_ridge_points,       // too few thin bright lines in the picture
     no_grid_found,              // no part of the picture shows two periodic line families (also: lines in one direction only)
-    fit_failed,                 // the lattice could not be fitted, did not settle, or its geometry is degenerate
+    fit_failed,                 // the lattice could not be fitted, did not settle (its last step still moved, or its last stage started elsewhere ends elsewhere), or its geometry is degenerate
     too_few_lines,              // fewer lines per direction than the acceptance asks
     span_too_small,             // the lattice covers too few lines per direction
     view_too_small,             // the grid fills too little of the picture
@@ -159,8 +160,9 @@ struct GridSheetEvidence {
     std::array<std::size_t, 2> lines{};              // lines with enough points, per family
     std::array<std::int32_t, 2> lattice_span{};      // lattice lines from the first to the last fitted line, per family
     std::array<double, 2> pitch_px{};                // pitch of the first lattice, per family
-    bool fit_converged{};                            // the last step of the lattice fit moved no line by more than fit_settle_px
+    bool fit_converged{};                            // the last step of the lattice fit moved no line by more than fit_settle_px; settled also needs fit_restart_lean_deg within fit_restart_deg
     double fit_last_step_px{std::numeric_limits<double>::quiet_NaN()};      // how far that step moved the lines (pixels)
+    double fit_restart_lean_deg{std::numeric_limits<double>::quiet_NaN()};  // the vector distance between the fit's lean and the lean of the last stage run again from the line intersections' lattice (degrees); only the fit's own lean is reported
     std::size_t nodes{};                             // line intersections used by the second method
     double residual_rms_px{std::numeric_limits<double>::quiet_NaN()};       // used points to their lines
     double residual_max_px{std::numeric_limits<double>::quiet_NaN()};       // the largest of those distances; the same unit as the rms (first order, lens distortion taken out)
