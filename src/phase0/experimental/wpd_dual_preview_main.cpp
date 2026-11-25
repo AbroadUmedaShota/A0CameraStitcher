@@ -478,9 +478,9 @@ int RunSettingsReadDiagnostics(const std::array<std::wstring,2>& ids){
     Log(std::string("settings_read_diagnostics_result=")+(passed?"PASS":"FAIL")+" setting_writes=0");
     return passed?0:1;
 }
-// The body of camera `alias` said it is near horizontal: a tilt against the mat measured before that is marked old (#440,
-// wpd_dual_preview_ui.hpp). Makes no number.
-void MatTiltBodyMoved(const std::string& alias);
+// The level header of a frame of camera `alias`: when the body says near horizontal, a tilt against the mat measured before that is
+// marked old (#440, wpd_dual_preview_ui.hpp). Makes no number.
+void MatTiltNoteBodyLevel(const std::string& alias,const std::optional<D810LevelSample>& level);
 struct Pixels {UINT width{},height{};std::vector<BYTE> bytes;};
 Pixels Decode(IWICImagingFactory* factory,std::span<const unsigned char> jpeg){
     ComPtr<IWICStream> stream;ComPtr<IWICBitmapDecoder> decoder;ComPtr<IWICBitmapFrameDecode> frame;ComPtr<IWICFormatConverter> converter;
@@ -785,7 +785,7 @@ struct Camera final:WpdLiveViewCommandChannel {
                     }last=now;++frames;if(frames>1 && hash!=last_hash)++changed;last_hash=hash;pixels=std::move(next);
                         level=next_level;if(level)level_history.Add(now,*level);else level_history.Clear();
                         if(level && D810LevelPoseOf(*level)!=D810LevelPose::none)++level_frames;else ++level_missing;}
-                    if(next_level && D810LevelPoseOf(*next_level)==D810LevelPose::near_horizontal)MatTiltBodyMoved(alias);
+                    MatTiltNoteBodyLevel(alias,next_level);
                     std::this_thread::sleep_for(std::chrono::milliseconds(20));
                 }
                 }

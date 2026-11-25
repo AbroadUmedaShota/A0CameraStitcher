@@ -158,7 +158,7 @@ struct D810LevelPresentation {
     std::optional<double> line_degrees;
     bool reading_shown{};
     LevelHoldKind kind{LevelHoldKind::none};
-    bool lens_down{};   // the body says the lens points down: the area shows the tilt against the mat, not these words (#440)
+    bool lens_down{};   // the body does not say near horizontal (lens down, no value, video stopped or late, no data): the area shows the tilt against the mat, not these words (#440)
 };
 // The text is renewed at most once per interval while it keeps showing the same kind of value, so the
 // last digit does not flicker from frame to frame. A text that shows no value (gathering, no value,
