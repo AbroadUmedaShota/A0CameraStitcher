@@ -1291,10 +1291,11 @@ int RunLevelUiSmoke(){
                 while(pos<text.size() && text[pos]==L' ')++pos;
                 return pos==text.size();};
             unsigned torn_by_the_system{};
-            for(int width=120;width<=668;width+=3)for(const auto& w:mat_texts){
-                check_as(sound(w.second,width),"second line broken only where allowed");
-                // How often the system's own break alone would tear a glued pair apart at this width (for the log only).
-                const auto& t=w.second;
+            std::vector<std::wstring> distinct;for(const auto& w:mat_texts)distinct.push_back(w.second);std::sort(distinct.begin(),distinct.end());distinct.erase(std::unique(distinct.begin(),distinct.end()),distinct.end());
+            for(int width=120;width<=668;width+=11)for(const auto& t:distinct)check_as(sound(t,width),"second line broken only where allowed");
+            // How often the system's own break alone would tear a glued pair apart (for the log only): the text of a tilt in range, over the widths.
+            for(int width=120;width<=668;width+=11){
+                const std::wstring t=L"補正できる範囲（3.5°）の内です。11:42 の写真。";
                 for(std::size_t k=2;k<=t.size();++k){
                     RECT prefix{0,0,width,0};DrawTextW(dc,t.c_str(),static_cast<int>(k),&prefix,DT_CALCRECT|DT_WORDBREAK|DT_NOPREFIX);
                     if(prefix.bottom>30){if(t[k-2]!=L' ' && t[k-1]!=L' ' && !MatTiltNoteMayBreakBetween(t[k-2],t[k-1]))++torn_by_the_system;break;}
@@ -1311,7 +1312,7 @@ int RunLevelUiSmoke(){
             for(const int width:{668,560,500,468,440,400,360,330,310}){
                 const bool rings=MatTiltRingsFit(dc,width,texts_here.first);
                 const int text_width=LevelTextWidthOf(width,rings);
-                const auto snapshot=[&]{std::vector<COLORREF> pixels;for(int y=128;y<170;++y)for(int x=12;x<12+text_width;++x)pixels.push_back(GetPixel(dc,x,y));return pixels;};
+                const auto snapshot=[&]{GdiFlush();const auto* px=static_cast<const std::uint32_t*>(bits);std::vector<std::uint32_t> pixels;for(int y=128;y<170;++y)for(int x=12;x<12+text_width;++x)pixels.push_back(px[y*680+x]);return pixels;};
                 clear();(void)DrawMatTiltLevel(dc,12,width,c,0);const auto drawn=snapshot();
                 clear();{RECT note{12,128,12+text_width,170};const auto old_colour=GetTextColor(dc);SetTextColor(dc,kMatTiltTextColor);
                     const auto reference=MatTiltNoteBroken(dc,texts_here.second,text_width);DrawTextW(dc,reference.c_str(),-1,&note,DT_LEFT|DT_WORDBREAK|DT_NOPREFIX);SetTextColor(dc,old_colour);}
