@@ -1309,7 +1309,23 @@ int RunLevelUiSmoke(){
             // straight, at the widths where the system's own break would have torn a number (and at the plain ones).
             put(measured(2.0,0.,2.0));
             const auto texts_here=drawn_words();
-            for(const int width:{668,560,500,468,440,400,360,330,310}){
+            // The areas where the system's own break would tear "（3.5°）" (found by trying every width), then some plain ones.
+            std::vector<int> parity_widths;
+            for(int width=220;width<=668;++width){
+                const bool rings=MatTiltRingsFit(dc,width,texts_here.first);const int text_width=LevelTextWidthOf(width,rings);
+                const auto& t=texts_here.second;
+                // The first prefix that needs a second row ends with the character the system moved down (a search: rows only grow).
+                const auto rows_over_one=[&](std::size_t k){RECT prefix{0,0,text_width,0};DrawTextW(dc,t.c_str(),static_cast<int>(k),&prefix,DT_CALCRECT|DT_WORDBREAK|DT_NOPREFIX);return prefix.bottom>30;};
+                if(!rows_over_one(t.size()))continue;
+                std::size_t low=2,high=t.size();
+                while(low<high){const auto middle=(low+high)/2;if(rows_over_one(middle))high=middle;else low=middle+1;}
+                if(t[low-2]!=L' ' && t[low-1]!=L' ' && !MatTiltNoteMayBreakBetween(t[low-2],t[low-1]))parity_widths.push_back(width);
+            }
+            Log("level_ui_mat_tearing_widths="+std::to_string(parity_widths.size()));
+            check_as(!parity_widths.empty(),"some width where the system's break tears the number");
+            if(parity_widths.size()>6){std::vector<int> some;for(std::size_t i=0;i<6;++i)some.push_back(parity_widths[i*(parity_widths.size()-1)/5]);parity_widths=some;}
+            for(const int plain:{668,468})parity_widths.push_back(plain);
+            for(const int width:parity_widths){
                 const bool rings=MatTiltRingsFit(dc,width,texts_here.first);
                 const int text_width=LevelTextWidthOf(width,rings);
                 const auto snapshot=[&]{GdiFlush();const auto* px=static_cast<const std::uint32_t*>(bits);std::vector<std::uint32_t> pixels;for(int y=128;y<170;++y)for(int x=12;x<12+text_width;++x)pixels.push_back(px[y*680+x]);return pixels;};
