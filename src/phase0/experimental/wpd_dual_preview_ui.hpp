@@ -916,6 +916,36 @@ bool MatTiltRingsFit(HDC dc,int width,const std::wstring& first){
     SIZE extent{};
     return GetTextExtentPoint32W(dc,first.c_str(),static_cast<int>(first.size()),&extent)!=FALSE && extent.cx<=LevelTextWidthOf(width,true);
 }
+// Whether the second line of the tilt text may break between two characters. The word break of the system splits "（3.5°）" before the
+// unit or the closing bracket, so a number, its unit, a time and the brackets around them are kept in one piece; a closing mark does
+// not start a line and an opening bracket does not end one. Between Japanese characters, and after a space, a break is allowed.
+bool MatTiltNoteMayBreakBetween(wchar_t before,wchar_t after){
+    const auto word_part=[](wchar_t ch){return (ch>=L'0' && ch<=L'9') || (ch>=L'A' && ch<=L'Z') || (ch>=L'a' && ch<=L'z') || ch==L'.' || ch==L':';};
+    if(after==L' ')return false;
+    if(before==L' ')return true;
+    if(before==L'（' || before==L'(' || before==L'「')return false;
+    for(const wchar_t closing:{L'°',L'）',L')',L'」',L'。',L'、',L'…',L'%'})if(after==closing)return false;
+    return !(word_part(before) && word_part(after));
+}
+// The second line broken into rows that fit `width`, at the places MatTiltNoteMayBreakBetween allows (greedy, the break written as
+// a line feed, a space at the end of a row dropped). A piece wider than the row stays whole and the system breaks it as a last resort.
+std::wstring MatTiltNoteBroken(HDC dc,const std::wstring& text,int width){
+    const auto width_of=[&](const std::wstring& part){
+        auto end=part.size();while(end>0 && part[end-1]==L' ')--end;
+        SIZE extent{};return GetTextExtentPoint32W(dc,part.c_str(),static_cast<int>(end),&extent)!=FALSE?static_cast<int>(extent.cx):0;};
+    std::wstring broken,row;
+    for(std::size_t begin=0;begin<text.size();){
+        std::size_t end=begin+1;
+        while(end<text.size() && !MatTiltNoteMayBreakBetween(text[end-1],text[end]))++end;
+        const auto piece=text.substr(begin,end-begin);
+        if(!row.empty() && width_of(row+piece)>width){
+            while(!row.empty() && row.back()==L' ')row.pop_back();
+            broken+=row;broken+=L'\n';row.clear();
+        }
+        row+=piece;begin=end;
+    }
+    return broken+row;
+}
 // Lens down: the tilt against the mat of this camera, its two lines and, when the area is wide enough, the rings. Returns whether
 // the first line was drawn.
 bool DrawMatTiltLevel(HDC dc,int left,int width,const Camera& c,int y_offset){
@@ -931,7 +961,7 @@ bool DrawMatTiltLevel(HDC dc,int left,int width,const Camera& c,int y_offset){
     const bool drawn=DrawTextW(dc,words.first.c_str(),-1,&label,DT_LEFT|DT_SINGLELINE|DT_NOPREFIX|DT_END_ELLIPSIS)>0;
     SetTextColor(dc,colour_of(text.second_grey));
     RECT note{left,128+y_offset,left+text_width,170+y_offset};
-    if(!words.second.empty())DrawTextW(dc,words.second.c_str(),-1,&note,DT_LEFT|DT_WORDBREAK|DT_NOPREFIX);
+    if(!words.second.empty()){const auto broken=MatTiltNoteBroken(dc,words.second,text_width);DrawTextW(dc,broken.c_str(),-1,&note,DT_LEFT|DT_WORDBREAK|DT_NOPREFIX);}
     SetTextColor(dc,old_colour);
     if(rings)DrawMatTiltFigure(dc,left+width-48,134+y_offset,mtd::MatTiltFigureOf(record));
     return drawn;
@@ -1237,9 +1267,57 @@ int RunLevelUiSmoke(){
                 const int text_width=LevelTextWidthOf(width,rings);
                 SIZE extent{};check_as(GetTextExtentPoint32W(dc,w.first.c_str(),static_cast<int>(w.first.size()),&extent)!=FALSE && extent.cx+kMatTiltFirstLineSpare<=text_width && extent.cy<=22,"first line has 20 pixels to spare beside the rings");
                 widest=std::max(widest,extent.cx);
-                RECT note{0,0,text_width,0};DrawTextW(dc,w.second.c_str(),-1,&note,DT_CALCRECT|DT_WORDBREAK|DT_NOPREFIX);check_as(note.bottom<=42,"second line in two rows");note_tallest=std::max(note_tallest,note.bottom);
+                const auto broken=MatTiltNoteBroken(dc,w.second,text_width);
+                RECT note{0,0,text_width,0};DrawTextW(dc,broken.c_str(),-1,&note,DT_CALCRECT|DT_WORDBREAK|DT_NOPREFIX);check_as(note.bottom<=42,"second line in two rows");note_tallest=std::max(note_tallest,note.bottom);
+                check_as(std::count(broken.begin(),broken.end(),L'\n')<=1,"second line in at most two rows of its own");
             }
             Log("level_ui_mat_width="+std::to_string(width)+" label_width="+std::to_string(widest)+" spare="+std::to_string(LevelTextWidthOf(width,true)-widest)+" note_height="+std::to_string(note_tallest)+" texts="+std::to_string(mat_texts.size()));
+        }
+        // A number, its unit and its brackets are never torn apart by the break of the second line, at any width: each break the text
+        // gets is at a place the rule allows (a row never starts with the unit or a closing mark, never ends with an opening bracket,
+        // never ends inside a number or a time), nothing but the spaces at a break is lost, and every row fits unless one piece is wider.
+        {
+            const auto rows_of=[](const std::wstring& broken){std::vector<std::wstring> rows{L""};for(const wchar_t ch:broken){if(ch==L'\n')rows.emplace_back();else rows.back()+=ch;}return rows;};
+            const auto sound=[&](const std::wstring& text,int width){
+                if(text.empty())return MatTiltNoteBroken(dc,text,width).empty();
+                const auto rows=rows_of(MatTiltNoteBroken(dc,text,width));
+                std::size_t pos=0;
+                for(std::size_t i=0;i<rows.size();++i){
+                    while(pos<text.size() && text[pos]==L' ' && i>0)++pos;
+                    if(rows[i].empty() || text.compare(pos,rows[i].size(),rows[i])!=0)return false;
+                    pos+=rows[i].size();
+                    if(i+1<rows.size() && pos<text.size() && text[pos]!=L' ' && !MatTiltNoteMayBreakBetween(text[pos-1],text[pos]))return false;
+                }
+                while(pos<text.size() && text[pos]==L' ')++pos;
+                return pos==text.size();};
+            unsigned torn_by_the_system{};
+            for(int width=120;width<=668;width+=3)for(const auto& w:mat_texts){
+                check_as(sound(w.second,width),"second line broken only where allowed");
+                // How often the system's own break alone would tear a glued pair apart at this width (for the log only).
+                const auto& t=w.second;
+                for(std::size_t k=2;k<=t.size();++k){
+                    RECT prefix{0,0,width,0};DrawTextW(dc,t.c_str(),static_cast<int>(k),&prefix,DT_CALCRECT|DT_WORDBREAK|DT_NOPREFIX);
+                    if(prefix.bottom>30){if(t[k-2]!=L' ' && t[k-1]!=L' ' && !MatTiltNoteMayBreakBetween(t[k-2],t[k-1]))++torn_by_the_system;break;}
+                }
+            }
+            Log("level_ui_mat_system_break_tears="+std::to_string(torn_by_the_system));
+            check_as(MatTiltNoteMayBreakBetween(L'5',L'°')==false && MatTiltNoteMayBreakBetween(L'°',L'）')==false && MatTiltNoteMayBreakBetween(L'（',L'3')==false &&
+                MatTiltNoteMayBreakBetween(L'3',L'.')==false && MatTiltNoteMayBreakBetween(L'1',L':')==false && MatTiltNoteMayBreakBetween(L'の',L'写')==true &&
+                MatTiltNoteMayBreakBetween(L'。',L'1')==true && MatTiltNoteMayBreakBetween(L' ',L'を')==true && MatTiltNoteMayBreakBetween(L'°',L' ')==false,"break rule");
+            // What is drawn is what the rule gives: the second line of the drawing equals the same text broken by the rule and drawn
+            // straight, at the widths where the system's own break would have torn a number (and at the plain ones).
+            put(measured(2.0,0.,2.0));
+            const auto texts_here=drawn_words();
+            for(const int width:{668,560,500,468,440,400,360,330,310}){
+                const bool rings=MatTiltRingsFit(dc,width,texts_here.first);
+                const int text_width=LevelTextWidthOf(width,rings);
+                const auto snapshot=[&]{std::vector<COLORREF> pixels;for(int y=128;y<170;++y)for(int x=12;x<12+text_width;++x)pixels.push_back(GetPixel(dc,x,y));return pixels;};
+                clear();(void)DrawMatTiltLevel(dc,12,width,c,0);const auto drawn=snapshot();
+                clear();{RECT note{12,128,12+text_width,170};const auto old_colour=GetTextColor(dc);SetTextColor(dc,kMatTiltTextColor);
+                    const auto reference=MatTiltNoteBroken(dc,texts_here.second,text_width);DrawTextW(dc,reference.c_str(),-1,&note,DT_LEFT|DT_WORDBREAK|DT_NOPREFIX);SetTextColor(dc,old_colour);}
+                const auto expected=snapshot();
+                check_as(drawn==expected,"drawn second line equals the broken text");
+            }
         }
         // Drawn at the narrower width: the rings are there.
         put(measured(2.0,0.,2.0));fill(sample(word(44.),kNone),sample(word(46.),kNone));clear();
