@@ -235,11 +235,10 @@ void ApplyCaptureToLivePlacement(const a0::m2::experimental::StillReviewResult& 
     // A capture that was given a position says which one; P (and its source and serial) stays as it is.
     const auto& given=record.registration.confirmed_position;
     const std::optional<std::uint64_t> given_serial=given?std::optional<std::uint64_t>(given->serial):std::nullopt;
-    const auto& check=record.registration.confirmed_check;
-    const std::optional<double> difference=check?check->seam_difference_px:std::nullopt;
-    const double pitch_mm=record.raster.dpi?25.4/static_cast<double>(record.raster.dpi):0.0;
-    const bool applied=live_runtime && live_runtime->ApplyCapture(level.mapping,code,record.condition_sha256,layer_two_max,given_serial,difference,pitch_mm,
-        ConfirmedEstimateBeyondRange(record));
+    // The difference, the pitch of the JPEG's pixels and the estimate's range flag come from the one function that the record's own sentence uses.
+    const auto seam=ConfirmedSeamDifferenceOf(record);
+    const bool applied=live_runtime && live_runtime->ApplyCapture(level.mapping,code,record.condition_sha256,layer_two_max,given_serial,seam.px,seam.pitch_mm,
+        seam.beyond_range);
     live_capture_held=false;pending_confirmed.reset(); // the result ends the hold of the position, whatever the answer
     // What the window did with the result. The capture's own lines (pair_review_*) are written from the report that was read back, not from here.
     const std::string source=given?std::string(a0::m2::experimental::ConfirmedPositionSourceCode(given->source)):std::string("none");
@@ -3713,6 +3712,25 @@ int RunLiveCUiSmoke(){
         ApplyCaptureToLivePlacement(shot(jpeg_mapping,m2::GeometryLevel::g1,std::string(64,'1'),true));
         check(live_runtime->Status().placement.serial==serial && LivePlacementSameMapping(live_runtime->Status().placement.mapping,kept_mapping) &&
             !live_runtime->Status().placement.capture);
+        // The shot whose estimate on the originals was measured but is beyond the condition's ranges, so that the record has no difference to give: the
+        // window hands the flag to the live view through the runtime, and the live row says the same as the record's own sentence (not "自動では測れませんでした").
+        {
+            auto beyond=shot(kept_mapping,m2::GeometryLevel::confirmed,std::string(64,'1'),false);
+            auto& record=*beyond.fixed_composite_registration;
+            m2::ConfirmedPosition given;given.mapping=kept_mapping;given.source=m2::ConfirmedPositionSource::auto_button;given.serial=serial;given.condition_sha256=std::string(64,'1');
+            record.registration.confirmed_position=given;
+            record.registration.confirmed_check=m2::ConfirmedPositionCheck{true,std::nullopt};
+            record.registration.registration.has_estimate=true;
+            record.registration.registration.state=cr::RegistrationState::out_of_envelope;
+            record.registration.registration.exceeded={cr::EnvelopeComponent::position};
+            record.raster=a0::m2::render::OutputRaster{a0::m2::render::DocumentRegionUm{0,0,0,0},127,0,0};
+            ApplyCaptureToLivePlacement(beyond);
+            const auto status_beyond=live_runtime->Status();
+            const std::string said_beyond="撮った写真から測った位置は条件の範囲の外で、継ぎ目の差は出していません";
+            check(status_beyond.placement.capture && status_beyond.placement.capture->difference_beyond_range && !status_beyond.placement.capture->difference_px &&
+                contains(status_beyond.state_text,"ライブで決めていた位置で JPEG を作りました（"+said_beyond+"）。ライブの位置は変えていません") &&
+                contains(ConfirmedPositionText(record),said_beyond) && !contains(status_beyond.state_text,"自動では測れませんでした"));
+        }
         // The shot of this condition made with P (the level confirmed), with the record's difference at the seam to the estimate on the originals. The two
         // lines that it writes carry the nine numbers in the one form, the source of the position it was given and the record's difference.
         auto made=shot(kept_mapping,m2::GeometryLevel::confirmed,std::string(64,'1'),false);
@@ -3736,8 +3754,9 @@ int RunLiveCUiSmoke(){
         check(after.placement.source==LivePlacementSource::auto_button && after.placement.serial==serial && LivePlacementSameMapping(after.placement.mapping,kept_mapping));
         // The number on the screen is the record's, written as the record's own sentence writes it.
         const auto& made_record=*made.fixed_composite_registration;
-        const auto said=SeamDifferencePhrase(2.75,made_record.raster.dpi?25.4/static_cast<double>(made_record.raster.dpi):0.0,false);
-        check(after.placement.capture && after.placement.capture->difference_px==2.75 && contains(said,"最大 2.75 px（約 0.55 mm）違います") &&
+        const auto seam=ConfirmedSeamDifferenceOf(made_record);
+        const auto said=SeamDifferencePhrase(seam.px,seam.pitch_mm,seam.beyond_range,SeamDifferenceSubject::used);
+        check(after.placement.capture && after.placement.capture->difference_px==2.75 && contains(said,"最大 2.75 px、約 0.55 mm 違います") &&
             contains(after.state_text,"ライブで決めていた位置で JPEG を作りました（"+said+"）。ライブの位置は変えていません") &&
             contains(ConfirmedPositionText(made_record),said) && !contains(after.state_text,"局所の補正"));
     }

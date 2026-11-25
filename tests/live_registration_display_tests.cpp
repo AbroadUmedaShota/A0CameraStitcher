@@ -353,7 +353,7 @@ void PlacementTexts(){
     // G4 because the cheap check refused P: the JPEG has the condition's own position, and the live C keeps P.
     view.source=LivePlacementSource::auto_button;view.capture->before_source=LivePlacementSource::auto_button;view.capture->made_with_placement=false;
     text=LivePlacementStateText(view);
-    CHECK(Contains(text,"ライブで決めていた位置では継ぎ目が重なりの外に出るか出力の端が覆われないため、JPEG は条件の位置で作りました。ライブは決めた位置のままです（撮った写真から測った位置とは、継ぎ目で最大 1.5 px 違います）") &&
+    CHECK(Contains(text,"ライブで決めていた位置では継ぎ目が重なりの外に出るか出力の端が覆われないため、JPEG は条件の位置で作りました。ライブは決めた位置のままです（ライブの位置は、撮った写真から測った位置と継ぎ目で最大 1.5 px 違います）") &&
         !Contains(text,"移しました") && one_line(text) && no_verdict(text));
     view.capture->difference_px=std::nullopt;
     text=LivePlacementStateText(view);
@@ -556,7 +556,7 @@ void HandTexts(){
     CHECK(Contains(text,"手で直した位置で JPEG を作りました（撮った写真から測った位置との差は、継ぎ目で 0 px でした）。ライブは手で直した位置のままです") && !Contains(text,"移しました") && !Contains(text,"この位置で撮影します") && one_line(text));
     view.capture->level="G4";
     text=LivePlacementStateText(view);
-    CHECK(Contains(text,"手で直した位置では継ぎ目が重なりの外に出るか出力の端が覆われないため、JPEG は条件の位置で作りました。ライブは手で直した位置のままです（撮った写真から測った位置との差は、継ぎ目で 0 px でした）") && !Contains(text,"ライブのCもその位置へ移しました") && one_line(text));
+    CHECK(Contains(text,"手で直した位置では継ぎ目が重なりの外に出るか出力の端が覆われないため、JPEG は条件の位置で作りました。ライブは手で直した位置のままです（ライブの位置と、撮った写真から測った位置との差は、継ぎ目で 0 px でした）") && !Contains(text,"ライブのCもその位置へ移しました") && one_line(text));
     view.capture.reset();
     // Without the registration.live the way back through an estimate is not named.
     view.live_enabled=false;
@@ -733,7 +733,7 @@ void StateTextFollowsMachine(){
         CHECK(again.grant && machine.ApplyCapture(condition_mapping,"G4",sha,std::nullopt,again.grant->serial,0.75));
         const auto kept=text_of(machine);
         CHECK(machine.View().source==source && machine.Serial()==serial &&
-            Contains(kept,"JPEG は条件の位置で作りました。ライブは決めた位置のままです（撮った写真から測った位置とは、継ぎ目で最大 0.75 px 違います）") && !Contains(kept,"移しました"));
+            Contains(kept,"JPEG は条件の位置で作りました。ライブは決めた位置のままです（ライブの位置は、撮った写真から測った位置と継ぎ目で最大 0.75 px 違います）") && !Contains(kept,"移しました"));
     }
     // A hand position that waits to be drawn, and an estimate that was asked for: said while they wait.
     {

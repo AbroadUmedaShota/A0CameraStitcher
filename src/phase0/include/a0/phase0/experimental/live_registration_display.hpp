@@ -188,10 +188,11 @@ inline constexpr std::string_view kLiveEstimatorUnavailableReason = "live-estima
     }
     return {};
 }
-// The record's difference at the seam between the estimate on the originals and the position the JPEG was made with, said with the one
-// phrase that the record's own sentence uses (SeamDifferencePhrase).
-[[nodiscard]] inline std::string LivePlacementSeamDifferenceText(const LivePlacementCaptureNote& note) {
-    return SeamDifferencePhrase(note.difference_px, note.difference_pitch_mm, note.difference_beyond_range);
+// The record's difference at the seam between the estimate on the originals and the position the capture was given, said with the one phrase
+// that the record's own sentence uses (SeamDifferencePhrase). `subject`: whose position the sentence is about (the JPEG's, or the live view's
+// when the JPEG has the condition's own position).
+[[nodiscard]] inline std::string LivePlacementSeamDifferenceText(const LivePlacementCaptureNote& note, SeamDifferenceSubject subject) {
+    return SeamDifferencePhrase(note.difference_px, note.difference_pitch_mm, note.difference_beyond_range, subject);
 }
 // The layer 2 that the JPEG has and the live C does not draw: its largest shift when the record gave one (output px, the JPEG's pixels).
 [[nodiscard]] inline std::string LivePlacementLayerTwoText(const LivePlacementCaptureNote& note) {
@@ -207,15 +208,15 @@ inline constexpr std::string_view kLiveEstimatorUnavailableReason = "live-estima
 // has the condition's own. Either way the live C keeps its position. The record's difference at the seam to the estimate on the originals is
 // always said (or that the estimate was not usable). A note of an older session (G1 to G3) is said as what it was.
 [[nodiscard]] inline std::string LivePlacementCaptureText(const LivePlacementCaptureNote& note) {
-    const auto difference = LivePlacementSeamDifferenceText(note);
     const auto layer_two = LivePlacementLayerTwoText(note);
     const bool condition = note.before_source == LivePlacementSource::fixed_condition;
     std::string text;
     if (note.made_with_placement || note.level == kLiveCaptureConfirmedLevel) {
-        text = std::string(condition ? "ライブで見ていた条件の位置" : "ライブで決めていた位置") + "で JPEG を作りました（" + difference + "）。ライブの位置は変えていません";
+        text = std::string(condition ? "ライブで見ていた条件の位置" : "ライブで決めていた位置") + "で JPEG を作りました（" +
+            LivePlacementSeamDifferenceText(note, SeamDifferenceSubject::used) + "）。ライブの位置は変えていません";
     } else if (note.level == "G4") {
         text = "ライブで決めていた位置では継ぎ目が重なりの外に出るか出力の端が覆われないため、JPEG は条件の位置で作りました。ライブは決めた位置のままです";
-        if (note.difference_px) text += "（" + difference + "）";
+        if (note.difference_px) text += "（" + LivePlacementSeamDifferenceText(note, SeamDifferenceSubject::given) + "）";
     } else {
         text = "撮影の JPEG は位置合わせの段 " + note.level + " で作りました。ライブの位置は変えていません";
     }
@@ -451,10 +452,10 @@ struct LiveHandRetryContext {
 [[nodiscard]] inline std::string LiveManualStateText(const LivePlacementView& view) {
     std::string text = LiveHandSumText(view.hand_entered);
     if (view.capture && view.capture->level == kLiveCaptureConfirmedLevel)
-        text += "手で直した位置で JPEG を作りました（" + LivePlacementSeamDifferenceText(*view.capture) + "）。ライブは手で直した位置のままです";
+        text += "手で直した位置で JPEG を作りました（" + LivePlacementSeamDifferenceText(*view.capture, SeamDifferenceSubject::used) + "）。ライブは手で直した位置のままです";
     else if (view.capture && view.capture->level == "G4") {
         text += "手で直した位置では継ぎ目が重なりの外に出るか出力の端が覆われないため、JPEG は条件の位置で作りました。ライブは手で直した位置のままです";
-        if (view.capture->difference_px) text += "（" + LivePlacementSeamDifferenceText(*view.capture) + "）";
+        if (view.capture->difference_px) text += "（" + LivePlacementSeamDifferenceText(*view.capture, SeamDifferenceSubject::given) + "）";
     } else
         text += "この位置で撮影します";
     if (view.live_enabled) text += "。自動で測り直すには「自動調整」を押してください（手で直した位置は置き換わります）";

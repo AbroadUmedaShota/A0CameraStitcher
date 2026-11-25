@@ -731,11 +731,24 @@ int main() {
         // The number says what it is a difference of, and gives mm when the raster's pitch is known (254 dpi: 0.1 mm for a pixel).
         record.raster = render::OutputRaster{render::DocumentRegionUm{0, 0, 0, 0}, 254, 0, 0};
         set(S::auto_button, L::confirmed, true, 2.4567, sha, {});
-        CheckText(ConfirmedPositionText(record), "ライブで決めた位置で作りました（撮った写真から測った位置とは、継ぎ目で最大 2.46 px（約 0.25 mm）違います）", "the difference in px and in mm");
+        CheckText(ConfirmedPositionText(record), "ライブで決めた位置で作りました（撮った写真から測った位置とは、継ぎ目で最大 2.46 px、約 0.25 mm 違います）", "the difference in px and in mm");
         set(S::manual, L::confirmed, true, 3.5, sha, {});
-        CheckText(ConfirmedPositionText(record), "手で直した位置で JPEG を作りました（撮った写真から測った位置とは、継ぎ目で最大 3.5 px（約 0.35 mm）違います）", "the hand position, in px and in mm");
+        CheckText(ConfirmedPositionText(record), "手で直した位置で JPEG を作りました（撮った写真から測った位置とは、継ぎ目で最大 3.5 px、約 0.35 mm 違います）", "the hand position, in px and in mm");
         set(S::auto_button, L::confirmed, true, 0.0, sha, {});
         CheckText(ConfirmedPositionText(record), "ライブで決めた位置で作りました（撮った写真から測った位置との差は、継ぎ目で 0 px でした）", "no difference is said as a number of zero, without mm");
+        // A difference that reads as zero in px (two digits) is said as zero, not as "最大 0 px" and not with mm; 0.005 px is the first one that reads 0.01.
+        for (const double small : {1e-9, 0.004, 0.0049}) {
+            set(S::auto_button, L::confirmed, true, small, sha, {});
+            CheckText(ConfirmedPositionText(record), "ライブで決めた位置で作りました（撮った写真から測った位置との差は、継ぎ目で 0 px でした）", "a difference that reads as zero in px is said as zero");
+        }
+        set(S::auto_button, L::confirmed, true, 0.006, sha, {});
+        CheckText(ConfirmedPositionText(record), "ライブで決めた位置で作りました（撮った写真から測った位置とは、継ぎ目で最大 0.01 px 違います）", "the first difference that reads above zero in px, with no mm that reads as zero");
+        // mm that reads as zero is not given (not "約 0 mm"); the first mm that reads above zero is.
+        set(S::auto_button, L::confirmed, true, 0.04, sha, {});
+        CheckText(ConfirmedPositionText(record), "ライブで決めた位置で作りました（撮った写真から測った位置とは、継ぎ目で最大 0.04 px 違います）", "mm that reads as zero is left out");
+        set(S::auto_button, L::confirmed, true, 0.06, sha, {});
+        CheckText(ConfirmedPositionText(record), "ライブで決めた位置で作りました（撮った写真から測った位置とは、継ぎ目で最大 0.06 px、約 0.01 mm 違います）", "mm that reads above zero is given");
+        set(S::auto_button, L::confirmed, true, 0.0, sha, {});
         set(S::auto_button, L::confirmed, true, std::nullopt, sha, {});
         CheckText(ConfirmedPositionText(record), "ライブで決めた位置で作りました（自動では測れませんでした）", "no estimate: not measured");
         // An estimate that was measured but is beyond the condition's ranges is not "not measured".
@@ -743,10 +756,19 @@ int main() {
         record.registration.registration.state = cr::RegistrationState::out_of_envelope;
         record.registration.registration.exceeded = {cr::EnvelopeComponent::position};
         CheckText(ConfirmedPositionText(record), "ライブで決めた位置で作りました（撮った写真から測った位置は条件の範囲の外で、継ぎ目の差は出していません）。合わせ直してください（「自動調整」を押す）", "the estimate is beyond the ranges and no difference is given");
+        {
+            // What the window hands to the live view is made from the record by the same function: no difference, the pitch of 254 dpi, beyond the ranges.
+            const auto seam = ConfirmedSeamDifferenceOf(record);
+            Check(!seam.px && seam.pitch_mm == 25.4 / 254 && seam.beyond_range, "the record's difference, pitch and range flag for the live view");
+            record.registration.confirmed_check->seam_difference_px = 1.5;
+            const auto with_number = ConfirmedSeamDifferenceOf(record);
+            Check(with_number.px == 1.5 && with_number.pitch_mm == 25.4 / 254 && with_number.beyond_range, "the record's number is the one given");
+            record.registration.confirmed_check->seam_difference_px = std::nullopt;
+        }
         record.registration = ex::CaptureRegistration{};
         record.raster = render::OutputRaster{render::DocumentRegionUm{0, 0, 0, 0}, 0, 0, 0};
         set(S::manual, L::g4, false, 1.0, sha, {"seam-outside-overlap-at-level"});
-        CheckText(ConfirmedPositionText(record), "手で直した位置では継ぎ目が重なりの外に出るため、JPEG は条件の位置で作りました。ライブは手で直した位置のままです。撮った写真から測った位置とは、継ぎ目で最大 1 px 違います",
+        CheckText(ConfirmedPositionText(record), "手で直した位置では継ぎ目が重なりの外に出るため、JPEG は条件の位置で作りました。ライブは手で直した位置のままです。ライブの位置は、撮った写真から測った位置と継ぎ目で最大 1 px 違います",
                   "the hand position was refused, the seam");
         set(S::manual, L::g4, false, std::nullopt, sha, {"output-uncovered-at-level"});
         CheckText(ConfirmedPositionText(record), "手で直した位置では出力の端が覆われないため、JPEG は条件の位置で作りました。ライブは手で直した位置のままです", "the hand position was refused, the output edge");
@@ -754,8 +776,20 @@ int main() {
         set(S::auto_start, L::g4, false, std::nullopt, sha, {"output-uncovered-at-level"});
         CheckText(ConfirmedPositionText(record), "ライブで決めた位置では出力の端が覆われないため、JPEG は条件の位置で作りました。ライブは決めた位置のままです", "the live position was refused");
         set(S::auto_button, L::g4, false, 0.5, sha, {"seam-outside-overlap-at-level"});
-        CheckText(ConfirmedPositionText(record), "ライブで決めた位置では継ぎ目が重なりの外に出るため、JPEG は条件の位置で作りました。ライブは決めた位置のままです。撮った写真から測った位置とは、継ぎ目で最大 0.5 px 違います",
+        CheckText(ConfirmedPositionText(record), "ライブで決めた位置では継ぎ目が重なりの外に出るため、JPEG は条件の位置で作りました。ライブは決めた位置のままです。ライブの位置は、撮った写真から測った位置と継ぎ目で最大 0.5 px 違います",
                   "the live position was refused, the estimate hit");
+        // The JPEG has the condition's position here, so the difference is said to be the live position's and not the JPEG's; mm and zero follow the same rules.
+        record.raster = render::OutputRaster{render::DocumentRegionUm{0, 0, 0, 0}, 254, 0, 0};
+        set(S::auto_button, L::g4, false, 2.4567, sha, {"seam-outside-overlap-at-level"});
+        CheckText(ConfirmedPositionText(record), "ライブで決めた位置では継ぎ目が重なりの外に出るため、JPEG は条件の位置で作りました。ライブは決めた位置のままです。ライブの位置は、撮った写真から測った位置と継ぎ目で最大 2.46 px、約 0.25 mm 違います",
+                  "the live position was refused, in px and in mm");
+        set(S::manual, L::g4, false, 0.0, sha, {"seam-outside-overlap-at-level"});
+        CheckText(ConfirmedPositionText(record), "手で直した位置では継ぎ目が重なりの外に出るため、JPEG は条件の位置で作りました。ライブは手で直した位置のままです。ライブの位置と、撮った写真から測った位置との差は、継ぎ目で 0 px でした",
+                  "the hand position was refused, no difference");
+        set(S::manual, L::g4, false, 0.004, sha, {"seam-outside-overlap-at-level"});
+        CheckText(ConfirmedPositionText(record), "手で直した位置では継ぎ目が重なりの外に出るため、JPEG は条件の位置で作りました。ライブは手で直した位置のままです。ライブの位置と、撮った写真から測った位置との差は、継ぎ目で 0 px でした",
+                  "the hand position was refused, a difference that reads as zero");
+        record.raster = render::OutputRaster{render::DocumentRegionUm{0, 0, 0, 0}, 0, 0, 0};
         set(S::auto_start, L::g4, false, std::nullopt, sha, {});
         CheckText(ConfirmedPositionText(record), "ライブで決めた位置では安い検査に通らないため、JPEG は条件の位置で作りました。ライブは決めた位置のままです", "refused, no reason recorded");
         set(S::auto_button, L::g3, false, std::nullopt, std::string(64, '8'), {});

@@ -636,13 +636,22 @@ void AfterCapture(){
     CHECK(rig.runtime->ApplyCapture(condition_position,"G4",kSha,std::nullopt,std::nullopt,1.25));
     (void)rig.Pass();
     status=rig.runtime->Status();
-    CHECK(Contains(status.state_text,"JPEG は条件の位置で作りました。ライブは決めた位置のままです（撮った写真から測った位置とは、継ぎ目で最大 1.25 px 違います）") &&
+    CHECK(Contains(status.state_text,"JPEG は条件の位置で作りました。ライブは決めた位置のままです（ライブの位置は、撮った写真から測った位置と継ぎ目で最大 1.25 px 違います）") &&
         !Contains(status.state_text,"移しました") && !Contains(status.state_text,"局所の補正"));
     CHECK(SameNine(rig.runtime->CurrentPlan()->live->baked,p) && SameNine(status.placement.mapping,p) && status.placement.serial==live.placement.serial && rig.jobs.size()==1);
     CHECK(Contains(rig.LogText(),"level=G4 ") && Contains(rig.LogText(),"layer_two_dropped=0 layer_two_max_px=0 seam_difference_px="+LivePlacementNumber(1.25)+" "));
     // A record with no difference: the sentence says the estimate could not be used, and the log has no number.
     CHECK(rig.runtime->ApplyCapture(p,"confirmed",kSha));
     CHECK(Contains(rig.runtime->Status().state_text,"ライブで決めていた位置で JPEG を作りました（自動では測れませんでした）"));
+    // What the runtime is given reaches the machine's note and the sentence: the estimate was beyond the condition's ranges (so that no difference is
+    // given), and the pitch of the JPEG's pixels (for the mm).
+    CHECK(rig.runtime->ApplyCapture(p,"confirmed",kSha,std::nullopt,std::nullopt,std::nullopt,0.0,true));
+    CHECK(rig.runtime->Status().placement.capture && rig.runtime->Status().placement.capture->difference_beyond_range && !rig.runtime->Status().placement.capture->difference_px);
+    CHECK(Contains(rig.runtime->Status().state_text,"ライブで決めていた位置で JPEG を作りました（撮った写真から測った位置は条件の範囲の外で、継ぎ目の差は出していません）。ライブの位置は変えていません") &&
+        !Contains(rig.runtime->Status().state_text,"自動では測れませんでした"));
+    CHECK(rig.runtime->ApplyCapture(p,"confirmed",kSha,std::nullopt,std::nullopt,2.0,0.25,false));
+    CHECK(rig.runtime->Status().placement.capture && !rig.runtime->Status().placement.capture->difference_beyond_range && rig.runtime->Status().placement.capture->difference_pitch_mm==0.25);
+    CHECK(Contains(rig.runtime->Status().state_text,"ライブで決めていた位置で JPEG を作りました（撮った写真から測った位置とは、継ぎ目で最大 2 px、約 0.5 mm 違います）。ライブの位置は変えていません"));
     // The button after a shot is a new estimate; it replaces P and what was said of the shot.
     rig.script={Estimate(Pose{0.2,0,0.4,2.0,0,0})};
     CHECK(rig.runtime->RequestEstimate(LiveEstimateAsk::button)==LiveAskResult::accepted);

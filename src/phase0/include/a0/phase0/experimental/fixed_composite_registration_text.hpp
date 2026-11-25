@@ -844,17 +844,27 @@ inline bool DxUnmeasured(const ex::registration_gate::RegistrationGateResult& ga
 }
 
 // ---- The confirmed position (#437, report v9) ----
-// The one place that says how far the position the JPEG was made with is from the position measured on the two originals, at the seam. The
-// record's sentence (ConfirmedPositionText) and the live row (LivePlacementCaptureText, LiveManualStateText) both call it, so that they cannot
-// say different things. `px`: the record's difference (pixels of the JPEG's raster); empty when no estimate on the originals could be put
-// against the position. `pitch_mm`: the pitch of the JPEG's pixels (0 when unknown: no mm is given). `estimate_beyond_range`: the estimate on
-// the originals is outside the condition's ranges, which is why no difference is given when `px` is empty.
-[[nodiscard]] inline std::string SeamDifferencePhrase(const std::optional<double>& px, double pitch_mm = 0.0, bool estimate_beyond_range = false) {
+// The one place that says how far two positions are from each other at the seam: the position measured on the two originals and the position
+// the capture was given (the live view's). The record's sentence (ConfirmedPositionText) and the live row (LivePlacementCaptureText,
+// LiveManualStateText) both call it, so that they cannot say different things. The number is always the difference between the given position
+// and the estimate; `subject` says whose position the sentence is about. `used`: the JPEG was made with the given position, so the sentence
+// says how far the JPEG's position is from the estimate. `given`: the JPEG has the condition's own position (the cheap check refused the
+// given one), so the sentence says how far the live view's position is from the estimate and not that the JPEG is.
+enum class SeamDifferenceSubject { used, given };
+// `px`: the record's difference (pixels of the JPEG's raster); empty when no estimate on the originals could be put against the position.
+// `pitch_mm`: the pitch of the JPEG's pixels (0 when unknown: no mm is given; no mm either when it reads as zero). `estimate_beyond_range`:
+// the estimate on the originals is outside the condition's ranges, which is why no difference is given when `px` is empty.
+[[nodiscard]] inline std::string SeamDifferencePhrase(const std::optional<double>& px, double pitch_mm, bool estimate_beyond_range, SeamDifferenceSubject subject) {
     using namespace registration_text_detail;
+    const bool live = subject == SeamDifferenceSubject::given;
     if (px && std::isfinite(*px) && *px >= 0) {
-        if (Fixed(*px, Decimals(Unit::px)) == "0") return "撮った写真から測った位置との差は、継ぎ目で 0 px でした";
-        std::string text = "撮った写真から測った位置とは、継ぎ目で最大 " + Q(*px, Unit::px);
-        if (std::isfinite(pitch_mm) && pitch_mm > 0) return text + "（約 " + Q(*px * pitch_mm, Unit::mm, 1) + "）違います";
+        if (Fixed(*px, Decimals(Unit::px)) == "0")
+            return live ? "ライブの位置と、撮った写真から測った位置との差は、継ぎ目で 0 px でした" : "撮った写真から測った位置との差は、継ぎ目で 0 px でした";
+        std::string text = std::string(live ? "ライブの位置は、撮った写真から測った位置と継ぎ目で最大 " : "撮った写真から測った位置とは、継ぎ目で最大 ") + Q(*px, Unit::px);
+        if (std::isfinite(pitch_mm) && pitch_mm > 0) {
+            const double mm = *px * pitch_mm;
+            if (std::isfinite(mm) && Fixed(mm, Decimals(Unit::mm) + 1) != "0") return text + "、約 " + Q(mm, Unit::mm, 1) + " 違います";
+        }
         return text + " 違います";
     }
     if (estimate_beyond_range) return "撮った写真から測った位置は条件の範囲の外で、継ぎ目の差は出していません";
@@ -867,6 +877,21 @@ inline bool DxUnmeasured(const ex::registration_gate::RegistrationGateResult& ga
     const auto& estimate = capture.registration;
     const bool trusted = estimate.has_estimate && (estimate.state == cr::RegistrationState::verified || estimate.state == cr::RegistrationState::out_of_envelope);
     return trusted && (!estimate.exceeded.empty() || capture.surface.exceeded.height || capture.surface.exceeded.tilt);
+}
+// What a record gives to the sentences about the seam difference: the difference (empty when the record has none), the pitch of the JPEG's
+// pixels (0 when the raster has no dpi) and whether the estimate was beyond the condition's ranges. The one place that makes them from a record:
+// the record's own sentence and the window (which hands them to the live view) both take them from here, so that they do not differ.
+struct ConfirmedSeamDifference {
+    std::optional<double> px;
+    double pitch_mm{0.0};
+    bool beyond_range{false};
+};
+[[nodiscard]] inline ConfirmedSeamDifference ConfirmedSeamDifferenceOf(const a0::m2::experimental::SavedFixedCompositeRegistration& record) {
+    ConfirmedSeamDifference difference;
+    if (record.registration.confirmed_check) difference.px = record.registration.confirmed_check->seam_difference_px;
+    difference.pitch_mm = record.raster.dpi ? 25.4 / static_cast<double>(record.raster.dpi) : 0.0;
+    difference.beyond_range = ConfirmedEstimateBeyondRange(record);
+    return difference;
 }
 // What a person is told about the position the window gave the capture, once the composite is made: whose position the JPEG has, and how far
 // the estimate on the originals is from it at the seam. The capture does not move the position: the JPEG is made with the position the live
@@ -887,8 +912,10 @@ inline bool DxUnmeasured(const ex::registration_gate::RegistrationGateResult& ga
             (by_hand ? "手で直した位置を捨て、ライブは新しい条件の位置に戻し、自動調整を 1 回行います" : "ライブは新しい条件の位置に戻し、自動調整を 1 回行います");
     }
     const bool condition_position = ex2::IsConditionPosition(position, record.base_pose);
-    const bool beyond = ConfirmedEstimateBeyondRange(record);
-    const std::string difference = SeamDifferencePhrase(check.seam_difference_px, record.raster.dpi ? 25.4 / record.raster.dpi : 0.0, beyond);
+    const auto seam = ConfirmedSeamDifferenceOf(record);
+    const bool beyond = seam.beyond_range;
+    const auto say = [&](SeamDifferenceSubject subject) { return SeamDifferencePhrase(seam.px, seam.pitch_mm, beyond, subject); };
+    const std::string difference = say(SeamDifferenceSubject::used);
     const std::string again = capture.gate.state == ex2::registration_gate::GateState::fail || beyond ? "。合わせ直してください（「自動調整」を押す）" : "";
     // The JPEG was made with the position the live view drew: the level confirmed, or G4 for the condition's own position.
     if (check.used) {
@@ -902,7 +929,7 @@ inline bool DxUnmeasured(const ex::registration_gate::RegistrationGateResult& ga
     if (!capture.level.reasons.empty()) {
         why = capture.level.reasons.back() == "output-uncovered-at-level" ? "出力の端が覆われないため" : "継ぎ目が重なりの外に出るため";
     }
-    const std::string measured = check.seam_difference_px ? "。" + difference : std::string{};
+    const std::string measured = check.seam_difference_px ? "。" + say(SeamDifferenceSubject::given) : std::string{};
     if (by_hand) return "手で直した位置では" + why + "、JPEG は条件の位置で作りました。ライブは手で直した位置のままです" + measured + again;
     return "ライブで決めた位置では" + why + "、JPEG は条件の位置で作りました。ライブは決めた位置のままです" + measured + again;
 }
