@@ -21,10 +21,16 @@ at the same fixed commit. No upstream capture/retry loop or settings writer
 is copied. The single-use shutter, strict attribution, partial retention and
 verified PC persistence workflow are implemented for this repository.
 The upstream copyright and MIT license follow.
-The development level display uses only the public numeric facts for signed
-big-endian roll/pitch integer words at payload offsets 52/56 in NikonD600Base.cs,
-BaseMTPCamera.ToInt16, and degree-based RotateTransform in LiveViewWnd.xaml
-at the same fixed commit. No fractional encoding or sensor validity is inferred.
+The development level display uses only the public numeric facts for the roll,
+pitch and yaw positions 52/56/60 in NikonD600Base.cs (read there as big-endian
+ToInt16 words, BaseMTPCamera.ToInt16) and degree-based RotateTransform in
+LiveViewWnd.xaml at the same fixed commit. Since #440 each value is read as four
+bytes. The 1/65536-degree step is shared with ExifTool (unsigned, still image) and
+libgphoto2 (signed INT32, property 0xD067); the byte order is the order in which
+digiCamControl reads this header; reading the value as unsigned 0 to 360 is this
+application's own decision (sources in PTP_PROTOCOL_REFERENCES.md). A whole part
+outside 0 to 359 (all ones included) is treated as unmeasured. That reading is not
+taken from digiCamControl, whose HaveLevelAngleData is set regardless of the values.
 The read-only settings comparison (#427) also references NikonBase.cs at the same fixed commit for the scalar
 type of the Picture Control item 0xD200 (UInt16) and the numbers 1 to 6 of its names, the colour space values,
 and the on/off values of the long exposure noise reduction and HDR mode (InitPictControl, InitColorSpace,

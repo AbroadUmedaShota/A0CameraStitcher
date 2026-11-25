@@ -635,20 +635,71 @@ bool DrawSeamLine(HDC dc,const PixelRect& rect,const Pixels& p,unsigned column){
     const bool drawn=MoveToEx(dc,x,rect.top,nullptr)!=FALSE && LineTo(dc,x,rect.top+rect.height)!=FALSE;
     RestoreDC(dc,saved);return drawn;
 }
-bool DrawLevel(HDC dc,int left,int width,const Camera& c,int y_offset=0){
+// An angle with one decimal, rounded half away from zero; never "-0.0".
+std::wstring LevelTenths(double degrees){
+    const long long tenths=std::llround(degrees*10.);
+    std::wstring text=tenths<0?L"-":L"";const auto magnitude=tenths<0?-tenths:tenths;
+    return text+std::to_wstring(magnitude/10)+L"."+std::to_wstring(magnitude%10);
+}
+// The level area of one camera (#440): the first line (one line), up to two lines under it, and the
+// dial's line in signed degrees (empty: no dial). Near horizontal the values are the one-second circular means of the body's
+// values. Lens down the body gives no amount of tilt and no direction is shown (neither a number nor how much the values scatter;
+// both stay in the log), so that text is the same whatever the values do. Nothing here says the camera is level, straight down or
+// aligned, and no pass colour is used. The shown text is renewed once per kLevelRefresh (LevelHoldStep), so a number does not change
+// at every frame.
+inline constexpr const wchar_t* kLevelCheckHint=L"図面に対する傾きは映像で確認を。";
+inline constexpr const wchar_t* kLevelAverageNote=L"本体の値の1秒の平均です。精度は未検証。";
+inline constexpr const wchar_t* kLevelDownwardLabel=L"レンズ下向き（この向きでは数字を出しません）";
+inline constexpr const wchar_t* kLevelDownwardNote=L"本体が傾きの量を出さない向きです。";
+inline constexpr int kLevelDialRoom=100; // the right end of the area the dial takes when it is drawn
+using LevelPresentation=D810LevelPresentation;
+// Replaced only by --level-ui-smoke: the clock Paint reads for the level text of a camera.
+std::function<Clock::time_point()> level_paint_clock;
+std::array<std::uint64_t,6> Paint(HDC dc,RECT client);
+std::wstring LevelNoteText(){return std::wstring(kLevelAverageNote)+kLevelCheckHint;}
+// The width of the text rows: the dial takes the right end of the area only when it is drawn.
+constexpr int LevelTextWidthOf(int width,bool dial){return dial?width-kLevelDialRoom:width;}
+LevelPresentation LevelPresentationOf(bool active,bool visible,bool waiting,const D810LevelReading& reading){
+    // Where there is no value to describe, the second part is only the reminder.
+    LevelPresentation p;p.label=L"水準器: ";p.note=kLevelCheckHint;
+    if(!visible){p.label+=!active?L"停止中":waiting?L"更新待ち（数値非表示）":L"データ未取得 / 利用不可";return p;}
+    if(reading.pose==D810LevelPose::none){p.label+=L"値なし（本体が角度を測れていません）";return p;}
+    if(reading.pose==D810LevelPose::downward){
+        p.label+=kLevelDownwardLabel;p.note=std::wstring(kLevelDownwardNote)+kLevelCheckHint;
+        if(reading.ready && reading.roll){p.reading_shown=true;p.kind=LevelHoldKind::downward;}
+        return p;
+    }
+    p.note=LevelNoteText();
+    if(!reading.ready || !reading.pitch || !reading.pitch->mean_degrees || reading.roll_collecting){p.label+=L"値を集めています（1秒の平均）";return p;}
+    const bool roll=reading.roll && reading.roll->mean_degrees;
+    p.label+=std::wstring(L"左右 ")+(roll?LevelTenths(D810SignedDegrees(*reading.roll->mean_degrees))+L"°":std::wstring(L"測れません"))+
+        L" / 前後 "+LevelTenths(D810SignedDegrees(*reading.pitch->mean_degrees))+L"°";
+    if(roll)p.line_degrees=D810SignedDegrees(*reading.roll->mean_degrees);
+    p.reading_shown=true;p.kind=LevelHoldKind::horizontal;return p;
+}
+// The text of the camera as its values are now, before the once-per-second hold.
+LevelPresentation LevelFreshPresentationOf(const Camera& c,Clock::time_point now){
     const bool active=!stopping && !c.done && !c.failed;
-    const auto now=Clock::now();
     const bool visible=D810LevelVisible(c.level,active,c.last,now);
-    std::wstring text=L"水準器: ";
-    if(visible)text+=L"左右 "+std::to_wstring(c.level->roll_degrees)+L"° / 前後 "+std::to_wstring(c.level->pitch_degrees)+L"°（整数参考値）";
-    else if(!active)text+=L"停止中";
-    else if(c.frames && now-c.last>=std::chrono::seconds(2))text+=L"更新待ち（数値非表示）";
-    else text+=L"データ未取得 / 利用不可";
-    RECT label{left,104+y_offset,left+width-100,126+y_offset};
-    const bool text_drawn=DrawTextW(dc,text.c_str(),-1,&label,DT_LEFT|DT_SINGLELINE|DT_NOPREFIX)>0;
-    RECT note{left,128+y_offset,left+width-100,170+y_offset};
-    DrawTextW(dc,L"精度・有効性は未検証。大きな前後傾斜・真下向きでは使用できない場合があります。",-1,&note,DT_LEFT|DT_WORDBREAK|DT_NOPREFIX);
-    if(!visible || width<300)return false;
+    return LevelPresentationOf(active,visible,c.frames && now-c.last>=std::chrono::seconds(2),
+        visible?D810LevelReadingOf(c.level_history.Records(),now):D810LevelReading{});
+}
+// The text to show at `now`: the fresh text, held for kLevelRefresh while it keeps showing the same kind of value.
+const LevelPresentation& LevelPresentationOf(Camera& c,Clock::time_point now){
+    const auto fresh=LevelFreshPresentationOf(c,now);
+    return LevelHoldStep(c.level_held,fresh.kind,fresh,now);
+}
+// True when a ready reading of the body was shown (and, near horizontal with a roll, its dial drawn). `now` is the time of
+// this paint; nothing here reads the clock.
+bool DrawLevel(HDC dc,int left,int width,Camera& c,int y_offset,Clock::time_point now){
+    const auto& p=LevelPresentationOf(c,now);
+    const bool dial=p.line_degrees.has_value() && width>=300;
+    const int text_width=LevelTextWidthOf(width,dial);
+    RECT label{left,104+y_offset,left+text_width,126+y_offset};
+    const bool text_drawn=DrawTextW(dc,p.label.c_str(),-1,&label,DT_LEFT|DT_SINGLELINE|DT_NOPREFIX|DT_END_ELLIPSIS)>0;
+    RECT note{left,128+y_offset,left+text_width,170+y_offset};
+    DrawTextW(dc,p.note.c_str(),-1,&note,DT_LEFT|DT_WORDBREAK|DT_NOPREFIX);
+    if(!dial)return p.reading_shown && text_drawn;
     // Positive roll rotates clockwise in screen coordinates, matching the
     // public driver's RotateTransform. Amber is a reference, never a pass.
     const auto saved=SaveDC(dc);if(!saved)return false;
@@ -658,7 +709,7 @@ bool DrawLevel(HDC dc,int left,int width,const Camera& c,int y_offset=0){
     bool drawn=Ellipse(dc,x-38,y-28,x+39,y+29)!=FALSE;
     drawn=(MoveToEx(dc,x-35,y,nullptr)!=FALSE) && drawn;
     drawn=(LineTo(dc,x+36,y)!=FALSE) && drawn;
-    const double radians=c.level->roll_degrees*std::numbers::pi/180.;
+    const double radians=*p.line_degrees*std::numbers::pi/180.;
     const int dx=static_cast<int>(std::lround(32*std::cos(radians))),dy=static_cast<int>(std::lround(32*std::sin(radians)));
     SetDCPenColor(dc,RGB(255,200,90));
     drawn=(MoveToEx(dc,x-dx,y-dy,nullptr)!=FALSE) && drawn;
@@ -668,6 +719,7 @@ bool DrawLevel(HDC dc,int left,int width,const Camera& c,int y_offset=0){
 #include "wpd_dual_preview_af_ui.hpp"
 // Camera-free rendering contract. Inspect only our own memory bitmap; never
 // read the desktop or attach to a camera. Real-frame presentation is separate.
+// Made-up level values only (#440): the scenes near horizontal, lens down and no value.
 int RunLevelUiSmoke(){
     HDC dc=CreateCompatibleDC(nullptr);if(!dc)return 2;
     BITMAPINFO info{};info.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);info.bmiHeader.biWidth=680;info.bmiHeader.biHeight=-180;
@@ -675,26 +727,178 @@ int RunLevelUiSmoke(){
     auto bitmap=CreateDIBSection(dc,&info,DIB_RGB_COLORS,&bits,nullptr,0);
     if(!bitmap){DeleteDC(dc);return 2;}auto old=SelectObject(dc,bitmap);
     SetBkMode(dc,TRANSPARENT);SetTextColor(dc,RGB(240,240,240));
-    Camera c;c.frames=1;c.last=Clock::now();c.level=D810LevelSample{0,-7};
+    constexpr std::uint32_t kNone=0xffffffffu;
+    const auto word=[](double degrees){return static_cast<std::uint32_t>(std::llround(degrees*65536.));};
+    const auto sample=[](std::uint32_t roll,std::uint32_t pitch){return D810LevelSample{D810LevelAngleOf(roll),D810LevelAngleOf(pitch),D810LevelAngleOf(0xffffffffu)};};
+    const auto ms=[](int count){return std::chrono::milliseconds(count);};
+    // The only clock read of this smoke: every scene below is made at, and drawn at, a time derived from it, so a
+    // busy machine cannot make a value too old.
+    const auto base=Clock::now();
+    Camera c;c.frames=1;
+    // Frames 40 ms apart ending at t, alternating between the two given samples. The 20 frames span 760 ms (a mean needs
+    // 400), so all of them stay inside the one-second window while a scene is checked. Leaves the held text as it is.
+    const auto set_history=[&](D810LevelSample first,D810LevelSample second,Clock::time_point t,int count=20){
+        c.level_history.Clear();
+        for(int i=0;i<count;++i)c.level_history.Add(t-ms(40*(count-1-i)),i%2?second:first);
+        c.level=count%2?first:second;c.last=t;
+    };
+    // A new scene: 5 s later than the last one, with nothing held from it.
+    Clock::time_point at=base;
+    const auto fill=[&](D810LevelSample first,D810LevelSample second,int count=20){
+        at+=std::chrono::seconds(5);c.level_held=LevelHeld<LevelPresentation>{};set_history(first,second,at,count);
+    };
+    fill(sample(0,word(353.)),sample(0,word(353.)));
     // Realize the Japanese fallback font before checking repeated-draw leaks.
-    DrawLevel(dc,12,656,c);GdiFlush();
+    DrawLevel(dc,12,656,c,0,at);GdiFlush();
     const auto resources=GetGuiResources(GetCurrentProcess(),GR_GDIOBJECTS);
     unsigned checks{},failures{};auto check=[&](bool ok){++checks;if(!ok){++failures;Log("level_ui_failed_check="+std::to_string(checks));}};
     const auto clear=[&]{RECT area{0,0,680,180};FillRect(dc,&area,static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));};
     const auto amber=[&]{unsigned count{};for(int y=100;y<170;++y)for(int x=580;x<680;++x)if(GetPixel(dc,x,y)==RGB(255,200,90))++count;return count;};
-    clear();check(DrawLevel(dc,12,656,c));check(GetPixel(dc,600,134)==RGB(255,200,90));check(amber()>=60);
-    clear();c.level=D810LevelSample{90,0};check(DrawLevel(dc,12,656,c));check(GetPixel(dc,620,110)==RGB(255,200,90));check(GetPixel(dc,600,134)!=RGB(255,200,90));
-    clear();c.last=Clock::now()-std::chrono::seconds(3);check(!DrawLevel(dc,12,656,c));check(amber()==0);
-    clear();c.last=Clock::now();stopping=true;check(!DrawLevel(dc,12,656,c));check(amber()==0);stopping=false;
-    clear();c.level.reset();check(!DrawLevel(dc,12,656,c));check(amber()==0);
-    c.level=D810LevelSample{0,0};
-    for(int i=0;i<100;++i){c.last=Clock::now();check(DrawLevel(dc,12,656,c));}
+    const auto green=[&]{unsigned count{};for(int y=100;y<170;++y)for(int x=0;x<680;++x){const auto p=GetPixel(dc,x,y);if(GetGValue(p)>GetRValue(p)+40 && GetGValue(p)>GetBValue(p)+40)++count;}return count;};
+    const auto draw=[&]{return DrawLevel(dc,12,656,c,0,at);};
+    const auto presentation=[&]{return LevelPresentation(LevelPresentationOf(c,at));};
+    std::vector<std::wstring> shown;
+    const auto keep=[&](const LevelPresentation& p){shown.push_back(p.label);shown.push_back(p.note);};
+    const auto no_angle=[](const LevelPresentation& p){ // no degree sign and no digit anywhere: no number was given
+        for(const auto& text:{p.label,p.note})for(const wchar_t ch:text)if(ch==L'°' || (ch>=L'0' && ch<=L'9'))return false;
+        return true;};
+    const std::wstring hint=L"図面に対する傾きは映像で確認を。";
+    const std::wstring near_note=L"本体の値の1秒の平均です。精度は未検証。"+hint;
+    const std::wstring down_label=L"水準器: レンズ下向き（この向きでは数字を出しません）";
+    const std::wstring down_note=L"本体が傾きの量を出さない向きです。"+hint;
+    const auto down_shown=[&](const LevelPresentation& p){return p.label==down_label && p.note==down_note && !p.line_degrees && no_angle(p);};
+    // Near horizontal: the one-second mean with one decimal, and the dial's line from it.
+    clear();check(draw());check(GetPixel(dc,600,134)==RGB(255,200,90));check(amber()>=60);check(green()==0);
+    {auto p=presentation();keep(p);check(p.label==L"水準器: 左右 0.0° / 前後 -7.0°" && p.note==near_note && p.line_degrees && *p.line_degrees==0. && p.reading_shown);}
+    clear();fill(sample(word(89.),0),sample(word(91.),0));check(draw());check(GetPixel(dc,620,110)==RGB(255,200,90));check(GetPixel(dc,600,134)!=RGB(255,200,90));
+    {auto p=presentation();keep(p);check(p.label==L"水準器: 左右 90.0° / 前後 0.0°" && p.line_degrees && std::fabs(*p.line_degrees-90.)<1e-6);}
+    // The mean, not the newest value: the frames swing 10 degrees either way, the line stays at the middle.
+    clear();fill(sample(word(350.),word(359.75)),sample(word(10.),word(0.25)));check(draw());check(GetPixel(dc,600,134)==RGB(255,200,90));
+    {auto p=presentation();keep(p);check(p.label==L"水準器: 左右 0.0° / 前後 0.0°" && p.line_degrees && std::fabs(*p.line_degrees)<1e-6);}
+    // Roll never measured near horizontal: no number for it and no line.
+    clear();fill(sample(kNone,word(358.5)),sample(kNone,word(358.5)));check(draw());check(amber()==0);
+    {auto p=presentation();keep(p);check(p.label==L"水準器: 左右 測れません / 前後 -1.5°" && !p.line_degrees);}
+    // Roll measured but only in the newest two frames: the same words as for too few values, not "測れません".
+    at+=std::chrono::seconds(5);c.level_held=LevelHeld<LevelPresentation>{};c.level_history.Clear();
+    for(int i=0;i<20;++i)c.level_history.Add(at-ms(40*(19-i)),i>=18?sample(word(1.),word(0.)):sample(kNone,word(0.)));
+    c.level=sample(word(1.),word(0.));c.last=at;
+    clear();check(!draw());check(amber()==0);
+    {auto p=presentation();keep(p);check(p.label==L"水準器: 値を集めています（1秒の平均）" && p.note==near_note && !p.line_degrees && !p.reading_shown && p.kind==LevelHoldKind::none);}
+    // Too few values yet: no number and no line.
+    clear();fill(sample(0,0),sample(0,0),5);check(!draw());check(amber()==0);
+    {auto p=presentation();keep(p);check(p.label==L"水準器: 値を集めています（1秒の平均）" && p.note==near_note && !p.line_degrees && !p.reading_shown);}
+    // Lens pointing down: no pitch number, no line, and no direction number or scatter word either. The text is the same
+    // whatever the values do, and the values (ready) are what stands behind it.
+    clear();fill(sample(word(44.),kNone),sample(word(46.),kNone));check(draw());check(amber()==0);check(green()==0);
+    {auto p=presentation();keep(p);check(down_shown(p) && p.reading_shown && p.kind==LevelHoldKind::downward);}
+    // Small scatter, medium scatter, across 0 and 360, values that cancel out, a mean whose scatter is over the old limit.
+    const std::vector<std::pair<double,double>> swings{{80.,120.},{350.,10.},{359.5,0.5},{10.,190.},{10.,100.}};
+    for(const auto& pair:swings){
+        clear();fill(sample(word(pair.first),kNone),sample(word(pair.second),kNone));check(draw());check(amber()==0);
+        auto p=presentation();keep(p);check(down_shown(p) && p.reading_shown && p.kind==LevelHoldKind::downward);
+    }
+    // The last of those: the values are ready and unsettled (a mean exists), yet nothing of them is on the screen.
+    {const auto reading=D810LevelReadingOf(c.level_history.Records(),at);
+     check(reading.ready && reading.roll && reading.roll->mean_degrees && LevelSteadinessOf(*reading.roll)==LevelSteadiness::unsettled);}
+    // Too few values: the same text, but no reading stands behind it.
+    clear();fill(sample(word(44.),kNone),sample(word(46.),kNone),5);check(!draw());check(amber()==0);
+    {auto p=presentation();keep(p);check(down_shown(p) && !p.reading_shown && p.kind==LevelHoldKind::none);}
+    // No value: nothing measured.
+    clear();fill(sample(kNone,kNone),sample(kNone,kNone));check(!draw());check(amber()==0);
+    {auto p=presentation();keep(p);check(p.label==L"水準器: 値なし（本体が角度を測れていません）" && p.note==hint && !p.line_degrees && !p.reading_shown);}
+    // Stale, stopped and no data keep their words and hide every value.
+    fill(sample(0,0),sample(0,0));
+    clear();c.last=at-std::chrono::seconds(3);check(!draw());check(amber()==0);
+    {auto p=presentation();keep(p);check(p.label==L"水準器: 更新待ち（数値非表示）" && p.note==hint && !p.line_degrees);}
+    set_history(sample(0,0),sample(0,0),at);
+    clear();stopping=true;check(!draw());check(amber()==0);
+    {auto p=presentation();keep(p);check(p.label==L"水準器: 停止中" && p.note==hint);}stopping=false;
+    clear();c.level.reset();check(!draw());check(amber()==0);
+    {auto p=presentation();keep(p);check(p.label==L"水準器: データ未取得 / 利用不可" && p.note==hint);}
+
+    // The text is renewed once per second. Lens down the text does not depend on the values, so what is checked here is that a
+    // change of pose, too few values, a stopped video, a stopped live and missing data each show at once.
+    fill(sample(word(44.),kNone),sample(word(46.),kNone));
+    const auto t=at;
+    check(down_shown(presentation()) && c.level_held.kind==LevelHoldKind::downward);
+    const auto at_offset=[&](int after_ms,D810LevelSample first,D810LevelSample second,int count=20){
+        at=t+ms(after_ms);set_history(first,second,at,count);return presentation();};
+    {auto p=at_offset(400,sample(word(54.),kNone),sample(word(56.),kNone));keep(p);check(down_shown(p));
+     p=at_offset(1000,sample(word(80.),kNone),sample(word(120.),kNone));keep(p);check(down_shown(p));
+     // The pose changed: shown at once, without waiting out the second.
+     p=at_offset(2100,sample(0,word(353.)),sample(0,word(353.)));keep(p);check(p.label==L"水準器: 左右 0.0° / 前後 -7.0°" && p.line_degrees);
+     p=at_offset(2200,sample(word(44.),kNone),sample(word(46.),kNone));keep(p);check(down_shown(p) && p.reading_shown && !p.line_degrees);
+     // Too few values again: at once.
+     p=at_offset(2300,sample(word(44.),kNone),sample(word(46.),kNone),5);keep(p);check(down_shown(p) && !p.reading_shown);
+     // The video stopped, the live was stopped, the data went: at once, inside the second of a shown value.
+     p=at_offset(2400,sample(word(44.),kNone),sample(word(46.),kNone));keep(p);check(p.reading_shown);
+     c.last=at-std::chrono::seconds(3);p=presentation();keep(p);check(p.label==L"水準器: 更新待ち（数値非表示）" && p.note==hint);
+     set_history(sample(word(44.),kNone),sample(word(46.),kNone),at);p=presentation();keep(p);check(p.reading_shown);
+     stopping=true;p=presentation();keep(p);check(p.label==L"水準器: 停止中" && p.note==hint);stopping=false;
+     p=presentation();keep(p);check(p.reading_shown);
+     c.level.reset();p=presentation();keep(p);check(p.label==L"水準器: データ未取得 / 利用不可" && p.note==hint);}
+    // Near horizontal: the numbers and the line are held the same way.
+    fill(sample(0,word(353.)),sample(0,word(353.)));
+    {const auto h=presentation();const auto th=at;
+     check(h.label==L"水準器: 左右 0.0° / 前後 -7.0°");
+     const auto moved=[&](int after_ms,double roll,double pitch){at=th+ms(after_ms);set_history(sample(word(roll),word(pitch)),sample(word(roll),word(pitch)),at);return presentation();};
+     auto p=moved(500,10.,354.);keep(p);check(p.label==h.label && p.line_degrees && *p.line_degrees==0.);
+     p=moved(999,10.,354.);keep(p);check(p.label==h.label);
+     p=moved(1000,10.,354.);keep(p);check(p.label==L"水準器: 左右 10.0° / 前後 -6.0°" && p.line_degrees && std::fabs(*p.line_degrees-10.)<1e-6);}
+    // No text says level, straight down, matching or passed, and none names a direction, a scatter or a value that is unchecked.
+    for(const auto& text:shown)for(const wchar_t* word_not_said:{L"真下",L"水平です",L"合っています",L"合格",L"OK",L"ばらつき",L"未確認",L"定まっ",L"揺れ"})check(text.find(word_not_said)==std::wstring::npos);
+    // Rounding.
+    check(LevelTenths(1.25)==L"1.3" && LevelTenths(-1.25)==L"-1.3" && LevelTenths(-0.04)==L"0.0" && LevelTenths(0.)==L"0.0" && LevelTenths(-179.94)==L"-179.9");
+    for(int i=0;i<100;++i){fill(sample(0,0),sample(0,0));check(draw());}
     GdiFlush();check(GetGuiResources(GetCurrentProcess(),GR_GDIOBJECTS)==resources);
-    // Default-size layout uses the same actual GDI font as Paint.
-    const std::wstring longest=L"水準器: 左右 -180° / 前後 -180°（整数参考値）";
-    SIZE extent{};check(GetTextExtentPoint32W(dc,longest.c_str(),static_cast<int>(longest.size()),&extent)!=FALSE && extent.cx<=556 && extent.cy<=22);
-    RECT note{0,0,556,0};DrawTextW(dc,L"精度・有効性は未検証。大きな前後傾斜・真下向きでは使用できない場合があります。",-1,&note,DT_CALCRECT|DT_WORDBREAK|DT_NOPREFIX);check(note.bottom<=42);
-    Log("level_ui_label_width="+std::to_string(extent.cx)+" height="+std::to_string(extent.cy)+" note_height="+std::to_string(note.bottom));
+    // Layout at two window widths (default 1400 and 1000, less the frame) with the same actual GDI font as Paint: every first line
+    // fits its row, every second part fits two rows, and the dial takes the right end only when it is drawn.
+    const auto summary_of=[&](double mean,double spread){CircularSummary s;s.count=20;s.mean_degrees=mean;s.spread_degrees=spread;s.resultant=1.;s.newest=base;return s;};
+    const auto reading_of=[&](D810LevelPose pose,bool ready,std::optional<CircularSummary> roll,std::optional<CircularSummary> pitch,bool collecting=false){
+        D810LevelReading r;r.pose=pose;r.ready=ready;r.roll=roll;r.pitch=pitch;r.roll_collecting=collecting;return r;};
+    using Pose=D810LevelPose;
+    const std::vector<LevelPresentation> scenes{
+        LevelPresentationOf(true,true,false,reading_of(Pose::near_horizontal,true,summary_of(180.1,1.),summary_of(180.1,1.))),
+        LevelPresentationOf(true,true,false,reading_of(Pose::near_horizontal,true,std::nullopt,summary_of(180.1,1.))),
+        LevelPresentationOf(true,true,false,reading_of(Pose::near_horizontal,true,std::nullopt,summary_of(180.1,1.),true)),
+        LevelPresentationOf(true,true,false,reading_of(Pose::near_horizontal,false,std::nullopt,std::nullopt)),
+        LevelPresentationOf(true,true,false,reading_of(Pose::downward,false,std::nullopt,std::nullopt)),
+        LevelPresentationOf(true,true,false,reading_of(Pose::downward,true,summary_of(358.6,5.),std::nullopt)),
+        LevelPresentationOf(true,true,false,reading_of(Pose::downward,true,CircularSummary{20,std::nullopt,0.,std::numeric_limits<double>::infinity(),base},std::nullopt)),
+        LevelPresentationOf(true,true,false,reading_of(Pose::none,false,std::nullopt,std::nullopt)),
+        LevelPresentationOf(false,false,false,D810LevelReading{}),LevelPresentationOf(true,false,true,D810LevelReading{}),LevelPresentationOf(true,false,false,D810LevelReading{})};
+    check(scenes[0].line_degrees && !scenes[1].line_degrees && !scenes[2].line_degrees && scenes[2].label==L"水準器: 値を集めています（1秒の平均）");
+    for(int i=4;i<=6;++i)check(down_shown(scenes[i]));
+    for(int i=7;i<=10;++i)check(scenes[i].note==hint && !scenes[i].reading_shown);
+    for(const int width:{668,468}){
+        LONG widest=0,tallest=0,note_tallest=0;
+        for(const auto& scene:scenes){
+            const int text_width=LevelTextWidthOf(width,scene.line_degrees.has_value() && width>=300);
+            SIZE extent{};check(GetTextExtentPoint32W(dc,scene.label.c_str(),static_cast<int>(scene.label.size()),&extent)!=FALSE && extent.cx<=text_width && extent.cy<=22);
+            widest=std::max(widest,extent.cx);tallest=std::max(tallest,extent.cy);
+            RECT note{0,0,text_width,0};DrawTextW(dc,scene.note.c_str(),-1,&note,DT_CALCRECT|DT_WORDBREAK|DT_NOPREFIX);check(note.bottom<=42);note_tallest=std::max(note_tallest,note.bottom);
+        }
+        Log("level_ui_width="+std::to_string(width)+" label_width="+std::to_string(widest)+" height="+std::to_string(tallest)+" note_height="+std::to_string(note_tallest));
+    }
+    // Paint reads the clock for a camera's level text after it has taken that camera's lock. A frame that the other camera's worker
+    // delivers while this one's pane is being drawn is then never newer than the time the text is made for. The clock below moves
+    // 100 ms at each read; the second camera's last frame is 50 ms after the first read.
+    {
+        const auto paint_base=at+std::chrono::seconds(10);
+        for(int i=0;i<2;++i){
+            cameras[i]=std::make_unique<Camera>();auto& cam=*cameras[i];
+            const auto last=paint_base+(i==0?-ms(50):ms(50));
+            for(int k=0;k<20;++k)cam.level_history.Add(last-ms(40*(19-k)),sample(0,word(353.)));
+            cam.level=sample(0,word(353.));cam.last=last;cam.frames=1;
+        }
+        int reads=0;
+        level_paint_clock=[&]{return paint_base+ms(100)*reads++;};
+        const auto drawn=Paint(dc,RECT{0,0,1400,960});GdiFlush();
+        level_paint_clock=nullptr;
+        for(int i=0;i<2;++i)check(cameras[i]->level_held.value.label==L"水準器: 左右 0.0° / 前後 -7.0°" && cameras[i]->level_held.kind==LevelHoldKind::horizontal);
+        check(drawn[4]==1 && drawn[5]==1 && reads==2);
+        for(int i=0;i<2;++i)cameras[i].reset();
+    }
     SelectObject(dc,old);DeleteObject(bitmap);DeleteDC(dc);
     Log("level_ui_checks="+std::to_string(checks)+" failures="+std::to_string(failures)+" camera_operations=0");return failures?1:0;
 }
@@ -907,11 +1111,14 @@ std::array<std::uint64_t,6> Paint(HDC dc,RECT client){
     const bool panel_over_live=false;
 #endif
     for(int i=0;i<2;++i){auto& c=*cameras[i];std::lock_guard lock(c.mutex);
+        // The clock is read after this camera's lock: the worker sets c.last under the same lock, so a frame that arrives while the
+        // other pane is drawn can never be newer than this time. The level text of this camera is renewed against it.
+        const auto paint_time=level_paint_clock?level_paint_clock():Clock::now();
         const int pane=client.right/2,left=i*pane+12,top_shift=PreviewTopShift(client.right),top=174+top_shift;
         std::wstring title=i==0?L"CAM-A（左）":L"CAM-B（右）";title+=L"   frames: "+std::to_wstring(c.frames);
         if(c.failed)title+=L"   FAILED";else if(stopping)title+=L"   STOPPED / STOPPING";else if(c.frames)title+=L"   LIVE";else title+=L"   STARTING";
         TextOutW(dc,left,16,title.c_str(),static_cast<int>(title.size()));TextOutW(dc,left,82+top_shift,c.focus_status.c_str(),static_cast<int>(c.focus_status.size()));
-        if(!panel_over_live && DrawLevel(dc,left,pane-24,c,top_shift))drawn[4+i]=c.frames;
+        if(!panel_over_live && DrawLevel(dc,left,pane-24,c,top_shift,paint_time))drawn[4+i]=c.frames;
         if(!panel_over_live && !c.pixels.bytes.empty() && Clock::now()-c.last<std::chrono::seconds(2) && !stopping &&
             DrawPixels(dc,c.pixels,left,top,pane-24,client.bottom/2-top-8))drawn[i]=c.frames;
         if(!panel_over_live && drawn[i]==c.frames && !c.pixels.bytes.empty())DrawAfOverlay(dc,c,client,i); // #426: the body's AF frame over the picture
@@ -1996,7 +2203,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd,UINT message,WPARAM w,LPARAM l){
         if(Clock::now()>=next_report){
             for(const auto& camera:cameras){auto& c=*camera;std::lock_guard lock(c.mutex);
                 std::string state=c.alias+" live_frames="+std::to_string(c.frames)+" painted="+std::to_string(c.painted)+" level_frames="+std::to_string(c.level_frames)+" level_painted="+std::to_string(c.level_painted);
-                if(D810LevelVisible(c.level,!stopping && !c.done && !c.failed,c.last,Clock::now()))state+=" roll_degrees="+std::to_string(c.level->roll_degrees)+" pitch_degrees="+std::to_string(c.level->pitch_degrees)+" level_reference_only=1";
+                if(D810LevelVisible(c.level,!stopping && !c.done && !c.failed,c.last,Clock::now()))state+=D810LevelLogFields(*c.level)+D810LevelReadingLogFields(D810LevelReadingOf(c.level_history.Records(),Clock::now()))+" level_reference_only=1";
                 Log(state);}
             {std::lock_guard lock(merged.mutex);std::ostringstream line;line.imbue(std::locale::classic());
                 line<<"C merged_frames="<<merged.frames<<" painted="<<merged.painted;

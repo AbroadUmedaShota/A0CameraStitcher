@@ -3,6 +3,12 @@
 #include <stdexcept>
 #include <optional>
 #include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <iomanip>
+#include <locale>
+#include <sstream>
+#include <string>
 #include "a0/phase0/experimental/wpd_live_view_codec.hpp"
 #include <PortableDevice.h>
 #include <WpdMtpExtensions.h>
@@ -44,25 +50,76 @@ inline std::span<const unsigned char> D810PreviewJpeg(std::span<const unsigned c
         throw std::runtime_error("invalid D810 preview JPEG envelope");
     return payload.subspan(384);
 }
-// Public digiCamControl NikonD600Base + BaseMTPCamera.ToInt16, fixed
-// commit in NOTICE. Only the signed integer words are established by that
-// implementation; do not guess fractional bytes or a sensor-validity flag.
-struct D810LevelSample {int roll_degrees{},pitch_degrees{};};
+// The body's level angles in the 384-byte prefix (#440). Positions 52, 56 and 60 are the roll,
+// pitch and yaw values of the public digiCamControl NikonD600Base (fixed commit in NOTICE), which
+// reads only their first two bytes. Each is read here as four bytes. The 1/65536-degree step is
+// shared with ExifTool (unsigned, still image) and libgphoto2 (signed INT32, property 0xD067); the
+// byte order is the order in which digiCamControl reads this prefix; reading the value as unsigned
+// 0 to 360 is this application's own decision (PTP_PROTOCOL_REFERENCES.md). No public source
+// describes this prefix's form directly.
+// Only a whole part of 0 to 359 is an angle. All ones, and anything else, means the body did not
+// measure that angle; it is never shown or logged as an angle (the raw words may be logged in
+// hexadecimal).
+struct D810LevelAngle {
+    bool measured{};
+    double degrees{};       // 0 <= degrees < 360 when measured, else 0
+    std::uint32_t word{};   // the four bytes as received, for the log
+};
+inline D810LevelAngle D810LevelAngleOf(std::uint32_t word){
+    if(word==0xffffffffu || (word>>16)>359u)return {false,0.,word};
+    return {true,static_cast<double>(word)/65536.,word};
+}
+// The yaw value is read and its measured mark kept, but it is not interpreted: its meaning while
+// the camera is near horizontal is not established, and it was unmeasured with the lens down.
+struct D810LevelSample {D810LevelAngle roll,pitch,yaw;};
+// Empty only when the payload is not a D810 preview (short, or without the JPEG at 384).
 inline std::optional<D810LevelSample> D810PreviewLevel(std::span<const unsigned char> payload){
     try{D810PreviewJpeg(payload);}catch(const std::runtime_error&){return {};}
-    const auto signed_word=[&](size_t offset){
-        const int word=(static_cast<int>(payload[offset])<<8)|payload[offset+1];
-        return word>=32768?word-65536:word;
+    const auto word=[&](size_t offset){
+        return (static_cast<std::uint32_t>(payload[offset])<<24)|(static_cast<std::uint32_t>(payload[offset+1])<<16)|
+            (static_cast<std::uint32_t>(payload[offset+2])<<8)|payload[offset+3];
     };
-    D810LevelSample sample{signed_word(52),signed_word(56)};
-    // Public driver uses degrees in RotateTransform. Real D810s also send
-    // 358/359 near horizontal. Accept one full turn, then show its equivalent
-    // signed angle. This is not a sensor-validity or optical quality test.
-    if(sample.roll_degrees < -360 || sample.roll_degrees > 360 ||
-        sample.pitch_degrees < -360 || sample.pitch_degrees > 360)return {};
-    const auto signed_angle=[](int degrees){return degrees>180?degrees-360:degrees < -180?degrees+360:degrees;};
-    sample.roll_degrees=signed_angle(sample.roll_degrees);sample.pitch_degrees=signed_angle(sample.pitch_degrees);
-    return sample;
+    return D810LevelSample{D810LevelAngleOf(word(52)),D810LevelAngleOf(word(56)),D810LevelAngleOf(word(60))};
+}
+// The equivalent angle in (-180, 180].
+inline double D810SignedDegrees(double degrees){
+    const double turned=std::fmod(degrees,360.);
+    const double positive=turned<0?turned+360.:turned;
+    return positive>180.?positive-360.:positive;
+}
+// The whole-degree form the earlier log wrote as roll_degrees= and pitch_degrees= (the whole
+// part, folded to -180..180). Kept for the log only; the screen uses the fraction.
+inline int D810LegacyWholeDegrees(const D810LevelAngle& angle){
+    const int whole=static_cast<int>(angle.word>>16);
+    return whole>180?whole-360:whole;
+}
+// What the body can measure in this pose. A measured pitch means the camera is near horizontal.
+// An unmeasured pitch with a measured roll means the lens points down: the roll position is then
+// taken to send a direction of tilt, not an amount (not checked). Nothing measured means no value.
+enum class D810LevelPose {none,near_horizontal,downward};
+inline D810LevelPose D810LevelPoseOf(const D810LevelSample& sample){
+    if(sample.pitch.measured)return D810LevelPose::near_horizontal;
+    if(sample.roll.measured)return D810LevelPose::downward;
+    return D810LevelPose::none;
+}
+inline const char* D810LevelPoseName(D810LevelPose pose){
+    return pose==D810LevelPose::near_horizontal?"near_horizontal":pose==D810LevelPose::downward?"downward":"none";
+}
+// The level fields of one sample for the periodic log. roll_degrees= and pitch_degrees= keep the
+// earlier whole-degree form; an unmeasured angle is written "none", never a number.
+inline std::string D810LevelLogFields(const D810LevelSample& sample){
+    std::ostringstream s;s.imbue(std::locale::classic());
+    const auto whole=[&](const char* name,const D810LevelAngle& a){s<<' '<<name<<'=';if(a.measured)s<<D810LegacyWholeDegrees(a);else s<<"none";};
+    const auto fine=[&](const char* name,const D810LevelAngle& a){
+        s<<' '<<name<<'=';if(a.measured)s<<std::fixed<<std::setprecision(3)<<a.degrees;else s<<"none";
+        s<<' '<<name<<"_measured="<<(a.measured?1:0);
+    };
+    whole("roll_degrees",sample.roll);whole("pitch_degrees",sample.pitch);
+    fine("roll",sample.roll);fine("pitch",sample.pitch);
+    s<<" yaw_measured="<<(sample.yaw.measured?1:0)<<" level_raw_words="<<std::hex<<std::setfill('0')
+     <<std::setw(8)<<sample.roll.word<<','<<std::setw(8)<<sample.pitch.word<<','<<std::setw(8)<<sample.yaw.word<<std::dec
+     <<" level_pose="<<D810LevelPoseName(D810LevelPoseOf(sample));
+    return s.str();
 }
 inline bool D810LevelVisible(const std::optional<D810LevelSample>& sample,bool active,
     std::chrono::steady_clock::time_point received,std::chrono::steady_clock::time_point now){
