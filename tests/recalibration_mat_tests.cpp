@@ -840,6 +840,15 @@ mat::RightEdgeInputs RightEdgeScene(double psi_deg, double shift_mm, double end_
 void TestRightEdgeOnCandidate() {
     // The same shift of camera 1 gives the same value however the mat is put on the drawing (either side of 45 degrees, either side of a quarter turn).
     for (const double psi : {0.0, -37.0, -44.0, -46.0, -53.0, 30.0, 100.0}) {
+        // Where the right edge falls against the cells of the grid does not change the rows that are taken: the same shift, the right edge moved by 3 mm
+        // at a time across a cell.
+        for (const double right : {1103.0, 1106.0, 1109.0}) {
+            auto scene = RightEdgeScene(psi, 2.0, 0.0);
+            scene.right_mm = right;
+            const auto moved = mat::RightEdgeOnCandidate(scene);
+            Check(moved.measured && moved.findings.empty() && moved.rows >= 4, "a right edge at another place against the cells is measured (" + std::to_string(psi) + ", " + std::to_string(right) + ")");
+            CheckNear(moved.value_mm, 2.0, 1e-6, "the value at another place of the right edge (" + std::to_string(psi) + ", " + std::to_string(right) + ")");
+        }
         const std::string at = " (the mat turned by " + std::to_string(psi) + ")";
         const auto r = mat::RightEdgeOnCandidate(RightEdgeScene(psi, 2.0, 0.0));
         Check(r.measured && r.findings.empty(), "a shift of 2.0 mm is measured and inside the line" + at);

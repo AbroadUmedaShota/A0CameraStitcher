@@ -758,8 +758,9 @@ RightEdgeResult RightEdgeOnCandidate(const RightEdgeInputs& in) {
         Fail(out.findings, Refusal::right_edge_too_few_nodes);
         return out;
     }
-    // One node for each row of camera 1 that the right edge crosses: the furthest right inside the range, whose next node on the fitted grid is
-    // beyond the edge.
+    // One node for each row of camera 1 that the right edge crosses: the furthest right inside the range, whose next node, as camera 1 draws the row
+    // (this node and one step of the fitted grid along the row), is beyond the edge. Camera 1's own drawing decides it, so that a mismatch of a few mm at
+    // the right edge does not change which rows are taken.
     std::map<int, const GridNode*> furthest;
     for (const auto& n : placed[1]) {
         if (!(n.x_mm <= in.right_mm) || !(n.y_mm >= in.top_mm) || !(n.y_mm <= in.bottom_mm)) continue;
@@ -768,7 +769,7 @@ RightEdgeResult RightEdgeOnCandidate(const RightEdgeInputs& in) {
     }
     std::vector<GridNode> edge;
     for (const auto& [j, node] : furthest) {
-        const double next_x = (fit->alpha * Complex(node->i + 1, node->j) + fit->beta).real();
+        const double next_x = node->x_mm + fit->alpha.real();   // the step along a row: one index in the fitted grid
         if (next_x > in.right_mm) edge.push_back(*node);
     }
     return MeasureRightEdge(placed[0], edge);
