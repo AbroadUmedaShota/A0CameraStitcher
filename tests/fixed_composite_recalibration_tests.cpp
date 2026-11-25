@@ -2797,6 +2797,56 @@ void MatRefusals(){
     }
 }
 
+// Where camera A has not moved, the raster of the two cameras is the raster of the path of camera B alone for the same move of B: two readings of one rule.
+// The moves go up and to the left and turn B, over what the rows need and over what B's move allows, so that a change in how either reads the check's range
+// (the columns that the seam and the lift of the paper can reach) shows as two rasters that differ.
+void MatRasterAgreesWithPoseRaster(){
+    for(const bool turned:{false,true}){
+        const std::string name=turned?"mat range: the same raster as the path of one camera, half turn":"mat range: the same raster as the path of one camera, normal";
+        const render::OutputRaster raster=ps::Raster(560000,300000,740000,470000,254);
+        const MatRig rig(name,turned,RigText(turned),raster);
+        const auto& camera_b=rig.parent.parameters.camera_b;
+        const cr::PoseModel model(camera_b);
+        std::vector<cr::PoseParameters> poses;
+        for(const double move:{-6.0,-8.0,-10.0,-12.0,-16.0,-24.0})
+            for(const double turn:{0.0,0.5,1.0,2.0,3.0,4.0,6.0}){
+                auto pose=PoseForVertical(camera_b,move,turned);
+                pose.rz_deg=turn;
+                poses.push_back(pose);
+            }
+        {
+            auto pose=PoseForShift(camera_b,-30.0,turned);
+            pose.ty_mm=PoseForVertical(camera_b,-12.0,turned).ty_mm;
+            poses.push_back(pose);
+        }
+        const auto why=[](const std::exception& e){
+            const auto* refused=dynamic_cast<const rc::RecalibrationRefused*>(&e);
+            return refused?std::string(rc::RefusalCode(refused->GetReason()))+"/"+refused->GetSubReason():std::string("invalid");
+        };
+        unsigned same=0,both_refused=0,different=0;
+        for(const auto& pose:poses){
+            std::optional<render::OutputRaster> by_pose,by_cameras;
+            std::string refused_by_pose,refused_by_cameras;
+            try{by_pose=rc::ProposeRaster(rig.active.condition,rig.parent,pose,rc::RasterPlacement::follow_camera_b,rc::SeamPlacement::band_center);}
+            catch(const std::invalid_argument& e){refused_by_pose=why(e);}
+            auto b_after=camera_b;
+            b_after.document_to_image=model.CameraHomography(pose);
+            try{by_cameras=rc::ProposeRasterForCameras(rig.active.condition,rig.parent,rig.parent.parameters.camera_a,b_after,rc::RasterPlacement::follow_camera_b,rc::SeamPlacement::band_center);}
+            catch(const std::invalid_argument& e){refused_by_cameras=why(e);}
+            if(by_pose && by_cameras && SameRaster(*by_pose,*by_cameras))++same;
+            else if(!by_pose && !by_cameras && refused_by_pose==refused_by_cameras)++both_refused;
+            else{
+                ++different;
+                std::cerr<<name<<": ty "<<pose.ty_mm<<" tx "<<pose.tx_mm<<" rz "<<pose.rz_deg<<": by the pose "<<(by_pose?std::to_string(by_pose->height_pixels)+"x"+std::to_string(by_pose->width_pixels):refused_by_pose)
+                    <<", by the cameras "<<(by_cameras?std::to_string(by_cameras->height_pixels)+"x"+std::to_string(by_cameras->width_pixels):refused_by_cameras)<<'\n';
+            }
+        }
+        std::cerr<<name<<": "<<same<<" the same, "<<both_refused<<" refused alike, "<<different<<" different\n";
+        Check(different==0,(name+": no move gives another raster").c_str());
+        Check(same>=15,(name+": most of the moves give a raster").c_str());
+    }
+}
+
 void MatPath(){
     MatNothingMoved();
     MatBothMoved();
@@ -2804,6 +2854,7 @@ void MatPath(){
     MatCameraBMoved();
     MatCameraBUp();
     MatRowsOfBoth();
+    MatRasterAgreesWithPoseRaster();
     MatRefusals();
 }
 }
