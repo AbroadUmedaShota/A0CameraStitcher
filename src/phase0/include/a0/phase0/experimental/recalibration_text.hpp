@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <limits>
 #include <optional>
 #include <string>
@@ -126,6 +127,80 @@ struct RecalibrationGateFacts {
 inline constexpr const char* kGateLineNotMetCode="gate-line-not-met";
 [[nodiscard]] inline bool HasLineNotMet(const std::vector<RecalibrationFinding>& findings){
     return std::any_of(findings.begin(),findings.end(),[](const RecalibrationFinding& f){return f.code==kGateLineNotMetCode;});
+}
+
+// What kind of unchecked calibration a result is. The one function that decides it; the first line, the confirmation's words and the
+// confirmation record all read it.
+//   none          the verdict is not `usable_unverified`
+//   line_not_met  the seam is over the gate's line while both estimates held, and that is the only finding (a person decides on the number)
+//   unchecked     anything else a person may decide on: the check could not be made for want of marks
+enum class RecalibrationUnverifiedKind {none,line_not_met,unchecked};
+[[nodiscard]] inline RecalibrationUnverifiedKind RecalibrationUnverifiedKindOf(RecalibrationVerdict verdict,const std::vector<RecalibrationFinding>& findings){
+    if(verdict!=RecalibrationVerdict::usable_unverified)return RecalibrationUnverifiedKind::none;
+    const bool only_line_not_met=!findings.empty() && std::all_of(findings.begin(),findings.end(),[](const RecalibrationFinding& f){return f.code==kGateLineNotMetCode;});
+    return only_line_not_met?RecalibrationUnverifiedKind::line_not_met:RecalibrationUnverifiedKind::unchecked;
+}
+[[nodiscard]] inline std::string_view RecalibrationUnverifiedKindCode(RecalibrationUnverifiedKind kind){
+    return kind==RecalibrationUnverifiedKind::line_not_met?"line-not-met":kind==RecalibrationUnverifiedKind::unchecked?"unchecked":"none";
+}
+
+// What a confirmation record says about the calibration that was confirmed (the record is written by ConfirmRecalibration). A record
+// without a kind (an earlier one) or with a kind that is not known here, and a record of the kind `line-not-met` without its numbers, is
+// read as `unchecked` (it says less). Only the first 4096 bytes are read; a record that is not ours is not a record.
+struct RecalibrationConfirmationRecord {
+    std::string revision_sha256;
+    bool unverified{};
+    RecalibrationUnverifiedKind kind{RecalibrationUnverifiedKind::none};
+    std::optional<double> seam_maximum_px,seam_limit_px,pitch_mm;   // only for `line_not_met`
+};
+namespace recalibration_text_detail {
+// The raw value after `"key":` of a flat object that this code wrote: a string without its quotes, or the token up to the next comma or brace.
+[[nodiscard]] inline std::optional<std::string> RecordValue(std::string_view text,std::string_view key){
+    const std::string needle="\""+std::string(key)+"\":";
+    const auto at=text.find(needle);
+    if(at==std::string_view::npos)return std::nullopt;
+    auto i=at+needle.size();
+    if(i>=text.size())return std::nullopt;
+    if(text[i]=='"'){
+        std::string out;
+        for(++i;i<text.size();++i){
+            if(text[i]=='\\' && i+1<text.size()){out.push_back(text[++i]);continue;}
+            if(text[i]=='"')return out;
+            out.push_back(text[i]);
+        }
+        return std::nullopt;
+    }
+    const auto end=text.find_first_of(",}",i);
+    if(end==std::string_view::npos)return std::nullopt;
+    return std::string(text.substr(i,end-i));
+}
+[[nodiscard]] inline std::optional<double> RecordNumber(std::string_view text,std::string_view key){
+    const auto raw=RecordValue(text,key);
+    if(!raw || raw->empty())return std::nullopt;
+    char* end=nullptr;
+    const double v=std::strtod(raw->c_str(),&end);
+    if(end!=raw->c_str()+raw->size() || !std::isfinite(v))return std::nullopt;
+    return v;
+}
+}
+[[nodiscard]] inline std::optional<RecalibrationConfirmationRecord> ParseRecalibrationConfirmation(std::string_view text){
+    namespace d=recalibration_text_detail;
+    if(text.empty() || text.size()>4096)return std::nullopt;
+    const auto schema=d::RecordValue(text,"schema"),revision=d::RecordValue(text,"revisionSha256"),unverified=d::RecordValue(text,"unverified");
+    if(!schema || *schema!="a0.pair-recalibration-confirmation.v1" || !revision || !unverified || (*unverified!="true" && *unverified!="false"))return std::nullopt;
+    RecalibrationConfirmationRecord out;
+    out.revision_sha256=*revision;
+    out.unverified=*unverified=="true";
+    if(!out.unverified)return out;
+    out.kind=RecalibrationUnverifiedKind::unchecked;
+    const auto kind=d::RecordValue(text,"unverifiedKind");
+    const auto maximum=d::RecordNumber(text,"seamMaximumPx"),limit=d::RecordNumber(text,"seamLimitPx");
+    if(kind && *kind==RecalibrationUnverifiedKindCode(RecalibrationUnverifiedKind::line_not_met) && maximum && limit){
+        out.kind=RecalibrationUnverifiedKind::line_not_met;
+        out.seam_maximum_px=maximum;out.seam_limit_px=limit;
+        out.pitch_mm=d::RecordNumber(text,"pitchMm");
+    }
+    return out;
 }
 
 namespace recalibration_text_detail {
@@ -426,7 +501,7 @@ inline std::string GateLine(const RecalibrationGateFacts& g){
 [[nodiscard]] inline std::vector<std::string> RecalibrationScreenLines(RecalibrationVerdict verdict,const std::vector<RecalibrationFinding>& findings,
     const RecalibrationResultFacts& facts){
     // A calibration that is offered only because the seam's line is not reached says so in its first line (the number is in the reason line).
-    const bool line_not_met=verdict==RecalibrationVerdict::usable_unverified && HasLineNotMet(findings);
+    const bool line_not_met=RecalibrationUnverifiedKindOf(verdict,findings)==RecalibrationUnverifiedKind::line_not_met;
     std::vector<std::string> lines{line_not_met?
         "継ぎ目のずれが、細かいずれの線"+recalibration_text_detail::LineInBrackets(&facts.gate)+"に届いていない校正です。数と見本を見て、使うかどうかを決めてください":
         RecalibrationVerdictLine(verdict)};
@@ -436,9 +511,13 @@ inline std::string GateLine(const RecalibrationGateFacts& g){
 }
 
 // ---- After the person decides ----
-[[nodiscard]] inline std::string RecalibrationConfirmedText(std::uint32_t sequence,bool unverified,bool line_not_met=false){
-    const char* head=line_not_met?"細かいずれの線に届いていない校正として更新しました":unverified?"未確認の校正として更新しました":"校正を更新しました";
+[[nodiscard]] inline std::string RecalibrationConfirmedText(std::uint32_t sequence,RecalibrationUnverifiedKind kind){
+    const char* head=kind==RecalibrationUnverifiedKind::line_not_met?"細かいずれの線に届いていない校正として更新しました":
+        kind==RecalibrationUnverifiedKind::unchecked?"未確認の校正として更新しました":"校正を更新しました";
     return std::string(head)+"（改訂 "+std::to_string(sequence)+"）。ライブを開始し直すと、新しい校正を読みます";
+}
+[[nodiscard]] inline std::string RecalibrationConfirmedText(std::uint32_t sequence,bool unverified,bool line_not_met=false){
+    return RecalibrationConfirmedText(sequence,line_not_met?RecalibrationUnverifiedKind::line_not_met:unverified?RecalibrationUnverifiedKind::unchecked:RecalibrationUnverifiedKind::none);
 }
 // `reason` is the code of what stopped the confirmation (ASCII).
 [[nodiscard]] inline std::string RecalibrationNotConfirmedText(std::string_view reason){

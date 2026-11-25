@@ -491,16 +491,66 @@ void LineNotMet() {
     // Only a calibration that is offered says it: the same finding under another verdict keeps that verdict's line.
     CHECK(RecalibrationScreenLines(RecalibrationVerdict::unusable, {finding}, facts).front() == "この校正は使えません");
     CHECK(RecalibrationScreenLines(RecalibrationVerdict::usable, {}, facts).front() == "この校正は使えます");
-    // Beside another finding of the unchecked kind the first line is still this one, and each reason keeps its own line.
+    // Beside another finding of the unchecked kind the calibration is an unchecked one (the two kinds do not stand together), and each reason keeps its own line.
     const RecalibrationFinding other{FindingClass::unverified, "reestimate-not-verified", "too-few-points"};
     const auto both = RecalibrationScreenLines(RecalibrationVerdict::usable_unverified, {other, finding}, facts);
-    CHECK(Has(both.front(), "届いていない校正") && HasLine(both, "新しい校正での確かめが、確かな値になりませんでした") && HasLine(both, "見本の継ぎ目で測れた最大は 0.25 mm"));
+    CHECK(Has(both.front(), "未確認の校正") && !Has(both.front(), "届いていない") && HasLine(both, "新しい校正での確かめが、確かな値になりませんでした") && HasLine(both, "見本の継ぎ目で測れた最大は 0.25 mm"));
     // The lines of findings carry the numbers only when they are given them.
     CHECK(Has(RecalibrationFindingLines({finding}, &g).front(), "0.25 mm") && !Has(RecalibrationFindingLines({finding}).front(), "mm"));
     // After the decision: what was confirmed is said in the same words, without "unchecked" and without a pass.
     const auto confirmed = RecalibrationConfirmedText(4, true, true);
     CHECK(Has(confirmed, "細かいずれの線に届いていない校正として更新しました（改訂 4）") && !Has(confirmed, "未確認") && !Has(confirmed, "合格") && !Has(confirmed, "保証"));
     CHECK(RecalibrationConfirmedText(4, true) == RecalibrationConfirmedText(4, true, false) && Has(RecalibrationConfirmedText(4, true), "未確認の校正として更新しました"));
+    // The kind of an unchecked calibration: one function decides it.
+    {
+        using K = RecalibrationUnverifiedKind;
+        const RecalibrationFinding unchecked_finding{FindingClass::unverified, "gate-nothing-measured", {}};
+        CHECK(RecalibrationUnverifiedKindOf(RecalibrationVerdict::usable_unverified, {finding}) == K::line_not_met);
+        CHECK(RecalibrationUnverifiedKindOf(RecalibrationVerdict::usable_unverified, {unchecked_finding}) == K::unchecked);
+        CHECK(RecalibrationUnverifiedKindOf(RecalibrationVerdict::usable_unverified, {other}) == K::unchecked);
+        CHECK(RecalibrationUnverifiedKindOf(RecalibrationVerdict::usable_unverified, {finding, other}) == K::unchecked);
+        CHECK(RecalibrationUnverifiedKindOf(RecalibrationVerdict::usable_unverified, {}) == K::unchecked);
+        CHECK(RecalibrationUnverifiedKindOf(RecalibrationVerdict::usable, {}) == K::none);
+        CHECK(RecalibrationUnverifiedKindOf(RecalibrationVerdict::unusable, {finding}) == K::none);
+        CHECK(RecalibrationUnverifiedKindCode(K::line_not_met) == "line-not-met" && RecalibrationUnverifiedKindCode(K::unchecked) == "unchecked" && RecalibrationUnverifiedKindCode(K::none) == "none");
+        // The first line, the words after the decision and the kind agree: the words of one kind are never the other's.
+        const auto first_of = [&](K kind) {
+            const std::vector<RecalibrationFinding> f = kind == K::line_not_met ? std::vector<RecalibrationFinding>{finding} : std::vector<RecalibrationFinding>{unchecked_finding};
+            return RecalibrationScreenLines(RecalibrationVerdict::usable_unverified, f, facts).front();
+        };
+        CHECK(Has(first_of(K::line_not_met), "届いていない") && !Has(first_of(K::line_not_met), "未確認") && !Has(first_of(K::line_not_met), "確かめられ"));
+        CHECK(Has(first_of(K::unchecked), "未確認") && !Has(first_of(K::unchecked), "届いていない"));
+        CHECK(Has(RecalibrationConfirmedText(5, K::line_not_met), "届いていない") && !Has(RecalibrationConfirmedText(5, K::line_not_met), "未確認"));
+        CHECK(Has(RecalibrationConfirmedText(5, K::unchecked), "未確認") && !Has(RecalibrationConfirmedText(5, K::unchecked), "届いていない"));
+        CHECK(Has(RecalibrationConfirmedText(5, K::none), "校正を更新しました") && RecalibrationConfirmedText(5, K::none) == RecalibrationConfirmedText(5, false));
+    }
+    // The record of a confirmation, read back: the kind and the numbers; a record without a kind, with an unknown kind, or without its numbers says less.
+    {
+        using K = RecalibrationUnverifiedKind;
+        const std::string sha(64, 'a');
+        const auto record = [&](const std::string& tail) {
+            return "{\"schema\":\"a0.pair-recalibration-confirmation.v1\",\"pairId\":\"pair-1\",\"sequence\":2,\"revisionSha256\":\"" + sha + "\",\"verdict\":\"usable-unverified\"," + tail + "}\n";
+        };
+        const auto numbers = ",\"seamMaximumPx\":2.5,\"seamLimitPx\":1.1,\"pitchMm\":0.1";
+        const auto a = ParseRecalibrationConfirmation(record(std::string("\"unverified\":true,\"unverifiedKind\":\"line-not-met\"") + numbers + ",\"acknowledged\":true"));
+        CHECK(a && a->unverified && a->kind == K::line_not_met && a->revision_sha256 == sha && a->seam_maximum_px && *a->seam_maximum_px == 2.5 && *a->seam_limit_px == 1.1 && a->pitch_mm && *a->pitch_mm == 0.1);
+        const auto b = ParseRecalibrationConfirmation(record("\"unverified\":true,\"unverifiedKind\":\"unchecked\",\"acknowledged\":true"));
+        CHECK(b && b->unverified && b->kind == K::unchecked && !b->seam_maximum_px);
+        const auto older = ParseRecalibrationConfirmation(record("\"unverified\":true,\"acknowledged\":true"));   // a record without a kind
+        CHECK(older && older->unverified && older->kind == K::unchecked);
+        const auto unknown = ParseRecalibrationConfirmation(record(std::string("\"unverified\":true,\"unverifiedKind\":\"something-new\"") + numbers));
+        CHECK(unknown && unknown->kind == K::unchecked);
+        const auto no_numbers = ParseRecalibrationConfirmation(record("\"unverified\":true,\"unverifiedKind\":\"line-not-met\",\"seamMaximumPx\":2.5"));
+        CHECK(no_numbers && no_numbers->kind == K::unchecked);
+        const auto bad_number = ParseRecalibrationConfirmation(record("\"unverified\":true,\"unverifiedKind\":\"line-not-met\",\"seamMaximumPx\":nan,\"seamLimitPx\":1.1"));
+        CHECK(bad_number && bad_number->kind == K::unchecked);
+        const auto plain = ParseRecalibrationConfirmation(record("\"unverified\":false,\"unverifiedKind\":\"line-not-met\"" + std::string(numbers)));
+        CHECK(plain && !plain->unverified && plain->kind == K::none);   // the flag decides: the kind is read only for an unchecked calibration
+        CHECK(!ParseRecalibrationConfirmation("") && !ParseRecalibrationConfirmation("{}") && !ParseRecalibrationConfirmation("not json"));
+        CHECK(!ParseRecalibrationConfirmation(std::string("{\"schema\":\"other\",\"revisionSha256\":\"x\",\"unverified\":true}")));
+        CHECK(!ParseRecalibrationConfirmation(std::string(5000, ' ')));
+        CHECK(!ParseRecalibrationConfirmation(record("\"unverified\":maybe")));
+    }
 }
 
 void Verdicts() {

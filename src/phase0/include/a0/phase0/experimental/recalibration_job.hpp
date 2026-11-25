@@ -178,6 +178,10 @@ struct RecalibrationSampleFacts {
     std::string gate_skipped_reason;
     // CandidateCheckVerified of the proposal that the sample was made from. False (the safe side) unless the caller says so.
     bool candidate_check_verified{};
+    // The reasons of the seam gate's own findings (RegistrationGateResult::findings, the `reason` of each), and whether the maximum that the
+    // sentence names is a measured one (the seam gate had a result and its maximum is not a prediction). The safe side: none, and false.
+    std::vector<std::string> gate_reasons;
+    bool gate_maximum_measured{};
 };
 
 // One finding of the gate (the codes of registration_gate.hpp's GateFinding): how it counts, and the code that carries its sentence.
@@ -198,6 +202,29 @@ struct RecalibrationSampleFacts {
     return {FindingClass::rejected,"gate-unknown",std::string(symbol)};
 }
 
+// The seam gate's reason codes that registration_gate.cpp knows (those it decides again or reports as its own). Any other code is a reason that
+// this part does not understand.
+[[nodiscard]] inline bool KnownSeamGateReason(std::string_view reason){
+    for(const char* known:{"seam-misalignment","predicted-misalignment","global-placement-mismatch","unmeasurable-content","no-measurable-block",
+            "unpredicted-empty-block","global-placement-unverified","transition-outside-band"})
+        if(reason==known)return true;
+    return false;
+}
+// An excess that was measured, and nothing but measured: the seam gate's reasons name a measured misalignment, none of them is a
+// prediction, a placement that the surroundings contradict, a transition outside the band or a reason that is not known, and the gate's
+// own findings are empty. A cause alone (displacement also covers those) does not say it.
+[[nodiscard]] inline bool MeasuredExcessOnly(const RecalibrationSampleFacts& facts){
+    namespace gate=a0::m2::experimental::registration_gate;
+    const bool cause=facts.gate_cause==gate::GateCause::lift || facts.gate_cause==gate::GateCause::pose || facts.gate_cause==gate::GateCause::displacement;
+    if(!cause || !facts.gate_findings.empty() || !facts.gate_maximum_measured)return false;
+    bool misalignment=false;
+    for(const auto& reason:facts.gate_reasons){
+        if(reason=="predicted-misalignment" || reason=="global-placement-mismatch" || reason=="transition-outside-band" || !KnownSeamGateReason(reason))return false;
+        if(reason=="seam-misalignment")misalignment=true;
+    }
+    return misalignment;
+}
+
 // The gate and the estimate of the sample. The gate says `fail` for two different things: an excess that it measured (cause lift, pose,
 // displacement: checked and wrong, rejected) and a seam that it could not measure (cause unmeasurable). The second, and `undetermined`,
 // are told apart by the codes of the gate's findings (ClassifyGateFinding), not by the state: a paper with few marks ends in "too little
@@ -206,8 +233,9 @@ struct RecalibrationSampleFacts {
 // gate that did not run (`not_run`) is never confirmed, whatever the cause (the time ran short, or the stage failed): that is a check that
 // did not work, not too little to measure; the cause is carried in the finding's reason, and only the sentence differs. The estimate is
 // told apart by all of its reasons.
-// An excess that was measured (cause lift, pose or displacement) is `gate-line-not-met` instead of `gate-fail` only when the policy allows
-// it and both estimates are `verified` (the check of the computation and the sample's own); one that is not, or any other cause, is `gate-fail`.
+// An excess that was measured (MeasuredExcessOnly: a seam-misalignment reason and nothing of the kinds that are not a measured excess, no
+// finding of the gate itself, a measured maximum) is `gate-line-not-met` instead of `gate-fail` only when the policy allows it and both
+// estimates are `verified` (the check of the computation and the sample's own); one that is not, or any other cause, is `gate-fail`.
 [[nodiscard]] inline std::vector<RecalibrationFinding> ClassifySample(const RecalibrationSampleFacts& facts,
     const a0::m2::experimental::content_registration::RegistrationLimits& limits,
     SuspectContentPolicy policy=kRecalibrationSuspectContentPolicy,
@@ -230,7 +258,7 @@ struct RecalibrationSampleFacts {
     if(facts.gate==gate::GateState::pass){}
     else if(facts.gate==gate::GateState::not_run)add(FindingClass::rejected,"gate-not-run",facts.gate_skipped_reason);
     else if(facts.gate==gate::GateState::fail && !unmeasurable){
-        const bool measured_excess=facts.gate_cause==gate::GateCause::lift || facts.gate_cause==gate::GateCause::pose || facts.gate_cause==gate::GateCause::displacement;
+        const bool measured_excess=MeasuredExcessOnly(facts);
         const bool trusted=facts.candidate_check_verified && facts.estimate==cr::RegistrationState::verified;
         if(measured_excess && trusted && line_policy==LineNotMetPolicy::allow_with_warning)add(FindingClass::unverified,kGateLineNotMetCode);
         else add(FindingClass::rejected,"gate-fail");
@@ -742,6 +770,8 @@ inline bool IsCanonicalOriginal(const fs::path& file,const wchar_t* alias){
             sample.estimate_reasons=capture.registration.reasons;
             sample.estimate_evidence=cr::EvidenceCountsOf(capture.registration.diagnostics);
             for(const auto& gate_finding:capture.gate.gate_findings)sample.gate_findings.push_back(gate_finding.reason);
+            for(const auto& seam_finding:capture.gate.findings)sample.gate_reasons.push_back(seam_finding.reason);
+            sample.gate_maximum_measured=capture.gate.seam_gate && capture.gate.seam_gate->maximum_px && !capture.gate.seam_gate->maximum_is_prediction;
             for(const auto& skipped:capture.time_budget.skipped)
                 if(skipped.stage==m2e::ReviewStage::gate)sample.gate_skipped_reason=skipped.reason;
             auto& gate_facts=out.facts.gate;
@@ -841,7 +871,8 @@ struct RecalibrationConfirmResult {
     }catch(const std::exception&){return stopped("readback-failed");}
 
     result.written=true;result.sequence=candidate.condition.revision.sequence;result.revision_sha256=candidate.sha256;
-    result.message=RecalibrationConfirmedText(result.sequence,result.unverified,HasLineNotMet(outcome.findings));
+    const auto kind=RecalibrationUnverifiedKindOf(outcome.verdict,outcome.findings);
+    result.message=RecalibrationConfirmedText(result.sequence,kind);
     result.log_lines.push_back("recalibration_confirmed=1 sequence="+std::to_string(result.sequence)+" unverified="+(result.unverified?"1":"0")+
         " acknowledged="+(options.acknowledge_unverified?"1":"0")+" revision_sha256="+result.revision_sha256);
     // The mark of an unchecked calibration is kept beside the report, in the staging folder (the condition's format has no place for it).
@@ -851,7 +882,14 @@ struct RecalibrationConfirmResult {
             s<<"{\"schema\":\"a0.pair-recalibration-confirmation.v1\",\"pairId\":"<<Esc(outcome.pair_id)<<",\"referenceCamera\":"<<Esc(rc::kReferenceCamera)<<",\"targetCamera\":"<<Esc(rc::kTargetCamera)
              <<",\"sequence\":"<<result.sequence
              <<",\"revisionSha256\":"<<Esc(result.revision_sha256)<<",\"parentSha256\":"<<Esc(*parent)<<",\"verdict\":"<<Esc(RecalibrationVerdictCode(outcome.verdict))
-             <<",\"unverified\":"<<Bool(result.unverified)<<",\"acknowledged\":"<<Bool(options.acknowledge_unverified)<<"}\n";
+             <<",\"unverified\":"<<Bool(result.unverified)<<",\"unverifiedKind\":"<<Esc(RecalibrationUnverifiedKindCode(kind));
+            // What the person looked at when deciding on a seam that does not reach its line: the numbers, as they were shown.
+            const auto& gate_facts=outcome.facts.gate;
+            if(kind==RecalibrationUnverifiedKind::line_not_met && gate_facts.maximum_px && std::isfinite(*gate_facts.maximum_px) && std::isfinite(gate_facts.limit_px)){
+                s<<",\"seamMaximumPx\":"<<Num(*gate_facts.maximum_px)<<",\"seamLimitPx\":"<<Num(gate_facts.limit_px);
+                if(std::isfinite(gate_facts.pitch_mm))s<<",\"pitchMm\":"<<Num(gate_facts.pitch_mm);
+            }
+            s<<",\"acknowledged\":"<<Bool(options.acknowledge_unverified)<<"}\n";
             WriteNew(outcome.staging_folder/"confirmation.json",s.str());
         }catch(const std::exception&){result.log_lines.push_back("recalibration_confirmation_record_written=0");}
     }

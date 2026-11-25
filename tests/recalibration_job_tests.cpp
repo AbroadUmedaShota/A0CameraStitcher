@@ -593,7 +593,11 @@ void Decisions() {
         {
             const auto nothing = [](auto&) {};
             const auto over = [&](gate::GateCause cause, auto more) {
-                return one([&](auto& t) { t.candidate_check_verified = true; t.gate = gate::GateState::fail; t.gate_cause = cause; more(t); });
+                return one([&](auto& t) {
+                    t.candidate_check_verified = true; t.gate = gate::GateState::fail; t.gate_cause = cause;
+                    t.gate_reasons = {"seam-misalignment"}; t.gate_maximum_measured = true;   // a measured misalignment and nothing else
+                    more(t);
+                });
             };
             const auto measured_causes = {gate::GateCause::lift, gate::GateCause::pose, gate::GateCause::displacement};
             for (const auto cause : measured_causes) {
@@ -602,10 +606,46 @@ void Decisions() {
                 CHECK(DecideVerdict(f, UnverifiedPolicy::confirm_with_warning, true) == RecalibrationVerdict::usable_unverified);
                 CHECK(DecideVerdict(f, UnverifiedPolicy::refuse_to_confirm, true) == RecalibrationVerdict::unusable);
                 CHECK(DecideVerdict(f, UnverifiedPolicy::confirm_with_warning, false) == RecalibrationVerdict::unusable);
-                f = over(cause, [](auto& t) { t.gate_findings = {"nothing-measured", "unconfirmed-content"}; });   // the gate's own findings are not read for an excess
+                // The gate's own findings are read for an excess too: any of them leaves a rejection, whatever the policy about suspect content.
+                for (const char* own : {"nothing-measured", "unconfirmed-content", "one-sided-content", "transition-outside-band", "content-unmeasured", "gate-undetermined", "something-new"})
+                    for (const auto policy : {SuspectContentPolicy::allow_with_warning, SuspectContentPolicy::reject}) {
+                        f = one([&](auto& t) {
+                            t.candidate_check_verified = true; t.gate = gate::GateState::fail; t.gate_cause = cause; t.gate_reasons = {"seam-misalignment"}; t.gate_maximum_measured = true;
+                            t.gate_findings = {own};
+                        }, policy);
+                        CHECK(Is(f, FindingClass::rejected, "gate-fail"));
+                        CHECK(DecideVerdict(f, UnverifiedPolicy::confirm_with_warning, true) == RecalibrationVerdict::unusable);
+                    }
+                // What the seam gate's reasons say: a measured misalignment alone is a measured excess. A prediction, a placement that the
+                // surroundings contradict, a transition outside the band, a reason that is not known, or no misalignment among them: not.
+                for (const auto& reasons : std::vector<std::vector<std::string>>{
+                         {"global-placement-mismatch"}, {"predicted-misalignment"}, {"something-new"}, {},
+                         {"seam-misalignment", "transition-outside-band"}, {"seam-misalignment", "predicted-misalignment"},
+                         {"seam-misalignment", "global-placement-mismatch"}, {"seam-misalignment", "something-new"}, {"unmeasurable-content"}}) {
+                    f = over(cause, [&](auto& t) { t.gate_reasons = reasons; });
+                    CHECK(Is(f, FindingClass::rejected, "gate-fail"));
+                }
+                // The other reasons that the gate knows do not make an excess less measured.
+                f = over(cause, [](auto& t) { t.gate_reasons = {"seam-misalignment", "unmeasurable-content", "no-measurable-block", "unpredicted-empty-block", "global-placement-unverified"}; });
+                CHECK(Is(f, FindingClass::unverified, "gate-line-not-met"));
+                // A maximum that is not a measured one (a prediction, or no result of the seam gate to say so): the number in the sentence would be wrong.
+                f = over(cause, [](auto& t) { t.gate_maximum_measured = false; });
+                CHECK(Is(f, FindingClass::rejected, "gate-fail"));
+                // The default facts say nothing of the reasons: the safe side.
+                f = one([&](auto& t) { t.candidate_check_verified = true; t.gate = gate::GateState::fail; t.gate_cause = cause; });
+                CHECK(Is(f, FindingClass::rejected, "gate-fail"));
+                // Both estimates verified is the only way in: a sample estimate that is undetermined for want of marks stays a rejection of the excess, and
+                // the same sample with a verified estimate is the line-not-met.
+                f = over(cause, [&](auto& t) { few_anchors(t); });
+                CHECK(f.size() == 2 && f[0].code == "sample-estimate-undetermined" && f[1].code == "gate-fail");
+                f = over(cause, [&](auto& t) { few_anchors(t); t.estimate = cr::RegistrationState::verified; });
+                CHECK(Is(f, FindingClass::unverified, "gate-line-not-met"));
+                f = over(cause, [](auto& t) { t.candidate_check_verified = false; });
+                CHECK(Is(f, FindingClass::rejected, "gate-fail"));
+                f = over(cause, nothing);
                 CHECK(Is(f, FindingClass::unverified, "gate-line-not-met"));
                 // The policy that gives back the answer of before.
-                auto t = s; t.candidate_check_verified = true; t.gate = gate::GateState::fail; t.gate_cause = cause;
+                auto t = s; t.candidate_check_verified = true; t.gate = gate::GateState::fail; t.gate_cause = cause; t.gate_reasons = {"seam-misalignment"}; t.gate_maximum_measured = true;
                 f = ClassifySample(t, kLimits, kRecalibrationSuspectContentPolicy, LineNotMetPolicy::reject);
                 CHECK(Is(f, FindingClass::rejected, "gate-fail"));
                 f = ClassifySample(t, kLimits, kRecalibrationSuspectContentPolicy, LineNotMetPolicy::allow_with_warning);
@@ -1329,6 +1369,10 @@ void WholeJob(const Pair& pair) {
         const auto mark = Tree(ReadAll(request.staging_folder / "confirmation.json"));
         CHECK(At(mark, "schema").string == "a0.pair-recalibration-confirmation.v1" && At(mark, "unverified").boolean && At(mark, "acknowledged").boolean &&
             At(mark, "verdict").string == "usable-unverified" && At(mark, "revisionSha256").string == r.revision_sha256 && PlainRecord(ReadAll(request.staging_folder / "confirmation.json")));
+        {
+            const auto record = ParseRecalibrationConfirmation(ReadAll(request.staging_folder / "confirmation.json"));
+            CHECK(At(mark, "unverifiedKind").string == "unchecked" && record && record->unverified && record->kind == RecalibrationUnverifiedKind::unchecked && !record->seam_maximum_px);
+        }
         // It names the two cameras, and it stays far below what the reader of the mark takes (4 KiB).
         CameraFields(ReadAll(request.staging_folder / "confirmation.json"), mark);
         CHECK(ReadAll(request.staging_folder / "confirmation.json").size() < 1024);
@@ -1476,6 +1520,14 @@ void LineNotMetConfirmation(const Pair& pair) {
     const auto done = ConfirmRecalibration(o, settings, kHash, {true});
     CHECK(done.written && done.unverified && Active(settings)->file_sha256 == done.revision_sha256);
     CHECK(Has(done.message, "細かいずれの線に届いていない校正として更新しました") && !Has(done.message, "未確認") && !Has(done.message, "合格"));
+    // The record says the kind and the numbers that the person looked at, and reads back the same.
+    {
+        const auto text = ReadAll(o.staging_folder / "confirmation.json");
+        const auto record = ParseRecalibrationConfirmation(text);
+        CHECK(record && record->unverified && record->kind == RecalibrationUnverifiedKind::line_not_met && record->revision_sha256 == done.revision_sha256);
+        CHECK(record && record->seam_maximum_px && *record->seam_maximum_px == 2.5 && record->seam_limit_px && *record->seam_limit_px == 1.1 && record->pitch_mm && *record->pitch_mm == 0.1);
+        CHECK(Has(text, "\"unverifiedKind\":\"line-not-met\"") && Has(text, "\"unverified\":true") && text.size() < 1024 && PlainRecord(text));
+    }
     // A stop line beside it: not usable, not confirmed.
     auto stopped = o;
     stopped.findings.push_back(RecalibrationFinding{FindingClass::rejected, "tilt-exceeded", {}});
