@@ -836,7 +836,9 @@ bool MayDestroyWindow(){return closing && preview_joined && !capture_future.vali
 // Called with the capture's other steps: starts the waiting job once no measurement runs and both Live views run again (or will
 // not: they failed or were stopped). Never while the window closes, and never while a capture waits or runs.
 void AdvanceMatTilt(){
-    if(mat_tilt_future.valid() && !MatTiltBusy())mat_tilt_future.get();
+    // What the measuring thread could not catch itself (a log line or a settle after `measure` that throws) is logged here, never
+    // thrown into the timer.
+    if(mat_tilt_future.valid() && !MatTiltBusy()){try{mat_tilt_future.get();}catch(...){Log("mat_tilt_thread_failed=1");}}
     if(!MatTiltMayStart())return;
     auto job=std::move(*mat_tilt_waiting);mat_tilt_waiting.reset();
     {std::lock_guard lock(mat_tilt_mutex);
@@ -941,16 +943,24 @@ bool MatTiltRingsFit(HDC dc,int width,const std::wstring& first){
 }
 // Whether the second line of the tilt text may break between two characters. The word break of the system splits "（3.5°）" before the
 // unit or the closing bracket, so a number, its unit, a time and the brackets around them are kept in one piece; a closing mark does
-// not start a line and an opening bracket does not end one. Between Japanese characters, and after a space, a break is allowed.
+// not start a line and an opening bracket does not end one, nor do a small kana, the long vowel mark or a middle dot start one.
+// Between other Japanese characters, and after a space, a break is allowed.
 bool MatTiltNoteMayBreakBetween(wchar_t before,wchar_t after){
     const auto word_part=[](wchar_t ch){return (ch>=L'0' && ch<=L'9') || (ch>=L'A' && ch<=L'Z') || (ch>=L'a' && ch<=L'z') || ch==L'.' || ch==L':';};
     if(after==L' ')return false;
     if(before==L' ')return true;
     if(before==L'（' || before==L'(' || before==L'「')return false;
-    for(const wchar_t closing:{L'°',L'）',L')',L'」',L'。',L'、',L'…',L'%'})if(after==closing)return false;
+    for(const wchar_t closing:{L'°',L'）',L')',L'」',L'。',L'、',L'…',L'%',L'・',L'ー',L'ッ',L'ャ',L'ュ',L'ョ',L'ァ',L'ィ',L'ゥ',L'ェ',L'ォ',
+        L'っ',L'ゃ',L'ゅ',L'ょ',L'ぁ',L'ぃ',L'ぅ',L'ぇ',L'ぉ'})if(after==closing)return false;
     return !(word_part(before) && word_part(after));
 }
-// The second line broken into rows that fit `width`, at the places MatTiltNoteMayBreakBetween allows (greedy, the break written as
+// Whether the second line may break before text[at]: the rule above, and "約 " stays with the number after it.
+bool MatTiltNoteMayBreakAt(const std::wstring& text,std::size_t at){
+    if(at==0 || at>=text.size())return false;
+    if(at>=2 && text[at-1]==L' ' && text[at-2]==L'約')return false;
+    return MatTiltNoteMayBreakBetween(text[at-1],text[at]);
+}
+// The second line broken into rows that fit `width`, at the places MatTiltNoteMayBreakAt allows (greedy, the break written as
 // a line feed, a space at the end of a row dropped). A piece wider than the row stays whole and the system breaks it as a last resort.
 std::wstring MatTiltNoteBroken(HDC dc,const std::wstring& text,int width){
     const auto width_of=[&](const std::wstring& part){
@@ -959,7 +969,7 @@ std::wstring MatTiltNoteBroken(HDC dc,const std::wstring& text,int width){
     std::wstring broken,row;
     for(std::size_t begin=0;begin<text.size();){
         std::size_t end=begin+1;
-        while(end<text.size() && !MatTiltNoteMayBreakBetween(text[end-1],text[end]))++end;
+        while(end<text.size() && !MatTiltNoteMayBreakAt(text,end))++end;
         const auto piece=text.substr(begin,end-begin);
         if(!row.empty() && width_of(row+piece)>width){
             while(!row.empty() && row.back()==L' ')row.pop_back();
@@ -1309,7 +1319,7 @@ int RunLevelUiSmoke(){
                     while(pos<text.size() && text[pos]==L' ' && i>0)++pos;
                     if(rows[i].empty() || text.compare(pos,rows[i].size(),rows[i])!=0)return false;
                     pos+=rows[i].size();
-                    if(i+1<rows.size() && pos<text.size() && text[pos]!=L' ' && !MatTiltNoteMayBreakBetween(text[pos-1],text[pos]))return false;
+                    if(i+1<rows.size() && pos<text.size() && text[pos]!=L' ' && !MatTiltNoteMayBreakAt(text,pos))return false;
                 }
                 while(pos<text.size() && text[pos]==L' ')++pos;
                 return pos==text.size();};
@@ -1318,6 +1328,13 @@ int RunLevelUiSmoke(){
             check_as(MatTiltNoteMayBreakBetween(L'5',L'°')==false && MatTiltNoteMayBreakBetween(L'°',L'）')==false && MatTiltNoteMayBreakBetween(L'（',L'3')==false &&
                 MatTiltNoteMayBreakBetween(L'3',L'.')==false && MatTiltNoteMayBreakBetween(L'1',L':')==false && MatTiltNoteMayBreakBetween(L'の',L'写')==true &&
                 MatTiltNoteMayBreakBetween(L'。',L'1')==true && MatTiltNoteMayBreakBetween(L' ',L'を')==true && MatTiltNoteMayBreakBetween(L'°',L' ')==false,"break rule");
+            check_as(MatTiltNoteMayBreakBetween(L'マ',L'ッ')==false && MatTiltNoteMayBreakBetween(L'わ',L'・')==false && MatTiltNoteMayBreakBetween(L'ム',L'ー')==false &&
+                MatTiltNoteMayBreakBetween(L'し',L'ょ')==false && MatTiltNoteMayBreakAt(L"方へ 約 2.0°",5)==false && MatTiltNoteMayBreakAt(L"方へ 約 2.0°",3)==true &&
+                MatTiltNoteMayBreakAt(L"範囲 3.5°",3)==true,"break rule: small kana, marks and the word before a number");
+            {const std::wstring kept=L"…映像の下の方へ 約 2.0°（11:42 の写真）";
+             bool torn=false;for(int width=60;width<=320;width+=4){const auto broken=MatTiltNoteBroken(dc,kept,width);
+                 if(broken.find(L"約\n")!=std::wstring::npos || broken.find(L"約 \n")!=std::wstring::npos)torn=true;}
+             check_as(!torn,"the word before a number is not left at the end of a row");}
             // What is drawn is what the rule gives: the second line of the drawing equals the same text broken by the rule and drawn
             // straight, at widths where the rule changes the drawing (and at plain ones).
             put(measured(0.53,0.53,0.));
@@ -1492,6 +1509,10 @@ int RunLevelUiSmoke(){
                 const auto r=MatTiltSnapshot(c.alias);
                 check_as(!mat_tilt_future.valid() && !r.measuring && r.refused==mtd::MatTiltReason::picture_unreadable && r.last && r.last->result.tilt_deg==2.0,
                     "the started pair is measured and its end taken");
+                // An exception the measuring thread let out is taken without throwing into the timer.
+                std::promise<void> failed;mat_tilt_future=failed.get_future();failed.set_exception(std::make_exception_ptr(std::runtime_error("log failed")));
+                bool thrown=false;try{AdvanceMatTilt();}catch(...){thrown=true;}
+                check_as(!thrown && !mat_tilt_future.valid(),"an exception of the measuring thread is not thrown into the timer");
             }
             preview_joined=joined;mat_tilt_waiting.reset();
             for(int i=0;i<2;++i)cameras[i].reset();
