@@ -501,7 +501,7 @@ target_link_libraries(a0_m2_grid_sheet_tilt PUBLIC a0_m2_render PRIVATE a0_m2_co
 a0_defer_to_end_of_configure(a0_assert_no_link_dependency a0_m2_grid_sheet_tilt)
 # An allow-list, checked at the end of the configure step over every target of the top-level directory: a target defined further down this
 # file, or added later, is covered without being named here. A target that is to show the tilt is added to this list by name.
-set(A0_GRID_SHEET_TILT_ALLOWED_USERS a0_m2_grid_sheet_tilt m2_grid_sheet_tilt_contracts)
+set(A0_GRID_SHEET_TILT_ALLOWED_USERS a0_m2_grid_sheet_tilt m2_grid_sheet_tilt_contracts m2_grid_sheet_tilt_display_tests)
 function(a0_assert_grid_sheet_tilt_reached_only_by)
     if(NOT TARGET a0_m2_grid_sheet_tilt)
         message(FATAL_ERROR "a0_m2_grid_sheet_tilt is checked but not defined")
@@ -2147,6 +2147,18 @@ if(BUILD_TESTING)
     add_test(NAME m2_grid_sheet_tilt_contracts COMMAND m2_grid_sheet_tilt_contracts)
     # Several minutes: it draws and measures many pictures, some at full size. `ctest -LE slow` leaves it out.
     set_tests_properties(m2_grid_sheet_tilt_contracts PROPERTIES TIMEOUT 1800 LABELS slow)
+    # What the level area says about the tilt against the mat (#440): the display lines, the direction words, the texts and the record of
+    # the last value (fast), and that the shown value is the component's value bit for bit on pictures drawn at full size (slow).
+    add_executable(m2_grid_sheet_tilt_display_tests tests/grid_sheet_tilt_display_tests.cpp)
+    target_link_libraries(m2_grid_sheet_tilt_display_tests PRIVATE a0_m2_grid_sheet_tilt a0_m2_render)
+    a0_defer_to_end_of_configure(a0_assert_no_link_dependency m2_grid_sheet_tilt_display_tests)
+    if(MSVC)
+        target_compile_options(m2_grid_sheet_tilt_display_tests PRIVATE /W4 /permissive- /EHsc /fp:precise /utf-8)
+    endif()
+    add_test(NAME grid_sheet_tilt_display_contracts COMMAND m2_grid_sheet_tilt_display_tests)
+    set_tests_properties(grid_sheet_tilt_display_contracts PROPERTIES TIMEOUT 60)
+    add_test(NAME grid_sheet_tilt_display_agreement COMMAND m2_grid_sheet_tilt_display_tests agreement)
+    set_tests_properties(grid_sheet_tilt_display_agreement PROPERTIES TIMEOUT 1800 LABELS slow)
     # The lanes of #417 after the contracts commit (docs/design/fixed-composite-registration.md 11.12, 11.27). Each test source is
     # an empty stub that returns 77 (Skipped) until the lane that owns it writes the tests; the lane edits only its own source file
     # and, if it needs another library, its own target_link_libraries line below. tests/parallax_scene_tests.cpp is registered by
