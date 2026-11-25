@@ -9,7 +9,7 @@ namespace a0::m2::experimental::recalibration::mat {
 // The mat stage of the one-button recalibration (#434): the pure computation that turns the mat grid reading of two cameras into the
 // two new document-to-image matrices and the numbers shown for each camera. The shared form is
 //
-//     one shape of the mat (aspect and angle of its cell, two numbers shared by both cameras)  x  one pose per camera,
+//     one shape of the mat (the two principal stretches of its cell, numbers shared by both cameras)  x  one pose per camera,
 //
 // not one free homography per camera: a free 8-number fit would bake each camera's lens leftovers into the profile.
 //
@@ -17,13 +17,16 @@ namespace a0::m2::experimental::recalibration::mat {
 // the undistorted normalised plane of the camera); this header does not include the grid measurement parts and does not link them.
 //
 // Steps (the order is part of the contract; each is also callable alone so that tests can pin it):
+//   0. the numbers that the grid reading and the current calibration alone decide: the tilt, its direction in the picture, what the current
+//                          calibration corrects and what it leaves. The tilt line is judged here, before anything else can refuse.
 //   1. NumberFromCurrent   the current calibration F predicts where each camera sees each point of a band of the drawing; over the four
 //                          90-degree turns and the integer shifts, the numbering of camera B's grid is found that makes B agree with A.
 //                          A turn and an integer taken from elsewhere (the content of the paper) are passed as a NumberChoice instead.
 //   2. SharedShape         the 2x2 metric of each camera's first two grid columns (det 1), their mean, its symmetric square root S.
 //   3. ApplyShape          each camera's two columns are replaced by s * Y * (Y^T Y)^(-1/2) * S with Y = X S^-1, holding one lattice point
-//                          (the centre of the band, in the common grid) fixed.
-//   4. FrameNearCurrent    the similarity document to common grid that is closest to F (complex least squares over samples of the drawing).
+//                          (the centre of the band, in the common grid, as camera 0 predicts it) fixed.
+//   4. FrameNearCurrent    the similarity document to common grid that is closest to F over camera 0's samples (complex least squares);
+//                          camera 1's samples are not fitted, they say how far camera 1 moved from F.
 //   5. the matrices        documentToImage = K * (shaped grid to plane) * (that similarity), normalised to [2][2] = 1.
 //
 // Lines. The stop lines are one constant (kRecalibrationStopLines); no judgement here reads another number. An over-line or unmeasurable
@@ -45,9 +48,9 @@ struct StopLines {
 };
 inline constexpr StopLines kRecalibrationStopLines{3.5, 35.0, 3.0, 1.0};
 
-// The lines of the numbering, in grid cells. `fraction_cells`: the largest departure of one band point from the median fraction. A best
-// candidate above it is not a decision. `second_ratio` and `second_floor_cells`: the second best candidate has to spread at least this
-// many times as much as the best and at least this much. These two are provisional values, not yet a decision.
+// The lines of the numbering, in grid cells. `fraction_cells`: the largest departure of one band point from the median fraction, and also the
+// largest component (by absolute value) of the median fraction itself; a best candidate above either is not a decision. `second_ratio` and
+// `second_floor_cells`: the second best candidate has to spread at least this many times as much as the best and at least this much.
 struct AlignmentLines {
     double fraction_cells;
     double second_ratio;
@@ -59,9 +62,10 @@ enum class Refusal {
     invalid_input,                // a matrix or a number is not finite or not invertible, or a sample set is too small
     not_positively_oriented,      // a camera's grid matrix is mirrored or places the grid behind the camera
     alignment_spread_over_line,   // the best numbering spreads more than kAlignmentLines.fraction_cells
+    alignment_fraction_over_line, // the median fraction of the best numbering is more than kAlignmentLines.fraction_cells off an integer
     alignment_second_close,       // the second best numbering is not clearly worse than the best
     shape_degenerate,             // a camera's 2x2 metric or the shape step is not usable, or the step flipped the orientation
-    frame_degenerate,             // the similarity to the current calibration could not be fitted
+    frame_degenerate,             // the similarity to the current calibration could not be fitted (camera 1: it has no sample to be compared with)
     tilt_exceeded,                // a camera's tilt, even by its lower bound, is over the line
     tilt_boundary,                // a camera's tilt with its uncertainty crosses the line: not shown to be inside
     bottom_cut_exceeded,
@@ -69,6 +73,7 @@ enum class Refusal {
     right_edge_exceeded,
     right_edge_too_few_nodes,
 };
+// The codes of this stage all begin with "mat-", so that none of them can be taken for a code of the recalibration of one camera.
 [[nodiscard]] std::string_view RefusalCode(Refusal refusal);
 
 struct Finding {
@@ -115,6 +120,11 @@ struct NumberingResult {
     bool decided{};
     bool forced{};                              // the choice was given, not found
     std::array<NumberCandidate, 4> candidates;  // best first; with a forced choice, [0] is the choice and the others are those of the search
+    // The search alone, whatever was given: whether its second best candidate is clearly worse than its best (the third of the three
+    // judgements), that is, whether the turn that it found means anything. A caller that takes the turn from elsewhere compares it with the
+    // found one only when this is true.
+    bool current_turn_decided{};
+    bool forced_turn_differs_from_current{};    // a choice was given and its turn is not the search's best
     std::vector<Finding> findings;
 };
 
@@ -130,12 +140,18 @@ struct Inputs {
     std::optional<NumberChoice> choice;
 };
 
-// The shape of a camera's grid columns: the 2x2 metric X^T X normalised to det 1, the ratio of the first column's length to the second's
-// (sqrt(G00/G11)), and the angle between the columns (degrees; 90 for a square cell).
+// The shape of a camera's grid columns, in the common grid: the 2x2 metric X^T X normalised to det 1, and two numbers that do not depend on how the
+// grid is numbered. `stretch_ratio` r is the ratio of the two principal stretches (the larger eigenvalue of the metric, 1 or more) and
+// `stretch_direction_deg` the direction of the larger stretch on the drawing, degrees from the drawing's x toward its y (down), 0 or more and
+// under 180; it is absent when the metric is a circle (there is no direction) and until a frame is known. `aspect` and `skew_deg` are
+// diagnostics in the numbering of the common grid (they swap with a quarter turn of the numbering): the length of the second column over the
+// first, and 90 degrees minus the angle between the columns (signed).
 struct Shape {
     Mat2 metric{};
+    double stretch_ratio{};
+    std::optional<double> stretch_direction_deg;
     double aspect{};
-    double angle_deg{};
+    double skew_deg{};
 };
 
 struct CornerMove {
@@ -161,6 +177,9 @@ struct CameraNumbers {
     // The angle between the new matrix's plane and the mat's: 0 by construction (a check of the construction, not a measurement).
     double remainder_after_deg{};
     Shape own_shape;                   // this camera's own shape, in the common grid, before the shared one replaced it
+    // The same reading in this camera's own numbering (what the grid measurement saw), and the turn from that numbering to the common one.
+    Shape evidence_shape;
+    int evidence_turns_to_common{};
     CornerMove corners;
 };
 
@@ -168,9 +187,14 @@ struct Frame {
     double cell_mm{};                  // 1 / |alpha|
     double angle_deg{};                // the turn of the drawing against the grid
     Point translation_cells{};
-    double residual_rms_mm[2]{};       // the fit's residual over the samples of camera 0 and of camera 1
+    // The frame is fitted to camera 0's samples only. residual_*_mm[0] is the fit's residual; [1] is how far camera 1's samples are from the
+    // frame, that is, how far camera 1 moved from the current calibration.
+    double residual_rms_mm[2]{};
     double residual_max_mm[2]{};
-    std::array<unsigned, 2> samples{};
+    std::array<unsigned, 2> samples{};   // the samples of each camera
+    unsigned fit_samples{};              // the samples that decided the frame (camera 0's)
+    double camera_one_cell_mm{};         // the cell of a frame fitted to camera 1's samples alone (a diagnostic; 0 with fewer than 3 samples)
+    int turns_to_drawing{};              // see TurnsToDrawing
     Mat3 document_to_lattice{};        // the similarity as a 3x3
     double cell_ratio_to_nominal{};    // 0 when no nominal cell was given
 };
@@ -189,7 +213,7 @@ struct Result {
     Mat2 shared_root{};                      // S, the symmetric square root of the shared metric
     Point fixed_point_cells{};               // c0, in the common grid
     Frame frame;
-    std::array<CameraNumbers, 2> camera;
+    std::array<CameraNumbers, 2> camera;     // the first four numbers of each (tilt, lean in the picture, what is corrected, what is left) always
     std::optional<Matrices> matrices;        // only when ok
 };
 
@@ -201,11 +225,22 @@ struct Result {
 // Step 1. Needs at least 4 band points. `findings` is empty when decided.
 [[nodiscard]] NumberingResult NumberFromCurrent(const Inputs& inputs);
 
+// The judgement of a numbering that was found (not given), as a pure function of what the search measured. The order is the spread of the best
+// candidate, then its median fraction (the larger component, by absolute value), then the second best candidate; the first one that fails is the
+// refusal (nullopt: decided). A given numbering is not judged.
+[[nodiscard]] std::optional<Refusal> JudgeNumbering(double best_spread_cells, double second_spread_cells, Point best_fraction);
+
 // The matrix that takes the common grid (camera 0's frame) to camera 1's own grid: l_1 = Rot^T (l_0 - shift).
 [[nodiscard]] Mat3 CommonToTarget(const NumberChoice& choice);
 
-// Step 2: the metric of a 3x2 block (the first two columns of a grid matrix).
+// Step 2: the metric of a 3x2 block (the first two columns of a grid matrix), without a direction.
 [[nodiscard]] Shape ShapeOf(const Mat3& grid_to_plane);
+// The direction of the larger stretch of a metric (det 1) on the drawing, for the frame `document_to_lattice` (a similarity: the first row
+// begins with a and -b); degrees in [0, 180), or nullopt when the two stretches are the same to within 1e-12 of the larger.
+[[nodiscard]] std::optional<double> StretchDirectionDeg(const Mat2& metric, const Mat3& document_to_lattice);
+// The quarter turns of the numbering that bring the grid's rows closest to the drawing's x for a frame of this angle (degrees): the angle over 90
+// degrees rounded, modulo 4.
+[[nodiscard]] int TurnsToDrawing(double frame_angle_deg);
 // The symmetric square root of the mean of two metrics, normalised to det 1.
 [[nodiscard]] Mat2 SharedRoot(const Mat2& metric_a, const Mat2& metric_b);
 
@@ -214,18 +249,20 @@ struct Result {
 // Throws std::invalid_argument when a matrix is not usable; the orientation is the caller's to compare.
 [[nodiscard]] Mat3 ApplyShape(const Mat3& grid_to_plane, Point fixed, const Mat2& shared_root);
 
-// Step 4: the similarity closest to the current calibration, with the shaped matrices of the two cameras in the common grid.
+// Step 4: the similarity closest to the current calibration over camera 0's samples, with the shaped matrices of the two cameras in the common
+// grid. Empty with fewer than 3 samples of camera 0 or none of camera 1.
 [[nodiscard]] std::optional<Frame> FrameNearCurrent(const Inputs& inputs, const std::array<Mat3, 2>& shaped);
 
-// The whole stage. A refusal, an over-line tilt or a boundary tilt leaves `matrices` empty and says why in `findings`.
+// The whole stage. A refusal, an over-line tilt or a boundary tilt leaves `matrices` empty and says why in `findings` (all of them, the
+// tilt's first). The numbers of step 0 are filled whatever refuses.
 [[nodiscard]] Result Build(const Inputs& inputs);
 
 // ---- the lines -----------------------------------------------------------------------------------------------------------------
 
 enum class LineState { inside, boundary, exceeded };
 // A tilt against its line with its uncertainty: inside when value + u is at most the line, exceeded when value - u is over it,
-// boundary otherwise.
-[[nodiscard]] LineState CompareTilt(double tilt_deg, double uncertainty_deg, double line_deg = kRecalibrationStopLines.tilt_deg);
+// boundary otherwise. The line is kRecalibrationStopLines.tilt_deg.
+[[nodiscard]] LineState CompareTilt(double tilt_deg, double uncertainty_deg);
 // A value without an uncertainty: inside when at most the line, exceeded when over it.
 [[nodiscard]] LineState CompareValue(double value, double line);
 
@@ -252,6 +289,28 @@ struct RightEdgeResult {
 // similarity; `edge` the nodes of the target side at the right edge. A row is the set of edge nodes with the same j; its difference is the mean
 // of (measured x - x of the fitted square grid at the node's index) over its nodes. Needs at least 4 reference nodes (not collinear) and 2 rows.
 [[nodiscard]] RightEdgeResult MeasureRightEdge(const std::vector<GridNode>& reference, const std::vector<GridNode>& edge);
+
+// The right edge on a candidate. The grid intersections that the two photographs show, as the grid measurement reports them: the
+// intersection's own indices and its place in the undistorted normalised plane (x/z, y/z). The nodes are taken to the drawing through the
+// candidate's new matrices (document = H^-1 K p), the indices to the common numbering (camera 1's through the numbering), and then turned by the
+// frame's quarter turns, so that a row of the grid (the nodes with one j) runs along the drawing's x whatever the angle of the mat. The square grid
+// is fitted to all of camera 0's nodes. From camera 1's nodes one is taken for each row that the right edge crosses: the node of the row, inside
+// the range, that lies furthest right, when the fitted grid puts the next node of the row beyond the right edge. A row that the top or the bottom
+// of the range ends is not taken. The mismatch is then MeasureRightEdge's.
+struct IntersectionNode {
+    int i{}, j{};
+    Point normalised;
+};
+struct RightEdgeInputs {
+    std::array<Mat3, 2> document_to_image;    // the candidate's, normalised
+    std::array<Intrinsics, 2> intrinsics;
+    NumberChoice choice;                      // camera 1's grid in camera 0's
+    int turns_to_drawing{};                   // Frame::turns_to_drawing
+    std::array<std::vector<IntersectionNode>, 2> nodes;
+    // The new range on the drawing (mm): the right edge, and the top and the bottom edge of the rows that are kept.
+    double right_mm{}, top_mm{}, bottom_mm{};
+};
+[[nodiscard]] RightEdgeResult RightEdgeOnCandidate(const RightEdgeInputs& inputs);
 
 // ---- exposed for the tests -----------------------------------------------------------------------------------------------------
 [[nodiscard]] Mat3 Multiply(const Mat3& a, const Mat3& b);

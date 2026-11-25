@@ -4,6 +4,7 @@
 #include <cmath>
 #include <complex>
 #include <limits>
+#include <map>
 #include <set>
 #include <stdexcept>
 
@@ -97,10 +98,44 @@ Shape ShapeFromMetric(const Mat2& g) {
     const double k = 1 / std::sqrt(d);
     Shape s;
     s.metric = {g[0] * k, g[1] * k, g[2] * k, g[3] * k};
-    s.aspect = std::sqrt(s.metric[0] / s.metric[3]);
+    // The second column's length over the first's, and the right angle less the angle between them (the same words as the grid measurement's).
+    s.aspect = std::sqrt(s.metric[3] / s.metric[0]);
     const double cosine = s.metric[1] / std::sqrt(s.metric[0] * s.metric[3]);
-    s.angle_deg = std::acos(std::clamp(cosine, -1.0, 1.0)) / kDegrees;
+    s.skew_deg = 90.0 - std::acos(std::clamp(cosine, -1.0, 1.0)) / kDegrees;
+    // The principal stretches: the eigenvalues of the metric (det 1, so l1 * l2 = 1); their ratio of the stretches (the square roots) is l1.
+    const double root = std::hypot((s.metric[0] - s.metric[3]) / 2, s.metric[1]);
+    s.stretch_ratio = (s.metric[0] + s.metric[3]) / 2 + root;
     return s;
+}
+
+// A similarity z -> alpha z + beta that takes the points z to the points t, by complex least squares; empty when the points do not decide one.
+struct Similarity {
+    Complex alpha, beta;
+};
+std::optional<Similarity> FitSimilarity(const std::vector<Complex>& z, const std::vector<Complex>& t) {
+    if (z.empty() || z.size() != t.size()) return std::nullopt;
+    Complex zm = 0, tm = 0;
+    for (std::size_t i = 0; i < z.size(); ++i) {
+        zm += z[i];
+        tm += t[i];
+    }
+    zm /= static_cast<double>(z.size());
+    tm /= static_cast<double>(z.size());
+    Complex num = 0;
+    double den = 0;
+    for (std::size_t i = 0; i < z.size(); ++i) {
+        num += std::conj(z[i] - zm) * (t[i] - tm);
+        den += std::norm(z[i] - zm);
+    }
+    if (!(den > 0) || !std::isfinite(den)) return std::nullopt;
+    const Complex alpha = num / den, beta = tm - alpha * zm;
+    if (!(std::abs(alpha) > 0) || !std::isfinite(std::abs(alpha))) return std::nullopt;
+    return Similarity{alpha, beta};
+}
+
+// Whether the second best numbering is clearly worse than the best one (false for a number that is not a number).
+bool SecondIsClear(double best_spread, double second_spread) {
+    return second_spread >= kAlignmentLines.second_ratio * best_spread && second_spread >= kAlignmentLines.second_floor_cells;
 }
 
 // The 3x2 block as two columns; its Gram matrix.
@@ -128,6 +163,18 @@ Vec3 PlaneNormal(const Mat3& h) {
     return n;
 }
 double AngleDeg(const Vec3& a, const Vec3& b) { return std::atan2(Norm(Cross(a, b)), Dot(a, b)) / kDegrees; }
+
+// What the grid reading and the current calibration alone decide about a camera (the plane of the new matrix has the same normal as the grid's:
+// the shape step only mixes the two columns).
+void FillNumbersOfReading(const CameraInput& camera, CameraNumbers& n) {
+    const Mat3 k_inverse = Invert(KMatrix(camera.intrinsics));
+    const Vec3 normal_mat = PlaneNormal(camera.lattice_to_plane), normal_current = PlaneNormal(Multiply(k_inverse, camera.current_document_to_image));
+    const Vec3 axis{0, 0, 1};
+    n.tilt_deg = AngleDeg(normal_mat, axis);
+    n.lean_image_deg = {normal_mat[0] / normal_mat[2] / kDegrees, normal_mat[1] / normal_mat[2] / kDegrees};
+    n.current_tilt_deg = AngleDeg(normal_current, axis);
+    n.remainder_deg = AngleDeg(normal_current, normal_mat);
+}
 
 // Where the lens leans over the plane's own coordinates (the first two columns' parameters): the least-squares parameters of the optical
 // axis's in-plane part. The matrix has to put the plane in front of the camera at the point `at` (the caller flips its sign otherwise).
@@ -175,20 +222,21 @@ void Fail(std::vector<Finding>& findings, Refusal refusal, int camera = -1) {
 
 std::string_view RefusalCode(Refusal refusal) {
     switch (refusal) {
-        case Refusal::invalid_input: return "invalid-input";
-        case Refusal::not_positively_oriented: return "not-positively-oriented";
-        case Refusal::alignment_spread_over_line: return "alignment-spread-over-line";
-        case Refusal::alignment_second_close: return "alignment-second-close";
-        case Refusal::shape_degenerate: return "shape-degenerate";
-        case Refusal::frame_degenerate: return "frame-degenerate";
-        case Refusal::tilt_exceeded: return "tilt-exceeded";
-        case Refusal::tilt_boundary: return "tilt-boundary";
-        case Refusal::bottom_cut_exceeded: return "bottom-cut-exceeded";
-        case Refusal::right_edge_unmeasurable: return "right-edge-unmeasurable";
-        case Refusal::right_edge_exceeded: return "right-edge-exceeded";
-        case Refusal::right_edge_too_few_nodes: return "right-edge-too-few-nodes";
+        case Refusal::invalid_input: return "mat-invalid-input";
+        case Refusal::not_positively_oriented: return "mat-not-positively-oriented";
+        case Refusal::alignment_spread_over_line: return "mat-alignment-spread-over-line";
+        case Refusal::alignment_fraction_over_line: return "mat-alignment-fraction-over-line";
+        case Refusal::alignment_second_close: return "mat-alignment-second-close";
+        case Refusal::shape_degenerate: return "mat-shape-degenerate";
+        case Refusal::frame_degenerate: return "mat-frame-degenerate";
+        case Refusal::tilt_exceeded: return "mat-tilt-exceeded";
+        case Refusal::tilt_boundary: return "mat-tilt-boundary";
+        case Refusal::bottom_cut_exceeded: return "mat-bottom-cut-exceeded";
+        case Refusal::right_edge_unmeasurable: return "mat-right-edge-unmeasurable";
+        case Refusal::right_edge_exceeded: return "mat-right-edge-exceeded";
+        case Refusal::right_edge_too_few_nodes: return "mat-right-edge-too-few-nodes";
     }
-    return "invalid-input";
+    return "mat-invalid-input";
 }
 
 Mat3 Multiply(const Mat3& a, const Mat3& b) {
@@ -250,12 +298,18 @@ NumberingResult NumberFromCurrent(const Inputs& inputs) {
     std::array<NumberCandidate, 4> found;
     for (int k = 0; k < 4; ++k) found[static_cast<std::size_t>(k)] = Evaluate(a, b, k, nullptr);
     std::stable_sort(found.begin(), found.end(), [](const NumberCandidate& x, const NumberCandidate& y) { return x.spread_cells < y.spread_cells; });
+    const auto& best = found[0];
+    const auto& second = found[1];
+    out.current_turn_decided = SecondIsClear(best.spread_cells, second.spread_cells);
     if (inputs.choice) {
         if (inputs.choice->turns < 0 || inputs.choice->turns > 3) {
             Fail(out.findings, Refusal::invalid_input);
             return out;
         }
+        // A given numbering is not judged: the turn and the integer come from elsewhere. What the search measured of it (spread, fraction, the
+        // others) stays in the result.
         out.forced = true;
+        out.forced_turn_differs_from_current = inputs.choice->turns != best.choice.turns;
         const int shift[2] = {inputs.choice->shift_x, inputs.choice->shift_y};
         const NumberCandidate given = Evaluate(a, b, inputs.choice->turns, shift);
         out.candidates = found;
@@ -264,16 +318,18 @@ NumberingResult NumberFromCurrent(const Inputs& inputs) {
         return out;
     }
     out.candidates = found;
-    const auto& best = found[0];
-    const auto& second = found[1];
-    if (best.spread_cells > kAlignmentLines.fraction_cells) {
-        Fail(out.findings, Refusal::alignment_spread_over_line);
-    } else if (second.spread_cells < kAlignmentLines.second_ratio * best.spread_cells || second.spread_cells < kAlignmentLines.second_floor_cells) {
-        Fail(out.findings, Refusal::alignment_second_close);
-    } else {
-        out.decided = true;
-    }
+    if (const auto refusal = JudgeNumbering(best.spread_cells, second.spread_cells, best.fraction)) Fail(out.findings, *refusal);
+    else out.decided = true;
     return out;
+}
+
+std::optional<Refusal> JudgeNumbering(double best_spread_cells, double second_spread_cells, Point best_fraction) {
+    if (!(best_spread_cells <= kAlignmentLines.fraction_cells)) return Refusal::alignment_spread_over_line;
+    // The integer is taken from the median of the differences, so what is left of the median is how far the integer is from being clear:
+    // the larger component (the spread above is measured the same way, over both axes).
+    if (!(std::max(std::abs(best_fraction.x), std::abs(best_fraction.y)) <= kAlignmentLines.fraction_cells)) return Refusal::alignment_fraction_over_line;
+    if (!SecondIsClear(best_spread_cells, second_spread_cells)) return Refusal::alignment_second_close;
+    return std::nullopt;
 }
 
 Shape ShapeOf(const Mat3& grid_to_plane) { return ShapeFromMetric(Gram(grid_to_plane)); }
@@ -315,6 +371,27 @@ Mat3 ApplyShape(const Mat3& grid_to_plane, Point fixed, const Mat2& shared_root)
     return Multiply(h1, Invert(t));
 }
 
+std::optional<double> StretchDirectionDeg(const Mat2& metric, const Mat3& document_to_lattice) {
+    const double a = metric[0], b = metric[1], d = metric[3];
+    const double root = std::hypot((a - d) / 2, b);
+    const double larger = (a + d) / 2 + root;
+    if (!std::isfinite(larger) || !(2 * root > 1e-12 * larger)) return std::nullopt;
+    // The eigenvector of the larger eigenvalue, in the grid; the drawing's direction is the grid's divided by the frame's complex scale.
+    const double psi = 0.5 * std::atan2(2 * b, a - d);
+    const Complex alpha(document_to_lattice[0], document_to_lattice[3]);
+    if (!(std::abs(alpha) > 0)) return std::nullopt;
+    double degrees = std::arg(Complex(std::cos(psi), std::sin(psi)) / alpha) / kDegrees;
+    degrees = std::fmod(degrees, 180.0);
+    if (degrees < 0) degrees += 180.0;
+    if (degrees >= 180.0) degrees = 0;
+    return degrees;
+}
+
+int TurnsToDrawing(double frame_angle_deg) {
+    const long long k = std::llround(frame_angle_deg / 90.0);
+    return static_cast<int>(((k % 4) + 4) % 4);
+}
+
 std::optional<Frame> FrameNearCurrent(const Inputs& inputs, const std::array<Mat3, 2>& shaped) {
     // The shaped matrix of camera 1 is already in the common grid, so the numbering is not needed here.
     if (inputs.frame_samples.size() < 3) return std::nullopt;
@@ -325,46 +402,38 @@ std::optional<Frame> FrameNearCurrent(const Inputs& inputs, const std::array<Mat
     } catch (const std::invalid_argument&) {
         return std::nullopt;
     }
-    std::vector<Complex> z, t;
-    std::vector<int> who;
+    std::array<std::vector<Complex>, 2> z, t;
     for (const auto& s : inputs.frame_samples) {
         if (s.camera < 0 || s.camera > 1) return std::nullopt;
         const Point l = Apply(to_lattice[static_cast<std::size_t>(s.camera)], {s.x_mm, s.y_mm});
         if (!std::isfinite(l.x) || !std::isfinite(l.y)) return std::nullopt;
-        z.emplace_back(s.x_mm, s.y_mm);
-        t.emplace_back(l.x, l.y);
-        who.push_back(s.camera);
+        z[static_cast<std::size_t>(s.camera)].emplace_back(s.x_mm, s.y_mm);
+        t[static_cast<std::size_t>(s.camera)].emplace_back(l.x, l.y);
     }
-    Complex zm = 0, tm = 0;
-    for (std::size_t i = 0; i < z.size(); ++i) {
-        zm += z[i];
-        tm += t[i];
-    }
-    zm /= static_cast<double>(z.size());
-    tm /= static_cast<double>(z.size());
-    Complex num = 0;
-    double den = 0;
-    for (std::size_t i = 0; i < z.size(); ++i) {
-        num += std::conj(z[i] - zm) * (t[i] - tm);
-        den += std::norm(z[i] - zm);
-    }
-    if (!(den > 0) || !std::isfinite(den)) return std::nullopt;
-    const Complex alpha = num / den, beta = tm - alpha * zm;
-    if (!(std::abs(alpha) > 0) || !std::isfinite(std::abs(alpha))) return std::nullopt;
+    // Camera 0 decides the frame, so the drawing keeps camera 0's place; camera 1 has to have something to be compared with.
+    if (z[0].size() < 3 || z[1].empty()) return std::nullopt;
+    const auto fit = FitSimilarity(z[0], t[0]);
+    if (!fit) return std::nullopt;
+    const Complex alpha = fit->alpha, beta = fit->beta;
     Frame f;
     f.cell_mm = 1 / std::abs(alpha);
     f.angle_deg = std::arg(alpha) / kDegrees;
     f.translation_cells = {beta.real(), beta.imag()};
     f.document_to_lattice = {alpha.real(), -alpha.imag(), beta.real(), alpha.imag(), alpha.real(), beta.imag(), 0, 0, 1};
-    double sum[2] = {0, 0};
-    for (std::size_t i = 0; i < z.size(); ++i) {
-        const double r = std::abs(t[i] - (alpha * z[i] + beta));
-        const std::size_t c = static_cast<std::size_t>(who[i]);
-        sum[c] += r * r;
-        f.residual_max_mm[c] = std::max(f.residual_max_mm[c], r * f.cell_mm);
-        ++f.samples[c];
+    f.turns_to_drawing = TurnsToDrawing(f.angle_deg);
+    for (std::size_t c = 0; c < 2; ++c) {
+        double sum = 0;
+        for (std::size_t i = 0; i < z[c].size(); ++i) {
+            const double r = std::abs(t[c][i] - (alpha * z[c][i] + beta));
+            sum += r * r;
+            f.residual_max_mm[c] = std::max(f.residual_max_mm[c], r * f.cell_mm);
+        }
+        f.samples[c] = static_cast<unsigned>(z[c].size());
+        f.residual_rms_mm[c] = std::sqrt(sum / static_cast<double>(z[c].size())) * f.cell_mm;
     }
-    for (std::size_t c = 0; c < 2; ++c) f.residual_rms_mm[c] = f.samples[c] ? std::sqrt(sum[c] / f.samples[c]) * f.cell_mm : 0;
+    f.fit_samples = f.samples[0];
+    if (z[1].size() >= 3)
+        if (const auto own = FitSimilarity(z[1], t[1])) f.camera_one_cell_mm = 1 / std::abs(own->alpha);
     if (inputs.nominal_cell_mm > 0) f.cell_ratio_to_nominal = f.cell_mm / inputs.nominal_cell_mm;
     return f;
 }
@@ -394,37 +463,54 @@ Result Build(const Inputs& inputs) {
         return r;
     }
 
+    // 0. what the grid reading and the current calibration alone decide, and the tilt line: they do not wait for the numbering, so a camera that
+    // is tilted too far is reported as that, together with whatever else refuses.
+    for (std::size_t c = 0; c < 2; ++c) {
+        try {
+            FillNumbersOfReading(cams[c], r.camera[c]);
+        } catch (const std::invalid_argument&) {
+            Fail(r.findings, Refusal::invalid_input, static_cast<int>(c));
+            return r;
+        }
+    }
+    for (std::size_t c = 0; c < 2; ++c) {
+        const LineState state = CompareTilt(r.camera[c].tilt_deg, cams[c].method_spread_deg);
+        if (state == LineState::exceeded) Fail(r.findings, Refusal::tilt_exceeded, static_cast<int>(c));
+        else if (state == LineState::boundary) Fail(r.findings, Refusal::tilt_boundary, static_cast<int>(c));
+    }
+
     // 1. the numbering
     r.numbering = NumberFromCurrent(inputs);
     r.findings.insert(r.findings.end(), r.numbering.findings.begin(), r.numbering.findings.end());
     if (!r.numbering.decided) return r;
     const NumberChoice choice = r.numbering.candidates[0].choice;
 
+    std::array<Mat3, 2> common{}, shaped{};
+    std::array<Shape, 2> own;
+    // 2 and 3. the shared shape and the shape step
     try {
-        std::array<Mat3, 2> common{cams[0].lattice_to_plane, Multiply(cams[1].lattice_to_plane, CommonToTarget(choice))};
-
-        // 2. the shared shape
-        std::array<Shape, 2> own{ShapeOf(common[0]), ShapeOf(common[1])};
+        common = {cams[0].lattice_to_plane, Multiply(cams[1].lattice_to_plane, CommonToTarget(choice))};
+        own = {ShapeOf(common[0]), ShapeOf(common[1])};
         r.shared_root = SharedRoot(own[0].metric, own[1].metric);
         r.shared_shape = ShapeFromMetric(Mul2(r.shared_root, r.shared_root));
+        for (std::size_t c = 0; c < 2; ++c) {
+            r.camera[c].evidence_shape = ShapeOf(cams[c].lattice_to_plane);
+            r.camera[c].evidence_turns_to_common = c == 0 ? 0 : choice.turns;
+        }
 
-        // The fixed point: the centroid of the band in the common grid, by both cameras.
+        // The fixed point: the centroid of the band in the common grid, as camera 0 predicts it (camera 0's numbering is the common one, and
+        // camera 1's mistake, if it has one, does not enter).
         {
-            const Mat3 m0 = CurrentDocumentToLattice(cams[0]), m1 = CurrentDocumentToLattice(cams[1]);
-            const Mat2 rot = Turn(choice.turns);
+            const Mat3 m0 = CurrentDocumentToLattice(cams[0]);
             double sx = 0, sy = 0;
             for (const Point p : inputs.numbering_band) {
                 const Point a = Apply(m0, p);
-                const Point b = Apply2(rot, Apply(m1, p));
-                sx += a.x + b.x + choice.shift_x;
-                sy += a.y + b.y + choice.shift_y;
+                sx += a.x;
+                sy += a.y;
             }
-            const double n = 2.0 * static_cast<double>(inputs.numbering_band.size());
+            const double n = static_cast<double>(inputs.numbering_band.size());
             r.fixed_point_cells = {sx / n, sy / n};
         }
-
-        // 3. the shape step
-        std::array<Mat3, 2> shaped;
         for (std::size_t c = 0; c < 2; ++c) {
             shaped[c] = ApplyShape(common[c], r.fixed_point_cells, r.shared_root);
             if (PositivelyOriented(shaped[c]) != PositivelyOriented(common[c])) {
@@ -432,28 +518,56 @@ Result Build(const Inputs& inputs) {
                 return r;
             }
         }
+    } catch (const std::invalid_argument&) {
+        Fail(r.findings, Refusal::shape_degenerate);
+        return r;
+    }
 
-        // 4. the frame
-        const auto frame = FrameNearCurrent(inputs, shaped);
-        if (!frame) {
+    // 4. the frame
+    {
+        unsigned samples_of_camera_0 = 0, samples_of_camera_1 = 0;
+        for (const auto& s : inputs.frame_samples) {
+            if (s.camera == 0) ++samples_of_camera_0;
+            else if (s.camera == 1) ++samples_of_camera_1;
+        }
+        if (samples_of_camera_0 < 3) {
             Fail(r.findings, Refusal::frame_degenerate);
             return r;
         }
-        r.frame = *frame;
+        // Without a sample of camera 1 the move of camera 1 from the current calibration cannot be given, and it is shown on the screen.
+        if (samples_of_camera_1 == 0) {
+            Fail(r.findings, Refusal::frame_degenerate, 1);
+            return r;
+        }
+    }
+    const auto frame = FrameNearCurrent(inputs, shaped);
+    if (!frame) {
+        Fail(r.findings, Refusal::frame_degenerate);
+        return r;
+    }
+    r.frame = *frame;
+    r.shared_shape.stretch_direction_deg = StretchDirectionDeg(r.shared_shape.metric, r.frame.document_to_lattice);
+    for (std::size_t c = 0; c < 2; ++c) {
+        own[c].stretch_direction_deg = StretchDirectionDeg(own[c].metric, r.frame.document_to_lattice);
+        r.camera[c].own_shape = own[c];
+    }
 
-        // 5. the matrices and the numbers of each camera
+    // 5. the matrices and the rest of the numbers of each camera
+    std::size_t at = 0;
+    try {
         Point centroid{0, 0};
         for (const Point p : inputs.numbering_band) {
             centroid.x += p.x / static_cast<double>(inputs.numbering_band.size());
             centroid.y += p.y / static_cast<double>(inputs.numbering_band.size());
         }
         Matrices m;
-        for (std::size_t c = 0; c < 2; ++c) {
+        for (at = 0; at < 2; ++at) {
+            const std::size_t c = at;
             m.free_grid_to_plane[c] = common[c];
             m.shaped_grid_to_plane[c] = shaped[c];
             Mat3 h = Multiply(KMatrix(cams[c].intrinsics), Multiply(shaped[c], r.frame.document_to_lattice));
             if (!(std::abs(h[8]) > 0)) {
-                Fail(r.findings, Refusal::frame_degenerate);
+                Fail(r.findings, Refusal::frame_degenerate, static_cast<int>(c));
                 return r;
             }
             for (auto& v : h) v /= h[8];
@@ -463,19 +577,13 @@ Result Build(const Inputs& inputs) {
             const Mat3 k_inverse = Invert(KMatrix(cams[c].intrinsics));
             const Mat3 current_plane = Multiply(k_inverse, cams[c].current_document_to_image);
             const Mat3 new_plane = Multiply(k_inverse, h);
-            const Vec3 normal_mat = PlaneNormal(shaped[c]), normal_current = PlaneNormal(current_plane), normal_new = PlaneNormal(new_plane);
-            const Vec3 axis{0, 0, 1};
-            n.tilt_deg = AngleDeg(normal_mat, axis);
-            n.lean_image_deg = {normal_mat[0] / normal_mat[2] / kDegrees, normal_mat[1] / normal_mat[2] / kDegrees};
+            const Vec3 normal_mat = PlaneNormal(shaped[c]), normal_new = PlaneNormal(new_plane);
             const Lean lean_mat = LeanOfDrawingMatrix(new_plane, centroid), lean_current = LeanOfDrawingMatrix(current_plane, centroid);
             n.lean_direction_drawing_deg = lean_mat.direction_deg;
             n.lean_drawing_deg = lean_mat.vector_deg;
-            n.current_tilt_deg = AngleDeg(normal_current, axis);
             n.current_lean_drawing_deg = lean_current.vector_deg;
-            n.remainder_deg = AngleDeg(normal_current, normal_mat);
             n.remainder_lean_drawing_deg = Minus(lean_mat.vector_deg, lean_current.vector_deg);
             n.remainder_after_deg = AngleDeg(normal_new, normal_mat);
-            n.own_shape = own[c];
 
             const Mat3 current_inverse = Invert(cams[c].current_document_to_image), new_inverse = Invert(h);
             const double w = static_cast<double>(cams[c].image_width) - 1, hh = static_cast<double>(cams[c].image_height) - 1;
@@ -487,26 +595,21 @@ Result Build(const Inputs& inputs) {
                 n.corners.max_mm = std::max(n.corners.max_mm, n.corners.length_mm[i]);
             }
         }
-
-        // The tilt line.
-        for (std::size_t c = 0; c < 2; ++c) {
-            const LineState state = CompareTilt(r.camera[c].tilt_deg, cams[c].method_spread_deg);
-            if (state == LineState::exceeded) Fail(r.findings, Refusal::tilt_exceeded, static_cast<int>(c));
-            else if (state == LineState::boundary) Fail(r.findings, Refusal::tilt_boundary, static_cast<int>(c));
-        }
         if (r.findings.empty()) {
             r.ok = true;
             r.matrices = m;
         }
     } catch (const std::invalid_argument&) {
-        r.findings.push_back({Refusal::shape_degenerate, -1});
+        // Past the shape step nothing is the shape's: the matrix of one camera could not be turned into numbers.
+        Fail(r.findings, Refusal::invalid_input, static_cast<int>(at));
         r.ok = false;
         r.matrices.reset();
     }
     return r;
 }
 
-LineState CompareTilt(double tilt_deg, double uncertainty_deg, double line_deg) {
+LineState CompareTilt(double tilt_deg, double uncertainty_deg) {
+    const double line_deg = kRecalibrationStopLines.tilt_deg;
     if (tilt_deg + uncertainty_deg <= line_deg) return LineState::inside;
     if (tilt_deg - uncertainty_deg > line_deg) return LineState::exceeded;
     return LineState::boundary;
@@ -518,6 +621,42 @@ std::optional<Refusal> JudgeBottomCut(double cut_mm) {
     if (!std::isfinite(cut_mm) || CompareValue(cut_mm, kRecalibrationStopLines.bottom_cut_mm) == LineState::exceeded) return Refusal::bottom_cut_exceeded;
     return std::nullopt;
 }
+
+namespace {
+// The square grid that the reference nodes make: z = i + j sqrt(-1) to the drawing (x, y) as a similarity, and how far the nodes are from it.
+struct SquareGridFit {
+    Complex alpha, beta;
+    double max_mm{}, rms_mm{};
+};
+std::optional<SquareGridFit> FitSquareGrid(const std::vector<GridNode>& reference) {
+    Complex zm = 0, tm = 0;
+    for (const auto& n : reference) {
+        zm += Complex(n.i, n.j);
+        tm += Complex(n.x_mm, n.y_mm);
+    }
+    zm /= static_cast<double>(reference.size());
+    tm /= static_cast<double>(reference.size());
+    Complex num = 0;
+    double den = 0;
+    for (const auto& n : reference) {
+        const Complex dz = Complex(n.i, n.j) - zm;
+        num += std::conj(dz) * (Complex(n.x_mm, n.y_mm) - tm);
+        den += std::norm(dz);
+    }
+    if (!(den > 0)) return std::nullopt;
+    SquareGridFit fit;
+    fit.alpha = num / den;
+    fit.beta = tm - fit.alpha * zm;
+    double sum = 0;
+    for (const auto& n : reference) {
+        const double e = std::abs(Complex(n.x_mm, n.y_mm) - (fit.alpha * Complex(n.i, n.j) + fit.beta));
+        fit.max_mm = std::max(fit.max_mm, e);
+        sum += e * e;
+    }
+    fit.rms_mm = std::sqrt(sum / static_cast<double>(reference.size()));
+    return fit;
+}
+}  // namespace
 
 RightEdgeResult MeasureRightEdge(const std::vector<GridNode>& reference, const std::vector<GridNode>& edge) {
     RightEdgeResult out;
@@ -533,33 +672,15 @@ RightEdgeResult MeasureRightEdge(const std::vector<GridNode>& reference, const s
         Fail(out.findings, finite ? Refusal::right_edge_too_few_nodes : Refusal::invalid_input);
         return out;
     }
-    Complex zm = 0, tm = 0;
-    for (const auto& n : reference) {
-        zm += Complex(n.i, n.j);
-        tm += Complex(n.x_mm, n.y_mm);
-    }
-    zm /= static_cast<double>(reference.size());
-    tm /= static_cast<double>(reference.size());
-    Complex num = 0;
-    double den = 0;
-    for (const auto& n : reference) {
-        const Complex dz = Complex(n.i, n.j) - zm;
-        num += std::conj(dz) * (Complex(n.x_mm, n.y_mm) - tm);
-        den += std::norm(dz);
-    }
-    if (!(den > 0)) {
+    const auto fit = FitSquareGrid(reference);
+    if (!fit) {
         Fail(out.findings, Refusal::right_edge_too_few_nodes);
         return out;
     }
-    const Complex alpha = num / den, beta = tm - alpha * zm;
+    const Complex alpha = fit->alpha, beta = fit->beta;
     out.cell_mm = std::abs(alpha);
-    double sum = 0;
-    for (const auto& n : reference) {
-        const double e = std::abs(Complex(n.x_mm, n.y_mm) - (alpha * Complex(n.i, n.j) + beta));
-        out.reference_fit_max_mm = std::max(out.reference_fit_max_mm, e);
-        sum += e * e;
-    }
-    out.reference_fit_rms_mm = std::sqrt(sum / static_cast<double>(reference.size()));
+    out.reference_fit_max_mm = fit->max_mm;
+    out.reference_fit_rms_mm = fit->rms_mm;
     std::vector<double> row_difference;
     for (const int j : rows) {
         double total = 0;
@@ -583,5 +704,73 @@ RightEdgeResult MeasureRightEdge(const std::vector<GridNode>& reference, const s
     out.measured = true;
     if (CompareValue(out.value_mm, kRecalibrationStopLines.right_edge_mm) == LineState::exceeded) Fail(out.findings, Refusal::right_edge_exceeded);
     return out;
+}
+
+RightEdgeResult RightEdgeOnCandidate(const RightEdgeInputs& in) {
+    RightEdgeResult out;
+    if (in.choice.turns < 0 || in.choice.turns > 3 || in.turns_to_drawing < 0 || in.turns_to_drawing > 3 || !std::isfinite(in.right_mm) || !std::isfinite(in.top_mm)
+        || !std::isfinite(in.bottom_mm)) {
+        Fail(out.findings, Refusal::invalid_input);
+        return out;
+    }
+    // The grid's rows run along the drawing's x after a turn by -turns_to_drawing quarter turns (Frame::turns_to_drawing is the angle's rounding).
+    const Mat2 to_rows = Turn(4 - in.turns_to_drawing);
+    const Mat2 to_common = Turn(in.choice.turns);
+    std::array<std::vector<GridNode>, 2> placed;
+    try {
+        for (std::size_t c = 0; c < 2; ++c) {
+            const Mat3 inverse = Invert(in.document_to_image[c]);
+            const Intrinsics& k = in.intrinsics[c];
+            for (const auto& node : in.nodes[c]) {
+                const Point pixel{k.fx_pixels * node.normalised.x + k.cx_pixels, k.fy_pixels * node.normalised.y + k.cy_pixels};
+                const Point document = Apply(inverse, pixel);
+                Point common{static_cast<double>(node.i), static_cast<double>(node.j)};
+                if (c == 1) {
+                    common = Apply2(to_common, common);
+                    common.x += in.choice.shift_x;
+                    common.y += in.choice.shift_y;
+                }
+                const Point rotated = Apply2(to_rows, common);
+                placed[c].push_back({static_cast<int>(std::lround(rotated.x)), static_cast<int>(std::lround(rotated.y)), document.x, document.y});
+            }
+        }
+    } catch (const std::invalid_argument&) {
+        Fail(out.findings, Refusal::invalid_input);
+        return out;
+    }
+    const bool finite = std::all_of(placed[0].begin(), placed[0].end(), [](const GridNode& n) { return std::isfinite(n.x_mm) && std::isfinite(n.y_mm); })
+        && std::all_of(placed[1].begin(), placed[1].end(), [](const GridNode& n) { return std::isfinite(n.x_mm) && std::isfinite(n.y_mm); });
+    if (!finite) {
+        Fail(out.findings, Refusal::invalid_input);
+        return out;
+    }
+    std::set<int> is, js;
+    for (const auto& n : placed[0]) {
+        is.insert(n.i);
+        js.insert(n.j);
+    }
+    if (placed[0].size() < 4 || is.size() < 2 || js.size() < 2) {
+        Fail(out.findings, Refusal::right_edge_too_few_nodes);
+        return out;
+    }
+    const auto fit = FitSquareGrid(placed[0]);
+    if (!fit) {
+        Fail(out.findings, Refusal::right_edge_too_few_nodes);
+        return out;
+    }
+    // One node for each row of camera 1 that the right edge crosses: the furthest right inside the range, whose next node on the fitted grid is
+    // beyond the edge.
+    std::map<int, const GridNode*> furthest;
+    for (const auto& n : placed[1]) {
+        if (!(n.x_mm <= in.right_mm) || !(n.y_mm >= in.top_mm) || !(n.y_mm <= in.bottom_mm)) continue;
+        auto& slot = furthest[n.j];
+        if (!slot || n.x_mm > slot->x_mm) slot = &n;
+    }
+    std::vector<GridNode> edge;
+    for (const auto& [j, node] : furthest) {
+        const double next_x = (fit->alpha * Complex(node->i + 1, node->j) + fit->beta).real();
+        if (next_x > in.right_mm) edge.push_back(*node);
+    }
+    return MeasureRightEdge(placed[0], edge);
 }
 }
