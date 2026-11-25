@@ -2255,9 +2255,9 @@ int RunMatTiltJpegSmoke(){
         }
         // A small picture (the profile is for the full size), a file that is not there, a file that is not a JPEG.
         {
-            gs::Scene small;small.rig=gs::MakeRig(0.1);small.pose=gs::MakePose(0,0,1200,180,0,0);
+            gs::Scene little;little.rig=gs::MakeRig(0.1);little.pose=gs::MakePose(0,0,1200,180,0,0);
             const auto file=work/"small.jpg";
-            check(WriteMatTiltSmokeJpeg(gs::Renderer(small).Render(),file,0),"small: the JPEG is written");
+            check(WriteMatTiltSmokeJpeg(gs::Renderer(little).Render(),file,0),"small: the JPEG is written");
             {std::ofstream out(work/"not_a_jpeg.jpg",std::ios::binary);out<<"not a picture";}
             const std::vector<std::pair<std::filesystem::path,mtd::MatTiltReason>> refused{{file,mtd::MatTiltReason::picture_settings_mismatch},
                 {work/"missing.jpg",mtd::MatTiltReason::picture_unreadable},{work/"not_a_jpeg.jpg",mtd::MatTiltReason::picture_unreadable}};
