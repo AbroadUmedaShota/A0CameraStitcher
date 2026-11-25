@@ -90,7 +90,7 @@ struct GridSheetDetectionSettings {
     std::uint32_t fit_max_points{45000};    // a fit step uses at most about this many points
     std::uint32_t fit_iterations{6};        // steps per gate
     double fit_settle_px{0.05};             // the last step of the last gate may move a point's line by at most this: the fit settled
-    double fit_restart_deg{0.05};           // the last stage run again from the line intersections' lattice may end at most this far (lean, degrees) from the fit's lean: the fit has one answer
+    double fit_restart_deg{0.10};         // the last stage run again from the line intersections' lattice may end at most this far (lean, degrees) from the fit's lean: the fit has one answer
     std::uint32_t fit_min_inliers{200};
     double final_gate_px{2.5};              // distance to a lattice line for a point to count
     // lines, nodes, coverage, flatness

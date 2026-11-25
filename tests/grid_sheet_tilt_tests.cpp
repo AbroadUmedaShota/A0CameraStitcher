@@ -729,14 +729,17 @@ void Refusals() {
         Check(flat.outcome.tilt.has_value(), "the same picture without the bend is measured");
     }
     {   // a slight bend: the fit's last step settles, every other line is met, and the fit still ends elsewhere when its last stage starts elsewhere
+        // (the restart line is set here, so that this scene says what the line does whatever its default is)
         gs::Scene s = SceneOf(c, 20);
         s.fold = true; s.fold_x_mm = -10; s.fold_deg = 0.2;
-        const Run slight = Measure(s, c, settings);
+        auto strict = settings;
+        strict.detection.fit_restart_deg = 0.05;
+        const Run slight = Measure(s, c, strict);
         Print("slight fold", slight.outcome, gs::TruthOf(c.pose), gs::TruthOf(c.profile_pose), slight.seconds);
         expect("slightly bent sheet", slight, {gst::GridSheetRefusal::fit_failed});
         const auto& e = slight.outcome.evidence;
         Check(e.fit_converged && e.fit_last_step_px <= settings.detection.fit_settle_px, "the slightly bent sheet's fit settles by its last step");
-        Check(e.fit_restart_lean_deg > settings.detection.fit_restart_deg, "the slightly bent sheet's fit ends elsewhere when its last stage starts elsewhere");
+        Check(e.fit_restart_lean_deg > strict.detection.fit_restart_deg, "the slightly bent sheet's fit ends elsewhere when its last stage starts elsewhere");
         Check(e.residual_rms_px <= settings.acceptance.max_residual_rms_px && e.method_spread_deg <= settings.acceptance.max_method_spread_deg &&
             e.off_lattice_cell_fraction <= settings.acceptance.max_off_lattice_cell_fraction, "no other line is what refuses the slightly bent sheet");
         auto wide = settings;
