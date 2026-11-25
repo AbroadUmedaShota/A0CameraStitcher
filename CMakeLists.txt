@@ -473,6 +473,18 @@ else()
     target_compile_options(a0_m2_fixed_composite_recalibration PRIVATE -Wall -Wextra -Wpedantic -ffp-contract=off)
 endif()
 
+# The mat stage of the one-button recalibration (#434): the shape shared by both cameras, one pose per camera, the numbering of the two grids, the
+# frame closest to the current calibration, the numbers of each camera and the stop lines. Pure computation on 3x3 matrices: no camera, lens, image, file
+# or clock, and no link dependency (the grid measurement parts are not included).
+add_library(a0_m2_recalibration_mat src/m2/recalibration_mat.cpp)
+target_include_directories(a0_m2_recalibration_mat PUBLIC src/m2/include)
+if(MSVC)
+    target_compile_options(a0_m2_recalibration_mat PRIVATE /W4 /permissive- /EHsc /fp:precise /utf-8)
+else()
+    target_compile_options(a0_m2_recalibration_mat PRIVATE -Wall -Wextra -Wpedantic -ffp-contract=off)
+endif()
+a0_defer_to_end_of_configure(a0_assert_no_link_dependency a0_m2_recalibration_mat)
+
 # The checks that a hand step of the confirmed position passes (#437 stage 2, ADR-0046): the pose envelope and the cheap cover check on the position a
 # hand step gives. Pure computation: no camera, window, clock or file. It needs the condition library (the cover check) and the estimator's range check, so
 # it is a library of its own; the arithmetic of confirmed_position.hpp (how a number is written, the entered amounts, the expression that turns them into a
@@ -2130,6 +2142,18 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME m2_content_registration_contracts COMMAND m2_content_registration_contracts)
     set_tests_properties(m2_content_registration_contracts PROPERTIES TIMEOUT 1800)
+    # The mat stage of the one-button recalibration (#434): scenes made from a true pose and a true mat shape, the numbering, the shared shape and the fixed
+    # point, the frame, the numbers of each camera, the stop lines, the right edge's measurement, and the numbers of a second implementation (the fixture).
+    # Camera and file free apart from reading the fixture.
+    add_executable(m2_recalibration_mat_contracts tests/recalibration_mat_tests.cpp)
+    target_include_directories(m2_recalibration_mat_contracts PRIVATE src/common/include)
+    target_link_libraries(m2_recalibration_mat_contracts PRIVATE a0_m2_recalibration_mat a0_m2_content_registration a0_m2_render)
+    a0_defer_to_end_of_configure(a0_assert_no_link_dependency m2_recalibration_mat_contracts)
+    if(MSVC)
+        target_compile_options(m2_recalibration_mat_contracts PRIVATE /W4 /permissive- /EHsc /fp:precise /utf-8)
+    endif()
+    add_test(NAME m2_recalibration_mat_contracts COMMAND m2_recalibration_mat_contracts "${CMAKE_SOURCE_DIR}/tests/fixtures/recalibration-mat")
+    set_tests_properties(m2_recalibration_mat_contracts PROPERTIES TIMEOUT 300)
     # Tilt against a flat square-grid sheet (#440 stage 2): the stages and the result on pictures drawn from known poses, and the cases that must
     # be refused. Camera and file free; the test sources draw their own pictures and read nothing.
     add_executable(m2_grid_sheet_tilt_contracts tests/grid_sheet_tilt_tests.cpp)
