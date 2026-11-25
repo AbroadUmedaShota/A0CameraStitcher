@@ -10,6 +10,8 @@
 //    physical movement gives the same sentence for either mount orientation;
 //  - the sentences do not say that B moved: the cameras may both have been moved. They speak of the interval between the cameras and
 //    of the place of B against A;
+//  - a seam that is over the gate's line while both estimates held is said as "not reaching the line", with the number (kGateLineNotMetCode);
+//    the words never say that the calibration passed or is guaranteed, and the number stays in the sentence after the person has decided;
 //  - "checked" and "not checked" are told apart. A calibration that was checked and found not to fit is never offered; one that could
 //    not be checked is offered with a warning, and the screen calls it "未確認の校正" (an unchecked calibration).
 #include "a0/m2/experimental/fixed_composite_recalibration.hpp"
@@ -109,6 +111,38 @@ enum class RecalibrationVerdict {usable,usable_unverified,unusable};
     };
 }
 
+// What the gate measured in the sample, for the lines of the result screen and for the sentence of a seam that does not reach its line.
+struct RecalibrationGateFacts {
+    bool known{};
+    a0::m2::experimental::registration_gate::GateState state{a0::m2::experimental::registration_gate::GateState::not_run};
+    a0::m2::experimental::registration_gate::GateCause cause{a0::m2::experimental::registration_gate::GateCause::none};
+    std::optional<double> maximum_px;
+    double limit_px{std::numeric_limits<double>::quiet_NaN()};
+    double measured_share{std::numeric_limits<double>::quiet_NaN()};   // measured rows / rows with content, 0..1
+    double pitch_mm{std::numeric_limits<double>::quiet_NaN()};         // the output pixel pitch (25.4 / dpi); not finite: the numbers are said in px
+};
+
+// The code of the finding for a seam over the gate's line when both estimates were verified. Its class is `unverified` (a person may decide).
+inline constexpr const char* kGateLineNotMetCode="gate-line-not-met";
+[[nodiscard]] inline bool HasLineNotMet(const std::vector<RecalibrationFinding>& findings){
+    return std::any_of(findings.begin(),findings.end(),[](const RecalibrationFinding& f){return f.code==kGateLineNotMetCode;});
+}
+
+namespace recalibration_text_detail {
+// A length along the seam, in mm when the pitch is known (two digits: the line is a tenth of a millimetre), in px otherwise.
+inline std::string SeamLength(double px,const RecalibrationGateFacts& g){
+    using registration_text_detail::Q;
+    using registration_text_detail::Unit;
+    if(std::isfinite(g.pitch_mm) && g.pitch_mm>0.0)return Q(px*g.pitch_mm,Unit::mm,1);
+    return Q(px,Unit::px);
+}
+// "（約 0.11 mm）" for the line of the gate; empty when it is not known.
+inline std::string LineInBrackets(const RecalibrationGateFacts* gate){
+    if(!gate || !gate->known || !std::isfinite(gate->limit_px) || gate->limit_px<=0.0)return {};
+    return "（約 "+SeamLength(gate->limit_px,*gate)+"）";
+}
+}
+
 // ---- The sentence for each finding ----
 struct RecalibrationSentence {std::string reason,remedy;};
 
@@ -139,7 +173,8 @@ struct RecalibrationSentence {std::string reason,remedy;};
     return RecalibrationEstimateReasonSentence(r);
 }
 
-[[nodiscard]] inline RecalibrationSentence RecalibrationFindingSentence(const RecalibrationFinding& finding){
+// `gate` carries the numbers that one sentence needs (gate-line-not-met); the other sentences do not read it.
+[[nodiscard]] inline RecalibrationSentence RecalibrationFindingSentence(const RecalibrationFinding& finding,const RecalibrationGateFacts* gate=nullptr){
     const auto& c=finding.code;
     const auto& r=finding.reason;
     // Lane-level codes (before or after the computation).
@@ -206,6 +241,14 @@ struct RecalibrationSentence {std::string reason,remedy;};
         return {"継ぎ目のずれの確かめの処理が止まりました","技術担当へ知らせてください"};
     }
     if(c=="gate-fail")return {"継ぎ目のずれが基準を超えました","紙を替えて撮り直してください"};
+    // The seam is over the line of the gate, and the estimates that decide where the cameras are held (both were verified). Nothing is claimed
+    // about the line being met: the sentence gives the line and the largest value that was measured, and leaves the decision to the person.
+    if(c==kGateLineNotMetCode){
+        std::string measured;
+        if(gate && gate->known && gate->maximum_px)measured="（見本の継ぎ目で測れた最大は "+recalibration_text_detail::SeamLength(*gate->maximum_px,*gate)+"）";
+        return {"継ぎ目のずれが、細かいずれの線"+recalibration_text_detail::LineInBrackets(gate)+"に届いていません"+measured,
+            "位置の確かめは取れています。この数と見本を見て、使うかどうかを決めてください。使っても、継ぎ目のずれはこの数のままです"};
+    }
     if(c=="gate-unconfirmed-content")return {"基準を超えた所があり、測り直しでは確かめられませんでした","紙を平らに置き直して撮り直してください"};
     if(c=="gate-one-sided-content")return {"片方のカメラにだけ写っている所があります（紙が浮いているか、位置が合っていません）","紙を平らに置き直して撮り直してください"};
     if(c=="gate-transition-outside-band")return {"継ぎ目の混ぜ合わせの幅が、想定の範囲の外です","技術担当へ知らせてください"};
@@ -223,14 +266,6 @@ struct RecalibrationSentence {std::string reason,remedy;};
 }
 
 // ---- The result screen ----
-struct RecalibrationGateFacts {
-    bool known{};
-    a0::m2::experimental::registration_gate::GateState state{a0::m2::experimental::registration_gate::GateState::not_run};
-    a0::m2::experimental::registration_gate::GateCause cause{a0::m2::experimental::registration_gate::GateCause::none};
-    std::optional<double> maximum_px;
-    double limit_px{std::numeric_limits<double>::quiet_NaN()};
-    double measured_share{std::numeric_limits<double>::quiet_NaN()};   // measured rows / rows with content, 0..1
-};
 struct RecalibrationResultFacts {
     a0::m2::experimental::recalibration::Display display;
     RecalibrationGateFacts gate;
@@ -374,13 +409,13 @@ inline std::string GateLine(const RecalibrationGateFacts& g){
     }
     return {};
 }
-[[nodiscard]] inline std::vector<std::string> RecalibrationFindingLines(const std::vector<RecalibrationFinding>& findings){
+[[nodiscard]] inline std::vector<std::string> RecalibrationFindingLines(const std::vector<RecalibrationFinding>& findings,const RecalibrationGateFacts* gate=nullptr){
     // When the tilt or the height is over its line, the estimator's own reason (a sheet that is not flat, say) is a symptom of that, and
     // a better sheet would not help: the line says what comes first instead of sending the person to the paper.
     const bool pose_over_line=std::any_of(findings.begin(),findings.end(),[](const RecalibrationFinding& f){return f.code=="tilt-exceeded" || f.code=="height-exceeded";});
     std::vector<std::string> lines;
     for(const auto& finding:findings){
-        auto sentence=RecalibrationFindingSentence(finding);
+        auto sentence=RecalibrationFindingSentence(finding,gate);
         if(pose_over_line && finding.code=="estimate-not-verified")
             sentence={"カメラの向きか高さの変化が許容を超えているため、細かい合わせも確かな値になりませんでした","この変化への対処（チャートでの校正）を先にしてください"};
         lines.push_back(sentence.reason+"。"+sentence.remedy);
@@ -390,15 +425,20 @@ inline std::string GateLine(const RecalibrationGateFacts& g){
 // Everything the screen shows as text, top to bottom: the verdict, why, then the numbers.
 [[nodiscard]] inline std::vector<std::string> RecalibrationScreenLines(RecalibrationVerdict verdict,const std::vector<RecalibrationFinding>& findings,
     const RecalibrationResultFacts& facts){
-    std::vector<std::string> lines{RecalibrationVerdictLine(verdict)};
-    for(auto& line:RecalibrationFindingLines(findings))lines.push_back(std::move(line));
+    // A calibration that is offered only because the seam's line is not reached says so in its first line (the number is in the reason line).
+    const bool line_not_met=verdict==RecalibrationVerdict::usable_unverified && HasLineNotMet(findings);
+    std::vector<std::string> lines{line_not_met?
+        "継ぎ目のずれが、細かいずれの線"+recalibration_text_detail::LineInBrackets(&facts.gate)+"に届いていない校正です。数と見本を見て、使うかどうかを決めてください":
+        RecalibrationVerdictLine(verdict)};
+    for(auto& line:RecalibrationFindingLines(findings,&facts.gate))lines.push_back(std::move(line));
     for(auto& line:RecalibrationResultLines(facts))lines.push_back(std::move(line));
     return lines;
 }
 
 // ---- After the person decides ----
-[[nodiscard]] inline std::string RecalibrationConfirmedText(std::uint32_t sequence,bool unverified){
-    return std::string(unverified?"未確認の校正として更新しました":"校正を更新しました")+"（改訂 "+std::to_string(sequence)+"）。ライブを開始し直すと、新しい校正を読みます";
+[[nodiscard]] inline std::string RecalibrationConfirmedText(std::uint32_t sequence,bool unverified,bool line_not_met=false){
+    const char* head=line_not_met?"細かいずれの線に届いていない校正として更新しました":unverified?"未確認の校正として更新しました":"校正を更新しました";
+    return std::string(head)+"（改訂 "+std::to_string(sequence)+"）。ライブを開始し直すと、新しい校正を読みます";
 }
 // `reason` is the code of what stopped the confirmation (ASCII).
 [[nodiscard]] inline std::string RecalibrationNotConfirmedText(std::string_view reason){

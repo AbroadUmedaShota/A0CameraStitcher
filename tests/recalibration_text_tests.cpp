@@ -110,7 +110,7 @@ void Sentences() {
     CHECK(distinct.size() == 14);   // fourteen codes, fourteen different sentences (the unchecked variant of reestimate-not-verified is a fifteenth)
     const char* lane[] = {"no-v3-condition", "staging-exists", "staging-in-settings", "live-not-stopped", "decode-failed", "hash-mismatch", "size-mismatch", "profile-unreadable", "out-of-memory", "job-failed",
         "gate-undetermined", "gate-nothing-measured", "gate-content-unmeasured", "gate-dx-unmeasured", "gate-placement-unverified", "gate-not-run", "gate-fail",
-        "gate-unconfirmed-content", "gate-one-sided-content", "gate-transition-outside-band", "gate-unknown", "reestimate-doubtful",
+        "gate-unconfirmed-content", "gate-one-sided-content", "gate-transition-outside-band", "gate-unknown", "reestimate-doubtful", "gate-line-not-met",
         "sample-estimate-undetermined", "sample-estimate-doubtful", "sample-estimate-out-of-envelope", "sample-skipped", "sample-failed"};
     for (const auto* code : lane) {
         const auto s = RecalibrationFindingSentence({FindingClass::rejected, code, {}});
@@ -450,6 +450,59 @@ void ResultLines() {
     }
 }
 
+// A seam that does not reach the gate's line while both estimates held: the number and the line are said, in mm when the pitch is known,
+// and nothing says that the calibration passed or is guaranteed. The sentence is made here and nowhere else.
+void LineNotMet() {
+    const RecalibrationFinding finding{FindingClass::unverified, kGateLineNotMetCode, {}};
+    CHECK(std::string(kGateLineNotMetCode) == "gate-line-not-met" && HasLineNotMet({finding}) && !HasLineNotMet({}) &&
+        !HasLineNotMet({RecalibrationFinding{FindingClass::rejected, "gate-fail", {}}}));
+    RecalibrationGateFacts g;
+    g.known = true; g.state = gate::GateState::fail; g.cause = gate::GateCause::displacement;
+    g.maximum_px = 2.5; g.limit_px = 1.1; g.pitch_mm = 0.1; g.measured_share = 0.9;
+    // In mm: the line and the largest value that was measured, two digits each.
+    const auto s = RecalibrationFindingSentence(finding, &g);
+    CHECK(s.reason == "継ぎ目のずれが、細かいずれの線（約 0.11 mm）に届いていません（見本の継ぎ目で測れた最大は 0.25 mm）");
+    CHECK(Has(s.remedy, "見本を見て、使うかどうかを決めてください") && Has(s.remedy, "この数のまま"));
+    CHECK(Plain(s.reason) && Plain(s.remedy));
+    // The line is the condition's own value turned into mm: another pitch gives another number (nothing is fixed in the sentence).
+    auto g2 = g; g2.pitch_mm = 0.2;
+    CHECK(Has(RecalibrationFindingSentence(finding, &g2).reason, "約 0.22 mm") && Has(RecalibrationFindingSentence(finding, &g2).reason, "最大は 0.5 mm"));
+    // Without a pitch the numbers are in output pixels; without the facts there is no number and no empty bracket.
+    auto g3 = g; g3.pitch_mm = std::numeric_limits<double>::quiet_NaN();
+    CHECK(Has(RecalibrationFindingSentence(finding, &g3).reason, "（約 1.1 px）") && Has(RecalibrationFindingSentence(finding, &g3).reason, "最大は 2.5 px"));
+    auto g4 = g; g4.maximum_px.reset();
+    CHECK(RecalibrationFindingSentence(finding, &g4).reason == "継ぎ目のずれが、細かいずれの線（約 0.11 mm）に届いていません");
+    const auto bare = RecalibrationFindingSentence(finding);
+    CHECK(bare.reason == "継ぎ目のずれが、細かいずれの線に届いていません" && !Has(bare.reason, "（") && !Has(bare.reason, "mm"));
+    // It is not the sentence of an excess that was rejected, and it never claims that the line was met.
+    CHECK(s.reason != RecalibrationFindingSentence({FindingClass::rejected, "gate-fail", {}}).reason);
+    for (const auto* text : {&s.reason, &s.remedy}) CHECK(!Has(*text, "合格") && !Has(*text, "保証") && !Has(*text, "基準内") && !Has(*text, "届きました"));
+    // The screen: the first line and the reason line carry the number; the verdict line of an unchecked calibration is not used.
+    RecalibrationResultFacts facts;
+    facts.display = SampleDisplay();
+    facts.gate = g;
+    facts.creation_checked = true;
+    const auto lines = RecalibrationScreenLines(RecalibrationVerdict::usable_unverified, {finding}, facts);
+    CHECK(lines.size() >= 4);
+    CHECK(lines.front() == "継ぎ目のずれが、細かいずれの線（約 0.11 mm）に届いていない校正です。数と見本を見て、使うかどうかを決めてください");
+    CHECK(lines[1] == s.reason + "。" + s.remedy);
+    CHECK(HasLine(lines, "継ぎ目のずれ: 基準を超えました（最大 2.5 px、基準 1.1 px）"));   // the row of numbers is the one it always was
+    for (const auto& l : lines) CHECK(Plain(l) && !Has(l, "合格") && !Has(l, "保証") && !Has(l, "未確認"));
+    // Only a calibration that is offered says it: the same finding under another verdict keeps that verdict's line.
+    CHECK(RecalibrationScreenLines(RecalibrationVerdict::unusable, {finding}, facts).front() == "この校正は使えません");
+    CHECK(RecalibrationScreenLines(RecalibrationVerdict::usable, {}, facts).front() == "この校正は使えます");
+    // Beside another finding of the unchecked kind the first line is still this one, and each reason keeps its own line.
+    const RecalibrationFinding other{FindingClass::unverified, "reestimate-not-verified", "too-few-points"};
+    const auto both = RecalibrationScreenLines(RecalibrationVerdict::usable_unverified, {other, finding}, facts);
+    CHECK(Has(both.front(), "届いていない校正") && HasLine(both, "新しい校正での確かめが、確かな値になりませんでした") && HasLine(both, "見本の継ぎ目で測れた最大は 0.25 mm"));
+    // The lines of findings carry the numbers only when they are given them.
+    CHECK(Has(RecalibrationFindingLines({finding}, &g).front(), "0.25 mm") && !Has(RecalibrationFindingLines({finding}).front(), "mm"));
+    // After the decision: what was confirmed is said in the same words, without "unchecked" and without a pass.
+    const auto confirmed = RecalibrationConfirmedText(4, true, true);
+    CHECK(Has(confirmed, "細かいずれの線に届いていない校正として更新しました（改訂 4）") && !Has(confirmed, "未確認") && !Has(confirmed, "合格") && !Has(confirmed, "保証"));
+    CHECK(RecalibrationConfirmedText(4, true) == RecalibrationConfirmedText(4, true, false) && Has(RecalibrationConfirmedText(4, true), "未確認の校正として更新しました"));
+}
+
 void Verdicts() {
     CHECK(RecalibrationVerdictLine(RecalibrationVerdict::usable) == "この校正は使えます");
     CHECK(Has(RecalibrationVerdictLine(RecalibrationVerdict::usable_unverified), "未確認の校正"));
@@ -536,6 +589,7 @@ int main() {
         ResultLines();
         PreviousOutsideEnvelope();
         Verdicts();
+        LineNotMet();
         AfterTheDecision();
         Nudge();
     } catch (const std::exception& e) {
