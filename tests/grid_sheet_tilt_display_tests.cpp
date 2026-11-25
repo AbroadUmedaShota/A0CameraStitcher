@@ -134,7 +134,7 @@ void Texts() {
     {
         const auto r = RecordOf(td::MatTiltResultOf(Measured(0.25, {0.25, 0})), {9, 5});
         const auto t = text(r);
-        Check(t.first == "傾き（マットの写真 09:05）: 平行です（0.5° 以内）" && t.second.empty() && !t.first_grey && !t.warning, "parallel");
+        Check(t.first == "傾き（マットの写真 09:05）: テーブルと平行です（0.5° 以内）" && t.second.empty() && !t.first_grey && !t.warning, "parallel");
         const auto f = td::MatTiltFigureOf(r);
         Check(f.mark == td::MatTiltMark::dot && !f.warning && !f.grey, "parallel: a dot, no warning");
     }

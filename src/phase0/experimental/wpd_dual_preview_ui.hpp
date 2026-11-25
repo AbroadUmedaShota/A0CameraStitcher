@@ -37,6 +37,9 @@ size_t smoke_next{},capture_smoke_next{},merge_smoke_next{};
 unsigned pair_smoke_next{},pair_reviews{},review_painted{};
 unsigned captures_saved{},preview_sessions{};
 std::optional<int> capture_once_alias,capture_pending;
+// One original of a pair capture whose tilt against the mat is measured after the shot (#440): the camera, the saved original and the
+// profile of that camera in the condition the capture used (none: no v2 or v3 condition, nothing is measured).
+struct MatTiltSource {std::string camera;std::filesystem::path original;std::optional<a0::m2::experimental::grid_sheet_tilt::GridSheetProfile> profile;};
 // composite_skip: the originals were saved but no composite was made (#400); the text is shown on screen and in the evidence record.
 // preflight_status: when the preflight stopped the pair, what each body answered and what to do (#430); late_object_status: a body
 // read an image notice it did not import before it closed. Both empty keep the screen's earlier text.
@@ -48,7 +51,9 @@ struct CaptureUiOutcome {StillCaptureOutcome capture;std::optional<a0::m2::exper
     std::optional<CompositeFailureReason> composite_failure;ReportlessCleanup composite_cleanup{};
     // The composite and its report are both saved and the 180-second window closed before the writer returned. The composite is kept;
     // the row says the window was passed.
-    bool deadline_passed{};};
+    bool deadline_passed{};
+    // Set once both originals are saved (#440): what the tilt against the mat is measured from, after the composite step.
+    std::vector<MatTiltSource> mat_tilt_sources;};
 std::future<CaptureUiOutcome> capture_future;
 using ReviewGeometry=a0::m2::experimental::PreviewReviewGeometry;
 ReviewGeometry pending_geometry;
@@ -635,6 +640,171 @@ bool DrawSeamLine(HDC dc,const PixelRect& rect,const Pixels& p,unsigned column){
     const bool drawn=MoveToEx(dc,x,rect.top,nullptr)!=FALSE && LineTo(dc,x,rect.top+rect.height)!=FALSE;
     RestoreDC(dc,saved);return drawn;
 }
+// ---- The tilt against the mat (#440) ----------------------------------------------------------------------------------------
+// Measured from the originals of a pair capture, after its composite step, by one thread of low priority; never from the live
+// view, never again for the same pair and never on a timer. The record of each camera is kept across Live sessions (a Camera is
+// made again at every start) and in memory only: closing the window forgets it. mat_tilt_mutex guards the board; Paint reads it
+// (after the camera's own lock), the measuring thread and the camera workers change it.
+namespace mtd=a0::m2::experimental::grid_sheet_tilt_display;
+namespace mgst=a0::m2::experimental::grid_sheet_tilt;
+struct MatTiltCamera {std::string alias;mtd::MatTiltRecord record;};
+std::mutex mat_tilt_mutex;
+std::vector<MatTiltCamera> mat_tilt_board;
+// The record of `alias`, made when it is not there yet. mat_tilt_mutex is held by the caller.
+mtd::MatTiltRecord& MatTiltRecordLocked(const std::string& alias){
+    for(auto& entry:mat_tilt_board)if(entry.alias==alias)return entry.record;
+    mat_tilt_board.push_back({alias,{}});return mat_tilt_board.back().record;
+}
+mtd::MatTiltRecord MatTiltSnapshot(const std::string& alias){
+    std::lock_guard lock(mat_tilt_mutex);
+    for(const auto& entry:mat_tilt_board)if(entry.alias==alias)return entry.record;
+    return {};
+}
+void MatTiltBodyMoved(const std::string& alias){std::lock_guard lock(mat_tilt_mutex);mtd::MarkMatTiltMoved(MatTiltRecordLocked(alias));}
+// The profile of each camera in the condition the capture used. The rig profile reader accepts only a camera model of
+// 7360 x 4912 pictures (cameraModel.sensorWidthPixels and sensorHeightPixels, rig_profile_v2.cpp), and the binding does not carry
+// the size, so the size of that model is the profile's picture size. A v1 condition, or none, has no profile: nothing is measured.
+std::vector<MatTiltSource> MatTiltSourcesOf(const a0::m2::experimental::FixedCompositeSelection& selection,const std::array<std::filesystem::path,2>& originals){
+    namespace m2e=a0::m2::experimental;
+    const m2e::FixedCompositeProfileBinding* binding=nullptr;
+    if(selection.loaded){
+        if(const auto* v2=std::get_if<m2e::LoadedFixedCompositeConditionV2>(&*selection.loaded))binding=&v2->profile;
+        else if(const auto* v3=std::get_if<m2e::LoadedFixedCompositeConditionV3>(&*selection.loaded))binding=&v3->profile;
+    }
+    std::vector<MatTiltSource> sources;
+    for(std::size_t i=0;i<originals.size();++i){
+        MatTiltSource source{i==0?"CAM-A":"CAM-B",originals[i],std::nullopt};
+        if(binding)source.profile=mgst::GridSheetProfile{i==0?binding->parameters.camera_a:binding->parameters.camera_b,
+            static_cast<std::uint32_t>(a0::m2::kD810SensorWidthPixels),static_cast<std::uint32_t>(a0::m2::kD810SensorHeightPixels)};
+        sources.push_back(std::move(source));
+    }
+    return sources;
+}
+// The original as BGR in the stored pixel order: nothing is rotated by its EXIF orientation. Empty on any failure.
+a0::m2::render::BgrImage DecodeMatTiltOriginal(const std::filesystem::path& file){
+    std::error_code error;const auto size=std::filesystem::file_size(file,error);
+    if(error || !size || size>WpdStillImageMaxPayloadBytes)return {};
+    std::ifstream in(file,std::ios::binary);if(!in)return {};
+    std::vector<unsigned char> bytes(static_cast<std::size_t>(size));
+    in.read(reinterpret_cast<char*>(bytes.data()),static_cast<std::streamsize>(bytes.size()));
+    if(static_cast<std::size_t>(in.gcount())!=bytes.size())return {};
+    ComPtr<IWICImagingFactory> factory;ComPtr<IWICStream> stream;ComPtr<IWICBitmapDecoder> decoder;ComPtr<IWICBitmapFrameDecode> frame;ComPtr<IWICFormatConverter> converter;
+    if(FAILED(CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&factory))))return {};
+    if(FAILED(factory->CreateStream(&stream)) || FAILED(stream->InitializeFromMemory(bytes.data(),static_cast<DWORD>(bytes.size()))))return {};
+    if(FAILED(factory->CreateDecoderFromStream(stream.Get(),nullptr,WICDecodeMetadataCacheOnDemand,&decoder)))return {};
+    GUID container{};UINT frames=0,width=0,height=0;
+    if(FAILED(decoder->GetContainerFormat(&container)) || container!=GUID_ContainerFormatJpeg)return {};
+    if(FAILED(decoder->GetFrameCount(&frames)) || frames!=1 || FAILED(decoder->GetFrame(0,&frame)))return {};
+    if(FAILED(frame->GetSize(&width,&height)) || !width || !height)return {};
+    if(width>a0::m2::render::kMaximumImageDimension || height>a0::m2::render::kMaximumImageDimension ||
+        static_cast<std::uint64_t>(width)*height>a0::m2::render::kMaximumDecodedPixels)return {};
+    if(FAILED(factory->CreateFormatConverter(&converter)) ||
+        FAILED(converter->Initialize(frame.Get(),GUID_WICPixelFormat24bppBGR,WICBitmapDitherTypeNone,nullptr,0.0,WICBitmapPaletteTypeCustom)))return {};
+    a0::m2::render::BgrImage image;image.width=width;image.height=height;image.bgr.resize(static_cast<std::size_t>(width)*height*3);
+    if(FAILED(converter->CopyPixels(nullptr,width*3,static_cast<UINT>(image.bgr.size()),image.bgr.data())))return {};
+    return image;
+}
+mtd::MatTiltClockTime MatTiltLocalTime(){
+    const std::time_t now=std::time(nullptr);std::tm local{};
+    if(localtime_s(&local,&now)!=0)return {};
+    return {local.tm_hour,local.tm_min};
+}
+// One line per camera and measurement: numbers and codes only, no path and no pixel.
+std::string MatTiltLogLine(const std::string& camera,const mtd::MatTiltMeasurement& m){
+    std::ostringstream line;line.imbue(std::locale::classic());
+    line<<"mat_tilt camera="<<camera<<" refusal="<<(m.outcome?std::string(mgst::RefusalCode(m.outcome->refusal)):std::string("not_run"));
+    if(m.outcome && m.outcome->tilt){const auto& t=*m.outcome->tilt;
+        line<<" tilt_deg="<<t.tilt_deg<<" lean_screen="<<t.lean_screen_deg.x<<","<<t.lean_screen_deg.y;}
+    line<<" state="<<mtd::MatTiltStateCode(m.result.state)<<" direction="<<(m.result.direction?mtd::MatTiltDirectionCode(*m.result.direction):"none")
+        <<" reason="<<mtd::MatTiltReasonCode(m.result.reason);
+    if(m.outcome){const auto& e=m.outcome->evidence;
+        line<<" method_spread="<<e.method_spread_deg<<" half_split="<<e.half_split_spread_deg<<" visible="<<e.visible_fraction;}
+    return line.str();
+}
+// Measures the given originals one after the other and settles each camera's record. The thread that calls it measures at low
+// priority (the component's one helper thread runs at the normal one).
+void MeasureMatTiltSources(const std::vector<MatTiltSource>& sources,const std::vector<std::uint64_t>& tokens){
+    for(std::size_t i=0;i<sources.size();++i){
+        const auto& source=sources[i];
+        mtd::MatTiltMeasurement m;
+        if(!source.profile)m.result=mtd::MatTiltRefused(mtd::MatTiltReason::no_settings);
+        else try{
+            const auto image=DecodeMatTiltOriginal(source.original);
+            if(image.bgr.empty())m.result=mtd::MatTiltRefused(mtd::MatTiltReason::picture_unreadable);
+            else m=mtd::MeasureMatTilt(source.camera,mgst::ViewOf(image),source.profile);
+        }catch(const std::exception&){m=mtd::MatTiltMeasurement{};m.result=mtd::MatTiltRefused(mtd::MatTiltReason::picture_unreadable);}
+        const auto at=MatTiltLocalTime();
+        {std::lock_guard lock(mat_tilt_mutex);mtd::SettleMatTilt(MatTiltRecordLocked(source.camera),m.result,at,i<tokens.size()?tokens[i]:0);}
+        Log(MatTiltLogLine(source.camera,m));
+    }
+}
+// The pair waiting to be measured (it waits for the Live views to run again, and for a measurement before it) and the one running.
+struct MatTiltJob {std::vector<MatTiltSource> sources;std::vector<std::uint64_t> tokens;};
+std::optional<MatTiltJob> mat_tilt_waiting;
+std::future<void> mat_tilt_future;
+bool MatTiltBusy(){return mat_tilt_future.valid() && mat_tilt_future.wait_for(std::chrono::seconds(0))!=std::future_status::ready;}
+// A pair capture saved its originals: its cameras say "measuring" at once (a camera without a profile says why at once), and
+// the job waits for AdvanceMatTilt. A pair that was waiting and not started is replaced.
+void QueueMatTilt(std::vector<MatTiltSource> sources){
+    if(sources.empty())return;
+    MatTiltJob job;
+    {std::lock_guard lock(mat_tilt_mutex);
+        for(auto& source:sources){
+            auto& record=MatTiltRecordLocked(source.camera);
+            if(!source.profile){mtd::SettleMatTilt(record,mtd::MatTiltRefused(mtd::MatTiltReason::no_settings),MatTiltLocalTime(),record.moves);
+                Log("mat_tilt camera="+source.camera+" refusal=not_run state=not_measured direction=none reason=no_settings");continue;}
+            job.tokens.push_back(mtd::BeginMatTilt(record));job.sources.push_back(std::move(source));
+        }
+    }
+    if(!job.sources.empty())mat_tilt_waiting=std::move(job);
+}
+// Called with the capture's other steps: starts the waiting job once no measurement runs and both Live views run again (or will
+// not: they failed or were stopped). Never while the window closes.
+void AdvanceMatTilt(){
+    if(mat_tilt_future.valid() && !MatTiltBusy())mat_tilt_future.get();
+    if(!mat_tilt_waiting || MatTiltBusy() || closing)return;
+    for(const auto& camera:cameras){if(!camera)return;std::lock_guard lock(camera->mutex);
+        if(!camera->frames && !camera->done && !camera->failed && !stopping)return;}
+    auto job=std::move(*mat_tilt_waiting);mat_tilt_waiting.reset();
+    {std::lock_guard lock(mat_tilt_mutex);for(const auto& source:job.sources)MatTiltRecordLocked(source.camera).measuring=true;}
+    mat_tilt_future=std::async(std::launch::async,[job=std::move(job)]{
+        SetThreadPriority(GetCurrentThread(),THREAD_PRIORITY_LOWEST);
+        try{ComScope com;MeasureMatTiltSources(job.sources,job.tokens);}
+        catch(const std::exception&){Log("mat_tilt_thread_failed=1");}
+    });
+}
+// The colours of the level area lens down. The warning colour is for a value beyond the range only; no pass colour is used.
+inline constexpr COLORREF kMatTiltTextColor=RGB(240,240,240),kMatTiltGreyColor=RGB(168,168,168),kMatTiltRingColor=RGB(110,110,110),
+    kMatTiltWarningColor=RGB(255,200,90);
+inline constexpr int kMatTiltOuterRing=28,kMatTiltInnerRing=9;
+// The figure at (x, y): the two rings, and a dot or an arrow from the same value as the text (MatTiltFigureOf).
+bool DrawMatTiltFigure(HDC dc,int x,int y,const mtd::MatTiltFigure& f){
+    const auto saved=SaveDC(dc);if(!saved)return false;
+    HPEN ring_pen=CreatePen(f.dotted?PS_DOT:PS_SOLID,1,kMatTiltRingColor);
+    if(!ring_pen){RestoreDC(dc,saved);return false;}
+    SelectObject(dc,ring_pen);SelectObject(dc,GetStockObject(NULL_BRUSH));SetBkMode(dc,TRANSPARENT);
+    constexpr int R=kMatTiltOuterRing,r=kMatTiltInnerRing;
+    bool drawn=Ellipse(dc,x-R,y-R,x+R+1,y+R+1)!=FALSE;
+    drawn=Ellipse(dc,x-r,y-r,x+r+1,y+r+1)!=FALSE && drawn;
+    const COLORREF mark=f.warning?kMatTiltWarningColor:f.grey?kMatTiltGreyColor:kMatTiltTextColor;
+    SelectObject(dc,GetStockObject(DC_PEN));SelectObject(dc,GetStockObject(DC_BRUSH));SetDCPenColor(dc,mark);SetDCBrushColor(dc,mark);
+    if(f.mark==mtd::MatTiltMark::dot)drawn=Ellipse(dc,x-3,y-3,x+4,y+4)!=FALSE && drawn;
+    else if(f.mark==mtd::MatTiltMark::arrow){
+        const double length=r+f.tip_fraction*(R-r);
+        const double tip_x=x+f.unit.x*length,tip_y=y+f.unit.y*length;
+        const POINT tip{static_cast<LONG>(std::lround(tip_x)),static_cast<LONG>(std::lround(tip_y))};
+        drawn=MoveToEx(dc,x,y,nullptr)!=FALSE && LineTo(dc,tip.x,tip.y)!=FALSE && drawn;
+        const double back_x=tip_x-f.unit.x*7,back_y=tip_y-f.unit.y*7,side_x=-f.unit.y*4,side_y=f.unit.x*4;
+        POINT head[3]{tip,{static_cast<LONG>(std::lround(back_x+side_x)),static_cast<LONG>(std::lround(back_y+side_y))},
+            {static_cast<LONG>(std::lround(back_x-side_x)),static_cast<LONG>(std::lround(back_y-side_y))}};
+        if(f.filled_head)drawn=Polygon(dc,head,3)!=FALSE && drawn;
+        else drawn=MoveToEx(dc,head[1].x,head[1].y,nullptr)!=FALSE && LineTo(dc,tip.x,tip.y)!=FALSE && LineTo(dc,head[2].x,head[2].y)!=FALSE && drawn;
+    }
+    RestoreDC(dc,saved);DeleteObject(ring_pen);return drawn;
+}
+// The two lines of the lens-down level area as drawn: the words of MatTiltTextOf, widened.
+struct MatTiltLevelTexts {std::wstring first,second;};
+MatTiltLevelTexts MatTiltLevelTextsOf(const mtd::MatTiltText& t){return {WidenUtf8(t.first),WidenUtf8(t.second)};}
 // An angle with one decimal, rounded half away from zero; never "-0.0".
 std::wstring LevelTenths(double degrees){
     const long long tenths=std::llround(degrees*10.);
@@ -643,15 +813,13 @@ std::wstring LevelTenths(double degrees){
 }
 // The level area of one camera (#440): the first line (one line), up to two lines under it, and the
 // dial's line in signed degrees (empty: no dial). Near horizontal the values are the one-second circular means of the body's
-// values. Lens down the body gives no amount of tilt and no direction is shown (neither a number nor how much the values scatter;
-// both stay in the log), so that text is the same whatever the values do. Nothing here says the camera is level, straight down or
-// aligned, and no pass colour is used. The shown text is renewed once per kLevelRefresh (LevelHoldStep), so a number does not change
-// at every frame.
+// values. Lens down nothing of the body's values is shown (no amount, no direction, no word about parallel; the values stay in the
+// log): the area shows the tilt against the mat measured from the last pair capture (DrawMatTiltLevel), the same whatever the
+// body's values do. Nothing here says the camera is level, straight down or aligned, and no pass colour is used. The shown text is
+// renewed once per kLevelRefresh (LevelHoldStep), so a number does not change at every frame.
 inline constexpr const wchar_t* kLevelCheckHint=L"図面に対する傾きは映像で確認を。";
 inline constexpr const wchar_t* kLevelAverageNote=L"本体の値の1秒の平均です。精度は未検証。";
-inline constexpr const wchar_t* kLevelDownwardLabel=L"レンズ下向き（この向きでは数字を出しません）";
-inline constexpr const wchar_t* kLevelDownwardNote=L"本体が傾きの量を出さない向きです。";
-inline constexpr int kLevelDialRoom=100; // the right end of the area the dial takes when it is drawn
+inline constexpr int kLevelDialRoom=100; // the right end of the area the dial or the rings take when they are drawn
 using LevelPresentation=D810LevelPresentation;
 // Replaced only by --level-ui-smoke: the clock Paint reads for the level text of a camera.
 std::function<Clock::time_point()> level_paint_clock;
@@ -665,7 +833,8 @@ LevelPresentation LevelPresentationOf(bool active,bool visible,bool waiting,cons
     if(!visible){p.label+=!active?L"停止中":waiting?L"更新待ち（数値非表示）":L"データ未取得 / 利用不可";return p;}
     if(reading.pose==D810LevelPose::none){p.label+=L"値なし（本体が角度を測れていません）";return p;}
     if(reading.pose==D810LevelPose::downward){
-        p.label+=kLevelDownwardLabel;p.note=std::wstring(kLevelDownwardNote)+kLevelCheckHint;
+        // The words are the mat's (DrawMatTiltLevel); none of them is made from the values, which only stand behind reading_shown.
+        p.lens_down=true;p.label.clear();p.note.clear();
         if(reading.ready && reading.roll){p.reading_shown=true;p.kind=LevelHoldKind::downward;}
         return p;
     }
@@ -691,8 +860,36 @@ const LevelPresentation& LevelPresentationOf(Camera& c,Clock::time_point now){
 }
 // True when a ready reading of the body was shown (and, near horizontal with a roll, its dial drawn). `now` is the time of
 // this paint; nothing here reads the clock.
+// Whether the rings are drawn beside the lines: only when the first line fits in what the rings leave. A narrower area (a window of
+// about 1000 pixels) gives the lines the whole width and draws no rings, as the dial is not drawn in a narrow area.
+bool MatTiltRingsFit(HDC dc,int width,const std::wstring& first){
+    if(width<300)return false;
+    SIZE extent{};
+    return GetTextExtentPoint32W(dc,first.c_str(),static_cast<int>(first.size()),&extent)!=FALSE && extent.cx<=LevelTextWidthOf(width,true);
+}
+// Lens down: the tilt against the mat of this camera, its two lines and, when the area is wide enough, the rings. Returns whether
+// the first line was drawn.
+bool DrawMatTiltLevel(HDC dc,int left,int width,const Camera& c,int y_offset){
+    const auto record=MatTiltSnapshot(c.alias);
+    const auto text=mtd::MatTiltTextOf(record);
+    const auto words=MatTiltLevelTextsOf(text);
+    const bool rings=MatTiltRingsFit(dc,width,words.first);
+    const int text_width=LevelTextWidthOf(width,rings);
+    const auto colour_of=[&](bool grey){return text.warning?kMatTiltWarningColor:grey?kMatTiltGreyColor:kMatTiltTextColor;};
+    const auto old_colour=GetTextColor(dc);
+    SetTextColor(dc,colour_of(text.first_grey));
+    RECT label{left,104+y_offset,left+text_width,126+y_offset};
+    const bool drawn=DrawTextW(dc,words.first.c_str(),-1,&label,DT_LEFT|DT_SINGLELINE|DT_NOPREFIX|DT_END_ELLIPSIS)>0;
+    SetTextColor(dc,colour_of(text.second_grey));
+    RECT note{left,128+y_offset,left+text_width,170+y_offset};
+    if(!words.second.empty())DrawTextW(dc,words.second.c_str(),-1,&note,DT_LEFT|DT_WORDBREAK|DT_NOPREFIX);
+    SetTextColor(dc,old_colour);
+    if(rings)DrawMatTiltFigure(dc,left+width-48,134+y_offset,mtd::MatTiltFigureOf(record));
+    return drawn;
+}
 bool DrawLevel(HDC dc,int left,int width,Camera& c,int y_offset,Clock::time_point now){
     const auto& p=LevelPresentationOf(c,now);
+    if(p.lens_down){const bool drawn=DrawMatTiltLevel(dc,left,width,c,y_offset);return p.reading_shown && drawn;}
     const bool dial=p.line_degrees.has_value() && width>=300;
     const int text_width=LevelTextWidthOf(width,dial);
     RECT label{left,104+y_offset,left+text_width,126+y_offset};
@@ -764,9 +961,20 @@ int RunLevelUiSmoke(){
         return true;};
     const std::wstring hint=L"図面に対する傾きは映像で確認を。";
     const std::wstring near_note=L"本体の値の1秒の平均です。精度は未検証。"+hint;
-    const std::wstring down_label=L"水準器: レンズ下向き（この向きでは数字を出しません）";
-    const std::wstring down_note=L"本体が傾きの量を出さない向きです。"+hint;
-    const auto down_shown=[&](const LevelPresentation& p){return p.label==down_label && p.note==down_note && !p.line_degrees && no_angle(p);};
+    // Lens down the presentation carries no words of the body's values: the area draws the mat's words (DrawMatTiltLevel). With
+    // nothing measured from the mat those are the same whatever the body's values do, and hold no degree sign, digit, direction
+    // word or word about parallel.
+    const auto mat_words=[&]{const auto t=MatTiltLevelTextsOf(mtd::MatTiltTextOf(MatTiltSnapshot(c.alias)));return std::vector<std::wstring>{t.first,t.second};};
+    const std::vector<std::wstring> unmeasured_words{L"傾き: まだ測っていません",L"図面を外してマットだけを撮ると、ここに出ます。"};
+    const auto body_free=[&](const std::vector<std::wstring>& words){
+        for(const auto& text:words){
+            for(const wchar_t ch:text)if(ch==L'°' || (ch>=L'0' && ch<=L'9'))return false;
+            for(const wchar_t* w:{L"上",L"下",L"左",L"右",L"平行"})if(text.find(w)!=std::wstring::npos)return false;
+        }
+        return true;};
+    const auto down_shown=[&](const LevelPresentation& p){
+        const auto words=mat_words();shown.insert(shown.end(),words.begin(),words.end());
+        return p.lens_down && p.label.empty() && p.note.empty() && !p.line_degrees && no_angle(p) && words==unmeasured_words && body_free(words);};
     // Near horizontal: the one-second mean with one decimal, and the dial's line from it.
     clear();check(draw());check(GetPixel(dc,600,134)==RGB(255,200,90));check(amber()>=60);check(green()==0);
     {auto p=presentation();keep(p);check(p.label==L"水準器: 左右 0.0° / 前後 -7.0°" && p.note==near_note && p.line_degrees && *p.line_degrees==0. && p.reading_shown);}
@@ -879,6 +1087,123 @@ int RunLevelUiSmoke(){
             RECT note{0,0,text_width,0};DrawTextW(dc,scene.note.c_str(),-1,&note,DT_CALCRECT|DT_WORDBREAK|DT_NOPREFIX);check(note.bottom<=42);note_tallest=std::max(note_tallest,note.bottom);
         }
         Log("level_ui_width="+std::to_string(width)+" label_width="+std::to_string(widest)+" height="+std::to_string(tallest)+" note_height="+std::to_string(note_tallest));
+    }
+    // The tilt against the mat lens down (#440). Made-up values are put into this camera's record the way the measuring thread does.
+    // The words drawn are MatTiltTextOf's; the figure is drawn from the same value: a parallel dot inside the inner ring, an arrow to
+    // the side of the lean whose tip lies between the rings, the warning colour beyond the range only, grey when old or while a new
+    // picture is measured. Every text fits at both widths, and the body's values move none of it.
+    {
+        namespace mr=a0::m2::render;
+        c.alias="CAM-T";
+        const auto put=[&](std::optional<mtd::MatTiltResult> value,bool stale=false,bool measuring=false,std::optional<mtd::MatTiltReason> refused=std::nullopt){
+            std::lock_guard lock(mat_tilt_mutex);auto& r=MatTiltRecordLocked(c.alias);r=mtd::MatTiltRecord{};
+            if(value){const auto token=mtd::BeginMatTilt(r);mtd::SettleMatTilt(r,*value,{11,42},token);}
+            if(refused){const auto token=mtd::BeginMatTilt(r);mtd::SettleMatTilt(r,mtd::MatTiltRefused(*refused),{11,43},token);}
+            if(stale)mtd::MarkMatTiltMoved(r);
+            if(measuring)(void)mtd::BeginMatTilt(r);
+        };
+        const auto measured=[](double tilt,double x,double y){
+            mgst::GridSheetTiltOutcome o;o.refusal=mgst::GridSheetRefusal::none;mgst::GridSheetTilt t;t.tilt_deg=tilt;t.lean_screen_deg={x,y};o.tilt=t;
+            return mtd::MatTiltResultOf(o);};
+        const int cx=12+656-48,cy=134;
+        const auto count=[&](COLORREF colour,auto&& where){unsigned n{};
+            for(int y=cy-31;y<=cy+31;++y)for(int x=cx-31;x<=cx+31;++x)if(GetPixel(dc,x,y)==colour && where(x-cx,y-cy))++n;return n;};
+        const auto anywhere=[](int,int){return true;};
+        const auto text_warning=[&]{unsigned n{};for(int y=100;y<170;++y)for(int x=12;x<cx-40;++x)if(GetPixel(dc,x,y)==kMatTiltWarningColor)++n;return n;};
+        const auto drawn_words=[&]{return MatTiltLevelTextsOf(mtd::MatTiltTextOf(MatTiltSnapshot(c.alias)));};
+        const auto lens_down_draw=[&]{fill(sample(word(44.),kNone),sample(word(46.),kNone));clear();return draw();};
+        std::vector<MatTiltLevelTexts> mat_texts;
+        const auto words_are=[&](const std::wstring& first,const std::wstring& second){
+            const auto w=drawn_words();mat_texts.push_back(w);return w.first==first && w.second==second;};
+        const std::wstring head=L"傾き（マットの写真 11:42）: ";
+        // Parallel: a dot, nothing outside the inner ring.
+        put(measured(0.25,0.25,0.));check(lens_down_draw());
+        check(words_are(head+L"テーブルと平行です（0.5° 以内）",L""));
+        check(count(kMatTiltTextColor,anywhere)>0);
+        check(count(kMatTiltTextColor,[](int dx,int dy){return dx*dx+dy*dy>(kMatTiltInnerRing-1)*(kMatTiltInnerRing-1);})==0);
+        check(count(kMatTiltWarningColor,anywhere)==0 && text_warning()==0 && green()==0);
+        // Tilted down: the arrow goes below the middle and not above it.
+        put(measured(2.0,0.,2.0));check(lens_down_draw());
+        check(words_are(head+L"映像の下の方へ 約 2.0°",L"補正できる範囲（3.5°）の内です。"));
+        check(count(kMatTiltTextColor,[](int,int dy){return dy>kMatTiltInnerRing;})>0);
+        check(count(kMatTiltTextColor,[](int,int dy){return dy<-1;})==0);
+        check(count(kMatTiltWarningColor,anywhere)==0 && text_warning()==0 && green()==0);
+        // Tilted up and to the left: the arrow is in that quarter.
+        put(measured(1.5,-1.0,-1.0));check(lens_down_draw());
+        check(words_are(head+L"映像の左上の方へ 約 1.5°",L"補正できる範囲（3.5°）の内です。"));
+        check(count(kMatTiltTextColor,[](int dx,int dy){return dx<-3 && dy<-3;})>0 && count(kMatTiltTextColor,[](int dx,int dy){return dx>1 || dy>1;})==0);
+        // Beyond the range, to the right: the warning colour, the head at the outer ring and nothing past it.
+        put(measured(4.5,4.5,0.));check(lens_down_draw());
+        check(words_are(head+L"映像の右の方へ 約 4.5°",L"補正できる 3.5° を超えています。"));
+        check(count(kMatTiltWarningColor,[](int dx,int){return dx>=kMatTiltOuterRing-2;})>0);
+        check(count(kMatTiltWarningColor,[](int dx,int){return dx>kMatTiltOuterRing+1 || dx<-1;})==0);
+        check(text_warning()>0 && count(kMatTiltTextColor,anywhere)==0 && green()==0);
+        // Old: grey and dotted, no warning colour even beyond the range.
+        put(measured(4.5,4.5,0.),true);check(lens_down_draw());
+        check(words_are(L"傾き（マットの写真 11:42・古い）: 映像の右の方へ 約 4.5°",L"その後カメラが動いたかもしれません。マットだけを撮り直すと更新します。"));
+        check(count(kMatTiltWarningColor,anywhere)==0 && count(kMatTiltTextColor,anywhere)==0 && text_warning()==0 && count(kMatTiltGreyColor,anywhere)>0);
+        // A new picture is being measured: the value before it stays, grey.
+        put(measured(2.0,0.,2.0),false,true);check(lens_down_draw());
+        check(words_are(L"傾き: 写真から測っています…",head+L"映像の下の方へ 約 2.0°"));
+        check(count(kMatTiltTextColor,anywhere)==0 && count(kMatTiltGreyColor,anywhere)>0);
+        // The last picture was refused: the value before it stays.
+        put(measured(2.0,0.,2.0),false,false,mtd::MatTiltReason::mat_too_small);check(lens_down_draw());
+        check(words_are(head+L"映像の下の方へ 約 2.0°",L"最後の写真はマットが隠れていたので、前の値のままです。"));
+        // Nothing measured, for each reason: the rings only, and no number.
+        for(const auto reason:{mtd::MatTiltReason::mat_too_small,mtd::MatTiltReason::lines_unreadable,mtd::MatTiltReason::picture_settings_mismatch,
+            mtd::MatTiltReason::picture_unreadable,mtd::MatTiltReason::no_settings}){
+            put(std::nullopt,false,false,reason);check(lens_down_draw());
+            const auto w=drawn_words();mat_texts.push_back(w);
+            check(w.first==(reason==mtd::MatTiltReason::no_settings?L"傾き: 校正の設定が無いので測れません":L"傾き: この写真では測れませんでした") && w.second==WidenUtf8(mtd::MatTiltReasonText(reason)));
+            check(count(kMatTiltTextColor,anywhere)==0 && count(kMatTiltWarningColor,anywhere)==0 && count(kMatTiltRingColor,anywhere)>0 && body_free({w.first,w.second}));
+        }
+        // The body's values move none of it: the same record, the values swinging.
+        put(measured(2.0,0.,2.0));
+        for(const auto& pair:swings){
+            fill(sample(word(pair.first),kNone),sample(word(pair.second),kNone));clear();check(draw());
+            const auto w=drawn_words();check(w.first==head+L"映像の下の方へ 約 2.0°" && w.second==L"補正できる範囲（3.5°）の内です。");
+            check(count(kMatTiltTextColor,[](int,int dy){return dy<-1;})==0);
+        }
+        // Widths 1400 and 1000 (less the frame): every first line fits its row (beside the rings at 1400; where it does not fit beside
+        // them, the rings are not drawn and the line has the whole width), every second line two rows.
+        for(const int width:{668,468}){
+            LONG widest=0,note_tallest=0;
+            for(const auto& w:mat_texts){
+                const bool rings=MatTiltRingsFit(dc,width,w.first);if(width==668)check(rings);
+                const int text_width=LevelTextWidthOf(width,rings);
+                SIZE extent{};check(GetTextExtentPoint32W(dc,w.first.c_str(),static_cast<int>(w.first.size()),&extent)!=FALSE && extent.cx<=text_width && extent.cy<=22);
+                widest=std::max(widest,extent.cx);
+                RECT note{0,0,text_width,0};DrawTextW(dc,w.second.c_str(),-1,&note,DT_CALCRECT|DT_WORDBREAK|DT_NOPREFIX);check(note.bottom<=42);note_tallest=std::max(note_tallest,note.bottom);
+            }
+            Log("level_ui_mat_width="+std::to_string(width)+" label_width="+std::to_string(widest)+" note_height="+std::to_string(note_tallest));
+        }
+        // Drawn at the narrower width: rings only where the line fits beside them.
+        put(measured(2.0,0.,2.0));fill(sample(word(44.),kNone),sample(word(46.),kNone));clear();
+        {const bool fit=MatTiltRingsFit(dc,468,drawn_words().first);check(DrawMatTiltLevel(dc,12,468,c,0));
+         unsigned ring{};for(int y=100;y<170;++y)for(int x=0;x<680;++x)if(GetPixel(dc,x,y)==kMatTiltRingColor)++ring;
+         check(fit?ring>0:ring==0);Log(std::string("level_ui_mat_narrow_rings=")+(fit?"1":"0"));}
+        for(const auto& w:mat_texts)for(const auto& text:{w.first,w.second})
+            for(const wchar_t* word_not_said:{L"真下",L"水平",L"合っています",L"合格",L"OK",L"本体"})check(text.find(word_not_said)==std::wstring::npos);
+        // The figure's pen is given back at every draw.
+        GdiFlush();const auto mat_resources=GetGuiResources(GetCurrentProcess(),GR_GDIOBJECTS);
+        for(int i=0;i<60;++i){put(measured(4.5,4.5,0.),i%2==0);check(lens_down_draw());}
+        GdiFlush();check(GetGuiResources(GetCurrentProcess(),GR_GDIOBJECTS)==mat_resources);
+        // The measuring thread's own steps, without a picture to measure: a camera without a profile says why at once and is not
+        // queued; one with a profile says "measuring" and waits; an original that cannot be read is said so, and the value before it stays.
+        {
+            const mgst::GridSheetProfile profile{mr::CameraProjection(mr::CameraIntrinsics(10000,10000,3680,2456),mr::LensDistortion(0,0,0,0,0),
+                mr::Matrix3{1,0,0,0,1,0,0,0,1}),7360,4912};
+            put(measured(2.0,0.,2.0));
+            QueueMatTilt({MatTiltSource{c.alias,{},std::nullopt}});
+            {const auto r=MatTiltSnapshot(c.alias);check(!mat_tilt_waiting && !r.measuring && r.refused==mtd::MatTiltReason::no_settings && r.last && r.last->result.tilt_deg==2.0);}
+            QueueMatTilt({MatTiltSource{c.alias,{},profile}});
+            check(mat_tilt_waiting && mat_tilt_waiting->sources.size()==1 && MatTiltSnapshot(c.alias).measuring);
+            const auto job=std::move(*mat_tilt_waiting);mat_tilt_waiting.reset();
+            MeasureMatTiltSources(job.sources,job.tokens);
+            {const auto r=MatTiltSnapshot(c.alias);check(!r.measuring && r.refused==mtd::MatTiltReason::picture_unreadable && r.last && r.last->result.tilt_deg==2.0);}
+        }
+        {std::lock_guard lock(mat_tilt_mutex);mat_tilt_board.clear();}
+        c.alias.clear();
     }
     // Paint reads the clock for a camera's level text after it has taken that camera's lock. A frame that the other camera's worker
     // delivers while this one's pane is being drawn is then never newer than the time the text is made for. The clock below moves
@@ -1257,6 +1582,7 @@ CaptureUiOutcome SavePairReview(const std::array<std::wstring,2>& ids,ReviewGeom
         if(!pair.complete){RecordIncompletePair(result,pair);throw std::runtime_error(pair.error);}
         const auto& a=pair.originals[0];const auto& b=pair.originals[1];
         result.capture={true,true,a.path,a.bytes,a.sha256,{}};result.originals={a.path,b.path};originals_saved=true;
+        result.mat_tilt_sources=MatTiltSourcesOf(selection,result.originals); // measured after the composite step (#440)
         a0::m2::experimental::StillReviewRequest request{a.path,b.path,review_directory,a.sha256,b.sha256,evidence.RunId(),geometry,deadline};
         // #400: geometry and seam come from the fixed composite condition beside the
         // merge policy. Its absence or damage never stops the capture: the originals
@@ -1459,6 +1785,8 @@ void AdvanceCapture(HWND hwnd){
             // #437: the live C is drawn from now on with the position that this JPEG was made with; no estimate is asked for.
             ApplyOrEndCapture(result);
             if(!closing)StartPreview();
+            // The pair's tilt against the mat: once, from its two originals, when the Live views run again (#440).
+            if(!closing)QueueMatTilt(std::move(result.mat_tilt_sources));
         }else{
             capture_restart_blocked=true;EndLiveCaptureHold();
             all_sessions_passed=false;capture_status=L"撮影・保存に失敗しました。再撮影せず停止中です。";
@@ -1485,8 +1813,10 @@ void AdvanceCapture(HWND hwnd){
     AdvanceLiveProbe();
     if(closing && LiveProbeHoldsWindow())return; // the probe thread and a held session are waited for like a save in progress
 #endif
-    // A settings read in progress is waited for: its Close must finish before the window (and the lease) goes.
-    if(closing && preview_joined && !capture_future.valid() && !settings_future.valid() && !LiveHandBusy())DestroyWindow(hwnd);
+    AdvanceMatTilt();
+    // A settings read in progress is waited for: its Close must finish before the window (and the lease) goes. So is a measurement
+    // of the tilt against the mat (#440), which reads the originals.
+    if(closing && preview_joined && !capture_future.valid() && !settings_future.valid() && !LiveHandBusy() && !MatTiltBusy())DestroyWindow(hwnd);
 }
 // --pair-v3-ui-smoke <rig profile v2 fixture folder> (#417 J8w): the pair capture's saving path with the conditions of a setup, through the
 // real SavePairReview and the status row, on a synthetic pair. No camera and no window; the settings folder and the review root are

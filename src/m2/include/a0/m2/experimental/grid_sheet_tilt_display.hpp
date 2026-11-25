@@ -5,6 +5,10 @@
 // component (grid_sheet_tilt.hpp) that was not refused; a refused measurement never makes a number, and it never removes the
 // last value that was measured.
 //
+// "Tilt" here is the camera and lens not being parallel to the table: the mat lies on the table, and a camera that is not
+// parallel to it does not take the drawing as a true rectangle. It is not a tilt against gravity, and the body's own level
+// values play no part in it.
+//
 // Pure: no window, no clock, no file and no camera. The caller gives the time of a measurement (hours and minutes of its own
 // local clock) and the pictures. The texts are UTF-8.
 //
@@ -258,7 +262,7 @@ struct MatTiltText {std::string first, second; bool first_grey{}, second_grey{},
 [[nodiscard]] inline std::string MatTiltValueLine(const MatTiltShown& shown, bool stale, const MatTiltLines& lines = kMatTiltLines) {
     std::string text = "傾き（マットの写真 " + MatTiltClockText(shown.at) + (stale ? "・古い" : "") + "）: ";
     const auto& r = shown.result;
-    if (r.state == MatTiltState::parallel) return text + "平行です（" + MatTiltTenths(lines.parallel_deg) + "° 以内）";
+    if (r.state == MatTiltState::parallel) return text + "テーブルと平行です（" + MatTiltTenths(lines.parallel_deg) + "° 以内）";
     const std::string word = r.direction ? std::string(MatTiltDirectionWord(*r.direction)) : std::string();
     return text + "映像の" + word + "の方へ 約 " + MatTiltTenths(r.tilt_deg) + "°";
 }

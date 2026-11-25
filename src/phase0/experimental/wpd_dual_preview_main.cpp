@@ -52,6 +52,8 @@
 #include "a0/phase0/experimental/preview_end_restart_probe.hpp"
 #include "a0/m2/experimental/still_review.hpp"
 #include "a0/m2/experimental/fixed_composite_selection.hpp"
+#include "a0/m2/experimental/grid_sheet_tilt_display.hpp" // #440: the tilt against the mat in the lens-down level area
+#include "a0/m2/optical_planner.hpp"
 #include "a0/phase0/experimental/fixed_composite_lens_text.hpp"
 #include "a0/phase0/experimental/pair_review_registration.hpp"
 #include "a0/phase0/experimental/pair_review_synthetic.hpp"
@@ -476,6 +478,9 @@ int RunSettingsReadDiagnostics(const std::array<std::wstring,2>& ids){
     Log(std::string("settings_read_diagnostics_result=")+(passed?"PASS":"FAIL")+" setting_writes=0");
     return passed?0:1;
 }
+// The body of camera `alias` said it is near horizontal: a tilt against the mat measured before that is marked old (#440,
+// wpd_dual_preview_ui.hpp). Makes no number.
+void MatTiltBodyMoved(const std::string& alias);
 struct Pixels {UINT width{},height{};std::vector<BYTE> bytes;};
 Pixels Decode(IWICImagingFactory* factory,std::span<const unsigned char> jpeg){
     ComPtr<IWICStream> stream;ComPtr<IWICBitmapDecoder> decoder;ComPtr<IWICBitmapFrameDecode> frame;ComPtr<IWICFormatConverter> converter;
@@ -780,6 +785,7 @@ struct Camera final:WpdLiveViewCommandChannel {
                     }last=now;++frames;if(frames>1 && hash!=last_hash)++changed;last_hash=hash;pixels=std::move(next);
                         level=next_level;if(level)level_history.Add(now,*level);else level_history.Clear();
                         if(level && D810LevelPoseOf(*level)!=D810LevelPose::none)++level_frames;else ++level_missing;}
+                    if(next_level && D810LevelPoseOf(*next_level)==D810LevelPose::near_horizontal)MatTiltBodyMoved(alias);
                     std::this_thread::sleep_for(std::chrono::milliseconds(20));
                 }
                 }
