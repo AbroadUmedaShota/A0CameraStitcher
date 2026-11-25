@@ -466,7 +466,7 @@ endif()
 add_library(a0_m2_fixed_composite_recalibration src/m2/fixed_composite_recalibration.cpp)
 target_include_directories(a0_m2_fixed_composite_recalibration PUBLIC src/m2/include PRIVATE src/common/include)
 target_link_libraries(a0_m2_fixed_composite_recalibration PUBLIC a0_m2_fixed_composite_v2 a0_m2_content_registration a0_m2_overlap_estimation a0_m2_rig_profile_v2
-    a0_m2_fixed_composite_maps a0_m2_seam_blend a0_m2_registration_pose a0_m2_render)
+    a0_m2_fixed_composite_maps a0_m2_seam_blend a0_m2_registration_pose a0_m2_render a0_m2_recalibration_mat)
 if(MSVC)
     target_compile_options(a0_m2_fixed_composite_recalibration PRIVATE /W4 /permissive- /EHsc /fp:precise /utf-8)
 else()

@@ -5,7 +5,8 @@
 // Every range, line, limit and tolerance below is a value of this test; the product code has no default for any of them. The rig is
 // synthetic (two cameras side by side, 10 pixels per mm) and the paper is a generated texture: nothing here is a measurement.
 //
-// The cases that render pairs can be narrowed while working on them: A0_RECAL_CASES holds a comma-separated list of case names.
+// The cases that render pairs can be narrowed while working on them: A0_RECAL_CASES holds a comma-separated list of case names, and
+// A0_RECAL_SECTIONS the sections that run (the names are in main; all of them when it is empty or absent).
 #include "a0/common/protocol_json.hpp"
 #include "a0/m2/experimental/fixed_composite_condition_v2.hpp"
 #include "a0/m2/experimental/fixed_composite_condition_v3.hpp"
@@ -45,6 +46,7 @@
 
 using namespace a0::m2::experimental;
 namespace rc=a0::m2::experimental::recalibration;
+namespace mat=a0::m2::experimental::recalibration::mat;
 namespace cr=a0::m2::experimental::content_registration;
 namespace render=a0::m2::render;
 namespace ps=a0::phase0::experimental::pair_synthetic;
@@ -1500,7 +1502,8 @@ void CandidateLiveAndJpeg(){
         RegisteredMapping{cr::PoseParameters{},{},std::nullopt},
         RegisteredMapping{cr::PoseParameters{0.15,-0.1,0.3,2.0,-1.5,0.4},{},std::nullopt},
         RegisteredMapping{cr::PoseParameters{},SurfacePlane{6.0,0.004,-0.002},std::nullopt},
-        RegisteredMapping{cr::PoseParameters{0.15,-0.1,0.3,2.0,-1.5,0.4},SurfacePlane{9.0,0.005,-0.003},std::nullopt}};
+        RegisteredMapping{cr::PoseParameters{0.15,-0.1,0.3,2.0,-1.5,0.4},SurfacePlane{9.0,0.005,-0.003},std::nullopt},
+        RegisteredMapping{cr::PoseParameters{0,0,0.3,3.0,-2.0,0},{},std::nullopt}};   // a hand step: in the plane only (a turn, a move across, a move along)
     const std::vector<std::pair<unsigned,unsigned>> views{{640,427},{400,267},{640,400}};
     for(const bool turned:{false,true}){
         const char* what=turned?"the live view and the JPEG on a candidate, half turn":"the live view and the JPEG on a candidate, normal";
@@ -1668,6 +1671,12 @@ double WorstAlignment(const render::Matrix3& a_nominal,const render::Matrix3& b_
     double worst=0;
     for(double x=left_mm;x<=right_mm;x+=(right_mm-left_mm)/12)for(const double y:{110.0,160.0,210.0,255.0})worst=std::max(worst,AlignmentError(a_nominal,b_baked,truth,{x,y}));
     return worst;
+}
+bool SectionWanted(const std::string& name){
+    char* value=nullptr;size_t length=0;
+    if(_dupenv_s(&value,&length,"A0_RECAL_SECTIONS")!=0 || value==nullptr)return true;
+    const std::string list(value);std::free(value);
+    return list.empty() || ("," + list + ",").find("," + name + ",")!=std::string::npos;
 }
 bool CaseWanted(const std::string& name){
     char* value=nullptr;size_t length=0;
@@ -2116,7 +2125,7 @@ LoadedFixedCompositeConditionV3 ReadBack(const rc::Candidate& candidate,const st
     return loaded;
 }
 // Which edges of the parent's raster the candidate's raster moved in.
-enum class EdgesMoved {bottom,right_and_bottom,top};
+enum class EdgesMoved {bottom,right_and_bottom,top,right,right_changed};
 void LiveAndJpegOnReadBack(const rc::Candidate& candidate,const render::OutputRaster& parent,EdgesMoved moved,const std::string& name){
     const char* what=name.c_str();
     const auto read=ReadBack(candidate,"read-back-files");
@@ -2133,13 +2142,16 @@ void LiveAndJpegOnReadBack(const rc::Candidate& candidate,const render::OutputRa
     case EdgesMoved::bottom:CHECK(r.region_um.top==parent.region_um.top && r.region_um.bottom<parent.region_um.bottom && r.region_um.right==parent.region_um.right);break;
     case EdgesMoved::right_and_bottom:CHECK(r.region_um.top==parent.region_um.top && r.region_um.bottom<parent.region_um.bottom && r.region_um.right<parent.region_um.right);break;
     case EdgesMoved::top:CHECK(r.region_um.top>parent.region_um.top && r.region_um.bottom==parent.region_um.bottom && r.region_um.right==parent.region_um.right);break;
+    case EdgesMoved::right_changed:CHECK(r.region_um.top==parent.region_um.top && r.region_um.bottom==parent.region_um.bottom && r.region_um.right!=parent.region_um.right);break;
+    case EdgesMoved::right:CHECK(r.region_um.top==parent.region_um.top && r.region_um.bottom==parent.region_um.bottom && r.region_um.right<parent.region_um.right);break;
     }
     const cr::PoseModel model(rendered.camera_b);
     const std::vector<RegisteredMapping> mappings{
         RegisteredMapping{cr::PoseParameters{},{},std::nullopt},
         RegisteredMapping{cr::PoseParameters{0.15,-0.1,0.3,2.0,-1.5,0.4},{},std::nullopt},
         RegisteredMapping{cr::PoseParameters{},SurfacePlane{6.0,0.004,-0.002},std::nullopt},
-        RegisteredMapping{cr::PoseParameters{0.15,-0.1,0.3,2.0,-1.5,0.4},SurfacePlane{9.0,0.005,-0.003},std::nullopt}};
+        RegisteredMapping{cr::PoseParameters{0.15,-0.1,0.3,2.0,-1.5,0.4},SurfacePlane{9.0,0.005,-0.003},std::nullopt},
+        RegisteredMapping{cr::PoseParameters{0,0,0.3,3.0,-2.0,0},{},std::nullopt}};   // a hand step: in the plane only (a turn, a move across, a move along)
     // At the capture's scale: every row, every fifth column.
     {
         const auto grid=px::MakeFixedPreviewGrid(r,1.0);
@@ -2158,6 +2170,20 @@ void LiveAndJpegOnReadBack(const rc::Candidate& candidate,const render::OutputRa
             CHECK(same && n==static_cast<long long>(grid.height)*((grid.width+4)/5));
         }
     }
+    // Camera A at the capture's scale: no mapping moves it, and what the live view draws for it is what the JPEG draws, bit for bit (a candidate that
+    // changes A's matrix changes both).
+    {
+        const auto grid=px::MakeFixedPreviewGrid(r,1.0);
+        const auto mine=px::LiveViewOutputToCamera(rendered.camera_a,grid,1.0,1.0,7360,4912,false);
+        const auto theirs=render::DocumentOutputToCamera(r,rendered.camera_a);
+        bool same=true;long long n=0;
+        for(std::uint32_t y=0;y<grid.height;++y)for(std::uint32_t x=0;x<grid.width;x+=5){
+            render::Point a{},b{};
+            const bool oa=mine({double(x),double(y)},a),ob=theirs({double(x),double(y)},b);
+            same=same && oa==ob && (!oa || (a.x==b.x && a.y==b.y));++n;
+        }
+        CHECK(same && n==static_cast<long long>(grid.height)*((grid.width+4)/5));
+    }
     // At the live view's scales: every point of C's grid, none passed over.
     const std::vector<std::pair<unsigned,unsigned>> views{{640,427},{400,267},{640,400}};
     for(const auto& view:views){
@@ -2169,6 +2195,23 @@ void LiveAndJpegOnReadBack(const rc::Candidate& candidate,const render::OutputRa
         CHECK(plan.scale_x==s && plan.scale_y==sy);
         const double pitch_jpeg=25.4/static_cast<double>(r.dpi),pitch_live=pitch_jpeg/s;
         const double left=static_cast<double>(r.region_um.left)/1000.0,top=static_cast<double>(r.region_um.top)/1000.0;
+        {
+            // Camera A: the plan's table of A (made once for the live view) and the JPEG's mapping of A, at the same point.
+            const auto jpeg_a=render::DocumentOutputToCamera(r,rendered.camera_a);
+            double worst=0;long long n=0,picked=0;
+            for(std::uint32_t y=0;y<plan.output_height;++y)for(std::uint32_t x=0;x<plan.output_width;++x){
+                ++picked;
+                const render::Point drawing{left+(x+.5)*pitch_live,top+(y+.5)*pitch_live};
+                const render::Point at{(drawing.x-left)/pitch_jpeg-.5,(drawing.y-top)/pitch_jpeg-.5};
+                render::Point raw{},live{};
+                if(!jpeg_a(at,raw) || !plan.mapped->camera_a({double(x),double(y)},live))continue;
+                render::Point want{raw.x*s,raw.y*sy};
+                if(turned)want={(view.first-1.0)-want.x,(view.second-1.0)-want.y};
+                worst=std::max(worst,std::hypot(want.x-live.x,want.y-live.y));++n;
+            }
+            if(worst>=1e-6 || n!=picked)std::cerr<<what<<": camera A, view "<<view.first<<"x"<<view.second<<" worst "<<worst<<" px, compared "<<n<<" of "<<picked<<'\n';
+            CHECK(n==picked && picked>0 && worst<1e-6);
+        }
         for(const auto& mapping:{mappings[1],mappings[3]}){
             const auto mine=px::LiveViewRegisteredOutputToCamera(*plan.live,mapping);
             const auto jpeg=RegisteredDocumentOutputToCamera(r,rendered.camera_a,rendered.camera_b,model,mapping,seam);
@@ -2228,6 +2271,541 @@ void CandidateReadBack(){
         }
     }
 }
+
+// ---- The path of one camera does not change when the path of the mat is added ------------------------------------------------------
+// The profile and the revision text that the pose path makes for a few poses, and the profile text of the baking, hashed. The digests were taken
+// from the code as it was before the mat path was added; a change of a byte of either path changes them. Only the pose path (ProposeFromPose,
+// ReanchoredProfileText) is held here: the path that estimates from images shares no line with the mat path.
+std::string OldPathDigest(bool turned,int kind){
+    const rc::ProfileFit fit{0.1,0.3,50};
+    const auto profile=RigText(turned);
+    const auto orientation=turned?MountOrientation::rotated_180:MountOrientation::normal;
+    const render::OutputRaster raster=ps::Raster(560000,300000,740000,470000,254);
+    const auto parameters=RigProfileV2::Parse(profile).ValidateCalibrationForEvaluation(raster,render::Resampling::bilinear);
+    cr::PoseParameters pose{};
+    if(kind==1)pose=PoseForVertical(parameters.camera_b,-12.0,turned);
+    if(kind==2){pose=PoseForShift(parameters.camera_b,-30.0,turned);pose.ty_mm=PoseForVertical(parameters.camera_b,-12.0,turned).ty_mm;}
+    auto active=MakeActive("old-path-bytes",profile,orientation,raster,TestRanges);
+    const auto p=rc::ProposeFromPose(MakeInputs(active,nullptr,nullptr),pose,fit,"{}");
+    std::error_code ignored;fs::remove_all(active.settings,ignored);
+    if(!p.candidate)return "refused: "+p.detail;
+    return HashOf(p.candidate->profile_bytes)+" "+HashOf(p.candidate->text);
+}
+void OnePathIsUnchanged(){
+    struct Scene {const char* name;bool turned;int kind;const char* frozen;};
+    const Scene scenes[]{
+        {"no move",false,0,"67f75ce27214d7a618083d8e70e2ffb1ded8283d9aabfd402d84548d93c2587a 1f0a816386de713da0e483fa68ea0207161d70e203aa499c657005c5e28e78bf"},
+        {"up 12 mm",false,1,"d715985addd9457a42782d7f914373815b1ad8843e5f3a01a761bc2947c451bd 5c5ac5b0a863b9ce5a5debe9f2b5fa8d30db902e308bf48c041c5ff99599e31c"},
+        {"up 12 mm, half turn",true,1,"94da9a55add3d96c412b2a4be69e0b7735448aadf7cce5d9eaf974dfaf8043f2 8c8f5b87c2aa1ea057b2c69c4d72a2a02bc895b7d3e94aa28f70f6eb811457bd"},
+        {"left 30 mm and up 12 mm",false,2,"c16c0c22b941f9991935c5925df209c4cd8ea364240d6ce6c427a1f41b315e29 42935784ffae9a860dd1c5b17fbd1e3f733dae3b48418bd343b7e0ca31f2c3e6"},
+        {"left 30 mm and up 12 mm, half turn",true,2,"5481fe5438a423626b420699ecc1a25492bcfdebe05599be6bdee62b9a1b4527 f864ff6ebc469bc19e656adc52d2e4d0ce875c6fac5647b0e12909514fc14583"},
+    };
+    for(const auto& scene:scenes){
+        const auto digest=OldPathDigest(scene.turned,scene.kind);
+        Check(digest==OldPathDigest(scene.turned,scene.kind),"the same input gives the same digest twice");
+        if(!std::string(scene.frozen).empty())Check(digest==scene.frozen,(std::string("the pose path is unchanged: ")+scene.name).c_str());
+        else{Check(false,(std::string("the digest of the pose path is not frozen: ")+scene.name).c_str());std::cerr<<"OLD-PATH-DIGEST "<<scene.name<<": "<<digest<<'\n';}
+    }
+    const std::string baked=HashOf(rc::ReanchoredProfileText(Draft(),cr::PoseParameters{0,0,0.2,0.5,0,0},SampleProvenance("frozen")));
+    const std::string frozen_baked="fc356dac6a28e1a2ed3a73c5458775b2963114dbeb30b15d5effe9c84214e4ad";
+    if(!frozen_baked.empty())Check(baked==frozen_baked,"the baked profile text is unchanged");
+    else{Check(false,"the digest of the baked profile text is not frozen");std::cerr<<"OLD-PATH-DIGEST baked: "<<baked<<'\n';}
+}
+
+// ---- The path of the mat ---------------------------------------------------------------------------------------------------------------------------
+// The scenes are made from a true mapping of each camera (what the camera really sees of the mat), independently of the code under test: the cameras of the
+// rig above, moved or turned on the drawing, look at a mat whose cells are 10.2 mm; the mat stage reads the grid as the grid measurement would
+// (lattice_to_plane), and the path takes the two new matrices to a candidate. What is expected is worked out from the matrices (the closed forms above),
+// from the mat's own lattice and from the scene's own moves, not from a run of the code.
+using Mat=render::Matrix3;
+Mat Mul3(const Mat& a,const Mat& b){
+    Mat r{};
+    for(int i=0;i<3;++i)for(int j=0;j<3;++j)for(int k=0;k<3;++k)r[static_cast<std::size_t>(i*3+j)]+=a[static_cast<std::size_t>(i*3+k)]*b[static_cast<std::size_t>(k*3+j)];
+    return r;
+}
+Mat Normalised3(Mat m){const double s=m[8];for(auto& v:m)v/=s;return m;}
+Mat KOfProjection(const render::CameraProjection& c){const auto& k=c.intrinsics;return {k.fx_pixels,0,k.cx_pixels,0,k.fy_pixels,k.cy_pixels,0,0,1};}
+Mat TranslateOnDrawing(double dx,double dy){return {1,0,dx,0,1,dy,0,0,1};}
+Mat TurnOnDrawing(double degrees,double px,double py){
+    const double a=degrees*std::numbers::pi/180.0,c=std::cos(a),s=std::sin(a);
+    return {c,-s,px-c*px+s*py,s,c,py-s*px-c*py,0,0,1};
+}
+// A camera turned by `degrees` about the y axis (a pan): its picture changes by K R K^-1.
+Mat PanOfCamera(const Mat& k,double degrees){
+    const double a=degrees*std::numbers::pi/180.0,c=std::cos(a),s=std::sin(a);
+    const Mat r{c,0,s,0,1,0,-s,0,c};
+    return Mul3(k,Mul3(r,render::Invert(k)));
+}
+double HighestY(const Mat& h,double x){
+    const auto at=[&](double r){return (r*(h[6]*x+h[8])-h[3]*x-h[5])/(h[4]-r*h[7]);};
+    return std::min(at(0.0),at(static_cast<double>(ps::kHeight)));
+}
+// Where the true mat's lattice is on the drawing: the cell and the turn of the scenes, a square mat.
+constexpr double kMatCellMm=10.2,kMatTurnDeg=0.3;
+Mat LatticeToDrawing(){
+    const double a=kMatTurnDeg*std::numbers::pi/180.0,c=kMatCellMm*std::cos(a),s=kMatCellMm*std::sin(a);
+    return {c,-s,-95.3,s,c,12.7,0,0,1};
+}
+// A camera's own grid numbering to the grid of the mat: l_mat = Rot(turns) l_own + shift.
+Mat OwnToMat(int turns,int sx,int sy){
+    static constexpr int cs[4][2]={{1,0},{0,1},{-1,0},{0,-1}};
+    const double c=cs[turns][0],s=cs[turns][1];
+    return {c,-s,static_cast<double>(sx),s,c,static_cast<double>(sy),0,0,1};
+}
+
+double MmOf(std::int64_t um){return static_cast<double>(um)/1000.0;}
+// A scene's name as the name of a folder: letters and digits, the rest a dash.
+std::string FolderNameOf(std::string name){
+    for(auto& c:name)if(!((c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')))c='-';
+    return name;
+}
+struct MatRig {
+    bool turned{};
+    std::string profile;
+    render::OutputRaster raster;
+    Active active;
+    FixedCompositeProfileBinding parent;
+    std::array<Mat,2> before{};
+    MatRig(const std::string& name,bool turned_,const std::string& profile_,const render::OutputRaster& raster_)
+        :turned(turned_),profile(profile_),raster(raster_),
+         active(MakeActive(FolderNameOf(name),profile_,turned_?MountOrientation::rotated_180:MountOrientation::normal,raster_,TestRanges)),
+         parent(BindFixedCompositeProfileV3(active.condition,profile_,kHash)),before(rc::CurrentMatricesOf(active.condition,parent)){}
+    ~MatRig(){std::error_code ignored;fs::remove_all(active.settings,ignored);}
+    MatRig(const MatRig&)=delete;
+    MatRig& operator=(const MatRig&)=delete;
+};
+// The inputs of the mat path for the cameras' true mappings: the stage reads each camera's own grid (the mat as the camera sees it) and the grid's
+// intersections that each picture shows. `choice` is the numbering when it is given.
+rc::MatCandidateInputs MatInputsOf(const MatRig& rig,const std::array<Mat,2>& truth,std::optional<mat::NumberChoice> choice,double spread_deg=0.1){
+    rc::MatCandidateInputs mi;
+    const std::array<Mat,2> labels{OwnToMat(0,3,-2),OwnToMat(1,13,-21)};
+    const std::array<const render::CameraProjection*,2> cameras{&rig.parent.parameters.camera_a,&rig.parent.parameters.camera_b};
+    for(std::size_t c=0;c<2;++c){
+        const Mat k=KOfProjection(*cameras[c]);
+        mi.stage.camera[c].lattice_to_plane=Mul3(render::Invert(k),Mul3(Normalised3(truth[c]),Mul3(LatticeToDrawing(),labels[c])));
+        mi.stage.camera[c].method_spread_deg=spread_deg;
+        const Mat to_plane=mi.stage.camera[c].lattice_to_plane;
+        for(int i=-140;i<=140;++i)for(int j=-140;j<=140;++j){
+            const auto plane=Project(to_plane,{static_cast<double>(i),static_cast<double>(j)});
+            const double px=k[0]*plane.x+k[2],py=k[4]*plane.y+k[5];
+            if(px<5 || py<5 || px>static_cast<double>(ps::kWidth)-6 || py>static_cast<double>(ps::kHeight)-6)continue;
+            mi.intersections[c].push_back({i,j,mat::Point{plane.x,plane.y}});
+        }
+    }
+    for(double x=580;x<=710.01;x+=30)for(double y=60;y<=460.01;y+=50)mi.stage.numbering_band.push_back({x,y});
+    for(double x=30;x<=1290.01;x+=30)for(double y=30;y<=470.01;y+=30){
+        const int c=x<640?0:1;
+        const auto at=Project(rig.before[static_cast<std::size_t>(c)],{x,y});
+        if(at.x>100 && at.x<static_cast<double>(ps::kWidth)-101 && at.y>100 && at.y<static_cast<double>(ps::kHeight)-101)mi.stage.frame_samples.push_back({x,y,c});
+    }
+    mi.stage.nominal_cell_mm=kMatCellMm;
+    mi.stage.choice=choice;
+    mi.root_bottom_um=rig.raster.region_um.bottom;
+    mi.fit={rc::ProfileFit{0.3,0.6,500},rc::ProfileFit{0.4,0.7,400}};
+    return mi;
+}
+rc::Proposal ProposeMat(const MatRig& rig,const rc::MatCandidateInputs& mi){
+    return rc::ProposeFromMat(MakeInputs(rig.active,nullptr,nullptr),mi,"{}");
+}
+bool SameBitsOfMatrix(const Mat& a,const Mat& b){for(std::size_t i=0;i<9;++i)if(!SameBits(a[i],b[i]))return false;return true;}
+double RelativeDifference(const Mat& a,const Mat& b){
+    double worst=0;
+    for(std::size_t i=0;i<9;++i)worst=std::max(worst,std::abs(a[i]-b[i])/std::max(1.0,std::abs(b[i])));
+    return worst;
+}
+
+// Where a node of the true mat is drawn by a candidate's matrix: the picture's point of the node (the true mapping), taken back to the drawing.
+render::Point DrawnBy(const Mat& candidate,const Mat& truth,render::Point mat_cells){
+    const auto on_drawing=Project(LatticeToDrawing(),mat_cells);
+    return Project(render::Invert(candidate),Project(Normalised3(truth),on_drawing));
+}
+
+// The differences of two JSON trees, as paths.
+void DifferencesOf(const json::JsonValue& a,const json::JsonValue& b,const std::string& path,std::vector<std::string>& out){
+    if(a.kind!=b.kind){out.push_back(path);return;}
+    switch(a.kind){
+    case json::JsonKind::object:{
+        std::set<std::string> keys;
+        for(const auto& [k,v]:a.object){(void)v;keys.insert(k);}
+        for(const auto& [k,v]:b.object){(void)v;keys.insert(k);}
+        for(const auto& k:keys){
+            const auto ia=a.object.find(k),ib=b.object.find(k);
+            if(ia==a.object.end() || ib==b.object.end())out.push_back(path+"/"+k);
+            else DifferencesOf(ia->second,ib->second,path+"/"+k,out);
+        }
+        break;
+    }
+    case json::JsonKind::array:
+        if(a.array.size()!=b.array.size()){out.push_back(path);break;}
+        for(std::size_t i=0;i<a.array.size();++i)DifferencesOf(a.array[i],b.array[i],path+"/"+std::to_string(i),out);
+        break;
+    default:
+        if(a.string!=b.string || a.boolean!=b.boolean)out.push_back(path);
+    }
+}
+double NumberOf(const json::JsonValue& v){return std::strtod(v.string.c_str(),nullptr);}
+
+// The new profile is the parent's but for the fields that the mat path writes.
+void CheckProfileAgainstParent(const std::string& parent,const std::string& child,const rc::Proposal& p,const MatRig& rig,const std::string& what){
+    const auto a=Tree(parent),b=Tree(child);
+    std::vector<std::string> differences;
+    DifferencesOf(a,b,"",differences);
+    const std::vector<std::string> written{"/profileId","/cameras/CAM-A/projection/documentToImage","/cameras/CAM-B/projection/documentToImage","/calibration/tool","/calibration/provenanceId","/calibration/measuredAt",
+        "/calibration/inputSha256","/calibration/fitResidualPixels","/calibration/rigMeasurements"};
+    bool only_written=true;
+    for(const auto& d:differences){
+        bool allowed=false;
+        for(const auto& w:written)allowed=allowed || d.rfind(w,0)==0;
+        if(!allowed){only_written=false;std::cerr<<what<<": a field that the mat path does not write differs: "<<d<<'\n';}
+    }
+    Check(only_written,(what+": the new profile is the parent's but for the fields that the mat path writes").c_str());
+    const auto& calibration=At(b,"calibration");
+    Check(At(At(calibration,"tool"),"toolId").string==rc::kToolId && At(At(calibration,"tool"),"version").string==rc::kMatToolVersion,(what+": the tool").c_str());
+    Check(At(calibration,"provenanceId").string=="pair-mat-"+p.estimate_record_sha256.substr(0,16),(what+": the provenance id").c_str());
+    Check(At(At(calibration,"inputSha256"),"CAM-A").string==std::string(64,'1') && At(At(calibration,"inputSha256"),"CAM-B").string==std::string(64,'2'),(what+": the originals").c_str());
+    CheckNear(NumberOf(At(At(At(calibration,"fitResidualPixels"),"CAM-A"),"rms")),0.3,0,what+": the fit of A");
+    CheckNear(NumberOf(At(At(At(calibration,"fitResidualPixels"),"CAM-B"),"max")),0.7,0,what+": the fit of B");
+    Check(At(b,"status").string=="draft" && At(b,"profileId").kind==json::JsonKind::null_value,(what+": a draft without an id").c_str());
+    (void)rig;
+}
+
+// The right side of B's cover, the smallest over the rows of a span, in mm: the closed form of the matrix (no search).
+double SmallestRightSide(const Mat& h,double top_mm,double bottom_mm,double pitch_mm){
+    return std::min(RightmostX(h,top_mm+pitch_mm/2),RightmostX(h,bottom_mm-pitch_mm/2));
+}
+// The width that a raster of `width` pixels has once its right edge has followed B's right side from `before` to `after` over the rows between the two edges.
+long long WidthAfterRightSideMoved(const Mat& before,const Mat& after,long long width,double top_mm,double bottom_mm,double pitch_mm){
+    return width+std::llround((SmallestRightSide(after,top_mm,bottom_mm,pitch_mm)-SmallestRightSide(before,top_mm,bottom_mm,pitch_mm))/pitch_mm);
+}
+
+void MatNothingMoved(){
+    for(const bool turned:{false,true}){
+        const std::string name=turned?"mat: nothing moved, half turn":"mat: nothing moved, normal";
+        const render::OutputRaster raster=ps::Raster(560000,400000,740000,470000,254);
+        const MatRig rig(name,turned,RigText(turned),raster);
+        const auto mi=MatInputsOf(rig,rig.before,std::nullopt);
+        const auto p=ProposeMat(rig,mi);
+        if(!p.candidate)std::cerr<<name<<": "<<p.detail<<'\n';
+        Check(p.candidate.has_value() && p.refusals.empty() && !p.ready && p.mat.has_value() && p.display.has_new && p.display.has_mat,name.c_str());
+        if(!p.candidate || !p.mat)continue;
+        const auto& stage=p.mat->stage;
+        Check(stage.ok && stage.numbering.decided && !stage.numbering.forced && p.mat->findings.empty(),(name+": the numbering is found").c_str());
+        for(std::size_t c=0;c<2;++c)
+            CheckNear(RelativeDifference(stage.matrices->document_to_image[c],Normalised3(rig.before[c])),0,1e-9,name+": the new matrix is the one the revision draws with");
+        // the range is the parent's, to the bit
+        Check(SameRaster(p.candidate->condition.raster,raster) && SameRaster(p.candidate->binding.parameters.raster,raster),(name+": the range is the parent's").c_str());
+        // the new profile read back: both matrices are the stage's, bit for bit; the rest is the parent's but for what the path writes
+        const auto read=RigProfileV2::Parse(p.candidate->profile_bytes).ValidateCalibrationForEvaluation(raster,render::Resampling::bilinear);
+        Check(SameBitsOfMatrix(read.camera_a.document_to_image,stage.matrices->document_to_image[0]) && SameBitsOfMatrix(read.camera_b.document_to_image,stage.matrices->document_to_image[1]),
+            (name+": the matrices of the profile are the stage's, bit for bit").c_str());
+        CheckProfileAgainstParent(rig.profile,p.candidate->profile_bytes,p,rig,name);
+        Check(p.mat->before[0]==rig.before[0] && p.mat->before[1]==rig.before[1],(name+": the matrices before are CurrentMatricesOf").c_str());
+        Check(p.mat->range_looked && p.mat->bottom_cut_looked && p.mat->profile_looked && p.mat->creation_looked && p.mat->right_edge_looked,(name+": every step was looked at").c_str());
+        Check(p.mat->right_edge.measured && p.mat->right_edge.findings.empty(),(name+": the right edge was measured").c_str());
+        CheckNear(p.mat->right_edge.value_mm,0,1e-6,name+": nothing is left at the right edge");
+        CheckNear(p.mat->bottom_cut_mm,0,1e-9,name+": nothing is given up at the bottom");
+        // the lines on the screen are the constant's
+        const auto& lines=p.display.mat_lines;
+        Check(lines.lines.tilt_deg==mat::kRecalibrationStopLines.tilt_deg && lines.lines.bottom_cut_mm==mat::kRecalibrationStopLines.bottom_cut_mm &&
+            lines.lines.right_edge_mm==mat::kRecalibrationStopLines.right_edge_mm && lines.lines.right_edge_error_mm==mat::kRecalibrationStopLines.right_edge_error_mm,(name+": the lines shown are the constant's").c_str());
+        Check(lines.has_bottom_cut && lines.has_right_edge && lines.right_edge_state==mat::LineState::inside && lines.bottom_cut_state==mat::LineState::inside &&
+            lines.tilt_state[0]==mat::LineState::inside && lines.tilt_state[1]==mat::LineState::inside,(name+": the states of the lines").c_str());
+    }
+}
+
+// Camera A turned by 0.5 degrees and camera B moved by 4 mm and turned by 0.2 degrees on the drawing. The numbering is given (4 mm is 0.39 of a cell).
+void MatBothMoved(){
+    for(const bool turned:{false,true}){
+        const std::string name=turned?"mat: both moved, half turn":"mat: both moved, normal";
+        const render::OutputRaster raster=ps::Raster(560000,400000,740000,470000,254);
+        const MatRig rig(name,turned,RigText(turned),raster);
+        const Mat k=KOfProjection(rig.parent.parameters.camera_a);
+        const std::array<Mat,2> truth{Mul3(PanOfCamera(k,0.5),rig.before[0]),Mul3(rig.before[1],Mul3(TranslateOnDrawing(4,0),TurnOnDrawing(0.2,650,280)))};
+        const auto mi=MatInputsOf(rig,truth,mat::NumberChoice{1,10,-19});
+        const auto p=ProposeMat(rig,mi);
+        if(!p.candidate)std::cerr<<name<<": "<<p.detail<<'\n';
+        Check(p.candidate.has_value() && p.refusals.empty() && p.mat.has_value(),name.c_str());
+        if(!p.candidate || !p.mat)continue;
+        const auto& stage=p.mat->stage;
+        Check(stage.numbering.forced,(name+": the numbering is the given one").c_str());
+        CheckNear(stage.camera[0].tilt_deg,0.5,1e-7,name+": camera A's tilt is the turn that it was given");
+        CheckNear(stage.camera[1].tilt_deg,0.0,1e-7,name+": camera B is level");
+        CheckNear(stage.camera[0].remainder_deg,0.5,1e-7,name+": what A's current calibration leaves");
+        // the profile read back: both matrices are the stage's, bit for bit, and they are not the parent's
+        const auto read=RigProfileV2::Parse(p.candidate->profile_bytes).ValidateCalibrationForEvaluation(p.candidate->condition.raster,render::Resampling::bilinear);
+        Check(SameBitsOfMatrix(read.camera_a.document_to_image,stage.matrices->document_to_image[0]) && SameBitsOfMatrix(read.camera_b.document_to_image,stage.matrices->document_to_image[1]),
+            (name+": the matrices of the profile are the stage's, bit for bit").c_str());
+        Check(RelativeDifference(read.camera_a.document_to_image,rig.before[0])>1e-6 && RelativeDifference(read.camera_b.document_to_image,rig.before[1])>1e-6,(name+": both matrices are new").c_str());
+        CheckProfileAgainstParent(rig.profile,p.candidate->profile_bytes,p,rig,name);
+        // The mat's own nodes, drawn by the two new matrices, lie on one square grid: both cameras draw a node at the same place, and the cells are square.
+        {
+            const Mat a=stage.matrices->document_to_image[0],b=stage.matrices->document_to_image[1];
+            double worst_between=0,worst_square=0,worst_right_angle=0;
+            for(const int i:{66,70,74})for(const int j:{10,20,30}){
+                const auto at=[&](int ii,int jj,std::size_t c){return DrawnBy(c==0?a:b,truth[c],{static_cast<double>(ii),static_cast<double>(jj)});};
+                const auto p0=at(i,j,0),q0=at(i,j,1),p1=at(i+1,j,0),p2=at(i,j+1,0),q1=at(i+1,j,1),q2=at(i,j+1,1);
+                worst_between=std::max({worst_between,std::hypot(p0.x-q0.x,p0.y-q0.y),std::hypot(p1.x-q1.x,p1.y-q1.y),std::hypot(p2.x-q2.x,p2.y-q2.y)});
+                const double l1=std::hypot(p1.x-p0.x,p1.y-p0.y),l2=std::hypot(p2.x-p0.x,p2.y-p0.y);
+                worst_square=std::max(worst_square,std::abs(l1-l2));
+                worst_right_angle=std::max(worst_right_angle,std::abs((p1.x-p0.x)*(p2.x-p0.x)+(p1.y-p0.y)*(p2.y-p0.y)));
+            }
+            CheckNear(worst_between,0,1e-6,name+": both cameras draw a node at the same place (mm)");
+            CheckNear(worst_square,0,1e-6,name+": the cells of the mat are square (mm)");
+            CheckNear(worst_right_angle,0,1e-4,name+": the cells' sides are at a right angle (mm squared)");
+        }
+        // the range: the top, the bottom and the left are the parent's; the right edge has followed B's right side (the closed form of the matrices)
+        const auto& r=p.candidate->condition.raster;
+        Check(r.region_um.top==raster.region_um.top && r.region_um.bottom==raster.region_um.bottom && r.region_um.left==raster.region_um.left && r.dpi==raster.dpi,(name+": the rows are all kept").c_str());
+        const long long expected=WidthAfterRightSideMoved(rig.before[1],stage.matrices->document_to_image[1],raster.width_pixels,MmOf(raster.region_um.top),MmOf(raster.region_um.bottom),25.4/raster.dpi);
+        Check(std::llabs(static_cast<long long>(r.width_pixels)-expected)<=1,(name+": the right edge follows B's right side").c_str());
+        if(std::llabs(static_cast<long long>(r.width_pixels)-expected)>1)std::cerr<<name<<": width "<<r.width_pixels<<", expected "<<expected<<'\n';
+        Check(r.region_um.right!=raster.region_um.right,(name+": the right edge moved").c_str());
+        Check(SameRaster(r,p.candidate->binding.parameters.raster),(name+": the candidate and its profile name one range").c_str());
+        // the live view and the JPEG draw both cameras the same way
+        LiveAndJpegOnReadBack(*p.candidate,raster,EdgesMoved::right_changed,name);
+    }
+}
+
+// Camera A turned and B not: the tilt and what is left of it are the true ones, and the left edge of the range is the parent's.
+void MatCameraATilted(){
+    const std::string name="mat: only A is turned";
+    const render::OutputRaster raster=ps::Raster(560000,400000,740000,470000,254);
+    const MatRig rig(name,false,RigText(false),raster);
+    const Mat k=KOfProjection(rig.parent.parameters.camera_a);
+    const std::array<Mat,2> truth{Mul3(PanOfCamera(k,0.5),rig.before[0]),rig.before[1]};
+    const auto p=ProposeMat(rig,MatInputsOf(rig,truth,mat::NumberChoice{1,10,-19}));
+    Check(p.candidate.has_value() && p.refusals.empty() && p.mat.has_value(),name.c_str());
+    if(!p.candidate || !p.mat)return;
+    const auto& stage=p.mat->stage;
+    CheckNear(stage.camera[0].tilt_deg,0.5,1e-7,name+": A's tilt");
+    CheckNear(stage.camera[0].remainder_deg,0.5,1e-7,name+": what is left of it");
+    CheckNear(stage.camera[0].current_tilt_deg,0.0,1e-7,name+": what A's calibration corrected");
+    CheckNear(stage.camera[1].tilt_deg,0.0,1e-7,name+": B is level");
+    CheckNear(stage.camera[1].remainder_deg,0.0,1e-7,name+": nothing is left for B");
+    const auto& r=p.candidate->condition.raster;
+    Check(r.region_um.left==raster.region_um.left && r.dpi==raster.dpi,(name+": the left edge and the DPI are the parent's").c_str());
+}
+
+// Camera B moved by 5 mm and nothing else: camera A's matrix is its own (the mat is drawn on A's drawing), and the right edge follows B. B's right side is
+// near the raster's right edge in this rig.
+void MatCameraBMoved(){
+    for(const bool turned:{false,true}){
+        const std::string name=turned?"mat: only B moved by 5 mm near its right side, half turn":"mat: only B moved by 5 mm near its right side, normal";
+        // A whole number of pixels each way (0.1 mm), so that the live view's grid has the raster's size; 34 mm tall keeps the grid under its limit.
+        const long long width_px=static_cast<long long>(std::floor((kRigRightMm-kRightSideReachMm-1.0-560.0)/0.1)),height_px=340;
+        const render::OutputRaster raster{render::DocumentRegionUm{560000,436000,560000+width_px*100,436000+height_px*100},254,static_cast<std::uint32_t>(width_px),static_cast<std::uint32_t>(height_px)};
+        const MatRig rig(name,turned,RigTextMovedLeft(turned,kRigMovedLeftMm),raster);
+        const std::array<Mat,2> truth{rig.before[0],Mul3(rig.before[1],TranslateOnDrawing(5,0))};
+        const auto p=ProposeMat(rig,MatInputsOf(rig,truth,mat::NumberChoice{1,10,-19}));
+        if(!p.candidate)std::cerr<<name<<": "<<p.detail<<'\n';
+        Check(p.candidate.has_value() && p.refusals.empty() && p.mat.has_value(),name.c_str());
+        if(!p.candidate || !p.mat)continue;
+        const auto& stage=p.mat->stage;
+        CheckNear(RelativeDifference(stage.matrices->document_to_image[0],Normalised3(rig.before[0])),0,1e-9,name+": A's matrix is the one that it had");
+        for(std::size_t i=0;i<4;++i){
+            CheckNear(stage.camera[0].corners.length_mm[i],0.0,1e-6,name+": A's corner does not move");
+            CheckNear(stage.camera[1].corners.length_mm[i],5.0,1e-6,name+": B's corner moves by 5 mm");
+        }
+        CheckNear(stage.frame.residual_max_mm[1],5.0,1e-6,name+": B's move from the current calibration");
+        const auto& r=p.candidate->condition.raster;
+        Check(r.region_um.top==raster.region_um.top && r.region_um.bottom==raster.region_um.bottom && r.region_um.left==raster.region_um.left,(name+": the rows and the left edge stay").c_str());
+        const long long expected=WidthAfterRightSideMoved(rig.before[1],stage.matrices->document_to_image[1],raster.width_pixels,MmOf(raster.region_um.top),MmOf(raster.region_um.bottom),25.4/raster.dpi);
+        Check(std::llabs(static_cast<long long>(r.width_pixels)-expected)<=1 && r.width_pixels+15<raster.width_pixels,(name+": the right edge moves with B's right side").c_str());
+        LiveAndJpegOnReadBack(*p.candidate,raster,EdgesMoved::right,name);
+    }
+}
+
+// Camera B moved up (and to the left): the rows at the bottom that B no longer sees are given up, by what B moved and no more, and the range stays inside
+// the parent's. The bottom cut is counted from the root of the chain.
+void MatCameraBUp(){
+    for(const bool turned:{false,true}){
+        const std::string name=turned?"mat: B moved up by 12 mm, half turn":"mat: B moved up by 12 mm, normal";
+        const render::OutputRaster raster=ps::Raster(560000,400000,740000,470000,254);
+        const MatRig rig(name,turned,RigText(turned),raster);
+        const std::array<Mat,2> truth{rig.before[0],Mul3(rig.before[1],TranslateOnDrawing(0,12))};
+        const auto p=ProposeMat(rig,MatInputsOf(rig,truth,mat::NumberChoice{1,10,-19}));
+        if(!p.candidate)std::cerr<<name<<": "<<p.detail<<'\n';
+        Check(p.candidate.has_value() && p.refusals.empty() && p.mat.has_value(),name.c_str());
+        if(!p.candidate || !p.mat)continue;
+        const auto& r=p.candidate->condition.raster;
+        const double pitch=25.4/raster.dpi,seam_x=SeamXMm(rig.active.condition);
+        const Mat b_new=p.mat->stage.matrices->document_to_image[1];
+        const double allowed=LowestY(rig.before[1],seam_x)-LowestY(b_new,SeamXMm(p.candidate->condition));
+        const double given_up=MmOf(raster.region_um.bottom)-MmOf(r.region_um.bottom);
+        std::cerr<<name<<": given up "<<given_up<<" mm (B's lower end moved up by "<<allowed<<")\n";
+        Check(allowed>11.9 && allowed<12.1,(name+": B's lower end moved up by what it was moved by").c_str());
+        Check(given_up<=allowed+kColumnSlackMm && given_up>=allowed-pitch-kColumnSlackMm,(name+": the rows given up are what B moved, and no more").c_str());
+        Check(r.region_um.top==raster.region_um.top && r.region_um.left==raster.region_um.left && r.region_um.right==raster.region_um.right && r.dpi==raster.dpi && r.region_um.bottom<raster.region_um.bottom,
+            (name+": only the bottom edge moved, inwards").c_str());
+        Check(p.mat->bottom_cut_looked && std::abs(p.mat->bottom_cut_mm-given_up)<1e-9 && p.mat->given_up_top==0 && std::llabs(p.mat->given_up_bottom-std::llround(given_up/pitch))<=1,(name+": the report says what was given up").c_str());
+        Check(p.mat->has_allowed_rows && std::llabs(p.mat->allowed_bottom[1]-std::llround(allowed/pitch))<=2 && p.mat->allowed_bottom[0]==0,(name+": B's move is what allowed it, A's is not").c_str());
+        Check(SameRaster(r,p.candidate->binding.parameters.raster),(name+": the candidate and its profile name one range").c_str());
+        LiveAndJpegOnReadBack(*p.candidate,raster,EdgesMoved::bottom,name);
+        if(turned)continue;
+
+        // The bottom cut is counted from the root of the chain, and not from the parent. The root ends 25 mm below the parent, so the parent was already cut by
+        // 25 mm; cutting 12 mm more is over the line (35 mm), whatever either cut was alone.
+        {
+            auto from_root=MatInputsOf(rig,truth,mat::NumberChoice{1,10,-19});
+            from_root.root_bottom_um=raster.region_um.bottom+25000;
+            const auto q=ProposeMat(rig,from_root);
+            Check(!q.candidate && q.refusals.size()==1 && q.refusals.front()==rc::Refusal::mat_refused && ReasonOf(q,rc::Refusal::mat_refused)=="mat-bottom-cut-exceeded",(name+": cut again, it is over the line").c_str());
+            Check(q.mat.has_value() && q.mat->bottom_cut_looked && !q.mat->profile_looked && !q.mat->creation_looked && !q.mat->right_edge_looked,(name+": what comes after the bottom cut is not looked at").c_str());
+            if(q.mat)CheckNear(q.mat->bottom_cut_mm,25.0+given_up,1e-9,name+": the cut is counted from the root");
+            Check(q.mat.has_value() && q.mat->bottom_cut_mm>36.5 && q.mat->bottom_cut_mm<37.5,(name+": 37 mm in all").c_str());
+        }
+        // the line: 35.000 mm is inside and 35.001 mm is over it
+        {
+            const std::int64_t new_bottom=r.region_um.bottom;
+            auto inside=MatInputsOf(rig,truth,mat::NumberChoice{1,10,-19});
+            inside.root_bottom_um=new_bottom+35000;
+            const auto a=ProposeMat(rig,inside);
+            Check(a.candidate.has_value() && a.refusals.empty() && a.mat.has_value() && a.mat->bottom_cut_mm==35.0,(name+": 35.000 mm is inside the line").c_str());
+            auto over=inside;
+            over.root_bottom_um=new_bottom+35001;
+            const auto b=ProposeMat(rig,over);
+            Check(!b.candidate && b.refusals.size()==1 && ReasonOf(b,rc::Refusal::mat_refused)=="mat-bottom-cut-exceeded" && b.mat.has_value() && b.mat->bottom_cut_mm==35.001,(name+": 35.001 mm is over the line").c_str());
+            Check(b.display.mat_lines.has_bottom_cut && b.display.mat_lines.bottom_cut_state==mat::LineState::exceeded && b.display.mat_lines.bottom_cut_mm==35.001,(name+": the line is shown").c_str());
+        }
+        // a root that ends above the parent is not a chain of cuts
+        {
+            auto broken=MatInputsOf(rig,truth,mat::NumberChoice{1,10,-19});
+            broken.root_bottom_um=raster.region_um.bottom-1;
+            REJECT(ProposeMat(rig,broken));
+        }
+    }
+}
+
+// The rows of two cameras that moved: camera A's upper end and camera B's lower end moved, by 12 mm each; both are given up, by what each moved. The raster stays
+// inside the parent's, and the left edge and the DPI are the parent's.
+void MatRowsOfBoth(){
+    for(const bool turned:{false,true}){
+        const std::string name=turned?"mat range: A's top and B's bottom, half turn":"mat range: A's top and B's bottom, normal";
+        const render::OutputRaster raster=ps::Raster(560000,5000,740000,470000,254);
+        const MatRig rig(name,turned,RigText(turned),raster);
+        const Mat a_old=rig.before[0],b_old=rig.before[1];
+        const Mat a_new=Mul3(a_old,TranslateOnDrawing(0,-20)),b_new=Mul3(b_old,TranslateOnDrawing(0,12));
+        auto a_after=rig.parent.parameters.camera_a;a_after.document_to_image=a_new;
+        auto b_after=rig.parent.parameters.camera_b;b_after.document_to_image=b_new;
+        render::OutputRaster r=raster;
+        try{r=rc::ProposeRasterForCameras(rig.active.condition,rig.parent,a_after,b_after,rc::RasterPlacement::follow_camera_b,rc::SeamPlacement::band_center);}
+        catch(const std::exception& e){std::cerr<<name<<": "<<e.what()<<'\n';Check(false,name.c_str());continue;}
+        const double pitch=25.4/raster.dpi,x=SeamXMm(rig.active.condition);
+        const double a_top=HighestY(a_new,x)-HighestY(a_old,x),b_bottom=LowestY(b_old,x)-LowestY(b_new,x);
+        Check(a_top>19.9 && a_top<20.1 && b_bottom>11.9 && b_bottom<12.1,(name+": A's upper end moved by 20 mm and B's lower end by 12 mm").c_str());
+        // A's upper end is now below the raster's top: the rows above it are the ones that A no longer sees.
+        const double a_missing=HighestY(a_new,x)-MmOf(raster.region_um.top);
+        Check(a_missing>4.5 && a_missing<5.5,(name+": A no longer sees the top 5 mm of the raster").c_str());
+        const double top_given=MmOf(r.region_um.top)-MmOf(raster.region_um.top),bottom_given=MmOf(raster.region_um.bottom)-MmOf(r.region_um.bottom);
+        std::cerr<<name<<": given up "<<top_given<<" mm at the top and "<<bottom_given<<" mm at the bottom\n";
+        Check(top_given<=a_top+kColumnSlackMm && top_given>=a_missing-pitch-kColumnSlackMm,(name+": the rows at the top that A does not see are given up, by no more than A moved").c_str());
+        Check(bottom_given<=b_bottom+kColumnSlackMm && bottom_given>=b_bottom-pitch-kColumnSlackMm,(name+": the rows at the bottom are given up by what B moved").c_str());
+        Check(r.region_um.left==raster.region_um.left && r.dpi==raster.dpi && r.region_um.top>=raster.region_um.top && r.region_um.bottom<=raster.region_um.bottom && r.region_um.right<=raster.region_um.right+0,
+            (name+": the range is inside the parent's, the left edge and the DPI stay").c_str());
+        // only B moved: nothing at the top is given up
+        {
+            auto a_same=rig.parent.parameters.camera_a;a_same.document_to_image=a_old;
+            const auto s=rc::ProposeRasterForCameras(rig.active.condition,rig.parent,a_same,b_after,rc::RasterPlacement::follow_camera_b,rc::SeamPlacement::band_center);
+            Check(s.region_um.top==raster.region_um.top && s.region_um.bottom<raster.region_um.bottom,(name+": with A unmoved the top is the parent's").c_str());
+        }
+        // a camera A that does not see the left edge of the raster: it is refused, and no rows are given up for it
+        {
+            auto a_gone=rig.parent.parameters.camera_a;a_gone.document_to_image=Mul3(a_old,TranslateOnDrawing(600,0));
+            bool refused=false;std::string sub;
+            try{(void)rc::ProposeRasterForCameras(rig.active.condition,rig.parent,a_gone,b_after,rc::RasterPlacement::follow_camera_b,rc::SeamPlacement::band_center);}
+            catch(const rc::RecalibrationRefused& e){refused=e.GetReason()==rc::Refusal::creation_check_failed;sub=e.GetSubReason();}
+            Check(refused && sub=="left-edge-uncovered",(name+": a camera A that does not see the left edge is refused by name").c_str());
+            bool kept_refused=false;
+            try{(void)rc::ProposeRasterForCameras(rig.active.condition,rig.parent,a_gone,b_after,rc::RasterPlacement::keep,rc::SeamPlacement::band_center);}
+            catch(const rc::RecalibrationRefused& e){kept_refused=e.GetSubReason()=="left-edge-uncovered";}
+            Check(kept_refused,(name+": the same when the range is kept").c_str());
+        }
+    }
+}
+
+// The stop lines, the refusals that name the mat, and what is not looked at after a refusal.
+void MatRefusals(){
+    const render::OutputRaster raster=ps::Raster(560000,400000,740000,470000,254);
+    const MatRig rig("mat: refusals",false,RigText(false),raster);
+    const Mat k=KOfProjection(rig.parent.parameters.camera_a);
+    const auto refused_by=[&](const rc::Proposal& p,const char* code,const std::string& what){
+        Check(!p.candidate && !p.ready && p.refusals.size()==1 && p.refusals.front()==rc::Refusal::mat_refused && ReasonOf(p,rc::Refusal::mat_refused)==code,(what+": refused by "+code).c_str());
+        Check(p.mat.has_value() && !p.mat->findings.empty() && std::string(mat::RefusalCode(p.mat->findings.front().refusal))==code,(what+": the report names it").c_str());
+        Check(p.detail.find(code)!=std::string::npos,(what+": the log names it").c_str());
+    };
+    // the tilt
+    for(const auto& line:{std::pair<double,const char*>{3.70,"mat-tilt-exceeded"},std::pair<double,const char*>{3.40,"mat-tilt-boundary"}}){
+        const std::string what="mat: A turned by "+std::to_string(line.first);
+        const std::array<Mat,2> truth{Mul3(PanOfCamera(k,line.first),rig.before[0]),rig.before[1]};
+        const auto p=ProposeMat(rig,MatInputsOf(rig,truth,mat::NumberChoice{1,10,-19},0.15));
+        refused_by(p,line.second,what);
+        if(!p.mat)continue;
+        Check(!p.mat->range_looked && !p.mat->bottom_cut_looked && !p.mat->profile_looked && !p.mat->creation_looked && !p.mat->right_edge_looked,(what+": nothing after the stage is looked at").c_str());
+        CheckNear(p.mat->stage.camera[0].tilt_deg,line.first,1e-7,what+": the tilt is reported");
+        Check(p.display.has_mat && p.display.mat_lines.tilt_state[0]!=mat::LineState::inside && p.display.mat_lines.lines.tilt_deg==mat::kRecalibrationStopLines.tilt_deg &&
+            p.display.mat_lines.tilt_uncertainty_deg[0]==0.15 && !p.display.mat_lines.has_bottom_cut && !p.display.mat_lines.has_right_edge,(what+": the line is shown").c_str());
+        Check(!p.display.has_new,(what+": no new range is shown").c_str());
+    }
+    // a numbering that is found and does not decide: named by its own code, with the tilt in front of it when the tilt is over
+    {
+        const std::array<Mat,2> truth{rig.before[0],Mul3(rig.before[1],TranslateOnDrawing(3,4))};
+        const auto p=ProposeMat(rig,MatInputsOf(rig,truth,std::nullopt));
+        refused_by(p,"mat-alignment-fraction-over-line",std::string("mat: B moved by 5 mm, the numbering not given"));
+        const std::array<Mat,2> both{Mul3(PanOfCamera(k,3.70),rig.before[0]),Mul3(rig.before[1],TranslateOnDrawing(3,4))};
+        const auto q=ProposeMat(rig,MatInputsOf(rig,both,std::nullopt,0.15));
+        refused_by(q,"mat-tilt-exceeded","mat: both over");
+    }
+    // the right edge, on the candidate itself: a camera B that is 3.2 mm off, one whose rows disagree by 1.2 mm, and none that can be measured
+    {
+        const auto base=MatInputsOf(rig,rig.before,std::nullopt);
+        auto off=base;
+        for(auto& node:off.intersections[1])node.normalised.x+=0.0032;
+        const auto p=ProposeMat(rig,off);
+        refused_by(p,"mat-right-edge-exceeded","mat: right edge 3.2 mm");
+        if(p.mat){
+            Check(p.mat->creation_looked && p.mat->right_edge_looked && p.mat->right_edge.measured,"mat: the right edge was measured");
+            CheckNear(p.mat->right_edge.value_mm,3.2,0.02,"mat: the right edge's value");
+            Check(p.display.mat_lines.has_right_edge && p.display.mat_lines.right_edge_state==mat::LineState::exceeded && p.display.has_new,"mat: the right edge's line is shown");
+        }
+        auto wobbly=base;
+        for(auto& node:wobbly.intersections[1])node.normalised.x+=(node.i%2?0.0016:0.0004);   // 1.6 and 0.4 mm: 1.2 mm apart
+        const auto q=ProposeMat(rig,wobbly);
+        if(q.mat)std::cerr<<"rows 1.2 mm apart: "<<q.mat->right_edge.rows<<" rows, value "<<q.mat->right_edge.value_mm<<", spread "<<q.mat->right_edge.row_spread_mm<<", error "<<q.mat->right_edge.error_mm<<", "<<q.detail<<'\n';
+        refused_by(q,"mat-right-edge-unmeasurable","mat: right edge rows 1.2 mm apart");
+        auto few=base;
+        few.intersections[1].clear();
+        refused_by(ProposeMat(rig,few),"mat-right-edge-too-few-nodes","mat: no nodes of B");
+        // 2.8 mm is inside the line
+        auto inside_line=base;
+        for(auto& node:inside_line.intersections[1])node.normalised.x+=0.0028;
+        const auto s=ProposeMat(rig,inside_line);
+        Check(s.candidate.has_value() && s.refusals.empty() && s.mat.has_value() && s.mat->right_edge.measured,"mat: a right edge 2.8 mm off is inside the line");
+        if(s.mat)CheckNear(s.mat->right_edge.value_mm,2.8,0.02,"mat: the right edge's value, inside");
+    }
+    // the codes of the mat path and the codes of the path of one camera are two sets that have nothing in common
+    {
+        std::set<std::string> rc_codes,mat_codes;
+        for(int v=static_cast<int>(rc::Refusal::no_overlap);v<=static_cast<int>(rc::Refusal::mat_refused);++v)rc_codes.insert(std::string(rc::RefusalCode(static_cast<rc::Refusal>(v))));
+        for(const auto refusal:{mat::Refusal::invalid_input,mat::Refusal::not_positively_oriented,mat::Refusal::alignment_spread_over_line,mat::Refusal::alignment_fraction_over_line,
+                mat::Refusal::alignment_second_close,mat::Refusal::shape_degenerate,mat::Refusal::frame_degenerate,mat::Refusal::tilt_exceeded,mat::Refusal::tilt_boundary,
+                mat::Refusal::bottom_cut_exceeded,mat::Refusal::right_edge_unmeasurable,mat::Refusal::right_edge_exceeded,mat::Refusal::right_edge_too_few_nodes})
+            mat_codes.insert(std::string(mat::RefusalCode(refusal)));
+        bool shared=false;
+        for(const auto& c:mat_codes)shared=shared || rc_codes.count(c)!=0;
+        Check(!shared && rc_codes.size()==15 && mat_codes.size()==13,"the codes of the mat path and of the path of one camera are different strings");
+        Check(rc::RefusalCode(rc::Refusal::mat_refused)=="mat-refused" && rc::RefusalCode(rc::Refusal::tilt_exceeded)=="tilt-exceeded","the codes of the path of one camera are what they were");
+    }
+}
+
+void MatPath(){
+    MatNothingMoved();
+    MatBothMoved();
+    MatCameraATilted();
+    MatCameraBMoved();
+    MatCameraBUp();
+    MatRowsOfBoth();
+    MatRefusals();
+}
 }
 
 int main(int argc,char** argv){
@@ -2239,22 +2817,27 @@ int main(int argc,char** argv){
         const auto lap=[&](const char* name){
             std::cerr<<name<<" done at "<<std::chrono::duration<double>(std::chrono::steady_clock::now()-started).count()<<" s\n";
         };
-        Kinds();lap("kinds");
-        FormatAndReader();lap("format and reader");
-        ChainOnDisk();lap("chain on disk");
-        ProfileBake();lap("profile bake");
-        FitUnits();lap("fit units");
-        GeometryFromPose();lap("geometry from a pose");
-        RasterFromSensorSides();lap("the raster from the sides of the sensors");
-        FrozenLeftRight();lap("frozen left-right scenes");
-        VerticalFromPose();lap("up and down from a pose");
-        CandidateLiveAndJpeg();lap("the live view and the JPEG on a candidate");
-        RefusalsFromPose();lap("refusals from a pose");
-        Pipeline();lap("pipeline");
-        VerticalPair();lap("vertical pair");
-        Refusals();lap("refusals");
-        CandidateReadBack();lap("candidates read back from their text");
-        VerificationDiagnostics();lap("the diagnostics of the check on the new profile");
+        const auto run=[&](const char* section,void(*test)(),const char* name){
+            if(SectionWanted(section)){test();lap(name);}
+        };
+        run("kinds",Kinds,"kinds");
+        run("format",FormatAndReader,"format and reader");
+        run("chain",ChainOnDisk,"chain on disk");
+        run("bake",ProfileBake,"profile bake");
+        run("units",FitUnits,"fit units");
+        run("geometry",GeometryFromPose,"geometry from a pose");
+        run("sides",RasterFromSensorSides,"the raster from the sides of the sensors");
+        run("frozen",FrozenLeftRight,"frozen left-right scenes");
+        run("vertical",VerticalFromPose,"up and down from a pose");
+        run("live-jpeg",CandidateLiveAndJpeg,"the live view and the JPEG on a candidate");
+        run("refusals-pose",RefusalsFromPose,"refusals from a pose");
+        run("pipeline",Pipeline,"pipeline");
+        run("vertical-pair",VerticalPair,"vertical pair");
+        run("refusals",Refusals,"refusals");
+        run("read-back",CandidateReadBack,"candidates read back from their text");
+        run("diagnostics",VerificationDiagnostics,"the diagnostics of the check on the new profile");
+        run("one-camera-bytes",OnePathIsUnchanged,"the path of one camera, byte for byte");
+        run("mat",MatPath,"the path of the mat");
     }catch(const std::exception& e){
         std::cerr<<"FAILED: an exception: "<<e.what()<<'\n';
         return 1;

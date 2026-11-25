@@ -4,6 +4,8 @@
 #include "a0/m2/experimental/fixed_composite_condition_v3.hpp"
 #include "a0/m2/experimental/fixed_composite_creation_v3.hpp"
 #include "a0/m2/experimental/fixed_composite_selection.hpp"
+#include "a0/m2/experimental/recalibration_mat.hpp"
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include <functional>
@@ -81,6 +83,7 @@ enum class Refusal {
     reestimate_not_verified, // the estimator on the new profile is not `verified`
     reestimate_displacement, // the estimator on the new profile still moves the seam by more than registration.limits.convergencePx
     stopped,                 // the caller's stop was asked for
+    mat_refused,             // the path of the mat stopped (ProposeFromMat); the lower-level reason is the code of the mat stage's refusal ("mat-...")
 };
 [[nodiscard]] std::string_view RefusalCode(Refusal refusal);
 
@@ -171,6 +174,61 @@ struct Provenance {
 [[nodiscard]] std::string ReanchoredProfileText(std::string_view parent_profile_bytes,const content_registration::PoseParameters& p_hat,
     const Provenance& provenance);
 
+// ---- The path of the mat (the one-button recalibration, #434) ----
+// The grid of the mat gives the new document-to-image matrix of both cameras (mat::Build); this path turns them into a candidate the way the path above
+// does from a pose of B: the new draft profile with both matrices, the raster, the seam, the candidate revision and the creation check. It reads no image.
+// The path above is not touched, and nothing is shared with it but the parts that take a mapping.
+
+// The tool version that a profile of the mat path names (the tool id is kToolId); a provisional value.
+inline constexpr std::string_view kMatToolVersion="2.0.0";
+
+// The matrices that the active revision draws with, "before" for the mat path: A's as the profile holds it, B's as the revision places it (the profile's
+// B moved by the revision's reference pose). The stage, the raster and the screen all read these two and no others.
+[[nodiscard]] std::array<render::Matrix3,2> CurrentMatricesOf(const FixedCompositeConditionV3& active,const FixedCompositeProfileBinding& parent);
+
+// What the new profile's calibration block records of a profile made from the mat.
+struct MatProvenance {
+    std::string provenance_id;                  // identifier (the record of the estimate is what it points at)
+    std::string measured_at_utc;
+    std::array<std::string,2> input_sha256;     // the pair's originals: CAM-A, CAM-B
+    std::array<ProfileFit,2> fit;               // the grid fit's residual in each camera's pixels
+};
+// The new draft profile as text. The two documentToImage are the matrices given (normalised: [2][2] is exactly 1, else it throws); status stays draft, profileId
+// is null, calibration.tool is kToolId and kMatToolVersion, provenanceId and measuredAt are the provenance's, inputSha256 and fitResidualPixels are the
+// pair's for both cameras, and baselineMm, overlapMm and cameraToDocumentMm of both cameras are null (they were measured by hand). Every other value (the
+// intrinsics, the lens, the conventions, the sheet, calibration.method and chartId) is the parent's, byte for byte. Throws std::invalid_argument when the
+// parent is not a calibrated draft or the result does not pass RigProfileV2::Parse.
+[[nodiscard]] std::string MatProfileText(std::string_view parent_profile_bytes,const std::array<render::Matrix3,2>& document_to_image,const MatProvenance& provenance);
+
+// What the mat path measured and how far it went. A step that was not reached is "not looked at": its flag is false and its numbers are 0.
+struct MatReport {
+    mat::Result stage;                          // the stage's whole result (its numbers are there also when it refused)
+    std::array<render::Matrix3,2> before;       // CurrentMatricesOf
+    std::vector<mat::Finding> findings;         // every refusal of the mat path, with its camera: the stage's, then the bottom cut's, then the right edge's
+    bool range_looked{},bottom_cut_looked{},profile_looked{},creation_looked{},right_edge_looked{};
+    // The bottom edge of the root revision's raster less that of the new raster, mm (what is given up at the bottom since the first calibration).
+    double bottom_cut_mm{};
+    std::int64_t root_bottom_um{};
+    // How many rows the move of each camera's end on the seam column allowed to give up (A, B), and how many were given up. Diagnostics: no line reads them.
+    bool has_allowed_rows{};
+    std::array<long long,2> allowed_top{},allowed_bottom{};
+    long long given_up_top{},given_up_bottom{};
+    mat::RightEdgeResult right_edge;
+};
+
+// What the screen shows of the stop lines of the mat path: the values of the lines come from mat::kRecalibrationStopLines, and what was measured against each.
+struct MatLines {
+    mat::StopLines lines{};
+    std::array<double,2> tilt_deg{},tilt_uncertainty_deg{};
+    std::array<mat::LineState,2> tilt_state{};
+    bool has_bottom_cut{};
+    double bottom_cut_mm{};
+    mat::LineState bottom_cut_state{};
+    bool has_right_edge{};
+    double right_edge_mm{},right_edge_error_mm{};
+    mat::LineState right_edge_state{};          // exceeded also when the measurement error is over its line
+};
+
 // The new output raster: the active revision's, with the right edge moved by the amount that B's cover moved (follow_camera_b), or
 // the same (keep). With follow_camera_b the top and the bottom edges move inwards, never outwards, past the rows in which B no longer
 // covers the columns that the seam can reach over the creation check's range (B moved up or down), and by no more than B's upper and lower
@@ -233,6 +291,10 @@ struct Display {
         double top_mm{},bottom_mm{};
     };
     TargetCoverShortfall target_cover_shortfall;
+    // The mat path: the numbers of each camera (mat::CameraNumbers) and the stop lines with what was measured against them. `has_mat` is false for the path of one camera.
+    bool has_mat{};
+    std::array<mat::CameraNumbers,2> mat_camera;
+    MatLines mat_lines;
 };
 
 // The estimator on the new profile (the capture path's settings from the candidate), and where it leaves the seam.
@@ -283,6 +345,7 @@ struct Proposal {
     std::optional<Candidate> candidate;     // set only when the creation check passed
     Verification verification;
     Display display;
+    std::optional<MatReport> mat;           // set by ProposeFromMat only
 };
 
 // The lower-level reason of a refusal (see Proposal::refusal_reason), or empty.
@@ -312,4 +375,34 @@ struct Proposal {
 // SelectFixedComposite returns for a revision read from the settings folder), so that a sample can be composed before anything is
 // written.
 [[nodiscard]] FixedCompositeSelection SelectionOfCandidate(const Candidate& candidate);
+
+// The raster for two cameras that both have a new matrix (the mat path), the same decisions as ProposeRaster takes for camera B alone: the left edge and the DPI
+// of the active revision are kept, the right edge follows the right side of B's cover, and the top and the bottom edges move inwards, never outwards, past
+// the rows that B or A no longer sees, by no more than the larger of what A's and what B's end on the seam column moved. `camera_a_after` and `camera_b_after` are
+// the profile's cameras with the new matrices; "before" is CurrentMatricesOf. When A does not see the left edge on every row that is kept it throws
+// RecalibrationRefused (creation_check_failed, sub reason "left-edge-uncovered") and nothing is given up for it. Otherwise it throws as ProposeRaster does.
+[[nodiscard]] render::OutputRaster ProposeRasterForCameras(const FixedCompositeConditionV3& active,const FixedCompositeProfileBinding& parent,
+    const render::CameraProjection& camera_a_after,const render::CameraProjection& camera_b_after,RasterPlacement placement,SeamPlacement seam);
+
+// What the mat path needs besides the active revision.
+struct MatCandidateInputs {
+    // The stage's input. The intrinsics, the picture's size and `current_document_to_image` of both cameras are written by ProposeFromMat from the active
+    // revision's profile and CurrentMatricesOf, so that the stage, the raster and the screen read the same "before"; the grid reading, the band, the samples,
+    // the nominal cell and the numbering (when it is given) are the caller's.
+    mat::Inputs stage;
+    // The bottom edge (micrometres) of the raster of the root of the revision chain, the revision that has no parent. The caller walks the chain.
+    std::int64_t root_bottom_um{};
+    // The grid intersections of the two photographs that the right edge is measured on, as the grid measurement reports them (the camera's own indices and the
+    // undistorted normalised point). Without enough of them the right edge cannot be measured and the path refuses.
+    std::array<std::vector<mat::IntersectionNode>,2> intersections;
+    // The grid fit's residual in each camera's pixels.
+    std::array<ProfileFit,2> fit;
+};
+// The candidate of the mat path. The steps, in this order, stop at the first that refuses (the later ones are "not looked at" in `Proposal::mat`): the mat stage,
+// the raster, the bottom cut against its line, the new profile, the seam and the creation check, and the right edge against its line. A refusal of the mat stage,
+// the bottom cut or the right edge is Refusal::mat_refused with the code of the mat stage's refusal as its lower-level reason; no candidate is made unless all
+// of them pass. Like ProposeFromPose it does not run the estimator on the new profile, so `ready` stays false; `estimate_record_text` is the record that the
+// revision's reportSha256 is the hash of. Throws std::invalid_argument for a programming error (a profile the revision does not name, an invalid pair identity,
+// a root raster that ends above the active revision's).
+[[nodiscard]] Proposal ProposeFromMat(const Inputs& inputs,const MatCandidateInputs& mat_inputs,std::string estimate_record_text);
 }
