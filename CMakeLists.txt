@@ -1298,6 +1298,23 @@ if(BUILD_TESTING)
     target_include_directories(a0_preview_shutdown_tests PRIVATE src/phase0/include)
     add_test(NAME preview_shutdown_contracts COMMAND a0_preview_shutdown_tests)
     set_tests_properties(preview_shutdown_contracts PROPERTIES TIMEOUT 15)
+    # How a pair of cameras goes through one Live session (start of both, the stop when only the first could start, the end of both, when a
+    # restart may start, the sentence for a failure), with a camera type that has only Run and the state fields. No device, no window.
+    add_executable(a0_wpd_live_pair_tests tests/wpd_live_pair_tests.cpp)
+    target_link_libraries(a0_wpd_live_pair_tests PRIVATE a0_wpd_live_view_codec ole32 PortableDeviceGuids)
+    target_include_directories(a0_wpd_live_pair_tests PRIVATE src/phase0/include)
+    if(MSVC)
+        target_compile_options(a0_wpd_live_pair_tests PRIVATE /W4 /permissive- /EHsc /utf-8)
+    endif()
+    add_test(NAME wpd_live_pair_contracts COMMAND a0_wpd_live_pair_tests)
+    set_tests_properties(wpd_live_pair_contracts PROPERTIES TIMEOUT 30)
+    # The header of the pair's progress has no window, no way to send a command to a camera, no environment variable and none of the
+    # preview's test replacements, and it never starts a camera again after a failure; the window uses it (reads the sources; runs nothing).
+    add_test(NAME wpd_live_pair_source_contracts
+        COMMAND "${CMAKE_COMMAND}" "-DSOURCE_DIR=${CMAKE_SOURCE_DIR}/src/phase0/experimental"
+            "-DPAIR=${CMAKE_SOURCE_DIR}/src/phase0/include/a0/phase0/experimental/wpd_live_pair.hpp"
+            -P "${CMAKE_SOURCE_DIR}/tests/wpd_live_pair_source_tests.cmake")
+    set_tests_properties(wpd_live_pair_source_contracts PROPERTIES TIMEOUT 30)
     add_executable(a0_wpd_still_capture_tests tests/wpd_still_capture_tests.cpp)
     target_link_libraries(a0_wpd_still_capture_tests PRIVATE a0_wpd_live_view_transfer ole32 PortableDeviceGuids)
     add_test(NAME wpd_still_capture_contracts COMMAND a0_wpd_still_capture_tests)

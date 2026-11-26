@@ -307,11 +307,9 @@ bool CanFocus(Camera& camera){
 // Both Live sessions are joined and closed, nothing is pending: the state in which a Live restart or a
 // settings read may start. Each of them also checks that no settings read is running.
 bool LiveStoppedAndClosed(){
-    if(!preview_joined)return false; // All following non-atomic state is joined.
-    std::array<PreviewClosedState,2> state;
-    for(size_t i=0;i<2;++i){const auto& c=*cameras[i];state[i]={c.opened,c.start_attempted,c.stopped,c.closed};}
-    return PreviewRestartAllowed(preview_joined,closing,cleanup_only,
-        capture_pending.has_value() || capture_future.valid() || capture_restart_blocked,state);
+    // The cameras are not read before the workers are joined (all following non-atomic state is joined).
+    return LiveCamerasStoppedAndClosed(cameras,preview_joined,closing,cleanup_only,
+        capture_pending.has_value() || capture_future.valid() || capture_restart_blocked);
 }
 #if defined(A0_ENABLE_WPD_SETTINGS_WRITE)
 bool SettingsWriteBusy(); // #416 stage B (wpd_settings_write_ui.hpp): a settings write or reread also holds the cameras
@@ -547,35 +545,32 @@ void StartPreview(){
 #endif
     stopping=false;camera_end_observed=false;ready_count=0;preview_joined=false;ClearMerge();DiscardSettingsView();
     if(!cleanup_only){LoadFixedSource();PrepareLiveRuntime();} // before the merge worker exists (#401, #417)
-    for(int i=0;i<2;++i){cameras[i]=std::make_unique<Camera>();cameras[i]->id=registered_ids[i];cameras[i]->alias=i==0?"CAM-A":"CAM-B";}
-    camera_workers[0]=std::jthread([]{cameras[0]->Run();});
-    try{camera_workers[1]=std::jthread([]{cameras[1]->Run();});}
-    catch(...){stopping=true;shutdown_stages.MissingWorker();camera_workers[0].join();throw;}
+    const std::array<std::string,2> aliases{"CAM-A","CAM-B"};
+    StartLiveCameras(cameras,camera_workers,registered_ids,aliases,stopping,shutdown_stages,[]{return std::make_unique<Camera>();});
     if(!cleanup_only){
         try{merge_worker=std::jthread(MergeLoop);}
-        catch(...){stopping=true;camera_workers[0].join();camera_workers[1].join();throw;}
+        catch(...){stopping=true;JoinLiveCameras(camera_workers);throw;}
     }
     ++preview_sessions;Log("preview_session="+std::to_string(preview_sessions)+" fresh_channels=1");
 }
 // The restart that the session button asks for: the identities are read again, then both Live sessions start (the lease stays).
 void DefaultLiveRestart(){registered_ids=Discover();review_visible=false;StartPreview();}
 bool FinishPreview(){
-    for(auto& worker:camera_workers)if(worker.joinable())worker.join();
+    JoinLiveCameras(camera_workers);
     if(merge_worker.joinable()){merge_worker.request_stop();merge_worker.join();}ClearMerge();preview_joined=true;
-    bool passed=true;
-    for(const auto& camera:cameras){const auto& c=*camera;std::ostringstream s;
-        s<<c.alias<<" frames="<<c.frames<<" painted="<<c.painted<<" changed="<<c.changed<<" started="<<c.started<<" stopped="<<c.stopped<<" closed="<<c.closed<<" failed="<<c.failed;
-        if(c.frames>1)s<<" fps="<<(c.frames-1)/std::chrono::duration<double>(c.last-c.first).count();
-        s<<" focus_requests="<<c.focus_requests<<" af_ok="<<c.focus_success[0]<<" near_ok="<<c.focus_success[1]<<" far_ok="<<c.focus_success[2]<<" live_off_confirmed="<<c.live_off_confirmed
-         <<" level_frames="<<c.level_frames<<" level_missing="<<c.level_missing<<" level_painted="<<c.level_painted;Log(s.str());
-        if(cleanup_only)passed=passed && !c.failed && c.closed && c.live_off_confirmed;
-        else passed=passed && !c.failed && c.frames>=20 && c.painted>=10 && c.started && c.stopped && c.closed;
-        if(focus_smoke)passed=passed && c.focus_success[0]>=1 && c.focus_success[1]>=1 && c.focus_success[2]>=1;
-        if(level_smoke)passed=passed && c.level_frames>=20 && c.level_painted>=10;
-    }
-    const auto overlap=std::chrono::duration<double>(std::min(cameras[0]->last,cameras[1]->last)-std::max(cameras[0]->first,cameras[1]->first)).count();
-    if(!cleanup_only)passed=passed && overlap>=2;
-    Log("simultaneous_overlap_seconds="+std::to_string(overlap)+" result="+(passed?"PASS":"FAIL"));
+    // The line of each camera and what makes one pass are the window's (they name the window's own counts); the loop, the overlap and the verdict are the pair's.
+    const bool passed=LiveCamerasSummary(cameras,!cleanup_only,
+        [](const Camera& c){std::ostringstream s;
+            s<<c.alias<<" frames="<<c.frames<<" painted="<<c.painted<<" changed="<<c.changed<<" started="<<c.started<<" stopped="<<c.stopped<<" closed="<<c.closed<<" failed="<<c.failed;
+            if(c.frames>1)s<<" fps="<<(c.frames-1)/std::chrono::duration<double>(c.last-c.first).count();
+            s<<" focus_requests="<<c.focus_requests<<" af_ok="<<c.focus_success[0]<<" near_ok="<<c.focus_success[1]<<" far_ok="<<c.focus_success[2]<<" live_off_confirmed="<<c.live_off_confirmed
+             <<" level_frames="<<c.level_frames<<" level_missing="<<c.level_missing<<" level_painted="<<c.level_painted;return s.str();},
+        [](const Camera& c){
+            bool passes=cleanup_only?(!c.failed && c.closed && c.live_off_confirmed):(!c.failed && c.frames>=20 && c.painted>=10 && c.started && c.stopped && c.closed);
+            if(focus_smoke)passes=passes && c.focus_success[0]>=1 && c.focus_success[1]>=1 && c.focus_success[2]>=1;
+            if(level_smoke)passes=passes && c.level_frames>=20 && c.level_painted>=10;
+            return passes;},
+        [](const std::string& line){Log(line);});
     all_sessions_passed=all_sessions_passed && passed;return passed;
 }
 // How far the wrapped rows of buttons push the content under them (preview_button_layout.hpp): the Live panes, and the lower half.
@@ -2168,7 +2163,7 @@ void AdvanceCapture(HWND hwnd){
     if(settings_future.valid() && settings_future.wait_for(std::chrono::seconds(0))==std::future_status::ready){
         auto outcome=settings_future.get();settings_stop.reset();ApplySettingsOutcome(outcome);
     }
-    if(!preview_joined && cameras[0]->done && cameras[1]->done){
+    if(!preview_joined && LiveCamerasDone(cameras)){
         const bool safe=FinishPreview();
 #if defined(A0_ENABLE_WPD_SETTINGS_WRITE)
         // The start of the capture worker looks at the write again: a write or reread, or a held capture, drops it.
@@ -2181,12 +2176,7 @@ void AdvanceCapture(HWND hwnd){
             else EndCaptureNotSafelyStopped();
         }else if(!closing){
             manual_restart_waiting=false;
-            capture_status.clear();
-            for(const auto& camera:cameras)if(camera->failed){
-                if(!capture_status.empty())capture_status+=L" / ";
-                capture_status+=camera->alias=="CAM-A"?L"A: ":L"B: ";capture_status+=camera->failure_status;
-            }
-            if(capture_status.empty())capture_status=L"ライブビューを停止しました。";
+            capture_status=WidenUtf8(LiveCamerasFailureText(cameras));
             capture_status+=CanRestartPreview()?L" 両台の切断を確認済み。「ライブ再開」で再開できます。":L" 安全な切断を確認できないため再開を無効にしています。";
             AppendStopLostPresses(live_stop_lost_presses);live_stop_lost_presses=0;   // presses that the stop dropped before this row was written
         }

@@ -7,6 +7,7 @@
 #include "a0/phase0/experimental/preview_af_point.hpp"
 #include "a0/phase0/experimental/preview_shutdown.hpp"
 #include "a0/phase0/experimental/preview_lifecycle.hpp"
+#include "a0/phase0/experimental/wpd_live_pair.hpp"
 #include "a0/phase0/experimental/wpd_still_capture.hpp"
 #include "a0/phase0/experimental/wpd_settings_read.hpp"
 #include "a0/phase0/hardware_process_lease.hpp"
