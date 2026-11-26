@@ -110,7 +110,7 @@ void Sentences() {
     CHECK(distinct.size() == 14);   // fourteen codes, fourteen different sentences (the unchecked variant of reestimate-not-verified is a fifteenth)
     const char* lane[] = {"no-v3-condition", "staging-exists", "staging-in-settings", "live-not-stopped", "decode-failed", "hash-mismatch", "size-mismatch", "profile-unreadable", "out-of-memory", "job-failed",
         "gate-undetermined", "gate-nothing-measured", "gate-content-unmeasured", "gate-dx-unmeasured", "gate-placement-unverified", "gate-not-run", "gate-fail",
-        "gate-unconfirmed-content", "gate-one-sided-content", "gate-transition-outside-band", "gate-unknown", "reestimate-doubtful",
+        "gate-unconfirmed-content", "gate-one-sided-content", "gate-transition-outside-band", "gate-unknown", "reestimate-doubtful", "gate-line-not-met", "gate-line-unconfirmed",
         "sample-estimate-undetermined", "sample-estimate-doubtful", "sample-estimate-out-of-envelope", "sample-skipped", "sample-failed"};
     for (const auto* code : lane) {
         const auto s = RecalibrationFindingSentence({FindingClass::rejected, code, {}});
@@ -203,7 +203,9 @@ void Sentences() {
         }
         CHECK(reasons.size() == 4);
         const auto unconfirmed = RecalibrationFindingSentence({FindingClass::rejected, "gate-unconfirmed-content", {}});
-        CHECK(Has(unconfirmed.reason, "基準を超えた所があり、測り直しでは確かめられませんでした"));
+        CHECK(unconfirmed.reason == "継ぎ目の上に、ずれが細かいずれの線の近くか上に見えた所があり、測り直しても確かめられませんでした" && unconfirmed.remedy == "撮り直してください");
+        // It does not say that the line was passed (a second measurement is asked for from a fraction of a pixel), and it does not send the person to the paper.
+        for (const char* bad : {"基準を超え", "平らに", "置き直", "押さえ", "合格", "保証"}) CHECK(!Has(unconfirmed.reason, bad) && !Has(unconfirmed.remedy, bad));
         const auto one_sided = RecalibrationFindingSentence({FindingClass::rejected, "gate-one-sided-content", {}});
         CHECK(Has(one_sided.reason, "片方のカメラにだけ写っている所があります") && Has(one_sided.reason, "紙が浮いているか"));
         // The sentence of a code does not change with the answer to Q1 (the class says whether it can be confirmed; the words say what was found).
@@ -450,6 +452,109 @@ void ResultLines() {
     }
 }
 
+// A seam that does not reach the gate's line while both estimates held: the number and the line are said, in mm when the pitch is known,
+// and nothing says that the calibration passed or is guaranteed. The sentence is made here and nowhere else.
+void LineNotMet() {
+    const RecalibrationFinding finding{FindingClass::unverified, kGateLineNotMetCode, {}};
+    CHECK(std::string(kGateLineNotMetCode) == "gate-line-not-met" && HasLineNotMet({finding}) && !HasLineNotMet({}) &&
+        !HasLineNotMet({RecalibrationFinding{FindingClass::rejected, "gate-fail", {}}}));
+    RecalibrationGateFacts g;
+    g.known = true; g.state = gate::GateState::fail; g.cause = gate::GateCause::displacement;
+    g.maximum_px = 2.5; g.limit_px = 1.1; g.pitch_mm = 0.1; g.measured_share = 0.9;
+    // In mm: the line and the largest value that was measured, two digits each.
+    const auto s = RecalibrationFindingSentence(finding, &g);
+    CHECK(s.reason == "継ぎ目のずれが、細かいずれの線（約 0.11 mm）に届いていません（見本の継ぎ目で測れた最大は 0.25 mm）");
+    CHECK(Has(s.remedy, "見本を見て、使うかどうかを決めてください") && Has(s.remedy, "この数のまま"));
+    CHECK(Plain(s.reason) && Plain(s.remedy));
+    // The line is the condition's own value turned into mm: another pitch gives another number (nothing is fixed in the sentence).
+    auto g2 = g; g2.pitch_mm = 0.2;
+    CHECK(Has(RecalibrationFindingSentence(finding, &g2).reason, "約 0.22 mm") && Has(RecalibrationFindingSentence(finding, &g2).reason, "最大は 0.5 mm"));
+    // Without a pitch the numbers are in output pixels; without the facts there is no number and no empty bracket.
+    auto g3 = g; g3.pitch_mm = std::numeric_limits<double>::quiet_NaN();
+    CHECK(Has(RecalibrationFindingSentence(finding, &g3).reason, "（約 1.1 px）") && Has(RecalibrationFindingSentence(finding, &g3).reason, "最大は 2.5 px"));
+    auto g4 = g; g4.maximum_px.reset();
+    CHECK(RecalibrationFindingSentence(finding, &g4).reason == "継ぎ目のずれが、細かいずれの線（約 0.11 mm）に届いていません");
+    const auto bare = RecalibrationFindingSentence(finding);
+    CHECK(bare.reason == "継ぎ目のずれが、細かいずれの線に届いていません" && !Has(bare.reason, "（") && !Has(bare.reason, "mm"));
+    // It is not the sentence of an excess that was rejected, and it never claims that the line was met.
+    CHECK(s.reason != RecalibrationFindingSentence({FindingClass::rejected, "gate-fail", {}}).reason);
+    for (const auto* text : {&s.reason, &s.remedy}) CHECK(!Has(*text, "合格") && !Has(*text, "保証") && !Has(*text, "基準内") && !Has(*text, "届きました"));
+    // The screen: the first line and the reason line carry the number; the verdict line of an unchecked calibration is not used.
+    RecalibrationResultFacts facts;
+    facts.display = SampleDisplay();
+    facts.gate = g;
+    facts.creation_checked = true;
+    const auto lines = RecalibrationScreenLines(RecalibrationVerdict::usable_unverified, {finding}, facts);
+    CHECK(lines.size() >= 4);
+    CHECK(lines.front() == "継ぎ目のずれが、細かいずれの線（約 0.11 mm）に届いていない校正です。数と見本を見て、使うかどうかを決めてください");
+    CHECK(lines[1] == s.reason + "。" + s.remedy);
+    CHECK(HasLine(lines, "継ぎ目のずれ: 基準を超えました（最大 2.5 px、基準 1.1 px）"));   // the row of numbers is the one it always was
+    for (const auto& l : lines) CHECK(Plain(l) && !Has(l, "合格") && !Has(l, "保証") && !Has(l, "未確認"));
+    // Only a calibration that is offered says it: the same finding under another verdict keeps that verdict's line.
+    CHECK(RecalibrationScreenLines(RecalibrationVerdict::unusable, {finding}, facts).front() == "この校正は使えません");
+    CHECK(RecalibrationScreenLines(RecalibrationVerdict::usable, {}, facts).front() == "この校正は使えます");
+    // Beside another finding of the unchecked kind the calibration is an unchecked one (the two kinds do not stand together), and each reason keeps its own line.
+    const RecalibrationFinding other{FindingClass::unverified, "reestimate-not-verified", "too-few-points"};
+    const auto both = RecalibrationScreenLines(RecalibrationVerdict::usable_unverified, {other, finding}, facts);
+    CHECK(Has(both.front(), "未確認の校正") && !Has(both.front(), "届いていない") && HasLine(both, "新しい校正での確かめが、確かな値になりませんでした") && HasLine(both, "見本の継ぎ目で測れた最大は 0.25 mm"));
+    // The lines of findings carry the numbers only when they are given them.
+    CHECK(Has(RecalibrationFindingLines({finding}, &g).front(), "0.25 mm") && !Has(RecalibrationFindingLines({finding}).front(), "mm"));
+    // After the decision: what was confirmed is said in the same words, without "unchecked" and without a pass.
+    const auto confirmed = RecalibrationConfirmedText(4, true, true);
+    CHECK(Has(confirmed, "細かいずれの線に届いていない校正として更新しました（改訂 4）") && !Has(confirmed, "未確認") && !Has(confirmed, "合格") && !Has(confirmed, "保証"));
+    CHECK(RecalibrationConfirmedText(4, true) == RecalibrationConfirmedText(4, true, false) && Has(RecalibrationConfirmedText(4, true), "未確認の校正として更新しました"));
+    // The kind of an unchecked calibration: one function decides it.
+    {
+        using K = RecalibrationUnverifiedKind;
+        const RecalibrationFinding unchecked_finding{FindingClass::unverified, "gate-nothing-measured", {}};
+        CHECK(RecalibrationUnverifiedKindOf(RecalibrationVerdict::usable_unverified, {finding}) == K::line_not_met);
+        CHECK(RecalibrationUnverifiedKindOf(RecalibrationVerdict::usable_unverified, {unchecked_finding}) == K::unchecked);
+        CHECK(RecalibrationUnverifiedKindOf(RecalibrationVerdict::usable_unverified, {other}) == K::unchecked);
+        CHECK(RecalibrationUnverifiedKindOf(RecalibrationVerdict::usable_unverified, {finding, other}) == K::unchecked);
+        CHECK(RecalibrationUnverifiedKindOf(RecalibrationVerdict::usable_unverified, {}) == K::unchecked);
+        CHECK(RecalibrationUnverifiedKindOf(RecalibrationVerdict::usable, {}) == K::none);
+        CHECK(RecalibrationUnverifiedKindOf(RecalibrationVerdict::unusable, {finding}) == K::none);
+        CHECK(RecalibrationUnverifiedKindCode(K::line_not_met) == "line-not-met" && RecalibrationUnverifiedKindCode(K::unchecked) == "unchecked" && RecalibrationUnverifiedKindCode(K::none) == "none");
+        // The first line, the words after the decision and the kind agree: the words of one kind are never the other's.
+        const auto first_of = [&](K kind) {
+            const std::vector<RecalibrationFinding> f = kind == K::line_not_met ? std::vector<RecalibrationFinding>{finding} : std::vector<RecalibrationFinding>{unchecked_finding};
+            return RecalibrationScreenLines(RecalibrationVerdict::usable_unverified, f, facts).front();
+        };
+        CHECK(Has(first_of(K::line_not_met), "届いていない") && !Has(first_of(K::line_not_met), "未確認") && !Has(first_of(K::line_not_met), "確かめられ"));
+        CHECK(Has(first_of(K::unchecked), "未確認") && !Has(first_of(K::unchecked), "届いていない"));
+        CHECK(Has(RecalibrationConfirmedText(5, K::line_not_met), "届いていない") && !Has(RecalibrationConfirmedText(5, K::line_not_met), "未確認"));
+        CHECK(Has(RecalibrationConfirmedText(5, K::unchecked), "未確認") && !Has(RecalibrationConfirmedText(5, K::unchecked), "届いていない"));
+        CHECK(Has(RecalibrationConfirmedText(5, K::none), "校正を更新しました") && RecalibrationConfirmedText(5, K::none) == RecalibrationConfirmedText(5, false));
+    }
+    // The record of a confirmation, read back: the kind and the numbers; a record without a kind, with an unknown kind, or without its numbers says less.
+    {
+        using K = RecalibrationUnverifiedKind;
+        const std::string sha(64, 'a');
+        const auto record = [&](const std::string& tail) {
+            return "{\"schema\":\"a0.pair-recalibration-confirmation.v1\",\"pairId\":\"pair-1\",\"sequence\":2,\"revisionSha256\":\"" + sha + "\",\"verdict\":\"usable-unverified\"," + tail + "}\n";
+        };
+        const auto numbers = ",\"seamMaximumPx\":2.5,\"seamLimitPx\":1.1,\"pitchMm\":0.1";
+        const auto a = ParseRecalibrationConfirmation(record(std::string("\"unverified\":true,\"unverifiedKind\":\"line-not-met\"") + numbers + ",\"acknowledged\":true"));
+        CHECK(a && a->unverified && a->kind == K::line_not_met && a->revision_sha256 == sha && a->seam_maximum_px && *a->seam_maximum_px == 2.5 && *a->seam_limit_px == 1.1 && a->pitch_mm && *a->pitch_mm == 0.1);
+        const auto b = ParseRecalibrationConfirmation(record("\"unverified\":true,\"unverifiedKind\":\"unchecked\",\"acknowledged\":true"));
+        CHECK(b && b->unverified && b->kind == K::unchecked && !b->seam_maximum_px);
+        const auto older = ParseRecalibrationConfirmation(record("\"unverified\":true,\"acknowledged\":true"));   // a record without a kind
+        CHECK(older && older->unverified && older->kind == K::unchecked);
+        const auto unknown = ParseRecalibrationConfirmation(record(std::string("\"unverified\":true,\"unverifiedKind\":\"something-new\"") + numbers));
+        CHECK(unknown && unknown->kind == K::unchecked);
+        const auto no_numbers = ParseRecalibrationConfirmation(record("\"unverified\":true,\"unverifiedKind\":\"line-not-met\",\"seamMaximumPx\":2.5"));
+        CHECK(no_numbers && no_numbers->kind == K::unchecked);
+        const auto bad_number = ParseRecalibrationConfirmation(record("\"unverified\":true,\"unverifiedKind\":\"line-not-met\",\"seamMaximumPx\":nan,\"seamLimitPx\":1.1"));
+        CHECK(bad_number && bad_number->kind == K::unchecked);
+        const auto plain = ParseRecalibrationConfirmation(record("\"unverified\":false,\"unverifiedKind\":\"line-not-met\"" + std::string(numbers)));
+        CHECK(plain && !plain->unverified && plain->kind == K::none);   // the flag decides: the kind is read only for an unchecked calibration
+        CHECK(!ParseRecalibrationConfirmation("") && !ParseRecalibrationConfirmation("{}") && !ParseRecalibrationConfirmation("not json"));
+        CHECK(!ParseRecalibrationConfirmation(std::string("{\"schema\":\"other\",\"revisionSha256\":\"x\",\"unverified\":true}")));
+        CHECK(!ParseRecalibrationConfirmation(std::string(5000, ' ')));
+        CHECK(!ParseRecalibrationConfirmation(record("\"unverified\":maybe")));
+    }
+}
+
 void Verdicts() {
     CHECK(RecalibrationVerdictLine(RecalibrationVerdict::usable) == "この校正は使えます");
     CHECK(Has(RecalibrationVerdictLine(RecalibrationVerdict::usable_unverified), "未確認の校正"));
@@ -520,6 +625,208 @@ void AfterTheDecision() {
     CHECK(RecalibrationNotConfirmedText("write-failed") != RecalibrationNotConfirmedText("readback-failed"));
 }
 
+// A seam that could not be measured because a point near or over the line was not confirmed, with both estimates verified: the person decides.
+void LineUnconfirmed() {
+    CHECK(std::string(kGateLineUnconfirmedCode) == "gate-line-unconfirmed");
+    const RecalibrationFinding finding{FindingClass::unverified, kGateLineUnconfirmedCode, {}};
+    auto g = Gate(gate::GateState::fail);
+    g.cause = gate::GateCause::unmeasurable;
+    g.limit_px = 1.0;
+    g.pitch_mm = 0.14;
+    g.maximum_px = 0.36;
+    const auto s = RecalibrationFindingSentence(finding, &g);
+    CHECK(s.reason == "継ぎ目の上に、ずれが細かいずれの線（約 0.14 mm）の近くか上に見えた所がありました。測り直しても値がそろわず、確かめきれていません（測れた所の最大は 0.05 mm）");
+    CHECK(s.remedy == "位置の確かめは取れています。見本の継ぎ目を見て、使うかどうかを決めてください");
+    // The numbers come from the facts: another pitch gives other numbers, no pitch gives pixels, no facts give no number and no empty bracket.
+    auto g2 = g; g2.pitch_mm = 0.2;
+    CHECK(Has(RecalibrationFindingSentence(finding, &g2).reason, "約 0.2 mm") && Has(RecalibrationFindingSentence(finding, &g2).reason, "最大は 0.07 mm"));
+    auto g3 = g; g3.pitch_mm = std::numeric_limits<double>::quiet_NaN();
+    CHECK(Has(RecalibrationFindingSentence(finding, &g3).reason, "（約 1 px）") && Has(RecalibrationFindingSentence(finding, &g3).reason, "最大は 0.36 px"));
+    auto g4 = g; g4.maximum_px.reset();
+    CHECK(RecalibrationFindingSentence(finding, &g4).reason == "継ぎ目の上に、ずれが細かいずれの線（約 0.14 mm）の近くか上に見えた所がありました。測り直しても値がそろわず、確かめきれていません");
+    const auto bare = RecalibrationFindingSentence(finding);
+    CHECK(!Has(bare.reason, "（") && !Has(bare.reason, "mm") && Has(bare.reason, "細かいずれの線の近くか上に"));
+    // It is not the sentence of the same finding when it is not offered, nor of an excess that was measured, and it claims nothing about the line.
+    CHECK(s.reason != RecalibrationFindingSentence({FindingClass::rejected, "gate-unconfirmed-content", {}}, &g).reason);
+    CHECK(s.reason != RecalibrationFindingSentence({FindingClass::unverified, kGateLineNotMetCode, {}}, &g).reason);
+    for (const auto* text : {&s.reason, &s.remedy}) {
+        CHECK(Plain(*text) && !Has(*text, "理由を特定できません"));
+        for (const char* bad : {"合格", "保証", "基準内", "この校正は使えます", "平らに", "置き直", "押さえ", "基準を超え", "届きました"}) CHECK(!Has(*text, bad));
+    }
+    // The screen: an unchecked calibration; the first line is the general one (the number is in the reason line), and the kind is `unchecked`.
+    RecalibrationResultFacts facts;
+    facts.display = SampleDisplay();
+    facts.gate = g;
+    facts.creation_checked = true;
+    CHECK(RecalibrationUnverifiedKindOf(RecalibrationVerdict::usable_unverified, {finding}) == RecalibrationUnverifiedKind::unchecked);
+    const std::vector<RecalibrationFinding> findings{{FindingClass::unverified, "gate-content-unmeasured", {}}, finding};
+    const auto lines = RecalibrationScreenLines(RecalibrationVerdict::usable_unverified, findings, facts);
+    CHECK(Has(lines.front(), "未確認の校正です") && HasLine(lines, "（測れた所の最大は 0.05 mm）") && HasLine(lines, "継ぎ目の上の文字や線の多くを測れず"));
+    for (const auto& l : lines) CHECK(Plain(l) && !Has(l, "合格") && !Has(l, "保証"));
+    CHECK(RecalibrationScreenLines(RecalibrationVerdict::unusable, {{FindingClass::rejected, "gate-unconfirmed-content", {}}}, facts).front() == "この校正は使えません");
+}
+
+// The path of the mat: every code it gives has its own sentence and a next step; the range does not name one camera; the numbers are the screen's.
+bool MatFree(const std::string& text) {
+    for (const char* bad : {"A に対する B", "B が写していません", "B を動かし", "チャートでの校正が要ります", "合格", "保証", "原因は紙", "平らな紙なら直る", "紙を押さえれば直る",
+             "折り目のせいで段が出る", "折り目の無い図面なら通る", "置き方を変えれば直る", "害はありません", "mat-", "mat_", "paper-shift"})
+        if (Has(text, bad)) return false;
+    return Plain(text);
+}
+rc::Display MatDisplay() {
+    rc::Display d;
+    d.has_mat = true;
+    d.mat_lines.lines = rc::mat::kRecalibrationStopLines;
+    d.mat_lines.tilt_deg = {3.9, 1.2};
+    d.mat_lines.tilt_state = {rc::MatLineShown::exceeded, rc::MatLineShown::inside};
+    d.mat_lines.bottom_cut_mm = 39.0;
+    d.mat_lines.bottom_cut_state = rc::MatLineShown::exceeded;
+    d.mat_lines.right_edge_mm = -3.3;
+    d.mat_lines.right_edge_state = rc::MatLineShown::exceeded;
+    return d;
+}
+void MatPath() {
+    // The names of its stages.
+    std::set<std::string> names, codes;
+    for (const auto s : {RecalibrationStage::read_condition, RecalibrationStage::decode, RecalibrationStage::wide_search, RecalibrationStage::fine_fit, RecalibrationStage::bake,
+        RecalibrationStage::check, RecalibrationStage::verify, RecalibrationStage::sample, RecalibrationStage::crops,
+        RecalibrationStage::mat_grid, RecalibrationStage::mat_stage, RecalibrationStage::paper_shift}) {
+        CHECK(!RecalibrationStageName(s).empty() && MatFree(RecalibrationStageName(s)));
+        names.insert(RecalibrationStageName(s));
+        codes.insert(std::string(RecalibrationStageCode(s)));
+    }
+    CHECK(names.size() == 12 && codes.size() == 12);
+
+    RecalibrationResultFacts facts;
+    facts.mat_path = true;
+    facts.display = MatDisplay();
+    const auto unknown = RecalibrationFindingSentence({FindingClass::rejected, "no-such-code-xyz", {}});
+    // The codes of the stage of the mat, as the reason of `mat-refused` and as a code of their own: each has a sentence of its own and a next step.
+    const char* stage_codes[] = {"mat-invalid-input", "mat-not-positively-oriented", "mat-alignment-spread-over-line", "mat-alignment-fraction-over-line", "mat-alignment-second-close",
+        "mat-shape-degenerate", "mat-frame-degenerate", "mat-tilt-exceeded", "mat-tilt-boundary", "mat-bottom-cut-exceeded", "mat-right-edge-unmeasurable", "mat-right-edge-exceeded",
+        "mat-right-edge-too-few-nodes", "mat-turn-undecided", "mat-turn-differs", "mat-paper-shift-over-line", "mat-paper-shift-doubtful"};
+    std::set<std::string> distinct;
+    for (const auto* code : stage_codes) {
+        const auto as_reason = RecalibrationFindingSentence({FindingClass::rejected, "mat-refused", code}, nullptr, &facts);
+        const auto as_code = RecalibrationFindingSentence({FindingClass::rejected, code, {}}, nullptr, &facts);
+        CHECK(!as_reason.reason.empty() && !as_reason.remedy.empty() && as_reason.reason != unknown.reason && MatFree(as_reason.reason) && MatFree(as_reason.remedy));
+        CHECK(as_reason.reason == as_code.reason && as_reason.remedy == as_code.remedy);
+        CHECK(!Has(as_reason.reason, "理由を特定できません"));
+        distinct.insert(as_reason.reason);
+        // Without the screen's facts the same words come (the sentence does not need them), and without a number.
+        const auto bare = RecalibrationFindingSentence({FindingClass::rejected, "mat-refused", code});
+        CHECK(!bare.reason.empty() && MatFree(bare.reason) && MatFree(bare.remedy));
+    }
+    CHECK(distinct.size() == 17);
+    CHECK(RecalibrationFindingSentence({FindingClass::rejected, "mat-refused", "a-reason-nobody-knows"}).reason != unknown.reason);
+    CHECK(RecalibrationFindingSentence({FindingClass::rejected, "mat-refused", {}}).reason != unknown.reason);
+    // The codes of the job's own for the mat.
+    const char* job_codes[] = {"mat-grid-unavailable", "mat-grid-not-measured", "mat-pair-decode-failed", "mat-pair-hash-mismatch", "mat-pair-size-mismatch", "paper-shift-not-measured"};
+    std::set<std::string> job_reasons;
+    for (const auto* code : job_codes) {
+        for (const auto klass : {FindingClass::no_candidate, FindingClass::rejected, FindingClass::unverified}) {
+            const auto s = RecalibrationFindingSentence({klass, code, "methods-disagree"}, nullptr, &facts);
+            CHECK(!s.reason.empty() && !s.remedy.empty() && s.reason != unknown.reason && MatFree(s.reason) && MatFree(s.remedy));
+        }
+        job_reasons.insert(RecalibrationFindingSentence({FindingClass::rejected, code, {}}).reason);
+    }
+    CHECK(job_reasons.size() == 6);
+    // A sentence of the path of the mat is not the sentence of the path of one camera.
+    CHECK(!Has(RecalibrationFindingSentence({FindingClass::unverified, "paper-shift-not-measured", {}}).reason, "理由を特定できません"));
+    CHECK(Has(RecalibrationFindingSentence({FindingClass::unverified, "paper-shift-not-measured", {}}).remedy, "見本を見て、使うかどうかを決めてください"));
+
+    // The numbers of the lines come from the screen's facts, with the line beside them.
+    {
+        const auto tilt = RecalibrationFindingSentence({FindingClass::rejected, "mat-refused", "mat-tilt-exceeded"}, nullptr, &facts);
+        CHECK(Has(tilt.reason, "左のカメラは 3.9°") && Has(tilt.reason, "3.5°") && !Has(tilt.reason, "右のカメラは") && !Has(tilt.reason, "1.2°"));
+        auto both = facts;
+        both.display.mat_lines.tilt_deg = {3.9, 4.2};
+        both.display.mat_lines.tilt_state = {rc::MatLineShown::exceeded, rc::MatLineShown::exceeded};
+        const auto both_tilt = RecalibrationFindingSentence({FindingClass::rejected, "mat-refused", "mat-tilt-exceeded"}, nullptr, &both);
+        CHECK(Has(both_tilt.reason, "左のカメラは 3.9°、右のカメラは 4.2°"));
+        // The boundary is said as a boundary, never as inside and never as over.
+        auto edge = facts;
+        edge.display.mat_lines.tilt_deg = {3.4, 1.0};
+        edge.display.mat_lines.tilt_state = {rc::MatLineShown::boundary, rc::MatLineShown::inside};
+        const auto boundary = RecalibrationFindingSentence({FindingClass::rejected, "mat-refused", "mat-tilt-boundary"}, nullptr, &edge);
+        CHECK(Has(boundary.reason, "左のカメラは 3.4°") && Has(boundary.reason, "3.5° の境目で、内とは言えません") && !Has(boundary.reason, "超えて") && MatFree(boundary.reason));
+        CHECK(boundary.reason != tilt.reason);
+        const auto bottom = RecalibrationFindingSentence({FindingClass::rejected, "mat-refused", "mat-bottom-cut-exceeded"}, nullptr, &facts);
+        CHECK(Has(bottom.reason, "3.9 cm") && Has(bottom.reason, "3.5 cm"));
+        const auto edge_line = RecalibrationFindingSentence({FindingClass::rejected, "mat-refused", "mat-right-edge-exceeded"}, nullptr, &facts);
+        CHECK(Has(edge_line.reason, "3.3 mm") && Has(edge_line.reason, "止める線は 3 mm"));
+        // A line that was not looked at gives no number.
+        auto none = facts;
+        none.display.mat_lines.bottom_cut_state = rc::MatLineShown::not_looked;
+        CHECK(!Has(RecalibrationFindingSentence({FindingClass::rejected, "mat-refused", "mat-bottom-cut-exceeded"}, nullptr, &none).reason, "cm"));
+    }
+
+    // The range does not name the right camera: either may have moved. The path of one camera keeps its own words.
+    {
+        std::set<std::string> reasons;
+        for (const char* r : {"bottom", "top", "top-and-bottom", "all-rows", "no-common-column", "something-else"}) {
+            const auto mat = RecalibrationFindingSentence({FindingClass::no_candidate, "band-uncovered", r}, nullptr, &facts);
+            const auto one = RecalibrationFindingSentence({FindingClass::no_candidate, "band-uncovered", r});
+            CHECK(!mat.reason.empty() && !mat.remedy.empty() && MatFree(mat.reason) && MatFree(mat.remedy) && mat.reason != one.reason);
+            CHECK(Has(one.reason, "B が") || Has(one.reason, "B の位置"));   // the sentence of the path of one camera is as it was
+            reasons.insert(mat.reason);
+        }
+        CHECK(reasons.size() == 6);
+        CHECK(RecalibrationFindingSentence({FindingClass::no_candidate, "band-uncovered", "bottom"}).reason == "A に対する B の位置が上下にずれて、合成の範囲の下の端を B が写していません");
+        const auto collapsed = RecalibrationFindingSentence({FindingClass::no_candidate, "range-collapsed", "no-width"}, nullptr, &facts);
+        CHECK(MatFree(collapsed.reason) && MatFree(collapsed.remedy) && !Has(collapsed.reason, "A に対する B"));
+        const auto left = RecalibrationFindingSentence({FindingClass::rejected, "creation-check-failed", "left-edge-uncovered"}, nullptr, &facts);
+        const auto other = RecalibrationFindingSentence({FindingClass::rejected, "creation-check-failed", {}}, nullptr, &facts);
+        CHECK(Has(left.reason, "左のカメラが、合成の範囲の左の端を写していません") && MatFree(left.remedy) && left.reason != other.reason && MatFree(other.reason) && MatFree(other.remedy));
+        // The path of one camera does not change with the reason `left-edge-uncovered`.
+        CHECK(RecalibrationFindingSentence({FindingClass::rejected, "creation-check-failed", "left-edge-uncovered"}).reason == RecalibrationFindingSentence({FindingClass::rejected, "creation-check-failed", {}}).reason);
+        for (const char* code : {"raster-too-large", "raster-outside-sheet"}) {
+            const auto s = RecalibrationFindingSentence({FindingClass::rejected, code, {}}, nullptr, &facts);
+            CHECK(!s.reason.empty() && MatFree(s.reason) && MatFree(s.remedy));
+        }
+        // The run is the mat's when the display says so, even without the mark.
+        RecalibrationResultFacts by_display;
+        by_display.display = MatDisplay();
+        CHECK(RecalibrationFindingSentence({FindingClass::no_candidate, "band-uncovered", "bottom"}, nullptr, &by_display).reason == RecalibrationFindingSentence({FindingClass::no_candidate, "band-uncovered", "bottom"}, nullptr, &facts).reason);
+        // A facts that is not the mat's gives the sentences of the path of one camera, as they were.
+        RecalibrationResultFacts one_camera;
+        CHECK(RecalibrationFindingSentence({FindingClass::no_candidate, "band-uncovered", "bottom"}, nullptr, &one_camera).reason == RecalibrationFindingSentence({FindingClass::no_candidate, "band-uncovered", "bottom"}).reason);
+    }
+
+    // A grid that was not read: the camera, the part's reason, and one fixed next step that names no cause.
+    {
+        const std::string step = "前の校正のまま使えます。続く時は技術担当へ知らせてください";
+        const char* part_reasons[] = {"picture-not-profile-size", "too-few-ridge-points", "no-grid-found", "fit-failed", "too-few-lines", "span-too-small", "view-too-small", "grid-not-square",
+            "residual-too-large", "flatness-not-judged", "sheet-not-flat", "methods-disagree", "a-reason-nobody-knows"};
+        std::set<std::string> reasons;
+        for (const auto* r : part_reasons) {
+            const auto s = RecalibrationFindingSentence({FindingClass::rejected, "mat-grid-not-measured", r}, nullptr, &facts, 0);
+            CHECK(s.remedy == step && MatFree(s.reason) && Has(s.reason, "左のカメラ") && Has(s.reason, "マットの方眼") && !Has(s.reason, "nobody"));
+            for (const char* bad : {"ピント", "紙を替え", "平らに", "押さえ", "置き方", "置き直"}) CHECK(!Has(s.remedy, bad) && !Has(s.reason, bad));
+            reasons.insert(s.reason);
+        }
+        CHECK(reasons.size() == 13);
+        CHECK(Has(RecalibrationFindingSentence({FindingClass::rejected, "mat-grid-not-measured", "methods-disagree"}, nullptr, &facts, 1).reason, "右のカメラ"));
+        CHECK(Has(RecalibrationFindingSentence({FindingClass::rejected, "mat-grid-not-measured", "methods-disagree"}).reason, "左右どちらかのカメラ"));
+        // The screen: one line for each camera, in the order left and right, and no number of a tilt of a camera that was not read.
+        RecalibrationResultFacts refused;
+        refused.mat_path = true;
+        refused.mat_grid_refused = {true, true};
+        const std::vector<RecalibrationFinding> findings{{FindingClass::rejected, "mat-grid-not-measured", "methods-disagree"}, {FindingClass::rejected, "mat-grid-not-measured", "no-grid-found"}};
+        const auto lines = RecalibrationScreenLines(RecalibrationVerdict::unusable, findings, refused);
+        CHECK(lines.size() >= 3 && lines.front() == "この校正は使えません");
+        CHECK(Has(lines[1], "左のカメラ") && Has(lines[1], "食い違いました") && Has(lines[2], "右のカメラ") && Has(lines[2], "見つかりませんでした"));
+        for (const auto& l : lines) CHECK(MatFree(l) && !Has(l, "°"));
+        refused.mat_grid_refused = {false, true};
+        const auto right_only = RecalibrationScreenLines(RecalibrationVerdict::unusable, {findings[0]}, refused);
+        CHECK(Has(right_only[1], "右のカメラ") && !Has(right_only[1], "左のカメラ"));
+        // The line of the place of B against A is left out when the path of the mat measured none (the path of one camera still says it).
+        CHECK(!HasLine(lines, "A に対する B"));
+        const auto one = RecalibrationScreenLines(RecalibrationVerdict::unusable, {{FindingClass::rejected, "tilt-exceeded", {}}}, RecalibrationResultFacts{});
+        CHECK(HasLine(one, "A に対する B の位置: 求められませんでした"));
+    }
+}
+
 void Nudge() {
     CHECK(Has(RecalibrationNudgeText(), "カメラの間隔を変えた時") && Has(RecalibrationNudgeText(), "校正をやり直す") && !Has(RecalibrationNudgeText(), "B を動かした"));
     CHECK(!RecalibrationNudgeApplies({}));
@@ -536,7 +843,10 @@ int main() {
         ResultLines();
         PreviousOutsideEnvelope();
         Verdicts();
+        LineNotMet();
         AfterTheDecision();
+        LineUnconfirmed();
+        MatPath();
         Nudge();
     } catch (const std::exception& e) {
         std::cerr << "FAILED: an exception: " << e.what() << '\n';

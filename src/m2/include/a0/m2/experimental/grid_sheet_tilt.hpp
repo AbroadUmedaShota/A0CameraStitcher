@@ -13,7 +13,10 @@
 //
 // Camera, file, clock and window free. The result types below are measurement values for a person to read. They are
 // deliberately not convertible to a pose, a registration estimate, a confirmed position, a rig profile or a fixed
-// composite condition, and no function of those APIs accepts them. Nothing here feeds a composite or a capture.
+// composite condition, and no function of those APIs accepts them. The one exception is the grid reading of the
+// one-button recalibration: it copies the lattice map, the intersections and the evidence of the mat-only pair into
+// the recalibration's own plain values, and the recalibration makes a candidate rig profile only after its own checks
+// pass. Nothing here feeds a composite, a capture or Live View directly.
 //
 // No camera name is built in: a camera is a name and its profile (the intrinsics, the distortion and the document matrix
 // of a rig profile, with the picture size that profile belongs to). The projection's matrix is used for two things only:
@@ -30,6 +33,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace a0::m2::experimental::grid_sheet_tilt {
 
@@ -90,6 +94,7 @@ struct GridSheetDetectionSettings {
     std::uint32_t fit_max_points{45000};    // a fit step uses at most about this many points
     std::uint32_t fit_iterations{6};        // steps per gate
     double fit_settle_px{0.05};             // the last step of the last gate may move a point's line by at most this: the fit settled
+    double fit_restart_deg{0.10};           // the last stage run again from the line intersections' lattice may end at most this far (lean, degrees) from the fit's lean: the fit has one answer
     std::uint32_t fit_min_inliers{200};
     double final_gate_px{2.5};              // distance to a lattice line for a point to count
     // lines, nodes, coverage, flatness
@@ -139,7 +144,7 @@ enum class GridSheetRefusal {
     picture_not_profile_size,   // the picture is not the size of the profile's pictures (a reduced copy, a live frame)
     too_few_ridge_points,       // too few thin bright lines in the picture
     no_grid_found,              // no part of the picture shows two periodic line families (also: lines in one direction only)
-    fit_failed,                 // the lattice could not be fitted, did not settle, or its geometry is degenerate
+    fit_failed,                 // the lattice could not be fitted, did not settle (its last step still moved, or its last stage started elsewhere ends elsewhere), or its geometry is degenerate
     too_few_lines,              // fewer lines per direction than the acceptance asks
     span_too_small,             // the lattice covers too few lines per direction
     view_too_small,             // the grid fills too little of the picture
@@ -159,10 +164,12 @@ struct GridSheetEvidence {
     std::array<std::size_t, 2> lines{};              // lines with enough points, per family
     std::array<std::int32_t, 2> lattice_span{};      // lattice lines from the first to the last fitted line, per family
     std::array<double, 2> pitch_px{};                // pitch of the first lattice, per family
-    bool fit_converged{};                            // the last step of the lattice fit moved no line by more than fit_settle_px
+    bool fit_converged{};                            // the last step of the lattice fit moved no line by more than fit_settle_px; this flag holds that step only: the restart is a separate evidence, fit_restart_lean_deg against fit_restart_deg, and a measurement with a value meets both
     double fit_last_step_px{std::numeric_limits<double>::quiet_NaN()};      // how far that step moved the lines (pixels)
+    double fit_restart_lean_deg{std::numeric_limits<double>::quiet_NaN()};  // the vector distance between the fit's lean and the lean of the last stage run again from the line intersections' lattice (degrees); only the fit's own lean is reported
     std::size_t nodes{};                             // line intersections used by the second method
     double residual_rms_px{std::numeric_limits<double>::quiet_NaN()};       // used points to their lines
+    double residual_max_px{std::numeric_limits<double>::quiet_NaN()};       // the largest of those distances; the same unit as the rms (first order, lens distortion taken out)
     double node_residual_rms_px{std::numeric_limits<double>::quiet_NaN()};  // second method, intersections to the fitted lattice
     double visible_fraction{std::numeric_limits<double>::quiet_NaN()};      // share of the picture's cells that hold at least a few used points
     double lattice_aspect_ratio{std::numeric_limits<double>::quiet_NaN()};  // second lattice step over the first, on the sheet
@@ -179,6 +186,18 @@ struct GridSheetEvidence {
     double half_split_spread_deg{std::numeric_limits<double>::quiet_NaN()};
     double off_lattice_cell_fraction{std::numeric_limits<double>::quiet_NaN()};   // see GridSheetAcceptance
     std::size_t judged_cells{};
+};
+
+// A line intersection of the fitted lattice that the second way to the tilt used: the intersection of a line of the first family and a
+// line of the second, each fitted to the points within the final gate, with a detected point of both lines within `node_max_gap_px`.
+//   i, j         The intersection's place on the lattice, in the numbering of `GridSheetTilt::lattice_to_plane` (i counted across the
+//                first family's lines, j across the second family's).
+//   normalised   Where the two lines meet in the plane of normalised camera coordinates (x / z, y / z), with the profile's lens
+//                distortion taken out: the same plane `lattice_to_plane` maps into. It is the measured place of the intersection,
+//                not the fitted lattice's image of (i, j).
+struct GridIntersection {
+    std::int32_t i{}, j{};
+    render::Point normalised{};
 };
 
 // A measured tilt. Directions come in three frames:
@@ -198,6 +217,23 @@ struct GridSheetTilt {
     render::Point lean_sheet_deg{};
     double image_x_azimuth_deg{};                    // the picture's x axis in the sheet frame, turned from the sheet's x toward its y, (-180, 180]
     double calibration_x_azimuth_deg{};              // the same for the given projection (turn at calibration)
+    // The lattice behind the value, for a reader who needs the map and not only the angle: the lattice-to-plane matrix of the
+    // last fit, row-major, taking (i, j, 1) to the plane of normalised camera coordinates (x / z, y / z) with the profile's lens
+    // distortion taken out. It is as fitted, free in all eight numbers (its two lattice steps are not forced to be square and
+    // equal) and scaled so that its last number is 1. tilt_deg, lean_sheet_deg and image_x_azimuth_deg are what
+    // content_registration::OrientationOf gives for this matrix.
+    //   i, j     The position on the lattice. i is counted across the first family's lines (they are the lines of constant i,
+    //            the sheet frame's x), j across the second family's lines (the lines of constant j, the sheet frame's y).
+    //   unit     One grid pitch. The sheet's real pitch is not known here: a position in millimetres needs the pitch from the
+    //            caller.
+    //   numbering  The fit's own. It is fixed only up to whole pitches (a shift of i and j by integers) and a turn by multiples of
+    //            90 degrees. It is never a mirror image: a fit whose matrix turns the lattice the other way round (a negative
+    //            determinant of the matrix's first two rows and columns) is refused before a value is built, so the map
+    //            always has the same handedness as the picture's own axes.
+    std::array<double, 9> lattice_to_plane{};
+    // The line intersections behind GridSheetEvidence::nodes, as measured: as many as that count, each once, in the numbering of
+    // lattice_to_plane. Like the map, present with a value only; a refusal carries none. No new line is set on them here.
+    std::vector<GridIntersection> intersections;
 };
 
 struct GridSheetTiltOutcome {

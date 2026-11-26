@@ -437,6 +437,19 @@ void Recovery(const Rig& rig,const World& world,unsigned index){
     const auto center=FixedCompositeScaleCenterMm(s.loaded.profile.parameters.camera_b);
     CHECK(k.center_mm.x==center.x && k.center_mm.y==center.y);
     VerifySavedFixedCompositeLens(o.saved,s.loaded.profile);
+    // #429: the render of the review applies the seam feather; a direct call on the same two sources and the corrected mapping gives its record.
+    {
+        // The sources come back turned for the mount; the lens-aware render works on the stored order, so they are turned back.
+        auto sources=LoadStillReviewSources(o.saved);
+        for(auto& source:sources)OrientRenderInput(source,o.saved.geometry.orientation);
+        const auto direct=RenderMappedFixedSeam(sources[0],sources[1],ScaledDocumentMappedFixedSeamInput(s.loaded.profile.parameters,k.applied_scale),r.seam_column,
+            kSeamBlendDesign,kColorMatchFeathered);
+        CHECK(o.result.blend && o.result.blend->feather.requested && o.result.blend->feather.applied && o.result.blend->feather.covered_rows>0);
+        if(o.result.blend){
+            const auto& f=o.result.blend->feather;const auto& d=direct.record.feather;
+            CHECK(f.covered_rows==d.covered_rows && f.limited_rows==d.limited_rows && f.offset_minimum==d.offset_minimum && f.offset_maximum==d.offset_maximum);
+        }
+    }
     const auto orientation=OrientationOf(c.variant);
     CHECK(o.saved.geometry.orientation==orientation && (orientation==MountOrientation::rotated_180)==(o.text.find("\"mountOrientation\":\"rotated-180\"")!=std::string::npos));
     CHECK(o.text.find("\"schema\":\"a0.uncalibrated-still-review.v7\"")!=std::string::npos && o.text.find("\"translation\"")==std::string::npos && o.text.find("\"crop\"")==std::string::npos &&

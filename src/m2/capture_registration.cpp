@@ -1720,7 +1720,7 @@ PreparedCaptureRegistration PrepareCaptureRegistration(const CaptureRegistration
     const auto before=plan.Now();
     out.mapped=RegisteredDocumentMappedFixedSeamInput(*r.parameters,c.level.mapping,r.estimator.geometry.seam_column);
     // On the request's threads: the bytes and the record do not depend on the count (seam_blend.hpp, Threads).
-    out.composite=RenderMappedFixedSeam(*r.camera_a,*r.camera_b,out.mapped,r.estimator.geometry.seam_column,r.blend,{},r.thread_count);
+    out.composite=RenderMappedFixedSeam(*r.camera_a,*r.camera_b,out.mapped,r.estimator.geometry.seam_column,r.blend,kColorMatchFeathered,r.thread_count);
     if(before)out.milliseconds.composite=*before-*plan.Now();
     c.gate=rg::RegistrationGateResult{};
     c.time_budget=plan.Record();

@@ -4,6 +4,7 @@
 #include "grid_sheet_tilt_detail.hpp"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -12,6 +13,7 @@
 #include <limits>
 #include <numbers>
 #include <random>
+#include <set>
 #include <sstream>
 #include <string>
 #include <type_traits>
@@ -450,6 +452,63 @@ void LatticeFitRobust() {
     Check(unsettled.last_step_px == 0 || !unsettled.converged, "a fit still moving above the settle line is not converged");
 }
 
+// The last stage run again from another lattice. The points lie on a known lattice, on one side of the principal point only (the
+// mat seen in one half of the picture, where the tilt is only weakly fixed). A lattice with the same place and spacing at the
+// middle of the points and a tilt a fifth of a degree off is not where the points settle: run again from it, the stage ends at
+// the points' lattice, so the distance of that end from the off lattice's lean is the offset itself.
+void RestartedLastStage() {
+    const KnownLattice known = LatticeOfPose(1.2, -0.8, 0.2, 37);
+    // The same lattice with a projective term added around (0.125, 0): it keeps the lattice's place and steps there and bends the plane
+    // a little, which is a change of the tilt and nothing else.
+    const double q0x = 0.125, q0y = 0, ax = 0.0035, ay = 0;
+    const double aq0 = ax * q0x + ay * q0y;
+    const det::Mat3 bend{1 + q0x * ax, q0x * ay, q0x * (1 - aq0) - q0x,
+                         q0y * ax, 1 + q0y * ay, q0y * (1 - aq0) - q0y,
+                         ax, ay, 1 - aq0};
+    KnownLattice off = known;
+    off.h = gs::Mul(bend, known.h);
+    for (auto& v : off.h) v /= off.h[8];
+    const det::PreparedPoints all = PointsOnLines(known.h, 40, 0.25, 0);
+    det::PreparedPoints pts;
+    for (std::size_t i = 0; i < all.size(); ++i) {
+        if (!(all.qx[i] > 0 && all.qx[i] < 0.25 && std::abs(all.qy[i]) < 0.2)) continue;
+        pts.qx.push_back(all.qx[i]); pts.qy.push_back(all.qy[i]); pts.tx.push_back(all.tx[i]); pts.ty.push_back(all.ty[i]);
+        pts.source.push_back(0);
+    }
+    Check(pts.size() > 5000, "the restart test has points on one side of the principal point");
+    const gst::GridSheetDetectionSettings s;
+    det::InitialLattice first;
+    first.centre_x = 0.1; first.centre_y = 0;   // the last stage's window is wider than every point
+    const render::CameraProjection projection = MakeCamera(0.5, 0, 180, 1.2, -0.8, 0.2).projection();
+    const auto lean_of = [&](const det::LatticeParameters& p) { return det::OrientationOfLattice(projection, det::LatticeToPlane(p)); };
+    const det::LatticeParameters truth = det::ParametersOfLatticeToPlane(known.h), away = det::ParametersOfLatticeToPlane(off.h);
+    const det::OrientationNumbers truth_lean = lean_of(truth), away_lean = lean_of(away);
+    Check(truth_lean.ok && away_lean.ok, "the two lattices of the restart test have an orientation");
+    const double offset = Dist(truth_lean.lean_sheet_deg, away_lean.lean_sheet_deg);
+    CheckNear(offset, 0.2, 0.05, "the off lattice is about a fifth of a degree away in lean");
+
+    // from the points' own lattice, a little off in every number (as the line intersections' lattice is): back to the points' lean
+    det::LatticeParameters near_truth = truth;
+    for (int j = 0; j < 6; ++j) near_truth[static_cast<std::size_t>(j)] *= 1.003;
+    const auto from_near = det::RefitLastStage(pts, known.focal, first, near_truth, s);
+    Check(from_near.has_value(), "the last stage runs again from a lattice near the points'");
+    if (from_near) CheckNear(Dist(lean_of(*from_near).lean_sheet_deg, truth_lean.lean_sheet_deg), 0, 1e-3, "run again from near the points' lattice, the stage ends at the points' lean (deg)");
+    // from the off lattice: the stage does not stay there. It ends at the points' lean, so the off lattice is that far from where the stage ends.
+    const auto from_away = det::RefitLastStage(pts, known.focal, first, away, s);
+    Check(from_away.has_value(), "the last stage runs again from the off lattice");
+    if (from_away) {
+        const double end_to_truth = Dist(lean_of(*from_away).lean_sheet_deg, truth_lean.lean_sheet_deg);
+        const double end_to_away = Dist(lean_of(*from_away).lean_sheet_deg, away_lean.lean_sheet_deg);
+        std::cout << "restart: from the off lattice the stage ends " << end_to_truth << " deg from the points' lean and " << end_to_away << " deg from where it started\n";
+        CheckNear(end_to_truth, 0, 1e-3, "run again from a lattice 0.2 degrees off, the stage ends at the points' lean (deg)");
+        CheckNear(end_to_away, offset, 0.005, "the distance from the off lattice to where the stage ends is the offset (deg)");
+    }
+    // no points near the lattice: nothing to fit, no lattice
+    det::LatticeParameters nowhere = truth;
+    nowhere[0] *= 40; nowhere[1] *= -40; nowhere[4] *= 40;
+    Check(!det::RefitLastStage(pts, known.focal, first, nowhere, s).has_value(), "a stage that finds no points near its start gives no lattice");
+}
+
 // ---- the decomposition: the lattice matrix of a known pose, no picture -----------------------------------------------------------
 void Decomposition() {
     const double mats[] = {0, 37, 90, 123, -52, 180};
@@ -493,11 +552,19 @@ void Decomposition() {
 // ---- accuracy on drawn pictures --------------------------------------------------------------------------------------------------
 // Bounds set from the largest errors measured on these pictures (about 0.0003 degrees), with a wide margin.
 constexpr double kTiltTolerance = 0.01, kLeanTolerance = 0.02, kDrawingTolerance = 0.02;
+constexpr double kMapTolerancePitch = 0.001;   // the returned map against the drawn sheet, in lattice pitches
+
+// The fit, run again in its last stage from the line intersections' lattice, ends where it ended: far inside the line.
+void CheckRestarted(const gst::GridSheetTiltOutcome& o, const std::string& name) {
+    const double distance = o.evidence.fit_restart_lean_deg;
+    Check(std::isfinite(distance) && distance < 0.005, name + ": the fit run again from the line intersections' lattice ends at the same lean");
+}
 
 // The evidence a measured value carries.
 void CheckEvidence(const gst::GridSheetTiltOutcome& o, const std::string& name) {
     const auto& e = o.evidence;
     Check(e.fit_converged, name + ": the fit settled");
+    CheckRestarted(o, name);
     Check(e.ridge_points > 0 && e.used_points <= e.ridge_points && std::abs(e.used_point_fraction - static_cast<double>(e.used_points) / static_cast<double>(e.ridge_points)) < 1e-12,
         name + ": the share of the ridge points that were used is reported");
     CheckNear(e.lattice_aspect_ratio, 1, 0.002, name + ": the lattice is square");
@@ -660,8 +727,75 @@ void Refusals() {
         lenient.acceptance.max_residual_rms_px = 1.4; lenient.acceptance.max_method_spread_deg = 5;
         lenient.acceptance.max_lattice_aspect_deviation = 1; lenient.acceptance.max_lattice_skew_deg = 45;
         expect("bent sheet, lenient residual, shape and spread", Measure(s, c, lenient), {gst::GridSheetRefusal::sheet_not_flat});
+        // The flatness check comes before the restart check: a bent sheet whose restart distance is also over its line is still not flat.
+        auto lenient_restart = lenient;
+        lenient_restart.detection.fit_restart_deg = std::numeric_limits<double>::min();
+        const Run both = Measure(s, c, lenient_restart);
+        Check(std::isfinite(both.outcome.evidence.fit_restart_lean_deg) && both.outcome.evidence.fit_restart_lean_deg > lenient_restart.detection.fit_restart_deg,
+            "the bent sheet's restart alone would refuse it");
+        expect("bent sheet, the restart line also impossible", both, {gst::GridSheetRefusal::sheet_not_flat});
         const Run flat = Measure(SceneOf(c, 20), c, settings);
         Check(flat.outcome.tilt.has_value(), "the same picture without the bend is measured");
+    }
+    {   // a slight bend: the fit's last step settles, every other line is met, and the fit still ends elsewhere when its last stage starts elsewhere
+        // (the restart line is set here, so that this scene says what the line does whatever its default is)
+        gs::Scene s = SceneOf(c, 20);
+        s.fold = true; s.fold_x_mm = -10; s.fold_deg = 0.2;
+        auto strict = settings;
+        strict.detection.fit_restart_deg = 0.05;
+        const Run slight = Measure(s, c, strict);
+        Print("slight fold", slight.outcome, gs::TruthOf(c.pose), gs::TruthOf(c.profile_pose), slight.seconds);
+        expect("slightly bent sheet", slight, {gst::GridSheetRefusal::fit_failed});
+        const auto& e = slight.outcome.evidence;
+        Check(e.fit_converged && e.fit_last_step_px <= settings.detection.fit_settle_px, "the slightly bent sheet's fit settles by its last step");
+        Check(e.fit_restart_lean_deg > strict.detection.fit_restart_deg, "the slightly bent sheet's fit ends elsewhere when its last stage starts elsewhere");
+        Check(e.residual_rms_px <= settings.acceptance.max_residual_rms_px && e.method_spread_deg <= settings.acceptance.max_method_spread_deg &&
+            e.off_lattice_cell_fraction <= settings.acceptance.max_off_lattice_cell_fraction, "no other line is what refuses the slightly bent sheet");
+        auto wide = settings;
+        wide.detection.fit_restart_deg = 1.0;
+        const Run measured = Measure(s, c, wide);
+        Check(measured.outcome.tilt.has_value(), "with the restart line out of the way the slightly bent sheet is measured");
+    }
+    {   // a slight bend at the default restart line: the fit's last step settles, every other line is met, and the restart distance lies
+        // between the default line and twice that line. This scene holds the line from both sides. If the drawn noise or the fit changes so
+        // that the distance leaves this band, pick another scene; the line is not moved to make the test pass.
+        const double line = gst::GridSheetDetectionSettings{}.fit_restart_deg;
+        Check(settings.detection.fit_restart_deg == line, "the settings of these tests carry the default restart line");
+        gs::Scene s = SceneOf(c, 20);
+        s.fold = true; s.fold_x_mm = 0; s.fold_deg = 0.22; s.seed = 7;
+        const render::BgrImage image = gs::Renderer(s).Render();
+        const auto run = [&](const gst::GridSheetTiltSettings& st) { return gst::MeasureGridSheetTilt("CAM-T", gst::ViewOf(image), c.profile(), st); };
+        const auto start = std::chrono::steady_clock::now();
+        const auto at_default = run(settings);
+        const auto& e = at_default.evidence;
+        std::ostringstream info;
+        info << "slight fold at the default line: " << gst::RefusalCode(at_default.refusal) << ", restart distance " << std::setprecision(17) << e.fit_restart_lean_deg
+             << " (" << std::hexfloat << e.fit_restart_lean_deg << std::defaultfloat << "), rms " << std::setprecision(4) << e.residual_rms_px << ", last step "
+             << e.fit_last_step_px << ", spread " << e.method_spread_deg << ", off lattice " << e.off_lattice_cell_fraction << " (" << std::setprecision(3)
+             << Seconds(start) << " s)";
+        std::cout << info.str() << '\n';
+        expect("slight fold at the default line", Run{at_default, 0}, {gst::GridSheetRefusal::fit_failed});
+        const auto& a = settings.acceptance;
+        Check(e.fit_converged && e.fit_last_step_px <= settings.detection.fit_settle_px, "the slight fold at the default line: the fit settles by its last step");
+        Check(e.fit_restart_lean_deg > line && e.fit_restart_lean_deg < 2 * line, "the slight fold at the default line: the restart distance is between the line and twice the line");
+        Check(e.lines[0] >= a.min_lines_per_family && e.lines[1] >= a.min_lines_per_family &&
+            e.lattice_span[0] >= static_cast<std::int64_t>(a.min_lattice_span) && e.lattice_span[1] >= static_cast<std::int64_t>(a.min_lattice_span),
+            "the slight fold at the default line: the lines and the span are enough");
+        Check(e.visible_fraction >= a.min_visible_fraction && std::abs(e.lattice_aspect_ratio - 1.0) <= a.max_lattice_aspect_deviation &&
+            std::abs(e.lattice_skew_deg) <= a.max_lattice_skew_deg, "the slight fold at the default line: the view and the shape are met");
+        Check(e.residual_rms_px <= a.max_residual_rms_px && e.judged_cells > 0 && e.off_lattice_cell_fraction <= a.max_off_lattice_cell_fraction &&
+            e.method_spread_deg <= a.max_method_spread_deg, "the slight fold at the default line: no other line refuses it");
+        // A line at exactly the distance lets it through: the distance may equal the line.
+        auto at = settings;
+        at.detection.fit_restart_deg = e.fit_restart_lean_deg;
+        const auto measured = run(at);
+        Check(measured.tilt.has_value() && measured.evidence.fit_restart_lean_deg == e.fit_restart_lean_deg,
+            "the slight fold is measured when the restart line is its restart distance");
+        // The restart check comes before the comparison of the three ways: past both lines, the refusal is the restart's.
+        auto both = settings;
+        both.acceptance.max_method_spread_deg = 0.5 * e.method_spread_deg;
+        Check(e.method_spread_deg > 0, "the slight fold has a method spread");
+        expect("slight fold past the restart line and the method spread line", Run{run(both), 0}, {gst::GridSheetRefusal::fit_failed});
     }
     // The lines of the caller decide: every acceptance value, made impossible one at a time.
     {
@@ -685,6 +819,14 @@ void Refusals() {
         Check(good.evidence.fit_converged && good.evidence.fit_last_step_px <= settings.detection.fit_settle_px, "the settled fit is reported");
         Check(not_settled.evidence.fit_last_step_px == 0 || not_settled.refusal == gst::GridSheetRefusal::fit_failed,
             "a fit whose last step moved more than the settle line is refused");
+        // The fit has to end at the same lean when its last stage starts elsewhere: a line no restart can meet refuses it, and the evidence stays.
+        auto restarted = settings;
+        restarted.detection.fit_restart_deg = 1e-12;
+        const auto not_restarted = run(restarted);
+        Check(!not_restarted.tilt.has_value() && (not_restarted.refusal == gst::GridSheetRefusal::fit_failed || not_restarted.evidence.fit_restart_lean_deg <= 1e-12),
+            "a fit whose last stage ends elsewhere when it starts elsewhere is refused");
+        Check(std::isfinite(not_restarted.evidence.fit_restart_lean_deg) && not_restarted.evidence.fit_restart_lean_deg == good.evidence.fit_restart_lean_deg,
+            "the refusal by the restart line keeps the restart's distance, the one of the same picture measured");
         auto unjudged = settings;
         unjudged.detection.flat_cell_min_points = 100000000;
         Check(run(unjudged).refusal == gst::GridSheetRefusal::flatness_not_judged, "a flatness that cannot be judged is refused, not passed");
@@ -695,6 +837,12 @@ void Refusals() {
         // the evidence of a refusal is kept
         const auto refused = change([](gst::GridSheetAcceptance& a) { a.max_residual_rms_px = 1e-6; });
         Check(refused.evidence.used_points > 1000 && !refused.tilt.has_value(), "a refusal keeps its evidence");
+        // A refusal by the residual line still shows the largest residual next to the rms: it is what a reader of the refusal needs.
+        Check(refused.refusal == gst::GridSheetRefusal::residual_too_large && std::isfinite(refused.evidence.residual_rms_px) && std::isfinite(refused.evidence.residual_max_px) &&
+            refused.evidence.residual_max_px > refused.evidence.residual_rms_px && refused.evidence.residual_max_px <= settings.detection.final_gate_px,
+            "a refusal by the residual line keeps the rms and the largest residual");
+        Check(refused.evidence.residual_rms_px == good.evidence.residual_rms_px && refused.evidence.residual_max_px == good.evidence.residual_max_px,
+            "the residuals of a refusal are those of the same picture measured");
         Check(gst::RefusalCode(gst::GridSheetRefusal::sheet_not_flat) == "sheet-not-flat", "refusal codes are words");
     }
     // programming errors are exceptions, not refusals
@@ -714,6 +862,11 @@ void Refusals() {
         bad = settings;
         bad.acceptance.max_lattice_skew_deg = std::numeric_limits<double>::quiet_NaN();
         Check(throws(gst::ViewOf(image), c.profile(), bad), "a line that is not a number is an invalid argument");
+        for (double restart : {0.0, -0.05, std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::infinity()}) {
+            bad = settings;
+            bad.detection.fit_restart_deg = restart;
+            Check(throws(gst::ViewOf(image), c.profile(), bad), "a restart line that is not a positive number is an invalid argument");
+        }
         bad = settings;
         bad.detection.radii[3] = bad.detection.radii[2];
         Check(throws(gst::ViewOf(image), c.profile(), bad), "fit windows that do not grow are an invalid argument");
@@ -880,6 +1033,9 @@ std::vector<gs::Segment> LineBundle(const gs::Rig& rig, double degrees, double g
 
 void WorkingDraftDefaults() {
     const auto settings = gst::WorkingDraftSettings();
+    // The restart line is a decided working number: a change of it is a design change, not a test fix.
+    Check(gst::GridSheetDetectionSettings{}.fit_restart_deg == 0.10, "defaults: the restart line is 0.10 degrees");
+    Check(settings.detection.fit_restart_deg == 0.10, "defaults: the working draft keeps the restart line");
     const Camera c = MakeCamera(1.0, 0, 180, -1.1, 1.6, 0.2);
     const gs::Truth truth = gs::TruthOf(c.pose), profile_truth = gs::TruthOf(c.profile_pose);
     {
@@ -967,6 +1123,428 @@ void Speed() {
     Check(single.tilt.has_value() && outcome.tilt.has_value() && single.tilt->tilt_deg == outcome.tilt->tilt_deg, "the thread count does not change the result");
 }
 
+// ---- the lattice map and the largest residual that a measured value carries ---------------------------------------------------------
+// The returned map is the last fit's lattice-to-plane matrix: eight free numbers, as fitted. Its truth is the drawn sheet: a lattice
+// point goes to the plane and through the lens to a picture position, where the drawn sheet has its own lattice coordinates.
+det::Mat3 InverseOf(const det::Mat3& m) {
+    const double c0 = m[4] * m[8] - m[5] * m[7], c1 = m[5] * m[6] - m[3] * m[8], c2 = m[3] * m[7] - m[4] * m[6];
+    const double d = m[0] * c0 + m[1] * c1 + m[2] * c2;
+    return {c0 / d, (m[2] * m[7] - m[1] * m[8]) / d, (m[1] * m[5] - m[2] * m[4]) / d,
+            c1 / d, (m[0] * m[8] - m[2] * m[6]) / d, (m[2] * m[3] - m[0] * m[5]) / d,
+            c2 / d, (m[1] * m[6] - m[0] * m[7]) / d, (m[0] * m[4] - m[1] * m[3]) / d};
+}
+// The drawn sheet's lattice coordinates at the picture position that the returned map gives the lattice point (i, j).
+bool TrueLatticeAt(const gs::Renderer& drawn, const det::Lens& lens, const det::Mat3& map, double i, double j, double& lx, double& ly) {
+    const double w = map[6] * i + map[7] * j + map[8];
+    const double x = (map[0] * i + map[1] * j + map[2]) / w, y = (map[3] * i + map[4] * j + map[5]) / w;
+    double xd = 0, yd = 0;
+    det::DistortNormalized(lens, x, y, xd, yd);
+    return drawn.LatticeAt(lens.fx * xd + lens.cx, lens.fy * yd + lens.cy, lx, ly);
+}
+struct Recomputed {
+    bool ok{};
+    det::Mat3 map{};
+    double residual_max_px{};
+    double restart_lean_deg{std::numeric_limits<double>::quiet_NaN()};
+    bool last_stage_replayed{};   // the last stage run again from where the fit stood before it ends where the fit ended
+};
+// The stages in the order the measurement runs them, up to the last fit: what the returned values must be, bit for bit.
+Recomputed RecomputeLastFit(const Camera& c, const render::BgrImage& image, const gst::GridSheetTiltSettings& settings) {
+    const auto& d = settings.detection;
+    const det::RidgeResult ridge = det::DetectRidges(gst::ViewOf(image), d);
+    const det::Lens lens = det::LensOf(c.projection());
+    const double focal = lens.MeanFocal();
+    const det::PreparedPoints points = det::PreparePoints(ridge.points, lens, true);
+    Recomputed r;
+    const auto initial = det::FindInitialLattice(points, focal, d);
+    if (!initial) return r;
+    const det::LatticeFit fit = det::FitLattice(points, focal, *initial, d);
+    r.ok = fit.ok && fit.converged;
+    // Where the fit stood before its last stage: the same settings with an empty last gate row (a row that starts with 0 takes no step).
+    static_assert(std::tuple_size<decltype(d.radii)>::value == std::tuple_size<decltype(d.gates_px)>::value, "one gate row per fit stage");
+    auto before_last = d;
+    before_last.gates_px.back() = {0, 0, 0, 0};
+    const det::LatticeFit before = det::FitLattice(points, focal, *initial, before_last);
+    if (before.ok) {
+        const auto replayed = det::RefitLastStage(points, focal, *initial, before.parameters, d);
+        r.last_stage_replayed = replayed.has_value() && *replayed == fit.parameters;
+    }
+    r.map = det::LatticeToPlane(fit.parameters);
+    const det::Assignment a = det::AssignPoints(fit.parameters, points, focal, d.direction_match_deg, d.final_gate_px);
+    for (std::size_t i = 0; i < points.size(); ++i)
+        if (a.ok[i]) r.residual_max_px = std::max(r.residual_max_px, static_cast<double>(a.distance_px[i]));
+    // The restart: the last stage again from the line intersections' lattice, its lean against the fit's.
+    const auto lines = det::FitLines(points, a, focal, d.line_min_points);
+    const det::NodeFit nodes = det::FitNodes(lines, r.map, focal, d);
+    if (nodes.ok) {
+        const auto restarted = det::RefitLastStage(points, focal, *initial, det::ParametersOfLatticeToPlane(nodes.lattice_to_plane), d);
+        if (restarted) {
+            const render::CameraProjection projection = c.projection();
+            const det::OrientationNumbers main = det::OrientationOfLattice(projection, r.map);
+            const det::OrientationNumbers again = det::OrientationOfLattice(projection, det::LatticeToPlane(*restarted));
+            if (main.ok && again.ok) r.restart_lean_deg = Dist(main.lean_sheet_deg, again.lean_sheet_deg);
+        }
+    }
+    return r;
+}
+
+void MappingReturned() {
+    const double scale = 0.5;
+    const auto settings = TestSettings(scale);
+    // Poses, mat turns and image-axis mounts that put the fit's numbering of the lattice at several quarter turns against the drawn one.
+    struct Item { double rx, ry, rz, mat, mount; };
+    const Item items[] = {{1.2, -0.8, 0.2, 37, 180}, {-2.5, 1.5, -0.3, 123, 90}, {3.0, 0.0, 0.8, 10, 37}};
+    int index = 0;
+    for (const auto& it : items) {
+        const std::string name = "mapping " + std::to_string(index++);
+        const Camera c = MakeCamera(scale, 0, it.mount, it.rx, it.ry, it.rz);
+        const gs::Scene scene = SceneOf(c, it.mat);
+        const gs::Renderer drawn(scene);
+        const render::BgrImage image = drawn.Render();
+        const auto outcome = gst::MeasureGridSheetTilt("CAM-T", gst::ViewOf(image), c.profile(), settings);
+        Check(outcome.tilt.has_value(), name + " is measured");
+        if (!outcome.tilt) continue;
+        const gst::GridSheetTilt& t = *outcome.tilt;
+
+        // (1) what the map is: the last fit's matrix and the largest distance of a used point, bit for bit.
+        const Recomputed again = RecomputeLastFit(c, image, settings);
+        Check(again.ok, name + ": the stages run again settle");
+        bool same_map = true;
+        for (std::size_t k = 0; k < 9; ++k) same_map = same_map && t.lattice_to_plane[k] == again.map[k];
+        Check(same_map, name + ": the returned map is the last fit's lattice-to-plane matrix");
+        Check(outcome.evidence.residual_max_px == again.residual_max_px, name + ": the evidence's largest residual is the largest distance of a used point");
+        Check(t.lattice_to_plane[8] == 1.0, name + ": the map is scaled so that its last number is one");
+        // The restart's distance is the one of the stages run again from the line intersections' lattice, and the map is not that lattice's.
+        Check(std::isfinite(again.restart_lean_deg) && outcome.evidence.fit_restart_lean_deg == again.restart_lean_deg,
+            name + ": the evidence's restart distance is the last stage run again from the line intersections' lattice, bit for bit");
+        Check(outcome.evidence.fit_restart_lean_deg < 1e-3, name + ": the restart ends at the fit's lean");
+        Check(again.last_stage_replayed, name + ": the last stage run again from where the fit stood before it ends where the fit ended, bit for bit");
+        Check(outcome.evidence.residual_max_px > outcome.evidence.residual_rms_px && outcome.evidence.residual_max_px <= settings.detection.final_gate_px,
+            name + ": the largest residual lies between the rms and the final gate");
+
+        // (2) returning the map does not change the tilt: the map gives the reported numbers back, bit for bit.
+        const det::Mat3& map = t.lattice_to_plane;
+        const det::OrientationNumbers back = det::OrientationOfLattice(c.projection(), map);
+        Check(back.ok && back.tilt_deg == t.tilt_deg && back.lean_sheet_deg.x == t.lean_sheet_deg.x && back.lean_sheet_deg.y == t.lean_sheet_deg.y &&
+            back.image_x_azimuth_deg == t.image_x_azimuth_deg, name + ": the map gives the reported tilt, lean and azimuth back bit for bit");
+
+        // (3) where it points: the map takes lattice points to the true lattice points of the drawn sheet. The fit numbers the lattice by
+        // its own: it differs from the drawn one by whole pitches and a quarter turn, which the first node and its neighbours tell.
+        const det::Lens lens = det::LensOf(c.projection());
+        const det::Mat3 inverse = InverseOf(map);
+        std::vector<std::array<double, 2>> nodes;
+        for (double fu : {0.2, 0.4, 0.6, 0.8}) {
+            for (double fv : {0.25, 0.5, 0.75}) {
+                double x = 0, y = 0;
+                const double u = fu * c.rig.width, v = fv * c.rig.height;
+                if (!det::UndistortNormalized(lens, (u - lens.cx) / lens.fx, (v - lens.cy) / lens.fy, x, y)) continue;
+                const double w = inverse[6] * x + inverse[7] * y + inverse[8];
+                nodes.push_back({std::round((inverse[0] * x + inverse[1] * y + inverse[2]) / w), std::round((inverse[3] * x + inverse[4] * y + inverse[5]) / w)});
+            }
+        }
+        Check(nodes.size() == 12, name + ": lattice points near twelve picture positions are found");
+        if (nodes.empty()) continue;
+        const double i0 = nodes[0][0], j0 = nodes[0][1];
+        double x0 = 0, y0 = 0, x1 = 0, y1 = 0, x2 = 0, y2 = 0;
+        const bool found = TrueLatticeAt(drawn, lens, map, i0, j0, x0, y0) && TrueLatticeAt(drawn, lens, map, i0 + 1, j0, x1, y1) &&
+            TrueLatticeAt(drawn, lens, map, i0, j0 + 1, x2, y2);
+        Check(found, name + ": the true lattice is defined at the first nodes");
+        if (!found) continue;
+        const double qa = std::round(x1 - x0), qb = std::round(y1 - y0), qc = std::round(x2 - x0), qd = std::round(y2 - y0);
+        Check(std::abs(qa * qd - qb * qc - 1.0) < 1e-9 && std::abs(qa) + std::abs(qb) == 1.0 && std::abs(qc) + std::abs(qd) == 1.0,
+            name + ": the fit's numbering is a quarter turn of the drawn one, not a mirror image");
+        const double sx = std::round(x0), sy = std::round(y0);
+        double worst = 0;
+        for (const auto& n : nodes) {
+            double lx = 0, ly = 0;
+            if (!TrueLatticeAt(drawn, lens, map, n[0], n[1], lx, ly)) { worst = 1e9; continue; }
+            const double ex = sx + qa * (n[0] - i0) + qc * (n[1] - j0), ey = sy + qb * (n[0] - i0) + qd * (n[1] - j0);
+            worst = std::max(worst, std::hypot(lx - ex, ly - ey));
+        }
+        std::cout << "  " << name << ": the largest distance of a returned map's lattice point from the true one is " << std::setprecision(4) << worst << " pitch\n";
+        CheckNear(worst, 0, kMapTolerancePitch, name + ": the map takes lattice points to the true lattice points");
+    }
+    {   // a refused measurement carries no value, so no map
+        const Camera c = MakeCamera(scale, 0, 180, 1.0, -1.0, 0);
+        gs::Scene s = SceneOf(c, 0);
+        s.region[0] = s.region[1] = 0; s.region[2] = s.region[3] = 0;
+        const auto refused = Measure(s, c, settings).outcome;
+        Check(!refused.tilt.has_value() && refused.refusal != gst::GridSheetRefusal::none, "a refused measurement has no map");
+        Check(std::isnan(refused.evidence.residual_max_px), "a measurement that stopped before the fit has no largest residual");
+    }
+}
+
+// ---- the line intersections returned with the map ----------------------------------------------------------------------------------
+// The second way's intersections come with a value: each with its place on the lattice (the numbering of the returned map) and the point
+// of the undistorted normalised plane where its two lines meet. The truth is the drawn sheet's own geometry, written here.
+
+// The drawn sheet's lattice point (lx, ly), in the drawn numbering, as a point of the normalised camera plane. The lattice is the
+// document plane turned by the mat angle and shifted; its inverse is the transpose of the turn.
+bool DrawnNormalised(const gs::Scene& scene, double lx, double ly, double& x, double& y) {
+    const double m = scene.mat_deg * gs::kDeg;
+    const double a = (lx - scene.offset_x) * scene.pitch_mm, b = (ly - scene.offset_y) * scene.pitch_mm * scene.second_pitch_ratio;
+    const gs::Vec3 p = gs::Apply(scene.pose.R, {std::cos(m) * a - std::sin(m) * b, std::sin(m) * a + std::cos(m) * b, 0});
+    const double z = p[2] + scene.pose.T[2];
+    if (!(z > 1e-9)) return false;
+    x = (p[0] + scene.pose.T[0]) / z;
+    y = (p[1] + scene.pose.T[1]) / z;
+    return true;
+}
+// The picture position (pixels, picture centre convention of the profile) of a point of the undistorted normalised plane.
+bool PixelOfNormalised(const det::Lens& lens, double x, double y, double& u, double& v) {
+    double xd = 0, yd = 0;
+    det::DistortNormalized(lens, x, y, xd, yd);
+    u = lens.fx * xd + lens.cx;
+    v = lens.fy * yd + lens.cy;
+    return std::isfinite(u) && std::isfinite(v);
+}
+
+// How far from the picture's edges the returned intersections go, as numbers: for each edge (left, right, top, bottom) the distance of
+// the nearest returned intersection and of the nearest drawn one, in cells (one cell is the mean step of the returned map, in pixels,
+// at the returned intersection).
+struct EdgeReach {
+    bool measured{};
+    std::size_t count{};
+    std::array<double, 4> returned_cells{}, drawn_cells{};
+};
+
+EdgeReach CheckIntersections(const std::string& name, const Camera& c, double mat_deg, const gst::GridSheetTiltSettings& settings) {
+    EdgeReach reach;
+    const gs::Scene scene = SceneOf(c, mat_deg);
+    const gs::Renderer drawn(scene);
+    const render::BgrImage image = drawn.Render();
+    const auto outcome = gst::MeasureGridSheetTilt("CAM-T", gst::ViewOf(image), c.profile(), settings);
+    Check(outcome.tilt.has_value(), name + " is measured");
+    if (!outcome.tilt) return reach;
+    reach.measured = true;
+    const gst::GridSheetTilt& t = *outcome.tilt;
+    reach.count = t.intersections.size();
+    Check(t.intersections.size() == outcome.evidence.nodes && t.intersections.size() > 100,
+        name + ": as many intersections are returned as the evidence counts, and a sheet that fills the picture has many");
+
+    const det::Lens lens = det::LensOf(c.projection());
+    const double focal = lens.MeanFocal();
+    const double width = c.rig.width, height = c.rig.height;
+    const det::Mat3& map = t.lattice_to_plane;
+    const auto map_normalised = [&](double i, double j) {
+        const double w = map[6] * i + map[7] * j + map[8];
+        return Point{(map[0] * i + map[1] * j + map[2]) / w, (map[3] * i + map[4] * j + map[5]) / w};
+    };
+
+    // The fit's numbering against the drawn one: a quarter turn and whole pitches, found at the lattice point nearest the picture's centre.
+    const det::Mat3 inverse = InverseOf(map);
+    double cx = 0, cy = 0;
+    const bool centred = det::UndistortNormalized(lens, (0.5 * width - lens.cx) / lens.fx, (0.5 * height - lens.cy) / lens.fy, cx, cy);
+    Check(centred, name + ": the picture's centre is on the plane");
+    if (!centred) return reach;
+    const double wc = inverse[6] * cx + inverse[7] * cy + inverse[8];
+    const double i0 = std::round((inverse[0] * cx + inverse[1] * cy + inverse[2]) / wc), j0 = std::round((inverse[3] * cx + inverse[4] * cy + inverse[5]) / wc);
+    double x0 = 0, y0 = 0, x1 = 0, y1 = 0, x2 = 0, y2 = 0;
+    const bool found = TrueLatticeAt(drawn, lens, map, i0, j0, x0, y0) && TrueLatticeAt(drawn, lens, map, i0 + 1, j0, x1, y1) &&
+        TrueLatticeAt(drawn, lens, map, i0, j0 + 1, x2, y2);
+    Check(found, name + ": the true lattice is defined at the first intersection");
+    if (!found) return reach;
+    const double qa = std::round(x1 - x0), qb = std::round(y1 - y0), qc = std::round(x2 - x0), qd = std::round(y2 - y0);
+    Check(std::abs(qa * qd - qb * qc - 1.0) < 1e-9 && std::abs(qa) + std::abs(qb) == 1.0 && std::abs(qc) + std::abs(qd) == 1.0,
+        name + ": the fit's numbering is a quarter turn of the drawn one, not a mirror image");
+    const double sx = std::round(x0), sy = std::round(y0);
+
+    // Each returned intersection: the numbers are whole and each place on the lattice is there once; the point is near the map's image of
+    // the numbers (the numbering is the map's) and near the drawn sheet's own intersection with those numbers, both within the gate that
+    // decides which intersections count.
+    const double gate_px = settings.detection.node_max_gap_px;
+    std::set<std::pair<std::int32_t, std::int32_t>> seen;
+    double worst_map_px = 0, worst_drawn_px = 0;
+    bool all_finite = true;
+    for (const auto& n : t.intersections) {
+        all_finite = all_finite && std::isfinite(n.normalised.x) && std::isfinite(n.normalised.y);
+        seen.insert({n.i, n.j});
+        const Point m = map_normalised(n.i, n.j);
+        worst_map_px = std::max(worst_map_px, std::hypot(n.normalised.x - m.x, n.normalised.y - m.y) * focal);
+        const double ex = sx + qa * (n.i - i0) + qc * (n.j - j0), ey = sy + qb * (n.i - i0) + qd * (n.j - j0);
+        double tx = 0, ty = 0;
+        if (!DrawnNormalised(scene, ex, ey, tx, ty)) { worst_drawn_px = 1e9; continue; }
+        worst_drawn_px = std::max(worst_drawn_px, std::hypot(n.normalised.x - tx, n.normalised.y - ty) * focal);
+    }
+    Check(all_finite, name + ": every returned point is a number");
+    Check(seen.size() == t.intersections.size(), name + ": no place on the lattice is returned twice");
+    std::cout << "  " << name << ": " << t.intersections.size() << " intersections; the largest distance of a returned point from the map's image of its numbers is "
+              << std::setprecision(3) << worst_map_px << " px, from the drawn sheet's intersection with those numbers " << worst_drawn_px << " px (the gate is " << gate_px << " px)\n";
+    Check(worst_map_px <= gate_px, name + ": the returned points lie within the gate of the map's image of their numbers");
+    Check(worst_drawn_px <= gate_px, name + ": the returned points lie within the gate of the drawn sheet's intersections with their numbers");
+
+    // How near the picture's edges: the returned intersections, and the drawn ones for comparison. Picture edges lie half a pixel outside the
+    // first and last pixel centre.
+    const auto margins = [&](double u, double v) { return std::array<double, 4>{u + 0.5, width - 0.5 - u, v + 0.5, height - 0.5 - v}; };
+    constexpr double kNone = std::numeric_limits<double>::infinity();
+    std::array<double, 4> returned_px{kNone, kNone, kNone, kNone}, cell_px{1, 1, 1, 1}, drawn_px{kNone, kNone, kNone, kNone};
+    const auto map_pixel = [&](double i, double j, double& u, double& v) {
+        const Point p = map_normalised(i, j);
+        return PixelOfNormalised(lens, p.x, p.y, u, v);
+    };
+    for (const auto& n : t.intersections) {
+        double u = 0, v = 0;
+        if (!PixelOfNormalised(lens, n.normalised.x, n.normalised.y, u, v)) continue;
+        const auto m = margins(u, v);
+        double pu = 0, pv = 0, au = 0, av = 0, bu = 0, bv = 0;
+        const bool cell = map_pixel(n.i, n.j, pu, pv) && map_pixel(n.i + 1.0, n.j, au, av) && map_pixel(n.i, n.j + 1.0, bu, bv);
+        for (std::size_t e = 0; e < 4; ++e) {
+            if (!(m[e] < returned_px[e])) continue;
+            returned_px[e] = m[e];
+            if (cell) cell_px[e] = 0.5 * (std::hypot(au - pu, av - pv) + std::hypot(bu - pu, bv - pv));
+        }
+    }
+    for (int lx = -120; lx <= 120; ++lx) {
+        for (int ly = -120; ly <= 120; ++ly) {
+            double x = 0, y = 0, u = 0, v = 0;
+            if (!DrawnNormalised(scene, lx, ly, x, y) || !PixelOfNormalised(lens, x, y, u, v)) continue;
+            const auto m = margins(u, v);
+            if (m[0] < 0 || m[1] < 0 || m[2] < 0 || m[3] < 0) continue;
+            for (std::size_t e = 0; e < 4; ++e) drawn_px[e] = std::min(drawn_px[e], m[e]);
+        }
+    }
+    bool inside = true;
+    for (std::size_t e = 0; e < 4; ++e) {
+        reach.returned_cells[e] = returned_px[e] / cell_px[e];
+        reach.drawn_cells[e] = drawn_px[e] / cell_px[e];
+        inside = inside && std::isfinite(reach.returned_cells[e]) && returned_px[e] > -1.0 && std::isfinite(reach.drawn_cells[e]);
+    }
+    Check(inside, name + ": every edge has a returned and a drawn intersection, and the returned ones lie inside the picture");
+    static const char* const kEdges[4] = {"left", "right", "top", "bottom"};
+    std::cout << "  " << name << ": cells from the picture's edge to the nearest returned (drawn) intersection:";
+    for (std::size_t e = 0; e < 4; ++e)
+        std::cout << ' ' << kEdges[e] << ' ' << std::fixed << std::setprecision(2) << reach.returned_cells[e] << " (" << reach.drawn_cells[e] << ")";
+    std::cout << std::defaultfloat << '\n';
+    return reach;
+}
+
+void IntersectionsReturned() {
+    std::vector<EdgeReach> reaches;
+    {   // small pictures with the tests' own lines: poses, mat turns and image-axis mounts that put the fit's numbering at several quarter turns
+        const double scale = 0.5;
+        const auto settings = TestSettings(scale);
+        struct Item { double rx, ry, rz, mat, mount; };
+        const Item items[] = {{1.2, -0.8, 0.2, 37, 180}, {-2.5, 1.5, -0.3, 123, 90}, {3.0, 0.0, 0.8, 10, 37}, {1.2, -0.8, 0.2, 0, 180}};
+        int index = 0;
+        for (const auto& it : items) {
+            const Camera c = MakeCamera(scale, 0, it.mount, it.rx, it.ry, it.rz);
+            reaches.push_back(CheckIntersections("intersections " + std::to_string(index++), c, it.mat, settings));
+        }
+        {   // a refusal that keeps the evidence's count carries no intersections: they come with a value only
+            const Camera c = MakeCamera(scale, 0, items[0].mount, items[0].rx, items[0].ry, items[0].rz);
+            auto impossible = settings;
+            impossible.acceptance.max_residual_rms_px = 0;
+            const auto refused = Measure(SceneOf(c, items[0].mat), c, impossible).outcome;
+            Check(!refused.tilt.has_value() && refused.refusal == gst::GridSheetRefusal::residual_too_large && refused.evidence.nodes > 100,
+                "a refusal after the intersections were counted carries no intersections, and the evidence keeps their count");
+        }
+    }
+    {   // full size pictures with the working draft's own lines
+        const auto settings = gst::WorkingDraftSettings();
+        const Camera c = MakeCamera(1.0, 0, 180, 1.2, -0.8, 0.2);
+        reaches.push_back(CheckIntersections("intersections full size, mat 37", c, 37, settings));
+        reaches.push_back(CheckIntersections("intersections full size, mat 0", c, 0, settings));
+    }
+    // the gap between the drawn intersection nearest an edge and the returned one, in cells: the most over all scenes and edges
+    double largest_gap = 0;
+    for (const auto& r : reaches)
+        for (std::size_t e = 0; e < 4 && r.measured; ++e) largest_gap = std::max(largest_gap, r.returned_cells[e] - r.drawn_cells[e]);
+    std::cout << "  the returned intersections stop short of the drawn ones nearest a picture edge by at most " << std::fixed << std::setprecision(2) << largest_gap
+              << " cells (all scenes, all four edges)\n" << std::defaultfloat;
+}
+
+// ---- a sheet of paper over the middle of the mat ------------------------------------------------------------------------------------
+// The mat is measured from what is left around the paper. The line for the share of the picture that holds grid points is the
+// working draft's own (the other lines are the test's), so a change of that line shows here. `hole` is the paper: the drawn sheet
+// is missing there.
+struct PaperRun {
+    gst::GridSheetTiltOutcome outcome;
+    Error error;
+};
+PaperRun MeasureUnderPaper(const Camera& c, double mat, double hole_width, double hole_height, const gst::GridSheetTiltSettings& settings,
+    const std::string& name) {
+    gs::Scene scene = SceneOf(c, mat);
+    scene.hole[0] = 0.5 - hole_width / 2; scene.hole[2] = 0.5 + hole_width / 2;
+    scene.hole[1] = 0.5 - hole_height / 2; scene.hole[3] = 0.5 + hole_height / 2;
+    const Run run = Measure(scene, c, settings);
+    const gs::Truth truth = gs::TruthOf(c.pose), profile_truth = gs::TruthOf(c.profile_pose);
+    Print(name, run.outcome, truth, profile_truth, run.seconds);
+    PaperRun r;
+    r.outcome = run.outcome;
+    if (run.outcome.tilt) r.error = ErrorOf(*run.outcome.tilt, truth, profile_truth);
+    return r;
+}
+
+void VisibleFractionLine() {
+    const double scale = 0.5;
+    const double line = gst::WorkingDraftSettings().acceptance.min_visible_fraction;
+    Check(line == 0.2, "the working line for the share of the picture that holds grid points is a fifth");
+    auto settings = TestSettings(scale);
+    settings.acceptance.min_visible_fraction = line;
+    const Camera c = MakeCamera(scale, 0, 180, 1.2, -0.8, 0.2);
+    // The paper's size against the share that is left: measured above the line, refused below it.
+    struct Paper { double side; bool measured; double visible_low, visible_high; };
+    const Paper papers[] = {{0.88, true, 0.26, 0.30}, {0.90, true, 0.22, 0.26}, {0.92, true, 0.21, 0.24}, {0.94, false, 0.17, 0.20}, {0.96, false, 0.12, 0.16}};
+    for (const auto& p : papers) {
+        const std::string name = "paper " + std::to_string(p.side).substr(0, 4);
+        const PaperRun r = MeasureUnderPaper(c, 37, p.side, p.side, settings, name);
+        const double visible = r.outcome.evidence.visible_fraction;
+        Check(visible >= p.visible_low && visible <= p.visible_high, name + ": the share of the picture that holds grid points is the intended one");
+        if (p.measured) {
+            Check(r.outcome.tilt.has_value(), name + ": a share above the line is measured");
+            if (r.outcome.tilt) {
+                CheckNear(r.error.tilt, 0, kTiltTolerance, name + " tilt");
+                CheckNear(r.error.lean_screen, 0, kLeanTolerance, name + " lean (screen)");
+                Check(r.outcome.evidence.fit_converged, name + ": the fit settled");
+                CheckRestarted(r.outcome, name);
+                CheckNear(r.outcome.evidence.lattice_aspect_ratio, 1, 0.002, name + ": the lattice is square");
+                Check(r.outcome.evidence.method_spread_deg < 0.2, name + " three methods agree");
+            }
+        } else {
+            Check(!r.outcome.tilt.has_value() && r.outcome.refusal == gst::GridSheetRefusal::view_too_small, name + ": a share below the line is refused as view-too-small");
+        }
+    }
+}
+
+// ---- the working draft's own lines on full-size pictures with part of the mat hidden ------------------------------------------------
+// The pictures are drawn at the size of a profile's pictures and measured with WorkingDraftSettings() as it is: the counts of ridge
+// points, lines and lattice span, the cell size of the share and the share's line are the product's, not the test's. The tests above
+// scale those numbers to small pictures and take only the share's line from the working draft.
+void PaperAndCornerUnderWorkingDraftLines() {
+    const auto settings = gst::WorkingDraftSettings();
+    const double line = settings.acceptance.min_visible_fraction;
+    const Camera c = MakeCamera(1.0, 0, 180, 1.2, -0.8, 0.2);
+    const gs::Truth truth = gs::TruthOf(c.pose), profile_truth = gs::TruthOf(c.profile_pose);
+    {   // a sheet of paper in the middle: about a quarter of the picture still shows the mat
+        const PaperRun r = MeasureUnderPaper(c, 37, 0.90, 0.90, settings, "full size paper");
+        const double visible = r.outcome.evidence.visible_fraction;
+        Check(visible >= line && visible < 0.3, "full size paper: the share of the picture that holds grid points is above the line and under three tenths");
+        Check(r.outcome.tilt.has_value(), "full size paper: the mat around the paper is measured with the working draft's lines");
+        if (r.outcome.tilt) {
+            CheckNear(r.error.tilt, 0, kTiltTolerance, "full size paper tilt");
+            CheckNear(r.error.lean_screen, 0, kLeanTolerance, "full size paper lean (screen)");
+            CheckNear(r.error.lean_drawing, 0, kDrawingTolerance, "full size paper lean (drawing)");
+            Check(r.outcome.evidence.fit_converged, "full size paper: the fit settled");
+            CheckRestarted(r.outcome, "full size paper");
+        }
+    }
+    {   // the mat seen in one corner only, a bit over a fifth of the picture
+        gs::Scene scene = SceneOf(c, 37);
+        scene.region[0] = 0; scene.region[1] = 0; scene.region[2] = 0.47; scene.region[3] = 0.47;
+        const Run run = Measure(scene, c, settings);
+        Print("full size corner", run.outcome, truth, profile_truth, run.seconds);
+        const double visible = run.outcome.evidence.visible_fraction;
+        Check(visible >= line && visible < 0.3, "full size corner: the share of the picture that holds grid points is above the line and under three tenths");
+        Check(run.outcome.tilt.has_value(), "full size corner: the mat in the corner is measured with the working draft's lines");
+        if (run.outcome.tilt) {
+            const Error e = ErrorOf(*run.outcome.tilt, truth, profile_truth);
+            CheckNear(e.tilt, 0, kTiltTolerance, "full size corner tilt");
+            CheckNear(e.lean_screen, 0, kLeanTolerance, "full size corner lean (screen)");
+            CheckRestarted(run.outcome, "full size corner");
+        }
+    }
+}
+
 }   // namespace
 
 int main(int argc, char** argv) {
@@ -978,12 +1556,17 @@ int main(int argc, char** argv) {
     if (wanted("assign")) AssignmentDirectionGate();
     if (wanted("shape")) LatticeShapes();
     if (wanted("fit")) LatticeFitRobust();
+    if (wanted("restart")) RestartedLastStage();
     if (wanted("decomposition")) Decomposition();
     if (wanted("isolation")) Isolation();
     if (wanted("accuracy")) Accuracy();
     if (wanted("layouts")) Layouts();
     if (wanted("distractors")) Distractors();
     if (wanted("refusals")) Refusals();
+    if (wanted("visible")) VisibleFractionLine();
+    if (wanted("paper")) PaperAndCornerUnderWorkingDraftLines();
+    if (wanted("mapping")) MappingReturned();
+    if (wanted("intersections")) IntersectionsReturned();
     if (wanted("pairs")) Pairs();
     if (wanted("defaults")) WorkingDraftDefaults();
     if (wanted("speed")) Speed();

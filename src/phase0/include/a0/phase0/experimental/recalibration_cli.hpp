@@ -5,6 +5,11 @@
 //
 //   StillReview --recalibrate-from-pair --camera-a <jpg> --camera-b <jpg> --settings-folder <folder> --staging <new folder>
 //               [--seam center|keep] [--raster follow-b|keep] [--unverified confirm|refuse] [--pair-id <id>] [--measured-at <UTC>]
+//               [--mat-camera-a <jpg> --mat-camera-b <jpg> [--mat-pair-id <id>] [--mat-measured-at <UTC>]]
+//
+// The two --mat-camera flags give the pair that was shot on the mat alone, before the drawing was laid on it: both or neither. This header has no grid
+// measurement of its own: the grid is measured by the computation's `measure_grid`, which StillReview's main gives. A caller that gives none (the tests'
+// default) stops at `mat-grid-unavailable` when the flags are used.
 //
 // It reads the settings folder and the two originals, runs the job (the same code the preview runs), and writes its record into the new
 // staging folder. It never writes into the settings folder, never confirms, and never touches a camera. The output has no path and no
@@ -25,7 +30,8 @@ namespace a0::phase0::experimental {
 inline constexpr std::wstring_view kRecalibrationCommandName=L"--recalibrate-from-pair";
 inline constexpr std::string_view kRecalibrationUsage=
     "usage: StillReview --recalibrate-from-pair --camera-a <jpg> --camera-b <jpg> --settings-folder <folder> --staging <new folder>\n"
-    "                   [--seam center|keep] [--raster follow-b|keep] [--unverified confirm|refuse] [--pair-id <id>] [--measured-at <UTC>]\n";
+    "                   [--seam center|keep] [--raster follow-b|keep] [--unverified confirm|refuse] [--pair-id <id>] [--measured-at <UTC>]\n"
+    "                   [--mat-camera-a <jpg> --mat-camera-b <jpg> [--mat-pair-id <id>] [--mat-measured-at <UTC>]]\n";
 
 struct RecalibrationCliParse {
     std::optional<RecalibrationJobRequest> request;   // without the hash, the clock, the stop and the computation (the caller sets them)
@@ -40,6 +46,8 @@ struct RecalibrationCliParse {
     const auto refuse=[&](std::string why){out.request.reset();out.error=std::move(why);return out;};
     RecalibrationJobRequest request;
     bool have_a=false,have_b=false,have_settings=false,have_staging=false,have_seam=false,have_raster=false,have_policy=false,have_pair=false,have_time=false;
+    bool have_mat_a=false,have_mat_b=false,have_mat_pair=false,have_mat_time=false;
+    RecalibrationMatPair mat;
     const auto ascii=[](const std::wstring& text)->std::optional<std::string>{
         std::string s;
         for(const wchar_t c:text){if(c<0x20 || c>0x7e)return std::nullopt;s.push_back(static_cast<char>(c));}
@@ -81,9 +89,24 @@ struct RecalibrationCliParse {
             const auto text=ascii(value);
             if(!text || !m2e::fixed_composite_detail::IsUtcTimestamp(*text))return refuse("--measured-at is not YYYY-MM-DDTHH:MM:SSZ");
             request.measured_at_utc=*text;
+        }else if(flag==L"--mat-camera-a"){if(!once(have_mat_a))return refuse("--mat-camera-a is given twice");mat.original_a=std::filesystem::path(value);}
+        else if(flag==L"--mat-camera-b"){if(!once(have_mat_b))return refuse("--mat-camera-b is given twice");mat.original_b=std::filesystem::path(value);}
+        else if(flag==L"--mat-pair-id"){
+            if(!once(have_mat_pair))return refuse("--mat-pair-id is given twice");
+            const auto text=ascii(value);
+            if(!text || !m2e::fixed_composite_detail::IsPairId(*text))return refuse("--mat-pair-id is not a pair identity");
+            mat.pair_id=*text;
+        }else if(flag==L"--mat-measured-at"){
+            if(!once(have_mat_time))return refuse("--mat-measured-at is given twice");
+            const auto text=ascii(value);
+            if(!text || !m2e::fixed_composite_detail::IsUtcTimestamp(*text))return refuse("--mat-measured-at is not YYYY-MM-DDTHH:MM:SSZ");
+            mat.measured_at_utc=*text;
         }else return refuse("a flag is unknown");
     }
     if(!have_a || !have_b || !have_settings || !have_staging)return refuse("--camera-a, --camera-b, --settings-folder and --staging are needed");
+    if(have_mat_a!=have_mat_b)return refuse("--mat-camera-a and --mat-camera-b are given together");
+    if(!have_mat_a && (have_mat_pair || have_mat_time))return refuse("--mat-pair-id and --mat-measured-at need the mat pair");
+    if(have_mat_a)request.mat_pair=std::move(mat);
     out.request=std::move(request);
     return out;
 }
