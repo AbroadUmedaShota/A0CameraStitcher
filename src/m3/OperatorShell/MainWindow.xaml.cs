@@ -25,6 +25,7 @@ public partial class MainWindow : Window
     private OperatorReviewDisplayServer? _reviewDisplayServer;
     private readonly HardwareSingleAppSessionLease? _sessionLease;
     private readonly DualCameraAgentLifecycle? _dualAgentLifecycle;
+    private readonly IWpdAgentHost? _wpdAgentHost;
     private readonly DispatcherTimer? _dualBindingHostLifetimeMonitor;
     private readonly ISimulatedLiveViewFrameSource _liveViewFrameSource = new SimulatedTestImageFrameSource();
     private readonly ISimulatedLiveViewFramePump _liveViewFramePump = new SimulatedLiveViewFramePump();
@@ -54,22 +55,36 @@ public partial class MainWindow : Window
         bool captureRecoveryOnly = false,
         string? approvedCaptureProfilePath = null,
         string? dualIdentityProofPath = null,
-        int captureRecoveryRunCount = 1)
+        int captureRecoveryRunCount = 1,
+        string? wpdCameraAgentExecutablePath = null)
         : this(environment, dualCameraAgentExecutablePath, dualWpdCameraMapPath, captureRecoveryOnly,
-            approvedCaptureProfilePath, dualIdentityProofPath, captureRecoveryRunCount, null)
+            approvedCaptureProfilePath, dualIdentityProofPath, captureRecoveryRunCount, null,
+            wpdCameraAgentExecutablePath is null
+                ? null
+                : new WpdCameraAgentLifecycle(AppContext.BaseDirectory, wpdCameraAgentExecutablePath),
+            null)
     {
     }
 
     // Isolated software-only product root for the OperatorShell test assembly.
     internal MainWindow(string syntheticTestRoot)
         : this(DualCameraExecutionEnvironment.TestSynthetic, null, null, false, null, null, 1,
-            Path.GetFullPath(syntheticTestRoot))
+            Path.GetFullPath(syntheticTestRoot), null, null)
+    {
+    }
+
+    // Isolated software-only product root with the WPD live stage on a fake Agent life. For the test assembly only.
+    internal MainWindow(string syntheticTestRoot, IWpdAgentHost wpdAgentHost, WpdLiveStageOptions? wpdLiveStageOptions)
+        : this(DualCameraExecutionEnvironment.TestSynthetic, null, null, false, null, null, 1,
+            Path.GetFullPath(syntheticTestRoot), wpdAgentHost ?? throw new ArgumentNullException(nameof(wpdAgentHost)),
+            wpdLiveStageOptions)
     {
     }
 
     private MainWindow(DualCameraExecutionEnvironment environment, string? dualCameraAgentExecutablePath,
         string? dualWpdCameraMapPath, bool captureRecoveryOnly, string? approvedCaptureProfilePath,
-        string? dualIdentityProofPath, int captureRecoveryRunCount, string? syntheticTestRoot)
+        string? dualIdentityProofPath, int captureRecoveryRunCount, string? syntheticTestRoot,
+        IWpdAgentHost? wpdAgentHost, WpdLiveStageOptions? wpdLiveStageOptions)
     {
         if (captureRecoveryOnly && environment != DualCameraExecutionEnvironment.HardwareDual)
         {
@@ -95,7 +110,13 @@ public partial class MainWindow : Window
 
         if (syntheticTestRoot is not null && environment != DualCameraExecutionEnvironment.TestSynthetic)
             throw new ArgumentException("Synthetic test root cannot be used with hardware.", nameof(syntheticTestRoot));
+        if (wpdAgentHost is not null && syntheticTestRoot is null && environment != DualCameraExecutionEnvironment.HardwareDual)
+            throw new ArgumentException("The WPD route runs only in the hardware environment.", nameof(wpdAgentHost));
+        if (wpdAgentHost is not null && (captureRecoveryOnly || dualWpdCameraMapPath is not null || dualCameraAgentExecutablePath is not null))
+            throw new ArgumentException("The WPD route takes none of the dual Camera Agent options.", nameof(wpdAgentHost));
 
+        // The WPD route takes the same lease: it is a hardware operator window too.
+        _wpdAgentHost = wpdAgentHost;
         // HardwareDual shares the same exclusive OS-lease Single uses: at most one
         // hardware operator window (Single or Dual) may be open in this Windows logon
         // session, so a mode switch can only start Dual after Single has fully exited.
@@ -117,7 +138,8 @@ public partial class MainWindow : Window
                     : "dual-camera-test-synthetic-products") : Path.Combine(syntheticTestRoot, "product");
             IHardwareDualCaptureRecoveryOnlyWorkflow? captureRecoveryOnlyWorkflow = null;
             CaptureRecoveryOnlyFiveRunCoordinator? captureRecoveryOnlyFiveRunCoordinator = null;
-            if (environment == DualCameraExecutionEnvironment.HardwareDual)
+            // The WPD route has no dual Camera Agent and no WPD camera map: its Agent finds its own.
+            if (environment == DualCameraExecutionEnvironment.HardwareDual && _wpdAgentHost is null)
             {
                 var resolvedCaptureProfilePath = captureRecoveryOnly
                     ? Path.GetFullPath(approvedCaptureProfilePath!)
@@ -173,7 +195,8 @@ public partial class MainWindow : Window
                 dualBindingTransport: _dualAgentLifecycle,
                 captureRecoveryOnlyWorkflow: captureRecoveryOnlyWorkflow,
                 captureRecoveryOnlyFiveRunCoordinator: captureRecoveryOnlyFiveRunCoordinator,
-                operatorReviewStore: new FileOperatorReviewStore(Path.Combine(dualProductRoot, "operator-review")));
+                operatorReviewStore: new FileOperatorReviewStore(Path.Combine(dualProductRoot, "operator-review")),
+                wpdLiveStage: _wpdAgentHost is null ? null : new WpdLiveStageViewModel(_wpdAgentHost, wpdLiveStageOptions));
             DataContext = _viewModel;
             if (_dualAgentLifecycle is not null)
             {
@@ -227,6 +250,8 @@ public partial class MainWindow : Window
         try
         {
             await _viewModel.InitializeAsync(_lifetime.Token);
+            // The WPD route starts its Agent here, closed. The live view starts only when a person presses the button.
+            await _viewModel.InitializeWpdLiveStageAsync(_lifetime.Token);
             _dualBindingHostLifetimeMonitor?.Start();
         }
         catch (OperationCanceledException) when (_lifetime.IsCancellationRequested)
@@ -406,6 +431,11 @@ public partial class MainWindow : Window
             return;
         }
 
+        if (!await ShutdownWpdLiveStageAsync())
+        {
+            return;
+        }
+
         if (_reviewDisplayServer is not null) await _reviewDisplayServer.DisposeAsync();
         if (_statusServer is not null) await _statusServer.DisposeAsync();
         _liveViewFramePump.Dispose();
@@ -413,6 +443,41 @@ public partial class MainWindow : Window
         _sessionLease?.Dispose();
         _shutdownComplete = true;
         Close();
+    }
+
+    // The WPD route's Agent is asked to stop and waited for before the window closes. An Agent that is not confirmed
+    // stopped keeps the window open and says why; closing again is a new attempt.
+    private async Task<bool> ShutdownWpdLiveStageAsync()
+    {
+        if (_viewModel.WpdLiveStage is not { } wpdStage)
+        {
+            return true;
+        }
+
+        WpdAgentShutdownResult result;
+        try
+        {
+            result = await wpdStage.ShutdownAsync();
+        }
+        catch (OperationCanceledException)
+        {
+            result = new WpdAgentShutdownResult(false, WpdLiveStageText.AlertAgentGone);
+        }
+
+        if (result.Completed)
+        {
+            return true;
+        }
+
+        _shutdownStarted = false;
+        IsEnabled = true;
+        MessageBox.Show(
+            this,
+            result.Message.Length > 0 ? result.Message : WpdLiveStageText.AlertAgentGone,
+            "A0 Camera Stitcher — Camera Agent を閉じられません",
+            MessageBoxButton.OK,
+            MessageBoxImage.Warning);
+        return false;
     }
 
     private async void OnDualBindingHostLifetimeMonitorTick(object? sender, EventArgs eventArgs)

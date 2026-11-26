@@ -198,6 +198,10 @@
                                           AutomationProperties.Name="表示 トンボ表示切替" />
                                 <MenuItem Header="重複帯" IsCheckable="True" IsChecked="{Binding IsOverlapBandOverlayEnabled, Mode=TwoWay}"
                                           AutomationProperties.Name="表示 重複帯表示切替" />
+                                <MenuItem x:Name="IntegrationSlot_SeamLineMenuItem" Header="継ぎ目の線" IsCheckable="True" IsEnabled="False"
+                                          ToolTip="{Binding LiveCompositeControls.SeamLineDisabledReason}" ToolTipService.ShowOnDisabled="True"
+                                          AutomationProperties.HelpText="{Binding LiveCompositeControls.SeamLineDisabledReason}"
+                                          AutomationProperties.Name="表示 継ぎ目の線表示切替" />
                                 <MenuItem Header="安全マージン" IsCheckable="True" IsChecked="{Binding IsSafeMarginOverlayEnabled, Mode=TwoWay}"
                                           AutomationProperties.Name="表示 安全マージン表示切替" />
                                 <Separator />
@@ -364,6 +368,7 @@
                                     <RowDefinition Height="*" />
                                     <RowDefinition Height="Auto" />
                                     <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
                                 </Grid.RowDefinitions>
 
                                 <!-- 表示切替行 -->
@@ -405,7 +410,7 @@
                                         <ColumnDefinition Width="8" />
                                         <ColumnDefinition Width="*" />
                                     </Grid.ColumnDefinitions>
-                                    <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+                                    <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
                                     <Border Grid.Row="0" Grid.Column="0" Background="{StaticResource CardBrush}"
                                             BorderBrush="{StaticResource BorderBrush}" BorderThickness="1"
                                             Padding="10,6">
@@ -433,6 +438,24 @@
                                     <TextBlock Grid.Row="1" Grid.ColumnSpan="3" Text="{Binding ReviewStatusText}" Margin="0,8,0,0"
                                                FontSize="{StaticResource FontSizeCompact}" Style="{StaticResource MutedTextStyle}"
                                                AutomationProperties.Name="撮影レビューの復元状態 未確認件数と採用済み件数" />
+                                    <!-- 左右の設定の違い: 読む部品が入るまでは理由だけを出す。 -->
+                                    <StackPanel x:Name="IntegrationSlot_SettingsDifference" Grid.Row="2" Grid.ColumnSpan="3"
+                                                Orientation="Horizontal" Margin="0,6,0,0">
+                                        <StackPanel.Style>
+                                            <Style TargetType="StackPanel">
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding IsSingleCameraMode}" Value="True">
+                                                        <Setter Property="Visibility" Value="Collapsed" />
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </StackPanel.Style>
+                                        <TextBlock Text="左右の設定の違い" Style="{StaticResource MutedTextStyle}"
+                                                   FontSize="{StaticResource FontSizeCompact}" FontWeight="Medium" />
+                                        <TextBlock Text="{Binding LiveCompositeControls.SettingsDifferenceText}" Margin="10,0,0,0"
+                                                   Style="{StaticResource MutedTextStyle}" FontSize="{StaticResource FontSizeCompact}"
+                                                   TextWrapping="Wrap" />
+                                    </StackPanel>
                                 </Grid>
 
                                 <!-- ==================== ステージ ==================== -->
@@ -574,6 +597,33 @@
                                                                AutomationProperties.Name="非ライブ側 鮮度バッジ 経過秒" />
                                                 </Border>
                                             </Grid>
+
+                                            <!-- 「未確認」の帯の置き場。数が出るまでは理由だけを出す。 -->
+                                            <Border x:Name="IntegrationSlot_UnverifiedBand" Grid.Column="0" Grid.ColumnSpan="3"
+                                                    VerticalAlignment="Top" Margin="0,26,0,0" Padding="10,5" IsHitTestVisible="False"
+                                                    Background="{StaticResource StageChipBrush}"
+                                                    BorderBrush="{StaticResource CautionBorderBrush}" BorderThickness="1">
+                                                <Border.Style>
+                                                    <Style TargetType="Border">
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding IsSingleCameraMode}" Value="True">
+                                                                <Setter Property="Visibility" Value="Collapsed" />
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </Border.Style>
+                                                <DockPanel LastChildFill="True">
+                                                    <Border DockPanel.Dock="Left" Padding="8,1" Margin="0,0,10,0"
+                                                            BorderBrush="{StaticResource CautionBrush}" BorderThickness="1">
+                                                        <TextBlock Text="{Binding LiveCompositeControls.UnverifiedBandLabel}" FontWeight="Medium"
+                                                                   FontSize="{StaticResource FontSizeCompact}"
+                                                                   Foreground="{StaticResource CautionBrush}" />
+                                                    </Border>
+                                                    <TextBlock Text="{Binding LiveCompositeControls.UnverifiedBandReason}" TextWrapping="Wrap"
+                                                               FontSize="{StaticResource FontSizeCompact}"
+                                                               Foreground="{StaticResource TextStageBrush}" VerticalAlignment="Center" />
+                                                </DockPanel>
+                                            </Border>
 
                                             <TextBlock Grid.Column="0" Grid.ColumnSpan="3" Text="合成対象外（1台構成）"
                                                        FontSize="{StaticResource FontSizeReading}" FontWeight="Medium"
@@ -731,6 +781,176 @@
                                                 </Border>
                                             </Grid>
                                         </Border>
+                                        </Grid>
+
+                                        <!-- ==================== 新しい経路のライブ表示（WPD・段1） ==================== -->
+                                        <!-- 経路の札のある組み立てで、起動の旗がある時だけ出る（WpdLiveStage が null の時は出ない）。
+                                             カメラごとの欄は Agent が最初に答えた登録の一覧から作る。左から並べ、数は固定しない。
+                                             ライブの開始・停止・再開は、右上のボタンを人が押した時だけ。映像は色だけに頼らず、
+                                             文字（Live／停止など）・枠の線種（実線／破線）・位置の組で示す。
+                                             名前は WpdLiveStage_ で始め、入力の結び付け・イベントの設定・Click を持たない。 -->
+                                        <Grid x:Name="WpdLiveStage_Root" Background="{StaticResource StageBrush}" Panel.ZIndex="1"
+                                              Visibility="{Binding IsWpdLiveStageVisible, Converter={StaticResource BoolToVisibilityConverter}}">
+                                            <Grid x:Name="WpdLiveStage_Content" DataContext="{Binding WpdLiveStage}" Margin="16"
+                                                  AutomationProperties.Name="カメラごとのライブ表示">
+                                                <Grid.Resources>
+                                                    <Style x:Key="WpdLiveFrameStyle" TargetType="Rectangle">
+                                                        <Setter Property="IsHitTestVisible" Value="False" />
+                                                        <Setter Property="Fill" Value="Transparent" />
+                                                        <Setter Property="StrokeThickness" Value="2" />
+                                                        <Setter Property="Stroke" Value="{StaticResource BorderStrongBrush}" />
+                                                        <Setter Property="StrokeDashArray" Value="{StaticResource StillPaneDashArray}" />
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding StateKey}" Value="live">
+                                                                <Setter Property="Stroke" Value="{StaticResource AccentBrush}" />
+                                                                <Setter Property="StrokeDashArray" Value="{x:Null}" />
+                                                            </DataTrigger>
+                                                            <DataTrigger Binding="{Binding StateKey}" Value="failed">
+                                                                <Setter Property="Stroke" Value="{StaticResource BlockerBorderBrush}" />
+                                                                <Setter Property="StrokeDashArray" Value="{x:Null}" />
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+
+                                                    <Style x:Key="WpdLiveBadgeStyle" TargetType="Border">
+                                                        <Setter Property="Padding" Value="8,2" />
+                                                        <Setter Property="Background" Value="{StaticResource ControlSunkenBrush}" />
+                                                        <Setter Property="TextElement.Foreground" Value="{StaticResource TextSecondaryBrush}" />
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding StateKey}" Value="live">
+                                                                <Setter Property="Background" Value="{StaticResource AccentBrush}" />
+                                                                <Setter Property="TextElement.Foreground" Value="{StaticResource AccentOnBrush}" />
+                                                            </DataTrigger>
+                                                            <DataTrigger Binding="{Binding StateKey}" Value="failed">
+                                                                <Setter Property="TextElement.Foreground" Value="{StaticResource BlockerBrush}" />
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+
+                                                    <DataTemplate x:Key="WpdLivePaneTemplate">
+                                                        <Grid Margin="6,0" AutomationProperties.Name="{Binding AccessibleName}">
+                                                            <Grid.RowDefinitions>
+                                                                <RowDefinition Height="Auto" />
+                                                                <RowDefinition Height="*" />
+                                                                <RowDefinition Height="Auto" />
+                                                            </Grid.RowDefinitions>
+
+                                                            <DockPanel Grid.Row="0" Margin="0,0,0,6" LastChildFill="False">
+                                                                <Border DockPanel.Dock="Right" Style="{StaticResource WpdLiveBadgeStyle}">
+                                                                    <TextBlock Text="{Binding BadgeText}" TextWrapping="NoWrap"
+                                                                               FontFamily="{StaticResource MonoFontFamily}"
+                                                                               FontSize="{StaticResource FontSizeBody}"
+                                                                               FontWeight="Medium" />
+                                                                </Border>
+                                                                <TextBlock DockPanel.Dock="Left" Text="{Binding Alias}" VerticalAlignment="Center"
+                                                                           FontFamily="{StaticResource MonoFontFamily}"
+                                                                           FontSize="{StaticResource FontSizeSection}"
+                                                                           Foreground="{StaticResource TextPrimaryBrush}"
+                                                                           FontWeight="Bold" />
+                                                            </DockPanel>
+
+                                                            <Grid Grid.Row="1">
+                                                                <Border Background="{StaticResource StageHatchBrush}"
+                                                                        Visibility="{Binding IsPlaceholderVisible, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                                <Image Source="{Binding Image}" Stretch="Uniform" Margin="4"
+                                                                       Visibility="{Binding IsImageVisible, Converter={StaticResource BoolToVisibilityConverter}}"
+                                                                       AutomationProperties.Name="ライブ表示の画像 確認用のみ" />
+                                                                <Border VerticalAlignment="Center" HorizontalAlignment="Center" Padding="10,6"
+                                                                        Background="{StaticResource StageChipBrush}"
+                                                                        Visibility="{Binding IsPlaceholderVisible, Converter={StaticResource BoolToVisibilityConverter}}">
+                                                                    <TextBlock Text="{Binding PlaceholderText}" TextAlignment="Center" TextWrapping="Wrap"
+                                                                               Style="{StaticResource MutedTextStyle}" />
+                                                                </Border>
+                                                                <Rectangle Style="{StaticResource WpdLiveFrameStyle}" />
+                                                            </Grid>
+
+                                                            <Grid Grid.Row="2" Margin="0,6,0,0" MinHeight="28">
+                                                                <TextBlock Text="{Binding FooterText}" VerticalAlignment="Center"
+                                                                           FontFamily="{StaticResource MonoFontFamily}"
+                                                                           FontSize="{StaticResource FontSizeBody}"
+                                                                           Foreground="{StaticResource TextSecondaryBrush}"
+                                                                           Visibility="{Binding IsFooterTextVisible, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                                <TextBlock Text="{Binding DetailText}" VerticalAlignment="Center" TextWrapping="Wrap"
+                                                                           Foreground="{StaticResource BlockerBrush}"
+                                                                           Visibility="{Binding IsDetailVisible, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                            </Grid>
+                                                        </Grid>
+                                                    </DataTemplate>
+                                                </Grid.Resources>
+
+                                                <Grid.RowDefinitions>
+                                                    <RowDefinition Height="Auto" />
+                                                    <RowDefinition Height="Auto" />
+                                                    <RowDefinition Height="Auto" />
+                                                    <RowDefinition Height="*" />
+                                                    <RowDefinition Height="Auto" />
+                                                </Grid.RowDefinitions>
+
+                                                <!-- 見出し行: カメラごとの状態と、ライブの開始・停止・再開のボタン（人が押した時だけ送る）。 -->
+                                                <Grid Grid.Row="0" Margin="0,0,0,8">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="*" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <StackPanel Grid.Column="0" VerticalAlignment="Center">
+                                                        <TextBlock Text="{Binding HeadingText}" FontWeight="Bold" TextWrapping="Wrap"
+                                                                   FontSize="{StaticResource FontSizeSection}"
+                                                                   Foreground="{StaticResource TextPrimaryBrush}" />
+                                                        <TextBlock Text="{Binding StatusText}" Margin="0,2,0,0" TextWrapping="Wrap"
+                                                                   Style="{StaticResource MutedTextStyle}"
+                                                                   AutomationProperties.LiveSetting="Polite"
+                                                                   controls:LiveRegion.Announce="True" />
+                                                    </StackPanel>
+                                                    <Button x:Name="WpdLiveStage_PrimaryButton" Grid.Column="1" Margin="12,0,0,0" Padding="16,6"
+                                                            VerticalAlignment="Center" MinWidth="120"
+                                                            Content="{Binding PrimaryActionText}"
+                                                            Command="{Binding PrimaryActionCommand}"
+                                                            ToolTip="{Binding PrimaryActionDisabledReason}"
+                                                            ToolTipService.ShowOnDisabled="True"
+                                                            AutomationProperties.Name="{Binding PrimaryActionAutomationName}"
+                                                            AutomationProperties.HelpText="{Binding PrimaryActionDisabledReason}" />
+                                                </Grid>
+
+                                                <!-- 押せない理由。無効なボタンの理由が分からない状態にしない。 -->
+                                                <TextBlock Grid.Row="1" Margin="0,0,0,8" TextWrapping="Wrap" Text="{Binding PrimaryActionDisabledReason}"
+                                                           Style="{StaticResource MutedTextStyle}"
+                                                           Visibility="{Binding IsPrimaryActionReasonVisible, Converter={StaticResource BoolToVisibilityConverter}}" />
+
+                                                <!-- 人が対応する必要のある状態: Agent の終了・答えの途切れ・取り決めに合わない答え・失敗したカメラ。 -->
+                                                <Border Grid.Row="2" Margin="0,0,0,8" Padding="10,6" BorderThickness="1"
+                                                        Visibility="{Binding IsAlertVisible, Converter={StaticResource BoolToVisibilityConverter}}">
+                                                    <Border.Style>
+                                                        <Style TargetType="Border">
+                                                            <Setter Property="Background" Value="{StaticResource CautionTintBrush}" />
+                                                            <Setter Property="BorderBrush" Value="{StaticResource CautionBorderBrush}" />
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding AlertKind}" Value="block">
+                                                                    <Setter Property="Background" Value="{StaticResource BlockerTintBrush}" />
+                                                                    <Setter Property="BorderBrush" Value="{StaticResource BlockerBorderBrush}" />
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </Border.Style>
+                                                    <TextBlock Text="{Binding AlertText}" TextWrapping="Wrap"
+                                                               Foreground="{StaticResource TextPrimaryBrush}"
+                                                               AutomationProperties.LiveSetting="Assertive"
+                                                               controls:LiveRegion.Announce="True" />
+                                                </Border>
+
+                                                <!-- カメラごとの欄。Agent が登録した順に左から並べる。 -->
+                                                <ItemsControl x:Name="WpdLiveStage_Panes" Grid.Row="3" ItemsSource="{Binding Panes}"
+                                                              ItemTemplate="{StaticResource WpdLivePaneTemplate}"
+                                                              IsTabStop="False">
+                                                    <ItemsControl.ItemsPanel>
+                                                        <ItemsPanelTemplate>
+                                                            <UniformGrid Rows="1" />
+                                                        </ItemsPanelTemplate>
+                                                    </ItemsControl.ItemsPanel>
+                                                </ItemsControl>
+
+                                                <TextBlock Grid.Row="4" Margin="0,8,0,0" TextWrapping="Wrap" Text="{Binding PermanentNoteText}"
+                                                           Style="{StaticResource MutedTextStyle}" />
+                                            </Grid>
                                         </Grid>
 
                                         <!-- ==================== 二台のライブ表示（Issue #291） ==================== -->
@@ -1061,7 +1281,39 @@
                                 <!-- 傾き読み値（issue #32）: ステージ下部の常駐行。LV frameからの原稿エッジ検出による
                                      面内回転（ROLL）角と許容範囲チップを示す。ガイドであり合否は判定しない
                                      （docs/OPERATOR_UI_SPEC.md 設置ガイドオーバーレイと傾き読み値 節）。 -->
-                                <DockPanel Grid.Row="3" Margin="0,10,0,0" LastChildFill="False"
+                                <!-- 水準器: カメラの一覧から 1 台ごとに 1 行を作る。向きと「平行」を出す部品が入るまでは理由だけを出す。 -->
+                                <DockPanel x:Name="IntegrationSlot_LevelIndicator" Grid.Row="3" Margin="0,10,0,0" LastChildFill="True"
+                                           Visibility="{Binding IsStandardStageVisible, Converter={StaticResource BoolToVisibilityConverter}}">
+                                    <TextBlock DockPanel.Dock="Left" Text="水準器" Margin="0,0,14,0" VerticalAlignment="Center"
+                                               FontSize="{StaticResource FontSizeBody}" FontWeight="Medium"
+                                               Foreground="{StaticResource TextSecondaryBrush}" />
+                                    <ItemsControl DockPanel.Dock="Left" ItemsSource="{Binding LiveCompositeControls.LevelRows}" VerticalAlignment="Center">
+                                        <ItemsControl.ItemsPanel>
+                                            <ItemsPanelTemplate>
+                                                <StackPanel Orientation="Horizontal" />
+                                            </ItemsPanelTemplate>
+                                        </ItemsControl.ItemsPanel>
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate>
+                                                <StackPanel Orientation="Horizontal" Margin="0,0,18,0">
+                                                    <TextBlock Text="{Binding Alias}" FontFamily="{StaticResource MonoFontFamily}"
+                                                               FontSize="{StaticResource FontSizeBody}" />
+                                                    <TextBlock Text="{Binding Mark}" Margin="8,0,0,0"
+                                                               FontFamily="{StaticResource MonoFontFamily}"
+                                                               FontSize="{StaticResource FontSizeBody}" />
+                                                    <TextBlock Text="{Binding Text}" Margin="6,0,0,0"
+                                                               Style="{StaticResource MutedTextStyle}"
+                                                               FontSize="{StaticResource FontSizeBody}" />
+                                                </StackPanel>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                    <TextBlock Text="{Binding LiveCompositeControls.LevelIndicatorReason}" VerticalAlignment="Center"
+                                               TextWrapping="Wrap" Style="{StaticResource MutedTextStyle}"
+                                               FontSize="{StaticResource FontSizeCompact}" />
+                                </DockPanel>
+
+                                <DockPanel Grid.Row="4" Margin="0,10,0,0" LastChildFill="False"
                                            Visibility="{Binding IsStandardStageVisible, Converter={StaticResource BoolToVisibilityConverter}}">
                                     <StackPanel DockPanel.Dock="Left" Orientation="Horizontal"
                                                 Visibility="{Binding IsTiltReadingVisible, Converter={StaticResource BoolToVisibilityConverter}}"
@@ -1094,7 +1346,7 @@
                                                Foreground="{StaticResource InfoBrush}" />
                                 </DockPanel>
 
-                                <DockPanel Grid.Row="3" Margin="0,10,0,0" LastChildFill="False"
+                                <DockPanel Grid.Row="4" Margin="0,10,0,0" LastChildFill="False"
                                            Visibility="{Binding ShowCaptureRecoveryOnlyInstruction, Converter={StaticResource BoolToVisibilityConverter}}"
                                            AutomationProperties.Name="撮影回収専用モードの補足">
                                     <TextBlock DockPanel.Dock="Left" VerticalAlignment="Center"
@@ -1105,7 +1357,7 @@
                                                Foreground="{StaticResource CautionBrush}" />
                                 </DockPanel>
 
-                                <TextBlock x:Name="TechnicalDetailRow" Grid.Row="4" Margin="0,8,0,0"
+                                <TextBlock x:Name="TechnicalDetailRow" Grid.Row="5" Margin="0,8,0,0"
                                            Visibility="Collapsed"
                                            Text="{Binding TechnicalDetail}" TextWrapping="Wrap"
                                            FontFamily="{StaticResource MonoFontFamily}"
@@ -1268,6 +1520,68 @@
                                                        FontSize="{StaticResource FontSizeBody}"
                                                        Foreground="{StaticResource CautionBrush}"
                                                        AutomationProperties.Name="必要な物理調整" />
+                                            <!-- 自動で合わせる・手で直す: 押せる判定は OperatorActionAvailability の 1 か所。押せない間は理由を出す。 -->
+                                            <Border Height="1" Margin="0,10" Background="{StaticResource BorderBrush}" />
+                                            <StackPanel x:Name="IntegrationSlot_AutoAdjust">
+                                                <Button x:Name="IntegrationSlot_AutoAdjustButton" Content="自動で合わせる"
+                                                        HorizontalAlignment="Left" Padding="12,4"
+                                                        IsEnabled="{Binding LiveCompositeControls.CanAutoAdjust}"
+                                                        ToolTip="{Binding LiveCompositeControls.AutoAdjustDisabledReason}" ToolTipService.ShowOnDisabled="True"
+                                                        AutomationProperties.HelpText="{Binding LiveCompositeControls.AutoAdjustDisabledReason}" />
+                                                <TextBlock Text="{Binding LiveCompositeControls.AutoAdjustDisabledReason}" TextWrapping="Wrap"
+                                                           Margin="0,6,0,0" Style="{StaticResource MutedTextStyle}"
+                                                           FontSize="{StaticResource FontSizeCompact}" />
+                                            </StackPanel>
+                                            <Expander x:Name="IntegrationSlot_PositionStep" Header="手で直す" IsExpanded="False" Margin="0,10,0,0">
+                                                <StackPanel>
+                                                    <DockPanel LastChildFill="False">
+                                                        <TextBlock DockPanel.Dock="Left" Text="動かす映像" VerticalAlignment="Center"
+                                                                   Style="{StaticResource MutedTextStyle}" />
+                                                        <ComboBox x:Name="IntegrationSlot_MovableImage" DockPanel.Dock="Right" MinWidth="96"
+                                                                  ItemsSource="{Binding LiveCompositeControls.MovableImageAliases}" SelectedIndex="0"
+                                                                  IsEnabled="{Binding LiveCompositeControls.CanStepPosition}"
+                                                                  AutomationProperties.Name="動かす映像の選択" />
+                                                    </DockPanel>
+                                                    <UniformGrid Columns="2" Margin="0,8,0,0">
+                                                        <Button x:Name="IntegrationSlot_StepLeft" Content="← 左へ" Margin="0,0,4,4" Padding="8,4"
+                                                                IsEnabled="{Binding LiveCompositeControls.CanStepPosition}"
+                                                                ToolTip="{Binding LiveCompositeControls.PositionStepDisabledReason}" ToolTipService.ShowOnDisabled="True"
+                                                                AutomationProperties.HelpText="{Binding LiveCompositeControls.PositionStepDisabledReason}" />
+                                                        <Button x:Name="IntegrationSlot_StepRight" Content="右へ →" Margin="4,0,0,4" Padding="8,4"
+                                                                IsEnabled="{Binding LiveCompositeControls.CanStepPosition}"
+                                                                ToolTip="{Binding LiveCompositeControls.PositionStepDisabledReason}" ToolTipService.ShowOnDisabled="True"
+                                                                AutomationProperties.HelpText="{Binding LiveCompositeControls.PositionStepDisabledReason}" />
+                                                        <Button x:Name="IntegrationSlot_StepUp" Content="↑ 上へ" Margin="0,0,4,4" Padding="8,4"
+                                                                IsEnabled="{Binding LiveCompositeControls.CanStepPosition}"
+                                                                ToolTip="{Binding LiveCompositeControls.PositionStepDisabledReason}" ToolTipService.ShowOnDisabled="True"
+                                                                AutomationProperties.HelpText="{Binding LiveCompositeControls.PositionStepDisabledReason}" />
+                                                        <Button x:Name="IntegrationSlot_StepDown" Content="下へ ↓" Margin="4,0,0,4" Padding="8,4"
+                                                                IsEnabled="{Binding LiveCompositeControls.CanStepPosition}"
+                                                                ToolTip="{Binding LiveCompositeControls.PositionStepDisabledReason}" ToolTipService.ShowOnDisabled="True"
+                                                                AutomationProperties.HelpText="{Binding LiveCompositeControls.PositionStepDisabledReason}" />
+                                                        <Button x:Name="IntegrationSlot_RotateLeft" Content="↺ 左に回す" Margin="0,0,4,4" Padding="8,4"
+                                                                IsEnabled="{Binding LiveCompositeControls.CanStepPosition}"
+                                                                ToolTip="{Binding LiveCompositeControls.PositionStepDisabledReason}" ToolTipService.ShowOnDisabled="True"
+                                                                AutomationProperties.HelpText="{Binding LiveCompositeControls.PositionStepDisabledReason}" />
+                                                        <Button x:Name="IntegrationSlot_RotateRight" Content="右に回す ↻" Margin="4,0,0,4" Padding="8,4"
+                                                                IsEnabled="{Binding LiveCompositeControls.CanStepPosition}"
+                                                                ToolTip="{Binding LiveCompositeControls.PositionStepDisabledReason}" ToolTipService.ShowOnDisabled="True"
+                                                                AutomationProperties.HelpText="{Binding LiveCompositeControls.PositionStepDisabledReason}" />
+                                                    </UniformGrid>
+                                                    <DockPanel LastChildFill="False" Margin="0,4,0,0">
+                                                        <TextBlock DockPanel.Dock="Left" Text="刻み" VerticalAlignment="Center"
+                                                                   Style="{StaticResource MutedTextStyle}" />
+                                                        <ListBox x:Name="IntegrationSlot_StepSize" DockPanel.Dock="Right"
+                                                                 Style="{StaticResource MonoSegmentListStyle}"
+                                                                 ItemsSource="{Binding LiveCompositeControls.StepOptions}" SelectedIndex="0"
+                                                                 IsEnabled="{Binding LiveCompositeControls.CanStepPosition}"
+                                                                 AutomationProperties.Name="刻みの選択" />
+                                                    </DockPanel>
+                                                    <TextBlock Text="{Binding LiveCompositeControls.PositionStepDisabledReason}" TextWrapping="Wrap"
+                                                               Margin="0,6,0,0" Style="{StaticResource MutedTextStyle}"
+                                                               FontSize="{StaticResource FontSizeCompact}" />
+                                                </StackPanel>
+                                            </Expander>
                                         </StackPanel>
                                     </Border>
 
@@ -1661,7 +1975,19 @@
                                     <TextBox Width="120" HorizontalAlignment="Left" Margin="0,6,0,0"
                                              Text="{Binding TiltToleranceInputText, UpdateSourceTrigger=PropertyChanged}"
                                              AutomationProperties.Name="許容範囲チップ 許容値入力 簡素な入力 未設定なら既定値を作らない" />
-                                    <Button Content="校正を開始（未実装・human gate待ち）" IsEnabled="False" Margin="0,14,0,0" HorizontalAlignment="Left" />
+                                    <!-- 校正（カメラの間隔を変えた時だけ）: 動く部品が入るまでは理由だけを出す。 -->
+                                    <StackPanel x:Name="IntegrationSlot_Recalibrate" Margin="0,18,0,0">
+                                        <TextBlock Text="校正（カメラの間隔を変えた時だけ）" FontWeight="Medium" />
+                                        <TextBlock Text="撮影のたびには要りません。カメラを動かす時は平行に動かし、レンズの高さ・ピントリング・ズームには触らないでください。"
+                                                   Margin="0,4,0,0" Style="{StaticResource MutedTextStyle}" MaxWidth="640" TextWrapping="Wrap" />
+                                        <Button x:Name="IntegrationSlot_RecalibrateButton" Content="校正を始める"
+                                                Margin="0,8,0,0" HorizontalAlignment="Left" Padding="12,4"
+                                                IsEnabled="{Binding LiveCompositeControls.CanRecalibrate}"
+                                                ToolTip="{Binding LiveCompositeControls.RecalibrateDisabledReason}" ToolTipService.ShowOnDisabled="True"
+                                                AutomationProperties.HelpText="{Binding LiveCompositeControls.RecalibrateDisabledReason}" />
+                                        <TextBlock Text="{Binding LiveCompositeControls.RecalibrateDisabledReason}" TextWrapping="Wrap"
+                                                   Margin="0,6,0,0" Style="{StaticResource MutedTextStyle}" MaxWidth="640" />
+                                    </StackPanel>
                                 </StackPanel>
                             </Border>
                         </StackPanel>

@@ -1,0 +1,51 @@
+namespace A0CameraStitcher.M3.Foundation;
+
+/// <summary>
+/// The words of the placeholders that the operator screen shows for the joined-video work
+/// (auto adjust, hand adjust, level indicator, left/right setting difference, calibration)
+/// until each part is wired in. Every reason a placeholder gives lives here and nowhere else:
+/// when a part is wired in, the entry is removed in the same change that makes it work.
+/// Nothing in this table enables anything; it only explains why a control is off.
+/// </summary>
+public static class OperatorIntegrationSlots
+{
+    public const string AutoAdjustDisabledReason =
+        "自動で位置を合わせる機能は、まだ入っていません。今は押せません";
+
+    public const string PositionStepDisabledReason =
+        "位置を手で直す機能は、まだ入っていません。今は動かせません";
+
+    public const string RecalibrateDisabledReason =
+        "校正の機能は、まだ入っていません。今は押せません";
+
+    public const string UnverifiedBandLabel = "合成は未確認";
+
+    public const string UnverifiedBandReason =
+        "合成の機能は、まだ入っていません。入ると、確かめ済みかどうかとずれの大きさがここに出ます";
+
+    public const string LevelIndicatorReason =
+        "水準器は、まだ入っていません。入ると、カメラごとの傾きの向きがここに出ます";
+
+    public const string LevelRowPlaceholder = "まだ入っていません";
+
+    public const string SettingsDifferenceReason =
+        "左右のカメラの設定の違いを調べる機能は、まだ入っていません。入ると、違いがあればここに出ます";
+
+    public const string SeamLineDisabledReason =
+        "合成の機能がまだ入っていません。入ると選べます";
+
+    public const string UnknownActionDisabledReason = "この操作はまだ使えません";
+
+    public const string StepFineLabel = "細かい";
+
+    public const string StepCoarseLabel = "粗い";
+
+    /// <summary>
+    /// Each placeholder decision is always a block with its reason. W-1 has no path that permits one.
+    /// </summary>
+    public static OperatorActionDecision AutoAdjust() => OperatorActionDecision.Block(AutoAdjustDisabledReason);
+
+    public static OperatorActionDecision PositionStep() => OperatorActionDecision.Block(PositionStepDisabledReason);
+
+    public static OperatorActionDecision Recalibrate() => OperatorActionDecision.Block(RecalibrateDisabledReason);
+}

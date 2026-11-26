@@ -1,0 +1,1100 @@
+using System.IO;
+using System.Text.RegularExpressions;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using A0CameraStitcher.M3.Foundation;
+using A0CameraStitcher.M3.Foundation.Hardware;
+using A0CameraStitcher.M3.OperatorShell;
+using A0CameraStitcher.M3.OperatorShell.Hardware;
+using A0CameraStitcher.M3.OperatorShell.ViewModels;
+
+/// <summary>
+/// Contracts for the WPD live stage (Issue #351, stage 1): the screen's states and presses against a fake client
+/// and a fake Agent life. No real Agent, no pipe and no camera is involved. A pane is built from the Agent's
+/// list of cameras, nothing goes live unless a person presses the one button, a frame is checked before it is
+/// decoded, and an Agent that breaks the agreement is stopped and closed.
+/// </summary>
+internal static class WpdLiveStageContracts
+{
+    private static readonly ImageSource FakeImage = CreateFakeImage();
+
+    private static ImageSource CreateFakeImage()
+    {
+        var image = BitmapSource.Create(1, 1, 96, 96, PixelFormats.Gray8, null, new byte[] { 0 }, 1);
+        image.Freeze();
+        return image;
+    }
+
+    public static async Task RunAsync()
+    {
+        await NothingStartsByItselfAsync();
+        await PanesFollowTheAgentsListOfCamerasAsync();
+        await TheOneButtonStartsStopsAndResumesAsync();
+        await TheButtonNeedsTheShellAndTheAgentAsync();
+        await AnAgentThatEndedIsReplacedOnlyWhenAPersonAsksAndStartsClosedAsync();
+        await AFailedStartIsShownAndNotRetriedAsync();
+        await AnAnswerThatBreaksTheAgreementStopsAndClosesAsync();
+        await AFrameThatFailsACheckIsNeverDecodedAndStopsAndClosesAsync();
+        await RepeatedFailuresCloseTheDisplayAndAPersonReadsAgainAsync();
+        await AnUnansweredOrRefusedPressIsNotSentAgainAsync();
+        await ACameraFailureIsShownBesideTheOneThatIsStillLiveAsync();
+        await ShutdownStopsPollingAndReportsAnUnfinishedEndAsync();
+        await TextsCarryNoPathOrIdentifierAndTheNamesContainTheLabelsAsync();
+        await TheLoopPollsAndStopsWithoutAnyPressAsync();
+        JpegHeaderIsReadBeforeAnyDecoder();
+        await TheShellGivesTheStageItsAvailabilityAndHidesTheOtherStagesAsync();
+        SourcesSendNoPressExceptThroughTheOneButtonAndOneStop();
+    }
+
+    // ---- the contracts ------------------------------------------------------------------------
+
+    private static async Task NothingStartsByItselfAsync()
+    {
+        var rig = Rig.Create("CAM-A", "CAM-B");
+        Check.Equal(0, rig.Host.EnsureCalls);
+        Check.Equal(WpdLiveStagePhase.NotStarted, rig.Stage.Phase);
+        Check.False(rig.Stage.CanUsePrimaryAction, "nothing can be pressed before the Agent is up");
+        Check.Equal(0, rig.Stage.AutomaticStartCount);
+        Check.Equal(0, rig.Stage.AutomaticRetryCount);
+
+        await rig.Stage.InitializeAsync();
+        await rig.Stage.InitializeAsync();
+        Check.Equal(1, rig.Host.EnsureCalls);
+        Check.Equal(WpdLiveStagePhase.Stopped, rig.Stage.Phase);
+        Check.Equal("ライブ開始", rig.Stage.PrimaryActionText);
+        Check.True(rig.Stage.CanUsePrimaryAction, "a person may start the live view");
+
+        for (var poll = 0; poll < 5; poll++)
+        {
+            await rig.Stage.PollOnceAsync();
+        }
+
+        // Opening the screen, starting the Agent and reading its state send no press and ask for no frame.
+        Check.True(rig.Client.Log.All(entry => entry == "state"), "only state reads: " + string.Join(",", rig.Client.Log));
+        Check.Equal(0, rig.Client.Presses.Count);
+        Check.True(rig.Stage.Panes.All(pane => pane.State == WpdLivePaneState.Stopped), "no pane is live or opening");
+    }
+
+    private static async Task PanesFollowTheAgentsListOfCamerasAsync()
+    {
+        foreach (var aliases in new string[][] { ["CAM-A"], ["CAM-A", "CAM-B"], ["CAM-A", "CAM-B", "CAM-C"] })
+        {
+            var rig = Rig.Create(aliases);
+            await rig.Stage.InitializeAsync();
+            Check.True(
+                rig.Stage.Panes.Select(pane => pane.Alias).SequenceEqual(aliases),
+                "one pane for each camera the Agent listed, in its order");
+            Check.True(
+                aliases.All(alias => rig.Stage.HeadingText.Contains(alias, StringComparison.Ordinal)),
+                "the heading names each camera");
+        }
+    }
+
+    private static async Task TheOneButtonStartsStopsAndResumesAsync()
+    {
+        var rig = Rig.Create("CAM-A", "CAM-B");
+        await rig.Stage.InitializeAsync();
+
+        await PressAsync(rig.Stage);
+        Check.True(rig.Client.Presses.SequenceEqual([WpdPress.StartLive]), "one press, StartLive, from the button");
+        Check.Equal(WpdLiveStagePhase.StartingLive, rig.Stage.Phase);
+        Check.True(rig.Stage.Panes.All(pane => pane.State == WpdLivePaneState.Starting), "the panes say they are opening");
+        Check.True(rig.Stage.StatusText.Contains(WpdLiveStageText.StartAccepted, StringComparison.Ordinal), "the press result is shown");
+        Check.Equal("ライブ停止", rig.Stage.PrimaryActionText);
+
+        // The Agent reports live with a frame: the panes show it only after the frame arrived and was decoded.
+        rig.Client.GoLive();
+        await rig.Stage.PollOnceAsync();
+        Check.Equal(WpdLiveStagePhase.Live, rig.Stage.Phase);
+        Check.True(rig.Stage.Panes.All(pane => pane.IsLive && pane.Image is not null), "both cameras are live with a picture");
+        Check.True(rig.Stage.Panes.All(pane => pane.BadgeText == "Live" && pane.StateKey == "live"), "text and frame style say live");
+        Check.Equal(2, rig.DecodeCalls);
+        Check.True(rig.Client.Log.Count(entry => entry.StartsWith("frame:", StringComparison.Ordinal)) == 2, "one frame for each camera");
+
+        // The same frame number is not decoded again; a new one is.
+        await rig.Stage.PollOnceAsync();
+        Check.Equal(2, rig.DecodeCalls);
+        rig.Client.NextFrame();
+        await rig.Stage.PollOnceAsync();
+        Check.Equal(4, rig.DecodeCalls);
+        Check.True(rig.Client.Presses.Count == 1, "polling never presses");
+
+        await PressAsync(rig.Stage);
+        Check.True(rig.Client.Presses.SequenceEqual([WpdPress.StartLive, WpdPress.StopLive]), "the second press is the stop");
+        Check.Equal(WpdLiveStagePhase.Stopped, rig.Stage.Phase);
+        Check.True(rig.Stage.Panes.All(pane => !pane.IsLive && pane.Image is null && pane.State == WpdLivePaneState.Stopped),
+            "a stopped pane keeps no picture");
+        Check.Equal("ライブ再開", rig.Stage.PrimaryActionText);
+        Check.True(rig.Stage.StatusText.Contains(WpdLiveStageText.StatusStoppedAfterLive, StringComparison.Ordinal), "the stage says how to resume");
+
+        await PressAsync(rig.Stage);
+        Check.True(
+            rig.Client.Presses.SequenceEqual([WpdPress.StartLive, WpdPress.StopLive, WpdPress.StartLive]),
+            "a resume is a StartLive after the stop, pressed by a person");
+        Check.Equal(WpdLiveStagePhase.StartingLive, rig.Stage.Phase);
+    }
+
+    private static async Task TheButtonNeedsTheShellAndTheAgentAsync()
+    {
+        var rig = Rig.Create("CAM-A", "CAM-B");
+        await rig.Stage.InitializeAsync();
+
+        // The shell says no (for example, the exclusive use was not agreed to): the reason is shown, nothing is sent.
+        rig.Stage.ApplyAvailability(OperatorActionDecision.Block("シェルの理由"));
+        Check.False(rig.Stage.CanUsePrimaryAction, "the shell's decision blocks the start");
+        Check.Equal("シェルの理由", rig.Stage.PrimaryActionDisabledReason);
+        Check.True(rig.Stage.IsPrimaryActionReasonVisible, "the reason is on the screen");
+        await PressAsync(rig.Stage);
+        Check.Equal(0, rig.Client.Presses.Count);
+        rig.Stage.ApplyAvailability(OperatorActionDecision.Permit());
+        Check.True(rig.Stage.CanUsePrimaryAction, "both allow");
+
+        // The Agent says no: its own sentence is the reason.
+        rig.Client.StartDisallowedReason = "Agent の理由";
+        await rig.Stage.PollOnceAsync();
+        Check.False(rig.Stage.CanUsePrimaryAction, "the Agent's decision blocks the start");
+        Check.Equal("Agent の理由", rig.Stage.PrimaryActionDisabledReason);
+        await PressAsync(rig.Stage);
+        Check.Equal(0, rig.Client.Presses.Count);
+
+        // A stop needs only the Agent: the shell's decision never keeps a live view from being stopped.
+        rig.Client.StartDisallowedReason = string.Empty;
+        await rig.Stage.PollOnceAsync();
+        await PressAsync(rig.Stage);
+        rig.Client.GoLive();
+        await rig.Stage.PollOnceAsync();
+        rig.Stage.ApplyAvailability(OperatorActionDecision.Block("シェルの理由"));
+        Check.Equal("ライブ停止", rig.Stage.PrimaryActionText);
+        Check.True(rig.Stage.CanUsePrimaryAction, "the stop is offered whatever the shell says");
+    }
+
+    private static async Task AnAgentThatEndedIsReplacedOnlyWhenAPersonAsksAndStartsClosedAsync()
+    {
+        var rig = Rig.Create("CAM-A", "CAM-B");
+        await rig.Stage.InitializeAsync();
+        await PressAsync(rig.Stage);
+        rig.Client.GoLive();
+        await rig.Stage.PollOnceAsync();
+        var oldPanes = rig.Stage.Panes.ToArray();
+        var oldClient = rig.Client;
+
+        // The Agent ends. The screen shows nothing live and says so. Nothing starts again by itself.
+        rig.Host.Phase = WpdAgentLifecyclePhase.Exited;
+        rig.Host.ExitCode = 6;
+        rig.Host.Message = "カメラ用のプログラムが終了しました。ライブは止まっています。もう一度始めるには、操作が必要です。";
+        await rig.Stage.PollOnceAsync();
+        await rig.Stage.PollOnceAsync();
+        Check.Equal(WpdLiveStagePhase.AgentExited, rig.Stage.Phase);
+        Check.True(rig.Stage.Panes.All(pane => !pane.IsLive && pane.Image is null && pane.State == WpdLivePaneState.NoAgent),
+            "no pane is live after the Agent ended");
+        Check.Equal(rig.Host.Message, rig.Stage.AlertText);
+        Check.Equal("block", rig.Stage.AlertKind);
+        Check.Equal(1, rig.Host.EnsureCalls);
+        Check.Equal("カメラ用のプログラムを起動する", rig.Stage.PrimaryActionText);
+        Check.True(rig.Stage.CanUsePrimaryAction, "a person may start the Agent again");
+
+        // A person asks: a new Agent, a new client and new panes. Nothing is pressed on it.
+        await PressAsync(rig.Stage);
+        Check.Equal(2, rig.Host.EnsureCalls);
+        Check.False(ReferenceEquals(oldClient, rig.Client), "the client is new");
+        Check.True(rig.Stage.Panes.All(pane => !oldPanes.Contains(pane)), "the panes are new");
+        Check.Equal(WpdLiveStagePhase.Stopped, rig.Stage.Phase);
+        Check.Equal(0, rig.Client.Presses.Count);
+        Check.True(rig.Client.Log.All(entry => entry == "state"), "the new Agent was only asked for its state");
+        Check.Equal("ライブ再開", rig.Stage.PrimaryActionText);
+        Check.True(rig.Stage.CanUsePrimaryAction, "a person may resume the live view");
+    }
+
+    private static async Task AFailedStartIsShownAndNotRetriedAsync()
+    {
+        var rig = Rig.Create("CAM-A", "CAM-B");
+        rig.Host.Phase = WpdAgentLifecyclePhase.NotStarted;
+        const string message = "カメラ用のプログラムを起動できませんでした。";
+        rig.Host.ScriptedStarts.Enqueue(WpdAgentStartResult.Failed(WpdAgentStartFailure.LaunchFailed, message));
+        await rig.Stage.InitializeAsync();
+        Check.Equal(WpdLiveStagePhase.AgentUnavailable, rig.Stage.Phase);
+        Check.Equal(message, rig.Stage.AlertText);
+        Check.Equal(0, rig.Stage.Panes.Count);
+
+        for (var poll = 0; poll < 3; poll++)
+        {
+            await rig.Stage.PollOnceAsync();
+        }
+
+        Check.Equal(1, rig.Host.EnsureCalls);
+        Check.Equal("カメラ用のプログラムを起動する", rig.Stage.PrimaryActionText);
+
+        // A person asks for another try: that is one more start, and still nothing live.
+        await PressAsync(rig.Stage);
+        Check.Equal(2, rig.Host.EnsureCalls);
+        Check.Equal(WpdLiveStagePhase.Stopped, rig.Stage.Phase);
+        Check.Equal(0, rig.Client.Presses.Count);
+
+        // An Agent that lists no camera cannot be used.
+        var empty = Rig.Create();
+        await empty.Stage.InitializeAsync();
+        Check.Equal(WpdLiveStagePhase.AgentUnavailable, empty.Stage.Phase);
+        Check.Equal(WpdLiveStageText.AlertNoCameras, empty.Stage.AlertText);
+    }
+
+    private static async Task AnAnswerThatBreaksTheAgreementStopsAndClosesAsync()
+    {
+        // A state answer that breaks the agreement.
+        var rig = Rig.Create("CAM-A", "CAM-B");
+        await rig.Stage.InitializeAsync();
+        await PressAsync(rig.Stage);
+        rig.Client.GoLive();
+        await rig.Stage.PollOnceAsync();
+        Check.True(rig.Stage.Panes.All(pane => pane.IsLive), "live before the break");
+
+        rig.Client.StateFault = () => new HardwareProtocolViolationException("InvalidPayload", "broken");
+        await rig.Stage.PollOnceAsync();
+        Check.Equal(WpdLiveStagePhase.Distrusted, rig.Stage.Phase);
+        Check.True(rig.Stage.Panes.All(pane => !pane.IsLive && pane.Image is null && pane.State == WpdLivePaneState.Closed),
+            "the display is closed");
+        Check.Equal(WpdLiveStageText.AlertDistrustedAgreement, rig.Stage.AlertText);
+        Check.True(rig.Client.Presses.SequenceEqual([WpdPress.StartLive, WpdPress.StopLive]), "exactly one stop was sent");
+        Check.False(rig.Stage.CanUsePrimaryAction, "nothing is offered");
+        Check.Equal(WpdLiveStageText.ReasonDistrusted, rig.Stage.PrimaryActionDisabledReason);
+
+        var logLength = rig.Client.Log.Count;
+        rig.Client.StateFault = null;
+        await rig.Stage.PollOnceAsync();
+        await PressAsync(rig.Stage);
+        Check.Equal(logLength, rig.Client.Log.Count);
+
+        // A press answer that breaks the agreement: the live view that may have started is stopped, not trusted.
+        var pressRig = Rig.Create("CAM-A", "CAM-B");
+        await pressRig.Stage.InitializeAsync();
+        pressRig.Client.PressFault = press =>
+            press == WpdPress.StartLive ? new HardwareProtocolViolationException("InvalidPayload", "broken") : null;
+        await PressAsync(pressRig.Stage);
+        Check.Equal(WpdLiveStagePhase.Distrusted, pressRig.Stage.Phase);
+        Check.True(
+            pressRig.Client.Presses.SequenceEqual([WpdPress.StartLive, WpdPress.StopLive]),
+            "the start, then one stop, and nothing else");
+
+        // The client's own flag counts too: an answer it refused leaves the Agent distrusted.
+        var frameRig = Rig.Create("CAM-A");
+        await frameRig.Stage.InitializeAsync();
+        await PressAsync(frameRig.Stage);
+        frameRig.Client.GoLive();
+        frameRig.Client.FrameFault = _ => new HardwareProtocolViolationException("InvalidPayload", "broken");
+        await frameRig.Stage.PollOnceAsync();
+        Check.Equal(WpdLiveStagePhase.Distrusted, frameRig.Stage.Phase);
+        Check.Equal(1, frameRig.Client.Presses.Count(press => press == WpdPress.StopLive));
+        Check.Equal(0, frameRig.DecodeCalls);
+    }
+
+    private static async Task AFrameThatFailsACheckIsNeverDecodedAndStopsAndClosesAsync()
+    {
+        // The JPEG names a size far above the limit while the Agent declared a small one.
+        var cases = new (string Name, Func<WpdFrameResult> Frame, bool DecodeReturnsNull)[]
+        {
+            ("a JPEG that names a huge size", () => Frame(16, 16, Jpeg(60000, 60000)), false),
+            ("a JPEG whose size differs from the declared size", () => Frame(16, 16, Jpeg(32, 16)), false),
+            ("a declared size above the limit", () => Frame(2000, 2000, Jpeg(2000, 2000)), false),
+            ("bytes with no size in the header", () => Frame(16, 16, [0xFF, 0xD8, 0xFF, 0xD9]), false),
+            ("a frame the decoder cannot read", () => Frame(16, 16, Jpeg(16, 16)), true),
+        };
+        foreach (var (name, frame, decodeReturnsNull) in cases)
+        {
+            var rig = Rig.Create("CAM-A", "CAM-B");
+            rig.DecodeReturnsNull = decodeReturnsNull;
+            await rig.Stage.InitializeAsync();
+            await PressAsync(rig.Stage);
+            rig.Client.GoLive();
+            rig.Client.FrameOverride = _ => frame();
+            await rig.Stage.PollOnceAsync();
+            Check.Equal(WpdLiveStagePhase.Distrusted, rig.Stage.Phase);
+            Check.Equal(WpdLiveStageText.AlertDistrustedFrame, rig.Stage.AlertText);
+            Check.True(rig.Stage.Panes.All(pane => !pane.IsLive && pane.Image is null), $"{name}: nothing is shown");
+            Check.Equal(decodeReturnsNull ? 1 : 0, rig.DecodeCalls);
+            Check.True(rig.Client.Presses.SequenceEqual([WpdPress.StartLive, WpdPress.StopLive]), $"{name}: one stop");
+            // The first bad frame ends the polling: the second camera's frame is not even asked for.
+            Check.Equal(1, rig.Client.Log.Count(entry => entry.StartsWith("frame:", StringComparison.Ordinal)));
+        }
+    }
+
+    private static async Task RepeatedFailuresCloseTheDisplayAndAPersonReadsAgainAsync()
+    {
+        var rig = Rig.Create("CAM-A", "CAM-B");
+        await rig.Stage.InitializeAsync();
+        await PressAsync(rig.Stage);
+        rig.Client.GoLive();
+        await rig.Stage.PollOnceAsync();
+        Check.True(rig.Stage.Panes.All(pane => pane.IsLive), "live before the failures");
+
+        rig.Client.StateFault = () => new IOException("pipe closed");
+        for (var failure = 1; failure < 5; failure++)
+        {
+            await rig.Stage.PollOnceAsync();
+            Check.Equal(WpdLiveStagePhase.Live, rig.Stage.Phase);
+            // An answer that did not come is not read as live: the pictures go until the Agent answers again.
+            Check.True(rig.Stage.Panes.All(pane => !pane.IsLive && pane.Image is null), "no picture while the Agent is silent");
+            Check.True(rig.Stage.StatusText.Contains($"連続 {failure} 回", StringComparison.Ordinal), "the count is shown");
+        }
+
+        await rig.Stage.PollOnceAsync();
+        Check.Equal(WpdLiveStagePhase.LostContact, rig.Stage.Phase);
+        Check.Equal(WpdLiveStageText.AlertLostContact, rig.Stage.AlertText);
+        Check.True(rig.Stage.Panes.All(pane => pane.State == WpdLivePaneState.NoAgent), "the display is closed");
+        Check.Equal("状態を読み直す", rig.Stage.PrimaryActionText);
+        Check.True(rig.Stage.CanUsePrimaryAction, "a person may read again");
+        Check.Equal(1, rig.Client.Presses.Count);
+
+        // Polling does not go on by itself, and nothing is pressed.
+        var logLength = rig.Client.Log.Count;
+        await rig.Stage.PollOnceAsync();
+        Check.Equal(logLength, rig.Client.Log.Count);
+
+        // A person asks to read again. The Agent answers: the state is shown as it is, nothing is started.
+        rig.Client.StateFault = null;
+        await PressAsync(rig.Stage);
+        Check.Equal(WpdLiveStagePhase.Live, rig.Stage.Phase);
+        Check.True(rig.Client.Presses.SequenceEqual([WpdPress.StartLive]), "reading again presses nothing");
+    }
+
+    private static async Task AnUnansweredOrRefusedPressIsNotSentAgainAsync()
+    {
+        var rig = Rig.Create("CAM-A", "CAM-B");
+        await rig.Stage.InitializeAsync();
+        rig.Client.PressFault = _ => new TimeoutException();
+        await PressAsync(rig.Stage);
+        Check.True(rig.Stage.StatusText.Contains(WpdLiveStageText.PressNotAnswered, StringComparison.Ordinal), "the unknown outcome is said");
+        for (var poll = 0; poll < 3; poll++)
+        {
+            await rig.Stage.PollOnceAsync();
+        }
+
+        Check.Equal(1, rig.Client.Presses.Count);
+        // The press may have started the live view: the button says resume, and the stage reads the state to find out.
+        Check.Equal("ライブ再開", rig.Stage.PrimaryActionText);
+
+        var refused = Rig.Create("CAM-A", "CAM-B");
+        await refused.Stage.InitializeAsync();
+        refused.Client.StartLiveRefused = true;
+        await PressAsync(refused.Stage);
+        Check.True(refused.Stage.StatusText.Contains(WpdLiveStageText.PressRefused, StringComparison.Ordinal), "the refusal is said");
+        Check.Equal(1, refused.Client.Presses.Count);
+        Check.Equal(WpdLiveStagePhase.Stopped, refused.Stage.Phase);
+    }
+
+    private static async Task ACameraFailureIsShownBesideTheOneThatIsStillLiveAsync()
+    {
+        var rig = Rig.Create("CAM-A", "CAM-B");
+        await rig.Stage.InitializeAsync();
+        await PressAsync(rig.Stage);
+        rig.Client.GoLive();
+        rig.Client.Cameras["CAM-B"].State = WpdCameraState.Failed;
+        rig.Client.Cameras["CAM-B"].Failure = "カメラを開けませんでした";
+        await rig.Stage.PollOnceAsync();
+        var a = rig.Stage.Panes[0];
+        var b = rig.Stage.Panes[1];
+        Check.True(a.IsLive, "the camera that works is live");
+        Check.Equal(WpdLivePaneState.Failed, b.State);
+        Check.Equal("failed", b.StateKey);
+        Check.Equal("カメラを開けませんでした", b.DetailText);
+        Check.True(rig.Stage.AlertText.Contains("CAM-B: カメラを開けませんでした", StringComparison.Ordinal), "the failure is on the screen");
+        Check.Equal("caution", rig.Stage.AlertKind);
+        Check.Equal("ライブ停止", rig.Stage.PrimaryActionText);
+
+        // Every camera failed and nothing is running: the stage says so and offers to start again.
+        rig.Client.Cameras["CAM-A"].State = WpdCameraState.Failed;
+        rig.Client.Cameras["CAM-A"].Failure = "映像が止まりました";
+        await rig.Stage.PollOnceAsync();
+        Check.Equal(WpdLiveStagePhase.CameraFailed, rig.Stage.Phase);
+        Check.Equal("ライブ再開", rig.Stage.PrimaryActionText);
+    }
+
+    private static async Task ShutdownStopsPollingAndReportsAnUnfinishedEndAsync()
+    {
+        var rig = Rig.Create("CAM-A", "CAM-B");
+        await rig.Stage.InitializeAsync();
+        await PressAsync(rig.Stage);
+        rig.Client.GoLive();
+        await rig.Stage.PollOnceAsync();
+
+        rig.Host.ShutdownResult = new WpdAgentShutdownResult(false, "前の カメラ用のプログラムが止まったことを確認できません。確認できるまで、新しく起動しません。");
+        var first = await rig.Stage.ShutdownAsync();
+        Check.False(first.Completed, "the Agent was not confirmed stopped");
+        Check.Equal(1, rig.Host.ShutdownCalls);
+        Check.Equal(rig.Host.ShutdownResult.Message, rig.Stage.AlertText);
+        Check.True(rig.Stage.Panes.All(pane => !pane.IsLive && pane.Image is null), "nothing shown as live");
+        Check.True(rig.Stage.Phase != WpdLiveStagePhase.Closed, "the stage is not closed: the window stays open");
+        Check.True(rig.Client.Presses.SequenceEqual([WpdPress.StartLive]), "the stage sends no stop of its own; the lifecycle does");
+
+        // Closing again is a new attempt.
+        rig.Host.ShutdownResult = new WpdAgentShutdownResult(true, string.Empty);
+        var second = await rig.Stage.ShutdownAsync();
+        Check.True(second.Completed, "the second attempt finished");
+        Check.Equal(2, rig.Host.ShutdownCalls);
+        Check.Equal(WpdLiveStagePhase.Closed, rig.Stage.Phase);
+        Check.False(rig.Stage.CanUsePrimaryAction, "nothing can be pressed after the Agent is closed");
+        var again = await rig.Stage.ShutdownAsync();
+        Check.True(again.Completed, "a closed stage closes again without asking");
+        Check.Equal(2, rig.Host.ShutdownCalls);
+    }
+
+    private static async Task TextsCarryNoPathOrIdentifierAndTheNamesContainTheLabelsAsync()
+    {
+        var forbidden = new Regex(@"\\|[A-Za-z]:[\\/]|usb#vid_|[0-9A-Fa-f]{32}|同時|同期", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        var texts = new List<string>();
+        var rig = Rig.Create("CAM-A", "CAM-B");
+
+        void Collect(string step)
+        {
+            var stage = rig.Stage;
+            var own = new[]
+            {
+                stage.HeadingText, stage.StatusText, stage.AlertText, stage.PrimaryActionText,
+                stage.PrimaryActionDisabledReason, stage.PrimaryActionAutomationName, stage.PermanentNoteText,
+            };
+            texts.AddRange(own);
+            Check.True(
+                stage.PrimaryActionAutomationName.StartsWith(stage.PrimaryActionText, StringComparison.Ordinal),
+                $"{step}: the accessible name of the button starts with its label");
+            foreach (var pane in stage.Panes)
+            {
+                texts.AddRange([pane.BadgeText, pane.PlaceholderText, pane.DetailText, pane.FooterText, pane.AccessibleName]);
+                Check.True(pane.AccessibleName.StartsWith(pane.Alias, StringComparison.Ordinal), $"{step}: a pane is named by its camera");
+                Check.True(pane.BadgeText.Length > 0, $"{step}: a pane always says its state in words");
+            }
+        }
+
+        Collect("before the start");
+        await rig.Stage.InitializeAsync();
+        Collect("started");
+        await PressAsync(rig.Stage);
+        Collect("starting");
+        rig.Client.GoLive();
+        await rig.Stage.PollOnceAsync();
+        Collect("live");
+        rig.Client.Cameras["CAM-B"].State = WpdCameraState.Failed;
+        rig.Client.Cameras["CAM-B"].Failure = "映像が止まりました";
+        await rig.Stage.PollOnceAsync();
+        Collect("one failed");
+        await PressAsync(rig.Stage);
+        Collect("stopped");
+        rig.Host.Phase = WpdAgentLifecyclePhase.Exited;
+        rig.Host.Message = "カメラ用のプログラムが終了しました。ライブは止まっています。もう一度始めるには、操作が必要です。";
+        await rig.Stage.PollOnceAsync();
+        Collect("ended");
+        await PressAsync(rig.Stage);
+        Collect("replaced");
+        rig.Client.StateFault = () => new HardwareProtocolViolationException("InvalidPayload", "broken");
+        await rig.Stage.PollOnceAsync();
+        Collect("distrusted");
+
+        foreach (var constant in typeof(WpdLiveStageText).GetFields()
+                     .Where(field => field.IsLiteral && field.FieldType == typeof(string))
+                     .Select(field => (string)field.GetRawConstantValue()!))
+        {
+            texts.Add(constant);
+        }
+
+        foreach (var text in texts.Where(text => text.Length > 0))
+        {
+            Check.False(forbidden.IsMatch(text), $"a text carries a path, an identifier or a banned word: {text}");
+        }
+
+        // Every state the stage can be in names itself in words, so a colour or a line is never the only sign.
+        Check.True(texts.Count > 50, "the walk reached many texts");
+    }
+
+    private static async Task TheLoopPollsAndStopsWithoutAnyPressAsync()
+    {
+        var rig = Rig.Create(new[] { "CAM-A", "CAM-B" }, runLoop: true);
+        await rig.Stage.InitializeAsync();
+        await PressAsync(rig.Stage);
+        rig.Client.GoLive();
+        // The loop reads on its own until the test has seen what it needs.
+        await TestWaits.PollUntilAsync(
+            () => rig.Stage.Panes.All(pane => pane.IsLive),
+            "the loop shows both cameras as live");
+        Check.True(rig.Client.Presses.SequenceEqual([WpdPress.StartLive]), "the loop pressed nothing");
+
+        var result = await rig.Stage.ShutdownAsync();
+        Check.True(result.Completed, "the stage closes");
+        var logLength = rig.Client.Log.Count;
+        await Task.Delay(50);
+        Check.Equal(logLength, rig.Client.Log.Count);
+    }
+
+    private static void JpegHeaderIsReadBeforeAnyDecoder()
+    {
+        Check.True(WpdLiveFrameCheck.TryReadJpegSize(Jpeg(640, 480), out var width, out var height), "a plain header is read");
+        Check.Equal(640, width);
+        Check.Equal(480, height);
+        Check.True(WpdLiveFrameCheck.TryReadJpegSize(Jpeg(60000, 60000), out width, out height), "a large size is read, not allocated");
+        Check.Equal(60000, width);
+        Check.Equal(60000, height);
+        Check.True(WpdLiveFrameCheck.TryReadJpegSize(Jpeg(8, 8, fillBytes: 3), out width, out height), "fill bytes before a marker are skipped");
+        Check.Equal(8, width);
+
+        Check.False(WpdLiveFrameCheck.TryReadJpegSize([], out _, out _), "empty");
+        Check.False(WpdLiveFrameCheck.TryReadJpegSize([0xFF, 0xD8], out _, out _), "only the start marker");
+        Check.False(WpdLiveFrameCheck.TryReadJpegSize([0xFF, 0xD8, 0xFF, 0xD9], out _, out _), "the end before any size");
+        Check.False(WpdLiveFrameCheck.TryReadJpegSize([0xFF, 0xD8, 0xFF, 0xDA, 0x00, 0x02, 0xFF, 0xD9], out _, out _), "the scan before any size");
+        Check.False(WpdLiveFrameCheck.TryReadJpegSize([0x00, 0xD8, 0xFF, 0xC0, 0, 11, 8, 0, 8, 0, 8, 1, 1, 0x11, 0], out _, out _), "no start marker");
+        Check.False(WpdLiveFrameCheck.TryReadJpegSize([0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x00, 0x08], out _, out _), "cut inside the size");
+        Check.False(WpdLiveFrameCheck.TryReadJpegSize([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x01, 0xFF, 0xD9], out _, out _), "a segment shorter than its own length field");
+        Check.False(WpdLiveFrameCheck.TryReadJpegSize(Jpeg(0, 8), out _, out _), "zero width");
+        Check.False(WpdLiveFrameCheck.TryReadJpegSize([0xFF, 0xD8, 0xFF, 0xE0, 0x7F, 0xFF, 0x00], out _, out _), "a segment longer than the data");
+
+        Check.True(WpdLiveFrameCheck.IsConsistent(Frame(640, 480, Jpeg(640, 480))), "the declared size is the named size");
+        Check.False(WpdLiveFrameCheck.IsConsistent(Frame(640, 480, Jpeg(480, 640))), "swapped sides");
+        Check.False(WpdLiveFrameCheck.IsConsistent(Frame(1025, 480, Jpeg(1025, 480))), "above the limit by one");
+        Check.True(WpdLiveFrameCheck.IsConsistent(Frame(1024, 1024, Jpeg(1024, 1024))), "at the limit");
+        Check.False(WpdLiveFrameCheck.IsConsistent(Frame(0, 480, Jpeg(0, 480))), "a zero side");
+    }
+
+    private static async Task TheShellGivesTheStageItsAvailabilityAndHidesTheOtherStagesAsync()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "A0CameraStitcher-M3-OperatorShellTests", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            // The ordinary shell has no WPD stage and nothing of it reaches the screen.
+            var ordinary = new OperatorShellViewModel(new SimulationFoundationService(Path.Combine(root, "ordinary")));
+            Check.True(ordinary.WpdLiveStage is null, "no WPD stage without the route");
+            Check.False(ordinary.IsWpdLiveStageVisible, "the WPD stage is not shown");
+            Check.True(ordinary.IsStandardStageVisible, "the ordinary stage is shown as before");
+            await ordinary.InitializeWpdLiveStageAsync(CancellationToken.None);
+
+            // The WPD shell starts the Agent when asked, and starts the live view only after the person agreed.
+            var rig = Rig.Create("CAM-A", "CAM-B");
+            var shell = new OperatorShellViewModel(
+                new SimulationFoundationService(Path.Combine(root, "wpd")),
+                null,
+                wpdLiveStage: rig.Stage);
+            await shell.InitializeAsync(CancellationToken.None);
+            Check.Equal(0, rig.Host.EnsureCalls);
+            await shell.InitializeWpdLiveStageAsync(CancellationToken.None);
+            Check.Equal(1, rig.Host.EnsureCalls);
+            Check.True(shell.IsWpdLiveStageVisible, "the WPD stage is shown");
+            Check.False(shell.IsStandardStageVisible, "the ordinary stage is hidden");
+            Check.False(shell.IsDualLiveStageVisible, "the other live stage is hidden");
+
+            Check.False(rig.Stage.CanUsePrimaryAction, "no start before the person agreed to exclusive use");
+            Check.True(rig.Stage.PrimaryActionDisabledReason.Contains("排他同意", StringComparison.Ordinal), "the shell's reason is shown");
+            shell.IsPhysicalShutterAckAccepted = true;
+            shell.IsExclusiveUseAckAccepted = true;
+            shell.AcceptSafetyCommand.Execute(null);
+            Check.True(rig.Stage.CanUsePrimaryAction, "the start is offered after the agreement");
+            Check.Equal(0, rig.Client.Presses.Count);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private static void SourcesSendNoPressExceptThroughTheOneButtonAndOneStop()
+    {
+        var text = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "sources", "WpdLiveStageViewModel.cs"));
+        var pressCalls = Regex.Matches(text, @"\.PressAsync\(").Count;
+        // The one press method is reached only from the button (a start or a stop); the only other press is the
+        // one stop for an Agent that is not trusted.
+        Check.Equal(2, Regex.Matches(text, @"await PressAsync\(WpdPrimaryActionKind\.").Count);
+        Check.Equal(2, pressCalls);
+        Check.True(
+            Regex.Matches(text, @"_client\.PressAsync\(WpdPress\.StopLive").Count == 1,
+            "the one stage-sent press is a stop");
+        Check.False(text.Contains("GetEnvironmentVariable", StringComparison.Ordinal), "no environment");
+        Check.False(text.Contains("Process.Start", StringComparison.Ordinal), "no process");
+        Check.False(text.Contains("File.Write", StringComparison.Ordinal), "no file is written");
+        Check.False(text.Contains("DllImport", StringComparison.Ordinal) || text.Contains("LibraryImport", StringComparison.Ordinal) || text.Contains("ComImport", StringComparison.Ordinal), "no native call");
+        var pane = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "sources", "WpdLivePaneViewModel.cs"));
+        Check.False(pane.Contains("File.", StringComparison.Ordinal) || pane.Contains("Save(", StringComparison.Ordinal), "a picture is held in memory only");
+    }
+
+    // ---- window ---------------------------------------------------------------------------------
+
+    /// <summary>Builds the real window on a fake Agent life and checks that the markup binds to the stage.</summary>
+    internal static async Task RunWindowAsync()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "A0-WpdLiveStage-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        var rig = Rig.Create(["CAM-A", "CAM-B"], runLoop: false, realDecoder: true);
+        rig.Client.RealJpeg = true;
+        MainWindow? window = null;
+        try
+        {
+            window = new MainWindow(root, rig.Host, rig.Options)
+            {
+                Left = -10000,
+                Top = -10000,
+                ShowActivated = false,
+                ShowInTaskbar = false,
+            };
+            window.Show();
+            var shell = (OperatorShellViewModel)window.DataContext;
+            await WaitForAsync(() => rig.Host.EnsureCalls == 1 && shell.WpdLiveStage!.Panes.Count == 2, "the Agent is started and the panes are built");
+            window.UpdateLayout();
+
+            var panes = (ItemsControl)window.FindName("WpdLiveStage_Panes");
+            var button = (Button)window.FindName("WpdLiveStage_PrimaryButton");
+            Check.Equal(2, panes.Items.Count);
+            Check.True(panes.ItemContainerGenerator.ContainerFromIndex(1) is not null, "both panes were made");
+            Check.Equal("ライブ開始", (string)button.Content);
+            Check.Equal(shell.WpdLiveStage!.CanUsePrimaryAction, button.IsEnabled);
+            Check.Equal(0, rig.Client.Presses.Count);
+            Check.True(((UIElement)window.FindName("WpdLiveStage_Root")).IsVisible, "the WPD stage is on screen");
+
+            // Live frames go through the real decoder.
+            rig.Client.GoLive();
+            await shell.WpdLiveStage!.PollOnceAsync();
+            window.UpdateLayout();
+            Check.True(shell.WpdLiveStage.Panes.All(pane => pane.IsLive && pane.Image is not null), "real JPEG frames were decoded");
+            Check.Equal("ライブ停止", (string)button.Content);
+            Check.Equal(0, rig.Client.Presses.Count);
+        }
+        finally
+        {
+            if (window is not null)
+            {
+                window.Close();
+                await Task.Yield();
+            }
+
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Renders the real window with a fake client that is already live (nothing is pressed) to a PNG.
+    /// The pictures are made here, with real JPEG encoding, and say that they are test pictures.
+    /// </summary>
+    internal static async Task RenderShotAsync(string outputPath)
+    {
+        var root = Path.Combine(Path.GetTempPath(), "A0-WpdLiveShot-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        var rig = Rig.Create(["CAM-A", "CAM-B"], runLoop: false, realDecoder: true);
+        rig.Client.RealJpeg = true;
+        rig.Client.GoLive();
+        MainWindow? window = null;
+        try
+        {
+            window = new MainWindow(root, rig.Host, rig.Options)
+            {
+                Left = -10000,
+                Top = -10000,
+                ShowActivated = false,
+                ShowInTaskbar = false,
+            };
+            window.Show();
+            var shell = (OperatorShellViewModel)window.DataContext;
+            await WaitForAsync(() => shell.WpdLiveStage!.Panes.Count == 2, "the panes are built");
+            shell.IsPhysicalShutterAckAccepted = true;
+            shell.IsExclusiveUseAckAccepted = true;
+            shell.AcceptSafetyCommand.Execute(null);
+            await shell.WpdLiveStage!.PollOnceAsync();
+            await WaitForAsync(() => shell.WpdLiveStage.Panes.All(pane => pane.IsLive), "both panes are live");
+            await Task.Delay(1500);
+            window.UpdateLayout();
+            var canvas = (Grid)window.FindName("RootCanvas");
+            var width = (int)canvas.ActualWidth;
+            var height = (int)canvas.ActualHeight;
+            var bitmap = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
+            bitmap.Render(canvas);
+            var encoder = new PngBitmapEncoder();
+            encoder.Frames.Add(BitmapFrame.Create(bitmap));
+            using var stream = File.Create(outputPath);
+            encoder.Save(stream);
+            Console.WriteLine($"saved {width}x{height}");
+        }
+        finally
+        {
+            if (window is not null)
+            {
+                window.Close();
+                await Task.Yield();
+            }
+
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private static async Task WaitForAsync(Func<bool> condition, string description)
+    {
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(20);
+        while (!condition())
+        {
+            if (DateTime.UtcNow > deadline)
+            {
+                throw new TimeoutException($"Timed out waiting for: {description}");
+            }
+
+            // Lets the dispatcher run the window's own start-up work.
+            await Task.Delay(25);
+        }
+    }
+
+    // ---- helpers --------------------------------------------------------------------------------
+
+    private static Task PressAsync(WpdLiveStageViewModel stage) => ((AsyncRelayCommand)stage.PrimaryActionCommand).ExecuteAsync(null);
+
+    private static WpdFrameResult Frame(int width, int height, byte[] jpeg, string alias = "CAM-A", int number = 1) =>
+        new() { CameraAlias = alias, FrameNumber = number, Width = width, Height = height, Jpeg = jpeg };
+
+    /// <summary>A header that names a size: start, one application segment, one start-of-frame segment, end.</summary>
+    private static byte[] Jpeg(int width, int height, int fillBytes = 0)
+    {
+        var bytes = new List<byte> { 0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x04, 0x4A, 0x46 };
+        bytes.AddRange(Enumerable.Repeat((byte)0xFF, fillBytes));
+        bytes.AddRange([
+            0xFF, 0xC0, 0x00, 0x0B, 0x08,
+            (byte)(height >> 8), (byte)height, (byte)(width >> 8), (byte)width,
+            0x01, 0x01, 0x11, 0x00,
+            0xFF, 0xD9,
+        ]);
+        return bytes.ToArray();
+    }
+
+    /// <summary>A real JPEG of a plain picture, encoded here. It carries a label that says it is a test picture.</summary>
+    private static byte[] RealJpeg(string alias, int number, int width = 640, int height = 427)
+    {
+        var visual = new DrawingVisual();
+        using (var context = visual.RenderOpen())
+        {
+            var hue = alias == "CAM-A" ? Color.FromRgb(30, 70, 120) : Color.FromRgb(30, 105, 80);
+            context.DrawRectangle(
+                new LinearGradientBrush(hue, Color.FromRgb(15, 20, 28), 35),
+                null,
+                new Rect(0, 0, width, height));
+            var grid = new Pen(new SolidColorBrush(Color.FromArgb(70, 255, 255, 255)), 1);
+            for (var x = 0; x <= width; x += 64)
+            {
+                context.DrawLine(grid, new Point(x, 0), new Point(x, height));
+            }
+
+            for (var y = 0; y <= height; y += 64)
+            {
+                context.DrawLine(grid, new Point(0, y), new Point(width, y));
+            }
+
+            var label = new FormattedText(
+                $"{alias}  test picture  frame {number}",
+                System.Globalization.CultureInfo.InvariantCulture,
+                FlowDirection.LeftToRight,
+                new Typeface("Segoe UI"),
+                26,
+                Brushes.White,
+                1.0);
+            context.DrawText(label, new Point(20, height - 56));
+        }
+
+        var target = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
+        target.Render(visual);
+        var encoder = new JpegBitmapEncoder { QualityLevel = 85 };
+        encoder.Frames.Add(BitmapFrame.Create(target));
+        using var stream = new MemoryStream();
+        encoder.Save(stream);
+        return stream.ToArray();
+    }
+
+    private sealed class CameraScript
+    {
+        public WpdCameraState State { get; set; } = WpdCameraState.Stopped;
+
+        public int FrameCount { get; set; }
+
+        public int AgeMs { get; set; } = 40;
+
+        public string Failure { get; set; } = string.Empty;
+
+        /// <summary>The newest frame number. 0 when there is none.</summary>
+        public int FrameNumber { get; set; }
+    }
+
+    private sealed class FakeClient : IWpdCameraAgentClient
+    {
+        private readonly List<string> _aliases;
+
+        public FakeClient(IReadOnlyList<string> aliases)
+        {
+            _aliases = [.. aliases];
+            foreach (var alias in aliases)
+            {
+                Cameras[alias] = new CameraScript();
+            }
+        }
+
+        public Dictionary<string, CameraScript> Cameras { get; } = new(StringComparer.Ordinal);
+
+        public List<string> Log { get; } = [];
+
+        public List<WpdPress> Presses { get; } = [];
+
+        public bool IsDistrusted { get; set; }
+
+        public IReadOnlyList<string> RegisteredAliases => _aliases;
+
+        public Func<Exception?>? StateFault { get; set; }
+
+        public Func<WpdPress, Exception?>? PressFault { get; set; }
+
+        public Func<string, Exception?>? FrameFault { get; set; }
+
+        public Func<string, WpdFrameResult>? FrameOverride { get; set; }
+
+        public bool StartLiveRefused { get; set; }
+
+        public string StartDisallowedReason { get; set; } = string.Empty;
+
+        public bool RealJpeg { get; set; }
+
+        public void GoLive()
+        {
+            foreach (var camera in Cameras.Values)
+            {
+                camera.State = WpdCameraState.Live;
+                camera.FrameCount = 1;
+                camera.FrameNumber = 1;
+            }
+        }
+
+        public void NextFrame()
+        {
+            foreach (var camera in Cameras.Values)
+            {
+                camera.FrameCount++;
+                camera.FrameNumber++;
+            }
+        }
+
+        public Task<WpdCameraAgentReply<WpdHelloResult>> HelloAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult(WpdCameraAgentReply<WpdHelloResult>.Accepted(new WpdHelloResult
+            {
+                Stage = 1,
+                Cameras = _aliases,
+                Presses = WpdCameraAgentProtocol.PressNames.Required,
+            }));
+
+        public Task<WpdCameraAgentReply<WpdStateResult>> GetStateAsync(CancellationToken cancellationToken = default)
+        {
+            Log.Add("state");
+            if (StateFault?.Invoke() is { } fault)
+            {
+                if (fault is HardwareProtocolViolationException)
+                {
+                    IsDistrusted = true;
+                }
+
+                throw fault;
+            }
+
+            var running = Cameras.Values.Any(camera =>
+                camera.State is WpdCameraState.Starting or WpdCameraState.Live or WpdCameraState.Stopping);
+            var startReason = running ? "ライブは動いています" : StartDisallowedReason;
+            return Task.FromResult(WpdCameraAgentReply<WpdStateResult>.Accepted(new WpdStateResult
+            {
+                Cameras = _aliases.Select(alias =>
+                {
+                    var camera = Cameras[alias];
+                    return new WpdCameraStatus
+                    {
+                        Alias = alias,
+                        State = camera.State,
+                        FrameCount = camera.FrameCount,
+                        FrameAgeMs = camera.FrameCount == 0 ? null : camera.AgeMs,
+                        FailureText = camera.State == WpdCameraState.Failed ? camera.Failure : string.Empty,
+                    };
+                }).ToArray(),
+                Presses =
+                [
+                    new WpdPressStatus { Press = WpdPress.StartLive, Allowed = startReason.Length == 0, Reason = startReason },
+                    new WpdPressStatus
+                    {
+                        Press = WpdPress.StopLive,
+                        Allowed = running,
+                        Reason = running ? string.Empty : "ライブは動いていません",
+                    },
+                ],
+            }));
+        }
+
+        public Task<WpdCameraAgentReply<WpdPressResult>> PressAsync(WpdPress press, CancellationToken cancellationToken = default)
+        {
+            Log.Add($"press:{press}");
+            Presses.Add(press);
+            if (PressFault?.Invoke(press) is { } fault)
+            {
+                if (fault is HardwareProtocolViolationException)
+                {
+                    IsDistrusted = true;
+                }
+
+                throw fault;
+            }
+
+            if (press == WpdPress.StartLive && StartLiveRefused)
+            {
+                return Task.FromResult(WpdCameraAgentReply<WpdPressResult>.Refused(new WpdCameraAgentRefusal
+                {
+                    ResultCode = WpdCameraAgentProtocol.RefusalCodes.PressNotAllowed,
+                    Detail = "Not allowed.",
+                }));
+            }
+
+            foreach (var camera in Cameras.Values)
+            {
+                if (press == WpdPress.StartLive)
+                {
+                    camera.State = WpdCameraState.Starting;
+                }
+                else
+                {
+                    camera.State = WpdCameraState.Stopped;
+                    camera.FrameCount = 0;
+                    camera.FrameNumber = 0;
+                    camera.Failure = string.Empty;
+                }
+            }
+
+            return Task.FromResult(WpdCameraAgentReply<WpdPressResult>.Accepted(
+                new WpdPressResult { Press = press, PressId = new string('1', 32) }));
+        }
+
+        public Task<WpdCameraAgentReply<WpdFrameResult>> GetFrameAsync(string cameraAlias, CancellationToken cancellationToken = default)
+        {
+            Log.Add($"frame:{cameraAlias}");
+            if (FrameFault?.Invoke(cameraAlias) is { } fault)
+            {
+                if (fault is HardwareProtocolViolationException)
+                {
+                    IsDistrusted = true;
+                }
+
+                throw fault;
+            }
+
+            if (FrameOverride is { } over)
+            {
+                return Task.FromResult(WpdCameraAgentReply<WpdFrameResult>.Accepted(over(cameraAlias)));
+            }
+
+            var camera = Cameras[cameraAlias];
+            if (camera.FrameNumber == 0)
+            {
+                return Task.FromResult(WpdCameraAgentReply<WpdFrameResult>.Refused(new WpdCameraAgentRefusal
+                {
+                    ResultCode = WpdCameraAgentProtocol.RefusalCodes.FrameUnavailable,
+                    Detail = "No frame yet.",
+                }));
+            }
+
+            var jpeg = RealJpeg ? WpdLiveStageContracts.RealJpeg(cameraAlias, camera.FrameNumber) : Jpeg(16, 16);
+            return Task.FromResult(WpdCameraAgentReply<WpdFrameResult>.Accepted(
+                RealJpeg
+                    ? Frame(640, 427, jpeg, cameraAlias, camera.FrameNumber)
+                    : Frame(16, 16, jpeg, cameraAlias, camera.FrameNumber)));
+        }
+    }
+
+    private sealed class FakeHost : IWpdAgentHost
+    {
+        private readonly Func<FakeClient> _newClient;
+
+        public FakeHost(Func<FakeClient> newClient)
+        {
+            _newClient = newClient;
+            Client = newClient();
+        }
+
+        public FakeClient Client { get; private set; }
+
+        public WpdAgentLifecyclePhase Phase { get; set; } = WpdAgentLifecyclePhase.Running;
+
+        public long Generation { get; private set; } = 1;
+
+        public string Message { get; set; } = string.Empty;
+
+        public int? ExitCode { get; set; }
+
+        public int EnsureCalls { get; private set; }
+
+        public int ShutdownCalls { get; private set; }
+
+        public Queue<WpdAgentStartResult> ScriptedStarts { get; } = new();
+
+        public WpdAgentShutdownResult ShutdownResult { get; set; } = new(true, string.Empty);
+
+        public WpdAgentLifecycleSnapshot Snapshot => new(
+            Phase, Generation, Client.Presses.Count > 0, Client.IsDistrusted, ExitCode, Message);
+
+        public Task<WpdAgentStartResult> EnsureStartedAsync(CancellationToken cancellationToken = default)
+        {
+            EnsureCalls++;
+            if (ScriptedStarts.Count > 0)
+            {
+                return Task.FromResult(ScriptedStarts.Dequeue());
+            }
+
+            if (Phase is WpdAgentLifecyclePhase.Exited or WpdAgentLifecyclePhase.StartFailed or WpdAgentLifecyclePhase.NotStarted)
+            {
+                Client = _newClient();
+                Generation++;
+                Phase = WpdAgentLifecyclePhase.Running;
+                ExitCode = null;
+                Message = string.Empty;
+            }
+
+            return Task.FromResult(WpdAgentStartResult.Started(Client));
+        }
+
+        public Task<WpdAgentShutdownResult> ShutdownAsync(CancellationToken cancellationToken = default)
+        {
+            ShutdownCalls++;
+            return Task.FromResult(ShutdownResult);
+        }
+    }
+
+    private sealed class Rig
+    {
+        private int _clockSeconds;
+
+        public required FakeHost Host { get; init; }
+
+        public required WpdLiveStageViewModel Stage { get; init; }
+
+        public required WpdLiveStageOptions Options { get; init; }
+
+        public FakeClient Client => Host.Client;
+
+        public int DecodeCalls { get; private set; }
+
+        public bool DecodeReturnsNull { get; set; }
+
+        public static Rig Create(params string[] aliases) => Create(aliases, runLoop: false);
+
+        public static Rig Create(string[] aliases, bool runLoop, bool realDecoder = false)
+        {
+            Rig? rig = null;
+            var options = new WpdLiveStageOptions
+            {
+                RunPollLoop = runLoop,
+                Delay = (_, token) => Task.Delay(1, token),
+                UtcNow = () => DateTimeOffset.UnixEpoch.AddSeconds(rig!._clockSeconds++),
+                FrameDecoder = realDecoder
+                    ? null
+                    : _ =>
+                    {
+                        rig!.DecodeCalls++;
+                        return rig.DecodeReturnsNull ? null : FakeImage;
+                    },
+            };
+            var host = new FakeHost(() => new FakeClient(aliases));
+            rig = new Rig
+            {
+                Host = host,
+                Options = options,
+                Stage = new WpdLiveStageViewModel(host, options),
+            };
+            return rig;
+        }
+    }
+}

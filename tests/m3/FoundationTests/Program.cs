@@ -29,6 +29,7 @@ var tests = new (string Name, Func<Task> Run)[]
     ("operator readiness requires safety and classifies correction", OperatorReadinessClassificationAsync),
     ("operator readiness exposes every blocking reason", OperatorReadinessBlockersAsync),
     ("operator action availability locks active workflows", OperatorActionAvailabilityAsync),
+    ("operator integration slots stay blocked and always give a reason", OperatorIntegrationSlotsStayBlockedAsync),
     ("capture plans reject implicit or ambiguous camera topology", CapturePlanValidationAsync),
     ("durable single-camera plans capture only the selected alias", DurableSingleCameraSuccessAsync),
     ("single-camera failure is terminal and never retries", SingleCameraFailureAndNoRetryAsync),
@@ -64,6 +65,12 @@ var tests = new (string Name, Func<Task> Run)[]
     ("bound Live View blocks capture activation until the stop is confirmed (#291)", DualBoundLiveViewBlocksActivationUntilStoppedAsync),
     ("bound Live View refuses the other host's marker and extra fields, and leaves binding operations alone (#291)", DualBoundLiveViewRejectsForeignMarkersAsync),
     ("bound Live View treats an exited Agent generation as a lost binding (#291)", DualBoundLiveViewExitedAgentAsync),
+    ("WPD dual Agent codec reads and writes every accepted sample and the client writes them field for field (#351)", WpdCameraAgentProtocolTests.AcceptedSamplesAsync),
+    ("WPD dual Agent codec reads every refusal sample as a typed refusal and refuses to write what the samples refuse (#351)", WpdCameraAgentProtocolTests.RefusalSamplesAsync),
+    ("WPD dual Agent codec treats unknown, missing, repeated or out-of-range fields, paths and identifiers as violations (#351)", WpdCameraAgentProtocolTests.BrokenAnswersAreViolationsAsync),
+    ("WPD dual Agent client sends one request per call, never retries or resends a press (#351)", WpdCameraAgentProtocolTests.ClientSendsOneRequestPerCallAndNeverRetriesAsync),
+    ("WPD dual Agent client distrusts an Agent that breaks the agreement and still sends a stop (#351)", WpdCameraAgentProtocolTests.ClientDistrustsAnAgentThatBreaksTheAgreementAsync),
+    ("WPD dual Agent client talks over a real named pipe with the server identity check (#351)", WpdCameraAgentProtocolTests.ClientTalksOverARealNamedPipeAsync),
 };
 
 var failures = new List<string>();
@@ -1247,6 +1254,82 @@ static Task OperatorActionAvailabilityAsync()
     Check.True(availability.Export.Allowed, "A reviewed stitch result must be explicitly exportable.");
     Check.True(availability.Restitch.Allowed, "Two retained originals must allow a separate restitch job.");
     Check.True(availability.PrepareNewCapture.Allowed, "A completed outcome must allow read-only preparation.");
+    return Task.CompletedTask;
+}
+
+static Task OperatorIntegrationSlotsStayBlockedAsync()
+{
+    var today = DateOnly.FromDateTime(DateTime.Today);
+    var snapshots = new[]
+    {
+        CreateReadySnapshot(safetyAcknowledged: true),
+        CreateReadySnapshot(safetyAcknowledged: false),
+        CreateReadySnapshot(safetyAcknowledged: true) with { HasActiveTransaction = true },
+    };
+    var checkedStates = 0;
+    foreach (var snapshot in snapshots)
+    {
+        foreach (var state in Enum.GetValues<OperatorUiState>())
+        {
+            foreach (var hasExportable in new[] { false, true })
+            {
+                foreach (var canRestitch in new[] { false, true })
+                {
+                    var availability = OperatorReadinessEvaluator.Evaluate(snapshot, state, today, hasExportable, canRestitch);
+                    foreach (var (name, decision) in new[]
+                    {
+                        ("AutoAdjust", availability.AutoAdjust),
+                        ("PositionStep", availability.PositionStep),
+                        ("Recalibrate", availability.Recalibrate),
+                    })
+                    {
+                        Check.False(decision.Allowed, $"{name} must stay blocked in state {state}: nothing behind it is wired in.");
+                        Check.True(!string.IsNullOrWhiteSpace(decision.DisabledReason), $"{name} must give a reason in state {state}.");
+                    }
+
+                    checkedStates++;
+                }
+            }
+        }
+    }
+
+    Check.True(checkedStates == snapshots.Length * Enum.GetValues<OperatorUiState>().Length * 4, "Every state must be walked.");
+
+    // An action name the record does not know is blocked with a reason, and the three placeholders resolve to their own blocks.
+    var lookup = OperatorReadinessEvaluator.Evaluate(snapshots[0], OperatorUiState.Ready, today, true, true);
+    foreach (var unknown in new[] { "", "Unknown", "autoadjust", "AutoAdjust ", "Delete" })
+    {
+        var decision = lookup.For(unknown);
+        Check.False(decision.Allowed, $"An unknown action name '{unknown}' must be blocked.");
+        Check.True(!string.IsNullOrWhiteSpace(decision.DisabledReason), $"An unknown action name '{unknown}' must give a reason.");
+    }
+
+    Check.Equal(lookup.AutoAdjust, lookup.For("AutoAdjust"));
+    Check.Equal(lookup.PositionStep, lookup.For("PositionStep"));
+    Check.Equal(lookup.Recalibrate, lookup.For("Recalibrate"));
+
+    // The reasons are the only words the placeholders show; none may promise an approval, call a result a pass,
+    // or name a cause that has not been measured.
+    var reasons = new[]
+    {
+        OperatorIntegrationSlots.AutoAdjustDisabledReason,
+        OperatorIntegrationSlots.PositionStepDisabledReason,
+        OperatorIntegrationSlots.RecalibrateDisabledReason,
+        OperatorIntegrationSlots.UnverifiedBandReason,
+        OperatorIntegrationSlots.LevelIndicatorReason,
+        OperatorIntegrationSlots.SettingsDifferenceReason,
+        OperatorIntegrationSlots.SeamLineDisabledReason,
+    };
+    var forbidden = new[] { "承認待ち", "合格", "原因は紙", "平らな紙", "紙を押さえ", "折り目", "置き方を変え", "作業の後", "human gate" };
+    foreach (var reason in reasons)
+    {
+        Check.True(reason.Length is > 0 and <= 80, $"A reason must be short enough to read at a glance: '{reason}'.");
+        foreach (var word in forbidden)
+        {
+            Check.True(!reason.Contains(word, StringComparison.Ordinal), $"A reason must not contain '{word}': '{reason}'.");
+        }
+    }
+
     return Task.CompletedTask;
 }
 

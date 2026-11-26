@@ -48,6 +48,20 @@ if (args is ["--saved-evaluation-conditions-window"] or ["--saved-evaluation-con
         return 1;
     }
 }
+if (args is ["--wpd-live-stage-shot", _])
+{
+    try
+    {
+        RunOnStaRenderThread(() => WpdLiveStageContracts.RenderShotAsync(args[1]));
+        Console.WriteLine("PASS WPD live stage picture written; hardwareOperations=0");
+        return 0;
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine($"FAIL WPD live stage picture: {error}");
+        return 1;
+    }
+}
 if (args is ["--historical-review-window"])
 {
     try
@@ -345,10 +359,31 @@ if (await WpfCommandLifetimeContracts.RunAsync(reportCases: false) != 0)
     Console.Error.WriteLine("FAIL WPF command ownership and failure preservation contracts");
     // remaining= is the number of checks after the one that stopped the run (every top-level try block and
     // RunScenarioAsync call below); scripts/Test-M3Simulated.ps1 derives it from this file and compares.
-    Console.Error.WriteLine("UNRUN runner=normal remaining=122 reason=lifetime-contract-failure; exit=1");
+    Console.Error.WriteLine("UNRUN runner=normal remaining=124 reason=lifetime-contract-failure; exit=1");
     return 1;
 }
 Console.WriteLine("PASS WPF command ownership and failure preservation contracts");
+try
+{
+    await WpdCameraAgentLifecycleContracts.RunAsync();
+    Console.WriteLine("PASS the WPD dual Camera Agent lifecycle starts with three arguments, asks hello only, never starts a live view, never kills an Agent that was pressed on, and stops and waits at shutdown (#351)");
+}
+catch (Exception exception)
+{
+    failures.Add("the WPD dual Camera Agent lifecycle starts with three arguments, asks hello only, never starts a live view, never kills an Agent that was pressed on, and stops and waits at shutdown (#351)");
+    Console.Error.WriteLine($"FAIL the WPD dual Camera Agent lifecycle starts with three arguments, asks hello only, never starts a live view, never kills an Agent that was pressed on, and stops and waits at shutdown (#351): {exception}");
+}
+try
+{
+    await WpdLiveStageContracts.RunAsync();
+    RunOnStaRenderThread(WpdLiveStageContracts.RunWindowAsync);
+    Console.WriteLine("PASS the WPD live stage builds a pane for each camera the Agent listed, starts nothing by itself, goes live, stops and resumes only when a person presses the one button, checks a frame before decoding it, and stops and closes for an Agent that breaks the agreement (#351)");
+}
+catch (Exception exception)
+{
+    failures.Add("the WPD live stage builds a pane for each camera the Agent listed, starts nothing by itself, goes live, stops and resumes only when a person presses the one button, checks a frame before decoding it, and stops and closes for an Agent that breaks the agreement (#351)");
+    Console.Error.WriteLine($"FAIL the WPD live stage builds a pane for each camera the Agent listed, starts nothing by itself, goes live, stops and resumes only when a person presses the one button, checks a frame before decoding it, and stops and closes for an Agent that breaks the agreement (#351): {exception}");
+}
 try
 {
     RunSyncOnStaRenderThread(LiveRegionContracts.Run);
@@ -5623,6 +5658,148 @@ static void HardwareLaunchOptionsAreExplicit()
                     : string.Equals(path, reparseDirectory, StringComparison.OrdinalIgnoreCase)
                         ? FileAttributes.Directory | FileAttributes.ReparsePoint
                         : FileAttributes.Directory));
+        }
+
+        // WPD dual route: build switch and launch option (M-5). The two-argument Parse reads the build-time value;
+        // the internal three-argument overload lets both builds be checked here.
+        const string wpdOption = "--hardware-dual-wpd";
+        const string wpdSwitchEnvironmentName = "A0EnableWpdDualPath";
+        const string wpdSymbolEnvironmentName = "A0_WPD_DUAL_PATH";
+        var wpdAgent = Path.Combine(baseDirectory, ApplicationLaunchOptions.WpdCameraAgentExecutableName);
+
+        static string ParseFailureMessage(Func<ApplicationLaunchOptions> parse)
+        {
+            try
+            {
+                _ = parse();
+            }
+            catch (ArgumentException exception)
+            {
+                return exception.Message;
+            }
+
+            throw new InvalidOperationException("Expected an ArgumentException.");
+        }
+
+        void CheckMessageHasNoPath(string message)
+        {
+            Check.False(message.Contains(root, StringComparison.OrdinalIgnoreCase) ||
+                        message.Contains(baseDirectory, StringComparison.OrdinalIgnoreCase) ||
+                        message.Contains(":\\", StringComparison.Ordinal) ||
+                        message.Contains(ApplicationLaunchOptions.WpdCameraAgentExecutableName, StringComparison.OrdinalIgnoreCase),
+                "WPD route messages must not disclose a path or the Agent file name.");
+        }
+
+        // Without the switch the option is an unknown option, whatever else is on the command line or on disk.
+        File.WriteAllBytes(wpdAgent, [0x4d, 0x5a]);
+        Check.True(
+            ParseFailureMessage(() => ApplicationLaunchOptions.Parse([wpdOption], baseDirectory, false))
+                .Contains("未対応の起動引数", StringComparison.Ordinal),
+            "Without the build switch the WPD option must be rejected as an unknown option.");
+        foreach (var withSwitchOff in new[]
+                 {
+                     new[] { wpdOption, "--simulated" },
+                     new[] { "--simulated", wpdOption },
+                     new[] { wpdOption, "--wpd-camera-map", wpdCameraMap },
+                 })
+        {
+            Check.Throws<ArgumentException>(() => ApplicationLaunchOptions.Parse(withSwitchOff, baseDirectory, false));
+        }
+
+        // The environment cannot open the switch: the two-argument Parse follows the compiled value only.
+        var previousSwitchValue = Environment.GetEnvironmentVariable(wpdSwitchEnvironmentName);
+        var previousSymbolValue = Environment.GetEnvironmentVariable(wpdSymbolEnvironmentName);
+        try
+        {
+            Environment.SetEnvironmentVariable(wpdSwitchEnvironmentName, "true");
+            Environment.SetEnvironmentVariable(wpdSymbolEnvironmentName, "1");
+            if (ApplicationLaunchOptions.WpdDualPathCompiledIn)
+            {
+                Check.Equal(ApplicationLaunchMode.HardwareDualWpd, ApplicationLaunchOptions.Parse([wpdOption], baseDirectory).Mode);
+            }
+            else
+            {
+                Check.True(
+                    ParseFailureMessage(() => ApplicationLaunchOptions.Parse([wpdOption], baseDirectory))
+                        .Contains("未対応の起動引数", StringComparison.Ordinal),
+                    "The environment must not enable the WPD option in a build without the switch.");
+            }
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(wpdSwitchEnvironmentName, previousSwitchValue);
+            Environment.SetEnvironmentVariable(wpdSymbolEnvironmentName, previousSymbolValue);
+        }
+
+        // With the switch on but without the option, every existing launch is unchanged and no route is recorded.
+        var launcherWithSwitch = ApplicationLaunchOptions.Parse([], baseDirectory, true);
+        Check.Equal(ApplicationLaunchMode.Launcher, launcherWithSwitch.Mode);
+        Check.True(launcherWithSwitch.RouteRecord is null && launcherWithSwitch.WpdCameraAgentExecutablePath is null,
+            "A launch without the WPD option must not record a route.");
+        var dualWithSwitch = ApplicationLaunchOptions.Parse(
+            ["--hardware-dual", "--wpd-camera-map", wpdCameraMap], baseDirectory, true);
+        Check.Equal(ApplicationLaunchMode.HardwareDual, dualWithSwitch.Mode);
+        Check.Equal(dualAgent, dualWithSwitch.DualCameraAgentExecutablePath);
+        Check.True(dualWithSwitch.RouteRecord is null && dualWithSwitch.WpdCameraAgentExecutablePath is null,
+            "The existing dual route must not be recorded as the WPD route.");
+        Check.Equal(ApplicationLaunchMode.Simulated, ApplicationLaunchOptions.Parse(["--simulated"], baseDirectory, true).Mode);
+        Check.Equal(ApplicationLaunchMode.HardwareSingle, ApplicationLaunchOptions.Parse(["--hardware-single"], baseDirectory, true).Mode);
+
+        // Switch on, option given, Agent present and accepted: the route is chosen and recorded; nothing else starts.
+        var wpdRoute = ApplicationLaunchOptions.Parse([wpdOption], baseDirectory, true);
+        Check.Equal(ApplicationLaunchMode.HardwareDualWpd, wpdRoute.Mode);
+        Check.Equal(wpdAgent, wpdRoute.WpdCameraAgentExecutablePath!);
+        Check.Equal("route=wpd-dual", wpdRoute.RouteRecord!);
+        Check.Equal(dualAgent, wpdRoute.DualCameraAgentExecutablePath);
+
+        // The route is a mode of its own: it cannot be mixed with another mode, an Agent override, or options of
+        // the other routes.
+        foreach (var rejectedCombination in new[]
+                 {
+                     new[] { wpdOption, wpdOption },
+                     new[] { wpdOption, "--simulated" },
+                     new[] { "--simulated", wpdOption },
+                     new[] { wpdOption, "--hardware-single" },
+                     new[] { "--hardware-single", wpdOption },
+                     new[] { wpdOption, "--hardware-dual", "--wpd-camera-map", wpdCameraMap },
+                     new[] { "--hardware-dual", "--wpd-camera-map", wpdCameraMap, wpdOption },
+                     new[] { wpdOption, "--camera-agent", explicitAgent },
+                     new[] { wpdOption, "--wpd-camera-map", wpdCameraMap },
+                     new[] { wpdOption, "--capture-recovery-only" },
+                     new[] { wpdOption, "--capture-recovery-run-count", "5" },
+                     new[] { wpdOption, "--approved-capture-profile", approvedCaptureProfile },
+                     new[] { wpdOption, "--dual-identity-proof", dualIdentityProof },
+                 })
+        {
+            Check.Throws<ArgumentException>(() => ApplicationLaunchOptions.Parse(rejectedCombination, baseDirectory, true));
+        }
+
+        // The Agent is missing or rejected by the executable policy: the launch ends with a reason. It never
+        // continues on the existing route, and the reason shows no path.
+        File.Delete(wpdAgent);
+        CheckMessageHasNoPath(ParseFailureMessage(() => ApplicationLaunchOptions.Parse([wpdOption], baseDirectory, true)));
+        Check.Equal(
+            ApplicationLaunchOptions.WpdDualPathNotReadyMessage,
+            ParseFailureMessage(() => ApplicationLaunchOptions.Parse([wpdOption], baseDirectory, true)));
+        Directory.CreateDirectory(wpdAgent);
+        Check.Equal(
+            ApplicationLaunchOptions.WpdDualPathNotReadyMessage,
+            ParseFailureMessage(() => ApplicationLaunchOptions.Parse([wpdOption], baseDirectory, true)));
+        Directory.Delete(wpdAgent);
+        // The existing Agents being present does not make the WPD route usable.
+        Check.True(File.Exists(dualAgent) && File.Exists(singleAgent), "Test setup: existing Agents must be present.");
+        Check.Throws<ArgumentException>(() => ApplicationLaunchOptions.Parse([wpdOption], baseDirectory, true));
+        // The build under test: the two-argument Parse agrees with the compiled value.
+        if (ApplicationLaunchOptions.WpdDualPathCompiledIn)
+        {
+            CheckMessageHasNoPath(ParseFailureMessage(() => ApplicationLaunchOptions.Parse([wpdOption], baseDirectory)));
+        }
+        else
+        {
+            Check.True(
+                ParseFailureMessage(() => ApplicationLaunchOptions.Parse([wpdOption], baseDirectory))
+                    .Contains("未対応の起動引数", StringComparison.Ordinal),
+                "The default build must reject the WPD option as an unknown option.");
         }
     }
     finally
@@ -15375,12 +15552,14 @@ static async Task ActionZoneVisibilitySwitchesWithUiStateAsync()
     viewModel.SelectedCamera = "CAM-B";
 
     Check.Equal(OperatorUiState.AwaitingSafetyAck, viewModel.UiState);
+    AssertIntegrationSlotsBlockedWithReasons(viewModel, "AwaitingSafetyAck");
     Check.True(viewModel.IsActionZonePreparing, "AwaitingSafetyAck must show action zone state 1 (readiness card + capture buttons).");
     Check.False(viewModel.IsActionZoneProcessing, "AwaitingSafetyAck must not show the progress strip.");
     Check.False(viewModel.IsActionZoneReview, "AwaitingSafetyAck must not show the result panel.");
 
     viewModel.AcceptSafetyCommand.Execute(null);
     Check.Equal(OperatorUiState.Ready, viewModel.UiState);
+    AssertIntegrationSlotsBlockedWithReasons(viewModel, "Ready");
     Check.True(viewModel.IsActionZonePreparing, "Ready must still show action zone state 1.");
     Check.False(viewModel.IsActionZoneProcessing, "Ready must not show the progress strip.");
     Check.False(viewModel.IsActionZoneReview, "Ready must not show the result panel.");
@@ -15388,6 +15567,7 @@ static async Task ActionZoneVisibilitySwitchesWithUiStateAsync()
     viewModel.CaptureCommand.Execute(null);
     await service.Started.AwaitAsync();
     Check.Equal(OperatorUiState.Capturing, viewModel.UiState);
+    AssertIntegrationSlotsBlockedWithReasons(viewModel, "Capturing");
     Check.False(viewModel.IsActionZonePreparing, "Capturing must hide action zone state 1.");
     Check.True(viewModel.IsActionZoneProcessing, "Capturing must show action zone state 2 (自動進捗ストリップ).");
     Check.False(viewModel.IsActionZoneReview, "Capturing must hide action zone state 3.");
@@ -15395,9 +15575,61 @@ static async Task ActionZoneVisibilitySwitchesWithUiStateAsync()
     service.Release();
     await WaitUntilAsync(() => !viewModel.IsBusy, "The blocking capture did not finish.");
     Check.Equal(OperatorUiState.Review, viewModel.UiState);
+    AssertIntegrationSlotsBlockedWithReasons(viewModel, "Review");
     Check.False(viewModel.IsActionZonePreparing, "Review must hide action zone state 1.");
     Check.False(viewModel.IsActionZoneProcessing, "Review must hide action zone state 2.");
     Check.True(viewModel.IsActionZoneReview, "Review must show action zone state 3 (結果パネル).");
+}
+
+// The placeholders for the joined-video work (auto adjust, position steps, calibration, level indicator, left/right
+// setting difference) must stay off with a stated reason in every state, and the child view model that holds them
+// must have nothing to press into: no constructor argument, no command, no member of a type that reaches a device.
+static void AssertIntegrationSlotsBlockedWithReasons(OperatorShellViewModel shell, string state)
+{
+    var slots = shell.LiveCompositeControls;
+    Check.False(slots.CanAutoAdjust, $"({state}) Auto adjust must stay off until the joined video exists.");
+    Check.False(slots.CanStepPosition, $"({state}) The position steps must stay off until the joined video exists.");
+    Check.False(slots.CanRecalibrate, $"({state}) Calibration must stay off until it is wired in.");
+    Check.True(!string.IsNullOrWhiteSpace(slots.AutoAdjustDisabledReason), $"({state}) Auto adjust must say why it is off.");
+    Check.True(!string.IsNullOrWhiteSpace(slots.PositionStepDisabledReason), $"({state}) The position steps must say why they are off.");
+    Check.True(!string.IsNullOrWhiteSpace(slots.RecalibrateDisabledReason), $"({state}) Calibration must say why it is off.");
+    Check.True(!string.IsNullOrWhiteSpace(slots.UnverifiedBandReason), $"({state}) The unverified band must say what will appear.");
+    Check.True(!string.IsNullOrWhiteSpace(slots.LevelIndicatorReason), $"({state}) The level indicator must say why it is empty.");
+    Check.True(!string.IsNullOrWhiteSpace(slots.SettingsDifferenceText), $"({state}) The setting difference must say why it is empty.");
+    Check.True(!string.IsNullOrWhiteSpace(slots.SeamLineDisabledReason), $"({state}) The seam line item must say why it is off.");
+
+    // One line per camera of the camera list, and the moved image excludes the reference (first) camera.
+    Check.True(shell.CameraAliases.SequenceEqual(slots.LevelRows.Select(row => row.Alias)), $"({state}) The level indicator must have one line per camera in the camera list.");
+    Check.True(shell.CameraAliases.Skip(1).SequenceEqual(slots.MovableImageAliases), $"({state}) The images that can be moved are the cameras after the reference.");
+
+    var type = typeof(LiveCompositeControlsViewModel);
+    Check.True(type.GetConstructors().All(constructor => constructor.GetParameters().Length == 0),
+        "The slot view model must take no constructor argument: nothing to hold that a press could reach.");
+    foreach (var member in type.GetProperties(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance))
+    {
+        Check.False(typeof(System.Windows.Input.ICommand).IsAssignableFrom(member.PropertyType),
+            $"The slot view model must not expose a command ('{member.Name}').");
+    }
+
+    foreach (var member in type.GetMembers(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic |
+                                           System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Static |
+                                           System.Reflection.BindingFlags.DeclaredOnly))
+    {
+        var memberTypes = member switch
+        {
+            System.Reflection.FieldInfo field => new[] { field.FieldType },
+            System.Reflection.PropertyInfo property => new[] { property.PropertyType },
+            System.Reflection.MethodInfo method => method.GetParameters().Select(parameter => parameter.ParameterType).Append(method.ReturnType).ToArray(),
+            _ => Array.Empty<Type>(),
+        };
+        foreach (var memberType in memberTypes)
+        {
+            var name = memberType.FullName ?? memberType.Name;
+            Check.True(!name.Contains("Hardware", StringComparison.Ordinal) && !name.Contains("Pipe", StringComparison.Ordinal) &&
+                       !name.Contains("Diagnostics.Process", StringComparison.Ordinal) && !name.Contains("System.IO", StringComparison.Ordinal),
+                $"The slot view model must not hold a type that reaches a device, pipe, process or file: '{name}' in '{member.Name}'.");
+        }
+    }
 }
 
 static void DocumentTiltDetectorMeasuresKnownRollAnglesAndReportsUndetectable()

@@ -19,11 +19,19 @@ public partial class App : Application
         {
             MessageBox.Show(
                 exception.Message,
-                "A0 Camera Stitcher — 起動引数エラー",
+                exception is WpdDualPathNotReadyException
+                    ? "A0 Camera Stitcher — 新しい経路を起動できません"
+                    : "A0 Camera Stitcher — 起動引数エラー",
                 MessageBoxButton.OK,
                 MessageBoxImage.Error);
             Shutdown(2);
             return;
+        }
+
+        if (options.RouteRecord is { } routeRecord)
+        {
+            // The route is fixed at launch and is never switched automatically.
+            System.Diagnostics.Trace.TraceInformation(routeRecord);
         }
 
         Window window;
@@ -43,6 +51,11 @@ public partial class App : Application
                     options.ApprovedCaptureProfilePath,
                     options.DualIdentityProofPath,
                     options.CaptureRecoveryRunCount),
+                // The window starts its Agent closed. Nothing goes live until a person presses the button.
+                ApplicationLaunchMode.HardwareDualWpd => new MainWindow(
+                    DualCameraExecutionEnvironment.HardwareDual,
+                    wpdCameraAgentExecutablePath: options.WpdCameraAgentExecutablePath
+                        ?? throw new InvalidOperationException("The WPD dual route needs its Agent.")),
                 _ => new LaunchWindow(options.SingleCameraAgentExecutablePath),
             };
         }
@@ -73,12 +86,19 @@ public partial class App : Application
     }
 }
 
+/// <summary>The WPD route cannot start: its Agent is missing or was not accepted. Not an error in the arguments.</summary>
+public sealed class WpdDualPathNotReadyException()
+    : ArgumentException(ApplicationLaunchOptions.WpdDualPathNotReadyMessage)
+{
+}
+
 public enum ApplicationLaunchMode
 {
     Launcher,
     Simulated,
     HardwareSingle,
     HardwareDual,
+    HardwareDualWpd,
 }
 
 public sealed record ApplicationLaunchOptions(
@@ -90,9 +110,46 @@ public sealed record ApplicationLaunchOptions(
     string? ApprovedCaptureProfilePath,
     string? DualIdentityProofPath,
     int CaptureRecoveryRunCount,
-    string? SingleHandoffEvidenceSourceSha)
+    string? SingleHandoffEvidenceSourceSha,
+    string? WpdCameraAgentExecutablePath = null)
 {
-    public static ApplicationLaunchOptions Parse(IReadOnlyList<string> arguments, string baseDirectory)
+    /// <summary>
+    /// File name of the Agent that the WPD dual route starts. It is looked up directly under the application
+    /// directory and checked with the same executable policy as the other Agents.
+    /// </summary>
+    public const string WpdCameraAgentExecutableName = "A0CameraStitcher.WpdCameraAgent.exe";
+
+    public const string WpdDualOptionName = "--hardware-dual-wpd";
+
+    public const string WpdDualRouteRecord = "route=wpd-dual";
+
+    public const string WpdDualPathNotReadyMessage =
+        "新しい 2台の経路を始められません。カメラ用のプログラムが見つからないか、確認に通りませんでした。" +
+        "今の経路には切り替えないため、起動を中止しました。アプリを入れ直してから、もう一度起動してください。";
+
+    /// <summary>
+    /// True only when the build carries the A0_WPD_DUAL_PATH symbol (MSBuild property A0EnableWpdDualPath=true).
+    /// It is fixed when the assembly is built and nothing read at run time changes it.
+    /// </summary>
+    public static readonly bool WpdDualPathCompiledIn =
+#if A0_WPD_DUAL_PATH
+        true;
+#else
+        false;
+#endif
+
+    /// <summary>The one-line launch record of the chosen route. Null for every route that existed before.</summary>
+    public string? RouteRecord => Mode == ApplicationLaunchMode.HardwareDualWpd ? WpdDualRouteRecord : null;
+
+    public static ApplicationLaunchOptions Parse(IReadOnlyList<string> arguments, string baseDirectory) =>
+        Parse(arguments, baseDirectory, WpdDualPathCompiledIn);
+
+    // The extra parameter exists for tests. The application calls only the two-argument overload, which passes
+    // the build-time value.
+    internal static ApplicationLaunchOptions Parse(
+        IReadOnlyList<string> arguments,
+        string baseDirectory,
+        bool wpdDualPathEnabled)
     {
         ArgumentNullException.ThrowIfNull(arguments);
         if (string.IsNullOrWhiteSpace(baseDirectory))
@@ -139,6 +196,15 @@ public sealed record ApplicationLaunchOptions(
                     }
                     modeSeen = true;
                     mode = ApplicationLaunchMode.HardwareDual;
+                    break;
+                case WpdDualOptionName when wpdDualPathEnabled:
+                    if (modeSeen)
+                    {
+                        throw new ArgumentException("起動モードは一つだけ指定してください。");
+                    }
+
+                    modeSeen = true;
+                    mode = ApplicationLaunchMode.HardwareDualWpd;
                     break;
                 case "--camera-agent":
                     if (configuredAgent is not null || ++index >= arguments.Count ||
@@ -220,6 +286,10 @@ public sealed record ApplicationLaunchOptions(
         {
             throw new ArgumentException("--camera-agent はSIMULATEDモードでは指定できません。");
         }
+        if (configuredAgent is not null && mode == ApplicationLaunchMode.HardwareDualWpd)
+        {
+            throw new ArgumentException("--camera-agent は" + WpdDualOptionName + " では指定できません。");
+        }
         if (configuredWpdCameraMap is not null && mode != ApplicationLaunchMode.HardwareDual)
         {
             throw new ArgumentException("--wpd-camera-map は--hardware-dual と一緒に指定してください。");
@@ -293,6 +363,9 @@ public sealed record ApplicationLaunchOptions(
         var dualPath = mode == ApplicationLaunchMode.HardwareDual
             ? CameraAgentExecutablePolicy.Resolve(normalizedBase, configuredAgent ?? dualDefault)
             : dualDefault;
+        var wpdAgentPath = mode == ApplicationLaunchMode.HardwareDualWpd
+            ? ResolveWpdCameraAgent(normalizedBase)
+            : null;
         var dualWpdMapPath = mode == ApplicationLaunchMode.HardwareDual
             ? ResolveExistingFixedLocalMap(configuredWpdCameraMap!)
             : null;
@@ -311,7 +384,23 @@ public sealed record ApplicationLaunchOptions(
             approvedCaptureProfilePath,
             dualIdentityProofPath,
             configuredCaptureRecoveryRunCount ?? 1,
-            configuredSingleHandoffSourceSha);
+            configuredSingleHandoffSourceSha,
+            wpdAgentPath);
+    }
+
+    // The WPD route does not fall back to the existing route. A missing or rejected Agent ends the launch.
+    private static string ResolveWpdCameraAgent(string normalizedBase)
+    {
+        try
+        {
+            return CameraAgentExecutablePolicy.Resolve(
+                normalizedBase,
+                Path.Combine(normalizedBase, WpdCameraAgentExecutableName));
+        }
+        catch (ArgumentException)
+        {
+            throw new WpdDualPathNotReadyException();
+        }
     }
 
     private static string ResolveExistingFixedLocalMap(string candidate)

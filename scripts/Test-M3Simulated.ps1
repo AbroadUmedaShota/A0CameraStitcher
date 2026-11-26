@@ -525,6 +525,117 @@ try {
         $unwrappedNodes = @($wrappedNodes | Where-Object { $_.GetAttribute('TextWrapping') -ne 'Wrap' })
         Assert-Condition ($unwrappedNodes.Count -eq 0) "Every TextBlock showing $wrappedBinding must set TextWrapping=Wrap so that a long sentence is not cut off; $($unwrappedNodes.Count) of $($wrappedNodes.Count) do not (issue #249)."
     }
+    # W-1 (issue #351): the placeholders for the joined-video work must have nothing to press into.
+    # The child view model takes no constructor argument and holds nothing that reaches a device, pipe, process or file;
+    # every element added for them (x:Name starting with IntegrationSlot_) has no Command and no Click, and each button
+    # is enabled only through the one availability decision. The reasons they show live in OperatorIntegrationSlots only.
+    $slotViewModelPath = Join-Path $RepositoryRoot 'src/m3/OperatorShell/ViewModels/LiveCompositeControlsViewModel.cs'
+    $slotViewModelText = Get-Content -Raw -LiteralPath $slotViewModelPath
+    foreach ($forbiddenToken in @('Agent', 'Pipe', 'Process', 'DllImport', 'LibraryImport', 'ComImport', 'File.', 'ICommand', 'RelayCommand', 'System.Windows.Input')) {
+        Assert-Condition (-not $slotViewModelText.Contains($forbiddenToken)) "LiveCompositeControlsViewModel must not contain '$forbiddenToken': a press on a placeholder must have nowhere to go (issue #351)."
+    }
+    Assert-Condition ($slotViewModelText.Contains('public LiveCompositeControlsViewModel()') -and $viewModelText.Contains('LiveCompositeControlsViewModel LiveCompositeControls { get; } = new();')) 'LiveCompositeControlsViewModel must be created with no argument (issue #351).'
+    $slotNodes = @($windowXml.SelectNodes('//*[@*[local-name()="Name" and starts-with(., "IntegrationSlot_")]]'))
+    Assert-Condition ($slotNodes.Count -ge 15) "MainWindow.xaml must keep the integration slot placeholders; found only $($slotNodes.Count) elements named IntegrationSlot_* (issue #351)."
+    foreach ($slotNode in $slotNodes) {
+        foreach ($slotElement in @($slotNode.SelectNodes('descendant-or-self::*'))) {
+            Assert-Condition ($slotElement.LocalName -notmatch '(^|\.)(InputBindings|KeyBinding|MouseBinding|EventSetter|EventTrigger|Behaviors)$') "The integration slot element <$($slotElement.LocalName)> must not carry an input binding, event setter or behavior: a press on a placeholder must have nowhere to go (issue #351)."
+            foreach ($slotAttribute in @($slotElement.Attributes)) {
+                Assert-Condition (@('Command', 'CommandParameter', 'Click', 'MouseDown', 'PreviewMouseDown', 'MouseLeftButtonDown', 'MouseLeftButtonUp', 'Checked', 'Unchecked') -notcontains $slotAttribute.LocalName) "The integration slot element <$($slotElement.LocalName)> must not set $($slotAttribute.LocalName): a press on a placeholder must have nowhere to go (issue #351)."
+            }
+            if ($slotElement.LocalName -eq 'Button') {
+                $slotEnabled = $slotElement.GetAttribute('IsEnabled')
+                Assert-Condition ($slotEnabled.StartsWith('{Binding LiveCompositeControls.Can')) "An integration slot button must be enabled only through its availability decision (issue #351)."
+            }
+        }
+    }
+    $slotBlockedWords = @('自動で位置を合わせる機能', '位置を手で直す機能', '校正の機能は、まだ入っていません', '水準器は、まだ入っていません', '合成の機能は、まだ入っていません', '左右のカメラの設定の違いを調べる機能')
+    foreach ($blockedWord in $slotBlockedWords) {
+        Assert-Condition (-not ($windowText + $viewModelText + $slotViewModelText).Contains($blockedWord)) "The reason '$blockedWord' must live only in OperatorIntegrationSlots (issue #351)."
+    }
+    foreach ($keptSentence in @('校正を始める', 'PITCHは対象外', '常時禁止:', '予定する自動補正')) {
+        Assert-Condition ($windowText.Contains($keptSentence)) "Adding the placeholders must not change the existing sentence '$keptSentence' (issue #351)."
+    }
+    # S1-11 (issue #351): the live stage of the WPD route. Nothing here is built unless the route is chosen, and a press
+    # has one way out: the one button. The whole operator shell is checked: no native or COM import in any source,
+    # no input binding, event setter or behavior in any markup. The stage's own markup (x:Name starting with WpdLiveStage_)
+    # carries no click or mouse handler and exactly one command, the primary button's.
+    $appStartupTextEarly = Get-Content -Raw -LiteralPath (Join-Path $RepositoryRoot 'src/m3/OperatorShell/App.xaml.cs')
+    $shellRoot = Join-Path $RepositoryRoot 'src/m3/OperatorShell'
+    foreach ($shellSource in @(Get-ChildItem -LiteralPath $shellRoot -Recurse -Filter '*.cs' | Where-Object { $_.FullName -notmatch '[\\/](obj|bin)[\\/]' })) {
+        $shellSourceText = Get-Content -Raw -LiteralPath $shellSource.FullName
+        Assert-Condition ($shellSourceText -notmatch 'LibraryImport|ComImport') "$($shellSource.Name) must not declare a native import or a COM import (issue #351)."
+    }
+    foreach ($shellMarkup in @(Get-ChildItem -LiteralPath $shellRoot -Recurse -Filter '*.xaml' | Where-Object { $_.FullName -notmatch '[\\/](obj|bin)[\\/]' })) {
+        [xml]$shellMarkupXml = Get-Content -Raw -LiteralPath $shellMarkup.FullName
+        foreach ($shellMarkupNode in @($shellMarkupXml.SelectNodes('//*'))) {
+            Assert-Condition ($shellMarkupNode.LocalName -notmatch '(^|\.)(InputBindings|KeyBinding|MouseBinding|EventSetter|EventTrigger|Behaviors)$') "$($shellMarkup.Name) <$($shellMarkupNode.LocalName)> must not carry an input binding, event setter or behavior (issue #351)."
+        }
+    }
+    $wpdStageSourceFiles = @(
+        'ViewModels/WpdLiveStageViewModel.cs', 'ViewModels/WpdLivePaneViewModel.cs',
+        'Hardware/WpdLiveFrameCheck.cs', 'Hardware/IWpdAgentHost.cs')
+    foreach ($wpdStageSourceFile in $wpdStageSourceFiles) {
+        $wpdStageSourceText = Get-Content -Raw -LiteralPath (Join-Path $shellRoot $wpdStageSourceFile)
+        foreach ($forbiddenPattern in @('DllImport', 'LibraryImport', 'ComImport', 'GetEnvironmentVariable', 'Registry', 'Process\.', 'Environment\.', 'File\.', 'Directory\.', 'FileStream', 'StreamWriter', '\.Save\(', 'Marshal\.')) {
+            Assert-Condition ($wpdStageSourceText -cnotmatch $forbiddenPattern) "$wpdStageSourceFile must not contain '$forbiddenPattern': the stage reaches the Agent only through its client and holds pictures in memory (issue #351)."
+        }
+    }
+    $wpdStageText = Get-Content -Raw -LiteralPath (Join-Path $shellRoot 'ViewModels/WpdLiveStageViewModel.cs')
+    Assert-Condition (([regex]::Matches($wpdStageText, '\.PressAsync\(')).Count -eq 2 -and ([regex]::Matches($wpdStageText, '_client\.PressAsync\(WpdPress\.StopLive')).Count -eq 1) 'The WPD stage must press only through its one press method and the one stop for an Agent that is not trusted (issue #351).'
+    Assert-Condition ($wpdStageText.Contains('public ICommand PrimaryActionCommand') -and -not $wpdStageText.Contains('ICommand StartLiveCommand')) 'The WPD stage must offer one button command (issue #351).'
+    $wpdEntryPoints = @(Get-ChildItem -LiteralPath $shellRoot -Recurse -Filter '*.cs' | Where-Object { $_.FullName -notmatch '[\\/](obj|bin)[\\/]' } | Select-String -Pattern 'new WpdLiveStageViewModel\(|new WpdCameraAgentLifecycle\(')
+    Assert-Condition ($wpdEntryPoints.Count -eq 2 -and @($wpdEntryPoints | Where-Object { $_.Path.EndsWith('MainWindow.xaml.cs') }).Count -eq 2) 'The WPD stage and its Agent life must be made only by the window, and only for the WPD route (issue #351).'
+    Assert-Condition (([regex]::Matches($appStartupTextEarly, 'wpdCameraAgentExecutablePath:')).Count -eq 1 -and $appStartupTextEarly.Contains('ApplicationLaunchMode.HardwareDualWpd => new MainWindow(')) 'App must reach the WPD window only through the WPD launch mode (issue #351).'
+    $wpdStageNodes = @($windowXml.SelectNodes('//*[@*[local-name()="Name" and starts-with(., "WpdLiveStage_")]]'))
+    Assert-Condition ($wpdStageNodes.Count -ge 4) "MainWindow.xaml must keep the WPD live stage; found only $($wpdStageNodes.Count) elements named WpdLiveStage_* (issue #351)."
+    $wpdStageRoot = @($wpdStageNodes | Where-Object { $_.GetAttribute('Name', 'http://schemas.microsoft.com/winfx/2006/xaml') -eq 'WpdLiveStage_Root' })
+    Assert-Condition ($wpdStageRoot.Count -eq 1) 'MainWindow.xaml must have one WpdLiveStage_Root (issue #351).'
+    Assert-Condition ($wpdStageRoot[0].GetAttribute('Visibility').StartsWith('{Binding IsWpdLiveStageVisible')) 'The WPD stage must be shown only through IsWpdLiveStageVisible (issue #351).'
+    $wpdCommandNodes = @($wpdStageRoot[0].SelectNodes('descendant-or-self::*[@Command]'))
+    Assert-Condition ($wpdCommandNodes.Count -eq 1 -and $wpdCommandNodes[0].GetAttribute('Command') -eq '{Binding PrimaryActionCommand}' -and $wpdCommandNodes[0].LocalName -eq 'Button') 'The WPD stage must have exactly one command, the primary button (issue #351).'
+    foreach ($wpdElement in @($wpdStageRoot[0].SelectNodes('descendant-or-self::*'))) {
+        foreach ($wpdAttribute in @($wpdElement.Attributes)) {
+            Assert-Condition (@('Click', 'MouseDown', 'PreviewMouseDown', 'MouseLeftButtonDown', 'MouseLeftButtonUp', 'Checked', 'Unchecked', 'CommandParameter') -notcontains $wpdAttribute.LocalName) "The WPD stage element <$($wpdElement.LocalName)> must not set $($wpdAttribute.LocalName): a press has one way out (issue #351)."
+        }
+    }
+    foreach ($wpdBannedWord in @('同時', '同期')) {
+        Assert-Condition (-not $wpdStageRoot[0].OuterXml.Contains($wpdBannedWord)) "The WPD live stage markup must not say '$wpdBannedWord' (issues #291, #351)."
+        Assert-Condition (-not $wpdStageText.Contains($wpdBannedWord)) "The WPD live stage view model must not say '$wpdBannedWord' (issues #291, #351)."
+    }
+    # Route switch for the WPD dual path (issue #351, S1-10). The switch exists only as a build property; the launch
+    # option is recognized only when it is on; the application reads only the build-time value.
+    $shellProjectText = Get-Content -Raw -LiteralPath $shellProject
+    $appStartupText = Get-Content -Raw -LiteralPath (Join-Path $RepositoryRoot 'src/m3/OperatorShell/App.xaml.cs')
+    $switchDefault = @($shellProjectXml.SelectNodes('//PropertyGroup/A0EnableWpdDualPath'))
+    Assert-Condition ($switchDefault.Count -eq 1 -and $switchDefault[0].InnerText -eq 'false') 'A0EnableWpdDualPath must default to false in the operator shell project (issue #351).'
+    foreach ($defineConstants in @($shellProjectXml.SelectNodes('//PropertyGroup/DefineConstants'))) {
+        Assert-Condition ($defineConstants.GetAttribute('Condition') -eq "'`$(A0EnableWpdDualPath)' == 'true'") 'DefineConstants may be set in the operator shell project only under the A0EnableWpdDualPath switch (issue #351).'
+    }
+    foreach ($agentContent in @($shellProjectXml.SelectNodes('//ItemGroup[Content[contains(@Include, "WpdCameraAgent")]]'))) {
+        $agentCondition = $agentContent.GetAttribute('Condition')
+        Assert-Condition ($agentCondition.Contains("'`$(A0EnableWpdDualPath)' == 'true'") -and $agentCondition.Contains('Exists(')) 'The WPD Agent may be copied only when the switch is on and the file exists (issue #351).'
+    }
+    Assert-Condition ($appStartupText.Contains('case WpdDualOptionName when wpdDualPathEnabled:') -and $appStartupText.Contains('public const string WpdDualOptionName = "--hardware-dual-wpd";')) 'The WPD launch option must be a switch-guarded case that has no other spelling (issue #351).'
+    Assert-Condition (([regex]::Matches($appStartupText, '--hardware-dual-wpd')).Count -eq 1) 'The WPD launch option literal must appear only in its constant (issue #351).'
+    Assert-Condition (-not ($appStartupText -match 'GetEnvironmentVariable|Registry|Microsoft\.Win32|AppSettings|ConfigurationManager')) 'App.xaml.cs must not open the route through the environment, registry or settings (issue #351).'
+    Assert-Condition ($appStartupText.Contains('internal static ApplicationLaunchOptions Parse(') -and $appStartupText.Contains('Parse(arguments, baseDirectory, WpdDualPathCompiledIn);')) 'The overload that takes the switch value must stay internal and the public Parse must pass the build-time value (issue #351).'
+    $parseCallers = @(Get-ChildItem -LiteralPath (Join-Path $RepositoryRoot 'src/m3') -Recurse -Filter '*.cs' | Where-Object { $_.FullName -notmatch '[\\/](obj|bin)[\\/]' } | Select-String -Pattern 'ApplicationLaunchOptions\.Parse\(')
+    Assert-Condition ($parseCallers.Count -eq 1 -and $parseCallers[0].Line.Contains('ApplicationLaunchOptions.Parse(eventArgs.Args, AppContext.BaseDirectory)')) 'The application must call only the two-argument ApplicationLaunchOptions.Parse (issue #351).'
+    $switchEnvironmentBefore = $env:A0EnableWpdDualPath
+    try {
+        $env:A0EnableWpdDualPath = $null
+        $evaluationOff = (& $dotnet.Source msbuild $shellProject -getProperty:DefineConstants -getItem:Content "-p:Configuration=$Configuration" -nologo) | ConvertFrom-Json
+        $evaluationOn = (& $dotnet.Source msbuild $shellProject -getProperty:DefineConstants -getItem:Content "-p:Configuration=$Configuration" -p:A0EnableWpdDualPath=true -nologo) | ConvertFrom-Json
+    }
+    finally {
+        $env:A0EnableWpdDualPath = $switchEnvironmentBefore
+    }
+    Assert-Condition (-not $evaluationOff.Properties.DefineConstants.Contains('A0_WPD_DUAL_PATH')) 'A build without the switch must not define A0_WPD_DUAL_PATH (issue #351).'
+    Assert-Condition ($evaluationOn.Properties.DefineConstants.Split(';') -contains 'A0_WPD_DUAL_PATH') 'A build with A0EnableWpdDualPath=true must define A0_WPD_DUAL_PATH (issue #351).'
+    Assert-Condition (@($evaluationOff.Items.Content | Where-Object { $_.Link -eq 'A0CameraStitcher.WpdCameraAgent.exe' }).Count -eq 0) 'A build without the switch must not copy the WPD Agent (issue #351).'
+    $wpdAgentBuilt = Test-Path -LiteralPath (Join-Path $RepositoryRoot "build/wpf-wpd-agent/$Configuration/A0CameraStitcher.WpdCameraAgent.exe") -PathType Leaf
+    Assert-Condition ((@($evaluationOn.Items.Content | Where-Object { $_.Link -eq 'A0CameraStitcher.WpdCameraAgent.exe' }).Count -eq 1) -eq $wpdAgentBuilt) 'With the switch on, the WPD Agent must be copied if and only if it has been built (issue #351).'
     Write-Host 'M3 simulated foundation, formal DualCamera JPEG product flow, and SingleCamera regression passed validation.'
     exit 0
 }

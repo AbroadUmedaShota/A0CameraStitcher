@@ -45,6 +45,28 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- Read as text by WpdCameraAgentLifecycleContracts: the lifecycle never presses a start, never asks for a frame,
+         kills only through one gate guarded by the press count, and the launcher adds only the given arguments (issue #351). -->
+    <None Include="$(MSBuildThisFileDirectory)..\..\..\src\m3\OperatorShell\Hardware\WpdCameraAgentLifecycle.cs"
+          Link="sources\WpdCameraAgentLifecycle.cs"
+          CopyToOutputDirectory="PreserveNewest" />
+    <None Include="$(MSBuildThisFileDirectory)..\..\..\src\m3\OperatorShell\Hardware\SystemWpdAgentProcessLauncher.cs"
+          Link="sources\SystemWpdAgentProcessLauncher.cs"
+          CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Read as text by WpdLiveStageContracts: the stage presses only through its one button and one stop, and holds
+         pictures in memory only (issue #351). -->
+    <None Include="$(MSBuildThisFileDirectory)..\..\..\src\m3\OperatorShell\ViewModels\WpdLiveStageViewModel.cs"
+          Link="sources\WpdLiveStageViewModel.cs"
+          CopyToOutputDirectory="PreserveNewest" />
+    <None Include="$(MSBuildThisFileDirectory)..\..\..\src\m3\OperatorShell\ViewModels\WpdLivePaneViewModel.cs"
+          Link="sources\WpdLivePaneViewModel.cs"
+          CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
     <!-- Ceiling and failure text for waits on events a test expects to happen. -->
     <Compile Include="..\Shared\TestWaits.cs" Link="Shared\TestWaits.cs" />
   </ItemGroup>
