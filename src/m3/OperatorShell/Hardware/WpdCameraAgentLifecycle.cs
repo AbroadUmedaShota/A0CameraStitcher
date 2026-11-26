@@ -682,28 +682,37 @@ public sealed class WpdCameraAgentLifecycle : IWpdAgentHost, IAsyncDisposable
     /// <summary>
     /// The sentence for an Agent exit code (the entry's codes: 2 arguments, 3 parent, 4 the camera maker's SDK
     /// module found loaded inside the Agent itself, 5 COM, 6 lease, 7 serving failed, 8 pipe cut, 9 session
-    /// fault, 10 the session was not confirmed closed). Each is a fixed sentence with the code in it; none carries
-    /// a path or an identifier, none says the Agent will be started again, because it is not, and code 10 does not
-    /// say the camera stopped. Anything the Agent writes to standard error is dropped, not shown.
+    /// fault, 10 the session was not confirmed closed): the cause, then what to do. Each is a fixed sentence with
+    /// the code in it; none carries a path or an identifier, none says the Agent will be started again, because it
+    /// is not, and code 10 does not say the camera stopped. Whatever the Agent wrote to standard error is not part
+    /// of it: that goes, sanitized, to the diagnostic log.
     /// </summary>
-    internal static string ExitReason(int exitCode) => exitCode switch
+    internal static string ExitReason(int exitCode)
     {
-        2 => $"起動の指定が合わなかったためです（終了コード {exitCode}）。もう一度始めても同じなら、この終了コードを添えて連絡してください。",
-        3 => $"起動元のアプリを確認できなかったためです（終了コード {exitCode}）。アプリを閉じて、開き直してください。",
-        4 => $"カメラ用のプログラムの中に、読み込んではいけない部品が入っていたためです（終了コード {exitCode}）。アプリを入れ直してください。同じなら、この終了コードを添えて連絡してください。",
-        5 => $"Windows の部品を準備できなかったためです（終了コード {exitCode}）。パソコンを再起動してから、もう一度始めてください。",
-        6 => $"カメラを別のアプリが使っている可能性があります（終了コード {exitCode}）。ほかのカメラ用アプリを閉じてから、もう一度始めてください。",
-        7 => $"カメラ用のプログラムがアプリからの呼びかけを受け付けられなくなり、終了しました（終了コード {exitCode}）。アプリを閉じて、開き直してください。同じなら、この終了コードを添えて連絡してください。",
-        8 => $"アプリとの通信が切れたため、カメラ用のプログラムが終了しました（終了コード {exitCode}）。アプリを閉じて、開き直してください。",
-        9 => $"カメラ用のプログラムの動きに異常があり、終了しました（終了コード {exitCode}）。アプリを閉じて、開き直してください。同じなら、この終了コードを添えて連絡してください。",
-        10 => $"カメラが止まったかを確かめられないまま、カメラ用のプログラムが終了しました（終了コード {exitCode}）。アプリを閉じて、開き直してください。同じなら、この終了コードを添えて連絡してください。",
-        _ => $"終了コード {exitCode}。もう一度始めても同じなら、この終了コードを添えて連絡してください。",
+        var (cause, action) = ExitParts(exitCode);
+        return cause + action;
+    }
+
+    // The cause ends with a full stop and names the code; the action is what a person does next.
+    private static (string Cause, string Action) ExitParts(int exitCode) => exitCode switch
+    {
+        2 => ($"起動の指定が合わなかったためです（終了コード {exitCode}）。", "もう一度始めても同じなら、この終了コードを添えて連絡してください。"),
+        3 => ($"起動元のアプリを確認できなかったためです（終了コード {exitCode}）。", "アプリを閉じて、開き直してください。"),
+        4 => ($"カメラ用のプログラムの中に、読み込んではいけない部品が入っていたためです（終了コード {exitCode}）。", "アプリを入れ直してください。同じなら、この終了コードを添えて連絡してください。"),
+        5 => ($"Windows の部品を準備できなかったためです（終了コード {exitCode}）。", "パソコンを再起動してから、もう一度始めてください。"),
+        6 => ($"カメラを別のアプリが使っている可能性があります（終了コード {exitCode}）。", "ほかのカメラ用アプリを閉じてから、もう一度始めてください。"),
+        7 => ($"カメラ用のプログラムがアプリからの呼びかけを受け付けられなくなったためです（終了コード {exitCode}）。", "アプリを閉じて、開き直してください。同じなら、この終了コードを添えて連絡してください。"),
+        8 => ($"アプリとの通信が切れたためです（終了コード {exitCode}）。", "アプリを閉じて、開き直してください。"),
+        9 => ($"カメラ用のプログラムの動きに異常があったためです（終了コード {exitCode}）。", "アプリを閉じて、開き直してください。同じなら、この終了コードを添えて連絡してください。"),
+        10 => ($"カメラが止まったかを確かめられないまま終わったためです（終了コード {exitCode}）。", "アプリを閉じて、開き直してください。同じなら、この終了コードを添えて連絡してください。"),
+        _ => ($"終了コード {exitCode}。", "もう一度始めても同じなら、この終了コードを添えて連絡してください。"),
     };
 
     private static string MessageFor(WpdAgentLifecyclePhase phase, int? exitCode) => phase switch
     {
+        // What happened, why, what became of the display, what to do next.
         WpdAgentLifecyclePhase.Exited => exitCode is { } code
-            ? $"カメラ用のプログラムが終了しました。{ExitReason(code)}映像の表示は止まりました。"
+            ? $"カメラ用のプログラムが終了しました。{ExitParts(code).Cause}映像の表示は止まりました。{ExitParts(code).Action}"
             : "カメラ用のプログラムが終了しました。映像の表示は止まりました。もう一度始めるには、[カメラ用のプログラムを起動する] を押してください。",
         WpdAgentLifecyclePhase.Blocked =>
             "前のカメラ用のプログラムが止まったことを確認できません。確認できるまで、新しく起動しません。しばらく待ってから、もう一度閉じてください。",

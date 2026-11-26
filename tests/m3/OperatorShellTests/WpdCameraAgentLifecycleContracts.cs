@@ -506,6 +506,16 @@ internal static class WpdCameraAgentLifecycleContracts
             Check.Equal(WpdAgentLifecyclePhase.Exited, ended.Phase);
             Check.True(ended.Message.Contains($"終了コード {code}", StringComparison.Ordinal), "the code is in the sentence");
             Check.True((ended.Message.Contains("もう一度始め", StringComparison.Ordinal) || ended.Message.Contains("開き直", StringComparison.Ordinal) || ended.Message.Contains("入れ直", StringComparison.Ordinal)) && ended.Message.Contains("映像の表示は止まりました", StringComparison.Ordinal) && !ended.Message.Contains("ライブは止まっています", StringComparison.Ordinal), "the display is stopped, the camera is not said to be stopped, and a person has to start it again");
+            // The sentence says "ended" once: what happened, why, what became of the display, what to do.
+            Check.Equal(1, System.Text.RegularExpressions.Regex.Count(ended.Message, "終了しました"));
+            var displayAt = ended.Message.IndexOf("映像の表示は止まりました", StringComparison.Ordinal);
+            var codeAt = ended.Message.IndexOf($"終了コード {code}", StringComparison.Ordinal);
+            Check.True(codeAt >= 0 && codeAt < displayAt, "the cause comes before what became of the display");
+            Check.True(
+                ended.Message.IndexOf("もう一度始め", displayAt, StringComparison.Ordinal) > displayAt ||
+                ended.Message.IndexOf("開き直", displayAt, StringComparison.Ordinal) > displayAt ||
+                ended.Message.IndexOf("入れ直", displayAt, StringComparison.Ordinal) > displayAt,
+                "what to do next comes last");
             running.AssertMessagesAreClean();
             Check.Equal(1, running.Launcher.Launches.Count);
 
