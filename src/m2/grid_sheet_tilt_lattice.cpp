@@ -352,19 +352,27 @@ PreparedPoints Subset(const PreparedPoints& points, const std::vector<std::uint3
     return sub;
 }
 
+// The points of one fit stage: those inside its window around the first lattice's centre, thinned.
+PreparedPoints StagePoints(const PreparedPoints& points, const InitialLattice& start, std::size_t stage, const GridSheetDetectionSettings& s) {
+    const double radius = s.radii[stage];
+    std::vector<std::uint32_t> inside;
+    for (std::size_t i = 0; i < points.size(); ++i)
+        if (std::abs(points.qx[i] - start.centre_x) < radius && std::abs(points.qy[i] - start.centre_y) < radius) inside.push_back(static_cast<std::uint32_t>(i));
+    return Subset(points, inside, s.fit_max_points);
+}
+const std::array<double, 4>& StageGates(std::size_t stage, const GridSheetDetectionSettings& s) {
+    return s.gates_px[std::min<std::size_t>(stage, s.gates_px.size() - 1)];
+}
+
 }   // namespace
 
 LatticeFit FitLattice(const PreparedPoints& points, double focal, const InitialLattice& start, const GridSheetDetectionSettings& s) {
     LatticeFit fit;
     fit.parameters = start.parameters;
     for (std::size_t stage = 0; stage < s.radii.size(); ++stage) {
-        const double radius = s.radii[stage];
-        std::vector<std::uint32_t> inside;
-        for (std::size_t i = 0; i < points.size(); ++i)
-            if (std::abs(points.qx[i] - start.centre_x) < radius && std::abs(points.qy[i] - start.centre_y) < radius) inside.push_back(static_cast<std::uint32_t>(i));
-        const PreparedPoints sub = Subset(points, inside, s.fit_max_points);
+        const PreparedPoints sub = StagePoints(points, start, stage, s);
         LatticeParameters p = fit.parameters;
-        const StageResult result = FitStage(sub, focal, p, s.gates_px[std::min<std::size_t>(stage, s.gates_px.size() - 1)], s);
+        const StageResult result = FitStage(sub, focal, p, StageGates(stage, s), s);
         if (!result.ok) {
             // A later stage that runs out of points leaves the earlier result, which covers only a smaller window: it is
             // kept as evidence but does not count as converged.
@@ -378,6 +386,15 @@ LatticeFit FitLattice(const PreparedPoints& points, double focal, const InitialL
     }
     fit.ok = true;
     return fit;
+}
+
+std::optional<LatticeParameters> RefitLastStage(const PreparedPoints& points, double focal, const InitialLattice& first, const LatticeParameters& from,
+    const GridSheetDetectionSettings& s) {
+    const std::size_t stage = s.radii.size() - 1;
+    const PreparedPoints sub = StagePoints(points, first, stage, s);
+    LatticeParameters p = from;
+    if (!FitStage(sub, focal, p, StageGates(stage, s), s).ok) return std::nullopt;
+    return p;
 }
 
 // ---- first lattice --------------------------------------------------------------------------------------------------
@@ -601,6 +618,8 @@ NodeFit FitNodes(const std::vector<LineFit>& lines, const Mat3& start, double fo
         }
     }
     out.nodes = nodes.size();
+    out.intersections.reserve(nodes.size());
+    for (const auto& n : nodes) out.intersections.push_back({static_cast<std::int32_t>(n.i), static_cast<std::int32_t>(n.j), {n.qx, n.qy}});
     if (nodes.size() < s.node_min_count) return out;
 
     // H scaled: lattice / scale -> plane, last entry 1.

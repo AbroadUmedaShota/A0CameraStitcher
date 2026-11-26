@@ -1188,13 +1188,13 @@ int RunPipeline(const Options& options){
         stage("markers");
     }
 
-    // The composite the gate measured (G1) and, for comparison, layer 1 only (G2). Colour: the default match (rgb-paper).
+    // The composite the gate measured (G1) and, for comparison, layer 1 only (G2). Colour: the match of the product (rgb-paper with the seam feather).
     if(options.render){
         const fs::path view=options.view.empty()?options.out/"view":options.view;
         fs::create_directories(view);
         const std::uint32_t mid=rows.first_row+(rows.row_count/2)*rows.row_step,top=rows.first_row+256,bottom=rows.first_row+(rows.row_count-1)*rows.row_step-256;
         const std::array<std::pair<const char*,std::uint32_t>,3> where{{{"top",top},{"middle",mid},{"bottom",bottom}}};
-        const auto composite1=m2x::RenderMappedFixedSeam(image_a,image_b,g1.mapped,seam,blend);
+        const auto composite1=m2x::RenderMappedFixedSeam(image_a,image_b,g1.mapped,seam,blend,m2x::kColorMatchFeathered);
         stage("render G1");
         const auto quarter=Shrink(composite1.image,4);
         SaveJpeg(view/(options.label+"-g1-full-quarter.jpg"),quarter.width,quarter.height,quarter.bgr);
@@ -1202,7 +1202,7 @@ int RunPipeline(const Options& options){
             const auto c=CropOf(composite1.image,static_cast<int>(seam)-512,static_cast<int>(y)-256,1024,512);
             SaveJpeg(view/(options.label+"-g1-seam-"+name+"-row"+std::to_string(y)+".jpg"),c.width,c.height,c.bgr,0.95f);
         }
-        const auto composite0=m2x::RenderMappedFixedSeam(image_a,image_b,g0.mapped,seam,blend);
+        const auto composite0=m2x::RenderMappedFixedSeam(image_a,image_b,g0.mapped,seam,blend,m2x::kColorMatchFeathered);
         for(const auto& [name,y]:where){
             const auto c=CropOf(composite0.image,static_cast<int>(seam)-512,static_cast<int>(y)-256,1024,512);
             SaveJpeg(view/(options.label+"-g2-seam-"+name+"-row"+std::to_string(y)+".jpg"),c.width,c.height,c.bgr,0.95f);

@@ -4,6 +4,8 @@
 #include "a0/m2/experimental/fixed_composite_condition_v3.hpp"
 #include "a0/m2/experimental/fixed_composite_creation_v3.hpp"
 #include "a0/m2/experimental/fixed_composite_selection.hpp"
+#include "a0/m2/experimental/recalibration_mat.hpp"
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include <functional>
@@ -81,6 +83,7 @@ enum class Refusal {
     reestimate_not_verified, // the estimator on the new profile is not `verified`
     reestimate_displacement, // the estimator on the new profile still moves the seam by more than registration.limits.convergencePx
     stopped,                 // the caller's stop was asked for
+    mat_refused,             // the path of the mat stopped (ProposeFromMat); the lower-level reason is the code of the mat stage's refusal ("mat-...")
 };
 [[nodiscard]] std::string_view RefusalCode(Refusal refusal);
 
@@ -171,6 +174,83 @@ struct Provenance {
 [[nodiscard]] std::string ReanchoredProfileText(std::string_view parent_profile_bytes,const content_registration::PoseParameters& p_hat,
     const Provenance& provenance);
 
+// ---- The path of the mat (the one-button recalibration, #434) ----
+// The grid of the mat gives the new document-to-image matrix of both cameras (mat::Build); this path turns them into a candidate the way the path above
+// does from a pose of B: the new draft profile with both matrices, the raster, the seam, the candidate revision and the creation check. It reads no image.
+// The path above is not touched, and nothing is shared with it but the parts that take a mapping.
+
+// The tool version that a profile of the mat path names (the tool id is kToolId); a provisional value.
+inline constexpr std::string_view kMatToolVersion="2.0.0";
+
+// The matrices that the active revision draws with, "before" for the mat path: A's as the profile holds it, B's as the revision places it (the profile's
+// B moved by the revision's reference pose). The stage, the raster and the screen all read these two and no others.
+[[nodiscard]] std::array<render::Matrix3,2> CurrentMatricesOf(const FixedCompositeConditionV3& active,const FixedCompositeProfileBinding& parent);
+
+// What the new profile's calibration block records of a profile made from the mat.
+struct MatProvenance {
+    std::string provenance_id;                  // identifier (the record of the estimate is what it points at)
+    std::string measured_at_utc;
+    std::array<std::string,2> input_sha256;     // the pair's originals: CAM-A, CAM-B
+    std::array<ProfileFit,2> fit;               // the grid fit's residual in each camera's pixels
+};
+// The new draft profile as text. The two documentToImage are the matrices given (normalised: [2][2] is exactly 1, else it throws); status stays draft, profileId
+// is null, calibration.tool is kToolId and kMatToolVersion, provenanceId and measuredAt are the provenance's, inputSha256 and fitResidualPixels are the
+// pair's for both cameras, and baselineMm, overlapMm and cameraToDocumentMm of both cameras are null (they were measured by hand). Every other value (the
+// intrinsics, the lens, the conventions, the sheet, calibration.method and chartId) is the parent's, byte for byte. Throws std::invalid_argument when the
+// parent is not a calibrated draft or the result does not pass RigProfileV2::Parse.
+[[nodiscard]] std::string MatProfileText(std::string_view parent_profile_bytes,const std::array<render::Matrix3,2>& document_to_image,const MatProvenance& provenance);
+
+// The shift that the paper's content gives camera B on the drawing, measured with the estimator that the capture path runs (see MeasurePaperShift).
+//  measured      the estimator's uniform shift was determined: `pose` holds its two translations (tx_mm, ty_mm; the other parameters are 0).
+//  not_measured  it was not determined, and every one of the estimate's reasons is a lack of marks: nothing is known of the shift, and none is applied.
+//  doubtful      it was not determined and not for want of marks alone: the path refuses.
+enum class PaperShiftState {measured,not_measured,doubtful};
+struct PaperShift {
+    PaperShiftState state{PaperShiftState::not_measured};
+    content_registration::PoseParameters pose;
+    std::string reason;   // not_measured: the estimate's first reason code; doubtful: the reason that is not a lack of marks
+};
+// The state of a shift from an estimate (a pure function of the estimate's coarse shift, its reasons and its counts; the lack of marks is told by AssessEvidenceShortage).
+[[nodiscard]] PaperShift PaperShiftOf(const content_registration::RegistrationResult& estimate,const content_registration::RegistrationLimits& limits);
+// The shift of the paper's content against the mat path's own two matrices (`matrices`, the stage's): the estimator of R2's settings (six degrees, no paper surface,
+// base pose 0, the active revision's ranges, limits, geometry and seam column) is run once on the pair of originals over the active revision's range drawn with
+// those two matrices, and its coarse shift is read. Needs both originals. Reads nothing else and writes nothing.
+[[nodiscard]] PaperShift MeasurePaperShift(const Inputs& inputs,const std::array<render::Matrix3,2>& matrices);
+
+// What the mat path measured and how far it went. A step that was not reached is "not looked at": its flag is false and its numbers are 0.
+struct MatReport {
+    mat::Result stage;                          // the stage's whole result (its numbers are there also when it refused)
+    std::array<render::Matrix3,2> before;       // CurrentMatricesOf
+    std::vector<mat::Finding> findings;         // every refusal of the mat path, with its camera: the stage's, then the bottom cut's, then the right edge's
+    bool range_looked{},bottom_cut_looked{},profile_looked{},creation_looked{},right_edge_looked{};
+    // The bottom edge of the root revision's raster less that of the new raster, mm (what is given up at the bottom since the first calibration).
+    double bottom_cut_mm{};
+    std::int64_t root_bottom_um{};
+    // How many rows the move of each camera's end on the seam column allowed to give up (A, B), and how many were given up. Diagnostics: no line reads them.
+    bool has_allowed_rows{};
+    std::array<long long,2> allowed_top{},allowed_bottom{};
+    long long given_up_top{},given_up_bottom{};
+    mat::RightEdgeResult right_edge;
+    std::optional<PaperShift> paper_shift;      // what ProposeFromMat was given (the paper's shift of camera 1), and with it what was done
+};
+
+// What the screen is told about one line. The first value is the default, so that a line that nothing filled says nothing about the measurement.
+// `not_looked`: the step that measures the line did not run (an earlier step refused), so the line is neither inside nor over. `unmeasurable`: the step
+// ran and could not give a value (too few nodes, or a measurement error over its own line). The other three are the comparison with the line.
+enum class MatLineShown { not_looked, unmeasurable, inside, boundary, exceeded };
+
+// What the screen shows of the stop lines of the mat path: the values of the lines come from mat::kRecalibrationStopLines, and what was measured against each.
+// The numbers of a line that was not looked at are 0.
+struct MatLines {
+    mat::StopLines lines{};
+    std::array<double,2> tilt_deg{},tilt_uncertainty_deg{};
+    std::array<MatLineShown,2> tilt_state{};
+    double bottom_cut_mm{};
+    MatLineShown bottom_cut_state{};
+    double right_edge_mm{},right_edge_error_mm{};
+    MatLineShown right_edge_state{};
+};
+
 // The new output raster: the active revision's, with the right edge moved by the amount that B's cover moved (follow_camera_b), or
 // the same (keep). With follow_camera_b the top and the bottom edges move inwards, never outwards, past the rows in which B no longer
 // covers the columns that the seam can reach over the creation check's range (B moved up or down), and by no more than B's upper and lower
@@ -233,6 +313,10 @@ struct Display {
         double top_mm{},bottom_mm{};
     };
     TargetCoverShortfall target_cover_shortfall;
+    // The mat path: the numbers of each camera (mat::CameraNumbers) and the stop lines with what was measured against them. `has_mat` is false for the path of one camera.
+    bool has_mat{};
+    std::array<mat::CameraNumbers,2> mat_camera;
+    MatLines mat_lines;
 };
 
 // The estimator on the new profile (the capture path's settings from the candidate), and where it leaves the seam.
@@ -283,6 +367,7 @@ struct Proposal {
     std::optional<Candidate> candidate;     // set only when the creation check passed
     Verification verification;
     Display display;
+    std::optional<MatReport> mat;           // set by ProposeFromMat only
 };
 
 // The lower-level reason of a refusal (see Proposal::refusal_reason), or empty.
@@ -312,4 +397,93 @@ struct Proposal {
 // SelectFixedComposite returns for a revision read from the settings folder), so that a sample can be composed before anything is
 // written.
 [[nodiscard]] FixedCompositeSelection SelectionOfCandidate(const Candidate& candidate);
+
+// The raster for two cameras that both have a new matrix (the mat path), the same decisions as ProposeRaster takes for camera B alone: the left edge and the DPI
+// of the active revision are kept, the right edge follows the right side of B's cover, and the top and the bottom edges move inwards, never outwards, past
+// the rows that B or A no longer sees, by no more than the larger of what A's and what B's end on the seam column moved. `camera_a_after` and `camera_b_after` are
+// the profile's cameras with the new matrices; "before" is CurrentMatricesOf. When A does not see the left edge on every row that is kept it throws
+// RecalibrationRefused (creation_check_failed, sub reason "left-edge-uncovered") and nothing is given up for it. Otherwise it throws as ProposeRaster does.
+[[nodiscard]] render::OutputRaster ProposeRasterForCameras(const FixedCompositeConditionV3& active,const FixedCompositeProfileBinding& parent,
+    const render::CameraProjection& camera_a_after,const render::CameraProjection& camera_b_after,RasterPlacement placement,SeamPlacement seam);
+
+// One camera's reading of the mat photograph, in plain numbers, as the caller's grid measurement reports it. This header does not include the grid
+// measurement parts and they do not include this one: whoever measures fills this in. `measured` false: the measurement refused, `refusal` is its own code
+// (ASCII) and no other number is meant. A reading that was refused is never turned into stage inputs.
+struct MatGridReading {
+    bool measured{};
+    std::string refusal;                          // empty when measured
+    mat::Mat3 lattice_to_plane{};                 // grid cells (the integer lattice, one cell per step) to the undistorted normalised plane, row-major
+    std::array<double,3> tilt_deg_by_method{};    // the lattice fit, the line intersections, the vanishing points
+    double tilt_deg{};                            // the reported tilt (the lattice fit's)
+    double method_spread_deg{};                   // the largest vector distance between the three
+    ProfileFit fit;                               // the used points' distance to their lattice lines, in this camera's pixels (rms, largest, count)
+    double visible_fraction{};                    // the share of the picture that holds grid points
+    std::array<unsigned,2> lines{};               // lines with enough points, per family
+    double settle_step_px{};                      // how far the last step of the lattice fit moved the lines
+    std::vector<mat::IntersectionNode> nodes;     // the intersections the second method used (own indices, undistorted normalised point)
+};
+
+// What the mat path needs besides the active revision.
+struct MatCandidateInputs {
+    // The stage's input. The intrinsics, the picture's size and `current_document_to_image` of both cameras are written by ProposeFromMat from the active
+    // revision's profile and CurrentMatricesOf, so that the stage, the raster and the screen read the same "before"; the grid reading, the band, the samples,
+    // the nominal cell and the numbering (when it is given) are the caller's.
+    mat::Inputs stage;
+    // The bottom edge (micrometres) of the raster of the root of the revision chain, the revision that has no parent. The caller walks the chain.
+    std::int64_t root_bottom_um{};
+    // The grid intersections of the two photographs that the right edge is measured on, as the grid measurement reports them (the camera's own indices and the
+    // undistorted normalised point). Without enough of them the right edge cannot be measured and the path refuses.
+    std::array<std::vector<mat::IntersectionNode>,2> intersections;
+    // The grid fit's residual in each camera's pixels.
+    std::array<ProfileFit,2> fit;
+    // `stage.choice` was taken from the paper's content (PaperNumberingOf): the stage then also judges its turn against the current calibration's own search
+    // (mat::JudgePaperTurn), and refuses with mat-turn-undecided or mat-turn-differs. A choice that is given without this is taken as it is (the stage's tests do).
+    bool choice_from_paper{};
+    // The SHA-256 of the two photographs on the mat alone (CAM-A, CAM-B) that the grid was read from: the new profile names them as its inputs. Both empty: the
+    // pair's own (Inputs::original_a_sha256 and original_b_sha256).
+    std::array<std::string,2> original_sha256;
+    // The paper's shift of camera B. Absent: the matrices are the stage's. Measured: it is judged against its line (mat-paper-shift-over-line), and B's matrix is
+    // PoseModel(the stage's B).CameraHomography(its translations) before anything reads the matrices (the range, the profile, the right edge). Not measured: nothing
+    // is applied. Doubtful: the path refuses (mat-paper-shift-doubtful).
+    std::optional<PaperShift> paper_shift;
+};
+// The inputs that the two readings decide: each camera's `lattice_to_plane` and `method_spread_deg` (of `stage`), the intersections and the fit. Everything
+// else (the rest of the stage's inputs, `root_bottom_um`) is left at its default for the caller to fill. Throws std::invalid_argument when a reading was
+// refused (a reading that was not measured carries no number to use).
+[[nodiscard]] MatCandidateInputs MatInputsFromReadings(const std::array<MatGridReading,2>& readings);
+// The candidate of the mat path. The steps, in this order, stop at the first that refuses (the later ones are "not looked at" in `Proposal::mat`): the mat stage,
+// the raster, the bottom cut against its line, the new profile, the seam and the creation check, and the right edge against its line. A refusal of the mat stage,
+// the bottom cut or the right edge is Refusal::mat_refused with the code of the mat stage's refusal as its lower-level reason; no candidate is made unless all
+// of them pass. Like ProposeFromPose it does not run the estimator on the new profile, so `ready` stays false; `estimate_record_text` is the record that the
+// revision's reportSha256 is the hash of. Throws std::invalid_argument for a programming error (a profile the revision does not name, an invalid pair identity,
+// a root raster that ends above the active revision's).
+[[nodiscard]] Proposal ProposeFromMat(const Inputs& inputs,const MatCandidateInputs& mat_inputs,std::string estimate_record_text);
+
+// The samples that the mat stage reads from the active revision's range: the band of the drawing over which both cameras see the mat (5 x 5 points, 10 mm apart,
+// centred on the middle of the seam column, SurfaceOriginMm), which decides the numbering and the fixed point; and the frame's samples (the range's 10 mm grid, the
+// points left of the seam column's middle taken for camera 0 and the others for camera 1, each kept when the active revision's own matrix of that camera draws it
+// inside the picture). The nominal cell is not given (0): no decision reads it.
+struct MatSamples {
+    std::vector<mat::Point> numbering_band;
+    std::vector<mat::DocumentSample> frame_samples;
+};
+[[nodiscard]] MatSamples MatSamplesOf(const FixedCompositeConditionV3& active,const FixedCompositeProfileBinding& parent);
+
+// The numbering of camera B's grid from the paper's content: the stage's inputs as ProposeFromMat makes them (intrinsics, sizes and the matrices before from the active
+// revision), with camera B's matrix before replaced by the pose that R1 found (PoseModel(the profile's B).CameraHomography(wide_pose); the pose is against the profile,
+// as WideStart's), and the search run without a given choice, judged as the stage judges a numbering it finds. The numbers of the grid readings, the band and the samples
+// are `mat_inputs`'. Reads no image. Decided: candidates[0].choice is the numbering to put in `mat_inputs.stage.choice`.
+[[nodiscard]] mat::NumberingResult PaperNumberingOf(const Inputs& inputs,const MatCandidateInputs& mat_inputs,const content_registration::PoseParameters& wide_pose);
+
+// The whole of the mat path from the two readings of the mat photographs (`mat_original_sha256`: their SHA-256, which the new profile names as its inputs) and the
+// pair with the drawing (`inputs.camera_a` and `camera_b`; the paper's content is in them): R1 on the pair, the numbering from R1's pose (PaperNumberingOf), the mat
+// path, the paper's shift measured on its matrices (MeasurePaperShift), the mat path again with the shift, and then the check of the new profile that the path of one camera
+// makes (VerifyCandidate). `root_bottom_um` is the bottom edge of the root revision's raster. `ready` is true when the check came out verified and within its line.
+// A check that could not be made for want of marks alone keeps the candidate and has the refusal reestimate_not_verified (the caller offers it as unchecked); every other
+// refusal has no candidate. A reading that was refused, or a SHA-256 that is not 64 lower-case hex digits, is the caller's mistake (std::invalid_argument).
+// The estimate record of the candidate (kMatEstimateRecordSchema) holds what is known before the candidate is made: the grid evidence of both cameras, R1, the numbering
+// from the current calibration alone and from the paper (four candidates each), the shape and the frame, and the paper's shift (value, state, rotation).
+inline constexpr std::string_view kMatEstimateRecordSchema="a0.pair-recalibration-estimate-mat.v1";
+[[nodiscard]] Proposal ProposeRecalibrationFromMat(const Inputs& inputs,const std::array<MatGridReading,2>& readings,const std::array<std::string,2>& mat_original_sha256,
+    std::int64_t root_bottom_um);
 }

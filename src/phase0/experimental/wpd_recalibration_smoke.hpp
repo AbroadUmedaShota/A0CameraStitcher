@@ -75,8 +75,10 @@ int RunRecalibrationUiSmoke(const std::filesystem::path& fixtures,const std::fil
         const auto base_settings=work/"settings-base";
         make_settings(base_settings);
         const auto frames=ps::WriteFrames(work/"pair",ps::Flat(128),ps::Flat(131));
+        const auto frames_mat=ps::WriteFrames(work/"pair-mat",ps::Flat(90),ps::Flat(95));   // the pair on the mat alone (another file, so that the two pairs can be told apart)
         pair_review_root_override=work/"reviews";
         unsigned backend_calls{};bool backend_fails=false,backend_preflight_stop=false,backend_late_image=false;
+        unsigned mat_alternation{};bool backend_alternates=false;   // on: the first pair taken is the mat's, the second the drawing's, and so on
         pair_capture_backend=[&](const std::array<std::wstring,2>&,Clock::time_point)->VerifiedStillPair{
             ++backend_calls;
             VerifiedStillPair pair;
@@ -88,7 +90,8 @@ int RunRecalibrationUiSmoke(const std::filesystem::path& fixtures,const std::fil
             }
             if(backend_late_image){pair.complete=false;pair.shutter_dispatched={true,true};pair.error="synthetic late image";pair.originals[1].late_object_event=true;return pair;}
             pair.complete=true;pair.preflight_complete=true;pair.shutter_dispatched={true,true};
-            const std::array<fs::path,2> paths{frames.a,frames.b};
+            const bool on_mat=backend_alternates && (mat_alternation++%2)==0;
+            const std::array<fs::path,2> paths=on_mat?std::array<fs::path,2>{frames_mat.a,frames_mat.b}:std::array<fs::path,2>{frames.a,frames.b};
             for(size_t i=0;i<2;++i){auto& o=pair.originals[i];o.success=true;o.closed=true;o.path=paths[i];o.bytes=fs::file_size(paths[i]);o.sha256=ps::Sha(paths[i]);}
             return pair;
         };
@@ -102,13 +105,16 @@ int RunRecalibrationUiSmoke(const std::filesystem::path& fixtures,const std::fil
         const auto set_gate=[&](bool open){{std::lock_guard lock(gate_mutex);gate_open=open;}gate_cv.notify_all();};
         struct SeenRequest {bool live_stopped;fs::path staging;bool has_stop_token;};
         std::mutex seen_mutex;std::vector<SeenRequest> seen;
+        std::optional<RecalibrationMatPair> seen_mat;fs::path seen_original_a,seen_original_b;std::string seen_sha_a,seen_sha_b;unsigned seen_with_mat{};
         std::optional<RecalibrationJobOutcome> canned;
         const auto stopped_outcome=[]{
             RecalibrationJobOutcome o;o.findings.push_back({FindingClass::no_candidate,"stopped",""});o.verdict=RecalibrationVerdict::unusable;
             o.screen_lines=RecalibrationScreenLines(o.verdict,o.findings,o.facts);return o;
         };
         recal_ui.runner=[&](const RecalibrationJobRequest& request)->RecalibrationJobOutcome{
-            {std::lock_guard lock(seen_mutex);seen.push_back({request.live_view_stopped,request.staging_folder,request.stop.stop_possible()});}
+            {std::lock_guard lock(seen_mutex);seen.push_back({request.live_view_stopped,request.staging_folder,request.stop.stop_possible()});
+                seen_mat=request.mat_pair;seen_original_a=request.original_a;seen_original_b=request.original_b;seen_sha_a=request.sha_a;seen_sha_b=request.sha_b;
+                if(request.mat_pair)++seen_with_mat;}
             if(request.on_stage)request.on_stage(RecalibrationStage::wide_search,0.5);
             {std::unique_lock lock(gate_mutex);gate_cv.wait(lock,request.stop,[&]{return gate_open;});}
             if(request.stop.stop_requested())return stopped_outcome();
@@ -195,6 +201,7 @@ int RunRecalibrationUiSmoke(const std::filesystem::path& fixtures,const std::fil
             fs::copy(base_settings,folder,fs::copy_options::recursive);
             recalibration_settings_override=folder;
             recal_ui.phase=RecalPhase::idle;recal_ui.action=RecalAction::none;recal_ui.capture.reset();recal_ui.outcome.reset();recal_ui.note.clear();
+            recal_ui.mat.reset();recal_ui.capturing_mat=false;
             recal_ui.abort_requested=false;recal_ui.shown_signature.clear();recal_ui.confirmed_unchecked_sha.clear();recal_ui.scanned_sha.clear();recal_ui.scanned_unchecked=false;
             recal_ui.thumbnail={};recal_ui.crops={};
             closing=false;stopping=false;preview_joined=false;capture_pending.reset();capture_restart_blocked=false;settings_close_failed=false;
@@ -542,6 +549,81 @@ int RunRecalibrationUiSmoke(const std::filesystem::path& fixtures,const std::fil
             check(recal_ui.confirmations_written==confirmed_before && snapshot(settings)==after_other,"changed: nothing is written over a revision that appeared meanwhile");
             check(phase()==RecalPhase::idle && has(capture_status,L"条件が変わっています") && has(capture_status,L"いま有効な校正は改訂 2 です"),"changed: the status says so and names the revision in force");
             check(fixed_source.loaded_v3 && fixed_source.loaded_v3->condition.revision.sequence==2,"changed: Live read the revision that is in force");
+        }
+
+        // ================= 6b. The calibration on the mat: two shots, the first pair goes to the job as mat_pair =================
+        {
+            settings=scenario("s6b");
+            canned=*base_unchecked;
+            const auto before=snapshot(settings);
+            const unsigned calls_before=backend_calls,restarts_before=restarts,jobs_before=recal_ui.jobs_started;
+            const auto seen_before=seen_count();
+            backend_alternates=true;mat_alternation=0;
+            click(kRecalEnterId,recal_enter_button);tick();
+            check(shown(kRecalStart) && shown(kRecalMatFirst) && enabled(kRecalMatFirst) && shown(kRecalGuideQuit) && !shown(kRecalMatSecond),"mat: the guide offers the one-pair shot and the mat's first shot");
+            geometry_ok("mat: the guide's buttons are in the client area");
+            set_client_size(500,960);
+            check(recal_ui.button_rows==1,"mat at 500: the guide's three buttons fit one row");
+            set_client_size(1000,960);
+            // The first shot.
+            fresh();press(kRecalMatFirst);
+            check(phase()==RecalPhase::capturing && capture_pending.has_value() && *capture_pending==2 && recal_ui.capturing_mat,"mat: the first shot is the same request as the pair capture");
+            tick();check(!shown(kRecalStart) && !shown(kRecalMatFirst) && !shown(kRecalMatSecond),"mat: no button while the first pair is taken");
+            finish_workers();
+            check(wait_until([&]{return phase()==RecalPhase::guide && recal_ui.mat;},20000),"mat: the first pair is kept and the guide is back");
+            check(backend_calls==calls_before+1 && recal_ui.jobs_started==jobs_before && !recal_ui.job.valid(),"mat: one pair taken, no job after the first shot");
+            check(restarts==restarts_before+1 && !recal_ui.capturing_mat,"mat: Live is started again after the first shot");
+            check(recal_ui.mat && recal_ui.mat->sha[0]==ps::Sha(frames_mat.a) && recal_ui.mat->sha[1]==ps::Sha(frames_mat.b) && recal_ui.mat->originals[0]==frames_mat.a,"mat: the kept pair is the first one taken");
+            check(has(capture_status,L"図面を真ん中に置いて"),"mat: the status asks for the drawing");
+            tick();
+            check(shown(kRecalMatSecond) && enabled(kRecalMatSecond) && !shown(kRecalStart) && !shown(kRecalMatFirst) && shown(kRecalGuideQuit),"mat: the guide now offers the second shot and the way out");
+            check(CanFocus(*cameras[0]) && CanFocus(*cameras[1]),"mat: Live keeps running while the drawing is laid");
+            geometry_ok("mat: the second guide's buttons are in the client area");
+            check(lit_pixels(12,mid()+160,988,mid()+470)>1500,"mat: the second guide is drawn");
+            shot("8-mat-guide-second-1000",true);
+            // The one-pair shot and the first shot do nothing now.
+            click(kRecalFlowFirstId+kRecalStart,recal_flow_buttons[kRecalStart]);click(kRecalFlowFirstId+kRecalMatFirst,recal_flow_buttons[kRecalMatFirst]);
+            check(phase()==RecalPhase::guide && backend_calls==calls_before+1 && !capture_pending,"mat: the other shots do nothing while the first pair is kept");
+            // Leaving drops the first pair and writes nothing.
+            press(kRecalGuideQuit);
+            check(phase()==RecalPhase::idle && !recal_ui.mat && snapshot(settings)==before && recal_ui.jobs_started==jobs_before && has(capture_status,L"マットだけの撮影は使いません"),"mat: leaving drops the first pair and changes no file");
+            // Again, through both shots; the job is given the first pair.
+            tick();mat_alternation=0;
+            click(kRecalEnterId,recal_enter_button);tick();check(!recal_ui.mat && shown(kRecalMatFirst),"mat: a new guide starts from the first shot");
+            fresh();press(kRecalMatFirst);finish_workers();
+            check(wait_until([&]{return phase()==RecalPhase::guide && recal_ui.mat;},20000),"mat: the first pair is kept again");
+            const auto mat_a=recal_ui.mat->originals[0],mat_b=recal_ui.mat->originals[1];
+            const auto mat_sha=recal_ui.mat->sha;const auto mat_id=recal_ui.mat->pair_id;const auto mat_time=recal_ui.mat->measured_at_utc;
+            tick();fresh();set_gate(false);press(kRecalMatSecond);finish_workers();
+            check(wait_until([&]{return phase()==RecalPhase::computing;},20000),"mat: the second pair is taken and the job starts");
+            check(backend_calls==calls_before+3 && recal_ui.jobs_started==jobs_before+1 && !recal_ui.mat,"mat: three pairs in all, one job, the first pair handed over");
+            check(wait_until([&]{return seen_count()>seen_before;},5000),"mat: the job's runner is called");
+            {
+                std::lock_guard lock(seen_mutex);
+                check(seen_with_mat==1 && seen_mat.has_value(),"mat: the job's request carries mat_pair");
+                check(seen_mat && seen_mat->original_a==mat_a && seen_mat->original_b==mat_b && seen_mat->sha_a==mat_sha[0] && seen_mat->sha_b==mat_sha[1] &&
+                    seen_mat->pair_id==mat_id && seen_mat->measured_at_utc==mat_time,"mat: mat_pair is the first pair, with the hashes of its record");
+                check(seen_original_a==frames.a && seen_original_b==frames.b && seen_sha_a==ps::Sha(frames.a) && seen_sha_b==ps::Sha(frames.b),"mat: the request's own pair is the second one, with the hashes of its record");
+                check(seen_mat && seen_sha_a!=seen_mat->sha_a && seen_original_a!=seen_mat->original_a,"mat: the two pairs are not the same files");
+            }
+            tick();tick();
+            check(shown(kRecalAbort) && !shown(kRecalMatSecond) && !shown(kRecalStart) && !shown(kRecalMatFirst),"mat: only the stop button while the job runs");
+            set_gate(true);
+            check(wait_until([&]{return phase()==RecalPhase::result;},60000),"mat: the result arrives");
+            tick();tick();
+            check(shown(kRecalUseUnchecked) && shown(kRecalRetake) && shown(kRecalQuit) && snapshot(settings)==before,"mat: the existing result screen, nothing written");
+            press(kRecalRetake);tick();tick();
+            check(phase()==RecalPhase::guide && !recal_ui.mat && shown(kRecalMatFirst),"mat: retake goes back to the first shot");
+            press(kRecalGuideQuit);
+            // A second shot that fails: the first pair is dropped, the failure is the capture's own.
+            settings=scenario("s6c");
+            backend_alternates=true;mat_alternation=0;
+            click(kRecalEnterId,recal_enter_button);tick();fresh();press(kRecalMatFirst);finish_workers();
+            check(wait_until([&]{return phase()==RecalPhase::guide && recal_ui.mat;},20000),"mat failing: the first pair is kept");
+            tick();fresh();backend_fails=true;const auto jobs_failing=recal_ui.jobs_started;press(kRecalMatSecond);finish_workers();
+            check(wait_until([&]{return phase()==RecalPhase::idle && !capture_future.valid() && capture_restart_blocked;},20000),"mat failing: the second shot fails and the calibration ends");
+            check(!recal_ui.mat && recal_ui.jobs_started==jobs_failing && has(capture_status,L"再撮影せず停止中"),"mat failing: the first pair is dropped, no job, the capture's own words");
+            backend_fails=false;backend_alternates=false;
         }
 
         // ================= 7. Stop during the computation; a shot that fails; a shot that does not start; closing the window =================

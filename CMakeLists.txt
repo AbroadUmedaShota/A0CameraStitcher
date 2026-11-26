@@ -466,12 +466,24 @@ endif()
 add_library(a0_m2_fixed_composite_recalibration src/m2/fixed_composite_recalibration.cpp)
 target_include_directories(a0_m2_fixed_composite_recalibration PUBLIC src/m2/include PRIVATE src/common/include)
 target_link_libraries(a0_m2_fixed_composite_recalibration PUBLIC a0_m2_fixed_composite_v2 a0_m2_content_registration a0_m2_overlap_estimation a0_m2_rig_profile_v2
-    a0_m2_fixed_composite_maps a0_m2_seam_blend a0_m2_registration_pose a0_m2_render)
+    a0_m2_fixed_composite_maps a0_m2_seam_blend a0_m2_registration_pose a0_m2_render a0_m2_recalibration_mat)
 if(MSVC)
     target_compile_options(a0_m2_fixed_composite_recalibration PRIVATE /W4 /permissive- /EHsc /fp:precise /utf-8)
 else()
     target_compile_options(a0_m2_fixed_composite_recalibration PRIVATE -Wall -Wextra -Wpedantic -ffp-contract=off)
 endif()
+
+# The mat stage of the one-button recalibration (#434): the shape shared by both cameras, one pose per camera, the numbering of the two grids, the
+# frame closest to the current calibration, the numbers of each camera and the stop lines. Pure computation on 3x3 matrices: no camera, lens, image, file
+# or clock, and no link dependency (the grid measurement parts are not included).
+add_library(a0_m2_recalibration_mat src/m2/recalibration_mat.cpp)
+target_include_directories(a0_m2_recalibration_mat PUBLIC src/m2/include)
+if(MSVC)
+    target_compile_options(a0_m2_recalibration_mat PRIVATE /W4 /permissive- /EHsc /fp:precise /utf-8)
+else()
+    target_compile_options(a0_m2_recalibration_mat PRIVATE -Wall -Wextra -Wpedantic -ffp-contract=off)
+endif()
+a0_defer_to_end_of_configure(a0_assert_no_link_dependency a0_m2_recalibration_mat)
 
 # The checks that a hand step of the confirmed position passes (#437 stage 2, ADR-0046): the pose envelope and the cheap cover check on the position a
 # hand step gives. Pure computation: no camera, window, clock or file. It needs the condition library (the cover check) and the estimator's range check, so
@@ -489,7 +501,8 @@ endif()
 
 # Tilt of a camera against a flat square-grid sheet (#440 stage 2, docs/design/grid-sheet-tilt.md): a measurement for a person to read. Pure
 # computation: no camera, file, clock, OpenCV or Win32. It calls content_registration::OrientationOf (one definition of tilt and direction) and
-# is never called by the registration, the composite, the confirmed position, the capture or a calibration: only the targets named in
+# is never called by the registration, the composite, the confirmed position or the capture. A calibration reaches it only through the grid
+# reading of the one-button recalibration (#434), to measure the mat-only pair that recalibration captures: only the targets named in
 # A0_GRID_SHEET_TILT_ALLOWED_USERS may reach it, and the check below fails the configure step when any other target does.
 add_library(a0_m2_grid_sheet_tilt
     src/m2/grid_sheet_tilt.cpp
@@ -500,8 +513,10 @@ target_include_directories(a0_m2_grid_sheet_tilt PUBLIC src/m2/include PRIVATE s
 target_link_libraries(a0_m2_grid_sheet_tilt PUBLIC a0_m2_render PRIVATE a0_m2_content_registration)
 a0_defer_to_end_of_configure(a0_assert_no_link_dependency a0_m2_grid_sheet_tilt)
 # An allow-list, checked at the end of the configure step over every target of the top-level directory: a target defined further down this
-# file, or added later, is covered without being named here. A target that is to show the tilt is added to this list by name.
+# file, or added later, is covered without being named here. A target that is to show the tilt is added to this list by name, and so is a
+# target that runs the one-button recalibration with the grid reading.
 set(A0_GRID_SHEET_TILT_ALLOWED_USERS a0_m2_grid_sheet_tilt m2_grid_sheet_tilt_contracts m2_grid_sheet_tilt_display_tests
+    a0_recalibration_grid_reading a0_recalibration_job_tests m2_recalibration_grid_reading_contracts A0CameraStitcher.StillReview
     A0CameraStitcher.WpdDualPreview a0_preview_settings_write_confirm_tests)
 function(a0_assert_grid_sheet_tilt_reached_only_by)
     if(NOT TARGET a0_m2_grid_sheet_tilt)
@@ -520,6 +535,18 @@ if(MSVC)
     target_compile_options(a0_m2_grid_sheet_tilt PRIVATE /W4 /permissive- /EHsc /fp:precise /utf-8)
 else()
     target_compile_options(a0_m2_grid_sheet_tilt PRIVATE -Wall -Wextra -Wpedantic -ffp-contract=off)
+endif()
+
+# The grid reading of the one-button recalibration (#434): measures one photograph of the mat with the grid sheet tilt measurement and copies the
+# result into the recalibration's own plain values (MatGridReading). The only library that links both; it is named in the allow-list above. No link
+# isolation is asserted here: the recalibration library links BCrypt through the condition library.
+add_library(a0_recalibration_grid_reading src/m2/recalibration_grid_reading.cpp)
+target_include_directories(a0_recalibration_grid_reading PUBLIC src/m2/include)
+target_link_libraries(a0_recalibration_grid_reading PUBLIC a0_m2_grid_sheet_tilt a0_m2_fixed_composite_recalibration a0_m2_render)
+if(MSVC)
+    target_compile_options(a0_recalibration_grid_reading PRIVATE /W4 /permissive- /EHsc /fp:precise /utf-8)
+else()
+    target_compile_options(a0_recalibration_grid_reading PRIVATE -Wall -Wextra -Wpedantic -ffp-contract=off)
 endif()
 
 # Development-only probe of #417 (P0): reads a saved pair and a fixed composite condition v2, measures the
@@ -1406,6 +1433,11 @@ if(BUILD_TESTING)
     target_link_libraries(a0_seam_color_match_tests PRIVATE a0_m2_render a0_m2_seam_blend)
     add_test(NAME m2_seam_color_match_contracts COMMAND a0_seam_color_match_tests)
     set_tests_properties(m2_seam_color_match_contracts PROPERTIES TIMEOUT 300)
+    # Feather of the remaining colour difference into B at the seam (#429). Synthetic frames only.
+    add_executable(a0_seam_color_feather_tests tests/seam_color_feather_tests.cpp)
+    target_link_libraries(a0_seam_color_feather_tests PRIVATE a0_m2_render a0_m2_seam_blend)
+    add_test(NAME m2_seam_color_feather_contracts COMMAND a0_seam_color_feather_tests)
+    set_tests_properties(m2_seam_color_feather_contracts PROPERTIES TIMEOUT 300)
     # Fixed vertical seam on a pair of output-to-camera mappings (#405 W2): the pair
     # mapping of RenderPair, a lens-distorted document mapping, a reduced output.
     add_executable(a0_seam_blend_mapped_tests tests/seam_blend_mapped_tests.cpp)
@@ -1588,7 +1620,7 @@ if(BUILD_TESTING)
         target_link_libraries(A0CameraStitcher.StillReview PRIVATE a0_m2_offline_stitcher a0_m2_fixed_composite a0_m2_fixed_composite_v2 user32 gdi32 windowscodecs ole32 comdlg32)
         target_compile_definitions(A0CameraStitcher.StillReview PRIVATE UNICODE _UNICODE NOMINMAX)
         if(A0_BUILD_WPD_RECALIBRATION)
-            target_link_libraries(A0CameraStitcher.StillReview PRIVATE a0_m2_fixed_composite_recalibration)
+            target_link_libraries(A0CameraStitcher.StillReview PRIVATE a0_m2_fixed_composite_recalibration a0_recalibration_grid_reading)
             target_compile_definitions(A0CameraStitcher.StillReview PRIVATE A0_ENABLE_WPD_RECALIBRATION=1)
         endif()
         if(A0_BUILD_STITCH_EVAL)
@@ -1700,7 +1732,7 @@ if(BUILD_TESTING)
                 message(FATAL_ERROR "A0_BUILD_WPD_RECALIBRATION and A0_BUILD_WPD_SETTINGS_WRITE must not both be ON: the settings write screen "
                     "keeps the window wider than the width the calibration screen is checked at.")
             endif()
-            target_link_libraries(A0CameraStitcher.WpdDualPreview PRIVATE a0_m2_fixed_composite_recalibration a0_m2_capture_registration a0_m2_rig_profile_v2)
+            target_link_libraries(A0CameraStitcher.WpdDualPreview PRIVATE a0_m2_fixed_composite_recalibration a0_recalibration_grid_reading a0_m2_capture_registration a0_m2_rig_profile_v2)
             target_compile_definitions(A0CameraStitcher.WpdDualPreview PRIVATE A0_ENABLE_WPD_RECALIBRATION=1)
             add_test(NAME preview_recalibration_ui_contracts COMMAND A0CameraStitcher.WpdDualPreview --recalibration-ui-smoke "${CMAKE_SOURCE_DIR}/tests/fixtures/rig-profile-v2")
             set_tests_properties(preview_recalibration_ui_contracts PROPERTIES TIMEOUT 600)
@@ -1763,6 +1795,41 @@ if(BUILD_TESTING)
             COMMAND "${CMAKE_COMMAND}" "-DSOURCE=${CMAKE_SOURCE_DIR}/src/phase0/experimental/wpd_dual_preview_main.cpp"
                 -P "${CMAKE_SOURCE_DIR}/tests/mat_tilt_body_level_source_tests.cmake")
         set_tests_properties(preview_mat_tilt_body_level_source_contracts PROPERTIES TIMEOUT 30)
+        # Live View frame record of a pair capture (#309 stage 1a, ADR-0036 decision 1 items 2 and 4). OFF by default and separate from
+        # every other option: only with it ON does the preview include the record header (it refuses to compile otherwise). When the pair
+        # capture is pressed, the window copies the last decoded Live View frame it already holds for each body and, after both originals
+        # are saved, writes two PNG files and one JSON record into that capture's private run folder. No camera command is added and no
+        # Live View, capture, settings or calibration step changes. The frames are measurement data only: never an original, never an
+        # input of the composite, the estimate, the position or a profile. It can be built together with A0_BUILD_WPD_RECALIBRATION (the
+        # calibration's own pair is never recorded). Build it in its own folder, never in build/reference.
+        option(A0_BUILD_WPD_LIVE_FRAME_RECORD "Build the Live View frame record of a pair capture into the development preview (#309 stage 1a)" OFF)
+        if(A0_BUILD_WPD_LIVE_FRAME_RECORD)
+            # Compared in lower case and as a path component, like the probe option above.
+            file(TO_CMAKE_PATH "${CMAKE_BINARY_DIR}" a0_frame_record_binary_dir)
+            string(TOLOWER "${a0_frame_record_binary_dir}" a0_frame_record_binary_dir)
+            if(a0_frame_record_binary_dir MATCHES "(^|/)build/reference(/|$)")
+                message(FATAL_ERROR "A0_BUILD_WPD_LIVE_FRAME_RECORD=ON must not be used in a build folder named build/reference "
+                    "(${CMAKE_BINARY_DIR}). Configure it in its own folder.")
+            endif()
+            message(WARNING "A0_BUILD_WPD_LIVE_FRAME_RECORD=ON: this executable saves the last Live View frame of each body, as PNG files, into the "
+                "private folder of every pair capture (measurement data, never an original). Do not use it on the real bodies until the owner has "
+                "approved the bodies, the count and the stop conditions.")
+            target_compile_definitions(A0CameraStitcher.WpdDualPreview PRIVATE A0_ENABLE_WPD_LIVE_FRAME_RECORD=1)
+        endif()
+        # The writer and its log line on synthetic frames and temporary folders (the test binary defines the macro itself), and the
+        # source contracts that keep the record out of a build without the option (reads the sources; runs nothing).
+        add_executable(a0_live_frame_record_tests tests/live_frame_record_tests.cpp)
+        target_include_directories(a0_live_frame_record_tests PRIVATE src/phase0/include)
+        target_compile_definitions(a0_live_frame_record_tests PRIVATE A0_ENABLE_WPD_LIVE_FRAME_RECORD=1 NOMINMAX)
+        target_link_libraries(a0_live_frame_record_tests PRIVATE a0_m2_offline_stitcher a0_m2_fixed_composite a0_m2_fixed_composite_v2 a0_m2_capture_registration a0_m2_rig_profile_v2 a0_phase0_core ole32 windowscodecs)
+        if(MSVC)
+            target_compile_options(a0_live_frame_record_tests PRIVATE /W4 /permissive- /EHsc /utf-8)
+        endif()
+        add_test(NAME live_frame_record_contracts COMMAND a0_live_frame_record_tests)
+        set_tests_properties(live_frame_record_contracts PROPERTIES TIMEOUT 120)
+        add_test(NAME preview_live_frame_record_source_contracts
+            COMMAND "${CMAKE_COMMAND}" "-DSOURCE_ROOT=${CMAKE_SOURCE_DIR}" -P "${CMAKE_SOURCE_DIR}/tests/live_frame_record_source_tests.cmake")
+        set_tests_properties(preview_live_frame_record_source_contracts PROPERTIES TIMEOUT 30)
         if(MSVC)
             target_compile_options(A0CameraStitcher.WpdDualPreview PRIVATE /W4 /permissive- /EHsc /utf-8)
         endif()
@@ -2146,6 +2213,18 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME m2_content_registration_contracts COMMAND m2_content_registration_contracts)
     set_tests_properties(m2_content_registration_contracts PROPERTIES TIMEOUT 1800)
+    # The mat stage of the one-button recalibration (#434): scenes made from a true pose and a true mat shape, the numbering, the shared shape and the fixed
+    # point, the frame, the numbers of each camera, the stop lines, the right edge's measurement, and the numbers of a second implementation (the fixture).
+    # Camera and file free apart from reading the fixture.
+    add_executable(m2_recalibration_mat_contracts tests/recalibration_mat_tests.cpp)
+    target_include_directories(m2_recalibration_mat_contracts PRIVATE src/common/include)
+    target_link_libraries(m2_recalibration_mat_contracts PRIVATE a0_m2_recalibration_mat a0_m2_content_registration a0_m2_render)
+    a0_defer_to_end_of_configure(a0_assert_no_link_dependency m2_recalibration_mat_contracts)
+    if(MSVC)
+        target_compile_options(m2_recalibration_mat_contracts PRIVATE /W4 /permissive- /EHsc /fp:precise /utf-8)
+    endif()
+    add_test(NAME m2_recalibration_mat_contracts COMMAND m2_recalibration_mat_contracts "${CMAKE_SOURCE_DIR}/tests/fixtures/recalibration-mat")
+    set_tests_properties(m2_recalibration_mat_contracts PROPERTIES TIMEOUT 300)
     # Tilt against a flat square-grid sheet (#440 stage 2): the stages and the result on pictures drawn from known poses, and the cases that must
     # be refused. Camera and file free; the test sources draw their own pictures and read nothing.
     add_executable(m2_grid_sheet_tilt_contracts tests/grid_sheet_tilt_tests.cpp)
@@ -2170,6 +2249,14 @@ if(BUILD_TESTING)
     set_tests_properties(grid_sheet_tilt_display_contracts PROPERTIES TIMEOUT 60)
     add_test(NAME grid_sheet_tilt_display_agreement COMMAND m2_grid_sheet_tilt_display_tests agreement)
     set_tests_properties(grid_sheet_tilt_display_agreement PROPERTIES TIMEOUT 1800 LABELS slow)
+    # The grid reading of the one-button recalibration (#434): what it copies from the measurement, on a drawn mat and on a picture without a grid.
+    add_executable(m2_recalibration_grid_reading_contracts tests/recalibration_grid_reading_tests.cpp)
+    target_link_libraries(m2_recalibration_grid_reading_contracts PRIVATE a0_recalibration_grid_reading a0_m2_render)
+    if(MSVC)
+        target_compile_options(m2_recalibration_grid_reading_contracts PRIVATE /W4 /permissive- /EHsc /fp:precise /utf-8)
+    endif()
+    add_test(NAME m2_recalibration_grid_reading_contracts COMMAND m2_recalibration_grid_reading_contracts)
+    set_tests_properties(m2_recalibration_grid_reading_contracts PROPERTIES TIMEOUT 600)
     # The lanes of #417 after the contracts commit (docs/design/fixed-composite-registration.md 11.12, 11.27). Each test source is
     # an empty stub that returns 77 (Skipped) until the lane that owns it writes the tests; the lane edits only its own source file
     # and, if it needs another library, its own target_link_libraries line below. tests/parallax_scene_tests.cpp is registered by

@@ -59,6 +59,12 @@ struct CaptureUiOutcome {StillCaptureOutcome capture;std::optional<a0::m2::exper
 std::future<CaptureUiOutcome> capture_future;
 using ReviewGeometry=a0::m2::experimental::PreviewReviewGeometry;
 ReviewGeometry pending_geometry;
+#if defined(A0_ENABLE_WPD_LIVE_FRAME_RECORD)
+// #309 stage 1a: the last Live View frame of each body, taken when the pair capture was pressed (RequestCapture) and handed to the capture's
+// worker (StartCaptureWorker), which writes it after the originals are saved. Measurement data only; nothing in the window reads it back.
+// Touched on the UI thread only; absent when no frame pair could be taken.
+std::optional<LiveFramePairSnapshot> pending_live_frames;
+#endif
 // Fixed before any worker starts; C and the saved Merge use the same frame.
 a0::m2::experimental::MountOrientation mount_orientation{};
 // Read once at startup (#365). Absent: values are recorded, nothing is corrected.
@@ -1875,6 +1881,25 @@ std::wstring WithCaptureUnenteredAsk(std::wstring row){
     if(capture_unentered_presses)row+=L"\n"+WidenUtf8(LiveCaptureUnenteredAskText(capture_unentered_presses));
     return row;
 }
+#if defined(A0_ENABLE_WPD_LIVE_FRAME_RECORD)
+// #309 stage 1a: the last Live View frame that each body's worker has published, in stored order (not turned, not reduced), with the
+// frame count, the age of the frame and the body's header words. Each body's own mutex is taken alone, as SnapshotLivePair does (never inside
+// merged.mutex), and the pixels are copied out before they are converted. Sends nothing to a body. Absent when either body has no frame.
+std::optional<LiveFramePairSnapshot> TakeLiveFramePair(){
+    LiveFramePairSnapshot snapshot;snapshot.pressed=Clock::now();
+    for(size_t i=0;i<2;++i){
+        auto& c=*cameras[i];auto& out=snapshot.cameras[i];Pixels pixels;
+        {std::lock_guard lock(c.mutex);
+            if(c.pixels.bytes.empty())return std::nullopt;
+            pixels=c.pixels;out.alias=c.alias;out.frame_count=c.frames;out.header=c.af.frame;
+            out.age_ms=std::max<std::int64_t>(0,std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-c.last).count());}
+        if(!pixels.width || !pixels.height || pixels.bytes.size()!=static_cast<size_t>(pixels.width)*pixels.height*4)return std::nullopt;
+        out.frame.width=pixels.width;out.frame.height=pixels.height;out.frame.bgr.resize(static_cast<size_t>(pixels.width)*pixels.height*3);
+        for(size_t from=0,to=0;from<pixels.bytes.size();from+=4,to+=3)std::copy_n(pixels.bytes.data()+from,3,out.frame.bgr.data()+to);
+    }
+    return snapshot;
+}
+#endif
 void RequestCapture(int index){
     if(camera_end_restart_smoke)return; // This explicit lifecycle test never exposes.
     if(settings_future.valid())return; // No exposure while the settings are being read.
@@ -1895,6 +1920,11 @@ void RequestCapture(int index){
         capture_unentered_presses=0;capture_unentered_one_camera=false;   // nothing of a capture before is carried (a pair with no picture of C has none of its own)
         if(!no_picture_by_condition && !BeginLiveCapture(merged.drawn_plan))return;
     }
+#if defined(A0_ENABLE_WPD_LIVE_FRAME_RECORD)
+    // The pair capture is admitted and merged.mutex is released: the frames the bodies hold now, before the Lives stop (#309 stage 1a).
+    pending_live_frames.reset();
+    if(index==2)pending_live_frames=TakeLiveFramePair();
+#endif
     capture_stop_requested=false;review_visible=false;capture_deadline=Clock::now()+std::chrono::seconds(180);
     if(index!=2)DropWaitingHandPressesForOneCamera();
     capture_pending=index;
@@ -1915,8 +1945,26 @@ void RecordIncompletePair(CaptureUiOutcome& result,const VerifiedStillPair& pair
     result.capture.out_of_focus=pair.out_of_focus;result.preflight_refused=!pair.shutter_dispatched[0] && !pair.shutter_dispatched[1];
     result.preflight_status=DescribeStillPairPreflightRefusal(pair);result.late_object_status=DescribeStillPairLateObjects(pair);
 }
+#if defined(A0_ENABLE_WPD_LIVE_FRAME_RECORD)
+// #309 stage 1a: writes the frames taken when the pair capture was pressed into the capture's run folder, after both originals are saved,
+// and says so in one log line (no path, no identifier). Never throws and never changes the capture's result: a failure is the line
+// "live_frame_record saved=0 reason=<tag>" and the capture goes on. Not retried.
+void RecordLiveFrames(const std::optional<LiveFramePairSnapshot>& frames,const std::filesystem::path& run_root,const std::array<std::string,2>& original_sha256,
+    const std::optional<std::string>& condition_sha256,a0::m2::experimental::MountOrientation orientation){
+    try{
+        if(!frames){Log(LiveFrameRecordLogLine({false,"no_frame"},nullptr,0));return;}
+        const auto elapsed=std::max<std::int64_t>(0,std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-frames->pressed).count());
+        const auto result=WriteLiveFramePair(run_root,*frames,original_sha256,condition_sha256,a0::m2::experimental::MountOrientationName(orientation),elapsed);
+        Log(LiveFrameRecordLogLine(result,&*frames,elapsed));
+    }catch(...){try{Log("live_frame_record saved=0 reason=error");}catch(...){}}
+}
+#endif
 CaptureUiOutcome SavePairReview(const std::array<std::wstring,2>& ids,ReviewGeometry geometry,Clock::time_point deadline,
-    std::optional<a0::m2::experimental::ConfirmedPosition> confirmed_position=std::nullopt){
+    std::optional<a0::m2::experimental::ConfirmedPosition> confirmed_position=std::nullopt
+#if defined(A0_ENABLE_WPD_LIVE_FRAME_RECORD)
+    ,const std::optional<LiveFramePairSnapshot>& live_frames=std::nullopt
+#endif
+    ){
     CaptureUiOutcome result;
     const auto root=pair_review_root_override?*pair_review_root_override:DefaultIdentityMapPath().parent_path().parent_path()/"wpd-pair-reviews";
     EvidenceWriter evidence(root,NewRunId(),"wpd-uncalibrated-pair-review");
@@ -1938,6 +1986,12 @@ CaptureUiOutcome SavePairReview(const std::array<std::wstring,2>& ids,ReviewGeom
         const auto& a=pair.originals[0];const auto& b=pair.originals[1];
         result.capture={true,true,a.path,a.bytes,a.sha256,{}};result.originals={a.path,b.path};originals_saved=true;
         result.mat_tilt_sources=MatTiltSourcesOf(selection,result.originals,MatTiltLocalTime()); // measured after the composite step (#440)
+#if defined(A0_ENABLE_WPD_LIVE_FRAME_RECORD)
+        // Before the composite, so that a composite that fails or is skipped leaves the record as it is. The condition's hash is the one of
+        // the file in force (any version); absent when no condition was loaded.
+        RecordLiveFrames(live_frames,evidence.RunRoot(),{a.sha256,b.sha256},
+            selection.loaded?std::optional<std::string>(std::visit([](const auto& loaded){return loaded.file_sha256;},*selection.loaded)):std::nullopt,geometry.orientation);
+#endif
         a0::m2::experimental::StillReviewRequest request{a.path,b.path,review_directory,a.sha256,b.sha256,evidence.RunId(),geometry,deadline};
         // #400: geometry and seam come from the fixed composite condition beside the
         // merge policy. Its absence or damage never stops the capture: the originals
@@ -2058,16 +2112,32 @@ void StartCaptureWorker(int index){
 #else
     if(index!=2)EndLiveCaptureHold();
 #endif
+#if defined(A0_ENABLE_WPD_LIVE_FRAME_RECORD)
+    // The frames taken when the pair capture was pressed go to a pair capture only: one camera's capture and a calibration's pair drop them (#309 stage 1a).
+    std::optional<LiveFramePairSnapshot> live_frames;
+    live_frames.swap(pending_live_frames);pending_live_frames.reset();
+    if(index!=2)live_frames.reset();
+#if defined(A0_ENABLE_WPD_RECALIBRATION)
+    if(calibration_record)live_frames.reset();
+#endif
+#endif
     capture_future=std::async(std::launch::async,[ids=registered_ids,index,geometry=pending_geometry,deadline=capture_deadline,confirmed
 #if defined(A0_ENABLE_WPD_RECALIBRATION)
         ,calibration_record
+#endif
+#if defined(A0_ENABLE_WPD_LIVE_FRAME_RECORD)
+        ,live_frames=std::move(live_frames)
 #endif
         ]{
         try{ComScope com;
 #if defined(A0_ENABLE_WPD_RECALIBRATION)
             if(calibration_record)return SaveRecalibrationPair(ids,deadline,calibration_record);
 #endif
-            if(index==2)return SavePairReview(ids,geometry,deadline,confirmed);return CaptureUiOutcome{SaveStillOnce(ids[index],index==0?"CAM-A":"CAM-B",true,deadline),{}};}
+            if(index==2)return SavePairReview(ids,geometry,deadline,confirmed
+#if defined(A0_ENABLE_WPD_LIVE_FRAME_RECORD)
+                ,live_frames
+#endif
+                );return CaptureUiOutcome{SaveStillOnce(ids[index],index==0?"CAM-A":"CAM-B",true,deadline),{}};}
         catch(const std::exception& error){CaptureUiOutcome result;result.capture.error=ErrorSummary(error);return result;}
     });
 }
@@ -2366,6 +2436,51 @@ int RunPairV3UiSmoke(const std::filesystem::path& fixtures){
             log_after_first.find("pair_review_blend method=fixed-seam")!=std::string::npos,"v3: the log names the level, the pose, the gate and the time of each stage");
         check(log_after_first.find("quality_accepted=0")!=std::string::npos && log_after_first.find(work.string())==std::string::npos &&
             log_after_first.find("synthetic-a")==std::string::npos && log_after_first.find("CAM-A")==std::string::npos,"v3: the log has no path and no camera identifier");
+#if defined(A0_ENABLE_WPD_LIVE_FRAME_RECORD)
+        // 1a. The Live View frame record (#309 stage 1a), through the real SavePairReview: the frames taken at the press are written into the run
+        //     folder after both originals are saved, with no condition (the composite is skipped, and the record does not wait for it); a pair
+        //     that was handed no frames writes none and says so. Both captures still succeed.
+        {
+            const auto records_under=[&](const std::filesystem::path& root){
+                std::vector<std::filesystem::path> found;std::error_code error;
+                for(std::filesystem::recursive_directory_iterator it(root,error),end;!error && it!=end;it.increment(error))
+                    if(it->path().filename()==LiveFramesRecordName())found.push_back(it->path());
+                return found;
+            };
+            LiveFramePairSnapshot frames_taken;frames_taken.pressed=Clock::now();
+            for(size_t i=0;i<2;++i){
+                auto& c=frames_taken.cameras[i];c.alias=i?"CAM-B":"CAM-A";c.frame_count=7+i;c.age_ms=30+static_cast<std::int64_t>(i);
+                c.frame={64,48,{}};c.frame.bgr.assign(static_cast<size_t>(64)*48*3,static_cast<std::uint8_t>(40+i));
+            }
+            std::filesystem::create_directories(work/"settings-none");
+            pair_settings_folder_override=work/"settings-none";
+            const auto geometry=ReviewGeometry{460,307,229,3,11,m2e::MountOrientation::rotated_180};
+            const auto records_before=records_under(work/"reviews").size();
+            const auto before=captured.str().size();
+            const auto with_frames=SavePairReview(ids,geometry,Clock::now()+std::chrono::seconds(900),std::nullopt,frames_taken);
+            const auto frames_log=captured.str().substr(before);
+            check(kept(with_frames),"live frame record: the capture is complete with its composite skipped");
+            const auto records=records_under(work/"reviews");
+            check(records.size()==records_before+1,"live frame record: one record is written");
+            check(frames_log.find("live_frame_record saved=2 frames=A:7,B:8 age_ms=A:30,B:31 ")!=std::string::npos && frames_log.find("not_original=1 stitch_input=0")!=std::string::npos &&
+                frames_log.find(work.string())==std::string::npos && frames_log.find("CAM-A")==std::string::npos,"live frame record: the log line, with no path and no camera name");
+            if(!records.empty()){
+                const auto record_path=records.back();
+                const auto run_folder=record_path.parent_path().parent_path();
+                const auto text=ps::ReadText(record_path);
+                check(text.find("\"conditionSha256\":null")!=std::string::npos && text.find("\"mountOrientation\":\"rotated-180\"")!=std::string::npos &&
+                    text.find("\"originalSha256\":\""+ps::Sha(frames.a)+"\"")!=std::string::npos && text.find("\"originalSha256\":\""+ps::Sha(frames.b)+"\"")!=std::string::npos,
+                    "live frame record: the record names the orientation, no condition and the originals' hashes");
+                check(std::filesystem::exists(record_path.parent_path()/"CAM-A.png") && std::filesystem::exists(record_path.parent_path()/"CAM-B.png"),"live frame record: both frames are written");
+                check(record_path.parent_path().filename()==LiveFramesFolderName() && run_folder.parent_path()==work/"reviews","live frame record: the folder is directly in the capture's own run folder");
+            }
+            const auto before_none=captured.str().size();
+            const auto without_frames=SavePairReview(ids,geometry,Clock::now()+std::chrono::seconds(900));
+            const auto none_log=captured.str().substr(before_none);
+            check(kept(without_frames) && records_under(work/"reviews").size()==records.size() && none_log.find("live_frame_record saved=0 reason=no_frame")!=std::string::npos,
+                "live frame record: a pair handed no frames writes none and says so");
+        }
+#endif
 
         // 1b. The live C after a shot (#437 stage 1): a real review of the shot handed to the window's function, with the condition read as the window
         //     reads it. The position that C is baked with is the JPEG's own, and B's table is the one that the JPEG's maker gives

@@ -370,3 +370,29 @@ CAM-Aの露出の5項目（露出モード・ISO感度自動制御・ISO・シ�
 **入口の注**: 撮影のあとで合成が置けない・位置合わせの警告に位置の超過がある・推定が決まらず G4・ゲートの原因が pose、のどれかなら、状態の行に 1 行（「カメラの位置が大きく変わったようです。…「校正をやり直す」を押してください」）を足す。基準の姿勢が範囲の外（手直しの結果）の時は、案内を出すがボタンは押せない（条件が読めないため）。
 
 **試験**: `preview_recalibration_ui_contracts`（`--recalibration-ui-smoke <rig profile v2 の fixture> [<画面の写しを置くフォルダ>]`。カメラ・ロック・機械の設定フォルダは使わず、一時フォルダ。計算は即座に返す作り物、job と確定は本物）。窓の幅 1000 での位置、案内・撮影・計算・結果の 3 通り・確定・やめる・撮り直す・中止・撮影の失敗・窓を閉じる、を通す。
+
+### #309 段 1a 両台撮影の時のライブの 1 コマの保存（`A0_BUILD_WPD_LIVE_FRAME_RECORD`、既定 OFF）
+
+ライブの枠の画素と撮影画像の画素の対応（ADR-0036 決定1の2・4 の S）を、机の上で測るための記録。「両台撮影」を押した時に PC がもう持っているライブの最後の 1 コマ（A・B）を、その撮影の非公開の記録の置き場へ残す。カメラへの命令は 1 つも増えない。ライブ・撮影・設定・校正の順序と gate は変えない。
+
+**作り方**: 専用の build フォルダで `-DA0_BUILD_WPD_LIVE_FRAME_RECORD=ON`。`build/reference` では configure が止まり、ON の configure は警告を出す。校正（`A0_BUILD_WPD_RECALIBRATION`）とは一緒に作れる（校正の組は記録しない）。OFF の build にはヘッダが読まれず、入口もログの文字列も入らない（ヘッダ自身が、macro なしの compile を `#error` で止める）。実機で使う前に、体・回数・止める条件についての所有者の了承が要る。
+
+**いつ何を写すか**
+- 押した時（`RequestCapture` の両台撮影の道で、`merged.mutex` を抜けた後・ライブを止める前）に、カメラごとに自分の mutex だけを取って、最後にデコードしたコマ（`pixels`。保存の向き、回していない、縮めていない）を BGR に写す。コマ数、そのコマの古さ（ms）、本体の頭の語（使える時だけ）も一緒に持つ。どちらかのカメラにコマが無ければ何も持たず、ログに `reason=no_frame` を 1 行出す。
+- 書くのは撮影の worker で、原画像 2 枚の保存を確かめた直後（合成の前）。合成が飛ばされても失敗しても、記録はそのまま残る。
+- 1 台だけの撮影・校正の組では写さない・書かない。
+
+**置き場と名前**（実行時の相対。`<撮影の記録の置き場>` は合成の `review` の親）
+- `<撮影の記録の置き場>\live-frames\CAM-A.png`、`CAM-B.png`: ライブの 1 コマの可逆な BGR コピー。
+- `<撮影の記録の置き場>\live-frames\live-frames.json`: 形式 `a0.dev.live-frame-pair/1`、目的、`notOriginal: true`、`stitchInput: false`、取り付けの向き、条件ファイルの SHA-256（読めた時だけ。無ければ null）、押してから原画像の保存までの ms、カメラごとの別名・ファイル名・幅・高さ・向き（`stored`）・コマ数・押した時の古さ・頭の大きさ（ライブと撮影画像。使えなければ null）・同じ撮影の原画像の SHA-256。パス・機体の識別子・PC の名前は書かない。
+- 上書きしない。3 つのどれかが（`.partial` も含めて）既にあれば、何も書かずに `exists` を返す。PNG は `WriteBgrPngNoOverwrite`、JSON は `.partial` に書いてから rename。途中で失敗しても、書けた分は消さず上書きもしない。
+
+**ログ**（1 行。パスなし・別名は A・B）
+- 書けた時: `live_frame_record saved=2 frames=A:<n>,B:<n> age_ms=A:<n>,B:<n> press_to_originals_ms=<n> not_original=1 stitch_input=0`
+- 書けなかった時: `live_frame_record saved=0 reason=<札>`。札は `no_frame`・`no_run_folder`・`exists`・`invalid_input`・`refused`・`write_failed`・`error`。
+
+**失敗の扱い**: 書けなくても撮影は成功のまま、合成も今どおり作る。再試行しない。
+
+**使い方の決まり**: 保存したコマは測るためだけに使う。原画像ではなく、合成・推定・確定した位置・profile の入力にならず、アプリのどこでも読み戻さない。書き出さず、公開のリポにも入れない。測りは、2 枚と同じ撮影の原画像（JSON の SHA-256 で対応を確かめる）を製品の画素の約束で縮めて、区画ごとに比べ、カメラごとに横と縦の倍率とずれの 4 つの数（`StillToLiveMapping` と同じ意味）を当てる。その道具はリポの外に置く。押してから原画像の保存までに時間がかかる（`pressToOriginalsMs` に残る）ので、場面が静止している時にだけ使える。
+
+**試験**: `live_frame_record_contracts`（書いた PNG の読み戻しがビット一致・JSON の欄・パスを含まない・2 回目は上書きしない・置き場が無い時は投げずに札を返す・ログ行。カメラ無し）、`preview_live_frame_record_source_contracts`（OFF の build に入口が無い事を source で確かめる）。ON の build の `preview_pair_v3_ui_contracts` は、本物の `SavePairReview` を通して記録が書かれる事と、コマが渡されない時の `no_frame` の行も確かめる。
