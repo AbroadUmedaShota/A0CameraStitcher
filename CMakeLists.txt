@@ -1779,6 +1779,41 @@ if(BUILD_TESTING)
         add_test(NAME preview_live_capture_probe_source_contracts
             COMMAND "${CMAKE_COMMAND}" "-DSOURCE_ROOT=${CMAKE_SOURCE_DIR}" -P "${CMAKE_SOURCE_DIR}/tests/live_capture_probe_source_tests.cmake")
         set_tests_properties(preview_live_capture_probe_source_contracts PROPERTIES TIMEOUT 30)
+        # Live View frame record of a pair capture (#309 stage 1a, ADR-0036 decision 1 items 2 and 4). OFF by default and separate from
+        # every other option: only with it ON does the preview include the record header (it refuses to compile otherwise). When the pair
+        # capture is pressed, the window copies the last decoded Live View frame it already holds for each body and, after both originals
+        # are saved, writes two PNG files and one JSON record into that capture's private run folder. No camera command is added and no
+        # Live View, capture, settings or calibration step changes. The frames are measurement data only: never an original, never an
+        # input of the composite, the estimate, the position or a profile. It can be built together with A0_BUILD_WPD_RECALIBRATION (the
+        # calibration's own pair is never recorded). Build it in its own folder, never in build/reference.
+        option(A0_BUILD_WPD_LIVE_FRAME_RECORD "Build the Live View frame record of a pair capture into the development preview (#309 stage 1a)" OFF)
+        if(A0_BUILD_WPD_LIVE_FRAME_RECORD)
+            # Compared in lower case and as a path component, like the probe option above.
+            file(TO_CMAKE_PATH "${CMAKE_BINARY_DIR}" a0_frame_record_binary_dir)
+            string(TOLOWER "${a0_frame_record_binary_dir}" a0_frame_record_binary_dir)
+            if(a0_frame_record_binary_dir MATCHES "(^|/)build/reference(/|$)")
+                message(FATAL_ERROR "A0_BUILD_WPD_LIVE_FRAME_RECORD=ON must not be used in a build folder named build/reference "
+                    "(${CMAKE_BINARY_DIR}). Configure it in its own folder.")
+            endif()
+            message(WARNING "A0_BUILD_WPD_LIVE_FRAME_RECORD=ON: this executable saves the last Live View frame of each body, as PNG files, into the "
+                "private folder of every pair capture (measurement data, never an original). Do not use it on the real bodies until the owner has "
+                "approved the bodies, the count and the stop conditions.")
+            target_compile_definitions(A0CameraStitcher.WpdDualPreview PRIVATE A0_ENABLE_WPD_LIVE_FRAME_RECORD=1)
+        endif()
+        # The writer and its log line on synthetic frames and temporary folders (the test binary defines the macro itself), and the
+        # source contracts that keep the record out of a build without the option (reads the sources; runs nothing).
+        add_executable(a0_live_frame_record_tests tests/live_frame_record_tests.cpp)
+        target_include_directories(a0_live_frame_record_tests PRIVATE src/phase0/include)
+        target_compile_definitions(a0_live_frame_record_tests PRIVATE A0_ENABLE_WPD_LIVE_FRAME_RECORD=1 NOMINMAX)
+        target_link_libraries(a0_live_frame_record_tests PRIVATE a0_m2_offline_stitcher a0_m2_fixed_composite a0_m2_fixed_composite_v2 a0_m2_capture_registration a0_m2_rig_profile_v2 a0_phase0_core ole32 windowscodecs)
+        if(MSVC)
+            target_compile_options(a0_live_frame_record_tests PRIVATE /W4 /permissive- /EHsc /utf-8)
+        endif()
+        add_test(NAME live_frame_record_contracts COMMAND a0_live_frame_record_tests)
+        set_tests_properties(live_frame_record_contracts PROPERTIES TIMEOUT 120)
+        add_test(NAME preview_live_frame_record_source_contracts
+            COMMAND "${CMAKE_COMMAND}" "-DSOURCE_ROOT=${CMAKE_SOURCE_DIR}" -P "${CMAKE_SOURCE_DIR}/tests/live_frame_record_source_tests.cmake")
+        set_tests_properties(preview_live_frame_record_source_contracts PROPERTIES TIMEOUT 30)
         if(MSVC)
             target_compile_options(A0CameraStitcher.WpdDualPreview PRIVATE /W4 /permissive- /EHsc /utf-8)
         endif()

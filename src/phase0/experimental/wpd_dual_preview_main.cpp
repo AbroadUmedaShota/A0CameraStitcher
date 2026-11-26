@@ -63,6 +63,9 @@
 #include "a0/phase0/experimental/preview_session_owner.hpp" // #426 stage 4, only with A0_BUILD_WPD_LIVE_CAPTURE_PROBE
 #include "a0/phase0/experimental/wpd_live_capture_probe.hpp"
 #endif
+#if defined(A0_ENABLE_WPD_LIVE_FRAME_RECORD)
+#include "a0/phase0/experimental/live_frame_record.hpp" // #309 stage 1a, only with A0_BUILD_WPD_LIVE_FRAME_RECORD
+#endif
 
 using namespace a0::phase0;
 using namespace a0::phase0::experimental;
