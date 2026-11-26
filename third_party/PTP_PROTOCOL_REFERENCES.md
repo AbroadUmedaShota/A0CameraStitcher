@@ -323,6 +323,28 @@ How the application uses them (its own decisions, not upstream statements):
 
 Not established by these sources (未確認): that a D810 accepts `0x90C0` while Live View is on; whether it runs AF at the shot or answers OutOfFocus; whether Live View continues after the shot; which events arrive and in which order (0xC10C is not in the D810 list); whether 0x90C7 answers during Live View and how many events pile up over a long Live View; what the body does with an imported SDRAM image when no delete is sent; whether the AF frame or the Live View magnification changes at the shot; whether the 10-minute automatic end (custom setting c4) restarts its clock at a shot.
 
+
+### Operations and properties of the product Live View send gate
+
+The send gate of the product Live View channel (`wpd_product_live_gate.hpp`) admits the operations and properties below and nothing else. Each row ties the number to the Nikon name in a public source. Only the Nikon-named lines are used: the same numbers are also operation numbers of other makers in the same header (for example 0x9201 and 0x9202 at [ptp.h#L564-L565](https://github.com/gphoto/libgphoto2/blob/92171a382f185f617e95cb9acecf2d43688b19ab/camlibs/ptp2/ptp.h#L564-L565) and [ptp.h#L702-L706](https://github.com/gphoto/libgphoto2/blob/92171a382f185f617e95cb9acecf2d43688b19ab/camlibs/ptp2/ptp.h#L702-L706)), so the number alone is never a source.
+
+| Fact | Source lines |
+| --- | --- |
+| `PTP_OC_NIKON_StartLiveView` 0x9201 (no parameters), `PTP_OC_NIKON_EndLiveView` 0x9202 (no parameters), `PTP_OC_NIKON_GetLiveViewImg` 0x9203 (no parameters, data in) | [ptp.h#L600-L602](https://github.com/gphoto/libgphoto2/blob/92171a382f185f617e95cb9acecf2d43688b19ab/camlibs/ptp2/ptp.h#L600-L602) |
+| The three operations are in the D810 list (one body's dump) | [nikon-d810.txt#L45-L47](https://github.com/gphoto/libgphoto2/blob/92171a382f185f617e95cb9acecf2d43688b19ab/camlibs/ptp2/cameras/nikon-d810.txt#L45-L47) |
+| digiCamControl defines the same three numbers | [NikonBase.cs#L53-L55](https://github.com/dukus/digiCamControl/blob/a95ee52bbc1e192a7d1da038f3af6561b185d312/CameraControl.Devices/Nikon/NikonBase.cs#L53-L55) |
+| digiCamControl sends Start and End without a data phase, with DeviceReady before and after, and reads the frame as a data-to-read operation | [NikonBase.cs#L1872](https://github.com/dukus/digiCamControl/blob/a95ee52bbc1e192a7d1da038f3af6561b185d312/CameraControl.Devices/Nikon/NikonBase.cs#L1872), [NikonBase.cs#L1884](https://github.com/dukus/digiCamControl/blob/a95ee52bbc1e192a7d1da038f3af6561b185d312/CameraControl.Devices/Nikon/NikonBase.cs#L1884), [NikonBase.cs#L1902](https://github.com/dukus/digiCamControl/blob/a95ee52bbc1e192a7d1da038f3af6561b185d312/CameraControl.Devices/Nikon/NikonBase.cs#L1902) |
+| `PTP_OC_GetDevicePropValue` 0x1015 is the standard PTP operation that reads one property value | [ptp.h#L244](https://github.com/gphoto/libgphoto2/blob/92171a382f185f617e95cb9acecf2d43688b19ab/camlibs/ptp2/ptp.h#L244) |
+| `PTP_DPC_NIKON_LiveViewAFFocus` 0xD061 (comment `AfModeAtLiveView`). The header also names the same code `PTP_DPC_NIKON_StillFocusMode`, so the name is ambiguous; the Live View name is used here | [ptp.h#L2411-L2412](https://github.com/gphoto/libgphoto2/blob/92171a382f185f617e95cb9acecf2d43688b19ab/camlibs/ptp2/ptp.h#L2411-L2412) |
+| 0xD061 is in the D810 list | [nikon-d810.txt#L167](https://github.com/gphoto/libgphoto2/blob/92171a382f185f617e95cb9acecf2d43688b19ab/camlibs/ptp2/cameras/nikon-d810.txt#L167) |
+| digiCamControl defines it as `AfModeAtLiveView` and reads it with GetDevicePropValue | [NikonBase.cs#L86](https://github.com/dukus/digiCamControl/blob/a95ee52bbc1e192a7d1da038f3af6561b185d312/CameraControl.Devices/Nikon/NikonBase.cs#L86), [NikonBase.cs#L2239](https://github.com/dukus/digiCamControl/blob/a95ee52bbc1e192a7d1da038f3af6561b185d312/CameraControl.Devices/Nikon/NikonBase.cs#L2239) |
+| 0xD1A2 LiveViewStatus and 0xD1A4 LiveViewProhibitCondition | see the row "0xD1A2 LiveViewStatus and 0xD1A4 LiveViewProhibitCondition" in the table above |
+| 0x90C8 DeviceReady | see "DeviceReady (0x90C8) as the readiness check" above |
+
+- The gate admits GetDevicePropValue for 0xD1A2, 0xD1A4 and 0xD061 only. That these are the three read on the Live path is the application's own list, not an upstream statement.
+- Not established by these sources (未確認): what a D810 does with a Live View session that is closed without 0x9202; the meaning of the values of 0xD061 beyond the single comparison in digiCamControl; whether a D810 answers 0x9202 after a failed 0x9201.
+- Line numbers were checked against the raw files at the two fixed commits with `grep -n` on the names and numbers above.
+
 ## #440 The level angles of the Live View frame header
 
 This section records how the development preview reads the body's level values at 52, 56 and 60 of the D810 Live View frame header. Nothing here is taken from Nikon SDK material, and no implementation, header body or linked library is copied or used. The values are shown and logged only; they never feed the composite, the registration, the capture or a setting, and no camera command is added to read them.
