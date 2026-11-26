@@ -751,7 +751,7 @@ void RecalibrationDecide(){
         r.outcome.reset();r.thumbnail={};r.crops={};r.phase=RecalPhase::guide;r.note.clear();
         RecalibrationResumeLive();
         capture_status=mat_path?L"校正をやり直す: 図面を外して、「マットで校正（1/2）」を押し、マットだけの撮影からやり直してください。"
-            :L"校正をやり直す: 紙を替えるか置き直して、もう一度「撮影して校正する」を押してください。";
+            :L"校正をやり直す: もう一度「撮影して校正する」を押してください。";
         Log("recalibration_ui retake=1");
         return;
     }

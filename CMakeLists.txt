@@ -1377,6 +1377,9 @@ if(BUILD_TESTING)
     add_executable(a0_live_view_frame_map_tests tests/live_view_frame_map_tests.cpp)
     target_include_directories(a0_live_view_frame_map_tests PRIVATE src/phase0/include src/common/include)
     target_link_libraries(a0_live_view_frame_map_tests PRIVATE a0_m2_render)
+    # The values are made up, not measured: the nominal scale (640/7360 across, 424/4912 down) times a made-up factor (A: 1.0035 across and
+    # 1.0020 down; B: 1.0050 across and 1.0010 down), rounded to 10 digits, and an offset chosen by hand. They stand for no camera;
+    # tests/live_view_frame_map_tests.cpp checks how they are made.
     target_compile_definitions(a0_live_view_frame_map_tests PRIVATE
         A0_WPD_LIVE_VIEW_MAP_A_SCALE_X=0.0872608696 A0_WPD_LIVE_VIEW_MAP_A_SCALE_Y=0.0864918567
         A0_WPD_LIVE_VIEW_MAP_A_OFFSET_X=0.3 A0_WPD_LIVE_VIEW_MAP_A_OFFSET_Y=-0.2

@@ -480,6 +480,43 @@ void LiveDrawsTheJpegMapping(){
         std::cout<<std::setprecision(6)<<"    live scale, "<<(turned?"turned":"normal")<<": "<<n<<" points, largest difference "<<worst<<" live px\n";
         CHECK(n>100 && worst<kLiveConventionLinePx);
     }
+    // (c2, with S) The same with the made-up S of each camera (A's and B's differ in every number, and the offsets are not 0): C's pixel for camera B (the registered
+    // mapping) and for camera A (the baked table) is the lens's raw pixel put through that camera's own S, and then, on the turned mount, flipped. The expected value
+    // is written here, in the order that the mapping is defined in (S first, the flip after, in the frame of the whole live view), and does not call the product's
+    // LiveViewOfRaw: a flip that comes before the offset, or an S of the other camera, shows.
+    for(const bool turned:{false,true}){
+        const auto maps=SyntheticMaps();
+        const LiveSide view(rig,turned,maps);
+        const auto& plan=*view.plan;
+        const auto mine_b=LiveViewRegisteredOutputToCamera(*plan.live,live_mapping);
+        const auto mine_a=TableOutputToCamera(view.context->table_a,plan.output_width,plan.output_height);
+        const double pitch_jpeg=25.4/rig.raster.dpi,pitch_live=pitch_jpeg/plan.scale_x;
+        const double left_mm=rig.raster.region_um.left/1000.0,top_mm=rig.raster.region_um.top/1000.0;
+        const double vw=plan.view_width,vh=plan.view_height;
+        const auto expected=[&](const a0::m2::experimental::StillToLiveMapping& s,render::Point raw){
+            render::Point want{raw.x*s.scale_x+s.offset_x,raw.y*s.scale_y+s.offset_y};
+            if(turned)want={(vw-1.0)-want.x,(vh-1.0)-want.y};
+            return want;
+        };
+        double worst_a=0,worst_b=0;int n_a=0,n_b=0;
+        for(std::uint32_t y=0;y<plan.output_height;y+=3)for(std::uint32_t x=0;x<plan.output_width;x+=3){
+            const render::Point drawing{left_mm+(x+.5)*pitch_live,top_mm+(y+.5)*pitch_live};
+            const render::Point at{(drawing.x-left_mm)/pitch_jpeg-.5,(drawing.y-top_mm)/pitch_jpeg-.5};
+            render::Point raw_b{},seen_b{},raw_a{},seen_a{};
+            if(jpeg(at,raw_b) && mine_b({double(x),double(y)},seen_b)){
+                const auto want=expected(maps.camera_b,raw_b);
+                worst_b=std::max(worst_b,std::hypot(want.x-seen_b.x,want.y-seen_b.y));++n_b;
+            }
+            if(render::TryProjectDocument(parameters.camera_a,drawing,raw_a) && mine_a({double(x),double(y)},seen_a)){
+                const auto want=expected(maps.camera_a,raw_a);
+                worst_a=std::max(worst_a,std::hypot(want.x-seen_a.x,want.y-seen_a.y));++n_a;
+            }
+        }
+        std::cout<<std::setprecision(6)<<"    live scale with S, "<<(turned?"turned":"normal")<<": B "<<n_b<<" points, largest difference "<<worst_b<<" live px; A "<<n_a
+            <<" points, largest difference "<<worst_a<<" live px\n";
+        CHECK(n_b>100 && worst_b<kLiveConventionLinePx);
+        CHECK(n_a>100 && worst_a<kLiveConventionLinePx);
+    }
 }
 
 // ---- T28 (a): one estimate through the two paths gives one mapping ------------------------------------------------------------------------

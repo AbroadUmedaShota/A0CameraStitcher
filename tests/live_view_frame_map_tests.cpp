@@ -30,9 +30,20 @@ bool SameMap(const m2e::StillToLiveMapping& a,const m2e::StillToLiveMapping& b){
         SameBits(a.scale_x,b.scale_x) && SameBits(a.scale_y,b.scale_y) && SameBits(a.offset_x,b.offset_x) && SameBits(a.offset_y,b.offset_y);
 }
 
-// The values this binary was given (CMakeLists.txt), written out again so that a swapped field shows.
+// The values this binary was given (CMakeLists.txt), written out again so that a swapped field shows. They are made up, not measured: the nominal
+// scale (640/7360 across, 424/4912 down) times a made-up factor (A: 1.0035 and 1.0020, B: 1.0050 and 1.0010), rounded to 10 digits, and an offset
+// chosen by hand. TheValuesAreMadeUp holds how they are made.
 constexpr double kAScaleX=0.0872608696,kAScaleY=0.0864918567,kAOffsetX=0.3,kAOffsetY=-0.2;
 constexpr double kBScaleX=0.0873913043,kBScaleY=0.0864055375,kBOffsetX=1.0,kBOffsetY=0.4;
+
+void TheValuesAreMadeUp(){
+    std::cout<<"the build's values are the nominal scale times a made-up factor, not a measurement\n";
+    const double nominal_x=640.0/7360.0,nominal_y=424.0/4912.0;
+    CHECK(std::abs(kAScaleX/nominal_x-1.0035)<1e-9 && std::abs(kAScaleY/nominal_y-1.0020)<1e-9);
+    CHECK(std::abs(kBScaleX/nominal_x-1.0050)<1e-9 && std::abs(kBScaleY/nominal_y-1.0010)<1e-9);
+    // The offsets are small numbers chosen by hand (one decimal place).
+    for(const double offset:{kAOffsetX,kAOffsetY,kBOffsetX,kBOffsetY})CHECK(std::abs(offset*10.0-std::round(offset*10.0))<1e-12);
+}
 
 void TheLiveViewFrameGetsTheBuildValues(){
     std::cout<<"the 640x424 frame gets the build's values, per camera\n";
@@ -93,6 +104,7 @@ void TheLogNeverCarriesAValue(){
 } // namespace
 
 int main(){
+    TheValuesAreMadeUp();
     TheLiveViewFrameGetsTheBuildValues();
     OtherSizesGetTheNominalS();
     PlausibilityBounds();
