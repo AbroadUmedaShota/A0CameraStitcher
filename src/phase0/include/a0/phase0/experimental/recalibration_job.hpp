@@ -305,6 +305,18 @@ struct RecalibrationComputation {
         [](const a0::m2::experimental::recalibration::Inputs& in,const a0::m2::experimental::content_registration::PoseParameters& pose,
             const a0::m2::experimental::recalibration::ProfileFit& fit,std::string record){
             return a0::m2::experimental::recalibration::ProposeFromPose(in,pose,fit,std::move(record));};
+    // Reads the mat grid of one photograph: the picture (stored pixel order), the camera's alias (CAM-A or CAM-B) and the camera's projection from the profile
+    // in force. Empty by default: the grid measurement parts are not linked here, so a job whose caller gives no measurement stops at `mat-grid-unavailable`
+    // when it was asked to measure a mat pair. A refusal of the measurement is a reading with `measured` false, not an exception.
+    std::function<a0::m2::experimental::recalibration::MatGridReading(const a0::m2::render::BgrImage&,std::string_view,const a0::m2::render::CameraProjection&)> measure_grid;
+};
+
+// The pair that is shot first, on the mat alone (no drawing laid on it), when the calibration of both cameras is asked for. The two originals of the request are
+// the pair with the drawing; these two are only measured (the grid) and let go, so that one pair of originals is in memory at a time.
+struct RecalibrationMatPair {
+    std::filesystem::path original_a,original_b;   // JPEG files, in the stored pixel order
+    std::string sha_a,sha_b;                       // SHA-256 of each: empty means "take the file's own"
+    std::string pair_id,measured_at_utc;           // the identity and the time of the shot, as for the request's pair; either may be empty
 };
 
 struct RecalibrationJobRequest {
@@ -314,6 +326,9 @@ struct RecalibrationJobRequest {
     // The identity of the pair (pair-..., as the capture's run) and the time of the shot (UTC, YYYY-MM-DDTHH:MM:SSZ). Empty pair_id:
     // one is made from the two hashes. measured_at_utc is required.
     std::string pair_id,measured_at_utc;
+    // The pair on the mat alone. Absent: the calibration of camera B alone, from the pair above, exactly as before. Present: the grid of the mat is measured
+    // first, and a camera whose grid was refused stops the job before anything else is made.
+    std::optional<RecalibrationMatPair> mat_pair;
     std::filesystem::path settings_folder;   // read only
     std::filesystem::path staging_folder;    // a new folder (in the capture's run folder); an existing one is refused
     a0::m2::experimental::recalibration::SeamPlacement seam=kRecalibrationSeamPlacement;
@@ -333,6 +348,14 @@ struct RecalibrationJobRequest {
     RecalibrationComputation computation;
 };
 
+// What the measurement of the mat pair found, kept for the record whether or not the job went on: both cameras' readings (a refused one carries what its
+// measurement had filled), the SHA-256 of the two photographs, and the identity and time that the request gave the pair.
+struct RecalibrationMatGrid {
+    std::array<a0::m2::experimental::recalibration::MatGridReading,2> reading;   // [0] CAM-A, [1] CAM-B
+    std::array<std::string,2> original_sha256;
+    std::string pair_id,measured_at_utc;
+};
+
 struct RecalibrationJobOutcome {
     RecalibrationVerdict verdict{RecalibrationVerdict::unusable};
     // True when the person may confirm (usable, or usable_unverified); an unchecked calibration needs the acknowledgement.
@@ -350,6 +373,7 @@ struct RecalibrationJobOutcome {
     std::optional<SeamCropsExported> seam_crops;
     // What a confirmation writes, from memory (nothing is read back from the staging folder).
     std::optional<a0::m2::experimental::recalibration::Candidate> candidate;
+    std::optional<RecalibrationMatGrid> mat_grid;   // set when the pair on the mat alone was measured (both cameras)
     std::string parent_sha256,pair_id;
     std::uint32_t sequence{};
     std::filesystem::path staging_folder;
@@ -441,6 +465,15 @@ inline std::string Num(double value){
     return text=="-0" || text.empty()?"0":text;
 }
 inline std::string Num(const std::optional<double>& value){return value?Num(*value):"null";}
+// The shortest fixed notation that reads back as the same double (no exponent), for a value that a later check compares to the bit.
+inline std::string ExactNum(double value){
+    if(!std::isfinite(value))return "null";
+    char buffer[400];
+    const auto r=std::to_chars(buffer,buffer+sizeof buffer,value,std::chars_format::fixed);
+    if(r.ec!=std::errc{})return "null";
+    std::string text(buffer,r.ptr);
+    return text=="-0"?"0":text;
+}
 inline std::string Bool(bool value){return value?"true":"false";}
 
 // The outer iterations of the check's estimate: the count that the estimate carried, or null (the log: "-") when it was not passed on (the
@@ -464,7 +497,31 @@ struct ReportInput {
     std::optional<std::string> level;
     // Whether the sample's capture applied a registration beyond the condition's ranges (the level's `beyond_envelope_applied`); empty when the sample was not composed.
     std::optional<bool> sample_beyond_envelope_applied;
+    const RecalibrationMatGrid* mat_grid{};   // set when the pair on the mat alone was measured: the report then has a `matGrid` object, and has none otherwise
 };
+// The measurement of the mat pair, for the report: one object per camera, keyed by alias, with the numbers the grid measurement gave (null for what it did not
+// reach). The matrix is written only for a reading that was measured.
+inline std::string MatGridJson(const RecalibrationMatGrid& grid){
+    std::ostringstream s;
+    s<<"{\"pairId\":"<<Esc(grid.pair_id)<<",\"measuredAtUtc\":"<<Esc(grid.measured_at_utc)
+     <<",\"originalSha256\":{"<<Esc(rc::kReferenceCamera)<<":"<<Esc(grid.original_sha256[0])<<","<<Esc(rc::kTargetCamera)<<":"<<Esc(grid.original_sha256[1])<<"},\"cameras\":{";
+    for(std::size_t c=0;c<2;++c){
+        const auto& r=grid.reading[c];
+        s<<(c?",":"")<<Esc(c?rc::kTargetCamera:rc::kReferenceCamera)<<":{\"measured\":"<<Bool(r.measured)<<",\"refusal\":"<<Esc(r.refusal)
+         <<",\"tiltDeg\":"<<Num(r.tilt_deg)<<",\"tiltDegByMethod\":["<<Num(r.tilt_deg_by_method[0])<<","<<Num(r.tilt_deg_by_method[1])<<","<<Num(r.tilt_deg_by_method[2])
+         <<"],\"methodSpreadDeg\":"<<Num(r.method_spread_deg)<<",\"fitRmsPx\":"<<Num(r.fit.rms_px)<<",\"fitMaxPx\":"<<Num(r.fit.max_px)<<",\"fitPoints\":"<<r.fit.points
+         <<",\"visibleFraction\":"<<Num(r.visible_fraction)<<",\"lines\":["<<r.lines[0]<<","<<r.lines[1]<<"],\"settleStepPx\":"<<Num(r.settle_step_px)
+         <<",\"nodes\":"<<r.nodes.size()<<",\"latticeToPlane\":";
+        if(r.measured){
+            s<<"[";
+            for(std::size_t i=0;i<r.lattice_to_plane.size();++i)s<<(i?",":"")<<ExactNum(r.lattice_to_plane[i]);
+            s<<"]";
+        }else s<<"null";
+        s<<"}";
+    }
+    s<<"}}";
+    return s.str();
+}
 inline std::string ReportJson(const ReportInput& in){
     const auto& o=*in.outcome;
     const auto& d=o.facts.display;
@@ -545,6 +602,7 @@ inline std::string ReportJson(const ReportInput& in){
          <<",\"topMm\":"<<Num(f.top_mm)<<",\"bottomMm\":"<<Num(f.bottom_mm)<<"}";
     }else s<<"null";
     s<<"}";
+    if(in.mat_grid)s<<",\"matGrid\":"<<MatGridJson(*in.mat_grid);
     s<<"}";
     return s.str();
 }
@@ -584,6 +642,13 @@ inline bool IsCanonicalOriginal(const fs::path& file,const wchar_t* alias){
     if(request.original_a.empty() || request.original_b.empty() || request.settings_folder.empty() || request.staging_folder.empty())
         throw std::invalid_argument("the originals, the settings folder and the staging folder are required");
     if(!m2e::fixed_composite_detail::IsUtcTimestamp(request.measured_at_utc))throw std::invalid_argument("the time of the shot is not a UTC time");
+    if(request.mat_pair){
+        const auto& mat_pair=*request.mat_pair;
+        if(mat_pair.original_a.empty() || mat_pair.original_b.empty())throw std::invalid_argument("the originals of the mat pair are required");
+        if(!mat_pair.measured_at_utc.empty() && !m2e::fixed_composite_detail::IsUtcTimestamp(mat_pair.measured_at_utc))
+            throw std::invalid_argument("the time of the mat pair's shot is not a UTC time");
+        if(!mat_pair.pair_id.empty() && !m2e::fixed_composite_detail::IsPairId(mat_pair.pair_id))throw std::invalid_argument("the identity of the mat pair is not a pair identity");
+    }
     const auto began=Clock::now();
     const auto seconds=[&]{return std::chrono::duration<double>(Clock::now()-began).count();};
     const auto stage=[&](RecalibrationStage s){
@@ -596,7 +661,7 @@ inline bool IsCanonicalOriginal(const fs::path& file,const wchar_t* alias){
     const auto stop_asked=[&]{
         if(!request.stop.stop_requested())return false;
         out.findings.clear();out.candidate.reset();out.facts=RecalibrationResultFacts{};out.thumbnail=render::BgrImage{};out.seam_crops.reset();
-        out.wide.reset();out.fine_fit_raster.reset();
+        out.wide.reset();out.fine_fit_raster.reset();out.mat_grid.reset();
         find(FindingClass::no_candidate,"stopped");
         return true;
     };
@@ -632,6 +697,7 @@ inline bool IsCanonicalOriginal(const fs::path& file,const wchar_t* alias){
             out.log_lines.push_back("recalibration_finding class="+std::string(FindingClassCode(f.klass))+" code="+f.code+(f.reason.empty()?std::string{}:" reason="+f.reason));
         if(staging_created){
             report.original_a_sha=shas[0];report.original_b_sha=shas[1];
+            report.mat_grid=out.mat_grid?&*out.mat_grid:nullptr;
             report.verification=verification.performed?&verification:nullptr;
             try{WriteNew(request.staging_folder/"recalibration-report.json",ReportJson(report)+"\n");}
             catch(const std::exception&){out.log_lines.push_back("recalibration_report_written=0");}
@@ -681,6 +747,56 @@ inline bool IsCanonicalOriginal(const fs::path& file,const wchar_t* alias){
         if(made_ec)throw fs::filesystem_error("the staging folder could not be made",request.staging_folder,made_ec);
         if(!made){find(FindingClass::no_candidate,"staging-exists");return finish();}
         staging_created=true;
+
+        // 1b. The pair on the mat alone, when it was given: each camera's grid is measured from it (through the caller's measurement), and the photographs
+        // are let go before the pair with the drawing is read, so that one pair of originals is in memory at a time. A camera whose grid was refused, for
+        // whatever reason, ends the job here: nothing of the other camera is used in its place, and nothing after this is made.
+        if(request.mat_pair){
+            const auto& mat_pair=*request.mat_pair;
+            if(!request.computation.measure_grid){find(FindingClass::no_candidate,"mat-grid-unavailable");return finish();}
+            stage(RecalibrationStage::decode);
+            const auto parent=m2e::BindFixedCompositeProfileV3(active->condition,std::string(profile_bytes->begin(),profile_bytes->end()),request.hash);
+            const std::array<fs::path,2> mat_originals{mat_pair.original_a,mat_pair.original_b};
+            RecalibrationMatGrid grid;
+            grid.original_sha256={mat_pair.sha_a,mat_pair.sha_b};
+            grid.pair_id=mat_pair.pair_id;grid.measured_at_utc=mat_pair.measured_at_utc;
+            {
+                std::array<render::BgrImage,2> mat_images;
+                for(std::size_t i=0;i<2;++i){
+                    auto bytes=ReadPlainFile(mat_originals[i],kMaximumOriginalBytes);
+                    if(!bytes){find(FindingClass::no_candidate,"mat-pair-decode-failed");return finish();}
+                    const auto actual=Sha(request.hash,*bytes);
+                    if(grid.original_sha256[i].empty())grid.original_sha256[i]=actual;
+                    else if(grid.original_sha256[i]!=actual){find(FindingClass::no_candidate,"mat-pair-hash-mismatch");return finish();}
+                    mat_images[i]=DecodeJpegBytes(*bytes);
+                    if(mat_images[i].bgr.empty()){find(FindingClass::no_candidate,"mat-pair-decode-failed");return finish();}
+                }
+                if(mat_images[0].width!=mat_images[1].width || mat_images[0].height!=mat_images[1].height ||
+                    mat_images[0].width!=a0::m2::kD810SensorWidthPixels || mat_images[0].height!=a0::m2::kD810SensorHeightPixels){
+                    find(FindingClass::no_candidate,"mat-pair-size-mismatch");return finish();
+                }
+                if(stop_asked())return finish();
+                const std::array<const render::CameraProjection*,2> projections{&parent.parameters.camera_a,&parent.parameters.camera_b};
+                const std::array<std::string_view,2> aliases{rc::kReferenceCamera,rc::kTargetCamera};
+                for(std::size_t i=0;i<2;++i){
+                    grid.reading[i]=request.computation.measure_grid(mat_images[i],aliases[i],*projections[i]);
+                    mat_images[i]=render::BgrImage{};
+                    if(stop_asked())return finish();   // after each of the long measurements
+                }
+            }
+            bool refused=false;
+            for(std::size_t i=0;i<2;++i){
+                const auto& r=grid.reading[i];
+                out.log_lines.push_back(std::string("recalibration_mat_grid camera=")+(i?"b":"a")+" measured="+(r.measured?"1":"0")+" refusal="+(r.refusal.empty()?std::string("-"):r.refusal)+
+                    " tilt_deg="+Num(r.tilt_deg)+" method_spread_deg="+Num(r.method_spread_deg)+" fit_rms_px="+Num(r.fit.rms_px)+" visible_fraction="+Num(r.visible_fraction)+
+                    " nodes="+std::to_string(r.nodes.size()));
+                if(!r.measured){find(FindingClass::rejected,"mat-grid-not-measured",r.refusal);refused=true;}
+            }
+            out.mat_grid=std::move(grid);
+            // The stage of the mat is not made yet: a pair on the mat alone ends here, with the readings in the record and nothing offered.
+            if(!refused)find(FindingClass::rejected,"mat-check-not-run");
+            return finish();
+        }
 
         // 2. The two originals: read, hashed, decoded in the stored pixel order (the registered composite does not rotate them).
         stage(RecalibrationStage::decode);

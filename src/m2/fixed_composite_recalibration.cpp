@@ -1516,6 +1516,19 @@ void RunMatPath(const Inputs& in,const MatCandidateInputs& mi,const FixedComposi
 }
 }
 
+MatCandidateInputs MatInputsFromReadings(const std::array<MatGridReading,2>& readings){
+    for(const auto& reading:readings)
+        if(!reading.measured)throw std::invalid_argument("a grid reading that was refused is not turned into inputs of the mat stage");
+    MatCandidateInputs out;
+    for(std::size_t c=0;c<2;++c){
+        out.stage.camera[c].lattice_to_plane=readings[c].lattice_to_plane;
+        out.stage.camera[c].method_spread_deg=readings[c].method_spread_deg;
+        out.intersections[c]=readings[c].nodes;
+        out.fit[c]=readings[c].fit;
+    }
+    return out;
+}
+
 Proposal ProposeFromMat(const Inputs& in,const MatCandidateInputs& mi,std::string estimate_record_text){
     ValidateInputs(in,false);
     // A chain whose root ends below the active revision is not a chain of revisions that only give rows up: the caller's mistake.

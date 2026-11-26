@@ -2965,6 +2965,49 @@ void MatStageInputsAreTheProfilesOwn(){
     }
 }
 
+// The readings of the two cameras' mat photographs become the inputs of the stage that they decide, number for number, and a reading that was refused becomes nothing.
+void MatReadingsTurnIntoInputs(){
+    std::array<rc::MatGridReading,2> readings;
+    for(std::size_t c=0;c<2;++c){
+        auto& r=readings[c];
+        const double d=static_cast<double>(c)+1.0;
+        r.measured=true;
+        r.lattice_to_plane={0.0101*d,0.00031*d,-0.2127*d, -0.00027*d,0.0099*d,-0.1043*d, 0.000001*d,-0.0000007*d,1.0};
+        r.tilt_deg_by_method={1.25*d,1.3*d,1.21*d};r.tilt_deg=1.25*d;r.method_spread_deg=0.0937*d;
+        r.fit=rc::ProfileFit{0.41*d,1.73*d,static_cast<unsigned>(2000+c)};
+        r.visible_fraction=0.7*d/2;r.lines={static_cast<unsigned>(21+c),static_cast<unsigned>(17+c)};r.settle_step_px=0.0123*d;
+        for(int k=0;k<5+static_cast<int>(c);++k)r.nodes.push_back(mat::IntersectionNode{k-2,3*k-1,mat::Point{0.01*k*d-0.07,-0.02*k*d+0.031}});
+    }
+    const auto in=rc::MatInputsFromReadings(readings);
+    bool same=true;
+    for(std::size_t c=0;c<2;++c){
+        for(std::size_t i=0;i<9;++i)same=same && SameBits(in.stage.camera[c].lattice_to_plane[i],readings[c].lattice_to_plane[i]);
+        same=same && SameBits(in.stage.camera[c].method_spread_deg,readings[c].method_spread_deg);
+        same=same && SameBits(in.fit[c].rms_px,readings[c].fit.rms_px) && SameBits(in.fit[c].max_px,readings[c].fit.max_px) && in.fit[c].points==readings[c].fit.points;
+        same=same && in.intersections[c].size()==readings[c].nodes.size();
+        for(std::size_t k=0;same && k<readings[c].nodes.size();++k){
+            const auto& x=in.intersections[c][k];const auto& y=readings[c].nodes[k];
+            same=same && x.i==y.i && x.j==y.j && SameBits(x.normalised.x,y.normalised.x) && SameBits(x.normalised.y,y.normalised.y);
+        }
+    }
+    Check(same,"mat readings: the matrix, the spread, the fit and the intersections of each camera are the reading's, to the bit");
+    // Each camera has its own: camera 0's reading is not given to camera 1 (and the other way round).
+    Check(!SameBits(in.stage.camera[0].lattice_to_plane[0],in.stage.camera[1].lattice_to_plane[0]) && in.intersections[0].size()!=in.intersections[1].size(),"mat readings: the cameras are not swapped");
+    // What the readings do not decide is left for the caller.
+    bool untouched=in.root_bottom_um==0 && in.stage.numbering_band.empty() && in.stage.frame_samples.empty() && !in.stage.choice.has_value() && in.stage.nominal_cell_mm==0;
+    for(std::size_t c=0;c<2;++c)untouched=untouched && in.stage.camera[c].image_width==0 && in.stage.camera[c].image_height==0 && in.stage.camera[c].intrinsics.fx_pixels==0;
+    Check(untouched,"mat readings: the band, the samples, the numbering, the sizes and the root's edge are left to the caller");
+    // A reading that was not measured is not turned into inputs, whichever camera it is, however many numbers it carries.
+    for(const int refused:{0,1,2}){
+        auto refusals=readings;
+        for(std::size_t c=0;c<2;++c)
+            if(refused==2 || static_cast<int>(c)==refused){refusals[c].measured=false;refusals[c].refusal="methods-disagree";}
+        bool threw=false;
+        try{(void)rc::MatInputsFromReadings(refusals);}catch(const std::invalid_argument&){threw=true;}
+        Check(threw,("mat readings: a refused reading is not turned into inputs (case "+std::to_string(refused)+")").c_str());
+    }
+}
+
 void MatPath(){
     MatNothingMoved();
     MatBothMoved();
@@ -3008,6 +3051,7 @@ int main(int argc,char** argv){
         run("read-back",CandidateReadBack,"candidates read back from their text");
         run("diagnostics",VerificationDiagnostics,"the diagnostics of the check on the new profile");
         run("one-camera-bytes",OnePathIsUnchanged,"the path of one camera, byte for byte");
+        run("mat-readings",MatReadingsTurnIntoInputs,"the grid readings of the mat turned into inputs");
         run("mat",MatPath,"the path of the mat");
     }catch(const std::exception& e){
         std::cerr<<"FAILED: an exception: "<<e.what()<<'\n';

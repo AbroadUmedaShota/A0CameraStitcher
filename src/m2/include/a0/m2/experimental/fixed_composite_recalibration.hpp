@@ -388,6 +388,23 @@ struct Proposal {
 [[nodiscard]] render::OutputRaster ProposeRasterForCameras(const FixedCompositeConditionV3& active,const FixedCompositeProfileBinding& parent,
     const render::CameraProjection& camera_a_after,const render::CameraProjection& camera_b_after,RasterPlacement placement,SeamPlacement seam);
 
+// One camera's reading of the mat photograph, in plain numbers, as the caller's grid measurement reports it. This header does not include the grid
+// measurement parts and they do not include this one: whoever measures fills this in. `measured` false: the measurement refused, `refusal` is its own code
+// (ASCII) and no other number is meant. A reading that was refused is never turned into stage inputs.
+struct MatGridReading {
+    bool measured{};
+    std::string refusal;                          // empty when measured
+    mat::Mat3 lattice_to_plane{};                 // grid cells (the integer lattice, one cell per step) to the undistorted normalised plane, row-major
+    std::array<double,3> tilt_deg_by_method{};    // the lattice fit, the line intersections, the vanishing points
+    double tilt_deg{};                            // the reported tilt (the lattice fit's)
+    double method_spread_deg{};                   // the largest vector distance between the three
+    ProfileFit fit;                               // the used points' distance to their lattice lines, in this camera's pixels (rms, largest, count)
+    double visible_fraction{};                    // the share of the picture that holds grid points
+    std::array<unsigned,2> lines{};               // lines with enough points, per family
+    double settle_step_px{};                      // how far the last step of the lattice fit moved the lines
+    std::vector<mat::IntersectionNode> nodes;     // the intersections the second method used (own indices, undistorted normalised point)
+};
+
 // What the mat path needs besides the active revision.
 struct MatCandidateInputs {
     // The stage's input. The intrinsics, the picture's size and `current_document_to_image` of both cameras are written by ProposeFromMat from the active
@@ -402,6 +419,10 @@ struct MatCandidateInputs {
     // The grid fit's residual in each camera's pixels.
     std::array<ProfileFit,2> fit;
 };
+// The inputs that the two readings decide: each camera's `lattice_to_plane` and `method_spread_deg` (of `stage`), the intersections and the fit. Everything
+// else (the rest of the stage's inputs, `root_bottom_um`) is left at its default for the caller to fill. Throws std::invalid_argument when a reading was
+// refused (a reading that was not measured carries no number to use).
+[[nodiscard]] MatCandidateInputs MatInputsFromReadings(const std::array<MatGridReading,2>& readings);
 // The candidate of the mat path. The steps, in this order, stop at the first that refuses (the later ones are "not looked at" in `Proposal::mat`): the mat stage,
 // the raster, the bottom cut against its line, the new profile, the seam and the creation check, and the right edge against its line. A refusal of the mat stage,
 // the bottom cut or the right edge is Refusal::mat_refused with the code of the mat stage's refusal as its lower-level reason; no candidate is made unless all

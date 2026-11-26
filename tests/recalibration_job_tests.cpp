@@ -1017,6 +1017,217 @@ void JobRefusals(const Pair& pair) {
     CHECK(Snapshot(settings) == before);
 }
 
+// ---- The pair on the mat alone: the grid of each camera is measured first, and a refusal of either ends the job ----
+// A stand-in for the grid measurement. It notes what it was given (the camera's alias, the first pixel of the picture, the matrix of the projection that came with
+// it) and answers with a reading of its own for each camera, or with a refusal.
+struct GridCalls {
+    std::vector<std::string> aliases;
+    std::vector<int> first_pixel;
+    std::vector<double> projection_shift;
+};
+rc::MatGridReading ReadingOf(std::size_t camera, const std::string& refusal = {}) {
+    const double d = static_cast<double>(camera) + 1.0;
+    rc::MatGridReading r;
+    r.measured = refusal.empty();
+    r.refusal = refusal;
+    if (r.measured) r.lattice_to_plane = {0.0101 * d, 0.00031 * d, -0.2127 * d, -0.00027 * d, 0.0099 * d, -0.1043 * d, 0.000001 * d, -0.0000007 * d, 1.0};
+    r.tilt_deg_by_method = {1.25 * d, 1.3 * d, 1.21 * d};
+    r.tilt_deg = 1.25 * d;
+    r.method_spread_deg = 0.0937 * d;
+    r.fit = rc::ProfileFit{0.41 * d, 1.73 * d, static_cast<unsigned>(2000 + camera)};
+    r.visible_fraction = 0.35 * d;
+    r.lines = {static_cast<unsigned>(21 + camera), static_cast<unsigned>(17 + camera)};
+    r.settle_step_px = 0.0123 * d;
+    for (int k = 0; k < 5 + static_cast<int>(camera); ++k) r.nodes.push_back(rc::mat::IntersectionNode{k - 2, 3 * k - 1, rc::mat::Point{0.01 * k * d - 0.07, -0.02 * k * d + 0.031}});
+    return r;
+}
+// `refusals[c]` is the code that camera c's measurement refuses with; empty: it measures. `stop` (when given) is asked to stop at the first measurement.
+RecalibrationComputation GridComputation(Fake mode, GridCalls& calls, std::array<std::string, 2> refusals = {}, std::vector<std::string>* stages = nullptr, std::stop_source* stop = nullptr) {
+    auto c = FakeComputation(mode, stages);
+    c.measure_grid = [&calls, refusals, stop](const render::BgrImage& picture, std::string_view alias, const render::CameraProjection& projection) {
+        const std::size_t camera = alias == "CAM-A" ? 0 : 1;
+        calls.aliases.emplace_back(alias);
+        calls.first_pixel.push_back(picture.bgr.empty() ? -1 : static_cast<int>(picture.bgr[0]));
+        calls.projection_shift.push_back(projection.document_to_image[2]);
+        if (stop) stop->request_stop();
+        return ReadingOf(camera, refusals[camera]);
+    };
+    return c;
+}
+// A pair of pictures on the mat alone: not the pictures of the pair with the drawing, so that a measurement can tell which pair it was given.
+Pair MakeMatOnlyPair(const std::string& name) {
+    const auto dir = NewFolder(name);
+    Pair mat;
+    mat.frames = ps::WriteFrames(dir, ps::Flat(60), ps::Flat(200));
+    return mat;
+}
+RecalibrationJobRequest MatRequest(const fs::path& settings, const Pair& pair, const Pair& mat, const std::string& staging, RecalibrationComputation computation) {
+    auto r = Request(settings, pair, staging, std::move(computation));
+    RecalibrationMatPair m;
+    m.original_a = mat.frames.a; m.original_b = mat.frames.b;
+    m.pair_id = "pair-0007"; m.measured_at_utc = "2000-01-01T00:00:05Z";
+    r.mat_pair = std::move(m);
+    return r;
+}
+void MatPairFirst(const Pair& pair) {
+    const auto mat = MakeMatOnlyPair("mat-only-pair");
+    const auto settings = MakeSettings("settings-mat-pair");
+    const auto before = Snapshot(settings);
+    const auto number = [](const json::JsonValue& v) { return std::stod(v.string); };
+    {   // Both cameras are measured, from the pair on the mat (not the pair with the drawing), each with its own projection; the job ends there, with the
+        // readings in the record and nothing offered.
+        GridCalls calls;
+        std::vector<std::string> ran;
+        const auto r = MatRequest(settings, pair, mat, "staging-mat-ok", GridComputation(Fake::ready, calls, {}, &ran));
+        const auto o = RunRecalibrationJob(r);
+        CHECK(o.findings.size() == 1 && o.findings[0].klass == FindingClass::rejected && o.findings[0].code == "mat-check-not-run" && o.findings[0].reason.empty());
+        CHECK(!o.ready && !o.candidate && o.verdict == RecalibrationVerdict::unusable && ran.empty());
+        CHECK(calls.aliases == std::vector<std::string>({"CAM-A", "CAM-B"}) && calls.first_pixel.size() == 2);
+        if (calls.first_pixel.size() == 2) CHECK(std::abs(calls.first_pixel[0] - 60) <= 3 && std::abs(calls.first_pixel[1] - 200) <= 3);
+        if (calls.projection_shift.size() == 2) CHECK(calls.projection_shift[0] != calls.projection_shift[1] && std::abs(calls.projection_shift[0] - 100) < 1e-6 && std::abs(calls.projection_shift[1] + 5660) < 1e-6);
+        CHECK(o.mat_grid.has_value());
+        if (o.mat_grid) {
+            for (std::size_t c = 0; c < 2; ++c) {
+                const auto want = ReadingOf(c);
+                const auto& got = o.mat_grid->reading[c];
+                CHECK(got.measured && got.lattice_to_plane == want.lattice_to_plane && got.fit.points == want.fit.points && got.nodes.size() == want.nodes.size());
+            }
+            CHECK(o.mat_grid->original_sha256[0] == HashOf(ReadAll(mat.frames.a)) && o.mat_grid->original_sha256[1] == HashOf(ReadAll(mat.frames.b)));
+            CHECK(o.mat_grid->pair_id == "pair-0007" && o.mat_grid->measured_at_utc == "2000-01-01T00:00:05Z");
+        }
+        CHECK(HasLine(o.log_lines, "recalibration_mat_grid camera=a measured=1 refusal=-") && HasLine(o.log_lines, "recalibration_mat_grid camera=b measured=1 refusal=-"));
+        CHECK(AllPlain(o.log_lines) && AllPlain(o.screen_lines) && Snapshot(settings) == before);
+        // The record: the two cameras' readings, the photographs' hashes, and the identity and time. The pair with the drawing was not read.
+        CHECK(Snapshot(r.staging_folder).size() == 1);
+        const auto text = ReadAll(r.staging_folder / "recalibration-report.json");
+        const auto report = Tree(text);
+        CHECK(PlainRecord(text) && At(At(report, "originalSha256"), "CAM-A").string.empty() && At(At(report, "originalSha256"), "CAM-B").string.empty());
+        const auto& grid = At(report, "matGrid");
+        CHECK(At(grid, "pairId").string == "pair-0007" && At(grid, "measuredAtUtc").string == "2000-01-01T00:00:05Z");
+        CHECK(At(At(grid, "originalSha256"), "CAM-A").string == HashOf(ReadAll(mat.frames.a)) && At(At(grid, "originalSha256"), "CAM-B").string == HashOf(ReadAll(mat.frames.b)));
+        for (std::size_t c = 0; c < 2; ++c) {
+            const auto& entry = At(At(grid, "cameras"), c ? "CAM-B" : "CAM-A");
+            const auto want = ReadingOf(c);
+            CHECK(At(entry, "measured").boolean && At(entry, "refusal").string.empty() && At(entry, "latticeToPlane").array.size() == 9);
+            bool same = At(entry, "latticeToPlane").array.size() == 9;
+            for (std::size_t i = 0; same && i < 9; ++i) same = number(At(entry, "latticeToPlane").array[i]) == want.lattice_to_plane[i];
+            CHECK(same);
+            CHECK(number(At(entry, "tiltDeg")) == want.tilt_deg && number(At(entry, "methodSpreadDeg")) == want.method_spread_deg && number(At(entry, "fitPoints")) == want.fit.points);
+            CHECK(number(At(entry, "nodes")) == static_cast<double>(want.nodes.size()) && At(entry, "tiltDegByMethod").array.size() == 3 && At(entry, "lines").array.size() == 2);
+        }
+    }
+    {   // The identity and the time of the pair on the mat may be left out.
+        GridCalls calls;
+        auto r = MatRequest(settings, pair, mat, "staging-mat-bare", GridComputation(Fake::ready, calls));
+        r.mat_pair->pair_id.clear(); r.mat_pair->measured_at_utc.clear();
+        const auto o = RunRecalibrationJob(r);
+        CHECK(o.findings.size() == 1 && o.findings[0].code == "mat-check-not-run" && calls.aliases.size() == 2);
+        const auto report = Tree(ReadAll(r.staging_folder / "recalibration-report.json"));
+        CHECK(At(At(report, "matGrid"), "pairId").string.empty() && At(At(report, "matGrid"), "measuredAtUtc").string.empty());
+    }
+    {   // No measurement given (the entrance that has none): the job stops with its own code, makes no computation, and the report has no `matGrid`.
+        std::vector<std::string> ran;
+        const auto r = MatRequest(settings, pair, mat, "staging-mat-unavailable", FakeComputation(Fake::ready, &ran));
+        const auto o = RunRecalibrationJob(r);
+        CHECK(o.findings.size() == 1 && o.findings[0].klass == FindingClass::no_candidate && o.findings[0].code == "mat-grid-unavailable");
+        CHECK(!o.ready && !o.candidate && ran.empty() && !o.mat_grid.has_value() && AllPlain(o.log_lines) && AllPlain(o.screen_lines));
+        const auto text = ReadAll(r.staging_folder / "recalibration-report.json");
+        CHECK(!Has(text, "matGrid") && PlainRecord(text) && Snapshot(settings) == before);
+    }
+    {   // A camera whose grid was refused, whatever the reason, ends the job: one finding for each refused camera with the measurement's own code as its reason,
+        // no stage after the grid is called, and the evidence of both cameras is in the record (the refused one's too).
+        int serial = 0;
+        for (const std::string code : {"methods-disagree", "fit-failed", "view-too-small", "too-few-lines", "residual-too-large"}) {
+            for (const int which : {0, 1, 2}) {   // camera A, camera B, both
+                std::array<std::string, 2> refusals{};
+                if (which != 1) refusals[0] = code;
+                if (which != 0) refusals[1] = code;
+                GridCalls calls;
+                std::vector<std::string> ran;
+                const auto r = MatRequest(settings, pair, mat, "staging-mat-refused-" + std::to_string(serial++), GridComputation(Fake::ready, calls, refusals, &ran));
+                const auto o = RunRecalibrationJob(r);
+                const std::size_t refused = which == 2 ? 2 : 1;
+                bool each = o.findings.size() == refused;
+                for (const auto& f : o.findings) each = each && f.klass == FindingClass::rejected && f.code == "mat-grid-not-measured" && f.reason == code;
+                CHECK(each);
+                CHECK(!HasCode(o, "mat-check-not-run") && !o.ready && !o.candidate && o.verdict == RecalibrationVerdict::unusable && ran.empty());
+                CHECK(calls.aliases.size() == 2 && o.mat_grid.has_value());
+                CHECK(Snapshot(settings) == before && AllPlain(o.log_lines) && AllPlain(o.screen_lines));
+                const auto text = ReadAll(r.staging_folder / "recalibration-report.json");
+                const auto report = Tree(text);
+                CHECK(PlainRecord(text) && Has(text, "\"matGrid\":"));
+                for (std::size_t c = 0; c < 2; ++c) {
+                    const bool is_refused = !refusals[c].empty();
+                    const auto& entry = At(At(At(report, "matGrid"), "cameras"), c ? "CAM-B" : "CAM-A");
+                    CHECK(At(entry, "measured").boolean == !is_refused && At(entry, "refusal").string == refusals[c]);
+                    CHECK((At(entry, "latticeToPlane").kind == json::JsonKind::null_value) == is_refused);
+                    CHECK(number(At(entry, "nodes")) == static_cast<double>(ReadingOf(c).nodes.size()) && number(At(entry, "tiltDeg")) == ReadingOf(c).tilt_deg);
+                    if (o.mat_grid) CHECK(o.mat_grid->reading[c].measured == !is_refused && o.mat_grid->reading[c].refusal == refusals[c]);
+                }
+            }
+        }
+    }
+    {   // The pair on the mat that cannot be used: a hash that is not the file's, a file that is no JPEG, a file that is not there, a picture of the wrong size.
+        const auto dir = NewFolder("bad-mat-originals");
+        const auto bad_a = dir / "CAM-A" / "original.jpg";
+        fs::create_directories(dir / "CAM-A");
+        const struct {const char* name; const char* code;} cases[] = {
+            {"hash", "mat-pair-hash-mismatch"}, {"not-jpeg", "mat-pair-decode-failed"}, {"missing", "mat-pair-decode-failed"}, {"small", "mat-pair-size-mismatch"}};
+        for (const auto& c : cases) {
+            GridCalls calls;
+            std::vector<std::string> ran;
+            auto r = MatRequest(settings, pair, mat, std::string("staging-mat-bad-") + c.name, GridComputation(Fake::ready, calls, {}, &ran));
+            const std::string name = c.name;
+            if (name == "hash") r.mat_pair->sha_b = std::string(64, 'a');
+            else if (name == "not-jpeg") { { std::ofstream(bad_a, std::ios::binary) << "this is not a jpeg"; } r.mat_pair->original_a = bad_a; }
+            else if (name == "missing") r.mat_pair->original_a = dir / "nothing.jpg";
+            else { ps::WriteJpeg(bad_a, render::BgrImage{64, 48, std::vector<std::uint8_t>(64 * 48 * 3, 90)}); r.mat_pair->original_a = bad_a; }
+            const auto o = RunRecalibrationJob(r);
+            CHECK(o.findings.size() == 1 && o.findings[0].klass == FindingClass::no_candidate && o.findings[0].code == c.code);
+            CHECK(!o.ready && !o.candidate && calls.aliases.empty() && ran.empty() && !o.mat_grid.has_value());
+            CHECK(AllPlain(o.log_lines) && AllPlain(o.screen_lines) && fs::exists(r.staging_folder / "recalibration-report.json") && Snapshot(settings) == before);
+        }
+    }
+    {   // A stop asked for before the measurement, and during it: nothing is measured, or the measurement that began is the last; either way the job says "stopped"
+        // and keeps no reading.
+        std::stop_source before_source;
+        before_source.request_stop();
+        GridCalls none;
+        auto r = MatRequest(settings, pair, mat, "staging-mat-stop-before", GridComputation(Fake::ready, none));
+        r.stop = before_source.get_token();
+        const auto o = RunRecalibrationJob(r);
+        CHECK(o.findings.size() == 1 && o.findings[0].code == "stopped" && none.aliases.empty() && !o.mat_grid.has_value() && !o.ready);
+        std::stop_source during_source;
+        GridCalls one;
+        auto r2 = MatRequest(settings, pair, mat, "staging-mat-stop-during", GridComputation(Fake::ready, one, {}, nullptr, &during_source));
+        r2.stop = during_source.get_token();
+        const auto o2 = RunRecalibrationJob(r2);
+        CHECK(o2.findings.size() == 1 && o2.findings[0].code == "stopped" && one.aliases.size() == 1 && !o2.mat_grid.has_value() && !o2.ready);
+    }
+    {   // Mistakes of the caller are exceptions, as for the pair with the drawing.
+        GridCalls calls;
+        const auto base = MatRequest(settings, pair, mat, "staging-mat-mistake", GridComputation(Fake::ready, calls));
+        auto no_path = base; no_path.mat_pair->original_a.clear();
+        auto bad_time = base; bad_time.mat_pair->measured_at_utc = "yesterday";
+        auto bad_id = base; bad_id.mat_pair->pair_id = "not a pair";
+        for (const auto* request : {&no_path, &bad_time, &bad_id}) {
+            bool threw = false;
+            try { (void)RunRecalibrationJob(*request); } catch (const std::invalid_argument&) { threw = true; }
+            CHECK(threw);
+        }
+        CHECK(!fs::exists(base.staging_folder) && calls.aliases.empty());
+    }
+    {   // Without the pair on the mat the job is the one of camera B alone: the measurement is not called, and the report has no `matGrid`.
+        GridCalls calls;
+        std::vector<std::string> ran;
+        const auto r = Request(settings, pair, "staging-mat-absent", GridComputation(Fake::no_overlap, calls, {}, &ran));
+        const auto o = RunRecalibrationJob(r);
+        CHECK(ran.size() == 1 && calls.aliases.empty() && !o.mat_grid.has_value() && HasCode(o, "no-overlap"));
+        CHECK(!Has(ReadAll(r.staging_folder / "recalibration-report.json"), "matGrid") && !HasLine(o.log_lines, "recalibration_mat_grid"));
+    }
+    CHECK(Snapshot(settings) == before);
+}
+
 // ---- The reasons that come with a refusal: on the screen, in the log, in the report and on the command line ----
 double NumberOf(const json::JsonValue& v) { return std::stod(v.string); }
 bool IsNull(const json::JsonValue& v) { return v.kind == json::JsonKind::null_value; }
@@ -1621,6 +1832,51 @@ void CommandLine(const Pair& pair, const std::string& exe, bool on) {
             CHECK(RunRecalibrationCommand(args, out, kHash, kNow) == 2 && Has(out.str(), "recalibration_done=0") && Has(out.str(), "settings_written=0") && Has(out.str(), "usage: StillReview --recalibrate-from-pair"));
         }
     }
+    {   // The pair on the mat alone: both flags or neither; the identity and the time only with them.
+        const std::vector<std::wstring> mat_flags{L"--mat-camera-a", L"m-a.jpg", L"--mat-camera-b", L"m-b.jpg"};
+        auto with = good;
+        for (const auto& part : mat_flags) with.push_back(part);
+        const auto p = ParseRecalibrationArguments(with);
+        CHECK(p.request && p.request->mat_pair && p.request->mat_pair->original_a == fs::path(L"m-a.jpg") && p.request->mat_pair->original_b == fs::path(L"m-b.jpg") &&
+            p.request->mat_pair->pair_id.empty() && p.request->mat_pair->measured_at_utc.empty());
+        auto with_more = with;
+        for (const auto* part : {L"--mat-pair-id", L"pair-8", L"--mat-measured-at", L"2000-02-03T04:05:07Z"}) with_more.emplace_back(part);
+        const auto q = ParseRecalibrationArguments(with_more);
+        CHECK(q.request && q.request->mat_pair && q.request->mat_pair->pair_id == "pair-8" && q.request->mat_pair->measured_at_utc == "2000-02-03T04:05:07Z" &&
+            q.request->pair_id.empty() && q.request->measured_at_utc.empty());
+        CHECK(ParseRecalibrationArguments(good).request && !ParseRecalibrationArguments(good).request->mat_pair);
+        const auto plus = [&](std::initializer_list<const wchar_t*> more) { auto args = good; for (const auto* part : more) args.emplace_back(part); return args; };
+        const std::vector<std::vector<std::wstring>> bad{
+            plus({L"--mat-camera-a", L"m-a.jpg"}), plus({L"--mat-camera-b", L"m-b.jpg"}),
+            plus({L"--mat-pair-id", L"pair-8"}), plus({L"--mat-measured-at", L"2000-02-03T04:05:07Z"}),
+            plus({L"--mat-camera-a", L"m-a.jpg", L"--mat-camera-a", L"x.jpg", L"--mat-camera-b", L"m-b.jpg"}),
+            plus({L"--mat-camera-a", L"m-a.jpg", L"--mat-camera-b", L"m-b.jpg", L"--mat-pair-id", L"not a pair"}),
+            plus({L"--mat-camera-a", L"m-a.jpg", L"--mat-camera-b", L"m-b.jpg", L"--mat-measured-at", L"tomorrow"}),
+            plus({L"--mat-camera-a", L"", L"--mat-camera-b", L"m-b.jpg"}),
+            plus({L"--mat-camera-a", L"--mat-camera-b", L"m-b.jpg"}),
+        };
+        for (const auto& args : bad) {
+            const auto refused = ParseRecalibrationArguments(args);
+            CHECK(!refused.request && !refused.error.empty());
+            std::ostringstream out;
+            CHECK(RunRecalibrationCommand(args, out, kHash, kNow) == 2 && Has(out.str(), "settings_written=0") && Has(out.str(), "--mat-camera-a <jpg>"));
+        }
+        // A run: the entrance has no grid measurement of its own, so the job stops with its own code and the record holds no reading.
+        const auto mat = MakeMatOnlyPair("mat-cli");
+        auto args = good;
+        args[7] = wide(root / "staging-cli-mat-unavailable");
+        for (const auto& part : {std::wstring(L"--mat-camera-a"), wide(mat.frames.a), std::wstring(L"--mat-camera-b"), wide(mat.frames.b)}) args.push_back(part);
+        std::ostringstream out;
+        CHECK(RunRecalibrationCommand(args, out, kHash, kNow) == 1 && Has(out.str(), "finding class=no-candidate code=mat-grid-unavailable") && Has(out.str(), "verdict=unusable"));
+        CHECK(Plain(out.str()) && !Has(out.str(), "recalibration_mat_grid") && Snapshot(settings) == before);
+        // With a measurement given (the way a test or a linked caller does): both cameras are measured and put in the log, and the run ends there with exit code 1.
+        GridCalls calls;
+        args[7] = wide(root / "staging-cli-mat-measured");
+        std::ostringstream measured;
+        CHECK(RunRecalibrationCommand(args, measured, kHash, kNow, GridComputation(Fake::ready, calls)) == 1 && calls.aliases.size() == 2);
+        CHECK(Has(measured.str(), "finding class=rejected code=mat-check-not-run") && Has(measured.str(), "log recalibration_mat_grid camera=a measured=1") &&
+            Has(measured.str(), "log recalibration_mat_grid camera=b measured=1") && Plain(measured.str()) && Snapshot(settings) == before);
+    }
     // A run: a calibration that could not be checked ends with exit code 3 (a person would confirm it after the warning), and says so.
     {
         std::ostringstream out;
@@ -1890,10 +2146,19 @@ int main(int argc, char** argv) {
         }
         const auto pair = MakePair("pair");
         lap("frames");
+        if (argc >= 5 && std::string(argv[4]) == "mat-pair") {   // the pair on the mat alone and the command line (not run by ctest)
+            MatPairFirst(pair); lap("the pair on the mat alone");
+            CommandLine(pair, argv[2], std::string(argv[3]) == "on"); lap("command line");
+            std::error_code ignored_mat;
+            fs::remove_all(root, ignored_mat);
+            std::cout << "recalibration job (the pair on the mat alone): " << checks << " checks, " << failures << " failures\n";
+            return failures == 0 ? 0 : 1;
+        }
         JobRefusals(pair); lap("refusals");
         SeparateReasons(pair); lap("separate reasons");
         StopAfterTheComputation(pair); lap("stop after the computation");
         RefusedBeforeThePlan(pair); lap("refused before the plan");
+        MatPairFirst(pair); lap("the pair on the mat alone");
         OutsideEnvelope(pair); lap("outside the envelope");
         WholeJob(pair); lap("whole job and confirmation");
         RefusePolicy(pair); lap("refuse policy");
