@@ -24,23 +24,21 @@
 #include <string_view>
 #include <vector>
 
-// This translation unit hosts ONE generic Windows named-pipe server loop
-// (RunNamedPipeServerLoop) shared by both the Single-camera host
-// (RunHardwareCameraAgentNamedPipeServer, declared in
-// hardware_camera_agent.hpp) and the Dual-camera host
+// This translation unit connects the generic Windows named-pipe server loop
+// (RunNamedPipeServerLoop, defined in agent_pipe_server_loop.hpp) to the
+// Single-camera host (RunHardwareCameraAgentNamedPipeServer, declared in
+// hardware_camera_agent.hpp), the Dual-camera host
 // (RunDualHardwareCameraAgentNamedPipeServer, declared in
-// dual_hardware_camera_agent.hpp). Framing, the current-logon pipe security
-// descriptor, and the bounded response delivery-ACK contract are all
-// dispatcher-independent and therefore live here exactly once. The two
-// dispatcher types are unrelated (no shared base class) and are connected
-// only structurally, via the template's use of dispatcher.Handle(),
-// dispatcher.OnIdle(), and dispatcher.ShouldStop().
-//
-// The binding host (RunDualBindingCameraAgentNamedPipeServer, declared in
-// dual_binding_camera_agent.hpp, GitHub Issue #61) is the third caller and was
-// added the same way: a wrapper, not a copy. Copying the loop is how the hosts
-// would drift into disagreeing about what an oversize frame or a missing
-// acknowledgment means.
+// dual_hardware_camera_agent.hpp), the binding host
+// (RunDualBindingCameraAgentNamedPipeServer, declared in
+// dual_binding_camera_agent.hpp, GitHub Issue #61) and the worker preview host.
+// Framing, the current-logon pipe security descriptor, and the bounded response
+// delivery-ACK contract are dispatcher-independent and therefore live in that
+// header exactly once; each host here is a wrapper, not a copy. The dispatcher
+// types are unrelated (no shared base class) and are connected only structurally,
+// via the template's use of dispatcher.Handle(), dispatcher.OnIdle(), and
+// dispatcher.ShouldStop(). Copying the loop is how the hosts would drift into
+// disagreeing about what an oversize frame or a missing acknowledgment means.
 namespace a0::phase0 {
 namespace {
 
