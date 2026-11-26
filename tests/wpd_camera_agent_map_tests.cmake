@@ -1,4 +1,4 @@
-# Link check of the production WPD Camera Agent (K-2). Reads the linker map of the built Agent and runs nothing.
+# Link check of the production WPD Camera Agent (link map). Reads the linker map of the built Agent and runs nothing.
 #
 # The source checks (wpd_camera_agent_source_tests.cmake) see the Agent's own translation unit. They cannot see what a linked library or
 # an object file brings along, so this reads the map of the executable that came out:

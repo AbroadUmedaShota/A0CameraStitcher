@@ -1,4 +1,4 @@
-# Source checks of the production WPD Camera Agent (S-1 to S-3 of the isolation of the Live View path). Reads files only; runs no camera and no
+# Source checks of the production WPD Camera Agent (the isolation of the Live View path). Reads files only; runs no camera and no
 # Agent. The Agent must not carry any development send port, any development allowlist, any way to change what it sends from outside, and its
 # one send port must sit behind the product Live View gate, in a fixed order.
 #
@@ -15,14 +15,15 @@
 # Only the lines that come from files of this repository are read (the #line directives of the preprocessed text say where a line comes
 # from), so a word in a system header is not counted and a comment does not count either.
 #
-#   S-1  a forbidden word is in none of them (development gates, AF and focus drive, probe, settings, still capture, environment reads, test
-#        replacements, camera deletion, forbidden opcodes); no file that the translation unit reads contains an #if of any kind; the
-#        translation unit reads neither phase0.hpp nor wpd_transport.hpp. When the product camera is in a translation unit, the gate type
+#   Forbidden words  a forbidden word is in none of them (development gates, AF and focus drive, probe, settings, still capture, environment,
+#        registry and dynamic-loading reads, test replacements, camera deletion, forbidden opcodes); no file that the translation unit reads
+#        contains an #if of any kind, except the one exact line of the one file named by allowed_conditional_file / allowed_conditional_line
+#        (once); the translation unit reads neither phase0.hpp nor wpd_transport.hpp. When the product camera is in a translation unit, the gate type
 #        must be seen in it (a check that sees nothing is not accepted).
-#   S-2  SendCommand is called in one place only: in ProductLiveCamera::Send, after the I/O lock and the gate's Admit and the send guard,
+#   One send port  SendCommand is called in one place only: in ProductLiveCamera::Send, after the I/O lock and the gate's Admit and the send guard,
 #        in that order. Admit is called with the request alone and the guard follows it at once. Observe and TransportFailed are called
 #        once each.
-#   S-3  the gate type appears as one by-value member only (outside the gate's own header); the member is used for Admit, Observe and
+#   Gate held by value  the gate type appears as one by-value member only (outside the gate's own header); the member is used for Admit, Observe and
 #        TransportFailed only; every call of Admit has one argument.
 #   Blindness  each check is run again on copies with one change made on purpose (a word, a second send, a gate by pointer ...) and must
 #        fail on every copy; copies of the preprocessed files and of the header are written to a temporary folder and removed afterwards.
@@ -49,7 +50,7 @@ string(TOLOWER "${root_path}" root_lower)
 string(REGEX REPLACE "/+$" "" root_lower "${root_lower}")
 
 # ---------------------------------------------------------------------------------------------------------------------------
-# What is forbidden (S-1). Parallel lists: label, regular expression, a line that contains it. Words are case sensitive; the opcodes are
+# What is forbidden. Parallel lists: label, regular expression, a line that contains it. Words are case sensitive; the opcodes are
 # matched on the lower case text.
 set(forbidden_label "")
 set(forbidden_regex "")
@@ -245,7 +246,7 @@ function(a0_section_files prefix out)
 endfunction()
 
 # ---------------------------------------------------------------------------------------------------------------------------
-# S-1 on the text.
+# Forbidden words, on the text.
 function(a0_check_forbidden text out)
     string(TOLOWER "${text}" lower)
     set(violations "")
@@ -265,7 +266,7 @@ function(a0_check_forbidden text out)
     set(${out} "${violations}" PARENT_SCOPE)
 endfunction()
 
-# S-2 on the text of the product camera.
+# One send port, on the text of the product camera.
 function(a0_check_send_body camera out)
     set(violations "")
     set(signature "")
@@ -322,7 +323,7 @@ function(a0_check_send_body camera out)
     set(${out} "${violations}" PARENT_SCOPE)
 endfunction()
 
-# S-1 (positive), S-2 and S-3 on a model: all = every repository line, nongate = all but the gate's own header, camera = the product
+# Forbidden words, one send port and gate held by value, on a model: all = every repository line, nongate = all but the gate's own header, camera = the product
 # camera's header. mode: product (the camera must be there) or agent (the camera may not be there yet). Sets ${out_engaged} to TRUE when
 # the product camera or a send port is in the text.
 function(a0_check_model mode all nongate camera out out_engaged)
@@ -350,7 +351,7 @@ function(a0_check_model mode all nongate camera out out_engaged)
         endif()
     endif()
 
-    # S-2: one send port.
+    # One send port.
     a0_count("${all}" "SendCommand[ \t\n]*[(]" sends)
     if(mode STREQUAL "product" AND NOT sends EQUAL 1)
         list(APPEND violations "SendCommand is called ${sends} times, not once")
@@ -370,7 +371,7 @@ function(a0_check_model mode all nongate camera out out_engaged)
         endif()
     endif()
 
-    # S-3: the gate is held by value, used for three calls only, and Admit has one argument.
+    # Gate held by value: the gate is held by value, used for three calls only, and Admit has one argument.
     set(rest "${nongate}")
     string(REGEX REPLACE "WpdProductLiveGate[ \t]+gate_[ \t]*;" "" rest "${rest}")
     if("${rest}" MATCHES "WpdProductLiveGate")
@@ -787,4 +788,4 @@ if(failures)
     string(REPLACE ";" "\n  " shown "${failures}")
     message(FATAL_ERROR "wpd camera agent source check failed:\n  ${shown}")
 endif()
-a0_note("no forbidden word, no #if, one send port, one by-value gate; the checks also failed on every copy that was changed on purpose")
+a0_note("no forbidden word, no #if (but the one allowed line), one send port, one by-value gate; the checks also failed on every copy that was changed on purpose")
