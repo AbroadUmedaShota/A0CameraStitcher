@@ -276,7 +276,7 @@ std::string ResultCodeOf(const std::string& response) {
     return parsed.ok ? parsed.response.result_code : std::string();
 }
 
-// The needles of M-9, searched in the raw text of every answer.
+// The needles of the path and identifier check, searched in the raw text of every answer.
 void CheckNoPathOrIdentifier(const std::string& response, const std::string& what) {
     const char backslash = static_cast<char>(92);
     Check(response.find(std::string(":") + backslash) == std::string::npos, what + ": no drive path");
@@ -361,7 +361,7 @@ bool WaitUntil(const std::function<bool()>& condition, std::chrono::milliseconds
 // Tests
 // ---------------------------------------------------------------------------
 
-// M-6: nothing starts by itself; only a press that passed the form check reaches
+// Nothing starts by itself: only a press that passed the form check reaches
 // the only call that may open a camera.
 void TestNothingStartsByItself() {
     Server server("idle");
@@ -622,7 +622,7 @@ void TestPipeCutBeforeDispatchKeepsServing() {
     Check(!server.finished, "the server is still running");
 }
 
-// L-5: a peer that is not the parent is dropped, counted, logged once, and the
+// A peer that is not the parent is dropped, counted, logged once, and the
 // Agent keeps serving.
 void TestUnknownPeerIsDroppedAndServingContinues() {
     Server server("peer", GetCurrentProcessId() + 4);  // nobody here is that process
