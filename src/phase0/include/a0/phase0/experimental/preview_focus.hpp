@@ -1,5 +1,6 @@
 #pragma once
 #include "a0/phase0/experimental/wpd_live_view_codec.hpp"
+#include "a0/phase0/experimental/d810_live_frame.hpp"
 #include <PortableDevice.h>
 #include <WpdMtpExtensions.h>
 #include <atomic>
@@ -36,11 +37,6 @@ inline WpdValues BuildPreviewFocusRequest(PreviewFocusAction action){
         if(args->Add(&value)!=S_OK)throw std::runtime_error("focus direction");
         value.ulVal=PreviewFineFocusSteps;if(args->Add(&value)!=S_OK)throw std::runtime_error("focus step");
     }
-    return request;
-}
-inline WpdValues BuildPreviewDeviceReadyRequest(){
-    auto request=BuildWpdLiveViewOperation(WpdLiveViewOperation::Start);
-    if(request->SetUnsignedIntegerValue(WPD_PROPERTY_MTP_EXT_OPERATION_CODE,0x90c8)!=S_OK)throw std::runtime_error("ready opcode");
     return request;
 }
 // One AF frame position (#426), in the coordinate space of the frame header. The size of that space
