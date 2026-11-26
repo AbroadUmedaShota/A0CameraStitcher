@@ -264,6 +264,7 @@ GridSheetTiltOutcome MeasureGridSheetTilt(std::string_view camera, const ImageVi
     tilt.lean_screen_deg = Rotate(main.lean_sheet_deg, -main.image_x_azimuth_deg);
     tilt.lean_drawing_deg = Rotate(tilt.lean_screen_deg, calibration_azimuth);
     tilt.lattice_to_plane = h;
+    tilt.intersections = nodes.intersections;
     out.refusal = GridSheetRefusal::none;
     out.tilt = tilt;
     return out;

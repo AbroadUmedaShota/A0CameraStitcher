@@ -4,6 +4,7 @@
 #include "grid_sheet_tilt_detail.hpp"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -12,6 +13,7 @@
 #include <limits>
 #include <numbers>
 #include <random>
+#include <set>
 #include <sstream>
 #include <string>
 #include <type_traits>
@@ -1272,6 +1274,185 @@ void MappingReturned() {
     }
 }
 
+// ---- the line intersections returned with the map ----------------------------------------------------------------------------------
+// The second way's intersections come with a value: each with its place on the lattice (the numbering of the returned map) and the point
+// of the undistorted normalised plane where its two lines meet. The truth is the drawn sheet's own geometry, written here.
+
+// The drawn sheet's lattice point (lx, ly), in the drawn numbering, as a point of the normalised camera plane. The lattice is the
+// document plane turned by the mat angle and shifted; its inverse is the transpose of the turn.
+bool DrawnNormalised(const gs::Scene& scene, double lx, double ly, double& x, double& y) {
+    const double m = scene.mat_deg * gs::kDeg;
+    const double a = (lx - scene.offset_x) * scene.pitch_mm, b = (ly - scene.offset_y) * scene.pitch_mm * scene.second_pitch_ratio;
+    const gs::Vec3 p = gs::Apply(scene.pose.R, {std::cos(m) * a - std::sin(m) * b, std::sin(m) * a + std::cos(m) * b, 0});
+    const double z = p[2] + scene.pose.T[2];
+    if (!(z > 1e-9)) return false;
+    x = (p[0] + scene.pose.T[0]) / z;
+    y = (p[1] + scene.pose.T[1]) / z;
+    return true;
+}
+// The picture position (pixels, picture centre convention of the profile) of a point of the undistorted normalised plane.
+bool PixelOfNormalised(const det::Lens& lens, double x, double y, double& u, double& v) {
+    double xd = 0, yd = 0;
+    det::DistortNormalized(lens, x, y, xd, yd);
+    u = lens.fx * xd + lens.cx;
+    v = lens.fy * yd + lens.cy;
+    return std::isfinite(u) && std::isfinite(v);
+}
+
+// How far from the picture's edges the returned intersections go, as numbers: for each edge (left, right, top, bottom) the distance of
+// the nearest returned intersection and of the nearest drawn one, in cells (one cell is the mean step of the returned map, in pixels,
+// at the returned intersection).
+struct EdgeReach {
+    bool measured{};
+    std::size_t count{};
+    std::array<double, 4> returned_cells{}, drawn_cells{};
+};
+
+EdgeReach CheckIntersections(const std::string& name, const Camera& c, double mat_deg, const gst::GridSheetTiltSettings& settings) {
+    EdgeReach reach;
+    const gs::Scene scene = SceneOf(c, mat_deg);
+    const gs::Renderer drawn(scene);
+    const render::BgrImage image = drawn.Render();
+    const auto outcome = gst::MeasureGridSheetTilt("CAM-T", gst::ViewOf(image), c.profile(), settings);
+    Check(outcome.tilt.has_value(), name + " is measured");
+    if (!outcome.tilt) return reach;
+    reach.measured = true;
+    const gst::GridSheetTilt& t = *outcome.tilt;
+    reach.count = t.intersections.size();
+    Check(t.intersections.size() == outcome.evidence.nodes && t.intersections.size() > 100,
+        name + ": as many intersections are returned as the evidence counts, and a sheet that fills the picture has many");
+
+    const det::Lens lens = det::LensOf(c.projection());
+    const double focal = lens.MeanFocal();
+    const double width = c.rig.width, height = c.rig.height;
+    const det::Mat3& map = t.lattice_to_plane;
+    const auto map_normalised = [&](double i, double j) {
+        const double w = map[6] * i + map[7] * j + map[8];
+        return Point{(map[0] * i + map[1] * j + map[2]) / w, (map[3] * i + map[4] * j + map[5]) / w};
+    };
+
+    // The fit's numbering against the drawn one: a quarter turn and whole pitches, found at the lattice point nearest the picture's centre.
+    const det::Mat3 inverse = InverseOf(map);
+    double cx = 0, cy = 0;
+    const bool centred = det::UndistortNormalized(lens, (0.5 * width - lens.cx) / lens.fx, (0.5 * height - lens.cy) / lens.fy, cx, cy);
+    Check(centred, name + ": the picture's centre is on the plane");
+    if (!centred) return reach;
+    const double wc = inverse[6] * cx + inverse[7] * cy + inverse[8];
+    const double i0 = std::round((inverse[0] * cx + inverse[1] * cy + inverse[2]) / wc), j0 = std::round((inverse[3] * cx + inverse[4] * cy + inverse[5]) / wc);
+    double x0 = 0, y0 = 0, x1 = 0, y1 = 0, x2 = 0, y2 = 0;
+    const bool found = TrueLatticeAt(drawn, lens, map, i0, j0, x0, y0) && TrueLatticeAt(drawn, lens, map, i0 + 1, j0, x1, y1) &&
+        TrueLatticeAt(drawn, lens, map, i0, j0 + 1, x2, y2);
+    Check(found, name + ": the true lattice is defined at the first intersection");
+    if (!found) return reach;
+    const double qa = std::round(x1 - x0), qb = std::round(y1 - y0), qc = std::round(x2 - x0), qd = std::round(y2 - y0);
+    Check(std::abs(qa * qd - qb * qc - 1.0) < 1e-9 && std::abs(qa) + std::abs(qb) == 1.0 && std::abs(qc) + std::abs(qd) == 1.0,
+        name + ": the fit's numbering is a quarter turn of the drawn one, not a mirror image");
+    const double sx = std::round(x0), sy = std::round(y0);
+
+    // Each returned intersection: the numbers are whole and each place on the lattice is there once; the point is near the map's image of
+    // the numbers (the numbering is the map's) and near the drawn sheet's own intersection with those numbers, both within the gate that
+    // decides which intersections count.
+    const double gate_px = settings.detection.node_max_gap_px;
+    std::set<std::pair<std::int32_t, std::int32_t>> seen;
+    double worst_map_px = 0, worst_drawn_px = 0;
+    bool all_finite = true;
+    for (const auto& n : t.intersections) {
+        all_finite = all_finite && std::isfinite(n.normalised.x) && std::isfinite(n.normalised.y);
+        seen.insert({n.i, n.j});
+        const Point m = map_normalised(n.i, n.j);
+        worst_map_px = std::max(worst_map_px, std::hypot(n.normalised.x - m.x, n.normalised.y - m.y) * focal);
+        const double ex = sx + qa * (n.i - i0) + qc * (n.j - j0), ey = sy + qb * (n.i - i0) + qd * (n.j - j0);
+        double tx = 0, ty = 0;
+        if (!DrawnNormalised(scene, ex, ey, tx, ty)) { worst_drawn_px = 1e9; continue; }
+        worst_drawn_px = std::max(worst_drawn_px, std::hypot(n.normalised.x - tx, n.normalised.y - ty) * focal);
+    }
+    Check(all_finite, name + ": every returned point is a number");
+    Check(seen.size() == t.intersections.size(), name + ": no place on the lattice is returned twice");
+    std::cout << "  " << name << ": " << t.intersections.size() << " intersections; the largest distance of a returned point from the map's image of its numbers is "
+              << std::setprecision(3) << worst_map_px << " px, from the drawn sheet's intersection with those numbers " << worst_drawn_px << " px (the gate is " << gate_px << " px)\n";
+    Check(worst_map_px <= gate_px, name + ": the returned points lie within the gate of the map's image of their numbers");
+    Check(worst_drawn_px <= gate_px, name + ": the returned points lie within the gate of the drawn sheet's intersections with their numbers");
+
+    // How near the picture's edges: the returned intersections, and the drawn ones for comparison. Picture edges lie half a pixel outside the
+    // first and last pixel centre.
+    const auto margins = [&](double u, double v) { return std::array<double, 4>{u + 0.5, width - 0.5 - u, v + 0.5, height - 0.5 - v}; };
+    constexpr double kNone = std::numeric_limits<double>::infinity();
+    std::array<double, 4> returned_px{kNone, kNone, kNone, kNone}, cell_px{1, 1, 1, 1}, drawn_px{kNone, kNone, kNone, kNone};
+    const auto map_pixel = [&](double i, double j, double& u, double& v) {
+        const Point p = map_normalised(i, j);
+        return PixelOfNormalised(lens, p.x, p.y, u, v);
+    };
+    for (const auto& n : t.intersections) {
+        double u = 0, v = 0;
+        if (!PixelOfNormalised(lens, n.normalised.x, n.normalised.y, u, v)) continue;
+        const auto m = margins(u, v);
+        double pu = 0, pv = 0, au = 0, av = 0, bu = 0, bv = 0;
+        const bool cell = map_pixel(n.i, n.j, pu, pv) && map_pixel(n.i + 1.0, n.j, au, av) && map_pixel(n.i, n.j + 1.0, bu, bv);
+        for (std::size_t e = 0; e < 4; ++e) {
+            if (!(m[e] < returned_px[e])) continue;
+            returned_px[e] = m[e];
+            if (cell) cell_px[e] = 0.5 * (std::hypot(au - pu, av - pv) + std::hypot(bu - pu, bv - pv));
+        }
+    }
+    for (int lx = -120; lx <= 120; ++lx) {
+        for (int ly = -120; ly <= 120; ++ly) {
+            double x = 0, y = 0, u = 0, v = 0;
+            if (!DrawnNormalised(scene, lx, ly, x, y) || !PixelOfNormalised(lens, x, y, u, v)) continue;
+            const auto m = margins(u, v);
+            if (m[0] < 0 || m[1] < 0 || m[2] < 0 || m[3] < 0) continue;
+            for (std::size_t e = 0; e < 4; ++e) drawn_px[e] = std::min(drawn_px[e], m[e]);
+        }
+    }
+    bool inside = true;
+    for (std::size_t e = 0; e < 4; ++e) {
+        reach.returned_cells[e] = returned_px[e] / cell_px[e];
+        reach.drawn_cells[e] = drawn_px[e] / cell_px[e];
+        inside = inside && std::isfinite(reach.returned_cells[e]) && returned_px[e] > -1.0 && std::isfinite(reach.drawn_cells[e]);
+    }
+    Check(inside, name + ": every edge has a returned and a drawn intersection, and the returned ones lie inside the picture");
+    static const char* const kEdges[4] = {"left", "right", "top", "bottom"};
+    std::cout << "  " << name << ": cells from the picture's edge to the nearest returned (drawn) intersection:";
+    for (std::size_t e = 0; e < 4; ++e)
+        std::cout << ' ' << kEdges[e] << ' ' << std::fixed << std::setprecision(2) << reach.returned_cells[e] << " (" << reach.drawn_cells[e] << ")";
+    std::cout << std::defaultfloat << '\n';
+    return reach;
+}
+
+void IntersectionsReturned() {
+    std::vector<EdgeReach> reaches;
+    {   // small pictures with the tests' own lines: poses, mat turns and image-axis mounts that put the fit's numbering at several quarter turns
+        const double scale = 0.5;
+        const auto settings = TestSettings(scale);
+        struct Item { double rx, ry, rz, mat, mount; };
+        const Item items[] = {{1.2, -0.8, 0.2, 37, 180}, {-2.5, 1.5, -0.3, 123, 90}, {3.0, 0.0, 0.8, 10, 37}, {1.2, -0.8, 0.2, 0, 180}};
+        int index = 0;
+        for (const auto& it : items) {
+            const Camera c = MakeCamera(scale, 0, it.mount, it.rx, it.ry, it.rz);
+            reaches.push_back(CheckIntersections("intersections " + std::to_string(index++), c, it.mat, settings));
+        }
+        {   // a refusal that keeps the evidence's count carries no intersections: they come with a value only
+            const Camera c = MakeCamera(scale, 0, items[0].mount, items[0].rx, items[0].ry, items[0].rz);
+            auto impossible = settings;
+            impossible.acceptance.max_residual_rms_px = 0;
+            const auto refused = Measure(SceneOf(c, items[0].mat), c, impossible).outcome;
+            Check(!refused.tilt.has_value() && refused.refusal == gst::GridSheetRefusal::residual_too_large && refused.evidence.nodes > 100,
+                "a refusal after the intersections were counted carries no intersections, and the evidence keeps their count");
+        }
+    }
+    {   // full size pictures with the working draft's own lines
+        const auto settings = gst::WorkingDraftSettings();
+        const Camera c = MakeCamera(1.0, 0, 180, 1.2, -0.8, 0.2);
+        reaches.push_back(CheckIntersections("intersections full size, mat 37", c, 37, settings));
+        reaches.push_back(CheckIntersections("intersections full size, mat 0", c, 0, settings));
+    }
+    // the gap between the drawn intersection nearest an edge and the returned one, in cells: the most over all scenes and edges
+    double largest_gap = 0;
+    for (const auto& r : reaches)
+        for (std::size_t e = 0; e < 4 && r.measured; ++e) largest_gap = std::max(largest_gap, r.returned_cells[e] - r.drawn_cells[e]);
+    std::cout << "  the returned intersections stop short of the drawn ones nearest a picture edge by at most " << std::fixed << std::setprecision(2) << largest_gap
+              << " cells (all scenes, all four edges)\n" << std::defaultfloat;
+}
+
 // ---- a sheet of paper over the middle of the mat ------------------------------------------------------------------------------------
 // The mat is measured from what is left around the paper. The line for the share of the picture that holds grid points is the
 // working draft's own (the other lines are the test's), so a change of that line shows here. `hole` is the paper: the drawn sheet
@@ -1385,6 +1566,7 @@ int main(int argc, char** argv) {
     if (wanted("visible")) VisibleFractionLine();
     if (wanted("paper")) PaperAndCornerUnderWorkingDraftLines();
     if (wanted("mapping")) MappingReturned();
+    if (wanted("intersections")) IntersectionsReturned();
     if (wanted("pairs")) Pairs();
     if (wanted("defaults")) WorkingDraftDefaults();
     if (wanted("speed")) Speed();

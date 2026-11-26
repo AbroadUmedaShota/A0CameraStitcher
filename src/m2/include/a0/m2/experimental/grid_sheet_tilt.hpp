@@ -30,6 +30,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace a0::m2::experimental::grid_sheet_tilt {
 
@@ -184,6 +185,18 @@ struct GridSheetEvidence {
     std::size_t judged_cells{};
 };
 
+// A line intersection of the fitted lattice that the second way to the tilt used: the intersection of a line of the first family and a
+// line of the second, each fitted to the points within the final gate, with a detected point of both lines within `node_max_gap_px`.
+//   i, j         The intersection's place on the lattice, in the numbering of `GridSheetTilt::lattice_to_plane` (i counted across the
+//                first family's lines, j across the second family's).
+//   normalised   Where the two lines meet in the plane of normalised camera coordinates (x / z, y / z), with the profile's lens
+//                distortion taken out: the same plane `lattice_to_plane` maps into. It is the measured place of the intersection,
+//                not the fitted lattice's image of (i, j).
+struct GridIntersection {
+    std::int32_t i{}, j{};
+    render::Point normalised{};
+};
+
 // A measured tilt. Directions come in three frames:
 //   sheet frame   the grid's own axes: x runs across the first family's lines (along the second family's), y across the
 //                 second family's lines (along the first family's). The numbering is arbitrary up to a quarter turn.
@@ -215,6 +228,9 @@ struct GridSheetTilt {
     //            determinant of the matrix's first two rows and columns) is refused before a value is built, so the map
     //            always has the same handedness as the picture's own axes.
     std::array<double, 9> lattice_to_plane{};
+    // The line intersections behind GridSheetEvidence::nodes, as measured: as many as that count, each once, in the numbering of
+    // lattice_to_plane. Like the map, present with a value only; a refusal carries none. No new line is set on them here.
+    std::vector<GridIntersection> intersections;
 };
 
 struct GridSheetTiltOutcome {
