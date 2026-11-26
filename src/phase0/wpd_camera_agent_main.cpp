@@ -16,7 +16,7 @@
 // the command line: the Agent has no other way to be configured.
 
 #include "a0/phase0/hardware_process_lease.hpp"
-#include "a0/phase0/phase0.hpp"
+#include "a0/phase0/transport_error.hpp"
 
 #include <Windows.h>
 #include <objbase.h>

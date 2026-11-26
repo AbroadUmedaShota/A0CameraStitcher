@@ -123,5 +123,6 @@ function(a0_wpd_camera_agent_assert_isolated target)
     a0_assert_no_link_dependency("${target}"
         FORBIDDEN_LIBRARIES a0_m2_offline_stitcher a0_m2_fixed_composite_recalibration a0_recalibration_grid_reading a0_m2_capture_registration
         FORBIDDEN_SOURCES "/experimental/wpd_dual_preview_" "/experimental/wpd_settings_" "/experimental/wpd_recalibration_"
-            "/experimental/still_review_main" "/nikon_.*\\.cpp$")
+            "/experimental/still_review_main" "/nikon_.*\\.cpp$"
+            "/wpd_transport\\.cpp$" "/phase0\\.cpp$")
 endfunction()

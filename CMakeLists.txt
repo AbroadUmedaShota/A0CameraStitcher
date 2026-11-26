@@ -57,6 +57,7 @@ add_library(a0_phase0_core
     src/phase0/phase0.cpp
     src/phase0/transport_error.cpp
     src/phase0/sha256_hex.cpp
+    src/phase0/wpd_identity.cpp
     src/phase0/fake_camera_transport.cpp
     src/phase0/hardware_process_lease.cpp
     src/phase0/preview_worker_owner.cpp

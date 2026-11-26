@@ -26,25 +26,6 @@
 
 namespace a0::phase0 {
 
-std::string DeriveWpdStableIdentity(std::string_view device_serial_utf8) {
-    constexpr std::size_t kMaximumSerialBytes = 512;
-    if (device_serial_utf8.empty() || device_serial_utf8.size() > kMaximumSerialBytes ||
-        device_serial_utf8.find('\0') != std::string_view::npos) {
-        throw std::invalid_argument("WPD device serial is missing or invalid");
-    }
-    std::vector<unsigned char> material;
-    constexpr std::string_view domain = "a0camera-wpd-device-serial-identity-v2";
-    material.insert(material.end(), domain.begin(), domain.end());
-    material.push_back(0);
-    const auto length = static_cast<std::uint32_t>(device_serial_utf8.size());
-    material.push_back(static_cast<unsigned char>((length >> 24U) & 0xFFU));
-    material.push_back(static_cast<unsigned char>((length >> 16U) & 0xFFU));
-    material.push_back(static_cast<unsigned char>((length >> 8U) & 0xFFU));
-    material.push_back(static_cast<unsigned char>(length & 0xFFU));
-    material.insert(material.end(), device_serial_utf8.begin(), device_serial_utf8.end());
-    return Sha256Hex(material);
-}
-
 WpdPayloadFingerprint BuildWpdPayloadFingerprint(
     const std::vector<WpdPayloadDigest>& payloads) {
     std::vector<std::string> entries;

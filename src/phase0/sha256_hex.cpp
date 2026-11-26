@@ -1,4 +1,4 @@
-#include "a0/phase0/phase0.hpp"
+#include "a0/phase0/sha256_hex.hpp"
 
 #include <Windows.h>
 #include <bcrypt.h>
