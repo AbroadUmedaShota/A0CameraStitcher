@@ -1035,7 +1035,7 @@ void JobRefusals(const Pair& pair) {
         {   // A check that was undetermined for a reason beyond "too few marks" says so, and is told apart from the checks that only lacked marks.
             auto d = Request(settings, pair, "staging-dbt-lines", FakeComputation(Fake::check_doubtful));
             const auto o = RunRecalibrationJob(d);
-            CHECK(HasLine(o.screen_lines, "合っていない疑いが見つかりました") && HasLine(o.screen_lines, "浮いているか") && !HasLine(o.screen_lines, "確かな値になりませんでした") && !o.ready);
+            CHECK(HasLine(o.screen_lines, "合っていない疑いが見つかりました") && HasLine(o.screen_lines, "一つの平面として合いませんでした") && !HasLine(o.screen_lines, "浮いて") && !HasLine(o.screen_lines, "確かな値になりませんでした") && !o.ready);
             CHECK(std::any_of(o.findings.begin(), o.findings.end(), [](const RecalibrationFinding& f) { return f.code == "reestimate-doubtful" && f.reason == "residual-shape"; }));
             CHECK(HasLine(o.log_lines, "recalibration_finding class=rejected code=reestimate-doubtful reason=residual-shape"));
             // The record of the run carries the state and the counts that the decision was made from.
