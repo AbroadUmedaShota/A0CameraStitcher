@@ -11,7 +11,9 @@
 // Included inside the anonymous namespace of the host's main file, after the host defined Log(const std::string&) (a host that does not
 // define it does not link), and after the host wrote `using Microsoft::WRL::ComPtr;` and included, at file scope: <wincodec.h>, <atomic>, <chrono>, <mutex>, <optional>,
 // <span>, <sstream>, <thread>, <filesystem>, <string>, <utility>, <vector>, the WPD headers, and these project headers: d810_level_average.hpp, d810_live_frame.hpp,
-// wpd_live_view_transfer.hpp, preview_shutdown.hpp, preview_lifecycle.hpp, hardware_process_lease.hpp and wpd_transport.hpp.
+// wpd_live_view_transfer.hpp, preview_shutdown.hpp, preview_lifecycle.hpp, hardware_process_lease.hpp and wpd_identity.hpp. The core uses only IdentityMap and DeriveWpdStableIdentity from the identity header: the
+// development window includes wpd_transport.hpp (which includes wpd_identity.hpp), the product Agent includes wpd_identity.hpp alone and neither
+// wpd_transport.hpp nor phase0.hpp.
 using Clock=std::chrono::steady_clock;
 void Check(HRESULT hr,const char* step){if(hr!=S_OK){std::ostringstream s;s<<step<<" hr=0x"<<std::hex<<static_cast<unsigned long>(hr);throw std::runtime_error(s.str());}}
 WpdValues Values(){WpdValues v;Check(CoCreateInstance(CLSID_PortableDeviceValues,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&v)),"values");return v;}

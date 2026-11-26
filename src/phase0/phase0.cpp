@@ -1,4 +1,5 @@
 #include "a0/phase0/phase0.hpp"
+#include "identity_json_text.hpp"
 
 #include "a0/phase0/hardware_camera_agent.hpp"
 
@@ -136,26 +137,7 @@ std::optional<std::string_view> ValidateSdkStatusProcessRouting(
 
 namespace {
 
-std::string JsonEscape(std::string_view value) {
-    std::ostringstream stream;
-    constexpr char kHex[] = "0123456789ABCDEF";
-    for (const unsigned char ch : value) {
-        switch (ch) {
-        case '\\': stream << "\\\\"; break;
-        case '"': stream << "\\\""; break;
-        case '\n': stream << "\\n"; break;
-        case '\r': stream << "\\r"; break;
-        case '\t': stream << "\\t"; break;
-        default:
-            if (ch < 0x20U || ch >= 0x7FU) {
-                stream << "\\u00" << kHex[(ch >> 4U) & 0x0FU] << kHex[ch & 0x0FU];
-            } else {
-                stream << static_cast<char>(ch);
-            }
-        }
-    }
-    return stream.str();
-}
+using json_text::JsonEscape;
 
 std::string ControlledErrorDetail(std::string_view value) {
     std::string result;
@@ -184,53 +166,6 @@ bool IsSafeHybridTransactionIdOverride(std::string_view value) noexcept {
     }
     return value.find('/') == std::string_view::npos &&
         value.find('\\') == std::string_view::npos;
-}
-
-std::string JsonUnescape(std::string_view value) {
-    std::string result;
-    const auto hex_value = [](char character) -> unsigned int {
-        if (character >= '0' && character <= '9') return static_cast<unsigned int>(character - '0');
-        if (character >= 'A' && character <= 'F') return static_cast<unsigned int>(character - 'A' + 10);
-        if (character >= 'a' && character <= 'f') return static_cast<unsigned int>(character - 'a' + 10);
-        throw std::runtime_error("local camera map contains an invalid JSON escape");
-    };
-    for (std::size_t index = 0; index < value.size(); ++index) {
-        const char character = value[index];
-        if (character != '\\') {
-            result.push_back(character);
-            continue;
-        }
-        if (++index >= value.size()) {
-            throw std::runtime_error("local camera map contains a truncated JSON escape");
-        }
-        switch (value[index]) {
-        case '\\': result.push_back('\\'); break;
-        case '"': result.push_back('"'); break;
-        case '/': result.push_back('/'); break;
-        case 'b': result.push_back('\b'); break;
-        case 'f': result.push_back('\f'); break;
-        case 'n': result.push_back('\n'); break;
-        case 'r': result.push_back('\r'); break;
-        case 't': result.push_back('\t'); break;
-        case 'u': {
-            if (index + 4 >= value.size()) {
-                throw std::runtime_error("local camera map contains a truncated Unicode escape");
-            }
-            unsigned int code_unit = 0;
-            for (int digit = 0; digit < 4; ++digit) {
-                code_unit = (code_unit << 4U) | hex_value(value[++index]);
-            }
-            if (code_unit > 0xFFU) {
-                throw std::runtime_error("local camera map contains an unsupported Unicode escape");
-            }
-            result.push_back(static_cast<char>(code_unit));
-            break;
-        }
-        default:
-            throw std::runtime_error("local camera map contains an unsupported JSON escape");
-        }
-    }
-    return result;
 }
 
 std::string NowIso8601() {
@@ -525,93 +460,6 @@ fs::path OperatorGate::AwaitContinue(std::ostream& output) {
     }
     throw TransportError("operator_gate_timeout", "process-termination gate timed out; CAM-B remains blocked");
 }
-
-IdentityMap::IdentityMap(fs::path path) : path_(std::move(path)) { Load(); }
-
-IdentityMap::IdentityMap(
-    fs::path path,
-    std::optional<std::string> cam_a,
-    std::optional<std::string> cam_b)
-    : path_(std::move(path)), cam_a_(std::move(cam_a)), cam_b_(std::move(cam_b)) {}
-
-void IdentityMap::Load() {
-    if (!fs::exists(path_)) return;
-    std::ifstream input(path_);
-    if (!input) throw std::runtime_error("cannot read local camera map");
-    const std::string body((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
-    const std::regex a_pattern("\\\"CAM-A\\\"\\s*:\\s*\\\"((?:\\\\.|[^\\\"])*)\\\"");
-    const std::regex b_pattern("\\\"CAM-B\\\"\\s*:\\s*\\\"((?:\\\\.|[^\\\"])*)\\\"");
-    std::smatch match;
-    if (std::regex_search(body, match, a_pattern)) cam_a_ = JsonUnescape(match[1].str());
-    if (std::regex_search(body, match, b_pattern)) cam_b_ = JsonUnescape(match[1].str());
-}
-
-void IdentityMap::Save() const {
-    fs::create_directories(path_.parent_path());
-    const fs::path partial = path_.string() + ".partial";
-    if (fs::exists(partial)) throw std::runtime_error("camera map partial exists; inspect before retrying");
-    std::ofstream output(partial);
-    if (!output) throw std::runtime_error("cannot write local camera map");
-    output << "{\n  \"CAM-A\": " << (cam_a_ ? "\"" + JsonEscape(*cam_a_) + "\"" : "null")
-           << ",\n  \"CAM-B\": " << (cam_b_ ? "\"" + JsonEscape(*cam_b_) + "\"" : "null") << "\n}\n";
-    output.flush();
-    if (!output) throw std::runtime_error("cannot flush local camera map");
-    output.close();
-    if (!fs::exists(path_)) { fs::rename(partial, path_); return; }
-    const fs::path backup = path_.string() + ".previous";
-    if (fs::exists(backup)) throw std::runtime_error("camera map backup exists; inspect before retrying");
-    fs::rename(path_, backup);
-    try {
-        fs::rename(partial, path_);
-        fs::remove(backup);
-    } catch (...) {
-        if (!fs::exists(path_) && fs::exists(backup)) fs::rename(backup, path_);
-        throw;
-    }
-}
-
-std::optional<std::string> IdentityMap::FindAlias(std::string_view stable_identity) const {
-    if (cam_a_ && *cam_a_ == stable_identity) return "CAM-A";
-    if (cam_b_ && *cam_b_ == stable_identity) return "CAM-B";
-    return std::nullopt;
-}
-
-std::optional<std::string> IdentityMap::FindIdentity(std::string_view alias) const {
-    if (alias == "CAM-A") return cam_a_;
-    if (alias == "CAM-B") return cam_b_;
-    return std::nullopt;
-}
-
-void IdentityMap::ValidateBinding(std::string_view alias, std::string_view stable_identity) const {
-    if (alias != "CAM-A" && alias != "CAM-B") {
-        throw std::runtime_error("camera alias must be CAM-A or CAM-B");
-    }
-    if (stable_identity.empty()) {
-        throw std::runtime_error("camera identity must not be empty");
-    }
-
-    if (const auto existing_alias = FindAlias(stable_identity)) {
-        if (*existing_alias == alias) return;
-        throw std::runtime_error("camera identity is already bound to a different alias");
-    }
-
-    const auto& target = alias == "CAM-A" ? cam_a_ : cam_b_;
-    if (target) {
-        throw std::runtime_error("camera alias is already bound; manual review is required");
-    }
-}
-
-void IdentityMap::Bind(std::string_view alias, std::string_view stable_identity) {
-    ValidateBinding(alias, stable_identity);
-    if (const auto existing_alias = FindAlias(stable_identity); existing_alias && *existing_alias == alias) {
-        return;
-    }
-    auto& target = alias == "CAM-A" ? cam_a_ : cam_b_;
-    target = std::string(stable_identity);
-    Save();
-}
-
-const fs::path& IdentityMap::Path() const noexcept { return path_; }
 
 AnonymousInventorySummary SummarizeInventoryReadOnly(
     const IdentityMap& map,
