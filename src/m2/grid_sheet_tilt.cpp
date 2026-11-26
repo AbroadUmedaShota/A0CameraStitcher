@@ -59,7 +59,7 @@ void ValidateSettings(const GridSheetTiltSettings& s) {
         d.pitch_fine_span < 1 && d.window_scan_points >= 50 && d.init_scan_points >= 100,
         "grid sheet tilt: the pitch scan settings are not set");
     Require(Finite(d.direction_gate_deg) && d.direction_gate_deg > 0 && d.direction_gate_deg < 45 && Finite(d.direction_match_deg) &&
-        d.direction_match_deg > 0 && d.direction_match_deg < 45 && FinitePositive(d.final_gate_px) && FinitePositive(d.fit_settle_px),
+        d.direction_match_deg > 0 && d.direction_match_deg < 45 && FinitePositive(d.final_gate_px) && FinitePositive(d.fit_settle_px) && FinitePositive(d.fit_restart_deg),
         "grid sheet tilt: the gates are not set");
     double previous_radius = 0;
     for (std::size_t stage = 0; stage < d.radii.size(); ++stage) {
@@ -225,6 +225,15 @@ GridSheetTiltOutcome MeasureGridSheetTilt(std::string_view camera, const ImageVi
         v.lean_sheet_deg = vanishing.lean_sheet_deg;
         ev.method_spread_deg = std::max({LeanDistance(main, by_nodes), LeanDistance(main, v), LeanDistance(by_nodes, v)});
     }
+    // The fit has one answer only when its last stage, started from the line intersections' lattice instead, ends at the same lean.
+    // The restarted lattice is compared and dropped; the reported value and map stay the fit's.
+    if (nodes.ok && by_nodes.ok) {
+        const auto restarted = detail::RefitLastStage(points, focal, *initial, detail::ParametersOfLatticeToPlane(nodes.lattice_to_plane), det);
+        if (restarted) {
+            const detail::OrientationNumbers again = detail::OrientationOfLattice(projection, detail::LatticeToPlane(*restarted));
+            if (again.ok) ev.fit_restart_lean_deg = LeanDistance(main, again);
+        }
+    }
     ev.tilt_formal_sigma_deg = detail::FormalTiltSigma(fit.parameters, points, focal, projection, det);
     ev.half_split_spread_deg = detail::HalfSplitSpread(fit.parameters, points, ridge.points, assignment, focal, projection, det);
     const detail::FlatnessCheck flat = detail::CheckFlatness(fit.parameters, points, ridge.points, picture.width, picture.height, focal, acc.off_lattice_offset_px, det);
@@ -243,6 +252,7 @@ GridSheetTiltOutcome MeasureGridSheetTilt(std::string_view camera, const ImageVi
     if (!(ev.residual_rms_px <= acc.max_residual_rms_px)) return refuse(GridSheetRefusal::residual_too_large);
     if (flat.judged_cells == 0) return refuse(GridSheetRefusal::flatness_not_judged);
     if (!(ev.off_lattice_cell_fraction <= acc.max_off_lattice_cell_fraction)) return refuse(GridSheetRefusal::sheet_not_flat);
+    if (!(ev.fit_restart_lean_deg <= det.fit_restart_deg)) return refuse(GridSheetRefusal::fit_failed);
     if (!(ev.method_spread_deg <= acc.max_method_spread_deg)) return refuse(GridSheetRefusal::methods_disagree);
 
     GridSheetTilt tilt;

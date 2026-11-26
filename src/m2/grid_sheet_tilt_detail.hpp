@@ -85,6 +85,12 @@ struct LatticeFit {
 // The growing fit of the prototype: windows of increasing size around the first lattice, gates shrinking inside each.
 [[nodiscard]] LatticeFit FitLattice(const PreparedPoints& points, double focal, const InitialLattice& start, const GridSheetDetectionSettings& s);
 
+// The last stage of FitLattice (the same points of the window around `first`, the same gate row, the same steps) run again from
+// `from`. Used to see whether the fit ends in one place wherever its last stage starts; the result is not a fit to report.
+// nullopt when the stage runs out of points.
+[[nodiscard]] std::optional<LatticeParameters> RefitLastStage(const PreparedPoints& points, double focal, const InitialLattice& first,
+    const LatticeParameters& from, const GridSheetDetectionSettings& s);
+
 // One Gauss-Newton step of the lattice fit with its normal equations: for a test of the analytic Jacobian. `residual` and
 // `jacobian` (row-major, 8 columns) of the points with an assignment given.
 void LatticeResiduals(const LatticeParameters& p, const PreparedPoints& points, const std::vector<std::uint32_t>& indices,
