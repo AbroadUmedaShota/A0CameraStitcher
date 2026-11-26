@@ -1,0 +1,151 @@
+# Link check of the production WPD Camera Agent (K-2). Reads the linker map of the built Agent and runs nothing.
+#
+# The source checks (wpd_camera_agent_source_tests.cmake) see the Agent's own translation unit. They cannot see what a linked library or
+# an object file brings along, so this reads the map of the executable that came out:
+#   - no symbol of a development path (the development allowlists, the AF and focus drive, the still and settings paths, the probe, the
+#     Nikon SDK, the card deletion, the development identity map location, an environment read) is linked in;
+#   - no object file of a development or SDK source (wpd_transport, nikon_*, wpd_dual_preview_*, wpd_settings_*, wpd_recalibration_*) is linked
+#     in, and phase0.cpp is linked in for the identity map only (IdentityMap), nothing else of it;
+#   - the check is not blind: the executable's own entry and the process lease are seen, and the check fails on a copy of the map with one
+#     forbidden symbol or object added. Copies are written to a temporary folder and removed afterwards.
+# When the Agent includes the product camera, a symbol of the product gate must be in the map too (a map that shows no product symbol
+# proves nothing about the product path); until then that part is reported as pending.
+#
+# -DMAP=<A0CameraStitcher.WpdCameraAgent.map> -DAGENT_MAIN=<the Agent's main source> -DWORK_DIR=<temporary folder>
+foreach(required MAP AGENT_MAIN WORK_DIR)
+    if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
+        message(FATAL_ERROR "wpd camera agent map check: ${required} is not given")
+    endif()
+endforeach()
+foreach(input MAP AGENT_MAIN)
+    if(NOT EXISTS "${${input}}")
+        message(FATAL_ERROR "wpd camera agent map check: ${input} does not exist (${${input}}); build the Agent first (the map is written by the link)")
+    endif()
+endforeach()
+
+set(forbidden_symbols
+    AllowedD810PreviewRequest AdmitD810PreviewDispatch DispatchAfPoint PreviewFocus AllowedWpdStillRequest WpdSettings LiveCaptureProbe
+    PreviewSessionOwner DeleteRecoveredObject NikonSdk Maid DefaultIdentityMapPath EnvironmentValue RealEnvironmentVariable
+    ApplyTimeoutEnvironmentOverrides)
+# Object files that must not be linked (lower case; the object column of the map is `library:object` or `object`).
+set(forbidden_object_regex "[ :](wpd_transport|nikon_[a-z0-9_]*|wpd_dual_preview_[a-z0-9_]*|wpd_settings_[a-z0-9_]*|wpd_recalibration_[a-z0-9_]*)([.]cpp)?[.]obj")
+set(phase0_object_regex "[ :]phase0([.]cpp)?[.]obj")
+
+# Returns the violations of one map text.
+function(a0_check_map text engaged out)
+    set(violations "")
+    string(REPLACE "\r\n" "\n" text "${text}")
+    string(REPLACE ";" "@SC@" text "${text}")
+    string(REPLACE "[" "@LB@" text "${text}")
+    string(REPLACE "]" "@RB@" text "${text}")
+    string(LENGTH "${text}" total)
+    if(total LESS 20000)
+        list(APPEND violations "the map is too short (${total} characters): the check may be blind")
+    endif()
+    foreach(symbol IN LISTS forbidden_symbols)
+        string(FIND "${text}" "${symbol}" at)
+        if(NOT at EQUAL -1)
+            list(APPEND violations "the map names ${symbol}")
+        endif()
+    endforeach()
+    string(TOLOWER "${text}" lower)
+    set(line_start "\n [0-9a-f][0-9a-f][0-9a-f][0-9a-f]:[0-9a-f]+[^\n]*")
+    string(REGEX MATCHALL "${line_start}${forbidden_object_regex}" development_lines "${lower}")
+    if(development_lines)
+        list(APPEND violations "an object of a development or SDK source is linked (wpd_transport, nikon_*, wpd_dual_preview_*, wpd_settings_*, wpd_recalibration_*)")
+    endif()
+    string(REGEX MATCHALL "${line_start}${phase0_object_regex}" phase0_lines "${lower}")
+    foreach(line IN LISTS phase0_lines)
+        if(NOT line MATCHES "identitymap")
+            list(APPEND violations "a symbol of phase0.cpp other than IdentityMap is linked")
+            break()
+        endif()
+    endforeach()
+    string(REGEX MATCHALL "\n [0-9a-f][0-9a-f][0-9a-f][0-9a-f]:" symbol_lines "${lower}")
+    # Anchors: the entry and the process lease are product symbols that must be seen.
+    list(LENGTH symbol_lines symbol_count)
+    if(symbol_count LESS 500)
+        list(APPEND violations "the map has ${symbol_count} symbol lines: the check may be blind")
+    endif()
+    if(NOT "${text}" MATCHES "wmain")
+        list(APPEND violations "the entry function is not in the map: the check may be blind")
+    endif()
+    if(NOT "${text}" MATCHES "HardwareProcessLease")
+        list(APPEND violations "the process lease is not in the map: the check may be blind")
+    endif()
+    if(engaged)
+        if(NOT "${text}" MATCHES "WpdProductLiveGate")
+            list(APPEND violations "the Agent includes the product camera but no symbol of the product gate is in the map")
+        endif()
+    endif()
+    set(${out} "${violations}" PARENT_SCOPE)
+endfunction()
+
+file(READ "${AGENT_MAIN}" main_text)
+file(READ "${MAP}" map_text)
+set(engaged FALSE)
+if("${main_text}" MATCHES "wpd_product_live_camera|wpd_product_live_gate" OR "${map_text}" MATCHES "ProductLiveCamera|WpdProductLiveGate")
+    set(engaged TRUE)
+endif()
+
+set(failures "")
+a0_check_map("${map_text}" ${engaged} violations)
+foreach(violation IN LISTS violations)
+    list(APPEND failures "${violation}")
+endforeach()
+if(NOT engaged)
+    message(STATUS "wpd camera agent map check: PENDING (only after the Agent includes the product camera): the Agent does not link the product camera yet, so a product gate symbol is not required")
+endif()
+
+# Blindness: a copy of the map with one thing added or removed must be reported.
+file(REMOVE_RECURSE "${WORK_DIR}")
+file(MAKE_DIRECTORY "${WORK_DIR}")
+set(counter 0)
+function(a0_expect_blind name copy_text pattern)
+    math(EXPR index "${counter}+1")
+    set(counter ${index} PARENT_SCOPE)
+    set(file "${WORK_DIR}/map_copy_${index}.map")
+    file(WRITE "${file}" "${copy_text}")
+    file(READ "${file}" read_back)
+    a0_check_map("${read_back}" ${engaged} copy_violations)
+    list(JOIN copy_violations "\n" joined)
+    if(NOT joined MATCHES "${pattern}")
+        set(failures "${failures};blind: the map check does not see '${name}'" PARENT_SCOPE)
+    endif()
+endfunction()
+string(REPLACE "\r\n" "\n" base "${map_text}")
+foreach(symbol IN LISTS forbidden_symbols)
+    a0_expect_blind("${symbol} added" "${base}\n 0001:00000000       ?${symbol}@@YAXXZ 0000000140000000 f   wpd_camera_agent_main.obj\n" "names ${symbol}")
+endforeach()
+a0_expect_blind("a development object added" "${base}\n 0001:00000000       ?Other@@YAXXZ 0000000140000000 f   wpd_dual_preview_main.obj\n" "development or SDK source")
+a0_expect_blind("a transport object added" "${base}\n 0001:00000000       ?Other@@YAXXZ 0000000140000000 f   wpd_transport.obj\n" "development or SDK source")
+a0_expect_blind("an SDK object added" "${base}\n 0001:00000000       ?Other@@YAXXZ 0000000140000000 f   nikon_sdk_transport.obj\n" "development or SDK source")
+a0_expect_blind("a phase0 symbol added" "${base}\n 0001:00000000       ?Other@phase0@a0@@YAXXZ 0000000140000000 f   phase0.obj\n" "phase0.cpp other than IdentityMap")
+string(REGEX REPLACE "HardwareProcessLease" "HardwareProcessLeas" without_lease "${base}")
+a0_expect_blind("the lease symbols removed" "${without_lease}" "process lease is not in the map")
+string(REGEX REPLACE "wmain" "wmai" without_entry "${base}")
+a0_expect_blind("the entry removed" "${without_entry}" "entry function is not in the map")
+# An identity-map symbol of phase0.cpp is the one thing of it that is allowed: it must not be reported.
+set(allowed_copy "${WORK_DIR}/map_copy_allowed.map")
+file(WRITE "${allowed_copy}" "${base}\n 0001:00000000       ?Load@IdentityMap@phase0@a0@@QEAAXXZ 0000000140000000 f   phase0.obj\n")
+file(READ "${allowed_copy}" allowed_text)
+a0_check_map("${allowed_text}" ${engaged} allowed_violations)
+list(JOIN allowed_violations "\n" joined)
+if(joined MATCHES "phase0.cpp other than IdentityMap")
+    list(APPEND failures "the map check reports an IdentityMap symbol of phase0.cpp")
+endif()
+# A map that shows the gate is required when the Agent includes the camera: a copy that claims the camera is in and has no gate symbol.
+a0_check_map("${base}" TRUE claimed_violations)
+list(JOIN claimed_violations "\n" joined)
+string(FIND "${base}" "WpdProductLiveGate" gate_in_map)
+if(gate_in_map EQUAL -1 AND NOT joined MATCHES "no symbol of the product gate")
+    list(APPEND failures "blind: the map check does not require the product gate symbol when the camera is included")
+endif()
+
+file(REMOVE_RECURSE "${WORK_DIR}")
+if(failures)
+    list(REMOVE_DUPLICATES failures)
+    string(REPLACE ";" "\n  " shown "${failures}")
+    message(FATAL_ERROR "wpd camera agent map check failed:\n  ${shown}")
+endif()
+message(STATUS "wpd camera agent map check: no development, SDK or card-deletion symbol and no such object in the map; the check also failed on every copy that was changed on purpose")

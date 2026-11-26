@@ -1,0 +1,11 @@
+{
+  "schemaVersion": "a0.camera-agent.wpd-dual.v1",
+  "simulation": false,
+  "marker": "WpdDual",
+  "requestId": "wd-0109",
+  "success": false,
+  "resultCode": "WpdDualProtocolRequired",
+  "payload": {
+    "detail": "the request is not the WPD dual v1 protocol for this host"
+  }
+}

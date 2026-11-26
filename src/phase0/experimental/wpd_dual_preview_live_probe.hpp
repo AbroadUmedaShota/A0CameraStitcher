@@ -6,7 +6,7 @@
 
 // Worker thread, at the top of each loop turn, before any command of the turn. Answers a hold request from the
 // boundary between two frames and sends nothing until the window releases the session.
-void Camera::HoldAtFrameBoundary(){
+void DevPreviewCamera::HoldAtFrameBoundary(){
     if(owner.State()!=PreviewSessionState::HoldRequested)return;
     if(!owner.AcknowledgeHold())return;
     const auto since=Clock::now();

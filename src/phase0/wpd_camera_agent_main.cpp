@@ -1,0 +1,340 @@
+// Entry of the WPD Camera Agent (production, Nikon SDK free).
+//
+// The entry checks the arguments, the parent process and the absence of the Nikon
+// SDK modules, takes COM and the process lease, and then serves the pipe until the
+// parent ends. The session (wpd_camera_agent_session.hpp) opens no camera until a
+// StartLive press arrives over the pipe; nothing in this file starts one.
+//
+// Order of the entry (each step ends the process with its own exit code):
+//   1. arguments   exactly the three options below, in this order, nothing else
+//   2. parent      process id + creation time + image name, handle kept to the end
+//   3. SDK         none of the Nikon SDK modules may be loaded in this process
+//   4. COM         multithreaded apartment
+//   5. lease       the camera-control lease (production name, no waiting)
+//   6. serve       the pipe, until the parent ends (see wpd_camera_agent_dispatcher.hpp).
+//                  The session is stopped and closed before the lease is released.
+//
+// This file is compiled with /utf-8 (the Live worker's sentences are Japanese).
+//
+// Nothing is read from the environment and no path or option is accepted from
+// the command line: the Agent has no other way to be configured.
+
+#include "a0/phase0/experimental/d810_level_average.hpp"
+#include "a0/phase0/experimental/d810_live_frame.hpp"
+#include "a0/phase0/experimental/preview_lifecycle.hpp"
+#include "a0/phase0/experimental/preview_shutdown.hpp"
+#include "a0/phase0/experimental/wpd_agent_paths.hpp"
+#include "a0/phase0/experimental/wpd_camera_agent_dispatcher.hpp"
+#include "a0/phase0/experimental/wpd_live_pair.hpp"
+#include "a0/phase0/experimental/wpd_live_view_transfer.hpp"
+#include "a0/phase0/experimental/wpd_product_live_gate.hpp"
+#include "a0/phase0/hardware_process_lease.hpp"
+#include "a0/phase0/transport_error.hpp"
+#include "a0/phase0/wpd_identity.hpp"
+
+#include <Windows.h>
+#include <objbase.h>
+#include <wincodec.h>
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cctype>
+#include <chrono>
+#include <concepts>
+#include <condition_variable>
+#include <cstdint>
+#include <cstdio>
+#include <filesystem>
+#include <limits>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <span>
+#include <sstream>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <utility>
+#include <vector>
+
+namespace {
+
+constexpr int kExitInternal = 1;
+constexpr int kExitRefusedArguments = 2;
+constexpr int kExitRefusedParent = 3;
+constexpr int kExitSdkModulePresent = 4;
+constexpr int kExitComFailed = 5;
+constexpr int kExitLeaseFailed = 6;
+constexpr int kExitServeFailed = 7;
+constexpr int kExitPipeCut = 8;
+constexpr int kExitSessionFault = 9;
+constexpr int kExitSessionNotClosed = 10;
+
+constexpr std::wstring_view kPipeNameOption = L"--pipe-name";
+constexpr std::wstring_view kParentProcessIdOption = L"--parent-process-id";
+constexpr std::wstring_view kParentCreationTimeOption = L"--parent-creation-time";
+
+// File name of the operator application that starts this Agent.
+constexpr std::wstring_view kParentImageName = L"A0CameraStitcher.M3.OperatorShell.exe";
+
+// File names of the Nikon SDK modules (the same four names the build looks for).
+constexpr std::array<const wchar_t*, 4> kSdkModuleFileNames{
+    L"Type0014.md3", L"NkdPTP.dll", L"NkRoyalmile.dll", L"dnssd.dll"};
+
+// One fixed line per event on standard error. The lines carry no path, no
+// argument value and no exception text.
+void Log(std::string_view line) {
+    // One write per line: the tick thread and the pipe thread both log.
+    static std::mutex log_mutex;
+    std::string text = "wpd_camera_agent ";
+    text.append(line);
+    text.push_back('\n');
+    const std::lock_guard<std::mutex> lock(log_mutex);
+    std::fwrite(text.data(), 1, text.size(), stderr);
+    std::fflush(stderr);
+}
+
+// Same rule as the pipe server's own name check. Applied here so that a bad
+// name ends the process before the parent, COM or the lease are touched.
+bool IsSafePipeName(std::string_view value) noexcept {
+    if (value.empty() || value.size() > 120) return false;
+    return std::all_of(value.begin(), value.end(), [](unsigned char character) {
+        return std::isalnum(character) != 0 || character == '.' || character == '-' || character == '_';
+    });
+}
+
+struct AgentArguments final {
+    std::string pipe_name;
+    DWORD parent_process_id{};
+    std::uint64_t parent_creation_time{};
+};
+
+// Canonical unsigned decimal: digits only, no sign, no leading zero, at most
+// `max_digits` digits, 1 or more.
+std::optional<std::uint64_t> ParseCanonicalDecimal(std::wstring_view text, std::size_t max_digits) {
+    if (text.empty() || text.size() > max_digits) return std::nullopt;
+    if (text.front() == L'0') return std::nullopt;
+    std::uint64_t value = 0;
+    for (const wchar_t character : text) {
+        if (character < L'0' || character > L'9') return std::nullopt;
+        const std::uint64_t digit = static_cast<std::uint64_t>(character - L'0');
+        if (value > (std::numeric_limits<std::uint64_t>::max() - digit) / 10U) return std::nullopt;
+        value = value * 10U + digit;
+    }
+    return value;
+}
+
+std::optional<std::string> NarrowSafePipeName(std::wstring_view text) {
+    std::string narrow;
+    narrow.reserve(text.size());
+    for (const wchar_t character : text) {
+        if (character < 0x20 || character > 0x7E) return std::nullopt;
+        narrow.push_back(static_cast<char>(character));
+    }
+    if (!IsSafePipeName(narrow)) return std::nullopt;
+    return narrow;
+}
+
+// Exactly: --pipe-name V --parent-process-id V --parent-creation-time V
+// A missing value, a repeated or unknown option, another order and any extra
+// token are all refused. A value may not start with "--".
+std::optional<AgentArguments> ParseArguments(int argc, wchar_t** argv) {
+    if (argc != 7) return std::nullopt;
+    const std::array<std::wstring_view, 3> expected{kPipeNameOption, kParentProcessIdOption, kParentCreationTimeOption};
+    std::array<std::wstring_view, 3> values{};
+    for (std::size_t index = 0; index < expected.size(); ++index) {
+        const std::wstring_view name = argv[1 + 2 * index];
+        const std::wstring_view value = argv[2 + 2 * index];
+        if (name != expected[index]) return std::nullopt;
+        if (value.empty() || value.starts_with(L"--")) return std::nullopt;
+        values[index] = value;
+    }
+
+    AgentArguments arguments;
+    auto pipe_name = NarrowSafePipeName(values[0]);
+    if (!pipe_name) return std::nullopt;
+    arguments.pipe_name = std::move(*pipe_name);
+
+    const auto process_id = ParseCanonicalDecimal(values[1], 10);
+    if (!process_id || *process_id > std::numeric_limits<DWORD>::max() || *process_id == GetCurrentProcessId()) {
+        return std::nullopt;
+    }
+    arguments.parent_process_id = static_cast<DWORD>(*process_id);
+
+    const auto creation_time = ParseCanonicalDecimal(values[2], 20);
+    if (!creation_time) return std::nullopt;
+    arguments.parent_creation_time = *creation_time;
+    return arguments;
+}
+
+class ScopedHandle final {
+  public:
+    ScopedHandle() noexcept = default;
+    explicit ScopedHandle(HANDLE handle) noexcept : handle_(handle) {}
+    ~ScopedHandle() {
+        if (handle_ != nullptr) CloseHandle(handle_);
+    }
+    ScopedHandle(const ScopedHandle&) = delete;
+    ScopedHandle& operator=(const ScopedHandle&) = delete;
+    ScopedHandle(ScopedHandle&& other) noexcept : handle_(other.handle_) { other.handle_ = nullptr; }
+    ScopedHandle& operator=(ScopedHandle&& other) noexcept {
+        if (this != &other) {
+            if (handle_ != nullptr) CloseHandle(handle_);
+            handle_ = other.handle_;
+            other.handle_ = nullptr;
+        }
+        return *this;
+    }
+    [[nodiscard]] HANDLE Get() const noexcept { return handle_; }
+
+  private:
+    HANDLE handle_{nullptr};
+};
+
+bool EqualsIgnoreCase(std::wstring_view left, std::wstring_view right) noexcept {
+    return CompareStringOrdinal(left.data(), static_cast<int>(left.size()), right.data(),
+                                static_cast<int>(right.size()), TRUE) == CSTR_EQUAL;
+}
+
+// Opens the parent and checks it is the process the operator application
+// started: same creation time as given, still running, image file name equal to
+// the operator application's. The handle is returned and must be kept until the
+// Agent ends, so the process id cannot be reused for another process meanwhile.
+std::optional<ScopedHandle> OpenVerifiedParent(const AgentArguments& arguments) {
+    ScopedHandle parent(OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, arguments.parent_process_id));
+    if (parent.Get() == nullptr) return std::nullopt;
+
+    FILETIME created{}, exited{}, kernel{}, user{};
+    if (!GetProcessTimes(parent.Get(), &created, &exited, &kernel, &user)) return std::nullopt;
+    ULARGE_INTEGER creation_ticks{};
+    creation_ticks.LowPart = created.dwLowDateTime;
+    creation_ticks.HighPart = created.dwHighDateTime;
+    if (creation_ticks.QuadPart != arguments.parent_creation_time) return std::nullopt;
+
+    if (WaitForSingleObject(parent.Get(), 0) != WAIT_TIMEOUT) return std::nullopt;
+
+    std::vector<wchar_t> image(32768);
+    DWORD image_size = static_cast<DWORD>(image.size());
+    if (!QueryFullProcessImageNameW(parent.Get(), 0, image.data(), &image_size) || image_size == 0) return std::nullopt;
+    const std::wstring_view image_path(image.data(), image_size);
+    const std::size_t separator = image_path.find_last_of(L'\\');
+    const std::wstring_view image_name =
+        separator == std::wstring_view::npos ? image_path : image_path.substr(separator + 1);
+    if (!EqualsIgnoreCase(image_name, kParentImageName)) return std::nullopt;
+    return parent;
+}
+
+bool SdkModuleLoaded() noexcept {
+    for (const wchar_t* name : kSdkModuleFileNames) {
+        if (GetModuleHandleW(name) != nullptr) return true;
+    }
+    return false;
+}
+
+class ComScope final {
+  public:
+    ComScope() : result_(CoInitializeEx(nullptr, COINIT_MULTITHREADED)) {}
+    ~ComScope() {
+        if (SUCCEEDED(result_)) CoUninitialize();
+    }
+    ComScope(const ComScope&) = delete;
+    ComScope& operator=(const ComScope&) = delete;
+    [[nodiscard]] bool Ready() const noexcept { return SUCCEEDED(result_); }
+
+  private:
+    HRESULT result_;
+};
+
+// Only characters of a code constant reach the log.
+std::string SafeCategory(const std::string& category) {
+    std::string safe;
+    for (const char character : category) {
+        if (safe.size() >= 48) break;
+        const unsigned char byte = static_cast<unsigned char>(character);
+        safe.push_back((std::isalnum(byte) != 0 || character == '_') ? character : '_');
+    }
+    return safe;
+}
+
+// The Live worker (common core), the product camera and the session. They are read here, after the entry's own checks above, and use
+// the host's Log. The session opens no body until a StartLive press arrives; it never starts by itself.
+using namespace a0::phase0;
+using namespace a0::phase0::experimental;
+using Microsoft::WRL::ComPtr;
+#include "a0/phase0/experimental/wpd_live_camera_core.hpp"
+#include "a0/phase0/experimental/wpd_product_live_camera.hpp"
+#include "a0/phase0/experimental/wpd_camera_agent_session.hpp"
+
+using ProductSession = WpdCameraAgentSession<ProductLiveCamera, ProductAgentBackend>;
+
+// Serves the pipe with the lease held. The session is stopped and closed before this
+// returns, so the caller releases the lease only after that.
+int Serve(const AgentArguments& arguments, HANDLE parent) {
+    ProductSession session;
+    WpdCameraAgentDispatcher<ProductSession> dispatcher(
+        session, arguments.parent_process_id,
+        [parent] { return WaitForSingleObject(parent, 0) == WAIT_TIMEOUT; },
+        [](std::string_view line) { Log(line); });
+    WpdAgentServeResult result;
+    try {
+        result = RunWpdCameraAgentNamedPipeServer(arguments.pipe_name, dispatcher);
+    } catch (...) {
+        Log("failed=serve");
+        return kExitServeFailed;
+    }
+    switch (result.end) {
+    case WpdAgentServeEnd::ParentEnded: Log("serve_end=parent_ended"); break;
+    case WpdAgentServeEnd::LifetimeEnded: Log("serve_end=lifetime_ended"); break;
+    case WpdAgentServeEnd::PipeCut: Log("serve_end=pipe_cut"); break;
+    case WpdAgentServeEnd::SessionFaulted: Log("serve_end=session_fault"); break;
+    }
+    if (!result.session_closed) return kExitSessionNotClosed;
+    switch (result.end) {
+    case WpdAgentServeEnd::PipeCut: return kExitPipeCut;
+    case WpdAgentServeEnd::SessionFaulted: return kExitSessionFault;
+    default: return 0;
+    }
+}
+
+} // namespace
+
+int wmain(int argc, wchar_t** argv) {
+    try {
+        const auto arguments = ParseArguments(argc, argv);
+        if (!arguments) {
+            Log("refused=arguments");
+            return kExitRefusedArguments;
+        }
+
+        const auto parent = OpenVerifiedParent(*arguments);
+        if (!parent) {
+            Log("refused=parent");
+            return kExitRefusedParent;
+        }
+
+        if (SdkModuleLoaded()) {
+            Log("refused=sdk_module_loaded");
+            return kExitSdkModulePresent;
+        }
+
+        const ComScope com;
+        if (!com.Ready()) {
+            Log("failed=com");
+            return kExitComFailed;
+        }
+
+        std::optional<a0::phase0::HardwareProcessLease> lease;
+        try {
+            lease.emplace();
+        } catch (const a0::phase0::TransportError& error) {
+            Log("failed=lease category=" + SafeCategory(error.Category()));
+            return kExitLeaseFailed;
+        }
+        Log("lease=acquired");
+        return Serve(*arguments, parent->Get());
+    } catch (...) {
+        Log("failed=internal");
+        return kExitInternal;
+    }
+}

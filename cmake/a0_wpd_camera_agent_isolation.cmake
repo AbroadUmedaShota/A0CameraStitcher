@@ -1,0 +1,128 @@
+# Configure-time stops for the production WPD Camera Agent (A0CameraStitcher.WpdCameraAgent).
+#
+# The Agent is the product side of the two-camera Live View. It must not be built
+# with, or carry, anything that belongs to the development window: the Nikon SDK,
+# the development options (settings write, live-open capture probe, frame record,
+# calibration, uncalibrated review), the measured Live View map S, or the
+# development libraries. Everything here runs at the end of configure through
+# a0_defer_to_end_of_configure, so definitions and link dependencies added after
+# the Agent target was created are seen as well.
+#
+# Each stop is a FATAL_ERROR that names the condition and never prints a value.
+
+include("${CMAKE_CURRENT_LIST_DIR}/a0_link_isolation.cmake")
+
+# True when `text` contains one of the forbidden definition names (case
+# insensitive). Sets `out_var` to the name found, or to the empty string.
+function(a0_wpd_camera_agent_find_forbidden_definition text out_var)
+    set(a0_forbidden_definitions
+        A0_ENABLE_WPD_SETTINGS_WRITE
+        A0_ENABLE_WPD_LIVE_CAPTURE_PROBE
+        A0_ENABLE_WPD_LIVE_FRAME_RECORD
+        A0_SETTINGS_WRITE_TEST_TABLES
+        A0_ENABLE_WPD_RECALIBRATION
+        A0_ENABLE_UNCALIBRATED_REVIEW
+        A0_WPD_LIVE_VIEW_MAP_
+        A0_NIKON_SDK_AVAILABLE)
+    string(TOUPPER "${text}" a0_upper_text)
+    foreach(a0_name IN LISTS a0_forbidden_definitions)
+        string(FIND "${a0_upper_text}" "${a0_name}" a0_position)
+        if(NOT a0_position EQUAL -1)
+            set(${out_var} "${a0_name}" PARENT_SCOPE)
+            return()
+        endif()
+    endforeach()
+    set(${out_var} "" PARENT_SCOPE)
+endfunction()
+
+function(a0_wpd_camera_agent_assert_text_clean text origin)
+    a0_wpd_camera_agent_find_forbidden_definition("${text}" a0_found)
+    if(NOT "${a0_found}" STREQUAL "")
+        message(FATAL_ERROR "A0CameraStitcher.WpdCameraAgent must not carry the definition ${a0_found} (found in ${origin}). "
+            "The Agent is the product side; development definitions never reach it (ADR-0050).")
+    endif()
+endfunction()
+
+# Checked at the end of configure. `target` is the Agent target.
+function(a0_wpd_camera_agent_assert_isolated target)
+    # 1. The Nikon SDK and WPD are never mixed in one build (ADR-0050 decision 2).
+    if(A0_NIKON_SDK_AVAILABLE)
+        message(FATAL_ERROR "A0_BUILD_WPD_CAMERA_AGENT=ON requires an SDK-free build: A0_NIKON_SDK_AVAILABLE is ON.")
+    endif()
+
+    # 2. The development options sit in the same build folder as the development
+    #    window. The Agent is configured on its own.
+    foreach(a0_development_option
+            A0_BUILD_WPD_DUAL_PREVIEW
+            A0_BUILD_WPD_SETTINGS_WRITE
+            A0_BUILD_WPD_LIVE_CAPTURE_PROBE
+            A0_BUILD_WPD_RECALIBRATION
+            A0_BUILD_WPD_LIVE_FRAME_RECORD)
+        if(${a0_development_option})
+            message(FATAL_ERROR "A0_BUILD_WPD_CAMERA_AGENT=ON must not be configured in the same build folder as ${a0_development_option}=ON. "
+                "Use a separate build folder for the Agent.")
+        endif()
+    endforeach()
+
+    # 3. The measured Live View map S is never given to the Agent's build folder.
+    if(NOT "${A0_WPD_LIVE_VIEW_MAP_A}" STREQUAL "" OR NOT "${A0_WPD_LIVE_VIEW_MAP_B}" STREQUAL "")
+        message(FATAL_ERROR "A0_BUILD_WPD_CAMERA_AGENT=ON must not be configured with A0_WPD_LIVE_VIEW_MAP_A or A0_WPD_LIVE_VIEW_MAP_B set. "
+            "The Agent does not take S.")
+    endif()
+
+    # 4. Never in the reference build folder (compared in lower case and as a path component).
+    file(TO_CMAKE_PATH "${CMAKE_BINARY_DIR}" a0_agent_binary_dir)
+    string(TOLOWER "${a0_agent_binary_dir}" a0_agent_binary_dir)
+    if(a0_agent_binary_dir MATCHES "(^|/)build/reference(/|$)")
+        message(FATAL_ERROR "A0_BUILD_WPD_CAMERA_AGENT=ON must not be used in a build folder named build/reference.")
+    endif()
+
+    # 5. No development definition on the Agent: on the target and on everything it
+    #    reaches through link libraries, on the directory, and in the compiler flags.
+    set(a0_pending "${target}")
+    set(a0_seen "")
+    while(NOT "${a0_pending}" STREQUAL "")
+        list(POP_FRONT a0_pending a0_current)
+        if("${a0_current}" STREQUAL "" OR "${a0_current}" IN_LIST a0_seen)
+            continue()
+        endif()
+        list(APPEND a0_seen "${a0_current}")
+        foreach(a0_property COMPILE_DEFINITIONS INTERFACE_COMPILE_DEFINITIONS COMPILE_OPTIONS INTERFACE_COMPILE_OPTIONS)
+            get_target_property(a0_entries "${a0_current}" ${a0_property})
+            if(NOT "${a0_entries}" STREQUAL "" AND NOT "${a0_entries}" MATCHES "NOTFOUND$")
+                a0_wpd_camera_agent_assert_text_clean("${a0_entries}" "${a0_property} of ${a0_current}")
+            endif()
+        endforeach()
+        foreach(a0_property LINK_LIBRARIES INTERFACE_LINK_LIBRARIES)
+            get_target_property(a0_entries "${a0_current}" ${a0_property})
+            if("${a0_entries}" STREQUAL "" OR "${a0_entries}" MATCHES "NOTFOUND$")
+                continue()
+            endif()
+            string(REGEX REPLACE "[$<>,:()/ \"']" ";" a0_words "${a0_entries}")
+            foreach(a0_word IN LISTS a0_words)
+                if(NOT "${a0_word}" STREQUAL "" AND TARGET "${a0_word}")
+                    list(APPEND a0_pending "${a0_word}")
+                endif()
+            endforeach()
+        endforeach()
+    endwhile()
+    foreach(a0_property COMPILE_DEFINITIONS COMPILE_OPTIONS)
+        get_directory_property(a0_entries DIRECTORY "${CMAKE_SOURCE_DIR}" ${a0_property})
+        if(NOT "${a0_entries}" STREQUAL "")
+            a0_wpd_camera_agent_assert_text_clean("${a0_entries}" "${a0_property} of the build folder")
+        endif()
+    endforeach()
+    foreach(a0_flags_variable CMAKE_CXX_FLAGS CMAKE_CXX_FLAGS_DEBUG CMAKE_CXX_FLAGS_RELEASE
+            CMAKE_CXX_FLAGS_RELWITHDEBINFO CMAKE_CXX_FLAGS_MINSIZEREL)
+        if(NOT "${${a0_flags_variable}}" STREQUAL "")
+            a0_wpd_camera_agent_assert_text_clean("${${a0_flags_variable}}" "${a0_flags_variable}")
+        endif()
+    endforeach()
+
+    # 6. No development library and no development source is linked or compiled in.
+    a0_assert_no_link_dependency("${target}"
+        FORBIDDEN_LIBRARIES a0_m2_offline_stitcher a0_m2_fixed_composite_recalibration a0_recalibration_grid_reading a0_m2_capture_registration
+        FORBIDDEN_SOURCES "/experimental/wpd_dual_preview_" "/experimental/wpd_settings_" "/experimental/wpd_recalibration_"
+            "/experimental/still_review_main" "/nikon_.*\\.cpp$"
+            "/wpd_transport\\.cpp$" "/phase0\\.cpp$")
+endfunction()

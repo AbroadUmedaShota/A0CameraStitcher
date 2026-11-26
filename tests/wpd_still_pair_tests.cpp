@@ -154,7 +154,7 @@ struct Lane {
     int collects{},rescues{};
 };
 // Two synthetic bodies and the step callbacks the real window supplies, kept as
-// close to wpd_dual_preview_main.cpp as an in-memory persist allows.
+// close to wpd_dual_preview_camera.hpp as an in-memory persist allows.
 struct Harness {
     std::array<Lane,2> lane;
     std::vector<std::string> trace,log,events;

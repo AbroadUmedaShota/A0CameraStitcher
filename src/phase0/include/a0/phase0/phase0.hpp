@@ -1,5 +1,9 @@
 #pragma once
 
+#include "a0/phase0/sha256_hex.hpp"
+#include "a0/phase0/transport_error.hpp"
+#include "a0/phase0/wpd_identity.hpp"
+
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
@@ -16,42 +20,6 @@
 namespace a0::phase0 {
 
 struct ProductionDualIdentityPreflightRequest;
-
-// Fixed, anonymous attribution for a failure while opening the licensed SDK
-// runtime. These tokens deliberately omit SDK result codes, paths, and any
-// camera-derived data.
-enum class SdkLoadStage {
-    none,
-    runtime_module,
-    dll_directory,
-    ptp_library,
-    module_library,
-    maid_entrypoint,
-    maid_open,
-    module_capabilities,
-    progress_callback,
-    event_callback,
-    ui_callback,
-    module_mode,
-    enum_children,
-    module_version,
-};
-
-[[nodiscard]] std::string_view SdkLoadStageToken(SdkLoadStage stage) noexcept;
-
-class TransportError final : public std::runtime_error {
-public:
-    TransportError(
-        std::string category,
-        std::string message,
-        SdkLoadStage load_stage = SdkLoadStage::none);
-    [[nodiscard]] const std::string& Category() const noexcept;
-    [[nodiscard]] SdkLoadStage LoadStage() const noexcept;
-
-private:
-    std::string category_;
-    SdkLoadStage load_stage_;
-};
 
 struct Timeouts {
     std::chrono::seconds open{10};
@@ -413,30 +381,6 @@ public:
     [[nodiscard]] virtual std::vector<unsigned char> ReadLiveViewFrame(std::chrono::seconds timeout) = 0;
     virtual void StopLiveView(std::chrono::seconds timeout) = 0;
     virtual void Close(std::chrono::seconds timeout) = 0;
-};
-
-class IdentityMap {
-public:
-    explicit IdentityMap(std::filesystem::path path);
-    // Constructs a read-only snapshot from bindings already parsed and
-    // validated by a stricter product boundary. It does not read or write the
-    // backing file.
-    IdentityMap(
-        std::filesystem::path path,
-        std::optional<std::string> cam_a,
-        std::optional<std::string> cam_b);
-    [[nodiscard]] std::optional<std::string> FindAlias(std::string_view stable_identity) const;
-    [[nodiscard]] std::optional<std::string> FindIdentity(std::string_view alias) const;
-    void ValidateBinding(std::string_view alias, std::string_view stable_identity) const;
-    void Bind(std::string_view alias, std::string_view stable_identity);
-    [[nodiscard]] const std::filesystem::path& Path() const noexcept;
-
-private:
-    void Load();
-    void Save() const;
-    std::filesystem::path path_;
-    std::optional<std::string> cam_a_;
-    std::optional<std::string> cam_b_;
 };
 
 struct AnonymousInventoryEntry {
@@ -910,7 +854,6 @@ void PersistSingleIdentityV3(
 [[nodiscard]] bool IsValidJpeg(const std::vector<unsigned char>& bytes);
 [[nodiscard]] std::vector<unsigned char> ExtractD810LiveViewJpeg(
     const std::vector<unsigned char>& frame_with_header);
-[[nodiscard]] std::string Sha256Hex(const std::vector<unsigned char>& bytes);
 
 // Creates `path` exclusively (CREATE_NEW), does not follow a reparse point,
 // writes through, and flushes before closing. Throws when anything already

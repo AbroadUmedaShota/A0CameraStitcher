@@ -1,6 +1,7 @@
 #pragma once
 
 #include "a0/phase0/phase0.hpp"
+#include "a0/phase0/wpd_identity.hpp"
 
 #include <cstddef>
 #include <guiddef.h>
@@ -12,9 +13,7 @@
 
 namespace a0::phase0 {
 
-// Derives a local-only WPD identity from the camera-reported serial property.
-// PnP device instance IDs are excluded because they can follow a USB port.
-[[nodiscard]] std::string DeriveWpdStableIdentity(std::string_view device_serial_utf8);
+// DeriveWpdStableIdentity is declared in wpd_identity.hpp.
 
 enum class WpdCommandTargetPolicy {
     functional,

@@ -5,7 +5,7 @@
 // Worker thread, once per decoded frame. Reads the AF frame words of the frame header and keeps them
 // when they are usable as a coordinate space; otherwise the frame is unknown and nothing is drawn.
 // Sends no command.
-void Camera::UpdateAfFrame(std::span<const unsigned char> payload,unsigned width,unsigned height){
+void DevPreviewCamera::UpdateAfFrame(std::span<const unsigned char> payload,unsigned width,unsigned height){
     const auto words=D810PreviewAfWords(payload);
     D810AfReject reason{};
     const auto frame=D810PreviewAfFrame(payload,width,height,&reason);
@@ -21,7 +21,7 @@ void Camera::UpdateAfFrame(std::span<const unsigned char> payload,unsigned width
 // Stage 2. The only route for 0x9205: Dispatch() refuses it because AllowedD810PreviewRequest does not
 // list it. Same I/O discipline as Dispatch: the shared WPD mutex, session ownership, stop request and
 // the deadline are checked under it, and a result that is not clean is logged once.
-WpdLiveViewExchange Camera::DispatchAfPoint(IPortableDeviceValues* request){
+WpdLiveViewExchange DevPreviewCamera::DispatchAfPoint(IPortableDeviceValues* request){
     std::optional<PreviewAfBounds> bounds;
     {std::lock_guard lock(mutex);bounds=PreviewAfBoundsFrom(af.frame,af.frame_at);}
     std::lock_guard io_lock(wpd_io_mutex);
@@ -47,7 +47,7 @@ WpdLiveViewExchange Camera::DispatchAfPoint(IPortableDeviceValues* request){
 }
 // One click: at most one 0x9205, never retried, never followed by AF. The flow itself (readiness,
 // focus mode, bounds, one send, completion) is RunPreviewAfPoint; this only supplies the camera.
-void Camera::ApplyAfPoint(const PreviewAfPointRequest& point){
+void DevPreviewCamera::ApplyAfPoint(const PreviewAfPointRequest& point){
     struct Complete {PreviewFocusMailbox& mailbox;~Complete(){mailbox.Complete();}} complete{focus_mailbox};
     const auto forget_request=[this]{std::lock_guard lock(mutex);af.request.reset();};
     FocusStatus(L"AF枠を移動しています…");
@@ -58,7 +58,7 @@ void Camera::ApplyAfPoint(const PreviewAfPointRequest& point){
     hooks.read_focus_mode=[&]{const auto mode=ReadPreviewProperty(0xd061,false,deadline);send_deadline=deadline;return mode;};
     hooks.bounds=[&]{std::lock_guard lock(mutex);return PreviewAfBoundsFrom(af.frame,af.frame_at);};
     hooks.now=[]{return Clock::now();};
-    hooks.stopping=[]{return stopping.load();};
+    hooks.stopping=[this]{return stopping.load();};
     hooks.send=[&](IPortableDeviceValues* request){return DispatchAfPoint(request);};
     const auto result=RunPreviewAfPoint(point,hooks);
     std::ostringstream log;log<<alias<<" af_point x="<<point.x<<" y="<<point.y<<" space="<<point.width<<"x"<<point.height

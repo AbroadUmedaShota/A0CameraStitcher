@@ -55,6 +55,9 @@ add_library(a0_phase0_core
     src/phase0/hardware_camera_agent.cpp
     src/phase0/hardware_camera_agent_pipe.cpp
     src/phase0/phase0.cpp
+    src/phase0/transport_error.cpp
+    src/phase0/sha256_hex.cpp
+    src/phase0/wpd_identity.cpp
     src/phase0/fake_camera_transport.cpp
     src/phase0/hardware_process_lease.cpp
     src/phase0/preview_worker_owner.cpp
@@ -171,6 +174,33 @@ if(MSVC)
     target_compile_options(A0CameraStitcher.DualCameraAgent PRIVATE /W4 /permissive- /EHsc)
 else()
     target_compile_options(A0CameraStitcher.DualCameraAgent PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+
+# WPD Camera Agent (production, SDK-free; #351 stage 1). OFF by default. Build it in its own folder (planned: build/wpf-wpd-agent).
+# It is not linked against a0_phase0_core: it compiles the lease, TransportError and the identity map, and links the Live View
+# codec and transfer libraries, so no SDK transport, WPD transport or development part can reach it. The stops (SDK, development options, S, build/reference, development definitions, development
+# libraries and sources) are in cmake/a0_wpd_camera_agent_isolation.cmake and run at the end of configure.
+option(A0_BUILD_WPD_CAMERA_AGENT "Build the production WPD Camera Agent (SDK-free; own build folder, never with the development options)" OFF)
+if(A0_BUILD_WPD_CAMERA_AGENT)
+    include(cmake/a0_wpd_camera_agent_isolation.cmake)
+    add_executable(A0CameraStitcher.WpdCameraAgent
+        src/phase0/wpd_camera_agent_main.cpp
+        src/phase0/hardware_process_lease.cpp
+        src/phase0/transport_error.cpp
+        src/phase0/sha256_hex.cpp
+        src/phase0/wpd_identity.cpp)
+    target_include_directories(A0CameraStitcher.WpdCameraAgent PRIVATE src/phase0/include src/common/include)
+    target_compile_definitions(A0CameraStitcher.WpdCameraAgent PRIVATE UNICODE _UNICODE NOMINMAX)
+    target_link_libraries(A0CameraStitcher.WpdCameraAgent PRIVATE a0_wpd_live_view_transfer advapi32 bcrypt ole32 shell32 windowscodecs PortableDeviceGuids)
+    if(MSVC)
+        # /utf-8: the Live worker's sentences are Japanese.
+        target_compile_options(A0CameraStitcher.WpdCameraAgent PRIVATE /W4 /permissive- /EHsc /utf-8)
+        # The map of the linked executable is read after the build to check that no development symbol is present.
+        target_link_options(A0CameraStitcher.WpdCameraAgent PRIVATE /MAP)
+    else()
+        target_compile_options(A0CameraStitcher.WpdCameraAgent PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    a0_defer_to_end_of_configure(a0_wpd_camera_agent_assert_isolated A0CameraStitcher.WpdCameraAgent)
 endif()
 
 add_library(a0_m2_optical
@@ -1236,6 +1266,25 @@ if(BUILD_TESTING)
     target_link_libraries(a0_d810_level_average_tests PRIVATE a0_wpd_live_view_codec ole32 PortableDeviceGuids)
     add_test(NAME d810_level_average_contracts COMMAND a0_d810_level_average_tests)
     set_tests_properties(d810_level_average_contracts PROPERTIES TIMEOUT 15)
+    # Product Live View send gate (ADR-0036 decision 2, 1-a). A header-only part used by this test alone: no
+    # device, no camera, not linked into any product or agent binary, independent of A0_BUILD_WPD_DUAL_PREVIEW.
+    add_executable(a0_wpd_product_live_gate_tests tests/wpd_product_live_gate_tests.cpp)
+    target_link_libraries(a0_wpd_product_live_gate_tests PRIVATE a0_wpd_live_view_codec ole32 PortableDeviceGuids)
+    if(MSVC)
+        target_compile_options(a0_wpd_product_live_gate_tests PRIVATE /W4 /permissive- /EHsc)
+    endif()
+    add_test(NAME wpd_product_live_gate_contracts COMMAND a0_wpd_product_live_gate_tests)
+    set_tests_properties(wpd_product_live_gate_contracts PROPERTIES TIMEOUT 60)
+    # The camera of the product camera agent (ProductLiveCamera, ADR-0036 decision 2, item 1-a) on a fake IPortableDevice that
+    # implements SendCommand only: the send order, the thread rule, the gate's refusals, the confirmation after Stop and the cleanup
+    # Stop. No device, no camera, not linked into any product or agent binary, independent of A0_BUILD_WPD_DUAL_PREVIEW.
+    add_executable(a0_wpd_product_live_camera_tests tests/wpd_product_live_camera_tests.cpp)
+    target_link_libraries(a0_wpd_product_live_camera_tests PRIVATE a0_wpd_live_view_transfer ole32 shell32 windowscodecs PortableDeviceGuids)
+    if(MSVC)
+        target_compile_options(a0_wpd_product_live_camera_tests PRIVATE /W4 /permissive- /EHsc /utf-8)
+    endif()
+    add_test(NAME wpd_product_live_camera_contracts COMMAND a0_wpd_product_live_camera_tests)
+    set_tests_properties(wpd_product_live_camera_contracts PROPERTIES TIMEOUT 60)
     # Read-only camera settings (#416 stage A): table, property description parser, display, comparison,
     # the read-only gate and the read flow against synthetic bodies. No device, no camera, and independent of
     # A0_BUILD_WPD_DUAL_PREVIEW.
@@ -1298,6 +1347,23 @@ if(BUILD_TESTING)
     target_include_directories(a0_preview_shutdown_tests PRIVATE src/phase0/include)
     add_test(NAME preview_shutdown_contracts COMMAND a0_preview_shutdown_tests)
     set_tests_properties(preview_shutdown_contracts PROPERTIES TIMEOUT 15)
+    # How a pair of cameras goes through one Live session (start of both, the stop when only the first could start, the end of both, when a
+    # restart may start, the sentence for a failure), with a camera type that has only Run and the state fields. No device, no window.
+    add_executable(a0_wpd_live_pair_tests tests/wpd_live_pair_tests.cpp)
+    target_link_libraries(a0_wpd_live_pair_tests PRIVATE a0_wpd_live_view_codec ole32 PortableDeviceGuids)
+    target_include_directories(a0_wpd_live_pair_tests PRIVATE src/phase0/include)
+    if(MSVC)
+        target_compile_options(a0_wpd_live_pair_tests PRIVATE /W4 /permissive- /EHsc /utf-8)
+    endif()
+    add_test(NAME wpd_live_pair_contracts COMMAND a0_wpd_live_pair_tests)
+    set_tests_properties(wpd_live_pair_contracts PROPERTIES TIMEOUT 30)
+    # The header of the pair's progress has no window, no way to send a command to a camera, no environment variable and none of the
+    # preview's test replacements, and it never starts a camera again after a failure; the window uses it (reads the sources; runs nothing).
+    add_test(NAME wpd_live_pair_source_contracts
+        COMMAND "${CMAKE_COMMAND}" "-DSOURCE_DIR=${CMAKE_SOURCE_DIR}/src/phase0/experimental"
+            "-DPAIR=${CMAKE_SOURCE_DIR}/src/phase0/include/a0/phase0/experimental/wpd_live_pair.hpp"
+            -P "${CMAKE_SOURCE_DIR}/tests/wpd_live_pair_source_tests.cmake")
+    set_tests_properties(wpd_live_pair_source_contracts PROPERTIES TIMEOUT 30)
     add_executable(a0_wpd_still_capture_tests tests/wpd_still_capture_tests.cpp)
     target_link_libraries(a0_wpd_still_capture_tests PRIVATE a0_wpd_live_view_transfer ole32 PortableDeviceGuids)
     add_test(NAME wpd_still_capture_contracts COMMAND a0_wpd_still_capture_tests)
@@ -1854,9 +1920,24 @@ if(BUILD_TESTING)
         # A tilt against the mat is marked old when the body says near horizontal (#440): the Live worker must call the one function
         # that does it, after the frame's level is stored (reads the source; runs nothing).
         add_test(NAME preview_mat_tilt_body_level_source_contracts
-            COMMAND "${CMAKE_COMMAND}" "-DSOURCE=${CMAKE_SOURCE_DIR}/src/phase0/experimental/wpd_dual_preview_main.cpp"
+            COMMAND "${CMAKE_COMMAND}" "-DSOURCE=${CMAKE_SOURCE_DIR}/src/phase0/experimental/wpd_dual_preview_camera.hpp"
+                "-DCORE=${CMAKE_SOURCE_DIR}/src/phase0/include/a0/phase0/experimental/wpd_live_camera_core.hpp"
                 -P "${CMAKE_SOURCE_DIR}/tests/mat_tilt_body_level_source_tests.cmake")
         set_tests_properties(preview_mat_tilt_body_level_source_contracts PROPERTIES TIMEOUT 30)
+        # The presses and the button states of the session are in a header with no window, no way to send a command to a camera, no
+        # environment variable and none of the preview's test replacements (reads the sources; runs nothing).
+        add_test(NAME preview_session_source_contracts
+            COMMAND "${CMAKE_COMMAND}" "-DSOURCE_DIR=${CMAKE_SOURCE_DIR}/src/phase0/experimental"
+                -P "${CMAKE_SOURCE_DIR}/tests/preview_session_source_tests.cmake")
+        set_tests_properties(preview_session_source_contracts PROPERTIES TIMEOUT 30)
+        # The common core of the Live worker has no send port of its own: Dispatch is final and hands the request to the derived camera's
+        # Send, no hook has a default, and none of the development preview's own words are in it (reads the sources; runs nothing).
+        add_test(NAME live_camera_core_source_contracts
+            COMMAND "${CMAKE_COMMAND}"
+                "-DCORE=${CMAKE_SOURCE_DIR}/src/phase0/include/a0/phase0/experimental/wpd_live_camera_core.hpp"
+                "-DCAMERA=${CMAKE_SOURCE_DIR}/src/phase0/experimental/wpd_dual_preview_camera.hpp"
+                -P "${CMAKE_SOURCE_DIR}/tests/live_camera_core_source_tests.cmake")
+        set_tests_properties(live_camera_core_source_contracts PROPERTIES TIMEOUT 30)
         # Live View frame record of a pair capture (#309 stage 1a, ADR-0036 decision 1 items 2 and 4). OFF by default and separate from
         # every other option: only with it ON does the preview include the record header (it refuses to compile otherwise). When the pair
         # capture is pressed, the window copies the last decoded Live View frame it already holds for each body and, after both originals
@@ -1907,6 +1988,48 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME dual_bound_live_view_contracts
         COMMAND a0_dual_bound_live_view_tests)
+
+    # Codec for the WPD dual Camera Agent protocol (#351). Header only: it reads the shared protocol JSON header and nothing
+    # that opens a camera, a pipe or a process, so the test does not link a0_phase0_core. It reads the shared fixtures that
+    # the C# tests read.
+    add_executable(a0_wpd_camera_agent_protocol_tests tests/wpd_camera_agent_protocol_tests.cpp)
+    target_include_directories(a0_wpd_camera_agent_protocol_tests PRIVATE src/phase0/include src/common/include)
+    if(MSVC)
+        target_compile_options(a0_wpd_camera_agent_protocol_tests PRIVATE /W4 /permissive- /EHsc /utf-8)
+    else()
+        target_compile_options(a0_wpd_camera_agent_protocol_tests PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    add_test(NAME wpd_camera_agent_protocol_contracts
+        COMMAND a0_wpd_camera_agent_protocol_tests "${CMAKE_SOURCE_DIR}/tests/fixtures/wpd-camera-agent-v1")
+    set_tests_properties(wpd_camera_agent_protocol_contracts PROPERTIES TIMEOUT 60)
+
+    # Dispatcher and pipe host entry of the WPD Camera Agent (#351). Header only plus the shared pipe loop header: it does not link
+    # a0_phase0_core. A fake session and a real in-process named pipe; no camera, no lease, no identity map.
+    add_executable(a0_wpd_camera_agent_dispatcher_tests tests/wpd_camera_agent_dispatcher_tests.cpp)
+    target_include_directories(a0_wpd_camera_agent_dispatcher_tests PRIVATE src/phase0/include src/common/include)
+    target_compile_definitions(a0_wpd_camera_agent_dispatcher_tests PRIVATE UNICODE _UNICODE NOMINMAX)
+    target_link_libraries(a0_wpd_camera_agent_dispatcher_tests PRIVATE advapi32)
+    if(MSVC)
+        target_compile_options(a0_wpd_camera_agent_dispatcher_tests PRIVATE /W4 /permissive- /EHsc /utf-8)
+    else()
+        target_compile_options(a0_wpd_camera_agent_dispatcher_tests PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    add_test(NAME wpd_camera_agent_dispatcher_contracts COMMAND a0_wpd_camera_agent_dispatcher_tests)
+    set_tests_properties(wpd_camera_agent_dispatcher_contracts PROPERTIES TIMEOUT 180)
+
+    # Session of the WPD Camera Agent (#351): state, press, frame, tick and ending, on a fake camera and a fake backend. No device, no
+    # camera, no lease and no identity map file; the template is instantiated here and in the Agent, never with a replacement at run time.
+    add_executable(a0_wpd_camera_agent_session_tests tests/wpd_camera_agent_session_tests.cpp)
+    target_include_directories(a0_wpd_camera_agent_session_tests PRIVATE src/phase0/include src/common/include)
+    target_compile_definitions(a0_wpd_camera_agent_session_tests PRIVATE UNICODE _UNICODE NOMINMAX)
+    target_link_libraries(a0_wpd_camera_agent_session_tests PRIVATE a0_wpd_live_view_transfer advapi32 ole32 shell32 windowscodecs PortableDeviceGuids)
+    if(MSVC)
+        target_compile_options(a0_wpd_camera_agent_session_tests PRIVATE /W4 /permissive- /EHsc /utf-8)
+    else()
+        target_compile_options(a0_wpd_camera_agent_session_tests PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    add_test(NAME wpd_camera_agent_session_behavior_contracts COMMAND a0_wpd_camera_agent_session_tests)
+    set_tests_properties(wpd_camera_agent_session_behavior_contracts PROPERTIES TIMEOUT 120)
 
     if(A0_BUILD_DUAL_PREVIEW_POC)
         add_executable(a0_dual_live_worker_poc_tests tests/dual_live_worker_poc_tests.cpp)
@@ -2463,4 +2586,62 @@ if(BUILD_TESTING)
     add_test(
         NAME m2_calibration_observation_session_schema
         COMMAND "${A0_POWERSHELL_EXECUTABLE}" -NoProfile -File "${CMAKE_SOURCE_DIR}/scripts/Test-CalibrationObservationSessionSchema.ps1")
+endif()
+
+# Source, link and entry checks of the production WPD Camera Agent (#351). They read files and the linker map; the one that runs the Agent
+# runs it with wrong arguments only, so it ends in the argument check and never takes the camera-control lease.
+#  - A custom target preprocesses the Agent's main source and tests/wpd_camera_agent_product_path_probe.cpp (the product camera, its core and
+#    its gate) with the definitions, include paths and options of the Agent target. It runs on every build, so the text that the checks read
+#    is never older than the headers.
+#  - wpd_camera_agent_source_contracts: no development path, one send port behind the gate, no #if, no environment read (S-1 to S-3).
+#  - wpd_camera_agent_map_contracts: the linker map of the Agent holds no development, SDK or card-deletion symbol (K-2).
+#  - wpd_camera_agent_entry_contracts: three options only, arguments checked before the lease; bad invocations exit with 2 (S-4).
+#  - wpd_camera_agent_session_contracts: the session source does not call a function that sends to the camera (skipped until it exists).
+if(BUILD_TESTING AND A0_BUILD_WPD_CAMERA_AGENT AND MSVC)
+    set(a0_agent_check_dir "${CMAKE_BINARY_DIR}/wpd_camera_agent_source_check")
+    set(a0_agent_definitions "$<TARGET_PROPERTY:A0CameraStitcher.WpdCameraAgent,COMPILE_DEFINITIONS>")
+    set(a0_agent_includes "$<TARGET_PROPERTY:A0CameraStitcher.WpdCameraAgent,INCLUDE_DIRECTORIES>")
+    set(a0_agent_options "$<TARGET_PROPERTY:A0CameraStitcher.WpdCameraAgent,COMPILE_OPTIONS>")
+    set(a0_agent_preprocess_flags /nologo /P /utf-8 /std:c++20
+        "${a0_agent_options}"
+        "$<$<BOOL:${a0_agent_definitions}>:-D$<JOIN:${a0_agent_definitions},$<SEMICOLON>-D>>"
+        "$<$<BOOL:${a0_agent_includes}>:-I$<JOIN:${a0_agent_includes},$<SEMICOLON>-I>>")
+    add_custom_target(A0CameraStitcher.WpdCameraAgent.Preprocess ALL
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${a0_agent_check_dir}"
+        COMMAND "${CMAKE_CXX_COMPILER}" ${a0_agent_preprocess_flags} "/Fi${a0_agent_check_dir}/agent_main.i"
+            "${CMAKE_SOURCE_DIR}/src/phase0/wpd_camera_agent_main.cpp"
+        COMMAND "${CMAKE_CXX_COMPILER}" ${a0_agent_preprocess_flags} "/Fi${a0_agent_check_dir}/product_path.i"
+            "${CMAKE_SOURCE_DIR}/tests/wpd_camera_agent_product_path_probe.cpp"
+        COMMAND_EXPAND_LISTS VERBATIM
+        COMMENT "Preprocessing the Agent sources for the source checks")
+    add_test(NAME wpd_camera_agent_source_contracts
+        COMMAND "${CMAKE_COMMAND}"
+            "-DSOURCE_ROOT=${CMAKE_SOURCE_DIR}"
+            "-DAGENT_PP=${a0_agent_check_dir}/agent_main.i"
+            "-DPRODUCT_PP=${a0_agent_check_dir}/product_path.i"
+            "-DCAMERA_HEADER=${CMAKE_SOURCE_DIR}/src/phase0/include/a0/phase0/experimental/wpd_product_live_camera.hpp"
+            "-DWORK_DIR=${a0_agent_check_dir}/source_copies"
+            -P "${CMAKE_SOURCE_DIR}/tests/wpd_camera_agent_source_tests.cmake")
+    set_tests_properties(wpd_camera_agent_source_contracts PROPERTIES TIMEOUT 300)
+    add_test(NAME wpd_camera_agent_map_contracts
+        COMMAND "${CMAKE_COMMAND}"
+            "-DMAP=$<TARGET_FILE_DIR:A0CameraStitcher.WpdCameraAgent>/$<TARGET_FILE_BASE_NAME:A0CameraStitcher.WpdCameraAgent>.map"
+            "-DAGENT_MAIN=${CMAKE_SOURCE_DIR}/src/phase0/wpd_camera_agent_main.cpp"
+            "-DWORK_DIR=${a0_agent_check_dir}/map_copies"
+            -P "${CMAKE_SOURCE_DIR}/tests/wpd_camera_agent_map_tests.cmake")
+    set_tests_properties(wpd_camera_agent_map_contracts PROPERTIES TIMEOUT 300)
+    add_test(NAME wpd_camera_agent_entry_contracts
+        COMMAND "${CMAKE_COMMAND}"
+            "-DAGENT_MAIN=${CMAKE_SOURCE_DIR}/src/phase0/wpd_camera_agent_main.cpp"
+            "-DAGENT_EXE=$<TARGET_FILE:A0CameraStitcher.WpdCameraAgent>"
+            "-DWORK_DIR=${a0_agent_check_dir}/entry_copies"
+            -P "${CMAKE_SOURCE_DIR}/tests/wpd_camera_agent_entry_tests.cmake")
+    set_tests_properties(wpd_camera_agent_entry_contracts PROPERTIES TIMEOUT 300)
+    add_test(NAME wpd_camera_agent_session_contracts
+        COMMAND "${CMAKE_COMMAND}"
+            "-DSOURCE_ROOT=${CMAKE_SOURCE_DIR}"
+            "-DWORK_DIR=${a0_agent_check_dir}/session_copies"
+            -P "${CMAKE_SOURCE_DIR}/tests/wpd_camera_agent_session_source_tests.cmake")
+    set_tests_properties(wpd_camera_agent_session_contracts PROPERTIES TIMEOUT 120
+        SKIP_REGULAR_EXPRESSION "PENDING [(]only after the Agent's session source exists[)]")
 endif()
