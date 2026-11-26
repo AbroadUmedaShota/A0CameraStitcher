@@ -9,6 +9,7 @@
 #include "a0/m2/experimental/fixed_composite_creation.hpp"
 #include "a0/phase0/experimental/fixed_composite_preview.hpp"
 #include "a0/phase0/experimental/fixed_composite_tool_v2.hpp"
+#include "synthetic_live_view_maps.hpp"
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -290,8 +291,11 @@ void Mapping(const FixedPreviewSource& normal,const FixedPreviewSource& rotated)
         CHECK(n.plan.output_width==t.plan.output_width && n.plan.output_height==t.plan.output_height);
         CHECK(Near(n.plan.scale_x,sx,1e-15) && Near(n.plan.scale_y,sy,1e-15));
         // The table holds what the direct mapping returns, bit for bit; the turned table is the flip of the plain one.
-        const auto direct=LiveViewMappedInput(p,n.plan.grid,sx,sy,view.first,view.second,false);
-        const auto direct_turned=LiveViewMappedInput(p,t.plan.grid,sx,sy,view.first,view.second,true);
+        // The tables of a build without values are the nominal S's.
+        CHECK(n.plan.view_maps.source==LiveViewMapSource::nominal && t.plan.view_maps.source==LiveViewMapSource::nominal);
+        const auto nominal=synthetic_live_view_maps::NominalD810Maps(view.first,view.second);
+        const auto direct=LiveViewMappedInput(p,n.plan.grid,nominal,view.first,view.second,false);
+        const auto direct_turned=LiveViewMappedInput(p,t.plan.grid,nominal,view.first,view.second,true);
         bool same=true,flipped=true,independent=true;
         for(std::uint32_t y=0;y<n.plan.output_height;++y)for(std::uint32_t x=0;x<n.plan.output_width;++x){
             const render::Point at{double(x),double(y)};
@@ -313,16 +317,87 @@ void Mapping(const FixedPreviewSource& normal,const FixedPreviewSource& rotated)
     }
     // A mapping that cannot be represented stops the bake; one that is absent is kept as no sample.
     const auto grid=MakeFixedPreviewGrid(render::OutputRaster{render::DocumentRegionUm{540000,100000,620000,140000},254,800,400},0.087);
-    REJECT(LiveViewOutputToCamera(p.camera_a,grid,0,1,640,427,false));
-    REJECT(LiveViewOutputToCamera(p.camera_a,grid,1,1,0,427,false));
+    const auto map_of=[](unsigned width,unsigned height,double scale_x,double scale_y,double offset_x,double offset_y){
+        return StillToLiveMapping{{7360,4912},{width,height},scale_x,scale_y,offset_x,offset_y};
+    };
+    REJECT(LiveViewOutputToCamera(p.camera_a,grid,map_of(640,427,0,1,0,0),640,427,false));
+    REJECT(LiveViewOutputToCamera(p.camera_a,grid,map_of(0,427,1,1,0,0),0,427,false));
     auto flat=p.camera_a;flat.document_to_image={0,0,0,0,0,0,0,0,0};
-    REJECT(BakeOutputToCamera(LiveViewOutputToCamera(flat,grid,0.087,0.087,640,427,false),grid.width,grid.height));
+    REJECT(BakeOutputToCamera(LiveViewOutputToCamera(flat,grid,map_of(640,427,0.087,0.087,0,0),640,427,false),grid.width,grid.height));
+    // An S that is not usable, or that is for another live size than the view, is refused and not corrected.
+    CHECK(!Throws([&]{(void)LiveViewOutputToCamera(p.camera_a,grid,map_of(640,427,0.087,0.087,0.3,-0.2),640,427,false);}));
+    REJECT(LiveViewOutputToCamera(p.camera_a,grid,map_of(640,427,-0.087,0.087,0,0),640,427,false));
+    REJECT(LiveViewOutputToCamera(p.camera_a,grid,map_of(640,427,0.087,std::numeric_limits<double>::infinity(),0,0),640,427,false));
+    REJECT(LiveViewOutputToCamera(p.camera_a,grid,map_of(640,427,0.087,0.087,std::nan(""),0),640,427,false));
+    REJECT(LiveViewOutputToCamera(p.camera_a,grid,map_of(640,427,0.087,0.087,0,std::numeric_limits<double>::infinity()),640,427,false));
+    REJECT(LiveViewOutputToCamera(p.camera_a,grid,map_of(640,427,0.087,0.087,0,0),400,267,false));
+    REJECT(LiveViewOutputToCamera(p.camera_a,grid,StillToLiveMapping{{0,4912},{640,427},0.087,0.087,0,0},640,427,false));
     const auto none=BakeOutputToCamera([](render::Point,render::Point&){return false;},3,2);
     render::Point out{};
     CHECK(!TableOutputToCamera(none,3,2)({1,1},out));
     REJECT(BakeOutputToCamera([](render::Point,render::Point& r){r={std::nan(""),0};return true;},3,2));
     REJECT(BakeOutputToCamera(nullptr,3,2));
     REJECT(TableOutputToCamera(none,4,2));
+}
+
+bool SameP(const render::Point& a,const render::Point& b){return synthetic_live_view_maps::SameBits(a.x,b.x) && synthetic_live_view_maps::SameBits(a.y,b.y);}
+
+// T5' (one source of S, per camera). With an S that differs between the cameras (synthetic, in every number), a plan's tables hold at every
+// output pixel the document point put through the lens and then through LiveViewOfRaw with that camera's S, bit for bit, on both mounts;
+// B's table is LiveViewOutputToCamera with S of B; the plan keeps the S it was made with. Controls: the same plan made with the nominal S
+// differs from these tables, and A's table is not what B's S would give (the cameras are not mixed up).
+void SPerCamera(const FixedPreviewSource& normal,const FixedPreviewSource& rotated){
+    namespace sm=synthetic_live_view_maps;
+    for(const auto& view:std::vector<std::pair<unsigned,unsigned>>{{640,427},{400,267}})for(const bool turned:{false,true}){
+        const auto& source=turned?rotated:normal;
+        const auto orientation=turned?MountOrientation::rotated_180:MountOrientation::normal;
+        const auto& p=source.loaded_v2->profile.parameters;
+        const auto maps=sm::SyntheticD810Maps(view.first,view.second);
+        const auto plan=PlanFixedPreviewV2(*source.loaded_v2,orientation,view.first,view.second,&maps);
+        const auto nominal_plan=PlanFixedPreviewV2(*source.loaded_v2,orientation,view.first,view.second);
+        CHECK(!plan.skip && plan.lens_aware && plan.mapped && !nominal_plan.skip && nominal_plan.mapped);
+        if(plan.skip || !plan.mapped || nominal_plan.skip || !nominal_plan.mapped)continue;
+        CHECK(plan.view_maps.source==LiveViewMapSource::measured && sm::SameMap(plan.view_maps.camera_a,maps.camera_a) && sm::SameMap(plan.view_maps.camera_b,maps.camera_b));
+        CHECK(nominal_plan.view_maps.source==LiveViewMapSource::nominal && plan.output_width==nominal_plan.output_width && plan.output_height==nominal_plan.output_height);
+        const double right=view.first-1.0,bottom=view.second-1.0;
+        const auto direct_b=LiveViewOutputToCamera(p.camera_b,plan.grid,maps.camera_b,view.first,view.second,turned);
+        bool a_same=true,b_same=true,b_direct=true;
+        std::uint64_t moved_from_nominal=0,a_with_b_s=0,b_with_a_s=0,samples=0;
+        for(std::uint32_t y=0;y<plan.output_height;++y)for(std::uint32_t x=0;x<plan.output_width;++x){
+            const render::Point at{double(x),double(y)};
+            const render::Point document{plan.grid.left_mm+(x+.5)*plan.grid.pitch_mm,plan.grid.top_mm+(y+.5)*plan.grid.pitch_mm};
+            render::Point raw_a{},raw_b{},got_a{},got_b{},got_direct{},nominal_a{};
+            const bool placed=render::TryProjectDocument(p.camera_a,document,raw_a) && render::TryProjectDocument(p.camera_b,document,raw_b) &&
+                plan.mapped->camera_a(at,got_a) && plan.mapped->camera_b(at,got_b) && direct_b(at,got_direct) && nominal_plan.mapped->camera_a(at,nominal_a);
+            if(!placed){a_same=b_same=b_direct=false;continue;}
+            ++samples;
+            a_same=a_same && SameP(LiveViewOfRaw(maps.camera_a,raw_a,right,bottom,turned),got_a);
+            b_same=b_same && SameP(LiveViewOfRaw(maps.camera_b,raw_b,right,bottom,turned),got_b);
+            b_direct=b_direct && SameP(got_direct,got_b);
+            if(std::hypot(got_a.x-nominal_a.x,got_a.y-nominal_a.y)>0.1)++moved_from_nominal;
+            if(!SameP(LiveViewOfRaw(maps.camera_b,raw_a,right,bottom,turned),got_a))++a_with_b_s;
+            if(!SameP(LiveViewOfRaw(maps.camera_a,raw_b,right,bottom,turned),got_b))++b_with_a_s;
+        }
+        CHECK(a_same);CHECK(b_same);CHECK(b_direct);
+        CHECK(samples==static_cast<std::uint64_t>(plan.output_width)*plan.output_height && samples>100);
+        CHECK(moved_from_nominal*2>samples && a_with_b_s*2>samples && b_with_a_s*2>samples);
+    }
+}
+
+// T6 (where S comes from), a build without values: both cameras get the nominal S of the size of the view, whatever the size, the plan says
+// so, and the log fields say nominal and carry nothing else. (A build with values is tests/live_view_frame_map_tests.cpp.)
+void SourceOfS(){
+    static_assert(!kLiveViewMapMeasuredBuild,"this binary is built without values");
+    namespace sm=synthetic_live_view_maps;
+    for(const auto& size:std::vector<std::pair<unsigned,unsigned>>{{640,424},{640,427},{400,267},{320,212},{1,1}}){
+        const auto maps=LiveViewMapsFor(size.first,size.second);
+        CHECK(maps.source==LiveViewMapSource::nominal);
+        CHECK(sm::SameMap(maps.camera_a,sm::NominalD810Maps(size.first,size.second).camera_a) && sm::SameMap(maps.camera_b,maps.camera_a));
+        CHECK(maps.camera_a.offset_x==0 && maps.camera_a.offset_y==0);
+    }
+    CHECK(LiveViewMapLogFields(LiveViewMapsFor(640,424))=="live_view_map=nominal");
+    LiveViewMaps unset;
+    CHECK(unset.source==LiveViewMapSource::nominal);
 }
 
 struct JpegSide {Where where;double seam_mm{};};
@@ -620,8 +695,7 @@ void Measure(const FixedPreviewSource& source){
         if(choice.mode!=PreviewCMode::fixed_composite){std::cout<<"measure: no plan for "<<view.first<<"x"<<view.second<<'\n';continue;}
         const auto& plan=choice.plan;
         const auto live=LiveView(source.loaded_v2->profile.parameters,view.first,view.second,MountOrientation::normal);
-        const double sx=view.first/7360.0,sy=view.second/4912.0;
-        const auto direct=LiveViewMappedInput(source.loaded_v2->profile.parameters,plan.grid,sx,sy,view.first,view.second,false);
+        const auto direct=LiveViewMappedInput(source.loaded_v2->profile.parameters,plan.grid,synthetic_live_view_maps::NominalD810Maps(view.first,view.second),view.first,view.second,false);
         std::vector<double> table_ms,direct_ms,luminance_ms;
         for(int i=0;i<15;++i){
             auto t0=std::chrono::steady_clock::now();
@@ -649,8 +723,7 @@ void Measure(const FixedPreviewSource& source){
             const double plan_ms=MillisecondsSince(begin);
             if(plan.skip){std::cout<<"measure sheet "<<view.first<<'x'<<view.second<<": no plan ("<<plan.detail<<")\n";continue;}
             const auto live=LiveView(sheet.profile.parameters,view.first,view.second,MountOrientation::normal);
-            const double sx=view.first/7360.0,sy=view.second/4912.0;
-            const auto direct=LiveViewMappedInput(sheet.profile.parameters,plan.grid,sx,sy,view.first,view.second,false);
+            const auto direct=LiveViewMappedInput(sheet.profile.parameters,plan.grid,synthetic_live_view_maps::NominalD810Maps(view.first,view.second),view.first,view.second,false);
             std::vector<double> table_ms,direct_ms,luminance_ms;
             for(int i=0;i<7;++i){
                 auto t0=std::chrono::steady_clock::now();
@@ -698,6 +771,7 @@ int main(int argc,char* argv[]){
         fs::create_directories(root);
 
         V1IsPinned();
+        SourceOfS();
         Grid();
         const auto normal=MakeFolder("normal",lens,nullptr);
         const auto rotated=MakeFolder("rotated",lens,kRotated);
@@ -709,6 +783,7 @@ int main(int argc,char* argv[]){
             if(source.loaded_v2 && turned.loaded_v2){
                 CHECK(source.loaded_v2->condition.seam.column==turned.loaded_v2->condition.seam.column);
                 Mapping(source,turned);
+                SPerCamera(source,turned);
                 const auto full=FullSize(source.loaded_v2->profile.parameters);
                 const auto jpeg=FullSizeJpeg(*source.loaded_v2,full);
                 if(print)std::cout<<"jpeg: seam "<<jpeg.seam_mm<<" mm, bars A "<<jpeg.where.a<<" B1 "<<jpeg.where.b1<<" B2 "<<jpeg.where.b2<<" mm, seam column "<<source.loaded_v2->condition.seam.column<<'\n';

@@ -20,6 +20,7 @@
 #include "a0/phase0/experimental/fixed_composite_tool_v3.hpp"
 #include "a0/phase0/experimental/pair_review_synthetic.hpp"
 #include "registration_fixtures.hpp"
+#include "synthetic_live_view_maps.hpp"
 
 #include <algorithm>
 #include <array>
@@ -1531,7 +1532,7 @@ void CandidateLiveAndJpeg(){
             const auto grid=px::MakeFixedPreviewGrid(r,1.0);
             Check(grid.width==r.width_pixels && grid.height==r.height_pixels,what);
             const RegisteredMapping fixed{cr::PoseParameters{},{},std::nullopt};
-            const px::LiveRegistrationContext context(rendered,r,seam,grid,1.0,1.0,7360,4912,false,fixed);
+            const px::LiveRegistrationContext context(rendered,r,seam,grid,synthetic_live_view_maps::NominalD810Maps(7360,4912).camera_b,7360,4912,false,fixed);
             for(const auto& mapping:mappings){
                 const auto mine=px::LiveViewRegisteredOutputToCamera(context,mapping);
                 const auto theirs=RegisteredDocumentOutputToCamera(r,rendered.camera_a,rendered.camera_b,model,mapping,seam);
@@ -2158,7 +2159,7 @@ void LiveAndJpegOnReadBack(const rc::Candidate& candidate,const render::OutputRa
         const auto grid=px::MakeFixedPreviewGrid(r,1.0);
         CHECK(grid.width==r.width_pixels && grid.height==r.height_pixels);
         const RegisteredMapping fixed{cr::PoseParameters{},{},std::nullopt};
-        const px::LiveRegistrationContext context(rendered,r,seam,grid,1.0,1.0,7360,4912,false,fixed);
+        const px::LiveRegistrationContext context(rendered,r,seam,grid,synthetic_live_view_maps::NominalD810Maps(7360,4912).camera_b,7360,4912,false,fixed);
         for(const auto& mapping:mappings){
             const auto mine=px::LiveViewRegisteredOutputToCamera(context,mapping);
             const auto theirs=RegisteredDocumentOutputToCamera(r,rendered.camera_a,rendered.camera_b,model,mapping,seam);
@@ -2175,7 +2176,7 @@ void LiveAndJpegOnReadBack(const rc::Candidate& candidate,const render::OutputRa
     // changes A's matrix changes both).
     {
         const auto grid=px::MakeFixedPreviewGrid(r,1.0);
-        const auto mine=px::LiveViewOutputToCamera(rendered.camera_a,grid,1.0,1.0,7360,4912,false);
+        const auto mine=px::LiveViewOutputToCamera(rendered.camera_a,grid,synthetic_live_view_maps::NominalD810Maps(7360,4912).camera_a,7360,4912,false);
         const auto theirs=render::DocumentOutputToCamera(r,rendered.camera_a);
         bool same=true;long long n=0;
         for(std::uint32_t y=0;y<grid.height;++y)for(std::uint32_t x=0;x<grid.width;x+=5){

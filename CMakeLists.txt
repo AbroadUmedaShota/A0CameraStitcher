@@ -1366,6 +1366,21 @@ if(BUILD_TESTING)
     add_test(NAME preview_fixed_composite_v3_contracts COMMAND a0_fixed_composite_preview_v3_tests
         "${CMAKE_SOURCE_DIR}/tests/fixtures/rig-profile-v2")
     set_tests_properties(preview_fixed_composite_v3_contracts PROPERTIES TIMEOUT 900)
+    # Where S of the live view comes from, in a build that is given values (#309): LiveViewMapsFor with the synthetic values that this
+    # binary defines for itself (made up for the test; a build without values is held by preview_fixed_composite_v2_contracts).
+    add_executable(a0_live_view_frame_map_tests tests/live_view_frame_map_tests.cpp)
+    target_include_directories(a0_live_view_frame_map_tests PRIVATE src/phase0/include src/common/include)
+    target_link_libraries(a0_live_view_frame_map_tests PRIVATE a0_m2_render)
+    target_compile_definitions(a0_live_view_frame_map_tests PRIVATE
+        A0_WPD_LIVE_VIEW_MAP_A_SCALE_X=0.0872608696 A0_WPD_LIVE_VIEW_MAP_A_SCALE_Y=0.0864918567
+        A0_WPD_LIVE_VIEW_MAP_A_OFFSET_X=0.3 A0_WPD_LIVE_VIEW_MAP_A_OFFSET_Y=-0.2
+        A0_WPD_LIVE_VIEW_MAP_B_SCALE_X=0.0873913043 A0_WPD_LIVE_VIEW_MAP_B_SCALE_Y=0.0864055375
+        A0_WPD_LIVE_VIEW_MAP_B_OFFSET_X=1.0 A0_WPD_LIVE_VIEW_MAP_B_OFFSET_Y=0.4)
+    if(MSVC)
+        target_compile_options(a0_live_view_frame_map_tests PRIVATE /W4 /permissive- /EHsc /utf-8)
+    endif()
+    add_test(NAME preview_live_view_frame_map_contracts COMMAND a0_live_view_frame_map_tests)
+    set_tests_properties(preview_live_view_frame_map_contracts PROPERTIES TIMEOUT 60)
     # What the screen before the shot shows about the cameras (#417 LC): A's direction at calibration and B's against A from the
     # estimator's own orientation (content_registration::OrientationOf), the sentences through TXT and the state of the live C.
     # Projections are built from known rotations.
@@ -1779,6 +1794,50 @@ if(BUILD_TESTING)
         add_test(NAME preview_live_capture_probe_source_contracts
             COMMAND "${CMAKE_COMMAND}" "-DSOURCE_ROOT=${CMAKE_SOURCE_DIR}" -P "${CMAKE_SOURCE_DIR}/tests/live_capture_probe_source_tests.cmake")
         set_tests_properties(preview_live_capture_probe_source_contracts PROPERTIES TIMEOUT 30)
+        # S, the Live View-to-capture correspondence of each body (#309, ADR-0036 decision 1 item 2). Two cache values, one per body,
+        # each "scale_x,scale_y,offset_x,offset_y" (live = scale * raw + offset, stored order, for the 640x424 Live View frame). Both empty
+        # (the default): the nominal S is used and the log says live_view_map=nominal. Both set: they reach only A0CameraStitcher.WpdDualPreview,
+        # as compile definitions, and nothing else (no test binary, no file). The values are never written to this repository (AGENTS.md):
+        # pass them on the command line of the operator PC's configure, never in a file under version control, and never in build/reference.
+        # The configure output says only that values are set; the log of the window carries a label of eight hex digits, not the values.
+        set(A0_WPD_LIVE_VIEW_MAP_A "" CACHE STRING "S of CAM-A for the 640x424 Live View frame: scale_x,scale_y,offset_x,offset_y (development preview only; never commit the values)")
+        set(A0_WPD_LIVE_VIEW_MAP_B "" CACHE STRING "S of CAM-B for the 640x424 Live View frame: scale_x,scale_y,offset_x,offset_y (development preview only; never commit the values)")
+        if(NOT "${A0_WPD_LIVE_VIEW_MAP_A}" STREQUAL "" OR NOT "${A0_WPD_LIVE_VIEW_MAP_B}" STREQUAL "")
+            if("${A0_WPD_LIVE_VIEW_MAP_A}" STREQUAL "" OR "${A0_WPD_LIVE_VIEW_MAP_B}" STREQUAL "")
+                message(FATAL_ERROR "A0_WPD_LIVE_VIEW_MAP_A and A0_WPD_LIVE_VIEW_MAP_B must both be set or both be empty.")
+            endif()
+            set(a0_live_view_map_number "[-+]?[0-9]+(\\.[0-9]+)?([eE][-+]?[0-9]+)?")
+            foreach(a0_live_view_map_side A B)
+                # The value is not echoed: a malformed one is still a measured value.
+                if(NOT "${A0_WPD_LIVE_VIEW_MAP_${a0_live_view_map_side}}" MATCHES "^${a0_live_view_map_number},${a0_live_view_map_number},${a0_live_view_map_number},${a0_live_view_map_number}$")
+                    message(FATAL_ERROR "A0_WPD_LIVE_VIEW_MAP_${a0_live_view_map_side} must be four numbers scale_x,scale_y,offset_x,offset_y separated by commas (no spaces).")
+                endif()
+            endforeach()
+            file(TO_CMAKE_PATH "${CMAKE_BINARY_DIR}" a0_live_view_map_binary_dir)
+            string(TOLOWER "${a0_live_view_map_binary_dir}" a0_live_view_map_binary_dir)
+            if(a0_live_view_map_binary_dir MATCHES "(^|/)build/reference(/|$)")
+                message(FATAL_ERROR "A0_WPD_LIVE_VIEW_MAP_A and A0_WPD_LIVE_VIEW_MAP_B must not be set in a build folder named build/reference "
+                    "(${CMAKE_BINARY_DIR}). Configure a development preview with measured values in its own folder.")
+            endif()
+            foreach(a0_live_view_map_side A B)
+                string(REPLACE "," ";" a0_live_view_map_list "${A0_WPD_LIVE_VIEW_MAP_${a0_live_view_map_side}}")
+                list(GET a0_live_view_map_list 0 a0_live_view_map_scale_x)
+                list(GET a0_live_view_map_list 1 a0_live_view_map_scale_y)
+                list(GET a0_live_view_map_list 2 a0_live_view_map_offset_x)
+                list(GET a0_live_view_map_list 3 a0_live_view_map_offset_y)
+                target_compile_definitions(A0CameraStitcher.WpdDualPreview PRIVATE
+                    "A0_WPD_LIVE_VIEW_MAP_${a0_live_view_map_side}_SCALE_X=${a0_live_view_map_scale_x}"
+                    "A0_WPD_LIVE_VIEW_MAP_${a0_live_view_map_side}_SCALE_Y=${a0_live_view_map_scale_y}"
+                    "A0_WPD_LIVE_VIEW_MAP_${a0_live_view_map_side}_OFFSET_X=${a0_live_view_map_offset_x}"
+                    "A0_WPD_LIVE_VIEW_MAP_${a0_live_view_map_side}_OFFSET_Y=${a0_live_view_map_offset_y}")
+            endforeach()
+            string(SHA256 a0_live_view_map_digest "${A0_WPD_LIVE_VIEW_MAP_A}|${A0_WPD_LIVE_VIEW_MAP_B}")
+            string(SUBSTRING "${a0_live_view_map_digest}" 0 8 a0_live_view_map_digest)
+            target_compile_definitions(A0CameraStitcher.WpdDualPreview PRIVATE "A0_WPD_LIVE_VIEW_MAP_DIGEST=\"${a0_live_view_map_digest}\"")
+            message(STATUS "A0_WPD_LIVE_VIEW_MAP_A and A0_WPD_LIVE_VIEW_MAP_B: values set (not shown), label ${a0_live_view_map_digest}")
+        else()
+            message(STATUS "A0_WPD_LIVE_VIEW_MAP_A and A0_WPD_LIVE_VIEW_MAP_B: empty, the nominal S is used")
+        endif()
         # Live View frame record of a pair capture (#309 stage 1a, ADR-0036 decision 1 items 2 and 4). OFF by default and separate from
         # every other option: only with it ON does the preview include the record header (it refuses to compile otherwise). When the pair
         # capture is pressed, the window copies the last decoded Live View frame it already holds for each body and, after both originals

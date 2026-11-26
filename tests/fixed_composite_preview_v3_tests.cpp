@@ -8,6 +8,7 @@
 #include "a0/phase0/experimental/fixed_composite_tool_v2.hpp"
 #include "a0/phase0/experimental/live_registration_tracker.hpp"
 #include "registration_fixtures.hpp"
+#include "synthetic_live_view_maps.hpp"
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -252,7 +253,7 @@ void SameAsTheMaker(const LoadedFixedCompositeConditionV2& v2,Shortened shortene
     const std::uint32_t rows=shortened==Shortened::part_row?raster.height_pixels-1:raster.height_pixels;
     CHECK(grid.pitch_mm==25.4/raster.dpi && grid.width==raster.width_pixels && grid.height==rows);
     const RegisteredMapping fixed{Pose{},{},std::nullopt};
-    const LiveRegistrationContext context(profile,raster,v3.condition.seam.column,grid,1.0,1.0,7360,4912,false,fixed);
+    const LiveRegistrationContext context(profile,raster,v3.condition.seam.column,grid,synthetic_live_view_maps::NominalD810Maps(7360,4912).camera_b,7360,4912,false,fixed);
     const content_registration::PoseModel model(profile.camera_b);
     const std::vector<RegisteredMapping> mappings{
         RegisteredMapping{Pose{},{},std::nullopt},
@@ -376,6 +377,52 @@ void Rebake(const char* label,const LoadedFixedCompositeConditionV2& v2,MountOri
     CHECK(!RebakePreviewB(PlanFixedPreviewV2(v2,orientation,640,427),wanted).ok);
     FixedPreviewPlan refused;refused.skip=FixedCompositeSkip::size_differs;
     CHECK(!RebakePreviewB(refused,wanted).ok);
+}
+
+// T5' for the registered C: S per camera (synthetic, different for A and B). At pose 0 the tables of A and B are LiveViewOutputToCamera with
+// S of A and S of B, bit for bit; after a rebake B's table is the document homography, the lens and then LiveViewOfRaw with S of B (worked
+// out here from the pieces), A's table is untouched, and the plan keeps both S.
+void SPerCamera(const char* label,const LoadedFixedCompositeConditionV2& v2,MountOrientation orientation){
+    namespace sm=synthetic_live_view_maps;
+    const auto v3=MakeV3(v2,Pose{},true);
+    const auto& profile=v3.profile.parameters;
+    const unsigned w=640,h=427;
+    const bool turned=orientation==MountOrientation::rotated_180;
+    const auto maps=sm::SyntheticD810Maps(w,h);
+    const auto plan=PlanFixedPreviewV3(v3,orientation,w,h,&maps);
+    Check(!plan.skip && plan.live && plan.mapped,label);
+    if(plan.skip || !plan.live || !plan.mapped)return;
+    CHECK(sm::SameMap(plan.view_maps.camera_a,maps.camera_a) && sm::SameMap(plan.view_maps.camera_b,maps.camera_b) && sm::SameMap(plan.live->view_map,maps.camera_b));
+    const auto direct_a=LiveViewOutputToCamera(profile.camera_a,plan.grid,maps.camera_a,w,h,turned);
+    const auto direct_b=LiveViewOutputToCamera(profile.camera_b,plan.grid,maps.camera_b,w,h,turned);
+    bool a_same=true,b_same=true;
+    for(std::uint32_t y=0;y<plan.output_height;++y)for(std::uint32_t x=0;x<plan.output_width;++x){
+        const render::Point at{double(x),double(y)};
+        render::Point want_a{},want_b{},got_a{},got_b{};
+        a_same=a_same && direct_a(at,want_a) && plan.mapped->camera_a(at,got_a) && SamePoint(want_a,got_a);
+        b_same=b_same && direct_b(at,want_b) && plan.mapped->camera_b(at,got_b) && SamePoint(want_b,got_b);
+    }
+    CHECK(a_same);CHECK(b_same);
+    const RegisteredMapping wanted{Pose{0.2,-0.1,0.4,2.5,-1.0,0.3},SurfacePlane{3.0,0.004,-0.002},std::nullopt};
+    const auto r=RebakePreviewB(plan,wanted);
+    Check(r.ok,label);
+    if(!r.ok)return;
+    CHECK(sm::SameMap(r.plan.view_maps.camera_a,maps.camera_a) && sm::SameMap(r.plan.view_maps.camera_b,maps.camera_b) && sm::SameMap(r.plan.live->view_map,maps.camera_b));
+    const auto homography=*LiveDocumentHomography(*r.plan.live,wanted);
+    const double right=w-1.0,bottom=h-1.0;
+    bool moved_b=true,kept_a=true;
+    std::uint64_t compared=0;
+    for(std::uint32_t y=0;y<plan.output_height;++y)for(std::uint32_t x=0;x<plan.output_width;++x){
+        const render::Point at{double(x),double(y)};
+        const render::Point document{plan.grid.left_mm+(x+.5)*plan.grid.pitch_mm,plan.grid.top_mm+(y+.5)*plan.grid.pitch_mm};
+        render::Point moved{},raw{},got{},before_a{},after_a{};
+        const bool placed=render::TryTransform(homography,document,moved) && render::TryProjectDocument(profile.camera_b,moved,raw);
+        const bool shown=r.plan.mapped->camera_b(at,got);
+        moved_b=moved_b && placed==shown && (!placed || SamePoint(LiveViewOfRaw(maps.camera_b,raw,right,bottom,turned),got));
+        kept_a=kept_a && plan.mapped->camera_a(at,before_a) && r.plan.mapped->camera_a(at,after_a) && SamePoint(before_a,after_a);
+        if(placed)++compared;
+    }
+    CHECK(moved_b);CHECK(kept_a);CHECK(compared>1000);
 }
 
 // The difference of two mappings that decides a new bake.
@@ -730,6 +777,8 @@ int main(int argc,char* argv[]){
                 SameConventionAsTheJpeg("SameConventionAsTheJpeg part-row rotated-180",t,MountOrientation::rotated_180,Shortened::part_row);
                 Rebake("Rebake normal",n,MountOrientation::normal);
                 Rebake("Rebake rotated-180",t,MountOrientation::rotated_180);
+                SPerCamera("SPerCamera normal",n,MountOrientation::normal);
+                SPerCamera("SPerCamera rotated-180",t,MountOrientation::rotated_180);
                 Difference(n);
                 Disabled(n);
                 Choosing(n,t);

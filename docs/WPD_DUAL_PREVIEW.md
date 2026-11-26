@@ -396,3 +396,25 @@ CAM-Aの露出の5項目（露出モード・ISO感度自動制御・ISO・シ�
 **使い方の決まり**: 保存したコマは測るためだけに使う。原画像ではなく、合成・推定・確定した位置・profile の入力にならず、アプリのどこでも読み戻さない。書き出さず、公開のリポにも入れない。測りは、2 枚と同じ撮影の原画像（JSON の SHA-256 で対応を確かめる）を製品の画素の約束で縮めて、区画ごとに比べ、カメラごとに横と縦の倍率とずれの 4 つの数（`StillToLiveMapping` と同じ意味）を当てる。その道具はリポの外に置く。押してから原画像の保存までに時間がかかる（`pressToOriginalsMs` に残る）ので、場面が静止している時にだけ使える。
 
 **試験**: `live_frame_record_contracts`（書いた PNG の読み戻しがビット一致・JSON の欄・パスを含まない・2 回目は上書きしない・置き場が無い時は投げずに札を返す・ログ行。カメラ無し）、`preview_live_frame_record_source_contracts`（OFF の build に入口が無い事を source で確かめる）。ON の build の `preview_pair_v3_ui_contracts` は、本物の `SavePairReview` を通して記録が書かれる事と、コマが渡されない時の `no_frame` の行も確かめる。
+
+### #309 段 2 ライブの枠と撮影画像の対応 S を、raw からライブの画素への 1 段に入れる（`A0_WPD_LIVE_VIEW_MAP_A`・`A0_WPD_LIVE_VIEW_MAP_B`、既定は空）
+
+ライブの枠の画素と撮影画像の画素の対応 S（ADR-0036 決定1の2）を、カメラごと（CAM-A・CAM-B）の値として C の計算に入れる口。S は `live = scale * raw + offset`（x と y それぞれ）。raw は撮影画像の保存の向きの画素の番号、live はライブの枠の保存の向きの画素の番号で、暗黙の半画素のずれは無い（型は `StillToLiveMapping`）。向きを変える（取り付けが 180 度回転の時）のは S を当てた後。
+
+**1 か所**: raw からライブの画素への 1 段は `LiveViewOfRaw`（`fixed_composite_preview.hpp`）だけ。A の表、B の表、推定器が使う登録済みの B の写像、B の表の焼き直し（`RebakePreviewB`）は全部これを通る。以前は同じ式が 2 か所にあった。
+
+**値の出どころ**: `LiveViewMapsFor(view_width, view_height)`（`live_view_frame_map.hpp`）だけ。ライブの枠が 640x424 で、値の入った build の時だけ、その値（`measured`）。値の無い build と 640x424 以外の枠は、名目の S（倍率 = 枠の大きさ / 7360 と 4912、ずれ 0。測る前の仮定そのもの、`nominal`）。計画（`FixedPreviewPlan::view_maps`）が、表を作った S と出どころを持つ。
+
+**値の入れ方**: 開発用プレビューの build の CMake の cache 値 2 つ。それぞれ `scale_x,scale_y,offset_x,offset_y`（カンマ区切り、空白なし）。2 つとも空（既定）か、2 つとも入っているか。
+- 数の形（符号・整数部・小数部・指数）は configure が確かめ、違えば止まる。止まる時も値は表示しない。
+- 値が入っている時だけ、`A0CameraStitcher.WpdDualPreview` に compile definition として渡る（数 8 つと、2 つの文字列の SHA-256 の頭 8 桁）。試験の binary にも、ファイルにも渡さない。`build/reference` では止まる。
+- configure の出力は「値あり（値は出さない）」と 8 桁の札だけ。
+- 値はこのリポジトリに書かない（コード・試験・文書・commit・Issue のどこにも）。操作 PC で configure する時のコマンドラインの値としてだけ持つ。試験は合成の値だけを使う。
+- 入れた値の形の検査（有限、倍率が名目の ±1 %、ずれが ±3 ライブ画素）は compile の時に行い、外れると build が止まる。黙って名目に戻さない。
+- 本体を替えたら測り直す。
+
+**ログ**: 描き方の決定の行（`C composite mode=fixed-composite ...`）の終わりに、`live_view_map=measured live_view_map_id=<8 桁>` か `live_view_map=nominal` を足す（v2・v3 の C のみ）。値そのものは出さない。
+
+**変えない物**: C の格子の刻み・継ぎ目の列・混ぜ幅は名目の倍率のまま（紙面をどれだけ細かく標本にするかで、位置の正しさには効かない）。JPEG の経路は S を使わない。推定器・範囲・`applyBeyondEnvelope`・止める線・画面の文（「未確認」の表示）は変えない。ライブの推定が S の誤りを h0 などで埋めていた分は、S を入れると写真の推定に寄る見込み（※実機での確かめは別）。
+
+**試験**: `preview_fixed_composite_v2_contracts`（A と B で違う S の計画の表が、全出力画素で `LiveViewOfRaw` とビット一致・両方の取り付けの向き・値の無い build は名目で出どころが `nominal`）、`preview_fixed_composite_v3_contracts`（登録済みの B の表と焼き直しも同じ）、`preview_live_view_frame_map_contracts`（値のある build の出どころ。合成の値を自分で持つ小さな試験）、`m2_live_capture_agreement_contracts`（製品の写像を通らない縮め方で、S のある枠を作り、S のある計画では写真の推定と線の内で合い、名目の計画では合わない）。
