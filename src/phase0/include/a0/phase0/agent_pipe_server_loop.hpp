@@ -41,6 +41,10 @@
 // dispatcher types are unrelated (no shared base class) and are connected only
 // structurally, via the template's use of dispatcher.Handle(),
 // dispatcher.OnIdle(), and dispatcher.ShouldStop().
+// min and max must not be macros here. When the including unit did not define NOMINMAX, Windows.h defines max as a macro and the
+// expression below does not compile.
+static_assert(std::numeric_limits<unsigned>::max() > 0U, "define NOMINMAX before including this header");
+
 namespace a0::phase0::agent_pipe_server {
 
 inline constexpr std::uint32_t kMaximumPipeFrameBytes = 1024U * 1024U;

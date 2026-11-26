@@ -12,7 +12,8 @@
 //   4. COM         multithreaded apartment
 //   5. lease       the camera-control lease (production name, no waiting)
 //   6. serve       the pipe, until the parent ends (see wpd_camera_agent_dispatcher.hpp).
-//                  The session is stopped and closed before the lease is released.
+//                  The session is stopped and closed before the lease is released. When it cannot be
+//                  confirmed closed, the process ends at once with the lease still held (exit code 7 or 10).
 //
 // This file is compiled with /utf-8 (the Live worker's sentences are Japanese).
 //
@@ -23,6 +24,7 @@
 #include "a0/phase0/experimental/d810_live_frame.hpp"
 #include "a0/phase0/experimental/preview_lifecycle.hpp"
 #include "a0/phase0/experimental/preview_shutdown.hpp"
+#include "a0/phase0/experimental/wpd_agent_log_line.hpp"
 #include "a0/phase0/experimental/wpd_agent_paths.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_dispatcher.hpp"
 #include "a0/phase0/experimental/wpd_live_pair.hpp"
@@ -45,6 +47,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <limits>
 #include <memory>
@@ -82,13 +85,15 @@ constexpr std::wstring_view kParentImageName = L"A0CameraStitcher.M3.OperatorShe
 constexpr std::array<const wchar_t*, 4> kSdkModuleFileNames{
     L"Type0014.md3", L"NkdPTP.dll", L"NkRoyalmile.dll", L"dnssd.dll"};
 
-// One fixed line per event on standard error. The lines carry no path, no
-// argument value and no exception text.
+// One line per event on standard error; the application that starts the Agent reads this stream and keeps it. The Agent's own lines
+// are fixed words and numbers. Lines that come from the Live worker, the session and the dispatcher pass through AgentLogLine first:
+// the text of an exception is never written (it is replaced by a failure code, or by the step and result of a failed call), and a
+// line that holds a non-ASCII character, a backslash or a slash is replaced by one fixed line. The Agent writes no log file itself.
 void Log(std::string_view line) {
     // One write per line: the tick thread and the pipe thread both log.
     static std::mutex log_mutex;
     std::string text = "wpd_camera_agent ";
-    text.append(line);
+    text.append(a0::phase0::experimental::AgentLogLine(line));
     text.push_back('\n');
     const std::lock_guard<std::mutex> lock(log_mutex);
     std::fwrite(text.data(), 1, text.size(), stderr);
@@ -268,8 +273,21 @@ using Microsoft::WRL::ComPtr;
 
 using ProductSession = WpdCameraAgentSession<ProductLiveCamera, ProductAgentBackend>;
 
+// The session could not be confirmed closed: a starter or a Live worker that was given up on may still hold a body. The lease is
+// not released before the process ends, so the process ends here with its exit code and no destructor runs. The operating system
+// ends every thread first and then marks the lease mutex as abandoned, and the next owner of the lease sees that.
+[[noreturn]] void EndWithoutReleasingLease(int exit_code) noexcept {
+    try {
+        Log("lease=kept_until_exit");
+    } catch (...) {
+    }
+    TerminateProcess(GetCurrentProcess(), static_cast<UINT>(exit_code));
+    std::abort();
+}
+
 // Serves the pipe with the lease held. The session is stopped and closed before this
-// returns, so the caller releases the lease only after that.
+// returns, so the caller releases the lease only after that. When it was not confirmed
+// closed, this function does not return: the process ends with the lease still held.
 int Serve(const AgentArguments& arguments, HANDLE parent) {
     ProductSession session;
     WpdCameraAgentDispatcher<ProductSession> dispatcher(
@@ -281,6 +299,7 @@ int Serve(const AgentArguments& arguments, HANDLE parent) {
         result = RunWpdCameraAgentNamedPipeServer(arguments.pipe_name, dispatcher);
     } catch (...) {
         Log("failed=serve");
+        if (!dispatcher.Shutdown()) EndWithoutReleasingLease(kExitServeFailed);
         return kExitServeFailed;
     }
     switch (result.end) {
@@ -289,7 +308,7 @@ int Serve(const AgentArguments& arguments, HANDLE parent) {
     case WpdAgentServeEnd::PipeCut: Log("serve_end=pipe_cut"); break;
     case WpdAgentServeEnd::SessionFaulted: Log("serve_end=session_fault"); break;
     }
-    if (!result.session_closed) return kExitSessionNotClosed;
+    if (!result.session_closed) EndWithoutReleasingLease(kExitSessionNotClosed);
     switch (result.end) {
     case WpdAgentServeEnd::PipeCut: return kExitPipeCut;
     case WpdAgentServeEnd::SessionFaulted: return kExitSessionFault;

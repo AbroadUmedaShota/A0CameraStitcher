@@ -1,3 +1,4 @@
+#pragma once
 // The common core of the Live worker of one camera body, shared by the camera of the development preview and by the camera of the product
 // camera agent. It opens the body, checks the registered identity, reads the three preparation properties, waits for every body of the
 // pair, starts the Live View, reads and decodes the frames, stops it once, closes the body and cancels a call that stalls.
@@ -8,7 +9,8 @@
 // the derived type, so a camera that does not write one of them does not compile. The core names no environment variable and no
 // identity map location: the camera gives it through IdentityMapPath, and DiscoverRegistered takes it as an argument.
 //
-// Included inside the anonymous namespace of the host's main file, after the host defined Log(const std::string&) (a host that does not
+// Read once per translation unit, inside the anonymous namespace of the host's main file (the header holds functions and types with
+// internal linkage, so reading it again in the same unit would define them twice). It is included after the host defined Log(const std::string&) (a host that does not
 // define it does not link), and after the host wrote `using Microsoft::WRL::ComPtr;` and included, at file scope: <wincodec.h>, <atomic>, <chrono>, <mutex>, <optional>,
 // <span>, <sstream>, <thread>, <filesystem>, <string>, <utility>, <vector>, the WPD headers, and these project headers: d810_level_average.hpp, d810_live_frame.hpp,
 // wpd_live_view_transfer.hpp, preview_shutdown.hpp, preview_lifecycle.hpp, hardware_process_lease.hpp and wpd_identity.hpp. The core uses only IdentityMap and DeriveWpdStableIdentity from the identity header: the
