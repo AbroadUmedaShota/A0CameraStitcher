@@ -207,6 +207,8 @@ public sealed class WpdCameraAgentLifecycle : IWpdAgentHost, IAsyncDisposable
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly object _sync = new();
 
+    private WpdAgentDiagnosticLog? _diagnostics;
+
     private AgentRun? _run;
     private WpdAgentLifecyclePhase _phase = WpdAgentLifecyclePhase.NotStarted;
     private string _message = string.Empty;
@@ -215,10 +217,15 @@ public sealed class WpdCameraAgentLifecycle : IWpdAgentHost, IAsyncDisposable
     /// <param name="baseDirectory">The folder the app runs from. The Agent must sit directly in it.</param>
     /// <param name="agentExecutablePath">The Agent's path; checked by <see cref="CameraAgentExecutablePolicy.Resolve"/>.</param>
     public WpdCameraAgentLifecycle(string baseDirectory, string agentExecutablePath)
+        : this(baseDirectory, agentExecutablePath, new WpdAgentDiagnosticLog())
+    {
+    }
+
+    private WpdCameraAgentLifecycle(string baseDirectory, string agentExecutablePath, WpdAgentDiagnosticLog diagnostics)
         : this(
             baseDirectory,
             agentExecutablePath,
-            new SystemWpdAgentProcessLauncher(),
+            new SystemWpdAgentProcessLauncher(diagnostics),
             SystemWpdAgentProcessLauncher.CurrentProcessIdentity,
             WpdCameraAgentLaunch.NewPipeName,
             static (pipeName, agentProcessId) => new NamedPipeHardwareCameraAgentTransport(
@@ -227,6 +234,7 @@ public sealed class WpdCameraAgentLifecycle : IWpdAgentHost, IAsyncDisposable
             static (delay, cancellationToken) => Task.Delay(delay, cancellationToken),
             new WpdAgentLifecycleOptions())
     {
+        _diagnostics = diagnostics;
     }
 
     internal WpdCameraAgentLifecycle(
@@ -254,6 +262,9 @@ public sealed class WpdCameraAgentLifecycle : IWpdAgentHost, IAsyncDisposable
             throw new ArgumentOutOfRangeException(nameof(options), "The attempt counts must be at least 1.");
         }
     }
+
+    /// <summary>The Agent's standard error lines, sanitized and bounded, for the technical information dialog.</summary>
+    public string DiagnosticText => _diagnostics?.Format() ?? string.Empty;
 
     /// <summary>The current state. Reads the child's process state each time, so an exit shows without any event.</summary>
     public WpdAgentLifecycleSnapshot Snapshot

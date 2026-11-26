@@ -547,8 +547,17 @@ public partial class MainWindow : Window
         }
     }
 
-    private void ShowTechnicalDetail_Click(object sender, RoutedEventArgs eventArgs) =>
-        MessageBox.Show(this, _viewModel.TechnicalDetail, "技術情報（error code・ログ位置）", MessageBoxButton.OK, MessageBoxImage.Information);
+    private void ShowTechnicalDetail_Click(object sender, RoutedEventArgs eventArgs)
+    {
+        var detail = _viewModel.TechnicalDetail;
+        var agentDiagnostics = _wpdAgentHost?.DiagnosticText ?? string.Empty;
+        if (agentDiagnostics.Length > 0)
+        {
+            detail = $"{detail}\n\n{agentDiagnostics}";
+        }
+
+        MessageBox.Show(this, detail, "技術情報（error code・ログ位置）", MessageBoxButton.OK, MessageBoxImage.Information);
+    }
 
     private void ShowVersion_Click(object sender, RoutedEventArgs eventArgs) =>
         MessageBox.Show(this, OperatorShellViewModel.AppVersionText + "\nGUI instance（状態照会・保存結果の照会表示）: " +

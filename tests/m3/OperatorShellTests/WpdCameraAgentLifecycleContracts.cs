@@ -32,6 +32,7 @@ internal static class WpdCameraAgentLifecycleContracts
         await ADistrustedAgentGetsNothingButAStopAsync();
         await TheProductionConstructorStartsNothingAsync();
         await EachAgentExitCodeHasItsOwnFixedSentenceAndNothingStartsAgainAsync();
+        await TheAgentsStandardErrorIsKeptSanitizedAndBoundedAsync();
         ArgumentsAndParentIdentityAreChecked();
         SourcesStartNoLiveViewAndKillOnlyThroughOneGate();
     }
@@ -526,6 +527,96 @@ internal static class WpdCameraAgentLifecycleContracts
         Check.True(
             sentences.Values.All(sentence => sentence.IndexOfAny(['\\', '/']) < 0 && !sentence.Contains("自動で", StringComparison.Ordinal)),
             "no sentence has a path or promises a restart");
+    }
+
+    private static async Task TheAgentsStandardErrorIsKeptSanitizedAndBoundedAsync()
+    {
+        // Fake values only: a user-profile path, a user name inside a path, a 32-digit identifier and a labelled value.
+        const string fakePath = "C:\\Users\\fixture-user\\AppData\\Local\\Fixture\\map.json";
+        const string fakeIdentifier = "0123456789abcdef0123456789abcdef";
+        var log = new WpdAgentDiagnosticLog();
+        var text = string.Join(
+            "\n",
+            $"camera failure: cannot read {fakePath}",
+            $"alias CAM-A opened id {fakeIdentifier}",
+            "serial=FIXTURE-SERIAL-0001 ready",
+            "plain line without anything private");
+        await log.CaptureAsync(new StringReader(text));
+
+        var kept = log.Lines;
+        Check.Equal(4, kept.Count);
+        var formatted = log.Format();
+        foreach (var secret in new[] { "fixture-user", "AppData", fakeIdentifier, "FIXTURE-SERIAL-0001", "C:\\" })
+        {
+            Check.False(formatted.Contains(secret, StringComparison.Ordinal), $"the kept log carries no '{secret}'");
+        }
+
+        Check.True(formatted.Contains("plain line without anything private", StringComparison.Ordinal), "an ordinary line is kept");
+        Check.Equal(0L, log.DroppedLineCount);
+
+        // A carriage return ends a line as well, and empty lines are not kept.
+        var crlf = new WpdAgentDiagnosticLog();
+        await crlf.CaptureAsync(new StringReader("one\r\n\r\ntwo\rthree"));
+        Check.True(crlf.Lines.SequenceEqual(["one", "two", "three"]), "lines are split on any line break");
+
+        // The number of lines is bounded. Lines past the bound are counted, and the count is one line of the text.
+        var many = new WpdAgentDiagnosticLog();
+        await many.CaptureAsync(new StringReader(string.Join("\n", Enumerable.Range(0, WpdAgentDiagnosticLog.MaximumLines + 25).Select(index => $"line {index}"))));
+        Check.Equal(WpdAgentDiagnosticLog.MaximumLines, many.Lines.Count);
+        Check.Equal(25L, many.DroppedLineCount);
+        Check.Equal(WpdAgentDiagnosticLog.MaximumLines + 2, many.Format().Split('\n').Length);
+        Check.True(many.Format().Contains("25", StringComparison.Ordinal), "the dropped count is in the text");
+
+        // The total size is bounded.
+        var wide = new WpdAgentDiagnosticLog();
+        var longLine = new string('x', 400) + " end";
+        await wide.CaptureAsync(new StringReader(string.Join("\n", Enumerable.Repeat(longLine, 150))));
+        Check.True(wide.Lines.Sum(line => line.Length) <= WpdAgentDiagnosticLog.MaximumTotalCharacters, "the total size is bounded");
+        Check.True(wide.Lines.Count < 150 && wide.DroppedLineCount == 150 - wide.Lines.Count, "what does not fit is counted");
+
+        // One very long line is cut, not kept whole, and is counted. Reading goes on to the end after it.
+        var huge = new WpdAgentDiagnosticLog();
+        var hugeText = new string('a', 3 * WpdAgentDiagnosticLog.MaximumLineInputCharacters) + "\nlast line";
+        await huge.CaptureAsync(new StringReader(hugeText));
+        Check.True(huge.Lines.All(line => line.Length <= 512), "a kept line is at most the sanitizer's output bound");
+        Check.True(huge.Lines.Contains("last line"), "reading went on to the end after a long line");
+        Check.Equal(1L, huge.DroppedLineCount);
+
+        // A reader that fails mid-way ends the capture without throwing.
+        var failing = new WpdAgentDiagnosticLog();
+        await failing.CaptureAsync(new FailingReader("before the failure\n"));
+        Check.True(failing.Lines.Contains("before the failure"), "lines read before the failure are kept");
+
+        // The stage never carries this text: its sources do not touch the log, and the host only exposes it as its own text.
+        foreach (var name in new[] { "WpdLiveStageViewModel.cs", "WpdLivePaneViewModel.cs" })
+        {
+            var source = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "sources", name));
+            Check.False(
+                source.Contains("DiagnosticText", StringComparison.Ordinal) || source.Contains("WpdAgentDiagnosticLog", StringComparison.Ordinal),
+                $"{name} does not read the Agent's diagnostic log");
+        }
+
+        // The production lifecycle starts with an empty log.
+        using var rig = new Rig();
+        await using var lifecycle = new WpdCameraAgentLifecycle(rig.BaseDirectory, rig.AgentPath);
+        Check.Equal(string.Empty, lifecycle.DiagnosticText);
+    }
+
+    private sealed class FailingReader(string first) : TextReader
+    {
+        private bool _gaveFirst;
+
+        public override ValueTask<int> ReadAsync(Memory<char> buffer, CancellationToken cancellationToken = default)
+        {
+            if (_gaveFirst)
+            {
+                throw new IOException("The handle was released.");
+            }
+
+            _gaveFirst = true;
+            first.AsSpan().CopyTo(buffer.Span);
+            return ValueTask.FromResult(first.Length);
+        }
     }
 
     private static class NativeProcessTimes

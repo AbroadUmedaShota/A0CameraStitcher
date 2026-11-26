@@ -8,6 +8,12 @@ public interface IWpdAgentHost
 {
     WpdAgentLifecycleSnapshot Snapshot { get; }
 
+    /// <summary>
+    /// What the Agent wrote to its standard error, sanitized and bounded. For the technical information dialog
+    /// only: it is never part of a sentence the live stage shows.
+    /// </summary>
+    string DiagnosticText => string.Empty;
+
     Task<WpdAgentStartResult> EnsureStartedAsync(CancellationToken cancellationToken = default);
 
     Task<WpdAgentShutdownResult> ShutdownAsync(CancellationToken cancellationToken = default);

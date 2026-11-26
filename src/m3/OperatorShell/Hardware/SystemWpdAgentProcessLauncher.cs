@@ -9,10 +9,19 @@ namespace A0CameraStitcher.M3.OperatorShell.Hardware;
 /// </summary>
 /// <remarks>
 /// The arguments are exactly the list given. The environment is inherited as it is and nothing is added to it.
-/// Standard output and error are read and dropped so that a full pipe can never stop the Agent; they are not shown.
+/// Standard output is read and dropped so that a full pipe can never stop the Agent. Standard error is read to the
+/// end as well; its lines go, sanitized and bounded, to the diagnostic log when there is one, and are dropped
+/// otherwise. Neither is shown on the live stage.
 /// </remarks>
 internal sealed class SystemWpdAgentProcessLauncher : IWpdAgentProcessLauncher
 {
+    private readonly WpdAgentDiagnosticLog? _diagnostics;
+
+    public SystemWpdAgentProcessLauncher(WpdAgentDiagnosticLog? diagnostics = null)
+    {
+        _diagnostics = diagnostics;
+    }
+
     /// <summary>
     /// This process's ID and creation time as a UTC FILETIME, the value <c>GetProcessTimes</c> reports and the
     /// Agent compares (in decimal).
@@ -57,7 +66,9 @@ internal sealed class SystemWpdAgentProcessLauncher : IWpdAgentProcessLauncher
         }
 
         _ = DrainAsync(process.StandardOutput);
-        _ = DrainAsync(process.StandardError);
+        _ = _diagnostics is { } diagnostics
+            ? diagnostics.CaptureAsync(process.StandardError)
+            : DrainAsync(process.StandardError);
         return new SystemWpdAgentProcess(process);
     }
 
