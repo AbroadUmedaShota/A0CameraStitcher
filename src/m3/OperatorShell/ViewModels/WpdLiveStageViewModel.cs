@@ -143,7 +143,7 @@ public sealed record WpdLiveStageOptions
     /// <summary>Turns frame bytes into an image, or null when they are not an image. Default: WPF imaging.</summary>
     public Func<byte[], ImageSource?>? FrameDecoder { get; init; }
 
-    /// <summary>How many answers in a row may fail before the display is closed. ※仮</summary>
+    /// <summary>How many answers in a row may fail before the display is closed. A provisional value, to be measured on real hardware.</summary>
     public int MaxConsecutiveFailures { get; init; } = 5;
 
     public TimeSpan ActivePollInterval { get; init; } = TimeSpan.FromMilliseconds(100);

@@ -87,12 +87,12 @@ public sealed record WpdAgentLifecycleSnapshot(
 
 public sealed record WpdAgentLifecycleOptions
 {
-    /// <summary>How many times the first <c>hello</c> is tried while the Agent builds its pipe. ※仮</summary>
+    /// <summary>How many times the first <c>hello</c> is tried while the Agent builds its pipe. A provisional value, to be measured on real hardware.</summary>
     public int StartupAttempts { get; init; } = 12;
 
     public TimeSpan StartupRetryDelay { get; init; } = TimeSpan.FromMilliseconds(250);
 
-    /// <summary>How many times <c>state</c> is read while waiting for the live view to stop. ※仮</summary>
+    /// <summary>How many times <c>state</c> is read while waiting for the live view to stop. A provisional value, to be measured on real hardware.</summary>
     public int StopPollAttempts { get; init; } = 60;
 
     public TimeSpan StopPollDelay { get; init; } = TimeSpan.FromMilliseconds(500);
@@ -207,7 +207,7 @@ public sealed class WpdCameraAgentLifecycle : IWpdAgentHost, IAsyncDisposable
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly object _sync = new();
 
-    private WpdAgentDiagnosticLog? _diagnostics;
+    private readonly WpdAgentDiagnosticLog? _diagnostics;
 
     private AgentRun? _run;
     private WpdAgentLifecyclePhase _phase = WpdAgentLifecyclePhase.NotStarted;
