@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
@@ -16,9 +17,12 @@
 #include <iostream>
 #include <mutex>
 #include <optional>
+#include <set>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -46,8 +50,20 @@ public:
     std::atomic<bool> throw_in_tick{false};
     bool throw_in_press{false};
     std::atomic<bool> throw_in_stop_and_close{false};
+    std::atomic<bool> throw_in_request_stop{false};
     std::atomic<bool> block_stop_and_close{false};
     std::size_t frame_bytes{6};
+    // Text the session hands to the dispatcher. The tests that use these call the
+    // dispatcher directly, from one thread.
+    std::string throw_message{"boom"};
+    std::string failure_text;  // not empty: the first camera says failed with this text
+    std::string press_reason;  // not empty: StartLive is not allowed, with this reason
+    // A start that goes on after the press has returned (as the real session does it):
+    // the press is accepted, a starter thread waits for release_start, and then
+    // opens the camera unless the ending began meanwhile.
+    std::atomic<bool> async_start{false};
+    std::atomic<bool> release_start{false};
+    std::atomic<int> start_cancelled{0};
 
     // observation
     std::atomic<int> active{0};
@@ -70,6 +86,12 @@ public:
         return found == calls.end() ? -1 : static_cast<int>(found - calls.begin());
     }
     int OpenedCount() const { return opened_.load(); }
+    // How many times the Stop of a running Live was sent (only the ending sends it).
+    int StopsSent() const { return stops_sent_.load(); }
+    ~FakeSession() {
+        release_start = true;
+        if (starter_.joinable()) starter_.join();
+    }
 
     // ---- the session interface ----
     std::vector<std::string> RegisteredAliases() {
@@ -83,20 +105,41 @@ public:
             WpdAgentCameraStatus camera;
             camera.alias = alias;
             camera.state = live_ ? WpdAgentCameraState::Live : WpdAgentCameraState::Stopped;
+            if (starting_) camera.state = WpdAgentCameraState::Starting;
             camera.frame_count = live_ ? 3U : 0U;
             if (live_) camera.frame_age_ms = 20U;
+            if (!failure_text.empty() && state.cameras.empty()) {
+                camera.state = WpdAgentCameraState::Failed;
+                camera.failure_text = failure_text;
+            }
             state.cameras.push_back(camera);
         }
-        WpdAgentPressStatus start{WpdAgentPress::StartLive, !live_, live_ ? "live is running" : ""};
+        WpdAgentPressStatus start{
+            WpdAgentPress::StartLive, !live_ && !starting_, live_ ? "live is running" : (starting_ ? "live is starting" : "")};
+        if (!press_reason.empty()) start = {WpdAgentPress::StartLive, false, press_reason};
         WpdAgentPressStatus stop{WpdAgentPress::StopLive, live_, live_ ? "" : "live is not running"};
         state.presses = {start, stop};
         return state;
     }
     std::optional<WpdAgentRejection> Press(WpdAgentPress press) {
         Scope scope(*this, press == WpdAgentPress::StartLive ? "PressStart" : "PressStop");
-        if (throw_in_press) throw std::runtime_error("boom");
+        if (throw_in_press) throw std::runtime_error(throw_message);
         if (press == WpdAgentPress::StartLive) {
-            if (live_) return WpdAgentRejection::PressNotAllowed;
+            if (live_ || starting_) return WpdAgentRejection::PressNotAllowed;
+            if (async_start) {
+                starting_ = true;
+                starter_ = std::thread([this] {
+                    while (!release_start) std::this_thread::sleep_for(2ms);
+                    if (closing_) {
+                        ++start_cancelled;
+                    } else {
+                        live_ = true;
+                        ++opened_;
+                    }
+                    starting_ = false;
+                });
+                return std::nullopt;
+            }
             live_ = true;
             ++opened_;  // the only place where a camera would be opened
             return std::nullopt;
@@ -126,12 +169,21 @@ public:
         Scope scope(*this, "Tick");
         if (throw_in_tick) throw std::runtime_error("boom");
     }
-    void RequestStop() { Scope scope(*this, "RequestStop"); }
+    void RequestStop() {
+        Scope scope(*this, "RequestStop");
+        closing_ = true;
+        if (throw_in_request_stop) throw std::runtime_error("boom");
+    }
     void StopAndClose() {
         Scope scope(*this, "StopAndClose");
         in_stop_and_close = true;
+        if (starter_.joinable()) starter_.join();  // waits for a start that is under way
         if (block_stop_and_close) {
             while (!release_stop_and_close) std::this_thread::sleep_for(5ms);
+        }
+        if (live_) {
+            ++stops_sent_;
+            live_ = false;
         }
         if (throw_in_stop_and_close) throw std::runtime_error("boom");
     }
@@ -154,8 +206,12 @@ private:
 
     mutable std::mutex mutex_;
     std::vector<std::string> calls_;
-    bool live_{false};
+    std::atomic<bool> live_{false};
+    std::atomic<bool> starting_{false};
+    std::atomic<bool> closing_{false};
     std::atomic<int> opened_{0};
+    std::atomic<int> stops_sent_{0};
+    std::thread starter_;
 };
 
 static_assert(WpdAgentSessionType<FakeSession>);
@@ -324,6 +380,7 @@ struct Server {
     ~Server() {
         parent_alive = false;
         session.release_stop_and_close = true;
+        session.release_start = true;
         if (thread.joinable()) thread.join();
     }
     bool WaitFinished(std::chrono::milliseconds timeout) {
@@ -699,9 +756,584 @@ void TestLoopFailureStillCloses() {
     Check(session.OpenedCount() == 0, "nothing opened");
 }
 
+// ---------------------------------------------------------------------------
+// Behaviour contracts: nothing starts by itself, presses, needles, unknown
+// peers, the end of the parent
+// ---------------------------------------------------------------------------
+
+// A dispatcher over a fake session, called from this thread only (no pipe, no tick).
+struct Direct {
+    Direct()
+        : dispatcher(
+              session, GetCurrentProcessId(), [this] { return alive.load(); },
+              [this](std::string_view line) {
+                  std::lock_guard<std::mutex> lock(log_mutex);
+                  logs.emplace_back(line);
+              }) {}
+    std::string Ask(const std::string& request) { return dispatcher.Handle(request); }
+    std::string Code(const std::string& request) { return ResultCodeOf(Ask(request)); }
+    std::vector<std::string> Logs() {
+        std::lock_guard<std::mutex> lock(log_mutex);
+        return logs;
+    }
+
+    FakeSession session;
+    std::atomic<bool> alive{true};
+    std::mutex log_mutex;
+    std::vector<std::string> logs;
+    Dispatcher dispatcher;
+};
+
+// 32 lower case hex characters, never all zero, one per number.
+std::string HexId(unsigned number) {
+    static const char digits[] = "0123456789abcdef";
+    std::string id(32, '0');
+    unsigned value = number + 1U;
+    for (int position = 31; position >= 24 && value != 0; --position) {
+        id[static_cast<std::size_t>(position)] = digits[value & 0xFU];
+        value >>= 4U;
+    }
+    return id;
+}
+
+std::string Envelope(std::string_view request_id, std::string_view operation, std::string_view payload) {
+    return std::string(R"({"schemaVersion":"a0.camera-agent.wpd-dual.v1","simulation":false,"marker":"WpdDual",)") +
+           R"("requestId":")" + std::string(request_id) + R"(","operation":")" + std::string(operation) +
+           R"(","payload":)" + std::string(payload) + "}";
+}
+std::string PressEnvelope(std::string_view payload) { return Envelope("p-1", "press", payload); }
+std::string StartRequest(unsigned id_number) { return PressRequest(1, WpdAgentPress::StartLive, HexId(id_number)); }
+std::string StopRequest(unsigned id_number) { return PressRequest(2, WpdAgentPress::StopLive, HexId(id_number)); }
+
+bool IsKnownLogLine(const std::string& line) {
+    static const std::set<std::string> fixed{
+        "agent_shutdown=begin", "agent_shutdown=closed", "agent_shutdown=failed", "agent_session_fault=tick"};
+    if (fixed.count(line) != 0) return true;
+    const std::string prefix = "agent_peer_refused=";
+    if (line.rfind(prefix, 0) != 0 || line.size() == prefix.size()) return false;
+    return std::all_of(line.begin() + static_cast<std::ptrdiff_t>(prefix.size()), line.end(),
+                       [](char c) { return c >= '0' && c <= '9'; });
+}
+
+void CheckLogLinesAreFixed(const std::vector<std::string>& logs, const std::string& what) {
+    for (const auto& line : logs) {
+        Check(IsKnownLogLine(line), what + ": a log line is one of the fixed lines");
+        CheckNoPathOrIdentifier(line, what + " log line");
+    }
+}
+
+// Fake values that look like what must not leave. They are made at run time from
+// pieces; "needle" is the marker that no answer may contain.
+void CheckNoNeedle(const std::string& answer, const std::string& what) {
+    std::string lower = answer;
+    for (char& c : lower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    Check(lower.find("needle") == std::string::npos, what + ": nothing of the fake value is in the answer");
+    CheckNoPathOrIdentifier(answer, what);
+}
+
+std::vector<std::pair<std::string, std::string>> NeedleTexts() {
+    const std::string back(1, static_cast<char>(92));
+    return {
+        {"drive path", "C:" + back + "Users" + back + "needleuser" + back + "x"},
+        {"UNC path", back + back + "needle-host" + back + "share"},
+        {"extended device path", back + back + "?" + back + "usb#vid_0000&pid_0000#needledev"},
+        {"device id", "usb#vid_0000&pid_0000#needledev"},
+        {"64 digit digest", std::string(64, 'a')},
+        {"PC name", "DESKTOP-NEEDLE1"},
+        {"drive path with slashes", "C:/Users/needleuser/x"},
+        {"user folder", "/Users/needleuser/x"},
+        {"UNC path with slashes", "//needle-host/share/x"},
+    };
+}
+
+// hello, state and frame are asked again and again, with bad requests mixed in:
+// the session is never asked to press, to stop or to end, and nothing is opened.
+void TestRepeatedIdleTrafficOpensNothing() {
+    Server server("repeat", GetCurrentProcessId(), 60000ms);
+    int number = 0;
+    for (int round = 0; round < 25; ++round) {
+        const auto hello = Exchange(server.name, HelloRequest(++number));
+        Check(hello.has_value() && ResultCodeOf(*hello) == "AgentHello", "hello every round");
+        const auto state = Exchange(server.name, StateRequest(++number));
+        Check(state.has_value() && ResultCodeOf(*state) == "AgentState", "state every round");
+        const auto frame = Exchange(server.name, FrameRequest(++number, round % 2 == 0 ? "CAM-A" : "CAM-B"));
+        Check(frame.has_value() && ResultCodeOf(*frame) == "LiveViewFrameUnavailable", "no frame every round");
+        if (round % 5 == 0) {
+            const auto bad = Exchange(server.name, "{\"not\":\"a request\"}");
+            Check(bad.has_value() && ResultCodeOf(*bad) == "UnexpectedField", "a bad request is refused");
+            const auto unknown = Exchange(server.name, FrameRequest(++number, "CAM-Z"));
+            Check(unknown.has_value() && ResultCodeOf(*unknown) == "UnknownCameraAlias", "an unregistered alias is refused");
+        }
+    }
+    std::this_thread::sleep_for(300ms);  // several ticks
+    const auto calls = server.session.Calls();
+    const std::set<std::string> allowed{"RegisteredAliases", "State", "Frame", "Tick"};
+    int outside = 0;
+    for (const auto& name : calls) {
+        if (allowed.count(name) == 0) ++outside;
+    }
+    Check(outside == 0, "the only calls are the reading calls and the tick");
+    Check(server.session.Count("PressStart") == 0 && server.session.Count("PressStop") == 0,
+          "no press reached the session");
+    Check(server.session.Count("RequestStop") == 0 && server.session.Count("StopAndClose") == 0,
+          "the session was neither asked to stop nor to close");
+    Check(server.session.OpenedCount() == 0 && server.session.StopsSent() == 0, "nothing was opened or stopped");
+    Check(!server.finished, "the Agent is still serving");
+    CheckLogLinesAreFixed(server.Logs(), "idle traffic");
+}
+
+// Presses whose form is wrong never reach the session, and an id that came with a
+// wrong form is not used up.
+void TestMalformedPressesAreRefusedAndDoNotUseTheId() {
+    Direct d;
+    const std::string id = HexId(500);
+    std::string upper = id;
+    upper[upper.size() - 1] = 'A';
+    upper[upper.size() - 2] = 'F';
+    struct Case {
+        std::string payload;
+        const char* code;
+        const char* what;
+    };
+    const std::string good_press = R"("press":"StartLive")";
+    const std::vector<Case> cases{
+        {R"({"press":"StartLive"})", "UnexpectedField", "no pressId"},
+        {R"({"pressId":")" + id + R"("})", "UnexpectedField", "no press"},
+        {R"({"press":"StartLive","pressId":")" + id + R"(","extra":1})", "UnexpectedField", "an extra field"},
+        {R"({"press":"StartLive","pressId":123})", "InvalidFieldType", "a number as the id"},
+        {R"({"press":7,"pressId":")" + id + R"("})", "InvalidFieldType", "a number as the press"},
+        {R"({"press":"startlive","pressId":")" + id + R"("})", "UnknownPress", "a press in the wrong case"},
+        {R"({"press":"Capture","pressId":")" + id + R"("})", "UnknownPress", "a press that is not in the table"},
+        {"{" + good_press + R"(,"pressId":")" + upper + R"("})", "InvalidPressId", "an id in upper case"},
+        {"{" + good_press + R"(,"pressId":")" + id.substr(1) + R"("})", "InvalidPressId", "an id one character short"},
+        {"{" + good_press + R"(,"pressId":")" + id + R"(0"})", "InvalidPressId", "an id one character long"},
+        {"{" + good_press + R"(,"pressId":")" + std::string(32, '0') + R"("})", "InvalidPressId", "an id of zeros"},
+        {"{" + good_press + R"(,"pressId":")" + std::string(31, 'a') + R"(g"})", "InvalidPressId", "an id that is not hex"},
+        {R"([])", "InvalidFieldType", "an array as the payload"},
+        {R"(null)", "InvalidFieldType", "null as the payload"},
+    };
+    for (const auto& item : cases) {
+        const std::string answer = d.Ask(PressEnvelope(item.payload));
+        Check(ResultCodeOf(answer) == item.code, std::string(item.what) + " is refused as " + item.code);
+        CheckNoNeedle(answer, item.what);
+    }
+    Check(d.session.Count("PressStart") == 0 && d.session.Count("PressStop") == 0 && d.session.OpenedCount() == 0,
+          "no wrong press reached the session");
+    // The id of the refused requests was not used: a right press with it is accepted.
+    Check(d.Code(PressRequest(9, WpdAgentPress::StartLive, id)) == "PressAccepted",
+          "an id that came with a wrong form can still be used once");
+    Check(d.session.OpenedCount() == 1, "and that press reached the session once");
+}
+
+// What the session says about a press does not change the rule that an id is used
+// once: refused or failed presses use the id up, and the session is asked once.
+void TestUsedIdsStayUsed() {
+    Direct d;
+    // refused by the session (the live is not running)
+    Check(d.Code(StopRequest(1)) == "PressNotAllowed", "a stop while stopped is refused");
+    Check(d.Code(StartRequest(1)) == "PressAlreadySeen", "the id of a refused stop cannot start the live");
+    Check(d.session.Count("PressStart") == 0 && d.session.OpenedCount() == 0, "the start with a used id did not reach the session");
+    // accepted
+    Check(d.Code(StartRequest(2)) == "PressAccepted", "a start with a new id is accepted");
+    Check(d.Code(PressRequest(77, WpdAgentPress::StartLive, HexId(2))) == "PressAlreadySeen",
+          "the same id again, with another request id, is refused");
+    Check(d.Code(PressRequest(78, WpdAgentPress::StopLive, HexId(2))) == "PressAlreadySeen",
+          "the same id with the other press is refused as well");
+    Check(d.session.Count("PressStart") == 1 && d.session.Count("PressStop") == 1 && d.session.OpenedCount() == 1,
+          "the session was asked once for each id");
+    // not allowed in the state of the session now
+    Check(d.Code(StartRequest(3)) == "PressNotAllowed", "a start while the live runs is refused");
+    Check(d.Code(StartRequest(3)) == "PressAlreadySeen", "its id is used up");
+    Check(d.session.Count("PressStart") == 2, "the second use was not asked");
+    // failed in the session
+    d.session.throw_in_press = true;
+    Check(d.Code(StopRequest(4)) == "AgentFailure", "a press that failed in the session is answered with a failure");
+    d.session.throw_in_press = false;
+    Check(d.Code(StopRequest(4)) == "PressAlreadySeen", "the failed press is not run again by sending it again");
+    Check(d.session.Count("PressStop") == 2, "the session was not asked a second time");
+    Check(d.Code(StopRequest(5)) == "PressAccepted", "a new id is a new press");
+    Check(d.session.StopsSent() == 0, "a stop press by itself sends nothing; only the ending does");
+}
+
+// The id table is full: the answer for every press. This fixes what the table does now.
+void TestPressIdTableFull() {
+    Direct d;
+    for (unsigned index = 0; index < kWpdAgentPressLedgerCapacity; ++index) {
+        const std::string code = d.Code(StopRequest(1000 + index));
+        if (code != "PressNotAllowed") {
+            Check(false, "a stop is judged by the session while the table has room (got " + code + ")");
+            break;
+        }
+    }
+    Check(d.session.Count("PressStop") == static_cast<int>(kWpdAgentPressLedgerCapacity), "every id was asked once");
+    const int stops = d.session.Count("PressStop");
+    Check(d.Code(StartRequest(5000)) == "PressIdTableFull", "a start with a new id is answered PressIdTableFull");
+    Check(d.Code(StopRequest(5001)) == "PressIdTableFull", "a stop with a new id is answered PressIdTableFull");
+    Check(d.Code(StopRequest(5001)) == "PressIdTableFull", "the id was not remembered, so it is answered the same again");
+    Check(d.session.Count("PressStart") == 0 && d.session.OpenedCount() == 0, "no start reached the session");
+    Check(d.session.Count("PressStop") == stops, "no stop with a new id reached the session");
+    Check(d.Code(StopRequest(1000)) == "PressAlreadySeen" &&
+              d.Code(StopRequest(1000 + static_cast<unsigned>(kWpdAgentPressLedgerCapacity) - 1U)) == "PressAlreadySeen",
+          "an id that is in the table is still answered as used");
+    Check(d.Code(HelloRequest(1)) == "AgentHello" && d.Code(StateRequest(2)) == "AgentState" &&
+              d.Code(FrameRequest(3, "CAM-A")) == "LiveViewFrameUnavailable",
+          "hello, state and frame are answered");
+    Check(d.session.Count("PressStop") == stops, "reading did not press");
+}
+
+// A press that was dispatched but whose answer was never read is not sent again by
+// the Agent: it was run once, and the cut pipe ends the Agent, stopping and closing.
+void TestUnansweredPressIsNotRunAgain() {
+    Server server("unanswered");
+    const HANDLE pipe = ConnectClient(server.name, 5000ms);
+    Check(pipe != INVALID_HANDLE_VALUE, "connect");
+    if (pipe != INVALID_HANDLE_VALUE) {
+        (void)SendFrame(pipe, StartRequest(1));
+        CloseHandle(pipe);  // the answer is never read
+    }
+    Check(server.WaitFinished(6000ms), "the Agent ends when an answer could not be delivered");
+    server.Join();
+    Check(server.result.end == WpdAgentServeEnd::PipeCut && server.result.session_closed, "reported as a cut pipe, closed");
+    std::this_thread::sleep_for(200ms);
+    Check(server.session.Count("PressStart") == 1 && server.session.Count("PressStop") == 0,
+          "the press ran once, and nothing ran it again");
+    Check(server.session.OpenedCount() == 1, "the live was started once");
+    Check(server.session.Count("RequestStop") == 1 && server.session.Count("StopAndClose") == 1 && server.session.StopsSent() == 1,
+          "the live that was started is stopped once and closed once");
+    const auto calls = server.session.Calls();
+    Check(!calls.empty() && calls.back() == "StopAndClose", "nothing came after the close");
+    Check(server.session.IndexOf("PressStart") < server.session.IndexOf("RequestStop"), "the press came before the end");
+}
+
+// Nothing leaves that looks like a path, a user or PC name or a device identifier,
+// whatever the session says, whatever it throws and whatever the request holds.
+void TestNoNeedleInAnyAnswer() {
+    for (const auto& [label, text] : NeedleTexts()) {
+        {
+            Direct d;
+            d.session.failure_text = text;
+            const std::string answer = d.Ask(StateRequest(1));
+            CheckNoNeedle(answer, "a failure text that is a " + label);
+            Check(ResultCodeOf(answer) == "AgentFailure", "a failure text that is a " + label + " is not sent");
+        }
+        {
+            Direct d;
+            d.session.press_reason = text;
+            const std::string answer = d.Ask(StateRequest(1));
+            CheckNoNeedle(answer, "a reason that is a " + label);
+            Check(ResultCodeOf(answer) == "AgentFailure", "a reason that is a " + label + " is not sent");
+        }
+        {
+            Direct d;
+            d.session.throw_in_press = true;
+            d.session.throw_message = text;
+            const std::string answer = d.Ask(StartRequest(1));
+            CheckNoNeedle(answer, "an exception text that is a " + label);
+            Check(ResultCodeOf(answer) == "AgentFailure", "a thrown press is answered with a failure");
+        }
+        {
+            Direct d;
+            d.session.aliases = {text};
+            for (const std::string& request : {HelloRequest(1), StateRequest(2), FrameRequest(3, "CAM-A")}) {
+                CheckNoNeedle(d.Ask(request), "an alias that is a " + label);
+            }
+            Check(d.Code(HelloRequest(4)) == "AgentFailure", "an alias that is a " + label + " is not offered");
+        }
+        {
+            // the same text in the places of a request that an answer could echo
+            Direct d;
+            std::string quoted;
+            for (const char c : text) {
+                if (c == static_cast<char>(92) || c == '"') quoted += static_cast<char>(92);
+                quoted += c;
+            }
+            // A request id that has the right form is echoed on purpose, so it is left out here.
+            std::vector<std::string> requests{
+                Envelope("n-1", quoted, "{}"),
+                Envelope("n-2", "press", R"({"press":")" + quoted + R"(","pressId":")" + HexId(1) + R"("})"),
+                Envelope("n-3", "press", R"({"press":"StartLive","pressId":")" + quoted + R"("})"),
+                Envelope("n-4", "frame", R"({"cameraAlias":")" + quoted + R"("})"),
+                Envelope("n-5", "hello", R"({")" + quoted + R"(":1})"),
+                R"({"schemaVersion":")" + quoted +
+                    R"(","simulation":false,"marker":"WpdDual","requestId":"n-6","operation":"hello","payload":{}})",
+                R"({"schemaVersion":"a0.camera-agent.wpd-dual.v1","simulation":false,"marker":")" + quoted +
+                    R"(","requestId":"n-7","operation":"hello","payload":{}})",
+                quoted,
+            };
+            if (!IsWpdAgentRequestId(text)) requests.push_back(Envelope(quoted, "hello", "{}"));
+            for (const auto& request : requests) CheckNoNeedle(d.Ask(request), "a request that holds a " + label);
+            Check(d.session.Count("PressStart") == 0 && d.session.OpenedCount() == 0, "such requests never press");
+        }
+    }
+    // A clean sentence is let through, so the checks above do see the difference.
+    Direct d;
+    d.session.failure_text = "the live was stopped on the camera";
+    const std::string answer = d.Ask(StateRequest(1));
+    Check(ResultCodeOf(answer) == "AgentState" && answer.find("the live was stopped on the camera") != std::string::npos,
+          "a clean failure sentence is sent");
+}
+
+// Every refusal the Agent has, and the log of the run, carry nothing of the kind.
+void TestEveryRefusalAndLogLineIsClean() {
+    Direct d;
+    std::set<std::string> seen;
+    const auto ask = [&](const std::string& request, const std::string& what) {
+        const std::string answer = d.Ask(request);
+        const auto parsed = ParseWpdAgentResponse(answer);
+        Check(parsed.ok, what + ": the answer passes the strict reader");
+        if (parsed.ok) {
+            seen.insert(parsed.response.result_code);
+            if (const auto* refusal = std::get_if<WpdAgentRefusalPayload>(&parsed.response.payload)) {
+                Check(IsValidWpdAgentText(refusal->detail, kWpdAgentMaxDetailBytes), what + ": the sentence of the refusal is allowed text");
+            }
+        }
+        CheckNoNeedle(answer, what);
+        return answer;
+    };
+    ask(std::string(70000, 'x'), "too large");
+    ask("{", "not JSON");
+    ask(Envelope("e-1", "hello", R"({"x":1})"), "extra field");
+    ask(Envelope("e-2", "hello", R"("x")"), "payload of the wrong type");
+    ask(R"({"schemaVersion":"a0.camera-agent.wpd-dual.v1","simulation":false,"marker":"Other","requestId":"e-3","operation":"hello","payload":{}})",
+        "wrong marker");
+    ask(Envelope("not an id", "hello", "{}"), "bad request id");
+    ask(Envelope("e-4", "capture", "{}"), "unknown operation");
+    ask(PressEnvelope(R"({"press":"Capture","pressId":")" + HexId(1) + R"("})"), "unknown press");
+    ask(PressEnvelope(R"({"press":"StartLive","pressId":"xyz"})"), "bad press id");
+    ask(FrameRequest(1, "CAM-Z"), "unregistered alias");
+    ask(StopRequest(10), "stop while stopped");
+    ask(StopRequest(10), "same id again");
+    ask(FrameRequest(2, "CAM-A"), "no frame");
+    d.session.throw_in_press = true;
+    ask(StartRequest(11), "press that throws");
+    d.session.throw_in_press = false;
+    ask(StartRequest(12), "start");
+    d.session.frame_bytes = kWpdAgentMaxFrameBytes + 1;
+    ask(FrameRequest(3, "CAM-A"), "frame over the limit");
+    d.session.frame_bytes = 6;
+    ask(FrameRequest(4, "CAM-A"), "a frame");
+    ask(StateRequest(5), "state");
+    ask(HelloRequest(6), "hello");
+    for (unsigned index = 0; index < kWpdAgentPressLedgerCapacity + 5U; ++index) {
+        if (d.Code(StopRequest(2000 + index)) == "PressIdTableFull") break;
+    }
+    ask(StopRequest(9000), "table full");
+    for (const auto& info : kWpdAgentRejections) {
+        Check(seen.count(std::string(info.code)) == 1, "the sweep reached " + std::string(info.code));
+    }
+    for (const char* success : {"AgentHello", "AgentState", "PressAccepted", "LiveFrame"}) {
+        Check(seen.count(success) == 1, std::string("the sweep reached ") + success);
+    }
+    (void)d.dispatcher.Shutdown();
+    CheckLogLinesAreFixed(d.Logs(), "the sweep");
+}
+
+// The ending when the check of the parent cannot be made: the parent is taken to be
+// gone, and the session is stopped and closed.
+void TestParentCheckThatFailsEndsTheAgent() {
+    {
+        FakeSession session;
+        Dispatcher dispatcher(session, GetCurrentProcessId(), []() -> bool { throw std::runtime_error("no"); }, {});
+        dispatcher.Tick();
+        Check(dispatcher.ParentEnded(), "a check that throws counts as the parent being gone");
+        Check(session.Count("RequestStop") == 1 && session.Count("StopAndClose") == 1, "stopped and closed once");
+        Check(session.Count("Tick") == 0, "the session got no tick");
+    }
+    {
+        FakeSession session;
+        Dispatcher dispatcher(session, GetCurrentProcessId(), {}, {});
+        dispatcher.Tick();
+        Check(dispatcher.ParentEnded(), "no check at all counts as the parent being gone");
+        Check(session.Count("RequestStop") == 1 && session.Count("StopAndClose") == 1, "stopped and closed once");
+    }
+    {
+        // the stop request fails: the close is still done
+        FakeSession session;
+        session.throw_in_request_stop = true;
+        Dispatcher dispatcher(session, GetCurrentProcessId(), [] { return false; }, {});
+        Check(!dispatcher.Shutdown(), "a stop request that throws is reported");
+        Check(session.Count("StopAndClose") == 1, "but the close was still done");
+        Check(dispatcher.SessionFaulted(), "and the session is reported as faulted");
+    }
+}
+
+// The parent ends while the Agent is waiting, while the live runs, and while a start
+// is under way: stop request, then close, once each, and the entry returns.
+struct EndedState {
+    const char* label;
+    bool press_first;
+    bool async;
+};
+
+void RunParentEndedFrom(const EndedState& state) {
+    const std::string what = std::string("parent ended while ") + state.label;
+    Server server(state.label, GetCurrentProcessId(), 3000ms, true);
+    server.session.async_start = state.async;
+    const auto hello = Exchange(server.name, HelloRequest(1));
+    Check(hello.has_value() && ResultCodeOf(*hello) == "AgentHello", what + ": serving");
+    if (state.press_first) {
+        const auto begin = std::chrono::steady_clock::now();
+        const auto press = Exchange(server.name, StartRequest(1));
+        Check(press.has_value() && ResultCodeOf(*press) == "PressAccepted", what + ": the start is accepted");
+        Check(std::chrono::steady_clock::now() - begin < 2s, what + ": the press is answered at once");
+        const auto answer = Exchange(server.name, StateRequest(2));
+        const auto parsed = answer ? ParseWpdAgentResponse(*answer) : WpdAgentResponseParse{};
+        const auto* payload = parsed.ok ? std::get_if<WpdAgentStatePayload>(&parsed.response.payload) : nullptr;
+        Check(payload && payload->cameras.size() == 2 &&
+                  payload->cameras[0].state == (state.async ? WpdAgentCameraState::Starting : WpdAgentCameraState::Live) &&
+                  !payload->presses[0].allowed && payload->presses[1].allowed == !state.async,
+              what + ": state says what is going on");
+    }
+    server.parent_alive = false;
+    Check(WaitUntil([&] { return server.session.Count("RequestStop") == 1; }, 1500ms),
+          what + ": the stop request reached the session within a second and a half");
+    if (state.async) {
+        // the start is still under way: the stop request was not held up, the close is waiting for it
+        Check(WaitUntil([&] { return server.session.in_stop_and_close.load(); }, 1500ms), what + ": the close has begun");
+        Check(!server.finished, what + ": the entry is still waiting for the start");
+        Check(server.session.OpenedCount() == 0, what + ": nothing was opened meanwhile");
+        server.session.release_start = true;
+    }
+    Check(server.WaitFinished(8000ms), what + ": the entry returns");
+    server.Join();
+    Check(!server.threw, what + ": the entry did not throw");
+    Check(server.result.end == WpdAgentServeEnd::ParentEnded && server.result.session_closed, what + ": reported as the parent ending, closed");
+    Check(server.session.Count("RequestStop") == 1 && server.session.Count("StopAndClose") == 1, what + ": each end call ran once");
+    Check(server.session.IndexOf("RequestStop") < server.session.IndexOf("StopAndClose"), what + ": stop request, then close");
+    const auto calls = server.session.Calls();
+    Check(!calls.empty() && calls.back() == "StopAndClose", what + ": nothing reached the session after the close");
+    Check(server.session.Count("PressStart") == (state.press_first ? 1 : 0) && server.session.Count("PressStop") == 0,
+          what + ": the end pressed nothing");
+    if (state.async) {
+        Check(server.session.start_cancelled == 1 && server.session.OpenedCount() == 0, what + ": the start that came back started nothing");
+        Check(server.session.StopsSent() == 0, what + ": nothing was running, so nothing was stopped");
+    } else {
+        Check(server.session.StopsSent() == (state.press_first ? 1 : 0), what + ": a running live is stopped once, an idle one not at all");
+    }
+    const auto logs = server.Logs();
+    Check(std::count(logs.begin(), logs.end(), std::string("agent_shutdown=begin")) == 1 &&
+              std::count(logs.begin(), logs.end(), std::string("agent_shutdown=closed")) == 1,
+          what + ": one begin line and one closed line");
+    CheckLogLinesAreFixed(logs, what);
+    Check(ConnectClient(server.name, 300ms) == INVALID_HANDLE_VALUE, what + ": the pipe is gone after the end");
+}
+
+void TestParentEndedFromEveryState() {
+    RunParentEndedFrom({"waiting", false, false});
+    RunParentEndedFrom({"running", true, false});
+    RunParentEndedFrom({"starting", true, true});
+}
+
+// A peer that is not the parent, many times over: dropped each time, counted, the
+// log gets the first and then every tenth power only, and the Agent never ends.
+void TestManyUnknownPeers() {
+    Server server("manypeers", GetCurrentProcessId() + 4, 60000ms);  // nobody here is that process
+    const unsigned total = 25;
+    for (unsigned index = 0; index < total; ++index) {
+        const HANDLE pipe = ConnectClient(server.name, 5000ms);
+        Check(pipe != INVALID_HANDLE_VALUE, "connect");
+        if (pipe == INVALID_HANDLE_VALUE) continue;
+        if (index % 3 == 0) (void)SendFrame(pipe, StartRequest(index));
+        if (index % 3 == 1) (void)SendFrame(pipe, "{");
+        unsigned char byte = 0;
+        DWORD read = 0;
+        const BOOL ok = ReadFile(pipe, &byte, 1, &read, nullptr);  // returns when the Agent drops the peer
+        Check(!(ok && read > 0), "a refused peer gets no answer");
+        CloseHandle(pipe);
+    }
+    Check(WaitUntil([&] { return server.dispatcher.PeerRefusedCount() == total; }, 3000ms), "every peer was counted");
+    std::this_thread::sleep_for(300ms);
+    Check(!server.finished, "the Agent did not end");
+    Check(server.session.Count("StopAndClose") == 0 && server.session.Count("RequestStop") == 0, "the session was not closed");
+    const auto calls = server.session.Calls();
+    const auto only_ticks = std::all_of(calls.begin(), calls.end(), [](const std::string& name) { return name == "Tick"; });
+    Check(only_ticks, "the session saw the tick and nothing that a peer sent");
+    Check(server.session.OpenedCount() == 0, "no peer opened anything");
+    const auto logs = server.Logs();
+    Check(logs.size() == 2 && logs[0] == "agent_peer_refused=1" && logs[1] == "agent_peer_refused=10",
+          "the log has the first refusal and the tenth only");
+    CheckLogLinesAreFixed(logs, "many peers");
+}
+
+// The peer is a real other process (this program, started with an argument that
+// makes it a client). It is dropped, and the parent that comes after it is served.
+int SpawnOtherProcessClient(const std::string& pipe_name, const char* mode, const std::string& press_id) {
+    wchar_t exe[MAX_PATH * 2]{};
+    if (GetModuleFileNameW(nullptr, exe, static_cast<DWORD>(sizeof(exe) / sizeof(exe[0]))) == 0) return -1;
+    const auto widen = [](const std::string& text) { return std::wstring(text.begin(), text.end()); };
+    std::wstring command = std::wstring(L"\"") + exe + L"\" --other-process-client " + widen(pipe_name) + L" " +
+                           widen(mode) + L" " + widen(press_id);
+    STARTUPINFOW startup{};
+    startup.cb = sizeof(startup);
+    PROCESS_INFORMATION info{};
+    if (!CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &startup, &info)) {
+        return -1;
+    }
+    DWORD code = static_cast<DWORD>(-1);
+    if (WaitForSingleObject(info.hProcess, 20000) == WAIT_OBJECT_0) {
+        GetExitCodeProcess(info.hProcess, &code);
+    } else {
+        TerminateProcess(info.hProcess, 99);
+    }
+    CloseHandle(info.hProcess);
+    CloseHandle(info.hThread);
+    return static_cast<int>(code);
+}
+
+// Exit code: 0 = connected and was dropped without an answer, 1 = got an answer, 2 = could not connect.
+int RunOtherProcessClient(const std::string& pipe_name, const std::string& mode, const std::string& press_id) {
+    const HANDLE pipe = ConnectClient(pipe_name, 5000ms);
+    if (pipe == INVALID_HANDLE_VALUE) return 2;
+    if (mode == "press") {
+        (void)SendFrame(pipe, PressRequest(1, WpdAgentPress::StartLive, press_id));
+    } else if (mode == "hello") {
+        (void)SendFrame(pipe, HelloRequest(1));
+    } else {
+        (void)SendFrame(pipe, "{");
+    }
+    unsigned char byte = 0;
+    DWORD read = 0;
+    const BOOL ok = ReadFile(pipe, &byte, 1, &read, nullptr);
+    CloseHandle(pipe);
+    return (ok && read > 0) ? 1 : 0;
+}
+
+void TestOtherProcessIsDroppedAndTheParentIsServed() {
+    Server server("otherprocess", GetCurrentProcessId(), 60000ms);  // the parent is this process
+    const std::string id = HexId(321);
+    int dropped = 0;
+    for (const char* mode : {"press", "hello", "garbage", "press"}) {
+        const int code = SpawnOtherProcessClient(server.name, mode, id);
+        Check(code == 0, std::string("another process (") + mode + ") is dropped without an answer");
+        if (code == 0) ++dropped;
+    }
+    Check(WaitUntil([&] { return server.dispatcher.PeerRefusedCount() == static_cast<unsigned>(dropped); }, 3000ms),
+          "each of them was counted");
+    Check(server.session.Count("RegisteredAliases") == 0 && server.session.Count("State") == 0 &&
+              server.session.Count("PressStart") == 0 && server.session.OpenedCount() == 0,
+          "none of them reached the session");
+    // The press of the dropped process was not remembered: the parent can use the same id.
+    const auto hello = Exchange(server.name, HelloRequest(1));
+    Check(hello.has_value() && ResultCodeOf(*hello) == "AgentHello", "the parent is served after them");
+    const auto press = Exchange(server.name, PressRequest(2, WpdAgentPress::StartLive, id));
+    Check(press.has_value() && ResultCodeOf(*press) == "PressAccepted", "the id that a dropped process sent is still new");
+    Check(server.session.Count("PressStart") == 1 && server.session.OpenedCount() == 1, "only the parent's press reached the session");
+    Check(!server.finished && server.session.Count("StopAndClose") == 0, "the Agent is running");
+    const auto logs = server.Logs();
+    Check(std::count(logs.begin(), logs.end(), std::string("agent_peer_refused=1")) == 1, "the first refusal is logged once");
+    CheckLogLinesAreFixed(logs, "other processes");
+    server.parent_alive = false;
+    Check(server.WaitFinished(8000ms), "the Agent ends when its parent does");
+    server.Join();
+    Check(server.result.end == WpdAgentServeEnd::ParentEnded && server.result.session_closed, "closed");
+}
+
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc >= 5 && std::string(argv[1]) == "--other-process-client") {
+        return RunOtherProcessClient(argv[2], argv[3], argv[4]);
+    }
     TestDirectHandleEdges();
     TestEndingOrderAndIdempotence();
     TestConcurrentCallsAreSerialised();
@@ -715,6 +1347,17 @@ int main() {
     TestSessionFaults();
     TestLoopFailureStillCloses();
     TestParentEndedClosesSession();
+    TestRepeatedIdleTrafficOpensNothing();
+    TestMalformedPressesAreRefusedAndDoNotUseTheId();
+    TestUsedIdsStayUsed();
+    TestPressIdTableFull();
+    TestUnansweredPressIsNotRunAgain();
+    TestNoNeedleInAnyAnswer();
+    TestEveryRefusalAndLogLineIsClean();
+    TestParentCheckThatFailsEndsTheAgent();
+    TestParentEndedFromEveryState();
+    TestManyUnknownPeers();
+    TestOtherProcessIsDroppedAndTheParentIsServed();
     if (g_failures != 0) {
         std::cerr << g_failures << " check(s) failed\n";
         return 1;
