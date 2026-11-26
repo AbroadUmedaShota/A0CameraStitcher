@@ -784,6 +784,10 @@ internal static class WpdLiveStageContracts
             Check.True(ordinary.WpdLiveStage is null, "no WPD stage without the route");
             Check.False(ordinary.IsWpdLiveStageVisible, "the WPD stage is not shown");
             Check.True(ordinary.IsStandardStageVisible, "the ordinary stage is shown as before");
+            Check.True(
+                ordinary.CameraAStatus.Contains("機体照合", StringComparison.Ordinal) &&
+                ordinary.CameraAStatus.Contains("ライブ表示 OFF", StringComparison.Ordinal),
+                "without the WPD stage the camera row is as it was, with its live view flag");
             await ordinary.InitializeWpdLiveStageAsync(CancellationToken.None);
 
             // The WPD shell starts the Agent when asked, and starts the live view only after the person agreed.
@@ -797,6 +801,13 @@ internal static class WpdLiveStageContracts
             await shell.InitializeWpdLiveStageAsync(CancellationToken.None);
             Check.Equal(1, rig.Host.EnsureCalls);
             Check.True(shell.IsWpdLiveStageVisible, "the WPD stage is shown");
+            foreach (var row in new[] { shell.CameraAStatus, shell.CameraBStatus })
+            {
+                Check.True(
+                    row.Contains("機体照合", StringComparison.Ordinal) && !row.Contains("ライブ表示", StringComparison.Ordinal),
+                    "the camera row keeps its other parts but leaves out the live view flag the stage speaks for");
+            }
+
             Check.False(shell.IsStandardStageVisible, "the ordinary stage is hidden");
             Check.False(shell.IsDualLiveStageVisible, "the other live stage is hidden");
 
