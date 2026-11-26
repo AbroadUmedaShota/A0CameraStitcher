@@ -65,6 +65,9 @@ public static class WpdLiveStageText
     public const string PressNotAnswered =
         "操作の答えが来ませんでした。送り直しはしません。状態を読んで確かめます";
     public const string UnexpectedFailure = "操作に失敗しました。状態を確認してから、もう一度操作してください";
+    public const string UnexpectedFailureReadAgain = "操作に失敗しました。[状態を読み直す] を押して、状態を確かめてください";
+    public const string AlertStartFailed =
+        "カメラ用のプログラムを起動できませんでした。[カメラ用のプログラムを起動する] を押して、もう一度試してください。同じなら、アプリを閉じて開き直してください";
 
     public const string AlertAgentGone =
         "カメラ用のプログラムと連絡が取れません。映像の表示は止めました。カメラが止まったかは確かめていません";
@@ -87,6 +90,7 @@ public static class WpdLiveStageText
     public const string ReasonClosing = "アプリを閉じる準備をしています";
     public const string ReasonDistrusted = "カメラ用のプログラムの答えが決められた形と合わなかったため、操作できません";
     public const string ReasonStopped = "カメラ用のプログラムを閉じました";
+    public const string ReasonAwaitingShell = "ライブを始められるか確認しています";
     public const string ReasonNotAllowedByAgent = "カメラ用のプログラムが今は受け付けません";
 
     public static string PrimaryAutomationName(string label, string reason) =>
@@ -211,7 +215,7 @@ public sealed class WpdLiveStageViewModel : ObservableObject
     private string _actionText = string.Empty;
     private string _closeBlockedText = string.Empty;
     private string _unexpectedText = string.Empty;
-    private OperatorActionDecision _externalLiveView = OperatorActionDecision.Permit();
+    private OperatorActionDecision _externalLiveView = OperatorActionDecision.Block(WpdLiveStageText.ReasonAwaitingShell);
     private long _loopId;
 
     public WpdLiveStageViewModel(IWpdAgentHost host, WpdLiveStageOptions? options = null)
@@ -358,6 +362,18 @@ public sealed class WpdLiveStageViewModel : ObservableObject
                 RaiseAll();
                 throw;
             }
+            catch (Exception exception) when (exception is not OutOfMemoryException)
+            {
+                // A start that fails in a way nobody foresaw must neither leave the button stuck nor reach the window.
+                CloseAllPanes(WpdLivePaneState.NoAgent);
+                _client = null;
+                _lastState = null;
+                _link = AgentLink.Unavailable;
+                _agentMessage = WpdLiveStageText.AlertStartFailed;
+                StopLoop();
+                RaiseAll();
+                return;
+            }
 
             if (result.Client is not { } client)
             {
@@ -472,9 +488,7 @@ public sealed class WpdLiveStageViewModel : ObservableObject
         catch (Exception exception) when (exception is not OutOfMemoryException)
         {
             // A display refresh must never take the window down. The loop ends and the screen says so.
-            _unexpectedText = WpdLiveStageText.UnexpectedFailure;
-            StopLoop();
-            RaiseAll();
+            EnterUnexpectedFailure();
         }
     }
 
@@ -523,7 +537,12 @@ public sealed class WpdLiveStageViewModel : ObservableObject
             await DistrustAsync(WpdLiveStageText.AlertDistrustedAgreement, token).ConfigureAwait(true);
             return;
         }
-        catch (Exception exception) when (IsTransportFailure(exception, token))
+        catch (Exception exception) when (IsDistrustedTransportFailure(client, exception, token))
+        {
+            await DistrustAsync(WpdLiveStageText.AlertDistrustedAgreement, token).ConfigureAwait(true);
+            return;
+        }
+        catch (Exception exception) when (IsTransportFailure(client, exception, token))
         {
             RecordFailure();
             return;
@@ -535,9 +554,14 @@ public sealed class WpdLiveStageViewModel : ObservableObject
             return;
         }
 
-        _consecutiveFailures = 0;
         ApplyState(state);
-        await FetchFramesAsync(client, state, token).ConfigureAwait(true);
+
+        // The run of failed readings ends only when the pictures of this same reading came through too.
+        if (await FetchFramesAsync(client, state, token).ConfigureAwait(true))
+        {
+            _consecutiveFailures = 0;
+        }
+
         RaiseAll();
     }
 
@@ -592,7 +616,8 @@ public sealed class WpdLiveStageViewModel : ObservableObject
         }
     }
 
-    private async Task FetchFramesAsync(IWpdCameraAgentClient client, WpdStateResult state, CancellationToken token)
+    // True when every picture that was asked for came through. False after a failure was recorded or the Agent was distrusted.
+    private async Task<bool> FetchFramesAsync(IWpdCameraAgentClient client, WpdStateResult state, CancellationToken token)
     {
         foreach (var status in state.Cameras)
         {
@@ -609,12 +634,17 @@ public sealed class WpdLiveStageViewModel : ObservableObject
             catch (HardwareProtocolViolationException)
             {
                 await DistrustAsync(WpdLiveStageText.AlertDistrustedAgreement, token).ConfigureAwait(true);
-                return;
+                return false;
             }
-            catch (Exception exception) when (IsTransportFailure(exception, token))
+            catch (Exception exception) when (IsDistrustedTransportFailure(client, exception, token))
+            {
+                await DistrustAsync(WpdLiveStageText.AlertDistrustedAgreement, token).ConfigureAwait(true);
+                return false;
+            }
+            catch (Exception exception) when (IsTransportFailure(client, exception, token))
             {
                 RecordFailure();
-                return;
+                return false;
             }
 
             if (reply.Value is not { } frame)
@@ -622,7 +652,7 @@ public sealed class WpdLiveStageViewModel : ObservableObject
                 if (reply.Refusal?.ResultCode != WpdCameraAgentProtocol.RefusalCodes.FrameUnavailable)
                 {
                     RecordFailure();
-                    return;
+                    return false;
                 }
 
                 // No frame yet is an answer too, not a failure.
@@ -638,18 +668,20 @@ public sealed class WpdLiveStageViewModel : ObservableObject
             if (!WpdLiveFrameCheck.IsConsistent(frame))
             {
                 await DistrustAsync(WpdLiveStageText.AlertDistrustedFrame, token).ConfigureAwait(true);
-                return;
+                return false;
             }
 
             var image = Decode(frame.Jpeg);
             if (image is null)
             {
                 await DistrustAsync(WpdLiveStageText.AlertDistrustedFrame, token).ConfigureAwait(true);
-                return;
+                return false;
             }
 
             pane.ApplyFrame(image, frame.FrameNumber);
         }
+
+        return true;
     }
 
     private ImageSource? Decode(byte[] jpeg)
@@ -700,12 +732,19 @@ public sealed class WpdLiveStageViewModel : ObservableObject
             return;
         }
 
+        // An Agent that was never pressed has nothing to stop. Sending it a press would only count as one, and the
+        // lifecycle ends such an Agent itself when the app closes.
+        if (!_host.Snapshot.PressAttempted)
+        {
+            return;
+        }
+
         _distrustStopSent = true;
         try
         {
             _ = await _client.PressAsync(WpdPress.StopLive, token).ConfigureAwait(true);
         }
-        catch (Exception exception) when (IsTransportFailure(exception, token) || exception is HardwareProtocolViolationException)
+        catch (Exception exception) when (IsTransportFailureType(exception, token) || exception is HardwareProtocolViolationException)
         {
             // The stop is best effort here. Closing the app asks again and waits for the Agent to end.
         }
@@ -759,6 +798,14 @@ public sealed class WpdLiveStageViewModel : ObservableObject
                 // Counted when it is sent: an answer that never comes may still have started the live view.
                 _hasBeenLive = true;
             }
+            else
+            {
+                // Until the answer comes, the last picture is not shown as live.
+                foreach (var pane in Panes)
+                {
+                    pane.MarkUnconfirmed();
+                }
+            }
 
             RaiseAll();
             try
@@ -774,7 +821,13 @@ public sealed class WpdLiveStageViewModel : ObservableObject
                 await DistrustAsync(WpdLiveStageText.AlertDistrustedAgreement, token).ConfigureAwait(true);
                 return;
             }
-            catch (Exception exception) when (IsTransportFailure(exception, token))
+            catch (Exception exception) when (IsDistrustedTransportFailure(client, exception, token))
+            {
+                _pressInFlight = false;
+                await DistrustAsync(WpdLiveStageText.AlertDistrustedAgreement, token).ConfigureAwait(true);
+                return;
+            }
+            catch (Exception exception) when (IsTransportFailure(client, exception, token))
             {
                 // The press may or may not have arrived. It is not sent again; the state tells.
                 _actionText = WpdLiveStageText.PressNotAnswered;
@@ -807,6 +860,7 @@ public sealed class WpdLiveStageViewModel : ObservableObject
             _lostContact = false;
             _consecutiveFailures = 0;
             _actionText = string.Empty;
+            _unexpectedText = string.Empty;
             RaiseAll();
             await PollLockedAsync(token).ConfigureAwait(true);
             StartLoop();
@@ -826,7 +880,23 @@ public sealed class WpdLiveStageViewModel : ObservableObject
         }
 
         _pressInFlight = false;
+        EnterUnexpectedFailure();
+    }
+
+    // Something nobody foresaw went wrong. What is on screen can no longer be trusted: the display is closed and
+    // the one button offers a new reading of the state. Nothing is sent by itself.
+    private void EnterUnexpectedFailure()
+    {
         _unexpectedText = WpdLiveStageText.UnexpectedFailure;
+        _actionText = string.Empty;
+        if (_link == AgentLink.Running && !_distrusted)
+        {
+            _lostContact = true;
+            _unexpectedText = WpdLiveStageText.UnexpectedFailureReadAgain;
+            CloseAllPanes(WpdLivePaneState.NoAgent);
+        }
+
+        StopLoop();
         RaiseAll();
     }
 
@@ -1111,13 +1181,21 @@ public sealed class WpdLiveStageViewModel : ObservableObject
 
     // A transport failure, a timeout or a pipe that closed early: the Agent said nothing wrong. A cancel by the
     // caller's own token is not one.
-    private static bool IsTransportFailure(Exception exception, CancellationToken token) =>
+    private static bool IsTransportFailureType(Exception exception, CancellationToken token) =>
         exception switch
         {
             OperationCanceledException => false,
             TimeoutException or IOException or InvalidOperationException => !token.IsCancellationRequested,
             _ => false,
         };
+
+    // A failure of that kind from a client that has already broken the agreement is not a plain lost answer: the
+    // Agent is distrusted instead of being counted towards a lost contact.
+    private static bool IsTransportFailure(IWpdCameraAgentClient client, Exception exception, CancellationToken token) =>
+        !client.IsDistrusted && IsTransportFailureType(exception, token);
+
+    private static bool IsDistrustedTransportFailure(IWpdCameraAgentClient client, Exception exception, CancellationToken token) =>
+        client.IsDistrusted && IsTransportFailureType(exception, token);
 
     private void RaiseAll()
     {

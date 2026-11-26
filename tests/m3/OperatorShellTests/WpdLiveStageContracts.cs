@@ -36,7 +36,14 @@ internal static class WpdLiveStageContracts
         await AnAgentThatEndedIsReplacedOnlyWhenAPersonAsksAndStartsClosedAsync();
         await AFailedStartIsShownAndNotRetriedAsync();
         await AnAnswerThatBreaksTheAgreementStopsAndClosesAsync();
+        await AnAgentThatWasNeverPressedGetsNoStopAsync();
+        await AFailureOfATransportTypeFromADistrustedClientIsNotALostContactAsync();
         await AFrameThatFailsACheckIsNeverDecodedAndStopsAndClosesAsync();
+        await AnUnforeseenFailureOfTheStartLeavesTheButtonUsableAsync();
+        await AnUnforeseenFailureAfterAPressClosesTheDisplayAndOffersAReadingAsync();
+        await TheShellDecisionStartsAsBlockedAsync();
+        await TheLastPictureIsNotLiveWhileAStopWaitsForItsAnswerAsync();
+        await AFailedPictureKeepsTheRunOfFailuresGoingAsync();
         await RepeatedFailuresCloseTheDisplayAndAPersonReadsAgainAsync();
         await AnUnansweredOrRefusedPressIsNotSentAgainAsync();
         await ACameraFailureIsShownBesideTheOneThatIsStillLiveAsync();
@@ -72,6 +79,8 @@ internal static class WpdLiveStageContracts
         }
 
         // Opening the screen, starting the Agent and reading its state send no press and ask for no frame.
+        // One read when the Agent started and five more polls: the count is checked so an empty log cannot pass.
+        Check.Equal(6, rig.Client.Log.Count);
         Check.True(rig.Client.Log.All(entry => entry == "state"), "only state reads: " + string.Join(",", rig.Client.Log));
         Check.Equal(0, rig.Client.Presses.Count);
         Check.True(rig.Stage.Panes.All(pane => pane.State == WpdLivePaneState.Stopped), "no pane is live or opening");
@@ -202,6 +211,7 @@ internal static class WpdLiveStageContracts
         Check.True(rig.Stage.Panes.All(pane => !oldPanes.Contains(pane)), "the panes are new");
         Check.Equal(WpdLiveStagePhase.Stopped, rig.Stage.Phase);
         Check.Equal(0, rig.Client.Presses.Count);
+        Check.Equal(1, rig.Client.Log.Count);
         Check.True(rig.Client.Log.All(entry => entry == "state"), "the new Agent was only asked for its state");
         Check.Equal("ライブ再開", rig.Stage.PrimaryActionText);
         Check.True(rig.Stage.CanUsePrimaryAction, "a person may resume the live view");
@@ -441,6 +451,164 @@ internal static class WpdLiveStageContracts
         var again = await rig.Stage.ShutdownAsync();
         Check.True(again.Completed, "a closed stage closes again without asking");
         Check.Equal(2, rig.Host.ShutdownCalls);
+    }
+
+    private static async Task AnAgentThatWasNeverPressedGetsNoStopAsync()
+    {
+        // A broken answer from an Agent that nothing was pressed on: the display is closed, and no press is sent at all.
+        var rig = Rig.Create("CAM-A", "CAM-B");
+        await rig.Stage.InitializeAsync();
+        rig.Client.StateFault = () => new HardwareProtocolViolationException("InvalidPayload", "broken");
+        await rig.Stage.PollOnceAsync();
+        Check.Equal(WpdLiveStagePhase.Distrusted, rig.Stage.Phase);
+        Check.Equal(0, rig.Client.Presses.Count);
+        Check.True(rig.Stage.Panes.All(pane => pane.State == WpdLivePaneState.Closed), "the display is closed");
+        Check.False(rig.Stage.CanUsePrimaryAction, "nothing is offered");
+    }
+
+    private static async Task AFailureOfATransportTypeFromADistrustedClientIsNotALostContactAsync()
+    {
+        // The client broke the agreement and then threw the kind of exception a lost answer throws. It is not counted
+        // towards a lost contact: the Agent is distrusted at once.
+        var state = Rig.Create("CAM-A", "CAM-B");
+        await state.Stage.InitializeAsync();
+        await PressAsync(state.Stage);
+        state.Client.GoLive();
+        await state.Stage.PollOnceAsync();
+        state.Client.FaultMarksDistrusted = true;
+        state.Client.StateFault = () => new InvalidOperationException("The connection is not usable any more.");
+        await state.Stage.PollOnceAsync();
+        Check.Equal(WpdLiveStagePhase.Distrusted, state.Stage.Phase);
+        Check.Equal(WpdLiveStageText.AlertDistrustedAgreement, state.Stage.AlertText);
+        Check.True(state.Client.Presses.SequenceEqual([WpdPress.StartLive, WpdPress.StopLive]), "one stop was sent");
+
+        // The same for a frame.
+        var frame = Rig.Create("CAM-A", "CAM-B");
+        await frame.Stage.InitializeAsync();
+        await PressAsync(frame.Stage);
+        frame.Client.GoLive();
+        frame.Client.FaultMarksDistrusted = true;
+        frame.Client.FrameFault = _ => new InvalidOperationException("The connection is not usable any more.");
+        await frame.Stage.PollOnceAsync();
+        Check.Equal(WpdLiveStagePhase.Distrusted, frame.Stage.Phase);
+
+        // A plain lost answer from a client that is still trusted is still a lost answer.
+        var plain = Rig.Create("CAM-A", "CAM-B");
+        await plain.Stage.InitializeAsync();
+        plain.Client.StateFault = () => new InvalidOperationException("The pipe is closing.");
+        await plain.Stage.PollOnceAsync();
+        Check.True(plain.Stage.StatusText.Contains("連続 1 回", StringComparison.Ordinal), "one lost answer is counted");
+        Check.True(plain.Stage.Phase != WpdLiveStagePhase.Distrusted, "a lost answer is not a broken agreement");
+    }
+
+    private static async Task AnUnforeseenFailureOfTheStartLeavesTheButtonUsableAsync()
+    {
+        var rig = Rig.Create("CAM-A", "CAM-B");
+        rig.Host.StartFault = () => new FormatException("An unforeseen failure.");
+        await rig.Stage.InitializeAsync();
+        Check.Equal(WpdLiveStagePhase.AgentUnavailable, rig.Stage.Phase);
+        Check.Equal(WpdLiveStageText.AlertStartFailed, rig.Stage.AlertText);
+        Check.Equal(WpdLiveStageText.RestartAgentButton, rig.Stage.PrimaryActionText);
+        Check.True(rig.Stage.CanUsePrimaryAction, "the button is usable again");
+        Check.Equal(0, rig.Client.Presses.Count);
+        Check.Equal(1, rig.Host.EnsureCalls);
+
+        // A person presses it once more. Nothing started it again by itself.
+        rig.Host.StartFault = null;
+        await PressAsync(rig.Stage);
+        Check.Equal(2, rig.Host.EnsureCalls);
+        Check.Equal(WpdLiveStagePhase.Stopped, rig.Stage.Phase);
+        Check.Equal(0, rig.Client.Presses.Count);
+    }
+
+    private static async Task AnUnforeseenFailureAfterAPressClosesTheDisplayAndOffersAReadingAsync()
+    {
+        var rig = Rig.Create("CAM-A", "CAM-B");
+        await rig.Stage.InitializeAsync();
+        rig.Client.StateFault = () => new FormatException("An unforeseen failure.");
+        await PressAsync(rig.Stage);
+        Check.Equal(WpdLiveStagePhase.LostContact, rig.Stage.Phase);
+        Check.Equal(WpdLiveStageText.UnexpectedFailureReadAgain, rig.Stage.AlertText);
+        Check.True(rig.Stage.Panes.All(pane => pane.State == WpdLivePaneState.NoAgent && pane.Image is null), "the display is closed");
+        Check.Equal(WpdLiveStageText.ReadAgainButton, rig.Stage.PrimaryActionText);
+        Check.True(rig.Stage.CanUsePrimaryAction, "a person may read the state again");
+        Check.True(rig.Client.Presses.SequenceEqual([WpdPress.StartLive]), "only the one press the person made");
+
+        rig.Client.StateFault = null;
+        await PressAsync(rig.Stage);
+        Check.Equal(0, rig.Stage.AlertText.Length);
+        Check.Equal(WpdLiveStagePhase.StartingLive, rig.Stage.Phase);
+        Check.True(rig.Client.Presses.SequenceEqual([WpdPress.StartLive]), "reading again presses nothing");
+    }
+
+    private static async Task TheShellDecisionStartsAsBlockedAsync()
+    {
+        var rig = Rig.Create(["CAM-A", "CAM-B"], runLoop: false, realDecoder: false, shellPermits: false);
+        await rig.Stage.InitializeAsync();
+        Check.False(rig.Stage.CanUsePrimaryAction, "no start before the shell has spoken");
+        Check.Equal(WpdLiveStageText.ReasonAwaitingShell, rig.Stage.PrimaryActionDisabledReason);
+        await PressAsync(rig.Stage);
+        Check.Equal(0, rig.Client.Presses.Count);
+        rig.Stage.ApplyAvailability(OperatorActionDecision.Permit());
+        Check.True(rig.Stage.CanUsePrimaryAction, "the shell allows");
+    }
+
+    private static async Task TheLastPictureIsNotLiveWhileAStopWaitsForItsAnswerAsync()
+    {
+        var rig = Rig.Create("CAM-A", "CAM-B");
+        await rig.Stage.InitializeAsync();
+        await PressAsync(rig.Stage);
+        rig.Client.GoLive();
+        await rig.Stage.PollOnceAsync();
+        Check.True(rig.Stage.Panes.All(pane => pane.IsLive), "live before the stop");
+
+        rig.Client.StopHold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var stopping = PressAsync(rig.Stage);
+        await WaitForAsync(() => rig.Client.StopHoldEntered == 1, "the stop is on its way");
+        Check.True(
+            rig.Stage.Panes.All(pane => !pane.IsLive && pane.Image is null && pane.State == WpdLivePaneState.Waiting),
+            "the last picture is not shown as live while the answer to the stop is awaited");
+        rig.Client.StopHold.SetResult();
+        await stopping;
+        Check.True(rig.Client.Presses.SequenceEqual([WpdPress.StartLive, WpdPress.StopLive]), "one stop");
+        Check.True(rig.Stage.Panes.All(pane => pane.State == WpdLivePaneState.Stopped), "stopped after the answer");
+    }
+
+    private static async Task AFailedPictureKeepsTheRunOfFailuresGoingAsync()
+    {
+        var rig = Rig.Create("CAM-A", "CAM-B");
+        await rig.Stage.InitializeAsync();
+        await PressAsync(rig.Stage);
+        rig.Client.GoLive();
+        rig.Client.FrameFault = _ => new IOException("The pipe was cut.");
+
+        // The state answers every time but the pictures do not: the run of failures is not cut by the state.
+        for (var poll = 1; poll < rig.Options.MaxConsecutiveFailures; poll++)
+        {
+            await rig.Stage.PollOnceAsync();
+            Check.Equal(WpdLiveStagePhase.Live, rig.Stage.Phase);
+            Check.True(
+                rig.Stage.StatusText.Contains($"連続 {poll} 回", StringComparison.Ordinal),
+                $"{poll} failed readings are counted");
+        }
+
+        await rig.Stage.PollOnceAsync();
+        Check.Equal(WpdLiveStagePhase.LostContact, rig.Stage.Phase);
+        Check.Equal(WpdLiveStageText.ReadAgainButton, rig.Stage.PrimaryActionText);
+
+        // A reading whose pictures came through ends the run.
+        var steady = Rig.Create("CAM-A", "CAM-B");
+        await steady.Stage.InitializeAsync();
+        await PressAsync(steady.Stage);
+        steady.Client.GoLive();
+        steady.Client.FrameFault = _ => new IOException("The pipe was cut.");
+        await steady.Stage.PollOnceAsync();
+        await steady.Stage.PollOnceAsync();
+        Check.True(steady.Stage.StatusText.Contains("連続 2 回", StringComparison.Ordinal), "two failed readings");
+        steady.Client.FrameFault = null;
+        steady.Client.NextFrame();
+        await steady.Stage.PollOnceAsync();
+        Check.False(steady.Stage.StatusText.Contains("連続", StringComparison.Ordinal), "the run ended with a reading that came through whole");
     }
 
     // A display that was only closed says so. It never says the camera stopped, because that was not confirmed.
@@ -897,6 +1065,14 @@ internal static class WpdLiveStageContracts
 
         public bool StartLiveRefused { get; set; }
 
+        /// <summary>When true, any fault this client throws also marks it distrusted, as the real client does for a broken answer.</summary>
+        public bool FaultMarksDistrusted { get; set; }
+
+        /// <summary>When set, a stop waits for it before it is answered.</summary>
+        public TaskCompletionSource? StopHold { get; set; }
+
+        public int StopHoldEntered { get; private set; }
+
         public string StartDisallowedReason { get; set; } = string.Empty;
 
         public bool RealJpeg { get; set; }
@@ -933,7 +1109,7 @@ internal static class WpdLiveStageContracts
             Log.Add("state");
             if (StateFault?.Invoke() is { } fault)
             {
-                if (fault is HardwareProtocolViolationException)
+                if (fault is HardwareProtocolViolationException || FaultMarksDistrusted)
                 {
                     IsDistrusted = true;
                 }
@@ -971,13 +1147,13 @@ internal static class WpdLiveStageContracts
             }));
         }
 
-        public Task<WpdCameraAgentReply<WpdPressResult>> PressAsync(WpdPress press, CancellationToken cancellationToken = default)
+        public async Task<WpdCameraAgentReply<WpdPressResult>> PressAsync(WpdPress press, CancellationToken cancellationToken = default)
         {
             Log.Add($"press:{press}");
             Presses.Add(press);
             if (PressFault?.Invoke(press) is { } fault)
             {
-                if (fault is HardwareProtocolViolationException)
+                if (fault is HardwareProtocolViolationException || FaultMarksDistrusted)
                 {
                     IsDistrusted = true;
                 }
@@ -985,13 +1161,19 @@ internal static class WpdLiveStageContracts
                 throw fault;
             }
 
+            if (press == WpdPress.StopLive && StopHold is { } hold)
+            {
+                StopHoldEntered++;
+                await hold.Task.ConfigureAwait(true);
+            }
+
             if (press == WpdPress.StartLive && StartLiveRefused)
             {
-                return Task.FromResult(WpdCameraAgentReply<WpdPressResult>.Refused(new WpdCameraAgentRefusal
+                return WpdCameraAgentReply<WpdPressResult>.Refused(new WpdCameraAgentRefusal
                 {
                     ResultCode = WpdCameraAgentProtocol.RefusalCodes.PressNotAllowed,
                     Detail = "Not allowed.",
-                }));
+                });
             }
 
             foreach (var camera in Cameras.Values)
@@ -1009,8 +1191,8 @@ internal static class WpdLiveStageContracts
                 }
             }
 
-            return Task.FromResult(WpdCameraAgentReply<WpdPressResult>.Accepted(
-                new WpdPressResult { Press = press, PressId = new string('1', 32) }));
+            return WpdCameraAgentReply<WpdPressResult>.Accepted(
+                new WpdPressResult { Press = press, PressId = new string('1', 32) });
         }
 
         public Task<WpdCameraAgentReply<WpdFrameResult>> GetFrameAsync(string cameraAlias, CancellationToken cancellationToken = default)
@@ -1018,7 +1200,7 @@ internal static class WpdLiveStageContracts
             Log.Add($"frame:{cameraAlias}");
             if (FrameFault?.Invoke(cameraAlias) is { } fault)
             {
-                if (fault is HardwareProtocolViolationException)
+                if (fault is HardwareProtocolViolationException || FaultMarksDistrusted)
                 {
                     IsDistrusted = true;
                 }
@@ -1075,6 +1257,9 @@ internal static class WpdLiveStageContracts
 
         public Queue<WpdAgentStartResult> ScriptedStarts { get; } = new();
 
+        /// <summary>When set, the next start throws it instead of answering.</summary>
+        public Func<Exception?>? StartFault { get; set; }
+
         public WpdAgentShutdownResult ShutdownResult { get; set; } = new(true, string.Empty);
 
         public WpdAgentLifecycleSnapshot Snapshot => new(
@@ -1083,6 +1268,11 @@ internal static class WpdLiveStageContracts
         public Task<WpdAgentStartResult> EnsureStartedAsync(CancellationToken cancellationToken = default)
         {
             EnsureCalls++;
+            if (StartFault?.Invoke() is { } startFault)
+            {
+                throw startFault;
+            }
+
             if (ScriptedStarts.Count > 0)
             {
                 return Task.FromResult(ScriptedStarts.Dequeue());
@@ -1125,7 +1315,7 @@ internal static class WpdLiveStageContracts
 
         public static Rig Create(params string[] aliases) => Create(aliases, runLoop: false);
 
-        public static Rig Create(string[] aliases, bool runLoop, bool realDecoder = false)
+        public static Rig Create(string[] aliases, bool runLoop, bool realDecoder = false, bool shellPermits = true)
         {
             Rig? rig = null;
             var options = new WpdLiveStageOptions
@@ -1148,6 +1338,12 @@ internal static class WpdLiveStageContracts
                 Options = options,
                 Stage = new WpdLiveStageViewModel(host, options),
             };
+            if (shellPermits)
+            {
+                // The stage starts blocked until the shell speaks. Most contracts are about the Agent, so the shell allows.
+                rig.Stage.ApplyAvailability(OperatorActionDecision.Permit());
+            }
+
             return rig;
         }
     }
