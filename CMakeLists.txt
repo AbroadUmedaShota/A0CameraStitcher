@@ -2587,3 +2587,61 @@ if(BUILD_TESTING)
         NAME m2_calibration_observation_session_schema
         COMMAND "${A0_POWERSHELL_EXECUTABLE}" -NoProfile -File "${CMAKE_SOURCE_DIR}/scripts/Test-CalibrationObservationSessionSchema.ps1")
 endif()
+
+# Source, link and entry checks of the production WPD Camera Agent (#351). They read files and the linker map; the one that runs the Agent
+# runs it with wrong arguments only, so it ends in the argument check and never takes the camera-control lease.
+#  - A custom target preprocesses the Agent's main source and tests/wpd_camera_agent_product_path_probe.cpp (the product camera, its core and
+#    its gate) with the definitions, include paths and options of the Agent target. It runs on every build, so the text that the checks read
+#    is never older than the headers.
+#  - wpd_camera_agent_source_contracts: no development path, one send port behind the gate, no #if, no environment read (S-1 to S-3).
+#  - wpd_camera_agent_map_contracts: the linker map of the Agent holds no development, SDK or card-deletion symbol (K-2).
+#  - wpd_camera_agent_entry_contracts: three options only, arguments checked before the lease; bad invocations exit with 2 (S-4).
+#  - wpd_camera_agent_session_contracts: the session source does not call a function that sends to the camera (skipped until it exists).
+if(BUILD_TESTING AND A0_BUILD_WPD_CAMERA_AGENT AND MSVC)
+    set(a0_agent_check_dir "${CMAKE_BINARY_DIR}/wpd_camera_agent_source_check")
+    set(a0_agent_definitions "$<TARGET_PROPERTY:A0CameraStitcher.WpdCameraAgent,COMPILE_DEFINITIONS>")
+    set(a0_agent_includes "$<TARGET_PROPERTY:A0CameraStitcher.WpdCameraAgent,INCLUDE_DIRECTORIES>")
+    set(a0_agent_options "$<TARGET_PROPERTY:A0CameraStitcher.WpdCameraAgent,COMPILE_OPTIONS>")
+    set(a0_agent_preprocess_flags /nologo /P /utf-8 /std:c++20
+        "${a0_agent_options}"
+        "$<$<BOOL:${a0_agent_definitions}>:-D$<JOIN:${a0_agent_definitions},$<SEMICOLON>-D>>"
+        "$<$<BOOL:${a0_agent_includes}>:-I$<JOIN:${a0_agent_includes},$<SEMICOLON>-I>>")
+    add_custom_target(A0CameraStitcher.WpdCameraAgent.Preprocess ALL
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${a0_agent_check_dir}"
+        COMMAND "${CMAKE_CXX_COMPILER}" ${a0_agent_preprocess_flags} "/Fi${a0_agent_check_dir}/agent_main.i"
+            "${CMAKE_SOURCE_DIR}/src/phase0/wpd_camera_agent_main.cpp"
+        COMMAND "${CMAKE_CXX_COMPILER}" ${a0_agent_preprocess_flags} "/Fi${a0_agent_check_dir}/product_path.i"
+            "${CMAKE_SOURCE_DIR}/tests/wpd_camera_agent_product_path_probe.cpp"
+        COMMAND_EXPAND_LISTS VERBATIM
+        COMMENT "Preprocessing the Agent sources for the source checks")
+    add_test(NAME wpd_camera_agent_source_contracts
+        COMMAND "${CMAKE_COMMAND}"
+            "-DSOURCE_ROOT=${CMAKE_SOURCE_DIR}"
+            "-DAGENT_PP=${a0_agent_check_dir}/agent_main.i"
+            "-DPRODUCT_PP=${a0_agent_check_dir}/product_path.i"
+            "-DCAMERA_HEADER=${CMAKE_SOURCE_DIR}/src/phase0/include/a0/phase0/experimental/wpd_product_live_camera.hpp"
+            "-DWORK_DIR=${a0_agent_check_dir}/source_copies"
+            -P "${CMAKE_SOURCE_DIR}/tests/wpd_camera_agent_source_tests.cmake")
+    set_tests_properties(wpd_camera_agent_source_contracts PROPERTIES TIMEOUT 300)
+    add_test(NAME wpd_camera_agent_map_contracts
+        COMMAND "${CMAKE_COMMAND}"
+            "-DMAP=$<TARGET_FILE_DIR:A0CameraStitcher.WpdCameraAgent>/$<TARGET_FILE_BASE_NAME:A0CameraStitcher.WpdCameraAgent>.map"
+            "-DAGENT_MAIN=${CMAKE_SOURCE_DIR}/src/phase0/wpd_camera_agent_main.cpp"
+            "-DWORK_DIR=${a0_agent_check_dir}/map_copies"
+            -P "${CMAKE_SOURCE_DIR}/tests/wpd_camera_agent_map_tests.cmake")
+    set_tests_properties(wpd_camera_agent_map_contracts PROPERTIES TIMEOUT 300)
+    add_test(NAME wpd_camera_agent_entry_contracts
+        COMMAND "${CMAKE_COMMAND}"
+            "-DAGENT_MAIN=${CMAKE_SOURCE_DIR}/src/phase0/wpd_camera_agent_main.cpp"
+            "-DAGENT_EXE=$<TARGET_FILE:A0CameraStitcher.WpdCameraAgent>"
+            "-DWORK_DIR=${a0_agent_check_dir}/entry_copies"
+            -P "${CMAKE_SOURCE_DIR}/tests/wpd_camera_agent_entry_tests.cmake")
+    set_tests_properties(wpd_camera_agent_entry_contracts PROPERTIES TIMEOUT 300)
+    add_test(NAME wpd_camera_agent_session_contracts
+        COMMAND "${CMAKE_COMMAND}"
+            "-DSOURCE_ROOT=${CMAKE_SOURCE_DIR}"
+            "-DWORK_DIR=${a0_agent_check_dir}/session_copies"
+            -P "${CMAKE_SOURCE_DIR}/tests/wpd_camera_agent_session_source_tests.cmake")
+    set_tests_properties(wpd_camera_agent_session_contracts PROPERTIES TIMEOUT 120
+        SKIP_REGULAR_EXPRESSION "PENDING [(]only after the Agent's session source exists[)]")
+endif()
