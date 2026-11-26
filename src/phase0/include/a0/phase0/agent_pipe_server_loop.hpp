@@ -8,9 +8,8 @@
 // are inline, and a dispatcher may offer PeerRefused() (see ProcessOneConnection).
 // Nothing else differs; every existing dispatcher behaves as before.
 
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
+// The including translation unit defines NOMINMAX (on the command line or before this header) so that Windows.h does not define
+// min and max.
 #include <Windows.h>
 
 #include "a0/phase0/agent_host_lifetime.hpp"
