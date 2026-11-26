@@ -825,6 +825,65 @@ void Decisions() {
         CHECK(fresh_request.suspect_content_policy == kRecalibrationSuspectContentPolicy);
         f = one([](auto& t) { t.gate = gate::GateState::fail; t.gate_cause = gate::GateCause::unmeasurable; t.gate_findings = {"one-sided-content"}; });
         CHECK(Is(f, kRecalibrationSuspectContentPolicy == SuspectContentPolicy::reject ? FindingClass::rejected : FindingClass::unverified, "gate-one-sided-content"));
+
+        // A point near or over the line that a second measurement did not confirm, with both estimates verified: the seam could not be measured, and a person decides.
+        {
+            const char* line_unconfirmed = kGateLineUnconfirmedCode;
+            RecalibrationSampleFacts u = s;
+            u.candidate_check_verified = true;
+            u.estimate = cr::RegistrationState::verified;
+            u.gate = gate::GateState::fail;
+            u.gate_cause = gate::GateCause::unmeasurable;
+            u.gate_findings = {"unconfirmed-content", "content-unmeasured"};
+            const auto offered = ClassifySample(u, kLimits);
+            CHECK(offered.size() == 2 && offered[0].klass == FindingClass::unverified && offered[0].code == line_unconfirmed && offered[0].reason.empty() &&
+                offered[1].klass == FindingClass::unverified && offered[1].code == "gate-content-unmeasured");
+            CHECK(DecideVerdict(offered, UnverifiedPolicy::confirm_with_warning, true) == RecalibrationVerdict::usable_unverified);
+            CHECK(RecalibrationUnverifiedKindOf(RecalibrationVerdict::usable_unverified, offered) == RecalibrationUnverifiedKind::unchecked);
+            // Alone it is offered too; with the suspect-content policy open it keeps the older code.
+            u.gate_findings = {"unconfirmed-content"};
+            CHECK(Is(ClassifySample(u, kLimits), FindingClass::unverified, line_unconfirmed));
+            CHECK(Is(ClassifySample(u, kLimits, SuspectContentPolicy::allow_with_warning, LineNotMetPolicy::allow_with_warning), FindingClass::unverified, "gate-unconfirmed-content"));
+            // Each condition that is missing puts it back to rejected, and the verdict to unusable.
+            const auto back = [&](const char* what, RecalibrationSampleFacts t, LineNotMetPolicy line_policy = LineNotMetPolicy::allow_with_warning) {
+                const auto found = ClassifySample(t, kLimits, SuspectContentPolicy::reject, line_policy);
+                const bool ok = Is(found, FindingClass::rejected, "gate-unconfirmed-content") &&
+                    DecideVerdict(found, UnverifiedPolicy::confirm_with_warning, true) == RecalibrationVerdict::unusable;
+                if (!ok) std::cerr << "line unconfirmed: " << what << std::endl;
+                CHECK(ok);
+            };
+            auto t = u; t.candidate_check_verified = false;
+            back("the check on the new profile is not verified", t);
+            t = u; t.estimate = cr::RegistrationState::undetermined; t.estimate_reasons = {"too-few-points"};
+            {
+                const auto found = ClassifySample(t, kLimits);
+                CHECK(std::any_of(found.begin(), found.end(), [](const RecalibrationFinding& x) { return x.code == "gate-unconfirmed-content" && x.klass == FindingClass::rejected; }) &&
+                    DecideVerdict(found, UnverifiedPolicy::confirm_with_warning, true) == RecalibrationVerdict::unusable);
+            }
+            t = u; t.estimate = cr::RegistrationState::out_of_envelope;
+            {
+                const auto found = ClassifySample(t, kLimits);
+                CHECK(std::any_of(found.begin(), found.end(), [](const RecalibrationFinding& x) { return x.code == "gate-unconfirmed-content" && x.klass == FindingClass::rejected; }) &&
+                    DecideVerdict(found, UnverifiedPolicy::confirm_with_warning, true) == RecalibrationVerdict::unusable);
+            }
+            back("the line policy rejects", u, LineNotMetPolicy::reject);
+            t = u; t.gate = gate::GateState::undetermined; t.gate_cause = gate::GateCause::none;
+            back("the gate is undetermined", t);
+            // Content in one camera only is never offered by this route; it stays rejected beside the unconfirmed point.
+            t = u; t.gate_findings = {"unconfirmed-content", "one-sided-content"};
+            {
+                const auto found = ClassifySample(t, kLimits);
+                CHECK(found.size() == 2 && found[1].klass == FindingClass::rejected && found[1].code == "gate-one-sided-content" &&
+                    DecideVerdict(found, UnverifiedPolicy::confirm_with_warning, true) == RecalibrationVerdict::unusable);
+            }
+            // A measured excess beside the unconfirmed point is still `gate-fail` (the gate's cause is not `unmeasurable`).
+            t = u; t.gate_cause = gate::GateCause::displacement;
+            CHECK(Is(ClassifySample(t, kLimits), FindingClass::rejected, "gate-fail"));
+            // The function's own default asks for nothing: the old call keeps its old answer.
+            CHECK(Is(std::vector<RecalibrationFinding>{ClassifyGateFinding("unconfirmed-content", SuspectContentPolicy::reject)}, FindingClass::rejected, "gate-unconfirmed-content"));
+            CHECK(Is(std::vector<RecalibrationFinding>{ClassifyGateFinding("unconfirmed-content", SuspectContentPolicy::reject, true)}, FindingClass::unverified, line_unconfirmed));
+            CHECK(Is(std::vector<RecalibrationFinding>{ClassifyGateFinding("one-sided-content", SuspectContentPolicy::reject, true)}, FindingClass::rejected, "gate-one-sided-content"));
+        }
     }
     // The verdict, for each policy. Nothing without a candidate is usable; anything found wrong is not; only a doubt follows the policy.
     {

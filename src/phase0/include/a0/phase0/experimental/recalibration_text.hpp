@@ -132,6 +132,9 @@ struct RecalibrationGateFacts {
 
 // The code of the finding for a seam over the gate's line when both estimates were verified. Its class is `unverified` (a person may decide).
 inline constexpr const char* kGateLineNotMetCode="gate-line-not-met";
+// The code of the finding for a seam that could not be measured because a point near or over the line was not confirmed by a second measurement, when
+// both estimates were verified. Its class is `unverified`; the sentence carries the line and the largest measured value, like the one above.
+inline constexpr const char* kGateLineUnconfirmedCode="gate-line-unconfirmed";
 [[nodiscard]] inline bool HasLineNotMet(const std::vector<RecalibrationFinding>& findings){
     return std::any_of(findings.begin(),findings.end(),[](const RecalibrationFinding& f){return f.code==kGateLineNotMetCode;});
 }
@@ -481,7 +484,16 @@ inline const char* RestartFromDrawing(){return "図面を置いて撮るとこ�
         return {"継ぎ目のずれが、細かいずれの線"+recalibration_text_detail::LineInBrackets(gate)+"に届いていません"+measured,
             "位置の確かめは取れています。この数と見本を見て、使うかどうかを決めてください。使っても、継ぎ目のずれはこの数のままです"};
     }
-    if(c=="gate-unconfirmed-content")return {"基準を超えた所があり、測り直しでは確かめられませんでした","紙を平らに置き直して撮り直してください"};
+    // A point near or over the line was seen, and a second measurement did not give the same value, so the seam could not be measured there. Both
+    // estimates that decide where the cameras are held were verified, so the person may decide on the sample; nothing is said about the line being met.
+    if(c==kGateLineUnconfirmedCode){
+        std::string measured;
+        if(gate && gate->known && gate->maximum_px)measured="（測れた所の最大は "+recalibration_text_detail::SeamLength(*gate->maximum_px,*gate)+"）";
+        return {"継ぎ目の上に、ずれが細かいずれの線"+recalibration_text_detail::LineInBrackets(gate)+"の近くか上に見えた所がありました。測り直しても値がそろわず、確かめきれていません"+measured,
+            "位置の確かめは取れています。見本の継ぎ目を見て、使うかどうかを決めてください"};
+    }
+    // The same finding when the position's checks do not both hold: it is not offered.
+    if(c=="gate-unconfirmed-content")return {"継ぎ目の上に、ずれが細かいずれの線の近くか上に見えた所があり、測り直しても確かめられませんでした","撮り直してください"};
     if(c=="gate-one-sided-content")return {"片方のカメラにだけ写っている所があります（紙が浮いているか、位置が合っていません）","紙を平らに置き直して撮り直してください"};
     if(c=="gate-transition-outside-band")return {"継ぎ目の混ぜ合わせの幅が、想定の範囲の外です","技術担当へ知らせてください"};
     if(c=="gate-unknown")return {"継ぎ目の確かめで、想定していない結果が出ました","技術担当へ知らせてください"};

@@ -110,7 +110,7 @@ void Sentences() {
     CHECK(distinct.size() == 14);   // fourteen codes, fourteen different sentences (the unchecked variant of reestimate-not-verified is a fifteenth)
     const char* lane[] = {"no-v3-condition", "staging-exists", "staging-in-settings", "live-not-stopped", "decode-failed", "hash-mismatch", "size-mismatch", "profile-unreadable", "out-of-memory", "job-failed",
         "gate-undetermined", "gate-nothing-measured", "gate-content-unmeasured", "gate-dx-unmeasured", "gate-placement-unverified", "gate-not-run", "gate-fail",
-        "gate-unconfirmed-content", "gate-one-sided-content", "gate-transition-outside-band", "gate-unknown", "reestimate-doubtful", "gate-line-not-met",
+        "gate-unconfirmed-content", "gate-one-sided-content", "gate-transition-outside-band", "gate-unknown", "reestimate-doubtful", "gate-line-not-met", "gate-line-unconfirmed",
         "sample-estimate-undetermined", "sample-estimate-doubtful", "sample-estimate-out-of-envelope", "sample-skipped", "sample-failed"};
     for (const auto* code : lane) {
         const auto s = RecalibrationFindingSentence({FindingClass::rejected, code, {}});
@@ -203,7 +203,9 @@ void Sentences() {
         }
         CHECK(reasons.size() == 4);
         const auto unconfirmed = RecalibrationFindingSentence({FindingClass::rejected, "gate-unconfirmed-content", {}});
-        CHECK(Has(unconfirmed.reason, "基準を超えた所があり、測り直しでは確かめられませんでした"));
+        CHECK(unconfirmed.reason == "継ぎ目の上に、ずれが細かいずれの線の近くか上に見えた所があり、測り直しても確かめられませんでした" && unconfirmed.remedy == "撮り直してください");
+        // It does not say that the line was passed (a second measurement is asked for from a fraction of a pixel), and it does not send the person to the paper.
+        for (const char* bad : {"基準を超え", "平らに", "置き直", "押さえ", "合格", "保証"}) CHECK(!Has(unconfirmed.reason, bad) && !Has(unconfirmed.remedy, bad));
         const auto one_sided = RecalibrationFindingSentence({FindingClass::rejected, "gate-one-sided-content", {}});
         CHECK(Has(one_sided.reason, "片方のカメラにだけ写っている所があります") && Has(one_sided.reason, "紙が浮いているか"));
         // The sentence of a code does not change with the answer to Q1 (the class says whether it can be confirmed; the words say what was found).
@@ -623,6 +625,47 @@ void AfterTheDecision() {
     CHECK(RecalibrationNotConfirmedText("write-failed") != RecalibrationNotConfirmedText("readback-failed"));
 }
 
+// A seam that could not be measured because a point near or over the line was not confirmed, with both estimates verified: the person decides.
+void LineUnconfirmed() {
+    CHECK(std::string(kGateLineUnconfirmedCode) == "gate-line-unconfirmed");
+    const RecalibrationFinding finding{FindingClass::unverified, kGateLineUnconfirmedCode, {}};
+    auto g = Gate(gate::GateState::fail);
+    g.cause = gate::GateCause::unmeasurable;
+    g.limit_px = 1.0;
+    g.pitch_mm = 0.14;
+    g.maximum_px = 0.36;
+    const auto s = RecalibrationFindingSentence(finding, &g);
+    CHECK(s.reason == "継ぎ目の上に、ずれが細かいずれの線（約 0.14 mm）の近くか上に見えた所がありました。測り直しても値がそろわず、確かめきれていません（測れた所の最大は 0.05 mm）");
+    CHECK(s.remedy == "位置の確かめは取れています。見本の継ぎ目を見て、使うかどうかを決めてください");
+    // The numbers come from the facts: another pitch gives other numbers, no pitch gives pixels, no facts give no number and no empty bracket.
+    auto g2 = g; g2.pitch_mm = 0.2;
+    CHECK(Has(RecalibrationFindingSentence(finding, &g2).reason, "約 0.2 mm") && Has(RecalibrationFindingSentence(finding, &g2).reason, "最大は 0.07 mm"));
+    auto g3 = g; g3.pitch_mm = std::numeric_limits<double>::quiet_NaN();
+    CHECK(Has(RecalibrationFindingSentence(finding, &g3).reason, "（約 1 px）") && Has(RecalibrationFindingSentence(finding, &g3).reason, "最大は 0.36 px"));
+    auto g4 = g; g4.maximum_px.reset();
+    CHECK(RecalibrationFindingSentence(finding, &g4).reason == "継ぎ目の上に、ずれが細かいずれの線（約 0.14 mm）の近くか上に見えた所がありました。測り直しても値がそろわず、確かめきれていません");
+    const auto bare = RecalibrationFindingSentence(finding);
+    CHECK(!Has(bare.reason, "（") && !Has(bare.reason, "mm") && Has(bare.reason, "細かいずれの線の近くか上に"));
+    // It is not the sentence of the same finding when it is not offered, nor of an excess that was measured, and it claims nothing about the line.
+    CHECK(s.reason != RecalibrationFindingSentence({FindingClass::rejected, "gate-unconfirmed-content", {}}, &g).reason);
+    CHECK(s.reason != RecalibrationFindingSentence({FindingClass::unverified, kGateLineNotMetCode, {}}, &g).reason);
+    for (const auto* text : {&s.reason, &s.remedy}) {
+        CHECK(Plain(*text) && !Has(*text, "理由を特定できません"));
+        for (const char* bad : {"合格", "保証", "基準内", "この校正は使えます", "平らに", "置き直", "押さえ", "基準を超え", "届きました"}) CHECK(!Has(*text, bad));
+    }
+    // The screen: an unchecked calibration; the first line is the general one (the number is in the reason line), and the kind is `unchecked`.
+    RecalibrationResultFacts facts;
+    facts.display = SampleDisplay();
+    facts.gate = g;
+    facts.creation_checked = true;
+    CHECK(RecalibrationUnverifiedKindOf(RecalibrationVerdict::usable_unverified, {finding}) == RecalibrationUnverifiedKind::unchecked);
+    const std::vector<RecalibrationFinding> findings{{FindingClass::unverified, "gate-content-unmeasured", {}}, finding};
+    const auto lines = RecalibrationScreenLines(RecalibrationVerdict::usable_unverified, findings, facts);
+    CHECK(Has(lines.front(), "未確認の校正です") && HasLine(lines, "（測れた所の最大は 0.05 mm）") && HasLine(lines, "継ぎ目の上の文字や線の多くを測れず"));
+    for (const auto& l : lines) CHECK(Plain(l) && !Has(l, "合格") && !Has(l, "保証"));
+    CHECK(RecalibrationScreenLines(RecalibrationVerdict::unusable, {{FindingClass::rejected, "gate-unconfirmed-content", {}}}, facts).front() == "この校正は使えません");
+}
+
 // The path of the mat: every code it gives has its own sentence and a next step; the range does not name one camera; the numbers are the screen's.
 bool MatFree(const std::string& text) {
     for (const char* bad : {"A に対する B", "B が写していません", "B を動かし", "チャートでの校正が要ります", "合格", "保証", "原因は紙", "平らな紙なら直る", "紙を押さえれば直る",
@@ -802,6 +845,7 @@ int main() {
         Verdicts();
         LineNotMet();
         AfterTheDecision();
+        LineUnconfirmed();
         MatPath();
         Nudge();
     } catch (const std::exception& e) {

@@ -22,6 +22,11 @@
 //                            that decides it); one other reason, or one that is not known, makes it `rejected`. The gate is told apart by
 //                            the codes of its findings (ClassifySample), not by its state. A gate that did not run, or whose own setting
 //                            is inconsistent (gate-undetermined), is a check that did not work: it is `rejected`.
+//   line unconfirmed        the gate could not measure the seam (cause unmeasurable) because a point near or over the line was not confirmed by a
+//                           second measurement (`unconfirmed-content`), and both estimates were `verified`. It is offered like "line not met", with
+//                           the line and the largest measured value in the sentence, when kRecalibrationLineNotMetPolicy allows it. Any other
+//                           condition (an estimate that is not `verified`, a gate that is undetermined, an excess that was measured, content in
+//                           one camera only) leaves the finding `rejected`.
 //   line not met            the seam gate measured an excess over its line (cause lift, pose or displacement) in the sample, and the estimate
 //                           of the check on the new profile and the estimate of the sample were both `verified`. It is told apart from `rejected`
 //                           and counts like `unverified`: the sentence says how far the seam is from the line (about a tenth of a millimetre in
@@ -77,8 +82,10 @@ namespace a0::phase0::experimental {
 enum class UnverifiedPolicy {confirm_with_warning,refuse_to_confirm};
 // What the gate's `unconfirmed-content` (a point over the line that a second measurement could not confirm) and `one-sided-content`
 // (content in one camera only) mean. Both are "measured, and it looked wrong", not "too little to measure": the default refuses them
-// (`reject`). The owner's answer is awaited (Q1 of the ruling); `allow_with_warning` makes them `unverified`, a calibration the person may
-// confirm after the warning. kRecalibrationSuspectContentPolicy is the only place that says which; the tests run both values.
+// (`reject`). `allow_with_warning` makes them `unverified`, a calibration the person may confirm after the warning.
+// kRecalibrationSuspectContentPolicy is the only place that says which; the tests run both values. One case is offered whatever this says:
+// `unconfirmed-content` in a sample whose seam could not be measured, when both estimates are `verified` and kRecalibrationLineNotMetPolicy
+// allows it (the "line unconfirmed" case below). `one-sided-content` is never offered by that route.
 enum class SuspectContentPolicy {reject,allow_with_warning};
 // What a seam over the gate's line means when both estimates are verified (see "line not met" above). `reject` gives the earlier behaviour
 // (a seam over the line is `gate-fail`, never confirmed); `allow_with_warning` offers it with the number, for the person to decide.
@@ -193,17 +200,21 @@ struct RecalibrationSampleFacts {
 
 // One finding of the gate (the codes of registration_gate.hpp's GateFinding): how it counts, and the code that carries its sentence.
 //   too little to measure (unverified)   nothing-measured, content-unmeasured, dx-unmeasured, placement-unverified
-//   measured and it looked wrong         unconfirmed-content, one-sided-content: by `policy` (kRecalibrationSuspectContentPolicy)
+//   measured and it looked wrong         unconfirmed-content, one-sided-content: by `policy` (kRecalibrationSuspectContentPolicy);
+//                                        unconfirmed-content is also `unverified` (gate-line-unconfirmed) when `line_unconfirmed_offered`
 //   a problem of the composite itself    transition-outside-band, and a code that is not known here (never confirmed)
 //   the check itself is broken           gate-undetermined (the setting of the seam measurement is inconsistent): never confirmed
-[[nodiscard]] inline RecalibrationFinding ClassifyGateFinding(std::string_view symbol,SuspectContentPolicy policy){
+[[nodiscard]] inline RecalibrationFinding ClassifyGateFinding(std::string_view symbol,SuspectContentPolicy policy,bool line_unconfirmed_offered=false){
     const auto suspect=policy==SuspectContentPolicy::allow_with_warning?FindingClass::unverified:FindingClass::rejected;
     if(symbol=="nothing-measured")return {FindingClass::unverified,"gate-nothing-measured",{}};
     if(symbol=="content-unmeasured")return {FindingClass::unverified,"gate-content-unmeasured",{}};
     if(symbol=="dx-unmeasured")return {FindingClass::unverified,"gate-dx-unmeasured",{}};
     if(symbol=="placement-unverified")return {FindingClass::unverified,"gate-placement-unverified",{}};
     if(symbol=="gate-undetermined")return {FindingClass::rejected,"gate-undetermined",{}};
-    if(symbol=="unconfirmed-content")return {suspect,"gate-unconfirmed-content",{}};
+    if(symbol=="unconfirmed-content"){
+        if(policy==SuspectContentPolicy::reject && line_unconfirmed_offered)return {FindingClass::unverified,kGateLineUnconfirmedCode,{}};
+        return {suspect,"gate-unconfirmed-content",{}};
+    }
     if(symbol=="one-sided-content")return {suspect,"gate-one-sided-content",{}};
     if(symbol=="transition-outside-band")return {FindingClass::rejected,"gate-transition-outside-band",{}};
     return {FindingClass::rejected,"gate-unknown",std::string(symbol)};
@@ -243,6 +254,9 @@ struct RecalibrationSampleFacts {
 // An excess that was measured (MeasuredExcessOnly: a seam-misalignment reason and nothing of the kinds that are not a measured excess, no
 // finding of the gate itself, a measured maximum) is `gate-line-not-met` instead of `gate-fail` only when the policy allows it and both
 // estimates are `verified` (the check of the computation and the sample's own); one that is not, or any other cause, is `gate-fail`.
+// A seam that could not be measured because a point near or over the line was not confirmed (`unconfirmed-content`, cause unmeasurable) is
+// `gate-line-unconfirmed` on the same two conditions (both estimates `verified`, kRecalibrationLineNotMetPolicy allows it); otherwise it
+// stays `gate-unconfirmed-content`, which `policy` decides.
 [[nodiscard]] inline std::vector<RecalibrationFinding> ClassifySample(const RecalibrationSampleFacts& facts,
     const a0::m2::experimental::content_registration::RegistrationLimits& limits,
     SuspectContentPolicy policy=kRecalibrationSuspectContentPolicy,
@@ -262,20 +276,21 @@ struct RecalibrationSampleFacts {
     }
     else if(facts.estimate==cr::RegistrationState::out_of_envelope)add(FindingClass::rejected,"sample-estimate-out-of-envelope");
     const bool unmeasurable=facts.gate==gate::GateState::fail && facts.gate_cause==gate::GateCause::unmeasurable;
+    const bool trusted=facts.candidate_check_verified && facts.estimate==cr::RegistrationState::verified;
     if(facts.gate==gate::GateState::pass){}
     else if(facts.gate==gate::GateState::not_run)add(FindingClass::rejected,"gate-not-run",facts.gate_skipped_reason);
     else if(facts.gate==gate::GateState::fail && !unmeasurable){
         const bool measured_excess=MeasuredExcessOnly(facts);
-        const bool trusted=facts.candidate_check_verified && facts.estimate==cr::RegistrationState::verified;
         if(measured_excess && trusted && line_policy==LineNotMetPolicy::allow_with_warning)add(FindingClass::unverified,kGateLineNotMetCode);
         else add(FindingClass::rejected,"gate-fail");
     }
     else if(facts.gate==gate::GateState::undetermined || unmeasurable){
         std::vector<std::string> seen;
+        const bool line_unconfirmed_offered=unmeasurable && trusted && line_policy==LineNotMetPolicy::allow_with_warning;
         for(const auto& symbol:facts.gate_findings){
             if(std::find(seen.begin(),seen.end(),symbol)!=seen.end())continue;
             seen.push_back(symbol);
-            findings.push_back(ClassifyGateFinding(symbol,policy));
+            findings.push_back(ClassifyGateFinding(symbol,policy,line_unconfirmed_offered));
         }
         if(seen.empty())add(FindingClass::rejected,"gate-unknown");
     }
