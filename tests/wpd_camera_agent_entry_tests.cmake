@@ -1,4 +1,4 @@
-# Entry check of the production WPD Camera Agent (S-4). The Agent takes three options and nothing else, and it takes the camera-control lease
+# Entry check of the production WPD Camera Agent (entry options). The Agent takes three options and nothing else, and it takes the camera-control lease
 # and opens a camera only after the arguments are accepted.
 #
 #   Source: the option names written in the Agent's main source are exactly --pipe-name, --parent-process-id and --parent-creation-time; in

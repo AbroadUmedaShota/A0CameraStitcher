@@ -12,6 +12,22 @@
 
 include("${CMAKE_CURRENT_LIST_DIR}/a0_link_isolation.cmake")
 
+# The sources that make up the Agent: the ones of the executable and the ones of the static libraries it links. The source checks
+# (tests/wpd_camera_agent_source_tests.cmake) preprocess and read exactly these, so a source or a library that is not on the lists
+# is refused at configure time (a0_wpd_camera_agent_assert_isolated) instead of being left unread. Paths are relative to the
+# repository root. Adding an entry is a decision about what the Agent may contain; do it together with the source checks.
+set(A0_WPD_CAMERA_AGENT_MAIN_SOURCE "src/phase0/wpd_camera_agent_main.cpp")
+set(A0_WPD_CAMERA_AGENT_ALLOWED_SOURCES
+    src/phase0/wpd_camera_agent_main.cpp
+    src/phase0/hardware_process_lease.cpp
+    src/phase0/transport_error.cpp
+    src/phase0/sha256_hex.cpp
+    src/phase0/wpd_identity.cpp)
+set(A0_WPD_CAMERA_AGENT_ALLOWED_LIBRARIES a0_wpd_live_view_transfer a0_wpd_live_view_codec)
+set(A0_WPD_CAMERA_AGENT_ALLOWED_LIBRARY_SOURCES
+    src/phase0/experimental/wpd_live_view_transfer.cpp
+    src/phase0/experimental/wpd_live_view_codec.cpp)
+
 # True when `text` contains one of the forbidden definition names (case
 # insensitive). Sets `out_var` to the name found, or to the empty string.
 function(a0_wpd_camera_agent_find_forbidden_definition text out_var)
@@ -41,6 +57,26 @@ function(a0_wpd_camera_agent_assert_text_clean text origin)
         message(FATAL_ERROR "A0CameraStitcher.WpdCameraAgent must not carry the definition ${a0_found} (found in ${origin}). "
             "The Agent is the product side; development definitions never reach it (ADR-0050).")
     endif()
+endfunction()
+
+# Fails when a source of `target` is not in `allowed` (paths relative to the repository root). Generator expressions and sources outside
+# the repository are refused as well: they cannot be preprocessed by the checks.
+function(a0_wpd_camera_agent_assert_listed_sources target allowed origin)
+    get_target_property(a0_sources "${target}" SOURCES)
+    if("${a0_sources}" STREQUAL "" OR "${a0_sources}" MATCHES "NOTFOUND$")
+        message(FATAL_ERROR "${origin} has no sources: the source checks may be blind.")
+    endif()
+    foreach(a0_source IN LISTS a0_sources)
+        if("${a0_source}" MATCHES "[$]<")
+            message(FATAL_ERROR "${origin} has a source given as a generator expression (${a0_source}); the source checks cannot read it.")
+        endif()
+        get_filename_component(a0_absolute "${a0_source}" ABSOLUTE BASE_DIR "${CMAKE_SOURCE_DIR}")
+        file(RELATIVE_PATH a0_relative "${CMAKE_SOURCE_DIR}" "${a0_absolute}")
+        if(NOT "${a0_relative}" IN_LIST allowed)
+            message(FATAL_ERROR "${origin} compiles ${a0_relative}, which is not on the allowlist of cmake/a0_wpd_camera_agent_isolation.cmake. "
+                "The source checks do not read it.")
+        endif()
+    endforeach()
 endfunction()
 
 # Checked at the end of configure. `target` is the Agent target.
@@ -119,9 +155,24 @@ function(a0_wpd_camera_agent_assert_isolated target)
         endif()
     endforeach()
 
-    # 6. No development library and no development source is linked or compiled in.
+    # 6. Every source that is compiled into the Agent is on the allowlist, and so is every library target it reaches (the source checks
+    #    read exactly the listed sources). A library target that is not listed, or a listed library that holds a source that is not listed,
+    #    is refused.
+    a0_wpd_camera_agent_assert_listed_sources("${target}" "${A0_WPD_CAMERA_AGENT_ALLOWED_SOURCES}" "the Agent target")
+    foreach(a0_reached IN LISTS a0_seen)
+        if("${a0_reached}" STREQUAL "${target}")
+            continue()
+        endif()
+        if(NOT "${a0_reached}" IN_LIST A0_WPD_CAMERA_AGENT_ALLOWED_LIBRARIES)
+            message(FATAL_ERROR "A0CameraStitcher.WpdCameraAgent reaches the library target ${a0_reached}, which is not on the allowlist of "
+                "cmake/a0_wpd_camera_agent_isolation.cmake. The source checks do not read its sources.")
+        endif()
+        a0_wpd_camera_agent_assert_listed_sources("${a0_reached}" "${A0_WPD_CAMERA_AGENT_ALLOWED_LIBRARY_SOURCES}" "the library ${a0_reached}")
+    endforeach()
+
+    # 7. No development library and no development source is linked or compiled in.
     a0_assert_no_link_dependency("${target}"
-        FORBIDDEN_LIBRARIES a0_m2_offline_stitcher a0_m2_fixed_composite_recalibration a0_recalibration_grid_reading a0_m2_capture_registration
+        FORBIDDEN_LIBRARIES a0_m2_offline_stitcher a0_m2_fixed_composite_recalibration a0_recalibration_grid_reading a0_m2_capture_registration a0_phase0_core
         FORBIDDEN_SOURCES "/experimental/wpd_dual_preview_" "/experimental/wpd_settings_" "/experimental/wpd_recalibration_"
             "/experimental/still_review_main" "/nikon_.*\\.cpp$"
             "/wpd_transport\\.cpp$" "/phase0\\.cpp$")

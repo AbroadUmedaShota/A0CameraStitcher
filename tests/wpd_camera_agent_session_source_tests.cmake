@@ -4,8 +4,8 @@
 # The session is driven from the pipe thread and from a timer tick; it must start and stop the workers through the pair functions and may
 # call CancelStalled from the tick, but it must not call a function that sends. So the session's source holds no call of the three.
 #
-# The session source is not in the tree yet in every state; when no file of that name exists the check reports PENDING (ctest shows the test
-# as skipped, not as passed) and still runs the check on a copy to show that it sees a call.
+# The session source must exist: when no file of that name is in the tree the check fails (it never passes by having nothing to read). The
+# check is also run on copies to show that it sees a call.
 #
 # -DSOURCE_ROOT=<repo> -DWORK_DIR=<temporary folder>
 foreach(required SOURCE_ROOT WORK_DIR)
@@ -71,16 +71,15 @@ foreach(file IN LISTS session_files)
         list(APPEND session_sources "${file}")
     endif()
 endforeach()
-if(session_sources)
-    foreach(file IN LISTS session_sources)
-        a0_session_violations("${file}" violations)
-        foreach(violation IN LISTS violations)
-            list(APPEND failures "${violation} (${file})")
-        endforeach()
-    endforeach()
-else()
-    message(STATUS "wpd camera agent session check: PENDING (only after the Agent's session source exists): no source file named wpd_camera_agent_session* is in the tree; the check of a call of Control, WaitReady or ReadPreviewProperty has not been run on the real session")
+if(NOT session_sources)
+    list(APPEND failures "no source file named wpd_camera_agent_session* is in the tree: the check has nothing to read")
 endif()
+foreach(file IN LISTS session_sources)
+    a0_session_violations("${file}" violations)
+    foreach(violation IN LISTS violations)
+        list(APPEND failures "${violation} (${file})")
+    endforeach()
+endforeach()
 
 if(failures)
     list(REMOVE_DUPLICATES failures)
