@@ -387,11 +387,12 @@ void NotDecided(){
     CHECK(Contains(rig.LogText(),"accept=kept-previous failure=too-dark"));
     for(int k=0;k<100;++k)CHECK(!rig.Pass().job_ran);
     CHECK(rig.jobs.size()==2);
-    // Another reason, another sentence; a repeating pattern is not "too few marks".
+    // Another reason, another sentence; a tie between hypotheses is not "too few marks" and does not blame the pattern.
     rig.script={Unusable("coarse-ambiguous")};
     CHECK(rig.runtime->RequestEstimate(LiveEstimateAsk::button)==LiveAskResult::accepted);
     (void)rig.Pass();
-    CHECK(Contains(rig.runtime->Status().state_text,"模様が繰り返して"));
+    CHECK(Contains(rig.runtime->Status().state_text,"（理由: 映像からは、位置を一つに決めきれませんでした）"));
+    CHECK(!Contains(rig.runtime->Status().state_text,"繰り返"));
     // A beyond-the-range estimate that the condition does not apply is a reason too.
     rig.script={Unusable("out-of-envelope")};
     CHECK(rig.runtime->RequestEstimate(LiveEstimateAsk::button)==LiveAskResult::accepted);
