@@ -515,8 +515,9 @@ a0_defer_to_end_of_configure(a0_assert_no_link_dependency a0_m2_grid_sheet_tilt)
 # An allow-list, checked at the end of the configure step over every target of the top-level directory: a target defined further down this
 # file, or added later, is covered without being named here. A target that is to show the tilt is added to this list by name, and so is a
 # target that runs the one-button recalibration with the grid reading.
-set(A0_GRID_SHEET_TILT_ALLOWED_USERS a0_m2_grid_sheet_tilt m2_grid_sheet_tilt_contracts a0_recalibration_grid_reading
-    a0_recalibration_job_tests m2_recalibration_grid_reading_contracts A0CameraStitcher.StillReview A0CameraStitcher.WpdDualPreview)
+set(A0_GRID_SHEET_TILT_ALLOWED_USERS a0_m2_grid_sheet_tilt m2_grid_sheet_tilt_contracts m2_grid_sheet_tilt_display_tests
+    a0_recalibration_grid_reading a0_recalibration_job_tests m2_recalibration_grid_reading_contracts A0CameraStitcher.StillReview
+    A0CameraStitcher.WpdDualPreview a0_preview_settings_write_confirm_tests)
 function(a0_assert_grid_sheet_tilt_reached_only_by)
     if(NOT TARGET a0_m2_grid_sheet_tilt)
         message(FATAL_ERROR "a0_m2_grid_sheet_tilt is checked but not defined")
@@ -1230,6 +1231,11 @@ if(BUILD_TESTING)
     target_link_libraries(a0_d810_preview_tests PRIVATE a0_wpd_live_view_codec ole32 PortableDeviceGuids)
     add_test(NAME d810_preview_contracts COMMAND a0_d810_preview_tests)
     set_tests_properties(d810_preview_contracts PROPERTIES TIMEOUT 15)
+    # The body's level values over about one second (#440): circular mean, spread, pose. No device, no clock.
+    add_executable(a0_d810_level_average_tests tests/d810_level_average_tests.cpp)
+    target_link_libraries(a0_d810_level_average_tests PRIVATE a0_wpd_live_view_codec ole32 PortableDeviceGuids)
+    add_test(NAME d810_level_average_contracts COMMAND a0_d810_level_average_tests)
+    set_tests_properties(d810_level_average_contracts PROPERTIES TIMEOUT 15)
     # Read-only camera settings (#416 stage A): table, property description parser, display, comparison,
     # the read-only gate and the read flow against synthetic bodies. No device, no camera, and independent of
     # A0_BUILD_WPD_DUAL_PREVIEW.
@@ -1651,11 +1657,15 @@ if(BUILD_TESTING)
         add_dependencies(A0CameraStitcher.WpdDualPreview A0CameraStitcher.StillReview)
         # The libraries the preview's main links; the test binary of the confirmation screen uses the same list, so a library
         # added to the preview is added to both here.
-        set(a0_wpd_dual_preview_link_libraries a0_phase0_core a0_wpd_live_view_transfer a0_m2_render a0_m2_overlap_estimation a0_m2_offline_stitcher a0_m2_fixed_composite a0_m2_fixed_composite_v2 a0_m2_content_registration a0_m2_confirmed_position user32 gdi32 windowscodecs ole32 PortableDeviceGuids)
+        set(a0_wpd_dual_preview_link_libraries a0_phase0_core a0_wpd_live_view_transfer a0_m2_render a0_m2_overlap_estimation a0_m2_offline_stitcher a0_m2_fixed_composite a0_m2_fixed_composite_v2 a0_m2_content_registration a0_m2_confirmed_position a0_m2_grid_sheet_tilt user32 gdi32 windowscodecs ole32 PortableDeviceGuids)
         target_link_libraries(A0CameraStitcher.WpdDualPreview PRIVATE ${a0_wpd_dual_preview_link_libraries})
         target_compile_definitions(A0CameraStitcher.WpdDualPreview PRIVATE UNICODE _UNICODE NOMINMAX)
         add_test(NAME preview_level_ui_contracts COMMAND A0CameraStitcher.WpdDualPreview --level-ui-smoke)
         set_tests_properties(preview_level_ui_contracts PROPERTIES TIMEOUT 15)
+        # The tilt against the mat from saved JPEG originals (#440): full-size pictures of a grid sheet drawn by the test generator
+        # are read through the preview's own file reading and measured to the camera's record (slow: the pictures are drawn).
+        add_test(NAME mat_tilt_jpeg_agreement COMMAND A0CameraStitcher.WpdDualPreview --mat-tilt-jpeg-smoke)
+        set_tests_properties(mat_tilt_jpeg_agreement PROPERTIES TIMEOUT 900 LABELS slow)
         # AF frame display (#426): the body's frame over each picture, on synthetic cameras and our own bitmap.
         add_test(NAME preview_af_point_ui_contracts COMMAND A0CameraStitcher.WpdDualPreview --af-point-ui-smoke)
         set_tests_properties(preview_af_point_ui_contracts PROPERTIES TIMEOUT 30)
@@ -1838,6 +1848,12 @@ if(BUILD_TESTING)
         else()
             message(STATUS "A0_WPD_LIVE_VIEW_MAP_A and A0_WPD_LIVE_VIEW_MAP_B: empty, the nominal S is used")
         endif()
+        # A tilt against the mat is marked old when the body says near horizontal (#440): the Live worker must call the one function
+        # that does it, after the frame's level is stored (reads the source; runs nothing).
+        add_test(NAME preview_mat_tilt_body_level_source_contracts
+            COMMAND "${CMAKE_COMMAND}" "-DSOURCE=${CMAKE_SOURCE_DIR}/src/phase0/experimental/wpd_dual_preview_main.cpp"
+                -P "${CMAKE_SOURCE_DIR}/tests/mat_tilt_body_level_source_tests.cmake")
+        set_tests_properties(preview_mat_tilt_body_level_source_contracts PROPERTIES TIMEOUT 30)
         # Live View frame record of a pair capture (#309 stage 1a, ADR-0036 decision 1 items 2 and 4). OFF by default and separate from
         # every other option: only with it ON does the preview include the record header (it refuses to compile otherwise). When the pair
         # capture is pressed, the window copies the last decoded Live View frame it already holds for each body and, after both originals
@@ -2280,6 +2296,18 @@ if(BUILD_TESTING)
     add_test(NAME m2_grid_sheet_tilt_contracts COMMAND m2_grid_sheet_tilt_contracts)
     # Several minutes: it draws and measures many pictures, some at full size. `ctest -LE slow` leaves it out.
     set_tests_properties(m2_grid_sheet_tilt_contracts PROPERTIES TIMEOUT 1800 LABELS slow)
+    # What the level area says about the tilt against the mat (#440): the display lines, the direction words, the texts and the record of
+    # the last value (fast), and that the shown value is the component's value bit for bit on pictures drawn at full size (slow).
+    add_executable(m2_grid_sheet_tilt_display_tests tests/grid_sheet_tilt_display_tests.cpp)
+    target_link_libraries(m2_grid_sheet_tilt_display_tests PRIVATE a0_m2_grid_sheet_tilt a0_m2_render)
+    a0_defer_to_end_of_configure(a0_assert_no_link_dependency m2_grid_sheet_tilt_display_tests)
+    if(MSVC)
+        target_compile_options(m2_grid_sheet_tilt_display_tests PRIVATE /W4 /permissive- /EHsc /fp:precise /utf-8)
+    endif()
+    add_test(NAME grid_sheet_tilt_display_contracts COMMAND m2_grid_sheet_tilt_display_tests)
+    set_tests_properties(grid_sheet_tilt_display_contracts PROPERTIES TIMEOUT 60)
+    add_test(NAME grid_sheet_tilt_display_agreement COMMAND m2_grid_sheet_tilt_display_tests agreement)
+    set_tests_properties(grid_sheet_tilt_display_agreement PROPERTIES TIMEOUT 1800 LABELS slow)
     # The grid reading of the one-button recalibration (#434): what it copies from the measurement, on a drawn mat and on a picture without a grid.
     add_executable(m2_recalibration_grid_reading_contracts tests/recalibration_grid_reading_tests.cpp)
     target_link_libraries(m2_recalibration_grid_reading_contracts PRIVATE a0_recalibration_grid_reading a0_m2_render)

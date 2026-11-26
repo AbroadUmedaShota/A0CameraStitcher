@@ -1,6 +1,6 @@
 # Grid sheet tilt (#440 stage 2)
 
-Status: library, contract tests and the grid reading of the one-button recalibration (#434). Nothing else in the preview window, nor the capture path, the composite or the registration, calls it yet.
+Status: library, contract tests, the level area of the development preview window and the grid reading of the one-button recalibration (#434). The preview measures the two originals of a successful pair capture once and shows each camera's tilt against the mat (`grid_sheet_tilt_display.hpp`, `docs/WPD_PREVIEW_LEVEL.md`). Nothing else in the preview window, nor the capture path, the composite, the registration or the operator app, calls it.
 
 ## Input
 
@@ -53,7 +53,7 @@ The share of the ridge points that were used (`used_point_fraction`) is reported
 
 ## Invariants
 
-- The result types are measurement values for a person to read. They convert to nothing in the registration, the composite, the confirmed position, the capture gate, a rig profile or a fixed composite condition, and no function of those accepts them. The one exception is the grid reading of the one-button recalibration, which copies the lattice map, the intersections and the evidence of the mat-only pair into the recalibration's own plain values; the recalibration makes a candidate rig profile only after its own checks pass. Only the targets named in `A0_GRID_SHEET_TILT_ALLOWED_USERS` (the library, its contract test, the grid reading and the targets that run the one-button recalibration with it) may link the library; the configure step checks every target of the top-level directory against that list at its end and fails when any other target reaches it, whether it is defined before or after the library.
+- The result types are measurement values for a person to read. They convert to nothing in the registration, the composite, the confirmed position, the capture gate, a rig profile or a fixed composite condition, and no function of those accepts them. The one exception is the grid reading of the one-button recalibration, which copies the lattice map, the intersections and the evidence of the mat-only pair into the recalibration's own plain values; the recalibration makes a candidate rig profile only after its own checks pass. Only the targets named in `A0_GRID_SHEET_TILT_ALLOWED_USERS` may link the library: the library, its contract test, the display test (`m2_grid_sheet_tilt_display_tests`), the development preview (`A0CameraStitcher.WpdDualPreview`), `a0_preview_settings_write_confirm_tests` (built from the same preview source with the same link list; it exists only when `A0_BUILD_WPD_SETTINGS_WRITE` is on), the grid reading and the targets that run the one-button recalibration with it; the configure step checks every target of the top-level directory against that list at its end and fails when any other target reaches it, whether it is defined before or after the library.
 - Camera, file, clock and OpenCV free. A camera is a name and its profile; no camera name is built in.
 - A programming error (an empty picture, a profile without a focal length or a picture size, a principal point outside the middle half of that size, unset settings, a line that is not a number) throws `std::invalid_argument`. What the picture shows is never an exception.
 - The tilt, direction and turn are `OrientationOf`'s. The drawing frame assumes the camera turned about its axis as at calibration.
@@ -85,4 +85,4 @@ The share of the ridge points that were used (`used_point_fraction`) is reported
 
 ## Not done in this stage
 
-No screen, no capture, no composite, no recording format, no estimate of the lens from the grid, no live view. The lines on the formal standard deviation, the half split and the share of used points are left to the stage that shows the value.
+No capture, no composite, no recording format, no estimate of the lens from the grid, no live view. The screen that shows the value is the level area of the development preview (#440; `docs/WPD_PREVIEW_LEVEL.md`): it measures through `MeasureMatTilt` with `WorkingDraftSettings()` and two worker threads, shows a refusal by its reason when no earlier value is kept, and otherwise keeps the earlier value and, unless that value is marked old, says that the last picture could not be measured or, when too little of the mat was visible, that its mat was hidden (the reason stays in the log), and draws no line of its own on the evidence. The lines on the formal standard deviation, the half split and the share of used points are still not set.
