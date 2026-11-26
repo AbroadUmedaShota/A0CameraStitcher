@@ -1,9 +1,9 @@
 // Entry of the WPD Camera Agent (production, Nikon SDK free).
 //
-// This file is the skeleton of the entry only: it checks the arguments, the
-// parent process and the absence of the Nikon SDK modules, takes COM and the
-// process lease, and returns. It does not serve a pipe and does not open a
-// camera.
+// The entry checks the arguments, the parent process and the absence of the Nikon
+// SDK modules, takes COM and the process lease, and then serves the pipe until the
+// parent ends. This stage has no camera: the only session is ClosedSession below,
+// which refuses everything and opens nothing. Nothing in this file starts a camera.
 //
 // Order of the entry (each step ends the process with its own exit code):
 //   1. arguments   exactly the three options below, in this order, nothing else
@@ -11,10 +11,13 @@
 //   3. SDK         none of the Nikon SDK modules may be loaded in this process
 //   4. COM         multithreaded apartment
 //   5. lease       the camera-control lease (production name, no waiting)
+//   6. serve       the pipe, until the parent ends (see wpd_camera_agent_dispatcher.hpp).
+//                  The session is stopped and closed before the lease is released.
 //
 // Nothing is read from the environment and no path or option is accepted from
 // the command line: the Agent has no other way to be configured.
 
+#include "a0/phase0/experimental/wpd_camera_agent_dispatcher.hpp"
 #include "a0/phase0/hardware_process_lease.hpp"
 #include "a0/phase0/transport_error.hpp"
 
@@ -27,6 +30,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <limits>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -41,6 +45,10 @@ constexpr int kExitRefusedParent = 3;
 constexpr int kExitSdkModulePresent = 4;
 constexpr int kExitComFailed = 5;
 constexpr int kExitLeaseFailed = 6;
+constexpr int kExitServeFailed = 7;
+constexpr int kExitPipeCut = 8;
+constexpr int kExitSessionFault = 9;
+constexpr int kExitSessionNotClosed = 10;
 
 constexpr std::wstring_view kPipeNameOption = L"--pipe-name";
 constexpr std::wstring_view kParentProcessIdOption = L"--parent-process-id";
@@ -56,9 +64,13 @@ constexpr std::array<const wchar_t*, 4> kSdkModuleFileNames{
 // One fixed line per event on standard error. The lines carry no path, no
 // argument value and no exception text.
 void Log(std::string_view line) {
-    std::fputs("wpd_camera_agent ", stderr);
-    std::fwrite(line.data(), 1, line.size(), stderr);
-    std::fputc('\n', stderr);
+    // One write per line: the tick thread and the pipe thread both log.
+    static std::mutex log_mutex;
+    std::string text = "wpd_camera_agent ";
+    text.append(line);
+    text.push_back('\n');
+    const std::lock_guard<std::mutex> lock(log_mutex);
+    std::fwrite(text.data(), 1, text.size(), stderr);
     std::fflush(stderr);
 }
 
@@ -224,6 +236,58 @@ std::string SafeCategory(const std::string& category) {
     return safe;
 }
 
+// The session of this stage. It has no camera and no registered alias: hello and
+// state are answered with the fixed AgentFailure refusal, every press is refused as
+// not allowed, there is never a frame, and there is nothing to stop or close. It
+// opens nothing and sends nothing.
+class ClosedSession final {
+  public:
+    std::vector<std::string> RegisteredAliases() { return {}; }
+    a0::phase0::experimental::WpdAgentAnswer<a0::phase0::experimental::WpdAgentStatePayload> State() {
+        return a0::phase0::experimental::WpdAgentRejection::AgentFailure;
+    }
+    std::optional<a0::phase0::experimental::WpdAgentRejection> Press(a0::phase0::experimental::WpdAgentPress) {
+        return a0::phase0::experimental::WpdAgentRejection::PressNotAllowed;
+    }
+    a0::phase0::experimental::WpdAgentAnswer<a0::phase0::experimental::WpdAgentFramePayload> Frame(
+        const std::string&) {
+        return a0::phase0::experimental::WpdAgentRejection::LiveViewFrameUnavailable;
+    }
+    void Tick() {}
+    void RequestStop() {}
+    void StopAndClose() {}
+};
+
+// Serves the pipe with the lease held. The session is stopped and closed before this
+// returns, so the caller releases the lease only after that.
+int Serve(const AgentArguments& arguments, HANDLE parent) {
+    using namespace a0::phase0::experimental;
+    ClosedSession session;
+    WpdCameraAgentDispatcher<ClosedSession> dispatcher(
+        session, arguments.parent_process_id,
+        [parent] { return WaitForSingleObject(parent, 0) == WAIT_TIMEOUT; },
+        [](std::string_view line) { Log(line); });
+    WpdAgentServeResult result;
+    try {
+        result = RunWpdCameraAgentNamedPipeServer(arguments.pipe_name, dispatcher);
+    } catch (...) {
+        Log("failed=serve");
+        return kExitServeFailed;
+    }
+    switch (result.end) {
+    case WpdAgentServeEnd::ParentEnded: Log("serve_end=parent_ended"); break;
+    case WpdAgentServeEnd::LifetimeEnded: Log("serve_end=lifetime_ended"); break;
+    case WpdAgentServeEnd::PipeCut: Log("serve_end=pipe_cut"); break;
+    case WpdAgentServeEnd::SessionFaulted: Log("serve_end=session_fault"); break;
+    }
+    if (!result.session_closed) return kExitSessionNotClosed;
+    switch (result.end) {
+    case WpdAgentServeEnd::PipeCut: return kExitPipeCut;
+    case WpdAgentServeEnd::SessionFaulted: return kExitSessionFault;
+    default: return 0;
+    }
+}
+
 } // namespace
 
 int wmain(int argc, wchar_t** argv) {
@@ -251,14 +315,15 @@ int wmain(int argc, wchar_t** argv) {
             return kExitComFailed;
         }
 
+        std::optional<a0::phase0::HardwareProcessLease> lease;
         try {
-            const a0::phase0::HardwareProcessLease lease;
-            Log("lease=acquired serving=not_implemented");
-            return 0;
+            lease.emplace();
         } catch (const a0::phase0::TransportError& error) {
             Log("failed=lease category=" + SafeCategory(error.Category()));
             return kExitLeaseFailed;
         }
+        Log("lease=acquired");
+        return Serve(*arguments, parent->Get());
     } catch (...) {
         Log("failed=internal");
         return kExitInternal;
