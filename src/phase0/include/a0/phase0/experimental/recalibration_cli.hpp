@@ -7,8 +7,9 @@
 //               [--seam center|keep] [--raster follow-b|keep] [--unverified confirm|refuse] [--pair-id <id>] [--measured-at <UTC>]
 //               [--mat-camera-a <jpg> --mat-camera-b <jpg> [--mat-pair-id <id>] [--mat-measured-at <UTC>]]
 //
-// The two --mat-camera flags give the pair that was shot on the mat alone, before the drawing was laid on it: both or neither. This command has no grid
-// measurement of its own (the parts that measure it are not linked here), so with them the job stops at `mat-grid-unavailable`.
+// The two --mat-camera flags give the pair that was shot on the mat alone, before the drawing was laid on it: both or neither. This header has no grid
+// measurement of its own: the grid is measured by the computation's `measure_grid`, which StillReview's main gives. A caller that gives none (the tests'
+// default) stops at `mat-grid-unavailable` when the flags are used.
 //
 // It reads the settings folder and the two originals, runs the job (the same code the preview runs), and writes its record into the new
 // staging folder. It never writes into the settings folder, never confirms, and never touches a camera. The output has no path and no

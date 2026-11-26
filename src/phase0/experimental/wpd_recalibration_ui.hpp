@@ -63,8 +63,13 @@ struct RecalibrationUi {
     // The calibration that was confirmed as unchecked, in this run of the program; and the answer for the revision in force.
     std::string confirmed_unchecked_sha,scanned_sha;
     bool scanned_unchecked{};
-    // Replaced only by --recalibration-ui-smoke: a computation that returns at once, and a runner of the job.
-    a0::phase0::experimental::RecalibrationComputation computation;
+    // The real computation, with the grid reading as the mat grid measurement. Replaced only by --recalibration-ui-smoke: a computation that returns at once,
+    // and a runner of the job.
+    a0::phase0::experimental::RecalibrationComputation computation=[]{
+        a0::phase0::experimental::RecalibrationComputation real;
+        real.measure_grid=a0::m2::experimental::recalibration::ReadMatGrid;
+        return real;
+    }();
     std::function<a0::phase0::experimental::RecalibrationJobOutcome(const a0::phase0::experimental::RecalibrationJobRequest&)> runner;
     unsigned jobs_started{},confirmations_written{};
     // Last, so that it is destroyed first: a job that is still running never outlives the members it reads.

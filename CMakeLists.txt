@@ -501,7 +501,8 @@ endif()
 
 # Tilt of a camera against a flat square-grid sheet (#440 stage 2, docs/design/grid-sheet-tilt.md): a measurement for a person to read. Pure
 # computation: no camera, file, clock, OpenCV or Win32. It calls content_registration::OrientationOf (one definition of tilt and direction) and
-# is never called by the registration, the composite, the confirmed position, the capture or a calibration: only the targets named in
+# is never called by the registration, the composite, the confirmed position or the capture. A calibration reaches it only through the grid
+# reading of the one-button recalibration (#434), to measure the mat-only pair that recalibration captures: only the targets named in
 # A0_GRID_SHEET_TILT_ALLOWED_USERS may reach it, and the check below fails the configure step when any other target does.
 add_library(a0_m2_grid_sheet_tilt
     src/m2/grid_sheet_tilt.cpp
@@ -512,8 +513,10 @@ target_include_directories(a0_m2_grid_sheet_tilt PUBLIC src/m2/include PRIVATE s
 target_link_libraries(a0_m2_grid_sheet_tilt PUBLIC a0_m2_render PRIVATE a0_m2_content_registration)
 a0_defer_to_end_of_configure(a0_assert_no_link_dependency a0_m2_grid_sheet_tilt)
 # An allow-list, checked at the end of the configure step over every target of the top-level directory: a target defined further down this
-# file, or added later, is covered without being named here. A target that is to show the tilt is added to this list by name.
-set(A0_GRID_SHEET_TILT_ALLOWED_USERS a0_m2_grid_sheet_tilt m2_grid_sheet_tilt_contracts)
+# file, or added later, is covered without being named here. A target that is to show the tilt is added to this list by name, and so is a
+# target that runs the one-button recalibration with the grid reading.
+set(A0_GRID_SHEET_TILT_ALLOWED_USERS a0_m2_grid_sheet_tilt m2_grid_sheet_tilt_contracts a0_recalibration_grid_reading
+    a0_recalibration_job_tests m2_recalibration_grid_reading_contracts A0CameraStitcher.StillReview A0CameraStitcher.WpdDualPreview)
 function(a0_assert_grid_sheet_tilt_reached_only_by)
     if(NOT TARGET a0_m2_grid_sheet_tilt)
         message(FATAL_ERROR "a0_m2_grid_sheet_tilt is checked but not defined")
@@ -531,6 +534,18 @@ if(MSVC)
     target_compile_options(a0_m2_grid_sheet_tilt PRIVATE /W4 /permissive- /EHsc /fp:precise /utf-8)
 else()
     target_compile_options(a0_m2_grid_sheet_tilt PRIVATE -Wall -Wextra -Wpedantic -ffp-contract=off)
+endif()
+
+# The grid reading of the one-button recalibration (#434): measures one photograph of the mat with the grid sheet tilt measurement and copies the
+# result into the recalibration's own plain values (MatGridReading). The only library that links both; it is named in the allow-list above. No link
+# isolation is asserted here: the recalibration library links BCrypt through the condition library.
+add_library(a0_recalibration_grid_reading src/m2/recalibration_grid_reading.cpp)
+target_include_directories(a0_recalibration_grid_reading PUBLIC src/m2/include)
+target_link_libraries(a0_recalibration_grid_reading PUBLIC a0_m2_grid_sheet_tilt a0_m2_fixed_composite_recalibration a0_m2_render)
+if(MSVC)
+    target_compile_options(a0_recalibration_grid_reading PRIVATE /W4 /permissive- /EHsc /fp:precise /utf-8)
+else()
+    target_compile_options(a0_recalibration_grid_reading PRIVATE -Wall -Wextra -Wpedantic -ffp-contract=off)
 endif()
 
 # Development-only probe of #417 (P0): reads a saved pair and a fixed composite condition v2, measures the
@@ -1594,7 +1609,7 @@ if(BUILD_TESTING)
         target_link_libraries(A0CameraStitcher.StillReview PRIVATE a0_m2_offline_stitcher a0_m2_fixed_composite a0_m2_fixed_composite_v2 user32 gdi32 windowscodecs ole32 comdlg32)
         target_compile_definitions(A0CameraStitcher.StillReview PRIVATE UNICODE _UNICODE NOMINMAX)
         if(A0_BUILD_WPD_RECALIBRATION)
-            target_link_libraries(A0CameraStitcher.StillReview PRIVATE a0_m2_fixed_composite_recalibration)
+            target_link_libraries(A0CameraStitcher.StillReview PRIVATE a0_m2_fixed_composite_recalibration a0_recalibration_grid_reading)
             target_compile_definitions(A0CameraStitcher.StillReview PRIVATE A0_ENABLE_WPD_RECALIBRATION=1)
         endif()
         if(A0_BUILD_STITCH_EVAL)
@@ -1702,7 +1717,7 @@ if(BUILD_TESTING)
                 message(FATAL_ERROR "A0_BUILD_WPD_RECALIBRATION and A0_BUILD_WPD_SETTINGS_WRITE must not both be ON: the settings write screen "
                     "keeps the window wider than the width the calibration screen is checked at.")
             endif()
-            target_link_libraries(A0CameraStitcher.WpdDualPreview PRIVATE a0_m2_fixed_composite_recalibration a0_m2_capture_registration a0_m2_rig_profile_v2)
+            target_link_libraries(A0CameraStitcher.WpdDualPreview PRIVATE a0_m2_fixed_composite_recalibration a0_recalibration_grid_reading a0_m2_capture_registration a0_m2_rig_profile_v2)
             target_compile_definitions(A0CameraStitcher.WpdDualPreview PRIVATE A0_ENABLE_WPD_RECALIBRATION=1)
             add_test(NAME preview_recalibration_ui_contracts COMMAND A0CameraStitcher.WpdDualPreview --recalibration-ui-smoke "${CMAKE_SOURCE_DIR}/tests/fixtures/rig-profile-v2")
             set_tests_properties(preview_recalibration_ui_contracts PROPERTIES TIMEOUT 600)
@@ -2166,6 +2181,14 @@ if(BUILD_TESTING)
     add_test(NAME m2_grid_sheet_tilt_contracts COMMAND m2_grid_sheet_tilt_contracts)
     # Several minutes: it draws and measures many pictures, some at full size. `ctest -LE slow` leaves it out.
     set_tests_properties(m2_grid_sheet_tilt_contracts PROPERTIES TIMEOUT 1800 LABELS slow)
+    # The grid reading of the one-button recalibration (#434): what it copies from the measurement, on a drawn mat and on a picture without a grid.
+    add_executable(m2_recalibration_grid_reading_contracts tests/recalibration_grid_reading_tests.cpp)
+    target_link_libraries(m2_recalibration_grid_reading_contracts PRIVATE a0_recalibration_grid_reading a0_m2_render)
+    if(MSVC)
+        target_compile_options(m2_recalibration_grid_reading_contracts PRIVATE /W4 /permissive- /EHsc /fp:precise /utf-8)
+    endif()
+    add_test(NAME m2_recalibration_grid_reading_contracts COMMAND m2_recalibration_grid_reading_contracts)
+    set_tests_properties(m2_recalibration_grid_reading_contracts PROPERTIES TIMEOUT 600)
     # The lanes of #417 after the contracts commit (docs/design/fixed-composite-registration.md 11.12, 11.27). Each test source is
     # an empty stub that returns 77 (Skipped) until the lane that owns it writes the tests; the lane edits only its own source file
     # and, if it needs another library, its own target_link_libraries line below. tests/parallax_scene_tests.cpp is registered by

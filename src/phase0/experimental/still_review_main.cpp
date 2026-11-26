@@ -14,6 +14,7 @@
 #include "a0/phase0/experimental/fixed_composite_cli_v3.hpp"
 #if defined(A0_ENABLE_WPD_RECALIBRATION)
 #include "a0/phase0/experimental/recalibration_cli.hpp"
+#include "a0/m2/experimental/recalibration_grid_reading.hpp"
 #endif
 #include "a0/phase0/experimental/seam_crops_export.hpp"
 #include "a0/m2/experimental/seam_crops.hpp"
@@ -1099,8 +1100,10 @@ int wmain(int argc,wchar_t** argv){
             // writes only into a new staging folder, never confirms, never touches a camera. Present only in a build with
             // A0_BUILD_WPD_RECALIBRATION.
             SetConsoleOutputCP(CP_UTF8);
+            a0::phase0::experimental::RecalibrationComputation computation;
+            computation.measure_grid=a0::m2::experimental::recalibration::ReadMatGrid;   // the mat grid measurement of the job
             return a0::phase0::experimental::RunRecalibrationCommand(std::vector<std::wstring>(argv+2,argv+argc),std::cout,
-                [](const std::vector<unsigned char>& bytes){return a0::m2::experimental::FixedCompositeBytesSha256(bytes);},std::chrono::system_clock::now());
+                [](const std::vector<unsigned char>& bytes){return a0::m2::experimental::FixedCompositeBytesSha256(bytes);},std::chrono::system_clock::now(),computation);
         }
 #endif
         if(argc==4 && std::wstring_view(argv[1])==L"--export-seam-crops"){
