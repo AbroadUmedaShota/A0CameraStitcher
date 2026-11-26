@@ -636,6 +636,15 @@ try {
     Assert-Condition (@($evaluationOff.Items.Content | Where-Object { $_.Link -eq 'A0CameraStitcher.WpdCameraAgent.exe' }).Count -eq 0) 'A build without the switch must not copy the WPD Agent (issue #351).'
     $wpdAgentBuilt = Test-Path -LiteralPath (Join-Path $RepositoryRoot "build/wpf-wpd-agent/$Configuration/A0CameraStitcher.WpdCameraAgent.exe") -PathType Leaf
     Assert-Condition ((@($evaluationOn.Items.Content | Where-Object { $_.Link -eq 'A0CameraStitcher.WpdCameraAgent.exe' }).Count -eq 1) -eq $wpdAgentBuilt) 'With the switch on, the WPD Agent must be copied if and only if it has been built (issue #351).'
+    # The symbol may arrive only through the switch: a symbol given another way, or a switch value that is not exactly
+    # "true", stops the build (the target is run on its own here so no adapter is built).
+    Assert-Condition (@($shellProjectXml.SelectNodes('//Target[@Name="A0RejectWpdDualSymbolWithoutSwitch"]')).Count -eq 1) 'The operator shell project must stop a build that defines A0_WPD_DUAL_PATH without the switch (issue #351).'
+    $symbolWithoutSwitch = @(& $dotnet.Source msbuild $shellProject -t:A0RejectWpdDualSymbolWithoutSwitch "-p:Configuration=$Configuration" '-p:DefineConstants=A0_WPD_DUAL_PATH' -nologo -v:q 2>&1)
+    Assert-Condition ($LASTEXITCODE -ne 0) 'A build that defines A0_WPD_DUAL_PATH without the switch must stop (issue #351).'
+    $symbolWithOddSwitch = @(& $dotnet.Source msbuild $shellProject -t:A0RejectWpdDualSymbolWithoutSwitch "-p:Configuration=$Configuration" '-p:A0EnableWpdDualPath=TRUE' -nologo -v:q 2>&1)
+    Assert-Condition ($LASTEXITCODE -ne 0) 'A switch value that is not exactly true must not define A0_WPD_DUAL_PATH quietly (issue #351).'
+    $symbolWithSwitch = @(& $dotnet.Source msbuild $shellProject -t:A0RejectWpdDualSymbolWithoutSwitch "-p:Configuration=$Configuration" '-p:A0EnableWpdDualPath=true' -nologo -v:q 2>&1)
+    Assert-Condition ($LASTEXITCODE -eq 0) "The switch set to true must be accepted: $($symbolWithSwitch -join [Environment]::NewLine)"
     Write-Host 'M3 simulated foundation, formal DualCamera JPEG product flow, and SingleCamera regression passed validation.'
     exit 0
 }

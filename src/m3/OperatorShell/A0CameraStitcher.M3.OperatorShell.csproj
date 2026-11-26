@@ -75,6 +75,13 @@
     <Error Text="A0EnableWpdDualPath must be given as a build property (-p:A0EnableWpdDualPath=true), not through the environment." />
   </Target>
 
+  <!-- The symbol may be defined only through the switch. A symbol that arrives another way (-p:DefineConstants=...)
+       or a switch value that is not exactly "true" (the property comparison above ignores case) stops the build. -->
+  <Target Name="A0RejectWpdDualSymbolWithoutSwitch" BeforeTargets="PrepareForBuild"
+          Condition="$(DefineConstants.Contains('A0_WPD_DUAL_PATH')) And !$([System.String]::Equals('$(A0EnableWpdDualPath)', 'true', System.StringComparison.Ordinal))">
+    <Error Text="A0_WPD_DUAL_PATH may be defined only by -p:A0EnableWpdDualPath=true (exactly that value)." />
+  </Target>
+
   <Target Name="BuildM2Adapter" BeforeTargets="PrepareForBuild"
           Inputs="@(M2AdapterInput)"
           Outputs="$(M2AdapterSourcePath);$(SingleCameraAgentSourcePath);$(DualCameraAgentSourcePath)">
