@@ -1857,6 +1857,12 @@ if(BUILD_TESTING)
             COMMAND "${CMAKE_COMMAND}" "-DSOURCE=${CMAKE_SOURCE_DIR}/src/phase0/experimental/wpd_dual_preview_main.cpp"
                 -P "${CMAKE_SOURCE_DIR}/tests/mat_tilt_body_level_source_tests.cmake")
         set_tests_properties(preview_mat_tilt_body_level_source_contracts PROPERTIES TIMEOUT 30)
+        # The presses and the button states of the session are in a header with no window, no way to send a command to a camera, no
+        # environment variable and none of the preview's test replacements (reads the sources; runs nothing).
+        add_test(NAME preview_session_source_contracts
+            COMMAND "${CMAKE_COMMAND}" "-DSOURCE_DIR=${CMAKE_SOURCE_DIR}/src/phase0/experimental"
+                -P "${CMAKE_SOURCE_DIR}/tests/preview_session_source_tests.cmake")
+        set_tests_properties(preview_session_source_contracts PROPERTIES TIMEOUT 30)
         # Live View frame record of a pair capture (#309 stage 1a, ADR-0036 decision 1 items 2 and 4). OFF by default and separate from
         # every other option: only with it ON does the preview include the record header (it refuses to compile otherwise). When the pair
         # capture is pressed, the window copies the last decoded Live View frame it already holds for each body and, after both originals

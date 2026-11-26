@@ -342,6 +342,7 @@ void DiscardSettingsView(){settings_view.reset();DiscardSettingsWriteView();}
 #else
 void DiscardSettingsView(){settings_view.reset();}
 #endif
+#include "wpd_dual_preview_session.hpp" // the presses of the session's buttons and when each may be pressed (no window)
 PairCycleObservation ObservePairCycle(){
     PairCycleObservation view{!all_sessions_passed || capture_restart_blocked,
         !capture_pending && !capture_future.valid() && !closing && !stopping,
@@ -556,6 +557,8 @@ void StartPreview(){
     }
     ++preview_sessions;Log("preview_session="+std::to_string(preview_sessions)+" fresh_channels=1");
 }
+// The restart that the session button asks for: the identities are read again, then both Live sessions start (the lease stays).
+void DefaultLiveRestart(){registered_ids=Discover();review_visible=false;StartPreview();}
 bool FinishPreview(){
     for(auto& worker:camera_workers)if(worker.joinable())worker.join();
     if(merge_worker.joinable()){merge_worker.request_stop();merge_worker.join();}ClearMerge();preview_joined=true;
@@ -2976,12 +2979,10 @@ LRESULT CALLBACK WindowProc(HWND hwnd,UINT message,WPARAM w,LPARAM l){
         }
         if((id==200 || id==201) && HIWORD(w)==BN_CLICKED && reinterpret_cast<HWND>(l)==capture_buttons[id-200]){RequestCapture(id-200);return 0;}
         if(id==400 && HIWORD(w)==BN_CLICKED && reinterpret_cast<HWND>(l)==pair_button){RequestCapture(2);return 0;}
-        if(id==401 && HIWORD(w)==BN_CLICKED && reinterpret_cast<HWND>(l)==review_button && !review_pixels.bytes.empty()){review_visible=!review_visible;return 0;}
+        if(id==401 && HIWORD(w)==BN_CLICKED && reinterpret_cast<HWND>(l)==review_button && PressReviewToggle())return 0;
         if(id==404 && HIWORD(w)==BN_CLICKED && reinterpret_cast<HWND>(l)==seam_button){
             // Display only: the seam line over C. Nothing about the composite changes.
-            const bool shown=SendMessageW(seam_button,BM_GETCHECK,0,0)==BST_CHECKED;
-            {std::lock_guard lock(merged.mutex);merged.show_seam=shown;}
-            Log(std::string("C ui_seam_line=")+(shown?"1":"0"));return 0;
+            SetSeamLineShown(SendMessageW(seam_button,BM_GETCHECK,0,0)==BST_CHECKED);return 0;
         }
         if(id==402 && HIWORD(w)==BN_CLICKED && reinterpret_cast<HWND>(l)==inspect_button){
             try{OpenSavedInspector();}catch(const std::exception&){capture_status=L"拡大確認画面を開けませんでした。撮影結果は保存されています。";}return 0;
@@ -2996,57 +2997,9 @@ LRESULT CALLBACK WindowProc(HWND hwnd,UINT message,WPARAM w,LPARAM l){
         if(id==kLiveProbeButtonId && HIWORD(w)==BN_CLICKED && reinterpret_cast<HWND>(l)==live_probe_button){RequestLiveProbe();return 0;}
 #endif
         if(id==405 && HIWORD(w)==BN_CLICKED && reinterpret_cast<HWND>(l)==settings_button){RequestSettingsRead();return 0;}
-        if(id==403 && HIWORD(w)==BN_CLICKED && reinterpret_cast<HWND>(l)==session_button){
-            if(SettingsReadBusy()){Log("ui_live_restart_refused=1 settings_read_in_progress=1");return 0;}
-            if(CanRestartPreview()){
-                try{
-                    // Re-resolve registered identities only after old workers
-                    // and both sessions have closed; keep the same lease.
-                    DiscardSettingsView(); // The table describes the stopped state; it does not survive a restart.
-                    if(preview_restart_override)preview_restart_override();
-                    else{registered_ids=Discover();review_visible=false;StartPreview();}
-                    ++manual_preview_restarts;manual_restart_waiting=true;
-                    capture_status=L"ライブビューを再開しています。撮影・AFの自動実行はありません。";
-                    Log("manual_preview_restart=1 fresh_channels=1 previous_sessions_closed=1");
-                }catch(const std::exception& error){
-                    all_sessions_passed=false;capture_status=L"ライブビューを再開できませんでした。本体・接続状態を確認してください。";
-                    Log(std::string("manual_preview_restart_failed: ")+error.what());
-                    // Thread-start exceptions can drop a shutdown barrier.
-                    // Never reuse that barrier after a host startup failure.
-                    if(!preview_joined){
-                        closing=true;stopping=true;
-                        if(!camera_workers[0].joinable() && !camera_workers[1].joinable() && !merge_worker.joinable())preview_joined=true;
-                    }
-                }
-            }else if(!preview_joined && CanFocus(*cameras[0]) && CanFocus(*cameras[1])){
-                stopping=true;++manual_preview_stops;capture_status=L"両台のライブビューを停止・切断しています…";
-                Log("manual_preview_stop=1 capture_requests=0");
-            }
-            return 0;
-        }
+        if(id==403 && HIWORD(w)==BN_CLICKED && reinterpret_cast<HWND>(l)==session_button){PressLiveSession([]{if(preview_restart_override)preview_restart_override();else DefaultLiveRestart();});return 0;} // the replacement (the smokes') is chosen here, when the press runs
         if(HandleLiveHandCommand(id,HIWORD(w),reinterpret_cast<HWND>(l)))return 0; // the hand buttons of the live C (#437 stage 2)
-        if(id>=300 && id<=304 && HIWORD(w)==BN_CLICKED && reinterpret_cast<HWND>(l)==merge_buttons[id-300]){
-            std::lock_guard lock(merged.mutex);
-            if(stopping || !merged.source_width)return 0;
-            review_visible=false;
-            // A fixed composite condition decides C's position (#401): no request moves it, and nothing is estimated.
-            if(FixedConditionPresent()){
-                if(id==304 && AskLiveEstimate(merged.drawn_plan)){merged.position_refusal.clear();Log("C ui_auto_alignment=1 live_registered=1");return 0;} // #437: one estimate for the registered C
-                merged.position_refusal=FixedPreviewPositionRefusal();
-                Log("C ui_position_request_ignored=1 id="+std::to_string(id)+" fixed_composite_condition=1");return 0;
-            }
-            if(id==304){
-                if(!merged.auto_busy){merged.auto_requested=true;merged.auto_busy=true;merged.alignment_status=L"自動位置の候補を計算中…";++merged.revision;}
-                Log("C ui_auto_alignment=1");return 0;
-            }
-            if(merged.auto_requested){merged.auto_requested=false;merged.auto_busy=false;}
-            if(id==300)merged.overlap_pixels=std::max((merged.source_width+9)/10,merged.overlap_pixels-1);
-            if(id==301)merged.overlap_pixels=std::min(merged.source_width*9/10,merged.overlap_pixels+1);
-            if(id==302)merged.vertical_pixels=std::max(-100,merged.vertical_pixels-1);
-            if(id==303)merged.vertical_pixels=std::min(100,merged.vertical_pixels+1);
-            merged.alignment_status=L"手動調整（要目視確認）";++merged.revision;merged.pixels={};
-            Log("C ui_manual_adjustment="+std::to_string(id-300)+" overlap_px="+std::to_string(merged.overlap_pixels)+" vertical_px="+std::to_string(merged.vertical_pixels));return 0;
-        }break;}
+        if(id>=300 && id<=304 && HIWORD(w)==BN_CLICKED && reinterpret_cast<HWND>(l)==merge_buttons[id-300]){PressMergeButton(id);return 0;}break;}
     case WM_MOUSEACTIVATE:if(const auto eaten=AfMouseActivateOf(hwnd,l))return eaten;break; // #426: the click that raises the window is not a click on a picture
     case WM_LBUTTONDOWN:HandleAfPointClick(hwnd,static_cast<short>(LOWORD(l)),static_cast<short>(HIWORD(l)));return 0; // #426
     case WM_PAINT:{
@@ -3084,16 +3037,18 @@ LRESULT CALLBACK WindowProc(HWND hwnd,UINT message,WPARAM w,LPARAM l){
             manual_restart_waiting=false;capture_status=L"ライブビューを再開しました。撮影ボタンで両Liveを停止して撮影・PC保存できます。";
             Log("manual_preview_restart_live=1 both_fresh=1");
         }
-        for(int i=0;i<2;++i){const bool enabled=CanFocus(*cameras[i]);for(auto button:focus_buttons[i])if(button)EnableWindow(button,enabled);}
-        for(auto button:capture_buttons)if(button)EnableWindow(button,CanFocus(*cameras[0]) && CanFocus(*cameras[1]));
-        if(pair_button)EnableWindow(pair_button,CanFocus(*cameras[0]) && CanFocus(*cameras[1]));
+        {const auto cameras_state=CurrentCameraButtons();
+            for(int i=0;i<2;++i)for(auto button:focus_buttons[i])if(button)EnableWindow(button,cameras_state.focus[i]);
+            for(auto button:capture_buttons)if(button)EnableWindow(button,cameras_state.shot);
+            if(pair_button)EnableWindow(pair_button,cameras_state.shot);}
         UpdateHandControls();
 #if defined(A0_ENABLE_WPD_LIVE_CAPTURE_PROBE)
         if(live_probe_button)EnableWindow(live_probe_button,LiveProbeCanPress());
 #endif
-        if(review_button){EnableWindow(review_button,!review_pixels.bytes.empty());SetWindowTextW(review_button,review_visible?L"ライブCに戻す":L"撮影結果を見る");}
-        if(inspect_button)EnableWindow(inspect_button,!review_path.empty());
-        if(settings_button)EnableWindow(settings_button,CanReadSettings() && !PanelHoldsLive());
+        {const auto result_state=CurrentResultButtons();
+            if(review_button){EnableWindow(review_button,result_state.review);SetWindowTextW(review_button,result_state.review_label);}
+            if(inspect_button)EnableWindow(inspect_button,result_state.inspect);
+            if(settings_button)EnableWindow(settings_button,result_state.settings);}
 #if defined(A0_ENABLE_WPD_RECALIBRATION)
         UpdateRecalibrationControls(hwnd);
 #endif
@@ -3101,11 +3056,13 @@ LRESULT CALLBACK WindowProc(HWND hwnd,UINT message,WPARAM w,LPARAM l){
         SettingsWriteTimer();
 #endif
         if(session_button){
-            EnableWindow(session_button,CanRestartPreview() || (!preview_joined && CanFocus(*cameras[0]) && CanFocus(*cameras[1])));
-            SetWindowTextW(session_button,preview_joined?L"ライブ再開":stopping?L"停止・切断中…":L"ライブ停止");
+            const auto session_state=CurrentSessionButton();
+            EnableWindow(session_button,session_state.enabled);
+            SetWindowTextW(session_button,session_state.label);
         }
-        {std::lock_guard lock(merged.mutex);for(int i=0;i<5;++i)if(merge_buttons[i])EnableWindow(merge_buttons[i],!stopping && merged.source_width>0 && (i!=4 || !merged.auto_busy));
-            if(seam_button)EnableWindow(seam_button,!stopping && merged.decided && merged.mode==PreviewCMode::fixed_composite);}
+        {const auto merge_state=CurrentMergeButtons();
+            for(int i=0;i<5;++i)if(merge_buttons[i])EnableWindow(merge_buttons[i],merge_state.position[i]);
+            if(seam_button)EnableWindow(seam_button,merge_state.seam);}
         if(focus_smoke && smoke_next<6 && !stopping && Clock::now()-run_start>std::chrono::seconds(5+static_cast<int>(smoke_next)*3)){
             constexpr std::array<std::array<int,2>,6> plan{{{0,0},{1,0},{0,1},{0,2},{1,1},{1,2}}};const auto item=plan[smoke_next];
             if(CanFocus(*cameras[item[0]])){SendMessageW(hwnd,WM_COMMAND,MAKEWPARAM(100+item[0]*10+item[1],BN_CLICKED),reinterpret_cast<LPARAM>(focus_buttons[item[0]][item[1]]));++smoke_next;}
