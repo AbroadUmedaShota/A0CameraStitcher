@@ -1370,27 +1370,37 @@ void RefuseByMat(Proposal& out,MatReport& report,std::vector<mat::Finding> findi
     report.findings.insert(report.findings.end(),findings.begin(),findings.end());
     Refuse(out,Refusal::mat_refused,"the mat path refused: "+FindingsText(findings),std::string(mat::RefusalCode(findings.front().refusal)));
 }
-// What the screen shows of the lines: the values of the lines are the constant's, and what was measured against each.
+MatLineShown ShownOf(mat::LineState state){
+    switch(state){
+    case mat::LineState::inside:return MatLineShown::inside;
+    case mat::LineState::boundary:return MatLineShown::boundary;
+    case mat::LineState::exceeded:return MatLineShown::exceeded;
+    }
+    return MatLineShown::not_looked;
+}
+// What the screen shows of the lines: the values of the lines are the constant's, and what was measured against each. A line whose step did not run
+// is left as it is made, "not looked at".
 void FillMatDisplay(Display& display,const MatReport& report,const mat::Inputs& stage){
     display.has_mat=true;
     display.mat_camera=report.stage.camera;
     auto& lines=display.mat_lines;
     lines.lines=mat::kRecalibrationStopLines;
     for(std::size_t c=0;c<2;++c){
+        if(!report.stage.reading_filled[c])continue;
         lines.tilt_deg[c]=report.stage.camera[c].tilt_deg;
         lines.tilt_uncertainty_deg[c]=stage.camera[c].method_spread_deg;
-        lines.tilt_state[c]=mat::CompareTilt(lines.tilt_deg[c],lines.tilt_uncertainty_deg[c]);
+        lines.tilt_state[c]=ShownOf(mat::CompareTilt(lines.tilt_deg[c],lines.tilt_uncertainty_deg[c]));
     }
     if(report.bottom_cut_looked){
-        lines.has_bottom_cut=true;lines.bottom_cut_mm=report.bottom_cut_mm;
-        lines.bottom_cut_state=mat::CompareValue(lines.bottom_cut_mm,lines.lines.bottom_cut_mm);
+        lines.bottom_cut_mm=report.bottom_cut_mm;
+        lines.bottom_cut_state=ShownOf(mat::CompareValue(lines.bottom_cut_mm,lines.lines.bottom_cut_mm));
     }
     if(report.right_edge_looked){
-        // A measurement that was refused for want of nodes has no value; one that was measured has, and so does one whose error is over its line.
+        // A measurement that was refused for want of nodes has no value; one whose error is over its line has one that is not to be trusted. Neither is
+        // inside or over the line: only a measured value is compared with it.
         const auto& edge=report.right_edge;
-        lines.has_right_edge=edge.measured || edge.error_mm>0;
         lines.right_edge_mm=edge.value_mm;lines.right_edge_error_mm=edge.error_mm;
-        lines.right_edge_state=edge.findings.empty()?mat::CompareValue(edge.value_mm,lines.lines.right_edge_mm):mat::LineState::exceeded;
+        lines.right_edge_state=edge.measured?ShownOf(mat::CompareValue(edge.value_mm,lines.lines.right_edge_mm)):MatLineShown::unmeasurable;
     }
 }
 

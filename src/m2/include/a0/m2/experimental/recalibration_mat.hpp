@@ -193,7 +193,7 @@ struct Frame {
     double residual_max_mm[2]{};
     std::array<unsigned, 2> samples{};   // the samples of each camera
     unsigned fit_samples{};              // the samples that decided the frame (camera 0's)
-    double camera_one_cell_mm{};         // the cell of a frame fitted to camera 1's samples alone (a diagnostic; 0 with fewer than 3 samples)
+    std::optional<double> camera_one_cell_mm;   // the cell of a frame fitted to camera 1's samples alone (a diagnostic; absent with fewer than 3 samples)
     int turns_to_drawing{};              // see TurnsToDrawing
     Mat3 document_to_lattice{};        // the similarity as a 3x3
     double cell_ratio_to_nominal{};    // 0 when no nominal cell was given
@@ -213,7 +213,10 @@ struct Result {
     Mat2 shared_root{};                      // S, the symmetric square root of the shared metric
     Point fixed_point_cells{};               // c0, in the common grid
     Frame frame;
-    std::array<CameraNumbers, 2> camera;     // the first four numbers of each (tilt, lean in the picture, what is corrected, what is left) always
+    std::array<CameraNumbers, 2> camera;     // the first four numbers of each (tilt, lean in the picture, what is corrected, what is left) when `reading_filled`
+    // Whether `camera[c]`'s first four numbers were worked out. An early return (a matrix that is not finite or not invertible, a grid that is mirrored,
+    // a band of fewer than 4 points) leaves them at 0, which is not a measured level mat; a caller that shows them reads this first.
+    std::array<bool, 2> reading_filled{};
     std::optional<Matrices> matrices;        // only when ok
 };
 
@@ -295,8 +298,9 @@ struct RightEdgeResult {
 // candidate's new matrices (document = H^-1 K p), the indices to the common numbering (camera 1's through the numbering), and then turned by the
 // frame's quarter turns, so that a row of the grid (the nodes with one j) runs along the drawing's x whatever the angle of the mat. The square grid
 // is fitted to all of camera 0's nodes. From camera 1's nodes one is taken for each row that the right edge crosses: the node of the row, inside
-// the range, that lies furthest right, when the fitted grid puts the next node of the row beyond the right edge. A row that the top or the bottom
-// of the range ends is not taken. The mismatch is then MeasureRightEdge's.
+// the range, that lies furthest right, when one step of the fitted grid along the row, taken from where camera 1 draws that node, is beyond the
+// right edge (the step is not added to the position that the fitted grid gives the node, so that a mismatch does not hide the row). A row that
+// the top or the bottom of the range ends is not taken. The mismatch is then MeasureRightEdge's.
 struct IntersectionNode {
     int i{}, j{};
     Point normalised;

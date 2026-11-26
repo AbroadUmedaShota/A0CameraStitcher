@@ -446,6 +446,7 @@ void TestTiltLine() {
         const auto r = mat::Build(MakeInputs(scene_with_tilt(1.0, 3.45, 0.12)));
         Check(!r.ok && !r.matrices.has_value() && Has(r.findings, mat::Refusal::tilt_boundary, 1) && !Has(r.findings, mat::Refusal::tilt_exceeded), "a tilt on the boundary is refused as a boundary");
         CheckNear(r.camera[1].tilt_deg, 3.45, 1e-8, "the numbers are kept when it is refused");
+        Check(r.reading_filled[0] && r.reading_filled[1], "the readings are worked out before the tilt refuses");
     }
     {
         const auto r = mat::Build(MakeInputs(scene_with_tilt(3.8, 1.0, 0.12)));
@@ -459,7 +460,9 @@ void TestInvalidInputs() {
     {
         auto in = MakeInputs(s);
         in.camera[0].lattice_to_plane[0] = std::numeric_limits<double>::quiet_NaN();
-        Check(Has(mat::Build(in).findings, mat::Refusal::invalid_input), "a matrix that is not finite is refused");
+        const auto r = mat::Build(in);
+        Check(Has(r.findings, mat::Refusal::invalid_input), "a matrix that is not finite is refused");
+        Check(!r.reading_filled[0] && !r.reading_filled[1], "a matrix that is not finite: no camera's reading was worked out");
     }
     {
         auto in = MakeInputs(s);
@@ -471,16 +474,37 @@ void TestInvalidInputs() {
         for (std::size_t r = 0; r < 3; ++r) in.camera[1].lattice_to_plane[r * 3] = -in.camera[1].lattice_to_plane[r * 3];
         const auto r = mat::Build(in);
         Check(Has(r.findings, mat::Refusal::not_positively_oriented, 1) && !r.matrices.has_value(), "a mirrored grid is refused");
+        Check(!r.reading_filled[0] && !r.reading_filled[1], "a mirrored grid: no camera's reading was worked out");
     }
     {
         auto in = MakeInputs(s);
         in.numbering_band.clear();
-        Check(Has(mat::Build(in).findings, mat::Refusal::invalid_input), "no band is refused");
+        const auto r = mat::Build(in);
+        Check(Has(r.findings, mat::Refusal::invalid_input), "no band is refused");
+        Check(!r.reading_filled[0] && !r.reading_filled[1], "no band: no camera's reading was worked out");
     }
     {
         auto in = MakeInputs(s);
         in.frame_samples.clear();
-        Check(Has(mat::Build(in).findings, mat::Refusal::frame_degenerate), "no frame samples are refused");
+        const auto r = mat::Build(in);
+        Check(Has(r.findings, mat::Refusal::frame_degenerate), "no frame samples are refused");
+        Check(r.reading_filled[0] && r.reading_filled[1], "no frame samples: the readings of both cameras were worked out before it");
+    }
+    // The cell of camera 1 alone is a number only when there are samples enough for it (3): with fewer it is absent, not 0.
+    {
+        const auto in = MakeInputs(s);
+        std::vector<mat::DocumentSample> few;
+        unsigned of_camera_one = 0;
+        for (const auto& sample : in.frame_samples) {
+            if (sample.camera == 1 && ++of_camera_one > 2) continue;
+            few.push_back(sample);
+        }
+        auto fewer = in;
+        fewer.frame_samples = few;
+        const auto r = mat::Build(fewer);
+        Check(r.ok && r.frame.samples[1] == 2 && !r.frame.camera_one_cell_mm.has_value(), "two samples of camera 1: no cell of camera 1 alone");
+        const auto all = mat::Build(in);
+        Check(all.ok && all.frame.samples[1] >= 3 && all.frame.camera_one_cell_mm.has_value() && *all.frame.camera_one_cell_mm > 0, "three or more samples of camera 1: its cell alone is a number");
     }
 }
 
@@ -1039,8 +1063,11 @@ void CheckScene(const pj::JsonValue& scene, const std::string& name) {
         Check(r.frame.turns_to_drawing == static_cast<int>(Num(At(frame, "turnsToDrawing"))), "the turns to the drawing" + at);
         CheckNear(r.frame.cell_ratio_to_nominal, Num(At(frame, "cellRatioToNominal")), 1e-12, "the cell against the nominal" + at);
         const auto& one = At(frame, "cameraOneCellMm");
-        if (IsNull(one)) Check(r.frame.camera_one_cell_mm == 0, "no cell from camera 1 alone with fewer than 3 samples" + at);
-        else CheckNear(r.frame.camera_one_cell_mm, Num(one), 1e-9 * Num(one), "the cell of a frame fitted to camera 1 alone" + at);
+        if (IsNull(one)) Check(!r.frame.camera_one_cell_mm.has_value(), "no cell from camera 1 alone with fewer than 3 samples" + at);
+        else {
+            Check(r.frame.camera_one_cell_mm.has_value(), "a cell from camera 1 alone" + at);
+            if (r.frame.camera_one_cell_mm) CheckNear(*r.frame.camera_one_cell_mm, Num(one), 1e-9 * Num(one), "the cell of a frame fitted to camera 1 alone" + at);
+        }
         for (std::size_t c = 0; c < 2; ++c) {
             CheckNear(r.frame.residual_max_mm[c], Nums(At(frame, "residualMaxMm"))[c], 1e-7, "the frame's largest residual" + at);
             CheckNear(r.frame.residual_rms_mm[c], Nums(At(frame, "residualRmsMm"))[c], 1e-7, "the frame's residual rms" + at);

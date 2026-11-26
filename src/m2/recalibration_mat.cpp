@@ -468,6 +468,7 @@ Result Build(const Inputs& inputs) {
     for (std::size_t c = 0; c < 2; ++c) {
         try {
             FillNumbersOfReading(cams[c], r.camera[c]);
+            r.reading_filled[c] = true;
         } catch (const std::invalid_argument&) {
             Fail(r.findings, Refusal::invalid_input, static_cast<int>(c));
             return r;

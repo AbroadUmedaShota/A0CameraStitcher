@@ -2508,8 +2508,8 @@ void MatNothingMoved(){
         const auto& lines=p.display.mat_lines;
         Check(lines.lines.tilt_deg==mat::kRecalibrationStopLines.tilt_deg && lines.lines.bottom_cut_mm==mat::kRecalibrationStopLines.bottom_cut_mm &&
             lines.lines.right_edge_mm==mat::kRecalibrationStopLines.right_edge_mm && lines.lines.right_edge_error_mm==mat::kRecalibrationStopLines.right_edge_error_mm,(name+": the lines shown are the constant's").c_str());
-        Check(lines.has_bottom_cut && lines.has_right_edge && lines.right_edge_state==mat::LineState::inside && lines.bottom_cut_state==mat::LineState::inside &&
-            lines.tilt_state[0]==mat::LineState::inside && lines.tilt_state[1]==mat::LineState::inside,(name+": the states of the lines").c_str());
+        Check(lines.right_edge_state==rc::MatLineShown::inside && lines.bottom_cut_state==rc::MatLineShown::inside &&
+            lines.tilt_state[0]==rc::MatLineShown::inside && lines.tilt_state[1]==rc::MatLineShown::inside,(name+": the states of the lines").c_str());
     }
 }
 
@@ -2665,7 +2665,8 @@ void MatCameraBUp(){
             over.root_bottom_um=new_bottom+35001;
             const auto b=ProposeMat(rig,over);
             Check(!b.candidate && b.refusals.size()==1 && ReasonOf(b,rc::Refusal::mat_refused)=="mat-bottom-cut-exceeded" && b.mat.has_value() && b.mat->bottom_cut_mm==35.001,(name+": 35.001 mm is over the line").c_str());
-            Check(b.display.mat_lines.has_bottom_cut && b.display.mat_lines.bottom_cut_state==mat::LineState::exceeded && b.display.mat_lines.bottom_cut_mm==35.001,(name+": the line is shown").c_str());
+            Check(b.display.mat_lines.bottom_cut_state==rc::MatLineShown::exceeded && b.display.mat_lines.bottom_cut_mm==35.001,(name+": the line is shown").c_str());
+            Check(a.display.mat_lines.bottom_cut_state==rc::MatLineShown::inside && a.display.mat_lines.bottom_cut_mm==35.0,(name+": 35.000 mm is shown as inside").c_str());
         }
         // a root that ends above the parent is not a chain of cuts
         {
@@ -2742,8 +2743,11 @@ void MatRefusals(){
         if(!p.mat)continue;
         Check(!p.mat->range_looked && !p.mat->bottom_cut_looked && !p.mat->profile_looked && !p.mat->creation_looked && !p.mat->right_edge_looked,(what+": nothing after the stage is looked at").c_str());
         CheckNear(p.mat->stage.camera[0].tilt_deg,line.first,1e-7,what+": the tilt is reported");
-        Check(p.display.has_mat && p.display.mat_lines.tilt_state[0]!=mat::LineState::inside && p.display.mat_lines.lines.tilt_deg==mat::kRecalibrationStopLines.tilt_deg &&
-            p.display.mat_lines.tilt_uncertainty_deg[0]==0.15 && !p.display.mat_lines.has_bottom_cut && !p.display.mat_lines.has_right_edge,(what+": the line is shown").c_str());
+        const auto& shown=p.display.mat_lines;
+        Check(p.display.has_mat && shown.tilt_state[0]==(line.first>3.6?rc::MatLineShown::exceeded:rc::MatLineShown::boundary) && shown.tilt_state[1]==rc::MatLineShown::inside &&
+            shown.lines.tilt_deg==mat::kRecalibrationStopLines.tilt_deg && shown.tilt_uncertainty_deg[0]==0.15,(what+": the line is shown").c_str());
+        Check(shown.bottom_cut_state==rc::MatLineShown::not_looked && shown.right_edge_state==rc::MatLineShown::not_looked && shown.bottom_cut_mm==0 && shown.right_edge_mm==0 && shown.right_edge_error_mm==0,
+            (what+": the lines of the steps that were not reached are not looked at").c_str());
         Check(!p.display.has_new,(what+": no new range is shown").c_str());
     }
     // a numbering that is found and does not decide: named by its own code, with the tilt in front of it when the tilt is over
@@ -2765,22 +2769,67 @@ void MatRefusals(){
         if(p.mat){
             Check(p.mat->creation_looked && p.mat->right_edge_looked && p.mat->right_edge.measured,"mat: the right edge was measured");
             CheckNear(p.mat->right_edge.value_mm,3.2,0.02,"mat: the right edge's value");
-            Check(p.display.mat_lines.has_right_edge && p.display.mat_lines.right_edge_state==mat::LineState::exceeded && p.display.has_new,"mat: the right edge's line is shown");
+            Check(p.display.mat_lines.right_edge_state==rc::MatLineShown::exceeded && p.display.has_new,"mat: the right edge's line is shown");
+            CheckNear(p.display.mat_lines.right_edge_mm,3.2,0.02,"mat: the right edge's value is shown");
         }
         auto wobbly=base;
         for(auto& node:wobbly.intersections[1])node.normalised.x+=(node.i%2?0.0016:0.0004);   // 1.6 and 0.4 mm: 1.2 mm apart
         const auto q=ProposeMat(rig,wobbly);
         if(q.mat)std::cerr<<"rows 1.2 mm apart: "<<q.mat->right_edge.rows<<" rows, value "<<q.mat->right_edge.value_mm<<", spread "<<q.mat->right_edge.row_spread_mm<<", error "<<q.mat->right_edge.error_mm<<", "<<q.detail<<'\n';
         refused_by(q,"mat-right-edge-unmeasurable","mat: right edge rows 1.2 mm apart");
+        // An error over its line is a measurement that cannot be trusted, not a value over the line of 3 mm: the screen is told "unmeasurable".
+        Check(q.display.mat_lines.right_edge_state==rc::MatLineShown::unmeasurable && q.display.mat_lines.right_edge_error_mm>1.0 &&
+            q.display.mat_lines.right_edge_state!=rc::MatLineShown::exceeded,"mat: rows 1.2 mm apart are shown as unmeasurable, not as over the line");
         auto few=base;
         few.intersections[1].clear();
-        refused_by(ProposeMat(rig,few),"mat-right-edge-too-few-nodes","mat: no nodes of B");
+        const auto f=ProposeMat(rig,few);
+        refused_by(f,"mat-right-edge-too-few-nodes","mat: no nodes of B");
+        Check(f.display.mat_lines.right_edge_state==rc::MatLineShown::unmeasurable && f.display.mat_lines.right_edge_mm==0,"mat: no nodes of B are shown as unmeasurable");
         // 2.8 mm is inside the line
         auto inside_line=base;
         for(auto& node:inside_line.intersections[1])node.normalised.x+=0.0028;
         const auto s=ProposeMat(rig,inside_line);
         Check(s.candidate.has_value() && s.refusals.empty() && s.mat.has_value() && s.mat->right_edge.measured,"mat: a right edge 2.8 mm off is inside the line");
         if(s.mat)CheckNear(s.mat->right_edge.value_mm,2.8,0.02,"mat: the right edge's value, inside");
+        Check(s.display.mat_lines.right_edge_state==rc::MatLineShown::inside,"mat: a right edge 2.8 mm off is shown as inside");
+    }
+    // A stage that returned early did not measure the tilt: the screen is not told that the tilt is inside.
+    {
+        Check(rc::MatLines{}.tilt_state[0]==rc::MatLineShown::not_looked && rc::MatLines{}.tilt_state[1]==rc::MatLineShown::not_looked &&
+            rc::MatLines{}.bottom_cut_state==rc::MatLineShown::not_looked && rc::MatLines{}.right_edge_state==rc::MatLineShown::not_looked,"mat: a line that nothing filled is not looked at");
+        Check(rc::Display{}.mat_lines.tilt_state[1]==rc::MatLineShown::not_looked && rc::Display{}.mat_lines.right_edge_state==rc::MatLineShown::not_looked,"mat: a display that nothing filled is not looked at");
+        const auto base=MatInputsOf(rig,rig.before,std::nullopt);
+        const auto not_looked_at_all=[&](const rc::Proposal& p,const std::string& what){
+            const auto& shown=p.display.mat_lines;
+            Check(p.display.has_mat && p.mat.has_value() && !p.candidate,(what+": refused").c_str());
+            Check(shown.tilt_state[0]==rc::MatLineShown::not_looked && shown.tilt_state[1]==rc::MatLineShown::not_looked && shown.bottom_cut_state==rc::MatLineShown::not_looked &&
+                shown.right_edge_state==rc::MatLineShown::not_looked,(what+": no line is said to be inside or over").c_str());
+            Check(shown.tilt_deg[0]==0 && shown.tilt_deg[1]==0 && shown.tilt_uncertainty_deg[0]==0 && shown.tilt_uncertainty_deg[1]==0,(what+": no number of the tilt is shown").c_str());
+            Check(shown.lines.tilt_deg==mat::kRecalibrationStopLines.tilt_deg && shown.lines.right_edge_mm==mat::kRecalibrationStopLines.right_edge_mm,(what+": the lines themselves are shown").c_str());
+        };
+        auto broken=base;
+        broken.stage.camera[0].lattice_to_plane[0]=std::numeric_limits<double>::quiet_NaN();
+        const auto b=ProposeMat(rig,broken);
+        refused_by(b,"mat-invalid-input","mat: a grid that is not finite");
+        not_looked_at_all(b,"mat: a grid that is not finite");
+        auto mirrored=base;
+        for(std::size_t r=0;r<3;++r)mirrored.stage.camera[1].lattice_to_plane[r*3]=-mirrored.stage.camera[1].lattice_to_plane[r*3];
+        const auto m=ProposeMat(rig,mirrored);
+        refused_by(m,"mat-not-positively-oriented","mat: a mirrored grid");
+        not_looked_at_all(m,"mat: a mirrored grid");
+        auto small_band=base;
+        small_band.stage.numbering_band.resize(3);
+        const auto n=ProposeMat(rig,small_band);
+        refused_by(n,"mat-invalid-input","mat: a band of three points");
+        not_looked_at_all(n,"mat: a band of three points");
+        // A refusal that comes after the tilt was read still says what the tilt is.
+        auto no_frame=base;
+        no_frame.stage.frame_samples.clear();
+        const auto t=ProposeMat(rig,no_frame);
+        refused_by(t,"mat-frame-degenerate","mat: no samples for the frame");
+        Check(t.display.mat_lines.tilt_state[0]==rc::MatLineShown::inside && t.display.mat_lines.tilt_state[1]==rc::MatLineShown::inside &&
+            t.display.mat_lines.bottom_cut_state==rc::MatLineShown::not_looked && t.display.mat_lines.right_edge_state==rc::MatLineShown::not_looked,
+            "mat: a refusal after the tilt was read shows the tilt and nothing after it");
     }
     // the codes of the mat path and the codes of the path of one camera are two sets that have nothing in common
     {
@@ -2847,6 +2896,75 @@ void MatRasterAgreesWithPoseRaster(){
     }
 }
 
+// The range that the path of the mat returns is the one made with camera A's new matrix (the stage's), not with the matrix that A had. A is turned by 1 degree (the
+// other way in the half turn, whose camera looks the other way), which lifts its lower end on the seam column a little, and the raster's bottom is set a few mm above
+// the lower end that A had: with the new A rows at the bottom are given up, with the old A fewer. The candidate's range is then the range of the two new matrices to
+// the bit, and it is not the range of the old A with the new B.
+void MatRangeReadsNewCameraA(){
+    for(const bool turned:{false,true}){
+        const std::string name=turned?"mat range through the path: A's new matrix, half turn":"mat range through the path: A's new matrix, normal";
+        const render::OutputRaster raster=ps::Raster(560000,400000,740000,476000,254);
+        const MatRig rig(name,turned,RigText(turned),raster);
+        const Mat k=KOfProjection(rig.parent.parameters.camera_a);
+        const std::array<Mat,2> truth{Mul3(PanOfCamera(k,turned?-1.0:1.0),rig.before[0]),rig.before[1]};
+        const auto in=MakeInputs(rig.active,nullptr,nullptr);
+        const auto p=rc::ProposeFromMat(in,MatInputsOf(rig,truth,mat::NumberChoice{1,10,-19}),"{}");
+        if(!p.candidate)std::cerr<<name<<": "<<p.detail<<'\n';
+        Check(p.candidate.has_value() && p.refusals.empty() && p.mat.has_value() && p.mat->stage.matrices.has_value(),name.c_str());
+        if(!p.candidate || !p.mat || !p.mat->stage.matrices)continue;
+        const auto& matrices=*p.mat->stage.matrices;
+        auto a_new=rig.parent.parameters.camera_a,a_old=rig.parent.parameters.camera_a;
+        auto b_new=rig.parent.parameters.camera_b;
+        a_new.document_to_image=matrices.document_to_image[0];a_old.document_to_image=rig.before[0];b_new.document_to_image=matrices.document_to_image[1];
+        Check(RelativeDifference(a_new.document_to_image,a_old.document_to_image)>1e-6,(name+": the stage's A is not the A that the revision draws with").c_str());
+        const auto with_new=rc::ProposeRasterForCameras(rig.active.condition,rig.parent,a_new,b_new,in.raster,in.seam);
+        const auto with_old=rc::ProposeRasterForCameras(rig.active.condition,rig.parent,a_old,b_new,in.raster,in.seam);
+        std::cerr<<name<<": new A "<<with_new.height_pixels<<" rows, old A "<<with_old.height_pixels<<" rows, candidate "<<p.candidate->condition.raster.height_pixels<<" rows\n";
+        Check(!SameRaster(with_new,with_old),(name+": the scene tells the new A from the old one (the premise)").c_str());
+        Check(SameRaster(p.candidate->condition.raster,with_new) && SameRaster(p.candidate->binding.parameters.raster,with_new),(name+": the candidate's range is the range of the new A, to the bit").c_str());
+        Check(!SameRaster(p.candidate->condition.raster,with_old),(name+": it is not the range of the old A").c_str());
+    }
+}
+
+// The stage reads the profile's own intrinsics, the sensor's size and the matrices that the revision draws with: what the caller puts in `MatCandidateInputs::stage`
+// for them is overwritten, so that the stage, the raster and the screen cannot read different "before"s. Each of the three is made wild alone and the proposal is the
+// same one to the bit.
+void MatStageInputsAreTheProfilesOwn(){
+    const render::OutputRaster raster=ps::Raster(560000,400000,740000,470000,254);
+    const MatRig rig("mat: the stage's own inputs",false,RigText(false),raster);
+    // Both cameras moved and turned, so that the corners of a picture move by different amounts and the size of the picture shows in the numbers.
+    const Mat k=KOfProjection(rig.parent.parameters.camera_a);
+    const std::array<Mat,2> truth{Mul3(PanOfCamera(k,0.5),rig.before[0]),Mul3(rig.before[1],Mul3(TranslateOnDrawing(4,0),TurnOnDrawing(0.2,650,280)))};
+    const auto base=MatInputsOf(rig,truth,mat::NumberChoice{1,10,-19});
+    const auto reference=ProposeMat(rig,base);
+    Check(reference.candidate.has_value() && reference.refusals.empty() && reference.mat.has_value() && reference.mat->stage.matrices.has_value(),"mat: the stage's own inputs: the reference proposal");
+    if(!reference.candidate || !reference.mat || !reference.mat->stage.matrices)return;
+    const Mat wild_matrix{2.0,0.1,3.0,-0.1,2.0,4.0,0.0001,0.0002,1.0};
+    for(const std::string field:{"intrinsics","size","matrix before"}){
+        auto wild=base;
+        for(std::size_t c=0;c<2;++c){
+            auto& camera=wild.stage.camera[c];
+            if(field=="intrinsics")camera.intrinsics={1234.5,987.25,17.5,23.75};
+            else if(field=="size"){camera.image_width=100+static_cast<std::uint32_t>(c);camera.image_height=200+static_cast<std::uint32_t>(c);}
+            else camera.current_document_to_image=wild_matrix;
+        }
+        const std::string what="mat: the stage's own inputs, "+field+" given wild";
+        const auto q=ProposeMat(rig,wild);
+        Check(q.candidate.has_value() && q.refusals.empty() && q.mat.has_value() && q.mat->stage.matrices.has_value(),(what+": the same candidate is made").c_str());
+        if(!q.candidate || !q.mat || !q.mat->stage.matrices)continue;
+        Check(q.candidate->text==reference.candidate->text && q.candidate->sha256==reference.candidate->sha256 && q.candidate->profile_bytes==reference.candidate->profile_bytes,(what+": the candidate is the same to the byte").c_str());
+        Check(q.mat->before==reference.mat->before && q.mat->before[0]==rig.before[0] && q.mat->before[1]==rig.before[1],(what+": the matrices before are CurrentMatricesOf").c_str());
+        bool same_numbers=true;
+        for(std::size_t c=0;c<2;++c){
+            const auto& x=q.mat->stage.camera[c];const auto& y=reference.mat->stage.camera[c];
+            same_numbers=same_numbers && SameBitsOfMatrix(q.mat->stage.matrices->document_to_image[c],reference.mat->stage.matrices->document_to_image[c]) &&
+                SameBits(x.tilt_deg,y.tilt_deg) && SameBits(x.current_tilt_deg,y.current_tilt_deg) && SameBits(x.remainder_deg,y.remainder_deg) &&
+                SameBits(x.corners.max_mm,y.corners.max_mm) && SameBits(q.mat->stage.frame.residual_max_mm[c],reference.mat->stage.frame.residual_max_mm[c]);
+        }
+        Check(same_numbers && SameBits(q.mat->stage.frame.cell_mm,reference.mat->stage.frame.cell_mm) && SameBits(q.mat->right_edge.value_mm,reference.mat->right_edge.value_mm),(what+": the numbers of the stage are the same to the bit").c_str());
+    }
+}
+
 void MatPath(){
     MatNothingMoved();
     MatBothMoved();
@@ -2855,6 +2973,8 @@ void MatPath(){
     MatCameraBUp();
     MatRowsOfBoth();
     MatRasterAgreesWithPoseRaster();
+    MatRangeReadsNewCameraA();
+    MatStageInputsAreTheProfilesOwn();
     MatRefusals();
 }
 }

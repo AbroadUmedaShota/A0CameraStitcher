@@ -216,17 +216,21 @@ struct MatReport {
     mat::RightEdgeResult right_edge;
 };
 
+// What the screen is told about one line. The first value is the default, so that a line that nothing filled says nothing about the measurement.
+// `not_looked`: the step that measures the line did not run (an earlier step refused), so the line is neither inside nor over. `unmeasurable`: the step
+// ran and could not give a value (too few nodes, or a measurement error over its own line). The other three are the comparison with the line.
+enum class MatLineShown { not_looked, unmeasurable, inside, boundary, exceeded };
+
 // What the screen shows of the stop lines of the mat path: the values of the lines come from mat::kRecalibrationStopLines, and what was measured against each.
+// The numbers of a line that was not looked at are 0.
 struct MatLines {
     mat::StopLines lines{};
     std::array<double,2> tilt_deg{},tilt_uncertainty_deg{};
-    std::array<mat::LineState,2> tilt_state{};
-    bool has_bottom_cut{};
+    std::array<MatLineShown,2> tilt_state{};
     double bottom_cut_mm{};
-    mat::LineState bottom_cut_state{};
-    bool has_right_edge{};
+    MatLineShown bottom_cut_state{};
     double right_edge_mm{},right_edge_error_mm{};
-    mat::LineState right_edge_state{};          // exceeded also when the measurement error is over its line
+    MatLineShown right_edge_state{};
 };
 
 // The new output raster: the active revision's, with the right edge moved by the amount that B's cover moved (follow_camera_b), or
