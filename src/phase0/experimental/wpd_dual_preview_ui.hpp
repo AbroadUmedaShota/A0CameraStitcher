@@ -255,6 +255,8 @@ void LogPreviewChoice(const FixedPreviewChoice& choice){
             <<" capture_seam_column="<<plan.capture_seam_column<<" scaled_seam_column="<<plan.scaled_seam_column<<" seam_column="<<plan.view.seam_column<<" seam_shift="<<plan.seam_shift
             <<" blend_width="<<plan.settings.width_pixels<<" window_half_width="<<plan.settings.brightness_half_width_pixels<<" smoothing_rows="<<plan.settings.brightness_smoothing_rows
             <<" scale_correction=0 correspondence_verified=0 uncalibrated="<<(plan.lens_aware?0:1)<<" quality_accepted=0";
+        // Where S of the live view came from (nominal or measured), never its values (live_view_frame_map.hpp).
+        if(plan.lens_aware)line<<' '<<LiveViewMapLogFields(plan.view_maps);
     }
     else if(choice.mode==PreviewCMode::unavailable)line<<" reason="<<a0::m2::experimental::FixedCompositeSkipCode(*plan.skip);
     Log(line.str());
@@ -1501,7 +1503,6 @@ int RunPairV3UiSmoke(const std::filesystem::path& fixtures){
                     auto mapping=jpeg_mapping;mapping.parallax.reset();
                     const auto jpeg=m2e::RegisteredDocumentOutputToCamera(rig.raster,rig.camera_a,rig.camera_b,model,mapping,v3.loaded.condition.seam.column);
                     const double pitch=25.4/rig.raster.dpi,left=rig.raster.region_um.left/1000.0,top=rig.raster.region_um.top/1000.0;
-                    const double sx=400.0/ps::kWidth,sy=267.0/ps::kHeight;
                     double worst=0,from_calibration=0;size_t samples=0,disagree=0;
                     for(std::uint32_t y=0;y<drawn->grid.height;y+=2)for(std::uint32_t x=0;x<drawn->grid.width;x+=2){
                         a0::m2::render::Point in_c{};
@@ -1511,7 +1512,8 @@ int RunPairV3UiSmoke(const std::filesystem::path& fixtures){
                         try{j_has=jpeg({(dx-left)/pitch-0.5,(dy-top)/pitch-0.5},raw);}catch(const std::exception&){}
                         if(c_has!=j_has){++disagree;continue;}
                         if(!c_has)continue;
-                        ++samples;worst=std::max(worst,std::hypot(in_c.x-raw.x*sx,in_c.y-raw.y*sy));
+                        const auto want=LiveViewOfRaw(drawn->view_maps.camera_b,raw,0,0,false); // the normal mount: no turn
+                        ++samples;worst=std::max(worst,std::hypot(in_c.x-want.x,in_c.y-want.y));
                         a0::m2::render::Point base_b{};
                         if(plan.mapped && plan.mapped->camera_b({double(x),double(y)},base_b))from_calibration=std::max(from_calibration,std::hypot(in_c.x-base_b.x,in_c.y-base_b.y));
                     }

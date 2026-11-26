@@ -288,8 +288,8 @@ void LivePositionThroughTheWriter(const Settings& settings, const m2e::FixedComp
     } else {
         std::cout << "live position: the plan has no registered context (" << plan->detail << "); the inputs come from LiveRegistrationContext\n";
         const m2e::RegisteredMapping fixed{condition.base_pose, {}, std::nullopt};
-        own_context.emplace(settings.loaded.profile.parameters, condition.raster, condition.seam.column, MakeFixedPreviewGrid(condition.raster, 640.0 / kWidth), 640.0 / kWidth,
-            640.0 / kWidth, 640, 424, false, fixed);
+        own_context.emplace(settings.loaded.profile.parameters, condition.raster, condition.seam.column, MakeFixedPreviewGrid(condition.raster, 640.0 / kWidth),
+            D810NominalLiveViewMap(640, 424), 640, 424, false, fixed);
         LiveEstimatorInputs in;
         in.raster = condition.raster;
         in.seam_column = condition.seam.column;

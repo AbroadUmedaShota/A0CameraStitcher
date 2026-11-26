@@ -120,7 +120,9 @@ int RunRecalibrationUiSmoke(const std::filesystem::path& fixtures,const std::fil
             if(request.stop.stop_requested())return stopped_outcome();
             if(!canned)return RunRecalibrationJob(request);   // the first run is the real job on the stand-in computation
             std::error_code ec;fs::create_directories(request.staging_folder,ec);
-            auto copy=*canned;copy.staging_folder=request.staging_folder;return copy;
+            auto copy=*canned;copy.staging_folder=request.staging_folder;
+            copy.facts.mat_path=request.mat_pair.has_value();   // as the job itself says whether the run took the path of the mat
+            return copy;
         };
         const auto seen_count=[&]{std::lock_guard lock(seen_mutex);return seen.size();};
 
@@ -614,6 +616,7 @@ int RunRecalibrationUiSmoke(const std::filesystem::path& fixtures,const std::fil
             check(shown(kRecalUseUnchecked) && shown(kRecalRetake) && shown(kRecalQuit) && snapshot(settings)==before,"mat: the existing result screen, nothing written");
             press(kRecalRetake);tick();tick();
             check(phase()==RecalPhase::guide && !recal_ui.mat && shown(kRecalMatFirst),"mat: retake goes back to the first shot");
+            check(has(capture_status,L"図面を外して") && has(capture_status,L"マットで校正（1/2）") && has(capture_status,L"マットだけの撮影") && !has(capture_status,L"置き直"),"mat: the retake line says to take the drawing off and shoot the mat alone again");
             press(kRecalGuideQuit);
             // A second shot that fails: the first pair is dropped, the failure is the capture's own.
             settings=scenario("s6c");

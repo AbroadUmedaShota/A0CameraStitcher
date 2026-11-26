@@ -1717,6 +1717,33 @@ std::string MatEstimateRecordText(const Inputs& in,const std::array<MatGridReadi
 }
 }
 
+void JudgeMatCheck(Proposal& proposal,const PaperShift& shift,const content_registration::RegistrationLimits& limits){
+    const auto& v=proposal.verification;
+    if(v.state==content_registration::RegistrationState::verified && v.passed){proposal.ready=true;return;}
+    if(v.state==content_registration::RegistrationState::verified){
+        Refuse(proposal,Refusal::reestimate_displacement,"verification: the estimate on the new profile still moves the seam by "+Num(v.seam_displacement_px)+
+            " px (the line is "+Num(v.limit_px)+" px)");
+        proposal.candidate.reset();
+        return;
+    }
+    std::string reasons;
+    for(const auto& x:v.reasons)reasons+=(reasons.empty()?"":",")+x;
+    const std::string checked="verification: "+std::string(content_registration::RegistrationStateCode(v.state))+" ["+reasons+"]";
+    const bool shortage_only=v.state==content_registration::RegistrationState::undetermined &&
+        content_registration::AssessEvidenceShortage(v.reasons,v.evidence,limits).shortage_only;
+    if(shortage_only && shift.state!=PaperShiftState::measured){
+        // The numbering is the one that R1's pose gave, and nothing on the paper confirms it: neither the paper's shift (a whole cell off would show there) nor the
+        // check of the new profile could be made. The candidate is not offered.
+        const std::string code(mat::RefusalCode(mat::Refusal::paper_shift_not_measured));
+        if(proposal.mat)proposal.mat->findings.push_back(mat::Finding{mat::Refusal::paper_shift_not_measured,-1});
+        Refuse(proposal,Refusal::mat_refused,"the mat path refused: "+code+"; "+checked,code);
+        proposal.candidate.reset();
+        return;
+    }
+    Refuse(proposal,Refusal::reestimate_not_verified,checked);
+    if(!shortage_only)proposal.candidate.reset();
+}
+
 Proposal ProposeRecalibrationFromMat(const Inputs& in,const std::array<MatGridReading,2>& readings,const std::array<std::string,2>& mat_original_sha256,std::int64_t root_bottom_um){
     ValidateInputs(in,true);
     for(const auto& sha:mat_original_sha256)
@@ -1766,28 +1793,15 @@ Proposal ProposeRecalibrationFromMat(const Inputs& in,const std::array<MatGridRe
     if(Stopped(in)){Refuse(second,Refusal::stopped,"stopped after the creation check");second.candidate.reset();return second;}
 
     // The check of the new profile, as the path of one camera makes it: the estimator the way a capture runs it, on the pair with the drawing. A check that could
-    // not be made for want of marks alone keeps the candidate (the job offers it as unchecked, with the refusal that says so); every other way not to pass drops it.
+    // not be made for want of marks alone keeps the candidate (the job offers it as unchecked, with the refusal that says so) only when the paper's shift was measured;
+    // every other way not to pass drops it, and so does that one when the paper's shift was not measured either (mat-paper-shift-not-measured).
     Announce(in,Stage::verify);
     second.verification=VerifyCandidate(in,*second.candidate);
     const auto& v=second.verification;
-    const auto joined=[](const std::vector<std::string>& reasons){std::string s;for(const auto& x:reasons)s+=(s.empty()?"":",")+x;return s;};
     if(Stopped(in) || std::find(v.reasons.begin(),v.reasons.end(),"time-budget")!=v.reasons.end()){
         Refuse(second,Refusal::stopped,"stopped during the verification");second.candidate.reset();return second;
     }
-    if(v.state!=content_registration::RegistrationState::verified || !v.passed){
-        if(v.state!=content_registration::RegistrationState::verified){
-            Refuse(second,Refusal::reestimate_not_verified,"verification: "+std::string(content_registration::RegistrationStateCode(v.state))+" ["+joined(v.reasons)+"]");
-            const bool shortage_only=v.state==content_registration::RegistrationState::undetermined &&
-                content_registration::AssessEvidenceShortage(v.reasons,v.evidence,in.active.registration.limits).shortage_only;
-            if(!shortage_only)second.candidate.reset();
-        }else{
-            Refuse(second,Refusal::reestimate_displacement,"verification: the estimate on the new profile still moves the seam by "+Num(v.seam_displacement_px)+
-                " px (the line is "+Num(v.limit_px)+" px)");
-            second.candidate.reset();
-        }
-        return second;
-    }
-    second.ready=true;
+    JudgeMatCheck(second,shift,in.active.registration.limits);
     return second;
 }
 

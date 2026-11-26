@@ -15,6 +15,7 @@
 // follow-up, of the steady scene and of the fall back to the fixed mapping that tested the old policy are gone; the estimator's own follow
 // job is still tested here, on the estimator itself.
 #include "a0/phase0/experimental/live_registration_runtime.hpp"
+#include "synthetic_live_view_maps.hpp"
 #include "parallax_scene.hpp"
 
 #define WIN32_LEAN_AND_MEAN
@@ -145,11 +146,13 @@ struct LiveRig {
         const auto parameters=rig.Parameters();
         const auto grid=MakeFixedPreviewGrid(rig.raster,kScale);
         const ex::RegisteredMapping fixed{base,{},std::nullopt};
-        context=std::make_shared<LiveRegistrationContext>(parameters,rig.raster,seam.column,grid,kScale,kScale,kViewWidth,kViewHeight,turned,fixed);
+        // S of the live view: the nominal one, the live frame shows the whole raw frame at half the size.
+        const auto maps=synthetic_live_view_maps::NominalMaps({ps::kRawWidth,ps::kRawHeight},{kViewWidth,kViewHeight});
+        context=std::make_shared<LiveRegistrationContext>(parameters,rig.raster,seam.column,grid,maps.camera_b,kViewWidth,kViewHeight,turned,fixed);
         context->live_limits=LiveLimits();
-        context->table_a=BakeOutputToCamera(LiveViewOutputToCamera(parameters.camera_a,grid,kScale,kScale,kViewWidth,kViewHeight,turned),grid.width,grid.height);
+        context->table_a=BakeOutputToCamera(LiveViewOutputToCamera(parameters.camera_a,grid,maps.camera_a,kViewWidth,kViewHeight,turned),grid.width,grid.height);
         context->table_b=BakeOutputToCamera(LiveViewRegisteredOutputToCamera(*context,fixed),grid.width,grid.height);
-        plan.lens_aware=true;plan.view_width=kViewWidth;plan.view_height=kViewHeight;plan.scale_x=plan.scale_y=kScale;
+        plan.lens_aware=true;plan.view_width=kViewWidth;plan.view_height=kViewHeight;plan.scale_x=plan.scale_y=kScale;plan.view_maps=maps;
         plan.grid=grid;plan.output_width=grid.width;plan.output_height=grid.height;
         plan.capture_seam_column=seam.column;
         plan.scaled_seam_column=static_cast<std::uint32_t>(std::floor((seam.column+0.5)*kScale));

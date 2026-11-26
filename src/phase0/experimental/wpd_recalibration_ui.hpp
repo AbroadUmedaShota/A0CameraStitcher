@@ -746,9 +746,12 @@ void RecalibrationDecide(){
         return;
     }
     if(action==RecalAction::retake){
+        // A result of the mat path goes back to the first shot of the mat: the drawing comes off and the mat alone is shot again.
+        const bool mat_path=r.outcome && r.outcome->facts.mat_path;
         r.outcome.reset();r.thumbnail={};r.crops={};r.phase=RecalPhase::guide;r.note.clear();
         RecalibrationResumeLive();
-        capture_status=L"校正をやり直す: 紙を替えるか置き直して、もう一度「撮影して校正する」を押してください。";
+        capture_status=mat_path?L"校正をやり直す: 図面を外して、「マットで校正（1/2）」を押し、マットだけの撮影からやり直してください。"
+            :L"校正をやり直す: 紙を替えるか置き直して、もう一度「撮影して校正する」を押してください。";
         Log("recalibration_ui retake=1");
         return;
     }

@@ -1,7 +1,9 @@
 #pragma once
 
 #include "a0/m2/document_render.hpp"
+#include "a0/m2/experimental/still_to_live_mapping.hpp"
 
+#include <array>
 #include <optional>
 #include <string>
 
@@ -9,20 +11,13 @@ namespace a0::m2::experimental {
 
 // Camera-free evaluation only. This is not an approved profile, a product
 // stitch request, or evidence of measured Live/JPEG optical correspondence.
-struct SourceDimensions { std::uint32_t width, height; };
+// SourceDimensions and StillToLiveMapping are in still_to_live_mapping.hpp.
 struct EvaluationCorrectionIdentity { std::string job_sha256, report_sha256; };
 struct EvaluationRenderIdentity {
     std::string profile_fingerprint, profile_file_sha256;
     std::optional<EvaluationCorrectionIdentity> correction, color;
 };
 
-// Explicit raw stored-order SAMPLE INDEX mapping, after lens projection:
-// live_x = scale_x * still_x + offset_x (and likewise y).
-// No inferred dimension ratio, implicit half-pixel offset, or zoom fallback.
-struct StillToLiveMapping {
-    SourceDimensions still, live;
-    double scale_x, scale_y, offset_x, offset_y;
-};
 enum class MappingEvidence { unverified, synthetic_fixture };
 struct LiveViewMappingPair {
     std::string profile_fingerprint;

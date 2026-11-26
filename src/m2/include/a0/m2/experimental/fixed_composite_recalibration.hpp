@@ -444,7 +444,7 @@ struct MatCandidateInputs {
     std::array<std::string,2> original_sha256;
     // The paper's shift of camera B. Absent: the matrices are the stage's. Measured: it is judged against its line (mat-paper-shift-over-line), and B's matrix is
     // PoseModel(the stage's B).CameraHomography(its translations) before anything reads the matrices (the range, the profile, the right edge). Not measured: nothing
-    // is applied. Doubtful: the path refuses (mat-paper-shift-doubtful).
+    // is applied (and the candidate needs a verified check of the new profile). Doubtful: the path refuses (mat-paper-shift-doubtful).
     std::optional<PaperShift> paper_shift;
 };
 // The inputs that the two readings decide: each camera's `lattice_to_plane` and `method_spread_deg` (of `stage`), the intersections and the fit. Everything
@@ -479,11 +479,17 @@ struct MatSamples {
 // pair with the drawing (`inputs.camera_a` and `camera_b`; the paper's content is in them): R1 on the pair, the numbering from R1's pose (PaperNumberingOf), the mat
 // path, the paper's shift measured on its matrices (MeasurePaperShift), the mat path again with the shift, and then the check of the new profile that the path of one camera
 // makes (VerifyCandidate). `root_bottom_um` is the bottom edge of the root revision's raster. `ready` is true when the check came out verified and within its line.
-// A check that could not be made for want of marks alone keeps the candidate and has the refusal reestimate_not_verified (the caller offers it as unchecked); every other
-// refusal has no candidate. A reading that was refused, or a SHA-256 that is not 64 lower-case hex digits, is the caller's mistake (std::invalid_argument).
+// A check that could not be made for want of marks alone keeps the candidate and has the refusal reestimate_not_verified (the caller offers it as unchecked) when the
+// paper's shift was measured; when it was not measured either, nothing confirms the numbering and the refusal is mat_refused with mat-paper-shift-not-measured and no
+// candidate. Every other refusal has no candidate. A reading that was refused, or a SHA-256 that is not 64 lower-case hex digits, is the caller's mistake (std::invalid_argument).
 // The estimate record of the candidate (kMatEstimateRecordSchema) holds what is known before the candidate is made: the grid evidence of both cameras, R1, the numbering
 // from the current calibration alone and from the paper (four candidates each), the shape and the frame, and the paper's shift (value, state, rotation).
 inline constexpr std::string_view kMatEstimateRecordSchema="a0.pair-recalibration-estimate-mat.v1";
+// What the check of the new profile (proposal.verification, already made) does to a proposal of the mat path: verified within its line is `ready`; verified but over its
+// line is reestimate_displacement and no candidate; a check that was not verified for want of marks alone keeps the candidate with reestimate_not_verified when `shift`
+// (the paper's shift that the proposal was made with) was measured, and refuses with mat_refused (mat-paper-shift-not-measured) and no candidate when it was not; every
+// other way not to be verified is reestimate_not_verified and no candidate. `limits` are the condition's registration limits.
+void JudgeMatCheck(Proposal& proposal,const PaperShift& shift,const content_registration::RegistrationLimits& limits);
 [[nodiscard]] Proposal ProposeRecalibrationFromMat(const Inputs& inputs,const std::array<MatGridReading,2>& readings,const std::array<std::string,2>& mat_original_sha256,
     std::int64_t root_bottom_um);
 }
