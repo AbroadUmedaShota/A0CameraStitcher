@@ -76,6 +76,7 @@ enum class Refusal {
     turn_differs,                 // a numbering taken from the paper's content: its turn is not the one that the current calibration's own search found
     paper_shift_over_line,        // the paper's shift of camera 1 is more than kAlignmentLines.fraction_cells of a cell
     paper_shift_doubtful,         // the paper's shift could not be measured, and not for want of marks alone
+    paper_shift_not_measured,     // the paper's shift could not be measured for want of marks, and the check of the new profile could not be made either: nothing confirms the numbering
 };
 // The codes of this stage all begin with "mat-", so that none of them can be taken for a code of the recalibration of one camera.
 [[nodiscard]] std::string_view RefusalCode(Refusal refusal);

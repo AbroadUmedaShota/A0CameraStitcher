@@ -322,8 +322,8 @@ using LivePlanSource=std::function<std::shared_ptr<const FixedPreviewPlan>()>;
 }
 
 // The largest distance, in pixels of the JPEG's raster (the condition's), between where `a` and `b` put the same pixel of the seam in the
-// document, as SeamDifferencePx (confirmed_position.hpp) measures it: the one measure that the screen's sentence after a shot, the log's
-// seam_difference_px and the report's seamDifferencePx all use. Neither mapping may carry layer 2. LiveMappingDifferencePx measures the same
+// document, as SeamDifferencePx (confirmed_position.hpp) measures it: the one measure that the report's seamDifferencePx uses, which the
+// screen's sentence after a shot and the log's seam_difference_px give as the report has it. Neither mapping may carry layer 2. LiveMappingDifferencePx measures the same
 // thing over all of C, and there the directions that the seam does not constrain count as much as the ones it does.
 // Throws std::invalid_argument without a registered plan, for a mapping with layer 2, and where a mapping cannot place a sample.
 [[nodiscard]] inline double LiveSeamMappingDifferenceOutputPx(const FixedPreviewPlan& plan,const a0::m2::experimental::RegisteredMapping& a,
@@ -405,22 +405,24 @@ public:
         PublishStatusLocked();
         return result;
     }
-    // A capture ended with a JPEG made with `mapping` (the mapping of the geometry level it chose) from the condition of `condition_sha256`:
-    // P becomes that mapping, with layer 2 left out. False (nothing changed) when the condition is not the session's.
-    // `layer_two_max_px`: the largest shift of the JPEG's layer 2 (LivePlacementLayerTwoMaxPx), for the sentence and the log.
-    // The capture is over whatever the answer: a hold of P by BeginCapture ends. Level "confirmed": P was the JPEG's own position and stays
-    // as it is (with its source and serial). A hand-set P stays too. `given_serial`: the serial of the position that the capture recorded it
-    // was given; it must be P's.
+    // A capture ended with a JPEG made with `mapping` (the mapping of the geometry level it chose) from the condition of `condition_sha256`.
+    // The capture does not move P (#437): P, its source and its serial stay, whatever the level (LivePlacementMachine::ApplyCapture has the
+    // levels it takes). False (nothing changed) when the condition is not the session's or the level is not one a capture with P has.
+    // `layer_two_max_px`: the largest shift of a layer 2 in `mapping` (LivePlacementLayerTwoMaxPx), for the sentence and the log.
+    // The capture is over whatever the answer: a hold of P by BeginCapture ends. `given_serial`: the serial of the position that the capture
+    // recorded it was given; it must be P's. `seam_difference_px`: the record's difference at the seam between the estimate on the
+    // originals and P (confirmedPositionCheck.seamDifferencePx), said and logged as the record has it. `difference_pitch_mm`: the pitch of the
+    // JPEG's pixels (for the mm in the sentence); `difference_beyond_range`: the estimate on the originals was outside the condition's ranges.
     bool ApplyCapture(const a0::m2::experimental::RegisteredMapping& mapping,const std::string& level,const std::string& condition_sha256,
-        std::optional<double> layer_two_max_px=std::nullopt,std::optional<std::uint64_t> given_serial=std::nullopt){
+        std::optional<double> layer_two_max_px=std::nullopt,std::optional<std::uint64_t> given_serial=std::nullopt,
+        std::optional<double> seam_difference_px=std::nullopt,double difference_pitch_mm=0,bool difference_beyond_range=false){
         std::optional<std::string> line;
         bool applied=false;
         {
             std::lock_guard lock(mutex_);
-            applied=machine_.ApplyCapture(mapping,level,condition_sha256,layer_two_max_px,given_serial);
+            applied=machine_.ApplyCapture(mapping,level,condition_sha256,layer_two_max_px,given_serial,seam_difference_px,difference_pitch_mm,difference_beyond_range);
             if(applied){
                 bake_failed_=false;failed_wanted_serial_.reset();
-                MeasureCaptureLocked();
                 line=CaptureLineLocked();
             }
             PublishStatusLocked();
@@ -498,7 +500,6 @@ public:
         base_=std::make_shared<const FixedPreviewPlan>(plan);
         ++base_serial_;current_.reset();
         bake_failed_=false;failed_wanted_serial_.reset();
-        MeasureCaptureLocked();
         PublishStatusLocked();
     }
     // C is not drawn with a registered plan (no condition v3 plan for this size).
@@ -762,7 +763,8 @@ private:
         line<<" quality_accepted=0";
         return line.str();
     }
-    // What a shot did, once: P before the shot, the level, how far P moved (seam_difference_px, when it was measured) and layer 2 that C does not draw.
+    // What a shot did, once: P (it stays), the level, the record's difference at the seam between the estimate on the originals and P
+    // (seam_difference_px, when the record has one) and layer 2 that C does not draw.
     [[nodiscard]] std::optional<std::string> CaptureLineLocked() const {
         const auto& note=machine_.Capture();
         if(!note)return std::nullopt;
@@ -772,14 +774,6 @@ private:
         if(note->difference_px)line<<" seam_difference_px="<<LivePlacementNumber(*note->difference_px);
         line<<" quality_accepted=0";
         return line.str();
-    }
-    // Measures the distance between P before the shot and the JPEG's mapping on the plan in use, once a registered plan exists.
-    void MeasureCaptureLocked(){
-        if(!machine_.CaptureDifferencePending() || !base_ || !base_->live)return;
-        try{
-            const double pixels=LiveSeamMappingDifferenceOutputPx(*base_,machine_.Capture()->before,machine_.Placement());
-            machine_.SetCaptureDifference(pixels);
-        }catch(const std::exception&){}   // not measured: the sentence leaves the number out
     }
 
     void PublishStatusLocked(){

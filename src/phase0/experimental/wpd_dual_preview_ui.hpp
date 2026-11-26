@@ -37,6 +37,11 @@ size_t smoke_next{},capture_smoke_next{},merge_smoke_next{};
 unsigned pair_smoke_next{},pair_reviews{},review_painted{};
 unsigned captures_saved{},preview_sessions{};
 std::optional<int> capture_once_alias,capture_pending;
+// One original of a pair capture whose tilt against the mat is measured after the shot (#440): the camera, the saved original and the
+// profile of that camera in the condition the capture used (none: no v2 or v3 condition, nothing is measured), and the time (of the
+// local clock) the pair was taken, which is the time the screen shows for the value.
+struct MatTiltSource {std::string camera;std::filesystem::path original;std::optional<a0::m2::experimental::grid_sheet_tilt::GridSheetProfile> profile;
+    a0::m2::experimental::grid_sheet_tilt_display::MatTiltClockTime captured_at{};};
 // composite_skip: the originals were saved but no composite was made (#400); the text is shown on screen and in the evidence record.
 // preflight_status: when the preflight stopped the pair, what each body answered and what to do (#430); late_object_status: a body
 // read an image notice it did not import before it closed. Both empty keep the screen's earlier text.
@@ -48,7 +53,9 @@ struct CaptureUiOutcome {StillCaptureOutcome capture;std::optional<a0::m2::exper
     std::optional<CompositeFailureReason> composite_failure;ReportlessCleanup composite_cleanup{};
     // The composite and its report are both saved and the 180-second window closed before the writer returned. The composite is kept;
     // the row says the window was passed.
-    bool deadline_passed{};};
+    bool deadline_passed{};
+    // Set once both originals are saved (#440): what the tilt against the mat is measured from, after the composite step.
+    std::vector<MatTiltSource> mat_tilt_sources;};
 std::future<CaptureUiOutcome> capture_future;
 using ReviewGeometry=a0::m2::experimental::PreviewReviewGeometry;
 ReviewGeometry pending_geometry;
@@ -226,10 +233,11 @@ bool AskLiveEstimate(const std::shared_ptr<const FixedPreviewPlan>& drawn){
     if(result==LiveAskResult::accepted)hand_undrawn=false;
     return true;
 }
-// A shot that ended with a JPEG made with the registered composite (#437 stage 1): the live C is drawn from now on with the mapping that the
-// JPEG was made with (its level's mapping, layer 2 left out), so what C shows after the shot is what the JPEG has. The JPEG itself is not
-// touched; its position is the one the shot estimated. The capture's log line writes that mapping, and layer 2 that the live C does not draw
-// (its largest shift from the record's parallax summary), with the same functions as the live log.
+// A shot that ended with a JPEG made with the registered composite (#437): the JPEG was made with the position the live C drew (or, when the
+// cheap check refused it, with the condition's own), and the live C keeps that position, its source and its serial. The record's difference
+// at the seam between the estimate on the originals and the position is given to the live view as the record has it, for its sentence and
+// its log. The capture's log line writes the JPEG's mapping and the source of the position it was given, with the same functions as the
+// live log.
 void ApplyCaptureToLivePlacement(const a0::m2::experimental::StillReviewResult& review){
     if(!review.fixed_composite_registration)return;
     const auto& record=*review.fixed_composite_registration;
@@ -237,12 +245,17 @@ void ApplyCaptureToLivePlacement(const a0::m2::experimental::StillReviewResult& 
     const std::string code(a0::m2::experimental::GeometryLevelCode(level.level));
     const auto layer_two_max=LivePlacementLayerTwoMaxPx(level.mapping,record.registration.parallax.summary.max_shift_px);
     static_assert(a0::m2::experimental::GeometryLevelCode(a0::m2::experimental::GeometryLevel::confirmed)==kLiveCaptureConfirmedLevel);
-    // A capture that was given a position says which one; level `confirmed` leaves P (and its source and serial) as it is.
-    const std::optional<std::uint64_t> given_serial=record.registration.confirmed_position?std::optional<std::uint64_t>(record.registration.confirmed_position->serial):std::nullopt;
-    const bool applied=live_runtime && live_runtime->ApplyCapture(level.mapping,code,record.condition_sha256,layer_two_max,given_serial);
+    // A capture that was given a position says which one; P (and its source and serial) stays as it is.
+    const auto& given=record.registration.confirmed_position;
+    const std::optional<std::uint64_t> given_serial=given?std::optional<std::uint64_t>(given->serial):std::nullopt;
+    // The difference, the pitch of the JPEG's pixels and the estimate's range flag come from the one function that the record's own sentence uses.
+    const auto seam=ConfirmedSeamDifferenceOf(record);
+    const bool applied=live_runtime && live_runtime->ApplyCapture(level.mapping,code,record.condition_sha256,layer_two_max,given_serial,seam.px,seam.pitch_mm,
+        seam.beyond_range);
     live_capture_held=false;pending_confirmed.reset(); // the result ends the hold of the position, whatever the answer
     // What the window did with the result. The capture's own lines (pair_review_*) are written from the report that was read back, not from here.
-    Log("C ui_apply_capture source=after-capture level="+code+" "+LivePlacementFields(level.mapping)+" condition_sha256="+record.condition_sha256+" "+
+    const std::string source=given?std::string(a0::m2::experimental::ConfirmedPositionSourceCode(given->source)):std::string("none");
+    Log("C ui_apply_capture source="+source+" level="+code+" "+LivePlacementFields(level.mapping)+" condition_sha256="+record.condition_sha256+" "+
         LivePlacementLayerTwoFields(LivePlacementHasLayerTwo(level.mapping),layer_two_max)+" applied_to_live="+(applied?"1":"0")+" quality_accepted=0");
 }
 void LogPreviewChoice(const FixedPreviewChoice& choice){
@@ -255,6 +268,8 @@ void LogPreviewChoice(const FixedPreviewChoice& choice){
             <<" capture_seam_column="<<plan.capture_seam_column<<" scaled_seam_column="<<plan.scaled_seam_column<<" seam_column="<<plan.view.seam_column<<" seam_shift="<<plan.seam_shift
             <<" blend_width="<<plan.settings.width_pixels<<" window_half_width="<<plan.settings.brightness_half_width_pixels<<" smoothing_rows="<<plan.settings.brightness_smoothing_rows
             <<" scale_correction=0 correspondence_verified=0 uncalibrated="<<(plan.lens_aware?0:1)<<" quality_accepted=0";
+        // Where S of the live view came from (nominal or measured), never its values (live_view_frame_map.hpp).
+        if(plan.lens_aware)line<<' '<<LiveViewMapLogFields(plan.view_maps);
     }
     else if(choice.mode==PreviewCMode::unavailable)line<<" reason="<<a0::m2::experimental::FixedCompositeSkipCode(*plan.skip);
     Log(line.str());
@@ -641,20 +656,373 @@ bool DrawSeamLine(HDC dc,const PixelRect& rect,const Pixels& p,unsigned column){
     const bool drawn=MoveToEx(dc,x,rect.top,nullptr)!=FALSE && LineTo(dc,x,rect.top+rect.height)!=FALSE;
     RestoreDC(dc,saved);return drawn;
 }
-bool DrawLevel(HDC dc,int left,int width,const Camera& c,int y_offset=0){
+// ---- The tilt against the mat (#440) ----------------------------------------------------------------------------------------
+// Measured from the originals of a pair capture, after its composite step, by one thread of low priority; never from the live
+// view, never again for the same pair and never on a timer. The record of each camera is kept across Live sessions (a Camera is
+// made again at every start) and in memory only: closing the window forgets it. mat_tilt_mutex guards the board; Paint reads it
+// (after the camera's own lock), the measuring thread and the camera workers change it.
+namespace mtd=a0::m2::experimental::grid_sheet_tilt_display;
+namespace mgst=a0::m2::experimental::grid_sheet_tilt;
+// `pair`: the number of the newest pair queued for the camera (QueueMatTilt). Only a measurement of that pair settles the record, so a
+// measurement of an earlier pair that is still running neither ends the "measuring" of a later one nor says its picture could not be read.
+struct MatTiltCamera {std::string alias;mtd::MatTiltRecord record;std::uint64_t pair{};};
+std::mutex mat_tilt_mutex;
+std::vector<MatTiltCamera> mat_tilt_board;
+std::uint64_t mat_tilt_pairs{}; // how many pairs were queued; guarded by mat_tilt_mutex
+// The entry of `alias`, made when it is not there yet. mat_tilt_mutex is held by the caller.
+MatTiltCamera& MatTiltCameraLocked(const std::string& alias){
+    for(auto& entry:mat_tilt_board)if(entry.alias==alias)return entry;
+    mat_tilt_board.push_back({alias,{},0});return mat_tilt_board.back();
+}
+mtd::MatTiltRecord& MatTiltRecordLocked(const std::string& alias){return MatTiltCameraLocked(alias).record;}
+mtd::MatTiltRecord MatTiltSnapshot(const std::string& alias){
+    std::lock_guard lock(mat_tilt_mutex);
+    for(const auto& entry:mat_tilt_board)if(entry.alias==alias)return entry.record;
+    return {};
+}
+void MatTiltBodyMoved(const std::string& alias){std::lock_guard lock(mat_tilt_mutex);mtd::MarkMatTiltMoved(MatTiltRecordLocked(alias));}
+// Called by a Live worker for each frame with the level header of that frame: a body that says near horizontal (the camera was taken
+// off the rig or turned a lot) marks a tilt measured before as old. Makes no number, and the body's values are not shown by it.
+void MatTiltNoteBodyLevel(const std::string& alias,const std::optional<D810LevelSample>& level){
+    if(level && D810LevelPoseOf(*level)==D810LevelPose::near_horizontal)MatTiltBodyMoved(alias);
+}
+// The profile of each camera in the condition the capture used. The rig profile reader accepts only a camera model of
+// 7360 x 4912 pictures (cameraModel.sensorWidthPixels and sensorHeightPixels, rig_profile_v2.cpp), and the binding does not carry
+// the size, so the size of that model is the profile's picture size. A v1 condition, or none, has no profile: nothing is measured.
+std::vector<MatTiltSource> MatTiltSourcesOf(const a0::m2::experimental::FixedCompositeSelection& selection,const std::array<std::filesystem::path,2>& originals,
+    mtd::MatTiltClockTime captured_at){
+    namespace m2e=a0::m2::experimental;
+    const m2e::FixedCompositeProfileBinding* binding=nullptr;
+    if(selection.loaded){
+        if(const auto* v2=std::get_if<m2e::LoadedFixedCompositeConditionV2>(&*selection.loaded))binding=&v2->profile;
+        else if(const auto* v3=std::get_if<m2e::LoadedFixedCompositeConditionV3>(&*selection.loaded))binding=&v3->profile;
+    }
+    std::vector<MatTiltSource> sources;
+    for(std::size_t i=0;i<originals.size();++i){
+        MatTiltSource source{i==0?"CAM-A":"CAM-B",originals[i],std::nullopt,captured_at};
+        if(binding)source.profile=mgst::GridSheetProfile{i==0?binding->parameters.camera_a:binding->parameters.camera_b,
+            static_cast<std::uint32_t>(a0::m2::kD810SensorWidthPixels),static_cast<std::uint32_t>(a0::m2::kD810SensorHeightPixels)};
+        sources.push_back(std::move(source));
+    }
+    return sources;
+}
+// The original as BGR in the stored pixel order: nothing is rotated by its EXIF orientation. Empty on any failure.
+a0::m2::render::BgrImage DecodeMatTiltOriginal(const std::filesystem::path& file){
+    std::error_code error;const auto size=std::filesystem::file_size(file,error);
+    if(error || !size || size>WpdStillImageMaxPayloadBytes)return {};
+    std::ifstream in(file,std::ios::binary);if(!in)return {};
+    std::vector<unsigned char> bytes(static_cast<std::size_t>(size));
+    in.read(reinterpret_cast<char*>(bytes.data()),static_cast<std::streamsize>(bytes.size()));
+    if(static_cast<std::size_t>(in.gcount())!=bytes.size())return {};
+    ComPtr<IWICImagingFactory> factory;ComPtr<IWICStream> stream;ComPtr<IWICBitmapDecoder> decoder;ComPtr<IWICBitmapFrameDecode> frame;ComPtr<IWICFormatConverter> converter;
+    if(FAILED(CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&factory))))return {};
+    if(FAILED(factory->CreateStream(&stream)) || FAILED(stream->InitializeFromMemory(bytes.data(),static_cast<DWORD>(bytes.size()))))return {};
+    if(FAILED(factory->CreateDecoderFromStream(stream.Get(),nullptr,WICDecodeMetadataCacheOnDemand,&decoder)))return {};
+    GUID container{};UINT frames=0,width=0,height=0;
+    if(FAILED(decoder->GetContainerFormat(&container)) || container!=GUID_ContainerFormatJpeg)return {};
+    if(FAILED(decoder->GetFrameCount(&frames)) || frames!=1 || FAILED(decoder->GetFrame(0,&frame)))return {};
+    if(FAILED(frame->GetSize(&width,&height)) || !width || !height)return {};
+    if(width>a0::m2::render::kMaximumImageDimension || height>a0::m2::render::kMaximumImageDimension ||
+        static_cast<std::uint64_t>(width)*height>a0::m2::render::kMaximumDecodedPixels)return {};
+    if(FAILED(factory->CreateFormatConverter(&converter)) ||
+        FAILED(converter->Initialize(frame.Get(),GUID_WICPixelFormat24bppBGR,WICBitmapDitherTypeNone,nullptr,0.0,WICBitmapPaletteTypeCustom)))return {};
+    a0::m2::render::BgrImage image;image.width=width;image.height=height;image.bgr.resize(static_cast<std::size_t>(width)*height*3);
+    if(FAILED(converter->CopyPixels(nullptr,width*3,static_cast<UINT>(image.bgr.size()),image.bgr.data())))return {};
+    return image;
+}
+mtd::MatTiltClockTime MatTiltLocalTime(){
+    const std::time_t now=std::time(nullptr);std::tm local{};
+    if(localtime_s(&local,&now)!=0)return {};
+    return {local.tm_hour,local.tm_min};
+}
+// One line per camera and measurement: numbers and codes only, no path and no pixel.
+std::string MatTiltLogLine(const std::string& camera,const mtd::MatTiltMeasurement& m){
+    std::ostringstream line;line.imbue(std::locale::classic());
+    line<<"mat_tilt camera="<<camera<<" refusal="<<(m.outcome?std::string(mgst::RefusalCode(m.outcome->refusal)):std::string("not_run"));
+    if(m.outcome && m.outcome->tilt){const auto& t=*m.outcome->tilt;
+        line<<" tilt_deg="<<t.tilt_deg<<" lean_screen="<<t.lean_screen_deg.x<<","<<t.lean_screen_deg.y;}
+    line<<" state="<<mtd::MatTiltStateCode(m.result.state)<<" direction="<<(m.result.direction?mtd::MatTiltDirectionCode(*m.result.direction):"none")
+        <<" reason="<<mtd::MatTiltReasonCode(m.result.reason);
+    if(m.outcome){const auto& e=m.outcome->evidence;
+        line<<" method_spread="<<e.method_spread_deg<<" half_split="<<e.half_split_spread_deg<<" visible="<<e.visible_fraction;}
+    return line.str();
+}
+// Settles the record of `camera` with a result of pair `pair` while that pair is still the newest one queued for the camera, and says
+// whether it did; a result of an earlier pair leaves the record to the later one. `measuring_only`: and only while the record measures.
+bool SettleMatTiltOfPair(const std::string& camera,std::uint64_t pair,const mtd::MatTiltResult& result,mtd::MatTiltClockTime at,std::uint64_t token,
+    bool measuring_only=false){
+    std::lock_guard lock(mat_tilt_mutex);auto& entry=MatTiltCameraLocked(camera);
+    if(entry.pair!=pair || (measuring_only && !entry.record.measuring))return false;
+    mtd::SettleMatTilt(entry.record,result,at,token);return true;
+}
+// One measurement of pair `pair` ends: the camera's record takes the result with the time the picture was taken (unless a later pair
+// was queued for the camera meanwhile), and the log gets its line.
+void SettleMatTiltSource(const MatTiltSource& source,const mtd::MatTiltMeasurement& m,std::uint64_t token,std::uint64_t pair){
+    (void)SettleMatTiltOfPair(source.camera,pair,m.result,source.captured_at,token);
+    Log(MatTiltLogLine(source.camera,m));
+}
+// The pair waiting to be measured (it waits for the Live views to run again, and for a measurement before it) and the one running.
+// `tokens`: per source, the body's moves when the pair was queued. `pair`: the number QueueMatTilt gave the pair.
+struct MatTiltJob {std::vector<MatTiltSource> sources;std::vector<std::uint64_t> tokens;std::uint64_t pair{};};
+// One original with a profile, read from its file as stored and measured by the grid sheet tilt component; a file that cannot be read
+// is refused as such.
+mtd::MatTiltMeasurement MeasureMatTiltOriginal(const MatTiltSource& source){
+    const auto image=DecodeMatTiltOriginal(source.original);
+    if(image.bgr.empty()){mtd::MatTiltMeasurement m;m.result=mtd::MatTiltRefused(mtd::MatTiltReason::picture_unreadable);return m;}
+    return mtd::MeasureMatTilt(source.camera,mgst::ViewOf(image),source.profile);
+}
+using MatTiltMeasureOne=std::function<mtd::MatTiltMeasurement(const MatTiltSource&)>;
+// Measures the job's originals one after the other and settles each camera's record with the token taken when the pair was queued, so
+// a body seen near horizontal since then marks the new value old. `measure_one` is replaced only by --level-ui-smoke.
+void MeasureMatTiltSources(const MatTiltJob& job,const MatTiltMeasureOne& measure_one=MeasureMatTiltOriginal){
+    for(std::size_t i=0;i<job.sources.size();++i){
+        const auto& source=job.sources[i];
+        mtd::MatTiltMeasurement m;
+        if(!source.profile)m.result=mtd::MatTiltRefused(mtd::MatTiltReason::no_settings);
+        else try{m=measure_one(source);}
+        catch(const std::exception&){m=mtd::MatTiltMeasurement{};m.result=mtd::MatTiltRefused(mtd::MatTiltReason::picture_unreadable);}
+        SettleMatTiltSource(source,m,i<job.tokens.size()?job.tokens[i]:0,job.pair);
+    }
+}
+std::optional<MatTiltJob> mat_tilt_waiting;
+std::future<void> mat_tilt_future;
+bool MatTiltBusy(){return mat_tilt_future.valid() && mat_tilt_future.wait_for(std::chrono::seconds(0))!=std::future_status::ready;}
+// The calling thread runs at the given priority while this lives, and gets the one it had back at the end, also when an exception
+// leaves. std::async threads are reused for other work (the capture, a settings read, a calibration), so a thread must not be left lower.
+class ScopedThreadPriority {
+public:
+    explicit ScopedThreadPriority(int priority):thread_(GetCurrentThread()),previous_(GetThreadPriority(thread_)){
+        changed_=previous_!=THREAD_PRIORITY_ERROR_RETURN && SetThreadPriority(thread_,priority)!=FALSE;
+    }
+    ScopedThreadPriority(const ScopedThreadPriority&)=delete;
+    ScopedThreadPriority& operator=(const ScopedThreadPriority&)=delete;
+    ~ScopedThreadPriority(){if(changed_)SetThreadPriority(thread_,previous_);}
+private:
+    HANDLE thread_;int previous_;bool changed_{};
+};
+// What the measuring thread does with a job: `measure` runs at a low priority (the component's one helper thread runs at the normal
+// one), and whatever ends it (a COM start that fails, an exception from the measuring), no camera is left "measuring" for this pair: a
+// record this pair has not settled is settled as a picture that could not be read, and its value before stays. A camera a later pair
+// was queued for meanwhile is left to that pair: it keeps saying "measuring" until the later pair's measurement ends.
+void RunMatTiltJob(const MatTiltJob& job,const std::function<void()>& measure){
+    {
+        const ScopedThreadPriority low(THREAD_PRIORITY_LOWEST);
+        try{measure();}
+        catch(...){Log("mat_tilt_thread_failed=1");}
+    }
+    for(std::size_t i=0;i<job.sources.size();++i){
+        const auto& source=job.sources[i];
+        mtd::MatTiltMeasurement refused;refused.result=mtd::MatTiltRefused(mtd::MatTiltReason::picture_unreadable);
+        if(SettleMatTiltOfPair(source.camera,job.pair,refused.result,source.captured_at,i<job.tokens.size()?job.tokens[i]:0,true))
+            Log(MatTiltLogLine(source.camera,refused));
+    }
+}
+// Whether the waiting job may start now: it is there, none runs, the window is not closing, no capture waits for its turn or runs
+// (a measurement behind the live view must not take time from a shot and its saving), and both Live views run again (or will not:
+// they failed or were stopped).
+bool MatTiltMayStart(){
+    if(!mat_tilt_waiting || MatTiltBusy() || closing || capture_pending || capture_future.valid())return false;
+    for(const auto& camera:cameras){if(!camera)return false;std::lock_guard lock(camera->mutex);
+        if(!camera->frames && !camera->done && !camera->failed && !stopping)return false;}
+    return true;
+}
+// A pair capture saved its originals: its cameras say "measuring" at once (a camera without a profile says why at once), and
+// the job waits for AdvanceMatTilt. The pair gets the next number and becomes the newest pair of its cameras. A pair that was waiting
+// and not started is replaced, also by a pair with nothing to measure (its cameras belong to the new pair, which has said why).
+void QueueMatTilt(std::vector<MatTiltSource> sources){
+    if(sources.empty())return;
+    MatTiltJob job;
+    {std::lock_guard lock(mat_tilt_mutex);
+        job.pair=++mat_tilt_pairs;
+        for(auto& source:sources){
+            auto& entry=MatTiltCameraLocked(source.camera);entry.pair=job.pair;
+            auto& record=entry.record;
+            if(!source.profile){mtd::SettleMatTilt(record,mtd::MatTiltRefused(mtd::MatTiltReason::no_settings),source.captured_at,record.moves);
+                Log("mat_tilt camera="+source.camera+" refusal=not_run state=not_measured direction=none reason=no_settings");continue;}
+            job.tokens.push_back(mtd::BeginMatTilt(record));job.sources.push_back(std::move(source));
+        }
+    }
+    if(job.sources.empty())mat_tilt_waiting.reset();else mat_tilt_waiting=std::move(job);
+}
+// The closing window is destroyed only when nothing that works for it is left: no capture, no settings read, no hand check, and no
+// measurement of the tilt against the mat (it reads the originals).
+bool MayDestroyWindow(){return closing && preview_joined && !capture_future.valid() && !settings_future.valid() && !LiveHandBusy() && !MatTiltBusy();}
+// Called with the capture's other steps: starts the waiting job once no measurement runs and both Live views run again (or will
+// not: they failed or were stopped). Never while the window closes, and never while a capture waits or runs.
+void AdvanceMatTilt(){
+    // What the measuring thread could not catch itself (a log line or a settle after `measure` that throws) is logged here, never
+    // thrown into the timer.
+    if(mat_tilt_future.valid() && !MatTiltBusy()){try{mat_tilt_future.get();}catch(...){Log("mat_tilt_thread_failed=1");}}
+    if(!MatTiltMayStart())return;
+    auto job=std::move(*mat_tilt_waiting);mat_tilt_waiting.reset();
+    {std::lock_guard lock(mat_tilt_mutex);
+        for(const auto& source:job.sources){auto& entry=MatTiltCameraLocked(source.camera);if(entry.pair==job.pair)entry.record.measuring=true;}}
+    mat_tilt_future=std::async(std::launch::async,[job=std::move(job)]{
+        RunMatTiltJob(job,[&job]{ComScope com;MeasureMatTiltSources(job);});
+    });
+}
+// The colours of the level area lens down. The warning colour is for a value beyond the range only; no pass colour is used.
+inline constexpr COLORREF kMatTiltTextColor=RGB(240,240,240),kMatTiltGreyColor=RGB(168,168,168),kMatTiltRingColor=RGB(110,110,110),
+    kMatTiltWarningColor=RGB(255,200,90);
+inline constexpr int kMatTiltOuterRing=28,kMatTiltInnerRing=9;
+// The figure at (x, y): the two rings, and a dot or an arrow from the same value as the text (MatTiltFigureOf).
+bool DrawMatTiltFigure(HDC dc,int x,int y,const mtd::MatTiltFigure& f){
+    const auto saved=SaveDC(dc);if(!saved)return false;
+    HPEN ring_pen=CreatePen(f.dotted?PS_DOT:PS_SOLID,1,kMatTiltRingColor);
+    if(!ring_pen){RestoreDC(dc,saved);return false;}
+    SelectObject(dc,ring_pen);SelectObject(dc,GetStockObject(NULL_BRUSH));SetBkMode(dc,TRANSPARENT);
+    constexpr int R=kMatTiltOuterRing,r=kMatTiltInnerRing;
+    bool drawn=Ellipse(dc,x-R,y-R,x+R+1,y+R+1)!=FALSE;
+    drawn=Ellipse(dc,x-r,y-r,x+r+1,y+r+1)!=FALSE && drawn;
+    const COLORREF mark=f.warning?kMatTiltWarningColor:f.grey?kMatTiltGreyColor:kMatTiltTextColor;
+    SelectObject(dc,GetStockObject(DC_PEN));SelectObject(dc,GetStockObject(DC_BRUSH));SetDCPenColor(dc,mark);SetDCBrushColor(dc,mark);
+    if(f.mark==mtd::MatTiltMark::dot)drawn=Ellipse(dc,x-3,y-3,x+4,y+4)!=FALSE && drawn;
+    else if(f.mark==mtd::MatTiltMark::arrow){
+        const double length=r+f.tip_fraction*(R-r);
+        const double tip_x=x+f.unit.x*length,tip_y=y+f.unit.y*length;
+        const POINT tip{static_cast<LONG>(std::lround(tip_x)),static_cast<LONG>(std::lround(tip_y))};
+        drawn=MoveToEx(dc,x,y,nullptr)!=FALSE && LineTo(dc,tip.x,tip.y)!=FALSE && drawn;
+        const double back_x=tip_x-f.unit.x*7,back_y=tip_y-f.unit.y*7,side_x=-f.unit.y*4,side_y=f.unit.x*4;
+        POINT head[3]{tip,{static_cast<LONG>(std::lround(back_x+side_x)),static_cast<LONG>(std::lround(back_y+side_y))},
+            {static_cast<LONG>(std::lround(back_x-side_x)),static_cast<LONG>(std::lround(back_y-side_y))}};
+        if(f.filled_head)drawn=Polygon(dc,head,3)!=FALSE && drawn;
+        else drawn=MoveToEx(dc,head[1].x,head[1].y,nullptr)!=FALSE && LineTo(dc,tip.x,tip.y)!=FALSE && LineTo(dc,head[2].x,head[2].y)!=FALSE && drawn;
+    }
+    RestoreDC(dc,saved);DeleteObject(ring_pen);return drawn;
+}
+// The two lines of the lens-down level area as drawn: the words of MatTiltTextOf, widened.
+struct MatTiltLevelTexts {std::wstring first,second;};
+MatTiltLevelTexts MatTiltLevelTextsOf(const mtd::MatTiltText& t){return {WidenUtf8(t.first),WidenUtf8(t.second)};}
+// An angle with one decimal, rounded half away from zero; never "-0.0".
+std::wstring LevelTenths(double degrees){
+    const long long tenths=std::llround(degrees*10.);
+    std::wstring text=tenths<0?L"-":L"";const auto magnitude=tenths<0?-tenths:tenths;
+    return text+std::to_wstring(magnitude/10)+L"."+std::to_wstring(magnitude%10);
+}
+// The level area of one camera (#440): the first line (one line), up to two lines under it, and the
+// dial's line in signed degrees (empty: no dial). Only when the body says near horizontal are the values the one-second circular
+// means of the body's values. In every other state of the body (the lens down, no value, the video stopped or late, no data yet)
+// nothing of the body's values is shown (no amount, no direction, no word about parallel, no word about the state; the values stay
+// in the log): the area shows the tilt against the mat measured from the last pair capture (DrawMatTiltLevel, `lens_down` of the
+// presentation), the same whatever the body does, so that a value measured from a picture is not hidden by the body's state.
+// Nothing here says the camera is level, straight down or aligned, and no pass colour is used. The shown text is renewed once per
+// kLevelRefresh (LevelHoldStep), so a number does not change at every frame.
+inline constexpr const wchar_t* kLevelCheckHint=L"図面に対する傾きは映像で確認を。";
+inline constexpr const wchar_t* kLevelAverageNote=L"本体の値の1秒の平均です。精度は未検証。";
+inline constexpr int kLevelDialRoom=100; // the right end of the area the dial or the rings take when they are drawn
+using LevelPresentation=D810LevelPresentation;
+// Replaced only by --level-ui-smoke: the clock Paint reads for the level text of a camera.
+std::function<Clock::time_point()> level_paint_clock;
+std::array<std::uint64_t,6> Paint(HDC dc,RECT client);
+std::wstring LevelNoteText(){return std::wstring(kLevelAverageNote)+kLevelCheckHint;}
+// The width of the text rows: the dial takes the right end of the area only when it is drawn.
+constexpr int LevelTextWidthOf(int width,bool dial){return dial?width-kLevelDialRoom:width;}
+// `visible`: the body's values are there and fresh (D810LevelVisible); when they are not (video stopped or late, no data yet), or
+// the body gives no pose, the area shows the mat's words as it does lens down. The body's words stay for near horizontal only.
+LevelPresentation LevelPresentationOf(bool visible,const D810LevelReading& reading){
+    LevelPresentation p;p.label=L"水準器: ";p.note=kLevelCheckHint;
+    if(!visible || reading.pose==D810LevelPose::none || reading.pose==D810LevelPose::downward){
+        // The words are the mat's (DrawMatTiltLevel); none of them is made from the values, which only stand behind reading_shown.
+        p.lens_down=true;p.label.clear();p.note.clear();
+        if(visible && reading.pose==D810LevelPose::downward && reading.ready && reading.roll){p.reading_shown=true;p.kind=LevelHoldKind::downward;}
+        return p;
+    }
+    p.note=LevelNoteText();
+    if(!reading.ready || !reading.pitch || !reading.pitch->mean_degrees || reading.roll_collecting){p.label+=L"値を集めています（1秒の平均）";return p;}
+    const bool roll=reading.roll && reading.roll->mean_degrees;
+    p.label+=std::wstring(L"左右 ")+(roll?LevelTenths(D810SignedDegrees(*reading.roll->mean_degrees))+L"°":std::wstring(L"測れません"))+
+        L" / 前後 "+LevelTenths(D810SignedDegrees(*reading.pitch->mean_degrees))+L"°";
+    if(roll)p.line_degrees=D810SignedDegrees(*reading.roll->mean_degrees);
+    p.reading_shown=true;p.kind=LevelHoldKind::horizontal;return p;
+}
+// The text of the camera as its values are now, before the once-per-second hold.
+LevelPresentation LevelFreshPresentationOf(const Camera& c,Clock::time_point now){
     const bool active=!stopping && !c.done && !c.failed;
-    const auto now=Clock::now();
     const bool visible=D810LevelVisible(c.level,active,c.last,now);
-    std::wstring text=L"水準器: ";
-    if(visible)text+=L"左右 "+std::to_wstring(c.level->roll_degrees)+L"° / 前後 "+std::to_wstring(c.level->pitch_degrees)+L"°（整数参考値）";
-    else if(!active)text+=L"停止中";
-    else if(c.frames && now-c.last>=std::chrono::seconds(2))text+=L"更新待ち（数値非表示）";
-    else text+=L"データ未取得 / 利用不可";
-    RECT label{left,104+y_offset,left+width-100,126+y_offset};
-    const bool text_drawn=DrawTextW(dc,text.c_str(),-1,&label,DT_LEFT|DT_SINGLELINE|DT_NOPREFIX)>0;
-    RECT note{left,128+y_offset,left+width-100,170+y_offset};
-    DrawTextW(dc,L"精度・有効性は未検証。大きな前後傾斜・真下向きでは使用できない場合があります。",-1,&note,DT_LEFT|DT_WORDBREAK|DT_NOPREFIX);
-    if(!visible || width<300)return false;
+    return LevelPresentationOf(visible,visible?D810LevelReadingOf(c.level_history.Records(),now):D810LevelReading{});
+}
+// The text to show at `now`: the fresh text, held for kLevelRefresh while it keeps showing the same kind of value.
+const LevelPresentation& LevelPresentationOf(Camera& c,Clock::time_point now){
+    const auto fresh=LevelFreshPresentationOf(c,now);
+    return LevelHoldStep(c.level_held,fresh.kind,fresh,now);
+}
+// True when a ready reading of the body was shown (and, near horizontal with a roll, its dial drawn). `now` is the time of
+// this paint; nothing here reads the clock.
+// Whether the rings are drawn beside the lines: only when the first line fits in what the rings leave. A narrower area (a window of
+// about 1000 pixels) gives the lines the whole width and draws no rings, as the dial is not drawn in a narrow area.
+bool MatTiltRingsFit(HDC dc,int width,const std::wstring& first){
+    if(width<300)return false;
+    SIZE extent{};
+    return GetTextExtentPoint32W(dc,first.c_str(),static_cast<int>(first.size()),&extent)!=FALSE && extent.cx<=LevelTextWidthOf(width,true);
+}
+// Whether the second line of the tilt text may break between two characters. The word break of the system splits "（3.5°）" before the
+// unit or the closing bracket, so a number, its unit, a time and the brackets around them are kept in one piece; a closing mark does
+// not start a line and an opening bracket does not end one, nor do a small kana, the long vowel mark or a middle dot start one.
+// Between other Japanese characters, and after a space, a break is allowed.
+bool MatTiltNoteMayBreakBetween(wchar_t before,wchar_t after){
+    const auto word_part=[](wchar_t ch){return (ch>=L'0' && ch<=L'9') || (ch>=L'A' && ch<=L'Z') || (ch>=L'a' && ch<=L'z') || ch==L'.' || ch==L':';};
+    if(after==L' ')return false;
+    if(before==L' ')return true;
+    if(before==L'（' || before==L'(' || before==L'「')return false;
+    for(const wchar_t closing:{L'°',L'）',L')',L'」',L'。',L'、',L'…',L'%',L'・',L'ー',L'ッ',L'ャ',L'ュ',L'ョ',L'ァ',L'ィ',L'ゥ',L'ェ',L'ォ',
+        L'っ',L'ゃ',L'ゅ',L'ょ',L'ぁ',L'ぃ',L'ぅ',L'ぇ',L'ぉ'})if(after==closing)return false;
+    return !(word_part(before) && word_part(after));
+}
+// Whether the second line may break before text[at]: the rule above, and "約 " stays with the number after it.
+bool MatTiltNoteMayBreakAt(const std::wstring& text,std::size_t at){
+    if(at==0 || at>=text.size())return false;
+    if(at>=2 && text[at-1]==L' ' && text[at-2]==L'約')return false;
+    return MatTiltNoteMayBreakBetween(text[at-1],text[at]);
+}
+// The second line broken into rows that fit `width`, at the places MatTiltNoteMayBreakAt allows (greedy, the break written as
+// a line feed, a space at the end of a row dropped). A piece wider than the row stays whole and the system breaks it as a last resort.
+std::wstring MatTiltNoteBroken(HDC dc,const std::wstring& text,int width){
+    const auto width_of=[&](const std::wstring& part){
+        auto end=part.size();while(end>0 && part[end-1]==L' ')--end;
+        SIZE extent{};return GetTextExtentPoint32W(dc,part.c_str(),static_cast<int>(end),&extent)!=FALSE?static_cast<int>(extent.cx):0;};
+    std::wstring broken,row;
+    for(std::size_t begin=0;begin<text.size();){
+        std::size_t end=begin+1;
+        while(end<text.size() && !MatTiltNoteMayBreakAt(text,end))++end;
+        const auto piece=text.substr(begin,end-begin);
+        if(!row.empty() && width_of(row+piece)>width){
+            while(!row.empty() && row.back()==L' ')row.pop_back();
+            broken+=row;broken+=L'\n';row.clear();
+        }
+        row+=piece;begin=end;
+    }
+    return broken+row;
+}
+// Lens down: the tilt against the mat of this camera, its two lines and, when the area is wide enough, the rings. Returns whether
+// the first line was drawn.
+bool DrawMatTiltLevel(HDC dc,int left,int width,const Camera& c,int y_offset){
+    const auto record=MatTiltSnapshot(c.alias);
+    const auto text=mtd::MatTiltTextOf(record);
+    const auto words=MatTiltLevelTextsOf(text);
+    const bool rings=MatTiltRingsFit(dc,width,words.first);
+    const int text_width=LevelTextWidthOf(width,rings);
+    const auto colour_of=[&](bool grey){return text.warning?kMatTiltWarningColor:grey?kMatTiltGreyColor:kMatTiltTextColor;};
+    const auto old_colour=GetTextColor(dc);
+    SetTextColor(dc,colour_of(text.first_grey));
+    RECT label{left,104+y_offset,left+text_width,126+y_offset};
+    const bool drawn=DrawTextW(dc,words.first.c_str(),-1,&label,DT_LEFT|DT_SINGLELINE|DT_NOPREFIX|DT_END_ELLIPSIS)>0;
+    SetTextColor(dc,colour_of(text.second_grey));
+    RECT note{left,128+y_offset,left+text_width,170+y_offset};
+    if(!words.second.empty()){const auto broken=MatTiltNoteBroken(dc,words.second,text_width);DrawTextW(dc,broken.c_str(),-1,&note,DT_LEFT|DT_WORDBREAK|DT_NOPREFIX);}
+    SetTextColor(dc,old_colour);
+    if(rings)DrawMatTiltFigure(dc,left+width-48,134+y_offset,mtd::MatTiltFigureOf(record));
+    return drawn;
+}
+bool DrawLevel(HDC dc,int left,int width,Camera& c,int y_offset,Clock::time_point now){
+    const auto& p=LevelPresentationOf(c,now);
+    if(p.lens_down){const bool drawn=DrawMatTiltLevel(dc,left,width,c,y_offset);return p.reading_shown && drawn;}
+    const bool dial=p.line_degrees.has_value() && width>=300;
+    const int text_width=LevelTextWidthOf(width,dial);
+    RECT label{left,104+y_offset,left+text_width,126+y_offset};
+    const bool text_drawn=DrawTextW(dc,p.label.c_str(),-1,&label,DT_LEFT|DT_SINGLELINE|DT_NOPREFIX|DT_END_ELLIPSIS)>0;
+    RECT note{left,128+y_offset,left+text_width,170+y_offset};
+    DrawTextW(dc,p.note.c_str(),-1,&note,DT_LEFT|DT_WORDBREAK|DT_NOPREFIX);
+    if(!dial)return p.reading_shown && text_drawn;
     // Positive roll rotates clockwise in screen coordinates, matching the
     // public driver's RotateTransform. Amber is a reference, never a pass.
     const auto saved=SaveDC(dc);if(!saved)return false;
@@ -664,7 +1032,7 @@ bool DrawLevel(HDC dc,int left,int width,const Camera& c,int y_offset=0){
     bool drawn=Ellipse(dc,x-38,y-28,x+39,y+29)!=FALSE;
     drawn=(MoveToEx(dc,x-35,y,nullptr)!=FALSE) && drawn;
     drawn=(LineTo(dc,x+36,y)!=FALSE) && drawn;
-    const double radians=c.level->roll_degrees*std::numbers::pi/180.;
+    const double radians=*p.line_degrees*std::numbers::pi/180.;
     const int dx=static_cast<int>(std::lround(32*std::cos(radians))),dy=static_cast<int>(std::lround(32*std::sin(radians)));
     SetDCPenColor(dc,RGB(255,200,90));
     drawn=(MoveToEx(dc,x-dx,y-dy,nullptr)!=FALSE) && drawn;
@@ -674,6 +1042,7 @@ bool DrawLevel(HDC dc,int left,int width,const Camera& c,int y_offset=0){
 #include "wpd_dual_preview_af_ui.hpp"
 // Camera-free rendering contract. Inspect only our own memory bitmap; never
 // read the desktop or attach to a camera. Real-frame presentation is separate.
+// Made-up level values only (#440): the scenes near horizontal, lens down and no value.
 int RunLevelUiSmoke(){
     HDC dc=CreateCompatibleDC(nullptr);if(!dc)return 2;
     BITMAPINFO info{};info.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);info.bmiHeader.biWidth=680;info.bmiHeader.biHeight=-180;
@@ -681,26 +1050,549 @@ int RunLevelUiSmoke(){
     auto bitmap=CreateDIBSection(dc,&info,DIB_RGB_COLORS,&bits,nullptr,0);
     if(!bitmap){DeleteDC(dc);return 2;}auto old=SelectObject(dc,bitmap);
     SetBkMode(dc,TRANSPARENT);SetTextColor(dc,RGB(240,240,240));
-    Camera c;c.frames=1;c.last=Clock::now();c.level=D810LevelSample{0,-7};
+    constexpr std::uint32_t kNone=0xffffffffu;
+    const auto word=[](double degrees){return static_cast<std::uint32_t>(std::llround(degrees*65536.));};
+    const auto sample=[](std::uint32_t roll,std::uint32_t pitch){return D810LevelSample{D810LevelAngleOf(roll),D810LevelAngleOf(pitch),D810LevelAngleOf(0xffffffffu)};};
+    const auto ms=[](int count){return std::chrono::milliseconds(count);};
+    // The only clock read of this smoke: every scene below is made at, and drawn at, a time derived from it, so a
+    // busy machine cannot make a value too old.
+    const auto base=Clock::now();
+    Camera c;c.frames=1;
+    // Frames 40 ms apart ending at t, alternating between the two given samples. The 20 frames span 760 ms (a mean needs
+    // 400), so all of them stay inside the one-second window while a scene is checked. Leaves the held text as it is.
+    const auto set_history=[&](D810LevelSample first,D810LevelSample second,Clock::time_point t,int count=20){
+        c.level_history.Clear();
+        for(int i=0;i<count;++i)c.level_history.Add(t-ms(40*(count-1-i)),i%2?second:first);
+        c.level=count%2?first:second;c.last=t;
+    };
+    // A new scene: 5 s later than the last one, with nothing held from it.
+    Clock::time_point at=base;
+    const auto fill=[&](D810LevelSample first,D810LevelSample second,int count=20){
+        at+=std::chrono::seconds(5);c.level_held=LevelHeld<LevelPresentation>{};set_history(first,second,at,count);
+    };
+    fill(sample(0,word(353.)),sample(0,word(353.)));
     // Realize the Japanese fallback font before checking repeated-draw leaks.
-    DrawLevel(dc,12,656,c);GdiFlush();
+    DrawLevel(dc,12,656,c,0,at);GdiFlush();
     const auto resources=GetGuiResources(GetCurrentProcess(),GR_GDIOBJECTS);
     unsigned checks{},failures{};auto check=[&](bool ok){++checks;if(!ok){++failures;Log("level_ui_failed_check="+std::to_string(checks));}};
+    const auto check_as=[&](bool ok,const char* what){check(ok);if(!ok)Log(std::string("level_ui_failed_what=")+what);};
     const auto clear=[&]{RECT area{0,0,680,180};FillRect(dc,&area,static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));};
     const auto amber=[&]{unsigned count{};for(int y=100;y<170;++y)for(int x=580;x<680;++x)if(GetPixel(dc,x,y)==RGB(255,200,90))++count;return count;};
-    clear();check(DrawLevel(dc,12,656,c));check(GetPixel(dc,600,134)==RGB(255,200,90));check(amber()>=60);
-    clear();c.level=D810LevelSample{90,0};check(DrawLevel(dc,12,656,c));check(GetPixel(dc,620,110)==RGB(255,200,90));check(GetPixel(dc,600,134)!=RGB(255,200,90));
-    clear();c.last=Clock::now()-std::chrono::seconds(3);check(!DrawLevel(dc,12,656,c));check(amber()==0);
-    clear();c.last=Clock::now();stopping=true;check(!DrawLevel(dc,12,656,c));check(amber()==0);stopping=false;
-    clear();c.level.reset();check(!DrawLevel(dc,12,656,c));check(amber()==0);
-    c.level=D810LevelSample{0,0};
-    for(int i=0;i<100;++i){c.last=Clock::now();check(DrawLevel(dc,12,656,c));}
+    const auto green=[&]{unsigned count{};for(int y=100;y<170;++y)for(int x=0;x<680;++x){const auto p=GetPixel(dc,x,y);if(GetGValue(p)>GetRValue(p)+40 && GetGValue(p)>GetBValue(p)+40)++count;}return count;};
+    const auto draw=[&]{return DrawLevel(dc,12,656,c,0,at);};
+    const auto presentation=[&]{return LevelPresentation(LevelPresentationOf(c,at));};
+    std::vector<std::wstring> shown;
+    const auto keep=[&](const LevelPresentation& p){shown.push_back(p.label);shown.push_back(p.note);};
+    const auto no_angle=[](const LevelPresentation& p){ // no degree sign and no digit anywhere: no number was given
+        for(const auto& text:{p.label,p.note})for(const wchar_t ch:text)if(ch==L'°' || (ch>=L'0' && ch<=L'9'))return false;
+        return true;};
+    const std::wstring hint=L"図面に対する傾きは映像で確認を。";
+    const std::wstring near_note=L"本体の値の1秒の平均です。精度は未検証。"+hint;
+    // Lens down the presentation carries no words of the body's values: the area draws the mat's words (DrawMatTiltLevel). With
+    // nothing measured from the mat those are the same whatever the body's values do, and hold no degree sign, digit, direction
+    // word or word about parallel.
+    const auto mat_words=[&]{const auto t=MatTiltLevelTextsOf(mtd::MatTiltTextOf(MatTiltSnapshot(c.alias)));return std::vector<std::wstring>{t.first,t.second};};
+    const std::vector<std::wstring> unmeasured_words{L"傾き: まだ測っていません",L"図面を外してマットだけを撮ると、ここに出ます。"};
+    const auto body_free=[&](const std::vector<std::wstring>& words){
+        for(const auto& text:words){
+            for(const wchar_t ch:text)if(ch==L'°' || (ch>=L'0' && ch<=L'9'))return false;
+            for(const wchar_t* w:{L"上",L"下",L"左",L"右",L"平行"})if(text.find(w)!=std::wstring::npos)return false;
+        }
+        return true;};
+    const auto down_shown=[&](const LevelPresentation& p){
+        const auto words=mat_words();shown.insert(shown.end(),words.begin(),words.end());
+        return p.lens_down && p.label.empty() && p.note.empty() && !p.line_degrees && no_angle(p) && words==unmeasured_words && body_free(words);};
+    // Near horizontal: the one-second mean with one decimal, and the dial's line from it.
+    clear();check(draw());check(GetPixel(dc,600,134)==RGB(255,200,90));check(amber()>=60);check(green()==0);
+    {auto p=presentation();keep(p);check(p.label==L"水準器: 左右 0.0° / 前後 -7.0°" && p.note==near_note && p.line_degrees && *p.line_degrees==0. && p.reading_shown);}
+    clear();fill(sample(word(89.),0),sample(word(91.),0));check(draw());check(GetPixel(dc,620,110)==RGB(255,200,90));check(GetPixel(dc,600,134)!=RGB(255,200,90));
+    {auto p=presentation();keep(p);check(p.label==L"水準器: 左右 90.0° / 前後 0.0°" && p.line_degrees && std::fabs(*p.line_degrees-90.)<1e-6);}
+    // The mean, not the newest value: the frames swing 10 degrees either way, the line stays at the middle.
+    clear();fill(sample(word(350.),word(359.75)),sample(word(10.),word(0.25)));check(draw());check(GetPixel(dc,600,134)==RGB(255,200,90));
+    {auto p=presentation();keep(p);check(p.label==L"水準器: 左右 0.0° / 前後 0.0°" && p.line_degrees && std::fabs(*p.line_degrees)<1e-6);}
+    // Roll never measured near horizontal: no number for it and no line.
+    clear();fill(sample(kNone,word(358.5)),sample(kNone,word(358.5)));check(draw());check(amber()==0);
+    {auto p=presentation();keep(p);check(p.label==L"水準器: 左右 測れません / 前後 -1.5°" && !p.line_degrees);}
+    // Roll measured but only in the newest two frames: the same words as for too few values, not "測れません".
+    at+=std::chrono::seconds(5);c.level_held=LevelHeld<LevelPresentation>{};c.level_history.Clear();
+    for(int i=0;i<20;++i)c.level_history.Add(at-ms(40*(19-i)),i>=18?sample(word(1.),word(0.)):sample(kNone,word(0.)));
+    c.level=sample(word(1.),word(0.));c.last=at;
+    clear();check(!draw());check(amber()==0);
+    {auto p=presentation();keep(p);check(p.label==L"水準器: 値を集めています（1秒の平均）" && p.note==near_note && !p.line_degrees && !p.reading_shown && p.kind==LevelHoldKind::none);}
+    // Too few values yet: no number and no line.
+    clear();fill(sample(0,0),sample(0,0),5);check(!draw());check(amber()==0);
+    {auto p=presentation();keep(p);check(p.label==L"水準器: 値を集めています（1秒の平均）" && p.note==near_note && !p.line_degrees && !p.reading_shown);}
+    // Lens pointing down: no pitch number, no line, and no direction number or scatter word either. The text is the same
+    // whatever the values do, and the values (ready) are what stands behind it.
+    clear();fill(sample(word(44.),kNone),sample(word(46.),kNone));check(draw());check(amber()==0);check(green()==0);
+    {auto p=presentation();keep(p);check(down_shown(p) && p.reading_shown && p.kind==LevelHoldKind::downward);}
+    // Small scatter, medium scatter, across 0 and 360, values that cancel out, a mean whose scatter is over the old limit.
+    const std::vector<std::pair<double,double>> swings{{80.,120.},{350.,10.},{359.5,0.5},{10.,190.},{10.,100.}};
+    for(const auto& pair:swings){
+        clear();fill(sample(word(pair.first),kNone),sample(word(pair.second),kNone));check(draw());check(amber()==0);
+        auto p=presentation();keep(p);check(down_shown(p) && p.reading_shown && p.kind==LevelHoldKind::downward);
+    }
+    // The last of those: the values are ready and unsettled (a mean exists), yet nothing of them is on the screen.
+    {const auto reading=D810LevelReadingOf(c.level_history.Records(),at);
+     check(reading.ready && reading.roll && reading.roll->mean_degrees && LevelSteadinessOf(*reading.roll)==LevelSteadiness::unsettled);}
+    // Too few values: the same text, but no reading stands behind it.
+    clear();fill(sample(word(44.),kNone),sample(word(46.),kNone),5);check(!draw());check(amber()==0);
+    {auto p=presentation();keep(p);check(down_shown(p) && !p.reading_shown && p.kind==LevelHoldKind::none);}
+    // No value: nothing measured.
+    clear();fill(sample(kNone,kNone),sample(kNone,kNone));check(!draw());check(amber()==0);
+    {auto p=presentation();keep(p);check(down_shown(p) && !p.reading_shown && p.kind==LevelHoldKind::none);}
+    // Stale, stopped and no data show the mat's words too (the same as lens down) and hide every value of the body.
+    fill(sample(0,0),sample(0,0));
+    clear();c.last=at-std::chrono::seconds(3);check(!draw());check(amber()==0);
+    {auto p=presentation();keep(p);check(down_shown(p) && !p.reading_shown);}
+    set_history(sample(0,0),sample(0,0),at);
+    clear();stopping=true;check(!draw());check(amber()==0);
+    {auto p=presentation();keep(p);check(down_shown(p) && !p.reading_shown);}stopping=false;
+    clear();c.level.reset();check(!draw());check(amber()==0);
+    {auto p=presentation();keep(p);check(down_shown(p) && !p.reading_shown);}
+
+    // The text is renewed once per second. Lens down the text does not depend on the values, so what is checked here is that a
+    // change of pose, too few values, a stopped video, a stopped live and missing data each show at once.
+    fill(sample(word(44.),kNone),sample(word(46.),kNone));
+    const auto t=at;
+    check(down_shown(presentation()) && c.level_held.kind==LevelHoldKind::downward);
+    const auto at_offset=[&](int after_ms,D810LevelSample first,D810LevelSample second,int count=20){
+        at=t+ms(after_ms);set_history(first,second,at,count);return presentation();};
+    {auto p=at_offset(400,sample(word(54.),kNone),sample(word(56.),kNone));keep(p);check(down_shown(p));
+     p=at_offset(1000,sample(word(80.),kNone),sample(word(120.),kNone));keep(p);check(down_shown(p));
+     // The pose changed: shown at once, without waiting out the second.
+     p=at_offset(2100,sample(0,word(353.)),sample(0,word(353.)));keep(p);check(p.label==L"水準器: 左右 0.0° / 前後 -7.0°" && p.line_degrees);
+     p=at_offset(2200,sample(word(44.),kNone),sample(word(46.),kNone));keep(p);check(down_shown(p) && p.reading_shown && !p.line_degrees);
+     // Too few values again: at once.
+     p=at_offset(2300,sample(word(44.),kNone),sample(word(46.),kNone),5);keep(p);check(down_shown(p) && !p.reading_shown);
+     // The video stopped, the live was stopped, the data went: at once, inside the second of a shown value.
+     p=at_offset(2400,sample(word(44.),kNone),sample(word(46.),kNone));keep(p);check(p.reading_shown);
+     c.last=at-std::chrono::seconds(3);p=presentation();keep(p);check(down_shown(p) && !p.reading_shown);
+     set_history(sample(word(44.),kNone),sample(word(46.),kNone),at);p=presentation();keep(p);check(p.reading_shown);
+     stopping=true;p=presentation();keep(p);check(down_shown(p) && !p.reading_shown);stopping=false;
+     p=presentation();keep(p);check(p.reading_shown);
+     c.level.reset();p=presentation();keep(p);check(down_shown(p) && !p.reading_shown);}
+    // Near horizontal: the numbers and the line are held the same way.
+    fill(sample(0,word(353.)),sample(0,word(353.)));
+    {const auto h=presentation();const auto th=at;
+     check(h.label==L"水準器: 左右 0.0° / 前後 -7.0°");
+     const auto moved=[&](int after_ms,double roll,double pitch){at=th+ms(after_ms);set_history(sample(word(roll),word(pitch)),sample(word(roll),word(pitch)),at);return presentation();};
+     auto p=moved(500,10.,354.);keep(p);check(p.label==h.label && p.line_degrees && *p.line_degrees==0.);
+     p=moved(999,10.,354.);keep(p);check(p.label==h.label);
+     p=moved(1000,10.,354.);keep(p);check(p.label==L"水準器: 左右 10.0° / 前後 -6.0°" && p.line_degrees && std::fabs(*p.line_degrees-10.)<1e-6);}
+    // No text says level, straight down, matching or passed, and none names a direction, a scatter or a value that is unchecked.
+    for(const auto& text:shown)for(const wchar_t* word_not_said:{L"真下",L"水平です",L"合っています",L"合格",L"OK",L"ばらつき",L"未確認",L"定まっ",L"揺れ"})check(text.find(word_not_said)==std::wstring::npos);
+    // Rounding.
+    check(LevelTenths(1.25)==L"1.3" && LevelTenths(-1.25)==L"-1.3" && LevelTenths(-0.04)==L"0.0" && LevelTenths(0.)==L"0.0" && LevelTenths(-179.94)==L"-179.9");
+    for(int i=0;i<100;++i){fill(sample(0,0),sample(0,0));check(draw());}
     GdiFlush();check(GetGuiResources(GetCurrentProcess(),GR_GDIOBJECTS)==resources);
-    // Default-size layout uses the same actual GDI font as Paint.
-    const std::wstring longest=L"水準器: 左右 -180° / 前後 -180°（整数参考値）";
-    SIZE extent{};check(GetTextExtentPoint32W(dc,longest.c_str(),static_cast<int>(longest.size()),&extent)!=FALSE && extent.cx<=556 && extent.cy<=22);
-    RECT note{0,0,556,0};DrawTextW(dc,L"精度・有効性は未検証。大きな前後傾斜・真下向きでは使用できない場合があります。",-1,&note,DT_CALCRECT|DT_WORDBREAK|DT_NOPREFIX);check(note.bottom<=42);
-    Log("level_ui_label_width="+std::to_string(extent.cx)+" height="+std::to_string(extent.cy)+" note_height="+std::to_string(note.bottom));
+    // Layout at two window widths (default 1400 and 1000, less the frame) with the same actual GDI font as Paint: every first line
+    // fits its row, every second part fits two rows, and the dial takes the right end only when it is drawn.
+    const auto summary_of=[&](double mean,double spread){CircularSummary s;s.count=20;s.mean_degrees=mean;s.spread_degrees=spread;s.resultant=1.;s.newest=base;return s;};
+    const auto reading_of=[&](D810LevelPose pose,bool ready,std::optional<CircularSummary> roll,std::optional<CircularSummary> pitch,bool collecting=false){
+        D810LevelReading r;r.pose=pose;r.ready=ready;r.roll=roll;r.pitch=pitch;r.roll_collecting=collecting;return r;};
+    using Pose=D810LevelPose;
+    const std::vector<LevelPresentation> scenes{
+        LevelPresentationOf(true,reading_of(Pose::near_horizontal,true,summary_of(180.1,1.),summary_of(180.1,1.))),
+        LevelPresentationOf(true,reading_of(Pose::near_horizontal,true,std::nullopt,summary_of(180.1,1.))),
+        LevelPresentationOf(true,reading_of(Pose::near_horizontal,true,std::nullopt,summary_of(180.1,1.),true)),
+        LevelPresentationOf(true,reading_of(Pose::near_horizontal,false,std::nullopt,std::nullopt)),
+        LevelPresentationOf(true,reading_of(Pose::downward,false,std::nullopt,std::nullopt)),
+        LevelPresentationOf(true,reading_of(Pose::downward,true,summary_of(358.6,5.),std::nullopt)),
+        LevelPresentationOf(true,reading_of(Pose::downward,true,CircularSummary{20,std::nullopt,0.,std::numeric_limits<double>::infinity(),base},std::nullopt)),
+        LevelPresentationOf(true,reading_of(Pose::none,false,std::nullopt,std::nullopt)),
+        LevelPresentationOf(false,D810LevelReading{}),LevelPresentationOf(false,D810LevelReading{}),LevelPresentationOf(false,D810LevelReading{})};
+    check(scenes[0].line_degrees && !scenes[1].line_degrees && !scenes[2].line_degrees && scenes[2].label==L"水準器: 値を集めています（1秒の平均）");
+    for(int i=4;i<=6;++i)check(down_shown(scenes[i]));
+    for(int i=7;i<=10;++i)check(down_shown(scenes[i]) && !scenes[i].reading_shown);
+    for(const int width:{668,468}){
+        LONG widest=0,tallest=0,note_tallest=0;
+        for(const auto& scene:scenes){
+            const int text_width=LevelTextWidthOf(width,scene.line_degrees.has_value() && width>=300);
+            SIZE extent{};check(GetTextExtentPoint32W(dc,scene.label.c_str(),static_cast<int>(scene.label.size()),&extent)!=FALSE && extent.cx<=text_width && extent.cy<=22);
+            widest=std::max(widest,extent.cx);tallest=std::max(tallest,extent.cy);
+            RECT note{0,0,text_width,0};DrawTextW(dc,scene.note.c_str(),-1,&note,DT_CALCRECT|DT_WORDBREAK|DT_NOPREFIX);check(note.bottom<=42);note_tallest=std::max(note_tallest,note.bottom);
+        }
+        Log("level_ui_width="+std::to_string(width)+" label_width="+std::to_string(widest)+" height="+std::to_string(tallest)+" note_height="+std::to_string(note_tallest));
+    }
+    // The tilt against the mat lens down (#440). Made-up values are put into this camera's record the way the measuring thread does.
+    // The words drawn are MatTiltTextOf's; the figure is drawn from the same value: a parallel dot inside the inner ring, an arrow to
+    // the side of the lean whose tip lies between the rings, the warning colour beyond the range only, grey when old or while a new
+    // picture is measured. Every text fits at both widths, and the body's values move none of it.
+    {
+        namespace mr=a0::m2::render;
+        c.alias="CAM-T";
+        const auto put=[&](std::optional<mtd::MatTiltResult> value,bool stale=false,bool measuring=false,std::optional<mtd::MatTiltReason> refused=std::nullopt){
+            std::lock_guard lock(mat_tilt_mutex);auto& r=MatTiltRecordLocked(c.alias);r=mtd::MatTiltRecord{};
+            if(value){const auto token=mtd::BeginMatTilt(r);mtd::SettleMatTilt(r,*value,{11,42},token);}
+            if(refused){const auto token=mtd::BeginMatTilt(r);mtd::SettleMatTilt(r,mtd::MatTiltRefused(*refused),{11,43},token);}
+            if(stale)mtd::MarkMatTiltMoved(r);
+            if(measuring)(void)mtd::BeginMatTilt(r);
+        };
+        const auto measured=[](double tilt,double x,double y){
+            mgst::GridSheetTiltOutcome o;o.refusal=mgst::GridSheetRefusal::none;mgst::GridSheetTilt t;t.tilt_deg=tilt;t.lean_screen_deg={x,y};o.tilt=t;
+            return mtd::MatTiltResultOf(o);};
+        const int cx=12+656-48,cy=134;
+        const auto count=[&](COLORREF colour,auto&& where){unsigned n{};
+            for(int y=cy-31;y<=cy+31;++y)for(int x=cx-31;x<=cx+31;++x)if(GetPixel(dc,x,y)==colour && where(x-cx,y-cy))++n;return n;};
+        const auto anywhere=[](int,int){return true;};
+        const auto text_warning=[&]{unsigned n{};for(int y=100;y<170;++y)for(int x=12;x<cx-40;++x)if(GetPixel(dc,x,y)==kMatTiltWarningColor)++n;return n;};
+        const auto drawn_words=[&]{return MatTiltLevelTextsOf(mtd::MatTiltTextOf(MatTiltSnapshot(c.alias)));};
+        const auto lens_down_draw=[&]{fill(sample(word(44.),kNone),sample(word(46.),kNone));clear();return draw();};
+        std::vector<MatTiltLevelTexts> mat_texts;
+        const auto words_are=[&](const std::wstring& first,const std::wstring& second){
+            const auto w=drawn_words();mat_texts.push_back(w);return w.first==first && w.second==second;};
+        // Parallel: a dot, nothing outside the inner ring.
+        put(measured(0.25,0.25,0.));check(lens_down_draw());
+        check(words_are(L"傾き: テーブルと平行です（0.5° 以内）",L"11:42 の写真で測りました。"));
+        check(count(kMatTiltTextColor,anywhere)>0);
+        check(count(kMatTiltTextColor,[](int dx,int dy){return dx*dx+dy*dy>(kMatTiltInnerRing-1)*(kMatTiltInnerRing-1);})==0);
+        check(count(kMatTiltWarningColor,anywhere)==0 && text_warning()==0 && green()==0);
+        // Tilted down: the arrow goes below the middle and not above it.
+        put(measured(2.0,0.,2.0));check(lens_down_draw());
+        check(words_are(L"傾き: 映像の下の方へ 約 2.0°",L"補正できる範囲（3.5°）の内です。11:42 の写真。"));
+        check(count(kMatTiltTextColor,[](int,int dy){return dy>kMatTiltInnerRing;})>0);
+        check(count(kMatTiltTextColor,[](int,int dy){return dy<-1;})==0);
+        check(count(kMatTiltWarningColor,anywhere)==0 && text_warning()==0 && green()==0);
+        // Tilted up and to the left: the arrow is in that quarter.
+        put(measured(1.5,-1.0,-1.0));check(lens_down_draw());
+        check(words_are(L"傾き: 映像の左上の方へ 約 1.5°",L"補正できる範囲（3.5°）の内です。11:42 の写真。"));
+        check(count(kMatTiltTextColor,[](int dx,int dy){return dx<-3 && dy<-3;})>0 && count(kMatTiltTextColor,[](int dx,int dy){return dx>1 || dy>1;})==0);
+        // Beyond the range, to the right: the warning colour, the head at the outer ring and nothing past it.
+        put(measured(4.5,4.5,0.));check(lens_down_draw());
+        check(words_are(L"傾き: 映像の右の方へ 約 4.5°",L"補正できる 3.5° を超えています。11:42 の写真。"));
+        check(count(kMatTiltWarningColor,[](int dx,int){return dx>=kMatTiltOuterRing-2;})>0);
+        check(count(kMatTiltWarningColor,[](int dx,int){return dx>kMatTiltOuterRing+1 || dx<-1;})==0);
+        check(text_warning()>0 && count(kMatTiltTextColor,anywhere)==0 && green()==0);
+        // Old: grey and dotted, no warning colour even beyond the range.
+        put(measured(4.5,4.5,0.),true);check(lens_down_draw());
+        check(words_are(L"傾き（古い）: 映像の右の方へ 約 4.5°",L"11:42 の後にカメラが動いたかもしれません。マットだけを撮り直すと更新します。"));
+        check(count(kMatTiltWarningColor,anywhere)==0 && count(kMatTiltTextColor,anywhere)==0 && text_warning()==0 && count(kMatTiltGreyColor,anywhere)>0);
+        // A new picture is being measured: the value before it stays, grey.
+        put(measured(2.0,0.,2.0),false,true);check(lens_down_draw());
+        check(words_are(L"傾き: 写真から測っています…",L"傾き: 映像の下の方へ 約 2.0°（11:42 の写真）"));
+        check(count(kMatTiltTextColor,anywhere)==0 && count(kMatTiltGreyColor,anywhere)>0);
+        // The last picture was refused: the value before it stays.
+        put(measured(2.0,0.,2.0),false,false,mtd::MatTiltReason::mat_too_small);check(lens_down_draw());
+        check(words_are(L"傾き: 映像の下の方へ 約 2.0°",L"最後の写真はマットが隠れていたので、前の値（11:42）のままです。"));
+        // Nothing measured, for each reason: the rings only, and no number.
+        for(const auto reason:{mtd::MatTiltReason::mat_too_small,mtd::MatTiltReason::lines_unreadable,mtd::MatTiltReason::picture_settings_mismatch,
+            mtd::MatTiltReason::picture_unreadable,mtd::MatTiltReason::no_settings}){
+            put(std::nullopt,false,false,reason);check(lens_down_draw());
+            const auto w=drawn_words();mat_texts.push_back(w);
+            check(w.first==(reason==mtd::MatTiltReason::no_settings?L"傾き: 校正の設定が無いので測れません":L"傾き: この写真では測れませんでした") && w.second==WidenUtf8(mtd::MatTiltReasonText(reason)));
+            check(count(kMatTiltTextColor,anywhere)==0 && count(kMatTiltWarningColor,anywhere)==0 && count(kMatTiltRingColor,anywhere)>0 && body_free({w.first,w.second}));
+        }
+        // The body's values move none of it: the same record, the values swinging.
+        put(measured(2.0,0.,2.0));
+        for(const auto& pair:swings){
+            fill(sample(word(pair.first),kNone),sample(word(pair.second),kNone));clear();check(draw());
+            const auto w=drawn_words();check(w.first==L"傾き: 映像の下の方へ 約 2.0°" && w.second==L"補正できる範囲（3.5°）の内です。11:42 の写真。");
+            check(count(kMatTiltTextColor,[](int,int dy){return dy<-1;})==0);
+        }
+        // The longest lines there can be: each of the eight directions, fresh and old, with a tilt of one digit, of two digits and at
+        // the two lines (where the second line carries the words about the line), while measuring, and with a value kept after a refusal.
+        const std::vector<std::pair<double,double>> leans{{0,-1},{1,-1},{1,0},{1,1},{0,1},{-1,1},{-1,0},{-1,-1}};
+        for(const auto& lean:leans)for(const double tilt:{0.53,2.0,3.54,12.3}){
+            const auto value=measured(tilt,lean.first*tilt,lean.second*tilt);
+            for(const int kind:{0,1,2,3}){
+                mtd::MatTiltRecord record;const auto token=mtd::BeginMatTilt(record);mtd::SettleMatTilt(record,value,{11,42},token);
+                if(kind==1)mtd::MarkMatTiltMoved(record);
+                if(kind==2){const auto next=mtd::BeginMatTilt(record);mtd::SettleMatTilt(record,mtd::MatTiltRefused(mtd::MatTiltReason::mat_too_small),{11,43},next);}
+                if(kind==3)(void)mtd::BeginMatTilt(record);
+                mat_texts.push_back(MatTiltLevelTextsOf(mtd::MatTiltTextOf(record)));
+            }
+        }
+        // Widths 1400 and 1000 (less the frame): the rings are drawn at both, every first line fits beside them with 20 pixels to
+        // spare (a larger text size or another font must not cut the number and the direction off with an ellipsis), every second
+        // line two rows.
+        constexpr int kMatTiltFirstLineSpare=20;
+        for(const int width:{668,468}){
+            LONG widest=0,note_tallest=0;
+            for(const auto& w:mat_texts){
+                const bool rings=MatTiltRingsFit(dc,width,w.first);check_as(rings,"rings at both widths");
+                const int text_width=LevelTextWidthOf(width,rings);
+                SIZE extent{};check_as(GetTextExtentPoint32W(dc,w.first.c_str(),static_cast<int>(w.first.size()),&extent)!=FALSE && extent.cx+kMatTiltFirstLineSpare<=text_width && extent.cy<=22,"first line has 20 pixels to spare beside the rings");
+                widest=std::max(widest,extent.cx);
+                const auto broken=MatTiltNoteBroken(dc,w.second,text_width);
+                RECT note{0,0,text_width,0};DrawTextW(dc,broken.c_str(),-1,&note,DT_CALCRECT|DT_WORDBREAK|DT_NOPREFIX);check_as(note.bottom<=42,"second line in two rows");note_tallest=std::max(note_tallest,note.bottom);
+                check_as(std::count(broken.begin(),broken.end(),L'\n')<=1,"second line in at most two rows of its own");
+            }
+            Log("level_ui_mat_width="+std::to_string(width)+" label_width="+std::to_string(widest)+" spare="+std::to_string(LevelTextWidthOf(width,true)-widest)+" note_height="+std::to_string(note_tallest)+" texts="+std::to_string(mat_texts.size()));
+        }
+        // A number, its unit and its brackets are never torn apart by the break of the second line, at any width: each break the text
+        // gets is at a place the rule allows (a row never starts with the unit or a closing mark, never ends with an opening bracket,
+        // never ends inside a number or a time), nothing but the spaces at a break is lost, and every row fits unless one piece is wider.
+        {
+            const auto rows_of=[](const std::wstring& broken){std::vector<std::wstring> rows{L""};for(const wchar_t ch:broken){if(ch==L'\n')rows.emplace_back();else rows.back()+=ch;}return rows;};
+            const auto sound=[&](const std::wstring& text,int width){
+                if(text.empty())return MatTiltNoteBroken(dc,text,width).empty();
+                const auto rows=rows_of(MatTiltNoteBroken(dc,text,width));
+                std::size_t pos=0;
+                for(std::size_t i=0;i<rows.size();++i){
+                    while(pos<text.size() && text[pos]==L' ' && i>0)++pos;
+                    if(rows[i].empty() || text.compare(pos,rows[i].size(),rows[i])!=0)return false;
+                    pos+=rows[i].size();
+                    if(i+1<rows.size() && pos<text.size() && text[pos]!=L' ' && !MatTiltNoteMayBreakAt(text,pos))return false;
+                }
+                while(pos<text.size() && text[pos]==L' ')++pos;
+                return pos==text.size();};
+            std::vector<std::wstring> distinct;for(const auto& w:mat_texts)distinct.push_back(w.second);std::sort(distinct.begin(),distinct.end());distinct.erase(std::unique(distinct.begin(),distinct.end()),distinct.end());
+            for(int width=120;width<=668;width+=11)for(const auto& t:distinct)check_as(sound(t,width),"second line broken only where allowed");
+            check_as(MatTiltNoteMayBreakBetween(L'5',L'°')==false && MatTiltNoteMayBreakBetween(L'°',L'）')==false && MatTiltNoteMayBreakBetween(L'（',L'3')==false &&
+                MatTiltNoteMayBreakBetween(L'3',L'.')==false && MatTiltNoteMayBreakBetween(L'1',L':')==false && MatTiltNoteMayBreakBetween(L'の',L'写')==true &&
+                MatTiltNoteMayBreakBetween(L'。',L'1')==true && MatTiltNoteMayBreakBetween(L' ',L'を')==true && MatTiltNoteMayBreakBetween(L'°',L' ')==false,"break rule");
+            check_as(MatTiltNoteMayBreakBetween(L'マ',L'ッ')==false && MatTiltNoteMayBreakBetween(L'わ',L'・')==false && MatTiltNoteMayBreakBetween(L'ム',L'ー')==false &&
+                MatTiltNoteMayBreakBetween(L'し',L'ょ')==false && MatTiltNoteMayBreakAt(L"方へ 約 2.0°",5)==false && MatTiltNoteMayBreakAt(L"方へ 約 2.0°",3)==true &&
+                MatTiltNoteMayBreakAt(L"範囲 3.5°",3)==true,"break rule: small kana, marks and the word before a number");
+            {const std::wstring kept=L"…映像の下の方へ 約 2.0°（11:42 の写真）";
+             bool torn=false;for(int width=60;width<=320;width+=4){const auto broken=MatTiltNoteBroken(dc,kept,width);
+                 if(broken.find(L"約\n")!=std::wstring::npos || broken.find(L"約 \n")!=std::wstring::npos)torn=true;}
+             check_as(!torn,"the word before a number is not left at the end of a row");}
+            // What is drawn is what the rule gives: the second line of the drawing equals the same text broken by the rule and drawn
+            // straight, at widths where the rule changes the drawing (and at plain ones).
+            put(measured(0.53,0.53,0.));
+            const auto texts_here=drawn_words();
+            check_as(texts_here.second.find(L"0.5° を少し超えています")!=std::wstring::npos,"the line with the words about the boundary");
+            // The areas where the second line drawn by the system's own break (the plain text) differs from the broken text: there the
+            // plain text is torn or moved. Some of them are drawn through the real call and compared with the broken text, with two
+            // areas where they do not differ.
+            const auto text_width_of=[&](int width){return LevelTextWidthOf(width,MatTiltRingsFit(dc,width,texts_here.first));};
+            const auto render_note=[&](const std::wstring& text,int text_width){
+                clear();RECT note{12,128,12+text_width,170};const auto old_colour=GetTextColor(dc);SetTextColor(dc,kMatTiltTextColor);
+                DrawTextW(dc,text.c_str(),-1,&note,DT_LEFT|DT_WORDBREAK|DT_NOPREFIX);SetTextColor(dc,old_colour);
+                GdiFlush();const auto* px=static_cast<const std::uint32_t*>(bits);std::vector<std::uint32_t> pixels;
+                for(int y=128;y<170;++y)for(int x=12;x<12+text_width;++x)pixels.push_back(px[y*680+x]);return pixels;};
+            std::vector<int> differing;
+            for(int width=220;width<=668;width+=2){
+                const int text_width=text_width_of(width);
+                if(render_note(texts_here.second,text_width)!=render_note(MatTiltNoteBroken(dc,texts_here.second,text_width),text_width))differing.push_back(width);
+            }
+            Log("level_ui_mat_widths_the_rule_changes="+std::to_string(differing.size()));
+            check_as(!differing.empty(),"some width where the rule changes the drawing");
+            std::vector<int> parity_widths;
+            {const std::size_t shown=std::min<std::size_t>(differing.size(),6);
+             for(std::size_t i=0;i<shown;++i)parity_widths.push_back(differing[i*(differing.size()-1)/std::max<std::size_t>(shown-1,1)]);}
+            for(const int plain:{668,468})parity_widths.push_back(plain);
+            for(const int width:parity_widths){
+                const int text_width=text_width_of(width);
+                clear();(void)DrawMatTiltLevel(dc,12,width,c,0);
+                GdiFlush();const auto* px=static_cast<const std::uint32_t*>(bits);std::vector<std::uint32_t> drawn;
+                for(int y=128;y<170;++y)for(int x=12;x<12+text_width;++x)drawn.push_back(px[y*680+x]);
+                check_as(drawn==render_note(MatTiltNoteBroken(dc,texts_here.second,text_width),text_width),"drawn second line equals the broken text");
+            }
+        }
+        // Drawn at the narrower width: the rings are there.
+        put(measured(2.0,0.,2.0));fill(sample(word(44.),kNone),sample(word(46.),kNone));clear();
+        {const bool fit=MatTiltRingsFit(dc,468,drawn_words().first);check(fit && DrawMatTiltLevel(dc,12,468,c,0));
+         unsigned ring{};for(int y=100;y<170;++y)for(int x=0;x<680;++x)if(GetPixel(dc,x,y)==kMatTiltRingColor)++ring;
+         check(ring>0);Log(std::string("level_ui_mat_narrow_rings=")+(fit?"1":"0"));}
+        for(const auto& w:mat_texts)for(const auto& text:{w.first,w.second})
+            for(const wchar_t* word_not_said:{L"真下",L"水平",L"合っています",L"合格",L"OK",L"本体"})check(text.find(word_not_said)==std::wstring::npos);
+        // The body's state does not hide a value measured from a picture: the video stopped, the update late, no data yet and no pose
+        // show the mat's words and its rings the same as lens down; only the body saying near horizontal shows the body's words.
+        put(measured(2.0,0.,2.0));
+        const auto mat_area_shown=[&]{
+            const auto w=drawn_words();const auto p=presentation();
+            return p.lens_down && p.label.empty() && p.note.empty() && !p.line_degrees && !p.reading_shown && w.first==L"傾き: 映像の下の方へ 約 2.0°" &&
+                w.second==L"補正できる範囲（3.5°）の内です。11:42 の写真。" && count(kMatTiltTextColor,[](int,int dy){return dy>kMatTiltInnerRing;})>0 && green()==0;};
+        fill(sample(0,word(353.)),sample(0,word(353.)));stopping=true;clear();(void)draw();check_as(mat_area_shown(),"video stopped keeps the mat words");stopping=false;
+        fill(sample(0,word(353.)),sample(0,word(353.)));c.last=at-std::chrono::seconds(3);clear();(void)draw();check_as(mat_area_shown(),"update late keeps the mat words");
+        fill(sample(kNone,kNone),sample(kNone,kNone));clear();(void)draw();check_as(mat_area_shown(),"no pose keeps the mat words");
+        fill(sample(0,word(353.)),sample(0,word(353.)));c.level.reset();clear();(void)draw();check_as(mat_area_shown(),"no data keeps the mat words");
+        // The body says near horizontal: its words, not the mat's.
+        fill(sample(0,word(353.)),sample(0,word(353.)));clear();check(draw());
+        {const auto p=presentation();check_as(!p.lens_down && p.label==L"水準器: 左右 0.0° / 前後 -7.0°" && p.reading_shown,"near horizontal shows the body's words");}
+        // The time shown is the time the pair was taken, not the time the measuring ended.
+        {
+            put(std::nullopt);
+            MatTiltSource shot{c.alias,{},std::nullopt,{3,17}};
+            mtd::MatTiltMeasurement done;done.result=measured(2.0,0.,2.0);
+            std::uint64_t token{},pair{};{std::lock_guard lock(mat_tilt_mutex);auto& entry=MatTiltCameraLocked(c.alias);token=mtd::BeginMatTilt(entry.record);pair=entry.pair;}
+            SettleMatTiltSource(shot,done,token,pair);
+            const auto r=MatTiltSnapshot(c.alias);
+            check_as(r.last && r.last->at.hour==3 && r.last->at.minute==17 && !r.measuring && drawn_words().second==L"補正できる範囲（3.5°）の内です。03:17 の写真。","time of the shot");
+        }
+        // The measuring thread gives back the priority it had (a thread of std::async is used again for other work), also when the
+        // measuring throws, and it measures at the lowest one.
+        {
+            MatTiltJob job;
+            struct Seen {int before{},inside{},after{};};
+            const auto run=[&](bool throws,int own){
+                return std::async(std::launch::async,[&job,throws,own]{
+                    Seen seen;const HANDLE thread=GetCurrentThread();
+                    SetThreadPriority(thread,own);seen.before=GetThreadPriority(thread);
+                    RunMatTiltJob(job,[&]{seen.inside=GetThreadPriority(thread);if(throws)throw std::runtime_error("measuring failed");});
+                    seen.after=GetThreadPriority(thread);SetThreadPriority(thread,THREAD_PRIORITY_NORMAL);return seen;}).get();};
+            for(const int own:{THREAD_PRIORITY_NORMAL,THREAD_PRIORITY_ABOVE_NORMAL})for(const bool throws:{false,true}){
+                const auto seen=run(throws,own);
+                check_as(seen.before==own && seen.inside==THREAD_PRIORITY_LOWEST,"measuring runs at the lowest priority");
+                check_as(seen.after==own,"priority given back");
+            }
+        }
+        // A measuring that fails leaves no camera "measuring": the camera it did not reach says its picture could not be read, and
+        // the value before it stays; the one it had settled keeps its result.
+        {
+            const mgst::GridSheetProfile profile{mr::CameraProjection(mr::CameraIntrinsics(10000,10000,3680,2456),mr::LensDistortion(0,0,0,0,0),
+                mr::Matrix3{1,0,0,0,1,0,0,0,1}),7360,4912};
+            for(const bool settle_first:{false,true}){
+                put(measured(2.0,0.,2.0));
+                {std::lock_guard lock(mat_tilt_mutex);auto& other=MatTiltRecordLocked("CAM-U");other=mtd::MatTiltRecord{};}
+                QueueMatTilt({MatTiltSource{c.alias,{},profile,{4,5}},MatTiltSource{"CAM-U",{},profile,{4,5}}});
+                check(mat_tilt_waiting && mat_tilt_waiting->sources.size()==2 && MatTiltSnapshot(c.alias).measuring && MatTiltSnapshot("CAM-U").measuring);
+                const auto job=std::move(*mat_tilt_waiting);mat_tilt_waiting.reset();
+                RunMatTiltJob(job,[&]{
+                    if(settle_first){mtd::MatTiltMeasurement done;done.result=measured(1.0,1.0,0.);SettleMatTiltSource(job.sources[0],done,job.tokens[0],job.pair);}
+                    throw std::runtime_error("measuring failed");});
+                const auto first_record=MatTiltSnapshot(c.alias),second_record=MatTiltSnapshot("CAM-U");
+                check_as(!first_record.measuring && !second_record.measuring && second_record.refused==mtd::MatTiltReason::picture_unreadable && !second_record.last,"failed measuring leaves nothing measuring");
+                check_as(settle_first?(first_record.last && first_record.last->result.tilt_deg==1.0 && !first_record.refused)
+                                   :(first_record.last && first_record.last->result.tilt_deg==2.0 && first_record.refused==mtd::MatTiltReason::picture_unreadable),"failed measuring keeps the value before");
+            }
+            // The next pair is queued while the measurement of a pair runs. When that measurement ends, whether it settled both cameras
+            // or failed after the first, the cameras keep saying "measuring" (no refusal, nothing said about a picture) until the next
+            // pair is measured; the next pair's measurement then settles both.
+            for(const bool fails:{false,true}){
+                put(measured(2.0,0.,2.0));
+                {std::lock_guard lock(mat_tilt_mutex);auto& other=MatTiltRecordLocked("CAM-U");other=mtd::MatTiltRecord{};}
+                QueueMatTilt({MatTiltSource{c.alias,{},profile,{4,5}},MatTiltSource{"CAM-U",{},profile,{4,5}}});
+                const auto first=std::move(*mat_tilt_waiting);mat_tilt_waiting.reset();
+                RunMatTiltJob(first,[&]{
+                    mtd::MatTiltMeasurement done;done.result=measured(1.0,1.0,0.);
+                    SettleMatTiltSource(first.sources[0],done,first.tokens[0],first.pair);
+                    QueueMatTilt({MatTiltSource{c.alias,{},profile,{6,7}},MatTiltSource{"CAM-U",{},profile,{6,7}}});
+                    if(fails)throw std::runtime_error("measuring failed");
+                    SettleMatTiltSource(first.sources[1],done,first.tokens[1],first.pair);});
+                {const auto a=MatTiltSnapshot(c.alias),b=MatTiltSnapshot("CAM-U");
+                 check_as(a.measuring && b.measuring && !a.refused && !b.refused && drawn_words().first==L"傾き: 写真から測っています…",
+                     "the next pair keeps measuring when the pair before it ends");
+                 check_as(mat_tilt_waiting && mat_tilt_waiting->sources.size()==2 && mat_tilt_waiting->pair!=first.pair,"the next pair waits");}
+                if(!mat_tilt_waiting)continue;
+                const auto second=std::move(*mat_tilt_waiting);mat_tilt_waiting.reset();
+                RunMatTiltJob(second,[&]{
+                    mtd::MatTiltMeasurement done;done.result=measured(3.0,0.,3.0);
+                    for(std::size_t i=0;i<second.sources.size();++i)SettleMatTiltSource(second.sources[i],done,second.tokens[i],second.pair);});
+                {const auto a=MatTiltSnapshot(c.alias),b=MatTiltSnapshot("CAM-U");
+                 check_as(!a.measuring && !b.measuring && !a.refused && !b.refused && a.last && a.last->result.tilt_deg==3.0 && a.last->at.hour==6 &&
+                     b.last && b.last->result.tilt_deg==3.0,"the next pair's measurement settles both cameras");}
+            }
+        }
+        // The body's level header: only near horizontal marks a value old, and no frame of another pose does.
+        {
+            put(measured(2.0,0.,2.0));
+            MatTiltNoteBodyLevel(c.alias,std::nullopt);MatTiltNoteBodyLevel(c.alias,sample(word(44.),kNone));
+            check_as(!MatTiltSnapshot(c.alias).stale && MatTiltSnapshot(c.alias).moves==0,"a body not near horizontal does not mark old");
+            MatTiltNoteBodyLevel(c.alias,sample(0,word(353.)));
+            check_as(MatTiltSnapshot(c.alias).stale && MatTiltSnapshot(c.alias).moves==1 && drawn_words().first==L"傾き（古い）: 映像の下の方へ 約 2.0°","a body near horizontal marks old");
+        }
+        // A measurement does not start while a capture waits or runs, while the window closes, or while a Live view is still to run
+        // again; and the closing window waits for a measurement that runs.
+        {
+            const bool joined=preview_joined;
+            for(int i=0;i<2;++i){cameras[i]=std::make_unique<Camera>();cameras[i]->frames=1;}
+            mat_tilt_waiting=MatTiltJob{};
+            check_as(MatTiltMayStart(),"a measurement may start when nothing holds it");
+            capture_pending=2;check_as(!MatTiltMayStart(),"no measurement while a capture waits");capture_pending.reset();
+            {std::promise<CaptureUiOutcome> pending;capture_future=pending.get_future();
+             check_as(!MatTiltMayStart(),"no measurement while a capture runs");pending.set_value(CaptureUiOutcome{});check_as(!MatTiltMayStart(),"no measurement before a capture's result is taken");capture_future.get();}
+            check(MatTiltMayStart());
+            closing=true;check_as(!MatTiltMayStart(),"no measurement while the window closes");closing=false;
+            cameras[0]->frames=0;check_as(!MatTiltMayStart(),"no measurement before a Live view runs again");cameras[0]->done=true;check(MatTiltMayStart());cameras[0]->done=false;cameras[0]->frames=1;
+            mat_tilt_waiting.reset();check(!MatTiltMayStart());
+            mat_tilt_waiting=MatTiltJob{};
+            {std::promise<void> running;mat_tilt_future=running.get_future();
+             check(!MatTiltMayStart());
+             closing=true;preview_joined=true;check_as(!MayDestroyWindow(),"the closing window waits for a measurement");
+             running.set_value();check(MayDestroyWindow());mat_tilt_future.get();check(MayDestroyWindow());
+             closing=false;check(!MayDestroyWindow());}
+            // AdvanceMatTilt, the step the capture's timer calls, with a pair waiting: it starts nothing while a capture waits or runs or
+            // the window closes, and starts the pair at once when nothing holds it (the original here cannot be read).
+            {
+                const mgst::GridSheetProfile profile{mr::CameraProjection(mr::CameraIntrinsics(10000,10000,3680,2456),mr::LensDistortion(0,0,0,0,0),
+                    mr::Matrix3{1,0,0,0,1,0,0,0,1}),7360,4912};
+                put(measured(2.0,0.,2.0));
+                QueueMatTilt({MatTiltSource{c.alias,{},profile,{5,6}}});
+                const auto held=[&]{AdvanceMatTilt();return mat_tilt_waiting.has_value() && !mat_tilt_future.valid() && MatTiltSnapshot(c.alias).measuring;};
+                capture_pending=2;check_as(held(),"AdvanceMatTilt starts nothing while a capture waits");capture_pending.reset();
+                {std::promise<CaptureUiOutcome> pending;capture_future=pending.get_future();
+                 check_as(held(),"AdvanceMatTilt starts nothing while a capture runs");pending.set_value(CaptureUiOutcome{});capture_future.get();}
+                closing=true;check_as(held(),"AdvanceMatTilt starts nothing while the window closes");closing=false;
+                AdvanceMatTilt();
+                check_as(!mat_tilt_waiting && mat_tilt_future.valid(),"AdvanceMatTilt starts the waiting pair");
+                if(mat_tilt_future.valid()){mat_tilt_future.wait();AdvanceMatTilt();}
+                const auto r=MatTiltSnapshot(c.alias);
+                check_as(!mat_tilt_future.valid() && !r.measuring && r.refused==mtd::MatTiltReason::picture_unreadable && r.last && r.last->result.tilt_deg==2.0,
+                    "the started pair is measured and its end taken");
+                // An exception the measuring thread let out is taken without throwing into the timer.
+                std::promise<void> failed;mat_tilt_future=failed.get_future();failed.set_exception(std::make_exception_ptr(std::runtime_error("log failed")));
+                bool thrown=false;try{AdvanceMatTilt();}catch(...){thrown=true;}
+                check_as(!thrown && !mat_tilt_future.valid(),"an exception of the measuring thread is not thrown into the timer");
+            }
+            preview_joined=joined;mat_tilt_waiting.reset();
+            for(int i=0;i<2;++i)cameras[i].reset();
+        }
+        // The figure's pen is given back at every draw.
+        GdiFlush();const auto mat_resources=GetGuiResources(GetCurrentProcess(),GR_GDIOBJECTS);
+        for(int i=0;i<60;++i){put(measured(4.5,4.5,0.),i%2==0);check(lens_down_draw());}
+        GdiFlush();check(GetGuiResources(GetCurrentProcess(),GR_GDIOBJECTS)==mat_resources);
+        // The measuring thread's own steps, without a picture to measure: a camera without a profile says why at once and is not
+        // queued; one with a profile says "measuring" and waits; an original that cannot be read is said so, and the value before it stays.
+        {
+            const mgst::GridSheetProfile profile{mr::CameraProjection(mr::CameraIntrinsics(10000,10000,3680,2456),mr::LensDistortion(0,0,0,0,0),
+                mr::Matrix3{1,0,0,0,1,0,0,0,1}),7360,4912};
+            put(measured(2.0,0.,2.0));
+            QueueMatTilt({MatTiltSource{c.alias,{},std::nullopt}});
+            {const auto r=MatTiltSnapshot(c.alias);check(!mat_tilt_waiting && !r.measuring && r.refused==mtd::MatTiltReason::no_settings && r.last && r.last->result.tilt_deg==2.0);}
+            QueueMatTilt({MatTiltSource{c.alias,{},profile}});
+            check(mat_tilt_waiting && mat_tilt_waiting->sources.size()==1 && MatTiltSnapshot(c.alias).measuring);
+            const auto job=std::move(*mat_tilt_waiting);mat_tilt_waiting.reset();
+            MeasureMatTiltSources(job);
+            {const auto r=MatTiltSnapshot(c.alias);check(!r.measuring && r.refused==mtd::MatTiltReason::picture_unreadable && r.last && r.last->result.tilt_deg==2.0);}
+            // A later pair without settings replaces a pair that waits: the camera says why at once and nothing older is measured.
+            QueueMatTilt({MatTiltSource{c.alias,{},profile}});
+            check(mat_tilt_waiting.has_value());
+            QueueMatTilt({MatTiltSource{c.alias,{},std::nullopt}});
+            {const auto r=MatTiltSnapshot(c.alias);
+             check_as(!mat_tilt_waiting && !r.measuring && r.refused==mtd::MatTiltReason::no_settings,"a pair without settings replaces the pair that waits");}
+            // The body says near horizontal after the pair was queued and before its value comes: the new value is shown old. A pair
+            // with no such word from the body gives a value that is not old.
+            const auto value_of=[](double tilt){return [tilt](const MatTiltSource&){
+                mgst::GridSheetTiltOutcome o;o.refusal=mgst::GridSheetRefusal::none;mgst::GridSheetTilt t;t.tilt_deg=tilt;t.lean_screen_deg={0.,tilt};o.tilt=t;
+                mtd::MatTiltMeasurement m;m.outcome=o;m.result=mtd::MatTiltResultOf(o);return m;};};
+            for(const bool moved:{true,false}){
+                put(measured(2.0,0.,2.0));
+                QueueMatTilt({MatTiltSource{c.alias,{},profile,{8,9}}});
+                if(moved)MatTiltBodyMoved(c.alias);
+                const auto queued=std::move(*mat_tilt_waiting);mat_tilt_waiting.reset();
+                MeasureMatTiltSources(queued,value_of(1.0));
+                const auto r=MatTiltSnapshot(c.alias);
+                check_as(!r.measuring && r.last && r.last->result.tilt_deg==1.0 && r.stale==moved &&
+                    drawn_words().first==(moved?L"傾き（古い）: 映像の下の方へ 約 1.0°":L"傾き: 映像の下の方へ 約 1.0°"),
+                    moved?"a body moved while its pair waited marks the new value old":"a value with no move since its pair was queued is not old");
+            }
+        }
+        {std::lock_guard lock(mat_tilt_mutex);mat_tilt_board.clear();}
+        c.alias.clear();
+    }
+    // Paint reads the clock for a camera's level text after it has taken that camera's lock. A frame that the other camera's worker
+    // delivers while this one's pane is being drawn is then never newer than the time the text is made for. The clock below moves
+    // 100 ms at each read; the second camera's last frame is 50 ms after the first read.
+    {
+        const auto paint_base=at+std::chrono::seconds(10);
+        for(int i=0;i<2;++i){
+            cameras[i]=std::make_unique<Camera>();auto& cam=*cameras[i];
+            const auto last=paint_base+(i==0?-ms(50):ms(50));
+            for(int k=0;k<20;++k)cam.level_history.Add(last-ms(40*(19-k)),sample(0,word(353.)));
+            cam.level=sample(0,word(353.));cam.last=last;cam.frames=1;
+        }
+        int reads=0;
+        level_paint_clock=[&]{return paint_base+ms(100)*reads++;};
+        const auto drawn=Paint(dc,RECT{0,0,1400,960});GdiFlush();
+        level_paint_clock=nullptr;
+        for(int i=0;i<2;++i)check(cameras[i]->level_held.value.label==L"水準器: 左右 0.0° / 前後 -7.0°" && cameras[i]->level_held.kind==LevelHoldKind::horizontal);
+        check(drawn[4]==1 && drawn[5]==1 && reads==2);
+        for(int i=0;i<2;++i)cameras[i].reset();
+    }
     SelectObject(dc,old);DeleteObject(bitmap);DeleteDC(dc);
     Log("level_ui_checks="+std::to_string(checks)+" failures="+std::to_string(failures)+" camera_operations=0");return failures?1:0;
 }
@@ -913,11 +1805,14 @@ std::array<std::uint64_t,6> Paint(HDC dc,RECT client){
     const bool panel_over_live=false;
 #endif
     for(int i=0;i<2;++i){auto& c=*cameras[i];std::lock_guard lock(c.mutex);
+        // The clock is read after this camera's lock: the worker sets c.last under the same lock, so a frame that arrives while the
+        // other pane is drawn can never be newer than this time. The level text of this camera is renewed against it.
+        const auto paint_time=level_paint_clock?level_paint_clock():Clock::now();
         const int pane=client.right/2,left=i*pane+12,top_shift=PreviewTopShift(client.right),top=174+top_shift;
         std::wstring title=i==0?L"CAM-A（左）":L"CAM-B（右）";title+=L"   frames: "+std::to_wstring(c.frames);
         if(c.failed)title+=L"   FAILED";else if(stopping)title+=L"   STOPPED / STOPPING";else if(c.frames)title+=L"   LIVE";else title+=L"   STARTING";
         TextOutW(dc,left,16,title.c_str(),static_cast<int>(title.size()));TextOutW(dc,left,82+top_shift,c.focus_status.c_str(),static_cast<int>(c.focus_status.size()));
-        if(!panel_over_live && DrawLevel(dc,left,pane-24,c,top_shift))drawn[4+i]=c.frames;
+        if(!panel_over_live && DrawLevel(dc,left,pane-24,c,top_shift,paint_time))drawn[4+i]=c.frames;
         if(!panel_over_live && !c.pixels.bytes.empty() && Clock::now()-c.last<std::chrono::seconds(2) && !stopping &&
             DrawPixels(dc,c.pixels,left,top,pane-24,client.bottom/2-top-8))drawn[i]=c.frames;
         if(!panel_over_live && drawn[i]==c.frames && !c.pixels.bytes.empty())DrawAfOverlay(dc,c,client,i); // #426: the body's AF frame over the picture
@@ -1098,6 +1993,7 @@ CaptureUiOutcome SavePairReview(const std::array<std::wstring,2>& ids,ReviewGeom
         if(!pair.complete){RecordIncompletePair(result,pair);throw std::runtime_error(pair.error);}
         const auto& a=pair.originals[0];const auto& b=pair.originals[1];
         result.capture={true,true,a.path,a.bytes,a.sha256,{}};result.originals={a.path,b.path};originals_saved=true;
+        result.mat_tilt_sources=MatTiltSourcesOf(selection,result.originals,MatTiltLocalTime()); // measured after the composite step (#440)
 #if defined(A0_ENABLE_WPD_LIVE_FRAME_RECORD)
         // Before the composite, so that a composite that fails or is skipped leaves the record as it is. The condition's hash is the one of
         // the file in force (any version); absent when no condition was loaded.
@@ -1322,6 +2218,8 @@ void AdvanceCapture(HWND hwnd){
             // #437: the live C is drawn from now on with the position that this JPEG was made with; no estimate is asked for.
             ApplyOrEndCapture(result);
             if(!closing)StartPreview();
+            // The pair's tilt against the mat: once, from its two originals, when the Live views run again (#440).
+            if(!closing)QueueMatTilt(std::move(result.mat_tilt_sources));
         }else{
             capture_restart_blocked=true;EndLiveCaptureHold();
             all_sessions_passed=false;capture_status=L"撮影・保存に失敗しました。再撮影せず停止中です。";
@@ -1348,8 +2246,109 @@ void AdvanceCapture(HWND hwnd){
     AdvanceLiveProbe();
     if(closing && LiveProbeHoldsWindow())return; // the probe thread and a held session are waited for like a save in progress
 #endif
-    // A settings read in progress is waited for: its Close must finish before the window (and the lease) goes.
-    if(closing && preview_joined && !capture_future.valid() && !settings_future.valid() && !LiveHandBusy())DestroyWindow(hwnd);
+    AdvanceMatTilt();
+    // A settings read in progress is waited for: its Close must finish before the window (and the lease) goes. So is a measurement
+    // of the tilt against the mat (#440), which reads the originals.
+    if(MayDestroyWindow())DestroyWindow(hwnd);
+}
+// A picture written as a JPEG of quality 0.95 for --mat-tilt-jpeg-smoke, with an EXIF orientation when `orientation` is not 0. COM must be
+// initialised on the calling thread.
+bool WriteMatTiltSmokeJpeg(const a0::m2::render::BgrImage& image,const std::filesystem::path& file,USHORT orientation){
+    ComPtr<IWICImagingFactory> factory;ComPtr<IWICStream> stream;ComPtr<IWICBitmapEncoder> encoder;ComPtr<IWICBitmapFrameEncode> frame;ComPtr<IPropertyBag2> props;
+    if(FAILED(CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&factory))))return false;
+    if(FAILED(factory->CreateStream(&stream)) || FAILED(stream->InitializeFromFilename(file.c_str(),GENERIC_WRITE)))return false;
+    if(FAILED(factory->CreateEncoder(GUID_ContainerFormatJpeg,nullptr,&encoder)) || FAILED(encoder->Initialize(stream.Get(),WICBitmapEncoderNoCache)))return false;
+    if(FAILED(encoder->CreateNewFrame(&frame,&props)))return false;
+    PROPBAG2 option{};option.pstrName=const_cast<LPOLESTR>(L"ImageQuality");
+    VARIANT quality;VariantInit(&quality);quality.vt=VT_R4;quality.fltVal=0.95f;
+    if(FAILED(props->Write(1,&option,&quality)) || FAILED(frame->Initialize(props.Get())) || FAILED(frame->SetSize(image.width,image.height)))return false;
+    WICPixelFormatGUID format=GUID_WICPixelFormat24bppBGR;
+    if(FAILED(frame->SetPixelFormat(&format)) || format!=GUID_WICPixelFormat24bppBGR)return false;
+    if(orientation){
+        ComPtr<IWICMetadataQueryWriter> writer;PROPVARIANT value;PropVariantInit(&value);value.vt=VT_UI2;value.uiVal=orientation;
+        if(FAILED(frame->GetMetadataQueryWriter(&writer)) || FAILED(writer->SetMetadataByName(L"/app1/ifd/{ushort=274}",&value)))return false;
+    }
+    auto pixels=image.bgr;
+    if(FAILED(frame->WritePixels(image.height,image.width*3,static_cast<UINT>(pixels.size()),pixels.data())))return false;
+    return SUCCEEDED(frame->Commit()) && SUCCEEDED(encoder->Commit());
+}
+// The EXIF orientation a JPEG file carries, 0 when it has none or cannot be read.
+USHORT MatTiltSmokeOrientationOf(const std::filesystem::path& file){
+    ComPtr<IWICImagingFactory> factory;ComPtr<IWICBitmapDecoder> decoder;ComPtr<IWICBitmapFrameDecode> frame;ComPtr<IWICMetadataQueryReader> reader;
+    if(FAILED(CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&factory))))return 0;
+    if(FAILED(factory->CreateDecoderFromFilename(file.c_str(),nullptr,GENERIC_READ,WICDecodeMetadataCacheOnDemand,&decoder)) ||
+        FAILED(decoder->GetFrame(0,&frame)) || FAILED(frame->GetMetadataQueryReader(&reader)))return 0;
+    PROPVARIANT value;PropVariantInit(&value);
+    if(FAILED(reader->GetMetadataByName(L"/app1/ifd/{ushort=274}",&value)))return 0;
+    const USHORT orientation=value.vt==VT_UI2?value.uiVal:0;PropVariantClear(&value);return orientation;
+}
+// --mat-tilt-jpeg-smoke (#440, slow): the tilt against the mat from a saved original, through the reading of the file
+// (DecodeMatTiltOriginal) and MeasureMatTiltSources to the camera's record. Full-size pictures of a grid sheet drawn by the test
+// generator from known poses are written as JPEG files in a temporary folder. The value read from the file agrees with the truth of the
+// drawn pose and has the state of the picture measured before it was written; a file with an EXIF orientation is read in its stored order
+// and measured the same way; a picture that does not fit the profile, a missing file and a file that is not a JPEG give their reasons
+// and leave nothing measuring. No camera, no window, nothing of the machine is read or written.
+int RunMatTiltJpegSmoke(){
+    Log("mat_tilt_jpeg_synthetic=1 camera_operations=0");
+    namespace gs=grid_scene;
+    unsigned checks{},failures{};
+    const auto check=[&](bool ok,const std::string& what){++checks;if(!ok){++failures;Log("mat_tilt_jpeg_failed_check="+what);}};
+    const auto work=std::filesystem::temp_directory_path()/("a0-mat-tilt-jpeg-smoke-"+std::to_string(GetCurrentProcessId())+"-"+std::to_string(GetTickCount64()));
+    try{
+        ComScope com;
+        std::filesystem::create_directories(work);
+        const gs::Rig rig=gs::MakeRig(1.0);
+        const mgst::GridSheetProfile profile{gs::ProjectionOf(rig,gs::MakePose(0,0,1200,180,0.4,-0.3)),rig.width,rig.height};
+        const auto measured_from=[&](const std::filesystem::path& file){
+            {std::lock_guard lock(mat_tilt_mutex);mat_tilt_board.clear();}
+            QueueMatTilt({MatTiltSource{"CAM-T",file,profile,{9,41}}});
+            if(!mat_tilt_waiting)return mtd::MatTiltRecord{};
+            const auto job=std::move(*mat_tilt_waiting);mat_tilt_waiting.reset();
+            MeasureMatTiltSources(job);
+            return MatTiltSnapshot("CAM-T");};
+        struct Case {std::string name;double rx,ry;USHORT orientation;};
+        const std::vector<Case> cases{{"parallel",0.0,0.3,0},{"tilted_with_orientation",1.5,0.0,6},{"beyond_range",0.0,-4.0,0}};
+        for(const auto& c:cases){
+            gs::Scene scene;scene.rig=rig;scene.pose=gs::MakePose(0,0,1200,180,c.rx,c.ry);scene.mat_deg=20;
+            const auto image=gs::Renderer(scene).Render();
+            const auto file=work/(c.name+".jpg");
+            check(WriteMatTiltSmokeJpeg(image,file,c.orientation),c.name+": the JPEG is written");
+            check(MatTiltSmokeOrientationOf(file)==c.orientation,c.name+": the file carries the orientation of the case");
+            const auto decoded=DecodeMatTiltOriginal(file);
+            check(decoded.width==rig.width && decoded.height==rig.height && decoded.bgr.size()==static_cast<std::size_t>(rig.width)*rig.height*3,
+                c.name+": read at the stored size, not turned by the orientation");
+            const auto direct=mtd::MeasureMatTilt("CAM-T",mgst::ViewOf(image),profile);
+            const auto record=measured_from(file);
+            const auto truth=gs::TruthOf(scene.pose);
+            check(!record.measuring && !record.refused && record.last.has_value(),c.name+": a value, nothing left measuring");
+            if(!record.last)continue;
+            const auto& shown=record.last->result;
+            check(shown.state==direct.result.state && direct.result.state!=mtd::MatTiltState::not_measured,c.name+": the state of the picture before it was written");
+            check(std::abs(shown.tilt_deg-truth.tilt_deg)<0.15,c.name+": the tilt from the file is near the drawn tilt");
+            if(shown.state!=mtd::MatTiltState::parallel)check(shown.direction==mtd::MatTiltDirectionOf(truth.lean_screen_deg),c.name+": the word of the drawn lean");
+            check(record.last->at.hour==9 && record.last->at.minute==41,c.name+": the time of the pair is kept");
+            std::ostringstream line;line.imbue(std::locale::classic());
+            line<<"mat_tilt_jpeg_case="<<c.name<<" state="<<mtd::MatTiltStateCode(shown.state)<<" tilt_deg="<<shown.tilt_deg<<" truth_deg="<<truth.tilt_deg<<" direct_deg="<<direct.result.tilt_deg;
+            Log(line.str());
+        }
+        // A small picture (the profile is for the full size), a file that is not there, a file that is not a JPEG.
+        {
+            gs::Scene little;little.rig=gs::MakeRig(0.1);little.pose=gs::MakePose(0,0,1200,180,0,0);
+            const auto file=work/"small.jpg";
+            check(WriteMatTiltSmokeJpeg(gs::Renderer(little).Render(),file,0),"small: the JPEG is written");
+            {std::ofstream out(work/"not_a_jpeg.jpg",std::ios::binary);out<<"not a picture";}
+            const std::vector<std::pair<std::filesystem::path,mtd::MatTiltReason>> refused{{file,mtd::MatTiltReason::picture_settings_mismatch},
+                {work/"missing.jpg",mtd::MatTiltReason::picture_unreadable},{work/"not_a_jpeg.jpg",mtd::MatTiltReason::picture_unreadable}};
+            for(const auto& [path,reason]:refused){
+                const auto record=measured_from(path);
+                check(!record.measuring && !record.last && record.refused==reason,path.filename().string()+": the reason is given and nothing is left measuring");
+            }
+        }
+    }catch(const std::exception& error){++failures;Log(std::string("mat_tilt_jpeg_exception=")+error.what());}
+    {std::lock_guard lock(mat_tilt_mutex);mat_tilt_board.clear();}
+    std::error_code removed;std::filesystem::remove_all(work,removed);
+    Log("mat_tilt_jpeg_checks="+std::to_string(checks)+" failures="+std::to_string(failures));
+    return failures?1:0;
 }
 // --pair-v3-ui-smoke <rig profile v2 fixture folder> (#417 J8w): the pair capture's saving path with the conditions of a setup, through the
 // real SavePairReview and the status row, on a synthetic pair. No camera and no window; the settings folder and the review root are
@@ -1392,10 +2391,36 @@ int RunPairV3UiSmoke(const std::filesystem::path& fixtures){
 
         // 1. A condition v3: the registered composite and the report v8, the sentences on the status row, the lines in the log.
         const auto v3=ps::MakeSettings(work/"settings-v3",profile,m2e::MountOrientation::normal,raster);
+        // The local clock in minutes of the day, read here without MatTiltLocalTime, around the capture.
+        const auto minute_of_day=[]{const std::time_t now=std::time(nullptr);std::tm local{};return localtime_s(&local,&now)==0?local.tm_hour*60+local.tm_min:-1;};
+        const auto minute_before=minute_of_day();
         const auto first_started=Clock::now();
         const auto first=capture(v3.folder);
         const auto first_took=Clock::now()-first_started;
+        const auto minute_after=minute_of_day();
         check(first.capture.success && first.capture.closed && first.review && !first.composite_skip,"v3: a composite is made");
+        // The tilt against the mat is measured from A's original with A's camera and from B's original with B's camera (#440).
+        {
+            const auto selection=m2e::SelectFixedComposite(v3.folder/m2e::kFixedCompositeConditionName,[](const std::vector<unsigned char>& bytes){return a0::phase0::Sha256Hex(bytes);});
+            const auto* loaded=selection.loaded?std::get_if<m2e::LoadedFixedCompositeConditionV3>(&*selection.loaded):nullptr;
+            const auto& sources=first.mat_tilt_sources;
+            check(loaded!=nullptr && sources.size()==2,"v3: two sources to measure the tilt against the mat from");
+            if(loaded && sources.size()==2){
+                const auto& camera_a=loaded->profile.parameters.camera_a;const auto& camera_b=loaded->profile.parameters.camera_b;
+                check(sources[0].camera=="CAM-A" && sources[1].camera=="CAM-B" && sources[0].original==first.originals[0] && sources[1].original==first.originals[1] &&
+                    sources[0].original!=sources[1].original,"v3: the tilt sources are A then B, each with its own original");
+                check(sources[0].profile && sources[1].profile && camera_a.document_to_image!=camera_b.document_to_image &&
+                    sources[0].profile->projection.document_to_image==camera_a.document_to_image && sources[1].profile->projection.document_to_image==camera_b.document_to_image &&
+                    sources[0].profile->picture_width==7360 && sources[0].profile->picture_height==4912,"v3: each camera is measured with its own profile");
+            }
+            // The time shown under the tilt is the time the pair was taken: between the clock just before the capture and just after it
+            // (across midnight, on either side of it).
+            for(const auto& source:sources){
+                const int at=source.captured_at.hour*60+source.captured_at.minute;
+                check(minute_before>=0 && minute_after>=0 &&
+                    (minute_before<=minute_after?(at>=minute_before && at<=minute_after):(at>=minute_before || at<=minute_after)),"v3: the tilt sources carry the time of the capture");
+            }
+        }
         if(first.review){
             check(first.review->fixed_composite_registration && !first.review->fixed_composite_lens && !first.review->fixed_composite,"v3: the review is a registered one");
             check(ReviewIsCalibrated(*first.review) && std::wstring(PreviewReviewHeading(ReviewIsCalibrated(*first.review))).find(L"未校正")==std::wstring::npos &&
@@ -1465,31 +2490,55 @@ int RunPairV3UiSmoke(const std::filesystem::path& fixtures){
         }
 #endif
 
-        // 1b. The live C after a shot (#437 stage 1): a real review of the shot handed to the window's function, with the condition read as the window
-        //     reads it. The position that C is baked with is the JPEG's own, and B's table is the one that the JPEG's maker gives
-        //     (RegisteredDocumentOutputToCamera, the function that makes B's side of the JPEG, times the view's scale), at the samples of C's grid.
-        //     The flat frames give G4, whose mapping is the condition's own and is zero here; so the same review is also handed over with a mapping
-        //     that moves B (pose, paper plane and a layer 2 that C does not draw), which is the case that tells a table made from the nine numbers
-        //     from one made from the calibration.
+        // 1b. The live C after a shot (#437): a real review of the shot handed to the window's function, with the condition read as the window
+        //     reads it. The JPEG was made with the position that C is drawn with, and the shot does not move it: P, its source and its serial stay,
+        //     and B's table is the one that the JPEG's maker gives (RegisteredDocumentOutputToCamera, the function that makes B's side of the JPEG,
+        //     times the view's scale), at the samples of C's grid. The flat frames give G4, whose mapping is the condition's own and is zero here; so
+        //     the same review is also handed over at the level confirmed with a P that moves B (pose and paper plane, set by an estimate of the live
+        //     view), which is the case that tells a table made from the nine numbers from one made from the calibration. A review at a level whose
+        //     mapping the live C did not draw (G1) is refused and changes nothing.
         const auto live_after_shot=[&](const m2e::StillReviewResult& review,const std::string& what,bool moved_mapping){
             const auto say=[&](bool ok,const char* text){check(ok,(what+": "+text).c_str());};
             const auto& record=*review.fixed_composite_registration;
             fixed_source={};fixed_source.loaded_v3=v3.loaded;
             mount_orientation=m2e::MountOrientation::normal;
             live_placement_carry={};live_runtime.reset();
+            const auto& jpeg_mapping=record.registration.level.mapping;
+            if(moved_mapping){
+                // P was set by an estimate of the live view before the shot (the session is carried into the window's runtime).
+                LivePlacementMachine carried;
+                carried.BeginSession(v3.loaded.file_sha256,v3.loaded.condition.base_pose,true);
+                const auto job=carried.BeginJob();
+                LiveEstimateOutcome outcome;outcome.usable=true;outcome.pose=jpeg_mapping.pose;outcome.surface=jpeg_mapping.surface;outcome.estimated_surface=jpeg_mapping.surface;
+                say(job.has_value() && carried.Accept(*job,outcome)==LivePlacementMachine::AcceptKind::pending_draw,"the live view's estimate is taken");
+                carried.Committed();
+                live_placement_carry=carried;
+            }
             PrepareLiveRuntime();
             say(live_runtime!=nullptr && record.condition_sha256==v3.loaded.file_sha256,"a runtime for the condition of the shot");
             if(live_runtime){
                 const auto plan=PlanFixedPreviewV3(v3.loaded,mount_orientation,400,267);
                 say(!plan.skip && plan.live,"a registered plan for the real profile");
                 live_runtime->PublishBase(plan);
+                const auto before=live_runtime->Status().placement;
+                say(LivePlacementSameMapping(before.mapping,jpeg_mapping),"the JPEG's mapping is the position the live C draws");
+                // A result at a level whose mapping the live C did not draw is refused.
+                {
+                    auto other=review;
+                    auto& level=other.fixed_composite_registration->registration.level;
+                    level.level=m2e::GeometryLevel::g1;level.mapping.pose.tx_mm+=0.5;
+                    ApplyCaptureToLivePlacement(other);
+                    const auto refused=live_runtime->Status().placement;
+                    say(refused.serial==before.serial && refused.source==before.source && LivePlacementSameMapping(refused.mapping,before.mapping) && !refused.capture,
+                        "a result with a position the live C did not draw changes nothing");
+                }
                 ApplyCaptureToLivePlacement(review);
                 const auto status=live_runtime->Status();
-                const auto& jpeg_mapping=record.registration.level.mapping;
-                say(status.placement.source==LivePlacementSource::after_capture && LivePlacementSameMapping(status.placement.mapping,jpeg_mapping) &&
-                    !status.placement.mapping.parallax,"P is the nine numbers of the JPEG's mapping (the real condition sha matched)");
-                say(status.state_text.find("ライブのCもその位置へ移しました")!=std::string::npos || status.state_text.find("今のライブのCはJPEGと同じ位置です")!=std::string::npos,"the sentence says the live C is at the JPEG's position");
-                say((status.state_text.find("局所の補正")!=std::string::npos)==moved_mapping,"layer 2 is in the sentence exactly when the mapping has it");
+                say(status.placement.source==before.source && status.placement.serial==before.serial && LivePlacementSameMapping(status.placement.mapping,jpeg_mapping) &&
+                    !status.placement.mapping.parallax,"P stays the position the JPEG was made with (the real condition sha matched)");
+                say(status.placement.capture && status.placement.capture->made_with_placement && status.state_text.find("ライブの位置は変えていません")!=std::string::npos,
+                    "the sentence says the live C keeps its position");
+                say(status.state_text.find("局所の補正")==std::string::npos,"a JPEG made with P has no layer 2");
                 const LiveFrameSource no_frames{[]{return false;},nullptr};
                 const LiveEstimator never=[&](const LiveJob&,const a0::m2::render::BgrImage&,const a0::m2::render::BgrImage&){check(false,"no estimate is asked for after a shot");return LiveEstimateOutcome{};};
                 (void)live_runtime->RunPass(no_frames,never);
@@ -1501,7 +2550,6 @@ int RunPairV3UiSmoke(const std::filesystem::path& fixtures){
                     auto mapping=jpeg_mapping;mapping.parallax.reset();
                     const auto jpeg=m2e::RegisteredDocumentOutputToCamera(rig.raster,rig.camera_a,rig.camera_b,model,mapping,v3.loaded.condition.seam.column);
                     const double pitch=25.4/rig.raster.dpi,left=rig.raster.region_um.left/1000.0,top=rig.raster.region_um.top/1000.0;
-                    const double sx=400.0/ps::kWidth,sy=267.0/ps::kHeight;
                     double worst=0,from_calibration=0;size_t samples=0,disagree=0;
                     for(std::uint32_t y=0;y<drawn->grid.height;y+=2)for(std::uint32_t x=0;x<drawn->grid.width;x+=2){
                         a0::m2::render::Point in_c{};
@@ -1511,7 +2559,8 @@ int RunPairV3UiSmoke(const std::filesystem::path& fixtures){
                         try{j_has=jpeg({(dx-left)/pitch-0.5,(dy-top)/pitch-0.5},raw);}catch(const std::exception&){}
                         if(c_has!=j_has){++disagree;continue;}
                         if(!c_has)continue;
-                        ++samples;worst=std::max(worst,std::hypot(in_c.x-raw.x*sx,in_c.y-raw.y*sy));
+                        const auto want=LiveViewOfRaw(drawn->view_maps.camera_b,raw,0,0,false); // the normal mount: no turn
+                        ++samples;worst=std::max(worst,std::hypot(in_c.x-want.x,in_c.y-want.y));
                         a0::m2::render::Point base_b{};
                         if(plan.mapped && plan.mapped->camera_b({double(x),double(y)},base_b))from_calibration=std::max(from_calibration,std::hypot(in_c.x-base_b.x,in_c.y-base_b.y));
                     }
@@ -1525,12 +2574,9 @@ int RunPairV3UiSmoke(const std::filesystem::path& fixtures){
             live_after_shot(*first.review,"live after the real shot (G4)",false);
             auto moved=*first.review;
             auto& level=moved.fixed_composite_registration->registration.level;
-            level.level=m2e::GeometryLevel::g1;
+            level.level=m2e::GeometryLevel::confirmed;
             level.mapping=m2e::RegisteredMapping{m2e::content_registration::PoseParameters{0.2,0.05,0.4,3.0,0.5,0.0},m2e::SurfacePlane{2.0,0.001,-0.001},std::nullopt};
-            m2e::ParallaxProfile layer_two;layer_two.q_px={0.0,0.4,0.0};layer_two.row_spacing_px=100;layer_two.a_px=8;layer_two.l_px=16;layer_two.seam_column=1000;
-            level.mapping.parallax=layer_two;
-            moved.fixed_composite_registration->registration.parallax.summary.max_shift_px=0.4;
-            live_after_shot(moved,"live after the real review with a mapping that moves B (G1)",true);
+            live_after_shot(moved,"live after the real review with a P that moves B (confirmed)",true);
         }
         // 1c. A shot with a hand-set position (#437 stage 2): a hand step through the real runtime and the real check of this condition, a pair capture
         //     that is given the position, the report that the writer wrote (read back from the file), and the two log lines: the live line that was
@@ -1627,7 +2673,8 @@ int RunPairV3UiSmoke(const std::filesystem::path& fixtures){
                     const auto after=live_runtime->Status();
                     check(after.placement.source==LivePlacementSource::manual && after.placement.serial==given->serial && after.placement.hand_entered && *after.placement.hand_entered==counts &&
                         LivePlacementSameMapping(after.placement.mapping,given->mapping),"hand: after the shot P is still the hand-set position");
-                    check(after.state_text.find("手で直した位置で JPEG を作りました。ライブは手で直した位置のままです")!=std::string::npos && after.state_text.find("移しました")==std::string::npos,
+                    check(after.state_text.find("手で直した位置で JPEG を作りました（")!=std::string::npos && after.state_text.find("）。ライブは手で直した位置のままです")!=std::string::npos &&
+                        after.state_text.find("移しました")==std::string::npos,
                         "hand: the state row says the live C stays at the hand-set position");
                 }
                 // a shot that was not given a position (a calibration's sample, a caller without a window): the report has none
@@ -2111,7 +3158,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd,UINT message,WPARAM w,LPARAM l){
         if(Clock::now()>=next_report){
             for(const auto& camera:cameras){auto& c=*camera;std::lock_guard lock(c.mutex);
                 std::string state=c.alias+" live_frames="+std::to_string(c.frames)+" painted="+std::to_string(c.painted)+" level_frames="+std::to_string(c.level_frames)+" level_painted="+std::to_string(c.level_painted);
-                if(D810LevelVisible(c.level,!stopping && !c.done && !c.failed,c.last,Clock::now()))state+=" roll_degrees="+std::to_string(c.level->roll_degrees)+" pitch_degrees="+std::to_string(c.level->pitch_degrees)+" level_reference_only=1";
+                if(D810LevelVisible(c.level,!stopping && !c.done && !c.failed,c.last,Clock::now()))state+=D810LevelLogFields(*c.level)+D810LevelReadingLogFields(D810LevelReadingOf(c.level_history.Records(),Clock::now()))+" level_reference_only=1";
                 Log(state);}
             {std::lock_guard lock(merged.mutex);std::ostringstream line;line.imbue(std::locale::classic());
                 line<<"C merged_frames="<<merged.frames<<" painted="<<merged.painted;
@@ -2865,7 +3912,8 @@ int RunFixedCUiSmoke(){
 //     a worker's timing. In a section of its own so that other work on this file does not meet it.
 //     - A press that comes while the position that a check of the window was given is not on the screen yet waits, and the presses of a burst (in every
 //       phase: P drawn / a position waits to be drawn / P replaced and not drawn yet / a check runs) end at the position of their sum, to the bit.
-//     - A picture that is not drawn with P for another reason (a shot's result) is not waited for: the press is refused with its sentence and never applied later.
+//     - A picture that is not drawn with P for another reason (a session that carries a position not drawn yet) is not waited for: the press is refused with
+//       its sentence and never applied later. A shot's result keeps P, so a press after it is checked at once.
 //     - The button of the estimate is not accepted while a check runs, presses wait, or an accepted position is not on the screen yet (it waits to be drawn,
 //       or it is P and the picture was not drawn with it), also through the window's own button; nothing is dropped, and the sentence that says so stays
 //       until the hand has stopped moving.
@@ -3038,19 +4086,27 @@ void RunLiveCHandPressSmoke(const std::function<void(bool)>& check,
     check(hand_checks_total==1 && !hand_entered() && !LiveHandBusy());
     live_hand_check_override=nullptr;
 
-    // A pair's result is applied and a press comes before the picture is drawn with the JPEG's position: it is not waited for (nothing of a hand press is on its
-    // way to the screen), so it is refused with its sentence, does not wait, and is never applied on top of the JPEG's position later.
+    // A pair's result is applied (#437: the capture does not move P): the picture is still drawn with P, so a press right after it is checked at once from P and
+    // goes in; a result with a position that the live C did not draw is refused and changes nothing.
     begin();
     check(BeginLiveCapture(DrawnPlanSnapshot()));
-    ApplyCaptureToLivePlacement(shot(jpeg_mapping,m2::GeometryLevel::g2,sha,false));
-    check(!live_runtime->DrawnWithPlacement(DrawnPlanSnapshot()) && !hand_undrawn && !live_runtime->Status().placement.hand_wanted);
+    {
+        const auto before=live_runtime->Status().placement;
+        ApplyCaptureToLivePlacement(shot(jpeg_mapping,m2::GeometryLevel::g2,sha,false));
+        check(!live_runtime->Status().placement.capturing && live_runtime->Status().placement.serial==before.serial && !live_runtime->Status().placement.capture);
+        check(BeginLiveCapture(DrawnPlanSnapshot()));
+        ApplyCaptureToLivePlacement(shot(before.mapping,m2::GeometryLevel::g4,sha,false));
+        const auto after=live_runtime->Status().placement;
+        check(after.serial==before.serial && after.source==before.source && LivePlacementSameMapping(after.mapping,before.mapping) && after.capture && after.capture->level=="G4");
+    }
+    check(live_runtime->DrawnWithPlacement(DrawnPlanSnapshot()) && !hand_undrawn && !live_runtime->Status().placement.hand_wanted);
     PressLiveHand(LiveHandButton::right);
     check(in_flight());
-    check(hand_queued_presses==0 && !hand_run_waits && live_notice==not_drawn_text && logged("route=start") && !logged("route=queue") && !logged("ui_live_hand_overtaken"));
-    check(live_runtime->Status().placement.counters.hand_refused==1);
-    bake();draw();
-    quiet(30);
-    check(!hand_entered() && hand_checks_total==0 && hand_queued_presses==0 && live_notice.empty() && live_runtime->Status().placement.source==LivePlacementSource::after_capture);
+    check(hand_queued_presses==0 && !hand_run_waits && live_notice!=not_drawn_text && logged("route=start") && !logged("route=queue") && !logged("ui_live_hand_overtaken"));
+    check(live_runtime->Status().placement.counters.hand_refused==0);
+    check(settled());
+    check(hand_entered() && *hand_entered()==count_of(LiveHandButton::right,false) && hand_checks_total==1 && hand_queued_presses==0 && live_notice.empty() &&
+        live_runtime->Status().placement.source==LivePlacementSource::manual);
 
     // The button of the estimate while a check runs: it is not accepted and says why; the presses wait on and all of them go in; no estimate was asked for.
     hold_checks();
@@ -3223,20 +4279,23 @@ void RunLiveCHandPressSmoke(const std::function<void(bool)>& check,
         check(settled() && live_notice.empty() && hand_entered() && *hand_entered()==count_of(LiveHandButton::right,false));
     }
 
-    // A pair asked for while the position of an accepted press waits to be drawn: the mark comes down with it, so a press after the shot's result and before the
-    // picture is drawn is refused by the machine and not waited for (it would be added on top of the JPEG's position later).
+    // A pair asked for while the position of an accepted press waits to be drawn: the mark comes down with it and the position that waited is dropped (the
+    // capture is given P, which the picture is drawn with). The shot's result keeps P (#437), so a press after it is checked at once from P and goes in, and
+    // nothing of the dropped press is added later.
     begin();
     PressLiveHand(LiveHandButton::right);
     check(in_flight() && hand_undrawn && live_runtime->Status().placement.hand_wanted.has_value());
     check(BeginLiveCapture(DrawnPlanSnapshot()) && capture_unentered_presses==1 && !hand_undrawn);
-    ApplyCaptureToLivePlacement(shot(jpeg_mapping,m2::GeometryLevel::g2,sha,false));
-    check(!live_runtime->DrawnWithPlacement(DrawnPlanSnapshot()) && !live_runtime->Status().placement.hand_wanted);
+    const auto given=live_runtime->Status().placement;
+    ApplyCaptureToLivePlacement(shot(given.mapping,m2::GeometryLevel::g4,sha,false));
+    check(live_runtime->DrawnWithPlacement(DrawnPlanSnapshot()) && !live_runtime->Status().placement.hand_wanted && live_runtime->Status().placement.serial==given.serial);
     lines.clear();
     PressLiveHand(LiveHandButton::up);
     check(in_flight());
-    check(hand_queued_presses==0 && !hand_run_waits && live_notice==not_drawn_text && logged("route=start") && !logged("route=queue"));
-    bake();draw();quiet(30);
-    check(!hand_entered() && hand_checks_total==1 && live_notice.empty() && live_runtime->Status().placement.source==LivePlacementSource::after_capture);
+    check(hand_queued_presses==0 && !hand_run_waits && live_notice!=not_drawn_text && logged("route=start") && !logged("route=queue"));
+    check(settled());
+    check(hand_entered() && *hand_entered()==count_of(LiveHandButton::up,false) && hand_checks_total==2 && live_notice.empty() &&
+        live_runtime->Status().placement.source==LivePlacementSource::manual);
     capture_unentered_presses=0;
 
     // The result of a check that is taken after its position was already baked and drawn (the worker was quicker than the window's tick): the window's mark
@@ -3762,8 +4821,8 @@ int RunLiveCUiSmoke(){
     }
     check(capture_admitted_soon());
 
-    // A shot that ended with a JPEG (what AdvanceCapture does, without a camera): the loop is stopped, then the live C is set to the mapping
-    // that the JPEG was made with, with layer 2 left out.
+    // A shot that ended with a JPEG (what AdvanceCapture does, without a camera): the loop is stopped, and the JPEG was made with the position the live
+    // C drew, which the shot does not move (#437): P, its source and its serial stay. A result with a position the live C did not draw is refused.
     const m2::RegisteredMapping jpeg_mapping{cr::PoseParameters{0.2,0.05,0.4,3.0,0.5,0.0},m2::SurfacePlane{2.0,0.001,-0.001},std::nullopt};
     const auto shot=[&](m2::RegisteredMapping mapping,m2::GeometryLevel level,const std::string& sha,bool layer_two){
         if(layer_two){m2::ParallaxProfile profile;profile.q_px={0.0,0.4,0.0};profile.row_spacing_px=100;profile.a_px=8;profile.l_px=16;profile.seam_column=1000;mapping.parallax=profile;}
@@ -3775,47 +4834,78 @@ int RunLiveCUiSmoke(){
         return review;
     };
     finish();
+    m2::RegisteredMapping kept_mapping;
     {
         const auto status=live_runtime->Status();
         const auto serial=status.placement.serial;
+        kept_mapping=status.placement.mapping;
         // A shot of another condition's position is refused, and the live C is as it was.
         ApplyCaptureToLivePlacement(shot(jpeg_mapping,m2::GeometryLevel::g1,std::string(64,'9'),true));
         check(live_runtime->Status().placement.serial==serial && live_runtime->Status().placement.source==LivePlacementSource::auto_button);
-        // The shot of this condition. The two lines that it writes carry the nine numbers in the one form.
+        // A shot of this condition at a level whose mapping the live C did not draw (G1) is refused too.
+        ApplyCaptureToLivePlacement(shot(jpeg_mapping,m2::GeometryLevel::g1,std::string(64,'1'),true));
+        check(live_runtime->Status().placement.serial==serial && LivePlacementSameMapping(live_runtime->Status().placement.mapping,kept_mapping) &&
+            !live_runtime->Status().placement.capture);
+        // The shot whose estimate on the originals was measured but is beyond the condition's ranges, so that the record has no difference to give: the
+        // window hands the flag to the live view through the runtime, and the live row says the same as the record's own sentence (not "自動では測れませんでした").
+        {
+            auto beyond=shot(kept_mapping,m2::GeometryLevel::confirmed,std::string(64,'1'),false);
+            auto& record=*beyond.fixed_composite_registration;
+            m2::ConfirmedPosition given;given.mapping=kept_mapping;given.source=m2::ConfirmedPositionSource::auto_button;given.serial=serial;given.condition_sha256=std::string(64,'1');
+            record.registration.confirmed_position=given;
+            record.registration.confirmed_check=m2::ConfirmedPositionCheck{true,std::nullopt};
+            record.registration.registration.has_estimate=true;
+            record.registration.registration.state=cr::RegistrationState::out_of_envelope;
+            record.registration.registration.exceeded={cr::EnvelopeComponent::position};
+            record.raster=a0::m2::render::OutputRaster{a0::m2::render::DocumentRegionUm{0,0,0,0},127,0,0};
+            ApplyCaptureToLivePlacement(beyond);
+            const auto status_beyond=live_runtime->Status();
+            const std::string said_beyond="撮った写真から測った位置は条件の範囲の外で、継ぎ目の差は出していません";
+            check(status_beyond.placement.capture && status_beyond.placement.capture->difference_beyond_range && !status_beyond.placement.capture->difference_px &&
+                contains(status_beyond.state_text,"ライブで決めていた位置で JPEG を作りました（"+said_beyond+"）。ライブの位置は変えていません") &&
+                contains(ConfirmedPositionText(record),said_beyond) && !contains(status_beyond.state_text,"自動では測れませんでした"));
+        }
+        // The shot of this condition made with P (the level confirmed), with the record's difference at the seam to the estimate on the originals. The two
+        // lines that it writes carry the nine numbers in the one form, the source of the position it was given and the record's difference.
+        auto made=shot(kept_mapping,m2::GeometryLevel::confirmed,std::string(64,'1'),false);
+        {
+            auto& record=*made.fixed_composite_registration;
+            m2::ConfirmedPosition given;given.mapping=kept_mapping;given.source=m2::ConfirmedPositionSource::auto_button;given.serial=serial;given.condition_sha256=std::string(64,'1');
+            record.registration.confirmed_position=given;
+            record.registration.confirmed_check=m2::ConfirmedPositionCheck{true,2.75};
+            record.raster=a0::m2::render::OutputRaster{a0::m2::render::DocumentRegionUm{0,0,0,0},127,0,0};   // 0.2 mm for a pixel
+        }
         std::ostringstream captured;
         auto* const original_buffer=std::cout.rdbuf(captured.rdbuf());
-        ApplyCaptureToLivePlacement(shot(jpeg_mapping,m2::GeometryLevel::g1,std::string(64,'1'),true));
+        ApplyCaptureToLivePlacement(made);
         std::cout.rdbuf(original_buffer);
         const auto text=captured.str();
-        const std::string layer_two_fields=LivePlacementLayerTwoFields(true,0.4);   // "layer_two_dropped=1 layer_two_max_px=0.40000000000000002"
-        check(contains(text,"C ui_apply_capture source=after-capture level=G1 "+LivePlacementFields(jpeg_mapping)+" condition_sha256="+std::string(64,'1')+" "+layer_two_fields+" applied_to_live=1"));
-        check(contains(text,"C live_placement_after_capture serial="+std::to_string(serial+1)+" level=G1 before_source=auto-button ") && contains(text,layer_two_fields+" seam_difference_px="));
+        const std::string layer_two_fields=LivePlacementLayerTwoFields(false,std::nullopt);
+        check(contains(text,"C ui_apply_capture source=auto-button level=confirmed "+LivePlacementFields(kept_mapping)+" condition_sha256="+std::string(64,'1')+" "+layer_two_fields+" applied_to_live=1"));
+        check(contains(text,"C live_placement_after_capture serial="+std::to_string(serial)+" level=confirmed before_source=auto-button ") &&
+            contains(text,layer_two_fields+" seam_difference_px="+LivePlacementNumber(2.75)+" "));
         const auto after=live_runtime->Status();
-        check(after.placement.source==LivePlacementSource::after_capture && after.placement.serial==serial+1 && LivePlacementSameMapping(after.placement.mapping,jpeg_mapping) &&
-            !after.placement.mapping.parallax);
-        check(after.placement.capture && after.placement.capture->difference_px && contains(after.state_text,"撮影の後の自動調整で位置を確定しました（G1）") &&
-            contains(after.state_text,"JPEGの局所の補正（最大 0.4 px）はライブのCには出ません") && contains(after.state_text,"JPEGの画素）動かしました。今のライブのCはJPEGと同じ位置です"));
-        // The number on the screen is the one measure that the log and the report use (SeamDifferencePx), here from the position before the shot to the
-        // JPEG's, computed apart from the runtime with the plan's own model, centre and frame.
-        if(const auto plan=live_runtime->BasePlan();plan && plan->live && after.placement.capture && after.placement.capture->difference_px){
-            const auto& context=*plan->live;
-            const double expected=m2::SeamDifferencePx(context.model_b,context.centre_a,context.origin_mm,cr::FrameOfRaster(context.raster),status.placement.mapping,jpeg_mapping,
-                context.seam_column,context.raster.height_pixels);
-            check(*after.placement.capture->difference_px==expected && expected>0);
-        }else check(false);
+        check(after.placement.source==LivePlacementSource::auto_button && after.placement.serial==serial && LivePlacementSameMapping(after.placement.mapping,kept_mapping));
+        // The number on the screen is the record's, written as the record's own sentence writes it.
+        const auto& made_record=*made.fixed_composite_registration;
+        const auto seam=ConfirmedSeamDifferenceOf(made_record);
+        const auto said=SeamDifferencePhrase(seam.px,seam.pitch_mm,seam.beyond_range,SeamDifferenceSubject::used);
+        check(after.placement.capture && after.placement.capture->difference_px==2.75 && contains(said,"最大 2.75 px、約 0.55 mm 違います") &&
+            contains(after.state_text,"ライブで決めていた位置で JPEG を作りました（"+said+"）。ライブの位置は変えていません") &&
+            contains(ConfirmedPositionText(made_record),said) && !contains(after.state_text,"局所の補正"));
     }
     // The session that follows the shot (what StartPreview does): the position is carried, drawn into the new plan, and no estimate is asked
     // for; the pair stays admitted and the picture goes on.
     start(true,true,false);
-    check(live_runtime->Status().placement.source==LivePlacementSource::after_capture && live_runtime->Status().placement.activity==LivePlacementActivity::idle);
+    check(live_runtime->Status().placement.source==LivePlacementSource::auto_button && live_runtime->Status().placement.activity==LivePlacementActivity::idle);
     check(wait_for(picture_ready));
-    check(wait_for([&]{const auto plan=drawn_plan();return plan.live && LivePlacementSameMapping(plan.live->baked,jpeg_mapping);}));
+    check(wait_for([&]{const auto plan=drawn_plan();return plan.live && LivePlacementSameMapping(plan.live->baked,kept_mapping);}));
     wait_for([&]{return false;},800);
     const auto jobs_after_shot=live_runtime->Status().placement.counters.jobs;   // the counters are carried with the machine: they only grow when a job begins
-    check(script->calls==0 && contains(state_text(),"撮影の後の自動調整で位置を確定しました（G1）"));
+    check(script->calls==0 && contains(state_text(),"ライブで決めていた位置で JPEG を作りました"));
     paint();
     check(pink(picture_rect())>0);
-    // The button after a shot is one estimate, and it replaces the position of the shot.
+    // The button after a shot is one estimate, and it replaces the position that the shot kept.
     script->mode=3;
     press(304);
     check(wait_for([&]{const auto plan=drawn_plan();return plan.live && plan.live->baked.pose.tx_mm==pose_b.tx_mm;}));
@@ -3869,7 +4959,7 @@ int RunLiveCUiSmoke(){
     live_placement_carry={};live_runtime.reset();
 
     // 4. A condition without registration.live: nothing is estimated, the rows say so, the button is refused like every position request, the
-    //    pair capture stays admitted; a shot still sets the position that C is drawn with.
+    //    pair capture stays admitted; a shot keeps the position that C is drawn with.
     start(false,true);
     check(live_runtime!=nullptr && !live_runtime->Enabled());
     check(wait_for(picture_ready));
@@ -3888,9 +4978,17 @@ int RunLiveCUiSmoke(){
         {std::lock_guard lock(merged.mutex);check(merged.revision==revision && !merged.auto_requested && !merged.position_refusal.empty());}
         check(live_runtime->Status().placement.counters.jobs==0 && script->calls==0);
     }
-    ApplyCaptureToLivePlacement(shot(jpeg_mapping,m2::GeometryLevel::g2,std::string(64,'1'),false));
-    check(wait_for([&]{const auto plan=drawn_plan();return plan.live && LivePlacementSameMapping(plan.live->baked,jpeg_mapping);}));
-    check(script->calls==0 && contains(state_text(),"撮影の後の自動調整で位置を確定しました（G2）") && !contains(state_text(),"局所の補正"));
+    {
+        // A shot keeps the condition's position that C is drawn with (#437): a result at another level is refused, the one made with it is said.
+        const auto before=live_runtime->Status().placement;
+        ApplyCaptureToLivePlacement(shot(jpeg_mapping,m2::GeometryLevel::g2,std::string(64,'1'),false));
+        check(live_runtime->Status().placement.serial==before.serial && !live_runtime->Status().placement.capture);
+        ApplyCaptureToLivePlacement(shot(before.mapping,m2::GeometryLevel::g4,std::string(64,'1'),false));
+        const auto after=live_runtime->Status();
+        check(after.placement.serial==before.serial && after.placement.source==LivePlacementSource::fixed_condition && LivePlacementSameMapping(after.placement.mapping,before.mapping));
+        check(script->calls==0 && contains(after.state_text,"ライブで見ていた条件の位置で JPEG を作りました（自動では測れませんでした）。ライブの位置は変えていません") &&
+            !contains(after.state_text,"局所の補正"));
+    }
     check(capture_admitted_soon());
     finish();
     live_runtime.reset();
@@ -4012,7 +5110,7 @@ int RunLiveCUiSmoke(){
         check(wait_for(hand_settled));
         status=live_runtime->Status();
         check(status.placement.source==LivePlacementSource::fixed_condition && !status.placement.hand_entered && !status.placement.base_source && status.placement.hand_returned &&
-            contains(status.state_text,"手で動かした量が 0 に戻ったので、手で直す前の位置に戻しました。撮影の後の自動調整で位置が変わることがあります"));
+            contains(status.state_text,"手で動かした量が 0 に戻ったので、手で直す前の位置に戻しました") && !contains(status.state_text,"撮影の後の自動調整"));
         // a step that the cover check refuses (a very long way) is refused with its sentence and the position stays: the amount is added until the real check says no
         click_hand(kPreviewHandStep);
         check(!hand_fine);
@@ -4161,19 +5259,30 @@ int RunLiveCUiSmoke(){
     }
 
     // 6d. A pair capture while the screen is not drawn with P. Nothing is run: the plans are set by hand, so that the answer does not depend on a
-    //     worker's timing. P is a position that no table was baked for yet (what a session begins with after a shot).
+    //     worker's timing. P is a position that no table was baked for yet (what a session begins with when it carries an estimate's position).
     {
         live_hand_check_override=nullptr;
+        // The machine of an earlier session of the same condition, whose estimate placed P at `mapping` (the session that follows keeps it).
+        const auto carry_estimate=[&](const m2::RegisteredMapping& mapping){
+            LivePlacementMachine carried;
+            carried.BeginSession(fixed_source.loaded_v3->file_sha256,fixed_source.loaded_v3->condition.base_pose,true);
+            const auto job=carried.BeginJob();
+            LiveEstimateOutcome outcome;outcome.usable=true;outcome.pose=mapping.pose;outcome.surface=mapping.surface;outcome.estimated_surface=mapping.surface;
+            check(job.has_value() && carried.Accept(*job,outcome)==LivePlacementMachine::AcceptKind::pending_draw);
+            carried.Committed();
+            live_placement_carry=carried;
+        };
         live_placement_carry={};live_runtime.reset();
         fixed_source={};fixed_source.loaded_v3=condition(false,std::string(64,'1'));
+        carry_estimate(jpeg_mapping);
         PrepareLiveRuntime();
         const auto plan0=PlanFixedPreviewV3(*fixed_source.loaded_v3,mount_orientation,400,267);
         check(live_runtime && !plan0.skip && plan0.live);
         live_runtime->PublishBase(plan0);
-        ApplyCaptureToLivePlacement(shot(jpeg_mapping,m2::GeometryLevel::g2,std::string(64,'1'),false));
         {
             const auto status=live_runtime->Status();
-            check(status.placement.source==LivePlacementSource::after_capture && !LivePlacementSameMapping(plan0.live->baked,status.placement.mapping));
+            check(status.placement.source==LivePlacementSource::auto_start && LivePlacementSameMapping(status.placement.mapping,jpeg_mapping) &&
+                !LivePlacementSameMapping(plan0.live->baked,status.placement.mapping));
         }
         {std::lock_guard lock(merged.mutex);
             merged.decided=true;merged.mode=PreviewCMode::fixed_composite;merged.fixed_plan=plan0;merged.drawn_plan=std::make_shared<const FixedPreviewPlan>(plan0);
@@ -4203,7 +5312,7 @@ int RunLiveCUiSmoke(){
         check(capture_pending && *capture_pending==2 && stopping && live_capture_held && pending_confirmed);
         if(pending_confirmed){
             const auto status=live_runtime->Status();
-            check(pending_confirmed->serial==status.placement.serial && pending_confirmed->source==m2::ConfirmedPositionSource::after_capture &&
+            check(pending_confirmed->serial==status.placement.serial && pending_confirmed->source==m2::ConfirmedPositionSource::auto_start &&
                 LivePlacementSameMapping(pending_confirmed->mapping,status.placement.mapping) && pending_confirmed->condition_sha256==std::string(64,'1'));
             check(status.placement.capturing && live_notice.empty());
         }
@@ -4216,9 +5325,9 @@ int RunLiveCUiSmoke(){
         {std::lock_guard lock(merged.mutex);
             merged.decided=true;merged.mode=PreviewCMode::fixed_composite;
             merged.pixels=Pixels{4,4,std::vector<unsigned char>(64,90)};merged.source_a=merged.source_b=Clock::now();merged.rendered_revision=merged.revision;}
+        carry_estimate(m2::RegisteredMapping{cr::PoseParameters{0,0,0.4,3000.0,0,0},m2::SurfacePlane{},std::nullopt});
         PrepareLiveRuntime();
         live_runtime->PublishBase(plan0);
-        ApplyCaptureToLivePlacement(shot(m2::RegisteredMapping{cr::PoseParameters{0,0,0.4,3000.0,0,0},m2::SurfacePlane{},std::nullopt},m2::GeometryLevel::g2,std::string(64,'1'),false));
         (void)live_runtime->RunPass(no_frames,never);
         {std::lock_guard lock(merged.mutex);merged.fixed_plan=plan0;merged.drawn_plan=std::make_shared<const FixedPreviewPlan>(plan0);}
         check(live_runtime->Status().bake_failed);
@@ -4277,8 +5386,21 @@ int RunLiveCUiSmoke(){
         PressLiveHand(LiveHandButton::right);
         for(int i=0;i<1000 && LiveHandBusy();++i){std::this_thread::sleep_for(2ms);AdvanceLiveHand();}
         check(!LiveHandBusy() && live_notice.find("この位置では継ぎ目が重なりの外に出るため、動かせません")!=std::string::npos);
-        // a pair asked for while the screen is not drawn with P: the notice stays until P is drawn, then it goes
-        ApplyCaptureToLivePlacement(shot(jpeg_mapping,m2::GeometryLevel::g2,std::string(64,'1'),false));
+        // a pair asked for while the screen is not drawn with P (a session that carries an estimate's position that no table was baked for yet): the notice
+        // stays until P is drawn, then it goes
+        {
+            LivePlacementMachine carried;
+            carried.BeginSession(fixed_source.loaded_v3->file_sha256,fixed_source.loaded_v3->condition.base_pose,true);
+            const auto job=carried.BeginJob();
+            LiveEstimateOutcome outcome;outcome.usable=true;outcome.pose=jpeg_mapping.pose;outcome.surface=jpeg_mapping.surface;outcome.estimated_surface=jpeg_mapping.surface;
+            check(job.has_value() && carried.Accept(*job,outcome)==LivePlacementMachine::AcceptKind::pending_draw);
+            carried.Committed();
+            live_runtime.reset();live_placement_carry=carried;
+            PrepareLiveRuntime();
+            check(live_runtime!=nullptr);
+            if(live_runtime)live_runtime->PublishBase(plan0);
+            {std::lock_guard lock(merged.mutex);merged.fixed_plan=plan0;merged.drawn_plan=std::make_shared<const FixedPreviewPlan>(plan0);}
+        }
         check(!BeginLiveCapture(DrawnPlanSnapshot()) && live_notice==LiveCaptureRefusalText(LiveCaptureAdmission::not_drawn,false));
         AdvanceLiveHand();
         check(live_notice==LiveCaptureRefusalText(LiveCaptureAdmission::not_drawn,false));

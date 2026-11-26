@@ -129,8 +129,9 @@ inline constexpr std::chrono::seconds kRecalibrationSampleWindow{900};
         case rc::Refusal::estimate_failed: case rc::Refusal::stopped:
             finding.klass=FindingClass::no_candidate;break;
         case rc::Refusal::mat_refused:
-            // Every code of the mat stage (the thirteen of recalibration_mat.hpp) is a measured refusal, never a shortage of marks: it is
-            // rejected, and its own code is the reason. None of them can be confirmed, with a warning or without.
+            // Every code of the mat stage (the eighteen of recalibration_mat.hpp) is rejected, and its own code is the reason. Most are measured
+            // refusals; mat-paper-shift-not-measured comes from a shortage of marks (neither the paper's shift nor the check of the new profile
+            // could be made, so nothing confirms the numbering) and is refused the same way. None of them can be confirmed, with a warning or without.
             finding.klass=FindingClass::rejected;
             finding.reason=rc::RefusalReasonOf(proposal,refusal);
             break;
@@ -922,14 +923,22 @@ inline bool IsCanonicalOriginal(const fs::path& file,const wchar_t* alias){
         bool only_unverified=false;
         if(mat_readings){
             // The mat path made its own check of the candidate (the estimator on the new profile, on the pair with the drawing). A check that could not be made for want of
-            // marks alone leaves the candidate in the proposal with that one refusal: it is offered as unchecked, as it stands (it is not rebuilt from a pose, the mat path
-            // has none). Everything else that is not `ready` has no candidate.
+            // marks alone leaves the candidate in the proposal with that one refusal, when the paper's shift was measured: it is offered as unchecked, as it stands (it is not
+            // rebuilt from a pose, the mat path has none). Everything else that is not `ready` has no candidate.
             record_mat_report=proposal.mat;
-            const bool kept_unverified=!proposal.ready && proposal.candidate && proposal.refusals.size()==1 && proposal.refusals.front()==rc::Refusal::reestimate_not_verified &&
+            // The paper's shift not measured and the check not made: nothing confirms the numbering, so the candidate is not offered (the computation does not give one; a
+            // proposal that still carries one is refused here with the same code).
+            const bool shift_not_measured=proposal.mat && proposal.mat->paper_shift && proposal.mat->paper_shift->state==rc::PaperShiftState::not_measured;
+            const bool check_only_unmade=!proposal.ready && proposal.candidate && proposal.refusals.size()==1 && proposal.refusals.front()==rc::Refusal::reestimate_not_verified &&
                 out.findings.size()==1 && out.findings.front().klass==FindingClass::unverified;
+            if(check_only_unmade && shift_not_measured){
+                out.findings.clear();
+                find(FindingClass::rejected,"mat-refused",std::string(rc::mat::RefusalCode(rc::mat::Refusal::paper_shift_not_measured)));
+            }
+            const bool kept_unverified=check_only_unmade && !shift_not_measured;
             if(proposal.ready && !candidate)find(FindingClass::rejected,"profile-invalid");
             if(!proposal.ready && !kept_unverified)candidate.reset();
-            // A shift of the paper that could not be measured leaves the matrices as the stage made them: the candidate may be used, and says that it was not checked there.
+            // A shift of the paper that could not be measured leaves the matrices as the stage made them: a candidate whose check of the new profile came out verified may be used, and says that it was not checked there.
             if(candidate && proposal.mat && proposal.mat->paper_shift && proposal.mat->paper_shift->state==rc::PaperShiftState::not_measured)
                 find(FindingClass::unverified,"paper-shift-not-measured",proposal.mat->paper_shift->reason);
         }else{

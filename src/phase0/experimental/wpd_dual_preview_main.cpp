@@ -1,5 +1,6 @@
 // Development-only WPD A/B preview, private still capture and uncalibrated C.
 #include "a0/phase0/experimental/d810_preview.hpp"
+#include "a0/phase0/experimental/d810_level_average.hpp"
 #include "a0/phase0/experimental/wpd_live_view_transfer.hpp"
 #include "a0/phase0/experimental/preview_back_buffer.hpp"
 #include "a0/phase0/experimental/preview_focus.hpp"
@@ -52,9 +53,12 @@
 #include "a0/phase0/experimental/preview_end_restart_probe.hpp"
 #include "a0/m2/experimental/still_review.hpp"
 #include "a0/m2/experimental/fixed_composite_selection.hpp"
+#include "a0/m2/experimental/grid_sheet_tilt_display.hpp" // #440: the tilt against the mat in the lens-down level area
+#include "a0/m2/optical_planner.hpp"
 #include "a0/phase0/experimental/fixed_composite_lens_text.hpp"
 #include "a0/phase0/experimental/pair_review_registration.hpp"
 #include "a0/phase0/experimental/pair_review_synthetic.hpp"
+#include "../../../tests/grid_sheet_scene.hpp" // #440: the test generator's grid sheet pictures, for --mat-tilt-jpeg-smoke only
 #include "a0/phase0/experimental/preview_button_layout.hpp" // #437: where the buttons stand
 #if defined(A0_ENABLE_WPD_SETTINGS_WRITE)
 #include "a0/phase0/experimental/d810_settings_write_screen.hpp" // #416 stage B, only with A0_BUILD_WPD_SETTINGS_WRITE
@@ -479,6 +483,9 @@ int RunSettingsReadDiagnostics(const std::array<std::wstring,2>& ids){
     Log(std::string("settings_read_diagnostics_result=")+(passed?"PASS":"FAIL")+" setting_writes=0");
     return passed?0:1;
 }
+// The level header of a frame of camera `alias`: when the body says near horizontal, a tilt against the mat measured before that is
+// marked old (#440, wpd_dual_preview_ui.hpp). Makes no number.
+void MatTiltNoteBodyLevel(const std::string& alias,const std::optional<D810LevelSample>& level);
 struct Pixels {UINT width{},height{};std::vector<BYTE> bytes;};
 Pixels Decode(IWICImagingFactory* factory,std::span<const unsigned char> jpeg){
     ComPtr<IWICStream> stream;ComPtr<IWICBitmapDecoder> decoder;ComPtr<IWICBitmapFrameDecode> frame;ComPtr<IWICFormatConverter> converter;
@@ -496,6 +503,8 @@ struct Camera final:WpdLiveViewCommandChannel {
     std::string alias;std::wstring id;std::mutex mutex;ComPtr<IPortableDevice> device;
     Pixels pixels;std::uint64_t frames{},painted{},changed{},last_hash{},paint_sequence{};
     std::optional<D810LevelSample> level;
+    D810LevelHistory level_history; // about the last two seconds of `level`, for the one-second mean (#440)
+    LevelHeld<D810LevelPresentation> level_held; // the level text as shown, renewed once per second; guarded by `mutex` (#440)
     std::uint64_t level_frames{},level_missing{},level_painted{},level_paint_sequence{};
     PreviewFocusMailbox focus_mailbox;
     std::wstring focus_status{L"AF / 微調整: 準備中"};
@@ -779,7 +788,9 @@ struct Camera final:WpdLiveViewCommandChannel {
                         focus_status=(focus_mode==3 || focus_mode==4)?L"本体・レンズのAF/MスイッチをAF側にしてください":
                             focus_mode==2?L"AF可 / 微調整にはAF-S設定が必要です":L"AF / 微調整: 操作できます";
                     }last=now;++frames;if(frames>1 && hash!=last_hash)++changed;last_hash=hash;pixels=std::move(next);
-                        level=next_level;if(level)++level_frames;else ++level_missing;}
+                        level=next_level;if(level)level_history.Add(now,*level);else level_history.Clear();
+                        if(level && D810LevelPoseOf(*level)!=D810LevelPose::none)++level_frames;else ++level_missing;}
+                    MatTiltNoteBodyLevel(alias,next_level);
                     std::this_thread::sleep_for(std::chrono::milliseconds(20));
                 }
                 }
@@ -1020,6 +1031,7 @@ int main(int argc,char** argv){
 #endif
 #endif
         if(argc==2 && std::string(argv[1])=="--level-ui-smoke")return RunLevelUiSmoke();
+        if(argc==2 && std::string(argv[1])=="--mat-tilt-jpeg-smoke")return RunMatTiltJpegSmoke();
         if(argc==2 && std::string(argv[1])=="--af-point-ui-smoke")return RunAfPointUiSmoke();
         if(argc==2 && std::string(argv[1])=="--lifecycle-ui-smoke")return RunLifecycleUiSmoke();
         if(argc==2 && std::string(argv[1])=="--fixed-c-ui-smoke")return RunFixedCUiSmoke();

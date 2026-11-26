@@ -120,7 +120,7 @@ void Sentences() {
     const auto reason = [](const char* r) { return RecalibrationFindingSentence({FindingClass::no_candidate, "estimate-not-verified", r}); };
     CHECK(Has(reason("unique-blocks").reason, "模様が足りません"));
     CHECK(Has(reason("prediction-uncertain").reason, "精度が出ません"));
-    CHECK(Has(reason("residual-shape").reason, "浮いている") && Has(reason("residual-shape").remedy, "平らに"));
+    CHECK(Has(reason("residual-shape").reason, "一つの平面として合いませんでした") && Has(reason("residual-shape").remedy, "撮り直してください") && !Has(reason("residual-shape").reason, "浮いて") && !Has(reason("residual-shape").remedy, "平らに"));
     CHECK(Has(reason("not-converged").reason, "一つに決まりません") && Has(reason("starts-disagree").reason, "一つに決まりません"));
     CHECK(Has(reason("repeating-only").reason, "繰り返す模様"));
     CHECK(Has(reason("coarse-no-unique-blocks").reason, "同じ模様の繰り返し") && Has(reason("coarse-no-unique-blocks").remedy, "格子"));
@@ -207,7 +207,8 @@ void Sentences() {
         // It does not say that the line was passed (a second measurement is asked for from a fraction of a pixel), and it does not send the person to the paper.
         for (const char* bad : {"基準を超え", "平らに", "置き直", "押さえ", "合格", "保証"}) CHECK(!Has(unconfirmed.reason, bad) && !Has(unconfirmed.remedy, bad));
         const auto one_sided = RecalibrationFindingSentence({FindingClass::rejected, "gate-one-sided-content", {}});
-        CHECK(Has(one_sided.reason, "片方のカメラにだけ写っている所があります") && Has(one_sided.reason, "紙が浮いているか"));
+        CHECK(Has(one_sided.reason, "片方のカメラにだけ写っている所があります") && Has(one_sided.reason, "位置が合っていない疑いがあります") && one_sided.remedy == "撮り直してください");
+        for (const char* bad : {"紙が浮", "平らに", "置き直", "押さえ"}) CHECK(!Has(one_sided.reason, bad) && !Has(one_sided.remedy, bad));
         // The sentence of a code does not change with the answer to Q1 (the class says whether it can be confirmed; the words say what was found).
         for (const char* code : {"gate-unconfirmed-content", "gate-one-sided-content"})
             CHECK(RecalibrationFindingSentence({FindingClass::rejected, code, {}}).reason == RecalibrationFindingSentence({FindingClass::unverified, code, {}}).reason);
@@ -221,7 +222,7 @@ void Sentences() {
     for (const char* code : {"reestimate-doubtful", "sample-estimate-doubtful"}) {
         const std::string head = std::string(code) == "reestimate-doubtful" ? "合っていない疑い" : "食い違いの印";
         const auto sentence = [&](const char* r) { return RecalibrationFindingSentence({FindingClass::rejected, code, r}); };
-        CHECK(Has(sentence("residual-shape").reason, head) && Has(sentence("residual-shape").reason, "浮いているか") && Has(sentence("residual-shape").remedy, "平らに"));
+        CHECK(Has(sentence("residual-shape").reason, head) && Has(sentence("residual-shape").reason, "一つの平面として合いませんでした") && Has(sentence("residual-shape").remedy, "撮り直してください") && !Has(sentence("residual-shape").reason, "浮いて") && !Has(sentence("residual-shape").remedy, "平らに"));
         CHECK(Has(sentence("starts-disagree").reason, "一つに決まりません") && Has(sentence("coarse-ambiguous").reason, "大まかな位置"));
         CHECK(Has(sentence("brown-lowe").reason, "外れていて") && Has(sentence("fit-failed").reason, "当てはめ"));
         CHECK(Has(sentence("").reason, head) && Has(sentence("a-code-nobody-knows").reason, head) && !Has(sentence("a-code-nobody-knows").reason, "nobody"));
@@ -230,12 +231,12 @@ void Sentences() {
         // that the marks are too few, and says that the patterns that fix the place did not agree with each other.
         const auto blocks = sentence("unique-blocks");
         CHECK(Has(blocks.reason, head) && Has(blocks.reason, "互いに合いませんでした") && !Has(blocks.reason, "模様が足りません"));
-        CHECK(Has(blocks.remedy, "置き直す") && !Has(blocks.remedy, "文字や図形が上から下まである紙"));
+        CHECK(blocks.remedy == "撮り直してください。続く時は技術担当へ知らせてください" && !Has(blocks.remedy, "置き直") && !Has(blocks.remedy, "紙を") && !Has(blocks.remedy, "文字や図形が上から下まである紙"));
         // too-few-points reaches a doubtful finding the same way (the fine stage stopped for want of points, and the coarse stage's blocks
         // disagreed): the sentence is the one of unique-blocks, not "too few points".
         const auto points = sentence("too-few-points");
         CHECK(Has(points.reason, head) && Has(points.reason, "互いに合いませんでした") && !Has(points.reason, "点が足りません") && !Has(points.reason, "模様が足りません"));
-        CHECK(Has(points.remedy, "置き直す") && !Has(points.remedy, "文字や図形が多い紙") && points.reason == blocks.reason && points.remedy == blocks.remedy);
+        CHECK(!Has(points.remedy, "置き直") && !Has(points.remedy, "紙を") && !Has(points.remedy, "文字や図形が多い紙") && points.reason == blocks.reason && points.remedy == blocks.remedy);
         CHECK(Plain(points.reason) && Plain(points.remedy));
         // The sentence of a lack of marks (estimate-not-verified) is the one that stays.
         CHECK(Has(RecalibrationFindingSentence({FindingClass::no_candidate, "estimate-not-verified", "unique-blocks"}).reason, "模様が足りません"));
@@ -415,11 +416,12 @@ void ResultLines() {
             }
         }
         const auto alone = RecalibrationFindingLines({estimate});
-        CHECK(alone.size() == 1 && Has(alone.front(), "紙が浮いているか") && Has(alone.front(), "机に直に平らに置いて撮り直してください"));
+        CHECK(alone.size() == 1 && Has(alone.front(), "一つの平面として合いませんでした") && Has(alone.front(), "撮り直してください。続く時は技術担当へ知らせてください"));
+        for (const char* bad : {"紙が浮", "平らでない", "平らに", "置き直"}) CHECK(!Has(alone.front(), bad));
         // The estimate of another kind of refusal is not changed either.
         CHECK(RecalibrationFindingLines({{FindingClass::rejected, "tilt-exceeded", {}}, {FindingClass::rejected, "creation-check-failed", {}}}).size() == 2);
         // The sentence of the finding itself does not depend on its neighbours (the screen's lines do).
-        CHECK(Has(RecalibrationFindingSentence(estimate).reason, "浮いている"));
+        CHECK(Has(RecalibrationFindingSentence(estimate).reason, "一つの平面として合いませんでした"));
     }
     // The gate in each of its states: what it measured is always beside the verdict.
     {
@@ -704,7 +706,7 @@ void MatPath() {
     // The codes of the stage of the mat, as the reason of `mat-refused` and as a code of their own: each has a sentence of its own and a next step.
     const char* stage_codes[] = {"mat-invalid-input", "mat-not-positively-oriented", "mat-alignment-spread-over-line", "mat-alignment-fraction-over-line", "mat-alignment-second-close",
         "mat-shape-degenerate", "mat-frame-degenerate", "mat-tilt-exceeded", "mat-tilt-boundary", "mat-bottom-cut-exceeded", "mat-right-edge-unmeasurable", "mat-right-edge-exceeded",
-        "mat-right-edge-too-few-nodes", "mat-turn-undecided", "mat-turn-differs", "mat-paper-shift-over-line", "mat-paper-shift-doubtful"};
+        "mat-right-edge-too-few-nodes", "mat-turn-undecided", "mat-turn-differs", "mat-paper-shift-over-line", "mat-paper-shift-doubtful", "mat-paper-shift-not-measured"};
     std::set<std::string> distinct;
     for (const auto* code : stage_codes) {
         const auto as_reason = RecalibrationFindingSentence({FindingClass::rejected, "mat-refused", code}, nullptr, &facts);
@@ -712,12 +714,15 @@ void MatPath() {
         CHECK(!as_reason.reason.empty() && !as_reason.remedy.empty() && as_reason.reason != unknown.reason && MatFree(as_reason.reason) && MatFree(as_reason.remedy));
         CHECK(as_reason.reason == as_code.reason && as_reason.remedy == as_code.remedy);
         CHECK(!Has(as_reason.reason, "理由を特定できません"));
+        // "撮り直す" on the path of the mat goes back to the first shot of the mat alone: the next step says to take the drawing off and start from there.
+        if (std::string(code) != "mat-right-edge-exceeded")
+            CHECK(Has(as_reason.remedy, "図面を外して、マットだけの撮影（1/2）からやり直してください") && !Has(as_reason.remedy, "図面を置いて撮る"));
         distinct.insert(as_reason.reason);
         // Without the screen's facts the same words come (the sentence does not need them), and without a number.
         const auto bare = RecalibrationFindingSentence({FindingClass::rejected, "mat-refused", code});
         CHECK(!bare.reason.empty() && MatFree(bare.reason) && MatFree(bare.remedy));
     }
-    CHECK(distinct.size() == 17);
+    CHECK(distinct.size() == 18);
     CHECK(RecalibrationFindingSentence({FindingClass::rejected, "mat-refused", "a-reason-nobody-knows"}).reason != unknown.reason);
     CHECK(RecalibrationFindingSentence({FindingClass::rejected, "mat-refused", {}}).reason != unknown.reason);
     // The codes of the job's own for the mat.

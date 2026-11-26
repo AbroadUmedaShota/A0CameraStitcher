@@ -239,6 +239,7 @@ std::string_view RefusalCode(Refusal refusal) {
         case Refusal::turn_differs: return "mat-turn-differs";
         case Refusal::paper_shift_over_line: return "mat-paper-shift-over-line";
         case Refusal::paper_shift_doubtful: return "mat-paper-shift-doubtful";
+        case Refusal::paper_shift_not_measured: return "mat-paper-shift-not-measured";
     }
     return "mat-invalid-input";
 }

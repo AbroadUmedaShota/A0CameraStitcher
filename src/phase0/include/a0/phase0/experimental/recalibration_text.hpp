@@ -247,12 +247,12 @@ struct RecalibrationSentence {std::string reason,remedy;};
 [[nodiscard]] inline RecalibrationSentence RecalibrationEstimateReasonSentence(const std::string& r){
     if(r=="unique-blocks")return {"模様が足りません","文字や図形が上から下まである紙で撮り直してください"};
     if(r=="prediction-uncertain")return {"精度が出ません","模様の多い紙で撮り直してください"};
-    if(r=="residual-shape")return {"紙が浮いているか、平らでないようです","机に直に平らに置いて撮り直してください"};
-    if(r=="not-converged" || r=="starts-disagree")return {"位置が一つに決まりません","紙を少し動かして撮り直してください"};
+    if(r=="residual-shape")return {"左右の写真の位置が、一つの平面として合いませんでした","撮り直してください。続く時は技術担当へ知らせてください"};
+    if(r=="not-converged" || r=="starts-disagree")return {"位置が一つに決まりません","撮り直してください"};
     if(r=="repeating-only")return {"繰り返す模様だけで、位置が一つに決まりません","文字や図形がある紙で撮り直してください"};
     // The coarse stage found no block whose place is single: too few marks, or a pattern that repeats (a grid, a ruled sheet).
     if(r=="coarse-no-unique-blocks")return {"位置が一つに決まる模様がありません（模様が足りないか、同じ模様の繰り返しです）","文字や図形が上から下まである紙で撮り直してください。罫線や格子だけの紙は使えません"};
-    if(r=="coarse-inconsistent" || r=="coarse-ambiguous")return {"大まかな位置が一つに決まりません","紙を少し動かして、模様の多い紙で撮り直してください"};
+    if(r=="coarse-inconsistent" || r=="coarse-ambiguous")return {"大まかな位置が一つに決まりません","模様の多い紙で撮り直してください"};
     if(r=="too-few-points")return {"位置を測れる点が足りません","文字や図形が多い紙で撮り直してください"};
     if(r=="no-overlap")return {"左右の重なりに、位置を測る中身がありません","継ぎ目のあたりに文字や線がある紙を置いて撮り直してください"};
     if(r=="brown-lowe")return {"位置を測った点の多くが外れていて、確かな値になりません","紙を替えて撮り直してください"};
@@ -265,7 +265,7 @@ struct RecalibrationSentence {std::string reason,remedy;};
 // the blocks in disagreement (a shortage never reaches a doubtful finding), so the sentence of "too few marks" would say the opposite of
 // what was found.
 [[nodiscard]] inline RecalibrationSentence RecalibrationDoubtfulReasonSentence(const std::string& r){
-    if(r=="unique-blocks" || r=="too-few-points")return {"位置を決める模様どうしが、互いに合いませんでした","紙を平らに置き直すか、紙を替えて撮り直してください"};
+    if(r=="unique-blocks" || r=="too-few-points")return {"位置を決める模様どうしが、互いに合いませんでした","撮り直してください。続く時は技術担当へ知らせてください"};
     return RecalibrationEstimateReasonSentence(r);
 }
 
@@ -304,8 +304,7 @@ inline std::string GridPartReason(const std::string& r){
     return "部品の理由は記録にあります";
 }
 inline const char* GridNextStep(){return "前の校正のまま使えます。続く時は技術担当へ知らせてください";}
-inline const char* RestartFromMat(){return "マットだけの撮影からやり直してください。続く時は技術担当へ知らせてください";}
-inline const char* RestartFromDrawing(){return "図面を置いて撮るところからやり直してください。続く時は技術担当へ知らせてください";}
+inline const char* RestartFromMat(){return "図面を外して、マットだけの撮影（1/2）からやり直してください。続く時は技術担当へ知らせてください";}
 }
 
 // The sentence of a refusal of the stage of the mat (the lower-level code that `mat-refused` carries as its reason). `display` carries the numbers.
@@ -327,20 +326,20 @@ inline const char* RestartFromDrawing(){return "図面を置いて撮るとこ�
         const auto line=Q(d::TiltLine(display),Unit::deg);
         return {parts.empty()?"カメラの傾きが、マットに対して止める線の "+line+" を超えています":
             "マットに対する傾きが、"+parts+" で、止める線の "+line+" を超えています",
-            "カメラの向きを直してから、マットだけの撮影からやり直してください。前の校正のままです"};
+            "カメラの向きを直してから、図面を外して、マットだけの撮影（1/2）からやり直してください。前の校正のままです"};
     }
     if(r=="mat-tilt-boundary"){
         const auto parts=numbers?d::TiltParts(*display,Shown::boundary):std::string{};
         const auto line=Q(d::TiltLine(display),Unit::deg);
         return {parts.empty()?"カメラの傾きが、"+line+" の境目で、内とは言えません":
             "マットに対する傾きが、"+parts+" で、"+line+" の境目で、内とは言えません",
-            "カメラの向きを直してから、マットだけの撮影からやり直してください。前の校正のままです"};
+            "カメラの向きを直してから、図面を外して、マットだけの撮影（1/2）からやり直してください。前の校正のままです"};
     }
     if(r=="mat-bottom-cut-exceeded"){
         std::string number;
         if(numbers && display->mat_lines.bottom_cut_state!=Shown::not_looked && std::isfinite(display->mat_lines.bottom_cut_mm))
             number="（"+Q(display->mat_lines.bottom_cut_mm/10.0,Unit::cm)+"。止める線は "+Q(display->mat_lines.lines.bottom_cut_mm/10.0,Unit::cm)+"）";
-        return {"合成の範囲の下の端を、最初の校正から大きく削る事になります"+number,"カメラの上下の位置を元に近づけてから、マットだけの撮影からやり直してください。前の校正のままです"};
+        return {"合成の範囲の下の端を、最初の校正から大きく削る事になります"+number,"カメラの上下の位置を元に近づけてから、図面を外して、マットだけの撮影（1/2）からやり直してください。前の校正のままです"};
     }
     if(r=="mat-right-edge-unmeasurable")return {"合成の範囲の右の端を、マットの方眼から測れませんでした",d::RestartFromMat()};
     if(r=="mat-right-edge-too-few-nodes")return {"合成の範囲の右の端を測るための、方眼の交点が足りませんでした",d::RestartFromMat()};
@@ -350,10 +349,11 @@ inline const char* RestartFromDrawing(){return "図面を置いて撮るとこ�
             number="（"+Q(std::abs(display->mat_lines.right_edge_mm),Unit::mm)+"。止める線は "+Q(display->mat_lines.lines.right_edge_mm,Unit::mm)+"）";
         return {"合成の範囲の右の端が、マットの方眼のマスと合いません"+number,"前の校正のまま使えます。続く時は技術担当へ知らせてください"};
     }
-    if(r=="mat-turn-undecided")return {"図面の向きを、写真の中身から 1 つに決められませんでした",d::RestartFromDrawing()};
-    if(r=="mat-turn-differs")return {"図面の写真から読んだ向きと、前の校正から読んだ向きが違いました",d::RestartFromDrawing()};
-    if(r=="mat-paper-shift-over-line")return {"図面を置いて撮った写真から読んだ右のカメラの位置が、マットだけで撮った時から、許せる量を超えてずれていました","カメラとマットに触らずに、マットだけの撮影からやり直してください。続く時は技術担当へ知らせてください"};
-    if(r=="mat-paper-shift-doubtful")return {"図面を置いて撮った写真から、右のカメラの位置のずれを確かに決められませんでした（合っていない疑いがあります）",d::RestartFromDrawing()};
+    if(r=="mat-turn-undecided")return {"図面の向きを、写真の中身から 1 つに決められませんでした",d::RestartFromMat()};
+    if(r=="mat-turn-differs")return {"図面の写真から読んだ向きと、前の校正から読んだ向きが違いました",d::RestartFromMat()};
+    if(r=="mat-paper-shift-over-line")return {"図面を置いて撮った写真から読んだ右のカメラの位置が、マットだけで撮った時から、許せる量を超えてずれていました","カメラとマットに触らずに、図面を外して、マットだけの撮影（1/2）からやり直してください。続く時は技術担当へ知らせてください"};
+    if(r=="mat-paper-shift-not-measured")return {"図面を置いて撮った写真から右のカメラの位置のずれを測れず、新しい校正の確かめも、目印が足りずにできませんでした。マスの番号が合っているか確かめられないので、この校正は使えません","図面を外して、マットだけの撮影（1/2）からやり直してください。文字や図形の多い図面に替えると確かめられます。前の校正のままです"};
+    if(r=="mat-paper-shift-doubtful")return {"図面を置いて撮った写真から、右のカメラの位置のずれを確かに決められませんでした（合っていない疑いがあります）",d::RestartFromMat()};
     return {"マットの方眼からの校正が成り立ちませんでした",d::RestartFromMat()};
 }
 // A code of the stage of the mat itself (not the job's own codes for the mat).
@@ -366,20 +366,20 @@ inline const char* RestartFromDrawing(){return "図面を置いて撮るとこ�
 [[nodiscard]] inline std::optional<RecalibrationSentence> RecalibrationMatRangeSentence(const RecalibrationFinding& finding){
     const auto& c=finding.code;
     const auto& r=finding.reason;
-    const std::string back="カメラの位置を元に近づけてから、マットだけの撮影からやり直してください";
+    const std::string back="カメラの位置を元に近づけてから、図面を外して、マットだけの撮影（1/2）からやり直してください";
     if(c=="band-uncovered"){
-        const std::string vertical="カメラの上下の位置を元に近づけてから、マットだけの撮影からやり直してください";
+        const std::string vertical="カメラの上下の位置を元に近づけてから、図面を外して、マットだけの撮影（1/2）からやり直してください";
         if(r=="bottom")return RecalibrationSentence{"カメラの位置が上下に変わり、合成の範囲の下の端が、片方のカメラに写っていません",vertical};
         if(r=="top")return RecalibrationSentence{"カメラの位置が上下に変わり、合成の範囲の上の端が、片方のカメラに写っていません",vertical};
         if(r=="top-and-bottom")return RecalibrationSentence{"カメラの位置が上下に変わり、合成の範囲の上と下の端が、片方のカメラに写っていません",vertical};
         if(r=="all-rows")return RecalibrationSentence{"カメラの位置が大きく変わり、合成の範囲のどの行にも、片方のカメラが写っていません",back};
-        if(r=="no-common-column")return RecalibrationSentence{"カメラが回っていて、上から下まで両方のカメラに写る縦の帯が取れません","カメラの回りを元に近づけてから、マットだけの撮影からやり直してください"};
+        if(r=="no-common-column")return RecalibrationSentence{"カメラが回っていて、上から下まで両方のカメラに写る縦の帯が取れません","カメラの回りを元に近づけてから、図面を外して、マットだけの撮影（1/2）からやり直してください"};
         return RecalibrationSentence{"合成の範囲の一部が、片方のカメラに写っていません",back};
     }
     if(c=="range-collapsed")return RecalibrationSentence{"カメラの位置が大きく変わり、合成の範囲の幅が無くなります",back+"。続く時は技術担当へ知らせてください"};
     if(c=="creation-check-failed"){
         if(r=="left-edge-uncovered")return RecalibrationSentence{"左のカメラが、合成の範囲の左の端を写していません",back};
-        return RecalibrationSentence{"カメラの位置の変化が大きく、撮るたびの自動の合わせ込みの範囲では継ぎ目を保てません","カメラの間隔や上下の位置を元に近づけてから、マットだけの撮影からやり直してください"};
+        return RecalibrationSentence{"カメラの位置の変化が大きく、撮るたびの自動の合わせ込みの範囲では継ぎ目を保てません","カメラの間隔や上下の位置を元に近づけてから、図面を外して、マットだけの撮影（1/2）からやり直してください"};
     }
     return std::nullopt;
 }
@@ -392,9 +392,9 @@ inline const char* RestartFromDrawing(){return "図面を置いて撮るとこ�
     const auto& c=finding.code;
     if(c=="mat-grid-unavailable")return RecalibrationSentence{"この画面では、マットの方眼を読めません","前の校正のまま使えます。技術担当へ知らせてください"};
     if(c=="mat-grid-not-measured")return RecalibrationSentence{d::CameraWord(camera)+"で撮ったマットの方眼を、読めませんでした（"+d::GridPartReason(finding.reason)+"）",d::GridNextStep()};
-    if(c=="mat-pair-decode-failed")return RecalibrationSentence{"マットだけで撮った写真を読めませんでした","マットだけの撮影からやり直してください。前の校正のままです"};
-    if(c=="mat-pair-hash-mismatch")return RecalibrationSentence{"マットだけで撮った写真が、撮影の記録と一致しません","マットだけの撮影からやり直してください。前の校正のままです"};
-    if(c=="mat-pair-size-mismatch")return RecalibrationSentence{"マットだけで撮った写真の大きさが、校正が想定する大きさと違います","マットだけの撮影からやり直してください。前の校正のままです"};
+    if(c=="mat-pair-decode-failed")return RecalibrationSentence{"マットだけで撮った写真を読めませんでした","図面を外して、マットだけの撮影（1/2）からやり直してください。前の校正のままです"};
+    if(c=="mat-pair-hash-mismatch")return RecalibrationSentence{"マットだけで撮った写真が、撮影の記録と一致しません","図面を外して、マットだけの撮影（1/2）からやり直してください。前の校正のままです"};
+    if(c=="mat-pair-size-mismatch")return RecalibrationSentence{"マットだけで撮った写真の大きさが、校正が想定する大きさと違います","図面を外して、マットだけの撮影（1/2）からやり直してください。前の校正のままです"};
     if(c=="mat-refused")return RecalibrationMatStageSentence(finding.reason,display);
     if(IsMatStageCode(c))return RecalibrationMatStageSentence(c,display);
     if(c=="paper-shift-not-measured")return RecalibrationSentence{"図面を置いて撮った写真から、右のカメラの位置のずれを測れませんでした。この点は確かめていません","見本を見て、使うかどうかを決めてください"};
@@ -494,7 +494,7 @@ inline const char* RestartFromDrawing(){return "図面を置いて撮るとこ�
     }
     // The same finding when the position's checks do not both hold: it is not offered.
     if(c=="gate-unconfirmed-content")return {"継ぎ目の上に、ずれが細かいずれの線の近くか上に見えた所があり、測り直しても確かめられませんでした","撮り直してください"};
-    if(c=="gate-one-sided-content")return {"片方のカメラにだけ写っている所があります（紙が浮いているか、位置が合っていません）","紙を平らに置き直して撮り直してください"};
+    if(c=="gate-one-sided-content")return {"片方のカメラにだけ写っている所があります（位置が合っていない疑いがあります）","撮り直してください"};
     if(c=="gate-transition-outside-band")return {"継ぎ目の混ぜ合わせの幅が、想定の範囲の外です","技術担当へ知らせてください"};
     if(c=="gate-unknown")return {"継ぎ目の確かめで、想定していない結果が出ました","技術担当へ知らせてください"};
     if(c=="sample-estimate-undetermined")return {"見本の合成で、位置の推定が確かになりませんでした","紙を替えて撮り直すと確かめられます"};

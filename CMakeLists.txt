@@ -515,8 +515,9 @@ a0_defer_to_end_of_configure(a0_assert_no_link_dependency a0_m2_grid_sheet_tilt)
 # An allow-list, checked at the end of the configure step over every target of the top-level directory: a target defined further down this
 # file, or added later, is covered without being named here. A target that is to show the tilt is added to this list by name, and so is a
 # target that runs the one-button recalibration with the grid reading.
-set(A0_GRID_SHEET_TILT_ALLOWED_USERS a0_m2_grid_sheet_tilt m2_grid_sheet_tilt_contracts a0_recalibration_grid_reading
-    a0_recalibration_job_tests m2_recalibration_grid_reading_contracts A0CameraStitcher.StillReview A0CameraStitcher.WpdDualPreview)
+set(A0_GRID_SHEET_TILT_ALLOWED_USERS a0_m2_grid_sheet_tilt m2_grid_sheet_tilt_contracts m2_grid_sheet_tilt_display_tests
+    a0_recalibration_grid_reading a0_recalibration_job_tests m2_recalibration_grid_reading_contracts A0CameraStitcher.StillReview
+    A0CameraStitcher.WpdDualPreview a0_preview_settings_write_confirm_tests)
 function(a0_assert_grid_sheet_tilt_reached_only_by)
     if(NOT TARGET a0_m2_grid_sheet_tilt)
         message(FATAL_ERROR "a0_m2_grid_sheet_tilt is checked but not defined")
@@ -1230,6 +1231,11 @@ if(BUILD_TESTING)
     target_link_libraries(a0_d810_preview_tests PRIVATE a0_wpd_live_view_codec ole32 PortableDeviceGuids)
     add_test(NAME d810_preview_contracts COMMAND a0_d810_preview_tests)
     set_tests_properties(d810_preview_contracts PROPERTIES TIMEOUT 15)
+    # The body's level values over about one second (#440): circular mean, spread, pose. No device, no clock.
+    add_executable(a0_d810_level_average_tests tests/d810_level_average_tests.cpp)
+    target_link_libraries(a0_d810_level_average_tests PRIVATE a0_wpd_live_view_codec ole32 PortableDeviceGuids)
+    add_test(NAME d810_level_average_contracts COMMAND a0_d810_level_average_tests)
+    set_tests_properties(d810_level_average_contracts PROPERTIES TIMEOUT 15)
     # Read-only camera settings (#416 stage A): table, property description parser, display, comparison,
     # the read-only gate and the read flow against synthetic bodies. No device, no camera, and independent of
     # A0_BUILD_WPD_DUAL_PREVIEW.
@@ -1366,6 +1372,24 @@ if(BUILD_TESTING)
     add_test(NAME preview_fixed_composite_v3_contracts COMMAND a0_fixed_composite_preview_v3_tests
         "${CMAKE_SOURCE_DIR}/tests/fixtures/rig-profile-v2")
     set_tests_properties(preview_fixed_composite_v3_contracts PROPERTIES TIMEOUT 900)
+    # Where S of the live view comes from, in a build that is given values (#309): LiveViewMapsFor with the synthetic values that this
+    # binary defines for itself (made up for the test; a build without values is held by preview_fixed_composite_v2_contracts).
+    add_executable(a0_live_view_frame_map_tests tests/live_view_frame_map_tests.cpp)
+    target_include_directories(a0_live_view_frame_map_tests PRIVATE src/phase0/include src/common/include)
+    target_link_libraries(a0_live_view_frame_map_tests PRIVATE a0_m2_render)
+    # The values are made up, not measured: the nominal scale (640/7360 across, 424/4912 down) times a made-up factor (A: 1.0035 across and
+    # 1.0020 down; B: 1.0050 across and 1.0010 down), rounded to 10 digits, and an offset chosen by hand. They stand for no camera;
+    # tests/live_view_frame_map_tests.cpp checks how they are made.
+    target_compile_definitions(a0_live_view_frame_map_tests PRIVATE
+        A0_WPD_LIVE_VIEW_MAP_A_SCALE_X=0.0872608696 A0_WPD_LIVE_VIEW_MAP_A_SCALE_Y=0.0864918567
+        A0_WPD_LIVE_VIEW_MAP_A_OFFSET_X=0.3 A0_WPD_LIVE_VIEW_MAP_A_OFFSET_Y=-0.2
+        A0_WPD_LIVE_VIEW_MAP_B_SCALE_X=0.0873913043 A0_WPD_LIVE_VIEW_MAP_B_SCALE_Y=0.0864055375
+        A0_WPD_LIVE_VIEW_MAP_B_OFFSET_X=1.0 A0_WPD_LIVE_VIEW_MAP_B_OFFSET_Y=0.4)
+    if(MSVC)
+        target_compile_options(a0_live_view_frame_map_tests PRIVATE /W4 /permissive- /EHsc /utf-8)
+    endif()
+    add_test(NAME preview_live_view_frame_map_contracts COMMAND a0_live_view_frame_map_tests)
+    set_tests_properties(preview_live_view_frame_map_contracts PROPERTIES TIMEOUT 60)
     # What the screen before the shot shows about the cameras (#417 LC): A's direction at calibration and B's against A from the
     # estimator's own orientation (content_registration::OrientationOf), the sentences through TXT and the state of the live C.
     # Projections are built from known rotations.
@@ -1636,11 +1660,15 @@ if(BUILD_TESTING)
         add_dependencies(A0CameraStitcher.WpdDualPreview A0CameraStitcher.StillReview)
         # The libraries the preview's main links; the test binary of the confirmation screen uses the same list, so a library
         # added to the preview is added to both here.
-        set(a0_wpd_dual_preview_link_libraries a0_phase0_core a0_wpd_live_view_transfer a0_m2_render a0_m2_overlap_estimation a0_m2_offline_stitcher a0_m2_fixed_composite a0_m2_fixed_composite_v2 a0_m2_content_registration a0_m2_confirmed_position user32 gdi32 windowscodecs ole32 PortableDeviceGuids)
+        set(a0_wpd_dual_preview_link_libraries a0_phase0_core a0_wpd_live_view_transfer a0_m2_render a0_m2_overlap_estimation a0_m2_offline_stitcher a0_m2_fixed_composite a0_m2_fixed_composite_v2 a0_m2_content_registration a0_m2_confirmed_position a0_m2_grid_sheet_tilt user32 gdi32 windowscodecs ole32 PortableDeviceGuids)
         target_link_libraries(A0CameraStitcher.WpdDualPreview PRIVATE ${a0_wpd_dual_preview_link_libraries})
         target_compile_definitions(A0CameraStitcher.WpdDualPreview PRIVATE UNICODE _UNICODE NOMINMAX)
         add_test(NAME preview_level_ui_contracts COMMAND A0CameraStitcher.WpdDualPreview --level-ui-smoke)
         set_tests_properties(preview_level_ui_contracts PROPERTIES TIMEOUT 15)
+        # The tilt against the mat from saved JPEG originals (#440): full-size pictures of a grid sheet drawn by the test generator
+        # are read through the preview's own file reading and measured to the camera's record (slow: the pictures are drawn).
+        add_test(NAME mat_tilt_jpeg_agreement COMMAND A0CameraStitcher.WpdDualPreview --mat-tilt-jpeg-smoke)
+        set_tests_properties(mat_tilt_jpeg_agreement PROPERTIES TIMEOUT 900 LABELS slow)
         # AF frame display (#426): the body's frame over each picture, on synthetic cameras and our own bitmap.
         add_test(NAME preview_af_point_ui_contracts COMMAND A0CameraStitcher.WpdDualPreview --af-point-ui-smoke)
         set_tests_properties(preview_af_point_ui_contracts PROPERTIES TIMEOUT 30)
@@ -1779,6 +1807,56 @@ if(BUILD_TESTING)
         add_test(NAME preview_live_capture_probe_source_contracts
             COMMAND "${CMAKE_COMMAND}" "-DSOURCE_ROOT=${CMAKE_SOURCE_DIR}" -P "${CMAKE_SOURCE_DIR}/tests/live_capture_probe_source_tests.cmake")
         set_tests_properties(preview_live_capture_probe_source_contracts PROPERTIES TIMEOUT 30)
+        # S, the Live View-to-capture correspondence of each body (#309, ADR-0036 decision 1 item 2). Two cache values, one per body,
+        # each "scale_x,scale_y,offset_x,offset_y" (live = scale * raw + offset, stored order, for the 640x424 Live View frame). Both empty
+        # (the default): the nominal S is used and the log says live_view_map=nominal. Both set: they reach only A0CameraStitcher.WpdDualPreview,
+        # as compile definitions, and nothing else (no test binary, no file). The values are never written to this repository (AGENTS.md):
+        # pass them on the command line of the operator PC's configure, never in a file under version control, and never in build/reference.
+        # The configure output says only that values are set; the log of the window carries a label of eight hex digits, not the values.
+        set(A0_WPD_LIVE_VIEW_MAP_A "" CACHE STRING "S of CAM-A for the 640x424 Live View frame: scale_x,scale_y,offset_x,offset_y (development preview only; never commit the values)")
+        set(A0_WPD_LIVE_VIEW_MAP_B "" CACHE STRING "S of CAM-B for the 640x424 Live View frame: scale_x,scale_y,offset_x,offset_y (development preview only; never commit the values)")
+        if(NOT "${A0_WPD_LIVE_VIEW_MAP_A}" STREQUAL "" OR NOT "${A0_WPD_LIVE_VIEW_MAP_B}" STREQUAL "")
+            if("${A0_WPD_LIVE_VIEW_MAP_A}" STREQUAL "" OR "${A0_WPD_LIVE_VIEW_MAP_B}" STREQUAL "")
+                message(FATAL_ERROR "A0_WPD_LIVE_VIEW_MAP_A and A0_WPD_LIVE_VIEW_MAP_B must both be set or both be empty.")
+            endif()
+            set(a0_live_view_map_number "[-+]?[0-9]+(\\.[0-9]+)?([eE][-+]?[0-9]+)?")
+            foreach(a0_live_view_map_side A B)
+                # The value is not echoed: a malformed one is still a measured value.
+                if(NOT "${A0_WPD_LIVE_VIEW_MAP_${a0_live_view_map_side}}" MATCHES "^${a0_live_view_map_number},${a0_live_view_map_number},${a0_live_view_map_number},${a0_live_view_map_number}$")
+                    message(FATAL_ERROR "A0_WPD_LIVE_VIEW_MAP_${a0_live_view_map_side} must be four numbers scale_x,scale_y,offset_x,offset_y separated by commas (no spaces).")
+                endif()
+            endforeach()
+            file(TO_CMAKE_PATH "${CMAKE_BINARY_DIR}" a0_live_view_map_binary_dir)
+            string(TOLOWER "${a0_live_view_map_binary_dir}" a0_live_view_map_binary_dir)
+            if(a0_live_view_map_binary_dir MATCHES "(^|/)build/reference(/|$)")
+                message(FATAL_ERROR "A0_WPD_LIVE_VIEW_MAP_A and A0_WPD_LIVE_VIEW_MAP_B must not be set in a build folder named build/reference "
+                    "(${CMAKE_BINARY_DIR}). Configure a development preview with measured values in its own folder.")
+            endif()
+            foreach(a0_live_view_map_side A B)
+                string(REPLACE "," ";" a0_live_view_map_list "${A0_WPD_LIVE_VIEW_MAP_${a0_live_view_map_side}}")
+                list(GET a0_live_view_map_list 0 a0_live_view_map_scale_x)
+                list(GET a0_live_view_map_list 1 a0_live_view_map_scale_y)
+                list(GET a0_live_view_map_list 2 a0_live_view_map_offset_x)
+                list(GET a0_live_view_map_list 3 a0_live_view_map_offset_y)
+                target_compile_definitions(A0CameraStitcher.WpdDualPreview PRIVATE
+                    "A0_WPD_LIVE_VIEW_MAP_${a0_live_view_map_side}_SCALE_X=${a0_live_view_map_scale_x}"
+                    "A0_WPD_LIVE_VIEW_MAP_${a0_live_view_map_side}_SCALE_Y=${a0_live_view_map_scale_y}"
+                    "A0_WPD_LIVE_VIEW_MAP_${a0_live_view_map_side}_OFFSET_X=${a0_live_view_map_offset_x}"
+                    "A0_WPD_LIVE_VIEW_MAP_${a0_live_view_map_side}_OFFSET_Y=${a0_live_view_map_offset_y}")
+            endforeach()
+            string(SHA256 a0_live_view_map_digest "${A0_WPD_LIVE_VIEW_MAP_A}|${A0_WPD_LIVE_VIEW_MAP_B}")
+            string(SUBSTRING "${a0_live_view_map_digest}" 0 8 a0_live_view_map_digest)
+            target_compile_definitions(A0CameraStitcher.WpdDualPreview PRIVATE "A0_WPD_LIVE_VIEW_MAP_DIGEST=\"${a0_live_view_map_digest}\"")
+            message(STATUS "A0_WPD_LIVE_VIEW_MAP_A and A0_WPD_LIVE_VIEW_MAP_B: values set (not shown), label ${a0_live_view_map_digest}")
+        else()
+            message(STATUS "A0_WPD_LIVE_VIEW_MAP_A and A0_WPD_LIVE_VIEW_MAP_B: empty, the nominal S is used")
+        endif()
+        # A tilt against the mat is marked old when the body says near horizontal (#440): the Live worker must call the one function
+        # that does it, after the frame's level is stored (reads the source; runs nothing).
+        add_test(NAME preview_mat_tilt_body_level_source_contracts
+            COMMAND "${CMAKE_COMMAND}" "-DSOURCE=${CMAKE_SOURCE_DIR}/src/phase0/experimental/wpd_dual_preview_main.cpp"
+                -P "${CMAKE_SOURCE_DIR}/tests/mat_tilt_body_level_source_tests.cmake")
+        set_tests_properties(preview_mat_tilt_body_level_source_contracts PROPERTIES TIMEOUT 30)
         # Live View frame record of a pair capture (#309 stage 1a, ADR-0036 decision 1 items 2 and 4). OFF by default and separate from
         # every other option: only with it ON does the preview include the record header (it refuses to compile otherwise). When the pair
         # capture is pressed, the window copies the last decoded Live View frame it already holds for each body and, after both originals
@@ -2221,6 +2299,18 @@ if(BUILD_TESTING)
     add_test(NAME m2_grid_sheet_tilt_contracts COMMAND m2_grid_sheet_tilt_contracts)
     # Several minutes: it draws and measures many pictures, some at full size. `ctest -LE slow` leaves it out.
     set_tests_properties(m2_grid_sheet_tilt_contracts PROPERTIES TIMEOUT 1800 LABELS slow)
+    # What the level area says about the tilt against the mat (#440): the display lines, the direction words, the texts and the record of
+    # the last value (fast), and that the shown value is the component's value bit for bit on pictures drawn at full size (slow).
+    add_executable(m2_grid_sheet_tilt_display_tests tests/grid_sheet_tilt_display_tests.cpp)
+    target_link_libraries(m2_grid_sheet_tilt_display_tests PRIVATE a0_m2_grid_sheet_tilt a0_m2_render)
+    a0_defer_to_end_of_configure(a0_assert_no_link_dependency m2_grid_sheet_tilt_display_tests)
+    if(MSVC)
+        target_compile_options(m2_grid_sheet_tilt_display_tests PRIVATE /W4 /permissive- /EHsc /fp:precise /utf-8)
+    endif()
+    add_test(NAME grid_sheet_tilt_display_contracts COMMAND m2_grid_sheet_tilt_display_tests)
+    set_tests_properties(grid_sheet_tilt_display_contracts PROPERTIES TIMEOUT 60)
+    add_test(NAME grid_sheet_tilt_display_agreement COMMAND m2_grid_sheet_tilt_display_tests agreement)
+    set_tests_properties(grid_sheet_tilt_display_agreement PROPERTIES TIMEOUT 1800 LABELS slow)
     # The grid reading of the one-button recalibration (#434): what it copies from the measurement, on a drawn mat and on a picture without a grid.
     add_executable(m2_recalibration_grid_reading_contracts tests/recalibration_grid_reading_tests.cpp)
     target_link_libraries(m2_recalibration_grid_reading_contracts PRIVATE a0_recalibration_grid_reading a0_m2_render)

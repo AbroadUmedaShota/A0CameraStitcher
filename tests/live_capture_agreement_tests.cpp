@@ -11,7 +11,10 @@
 //  - the live estimator (half size, both mounts) and the capture's estimator (raw size), each on its own frames of one scene, give
 //    mappings that agree at the seam column and the last column within the line, also with the paper's content moved between the two;
 //  - the rule gives the values of an independent implementation (tests/fixtures/surface-applied: synthetic rigs, estimates and poses,
-//    and what that implementation made of them), within 1e-6 mm.
+//    and what that implementation made of them), within 1e-6 mm;
+//  - S of the live view (#309, T2-min): live frames made from the full-size frames by a reduction that does not go through the product's
+//    mapping, with an S that is not the nominal one and differs between the cameras (synthetic), agree with the capture's estimate within
+//    the same line when the plan has that S, and do not when the plan has the nominal S.
 // Everything is synthetic: the scenes of tests/parallax_scene.hpp on its standard raster (48 dpi) and camera A, with camera B 2 percent
 // higher than A, and the synthetic values of the fixture. No camera or window; the one file read is the fixture (argv[1] is its folder).
 #include "a0/common/protocol_json.hpp"
@@ -20,6 +23,7 @@
 #include "a0/m2/experimental/seam_blend.hpp"
 #include "a0/phase0/experimental/live_registration_runtime.hpp"
 #include "parallax_scene.hpp"
+#include "synthetic_live_view_maps.hpp"
 
 #include <algorithm>
 #include <cerrno>
@@ -145,6 +149,10 @@ LiveRegistrationRanges Ranges(){
     r.apply_beyond_envelope=true;
     return r;
 }
+// S of the live view for these frames: the nominal one (the live frame shows the whole raw frame at half the size), and a synthetic one.
+LiveViewMaps NominalMaps(){return synthetic_live_view_maps::NominalMaps({ps::kRawWidth,ps::kRawHeight},{kViewWidth,kViewHeight});}
+LiveViewMaps SyntheticMaps(){return synthetic_live_view_maps::SyntheticMaps({ps::kRawWidth,ps::kRawHeight},{kViewWidth,kViewHeight});}
+
 // The plan of a live C at half the raw size, as the estimator's tests build it (LiveRig there), for a given rig and mount.
 struct LiveSide {
     ps::Rig rig;
@@ -152,16 +160,16 @@ struct LiveSide {
     bool turned{};
     std::shared_ptr<LiveRegistrationContext> context;
     std::shared_ptr<const FixedPreviewPlan> plan;
-    LiveSide(const ps::Rig& r,bool turned_mount):rig(r),seam(ps::PlaceSeam(r)),turned(turned_mount){
+    LiveSide(const ps::Rig& r,bool turned_mount,const LiveViewMaps& maps=NominalMaps()):rig(r),seam(ps::PlaceSeam(r)),turned(turned_mount){
         const auto parameters=rig.Parameters();
         const auto grid=MakeFixedPreviewGrid(rig.raster,kScale);
         const ex::RegisteredMapping fixed{Pose{},{},std::nullopt};
-        context=std::make_shared<LiveRegistrationContext>(parameters,rig.raster,seam.column,grid,kScale,kScale,kViewWidth,kViewHeight,turned,fixed);
+        context=std::make_shared<LiveRegistrationContext>(parameters,rig.raster,seam.column,grid,maps.camera_b,kViewWidth,kViewHeight,turned,fixed);
         context->live_limits=LiveLimits();
-        context->table_a=BakeOutputToCamera(LiveViewOutputToCamera(parameters.camera_a,grid,kScale,kScale,kViewWidth,kViewHeight,turned),grid.width,grid.height);
+        context->table_a=BakeOutputToCamera(LiveViewOutputToCamera(parameters.camera_a,grid,maps.camera_a,kViewWidth,kViewHeight,turned),grid.width,grid.height);
         context->table_b=BakeOutputToCamera(LiveViewRegisteredOutputToCamera(*context,fixed),grid.width,grid.height);
         FixedPreviewPlan p;
-        p.lens_aware=true;p.view_width=kViewWidth;p.view_height=kViewHeight;p.scale_x=p.scale_y=kScale;
+        p.lens_aware=true;p.view_width=kViewWidth;p.view_height=kViewHeight;p.scale_x=p.scale_y=kScale;p.view_maps=maps;
         p.grid=grid;p.output_width=grid.width;p.output_height=grid.height;
         p.capture_seam_column=seam.column;
         p.scaled_seam_column=static_cast<std::uint32_t>(std::floor((seam.column+0.5)*kScale));
@@ -439,7 +447,8 @@ void LiveDrawsTheJpegMapping(){
     // (c1) At the capture's scale, the live context's mapping is the maker's, bit for bit.
     {
         const auto grid=MakeFixedPreviewGrid(rig.raster,1.0);
-        const LiveRegistrationContext context(parameters,rig.raster,live.seam.column,grid,1.0,1.0,ps::kRawWidth,ps::kRawHeight,false,
+        const LiveRegistrationContext context(parameters,rig.raster,live.seam.column,grid,
+            NominalLiveViewMap({ps::kRawWidth,ps::kRawHeight},{ps::kRawWidth,ps::kRawHeight}),ps::kRawWidth,ps::kRawHeight,false,
             ex::RegisteredMapping{Pose{},{},std::nullopt});
         const auto mine=LiveViewRegisteredOutputToCamera(context,live_mapping);
         bool same=true;int n=0;
@@ -470,6 +479,43 @@ void LiveDrawsTheJpegMapping(){
         }
         std::cout<<std::setprecision(6)<<"    live scale, "<<(turned?"turned":"normal")<<": "<<n<<" points, largest difference "<<worst<<" live px\n";
         CHECK(n>100 && worst<kLiveConventionLinePx);
+    }
+    // (c2, with S) The same with the made-up S of each camera (A's and B's differ in every number, and the offsets are not 0): C's pixel for camera B (the registered
+    // mapping) and for camera A (the baked table) is the lens's raw pixel put through that camera's own S, and then, on the turned mount, flipped. The expected value
+    // is written here, in the order that the mapping is defined in (S first, the flip after, in the frame of the whole live view), and does not call the product's
+    // LiveViewOfRaw: a flip that comes before the offset, or an S of the other camera, shows.
+    for(const bool turned:{false,true}){
+        const auto maps=SyntheticMaps();
+        const LiveSide view(rig,turned,maps);
+        const auto& plan=*view.plan;
+        const auto mine_b=LiveViewRegisteredOutputToCamera(*plan.live,live_mapping);
+        const auto mine_a=TableOutputToCamera(view.context->table_a,plan.output_width,plan.output_height);
+        const double pitch_jpeg=25.4/rig.raster.dpi,pitch_live=pitch_jpeg/plan.scale_x;
+        const double left_mm=rig.raster.region_um.left/1000.0,top_mm=rig.raster.region_um.top/1000.0;
+        const double vw=plan.view_width,vh=plan.view_height;
+        const auto expected=[&](const a0::m2::experimental::StillToLiveMapping& s,render::Point raw){
+            render::Point want{raw.x*s.scale_x+s.offset_x,raw.y*s.scale_y+s.offset_y};
+            if(turned)want={(vw-1.0)-want.x,(vh-1.0)-want.y};
+            return want;
+        };
+        double worst_a=0,worst_b=0;int n_a=0,n_b=0;
+        for(std::uint32_t y=0;y<plan.output_height;y+=3)for(std::uint32_t x=0;x<plan.output_width;x+=3){
+            const render::Point drawing{left_mm+(x+.5)*pitch_live,top_mm+(y+.5)*pitch_live};
+            const render::Point at{(drawing.x-left_mm)/pitch_jpeg-.5,(drawing.y-top_mm)/pitch_jpeg-.5};
+            render::Point raw_b{},seen_b{},raw_a{},seen_a{};
+            if(jpeg(at,raw_b) && mine_b({double(x),double(y)},seen_b)){
+                const auto want=expected(maps.camera_b,raw_b);
+                worst_b=std::max(worst_b,std::hypot(want.x-seen_b.x,want.y-seen_b.y));++n_b;
+            }
+            if(render::TryProjectDocument(parameters.camera_a,drawing,raw_a) && mine_a({double(x),double(y)},seen_a)){
+                const auto want=expected(maps.camera_a,raw_a);
+                worst_a=std::max(worst_a,std::hypot(want.x-seen_a.x,want.y-seen_a.y));++n_a;
+            }
+        }
+        std::cout<<std::setprecision(6)<<"    live scale with S, "<<(turned?"turned":"normal")<<": B "<<n_b<<" points, largest difference "<<worst_b<<" live px; A "<<n_a
+            <<" points, largest difference "<<worst_a<<" live px\n";
+        CHECK(n_b>100 && worst_b<kLiveConventionLinePx);
+        CHECK(n_a>100 && worst_a<kLiveConventionLinePx);
     }
 }
 
@@ -565,6 +611,91 @@ void ShiftedContent(double shift_mm,std::uint64_t seed){
 }
 void ShiftedContentHalfMillimetre(){std::cout<<"the two estimators on content moved by 0.5 mm\n";ShiftedContent(0.5,300);}
 void ShiftedContentFiveMillimetres(){std::cout<<"the two estimators on content moved by 5 mm\n";ShiftedContent(5.0,400);}
+
+// ---- T2-min: S of the live view (#309) -----------------------------------------------------------------------------------------------------
+// The live frame of S: the content that is at raw index r of the full-size frame is at live index s*r+o, so live pixel j shows the raw
+// frame around (j-o)/s. It is made here by a tent kernel of the width of one live pixel in raw pixels (the area of a live pixel, without
+// the half-pixel shift that the S convention does not have), per axis, with the raw indices clamped at the edge. This is not the product's
+// mapping (no lens, no LiveViewOfRaw, no table): it is the definition of S written out as an image operation. With the nominal S at half
+// size it is the (1 2 1)/4 reduction of Reduce above, byte for byte (checked below).
+struct Taps {std::vector<std::vector<std::pair<int,double>>> at;};
+Taps TapsOf(unsigned live_size,unsigned raw_size,double scale,double offset){
+    Taps taps;
+    taps.at.resize(live_size);
+    const double radius=1.0/scale;
+    for(unsigned j=0;j<live_size;++j){
+        const double centre=(static_cast<double>(j)-offset)/scale;
+        double sum=0;
+        std::vector<std::pair<int,double>> row;
+        for(int i=static_cast<int>(std::floor(centre-radius))+1;i<=static_cast<int>(std::ceil(centre+radius))-1;++i){
+            const double weight=1.0-std::abs(static_cast<double>(i)-centre)/radius;
+            if(weight<=0)continue;
+            row.emplace_back(std::clamp(i,0,static_cast<int>(raw_size)-1),weight);sum+=weight;
+        }
+        for(auto& tap:row)tap.second/=sum;
+        taps.at[j]=std::move(row);
+    }
+    return taps;
+}
+render::BgrImage ReduceWithS(const render::BgrImage& raw,const a0::m2::experimental::StillToLiveMapping& map){
+    const auto columns=TapsOf(map.live.width,raw.width,map.scale_x,map.offset_x),rows=TapsOf(map.live.height,raw.height,map.scale_y,map.offset_y);
+    render::BgrImage out{map.live.width,map.live.height,std::vector<std::uint8_t>(static_cast<size_t>(map.live.width)*map.live.height*3)};
+    for(unsigned k=0;k<out.height;++k)for(unsigned j=0;j<out.width;++j)for(int c=0;c<3;++c){
+        double sum=0;
+        for(const auto& [y,wy]:rows.at[k])for(const auto& [x,wx]:columns.at[j])sum+=wy*wx*raw.bgr[(static_cast<size_t>(y)*raw.width+x)*3+c];
+        out.bgr[(static_cast<size_t>(k)*out.width+j)*3+c]=static_cast<std::uint8_t>(std::clamp(static_cast<long>(std::floor(sum+0.5)),0L,255L));
+    }
+    return out;
+}
+
+// One frame pair for a plan with S: the reduction with S of each camera, then the noise of the other frames.
+struct SFrames {render::BgrImage a,b;};
+SFrames FramesOfS(const Paper& paper,const LiveViewMaps& maps,std::uint64_t seed){
+    SFrames frames{ReduceWithS(paper.raw_a,maps.camera_a),ReduceWithS(paper.raw_b,maps.camera_b)};
+    AddNoise(frames.a,seed,kNoiseSigma);AddNoise(frames.b,seed+1,kNoiseSigma);
+    return frames;
+}
+
+// How far the live outcome's mapping is from the capture's level (the spread of CompareEstimators, without a verdict).
+struct Gap {bool both_estimated{};double seam_mm{},last_mm{};};
+Gap GapToCapture(const LiveSide& live,const LiveRun& run,const CaptureSide& capture){
+    const auto& o=run.outcome;
+    const auto& c=capture.Capture();
+    Gap gap;
+    gap.both_estimated=o.usable && (c.level.level==ex::GeometryLevel::g1 || c.level.level==ex::GeometryLevel::g2);
+    if(!gap.both_estimated)return gap;
+    const auto s=SpreadOf(*live.context,ex::RegisteredMapping{o.pose,o.surface,std::nullopt},ex::RegisteredMapping{c.level.mapping.pose,c.level.mapping.surface,std::nullopt});
+    gap.seam_mm=s.seam_mm;gap.last_mm=s.last_mm;
+    return gap;
+}
+
+void LiveFramesWithS(){
+    std::cout<<"live frames with an S that is not the nominal one (T2-min)\n";
+    const auto& tilted=Tilted();
+    const auto maps=SyntheticMaps(),nominal=NominalMaps();
+    // The reduction is the definition of S: at the nominal S it is the reduction of the other tests, byte for byte, and with the synthetic S
+    // it differs from it (so the frames below do carry S).
+    CHECK(ReduceWithS(tilted.paper.raw_a,nominal.camera_a).bgr==Reduce(tilted.paper.raw_a).bgr);
+    CHECK(ReduceWithS(tilted.paper.raw_b,nominal.camera_b).bgr==Reduce(tilted.paper.raw_b).bgr);
+    CHECK(ReduceWithS(tilted.paper.raw_a,maps.camera_a).bgr!=Reduce(tilted.paper.raw_a).bgr);
+    CHECK(ReduceWithS(tilted.paper.raw_b,maps.camera_b).bgr!=ReduceWithS(tilted.paper.raw_b,maps.camera_a).bgr);
+    CHECK(maps.camera_a.scale_x!=maps.camera_b.scale_x && maps.camera_a.offset_x!=maps.camera_b.offset_x && maps.camera_a.scale_x!=nominal.camera_a.scale_x);
+    const auto frames=FramesOfS(tilted.paper,maps,61);
+    const LiveSide with_s(tilted.rig,false,maps),without_s(tilted.rig,false,nominal);
+    CHECK(with_s.plan->view_maps.source==LiveViewMapSource::measured && without_s.plan->view_maps.source==LiveViewMapSource::nominal);
+    const auto run_s=RunLive(with_s,frames.a,frames.b,true);
+    const auto run_nominal=RunLive(without_s,frames.a,frames.b,true);
+    // With the plan that has S, the live estimate and the capture's agree within the line, as they do for frames of the nominal S.
+    CompareEstimators("tilted sheet, frames and plan of S",with_s,run_s,*tilted.paper.model,*tilted.capture,*tilted.paper.model);
+    // Control: the same frames through a plan that assumes the nominal S are not the nominal frames, and the estimate leaves the line (or is
+    // not usable): the test is sensitive to S.
+    const auto good=GapToCapture(with_s,run_s,*tilted.capture),bad=GapToCapture(without_s,run_nominal,*tilted.capture);
+    std::cout<<std::setprecision(6)<<"    plan with S: seam "<<good.seam_mm<<" mm, last column "<<good.last_mm<<" mm; plan with the nominal S: "
+        <<(bad.both_estimated?"seam "+std::to_string(bad.seam_mm)+" mm, last column "+std::to_string(bad.last_mm)+" mm":std::string("no usable estimate"))
+        <<"; line "<<kStretchLineMm<<" mm\n";
+    CHECK(good.both_estimated && good.seam_mm<=kStretchLineMm && good.last_mm<=kStretchLineMm);
+    CHECK(!bad.both_estimated || bad.seam_mm>kStretchLineMm || bad.last_mm>kStretchLineMm);
+}
 
 // ---- T26 (f): the rule against the values of an independent implementation ----------------------------------------------------------------
 namespace pj=a0::common::protocol_json;
@@ -712,6 +843,7 @@ int main(int argc,char** argv){
     try{TwoEstimatorsOneScene();}catch(const std::exception& e){Threw("TwoEstimatorsOneScene",e);}
     try{ShiftedContentHalfMillimetre();}catch(const std::exception& e){Threw("ShiftedContentHalfMillimetre",e);}
     try{ShiftedContentFiveMillimetres();}catch(const std::exception& e){Threw("ShiftedContentFiveMillimetres",e);}
+    try{LiveFramesWithS();}catch(const std::exception& e){Threw("LiveFramesWithS",e);}
     // The fixture's folder is required: without it the test fails, it is not skipped.
     Check(argc>=2,"the folder of the fixture is given",__LINE__);
     if(argc>=2)try{AgreesWithAnIndependentImplementation(argv[1]);}catch(const std::exception& e){Threw("AgreesWithAnIndependentImplementation",e);}

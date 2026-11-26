@@ -35,7 +35,7 @@ namespace a0::m2::experimental {
 // the coarse stage; G4 the fixed composite condition's mapping (the base pose, no surface, no layer 2). A composite is made at
 // every level.
 // confirmed (#437, report v9): the window's confirmed position (ConfirmedPosition below): its pose and surface, no layer 2.
-// It is a candidate only when a position was given for this condition, and sits between G2 and G4 (never G3).
+// It is a candidate only when a position was given for this condition, and then only it and G4 are (never G1 to G3).
 enum class GeometryLevel {g1,g2,g3,g4,confirmed};
 [[nodiscard]] constexpr std::string_view GeometryLevelCode(GeometryLevel level){
     switch(level){
@@ -55,7 +55,7 @@ enum class GeometryLevel {g1,g2,g3,g4,confirmed};
 // ---- The confirmed position (#437 stage 2, docs/DECISIONS.md ADR-0046) ----
 // The one position of camera B against camera A that the window's live view is drawn with: the pose and the paper surface (never
 // layer 2), where it came from, a counter of its changes and the condition it belongs to. The window gives it to a capture; the
-// capture uses it for the composite when the estimate on the originals is not trusted (or when it was set by hand) and records it.
+// capture uses it for the composite whatever the estimate on the originals says (that estimate is only measured against it) and records it.
 // The estimate itself never sees it: its start, prior and ranges stay the condition's base pose.
 enum class ConfirmedPositionSource {fixed_condition,auto_start,auto_button,after_capture,manual};
 inline constexpr std::array<std::pair<ConfirmedPositionSource,std::string_view>,5> kConfirmedPositionSourceTexts{{
@@ -142,7 +142,7 @@ struct GeometryLevelDecision {
     bool beyond_envelope_applied{};
     RegisteredMapping mapping;     // the mapping of the chosen level
     // #437: the pose and surface of the G1 or G2 candidate that passed the cheap check (the estimate "hits": layer 2 left out), whether or not
-    // that level was the one chosen (a position set by hand is used instead). Empty when the estimate is not trusted, was not a candidate
+    // that level was the one chosen (a given position is used instead). Empty when the estimate is not trusted, was not a candidate
     // (beyond its range without applyBeyondEnvelope) or failed the check.
     std::optional<RegisteredMapping> estimate_hit;
 };
@@ -162,13 +162,13 @@ private:
 // cover_check (or cannot be built: the check throws std::invalid_argument) is passed over with the reason
 // seam-outside-overlap-at-level or output-uncovered-at-level. The plane of G1 and G2 is the estimated plane turned about the seam
 // line (content_registration::SurfaceAppliedAcrossWidthOfLambda with seam_line_lambda; the range checks above read the estimated plane):
-// when that throws, G1 and G2 are not candidates and the reason is surface-rule-failed (not for a position set by hand, whose G1 and G2
+// when that throws, G1 and G2 are not candidates and the reason is surface-rule-failed (not for a given position, whose G1 and G2
 // are only checked). Throws std::invalid_argument for a missing required input (the lambda, when the estimate is trusted) and
 // GeometryLevelUnavailable when G4 fails the check.
-// With a confirmed position (#437, ADR-0046) that is not the condition's own position the candidates are, from the top:
-//  - set by hand (source manual): confirmed {the position}, G4. The G1/G2 candidates are only checked, for estimate_hit;
-//  - otherwise: G1, G2 as above, confirmed, G4. G3 is not a candidate.
-// A position that is the condition's own (bit for bit), or none, leaves the candidates exactly as they were.
+// With a confirmed position (#437, ADR-0046), whatever its source, the JPEG is made with the position the live view drew: the
+// candidates are confirmed {the position}, G4, and the condition's own position (bit for bit) is G4 alone. The G1/G2 candidates are
+// only checked, for estimate_hit; they are never the level and their reasons are not the level's. G3 is not a candidate.
+// Without a position the candidates are exactly as above.
 [[nodiscard]] GeometryLevelDecision SelectGeometryLevel(const GeometryLevelInput& input);
 
 // The applied flags as the report records them: pose for G1 to G3, surface when the mapping's plane is not zero, parallax when

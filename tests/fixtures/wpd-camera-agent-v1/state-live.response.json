@@ -1,0 +1,38 @@
+{
+  "schemaVersion": "a0.camera-agent.wpd-dual.v1",
+  "simulation": false,
+  "marker": "WpdDual",
+  "requestId": "wd-0002",
+  "success": true,
+  "resultCode": "AgentState",
+  "payload": {
+    "cameras": [
+      {
+        "alias": "CAM-A",
+        "state": "live",
+        "frameCount": 12,
+        "frameAgeMs": 40,
+        "failureText": ""
+      },
+      {
+        "alias": "CAM-B",
+        "state": "live",
+        "frameCount": 11,
+        "frameAgeMs": 65,
+        "failureText": ""
+      }
+    ],
+    "presses": [
+      {
+        "press": "StartLive",
+        "allowed": false,
+        "reason": "ライブは動いています"
+      },
+      {
+        "press": "StopLive",
+        "allowed": true,
+        "reason": ""
+      }
+    ]
+  }
+}

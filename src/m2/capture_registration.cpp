@@ -930,7 +930,8 @@ const char* ConfirmedFault(const SavedFixedCompositeRegistration& r){
         if(!same_condition || !Trusted(c.registration) || !std::isfinite(*check.seam_difference_px) || *check.seam_difference_px<0)return "position seam difference";
     }
     if(same_condition && !condition_position){
-        // The candidates the level was chosen from: a hand position has the confirmed one and G4, any other position has G1 and G2 before it, never G3.
+        // The candidates the level was chosen from: a hand position has the confirmed one and G4, any other position never G3. (The writer gives
+        // any position only the confirmed one and G4 now; a report made before that has G1 or G2 for an automatic position, and is still read.)
         if(p.source==ConfirmedPositionSource::manual && c.level.level!=GeometryLevel::confirmed && c.level.level!=GeometryLevel::g4)return "hand position level";
         if(p.source!=ConfirmedPositionSource::manual && c.level.level==GeometryLevel::g3)return "G3 with a position";
     }
@@ -1282,14 +1283,15 @@ GeometryLevelDecision SelectGeometryLevel(const GeometryLevelInput& in){
     if(Trusted(*in.registration) && !(in.seam_line_lambda && std::isfinite(*in.seam_line_lambda)))
         throw std::invalid_argument("geometry level needs the seam line's finite lambda for a trusted estimate");
     const auto& l=*in.lines;const bool apply=*l.apply_beyond_envelope;const auto& e=*in.registration;
-    // A confirmed position that is not the condition's own changes the candidates (ADR-0046); the condition's own keeps them as they were.
+    // A position given by the window is the position the live view drew when the capture was asked for. The JPEG is made with it, whatever its
+    // source (#437): the estimate on the originals is only measured against it. The condition's own position is the level G4.
     const ConfirmedPosition* position=in.confirmed_position;
     if(position){
         ValidateConfirmedPosition(*position);
         if(const char* fault=PositionRangeFault(*position,in.base_pose,l);*fault)throw std::invalid_argument(std::string("confirmed position: ")+fault);
     }
     const bool position_row=position && !IsConditionPosition(*position,in.base_pose);
-    const bool by_hand=position_row && position->source==ConfirmedPositionSource::manual;
+    const bool given=position!=nullptr;
     std::vector<std::pair<GeometryLevel,RegisteredMapping>> candidates;
     bool estimate_beyond=false,layer_two_beyond=false,surface_rule_failed=false;
     if(Trusted(e)){
@@ -1312,21 +1314,21 @@ GeometryLevelDecision SelectGeometryLevel(const GeometryLevelInput& in){
                 candidates.push_back({GeometryLevel::g2,RegisteredMapping{e.pose,*applied,std::nullopt}});
             }
         }
-    }else if(in.coarse_shift && !position_row && (!ShiftBeyond(*in.coarse_shift,l) || apply)){
+    }else if(in.coarse_shift && !given && (!ShiftBeyond(*in.coarse_shift,l) || apply)){
         auto pose=in.base_pose;pose.tx_mm+=in.coarse_shift->translation_x_mm;pose.ty_mm+=in.coarse_shift->translation_y_mm;
         candidates.push_back({GeometryLevel::g3,RegisteredMapping{pose,SurfacePlane{l.surface_envelope?in.coarse_shift->surface_height_mm:0.0,0,0},std::nullopt}});
     }
     GeometryLevelDecision d;
-    // G1 and G2 were the best candidates; a position set by hand has them only checked, so their failure is not the level's reason there.
-    if(surface_rule_failed && !by_hand)d.reasons.emplace_back(kSurfaceRuleFailed);
+    // G1 and G2 were the best candidates; a given position has them only checked, so their failure is not the level's reason there.
+    if(surface_rule_failed && !given)d.reasons.emplace_back(kSurfaceRuleFailed);
     const auto cover_of=[&](const RegisteredMapping& mapping){
         MappingCoverCheck check{};
         try{check=in.cover_check(mapping);}catch(const std::invalid_argument&){check={false,false};}
         return check;
     };
     const auto hit_of=[](const RegisteredMapping& m){return RegisteredMapping{m.pose,m.surface,std::nullopt};};
-    if(by_hand){
-        // A position set by hand is the composite's position whatever the estimate says: G1 and G2 are only checked, to say whether the estimate
+    if(given){
+        // A given position is the composite's position whatever the estimate says: G1 and G2 are only checked, to say whether the estimate
         // on the originals was usable (estimate_hit). They are never the level, and their reasons are not the level's.
         for(auto& [level,mapping]:candidates){
             const auto check=cover_of(mapping);

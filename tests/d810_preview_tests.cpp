@@ -153,36 +153,62 @@ int main() {
     bool bad_property=false;try{D810PreviewStatusRequest(0x5010);}catch(...){bad_property=true;}check(bad_property);
     std::vector<unsigned char> data(390,0); data[384]=0xff; data[385]=0xd8;data[388]=0xff;data[389]=0xd9;
     check(D810PreviewJpeg(data).size()==6);
-    // Public D810 ancestor driver reads signed big-endian degree words at
-    // 52/56, not little-endian words or a guessed four-byte fixed-point value.
-    data[52]=0;data[53]=12;data[54]=0x81;data[55]=0x23;
-    data[56]=0xff;data[57]=0xf9;data[58]=0x45;data[59]=0x67;
+    // #440: the three level angles at 52, 56 and 60 are four bytes each, big endian, unsigned
+    // 16.16 degrees. A whole part of 0 to 359 is an angle; all ones and anything else is unmeasured.
+    // The values are made up for the test.
+    const auto put=[](std::vector<unsigned char>& bytes,size_t offset,std::uint32_t word){
+        for(int i=0;i<4;++i)bytes[offset+i]=static_cast<unsigned char>(word>>(24-8*i));
+    };
+    const auto close_to=[](double a,double b){return std::fabs(a-b)<1e-9;};
+    put(data,52,0x002d8000u);put(data,56,0x01674000u);put(data,60,0x000a0000u);
     auto level=D810PreviewLevel(data);
-    check(level && level->roll_degrees==12 && level->pitch_degrees==-7);
-    auto zero=data;zero[53]=0;zero[56]=0;zero[57]=0;
-    auto zero_level=D810PreviewLevel(zero);
-    check(zero_level && zero_level->roll_degrees==0 && zero_level->pitch_degrees==0);
-    auto edge=data;edge[52]=0xff;edge[53]=0x4c;edge[56]=0;edge[57]=180;
-    auto edge_level=D810PreviewLevel(edge);
-    check(edge_level && edge_level->roll_degrees==-180 && edge_level->pitch_degrees==180);
-    auto wrapped=data;wrapped[52]=1;wrapped[53]=0x66;wrapped[56]=1;wrapped[57]=0x67;
-    auto wrapped_level=D810PreviewLevel(wrapped);
-    check(wrapped_level && wrapped_level->roll_degrees==-2 && wrapped_level->pitch_degrees==-1);
-    wrapped[52]=0;wrapped[53]=181;wrapped[56]=0xff;wrapped[57]=0x4b;
-    wrapped_level=D810PreviewLevel(wrapped);
-    check(wrapped_level && wrapped_level->roll_degrees==-179 && wrapped_level->pitch_degrees==179);
-    wrapped[52]=1;wrapped[53]=0x68;wrapped[56]=0xfe;wrapped[57]=0x98;
-    wrapped_level=D810PreviewLevel(wrapped);
-    check(wrapped_level && wrapped_level->roll_degrees==0 && wrapped_level->pitch_degrees==0);
-    for(auto word:{0x0169u,0xfe97u,0x7fffu,0x8000u,0xffffu}){
-        auto bad=data;bad[52]=static_cast<unsigned char>(word>>8);bad[53]=static_cast<unsigned char>(word);
-        // -1 is a real signed value, not an assumed sensor sentinel.
-        check(D810PreviewLevel(bad).has_value()==(word==0xffff));
-        bad=data;bad[56]=static_cast<unsigned char>(word>>8);bad[57]=static_cast<unsigned char>(word);
-        check(D810PreviewLevel(bad).has_value()==(word==0xffff));
+    check(level && level->roll.measured && close_to(level->roll.degrees,45.5) && level->roll.word==0x002d8000u);
+    check(level && level->pitch.measured && close_to(level->pitch.degrees,359.25) && close_to(D810SignedDegrees(level->pitch.degrees),-0.75));
+    check(level && level->yaw.measured && close_to(level->yaw.degrees,10.));
+    check(level && D810LevelPoseOf(*level)==D810LevelPose::near_horizontal);
+    // Little endian would give another number: the first byte is the high one.
+    {auto swapped=data;put(swapped,52,0x00802d00u);auto s=D810PreviewLevel(swapped);check(s && s->roll.measured && close_to(s->roll.degrees,128.17578125));}
+    // The fraction is the low two bytes over 65536, not decimal digits.
+    {auto fine=data;put(fine,52,0x00000001u);auto s=D810PreviewLevel(fine);check(s && s->roll.measured && close_to(s->roll.degrees,1./65536.));
+     put(fine,52,0x0167ffffu);s=D810PreviewLevel(fine);check(s && s->roll.measured && s->roll.degrees<360. && s->roll.degrees>359.99);
+     put(fine,52,0x00000000u);s=D810PreviewLevel(fine);check(s && s->roll.measured && s->roll.degrees==0.);}
+    // The unmeasured mark and every whole part outside 0..359 are unmeasured, on each of the three.
+    for(size_t offset:{52u,56u,60u})for(auto word:{0xffffffffu,0xffff0000u,0x01680000u,0x0168ffffu,0x7fff0000u,0x80000000u,0xfffe1234u}){
+        auto bad=data;put(bad,offset,word);auto s=D810PreviewLevel(bad);
+        check(s.has_value()); // the payload still carries a level; only that angle is unmeasured
+        const auto& angle=offset==52?s->roll:offset==56?s->pitch:s->yaw;
+        check(!angle.measured && angle.degrees==0. && angle.word==word);
+        const auto& other=offset==52?s->pitch:s->roll;check(other.measured);
     }
-    check(!D810PreviewLevel(std::span<const unsigned char>(data.data(),57)));
+    for(auto word:{0x00000000u,0x00b40000u,0x01670000u})check(D810LevelAngleOf(word).measured);
+    // Pose: a measured pitch is near horizontal; an unmeasured pitch with a measured roll is the
+    // lens pointing down; neither is no value. The yaw never decides the pose.
+    {auto down=data;put(down,56,0xffffffffu);put(down,60,0xffffffffu);auto s=D810PreviewLevel(down);
+     check(s && D810LevelPoseOf(*s)==D810LevelPose::downward && s->roll.measured && !s->pitch.measured && !s->yaw.measured);
+     put(down,52,0xffffffffu);s=D810PreviewLevel(down);check(s && D810LevelPoseOf(*s)==D810LevelPose::none);
+     put(down,60,0x000a0000u);s=D810PreviewLevel(down);check(s && D810LevelPoseOf(*s)==D810LevelPose::none);
+     auto pitch_only=data;put(pitch_only,52,0xffffffffu);s=D810PreviewLevel(pitch_only);
+     check(s && D810LevelPoseOf(*s)==D810LevelPose::near_horizontal && !s->roll.measured);}
+    // Signed form and the earlier whole-degree log form.
+    check(close_to(D810SignedDegrees(0.),0.) && close_to(D810SignedDegrees(180.),180.) && close_to(D810SignedDegrees(180.5),-179.5));
+    check(close_to(D810SignedDegrees(359.75),-0.25) && close_to(D810SignedDegrees(360.),0.) && close_to(D810SignedDegrees(-90.),-90.) && close_to(D810SignedDegrees(720.25),0.25));
+    check(D810LegacyWholeDegrees(D810LevelAngleOf(0x01674000u))==-1 && D810LegacyWholeDegrees(D810LevelAngleOf(0x002d8000u))==45);
+    check(D810LegacyWholeDegrees(D810LevelAngleOf(0x00b40000u))==180 && D810LegacyWholeDegrees(D810LevelAngleOf(0x00b50000u))==-179);
+    // The log keeps roll_degrees=/pitch_degrees= and adds the fraction, the measured marks and the raw words.
+    check(D810LevelLogFields(*level)==" roll_degrees=45 pitch_degrees=-1 roll=45.500 roll_measured=1 pitch=359.250 pitch_measured=1"
+        " yaw_measured=1 level_raw_words=002d8000,01674000,000a0000 level_pose=near_horizontal");
+    {auto down=data;put(down,56,0xffffffffu);put(down,60,0xffffffffu);
+     check(D810LevelLogFields(*D810PreviewLevel(down))==" roll_degrees=45 pitch_degrees=none roll=45.500 roll_measured=1 pitch=none pitch_measured=0"
+        " yaw_measured=0 level_raw_words=002d8000,ffffffff,ffffffff level_pose=downward");
+     put(down,52,0x01680000u);
+     check(D810LevelLogFields(*D810PreviewLevel(down))==" roll_degrees=none pitch_degrees=none roll=none roll_measured=0 pitch=none pitch_measured=0"
+        " yaw_measured=0 level_raw_words=01680000,ffffffff,ffffffff level_pose=none");}
+    // A payload that is not a D810 preview carries no level: too short, or no JPEG at 384.
+    check(!D810PreviewLevel(std::span<const unsigned char>(data.data(),64)));
+    check(!D810PreviewLevel(std::span<const unsigned char>{}));
     auto bad_level_envelope=data;bad_level_envelope[384]=0;
+    check(!D810PreviewLevel(bad_level_envelope));
+    bad_level_envelope=data;bad_level_envelope.back()=0;
     check(!D810PreviewLevel(bad_level_envelope));
     using LevelClock=std::chrono::steady_clock;
     const auto timestamp=LevelClock::time_point{}+std::chrono::seconds(10);
