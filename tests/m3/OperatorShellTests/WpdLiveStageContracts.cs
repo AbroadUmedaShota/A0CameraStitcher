@@ -701,6 +701,15 @@ internal static class WpdLiveStageContracts
             !WpdLiveStageText.AlertAgentGone.Contains("ライブは止まっています", StringComparison.Ordinal) &&
             WpdLiveStageText.AlertAgentGone.Contains("確かめていません", StringComparison.Ordinal),
             "a lost Agent does not claim that the live view stopped");
+        foreach (var closed in new[] { WpdLiveStageText.AlertLostContact, WpdLiveStageText.AlertDistrustedAgreement, WpdLiveStageText.AlertDistrustedFrame })
+        {
+            Check.True(
+                closed.Contains("映像の表示を止めて閉じました", StringComparison.Ordinal) &&
+                closed.Contains("カメラが止まったかは確かめていません", StringComparison.Ordinal) &&
+                !closed.Contains("映像を止めて", StringComparison.Ordinal),
+                $"a warning that closed the display does not say the video was stopped: {closed}");
+        }
+
         Check.True(
             WpdLiveStageText.AlertCloseNotConfirmed.Contains("確かめられませんでした", StringComparison.Ordinal) &&
             !WpdLiveStageText.AlertCloseNotConfirmed.Contains("止まっています", StringComparison.Ordinal),
