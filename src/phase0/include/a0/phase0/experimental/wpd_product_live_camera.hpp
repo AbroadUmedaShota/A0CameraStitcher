@@ -6,7 +6,8 @@
 // no still capture, no diagnostic mode and no test replacement. The identity map is found by AgentIdentityMapPath alone.
 //
 // Included inside the anonymous namespace of the host's main file, after wpd_live_camera_core.hpp, and after the host included at file
-// scope: wpd_product_live_gate.hpp, wpd_agent_paths.hpp and <atomic>, <filesystem>, <mutex>, <span>, <string>, <thread>.
+// scope: wpd_product_live_gate.hpp, wpd_agent_paths.hpp and <atomic>, <cstdint>, <filesystem>, <mutex>, <optional>, <span>, <string>,
+// <thread>, <vector>.
 struct ProductLiveCamera final:LiveCameraCore<ProductLiveCamera> {
     ProductLiveCamera(LivePairShared& shared,std::string camera_alias,std::wstring camera_id):
         LiveCameraCore<ProductLiveCamera>(shared,std::move(camera_alias),std::move(camera_id)){}
@@ -43,14 +44,28 @@ struct ProductLiveCamera final:LiveCameraCore<ProductLiveCamera> {
         }
         return reply;
     }
+    // The newest frame that passed the decode: the JPEG bytes that the decoder was given and accepted, the number of the frame (the count
+    // of decoded frames when it was stored) and the size of its pixels. It is the only way a frame leaves the camera; the agent hands on
+    // nothing that did not pass the decode.
+    struct DecodedJpeg {std::vector<unsigned char> bytes;std::uint64_t number{};UINT width{},height{};};
+    // A copy of the newest decoded frame, taken under the camera's lock. Empty until the first frame has been decoded and stored.
+    std::optional<DecodedJpeg> LatestJpeg(){std::lock_guard lock(mutex);return latest_;}
     // What the common core asks of the product camera. The product camera has nothing to do between frames and in the cleanup-only run.
     std::filesystem::path IdentityMapPath() const {return AgentIdentityMapPath();}
     bool RunCleanupOnly(){return false;}
     void BetweenFrames(){}
     void OnTransferFailed(const WpdLiveViewTransferResult&){}
-    void OnFrame(std::span<const unsigned char>,const Pixels&){}
+    // Called by the worker after the decode of this frame succeeded: keeps the bytes that were decoded (the worker's own copy).
+    void OnFrame(std::span<const unsigned char> payload,const Pixels& decoded){
+        const auto jpeg=D810PreviewJpeg(payload);
+        pending_.bytes.assign(jpeg.begin(),jpeg.end());pending_.width=decoded.width;pending_.height=decoded.height;
+    }
     void OnFirstFrameLocked(){}
-    void OnFrameStored(const std::optional<D810LevelSample>&){}
+    // Called by the worker after the frame was counted: publishes the kept bytes together with the number that the count reached.
+    void OnFrameStored(const std::optional<D810LevelSample>&){
+        std::lock_guard lock(mutex);
+        pending_.number=frames;latest_=std::move(pending_);pending_=DecodedJpeg{};
+    }
     void OnLoopEnd(){}
     void OnWorkerEnd(){}
 private:
@@ -82,4 +97,6 @@ private:
     }
     WpdProductLiveGate gate_;
     std::atomic<std::thread::id> worker_thread_{std::thread::id{}};
+    DecodedJpeg pending_;                // written by the worker alone
+    std::optional<DecodedJpeg> latest_;  // guarded by `mutex`
 };

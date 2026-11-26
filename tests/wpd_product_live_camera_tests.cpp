@@ -482,6 +482,49 @@ void IdentityMapLocation() {
     check(!r.camera.RunCleanupOnly(), "the product camera never runs the cleanup-only path");
 }
 
+// The camera keeps the JPEG bytes that the decoder was given, with the frame number, and hands them on only as a copy.
+void KeepsDecodedJpeg() {
+    Rig r;
+    check(!r.camera.LatestJpeg().has_value(), "no frame, no JPEG");
+    std::vector<unsigned char> payload(384, 0x11);
+    const std::vector<unsigned char> jpeg{0xff, 0xd8, 0x01, 0x02, 0x03, 0xff, 0xd9};
+    payload.insert(payload.end(), jpeg.begin(), jpeg.end());
+    Pixels pixels;
+    pixels.width = 16;
+    pixels.height = 12;
+    // The worker's order: the decode, OnFrame, the count (under the lock), OnFrameStored.
+    r.camera.OnFrame(payload, pixels);
+    check(!r.camera.LatestJpeg().has_value(), "the kept bytes are not published before the frame is counted");
+    {
+        std::lock_guard lock(r.camera.mutex);
+        ++r.camera.frames;
+    }
+    r.camera.OnFrameStored(std::nullopt);
+    auto first = r.camera.LatestJpeg();
+    check(first && first->bytes == jpeg, "the bytes are the part of the payload after the 384-byte prefix");
+    check(first && first->number == 1 && first->width == 16 && first->height == 12, "number and size come with the bytes");
+    first->bytes.assign(3, 0);
+    auto again = r.camera.LatestJpeg();
+    check(again && again->bytes == jpeg, "the caller gets a copy");
+    // A second frame replaces the first and carries its own number.
+    std::vector<unsigned char> second_payload(384, 0x22);
+    const std::vector<unsigned char> second_jpeg{0xff, 0xd8, 0x09, 0xff, 0xd9};
+    second_payload.insert(second_payload.end(), second_jpeg.begin(), second_jpeg.end());
+    r.camera.OnFrame(second_payload, pixels);
+    check(r.camera.LatestJpeg()->bytes == jpeg, "until the next frame is counted the older frame stays");
+    {
+        std::lock_guard lock(r.camera.mutex);
+        ++r.camera.frames;
+    }
+    r.camera.OnFrameStored(std::nullopt);
+    const auto second = r.camera.LatestJpeg();
+    check(second && second->bytes == second_jpeg && second->number == 2, "the newest frame and its number");
+    // A payload that is not a D810 preview is not kept (the core would not have decoded it either).
+    bool threw = false;
+    try { r.camera.OnFrame(std::vector<unsigned char>(100, 0), pixels); } catch (const std::runtime_error&) { threw = true; }
+    check(threw, "a payload without the JPEG envelope is not kept");
+}
+
 void MatchBodies() {
     const std::vector<std::pair<std::string, std::string>> map{{"CAM-A", "id-a"}, {"CAM-B", "id-b"}};
     const std::vector<FoundCamera> both{{L"dev-1", "id-b"}, {L"dev-2", "id-a"}};
@@ -515,6 +558,7 @@ int main() {
     CleanupStopOnce();
     NewSessionNewGate();
     IdentityMapLocation();
+    KeepsDecodedJpeg();
     MatchBodies();
     std::cout << "wpd_product_live_camera_tests: " << (checks - failures) << "/" << checks << " checks passed\n";
     CoUninitialize();
