@@ -316,12 +316,16 @@ void PlacementTexts(){
     CHECK(Contains(LivePlacementStateText(view),"出どころ: 条件の位置"));
     // The reasons, one sentence each; an unknown code is "not reliable", never a sentence of another reason.
     const std::vector<std::pair<const char*,const char*>> reasons{{"too-dark","暗すぎます"},{"no-overlap","重なりが足りません"},{"coarse-no-unique-blocks","模様が足りません"},
-        {"unique-blocks","模様が足りません"},{"too-few-points","模様が足りません"},{"repeating-only","繰り返して"},{"coarse-ambiguous","繰り返して"},
+        {"unique-blocks","模様が足りません"},{"too-few-points","模様が足りません"},{"repeating-only","繰り返して"},{"coarse-ambiguous","映像からは、位置を一つに決めきれませんでした"},
         {"coarse-inconsistent","大まかな位置が一致しませんでした"},{"out-of-envelope","許容の範囲の外の値でした"},{kLiveEstimatorUnavailableReason.data(),"未接続"},
         {"bake-failed","Cを描けませんでした"},{"estimate-refused","途中で失敗しました"},{"estimator-exception","途中で失敗しました"},{"prediction-uncertain","確かではありません"},
         {"something-new","確かではありません"}};
     for(const auto& r:reasons)CHECK(Contains(LiveEstimateReasonText({r.first}),r.second));
     CHECK(Contains(LiveEstimateReasonText({}),"確かではありません"));
+    // A tie between hypotheses is not a repeating pattern: the two reasons read differently, and the tie does not point at the paper.
+    const std::string tie_text=LiveEstimateReasonText({"coarse-ambiguous"});
+    CHECK(tie_text!=LiveEstimateReasonText({"repeating-only"}));
+    CHECK(!Contains(tie_text,"模様") && !Contains(tie_text,"繰り返") && !Contains(tie_text,"紙"));
     CHECK(LiveEstimateReasonText({"too-dark","no-overlap"})==LiveEstimateReasonText({"too-dark"}));   // the first code
     // A position that could not be drawn.
     view.outcome=LivePlacementOutcomeKind::placed;view.source=LivePlacementSource::after_capture;

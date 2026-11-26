@@ -168,7 +168,9 @@ inline constexpr std::string_view kLiveEstimatorUnavailableReason = "live-estima
     if (reason == "too-dark") return "暗すぎます";
     if (reason == "no-overlap") return "二台の重なりが足りません";
     if (reason == "coarse-no-unique-blocks" || reason == "unique-blocks" || reason == "too-few-points") return "模様が足りません";
-    if (reason == "repeating-only" || reason == "coarse-ambiguous") return "模様が繰り返していて、位置が一つに決まりません";
+    if (reason == "repeating-only") return "模様が繰り返していて、位置が一つに決まりません";
+    // Two near-identical hypotheses tied; the video alone did not settle on one position.
+    if (reason == "coarse-ambiguous") return "映像からは、位置を一つに決めきれませんでした";
     if (reason == "coarse-inconsistent") return "大まかな位置が一致しませんでした";
     if (reason == "out-of-envelope") return "許容の範囲の外の値でした";
     if (reason == kLiveEstimatorUnavailableReason) return "映像からの推定は未接続です";
