@@ -97,6 +97,12 @@ public sealed record OperatorActionAvailability
     public required OperatorActionDecision PrepareNewCapture { get; init; }
 
     public required OperatorActionDecision OpenMaintenance { get; init; }
+
+    public required OperatorActionDecision AutoAdjust { get; init; }
+
+    public required OperatorActionDecision PositionStep { get; init; }
+
+    public required OperatorActionDecision Recalibrate { get; init; }
 }
 
 public static class OperatorReadinessEvaluator
@@ -241,6 +247,9 @@ public static class OperatorReadinessEvaluator
             OpenMaintenance = !active
                 ? OperatorActionDecision.Permit()
                 : OperatorActionDecision.Block("撮影の処理中は保守画面を開けません。"),
+            AutoAdjust = OperatorIntegrationSlots.AutoAdjust(),
+            PositionStep = OperatorIntegrationSlots.PositionStep(),
+            Recalibrate = OperatorIntegrationSlots.Recalibrate(),
         };
     }
 }

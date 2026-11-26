@@ -29,6 +29,7 @@ var tests = new (string Name, Func<Task> Run)[]
     ("operator readiness requires safety and classifies correction", OperatorReadinessClassificationAsync),
     ("operator readiness exposes every blocking reason", OperatorReadinessBlockersAsync),
     ("operator action availability locks active workflows", OperatorActionAvailabilityAsync),
+    ("operator integration slots stay blocked and always give a reason", OperatorIntegrationSlotsStayBlockedAsync),
     ("capture plans reject implicit or ambiguous camera topology", CapturePlanValidationAsync),
     ("durable single-camera plans capture only the selected alias", DurableSingleCameraSuccessAsync),
     ("single-camera failure is terminal and never retries", SingleCameraFailureAndNoRetryAsync),
@@ -1247,6 +1248,69 @@ static Task OperatorActionAvailabilityAsync()
     Check.True(availability.Export.Allowed, "A reviewed stitch result must be explicitly exportable.");
     Check.True(availability.Restitch.Allowed, "Two retained originals must allow a separate restitch job.");
     Check.True(availability.PrepareNewCapture.Allowed, "A completed outcome must allow read-only preparation.");
+    return Task.CompletedTask;
+}
+
+static Task OperatorIntegrationSlotsStayBlockedAsync()
+{
+    var today = DateOnly.FromDateTime(DateTime.Today);
+    var snapshots = new[]
+    {
+        CreateReadySnapshot(safetyAcknowledged: true),
+        CreateReadySnapshot(safetyAcknowledged: false),
+        CreateReadySnapshot(safetyAcknowledged: true) with { HasActiveTransaction = true },
+    };
+    var checkedStates = 0;
+    foreach (var snapshot in snapshots)
+    {
+        foreach (var state in Enum.GetValues<OperatorUiState>())
+        {
+            foreach (var hasExportable in new[] { false, true })
+            {
+                foreach (var canRestitch in new[] { false, true })
+                {
+                    var availability = OperatorReadinessEvaluator.Evaluate(snapshot, state, today, hasExportable, canRestitch);
+                    foreach (var (name, decision) in new[]
+                    {
+                        ("AutoAdjust", availability.AutoAdjust),
+                        ("PositionStep", availability.PositionStep),
+                        ("Recalibrate", availability.Recalibrate),
+                    })
+                    {
+                        Check.False(decision.Allowed, $"{name} must stay blocked in state {state}: nothing behind it is wired in.");
+                        Check.True(!string.IsNullOrWhiteSpace(decision.DisabledReason), $"{name} must give a reason in state {state}.");
+                    }
+
+                    checkedStates++;
+                }
+            }
+        }
+    }
+
+    Check.True(checkedStates == snapshots.Length * Enum.GetValues<OperatorUiState>().Length * 4, "Every state must be walked.");
+
+    // The reasons are the only words the placeholders show; none may promise an approval, call a result a pass,
+    // or name a cause that has not been measured.
+    var reasons = new[]
+    {
+        OperatorIntegrationSlots.AutoAdjustDisabledReason,
+        OperatorIntegrationSlots.PositionStepDisabledReason,
+        OperatorIntegrationSlots.RecalibrateDisabledReason,
+        OperatorIntegrationSlots.UnverifiedBandReason,
+        OperatorIntegrationSlots.LevelIndicatorReason,
+        OperatorIntegrationSlots.SettingsDifferenceReason,
+        OperatorIntegrationSlots.SeamLineDisabledReason,
+    };
+    var forbidden = new[] { "承認待ち", "合格", "原因は紙", "平らな紙", "紙を押さえ", "折り目", "置き方を変え" };
+    foreach (var reason in reasons)
+    {
+        Check.True(reason.Length is > 0 and <= 80, $"A reason must be short enough to read at a glance: '{reason}'.");
+        foreach (var word in forbidden)
+        {
+            Check.True(!reason.Contains(word, StringComparison.Ordinal), $"A reason must not contain '{word}': '{reason}'.");
+        }
+    }
+
     return Task.CompletedTask;
 }
 

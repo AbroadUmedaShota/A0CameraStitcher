@@ -15375,12 +15375,14 @@ static async Task ActionZoneVisibilitySwitchesWithUiStateAsync()
     viewModel.SelectedCamera = "CAM-B";
 
     Check.Equal(OperatorUiState.AwaitingSafetyAck, viewModel.UiState);
+    AssertIntegrationSlotsBlockedWithReasons(viewModel, "AwaitingSafetyAck");
     Check.True(viewModel.IsActionZonePreparing, "AwaitingSafetyAck must show action zone state 1 (readiness card + capture buttons).");
     Check.False(viewModel.IsActionZoneProcessing, "AwaitingSafetyAck must not show the progress strip.");
     Check.False(viewModel.IsActionZoneReview, "AwaitingSafetyAck must not show the result panel.");
 
     viewModel.AcceptSafetyCommand.Execute(null);
     Check.Equal(OperatorUiState.Ready, viewModel.UiState);
+    AssertIntegrationSlotsBlockedWithReasons(viewModel, "Ready");
     Check.True(viewModel.IsActionZonePreparing, "Ready must still show action zone state 1.");
     Check.False(viewModel.IsActionZoneProcessing, "Ready must not show the progress strip.");
     Check.False(viewModel.IsActionZoneReview, "Ready must not show the result panel.");
@@ -15388,6 +15390,7 @@ static async Task ActionZoneVisibilitySwitchesWithUiStateAsync()
     viewModel.CaptureCommand.Execute(null);
     await service.Started.AwaitAsync();
     Check.Equal(OperatorUiState.Capturing, viewModel.UiState);
+    AssertIntegrationSlotsBlockedWithReasons(viewModel, "Capturing");
     Check.False(viewModel.IsActionZonePreparing, "Capturing must hide action zone state 1.");
     Check.True(viewModel.IsActionZoneProcessing, "Capturing must show action zone state 2 (自動進捗ストリップ).");
     Check.False(viewModel.IsActionZoneReview, "Capturing must hide action zone state 3.");
@@ -15395,9 +15398,61 @@ static async Task ActionZoneVisibilitySwitchesWithUiStateAsync()
     service.Release();
     await WaitUntilAsync(() => !viewModel.IsBusy, "The blocking capture did not finish.");
     Check.Equal(OperatorUiState.Review, viewModel.UiState);
+    AssertIntegrationSlotsBlockedWithReasons(viewModel, "Review");
     Check.False(viewModel.IsActionZonePreparing, "Review must hide action zone state 1.");
     Check.False(viewModel.IsActionZoneProcessing, "Review must hide action zone state 2.");
     Check.True(viewModel.IsActionZoneReview, "Review must show action zone state 3 (結果パネル).");
+}
+
+// The placeholders for the joined-video work (auto adjust, position steps, calibration, level indicator, left/right
+// setting difference) must stay off with a stated reason in every state, and the child view model that holds them
+// must have nothing to press into: no constructor argument, no command, no member of a type that reaches a device.
+static void AssertIntegrationSlotsBlockedWithReasons(OperatorShellViewModel shell, string state)
+{
+    var slots = shell.LiveCompositeControls;
+    Check.False(slots.CanAutoAdjust, $"({state}) Auto adjust must stay off until the joined video exists.");
+    Check.False(slots.CanStepPosition, $"({state}) The position steps must stay off until the joined video exists.");
+    Check.False(slots.CanRecalibrate, $"({state}) Calibration must stay off until it is wired in.");
+    Check.True(!string.IsNullOrWhiteSpace(slots.AutoAdjustDisabledReason), $"({state}) Auto adjust must say why it is off.");
+    Check.True(!string.IsNullOrWhiteSpace(slots.PositionStepDisabledReason), $"({state}) The position steps must say why they are off.");
+    Check.True(!string.IsNullOrWhiteSpace(slots.RecalibrateDisabledReason), $"({state}) Calibration must say why it is off.");
+    Check.True(!string.IsNullOrWhiteSpace(slots.UnverifiedBandReason), $"({state}) The unverified band must say what will appear.");
+    Check.True(!string.IsNullOrWhiteSpace(slots.LevelIndicatorReason), $"({state}) The level indicator must say why it is empty.");
+    Check.True(!string.IsNullOrWhiteSpace(slots.SettingsDifferenceText), $"({state}) The setting difference must say why it is empty.");
+    Check.True(!string.IsNullOrWhiteSpace(slots.SeamLineDisabledReason), $"({state}) The seam line item must say why it is off.");
+
+    // One line per camera of the camera list, and the moved image excludes the reference (first) camera.
+    Check.True(shell.CameraAliases.SequenceEqual(slots.LevelRows.Select(row => row.Alias)), $"({state}) The level indicator must have one line per camera in the camera list.");
+    Check.True(shell.CameraAliases.Skip(1).SequenceEqual(slots.MovableImageAliases), $"({state}) The images that can be moved are the cameras after the reference.");
+
+    var type = typeof(LiveCompositeControlsViewModel);
+    Check.True(type.GetConstructors().All(constructor => constructor.GetParameters().Length == 0),
+        "The slot view model must take no constructor argument: nothing to hold that a press could reach.");
+    foreach (var member in type.GetProperties(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance))
+    {
+        Check.False(typeof(System.Windows.Input.ICommand).IsAssignableFrom(member.PropertyType),
+            $"The slot view model must not expose a command ('{member.Name}').");
+    }
+
+    foreach (var member in type.GetMembers(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic |
+                                           System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Static |
+                                           System.Reflection.BindingFlags.DeclaredOnly))
+    {
+        var memberTypes = member switch
+        {
+            System.Reflection.FieldInfo field => new[] { field.FieldType },
+            System.Reflection.PropertyInfo property => new[] { property.PropertyType },
+            System.Reflection.MethodInfo method => method.GetParameters().Select(parameter => parameter.ParameterType).Append(method.ReturnType).ToArray(),
+            _ => Array.Empty<Type>(),
+        };
+        foreach (var memberType in memberTypes)
+        {
+            var name = memberType.FullName ?? memberType.Name;
+            Check.True(!name.Contains("Hardware", StringComparison.Ordinal) && !name.Contains("Pipe", StringComparison.Ordinal) &&
+                       !name.Contains("Diagnostics.Process", StringComparison.Ordinal) && !name.Contains("System.IO", StringComparison.Ordinal),
+                $"The slot view model must not hold a type that reaches a device, pipe, process or file: '{name}' in '{member.Name}'.");
+        }
+    }
 }
 
 static void DocumentTiltDetectorMeasuresKnownRollAnglesAndReportsUndetectable()

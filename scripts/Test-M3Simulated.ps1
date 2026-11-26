@@ -525,6 +525,36 @@ try {
         $unwrappedNodes = @($wrappedNodes | Where-Object { $_.GetAttribute('TextWrapping') -ne 'Wrap' })
         Assert-Condition ($unwrappedNodes.Count -eq 0) "Every TextBlock showing $wrappedBinding must set TextWrapping=Wrap so that a long sentence is not cut off; $($unwrappedNodes.Count) of $($wrappedNodes.Count) do not (issue #249)."
     }
+    # W-1 (issue #351): the placeholders for the joined-video work must have nothing to press into.
+    # The child view model takes no constructor argument and holds nothing that reaches a device, pipe, process or file;
+    # every element added for them (x:Name starting with IntegrationSlot_) has no Command and no Click, and each button
+    # is enabled only through the one availability decision. The reasons they show live in OperatorIntegrationSlots only.
+    $slotViewModelPath = Join-Path $RepositoryRoot 'src/m3/OperatorShell/ViewModels/LiveCompositeControlsViewModel.cs'
+    $slotViewModelText = Get-Content -Raw -LiteralPath $slotViewModelPath
+    foreach ($forbiddenToken in @('Agent', 'Pipe', 'Process', 'DllImport', 'File.', 'ICommand', 'RelayCommand', 'System.Windows.Input')) {
+        Assert-Condition (-not $slotViewModelText.Contains($forbiddenToken)) "LiveCompositeControlsViewModel must not contain '$forbiddenToken': a press on a placeholder must have nowhere to go (issue #351)."
+    }
+    Assert-Condition ($slotViewModelText.Contains('public LiveCompositeControlsViewModel()') -and $viewModelText.Contains('LiveCompositeControlsViewModel LiveCompositeControls { get; } = new();')) 'LiveCompositeControlsViewModel must be created with no argument (issue #351).'
+    $slotNodes = @($windowXml.SelectNodes('//*[@*[local-name()="Name" and starts-with(., "IntegrationSlot_")]]'))
+    Assert-Condition ($slotNodes.Count -ge 15) "MainWindow.xaml must keep the integration slot placeholders; found only $($slotNodes.Count) elements named IntegrationSlot_* (issue #351)."
+    foreach ($slotNode in $slotNodes) {
+        foreach ($slotElement in @($slotNode.SelectNodes('descendant-or-self::*'))) {
+            foreach ($slotAttribute in @($slotElement.Attributes)) {
+                Assert-Condition (@('Command', 'CommandParameter', 'Click', 'MouseDown', 'PreviewMouseDown', 'MouseLeftButtonDown', 'MouseLeftButtonUp', 'Checked', 'Unchecked') -notcontains $slotAttribute.LocalName) "The integration slot element <$($slotElement.LocalName)> must not set $($slotAttribute.LocalName): a press on a placeholder must have nowhere to go (issue #351)."
+            }
+            if ($slotElement.LocalName -eq 'Button') {
+                $slotEnabled = $slotElement.GetAttribute('IsEnabled')
+                Assert-Condition ($slotEnabled.StartsWith('{Binding LiveCompositeControls.Can')) "An integration slot button must be enabled only through its availability decision (issue #351)."
+            }
+        }
+    }
+    $slotBlockedWords = @('つないだ映像がまだ出ていない', '校正はまだ動きません', 'ライブを始める前に両台の設定を読む', '水準器は準備中', '合成の確かめ状態と数')
+    foreach ($blockedWord in $slotBlockedWords) {
+        Assert-Condition (-not ($windowText + $viewModelText + $slotViewModelText).Contains($blockedWord)) "The reason '$blockedWord' must live only in OperatorIntegrationSlots (issue #351)."
+    }
+    foreach ($keptSentence in @('校正を開始（未実装・human gate待ち）', 'PITCHは対象外', '常時禁止:', '予定する自動補正')) {
+        Assert-Condition ($windowText.Contains($keptSentence)) "Adding the placeholders must not change the existing sentence '$keptSentence' (issue #351)."
+    }
     Write-Host 'M3 simulated foundation, formal DualCamera JPEG product flow, and SingleCamera regression passed validation.'
     exit 0
 }

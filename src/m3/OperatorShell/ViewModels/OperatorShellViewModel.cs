@@ -341,6 +341,7 @@ public sealed class OperatorShellViewModel : ObservableObject
             () => IsDualLiveStageCaptureActive,
             liveStageOptions);
         DualLiveStage.NoticeRaised += text => Notify(text, true);
+        LiveCompositeControls.SetCameraAliases(CameraAliases);
         DualBinding.BeforeShutdownCancelAsync = DualLiveStage.StopForShutdownAsync;
         _showBindingDemoCommand = new RelayCommand(
             () => DualBinding.IsRequired = true,
@@ -455,6 +456,12 @@ public sealed class OperatorShellViewModel : ObservableObject
     /// 反対側を最終 frame の静止画にする。機体照合が Ready になるまで操作できない。
     /// </summary>
     public DualLiveStageViewModel DualLiveStage { get; }
+
+    /// <summary>
+    /// つないだ映像まわり（自動で合わせる・手で直す・未確認の帯・水準器・左右の設定の違い・校正）の置き場。
+    /// 押せるかどうかは <see cref="OperatorActionAvailability"/> の判定に従い、押せない間は理由を出す。
+    /// </summary>
+    public LiveCompositeControlsViewModel LiveCompositeControls { get; } = new();
 
     /// <summary>
     /// 実機の二台構成でだけ、主画面のステージに二台のライブ表示を出す。模擬動作の標準ステージ
@@ -4372,6 +4379,7 @@ public sealed class OperatorShellViewModel : ObservableObject
             DateOnly.FromDateTime(DateTime.Today),
             hasExportableResult,
             canRestitch);
+        LiveCompositeControls.Apply(_availability);
         OnPropertyChanged(nameof(CanCapture));
         OnPropertyChanged(nameof(CaptureButtonText));
         OnPropertyChanged(nameof(CaptureButtonAutomationName));
