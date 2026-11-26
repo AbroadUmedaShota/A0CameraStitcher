@@ -1320,7 +1320,7 @@ static Task OperatorIntegrationSlotsStayBlockedAsync()
         OperatorIntegrationSlots.SettingsDifferenceReason,
         OperatorIntegrationSlots.SeamLineDisabledReason,
     };
-    var forbidden = new[] { "承認待ち", "合格", "原因は紙", "平らな紙", "紙を押さえ", "折り目", "置き方を変え" };
+    var forbidden = new[] { "承認待ち", "合格", "原因は紙", "平らな紙", "紙を押さえ", "折り目", "置き方を変え", "作業の後", "human gate" };
     foreach (var reason in reasons)
     {
         Check.True(reason.Length is > 0 and <= 80, $"A reason must be short enough to read at a glance: '{reason}'.");

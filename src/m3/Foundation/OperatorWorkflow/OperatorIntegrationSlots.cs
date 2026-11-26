@@ -10,29 +10,29 @@ namespace A0CameraStitcher.M3.Foundation;
 public static class OperatorIntegrationSlots
 {
     public const string AutoAdjustDisabledReason =
-        "つないだ映像がまだ出ていないため押せません。映像を出す作業の後に使えます";
+        "自動で位置を合わせる機能は、まだ入っていません。今は押せません";
 
     public const string PositionStepDisabledReason =
-        "つないだ映像がまだ出ていないため動かせません。映像を出す作業の後に使えます";
+        "位置を手で直す機能は、まだ入っていません。今は動かせません";
 
     public const string RecalibrateDisabledReason =
-        "校正はまだ動きません。校正を組み込む作業の後に使えます";
+        "校正の機能は、まだ入っていません。今は押せません";
 
-    public const string UnverifiedBandLabel = "未確認";
+    public const string UnverifiedBandLabel = "合成は未確認";
 
     public const string UnverifiedBandReason =
-        "合成の確かめ状態と数は、つないだ映像を出す作業の後にここへ出ます";
+        "合成の機能は、まだ入っていません。入ると、確かめ済みかどうかとずれの大きさがここに出ます";
 
     public const string LevelIndicatorReason =
-        "水準器は準備中です。部品を入れる作業の後に、カメラごとの傾きの向きが出ます";
+        "水準器は、まだ入っていません。入ると、カメラごとの傾きの向きがここに出ます";
 
-    public const string LevelRowPlaceholder = "準備中";
+    public const string LevelRowPlaceholder = "まだ入っていません";
 
     public const string SettingsDifferenceReason =
-        "ライブを始める前に両台の設定を読む作業の後に、違いがあればここに出ます";
+        "左右のカメラの設定の違いを調べる機能は、まだ入っていません。入ると、違いがあればここに出ます";
 
     public const string SeamLineDisabledReason =
-        "つないだ映像が出ると選べます（今は準備中）";
+        "合成の機能がまだ入っていません。入ると選べます";
 
     public const string UnknownActionDisabledReason = "この操作はまだ使えません";
 

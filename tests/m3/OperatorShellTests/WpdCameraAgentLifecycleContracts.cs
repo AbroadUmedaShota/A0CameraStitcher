@@ -503,7 +503,7 @@ internal static class WpdCameraAgentLifecycleContracts
             var ended = running.Lifecycle.Snapshot;
             Check.Equal(WpdAgentLifecyclePhase.Exited, ended.Phase);
             Check.True(ended.Message.Contains($"終了コード {code}", StringComparison.Ordinal), "the code is in the sentence");
-            Check.True(ended.Message.Contains("もう一度始めるには、操作が必要です", StringComparison.Ordinal), "a person has to start it again");
+            Check.True((ended.Message.Contains("もう一度始め", StringComparison.Ordinal) || ended.Message.Contains("開き直", StringComparison.Ordinal)) && ended.Message.Contains("ライブは止まっています", StringComparison.Ordinal), "the live view is stopped and a person has to start it again");
             running.AssertMessagesAreClean();
             Check.Equal(1, running.Launcher.Launches.Count);
 

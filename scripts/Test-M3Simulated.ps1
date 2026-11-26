@@ -549,11 +549,11 @@ try {
             }
         }
     }
-    $slotBlockedWords = @('つないだ映像がまだ出ていない', '校正はまだ動きません', 'ライブを始める前に両台の設定を読む', '水準器は準備中', '合成の確かめ状態と数')
+    $slotBlockedWords = @('自動で位置を合わせる機能', '位置を手で直す機能', '校正の機能は、まだ入っていません', '水準器は、まだ入っていません', '合成の機能は、まだ入っていません', '左右のカメラの設定の違いを調べる機能')
     foreach ($blockedWord in $slotBlockedWords) {
         Assert-Condition (-not ($windowText + $viewModelText + $slotViewModelText).Contains($blockedWord)) "The reason '$blockedWord' must live only in OperatorIntegrationSlots (issue #351)."
     }
-    foreach ($keptSentence in @('校正を開始（未実装・human gate待ち）', 'PITCHは対象外', '常時禁止:', '予定する自動補正')) {
+    foreach ($keptSentence in @('校正を始める', 'PITCHは対象外', '常時禁止:', '予定する自動補正')) {
         Assert-Condition ($windowText.Contains($keptSentence)) "Adding the placeholders must not change the existing sentence '$keptSentence' (issue #351)."
     }
     # S1-11 (issue #351): the live stage of the WPD route. Nothing here is built unless the route is chosen, and a press

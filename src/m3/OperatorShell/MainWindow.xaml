@@ -1975,7 +1975,6 @@
                                     <TextBox Width="120" HorizontalAlignment="Left" Margin="0,6,0,0"
                                              Text="{Binding TiltToleranceInputText, UpdateSourceTrigger=PropertyChanged}"
                                              AutomationProperties.Name="許容範囲チップ 許容値入力 簡素な入力 未設定なら既定値を作らない" />
-                                    <Button Content="校正を開始（未実装・human gate待ち）" IsEnabled="False" Margin="0,14,0,0" HorizontalAlignment="Left" />
                                     <!-- 校正（カメラの間隔を変えた時だけ）: 動く部品が入るまでは理由だけを出す。 -->
                                     <StackPanel x:Name="IntegrationSlot_Recalibrate" Margin="0,18,0,0">
                                         <TextBlock Text="校正（カメラの間隔を変えた時だけ）" FontWeight="Medium" />

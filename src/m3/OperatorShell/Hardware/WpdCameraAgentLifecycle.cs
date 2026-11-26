@@ -655,15 +655,15 @@ public sealed class WpdCameraAgentLifecycle : IWpdAgentHost, IAsyncDisposable
 
     private static string StartFailureMessage(WpdAgentStartFailure failure, int? exitCode) => failure switch
     {
-        WpdAgentStartFailure.ExecutableRejected => "2台ライブ用の Camera Agent が見つからないか、確認に通りませんでした。",
-        WpdAgentStartFailure.LaunchFailed => "2台ライブ用の Camera Agent を起動できませんでした。",
+        WpdAgentStartFailure.ExecutableRejected => "カメラ用のプログラムが見つからないか、確認に通りませんでした。アプリを入れ直してから、もう一度起動してください。",
+        WpdAgentStartFailure.LaunchFailed => "カメラ用のプログラムを起動できませんでした。アプリを閉じて、もう一度起動してください。",
         WpdAgentStartFailure.ExitedDuringStart => exitCode is { } code
-            ? $"2台ライブ用の Camera Agent が起動の途中で終了しました。{ExitReason(code)}"
-            : "2台ライブ用の Camera Agent が起動の途中で終了しました。",
-        WpdAgentStartFailure.NoAnswer => "2台ライブ用の Camera Agent から応答がありませんでした。",
-        WpdAgentStartFailure.PeerNotVerified => "接続先が、起動した Camera Agent であることを確認できませんでした。",
-        WpdAgentStartFailure.HelloRefused => "Camera Agent が最初の確認を受け付けませんでした。",
-        WpdAgentStartFailure.AgreementBroken => "Camera Agent の答えが取り決めと合いませんでした。",
+            ? $"カメラ用のプログラムが起動の途中で終了しました。{ExitReason(code)}"
+            : "カメラ用のプログラムが起動の途中で終了しました。アプリを閉じて、もう一度起動してください。",
+        WpdAgentStartFailure.NoAnswer => "カメラ用のプログラムから応答がありませんでした。しばらく待ってから、もう一度起動してください。",
+        WpdAgentStartFailure.PeerNotVerified => "接続先が、起動したカメラ用のプログラムであることを確認できませんでした。安全のため接続していません。アプリを閉じて、もう一度起動してください。",
+        WpdAgentStartFailure.HelloRefused => "カメラ用のプログラムが最初の確認を受け付けませんでした。アプリを閉じて、もう一度起動してください。",
+        WpdAgentStartFailure.AgreementBroken => "カメラ用のプログラムの答えが、決められた形と合いませんでした。アプリを閉じて、もう一度起動してください。",
         WpdAgentStartFailure.PreviousChildNotConfirmedStopped => MessageFor(WpdAgentLifecyclePhase.Blocked, null),
         _ => MessageFor(WpdAgentLifecyclePhase.Closed, null),
     };
@@ -675,22 +675,22 @@ public sealed class WpdCameraAgentLifecycle : IWpdAgentHost, IAsyncDisposable
     /// </summary>
     internal static string ExitReason(int exitCode) => exitCode switch
     {
-        2 => $"起動の引数を受け付けなかったためです（終了コード {exitCode}）。",
-        3 => $"起動元のアプリを確認できなかったためです（終了コード {exitCode}）。",
-        4 => $"カメラの別の仕組みが先に読み込まれていたためです（終了コード {exitCode}）。",
-        5 => $"Windows の部品を初期化できなかったためです（終了コード {exitCode}）。",
-        6 => $"カメラを別のアプリが使用中の可能性があります（終了コード {exitCode}）。",
-        _ => $"終了コード {exitCode}。",
+        2 => $"起動の指定が合わなかったためです（終了コード {exitCode}）。もう一度始めても同じなら、この終了コードを添えて連絡してください。",
+        3 => $"起動元のアプリを確認できなかったためです（終了コード {exitCode}）。アプリを閉じて、開き直してください。",
+        4 => $"別のカメラ制御ソフトが先に動いていたためです（終了コード {exitCode}）。ほかのカメラ用アプリを閉じてから、もう一度始めてください。",
+        5 => $"Windows の部品を準備できなかったためです（終了コード {exitCode}）。パソコンを再起動してから、もう一度始めてください。",
+        6 => $"カメラを別のアプリが使っている可能性があります（終了コード {exitCode}）。ほかのカメラ用アプリを閉じてから、もう一度始めてください。",
+        _ => $"終了コード {exitCode}。もう一度始めても同じなら、この終了コードを添えて連絡してください。",
     };
 
     private static string MessageFor(WpdAgentLifecyclePhase phase, int? exitCode) => phase switch
     {
         WpdAgentLifecyclePhase.Exited => exitCode is { } code
-            ? $"Camera Agent が終了しました。{ExitReason(code)}ライブは止まっています。もう一度始めるには、操作が必要です。"
-            : "Camera Agent が終了しました。ライブは止まっています。もう一度始めるには、操作が必要です。",
+            ? $"カメラ用のプログラムが終了しました。{ExitReason(code)}ライブは止まっています。"
+            : "カメラ用のプログラムが終了しました。ライブは止まっています。もう一度始めるには、[カメラ用のプログラムを起動する] を押してください。",
         WpdAgentLifecyclePhase.Blocked =>
-            "前の Camera Agent が止まったことを確認できません。確認できるまで、新しく起動しません。",
-        WpdAgentLifecyclePhase.Closed => "Camera Agent の管理は終了しています。",
+            "前のカメラ用のプログラムが止まったことを確認できません。確認できるまで、新しく起動しません。しばらく待ってから、もう一度閉じてください。",
+        WpdAgentLifecyclePhase.Closed => "カメラ用のプログラムは閉じました。使うには、アプリを開き直してください。",
         _ => string.Empty,
     };
 

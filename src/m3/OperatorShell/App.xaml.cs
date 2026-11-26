@@ -19,7 +19,9 @@ public partial class App : Application
         {
             MessageBox.Show(
                 exception.Message,
-                "A0 Camera Stitcher — 起動引数エラー",
+                exception is WpdDualPathNotReadyException
+                    ? "A0 Camera Stitcher — 新しい経路を起動できません"
+                    : "A0 Camera Stitcher — 起動引数エラー",
                 MessageBoxButton.OK,
                 MessageBoxImage.Error);
             Shutdown(2);
@@ -84,6 +86,12 @@ public partial class App : Application
     }
 }
 
+/// <summary>The WPD route cannot start: its Agent is missing or was not accepted. Not an error in the arguments.</summary>
+public sealed class WpdDualPathNotReadyException()
+    : ArgumentException(ApplicationLaunchOptions.WpdDualPathNotReadyMessage)
+{
+}
+
 public enum ApplicationLaunchMode
 {
     Launcher,
@@ -116,8 +124,8 @@ public sealed record ApplicationLaunchOptions(
     public const string WpdDualRouteRecord = "route=wpd-dual";
 
     public const string WpdDualPathNotReadyMessage =
-        "新しい 2 台の経路を始める準備が出来ていません。必要なプログラムが配置先にないか、確認に通りませんでした。" +
-        "今の経路には切り替えないため、起動を中止しました。";
+        "新しい 2台の経路を始められません。カメラ用のプログラムが見つからないか、確認に通りませんでした。" +
+        "今の経路には切り替えないため、起動を中止しました。アプリを入れ直してから、もう一度起動してください。";
 
     /// <summary>
     /// True only when the build carries the A0_WPD_DUAL_PATH symbol (MSBuild property A0EnableWpdDualPath=true).
@@ -391,7 +399,7 @@ public sealed record ApplicationLaunchOptions(
         }
         catch (ArgumentException)
         {
-            throw new ArgumentException(WpdDualPathNotReadyMessage);
+            throw new WpdDualPathNotReadyException();
         }
     }
 
