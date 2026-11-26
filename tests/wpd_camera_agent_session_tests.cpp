@@ -84,7 +84,7 @@ struct World {
     std::atomic<bool> release_stall{false};
     std::atomic<bool> discover_throws{false};
     std::atomic<bool> hold_discover{false};
-    std::atomic<int> discover_entered{0};
+    std::atomic<int> discover_entered{0}, discover_returned{0};
     std::mutex mutex;
     std::vector<std::string> aliases{"CAM-A", "CAM-B"};
     std::vector<RegisteredCamera> found{{"CAM-A", L"body-a"}, {"CAM-B", L"body-b"}};
@@ -104,6 +104,7 @@ void ResetWorld() {
     world.discover_throws = false;
     world.hold_discover = false;
     world.discover_entered = 0;
+    world.discover_returned = 0;
     std::lock_guard lock(world.mutex);
     world.aliases = {"CAM-A", "CAM-B"};
     world.found = {{"CAM-A", L"body-a"}, {"CAM-B", L"body-b"}};
@@ -132,8 +133,13 @@ struct FakeBackend {
         ++world.discover_entered;
         while (world.hold_discover) std::this_thread::sleep_for(std::chrono::milliseconds(2));
         if (world.discover_throws) throw std::runtime_error("no bodies");
-        std::lock_guard lock(world.mutex);
-        return world.found;
+        std::vector<RegisteredCamera> result;
+        {
+            std::lock_guard lock(world.mutex);
+            result = world.found;
+        }
+        ++world.discover_returned;
+        return result;
     }
 };
 
@@ -529,6 +535,36 @@ void StopPressDuringStart() {
     session.StopAndClose();
 }
 
+// The bodies are looked for for longer than the ending can wait: the ending gives up on the start and says so, the session can be
+// dropped, and the start that comes back later finds nothing to start and nothing to touch.
+void EndingGivesUpOnAStartThatDoesNotComeBack() {
+    ResetWorld();
+    world.hold_discover = true;
+    auto session = std::make_unique<Session>(FakeBackend{}, std::chrono::milliseconds(300));
+    check(!session->Press(WpdAgentPress::StartLive).has_value(), "StartLive is accepted");
+    check(WaitFor([&] { return world.discover_entered == 1; }), "the bodies are being looked for");
+    session->RequestStop();
+    check(Refused(session->Press(WpdAgentPress::StopLive)) && Refused(session->Press(WpdAgentPress::StartLive)), "no press once the ending began");
+    const auto begin = Clock::now();
+    bool threw = false;
+    try { session->StopAndClose(); } catch (const std::exception&) { threw = true; }
+    const auto waited = Clock::now() - begin;
+    check(threw, "the ending reports that the start did not end");
+    check(waited >= std::chrono::milliseconds(250) && waited < std::chrono::seconds(5), "after about the budget");
+    check(world.cameras_made == 0 && world.run_threads.empty(), "nothing was made while the ending waited");
+    bool threw_again = false;
+    try { session->StopAndClose(); } catch (const std::exception&) { threw_again = true; }
+    check(threw_again, "and keeps saying so while the start is away");
+    // The session goes away while the starter is still looking. The starter holds the state it needs by itself.
+    session.reset();
+    world.hold_discover = false;
+    check(WaitFor([&] { return world.discover_returned == 1; }), "the start came back after the session was gone");
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    check(world.cameras_made == 0 && world.run_threads.empty() && world.cancel_calls == 0, "and it started nothing");
+    check(LogCount("live_session_started") == 0 && LogCount("live_start_failed") == 0, "and it noted nothing as a start or a failure");
+    check(world.discover_calls == 1, "the bodies were looked for once");
+}
+
 // The parent ends while the bodies are being looked for: the stop signal reaches the session at once, state is answered meanwhile, and the
 // start that comes back later starts nothing.
 void EndingIsNotHeldUpByAStart() {
@@ -670,6 +706,7 @@ int main() {
     EndingWaitsForTheWorkers();
     EndingGivesUp();
     StopPressDuringStart();
+    EndingGivesUpOnAStartThatDoesNotComeBack();
     EndingIsNotHeldUpByAStart();
     BehindTheDispatcher();
     std::cout << "wpd_camera_agent_session_tests: " << (checks - failures) << "/" << checks << " checks passed\n";
