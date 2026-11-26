@@ -35,6 +35,7 @@
 #include "a0/phase0/experimental/preview_window_title.hpp"
 #if defined(A0_ENABLE_WPD_RECALIBRATION)
 #include "a0/phase0/experimental/recalibration_job.hpp" // #434, only with A0_BUILD_WPD_RECALIBRATION: the button that makes the calibration again
+#include "a0/m2/experimental/recalibration_grid_reading.hpp" // #434: the grid reading that the job's mat grid measurement is given
 #include "a0/common/protocol_json.hpp"
 #include <ctime>
 #include <stop_token>
@@ -61,6 +62,9 @@
 #if defined(A0_ENABLE_WPD_LIVE_CAPTURE_PROBE)
 #include "a0/phase0/experimental/preview_session_owner.hpp" // #426 stage 4, only with A0_BUILD_WPD_LIVE_CAPTURE_PROBE
 #include "a0/phase0/experimental/wpd_live_capture_probe.hpp"
+#endif
+#if defined(A0_ENABLE_WPD_LIVE_FRAME_RECORD)
+#include "a0/phase0/experimental/live_frame_record.hpp" // #309 stage 1a, only with A0_BUILD_WPD_LIVE_FRAME_RECORD
 #endif
 
 using namespace a0::phase0;

@@ -732,6 +732,14 @@ int main(){
                     r.covered_cells==w.covered_cells && r.local_limited_rows==w.local_limited_rows && r.measured_global==w.measured_global && r.global_gain==w.global_gain &&
                     r.local_minimum==w.local_minimum && r.local_maximum==w.local_maximum);
                 check(w.paper_cells>0 && w.paper_cells<=w.covered_cells && w.global_measured);
+                // #429: the render of the review applies the seam feather; a direct call on the same two sources and the effective mapping gives its record.
+                {
+                    const auto sources=LoadStillReviewSources(saved_fixed);
+                    const auto direct=RenderPairFixedSeam(sources[0],sources[1],effective,condition.seam.column,kSeamBlendDesign,kColorMatchFeathered);
+                    const auto& f=made.blend->feather;const auto& d=direct.record.feather;
+                    check(f.requested && f.applied && f.covered_rows>0 && f.covered_rows==d.covered_rows && f.limited_rows==d.limited_rows &&
+                        f.offset_minimum==d.offset_minimum && f.offset_maximum==d.offset_maximum && w.global_gain==direct.record.color.global_gain);
+                }
                 // A report written before #415 has no colorMatch object: it reads back as the luminance ratio.
                 {
                     auto old_text=text;const auto from=old_text.find(",\"colorMatch\":{");const auto to=old_text.find('}',from);

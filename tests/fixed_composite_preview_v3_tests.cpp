@@ -165,7 +165,10 @@ bool SamePlanFields(const FixedPreviewPlan& a,const FixedPreviewPlan& b){
         a.view.seam_column==b.view.seam_column && a.settings.width_pixels==b.settings.width_pixels && a.settings.edge_margin_pixels==b.settings.edge_margin_pixels &&
         a.settings.brightness_half_width_pixels==b.settings.brightness_half_width_pixels && a.settings.brightness_smoothing_rows==b.settings.brightness_smoothing_rows &&
         a.grid.left_mm==b.grid.left_mm && a.grid.top_mm==b.grid.top_mm && a.grid.pitch_mm==b.grid.pitch_mm && a.grid.width==b.grid.width && a.grid.height==b.grid.height &&
-        a.lens_aware==b.lens_aware && a.profile_id==b.profile_id && a.seam_origin==b.seam_origin;
+        a.lens_aware==b.lens_aware && a.profile_id==b.profile_id && a.seam_origin==b.seam_origin && a.color.mode==b.color.mode && a.color.gain_limit==b.color.gain_limit &&
+        a.color.feather.has_value()==b.color.feather.has_value() &&
+        (!a.color.feather || (a.color.feather->half_window_pixels==b.color.feather->half_window_pixels && a.color.feather->median_rows==b.color.feather->median_rows &&
+            a.color.feather->fade_pixels==b.color.feather->fade_pixels && a.color.feather->sigma_rows==b.color.feather->sigma_rows && a.color.feather->limit==b.color.feather->limit));
 }
 
 const std::vector<std::pair<unsigned,unsigned>> kViews{{640,427},{400,267},{640,400}};
