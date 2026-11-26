@@ -461,7 +461,7 @@ public partial class MainWindow : Window
         }
         catch (OperationCanceledException)
         {
-            result = new WpdAgentShutdownResult(false, WpdLiveStageText.AlertAgentGone);
+            result = new WpdAgentShutdownResult(false, WpdLiveStageText.AlertCloseNotConfirmed);
         }
 
         if (result.Completed)
@@ -473,8 +473,8 @@ public partial class MainWindow : Window
         IsEnabled = true;
         MessageBox.Show(
             this,
-            result.Message.Length > 0 ? result.Message : WpdLiveStageText.AlertAgentGone,
-            "A0 Camera Stitcher — Camera Agent を閉じられません",
+            result.Message.Length > 0 ? result.Message : WpdLiveStageText.AlertCloseNotConfirmed,
+            "A0 Camera Stitcher — カメラ用のプログラムを閉じられません",
             MessageBoxButton.OK,
             MessageBoxImage.Warning);
         return false;

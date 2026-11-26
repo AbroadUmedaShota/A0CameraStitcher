@@ -481,10 +481,11 @@ internal static class WpdCameraAgentLifecycleContracts
 
     private static async Task EachAgentExitCodeHasItsOwnFixedSentenceAndNothingStartsAgainAsync()
     {
-        // The entry's exit codes: 2 arguments, 3 parent, 4 SDK, 5 COM, 6 lease. Each reaches the person as its own
-        // fixed sentence, with the code, no path and no restart.
+        // The entry's exit codes: 2 arguments, 3 parent, 4 SDK module, 5 COM, 6 lease, 7 serving, 8 pipe, 9 session fault,
+        // 10 session not confirmed closed. Each reaches the person as its own fixed sentence, with the code, no path
+        // and no restart.
         var sentences = new Dictionary<int, string>();
-        foreach (var code in new[] { 0, 1, 2, 3, 4, 5, 6, 7 })
+        foreach (var code in new[] { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11 })
         {
             // The Agent ends while it is starting.
             using var starting = new Rig(configureTransport: transport => transport.HelloIoFailures = int.MaxValue);
@@ -503,18 +504,24 @@ internal static class WpdCameraAgentLifecycleContracts
             var ended = running.Lifecycle.Snapshot;
             Check.Equal(WpdAgentLifecyclePhase.Exited, ended.Phase);
             Check.True(ended.Message.Contains($"終了コード {code}", StringComparison.Ordinal), "the code is in the sentence");
-            Check.True((ended.Message.Contains("もう一度始め", StringComparison.Ordinal) || ended.Message.Contains("開き直", StringComparison.Ordinal)) && ended.Message.Contains("ライブは止まっています", StringComparison.Ordinal), "the live view is stopped and a person has to start it again");
+            Check.True((ended.Message.Contains("もう一度始め", StringComparison.Ordinal) || ended.Message.Contains("開き直", StringComparison.Ordinal) || ended.Message.Contains("入れ直", StringComparison.Ordinal)) && ended.Message.Contains("映像の表示は止まりました", StringComparison.Ordinal) && !ended.Message.Contains("ライブは止まっています", StringComparison.Ordinal), "the display is stopped, the camera is not said to be stopped, and a person has to start it again");
             running.AssertMessagesAreClean();
             Check.Equal(1, running.Launcher.Launches.Count);
 
             sentences[code] = WpdCameraAgentLifecycle.ExitReason(code);
         }
 
-        // Codes 2 to 6 each have a sentence of their own; the rest share the plain form.
-        Check.Equal(5, new[] { 2, 3, 4, 5, 6 }.Select(code => sentences[code][..8]).Distinct().Count());
+        // Codes 2 to 10 each have a sentence of their own; the rest share the plain form.
+        var own = new[] { 2, 3, 4, 5, 6, 7, 8, 9, 10 };
+        Check.Equal(own.Length, own.Select(code => sentences[code].Replace(code.ToString(System.Globalization.CultureInfo.InvariantCulture), string.Empty)).Distinct().Count());
         Check.True(
-            new[] { 2, 3, 4, 5, 6 }.All(code => !sentences[code].StartsWith("終了コード", StringComparison.Ordinal)),
+            own.All(code => !sentences[code].StartsWith("終了コード", StringComparison.Ordinal)),
             "each entry exit code has its own sentence");
+        Check.True(sentences[11].StartsWith("終了コード", StringComparison.Ordinal), "an unknown code has the plain sentence");
+        // Code 4 is the SDK module found inside the Agent itself. It is not another app that was running.
+        Check.True(sentences[4].Contains("部品", StringComparison.Ordinal) && !sentences[4].Contains("ほかのカメラ用アプリ", StringComparison.Ordinal), "code 4 names the module inside the program");
+        // Code 10 means the stop was not confirmed: no sentence for it says the camera stopped.
+        Check.True(sentences[10].Contains("確かめられない", StringComparison.Ordinal) && !sentences[10].Contains("止まりました", StringComparison.Ordinal), "code 10 does not claim a stop");
         Check.True(sentences[0].StartsWith("終了コード", StringComparison.Ordinal), "an ordinary code has the plain sentence");
         Check.True(
             sentences.Values.All(sentence => sentence.IndexOfAny(['\\', '/']) < 0 && !sentence.Contains("自動で", StringComparison.Ordinal)),

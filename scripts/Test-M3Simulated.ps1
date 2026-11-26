@@ -549,7 +549,7 @@ try {
             }
         }
     }
-    $slotBlockedWords = @('自動で位置を合わせる機能', '位置を手で直す機能', '校正の機能は、まだ入っていません', '水準器は、まだ入っていません', '合成の機能は、まだ入っていません', '左右のカメラの設定の違いを調べる機能')
+    $slotBlockedWords = @('自動で位置を合わせる機能', '位置を手で直す機能', '校正の機能は、まだ入っていません', '水準器は、まだ入っていません', 'ライブで合成を見る機能は、まだ入っていません', '左右のカメラの設定の違いを調べる機能')
     foreach ($blockedWord in $slotBlockedWords) {
         Assert-Condition (-not ($windowText + $viewModelText + $slotViewModelText).Contains($blockedWord)) "The reason '$blockedWord' must live only in OperatorIntegrationSlots (issue #351)."
     }

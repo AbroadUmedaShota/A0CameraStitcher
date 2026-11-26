@@ -93,6 +93,7 @@ public sealed class WpdLivePaneViewModel : ObservableObject
         WpdLivePaneState.Stopping => WpdLiveStageText.StoppingBadge,
         WpdLivePaneState.Failed => WpdLiveStageText.FailedBadge,
         WpdLivePaneState.NoAgent => WpdLiveStageText.NoAgentBadge,
+        WpdLivePaneState.Closed => WpdLiveStageText.ClosedBadge,
         _ => WpdLiveStageText.StoppedBadge,
     };
 
@@ -104,6 +105,7 @@ public sealed class WpdLivePaneViewModel : ObservableObject
         WpdLivePaneState.Failed => WpdLiveStageText.FailedPlaceholder,
         WpdLivePaneState.NoAgent => WpdLiveStageText.NoAgentPlaceholder,
         WpdLivePaneState.Live => string.Empty,
+        WpdLivePaneState.Closed => WpdLiveStageText.ClosedPlaceholder,
         _ => WpdLiveStageText.StoppedPlaceholder,
     };
 
@@ -127,7 +129,8 @@ public sealed class WpdLivePaneViewModel : ObservableObject
         WpdLivePaneState.Stopping => $"{Alias} 停止中",
         WpdLivePaneState.Failed => $"{Alias} 映像停止 失敗",
         WpdLivePaneState.NoAgent => $"{Alias} 未接続",
-        _ => $"{Alias} 映像停止",
+        WpdLivePaneState.Closed => $"{Alias} 表示停止 カメラが止まったかは確かめていません",
+        _ => $"{Alias} 停止",
     };
 
     /// <summary>

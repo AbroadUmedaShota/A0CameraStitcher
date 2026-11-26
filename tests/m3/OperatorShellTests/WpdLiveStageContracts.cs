@@ -183,7 +183,7 @@ internal static class WpdLiveStageContracts
         // The Agent ends. The screen shows nothing live and says so. Nothing starts again by itself.
         rig.Host.Phase = WpdAgentLifecyclePhase.Exited;
         rig.Host.ExitCode = 6;
-        rig.Host.Message = "カメラ用のプログラムが終了しました。ライブは止まっています。もう一度始めるには、操作が必要です。";
+        rig.Host.Message = "カメラ用のプログラムが終了しました。映像の表示は止まりました。もう一度始めるには、操作が必要です。";
         await rig.Stage.PollOnceAsync();
         await rig.Stage.PollOnceAsync();
         Check.Equal(WpdLiveStagePhase.AgentExited, rig.Stage.Phase);
@@ -255,6 +255,7 @@ internal static class WpdLiveStageContracts
         Check.True(rig.Stage.Panes.All(pane => !pane.IsLive && pane.Image is null && pane.State == WpdLivePaneState.Closed),
             "the display is closed");
         Check.Equal(WpdLiveStageText.AlertDistrustedAgreement, rig.Stage.AlertText);
+        AssertPanesAreClosedWithoutClaimingAStop(rig.Stage, "a stop that was only sent");
         Check.True(rig.Client.Presses.SequenceEqual([WpdPress.StartLive, WpdPress.StopLive]), "exactly one stop was sent");
         Check.False(rig.Stage.CanUsePrimaryAction, "nothing is offered");
         Check.Equal(WpdLiveStageText.ReasonDistrusted, rig.Stage.PrimaryActionDisabledReason);
@@ -423,6 +424,7 @@ internal static class WpdLiveStageContracts
         Check.Equal(1, rig.Host.ShutdownCalls);
         Check.Equal(rig.Host.ShutdownResult.Message, rig.Stage.AlertText);
         Check.True(rig.Stage.Panes.All(pane => !pane.IsLive && pane.Image is null), "nothing shown as live");
+        AssertPanesAreClosedWithoutClaimingAStop(rig.Stage, "a close that was not confirmed");
         Check.True(rig.Stage.Phase != WpdLiveStagePhase.Closed, "the stage is not closed: the window stays open");
         Check.True(rig.Client.Presses.SequenceEqual([WpdPress.StartLive]), "the stage sends no stop of its own; the lifecycle does");
 
@@ -432,10 +434,36 @@ internal static class WpdLiveStageContracts
         Check.True(second.Completed, "the second attempt finished");
         Check.Equal(2, rig.Host.ShutdownCalls);
         Check.Equal(WpdLiveStagePhase.Closed, rig.Stage.Phase);
+        Check.True(
+            rig.Stage.Panes.All(pane => pane.State == WpdLivePaneState.Stopped && pane.BadgeText == WpdLiveStageText.StoppedBadge),
+            "after the Agent answered that it stopped and closed, the panes may say stopped");
         Check.False(rig.Stage.CanUsePrimaryAction, "nothing can be pressed after the Agent is closed");
         var again = await rig.Stage.ShutdownAsync();
         Check.True(again.Completed, "a closed stage closes again without asking");
         Check.Equal(2, rig.Host.ShutdownCalls);
+    }
+
+    // A display that was only closed says so. It never says the camera stopped, because that was not confirmed.
+    private static void AssertPanesAreClosedWithoutClaimingAStop(WpdLiveStageViewModel stage, string situation)
+    {
+        Check.True(
+            stage.Panes.All(pane => !pane.IsLive && pane.Image is null && pane.State == WpdLivePaneState.Closed),
+            $"{situation}: the display is closed");
+        foreach (var pane in stage.Panes)
+        {
+            Check.Equal(WpdLiveStageText.ClosedBadge, pane.BadgeText);
+            Check.Equal(WpdLiveStageText.ClosedPlaceholder, pane.PlaceholderText);
+            Check.True(pane.PlaceholderText.Contains("確かめていません", StringComparison.Ordinal), $"{situation}: the pane says it is not confirmed");
+            Check.True(
+                !pane.BadgeText.Contains("止まって", StringComparison.Ordinal) &&
+                !pane.PlaceholderText.Contains("止まっています", StringComparison.Ordinal) &&
+                !pane.AccessibleName.Contains("止まっています", StringComparison.Ordinal),
+                $"{situation}: nothing says the camera is stopped");
+        }
+
+        Check.True(
+            !stage.AlertText.Contains("ライブは止まっています", StringComparison.Ordinal),
+            $"{situation}: the alert does not say the live view is stopped");
     }
 
     private static async Task TextsCarryNoPathOrIdentifierAndTheNamesContainTheLabelsAsync()
@@ -479,7 +507,7 @@ internal static class WpdLiveStageContracts
         await PressAsync(rig.Stage);
         Collect("stopped");
         rig.Host.Phase = WpdAgentLifecyclePhase.Exited;
-        rig.Host.Message = "カメラ用のプログラムが終了しました。ライブは止まっています。もう一度始めるには、操作が必要です。";
+        rig.Host.Message = "カメラ用のプログラムが終了しました。映像の表示は止まりました。もう一度始めるには、操作が必要です。";
         await rig.Stage.PollOnceAsync();
         Collect("ended");
         await PressAsync(rig.Stage);
@@ -499,6 +527,16 @@ internal static class WpdLiveStageContracts
         {
             Check.False(forbidden.IsMatch(text), $"a text carries a path, an identifier or a banned word: {text}");
         }
+
+        // A sentence for a lost or unconfirmed Agent says what was confirmed (the display) and what was not (the camera).
+        Check.True(
+            !WpdLiveStageText.AlertAgentGone.Contains("ライブは止まっています", StringComparison.Ordinal) &&
+            WpdLiveStageText.AlertAgentGone.Contains("確かめていません", StringComparison.Ordinal),
+            "a lost Agent does not claim that the live view stopped");
+        Check.True(
+            WpdLiveStageText.AlertCloseNotConfirmed.Contains("確かめられませんでした", StringComparison.Ordinal) &&
+            !WpdLiveStageText.AlertCloseNotConfirmed.Contains("止まっています", StringComparison.Ordinal),
+            "a close that was not confirmed says so");
 
         // Every state the stage can be in names itself in words, so a colour or a line is never the only sign.
         Check.True(texts.Count > 50, "the walk reached many texts");

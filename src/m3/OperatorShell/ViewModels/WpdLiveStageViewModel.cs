@@ -29,6 +29,7 @@ public static class WpdLiveStageText
     public const string FailedBadge = "映像停止";
     public const string NoAgentBadge = "未接続";
     public const string StoppedBadge = "停止";
+    public const string ClosedBadge = "表示停止";
     public const string LastReceivedPrefix = "最終受信";
 
     public const string StartingPlaceholder = "カメラを開いています";
@@ -37,6 +38,7 @@ public static class WpdLiveStageText
     public const string FailedPlaceholder = "このカメラの映像が止まりました";
     public const string NoAgentPlaceholder = "カメラ用のプログラムにつながっていません";
     public const string StoppedPlaceholder = "ライブは止まっています";
+    public const string ClosedPlaceholder = "表示を閉じました。カメラが止まったかは確かめていません";
 
     public const string StartLiveButton = "ライブ開始";
     public const string ResumeLiveButton = "ライブ再開";
@@ -64,7 +66,10 @@ public static class WpdLiveStageText
         "操作の答えが来ませんでした。送り直しはしません。状態を読んで確かめます";
     public const string UnexpectedFailure = "操作に失敗しました。状態を確認してから、もう一度操作してください";
 
-    public const string AlertAgentGone = "カメラ用のプログラムと連絡が取れません。ライブは止まっています";
+    public const string AlertAgentGone =
+        "カメラ用のプログラムと連絡が取れません。映像の表示は止めました。カメラが止まったかは確かめていません";
+    public const string AlertCloseNotConfirmed =
+        "カメラ用のプログラムが止まったことを確かめられませんでした。アプリはまだ閉じていません。しばらく待ってから、もう一度閉じてください";
     public const string AlertLostContact =
         "カメラ用のプログラムからの答えが途切れたため、映像を止めて表示を閉じました。自動ではやり直しません。" +
         "[状態を読み直す] で確かめられます";
@@ -1049,7 +1054,7 @@ public sealed class WpdLiveStageViewModel : ObservableObject
             }
             catch (OperationCanceledException)
             {
-                _closeBlockedText = WpdLiveStageText.AlertAgentGone;
+                _closeBlockedText = WpdLiveStageText.AlertCloseNotConfirmed;
                 throw;
             }
 
@@ -1059,10 +1064,14 @@ public sealed class WpdLiveStageViewModel : ObservableObject
                 _link = AgentLink.Closed;
                 _client = null;
                 _lastState = null;
+
+                // The Agent answered that it stopped and closed: this is a stop that was confirmed, unlike the
+                // display-only close above.
+                CloseAllPanes(WpdLivePaneState.Stopped);
                 return result;
             }
 
-            _closeBlockedText = result.Message.Length > 0 ? result.Message : WpdLiveStageText.AlertAgentGone;
+            _closeBlockedText = result.Message.Length > 0 ? result.Message : WpdLiveStageText.AlertCloseNotConfirmed;
             return result;
         }
         finally
