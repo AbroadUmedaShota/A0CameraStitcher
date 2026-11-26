@@ -420,16 +420,8 @@ std::string_view SdkLoadStageToken(SdkLoadStage stage) noexcept {
     return "";
 }
 
-TransportError::TransportError(
-    std::string category,
-    std::string message,
-    SdkLoadStage load_stage)
-    : std::runtime_error(std::move(message)),
-      category_(std::move(category)),
-      load_stage_(load_stage) {}
-
-const std::string& TransportError::Category() const noexcept { return category_; }
-SdkLoadStage TransportError::LoadStage() const noexcept { return load_stage_; }
+// TransportError is defined in transport_error.cpp so that the WPD Camera Agent
+// can link it without the rest of this file.
 
 UncertainDispatchError::UncertainDispatchError(
     std::string category, std::string message, std::vector<ImageCandidate> candidates)
@@ -2748,28 +2740,6 @@ std::vector<unsigned char> ExtractD810LiveViewJpeg(const std::vector<unsigned ch
     std::vector<unsigned char> jpeg(soi, eoi + 2);
     if (!IsValidJpeg(jpeg)) throw TransportError("live_view_invalid_frame", "D810 live view JPEG validation failed");
     return jpeg;
-}
-
-std::string Sha256Hex(const std::vector<unsigned char>& bytes) {
-    BCRYPT_ALG_HANDLE algorithm = nullptr;
-    BCRYPT_HASH_HANDLE hash = nullptr;
-    DWORD object_size = 0, hash_size = 0, written = 0;
-    if (BCryptOpenAlgorithmProvider(&algorithm, BCRYPT_SHA256_ALGORITHM, nullptr, 0) < 0) throw std::runtime_error("BCrypt open failed");
-    const auto close_algorithm = [&]() { if (algorithm) BCryptCloseAlgorithmProvider(algorithm, 0); };
-    if (BCryptGetProperty(algorithm, BCRYPT_OBJECT_LENGTH, reinterpret_cast<PUCHAR>(&object_size), sizeof(object_size), &written, 0) < 0 ||
-        BCryptGetProperty(algorithm, BCRYPT_HASH_LENGTH, reinterpret_cast<PUCHAR>(&hash_size), sizeof(hash_size), &written, 0) < 0) {
-        close_algorithm(); throw std::runtime_error("BCrypt property failed");
-    }
-    std::vector<unsigned char> object(object_size), digest(hash_size);
-    if (BCryptCreateHash(algorithm, &hash, object.data(), object_size, nullptr, 0, 0) < 0 ||
-        BCryptHashData(hash, const_cast<PUCHAR>(bytes.data()), static_cast<ULONG>(bytes.size()), 0) < 0 ||
-        BCryptFinishHash(hash, digest.data(), hash_size, 0) < 0) {
-        if (hash) BCryptDestroyHash(hash); close_algorithm(); throw std::runtime_error("BCrypt SHA-256 failed");
-    }
-    BCryptDestroyHash(hash); close_algorithm();
-    std::ostringstream stream;
-    for (const auto byte : digest) stream << std::hex << std::setw(2) << std::setfill('0') << static_cast<int>(byte);
-    return stream.str();
 }
 
 std::optional<std::vector<std::string>> ParsePackedStringLabels(
