@@ -98,7 +98,8 @@ inline constexpr std::chrono::seconds kRecalibrationSampleWindow{900};
 //                 holds, or the raster that follows it cannot be made; nothing to confirm. Only reestimate-not-verified can become
 //                 `unverified`, so none of these can be confirmed, with a warning or without
 //   rejected      tilt-exceeded, height-exceeded, creation-check-failed, raster-too-large, raster-outside-sheet, profile-invalid,
-//                 reestimate-displacement; reestimate-not-verified when the estimator on the new profile found the pose out of range;
+//                 reestimate-displacement; mat-refused (the path of the mat stopped; `reason` is the code of the mat stage's refusal, "mat-...");
+//                 reestimate-not-verified when the estimator on the new profile found the pose out of range;
 //                 reestimate-doubtful (it replaces the code reestimate-not-verified) when that estimator was undetermined for a reason
 //                 that is not "too few marks"
 //   unverified    reestimate-not-verified when that estimator was undetermined and every one of its reasons is "too few marks"
@@ -120,6 +121,12 @@ inline constexpr std::chrono::seconds kRecalibrationSampleWindow{900};
             break;
         case rc::Refusal::estimate_failed: case rc::Refusal::stopped:
             finding.klass=FindingClass::no_candidate;break;
+        case rc::Refusal::mat_refused:
+            // Every code of the mat stage (the thirteen of recalibration_mat.hpp) is a measured refusal, never a shortage of marks: it is
+            // rejected, and its own code is the reason. None of them can be confirmed, with a warning or without.
+            finding.klass=FindingClass::rejected;
+            finding.reason=rc::RefusalReasonOf(proposal,refusal);
+            break;
         case rc::Refusal::estimate_not_verified:
             finding.klass=FindingClass::no_candidate;
             if(!proposal.estimate.reasons.empty())finding.reason=proposal.estimate.reasons.front();

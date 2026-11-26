@@ -416,6 +416,52 @@ void Decisions() {
             }
         }
     }
+    {   // The mat path's refusal: each of the codes of the mat stage is rejected with its own code as the reason, and none of them can be confirmed.
+        using MatRefusal = rc::mat::Refusal;
+        const MatRefusal codes[] = {
+            MatRefusal::invalid_input, MatRefusal::not_positively_oriented, MatRefusal::alignment_spread_over_line, MatRefusal::alignment_fraction_over_line,
+            MatRefusal::alignment_second_close, MatRefusal::shape_degenerate, MatRefusal::frame_degenerate, MatRefusal::tilt_exceeded, MatRefusal::tilt_boundary,
+            MatRefusal::bottom_cut_exceeded, MatRefusal::right_edge_unmeasurable, MatRefusal::right_edge_exceeded, MatRefusal::right_edge_too_few_nodes};
+        CHECK(sizeof(codes) / sizeof(codes[0]) == 13);
+        for (const auto code : codes) {
+            const std::string text(rc::mat::RefusalCode(code));
+            CHECK(text.rfind("mat-", 0) == 0);
+            rc::Proposal alone;
+            alone.refusals = {rc::Refusal::mat_refused};
+            alone.refusal_reason[rc::Refusal::mat_refused] = text;
+            // A check that lacked marks and a pose to rebuild from, as for the refusals above: the mat path's refusal must not let it through.
+            alone.verification.performed = true; alone.verification.state = cr::RegistrationState::undetermined; alone.verification.reasons = {"too-few-points"};
+            alone.verification.evidence = StoppedFirstNothingCounted();
+            alone.has_pose = true; alone.estimate_record_text = kRecord;
+            const auto f = ClassifyProposal(alone, kLimits);
+            CHECK(f.size() == 1 && f[0].klass == FindingClass::rejected && f[0].code == "mat-refused" && f[0].reason == text);
+            CHECK(!OnlyUnverifiedCheck(alone, kLimits));
+            // Beside a refusal of the path of one camera, in either order.
+            for (const auto other : {rc::Refusal::no_overlap, rc::Refusal::reestimate_not_verified}) {
+                auto beside = alone;
+                beside.refusals = {rc::Refusal::mat_refused, other};
+                auto fb = ClassifyProposal(beside, kLimits);
+                CHECK(fb.size() == 2 && fb[0].klass == FindingClass::rejected && fb[0].reason == text);
+                CHECK(!OnlyUnverifiedCheck(beside, kLimits));
+                beside.refusals = {other, rc::Refusal::mat_refused};
+                fb = ClassifyProposal(beside, kLimits);
+                CHECK(fb.size() == 2 && fb[1].klass == FindingClass::rejected && fb[1].code == "mat-refused" && fb[1].reason == text);
+                CHECK(!OnlyUnverifiedCheck(beside, kLimits));
+                for (const auto policy : {UnverifiedPolicy::confirm_with_warning, UnverifiedPolicy::refuse_to_confirm})
+                    for (const bool has_candidate : {false, true})
+                        CHECK(DecideVerdict(ClassifyProposal(beside, kLimits), policy, has_candidate) == RecalibrationVerdict::unusable);
+            }
+            for (const auto policy : {UnverifiedPolicy::confirm_with_warning, UnverifiedPolicy::refuse_to_confirm})
+                for (const bool has_candidate : {false, true})
+                    CHECK(DecideVerdict(f, policy, has_candidate) == RecalibrationVerdict::unusable);
+        }
+        // Without a lower-level reason the reason is empty (nothing is borrowed from another refusal).
+        rc::Proposal bare;
+        bare.refusals = {rc::Refusal::mat_refused, rc::Refusal::range_collapsed};
+        bare.refusal_reason[rc::Refusal::range_collapsed] = "no-width";
+        const auto fbare = ClassifyProposal(bare, kLimits);
+        CHECK(fbare.size() == 2 && fbare[0].klass == FindingClass::rejected && fbare[0].reason.empty() && fbare[1].reason == "no-width");
+    }
     {   // The estimator's first reason sharpens the finding.
         rc::Proposal p;
         p.refusals = {rc::Refusal::estimate_not_verified};
