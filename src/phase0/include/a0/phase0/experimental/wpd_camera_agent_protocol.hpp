@@ -432,6 +432,8 @@ using Parser = ::a0::common::protocol_json::BasicJsonParser<ReadPolicy, MaximumB
 [[nodiscard]] inline bool WpdAgentTextDisclosesPathOrIdentifier(std::string_view text) {
     using namespace wpd_agent_detail;
     if (text.find('\\') != std::string_view::npos) return true;
+    // Two slashes in a row: a network path written with slashes. A sentence for the operator never needs them.
+    if (text.find("//") != std::string_view::npos) return true;
 
     std::string lower(text);
     for (char& c : lower) {
