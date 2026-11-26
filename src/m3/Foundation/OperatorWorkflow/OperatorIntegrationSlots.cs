@@ -41,7 +41,7 @@ public static class OperatorIntegrationSlots
     public const string StepCoarseLabel = "粗い";
 
     /// <summary>
-    /// Each placeholder decision is always a block with its reason. W-1 has no path that permits one.
+    /// Each placeholder decision is always a block with its reason. No path permits one yet.
     /// </summary>
     public static OperatorActionDecision AutoAdjust() => OperatorActionDecision.Block(AutoAdjustDisabledReason);
 

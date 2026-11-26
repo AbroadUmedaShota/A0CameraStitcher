@@ -525,7 +525,7 @@ try {
         $unwrappedNodes = @($wrappedNodes | Where-Object { $_.GetAttribute('TextWrapping') -ne 'Wrap' })
         Assert-Condition ($unwrappedNodes.Count -eq 0) "Every TextBlock showing $wrappedBinding must set TextWrapping=Wrap so that a long sentence is not cut off; $($unwrappedNodes.Count) of $($wrappedNodes.Count) do not (issue #249)."
     }
-    # W-1 (issue #351): the placeholders for the joined-video work must have nothing to press into.
+    # Issue #351: the placeholders for the joined-video work must have nothing to press into.
     # The child view model takes no constructor argument and holds nothing that reaches a device, pipe, process or file;
     # every element added for them (x:Name starting with IntegrationSlot_) has no Command and no Click, and each button
     # is enabled only through the one availability decision. The reasons they show live in OperatorIntegrationSlots only.
@@ -556,7 +556,7 @@ try {
     foreach ($keptSentence in @('校正を始める', 'PITCHは対象外', '常時禁止:', '予定する自動補正')) {
         Assert-Condition ($windowText.Contains($keptSentence)) "Adding the placeholders must not change the existing sentence '$keptSentence' (issue #351)."
     }
-    # S1-11 (issue #351): the live stage of the WPD route. Nothing here is built unless the route is chosen, and a press
+    # Issue #351: the live stage of the WPD route. Nothing here is built unless the route is chosen, and a press
     # has one way out: the one button. The whole operator shell is checked: no native or COM import in any source,
     # no input binding, event setter or behavior in any markup. The stage's own markup (x:Name starting with WpdLiveStage_)
     # carries no click or mouse handler and exactly one command, the primary button's.
@@ -603,7 +603,7 @@ try {
         Assert-Condition (-not $wpdStageRoot[0].OuterXml.Contains($wpdBannedWord)) "The WPD live stage markup must not say '$wpdBannedWord' (issues #291, #351)."
         Assert-Condition (-not $wpdStageText.Contains($wpdBannedWord)) "The WPD live stage view model must not say '$wpdBannedWord' (issues #291, #351)."
     }
-    # Route switch for the WPD dual path (issue #351, S1-10). The switch exists only as a build property; the launch
+    # Route switch for the WPD dual path (issue #351). The switch exists only as a build property; the launch
     # option is recognized only when it is on; the application reads only the build-time value.
     $shellProjectText = Get-Content -Raw -LiteralPath $shellProject
     $appStartupText = Get-Content -Raw -LiteralPath (Join-Path $RepositoryRoot 'src/m3/OperatorShell/App.xaml.cs')
