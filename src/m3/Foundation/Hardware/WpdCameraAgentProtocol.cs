@@ -258,11 +258,11 @@ public static partial class WpdCameraAgentProtocolCodec
     private static readonly string[] EnvelopeFields =
         ["schemaVersion", "simulation", "marker", "requestId", "success", "resultCode", "payload"];
 
-    // Words the Agent must never put in a text: a path, a device identifier, a serial digest, a date or a
-    // time. The Agent checks the same things before it sends; the client checks again so that a text
-    // that slipped through is not shown.
+    // Words the Agent must never put in a text: a path, a device identifier, a serial digest or the word for a
+    // serial number, a PC name marker, a date or a time. The Agent checks the same things before it sends; the
+    // client checks at least as broadly again so that a text that slipped through is not shown.
     [GeneratedRegex(
-        @"\\|/Users/|usb#vid_|[0-9A-Fa-f]{32}|\d{4}[-/]\d{1,2}[-/]\d{1,2}|\b\d{1,2}:\d{2}\b",
+        @"\\|/Users/|/home/|usb#|vid_|serial|desktop-|[A-Za-z]:/|[0-9A-Fa-f]{32}|[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}|\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{4}\u5e74|\d{1,2}:\d{2}",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex ForbiddenTextPattern();
 

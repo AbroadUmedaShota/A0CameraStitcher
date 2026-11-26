@@ -21,7 +21,7 @@ public static class OperatorIntegrationSlots
     public const string UnverifiedBandLabel = "合成は未確認";
 
     public const string UnverifiedBandReason =
-        "合成の機能は、まだ入っていません。入ると、確かめ済みかどうかとずれの大きさがここに出ます";
+        "ライブで合成を見る機能は、まだ入っていません。入ると、確認済みかどうかとずれの大きさがここに出ます";
 
     public const string LevelIndicatorReason =
         "水準器は、まだ入っていません。入ると、カメラごとの傾きの向きがここに出ます";
@@ -32,7 +32,7 @@ public static class OperatorIntegrationSlots
         "左右のカメラの設定の違いを調べる機能は、まだ入っていません。入ると、違いがあればここに出ます";
 
     public const string SeamLineDisabledReason =
-        "合成の機能がまだ入っていません。入ると選べます";
+        "ライブで合成を見る機能がまだ入っていません。入ると選べます";
 
     public const string UnknownActionDisabledReason = "この操作はまだ使えません";
 

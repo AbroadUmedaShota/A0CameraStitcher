@@ -207,6 +207,8 @@ public sealed class WpdCameraAgentLifecycle : IWpdAgentHost, IAsyncDisposable
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly object _sync = new();
 
+    private WpdAgentDiagnosticLog? _diagnostics;
+
     private AgentRun? _run;
     private WpdAgentLifecyclePhase _phase = WpdAgentLifecyclePhase.NotStarted;
     private string _message = string.Empty;
@@ -215,10 +217,15 @@ public sealed class WpdCameraAgentLifecycle : IWpdAgentHost, IAsyncDisposable
     /// <param name="baseDirectory">The folder the app runs from. The Agent must sit directly in it.</param>
     /// <param name="agentExecutablePath">The Agent's path; checked by <see cref="CameraAgentExecutablePolicy.Resolve"/>.</param>
     public WpdCameraAgentLifecycle(string baseDirectory, string agentExecutablePath)
+        : this(baseDirectory, agentExecutablePath, new WpdAgentDiagnosticLog())
+    {
+    }
+
+    private WpdCameraAgentLifecycle(string baseDirectory, string agentExecutablePath, WpdAgentDiagnosticLog diagnostics)
         : this(
             baseDirectory,
             agentExecutablePath,
-            new SystemWpdAgentProcessLauncher(),
+            new SystemWpdAgentProcessLauncher(diagnostics),
             SystemWpdAgentProcessLauncher.CurrentProcessIdentity,
             WpdCameraAgentLaunch.NewPipeName,
             static (pipeName, agentProcessId) => new NamedPipeHardwareCameraAgentTransport(
@@ -227,6 +234,7 @@ public sealed class WpdCameraAgentLifecycle : IWpdAgentHost, IAsyncDisposable
             static (delay, cancellationToken) => Task.Delay(delay, cancellationToken),
             new WpdAgentLifecycleOptions())
     {
+        _diagnostics = diagnostics;
     }
 
     internal WpdCameraAgentLifecycle(
@@ -254,6 +262,9 @@ public sealed class WpdCameraAgentLifecycle : IWpdAgentHost, IAsyncDisposable
             throw new ArgumentOutOfRangeException(nameof(options), "The attempt counts must be at least 1.");
         }
     }
+
+    /// <summary>The Agent's standard error lines, sanitized and bounded, for the technical information dialog.</summary>
+    public string DiagnosticText => _diagnostics?.Format() ?? string.Empty;
 
     /// <summary>The current state. Reads the child's process state each time, so an exit shows without any event.</summary>
     public WpdAgentLifecycleSnapshot Snapshot
@@ -669,25 +680,31 @@ public sealed class WpdCameraAgentLifecycle : IWpdAgentHost, IAsyncDisposable
     };
 
     /// <summary>
-    /// The sentence for an Agent exit code (the entry's codes: 2 arguments, 3 parent, 4 SDK, 5 COM, 6 lease). Each is
-    /// a fixed sentence with the code in it; none carries a path or an identifier, and none says the Agent will be
-    /// started again, because it is not. Anything the Agent writes to standard error is dropped, not shown.
+    /// The sentence for an Agent exit code (the entry's codes: 2 arguments, 3 parent, 4 the camera maker's SDK
+    /// module found loaded inside the Agent itself, 5 COM, 6 lease, 7 serving failed, 8 pipe cut, 9 session
+    /// fault, 10 the session was not confirmed closed). Each is a fixed sentence with the code in it; none carries
+    /// a path or an identifier, none says the Agent will be started again, because it is not, and code 10 does not
+    /// say the camera stopped. Anything the Agent writes to standard error is dropped, not shown.
     /// </summary>
     internal static string ExitReason(int exitCode) => exitCode switch
     {
         2 => $"起動の指定が合わなかったためです（終了コード {exitCode}）。もう一度始めても同じなら、この終了コードを添えて連絡してください。",
         3 => $"起動元のアプリを確認できなかったためです（終了コード {exitCode}）。アプリを閉じて、開き直してください。",
-        4 => $"別のカメラ制御ソフトが先に動いていたためです（終了コード {exitCode}）。ほかのカメラ用アプリを閉じてから、もう一度始めてください。",
+        4 => $"カメラ用のプログラムの中に、読み込んではいけない部品が入っていたためです（終了コード {exitCode}）。アプリを入れ直してください。同じなら、この終了コードを添えて連絡してください。",
         5 => $"Windows の部品を準備できなかったためです（終了コード {exitCode}）。パソコンを再起動してから、もう一度始めてください。",
         6 => $"カメラを別のアプリが使っている可能性があります（終了コード {exitCode}）。ほかのカメラ用アプリを閉じてから、もう一度始めてください。",
+        7 => $"カメラ用のプログラムがアプリからの呼びかけを受け付けられなくなり、終了しました（終了コード {exitCode}）。アプリを閉じて、開き直してください。同じなら、この終了コードを添えて連絡してください。",
+        8 => $"アプリとの通信が切れたため、カメラ用のプログラムが終了しました（終了コード {exitCode}）。アプリを閉じて、開き直してください。",
+        9 => $"カメラ用のプログラムの動きに異常があり、終了しました（終了コード {exitCode}）。アプリを閉じて、開き直してください。同じなら、この終了コードを添えて連絡してください。",
+        10 => $"カメラが止まったかを確かめられないまま、カメラ用のプログラムが終了しました（終了コード {exitCode}）。アプリを閉じて、開き直してください。同じなら、この終了コードを添えて連絡してください。",
         _ => $"終了コード {exitCode}。もう一度始めても同じなら、この終了コードを添えて連絡してください。",
     };
 
     private static string MessageFor(WpdAgentLifecyclePhase phase, int? exitCode) => phase switch
     {
         WpdAgentLifecyclePhase.Exited => exitCode is { } code
-            ? $"カメラ用のプログラムが終了しました。{ExitReason(code)}ライブは止まっています。"
-            : "カメラ用のプログラムが終了しました。ライブは止まっています。もう一度始めるには、[カメラ用のプログラムを起動する] を押してください。",
+            ? $"カメラ用のプログラムが終了しました。{ExitReason(code)}映像の表示は止まりました。"
+            : "カメラ用のプログラムが終了しました。映像の表示は止まりました。もう一度始めるには、[カメラ用のプログラムを起動する] を押してください。",
         WpdAgentLifecyclePhase.Blocked =>
             "前のカメラ用のプログラムが止まったことを確認できません。確認できるまで、新しく起動しません。しばらく待ってから、もう一度閉じてください。",
         WpdAgentLifecyclePhase.Closed => "カメラ用のプログラムは閉じました。使うには、アプリを開き直してください。",

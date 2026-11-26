@@ -5660,7 +5660,7 @@ static void HardwareLaunchOptionsAreExplicit()
                         : FileAttributes.Directory));
         }
 
-        // WPD dual route: build switch and launch option (M-5). The two-argument Parse reads the build-time value;
+        // WPD dual route: build switch and launch option. The two-argument Parse reads the build-time value;
         // the internal three-argument overload lets both builds be checked here.
         const string wpdOption = "--hardware-dual-wpd";
         const string wpdSwitchEnvironmentName = "A0EnableWpdDualPath";
