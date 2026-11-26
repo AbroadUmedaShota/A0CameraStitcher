@@ -1,6 +1,6 @@
 # Grid sheet tilt (#440 stage 2)
 
-Status: library and contract tests only. Nothing in the preview window, the capture path, the composite or the registration calls it yet.
+Status: library, contract tests and the grid reading of the one-button recalibration (#434). Nothing else in the preview window, nor the capture path, the composite or the registration, calls it yet.
 
 ## Input
 
@@ -53,7 +53,7 @@ The share of the ridge points that were used (`used_point_fraction`) is reported
 
 ## Invariants
 
-- The result types are measurement values for a person to read. They convert to nothing in the registration, the composite, the confirmed position, the capture gate, a rig profile or a fixed composite condition, and no function of those accepts them. Only the targets named in `A0_GRID_SHEET_TILT_ALLOWED_USERS` (the library and its contract test) may link the library; the configure step checks every target of the top-level directory against that list at its end and fails when any other target reaches it, whether it is defined before or after the library.
+- The result types are measurement values for a person to read. They convert to nothing in the registration, the composite, the confirmed position, the capture gate, a rig profile or a fixed composite condition, and no function of those accepts them. The one exception is the grid reading of the one-button recalibration, which copies the lattice map, the intersections and the evidence of the mat-only pair into the recalibration's own plain values; the recalibration makes a candidate rig profile only after its own checks pass. Only the targets named in `A0_GRID_SHEET_TILT_ALLOWED_USERS` (the library, its contract test, the grid reading and the targets that run the one-button recalibration with it) may link the library; the configure step checks every target of the top-level directory against that list at its end and fails when any other target reaches it, whether it is defined before or after the library.
 - Camera, file, clock and OpenCV free. A camera is a name and its profile; no camera name is built in.
 - A programming error (an empty picture, a profile without a focal length or a picture size, a principal point outside the middle half of that size, unset settings, a line that is not a number) throws `std::invalid_argument`. What the picture shows is never an exception.
 - The tilt, direction and turn are `OrientationOf`'s. The drawing frame assumes the camera turned about its axis as at calibration.

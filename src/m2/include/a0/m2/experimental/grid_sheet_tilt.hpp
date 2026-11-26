@@ -13,7 +13,10 @@
 //
 // Camera, file, clock and window free. The result types below are measurement values for a person to read. They are
 // deliberately not convertible to a pose, a registration estimate, a confirmed position, a rig profile or a fixed
-// composite condition, and no function of those APIs accepts them. Nothing here feeds a composite or a capture.
+// composite condition, and no function of those APIs accepts them. The one exception is the grid reading of the
+// one-button recalibration: it copies the lattice map, the intersections and the evidence of the mat-only pair into
+// the recalibration's own plain values, and the recalibration makes a candidate rig profile only after its own checks
+// pass. Nothing here feeds a composite, a capture or Live View directly.
 //
 // No camera name is built in: a camera is a name and its profile (the intrinsics, the distortion and the document matrix
 // of a rig profile, with the picture size that profile belongs to). The projection's matrix is used for two things only:
