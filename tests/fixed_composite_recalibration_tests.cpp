@@ -2367,9 +2367,11 @@ struct MatRig {
     Active active;
     FixedCompositeProfileBinding parent;
     std::array<Mat,2> before{};
-    MatRig(const std::string& name,bool turned_,const std::string& profile_,const render::OutputRaster& raster_)
+    // `convergence_px` above 0 sets the condition's line for the check of the new profile (the tests' own is 0.05 px, tighter than what the estimator keeps against an exact geometry).
+    MatRig(const std::string& name,bool turned_,const std::string& profile_,const render::OutputRaster& raster_,double convergence_px=0)
         :turned(turned_),profile(profile_),raster(raster_),
-         active(MakeActive(FolderNameOf(name),profile_,turned_?MountOrientation::rotated_180:MountOrientation::normal,raster_,TestRanges)),
+         active(MakeActive(FolderNameOf(name),profile_,turned_?MountOrientation::rotated_180:MountOrientation::normal,raster_,
+             [convergence_px](FixedCompositeConditionV3& c){TestRanges(c);if(convergence_px>0)c.registration.limits.convergence_px=convergence_px;})),
          parent(BindFixedCompositeProfileV3(active.condition,profile_,kHash)),before(rc::CurrentMatricesOf(active.condition,parent)){}
     ~MatRig(){std::error_code ignored;fs::remove_all(active.settings,ignored);}
     MatRig(const MatRig&)=delete;
@@ -3167,6 +3169,7 @@ void MatPaperShiftInThePath(){
     const auto read=RigProfileV2::Parse(p.candidate->profile_bytes).ValidateCalibrationForEvaluation(p.candidate->condition.raster,render::Resampling::bilinear);
     Check(SameBitsOfMatrix(read.camera_b.document_to_image,want) && SameBitsOfMatrix(read.camera_a.document_to_image,plain.mat->stage.matrices->document_to_image[0]),"mat shift: the profile holds the shifted matrix of B and A's own");
     Check(p.mat->paper_shift.has_value() && p.mat->paper_shift->state==rc::PaperShiftState::measured && p.mat->paper_shift->pose.rz_deg==0.5,"mat shift: the report holds the shift that was given, rotation included");
+    LiveAndJpegOnReadBack(*p.candidate,raster,EdgesMoved::right_changed,"mat shift");
     // The right edge is measured on the shifted matrices: a camera B that is moved by 0.7 mm to the right by the shift has its right side, and so the range, move with it.
     const long long expected=WidthAfterRightSideMoved(rig.before[1],p.mat->stage.matrices->document_to_image[1],raster.width_pixels,MmOf(raster.region_um.top),MmOf(raster.region_um.bottom),25.4/raster.dpi);
     Check(std::llabs(static_cast<long long>(p.candidate->condition.raster.width_pixels)-expected)<=1,"mat shift: the range follows the shifted matrix");
@@ -3180,6 +3183,84 @@ void MatPaperShiftInThePath(){
         const auto q=ProposeMat(rig,refused);
         Check(!q.candidate.has_value() && q.refusals==std::vector<rc::Refusal>{rc::Refusal::mat_refused} && rc::RefusalReasonOf(q,rc::Refusal::mat_refused)==c.second,(std::string("mat shift: refused as ")+c.second).c_str());
     }
+}
+
+// The grid readings of two cameras whose true document-to-image matrices are `truth`, over a mat whose cell and turn are the scenes' (the camera's own numbering is
+// MatInputsOf's): what a measurement of the mat photographs would report if it were exact.
+std::array<rc::MatGridReading,2> ReadingsOfTruth(const MatRig& rig,const std::array<Mat,2>& truth){
+    const auto mi=MatInputsOf(rig,truth,std::nullopt);
+    std::array<rc::MatGridReading,2> readings;
+    for(std::size_t c=0;c<2;++c){
+        auto& r=readings[c];
+        r.measured=true;
+        r.lattice_to_plane=mi.stage.camera[c].lattice_to_plane;
+        r.method_spread_deg=0.1;
+        r.tilt_deg=1.0;
+        r.tilt_deg_by_method={1.0,1.0,1.0};
+        r.fit=mi.fit[c];
+        r.visible_fraction=0.7;
+        r.lines={20,20};
+        r.nodes=mi.intersections[c];
+    }
+    return readings;
+}
+
+// The whole of the mat path on rendered pictures: the paper is a texture seen by both cameras, camera B has moved 30 mm, and the mat's grid is read exactly. The path finds
+// the true numbering from the paper, makes a candidate that puts camera B where it is, and checks it.
+void MatWholePath(){
+    const Texture texture(7919317);
+    const std::function<double(double,double)> paper=[&](double x,double y){return texture(x,y);};
+    const render::OutputRaster raster=ps::Raster(560000,100000,740000,260000,254);
+    // The check's line is 0.5 px here: on an exact geometry the estimator keeps about a tenth of a pixel of its own bias on these textures, which the tests' 0.05 px does not allow.
+    const MatRig rig("mat: the whole path",false,RigText(false),raster,0.5);
+    const Case c{"mat-whole-shift-30",30,0,0,false};
+    const auto truth=TruthOf(c);
+    const auto image_a=RenderFrame(truth.a,paper),image_b=RenderFrame(truth.b,paper);
+    const auto readings=ReadingsOfTruth(rig,{truth.a,truth.b});
+    const std::array<std::string,2> mat_sha{std::string(64,'3'),std::string(64,'4')};
+    auto in=MakeInputs(rig.active,&image_a,&image_b);
+    std::vector<std::string> stages;
+    in.progress=[&](rc::Stage s){stages.emplace_back(rc::StageCode(s));};
+    const auto p=rc::ProposeRecalibrationFromMat(in,readings,mat_sha,raster.region_um.bottom);
+    std::cerr<<"mat whole: ready="<<p.ready<<" refusals";
+    for(const auto r:p.refusals)std::cerr<<' '<<rc::RefusalCode(r);
+    std::cerr<<" detail: "<<p.detail<<"; wide "<<p.wide.determined<<" tx "<<p.wide.pose.tx_mm<<"; verification "<<cr::RegistrationStateCode(p.verification.state)<<" seam "
+        <<p.verification.seam_displacement_px<<" px (line "<<p.verification.limit_px<<")";
+    if(p.mat&&p.mat->paper_shift)std::cerr<<"; shift state "<<static_cast<int>(p.mat->paper_shift->state)<<" tx "<<p.mat->paper_shift->pose.tx_mm<<" ty "<<p.mat->paper_shift->pose.ty_mm<<" ["<<p.mat->paper_shift->reason<<"]";
+    std::cerr<<'\n';
+    Check(p.wide_performed && p.wide.determined,"mat whole: R1 found camera B");
+    Check(!stages.empty() && stages.front()=="wide-search" && stages.back()=="verify","mat whole: the stages are the wide search first and the check last");
+    Check(p.mat.has_value() && p.mat->stage.numbering.forced && p.mat->stage.numbering.candidates[0].choice.turns==1 && p.mat->stage.numbering.candidates[0].choice.shift_x==10 &&
+        p.mat->stage.numbering.candidates[0].choice.shift_y==-19,"mat whole: the numbering is the true one, found from the paper");
+    Check(p.mat.has_value() && p.mat->paper_shift.has_value() && p.mat->paper_shift->state!=rc::PaperShiftState::doubtful,"mat whole: the paper's shift is not doubtful");
+    Check(p.candidate.has_value() && p.refusals.empty() && p.ready && p.verification.performed && p.verification.passed,"mat whole: a candidate that the check passes");
+    if(!p.candidate || !p.mat)return;
+    const auto& cand=*p.candidate;
+    const double after=WorstAlignment(MatrixOf(cand.binding.parameters.camera_a),MatrixOf(cand.binding.parameters.camera_b),truth,626.0,700.0);
+    std::cerr<<"mat whole: seam misalignment after "<<after<<" px\n";
+    Check(after<=0.5,"mat whole: the candidate puts camera B where the pair shows it");
+    // The profile names the photographs on the mat alone as its inputs; the revision names the record and the pair with the drawing.
+    {
+        const auto profile=Tree(cand.profile_bytes);
+        const auto& inputs=At(At(profile,"calibration"),"inputSha256");
+        Check(At(inputs,"CAM-A").string==mat_sha[0] && At(inputs,"CAM-B").string==mat_sha[1],"mat whole: the profile's inputs are the photographs on the mat");
+        Check(cand.condition.revision.change.report_sha256==p.estimate_record_sha256 && cand.condition.revision.change.pair_id==in.pair_id,"mat whole: the revision names the record and the pair with the drawing");
+    }
+    // The record: its schema, both numberings with four candidates, R1, the shift, the grid evidence; and no path.
+    {
+        const auto& text=p.estimate_record_text;
+        const auto record=Tree(text);
+        Check(At(record,"schema").string==std::string(rc::kMatEstimateRecordSchema) && At(record,"pairId").string==in.pair_id,"mat whole: the record's schema and pair");
+        Check(At(At(record,"numberingFromPaper"),"candidates").array.size()==4 && At(At(record,"numberingFromCurrent"),"candidates").array.size()==4,"mat whole: four candidates of each numbering");
+        const auto& shift=At(record,"paperShift");
+        Check(shift.kind==json::JsonKind::object && At(shift,"state").string==(p.mat->paper_shift->state==rc::PaperShiftState::measured?"measured":"not-measured"),"mat whole: the shift in the record");
+        Check(At(At(record,"wideSearch"),"correspondences").kind==json::JsonKind::number && At(At(At(record,"grid"),"CAM-B"),"latticeToPlane").array.size()==9,"mat whole: R1 and the grid evidence in the record");
+        Check(At(At(record,"matOriginalSha256"),"CAM-A").string==mat_sha[0] && At(At(record,"originalSha256"),"CAM-A").string==in.original_a_sha256,"mat whole: both pairs' hashes in the record");
+        Check(text.find(":\\")==std::string::npos && text.find("/Users")==std::string::npos && text.find("original.jpg")==std::string::npos,"mat whole: no path in the record");
+        Check(kHash(std::vector<unsigned char>(text.begin(),text.end()))==p.estimate_record_sha256,"mat whole: the record's hash is the one that was computed");
+    }
+    // (The live view's against the JPEG's mapping of a candidate with the paper's shift is compared on a small range in MatPaperShiftInThePath: the live view's grid of this
+    // range, 1800 x 1600 pixels at 254 dpi, is over its limit.)
 }
 
 void MatPath(){
@@ -3230,6 +3311,7 @@ int main(int argc,char** argv){
         run("mat-readings",MatPaperJudgements,"the judgements of the paper's turn and shift");
         run("mat-readings",MatNumberingFromThePaper,"the numbering from the paper's content");
         run("mat-readings",MatPaperShiftInThePath,"the paper's shift in the mat path");
+        run("mat-whole",MatWholePath,"the whole path of the mat on rendered pictures");
         run("mat",MatPath,"the path of the mat");
     }catch(const std::exception& e){
         std::cerr<<"FAILED: an exception: "<<e.what()<<'\n';

@@ -439,6 +439,9 @@ struct MatCandidateInputs {
     // `stage.choice` was taken from the paper's content (PaperNumberingOf): the stage then also judges its turn against the current calibration's own search
     // (mat::JudgePaperTurn), and refuses with mat-turn-undecided or mat-turn-differs. A choice that is given without this is taken as it is (the stage's tests do).
     bool choice_from_paper{};
+    // The SHA-256 of the two photographs on the mat alone (CAM-A, CAM-B) that the grid was read from: the new profile names them as its inputs. Both empty: the
+    // pair's own (Inputs::original_a_sha256 and original_b_sha256).
+    std::array<std::string,2> original_sha256;
     // The paper's shift of camera B. Absent: the matrices are the stage's. Measured: it is judged against its line (mat-paper-shift-over-line), and B's matrix is
     // PoseModel(the stage's B).CameraHomography(its translations) before anything reads the matrices (the range, the profile, the right edge). Not measured: nothing
     // is applied. Doubtful: the path refuses (mat-paper-shift-doubtful).
@@ -472,11 +475,15 @@ struct MatSamples {
 // are `mat_inputs`'. Reads no image. Decided: candidates[0].choice is the numbering to put in `mat_inputs.stage.choice`.
 [[nodiscard]] mat::NumberingResult PaperNumberingOf(const Inputs& inputs,const MatCandidateInputs& mat_inputs,const content_registration::PoseParameters& wide_pose);
 
-// The whole of the mat path from the two readings of the mat photographs and the pair with the drawing (`inputs.camera_a` and `camera_b`; the paper's content is
-// in them): R1 on the pair, the numbering from R1's pose (PaperNumberingOf), the mat path, the paper's shift measured on its matrices (MeasurePaperShift) and the mat
-// path again with the shift. `root_bottom_um` is the bottom edge of the root revision's raster. No estimator runs on the candidate and `ready` stays false: the check
-// of the new profile is not part of this function. A reading that was refused is the caller's mistake (std::invalid_argument). The estimate record of the candidate
-// is a draft that holds what this function measured (R1, the numbering, the shift), whose schema is kMatEstimateRecordSchema.
-inline constexpr std::string_view kMatEstimateRecordSchema="a0.pair-recalibration-estimate.mat-draft";
-[[nodiscard]] Proposal ProposeRecalibrationFromMat(const Inputs& inputs,const std::array<MatGridReading,2>& readings,std::int64_t root_bottom_um);
+// The whole of the mat path from the two readings of the mat photographs (`mat_original_sha256`: their SHA-256, which the new profile names as its inputs) and the
+// pair with the drawing (`inputs.camera_a` and `camera_b`; the paper's content is in them): R1 on the pair, the numbering from R1's pose (PaperNumberingOf), the mat
+// path, the paper's shift measured on its matrices (MeasurePaperShift), the mat path again with the shift, and then the check of the new profile that the path of one camera
+// makes (VerifyCandidate). `root_bottom_um` is the bottom edge of the root revision's raster. `ready` is true when the check came out verified and within its line.
+// A check that could not be made for want of marks alone keeps the candidate and has the refusal reestimate_not_verified (the caller offers it as unchecked); every other
+// refusal has no candidate. A reading that was refused, or a SHA-256 that is not 64 lower-case hex digits, is the caller's mistake (std::invalid_argument).
+// The estimate record of the candidate (kMatEstimateRecordSchema) holds what is known before the candidate is made: the grid evidence of both cameras, R1, the numbering
+// from the current calibration alone and from the paper (four candidates each), the shape and the frame, and the paper's shift (value, state, rotation).
+inline constexpr std::string_view kMatEstimateRecordSchema="a0.pair-recalibration-estimate-mat.v1";
+[[nodiscard]] Proposal ProposeRecalibrationFromMat(const Inputs& inputs,const std::array<MatGridReading,2>& readings,const std::array<std::string,2>& mat_original_sha256,
+    std::int64_t root_bottom_um);
 }

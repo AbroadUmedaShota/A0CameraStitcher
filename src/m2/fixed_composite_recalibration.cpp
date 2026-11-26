@@ -1459,7 +1459,9 @@ void RunMatPath(const Inputs& in,const MatCandidateInputs& mi,const FixedComposi
 
     // 4. the new profile
     Announce(in,Stage::bake);
-    const MatProvenance provenance{"pair-mat-"+out.estimate_record_sha256.substr(0,16),in.measured_at_utc,{in.original_a_sha256,in.original_b_sha256},mi.fit};
+    // The profile names the photographs on the mat alone as its inputs when it was given them (the grid was read from those), the pair's own otherwise.
+    const bool own_inputs=mi.original_sha256[0].empty() && mi.original_sha256[1].empty();
+    const MatProvenance provenance{"pair-mat-"+out.estimate_record_sha256.substr(0,16),in.measured_at_utc,own_inputs?std::array<std::string,2>{in.original_a_sha256,in.original_b_sha256}:mi.original_sha256,mi.fit};
     std::string profile;
     try{profile=MatProfileText(in.profile_bytes,matrices.document_to_image,provenance);}
     catch(const std::invalid_argument& e){Refuse(out,Refusal::profile_invalid,e.what());return;}
@@ -1660,31 +1662,68 @@ PaperShift MeasurePaperShift(const Inputs& in,const std::array<render::Matrix3,2
 }
 
 namespace {
-std::string MatEstimateRecordText(const Inputs& in,const WideStart& wide,const mat::NumberingResult& numbering,const std::optional<PaperShift>& shift){
+// The record of what the mat path measured, which the revision's reportSha256 is the hash of: so it holds only what is known before the candidate is made. The
+// readings of the two cameras (the grid evidence), the numbering that the current calibration alone gives and the one from the paper's content (R1's pose), R1,
+// the shape and the frame of the stage, and the paper's shift. What comes after the candidate (the bottom cut, the right edge, the lines, the check, the sample)
+// is in the job's report, not here.
+std::string MatEstimateRecordText(const Inputs& in,const std::array<MatGridReading,2>& readings,const std::array<std::string,2>& mat_original_sha256,const WideStart& wide,
+    const mat::NumberingResult& current,const mat::NumberingResult& paper,const mat::Result* stage,const std::optional<PaperShift>& shift){
     std::ostringstream s;
     s.imbue(std::locale::classic());
     s<<std::setprecision(17);
-    s<<"{\"schema\":\""<<kMatEstimateRecordSchema<<"\",\"pairId\":\""<<in.pair_id<<"\",\"originalSha256\":{\""<<kReferenceCamera<<"\":\""<<in.original_a_sha256<<"\",\""<<kTargetCamera<<"\":\""<<in.original_b_sha256<<"\"}"
-     <<",\"wideSearch\":{\"txMm\":"<<wide.pose.tx_mm<<",\"tyMm\":"<<wide.pose.ty_mm<<",\"rzDeg\":"<<wide.pose.rz_deg<<",\"tilesAgreed\":"<<wide.tiles_agreed<<",\"correspondences\":"<<wide.correspondences<<"}"
-     <<",\"numbering\":[";
-    for(std::size_t k=0;k<numbering.candidates.size();++k){
-        const auto& c=numbering.candidates[k];
-        s<<(k?",":"")<<"{\"turns\":"<<c.choice.turns<<",\"shiftX\":"<<c.choice.shift_x<<",\"shiftY\":"<<c.choice.shift_y<<",\"fractionX\":"<<c.fraction.x<<",\"fractionY\":"<<c.fraction.y<<",\"spreadCells\":"<<c.spread_cells<<"}";
+    const auto num=[](double v)->std::string{
+        if(!std::isfinite(v))return "null";
+        std::ostringstream o;o.imbue(std::locale::classic());o<<std::setprecision(17)<<v;
+        auto text=o.str();
+        if(text.find_first_of("eE")!=std::string::npos){   // plain numbers only, as the other records
+            char buffer[400];
+            const auto r=std::to_chars(buffer,buffer+sizeof buffer,v,std::chars_format::fixed);
+            if(r.ec==std::errc{})text.assign(buffer,r.ptr);
+        }
+        return text;
+    };
+    const auto numbering=[&](const mat::NumberingResult& n){
+        std::string t="{\"decided\":"+std::string(n.decided?"true":"false")+",\"currentTurnDecided\":"+(n.current_turn_decided?"true":"false")+",\"candidates\":[";
+        for(std::size_t k=0;k<n.candidates.size();++k){
+            const auto& c=n.candidates[k];
+            t+=std::string(k?",":"")+"{\"turns\":"+std::to_string(c.choice.turns)+",\"shiftX\":"+std::to_string(c.choice.shift_x)+",\"shiftY\":"+std::to_string(c.choice.shift_y)+
+               ",\"fractionX\":"+num(c.fraction.x)+",\"fractionY\":"+num(c.fraction.y)+",\"spreadCells\":"+num(c.spread_cells)+"}";
+        }
+        return t+"]}";
+    };
+    s<<"{\"schema\":\""<<kMatEstimateRecordSchema<<"\",\"pairId\":\""<<in.pair_id<<"\",\"referenceCamera\":\""<<kReferenceCamera<<"\",\"targetCamera\":\""<<kTargetCamera
+     <<"\",\"originalSha256\":{\""<<kReferenceCamera<<"\":\""<<in.original_a_sha256<<"\",\""<<kTargetCamera<<"\":\""<<in.original_b_sha256<<"\"}"
+     <<",\"matOriginalSha256\":{\""<<kReferenceCamera<<"\":\""<<mat_original_sha256[0]<<"\",\""<<kTargetCamera<<"\":\""<<mat_original_sha256[1]<<"\"},\"grid\":{";
+    for(std::size_t c=0;c<2;++c){
+        const auto& r=readings[c];
+        s<<(c?",":"")<<"\""<<(c?kTargetCamera:kReferenceCamera)<<"\":{\"tiltDeg\":"<<num(r.tilt_deg)<<",\"methodSpreadDeg\":"<<num(r.method_spread_deg)<<",\"fitRmsPx\":"<<num(r.fit.rms_px)
+         <<",\"fitMaxPx\":"<<num(r.fit.max_px)<<",\"fitPoints\":"<<r.fit.points<<",\"visibleFraction\":"<<num(r.visible_fraction)<<",\"nodes\":"<<r.nodes.size()<<",\"latticeToPlane\":[";
+        for(std::size_t i=0;i<r.lattice_to_plane.size();++i)s<<(i?",":"")<<num(r.lattice_to_plane[i]);
+        s<<"]}";
     }
-    s<<"],\"paperShift\":";
+    s<<"},\"wideSearch\":{\"txMm\":"<<num(wide.pose.tx_mm)<<",\"tyMm\":"<<num(wide.pose.ty_mm)<<",\"rzDeg\":"<<num(wide.pose.rz_deg)<<",\"tilesAgreed\":"<<wide.tiles_agreed
+     <<",\"correspondences\":"<<wide.correspondences<<"},\"numberingFromCurrent\":"<<numbering(current)<<",\"numberingFromPaper\":"<<numbering(paper)<<",\"stage\":";
+    if(stage){
+        s<<"{\"cellMm\":"<<num(stage->frame.cell_mm)<<",\"angleDeg\":"<<num(stage->frame.angle_deg)<<",\"turnsToDrawing\":"<<stage->frame.turns_to_drawing
+         <<",\"stretchRatio\":"<<num(stage->shared_shape.stretch_ratio)<<",\"cameraBMoveFromCurrentMm\":"<<num(stage->frame.residual_max_mm[1])<<"}";
+    }else s<<"null";
+    s<<",\"paperShift\":";
     if(shift){
         const char* state=shift->state==PaperShiftState::measured?"measured":shift->state==PaperShiftState::not_measured?"not-measured":"doubtful";
-        s<<"{\"state\":\""<<state<<"\",\"txMm\":"<<shift->pose.tx_mm<<",\"tyMm\":"<<shift->pose.ty_mm<<",\"reason\":\""<<shift->reason<<"\"}";
+        s<<"{\"state\":\""<<state<<"\",\"txMm\":"<<num(shift->pose.tx_mm)<<",\"tyMm\":"<<num(shift->pose.ty_mm)<<",\"rzDeg\":"<<num(shift->pose.rz_deg)<<",\"reason\":\""<<shift->reason<<"\"}";
     }else s<<"null";
     s<<"}";
     return s.str();
 }
 }
 
-Proposal ProposeRecalibrationFromMat(const Inputs& in,const std::array<MatGridReading,2>& readings,std::int64_t root_bottom_um){
+Proposal ProposeRecalibrationFromMat(const Inputs& in,const std::array<MatGridReading,2>& readings,const std::array<std::string,2>& mat_original_sha256,std::int64_t root_bottom_um){
     ValidateInputs(in,true);
+    for(const auto& sha:mat_original_sha256)
+        if(!fixed_composite_detail::IsLowerHex64(sha))Reject("the SHA-256 of a photograph on the mat is not 64 lower-case hex digits");
     auto mi=MatInputsFromReadings(readings);
     mi.root_bottom_um=root_bottom_um;
+    mi.original_sha256=mat_original_sha256;
     Proposal out;
     const auto parent=BindFixedCompositeProfileV3(in.active,in.profile_bytes,in.hash);
 
@@ -1695,7 +1734,7 @@ Proposal ProposeRecalibrationFromMat(const Inputs& in,const std::array<MatGridRe
     if(Stopped(in)){Refuse(out,Refusal::stopped,"stopped after the wide search");return out;}
     if(!out.wide.determined){Refuse(out,Refusal::no_overlap,"wide search: "+out.wide.reason,out.wide.reason);return out;}
 
-    // The numbering from R1's pose; what the current calibration alone would say is judged by the stage (choice_from_paper).
+    // The numbering from R1's pose; what the current calibration alone would say is judged by the stage (choice_from_paper), and is kept in the record.
     auto samples=MatSamplesOf(in.active,parent);
     mi.stage.numbering_band=std::move(samples.numbering_band);
     mi.stage.frame_samples=std::move(samples.frame_samples);
@@ -1707,12 +1746,13 @@ Proposal ProposeRecalibrationFromMat(const Inputs& in,const std::array<MatGridRe
         Refuse(out,Refusal::mat_refused,"the mat path refused: "+FindingsText(findings),std::string(mat::RefusalCode(findings.front().refusal)));
         return out;
     }
+    const auto current=mat::NumberFromCurrent([&]{auto stage=PrepareMatStage(mi,parent,CurrentMatricesOf(in.active,parent));stage.choice.reset();return stage;}());
     mi.stage.choice=numbering.candidates[0].choice;
     mi.choice_from_paper=true;
 
     // The path once without the paper's shift, for the matrices that the shift is measured against; a refusal of it is the refusal of the whole.
     Announce(in,Stage::fine_fit);
-    auto first=ProposeFromMat(in,mi,MatEstimateRecordText(in,out.wide,numbering,std::nullopt));
+    auto first=ProposeFromMat(in,mi,MatEstimateRecordText(in,readings,mat_original_sha256,out.wide,current,numbering,nullptr,std::nullopt));
     first.wide_performed=true;first.wide=out.wide;
     if(!first.refusals.empty() || !first.mat || !first.mat->stage.matrices)return first;
     if(Stopped(in)){Refuse(first,Refusal::stopped,"stopped before the paper's shift");first.candidate.reset();return first;}
@@ -1720,8 +1760,34 @@ Proposal ProposeRecalibrationFromMat(const Inputs& in,const std::array<MatGridRe
     if(Stopped(in)){Refuse(first,Refusal::stopped,"stopped during the paper's shift");first.candidate.reset();return first;}
 
     mi.paper_shift=shift;
-    auto second=ProposeFromMat(in,mi,MatEstimateRecordText(in,out.wide,numbering,shift));
+    auto second=ProposeFromMat(in,mi,MatEstimateRecordText(in,readings,mat_original_sha256,out.wide,current,numbering,&first.mat->stage,shift));
     second.wide_performed=true;second.wide=out.wide;
+    if(!second.refusals.empty() || !second.candidate)return second;
+    if(Stopped(in)){Refuse(second,Refusal::stopped,"stopped after the creation check");second.candidate.reset();return second;}
+
+    // The check of the new profile, as the path of one camera makes it: the estimator the way a capture runs it, on the pair with the drawing. A check that could
+    // not be made for want of marks alone keeps the candidate (the job offers it as unchecked, with the refusal that says so); every other way not to pass drops it.
+    Announce(in,Stage::verify);
+    second.verification=VerifyCandidate(in,*second.candidate);
+    const auto& v=second.verification;
+    const auto joined=[](const std::vector<std::string>& reasons){std::string s;for(const auto& x:reasons)s+=(s.empty()?"":",")+x;return s;};
+    if(Stopped(in) || std::find(v.reasons.begin(),v.reasons.end(),"time-budget")!=v.reasons.end()){
+        Refuse(second,Refusal::stopped,"stopped during the verification");second.candidate.reset();return second;
+    }
+    if(v.state!=content_registration::RegistrationState::verified || !v.passed){
+        if(v.state!=content_registration::RegistrationState::verified){
+            Refuse(second,Refusal::reestimate_not_verified,"verification: "+std::string(content_registration::RegistrationStateCode(v.state))+" ["+joined(v.reasons)+"]");
+            const bool shortage_only=v.state==content_registration::RegistrationState::undetermined &&
+                content_registration::AssessEvidenceShortage(v.reasons,v.evidence,in.active.registration.limits).shortage_only;
+            if(!shortage_only)second.candidate.reset();
+        }else{
+            Refuse(second,Refusal::reestimate_displacement,"verification: the estimate on the new profile still moves the seam by "+Num(v.seam_displacement_px)+
+                " px (the line is "+Num(v.limit_px)+" px)");
+            second.candidate.reset();
+        }
+        return second;
+    }
+    second.ready=true;
     return second;
 }
 
