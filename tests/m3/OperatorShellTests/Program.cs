@@ -5624,6 +5624,148 @@ static void HardwareLaunchOptionsAreExplicit()
                         ? FileAttributes.Directory | FileAttributes.ReparsePoint
                         : FileAttributes.Directory));
         }
+
+        // WPD dual route: build switch and launch option (M-5). The two-argument Parse reads the build-time value;
+        // the internal three-argument overload lets both builds be checked here.
+        const string wpdOption = "--hardware-dual-wpd";
+        const string wpdSwitchEnvironmentName = "A0EnableWpdDualPath";
+        const string wpdSymbolEnvironmentName = "A0_WPD_DUAL_PATH";
+        var wpdAgent = Path.Combine(baseDirectory, ApplicationLaunchOptions.WpdCameraAgentExecutableName);
+
+        static string ParseFailureMessage(Func<ApplicationLaunchOptions> parse)
+        {
+            try
+            {
+                _ = parse();
+            }
+            catch (ArgumentException exception)
+            {
+                return exception.Message;
+            }
+
+            throw new InvalidOperationException("Expected an ArgumentException.");
+        }
+
+        void CheckMessageHasNoPath(string message)
+        {
+            Check.False(message.Contains(root, StringComparison.OrdinalIgnoreCase) ||
+                        message.Contains(baseDirectory, StringComparison.OrdinalIgnoreCase) ||
+                        message.Contains(":\\", StringComparison.Ordinal) ||
+                        message.Contains(ApplicationLaunchOptions.WpdCameraAgentExecutableName, StringComparison.OrdinalIgnoreCase),
+                "WPD route messages must not disclose a path or the Agent file name.");
+        }
+
+        // Without the switch the option is an unknown option, whatever else is on the command line or on disk.
+        File.WriteAllBytes(wpdAgent, [0x4d, 0x5a]);
+        Check.True(
+            ParseFailureMessage(() => ApplicationLaunchOptions.Parse([wpdOption], baseDirectory, false))
+                .Contains("未対応の起動引数", StringComparison.Ordinal),
+            "Without the build switch the WPD option must be rejected as an unknown option.");
+        foreach (var withSwitchOff in new[]
+                 {
+                     new[] { wpdOption, "--simulated" },
+                     new[] { "--simulated", wpdOption },
+                     new[] { wpdOption, "--wpd-camera-map", wpdCameraMap },
+                 })
+        {
+            Check.Throws<ArgumentException>(() => ApplicationLaunchOptions.Parse(withSwitchOff, baseDirectory, false));
+        }
+
+        // The environment cannot open the switch: the two-argument Parse follows the compiled value only.
+        var previousSwitchValue = Environment.GetEnvironmentVariable(wpdSwitchEnvironmentName);
+        var previousSymbolValue = Environment.GetEnvironmentVariable(wpdSymbolEnvironmentName);
+        try
+        {
+            Environment.SetEnvironmentVariable(wpdSwitchEnvironmentName, "true");
+            Environment.SetEnvironmentVariable(wpdSymbolEnvironmentName, "1");
+            if (ApplicationLaunchOptions.WpdDualPathCompiledIn)
+            {
+                Check.Equal(ApplicationLaunchMode.HardwareDualWpd, ApplicationLaunchOptions.Parse([wpdOption], baseDirectory).Mode);
+            }
+            else
+            {
+                Check.True(
+                    ParseFailureMessage(() => ApplicationLaunchOptions.Parse([wpdOption], baseDirectory))
+                        .Contains("未対応の起動引数", StringComparison.Ordinal),
+                    "The environment must not enable the WPD option in a build without the switch.");
+            }
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(wpdSwitchEnvironmentName, previousSwitchValue);
+            Environment.SetEnvironmentVariable(wpdSymbolEnvironmentName, previousSymbolValue);
+        }
+
+        // With the switch on but without the option, every existing launch is unchanged and no route is recorded.
+        var launcherWithSwitch = ApplicationLaunchOptions.Parse([], baseDirectory, true);
+        Check.Equal(ApplicationLaunchMode.Launcher, launcherWithSwitch.Mode);
+        Check.True(launcherWithSwitch.RouteRecord is null && launcherWithSwitch.WpdCameraAgentExecutablePath is null,
+            "A launch without the WPD option must not record a route.");
+        var dualWithSwitch = ApplicationLaunchOptions.Parse(
+            ["--hardware-dual", "--wpd-camera-map", wpdCameraMap], baseDirectory, true);
+        Check.Equal(ApplicationLaunchMode.HardwareDual, dualWithSwitch.Mode);
+        Check.Equal(dualAgent, dualWithSwitch.DualCameraAgentExecutablePath);
+        Check.True(dualWithSwitch.RouteRecord is null && dualWithSwitch.WpdCameraAgentExecutablePath is null,
+            "The existing dual route must not be recorded as the WPD route.");
+        Check.Equal(ApplicationLaunchMode.Simulated, ApplicationLaunchOptions.Parse(["--simulated"], baseDirectory, true).Mode);
+        Check.Equal(ApplicationLaunchMode.HardwareSingle, ApplicationLaunchOptions.Parse(["--hardware-single"], baseDirectory, true).Mode);
+
+        // Switch on, option given, Agent present and accepted: the route is chosen and recorded; nothing else starts.
+        var wpdRoute = ApplicationLaunchOptions.Parse([wpdOption], baseDirectory, true);
+        Check.Equal(ApplicationLaunchMode.HardwareDualWpd, wpdRoute.Mode);
+        Check.Equal(wpdAgent, wpdRoute.WpdCameraAgentExecutablePath!);
+        Check.Equal("route=wpd-dual", wpdRoute.RouteRecord!);
+        Check.Equal(dualAgent, wpdRoute.DualCameraAgentExecutablePath);
+
+        // The route is a mode of its own: it cannot be mixed with another mode, an Agent override, or options of
+        // the other routes.
+        foreach (var rejectedCombination in new[]
+                 {
+                     new[] { wpdOption, wpdOption },
+                     new[] { wpdOption, "--simulated" },
+                     new[] { "--simulated", wpdOption },
+                     new[] { wpdOption, "--hardware-single" },
+                     new[] { "--hardware-single", wpdOption },
+                     new[] { wpdOption, "--hardware-dual", "--wpd-camera-map", wpdCameraMap },
+                     new[] { "--hardware-dual", "--wpd-camera-map", wpdCameraMap, wpdOption },
+                     new[] { wpdOption, "--camera-agent", explicitAgent },
+                     new[] { wpdOption, "--wpd-camera-map", wpdCameraMap },
+                     new[] { wpdOption, "--capture-recovery-only" },
+                     new[] { wpdOption, "--capture-recovery-run-count", "5" },
+                     new[] { wpdOption, "--approved-capture-profile", approvedCaptureProfile },
+                     new[] { wpdOption, "--dual-identity-proof", dualIdentityProof },
+                 })
+        {
+            Check.Throws<ArgumentException>(() => ApplicationLaunchOptions.Parse(rejectedCombination, baseDirectory, true));
+        }
+
+        // The Agent is missing or rejected by the executable policy: the launch ends with a reason. It never
+        // continues on the existing route, and the reason shows no path.
+        File.Delete(wpdAgent);
+        CheckMessageHasNoPath(ParseFailureMessage(() => ApplicationLaunchOptions.Parse([wpdOption], baseDirectory, true)));
+        Check.Equal(
+            ApplicationLaunchOptions.WpdDualPathNotReadyMessage,
+            ParseFailureMessage(() => ApplicationLaunchOptions.Parse([wpdOption], baseDirectory, true)));
+        Directory.CreateDirectory(wpdAgent);
+        Check.Equal(
+            ApplicationLaunchOptions.WpdDualPathNotReadyMessage,
+            ParseFailureMessage(() => ApplicationLaunchOptions.Parse([wpdOption], baseDirectory, true)));
+        Directory.Delete(wpdAgent);
+        // The existing Agents being present does not make the WPD route usable.
+        Check.True(File.Exists(dualAgent) && File.Exists(singleAgent), "Test setup: existing Agents must be present.");
+        Check.Throws<ArgumentException>(() => ApplicationLaunchOptions.Parse([wpdOption], baseDirectory, true));
+        // The build under test: the two-argument Parse agrees with the compiled value.
+        if (ApplicationLaunchOptions.WpdDualPathCompiledIn)
+        {
+            CheckMessageHasNoPath(ParseFailureMessage(() => ApplicationLaunchOptions.Parse([wpdOption], baseDirectory)));
+        }
+        else
+        {
+            Check.True(
+                ParseFailureMessage(() => ApplicationLaunchOptions.Parse([wpdOption], baseDirectory))
+                    .Contains("未対応の起動引数", StringComparison.Ordinal),
+                "The default build must reject the WPD option as an unknown option.");
+        }
     }
     finally
     {

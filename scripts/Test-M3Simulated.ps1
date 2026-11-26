@@ -556,6 +556,39 @@ try {
     foreach ($keptSentence in @('校正を開始（未実装・human gate待ち）', 'PITCHは対象外', '常時禁止:', '予定する自動補正')) {
         Assert-Condition ($windowText.Contains($keptSentence)) "Adding the placeholders must not change the existing sentence '$keptSentence' (issue #351)."
     }
+    # Route switch for the WPD dual path (issue #351, S1-10). The switch exists only as a build property; the launch
+    # option is recognized only when it is on; the application reads only the build-time value.
+    $shellProjectText = Get-Content -Raw -LiteralPath $shellProject
+    $appStartupText = Get-Content -Raw -LiteralPath (Join-Path $RepositoryRoot 'src/m3/OperatorShell/App.xaml.cs')
+    $switchDefault = @($shellProjectXml.SelectNodes('//PropertyGroup/A0EnableWpdDualPath'))
+    Assert-Condition ($switchDefault.Count -eq 1 -and $switchDefault[0].InnerText -eq 'false') 'A0EnableWpdDualPath must default to false in the operator shell project (issue #351).'
+    foreach ($defineConstants in @($shellProjectXml.SelectNodes('//PropertyGroup/DefineConstants'))) {
+        Assert-Condition ($defineConstants.GetAttribute('Condition') -eq "'`$(A0EnableWpdDualPath)' == 'true'") 'DefineConstants may be set in the operator shell project only under the A0EnableWpdDualPath switch (issue #351).'
+    }
+    foreach ($agentContent in @($shellProjectXml.SelectNodes('//ItemGroup[Content[contains(@Include, "WpdCameraAgent")]]'))) {
+        $agentCondition = $agentContent.GetAttribute('Condition')
+        Assert-Condition ($agentCondition.Contains("'`$(A0EnableWpdDualPath)' == 'true'") -and $agentCondition.Contains('Exists(')) 'The WPD Agent may be copied only when the switch is on and the file exists (issue #351).'
+    }
+    Assert-Condition ($appStartupText.Contains('case WpdDualOptionName when wpdDualPathEnabled:') -and $appStartupText.Contains('public const string WpdDualOptionName = "--hardware-dual-wpd";')) 'The WPD launch option must be a switch-guarded case that has no other spelling (issue #351).'
+    Assert-Condition (([regex]::Matches($appStartupText, '--hardware-dual-wpd')).Count -eq 1) 'The WPD launch option literal must appear only in its constant (issue #351).'
+    Assert-Condition (-not ($appStartupText -match 'GetEnvironmentVariable|Registry|Microsoft\.Win32|AppSettings|ConfigurationManager')) 'App.xaml.cs must not open the route through the environment, registry or settings (issue #351).'
+    Assert-Condition ($appStartupText.Contains('internal static ApplicationLaunchOptions Parse(') -and $appStartupText.Contains('Parse(arguments, baseDirectory, WpdDualPathCompiledIn);')) 'The overload that takes the switch value must stay internal and the public Parse must pass the build-time value (issue #351).'
+    $parseCallers = @(Get-ChildItem -LiteralPath (Join-Path $RepositoryRoot 'src/m3') -Recurse -Filter '*.cs' | Where-Object { $_.FullName -notmatch '[\\/](obj|bin)[\\/]' } | Select-String -Pattern 'ApplicationLaunchOptions\.Parse\(')
+    Assert-Condition ($parseCallers.Count -eq 1 -and $parseCallers[0].Line.Contains('ApplicationLaunchOptions.Parse(eventArgs.Args, AppContext.BaseDirectory)')) 'The application must call only the two-argument ApplicationLaunchOptions.Parse (issue #351).'
+    $switchEnvironmentBefore = $env:A0EnableWpdDualPath
+    try {
+        $env:A0EnableWpdDualPath = $null
+        $evaluationOff = (& $dotnet.Source msbuild $shellProject -getProperty:DefineConstants -getItem:Content "-p:Configuration=$Configuration" -nologo) | ConvertFrom-Json
+        $evaluationOn = (& $dotnet.Source msbuild $shellProject -getProperty:DefineConstants -getItem:Content "-p:Configuration=$Configuration" -p:A0EnableWpdDualPath=true -nologo) | ConvertFrom-Json
+    }
+    finally {
+        $env:A0EnableWpdDualPath = $switchEnvironmentBefore
+    }
+    Assert-Condition (-not $evaluationOff.Properties.DefineConstants.Contains('A0_WPD_DUAL_PATH')) 'A build without the switch must not define A0_WPD_DUAL_PATH (issue #351).'
+    Assert-Condition ($evaluationOn.Properties.DefineConstants.Split(';') -contains 'A0_WPD_DUAL_PATH') 'A build with A0EnableWpdDualPath=true must define A0_WPD_DUAL_PATH (issue #351).'
+    Assert-Condition (@($evaluationOff.Items.Content | Where-Object { $_.Link -eq 'A0CameraStitcher.WpdCameraAgent.exe' }).Count -eq 0) 'A build without the switch must not copy the WPD Agent (issue #351).'
+    $wpdAgentBuilt = Test-Path -LiteralPath (Join-Path $RepositoryRoot "build/wpf-wpd-agent/$Configuration/A0CameraStitcher.WpdCameraAgent.exe") -PathType Leaf
+    Assert-Condition ((@($evaluationOn.Items.Content | Where-Object { $_.Link -eq 'A0CameraStitcher.WpdCameraAgent.exe' }).Count -eq 1) -eq $wpdAgentBuilt) 'With the switch on, the WPD Agent must be copied if and only if it has been built (issue #351).'
     Write-Host 'M3 simulated foundation, formal DualCamera JPEG product flow, and SingleCamera regression passed validation.'
     exit 0
 }

@@ -15,6 +15,16 @@
     <M2AdapterSourcePath>$(M2AdapterBuildDirectory)\$(Configuration)\A0CameraStitcher.M2Adapter.exe</M2AdapterSourcePath>
     <SingleCameraAgentSourcePath>$(M2AdapterBuildDirectory)\$(Configuration)\A0CameraStitcher.CameraAgent.exe</SingleCameraAgentSourcePath>
     <DualCameraAgentSourcePath>$(M2AdapterBuildDirectory)\$(Configuration)\A0CameraStitcher.DualCameraAgent.exe</DualCameraAgentSourcePath>
+
+    <!-- Build switch for the WPD dual route (off by default). Only the literal value true turns it on, and it can be
+         given only as a build property (-p:A0EnableWpdDualPath=true): a build that finds the same name in the
+         environment stops (see the A0RejectWpdDualPathFromEnvironment target). When it is on, the symbol
+         A0_WPD_DUAL_PATH is defined and the launch option hardware-dual-wpd is recognized; when it is off, that
+         option is rejected like any unknown option. -->
+    <A0EnableWpdDualPath Condition="'$(A0EnableWpdDualPath)' == ''">false</A0EnableWpdDualPath>
+    <WpdCameraAgentBuildDirectory>$(RepositoryRoot)\build\wpf-wpd-agent</WpdCameraAgentBuildDirectory>
+    <WpdCameraAgentSourcePath>$(WpdCameraAgentBuildDirectory)\$(Configuration)\A0CameraStitcher.WpdCameraAgent.exe</WpdCameraAgentSourcePath>
+    <DefineConstants Condition="'$(A0EnableWpdDualPath)' == 'true'">$(DefineConstants);A0_WPD_DUAL_PATH</DefineConstants>
   </PropertyGroup>
 
   <ItemGroup>
@@ -24,6 +34,14 @@
     <Content Include="$(SingleCameraAgentSourcePath)" Link="A0CameraStitcher.CameraAgent.exe"
              CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="$(DualCameraAgentSourcePath)" Link="A0CameraStitcher.DualCameraAgent.exe"
+             CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <!-- The WPD Agent is copied next to the application only when the switch is on and the Agent has been built.
+       When it is missing, nothing is copied and the launch with the hardware-dual-wpd option ends with a not-ready message
+       instead of using another route. -->
+  <ItemGroup Condition="'$(A0EnableWpdDualPath)' == 'true' And Exists('$(WpdCameraAgentSourcePath)')">
+    <Content Include="$(WpdCameraAgentSourcePath)" Link="A0CameraStitcher.WpdCameraAgent.exe"
              CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 
@@ -51,6 +69,11 @@
     <M2AdapterInput Include="$(RepositoryRoot)\src\phase0\**\*.hpp" />
     <M2AdapterInput Include="$(RepositoryRoot)\src\common\**\*.hpp" />
   </ItemGroup>
+
+  <Target Name="A0RejectWpdDualPathFromEnvironment" BeforeTargets="PrepareForBuild"
+          Condition="'$([System.Environment]::GetEnvironmentVariable(A0EnableWpdDualPath))' != ''">
+    <Error Text="A0EnableWpdDualPath must be given as a build property (-p:A0EnableWpdDualPath=true), not through the environment." />
+  </Target>
 
   <Target Name="BuildM2Adapter" BeforeTargets="PrepareForBuild"
           Inputs="@(M2AdapterInput)"
