@@ -309,12 +309,13 @@ struct RecalibrationComputation {
     // in force. Empty by default: the grid measurement parts are not linked here, so a job whose caller gives no measurement stops at `mat-grid-unavailable`
     // when it was asked to measure a mat pair. A refusal of the measurement is a reading with `measured` false, not an exception.
     std::function<a0::m2::experimental::recalibration::MatGridReading(const a0::m2::render::BgrImage&,std::string_view,const a0::m2::render::CameraProjection&)> measure_grid;
-    // The mat path from the two readings of the mat pair and the pair with the drawing (the inputs hold the latter): used instead of `propose` when the request has a
-    // mat pair. The last argument is the bottom edge (micrometres) of the root revision's raster.
+    // The mat path from the two readings of the mat pair, the SHA-256 of its two photographs and the pair with the drawing (the inputs hold the latter): used instead of
+    // `propose` when the request has a mat pair. The last argument is the bottom edge (micrometres) of the root revision's raster.
     std::function<a0::m2::experimental::recalibration::Proposal(const a0::m2::experimental::recalibration::Inputs&,
-        const std::array<a0::m2::experimental::recalibration::MatGridReading,2>&,std::int64_t)> propose_from_mat=
-        [](const a0::m2::experimental::recalibration::Inputs& in,const std::array<a0::m2::experimental::recalibration::MatGridReading,2>& readings,std::int64_t root_bottom_um){
-            return a0::m2::experimental::recalibration::ProposeRecalibrationFromMat(in,readings,root_bottom_um);};
+        const std::array<a0::m2::experimental::recalibration::MatGridReading,2>&,const std::array<std::string,2>&,std::int64_t)> propose_from_mat=
+        [](const a0::m2::experimental::recalibration::Inputs& in,const std::array<a0::m2::experimental::recalibration::MatGridReading,2>& readings,
+            const std::array<std::string,2>& mat_original_sha256,std::int64_t root_bottom_um){
+            return a0::m2::experimental::recalibration::ProposeRecalibrationFromMat(in,readings,mat_original_sha256,root_bottom_um);};
 };
 
 // The pair that is shot first, on the mat alone (no drawing laid on it), when the calibration of both cameras is asked for. The two originals of the request are
@@ -504,7 +505,53 @@ struct ReportInput {
     // Whether the sample's capture applied a registration beyond the condition's ranges (the level's `beyond_envelope_applied`); empty when the sample was not composed.
     std::optional<bool> sample_beyond_envelope_applied;
     const RecalibrationMatGrid* mat_grid{};   // set when the pair on the mat alone was measured: the report then has a `matGrid` object, and has none otherwise
+    const rc::MatReport* mat_report{};        // set when the mat path ran: the report then has a `matPath` object, and has none otherwise
+    const rc::Display* display{};             // with it, the lines that the screen shows
 };
+inline const char* MatLineShownCode(rc::MatLineShown shown){
+    switch(shown){
+    case rc::MatLineShown::not_looked: return "not-looked";
+    case rc::MatLineShown::unmeasurable: return "unmeasurable";
+    case rc::MatLineShown::inside: return "inside";
+    case rc::MatLineShown::boundary: return "boundary";
+    case rc::MatLineShown::exceeded: return "exceeded";
+    }
+    return "not-looked";
+}
+// What the mat path did after the grid: the numbering it took, the frame, the tilt of each camera, the paper's shift, the bottom cut, the right edge and the state of every
+// line. The numbers of a step that was not reached are 0 and its state is "not-looked".
+inline std::string MatPathJson(const rc::MatReport& m,const rc::Display* display){
+    std::ostringstream s;
+    const auto& st=m.stage;
+    const auto& choice=st.numbering.candidates[0];
+    s<<"{\"numbering\":{\"decided\":"<<Bool(st.numbering.decided)<<",\"turns\":"<<choice.choice.turns<<",\"shiftX\":"<<choice.choice.shift_x<<",\"shiftY\":"<<choice.choice.shift_y
+     <<",\"spreadCells\":"<<Num(choice.spread_cells)<<",\"currentTurnDecided\":"<<Bool(st.numbering.current_turn_decided)<<"}"
+     <<",\"frame\":{\"cellMm\":"<<Num(st.frame.cell_mm)<<",\"angleDeg\":"<<Num(st.frame.angle_deg)<<",\"cameraBMoveFromCurrentMm\":"<<Num(st.frame.residual_max_mm[1])<<"},\"cameras\":{";
+    for(std::size_t c=0;c<2;++c){
+        const bool filled=st.reading_filled[c];
+        s<<(c?",":"")<<Esc(c?rc::kTargetCamera:rc::kReferenceCamera)<<":{\"filled\":"<<Bool(filled)<<",\"tiltDeg\":"<<Num(st.camera[c].tilt_deg)<<",\"remainderDeg\":"<<Num(st.camera[c].remainder_deg)
+         <<",\"cornerMoveMaxMm\":"<<Num(st.camera[c].corners.max_mm)<<"}";
+    }
+    s<<"},\"paperShift\":";
+    if(m.paper_shift){
+        const auto& p=*m.paper_shift;
+        s<<"{\"state\":"<<Esc(p.state==rc::PaperShiftState::measured?"measured":p.state==rc::PaperShiftState::not_measured?"not-measured":"doubtful")
+         <<",\"txMm\":"<<Num(p.pose.tx_mm)<<",\"tyMm\":"<<Num(p.pose.ty_mm)<<",\"rzDeg\":"<<Num(p.pose.rz_deg)<<",\"reason\":"<<Esc(p.reason)<<"}";
+    }else s<<"null";
+    s<<",\"range\":{\"looked\":"<<Bool(m.range_looked)<<",\"rowsGivenUpTop\":"<<m.given_up_top<<",\"rowsGivenUpBottom\":"<<m.given_up_bottom<<"}"
+     <<",\"bottomCut\":{\"looked\":"<<Bool(m.bottom_cut_looked)<<",\"mm\":"<<Num(m.bottom_cut_mm)<<",\"rootBottomUm\":"<<m.root_bottom_um<<"}"
+     <<",\"rightEdge\":{\"looked\":"<<Bool(m.right_edge_looked)<<",\"measured\":"<<Bool(m.right_edge.measured)<<",\"valueMm\":"<<Num(m.right_edge.value_mm)
+     <<",\"errorMm\":"<<Num(m.right_edge.error_mm)<<",\"rows\":"<<m.right_edge.rows<<"}";
+    if(display){
+        const auto& l=display->mat_lines;
+        s<<",\"lines\":{\"tilt\":["<<Esc(MatLineShownCode(l.tilt_state[0]))<<","<<Esc(MatLineShownCode(l.tilt_state[1]))<<"],\"bottomCut\":"<<Esc(MatLineShownCode(l.bottom_cut_state))
+         <<",\"rightEdge\":"<<Esc(MatLineShownCode(l.right_edge_state))<<"}";
+    }
+    s<<",\"findings\":[";
+    for(std::size_t i=0;i<m.findings.size();++i)s<<(i?",":"")<<"{\"code\":"<<Esc(rc::mat::RefusalCode(m.findings[i].refusal))<<",\"camera\":"<<m.findings[i].camera<<"}";
+    s<<"]}";
+    return s.str();
+}
 // The measurement of the mat pair, for the report: one object per camera, keyed by alias, with the numbers the grid measurement gave (null for what it did not
 // reach). The matrix is written only for a reading that was measured.
 inline std::string MatGridJson(const RecalibrationMatGrid& grid){
@@ -609,6 +656,7 @@ inline std::string ReportJson(const ReportInput& in){
     }else s<<"null";
     s<<"}";
     if(in.mat_grid)s<<",\"matGrid\":"<<MatGridJson(*in.mat_grid);
+    if(in.mat_report)s<<",\"matPath\":"<<MatPathJson(*in.mat_report,in.display);
     s<<"}";
     return s.str();
 }
@@ -677,6 +725,7 @@ inline bool IsCanonicalOriginal(const fs::path& file,const wchar_t* alias){
     report.outcome=&out;report.policy=std::string(UnverifiedPolicyCode(request.unverified_policy));
     report.estimate_state=std::string(cr::RegistrationStateCode(cr::RegistrationState::undetermined));
     rc::Verification verification;
+    std::optional<rc::MatReport> record_mat_report;   // what the mat path did, for the report (a copy: the proposal does not outlive the try block)
     std::array<std::string,2> shas{request.sha_a,request.sha_b};
 
     const auto finish=[&]()->RecalibrationJobOutcome{
@@ -704,6 +753,7 @@ inline bool IsCanonicalOriginal(const fs::path& file,const wchar_t* alias){
         if(staging_created){
             report.original_a_sha=shas[0];report.original_b_sha=shas[1];
             report.mat_grid=out.mat_grid?&*out.mat_grid:nullptr;
+            report.mat_report=record_mat_report?&*record_mat_report:nullptr;report.display=&out.facts.display;
             report.verification=verification.performed?&verification:nullptr;
             try{WriteNew(request.staging_folder/"recalibration-report.json",ReportJson(report)+"\n");}
             catch(const std::exception&){out.log_lines.push_back("recalibration_report_written=0");}
@@ -842,7 +892,7 @@ inline bool IsCanonicalOriginal(const fs::path& file,const wchar_t* alias){
         in.control.stop=[stop]{return stop.stop_requested();};
         in.now=request.now;
         in.progress=[&](rc::Stage s){stage(RecalibrationStageOf(s));};
-        auto proposal=mat_readings?request.computation.propose_from_mat(in,*mat_readings,root_bottom_um):request.computation.propose(in);
+        auto proposal=mat_readings?request.computation.propose_from_mat(in,*mat_readings,out.mat_grid->original_sha256,root_bottom_um):request.computation.propose(in);
         images[0]=render::BgrImage{};images[1]=render::BgrImage{};in.camera_a=nullptr;in.camera_b=nullptr;
         if(stop_asked())return finish();   // the computation is done; the rebuild, the sample and the crops are not started
 
@@ -852,14 +902,22 @@ inline bool IsCanonicalOriginal(const fs::path& file,const wchar_t* alias){
         report.estimate_state=std::string(cr::RegistrationStateCode(proposal.estimate.state));report.estimate_reasons=proposal.estimate.reasons;
         verification=proposal.verification;
         out.findings=ClassifyProposal(proposal,limits);
-        if(mat_readings){
-            // The mat path does not check its candidate yet, so nothing of it is offered: a proposal with no refusal ends as "not checked", and one with refusals
-            // keeps what they say.
-            if(out.findings.empty())find(FindingClass::rejected,"mat-check-not-run");
-            return finish();
-        }
         std::optional<rc::Candidate> candidate=proposal.candidate;
-        const bool only_unverified=OnlyUnverifiedCheck(proposal,limits);
+        bool only_unverified=false;
+        if(mat_readings){
+            // The mat path made its own check of the candidate (the estimator on the new profile, on the pair with the drawing). A check that could not be made for want of
+            // marks alone leaves the candidate in the proposal with that one refusal: it is offered as unchecked, as it stands (it is not rebuilt from a pose, the mat path
+            // has none). Everything else that is not `ready` has no candidate.
+            record_mat_report=proposal.mat;
+            const bool kept_unverified=!proposal.ready && proposal.candidate && proposal.refusals.size()==1 && proposal.refusals.front()==rc::Refusal::reestimate_not_verified &&
+                out.findings.size()==1 && out.findings.front().klass==FindingClass::unverified;
+            if(proposal.ready && !candidate)find(FindingClass::rejected,"profile-invalid");
+            if(!proposal.ready && !kept_unverified)candidate.reset();
+            // A shift of the paper that could not be measured leaves the matrices as the stage made them: the candidate may be used, and says that it was not checked there.
+            if(candidate && proposal.mat && proposal.mat->paper_shift && proposal.mat->paper_shift->state==rc::PaperShiftState::not_measured)
+                find(FindingClass::unverified,"paper-shift-not-measured",proposal.mat->paper_shift->reason);
+        }else{
+        only_unverified=OnlyUnverifiedCheck(proposal,limits);
         if(proposal.ready && !candidate){find(FindingClass::rejected,"profile-invalid");}
         else if(only_unverified){
             // The check on the new profile could not be made; nothing found wrong. The computation let the candidate go, so it is made
@@ -869,6 +927,7 @@ inline bool IsCanonicalOriginal(const fs::path& file,const wchar_t* alias){
             else for(auto& f:ClassifyProposal(rebuilt,limits))out.findings.push_back(std::move(f));
         }
         if(!proposal.ready && !only_unverified)candidate.reset();
+        }
         if(stop_asked())return finish();   // before the record and the sample
         if(!candidate){
             if(out.findings.empty())find(FindingClass::rejected,"profile-invalid");   // a proposal that is not ready and says nothing is not offered
