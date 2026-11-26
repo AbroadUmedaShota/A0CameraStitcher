@@ -1908,6 +1908,20 @@ if(BUILD_TESTING)
     add_test(NAME dual_bound_live_view_contracts
         COMMAND a0_dual_bound_live_view_tests)
 
+    # Codec for the WPD dual Camera Agent protocol (#351). Header only: it reads the shared protocol JSON header and nothing
+    # that opens a camera, a pipe or a process, so the test does not link a0_phase0_core. It reads the shared fixtures that
+    # the C# tests read.
+    add_executable(a0_wpd_camera_agent_protocol_tests tests/wpd_camera_agent_protocol_tests.cpp)
+    target_include_directories(a0_wpd_camera_agent_protocol_tests PRIVATE src/phase0/include src/common/include)
+    if(MSVC)
+        target_compile_options(a0_wpd_camera_agent_protocol_tests PRIVATE /W4 /permissive- /EHsc /utf-8)
+    else()
+        target_compile_options(a0_wpd_camera_agent_protocol_tests PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    add_test(NAME wpd_camera_agent_protocol_contracts
+        COMMAND a0_wpd_camera_agent_protocol_tests "${CMAKE_SOURCE_DIR}/tests/fixtures/wpd-camera-agent-v1")
+    set_tests_properties(wpd_camera_agent_protocol_contracts PROPERTIES TIMEOUT 60)
+
     if(A0_BUILD_DUAL_PREVIEW_POC)
         add_executable(a0_dual_live_worker_poc_tests tests/dual_live_worker_poc_tests.cpp)
     endif()
