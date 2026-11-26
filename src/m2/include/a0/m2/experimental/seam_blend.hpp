@@ -56,17 +56,71 @@ inline void ValidateSeamBlendSettings(const SeamBlendSettings& s){
 // for the searched seam cut, which always uses it.
 enum class ColorMatchMode {luminance_ratio,rgb_paper};
 constexpr std::string_view ColorMatchModeCode(ColorMatchMode v){return v==ColorMatchMode::rgb_paper?"rgb-paper":"luminance-ratio";}
+// ---- Feathering of the remaining colour difference into B (#429) ----
+// After the colour match (rgb_paper) B still differs from A near the seam by a few levels that change from row
+// to row (a reflection or a shadow that one camera sees and the other does not). The feather measures that
+// difference per row and adds it to B, so that B meets A at the seam, and takes it back to nothing over fade_pixels
+// to the right. A is never changed; only B, and only where B is used (right of the seam's blend).
+//  - per row y, over the columns [seam-half_window_pixels, seam+half_window_pixels): the mean of A minus the mean of
+//    B after the colour match (the gain B has at that column, saturation included). A row whose window is not
+//    covered by both cameras in every column has the difference 0.
+//  - the difference of each channel is kept within +/-limit (levels), then replaced by its median over
+//    median_rows rows (the rows beyond the first and the last repeat them), then smoothed along the rows with a Gaussian of
+//    sigma_rows rows (kernel radius ceil(4*sigma_rows); sigma_rows 0 skips it).
+//  - B gets, at output column x of the row, the difference times w(x): 1 up to the seam column, then the smoothstep
+//    w = t*t*(3-2*t) with t = 1-(x-seam)/fade_pixels, 0 from seam+fade_pixels on. The result of B is kept in [0,255]
+//    and goes through the same mix and rounding (lround) as the colour match. A pixel whose weight is 0, and a row
+//    whose difference is 0, keep the bytes of the render without the feather.
+// The counts are in output pixels and rows. For a reduced view they are scaled from the design with
+// ScaleSeamFeather by the same factors as the blend settings, so the same stretch of the page is measured and faded.
+struct SeamFeather {
+    unsigned half_window_pixels{},median_rows{},fade_pixels{};
+    double sigma_rows{},limit{};
+};
+// Design constants, not approved values (#429).
+inline constexpr SeamFeather kSeamFeatherDesign{24,5,354,3.0,8.0};
+// Validates 1..4096 for the half window, an odd 1..255 for the median, 1..65536 for the fade, 0..4096 for sigma
+// and a limit in (0,255].
+inline void ValidateSeamFeather(const SeamFeather& f){
+    if(!f.half_window_pixels || f.half_window_pixels>4096 || !(f.median_rows&1) || f.median_rows>255 || !f.fade_pixels || f.fade_pixels>65536 ||
+        !std::isfinite(f.sigma_rows) || f.sigma_rows<0 || f.sigma_rows>4096 || !std::isfinite(f.limit) || !(f.limit>0) || f.limit>255)
+        throw std::invalid_argument("invalid seam feather");
+}
+// The design constants of a full-size capture, scaled to a view of sx times the columns and sy times the rows: the
+// window and the fade by sx, the median and sigma by sy, each at least 1 (the median stays odd); the limit is in levels
+// and does not scale. With sx=sy=1 it returns the design unchanged. Throws std::invalid_argument for a factor that is
+// not finite and positive, or a result out of range.
+inline SeamFeather ScaleSeamFeather(const SeamFeather& design,double sx,double sy){
+    if(!std::isfinite(sx) || !std::isfinite(sy) || !(sx>0) || !(sy>0))throw std::invalid_argument("invalid feather scale");
+    const auto scaled=[](unsigned value,double factor){
+        const auto r=std::llround(static_cast<double>(value)*factor);
+        if(r>0xffffffffLL)throw std::invalid_argument("feather setting out of range");
+        return static_cast<unsigned>(std::max(1LL,r));
+    };
+    SeamFeather s{scaled(design.half_window_pixels,sx),scaled(design.median_rows,sy),scaled(design.fade_pixels,sx),design.sigma_rows*sy,design.limit};
+    if(!(s.median_rows&1))++s.median_rows;
+    ValidateSeamFeather(s);
+    return s;
+}
 struct ColorMatch {
     ColorMatchMode mode{ColorMatchMode::rgb_paper};
     // The largest ratio applied to a channel of B: the gain at the seam, global times residual, is kept
     // in [1/limit, limit]. No value is chosen here (the owner decides it, #396 B5): absent means no limit,
     // as for the luminance ratio, which was never limited.
     std::optional<double> gain_limit;
+    // The feather above (#429), after the colour match. Absent: not applied, and every byte is that of the render
+    // without it. It needs the mode rgb_paper; when the colour match falls back to the luminance ratio (no paper
+    // pixels to measure) it is not applied either (record.feather.applied is false).
+    std::optional<SeamFeather> feather;
 };
-inline constexpr ColorMatch kColorMatchLuminanceRatio{ColorMatchMode::luminance_ratio,std::nullopt};
-// Throws std::invalid_argument for a limit that is not finite or is below 1.
+inline constexpr ColorMatch kColorMatchLuminanceRatio{ColorMatchMode::luminance_ratio,std::nullopt,std::nullopt};
+// The colour match with the feather of the design, for a full-size render.
+inline constexpr ColorMatch kColorMatchFeathered{ColorMatchMode::rgb_paper,std::nullopt,kSeamFeatherDesign};
+// Throws std::invalid_argument for a limit that is not finite or is below 1, an invalid feather, or a feather
+// with a mode other than rgb_paper.
 inline void ValidateColorMatch(const ColorMatch& c){
     if(c.gain_limit && (!std::isfinite(*c.gain_limit) || !(*c.gain_limit>=1.0)))throw std::invalid_argument("invalid colour gain limit");
+    if(c.feather){ValidateSeamFeather(*c.feather);if(c.mode!=ColorMatchMode::rgb_paper)throw std::invalid_argument("the seam feather needs the rgb-paper colour match");}
 }
 // How the paper pixels are chosen. Design constants, not approved values (#415). The thresholds are
 // taken from the data of the band (quantiles and a median of that band); only the fractions below are
@@ -136,6 +190,16 @@ struct ColorMatchRecord {
     std::uint64_t paper_cells{},covered_cells{},local_limited_rows{};
     std::array<double,3> measured_global{1,1,1},global_gain{1,1,1},local_minimum{1,1,1},local_maximum{1,1,1};
 };
+// The feather of #429. requested: the colour match was given a feather. applied: it was measured and added (false when
+// the colour match fell back to the luminance ratio). covered_rows: rows whose window both cameras cover.
+// limited_rows: rows where a channel of the measured difference was beyond the limit. offset_*: the range over rows,
+// per channel (B, G, R), of the difference added at the seam after the median and the smoothing (levels).
+struct SeamFeatherRecord {
+    bool requested{},applied{};
+    SeamFeather settings{};
+    std::uint64_t covered_rows{},limited_rows{};
+    std::array<double,3> offset_minimum{},offset_maximum{};
+};
 // Recorded result. difference_*: |A - gain*B| luminance (8-bit levels) on the
 // seam pixel of each row. ratio_*: the smoothed A/B ratio applied at the seam; for the
 // colour match, the luminance of B's paper after the per-channel gain at the seam over its own
@@ -150,6 +214,7 @@ struct SeamBlendRecord {
     std::uint64_t saturation_limited_pixels{};
     bool fixed_seam{}; // true for RenderPairFixedSeam: seam_x holds one column in every row
     ColorMatchRecord color; // the luminance ratio unless a fixed-seam render matched the colour
+    SeamFeatherRecord feather; // #429; not part of the saved review report
 };
 struct SeamBlendResult {
     render::BgrImage image;
@@ -158,6 +223,8 @@ struct SeamBlendResult {
     // Colour match only: per output row, the gain of each channel (B, G, R) applied to B at the seam,
     // global times residual. Empty for the luminance ratio.
     std::vector<std::array<double,3>> row_gain;
+    // Feather only (record.feather.applied): per output row, the difference (B, G, R, in levels) added to B at the seam.
+    std::vector<std::array<double,3>> row_feather;
 };
 // Throws std::invalid_argument for a top/bottom layout, the same input
 // conditions as render::RenderPair, invalid settings, or an output row with no
@@ -180,7 +247,9 @@ struct SeamBlendResult {
 // kColorMatchLuminanceRatio for the luminance ratio described in this paragraph, which is then
 // byte-for-byte the output of #398. With A and B the same image at an integer offset both modes
 // give the same bytes. When the paper pixels of the band cannot be measured the colour match
-// renders with the luminance ratio as well (record.color.luminance_fallback). Throws std::invalid_argument for an invalid color. The same holds for
+// renders with the luminance ratio as well (record.color.luminance_fallback). color.feather (#429, off by default) adds the
+// seam feather after the colour match; it is the same code on every path below, so the live view and a still render of the
+// same frames give the same bytes. Throws std::invalid_argument for an invalid color. The same holds for
 // RenderMappedFixedSeam and RenderDocumentFixedSeam below.
 // seam_column is an output pixel column (after the crop). The columns whose
 // blend weight is strictly between 0 and 1, seam_column +/- (ceil(width_pixels/2)-1),

@@ -457,12 +457,108 @@ std::optional<ColorPlan> MeasureColorMatch(const BgrImage& a,const BgrImage& b,c
     const auto [lo,hi]=std::minmax_element(result.row_ratio.begin(),result.row_ratio.end());record.ratio_minimum=*lo;record.ratio_maximum=*hi;
     return plan;
 }
+// The gain of each channel of B at output column x of a row whose seam is at `seam` (fade = output width - seam): the
+// global gain times the residual, which fades to 1 to the right of the seam. When a channel of B would pass 255 (only
+// asked for where B is used) the three gains are lowered together, so the hue of the match stays; `limited` is set then.
+// The one place of this formula: the mix and the measurement of the feather both take B's gain from here.
+std::array<double,3> ColorGainAt(const ColorPlan& plan,unsigned y,double x,double seam,double fade,const std::array<double,3>& pb,bool lower_to_fit,bool& limited){
+    std::array<double,3> gain{};const auto& residual=plan.residual[y];
+    for(int c=0;c<3;++c)gain[c]=plan.global[c]*(x<=seam?residual[c]:residual[c]+(1-residual[c])*(x-seam)/fade);
+    if(lower_to_fit){
+        const double peak=std::max({pb[0]*gain[0],pb[1]*gain[1],pb[2]*gain[2]});
+        if(peak>255){const double scale=255/peak;for(auto& g:gain)g*=scale;limited=true;}
+    }
+    return gain;
+}
+// ---- Feather of the colour difference into B (#429) ----
+// See SeamFeather in seam_blend.hpp. row[y] is the difference added to B at the seam of row y.
+struct FeatherPlan {
+    SeamFeather settings{};
+    std::vector<std::array<double,3>> row;
+    // Whether any channel of the row is not 0 (a row with none keeps the bytes of the render without the feather).
+    std::vector<char> active;
+};
+// The weight of the feather at output column x: 1 up to the seam column, then a smoothstep down to 0 over fade_pixels.
+double FeatherWeight(double x,double seam,unsigned fade_pixels){
+    if(x<=seam)return 1;
+    const double t=1-(x-seam)/static_cast<double>(fade_pixels);
+    return t<=0?0:t*t*(3-2*t);
+}
+// Median over `rows` rows (odd), the rows beyond the first and the last repeating them, of one channel.
+std::vector<double> MedianRows(const std::vector<double>& v,unsigned rows){
+    if(rows<=1 || v.empty())return v;
+    const long long n=static_cast<long long>(v.size()),r=rows/2;std::vector<double> out(v.size()),window(rows);
+    for(long long k=0;k<n;++k){
+        for(long long j=-r;j<=r;++j)window[static_cast<size_t>(j+r)]=v[static_cast<size_t>(std::clamp(k+j,0LL,n-1))];
+        std::nth_element(window.begin(),window.begin()+r,window.end());out[static_cast<size_t>(k)]=window[static_cast<size_t>(r)];
+    }
+    return out;
+}
+// Gaussian smoothing along the rows, normalized, the rows beyond the first and the last repeating them.
+std::vector<double> GaussRows(const std::vector<double>& v,double sigma){
+    if(!(sigma>0) || v.empty())return v;
+    const long long radius=static_cast<long long>(std::ceil(4*sigma)),n=static_cast<long long>(v.size());
+    std::vector<double> kernel(static_cast<size_t>(2*radius+1));double total=0;
+    for(long long j=-radius;j<=radius;++j){const double k=std::exp(-double(j*j)/(2*sigma*sigma));kernel[static_cast<size_t>(j+radius)]=k;total+=k;}
+    for(auto& k:kernel)k/=total;
+    std::vector<double> out(v.size());
+    for(long long k=0;k<n;++k){
+        double sum=0;
+        for(long long j=-radius;j<=radius;++j)sum+=kernel[static_cast<size_t>(j+radius)]*v[static_cast<size_t>(std::clamp(k+j,0LL,n-1))];
+        out[static_cast<size_t>(k)]=sum;
+    }
+    return out;
+}
+// Measures the feather along record.seam_x after the colour plan: per row the mean of A minus the mean of B after the
+// colour gain over the window, the limit, the median and the smoothing. The rows are independent (each adds only its own
+// cells in column order), so the result does not depend on the thread count. Fills result.row_feather and record.feather.
+template<class MapA,class MapB>
+FeatherPlan MeasureFeather(const BgrImage& a,const BgrImage& b,const Frame<MapA,MapB>& frame,const ColorPlan& plan,const SeamFeather& feather,
+    SeamBlendResult& result,unsigned threads){
+    auto& record=result.record;const unsigned width=frame.width,height=frame.height;
+    std::vector<std::array<double,3>> raw(height,{0,0,0});std::vector<char> covered(height,0);
+    ForEachRow(height,threads,[&](unsigned y){
+        const unsigned seam=record.seam_x[y],half=feather.half_window_pixels;
+        if(seam<half || static_cast<std::uint64_t>(seam)+half>width)return;
+        const double fade=static_cast<double>(width)-seam;
+        std::array<double,3> sum_a{0,0,0},sum_b{0,0,0};
+        for(unsigned x=seam-half;x<seam+half;++x){
+            std::array<double,3> pa{},pb{};
+            if(!frame.A(a,x,y,pa) || !frame.B(b,x,y,pb))return;
+            bool limited=false;const auto gain=ColorGainAt(plan,y,x,seam,fade,pb,true,limited);
+            for(int c=0;c<3;++c){sum_a[c]+=pa[c];sum_b[c]+=gain[c]*pb[c];}
+        }
+        const double cells=2.0*half;
+        for(int c=0;c<3;++c)raw[y][c]=sum_a[c]/cells-sum_b[c]/cells;
+        covered[y]=1;
+    });
+    auto& rec=record.feather;rec.requested=true;rec.applied=true;rec.settings=feather;rec.covered_rows=0;rec.limited_rows=0;
+    for(unsigned y=0;y<height;++y){
+        rec.covered_rows+=covered[y]?1u:0u;bool limited=false;
+        for(int c=0;c<3;++c){const double kept=std::clamp(raw[y][c],-feather.limit,feather.limit);limited=limited || kept!=raw[y][c];raw[y][c]=kept;}
+        rec.limited_rows+=limited?1u:0u;
+    }
+    FeatherPlan out;out.settings=feather;out.row.assign(height,{0,0,0});out.active.assign(height,0);
+    for(int c=0;c<3;++c){
+        std::vector<double> channel(height);for(unsigned y=0;y<height;++y)channel[y]=raw[y][c];
+        channel=GaussRows(MedianRows(channel,feather.median_rows),feather.sigma_rows);
+        for(unsigned y=0;y<height;++y){
+            // The smoothing cannot pass the limit; the clamp only absorbs rounding of the kernel sum.
+            out.row[y][c]=std::clamp(channel[y],-feather.limit,feather.limit);
+            rec.offset_minimum[c]=y?std::min(rec.offset_minimum[c],out.row[y][c]):out.row[y][c];
+            rec.offset_maximum[c]=y?std::max(rec.offset_maximum[c],out.row[y][c]):out.row[y][c];
+        }
+    }
+    for(unsigned y=0;y<height;++y)out.active[y]=out.row[y][0]!=0 || out.row[y][1]!=0 || out.row[y][2]!=0;
+    result.row_feather=out.row;
+    return out;
+}
 // Mixes A and B along record.seam_x with row_ratio (both set), as described in
 // seam_blend.hpp. Takes the partly filled result and returns it with the image
 // and the seam summary. With a ColorPlan the gain of B is the per-channel one of the plan; row_ratio
-// is then a record only.
+// is then a record only. With a FeatherPlan (only with a ColorPlan) B also gets the feather's difference.
 template<class MapA,class MapB>
-SeamBlendResult ComposeAlongSeam(const BgrImage& a,const BgrImage& b,const Frame<MapA,MapB>& frame,const SeamBlendSettings& settings,SeamBlendResult result,unsigned threads,const ColorPlan* color=nullptr){
+SeamBlendResult ComposeAlongSeam(const BgrImage& a,const BgrImage& b,const Frame<MapA,MapB>& frame,const SeamBlendSettings& settings,SeamBlendResult result,unsigned threads,const ColorPlan* color=nullptr,const FeatherPlan* feather=nullptr){
     auto& record=result.record;
     record.summary=SummarizeSeam(record.seam_x);
     const unsigned width=frame.width,height=frame.height;
@@ -484,13 +580,18 @@ SeamBlendResult ComposeAlongSeam(const BgrImage& a,const BgrImage& b,const Frame
             if(!ha && !hb)throw std::invalid_argument("approved crop contains an uncovered output pixel");
             const double w=ha && hb?target:hb?1:0;
             if(color){
-                // Global gain times the residual, which fades to 1 to the right of the seam. When a channel of B
-                // would pass 255 the three gains are lowered together, so the hue of the match stays.
-                std::array<double,3> gain{};const auto& residual=color->residual[y];
-                for(int c=0;c<3;++c)gain[c]=color->global[c]*(x<=seam?residual[c]:residual[c]+(1-residual[c])*(x-seam)/fade);
-                if(w>0){
-                    const double peak=std::max({pb[0]*gain[0],pb[1]*gain[1],pb[2]*gain[2]});
-                    if(peak>255){const double scale=255/peak;for(auto& g:gain)g*=scale;++limited_in_row;}
+                bool limited=false;
+                const auto gain=ColorGainAt(*color,y,x,seam,fade,pb,w>0,limited);
+                limited_in_row+=limited?1u:0u;
+                // The feather: B's colour after the gain plus the row's difference, fading to 0 to the right of the
+                // seam, kept in [0,255]. Where it adds nothing the expression below is the one of the render without it.
+                const double feather_weight=feather && w>0 && feather->active[y]?FeatherWeight(x,seam,feather->settings.fade_pixels):0;
+                if(feather_weight>0){
+                    for(int c=0;c<3;++c){
+                        const double matched=std::clamp(gain[c]*pb[c]+feather->row[y][c]*feather_weight,0.0,255.0);
+                        row[x*3+c]=static_cast<std::uint8_t>(std::clamp(std::lround((1-w)*pa[c]+w*matched),0L,255L));
+                    }
+                    continue;
                 }
                 for(int c=0;c<3;++c)row[x*3+c]=static_cast<std::uint8_t>(std::clamp(std::lround((1-w)*pa[c]+w*gain[c]*pb[c]),0L,255L));
                 continue;
@@ -557,8 +658,14 @@ SeamBlendResult RenderFixedOnBand(const BgrImage& a,const BgrImage& b,const Fram
         const auto plan=MeasureColorMatch(a,b,frame,band,settings,color,result,threads);
         if(plan){
             band=Band{};
+            if(color.feather){
+                const auto feather=MeasureFeather(a,b,frame,*plan,*color.feather,result,threads);
+                return ComposeAlongSeam(a,b,frame,settings,std::move(result),threads,&*plan,&feather);
+            }
             return ComposeAlongSeam(a,b,frame,settings,std::move(result),threads,&*plan);
         }
+        // The feather needs the colour plan: it is requested and not applied.
+        if(color.feather){record.feather.requested=true;record.feather.settings=*color.feather;}
         // The global gain is not measurable: fall through to the luminance ratio, which sets the
         // difference and ratio fields and row_ratio itself. record.color keeps the counts and the mark.
     }

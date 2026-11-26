@@ -1427,6 +1427,11 @@ if(BUILD_TESTING)
     target_link_libraries(a0_seam_color_match_tests PRIVATE a0_m2_render a0_m2_seam_blend)
     add_test(NAME m2_seam_color_match_contracts COMMAND a0_seam_color_match_tests)
     set_tests_properties(m2_seam_color_match_contracts PROPERTIES TIMEOUT 300)
+    # Feather of the remaining colour difference into B at the seam (#429). Synthetic frames only.
+    add_executable(a0_seam_color_feather_tests tests/seam_color_feather_tests.cpp)
+    target_link_libraries(a0_seam_color_feather_tests PRIVATE a0_m2_render a0_m2_seam_blend)
+    add_test(NAME m2_seam_color_feather_contracts COMMAND a0_seam_color_feather_tests)
+    set_tests_properties(m2_seam_color_feather_contracts PROPERTIES TIMEOUT 300)
     # Fixed vertical seam on a pair of output-to-camera mappings (#405 W2): the pair
     # mapping of RenderPair, a lens-distorted document mapping, a reduced output.
     add_executable(a0_seam_blend_mapped_tests tests/seam_blend_mapped_tests.cpp)
