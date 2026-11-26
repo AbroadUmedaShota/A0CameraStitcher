@@ -531,7 +531,7 @@ try {
     # is enabled only through the one availability decision. The reasons they show live in OperatorIntegrationSlots only.
     $slotViewModelPath = Join-Path $RepositoryRoot 'src/m3/OperatorShell/ViewModels/LiveCompositeControlsViewModel.cs'
     $slotViewModelText = Get-Content -Raw -LiteralPath $slotViewModelPath
-    foreach ($forbiddenToken in @('Agent', 'Pipe', 'Process', 'DllImport', 'File.', 'ICommand', 'RelayCommand', 'System.Windows.Input')) {
+    foreach ($forbiddenToken in @('Agent', 'Pipe', 'Process', 'DllImport', 'LibraryImport', 'ComImport', 'File.', 'ICommand', 'RelayCommand', 'System.Windows.Input')) {
         Assert-Condition (-not $slotViewModelText.Contains($forbiddenToken)) "LiveCompositeControlsViewModel must not contain '$forbiddenToken': a press on a placeholder must have nowhere to go (issue #351)."
     }
     Assert-Condition ($slotViewModelText.Contains('public LiveCompositeControlsViewModel()') -and $viewModelText.Contains('LiveCompositeControlsViewModel LiveCompositeControls { get; } = new();')) 'LiveCompositeControlsViewModel must be created with no argument (issue #351).'
@@ -539,6 +539,7 @@ try {
     Assert-Condition ($slotNodes.Count -ge 15) "MainWindow.xaml must keep the integration slot placeholders; found only $($slotNodes.Count) elements named IntegrationSlot_* (issue #351)."
     foreach ($slotNode in $slotNodes) {
         foreach ($slotElement in @($slotNode.SelectNodes('descendant-or-self::*'))) {
+            Assert-Condition ($slotElement.LocalName -notmatch '(^|\.)(InputBindings|KeyBinding|MouseBinding|EventSetter|EventTrigger|Behaviors)$') "The integration slot element <$($slotElement.LocalName)> must not carry an input binding, event setter or behavior: a press on a placeholder must have nowhere to go (issue #351)."
             foreach ($slotAttribute in @($slotElement.Attributes)) {
                 Assert-Condition (@('Command', 'CommandParameter', 'Click', 'MouseDown', 'PreviewMouseDown', 'MouseLeftButtonDown', 'MouseLeftButtonUp', 'Checked', 'Unchecked') -notcontains $slotAttribute.LocalName) "The integration slot element <$($slotElement.LocalName)> must not set $($slotAttribute.LocalName): a press on a placeholder must have nowhere to go (issue #351)."
             }

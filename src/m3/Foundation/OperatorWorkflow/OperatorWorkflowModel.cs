@@ -103,6 +103,23 @@ public sealed record OperatorActionAvailability
     public required OperatorActionDecision PositionStep { get; init; }
 
     public required OperatorActionDecision Recalibrate { get; init; }
+
+    /// <summary>
+    /// Looks an action up by its property name. A name this record does not know is blocked, never permitted.
+    /// </summary>
+    public OperatorActionDecision For(string actionName) => actionName switch
+    {
+        nameof(Capture) => Capture,
+        nameof(LiveView) => LiveView,
+        nameof(Export) => Export,
+        nameof(Restitch) => Restitch,
+        nameof(PrepareNewCapture) => PrepareNewCapture,
+        nameof(OpenMaintenance) => OpenMaintenance,
+        nameof(AutoAdjust) => AutoAdjust,
+        nameof(PositionStep) => PositionStep,
+        nameof(Recalibrate) => Recalibrate,
+        _ => OperatorActionDecision.Block(OperatorIntegrationSlots.UnknownActionDisabledReason),
+    };
 }
 
 public static class OperatorReadinessEvaluator

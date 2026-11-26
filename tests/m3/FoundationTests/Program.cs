@@ -1289,6 +1289,19 @@ static Task OperatorIntegrationSlotsStayBlockedAsync()
 
     Check.True(checkedStates == snapshots.Length * Enum.GetValues<OperatorUiState>().Length * 4, "Every state must be walked.");
 
+    // An action name the record does not know is blocked with a reason, and the three placeholders resolve to their own blocks.
+    var lookup = OperatorReadinessEvaluator.Evaluate(snapshots[0], OperatorUiState.Ready, today, true, true);
+    foreach (var unknown in new[] { "", "Unknown", "autoadjust", "AutoAdjust ", "Delete" })
+    {
+        var decision = lookup.For(unknown);
+        Check.False(decision.Allowed, $"An unknown action name '{unknown}' must be blocked.");
+        Check.True(!string.IsNullOrWhiteSpace(decision.DisabledReason), $"An unknown action name '{unknown}' must give a reason.");
+    }
+
+    Check.Equal(lookup.AutoAdjust, lookup.For("AutoAdjust"));
+    Check.Equal(lookup.PositionStep, lookup.For("PositionStep"));
+    Check.Equal(lookup.Recalibrate, lookup.For("Recalibrate"));
+
     // The reasons are the only words the placeholders show; none may promise an approval, call a result a pass,
     // or name a cause that has not been measured.
     var reasons = new[]

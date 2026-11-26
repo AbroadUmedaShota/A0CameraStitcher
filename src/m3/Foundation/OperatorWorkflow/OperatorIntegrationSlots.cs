@@ -34,6 +34,8 @@ public static class OperatorIntegrationSlots
     public const string SeamLineDisabledReason =
         "つないだ映像が出ると選べます（今は準備中）";
 
+    public const string UnknownActionDisabledReason = "この操作はまだ使えません";
+
     public const string StepFineLabel = "細かい";
 
     public const string StepCoarseLabel = "粗い";
