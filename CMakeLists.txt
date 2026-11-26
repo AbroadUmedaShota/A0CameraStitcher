@@ -2031,6 +2031,41 @@ if(BUILD_TESTING)
     add_test(NAME wpd_camera_agent_session_behavior_contracts COMMAND a0_wpd_camera_agent_session_tests)
     set_tests_properties(wpd_camera_agent_session_behavior_contracts PROPERTIES TIMEOUT 120)
 
+    # Parts of the Agent that the session tests do not cover: the COM apartment of the starter thread, a start that fails while the
+    # cameras are made, and the log filter (checked against the common core, which is read as text). Fake cameras; no device.
+    add_executable(a0_wpd_camera_agent_fixes_tests tests/wpd_camera_agent_fixes_tests.cpp)
+    target_include_directories(a0_wpd_camera_agent_fixes_tests PRIVATE src/phase0/include src/common/include)
+    target_compile_definitions(a0_wpd_camera_agent_fixes_tests PRIVATE UNICODE _UNICODE NOMINMAX)
+    target_link_libraries(a0_wpd_camera_agent_fixes_tests PRIVATE a0_wpd_live_view_transfer advapi32 ole32 shell32 windowscodecs PortableDeviceGuids)
+    if(MSVC)
+        target_compile_options(a0_wpd_camera_agent_fixes_tests PRIVATE /W4 /permissive- /EHsc /utf-8)
+    else()
+        target_compile_options(a0_wpd_camera_agent_fixes_tests PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    add_test(NAME wpd_camera_agent_fixes_contracts COMMAND a0_wpd_camera_agent_fixes_tests
+        "${CMAKE_SOURCE_DIR}/src/phase0/include/a0/phase0/experimental/wpd_live_camera_core.hpp")
+    set_tests_properties(wpd_camera_agent_fixes_contracts PROPERTIES TIMEOUT 120)
+
+    # The Agent and the development preview read the same identity map file. Links the core: it calls DefaultIdentityMapPath, which the
+    # Agent itself may not link. Only paths are worked out.
+    add_executable(a0_wpd_agent_identity_map_path_tests tests/wpd_agent_identity_map_path_tests.cpp)
+    target_include_directories(a0_wpd_agent_identity_map_path_tests PRIVATE src/phase0/include src/common/include)
+    target_compile_definitions(a0_wpd_agent_identity_map_path_tests PRIVATE UNICODE _UNICODE NOMINMAX)
+    target_link_libraries(a0_wpd_agent_identity_map_path_tests PRIVATE a0_phase0_core ole32 shell32)
+    if(MSVC)
+        target_compile_options(a0_wpd_agent_identity_map_path_tests PRIVATE /W4 /permissive- /EHsc /utf-8)
+    else()
+        target_compile_options(a0_wpd_agent_identity_map_path_tests PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    add_test(NAME wpd_agent_identity_map_path_contracts COMMAND a0_wpd_agent_identity_map_path_tests)
+    set_tests_properties(wpd_agent_identity_map_path_contracts PROPERTIES TIMEOUT 60)
+
+    # Source order of the Agent's end: a session that is not confirmed closed ends the process with the lease still held. Reads the source.
+    add_test(NAME wpd_camera_agent_exit_order_contracts
+        COMMAND "${CMAKE_COMMAND}" "-DAGENT_MAIN=${CMAKE_SOURCE_DIR}/src/phase0/wpd_camera_agent_main.cpp"
+            -P "${CMAKE_SOURCE_DIR}/tests/wpd_camera_agent_exit_order_tests.cmake")
+    set_tests_properties(wpd_camera_agent_exit_order_contracts PROPERTIES TIMEOUT 60)
+
     if(A0_BUILD_DUAL_PREVIEW_POC)
         add_executable(a0_dual_live_worker_poc_tests tests/dual_live_worker_poc_tests.cpp)
     endif()
