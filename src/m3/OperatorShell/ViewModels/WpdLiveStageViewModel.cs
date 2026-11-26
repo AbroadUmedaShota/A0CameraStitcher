@@ -74,13 +74,13 @@ public static class WpdLiveStageText
     public const string AlertCloseNotConfirmed =
         "カメラ用のプログラムが止まったことを確かめられませんでした。アプリはまだ閉じていません。しばらく待ってから、もう一度閉じてください";
     public const string AlertLostContact =
-        "カメラ用のプログラムからの答えが途切れたため、映像を止めて表示を閉じました。自動ではやり直しません。" +
+        "カメラ用のプログラムからの答えが途切れたため、映像の表示を止めて閉じました。カメラが止まったかは確かめていません。自動ではやり直しません。" +
         "[状態を読み直す] で確かめられます";
     public const string AlertDistrustedAgreement =
-        "カメラ用のプログラムの答えが決められた形と合いませんでした。映像を止めて閉じました。自動ではやり直しません。" +
+        "カメラ用のプログラムの答えが決められた形と合いませんでした。映像の表示を止めて閉じました。カメラが止まったかは確かめていません。自動ではやり直しません。" +
         "アプリを閉じて、開き直してください";
     public const string AlertDistrustedFrame =
-        "届いた映像が決められた形と合いませんでした（大きさか形式）。映像を止めて閉じました。自動ではやり直しません。" +
+        "届いた映像が決められた形と合いませんでした（大きさか形式）。映像の表示を止めて閉じました。カメラが止まったかは確かめていません。自動ではやり直しません。" +
         "アプリを閉じて、開き直してください";
     public const string AlertNoCameras = "カメラ用のプログラムが登録済みのカメラを返しませんでした。ライブは始められません";
 
@@ -143,7 +143,7 @@ public sealed record WpdLiveStageOptions
     /// <summary>Turns frame bytes into an image, or null when they are not an image. Default: WPF imaging.</summary>
     public Func<byte[], ImageSource?>? FrameDecoder { get; init; }
 
-    /// <summary>How many answers in a row may fail before the display is closed. ※仮</summary>
+    /// <summary>How many answers in a row may fail before the display is closed. A provisional value, to be measured on real hardware.</summary>
     public int MaxConsecutiveFailures { get; init; } = 5;
 
     public TimeSpan ActivePollInterval { get; init; } = TimeSpan.FromMilliseconds(100);

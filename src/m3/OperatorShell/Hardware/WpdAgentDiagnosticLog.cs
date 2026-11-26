@@ -28,11 +28,23 @@ internal sealed class WpdAgentDiagnosticLog
     public const int MaximumLineInputCharacters = 4096;
 
     private readonly object _sync = new();
+    private readonly Func<string?, string> _sanitize;
     private readonly List<string> _lines = [];
     private int _totalCharacters;
     private long _droppedLines;
 
-    /// <summary>How many lines were dropped, or cut short, because a bound was reached. A line that is empty once sanitized is not counted.</summary>
+    public WpdAgentDiagnosticLog()
+        : this(HardwareCameraAgentDiagnostic.SanitizeStandardError)
+    {
+    }
+
+    /// <param name="sanitize">Removes what must not be kept from a line. Tests substitute one that fails.</param>
+    internal WpdAgentDiagnosticLog(Func<string?, string> sanitize)
+    {
+        _sanitize = sanitize ?? throw new ArgumentNullException(nameof(sanitize));
+    }
+
+    /// <summary>How many lines were dropped, or cut short, because a bound was reached or a line could not be handled. A line that is empty once sanitized is not counted.</summary>
     public long DroppedLineCount
     {
         get
@@ -59,7 +71,7 @@ internal sealed class WpdAgentDiagnosticLog
     /// <summary>Sanitizes one raw line and keeps it, or drops and counts it when a bound is reached.</summary>
     public void Append(string? rawLine)
     {
-        var sanitized = HardwareCameraAgentDiagnostic.SanitizeStandardError(rawLine);
+        var sanitized = _sanitize(rawLine);
         if (sanitized.Length == 0)
         {
             return;
@@ -100,7 +112,7 @@ internal sealed class WpdAgentDiagnosticLog
                     {
                         if (line.Length > 0)
                         {
-                            Append(line.ToString());
+                            AppendOrDrop(line.ToString());
                             line.Clear();
                         }
 
@@ -132,7 +144,24 @@ internal sealed class WpdAgentDiagnosticLog
 
         if (line.Length > 0)
         {
-            Append(line.ToString());
+            AppendOrDrop(line.ToString());
+        }
+    }
+
+    // A line whose sanitizing fails is dropped and counted. Nothing that happens to one line may stop the reading,
+    // because a pipe nobody reads fills up and then holds the Agent back.
+    private void AppendOrDrop(string rawLine)
+    {
+        try
+        {
+            Append(rawLine);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            lock (_sync)
+            {
+                _droppedLines++;
+            }
         }
     }
 
@@ -146,7 +175,7 @@ internal sealed class WpdAgentDiagnosticLog
                 return string.Empty;
             }
 
-            var builder = new StringBuilder("カメラ用のプログラムの診断（パスと識別子は消してあります）:");
+            var builder = new StringBuilder("カメラ用のプログラムの診断（開発者向けの記録です。パスと識別子は消してあります）:");
             foreach (var line in _lines)
             {
                 builder.Append('\n').Append(line);
@@ -154,8 +183,8 @@ internal sealed class WpdAgentDiagnosticLog
 
             if (_droppedLines > 0)
             {
-                builder.Append('\n').Append("（上限に達したため、これ以降の ").Append(_droppedLines)
-                    .Append(" 行は残していません）");
+                builder.Append('\n').Append("（上限に達したため、").Append(_droppedLines)
+                    .Append(" 行は残していないか、途中で切っています）");
             }
 
             return builder.ToString();

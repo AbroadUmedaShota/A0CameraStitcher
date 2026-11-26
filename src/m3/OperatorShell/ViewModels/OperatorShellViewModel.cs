@@ -2287,10 +2287,10 @@ public sealed class OperatorShellViewModel : ObservableObject
     }
     public string CameraAStatus => IsCaptureRecoveryOnlyMode
         ? "実機状態は未判定（機体照合で確認）"
-        : FormatCamera(_readiness.Cameras.Single(camera => camera.Alias == "CAM-A"), CurrentCapturePlan.RequiredCameraAliases.Contains("CAM-A"));
+        : FormatCamera(_readiness.Cameras.Single(camera => camera.Alias == "CAM-A"), CurrentCapturePlan.RequiredCameraAliases.Contains("CAM-A"), WpdLiveStage is null);
     public string CameraBStatus => IsCaptureRecoveryOnlyMode
         ? "実機状態は未判定（機体照合で確認）"
-        : FormatCamera(_readiness.Cameras.Single(camera => camera.Alias == "CAM-B"), CurrentCapturePlan.RequiredCameraAliases.Contains("CAM-B"));
+        : FormatCamera(_readiness.Cameras.Single(camera => camera.Alias == "CAM-B"), CurrentCapturePlan.RequiredCameraAliases.Contains("CAM-B"), WpdLiveStage is null);
     public string SetupStatusText => IsCaptureRecoveryOnlyMode ? "撮影・回収のみ（設置品質は未判定）" : _readiness.Setup.Summary;
     public string CorrectionText => IsCaptureRecoveryOnlyMode
         ? "自動補正は行いません"
@@ -4516,9 +4516,11 @@ public sealed class OperatorShellViewModel : ObservableObject
         return messages.Length == 0 ? emptyText : string.Join("\n", messages);
     }
 
-    private static string FormatCamera(CameraReadiness camera, bool required) =>
+    // The live view part is left out when the WPD live stage is on screen: that stage shows each camera's live state
+    // itself, and this row's flag is about the other live view, so it would say OFF beside a pane that says Live.
+    private static string FormatCamera(CameraReadiness camera, bool required, bool showLiveView = true) =>
         required
-            ? $"構成対象 / {(camera.Connected ? "接続" : "未接続")} / 機体照合 {(camera.IdentityBound ? "済" : "未登録")} / 設定 {(camera.SettingsMatch ? "整合" : "不整合")} / カード {(camera.CardKnownEmpty ? "空を確認" : "要確認")} / ライブ表示 {(camera.LiveViewActive ? "ON" : "OFF")}"
+            ? $"構成対象 / {(camera.Connected ? "接続" : "未接続")} / 機体照合 {(camera.IdentityBound ? "済" : "未登録")} / 設定 {(camera.SettingsMatch ? "整合" : "不整合")} / カード {(camera.CardKnownEmpty ? "空を確認" : "要確認")}{(showLiveView ? $" / ライブ表示 {(camera.LiveViewActive ? "ON" : "OFF")}" : string.Empty)}"
             : "構成対象外 / 一台構成では接続しません";
 
     private void SetStep(string id, string state)

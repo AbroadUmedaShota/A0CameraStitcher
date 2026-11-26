@@ -506,6 +506,16 @@ internal static class WpdCameraAgentLifecycleContracts
             Check.Equal(WpdAgentLifecyclePhase.Exited, ended.Phase);
             Check.True(ended.Message.Contains($"終了コード {code}", StringComparison.Ordinal), "the code is in the sentence");
             Check.True((ended.Message.Contains("もう一度始め", StringComparison.Ordinal) || ended.Message.Contains("開き直", StringComparison.Ordinal) || ended.Message.Contains("入れ直", StringComparison.Ordinal)) && ended.Message.Contains("映像の表示は止まりました", StringComparison.Ordinal) && !ended.Message.Contains("ライブは止まっています", StringComparison.Ordinal), "the display is stopped, the camera is not said to be stopped, and a person has to start it again");
+            // The sentence says "ended" once: what happened, why, what became of the display, what to do.
+            Check.Equal(1, System.Text.RegularExpressions.Regex.Count(ended.Message, "終了しました"));
+            var displayAt = ended.Message.IndexOf("映像の表示は止まりました", StringComparison.Ordinal);
+            var codeAt = ended.Message.IndexOf($"終了コード {code}", StringComparison.Ordinal);
+            Check.True(codeAt >= 0 && codeAt < displayAt, "the cause comes before what became of the display");
+            Check.True(
+                ended.Message.IndexOf("もう一度始め", displayAt, StringComparison.Ordinal) > displayAt ||
+                ended.Message.IndexOf("開き直", displayAt, StringComparison.Ordinal) > displayAt ||
+                ended.Message.IndexOf("入れ直", displayAt, StringComparison.Ordinal) > displayAt,
+                "what to do next comes last");
             running.AssertMessagesAreClean();
             Check.Equal(1, running.Launcher.Launches.Count);
 
@@ -566,6 +576,16 @@ internal static class WpdCameraAgentLifecycleContracts
         Check.Equal(25L, many.DroppedLineCount);
         Check.Equal(WpdAgentDiagnosticLog.MaximumLines + 2, many.Format().Split('\n').Length);
         Check.True(many.Format().Contains("25", StringComparison.Ordinal), "the dropped count is in the text");
+        Check.True(many.Format().Contains("残していないか、途中で切っています", StringComparison.Ordinal), "the note covers lines dropped and lines cut");
+        Check.True(many.Format().StartsWith("カメラ用のプログラムの診断（開発者向けの記録です", StringComparison.Ordinal), "the heading says who the record is for");
+
+        // A line the sanitizer cannot handle is dropped and counted, and the reading goes on to the end.
+        var unlucky = new WpdAgentDiagnosticLog(line => line!.Contains("boom", StringComparison.Ordinal)
+            ? throw new InvalidOperationException("The sanitizer failed.")
+            : line!);
+        await unlucky.CaptureAsync(new StringReader("first\nboom one\nsecond\nboom two\nthird"));
+        Check.True(unlucky.Lines.SequenceEqual(["first", "second", "third"]), "lines after a failing line are still read");
+        Check.Equal(2L, unlucky.DroppedLineCount);
 
         // The total size is bounded.
         var wide = new WpdAgentDiagnosticLog();

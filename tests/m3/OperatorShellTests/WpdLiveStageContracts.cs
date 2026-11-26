@@ -701,6 +701,15 @@ internal static class WpdLiveStageContracts
             !WpdLiveStageText.AlertAgentGone.Contains("ライブは止まっています", StringComparison.Ordinal) &&
             WpdLiveStageText.AlertAgentGone.Contains("確かめていません", StringComparison.Ordinal),
             "a lost Agent does not claim that the live view stopped");
+        foreach (var closed in new[] { WpdLiveStageText.AlertLostContact, WpdLiveStageText.AlertDistrustedAgreement, WpdLiveStageText.AlertDistrustedFrame })
+        {
+            Check.True(
+                closed.Contains("映像の表示を止めて閉じました", StringComparison.Ordinal) &&
+                closed.Contains("カメラが止まったかは確かめていません", StringComparison.Ordinal) &&
+                !closed.Contains("映像を止めて", StringComparison.Ordinal),
+                $"a warning that closed the display does not say the video was stopped: {closed}");
+        }
+
         Check.True(
             WpdLiveStageText.AlertCloseNotConfirmed.Contains("確かめられませんでした", StringComparison.Ordinal) &&
             !WpdLiveStageText.AlertCloseNotConfirmed.Contains("止まっています", StringComparison.Ordinal),
@@ -784,6 +793,10 @@ internal static class WpdLiveStageContracts
             Check.True(ordinary.WpdLiveStage is null, "no WPD stage without the route");
             Check.False(ordinary.IsWpdLiveStageVisible, "the WPD stage is not shown");
             Check.True(ordinary.IsStandardStageVisible, "the ordinary stage is shown as before");
+            Check.True(
+                ordinary.CameraAStatus.Contains("機体照合", StringComparison.Ordinal) &&
+                ordinary.CameraAStatus.Contains("ライブ表示 OFF", StringComparison.Ordinal),
+                "without the WPD stage the camera row is as it was, with its live view flag");
             await ordinary.InitializeWpdLiveStageAsync(CancellationToken.None);
 
             // The WPD shell starts the Agent when asked, and starts the live view only after the person agreed.
@@ -797,6 +810,13 @@ internal static class WpdLiveStageContracts
             await shell.InitializeWpdLiveStageAsync(CancellationToken.None);
             Check.Equal(1, rig.Host.EnsureCalls);
             Check.True(shell.IsWpdLiveStageVisible, "the WPD stage is shown");
+            foreach (var row in new[] { shell.CameraAStatus, shell.CameraBStatus })
+            {
+                Check.True(
+                    row.Contains("機体照合", StringComparison.Ordinal) && !row.Contains("ライブ表示", StringComparison.Ordinal),
+                    "the camera row keeps its other parts but leaves out the live view flag the stage speaks for");
+            }
+
             Check.False(shell.IsStandardStageVisible, "the ordinary stage is hidden");
             Check.False(shell.IsDualLiveStageVisible, "the other live stage is hidden");
 

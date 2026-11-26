@@ -641,10 +641,15 @@ try {
     Assert-Condition (@($shellProjectXml.SelectNodes('//Target[@Name="A0RejectWpdDualSymbolWithoutSwitch"]')).Count -eq 1) 'The operator shell project must stop a build that defines A0_WPD_DUAL_PATH without the switch (issue #351).'
     $symbolWithoutSwitch = @(& $dotnet.Source msbuild $shellProject -t:A0RejectWpdDualSymbolWithoutSwitch "-p:Configuration=$Configuration" '-p:DefineConstants=A0_WPD_DUAL_PATH' -nologo -v:q 2>&1)
     Assert-Condition ($LASTEXITCODE -ne 0) 'A build that defines A0_WPD_DUAL_PATH without the switch must stop (issue #351).'
+    Assert-Condition ((($symbolWithoutSwitch | ForEach-Object { "$_" }) -join "`n").Contains('A0_WPD_DUAL_PATH may be defined only by')) 'The build that defines A0_WPD_DUAL_PATH without the switch must stop with the target message, not for another reason (issue #351).'
     $symbolWithOddSwitch = @(& $dotnet.Source msbuild $shellProject -t:A0RejectWpdDualSymbolWithoutSwitch "-p:Configuration=$Configuration" '-p:A0EnableWpdDualPath=TRUE' -nologo -v:q 2>&1)
     Assert-Condition ($LASTEXITCODE -ne 0) 'A switch value that is not exactly true must not define A0_WPD_DUAL_PATH quietly (issue #351).'
+    Assert-Condition ((($symbolWithOddSwitch | ForEach-Object { "$_" }) -join "`n").Contains('A0_WPD_DUAL_PATH may be defined only by')) 'The build with a switch value that is not exactly true must stop with the target message, not for another reason (issue #351).'
     $symbolWithSwitch = @(& $dotnet.Source msbuild $shellProject -t:A0RejectWpdDualSymbolWithoutSwitch "-p:Configuration=$Configuration" '-p:A0EnableWpdDualPath=true' -nologo -v:q 2>&1)
     Assert-Condition ($LASTEXITCODE -eq 0) "The switch set to true must be accepted: $($symbolWithSwitch -join [Environment]::NewLine)"
+    # The symbol is never defined inside a source file: only the switch may define it.
+    $symbolDefinedInSource = @(Get-ChildItem -LiteralPath (Join-Path $RepositoryRoot 'src/m3') -Recurse -Filter '*.cs' | Where-Object { $_.FullName -notmatch '[\\/](obj|bin)[\\/]' } | Select-String -Pattern '#\s*define\s+A0_WPD_DUAL_PATH')
+    Assert-Condition ($symbolDefinedInSource.Count -eq 0) 'A0_WPD_DUAL_PATH must not be defined with #define in a source file (issue #351).'
     Write-Host 'M3 simulated foundation, formal DualCamera JPEG product flow, and SingleCamera regression passed validation.'
     exit 0
 }
