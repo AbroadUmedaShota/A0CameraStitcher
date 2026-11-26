@@ -556,6 +556,53 @@ try {
     foreach ($keptSentence in @('校正を開始（未実装・human gate待ち）', 'PITCHは対象外', '常時禁止:', '予定する自動補正')) {
         Assert-Condition ($windowText.Contains($keptSentence)) "Adding the placeholders must not change the existing sentence '$keptSentence' (issue #351)."
     }
+    # S1-11 (issue #351): the live stage of the WPD route. Nothing here is built unless the route is chosen, and a press
+    # has one way out: the one button. The whole operator shell is checked: no native or COM import in any source,
+    # no input binding, event setter or behavior in any markup. The stage's own markup (x:Name starting with WpdLiveStage_)
+    # carries no click or mouse handler and exactly one command, the primary button's.
+    $appStartupTextEarly = Get-Content -Raw -LiteralPath (Join-Path $RepositoryRoot 'src/m3/OperatorShell/App.xaml.cs')
+    $shellRoot = Join-Path $RepositoryRoot 'src/m3/OperatorShell'
+    foreach ($shellSource in @(Get-ChildItem -LiteralPath $shellRoot -Recurse -Filter '*.cs' | Where-Object { $_.FullName -notmatch '[\\/](obj|bin)[\\/]' })) {
+        $shellSourceText = Get-Content -Raw -LiteralPath $shellSource.FullName
+        Assert-Condition ($shellSourceText -notmatch 'LibraryImport|ComImport') "$($shellSource.Name) must not declare a native import or a COM import (issue #351)."
+    }
+    foreach ($shellMarkup in @(Get-ChildItem -LiteralPath $shellRoot -Recurse -Filter '*.xaml' | Where-Object { $_.FullName -notmatch '[\\/](obj|bin)[\\/]' })) {
+        [xml]$shellMarkupXml = Get-Content -Raw -LiteralPath $shellMarkup.FullName
+        foreach ($shellMarkupNode in @($shellMarkupXml.SelectNodes('//*'))) {
+            Assert-Condition ($shellMarkupNode.LocalName -notmatch '(^|\.)(InputBindings|KeyBinding|MouseBinding|EventSetter|EventTrigger|Behaviors)$') "$($shellMarkup.Name) <$($shellMarkupNode.LocalName)> must not carry an input binding, event setter or behavior (issue #351)."
+        }
+    }
+    $wpdStageSourceFiles = @(
+        'ViewModels/WpdLiveStageViewModel.cs', 'ViewModels/WpdLivePaneViewModel.cs',
+        'Hardware/WpdLiveFrameCheck.cs', 'Hardware/IWpdAgentHost.cs')
+    foreach ($wpdStageSourceFile in $wpdStageSourceFiles) {
+        $wpdStageSourceText = Get-Content -Raw -LiteralPath (Join-Path $shellRoot $wpdStageSourceFile)
+        foreach ($forbiddenPattern in @('DllImport', 'LibraryImport', 'ComImport', 'GetEnvironmentVariable', 'Registry', 'Process\.', 'Environment\.', 'File\.', 'Directory\.', 'FileStream', 'StreamWriter', '\.Save\(', 'Marshal\.')) {
+            Assert-Condition ($wpdStageSourceText -cnotmatch $forbiddenPattern) "$wpdStageSourceFile must not contain '$forbiddenPattern': the stage reaches the Agent only through its client and holds pictures in memory (issue #351)."
+        }
+    }
+    $wpdStageText = Get-Content -Raw -LiteralPath (Join-Path $shellRoot 'ViewModels/WpdLiveStageViewModel.cs')
+    Assert-Condition (([regex]::Matches($wpdStageText, '\.PressAsync\(')).Count -eq 2 -and ([regex]::Matches($wpdStageText, '_client\.PressAsync\(WpdPress\.StopLive')).Count -eq 1) 'The WPD stage must press only through its one press method and the one stop for an Agent that is not trusted (issue #351).'
+    Assert-Condition ($wpdStageText.Contains('public ICommand PrimaryActionCommand') -and -not $wpdStageText.Contains('ICommand StartLiveCommand')) 'The WPD stage must offer one button command (issue #351).'
+    $wpdEntryPoints = @(Get-ChildItem -LiteralPath $shellRoot -Recurse -Filter '*.cs' | Where-Object { $_.FullName -notmatch '[\\/](obj|bin)[\\/]' } | Select-String -Pattern 'new WpdLiveStageViewModel\(|new WpdCameraAgentLifecycle\(')
+    Assert-Condition ($wpdEntryPoints.Count -eq 2 -and @($wpdEntryPoints | Where-Object { $_.Path.EndsWith('MainWindow.xaml.cs') }).Count -eq 2) 'The WPD stage and its Agent life must be made only by the window, and only for the WPD route (issue #351).'
+    Assert-Condition (([regex]::Matches($appStartupTextEarly, 'wpdCameraAgentExecutablePath:')).Count -eq 1 -and $appStartupTextEarly.Contains('ApplicationLaunchMode.HardwareDualWpd => new MainWindow(')) 'App must reach the WPD window only through the WPD launch mode (issue #351).'
+    $wpdStageNodes = @($windowXml.SelectNodes('//*[@*[local-name()="Name" and starts-with(., "WpdLiveStage_")]]'))
+    Assert-Condition ($wpdStageNodes.Count -ge 4) "MainWindow.xaml must keep the WPD live stage; found only $($wpdStageNodes.Count) elements named WpdLiveStage_* (issue #351)."
+    $wpdStageRoot = @($wpdStageNodes | Where-Object { $_.GetAttribute('Name', 'http://schemas.microsoft.com/winfx/2006/xaml') -eq 'WpdLiveStage_Root' })
+    Assert-Condition ($wpdStageRoot.Count -eq 1) 'MainWindow.xaml must have one WpdLiveStage_Root (issue #351).'
+    Assert-Condition ($wpdStageRoot[0].GetAttribute('Visibility').StartsWith('{Binding IsWpdLiveStageVisible')) 'The WPD stage must be shown only through IsWpdLiveStageVisible (issue #351).'
+    $wpdCommandNodes = @($wpdStageRoot[0].SelectNodes('descendant-or-self::*[@Command]'))
+    Assert-Condition ($wpdCommandNodes.Count -eq 1 -and $wpdCommandNodes[0].GetAttribute('Command') -eq '{Binding PrimaryActionCommand}' -and $wpdCommandNodes[0].LocalName -eq 'Button') 'The WPD stage must have exactly one command, the primary button (issue #351).'
+    foreach ($wpdElement in @($wpdStageRoot[0].SelectNodes('descendant-or-self::*'))) {
+        foreach ($wpdAttribute in @($wpdElement.Attributes)) {
+            Assert-Condition (@('Click', 'MouseDown', 'PreviewMouseDown', 'MouseLeftButtonDown', 'MouseLeftButtonUp', 'Checked', 'Unchecked', 'CommandParameter') -notcontains $wpdAttribute.LocalName) "The WPD stage element <$($wpdElement.LocalName)> must not set $($wpdAttribute.LocalName): a press has one way out (issue #351)."
+        }
+    }
+    foreach ($wpdBannedWord in @('同時', '同期')) {
+        Assert-Condition (-not $wpdStageRoot[0].OuterXml.Contains($wpdBannedWord)) "The WPD live stage markup must not say '$wpdBannedWord' (issues #291, #351)."
+        Assert-Condition (-not $wpdStageText.Contains($wpdBannedWord)) "The WPD live stage view model must not say '$wpdBannedWord' (issues #291, #351)."
+    }
     # Route switch for the WPD dual path (issue #351, S1-10). The switch exists only as a build property; the launch
     # option is recognized only when it is on; the application reads only the build-time value.
     $shellProjectText = Get-Content -Raw -LiteralPath $shellProject

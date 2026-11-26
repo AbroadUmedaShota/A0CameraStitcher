@@ -272,9 +272,11 @@ public sealed class OperatorShellViewModel : ObservableObject
         IHardwareDualCaptureRecoveryOnlyWorkflow? captureRecoveryOnlyWorkflow = null,
         CaptureRecoveryOnlyFiveRunCoordinator? captureRecoveryOnlyFiveRunCoordinator = null,
         IOperatorReviewStore? operatorReviewStore = null,
-        DualLiveStageOptions? dualLiveStageOptions = null)
+        DualLiveStageOptions? dualLiveStageOptions = null,
+        WpdLiveStageViewModel? wpdLiveStage = null)
     {
         _transactionService = transactionService ?? throw new ArgumentNullException(nameof(transactionService));
+        WpdLiveStage = wpdLiveStage;
         _dualCameraFlow = dualCameraFlow;
         _hardwareDualRequestProvider = hardwareDualRequestProvider;
         _captureRecoveryOnlyWorkflow = captureRecoveryOnlyWorkflow;
@@ -464,10 +466,19 @@ public sealed class OperatorShellViewModel : ObservableObject
     public LiveCompositeControlsViewModel LiveCompositeControls { get; } = new();
 
     /// <summary>
-    /// 実機の二台構成でだけ、主画面のステージに二台のライブ表示を出す。模擬動作の標準ステージ
-    /// （<see cref="IsStandardStageVisible"/>）とは同時に出ない。
+    /// 新しい経路（WPD 経由の 2 台のライブ）のステージ。経路の札のある組み立てで、起動の旗がある時だけ
+    /// 作られる。それ以外の組み立てと起動では null で、画面もこの子へ結ばれない。
     /// </summary>
-    public bool IsDualLiveStageVisible => IsHardwareDualEnvironment;
+    public WpdLiveStageViewModel? WpdLiveStage { get; }
+
+    /// <summary>新しい経路のステージを出す。<see cref="IsDualLiveStageVisible"/> とは同時に出ない。</summary>
+    public bool IsWpdLiveStageVisible => WpdLiveStage is not null;
+
+    /// <summary>
+    /// 実機の二台構成でだけ、主画面のステージに二台のライブ表示を出す。模擬動作の標準ステージ
+    /// （<see cref="IsStandardStageVisible"/>）とは同時に出ない。新しい経路のステージがある時は、そちらが出る。
+    /// </summary>
+    public bool IsDualLiveStageVisible => IsHardwareDualEnvironment && WpdLiveStage is null;
 
     /// <summary>
     /// ライブ表示の操作を止める撮影側の状態。撮影の準備から結果確認までの間は、切り替えも
@@ -1022,7 +1033,7 @@ public sealed class OperatorShellViewModel : ObservableObject
     }
     public bool IsStageProcessingPlaceholder => UiState is OperatorUiState.Capturing or OperatorUiState.Stitching;
     public bool IsStageReviewMode => UiState == OperatorUiState.Review;
-    public bool IsStandardStageVisible => !IsHardwareDualEnvironment && !IsCaptureRecoveryOnlyMode;
+    public bool IsStandardStageVisible => !IsHardwareDualEnvironment && !IsCaptureRecoveryOnlyMode && WpdLiveStage is null;
     /// <summary>GitHub Issue #226: the generic 合成結果/単体原画像 export button
     /// (<see cref="ExportCommand"/>) is meaningless for CaptureRecoveryOnly, which never
     /// stitches. It is hidden there in favor of the dedicated
@@ -2781,6 +2792,13 @@ public sealed class OperatorShellViewModel : ObservableObject
         bool recoveredStateShouldRemain() => UiState == OperatorUiState.FailedPartial;
     }
 
+    /// <summary>
+    /// 新しい経路の Agent を起動する（ライブは始めない）。画面を開いたあと 1 回だけ呼ぶ。
+    /// 新しい経路でない時は何もしない。
+    /// </summary>
+    public Task InitializeWpdLiveStageAsync(CancellationToken cancellationToken) =>
+        WpdLiveStage is { } stage ? stage.InitializeAsync(cancellationToken) : Task.CompletedTask;
+
     private void AcceptSafety()
     {
         SafetyAcknowledged = true;
@@ -4380,6 +4398,8 @@ public sealed class OperatorShellViewModel : ObservableObject
             hasExportableResult,
             canRestitch);
         LiveCompositeControls.Apply(_availability);
+        // The WPD stage starts the live view only when this decision and the Agent's own both allow it.
+        WpdLiveStage?.ApplyAvailability(_availability.LiveView);
         OnPropertyChanged(nameof(CanCapture));
         OnPropertyChanged(nameof(CaptureButtonText));
         OnPropertyChanged(nameof(CaptureButtonAutomationName));

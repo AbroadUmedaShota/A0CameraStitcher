@@ -193,7 +193,7 @@ public static class WpdCameraAgentLaunch
 /// attempted on that child. A press is counted before it is sent, so an unanswered press counts.
 /// </para>
 /// </remarks>
-public sealed class WpdCameraAgentLifecycle : IAsyncDisposable
+public sealed class WpdCameraAgentLifecycle : IWpdAgentHost, IAsyncDisposable
 {
     private readonly string _baseDirectory;
     private readonly string _candidateExecutable;

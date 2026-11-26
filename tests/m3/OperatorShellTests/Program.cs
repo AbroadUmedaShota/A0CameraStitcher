@@ -48,6 +48,20 @@ if (args is ["--saved-evaluation-conditions-window"] or ["--saved-evaluation-con
         return 1;
     }
 }
+if (args is ["--wpd-live-stage-shot", _])
+{
+    try
+    {
+        RunOnStaRenderThread(() => WpdLiveStageContracts.RenderShotAsync(args[1]));
+        Console.WriteLine("PASS WPD live stage picture written; hardwareOperations=0");
+        return 0;
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine($"FAIL WPD live stage picture: {error}");
+        return 1;
+    }
+}
 if (args is ["--historical-review-window"])
 {
     try
@@ -345,7 +359,7 @@ if (await WpfCommandLifetimeContracts.RunAsync(reportCases: false) != 0)
     Console.Error.WriteLine("FAIL WPF command ownership and failure preservation contracts");
     // remaining= is the number of checks after the one that stopped the run (every top-level try block and
     // RunScenarioAsync call below); scripts/Test-M3Simulated.ps1 derives it from this file and compares.
-    Console.Error.WriteLine("UNRUN runner=normal remaining=123 reason=lifetime-contract-failure; exit=1");
+    Console.Error.WriteLine("UNRUN runner=normal remaining=124 reason=lifetime-contract-failure; exit=1");
     return 1;
 }
 Console.WriteLine("PASS WPF command ownership and failure preservation contracts");
@@ -358,6 +372,17 @@ catch (Exception exception)
 {
     failures.Add("the WPD dual Camera Agent lifecycle starts with three arguments, asks hello only, never starts a live view, never kills an Agent that was pressed on, and stops and waits at shutdown (#351)");
     Console.Error.WriteLine($"FAIL the WPD dual Camera Agent lifecycle starts with three arguments, asks hello only, never starts a live view, never kills an Agent that was pressed on, and stops and waits at shutdown (#351): {exception}");
+}
+try
+{
+    await WpdLiveStageContracts.RunAsync();
+    RunOnStaRenderThread(WpdLiveStageContracts.RunWindowAsync);
+    Console.WriteLine("PASS the WPD live stage builds a pane for each camera the Agent listed, starts nothing by itself, goes live, stops and resumes only when a person presses the one button, checks a frame before decoding it, and stops and closes for an Agent that breaks the agreement (#351)");
+}
+catch (Exception exception)
+{
+    failures.Add("the WPD live stage builds a pane for each camera the Agent listed, starts nothing by itself, goes live, stops and resumes only when a person presses the one button, checks a frame before decoding it, and stops and closes for an Agent that breaks the agreement (#351)");
+    Console.Error.WriteLine($"FAIL the WPD live stage builds a pane for each camera the Agent listed, starts nothing by itself, goes live, stops and resumes only when a person presses the one button, checks a frame before decoding it, and stops and closes for an Agent that breaks the agreement (#351): {exception}");
 }
 try
 {

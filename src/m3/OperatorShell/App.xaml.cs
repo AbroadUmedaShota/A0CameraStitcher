@@ -26,18 +26,10 @@ public partial class App : Application
             return;
         }
 
-        if (options.Mode == ApplicationLaunchMode.HardwareDualWpd)
+        if (options.RouteRecord is { } routeRecord)
         {
-            // The route is fixed at launch and is never switched automatically. The window for this route is not
-            // wired yet, so the launch ends here instead of opening the existing route.
-            System.Diagnostics.Trace.TraceInformation(ApplicationLaunchOptions.WpdDualRouteRecord);
-            MessageBox.Show(
-                ApplicationLaunchOptions.WpdDualPathNotWiredMessage,
-                "A0 Camera Stitcher — 準備中の経路",
-                MessageBoxButton.OK,
-                MessageBoxImage.Information);
-            Shutdown(4);
-            return;
+            // The route is fixed at launch and is never switched automatically.
+            System.Diagnostics.Trace.TraceInformation(routeRecord);
         }
 
         Window window;
@@ -57,8 +49,11 @@ public partial class App : Application
                     options.ApprovedCaptureProfilePath,
                     options.DualIdentityProofPath,
                     options.CaptureRecoveryRunCount),
-                ApplicationLaunchMode.HardwareDualWpd => throw new InvalidOperationException(
-                    "The WPD dual route has no window in this version."),
+                // The window starts its Agent closed. Nothing goes live until a person presses the button.
+                ApplicationLaunchMode.HardwareDualWpd => new MainWindow(
+                    DualCameraExecutionEnvironment.HardwareDual,
+                    wpdCameraAgentExecutablePath: options.WpdCameraAgentExecutablePath
+                        ?? throw new InvalidOperationException("The WPD dual route needs its Agent.")),
                 _ => new LaunchWindow(options.SingleCameraAgentExecutablePath),
             };
         }
@@ -123,10 +118,6 @@ public sealed record ApplicationLaunchOptions(
     public const string WpdDualPathNotReadyMessage =
         "新しい 2 台の経路を始める準備が出来ていません。必要なプログラムが配置先にないか、確認に通りませんでした。" +
         "今の経路には切り替えないため、起動を中止しました。";
-
-    public const string WpdDualPathNotWiredMessage =
-        "新しい 2 台の経路は、この版ではまだ画面につながっていません。" +
-        "今の経路には切り替えないため、起動を終了します。";
 
     /// <summary>
     /// True only when the build carries the A0_WPD_DUAL_PATH symbol (MSBuild property A0EnableWpdDualPath=true).

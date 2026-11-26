@@ -783,6 +783,176 @@
                                         </Border>
                                         </Grid>
 
+                                        <!-- ==================== 新しい経路のライブ表示（WPD・段1） ==================== -->
+                                        <!-- 経路の札のある組み立てで、起動の旗がある時だけ出る（WpdLiveStage が null の時は出ない）。
+                                             カメラごとの欄は Agent が最初に答えた登録の一覧から作る。左から並べ、数は固定しない。
+                                             ライブの開始・停止・再開は、右上のボタンを人が押した時だけ。映像は色だけに頼らず、
+                                             文字（Live／停止など）・枠の線種（実線／破線）・位置の組で示す。
+                                             名前は WpdLiveStage_ で始め、入力の結び付け・イベントの設定・Click を持たない。 -->
+                                        <Grid x:Name="WpdLiveStage_Root" Background="{StaticResource StageBrush}" Panel.ZIndex="1"
+                                              Visibility="{Binding IsWpdLiveStageVisible, Converter={StaticResource BoolToVisibilityConverter}}">
+                                            <Grid x:Name="WpdLiveStage_Content" DataContext="{Binding WpdLiveStage}" Margin="16"
+                                                  AutomationProperties.Name="カメラごとのライブ表示">
+                                                <Grid.Resources>
+                                                    <Style x:Key="WpdLiveFrameStyle" TargetType="Rectangle">
+                                                        <Setter Property="IsHitTestVisible" Value="False" />
+                                                        <Setter Property="Fill" Value="Transparent" />
+                                                        <Setter Property="StrokeThickness" Value="2" />
+                                                        <Setter Property="Stroke" Value="{StaticResource BorderStrongBrush}" />
+                                                        <Setter Property="StrokeDashArray" Value="{StaticResource StillPaneDashArray}" />
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding StateKey}" Value="live">
+                                                                <Setter Property="Stroke" Value="{StaticResource AccentBrush}" />
+                                                                <Setter Property="StrokeDashArray" Value="{x:Null}" />
+                                                            </DataTrigger>
+                                                            <DataTrigger Binding="{Binding StateKey}" Value="failed">
+                                                                <Setter Property="Stroke" Value="{StaticResource BlockerBorderBrush}" />
+                                                                <Setter Property="StrokeDashArray" Value="{x:Null}" />
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+
+                                                    <Style x:Key="WpdLiveBadgeStyle" TargetType="Border">
+                                                        <Setter Property="Padding" Value="8,2" />
+                                                        <Setter Property="Background" Value="{StaticResource ControlSunkenBrush}" />
+                                                        <Setter Property="TextElement.Foreground" Value="{StaticResource TextSecondaryBrush}" />
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding StateKey}" Value="live">
+                                                                <Setter Property="Background" Value="{StaticResource AccentBrush}" />
+                                                                <Setter Property="TextElement.Foreground" Value="{StaticResource AccentOnBrush}" />
+                                                            </DataTrigger>
+                                                            <DataTrigger Binding="{Binding StateKey}" Value="failed">
+                                                                <Setter Property="TextElement.Foreground" Value="{StaticResource BlockerBrush}" />
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+
+                                                    <DataTemplate x:Key="WpdLivePaneTemplate">
+                                                        <Grid Margin="6,0" AutomationProperties.Name="{Binding AccessibleName}">
+                                                            <Grid.RowDefinitions>
+                                                                <RowDefinition Height="Auto" />
+                                                                <RowDefinition Height="*" />
+                                                                <RowDefinition Height="Auto" />
+                                                            </Grid.RowDefinitions>
+
+                                                            <DockPanel Grid.Row="0" Margin="0,0,0,6" LastChildFill="False">
+                                                                <Border DockPanel.Dock="Right" Style="{StaticResource WpdLiveBadgeStyle}">
+                                                                    <TextBlock Text="{Binding BadgeText}" TextWrapping="NoWrap"
+                                                                               FontFamily="{StaticResource MonoFontFamily}"
+                                                                               FontSize="{StaticResource FontSizeBody}"
+                                                                               FontWeight="Medium" />
+                                                                </Border>
+                                                                <TextBlock DockPanel.Dock="Left" Text="{Binding Alias}" VerticalAlignment="Center"
+                                                                           FontFamily="{StaticResource MonoFontFamily}"
+                                                                           FontSize="{StaticResource FontSizeSection}"
+                                                                           Foreground="{StaticResource TextPrimaryBrush}"
+                                                                           FontWeight="Bold" />
+                                                            </DockPanel>
+
+                                                            <Grid Grid.Row="1">
+                                                                <Border Background="{StaticResource StageHatchBrush}"
+                                                                        Visibility="{Binding IsPlaceholderVisible, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                                <Image Source="{Binding Image}" Stretch="Uniform" Margin="4"
+                                                                       Visibility="{Binding IsImageVisible, Converter={StaticResource BoolToVisibilityConverter}}"
+                                                                       AutomationProperties.Name="ライブ表示の画像 確認用のみ" />
+                                                                <Border VerticalAlignment="Center" HorizontalAlignment="Center" Padding="10,6"
+                                                                        Background="{StaticResource StageChipBrush}"
+                                                                        Visibility="{Binding IsPlaceholderVisible, Converter={StaticResource BoolToVisibilityConverter}}">
+                                                                    <TextBlock Text="{Binding PlaceholderText}" TextAlignment="Center" TextWrapping="Wrap"
+                                                                               Style="{StaticResource MutedTextStyle}" />
+                                                                </Border>
+                                                                <Rectangle Style="{StaticResource WpdLiveFrameStyle}" />
+                                                            </Grid>
+
+                                                            <Grid Grid.Row="2" Margin="0,6,0,0" MinHeight="28">
+                                                                <TextBlock Text="{Binding FooterText}" VerticalAlignment="Center"
+                                                                           FontFamily="{StaticResource MonoFontFamily}"
+                                                                           FontSize="{StaticResource FontSizeBody}"
+                                                                           Foreground="{StaticResource TextSecondaryBrush}"
+                                                                           Visibility="{Binding IsFooterTextVisible, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                                <TextBlock Text="{Binding DetailText}" VerticalAlignment="Center" TextWrapping="Wrap"
+                                                                           Foreground="{StaticResource BlockerBrush}"
+                                                                           Visibility="{Binding IsDetailVisible, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                            </Grid>
+                                                        </Grid>
+                                                    </DataTemplate>
+                                                </Grid.Resources>
+
+                                                <Grid.RowDefinitions>
+                                                    <RowDefinition Height="Auto" />
+                                                    <RowDefinition Height="Auto" />
+                                                    <RowDefinition Height="Auto" />
+                                                    <RowDefinition Height="*" />
+                                                    <RowDefinition Height="Auto" />
+                                                </Grid.RowDefinitions>
+
+                                                <!-- 見出し行: カメラごとの状態と、ライブの開始・停止・再開のボタン（人が押した時だけ送る）。 -->
+                                                <Grid Grid.Row="0" Margin="0,0,0,8">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="*" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <StackPanel Grid.Column="0" VerticalAlignment="Center">
+                                                        <TextBlock Text="{Binding HeadingText}" FontWeight="Bold" TextWrapping="Wrap"
+                                                                   FontSize="{StaticResource FontSizeSection}"
+                                                                   Foreground="{StaticResource TextPrimaryBrush}" />
+                                                        <TextBlock Text="{Binding StatusText}" Margin="0,2,0,0" TextWrapping="Wrap"
+                                                                   Style="{StaticResource MutedTextStyle}"
+                                                                   AutomationProperties.LiveSetting="Polite"
+                                                                   controls:LiveRegion.Announce="True" />
+                                                    </StackPanel>
+                                                    <Button x:Name="WpdLiveStage_PrimaryButton" Grid.Column="1" Margin="12,0,0,0" Padding="16,6"
+                                                            VerticalAlignment="Center" MinWidth="120"
+                                                            Content="{Binding PrimaryActionText}"
+                                                            Command="{Binding PrimaryActionCommand}"
+                                                            ToolTip="{Binding PrimaryActionDisabledReason}"
+                                                            ToolTipService.ShowOnDisabled="True"
+                                                            AutomationProperties.Name="{Binding PrimaryActionAutomationName}"
+                                                            AutomationProperties.HelpText="{Binding PrimaryActionDisabledReason}" />
+                                                </Grid>
+
+                                                <!-- 押せない理由。無効なボタンの理由が分からない状態にしない。 -->
+                                                <TextBlock Grid.Row="1" Margin="0,0,0,8" TextWrapping="Wrap" Text="{Binding PrimaryActionDisabledReason}"
+                                                           Style="{StaticResource MutedTextStyle}"
+                                                           Visibility="{Binding IsPrimaryActionReasonVisible, Converter={StaticResource BoolToVisibilityConverter}}" />
+
+                                                <!-- 人が対応する必要のある状態: Agent の終了・答えの途切れ・取り決めに合わない答え・失敗したカメラ。 -->
+                                                <Border Grid.Row="2" Margin="0,0,0,8" Padding="10,6" BorderThickness="1"
+                                                        Visibility="{Binding IsAlertVisible, Converter={StaticResource BoolToVisibilityConverter}}">
+                                                    <Border.Style>
+                                                        <Style TargetType="Border">
+                                                            <Setter Property="Background" Value="{StaticResource CautionTintBrush}" />
+                                                            <Setter Property="BorderBrush" Value="{StaticResource CautionBorderBrush}" />
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding AlertKind}" Value="block">
+                                                                    <Setter Property="Background" Value="{StaticResource BlockerTintBrush}" />
+                                                                    <Setter Property="BorderBrush" Value="{StaticResource BlockerBorderBrush}" />
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </Border.Style>
+                                                    <TextBlock Text="{Binding AlertText}" TextWrapping="Wrap"
+                                                               Foreground="{StaticResource TextPrimaryBrush}"
+                                                               AutomationProperties.LiveSetting="Assertive"
+                                                               controls:LiveRegion.Announce="True" />
+                                                </Border>
+
+                                                <!-- カメラごとの欄。Agent が登録した順に左から並べる。 -->
+                                                <ItemsControl x:Name="WpdLiveStage_Panes" Grid.Row="3" ItemsSource="{Binding Panes}"
+                                                              ItemTemplate="{StaticResource WpdLivePaneTemplate}"
+                                                              IsTabStop="False">
+                                                    <ItemsControl.ItemsPanel>
+                                                        <ItemsPanelTemplate>
+                                                            <UniformGrid Rows="1" />
+                                                        </ItemsPanelTemplate>
+                                                    </ItemsControl.ItemsPanel>
+                                                </ItemsControl>
+
+                                                <TextBlock Grid.Row="4" Margin="0,8,0,0" TextWrapping="Wrap" Text="{Binding PermanentNoteText}"
+                                                           Style="{StaticResource MutedTextStyle}" />
+                                            </Grid>
+                                        </Grid>
+
                                         <!-- ==================== 二台のライブ表示（Issue #291） ==================== -->
                                         <!-- 実機の二台構成だけ。CAM-A を左、CAM-B を右に固定し、選んだ側を Live、反対側を最終 frame の
                                              静止画にする。Live かどうかは、文字（Live／静止画）・枠の線種（実線／破線）・位置の
