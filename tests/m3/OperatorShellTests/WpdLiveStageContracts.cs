@@ -582,6 +582,22 @@ internal static class WpdLiveStageContracts
         Check.False(WpdLiveFrameCheck.TryReadJpegSize(Jpeg(0, 8), out _, out _), "zero width");
         Check.False(WpdLiveFrameCheck.TryReadJpegSize([0xFF, 0xD8, 0xFF, 0xE0, 0x7F, 0xFF, 0x00], out _, out _), "a segment longer than the data");
 
+        // A second frame header before the scan is refused, whatever size it names: a decoder may take either.
+        byte[] StartOfFrame(int w, int h) =>
+            [0xFF, 0xC0, 0x00, 0x0B, 0x08, (byte)(h >> 8), (byte)h, (byte)(w >> 8), (byte)w, 0x01, 0x01, 0x11, 0x00];
+        byte[] Join(params byte[][] parts) => parts.SelectMany(part => part).ToArray();
+        byte[] start = [0xFF, 0xD8];
+        byte[] tableThenScan = [0xFF, 0xC4, 0x00, 0x04, 0x00, 0x00, 0xFF, 0xDA, 0x00, 0x02, 0x00];
+        byte[] end = [0xFF, 0xD9];
+        Check.True(WpdLiveFrameCheck.TryReadJpegSize(Join(start, StartOfFrame(32, 16), tableThenScan), out width, out height), "one frame header, then a table and the scan");
+        Check.Equal(32, width);
+        Check.Equal(16, height);
+        Check.False(WpdLiveFrameCheck.TryReadJpegSize(Join(start, StartOfFrame(32, 16), StartOfFrame(32, 16), end), out width, out height), "two frame headers with the same size");
+        Check.Equal(0, width);
+        Check.False(WpdLiveFrameCheck.TryReadJpegSize(Join(start, StartOfFrame(32, 16), StartOfFrame(60000, 60000), tableThenScan), out _, out _), "a second frame header that names a large size");
+        Check.False(WpdLiveFrameCheck.IsConsistent(Frame(32, 16, Join(start, StartOfFrame(32, 16), StartOfFrame(64, 64), end))), "the stage refuses two frame headers");
+        Check.False(WpdLiveFrameCheck.TryReadJpegSize(Join(start, StartOfFrame(32, 16)), out _, out _), "no scan and no end after the frame header");
+
         Check.True(WpdLiveFrameCheck.IsConsistent(Frame(640, 480, Jpeg(640, 480))), "the declared size is the named size");
         Check.False(WpdLiveFrameCheck.IsConsistent(Frame(640, 480, Jpeg(480, 640))), "swapped sides");
         Check.False(WpdLiveFrameCheck.IsConsistent(Frame(1025, 480, Jpeg(1025, 480))), "above the limit by one");
