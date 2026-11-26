@@ -231,12 +231,12 @@ void Sentences() {
         // that the marks are too few, and says that the patterns that fix the place did not agree with each other.
         const auto blocks = sentence("unique-blocks");
         CHECK(Has(blocks.reason, head) && Has(blocks.reason, "互いに合いませんでした") && !Has(blocks.reason, "模様が足りません"));
-        CHECK(Has(blocks.remedy, "紙を替えて撮り直してください") && !Has(blocks.remedy, "置き直") && !Has(blocks.remedy, "文字や図形が上から下まである紙"));
+        CHECK(blocks.remedy == "撮り直してください。続く時は技術担当へ知らせてください" && !Has(blocks.remedy, "置き直") && !Has(blocks.remedy, "紙を") && !Has(blocks.remedy, "文字や図形が上から下まである紙"));
         // too-few-points reaches a doubtful finding the same way (the fine stage stopped for want of points, and the coarse stage's blocks
         // disagreed): the sentence is the one of unique-blocks, not "too few points".
         const auto points = sentence("too-few-points");
         CHECK(Has(points.reason, head) && Has(points.reason, "互いに合いませんでした") && !Has(points.reason, "点が足りません") && !Has(points.reason, "模様が足りません"));
-        CHECK(Has(points.remedy, "紙を替えて撮り直してください") && !Has(points.remedy, "置き直") && !Has(points.remedy, "文字や図形が多い紙") && points.reason == blocks.reason && points.remedy == blocks.remedy);
+        CHECK(!Has(points.remedy, "置き直") && !Has(points.remedy, "紙を") && !Has(points.remedy, "文字や図形が多い紙") && points.reason == blocks.reason && points.remedy == blocks.remedy);
         CHECK(Plain(points.reason) && Plain(points.remedy));
         // The sentence of a lack of marks (estimate-not-verified) is the one that stays.
         CHECK(Has(RecalibrationFindingSentence({FindingClass::no_candidate, "estimate-not-verified", "unique-blocks"}).reason, "模様が足りません"));

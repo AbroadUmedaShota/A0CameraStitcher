@@ -533,6 +533,7 @@ int RunRecalibrationUiSmoke(const std::filesystem::path& fixtures,const std::fil
             check(wait_until([&]{return phase()==RecalPhase::result;},60000),"retake: the first result arrives");
             tick();press(kRecalRetake);tick();
             check(phase()==RecalPhase::guide && restarts==restarts_before+1 && snapshot(settings)==before,"retake: Live again and the guide is back, nothing written");
+            check(has(capture_status,L"もう一度「撮影して校正する」を押してください") && !has(capture_status,L"置き直") && !has(capture_status,L"マットで校正"),"retake: the one-shot path's line asks for the shot again, and says nothing of the paper or the mat");
             tick();check(shown(kRecalStart) && enabled(kRecalStart),"retake: the shot is offered again");
             fresh();press(kRecalStart);finish_workers();
             check(wait_until([&]{return phase()==RecalPhase::result;},60000),"retake: the second result arrives");

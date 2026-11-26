@@ -265,7 +265,7 @@ struct RecalibrationSentence {std::string reason,remedy;};
 // the blocks in disagreement (a shortage never reaches a doubtful finding), so the sentence of "too few marks" would say the opposite of
 // what was found.
 [[nodiscard]] inline RecalibrationSentence RecalibrationDoubtfulReasonSentence(const std::string& r){
-    if(r=="unique-blocks" || r=="too-few-points")return {"位置を決める模様どうしが、互いに合いませんでした","紙を替えて撮り直してください"};
+    if(r=="unique-blocks" || r=="too-few-points")return {"位置を決める模様どうしが、互いに合いませんでした","撮り直してください。続く時は技術担当へ知らせてください"};
     return RecalibrationEstimateReasonSentence(r);
 }
 

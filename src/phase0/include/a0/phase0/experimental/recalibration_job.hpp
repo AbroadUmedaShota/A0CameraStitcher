@@ -129,8 +129,9 @@ inline constexpr std::chrono::seconds kRecalibrationSampleWindow{900};
         case rc::Refusal::estimate_failed: case rc::Refusal::stopped:
             finding.klass=FindingClass::no_candidate;break;
         case rc::Refusal::mat_refused:
-            // Every code of the mat stage (the thirteen of recalibration_mat.hpp) is a measured refusal, never a shortage of marks: it is
-            // rejected, and its own code is the reason. None of them can be confirmed, with a warning or without.
+            // Every code of the mat stage (the eighteen of recalibration_mat.hpp) is rejected, and its own code is the reason. Most are measured
+            // refusals; mat-paper-shift-not-measured comes from a shortage of marks (neither the paper's shift nor the check of the new profile
+            // could be made, so nothing confirms the numbering) and is refused the same way. None of them can be confirmed, with a warning or without.
             finding.klass=FindingClass::rejected;
             finding.reason=rc::RefusalReasonOf(proposal,refusal);
             break;
