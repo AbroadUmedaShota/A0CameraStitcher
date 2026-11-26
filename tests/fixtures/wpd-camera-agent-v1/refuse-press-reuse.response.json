@@ -1,0 +1,11 @@
+{
+  "schemaVersion": "a0.camera-agent.wpd-dual.v1",
+  "simulation": false,
+  "marker": "WpdDual",
+  "requestId": "wd-0107",
+  "success": false,
+  "resultCode": "PressAlreadySeen",
+  "payload": {
+    "detail": "this press id was already used"
+  }
+}

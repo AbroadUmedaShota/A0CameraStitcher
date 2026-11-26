@@ -55,6 +55,8 @@ add_library(a0_phase0_core
     src/phase0/hardware_camera_agent.cpp
     src/phase0/hardware_camera_agent_pipe.cpp
     src/phase0/phase0.cpp
+    src/phase0/transport_error.cpp
+    src/phase0/sha256_hex.cpp
     src/phase0/fake_camera_transport.cpp
     src/phase0/hardware_process_lease.cpp
     src/phase0/preview_worker_owner.cpp
@@ -171,6 +173,31 @@ if(MSVC)
     target_compile_options(A0CameraStitcher.DualCameraAgent PRIVATE /W4 /permissive- /EHsc)
 else()
     target_compile_options(A0CameraStitcher.DualCameraAgent PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+
+# WPD Camera Agent (production, SDK-free; #351 stage 1). OFF by default. Build it in its own folder (planned: build/wpf-wpd-agent).
+# It is not linked against a0_phase0_core: it compiles only the lease and TransportError, so no SDK transport, WPD transport or
+# development part can reach it. The stops (SDK, development options, S, build/reference, development definitions, development
+# libraries and sources) are in cmake/a0_wpd_camera_agent_isolation.cmake and run at the end of configure.
+option(A0_BUILD_WPD_CAMERA_AGENT "Build the production WPD Camera Agent (SDK-free; own build folder, never with the development options)" OFF)
+if(A0_BUILD_WPD_CAMERA_AGENT)
+    include(cmake/a0_wpd_camera_agent_isolation.cmake)
+    add_executable(A0CameraStitcher.WpdCameraAgent
+        src/phase0/wpd_camera_agent_main.cpp
+        src/phase0/hardware_process_lease.cpp
+        src/phase0/transport_error.cpp
+        src/phase0/sha256_hex.cpp)
+    target_include_directories(A0CameraStitcher.WpdCameraAgent PRIVATE src/phase0/include)
+    target_compile_definitions(A0CameraStitcher.WpdCameraAgent PRIVATE UNICODE _UNICODE NOMINMAX)
+    target_link_libraries(A0CameraStitcher.WpdCameraAgent PRIVATE advapi32 bcrypt ole32 shell32)
+    if(MSVC)
+        target_compile_options(A0CameraStitcher.WpdCameraAgent PRIVATE /W4 /permissive- /EHsc)
+        # The map of the linked executable is read after the build to check that no development symbol is present.
+        target_link_options(A0CameraStitcher.WpdCameraAgent PRIVATE /MAP)
+    else()
+        target_compile_options(A0CameraStitcher.WpdCameraAgent PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    a0_defer_to_end_of_configure(a0_wpd_camera_agent_assert_isolated A0CameraStitcher.WpdCameraAgent)
 endif()
 
 add_library(a0_m2_optical
@@ -1958,6 +1985,20 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME dual_bound_live_view_contracts
         COMMAND a0_dual_bound_live_view_tests)
+
+    # Codec for the WPD dual Camera Agent protocol (#351). Header only: it reads the shared protocol JSON header and nothing
+    # that opens a camera, a pipe or a process, so the test does not link a0_phase0_core. It reads the shared fixtures that
+    # the C# tests read.
+    add_executable(a0_wpd_camera_agent_protocol_tests tests/wpd_camera_agent_protocol_tests.cpp)
+    target_include_directories(a0_wpd_camera_agent_protocol_tests PRIVATE src/phase0/include src/common/include)
+    if(MSVC)
+        target_compile_options(a0_wpd_camera_agent_protocol_tests PRIVATE /W4 /permissive- /EHsc /utf-8)
+    else()
+        target_compile_options(a0_wpd_camera_agent_protocol_tests PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    add_test(NAME wpd_camera_agent_protocol_contracts
+        COMMAND a0_wpd_camera_agent_protocol_tests "${CMAKE_SOURCE_DIR}/tests/fixtures/wpd-camera-agent-v1")
+    set_tests_properties(wpd_camera_agent_protocol_contracts PROPERTIES TIMEOUT 60)
 
     if(A0_BUILD_DUAL_PREVIEW_POC)
         add_executable(a0_dual_live_worker_poc_tests tests/dual_live_worker_poc_tests.cpp)

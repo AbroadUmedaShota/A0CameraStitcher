@@ -1,0 +1,12 @@
+{
+  "schemaVersion": "a0.camera-agent.wpd-dual.v1",
+  "simulation": false,
+  "marker": "WpdDual",
+  "requestId": "wd-0004",
+  "success": true,
+  "resultCode": "PressAccepted",
+  "payload": {
+    "press": "StopLive",
+    "pressId": "22222222222222222222222222222222"
+  }
+}

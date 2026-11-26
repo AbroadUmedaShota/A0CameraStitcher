@@ -1,0 +1,19 @@
+{
+  "schemaVersion": "a0.camera-agent.wpd-dual.v1",
+  "simulation": false,
+  "marker": "WpdDual",
+  "requestId": "wd-0001",
+  "success": true,
+  "resultCode": "AgentHello",
+  "payload": {
+    "stage": 1,
+    "cameras": [
+      "CAM-A",
+      "CAM-B"
+    ],
+    "presses": [
+      "StartLive",
+      "StopLive"
+    ]
+  }
+}
