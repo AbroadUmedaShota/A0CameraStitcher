@@ -353,6 +353,7 @@ inline const char* RestartFromDrawing(){return "図面を置いて撮るとこ�
     if(r=="mat-turn-undecided")return {"図面の向きを、写真の中身から 1 つに決められませんでした",d::RestartFromDrawing()};
     if(r=="mat-turn-differs")return {"図面の写真から読んだ向きと、前の校正から読んだ向きが違いました",d::RestartFromDrawing()};
     if(r=="mat-paper-shift-over-line")return {"図面を置いて撮った写真から読んだ右のカメラの位置が、マットだけで撮った時から、許せる量を超えてずれていました","カメラとマットに触らずに、マットだけの撮影からやり直してください。続く時は技術担当へ知らせてください"};
+    if(r=="mat-paper-shift-not-measured")return {"図面を置いて撮った写真から右のカメラの位置のずれを測れず、新しい校正の確かめも、目印が足りずにできませんでした。マスの番号が合っているか確かめられないので、この校正は使えません","文字や図形の多い図面に替えて、図面を置いて撮るところからやり直してください。前の校正のままです"};
     if(r=="mat-paper-shift-doubtful")return {"図面を置いて撮った写真から、右のカメラの位置のずれを確かに決められませんでした（合っていない疑いがあります）",d::RestartFromDrawing()};
     return {"マットの方眼からの校正が成り立ちませんでした",d::RestartFromMat()};
 }

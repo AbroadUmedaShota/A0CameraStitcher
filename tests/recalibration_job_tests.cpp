@@ -1295,6 +1295,7 @@ void MatPairFirst(const Pair& pair) {
             {rc::Refusal::mat_refused, "mat-turn-undecided", FindingClass::rejected, "mat-refused"},
             {rc::Refusal::mat_refused, "mat-paper-shift-over-line", FindingClass::rejected, "mat-refused"},
             {rc::Refusal::mat_refused, "mat-paper-shift-doubtful", FindingClass::rejected, "mat-refused"},
+            {rc::Refusal::mat_refused, "mat-paper-shift-not-measured", FindingClass::rejected, "mat-refused"},
             {rc::Refusal::mat_refused, "mat-alignment-spread-over-line", FindingClass::rejected, "mat-refused"},
             {rc::Refusal::no_overlap, "insufficient-tiles", FindingClass::no_candidate, "no-overlap"},
         };
@@ -1317,8 +1318,8 @@ void MatPairFirst(const Pair& pair) {
         CHECK(o.findings.size() == 1 && o.findings[0].code == "hash-mismatch" && calls.aliases.size() == 2 && calls.propose_readings.empty() && o.mat_grid.has_value());
     }
     {   // A candidate of the mat path that its own check passed (ready) is offered as it stands, and one whose paper's shift could not be measured is offered with the
-        // finding that says so. A candidate whose check could not be made for want of marks alone is offered as unchecked, as the proposal gave it (not rebuilt from a pose).
-        // Every other way not to pass leaves no candidate.
+        // finding that says so. A candidate whose check could not be made for want of marks alone is offered as unchecked, as the proposal gave it (not rebuilt from a pose), when the paper's shift was measured.
+        // Every other way not to pass leaves no candidate, and so does a check that was not made when the paper's shift was not measured either.
         const auto make = [](const rc::Inputs& in) {
             const auto parent = RigProfileV2::Parse(in.profile_bytes).ValidateCalibrationForEvaluation(in.active.raster, render::Resampling::bilinear);
             auto p = rc::ProposeFromPose(in, PoseForShift(parent.camera_b, 30.0), rc::ProfileFit{0.1, 0.3, 50}, kRecord);
@@ -1338,8 +1339,12 @@ void MatPairFirst(const Pair& pair) {
                 p.mat->paper_shift = shift_of(rc::PaperShiftState::measured, ""); }, true, {{FindingClass::unverified, "reestimate-not-verified"}}},
             {"not checked and shift not measured", [&](rc::Proposal& p) { p.refusals = {rc::Refusal::reestimate_not_verified}; p.verification.performed = true;
                 p.verification.state = cr::RegistrationState::undetermined; p.verification.reasons = {"too-few-points"}; p.verification.evidence = StoppedFirstNothingCounted();
-                p.mat->paper_shift = shift_of(rc::PaperShiftState::not_measured, "too-few-points"); }, true,
-                {{FindingClass::unverified, "reestimate-not-verified"}, {FindingClass::unverified, "paper-shift-not-measured"}}},
+                p.mat->paper_shift = shift_of(rc::PaperShiftState::not_measured, "too-few-points"); }, false,
+                {{FindingClass::rejected, "mat-refused"}}},
+            {"refused for want of any check", [&](rc::Proposal& p) { p.refusals = {rc::Refusal::mat_refused}; p.refusal_reason[rc::Refusal::mat_refused] = "mat-paper-shift-not-measured";
+                p.candidate.reset(); p.verification.performed = true; p.verification.state = cr::RegistrationState::undetermined; p.verification.reasons = {"too-few-points"};
+                p.verification.evidence = StoppedFirstNothingCounted(); p.mat->paper_shift = shift_of(rc::PaperShiftState::not_measured, "too-few-points"); }, false,
+                {{FindingClass::rejected, "mat-refused"}}},
             {"doubt", [&](rc::Proposal& p) { p.refusals = {rc::Refusal::reestimate_not_verified}; p.candidate.reset(); p.verification.performed = true;
                 p.verification.state = cr::RegistrationState::undetermined; p.verification.reasons = {"residual-shape"}; p.verification.evidence = StoppedFirstNothingCounted(); },
                 false, {{FindingClass::rejected, "reestimate-doubtful"}}},
@@ -1358,10 +1363,12 @@ void MatPairFirst(const Pair& pair) {
                 // The mat path's own findings come first; whatever the sample of a flat pair adds comes after (gate, estimate), so only the ones of the path are compared.
                 std::vector<std::pair<FindingClass, std::string>> own;
                 for (const auto& f : o.findings)
-                    if (f.code == "reestimate-not-verified" || f.code == "reestimate-doubtful" || f.code == "reestimate-displacement" || f.code == "paper-shift-not-measured" || f.code == "profile-invalid" || f.code == "mat-check-not-run")
+                    if (f.code == "reestimate-not-verified" || f.code == "reestimate-doubtful" || f.code == "reestimate-displacement" || f.code == "paper-shift-not-measured" || f.code == "mat-refused" || f.code == "profile-invalid" || f.code == "mat-check-not-run")
                         own.emplace_back(f.klass, f.code);
                 if (own != c.findings) std::cerr << "case: " << c.name << std::endl;
                 CHECK(own == c.findings);
+                if (std::string(c.name) == "not checked and shift not measured" || std::string(c.name) == "refused for want of any check")
+                    CHECK(o.findings.front().reason == "mat-paper-shift-not-measured" && !o.ready && o.verdict == RecalibrationVerdict::unusable);
                 CHECK(o.candidate.has_value() == c.candidate);
                 CHECK(!HasCode(o, "mat-check-not-run") && !HasCode(o, "profile-invalid"));
                 if (!c.candidate) CHECK(!o.ready && o.verdict == RecalibrationVerdict::unusable && Snapshot(r.staging_folder).size() == 1);

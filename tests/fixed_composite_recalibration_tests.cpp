@@ -3103,7 +3103,7 @@ void MatPaperJudgements(){
     Check(mat::JudgePaperTurn(unclear)==mat::Refusal::turn_undecided,"mat paper: the unclear search is told first");
     auto found_not_given=n;found_not_given.forced=false;found_not_given.forced_turn_differs_from_current=true;
     Check(!mat::JudgePaperTurn(found_not_given).has_value(),"mat paper: a numbering that was found, not given, has no turn to compare");
-    for(const auto code:{mat::Refusal::turn_undecided,mat::Refusal::turn_differs,mat::Refusal::paper_shift_over_line,mat::Refusal::paper_shift_doubtful})
+    for(const auto code:{mat::Refusal::turn_undecided,mat::Refusal::turn_differs,mat::Refusal::paper_shift_over_line,mat::Refusal::paper_shift_doubtful,mat::Refusal::paper_shift_not_measured})
         Check(std::string(mat::RefusalCode(code)).rfind("mat-",0)==0,"mat paper: the codes of the paper's steps begin with mat-");
     // The line is the fraction of a cell that kAlignmentLines gives, along the length of the shift (not along each axis).
     const double cell=10.2,line=mat::kAlignmentLines.fraction_cells;
@@ -3184,6 +3184,67 @@ void MatPaperShiftInThePath(){
         const auto q=ProposeMat(rig,refused);
         Check(!q.candidate.has_value() && q.refusals==std::vector<rc::Refusal>{rc::Refusal::mat_refused} && rc::RefusalReasonOf(q,rc::Refusal::mat_refused)==c.second,(std::string("mat shift: refused as ")+c.second).c_str());
     }
+}
+
+// What the check of the new profile does to a candidate of the mat path, by the state of the paper's shift. The scene: the numbering that R1's pose gave is one cell
+// off (the integer shift 11 where the true one is 10), a fraction of a cell that every judgement of the stage lets through. Where the paper's shift was not measured and
+// the check could not be made for want of marks, nothing on the paper says that the numbering is wrong, and the candidate is not offered; with the shift measured, or the
+// check verified, it is as it was.
+void MatCheckDecision(){
+    const render::OutputRaster raster=ps::Raster(560000,400000,740000,470000,254);
+    const MatRig rig("mat: the decision on the check",false,RigText(false),raster);
+    const Mat k=KOfProjection(rig.parent.parameters.camera_a);
+    const std::array<Mat,2> truth{Mul3(PanOfCamera(k,0.5),rig.before[0]),Mul3(rig.before[1],TranslateOnDrawing(4,0))};
+    const auto base=ProposeMat(rig,MatInputsOf(rig,truth,mat::NumberChoice{1,11,-19}));
+    Check(base.candidate.has_value() && base.refusals.empty(),"mat check: a numbering that is one cell off still makes a candidate to be judged");
+    if(!base.candidate)return;
+    cr::RegistrationLimits limits;
+    limits.minimum_unique_blocks=3;
+    const auto shift_of=[](rc::PaperShiftState state){rc::PaperShift s;s.state=state;if(state==rc::PaperShiftState::measured){s.pose.tx_mm=0.1;s.pose.ty_mm=0.1;}else s.reason="too-few-points";return s;};
+    enum class CheckKind{verified,over_line,no_marks,doubt,out_of_range};
+    const auto verification_of=[](CheckKind c){
+        rc::Verification v;
+        v.performed=true;
+        v.limit_px=1.0;
+        switch(c){
+        case CheckKind::verified:v.state=cr::RegistrationState::verified;v.passed=true;break;
+        case CheckKind::over_line:v.state=cr::RegistrationState::verified;v.passed=false;v.seam_displacement_px=2.0;break;
+        case CheckKind::no_marks:v.state=cr::RegistrationState::undetermined;v.reasons={"too-few-points"};v.evidence.rival_anchor_support=0;v.evidence.outer_iterations=1;break;
+        case CheckKind::doubt:v.state=cr::RegistrationState::undetermined;v.reasons={"too-few-points","residual-shape"};v.evidence.rival_anchor_support=0;v.evidence.outer_iterations=1;break;
+        case CheckKind::out_of_range:v.state=cr::RegistrationState::out_of_envelope;v.reasons={"pose-out-of-range"};break;
+        }
+        return v;
+    };
+    struct Row{rc::PaperShiftState shift;CheckKind check;bool ready;bool candidate;std::vector<rc::Refusal> refusals;const char* mat_reason;};
+    using S=rc::PaperShiftState;
+    using R=rc::Refusal;
+    const std::vector<Row> rows{
+        {S::measured,CheckKind::verified,true,true,{},""},
+        {S::not_measured,CheckKind::verified,true,true,{},""},
+        {S::measured,CheckKind::no_marks,false,true,{R::reestimate_not_verified},""},
+        {S::not_measured,CheckKind::no_marks,false,false,{R::mat_refused},"mat-paper-shift-not-measured"},
+        {S::measured,CheckKind::doubt,false,false,{R::reestimate_not_verified},""},
+        {S::not_measured,CheckKind::doubt,false,false,{R::reestimate_not_verified},""},
+        {S::measured,CheckKind::out_of_range,false,false,{R::reestimate_not_verified},""},
+        {S::not_measured,CheckKind::out_of_range,false,false,{R::reestimate_not_verified},""},
+        {S::measured,CheckKind::over_line,false,false,{R::reestimate_displacement},""},
+        {S::not_measured,CheckKind::over_line,false,false,{R::reestimate_displacement},""},
+    };
+    int index=0;
+    for(const auto& row:rows){
+        auto p=base;
+        p.verification=verification_of(row.check);
+        rc::JudgeMatCheck(p,shift_of(row.shift),limits);
+        const std::string name="mat check: row "+std::to_string(index++);
+        Check(p.ready==row.ready,(name+": ready").c_str());
+        Check(p.candidate.has_value()==row.candidate,(name+": candidate").c_str());
+        Check(p.refusals==row.refusals,(name+": refusals").c_str());
+        Check(rc::RefusalReasonOf(p,R::mat_refused)==row.mat_reason,(name+": the mat path's reason").c_str());
+        if(row.candidate && !row.ready)Check(p.candidate->text==base.candidate->text && p.candidate->profile_bytes==base.candidate->profile_bytes,(name+": the candidate is the one that was made").c_str());
+        if(std::string(row.mat_reason).size())Check(p.mat.has_value() && !p.mat->findings.empty() && p.mat->findings.back().refusal==mat::Refusal::paper_shift_not_measured,(name+": the report holds the finding").c_str());
+    }
+    // The code is the mat stage's own, and is not the code of another refusal.
+    Check(std::string(mat::RefusalCode(mat::Refusal::paper_shift_not_measured))=="mat-paper-shift-not-measured","mat check: the code of a shift that was not measured");
 }
 
 // The grid readings of two cameras whose true document-to-image matrices are `truth`, over a mat whose cell and turn are the scenes' (the camera's own numbering is
@@ -3312,6 +3373,7 @@ int main(int argc,char** argv){
         run("mat-readings",MatPaperJudgements,"the judgements of the paper's turn and shift");
         run("mat-readings",MatNumberingFromThePaper,"the numbering from the paper's content");
         run("mat-readings",MatPaperShiftInThePath,"the paper's shift in the mat path");
+        run("mat-readings",MatCheckDecision,"the decision on the check of a candidate of the mat path");
         run("mat-whole",MatWholePath,"the whole path of the mat on rendered pictures");
         run("mat",MatPath,"the path of the mat");
     }catch(const std::exception& e){

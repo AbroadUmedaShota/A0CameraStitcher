@@ -704,7 +704,7 @@ void MatPath() {
     // The codes of the stage of the mat, as the reason of `mat-refused` and as a code of their own: each has a sentence of its own and a next step.
     const char* stage_codes[] = {"mat-invalid-input", "mat-not-positively-oriented", "mat-alignment-spread-over-line", "mat-alignment-fraction-over-line", "mat-alignment-second-close",
         "mat-shape-degenerate", "mat-frame-degenerate", "mat-tilt-exceeded", "mat-tilt-boundary", "mat-bottom-cut-exceeded", "mat-right-edge-unmeasurable", "mat-right-edge-exceeded",
-        "mat-right-edge-too-few-nodes", "mat-turn-undecided", "mat-turn-differs", "mat-paper-shift-over-line", "mat-paper-shift-doubtful"};
+        "mat-right-edge-too-few-nodes", "mat-turn-undecided", "mat-turn-differs", "mat-paper-shift-over-line", "mat-paper-shift-doubtful", "mat-paper-shift-not-measured"};
     std::set<std::string> distinct;
     for (const auto* code : stage_codes) {
         const auto as_reason = RecalibrationFindingSentence({FindingClass::rejected, "mat-refused", code}, nullptr, &facts);
@@ -717,7 +717,7 @@ void MatPath() {
         const auto bare = RecalibrationFindingSentence({FindingClass::rejected, "mat-refused", code});
         CHECK(!bare.reason.empty() && MatFree(bare.reason) && MatFree(bare.remedy));
     }
-    CHECK(distinct.size() == 17);
+    CHECK(distinct.size() == 18);
     CHECK(RecalibrationFindingSentence({FindingClass::rejected, "mat-refused", "a-reason-nobody-knows"}).reason != unknown.reason);
     CHECK(RecalibrationFindingSentence({FindingClass::rejected, "mat-refused", {}}).reason != unknown.reason);
     // The codes of the job's own for the mat.
