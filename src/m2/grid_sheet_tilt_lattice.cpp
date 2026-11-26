@@ -618,6 +618,8 @@ NodeFit FitNodes(const std::vector<LineFit>& lines, const Mat3& start, double fo
         }
     }
     out.nodes = nodes.size();
+    out.intersections.reserve(nodes.size());
+    for (const auto& n : nodes) out.intersections.push_back({static_cast<std::int32_t>(n.i), static_cast<std::int32_t>(n.j), {n.qx, n.qy}});
     if (nodes.size() < s.node_min_count) return out;
 
     // H scaled: lattice / scale -> plane, last entry 1.

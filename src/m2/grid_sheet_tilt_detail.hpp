@@ -150,6 +150,7 @@ struct LineFit {
 struct NodeFit {
     bool ok{};
     std::size_t nodes{};
+    std::vector<GridIntersection> intersections;   // the nodes the fit counts, `nodes` of them, in the order they were found
     double rms_px{};
     Mat3 lattice_to_plane{};
 };
