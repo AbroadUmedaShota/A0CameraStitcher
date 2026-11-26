@@ -576,6 +576,16 @@ internal static class WpdCameraAgentLifecycleContracts
         Check.Equal(25L, many.DroppedLineCount);
         Check.Equal(WpdAgentDiagnosticLog.MaximumLines + 2, many.Format().Split('\n').Length);
         Check.True(many.Format().Contains("25", StringComparison.Ordinal), "the dropped count is in the text");
+        Check.True(many.Format().Contains("残していないか、途中で切っています", StringComparison.Ordinal), "the note covers lines dropped and lines cut");
+        Check.True(many.Format().StartsWith("カメラ用のプログラムの診断（開発者向けの記録です", StringComparison.Ordinal), "the heading says who the record is for");
+
+        // A line the sanitizer cannot handle is dropped and counted, and the reading goes on to the end.
+        var unlucky = new WpdAgentDiagnosticLog(line => line!.Contains("boom", StringComparison.Ordinal)
+            ? throw new InvalidOperationException("The sanitizer failed.")
+            : line!);
+        await unlucky.CaptureAsync(new StringReader("first\nboom one\nsecond\nboom two\nthird"));
+        Check.True(unlucky.Lines.SequenceEqual(["first", "second", "third"]), "lines after a failing line are still read");
+        Check.Equal(2L, unlucky.DroppedLineCount);
 
         // The total size is bounded.
         var wide = new WpdAgentDiagnosticLog();
