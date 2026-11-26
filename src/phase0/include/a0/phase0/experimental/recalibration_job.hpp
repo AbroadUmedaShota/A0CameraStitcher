@@ -711,6 +711,7 @@ inline bool IsCanonicalOriginal(const fs::path& file,const wchar_t* alias){
         out.log_lines.push_back("recalibration_stage name="+std::string(RecalibrationStageCode(s))+" at_s="+Num(at));
     };
     const auto find=[&](FindingClass klass,const char* code,std::string reason={}){out.findings.push_back({klass,code,std::move(reason)});};
+    out.facts.mat_path=request.mat_pair.has_value();   // the sentences on the screen say whether the run took the path of the mat
     // A stop asked for is honoured at every step that follows a long one: whatever was found so far is dropped and the outcome says "stopped".
     const auto stop_asked=[&]{
         if(!request.stop.stop_requested())return false;
@@ -848,7 +849,7 @@ inline bool IsCanonicalOriginal(const fs::path& file,const wchar_t* alias){
                 out.log_lines.push_back(std::string("recalibration_mat_grid camera=")+(i?"b":"a")+" measured="+(r.measured?"1":"0")+" refusal="+(r.refusal.empty()?std::string("-"):r.refusal)+
                     " tilt_deg="+Num(r.tilt_deg)+" method_spread_deg="+Num(r.method_spread_deg)+" fit_rms_px="+Num(r.fit.rms_px)+" visible_fraction="+Num(r.visible_fraction)+
                     " nodes="+std::to_string(r.nodes.size()));
-                if(!r.measured){find(FindingClass::rejected,"mat-grid-not-measured",r.refusal);refused=true;}
+                if(!r.measured){find(FindingClass::rejected,"mat-grid-not-measured",r.refusal);out.facts.mat_grid_refused[i]=true;refused=true;}
             }
             out.mat_grid=std::move(grid);
             if(refused)return finish();
