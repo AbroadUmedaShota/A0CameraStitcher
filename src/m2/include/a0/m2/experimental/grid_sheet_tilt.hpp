@@ -90,7 +90,7 @@ struct GridSheetDetectionSettings {
     std::uint32_t fit_max_points{45000};    // a fit step uses at most about this many points
     std::uint32_t fit_iterations{6};        // steps per gate
     double fit_settle_px{0.05};             // the last step of the last gate may move a point's line by at most this: the fit settled
-    double fit_restart_deg{0.10};         // the last stage run again from the line intersections' lattice may end at most this far (lean, degrees) from the fit's lean: the fit has one answer
+    double fit_restart_deg{0.10};           // the last stage run again from the line intersections' lattice may end at most this far (lean, degrees) from the fit's lean: the fit has one answer
     std::uint32_t fit_min_inliers{200};
     double final_gate_px{2.5};              // distance to a lattice line for a point to count
     // lines, nodes, coverage, flatness
@@ -160,7 +160,7 @@ struct GridSheetEvidence {
     std::array<std::size_t, 2> lines{};              // lines with enough points, per family
     std::array<std::int32_t, 2> lattice_span{};      // lattice lines from the first to the last fitted line, per family
     std::array<double, 2> pitch_px{};                // pitch of the first lattice, per family
-    bool fit_converged{};                            // the last step of the lattice fit moved no line by more than fit_settle_px; settled also needs fit_restart_lean_deg within fit_restart_deg
+    bool fit_converged{};                            // the last step of the lattice fit moved no line by more than fit_settle_px; this flag holds that step only: the restart is a separate evidence, fit_restart_lean_deg against fit_restart_deg, and a measurement with a value meets both
     double fit_last_step_px{std::numeric_limits<double>::quiet_NaN()};      // how far that step moved the lines (pixels)
     double fit_restart_lean_deg{std::numeric_limits<double>::quiet_NaN()};  // the vector distance between the fit's lean and the lean of the last stage run again from the line intersections' lattice (degrees); only the fit's own lean is reported
     std::size_t nodes{};                             // line intersections used by the second method

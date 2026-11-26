@@ -725,6 +725,13 @@ void Refusals() {
         lenient.acceptance.max_residual_rms_px = 1.4; lenient.acceptance.max_method_spread_deg = 5;
         lenient.acceptance.max_lattice_aspect_deviation = 1; lenient.acceptance.max_lattice_skew_deg = 45;
         expect("bent sheet, lenient residual, shape and spread", Measure(s, c, lenient), {gst::GridSheetRefusal::sheet_not_flat});
+        // The flatness check comes before the restart check: a bent sheet whose restart distance is also over its line is still not flat.
+        auto lenient_restart = lenient;
+        lenient_restart.detection.fit_restart_deg = std::numeric_limits<double>::min();
+        const Run both = Measure(s, c, lenient_restart);
+        Check(std::isfinite(both.outcome.evidence.fit_restart_lean_deg) && both.outcome.evidence.fit_restart_lean_deg > lenient_restart.detection.fit_restart_deg,
+            "the bent sheet's restart alone would refuse it");
+        expect("bent sheet, the restart line also impossible", both, {gst::GridSheetRefusal::sheet_not_flat});
         const Run flat = Measure(SceneOf(c, 20), c, settings);
         Check(flat.outcome.tilt.has_value(), "the same picture without the bend is measured");
     }
@@ -746,6 +753,47 @@ void Refusals() {
         wide.detection.fit_restart_deg = 1.0;
         const Run measured = Measure(s, c, wide);
         Check(measured.outcome.tilt.has_value(), "with the restart line out of the way the slightly bent sheet is measured");
+    }
+    {   // a slight bend at the default restart line: the fit's last step settles, every other line is met, and the restart distance lies
+        // between the default line and twice that line. This scene holds the line from both sides. If the drawn noise or the fit changes so
+        // that the distance leaves this band, pick another scene; the line is not moved to make the test pass.
+        const double line = gst::GridSheetDetectionSettings{}.fit_restart_deg;
+        Check(settings.detection.fit_restart_deg == line, "the settings of these tests carry the default restart line");
+        gs::Scene s = SceneOf(c, 20);
+        s.fold = true; s.fold_x_mm = 0; s.fold_deg = 0.22; s.seed = 7;
+        const render::BgrImage image = gs::Renderer(s).Render();
+        const auto run = [&](const gst::GridSheetTiltSettings& st) { return gst::MeasureGridSheetTilt("CAM-T", gst::ViewOf(image), c.profile(), st); };
+        const auto start = std::chrono::steady_clock::now();
+        const auto at_default = run(settings);
+        const auto& e = at_default.evidence;
+        std::ostringstream info;
+        info << "slight fold at the default line: " << gst::RefusalCode(at_default.refusal) << ", restart distance " << std::setprecision(17) << e.fit_restart_lean_deg
+             << " (" << std::hexfloat << e.fit_restart_lean_deg << std::defaultfloat << "), rms " << std::setprecision(4) << e.residual_rms_px << ", last step "
+             << e.fit_last_step_px << ", spread " << e.method_spread_deg << ", off lattice " << e.off_lattice_cell_fraction << " (" << std::setprecision(3)
+             << Seconds(start) << " s)";
+        std::cout << info.str() << '\n';
+        expect("slight fold at the default line", Run{at_default, 0}, {gst::GridSheetRefusal::fit_failed});
+        const auto& a = settings.acceptance;
+        Check(e.fit_converged && e.fit_last_step_px <= settings.detection.fit_settle_px, "the slight fold at the default line: the fit settles by its last step");
+        Check(e.fit_restart_lean_deg > line && e.fit_restart_lean_deg < 2 * line, "the slight fold at the default line: the restart distance is between the line and twice the line");
+        Check(e.lines[0] >= a.min_lines_per_family && e.lines[1] >= a.min_lines_per_family &&
+            e.lattice_span[0] >= static_cast<std::int64_t>(a.min_lattice_span) && e.lattice_span[1] >= static_cast<std::int64_t>(a.min_lattice_span),
+            "the slight fold at the default line: the lines and the span are enough");
+        Check(e.visible_fraction >= a.min_visible_fraction && std::abs(e.lattice_aspect_ratio - 1.0) <= a.max_lattice_aspect_deviation &&
+            std::abs(e.lattice_skew_deg) <= a.max_lattice_skew_deg, "the slight fold at the default line: the view and the shape are met");
+        Check(e.residual_rms_px <= a.max_residual_rms_px && e.judged_cells > 0 && e.off_lattice_cell_fraction <= a.max_off_lattice_cell_fraction &&
+            e.method_spread_deg <= a.max_method_spread_deg, "the slight fold at the default line: no other line refuses it");
+        // A line at exactly the distance lets it through: the distance may equal the line.
+        auto at = settings;
+        at.detection.fit_restart_deg = e.fit_restart_lean_deg;
+        const auto measured = run(at);
+        Check(measured.tilt.has_value() && measured.evidence.fit_restart_lean_deg == e.fit_restart_lean_deg,
+            "the slight fold is measured when the restart line is its restart distance");
+        // The restart check comes before the comparison of the three ways: past both lines, the refusal is the restart's.
+        auto both = settings;
+        both.acceptance.max_method_spread_deg = 0.5 * e.method_spread_deg;
+        Check(e.method_spread_deg > 0, "the slight fold has a method spread");
+        expect("slight fold past the restart line and the method spread line", Run{run(both), 0}, {gst::GridSheetRefusal::fit_failed});
     }
     // The lines of the caller decide: every acceptance value, made impossible one at a time.
     {
@@ -983,6 +1031,9 @@ std::vector<gs::Segment> LineBundle(const gs::Rig& rig, double degrees, double g
 
 void WorkingDraftDefaults() {
     const auto settings = gst::WorkingDraftSettings();
+    // The restart line is a decided working number: a change of it is a design change, not a test fix.
+    Check(gst::GridSheetDetectionSettings{}.fit_restart_deg == 0.10, "defaults: the restart line is 0.10 degrees");
+    Check(settings.detection.fit_restart_deg == 0.10, "defaults: the working draft keeps the restart line");
     const Camera c = MakeCamera(1.0, 0, 180, -1.1, 1.6, 0.2);
     const gs::Truth truth = gs::TruthOf(c.pose), profile_truth = gs::TruthOf(c.profile_pose);
     {
@@ -1093,6 +1144,7 @@ struct Recomputed {
     det::Mat3 map{};
     double residual_max_px{};
     double restart_lean_deg{std::numeric_limits<double>::quiet_NaN()};
+    bool last_stage_replayed{};   // the last stage run again from where the fit stood before it ends where the fit ended
 };
 // The stages in the order the measurement runs them, up to the last fit: what the returned values must be, bit for bit.
 Recomputed RecomputeLastFit(const Camera& c, const render::BgrImage& image, const gst::GridSheetTiltSettings& settings) {
@@ -1106,6 +1158,15 @@ Recomputed RecomputeLastFit(const Camera& c, const render::BgrImage& image, cons
     if (!initial) return r;
     const det::LatticeFit fit = det::FitLattice(points, focal, *initial, d);
     r.ok = fit.ok && fit.converged;
+    // Where the fit stood before its last stage: the same settings with an empty last gate row (a row that starts with 0 takes no step).
+    static_assert(std::tuple_size<decltype(d.radii)>::value == std::tuple_size<decltype(d.gates_px)>::value, "one gate row per fit stage");
+    auto before_last = d;
+    before_last.gates_px.back() = {0, 0, 0, 0};
+    const det::LatticeFit before = det::FitLattice(points, focal, *initial, before_last);
+    if (before.ok) {
+        const auto replayed = det::RefitLastStage(points, focal, *initial, before.parameters, d);
+        r.last_stage_replayed = replayed.has_value() && *replayed == fit.parameters;
+    }
     r.map = det::LatticeToPlane(fit.parameters);
     const det::Assignment a = det::AssignPoints(fit.parameters, points, focal, d.direction_match_deg, d.final_gate_px);
     for (std::size_t i = 0; i < points.size(); ++i)
@@ -1155,6 +1216,7 @@ void MappingReturned() {
         Check(std::isfinite(again.restart_lean_deg) && outcome.evidence.fit_restart_lean_deg == again.restart_lean_deg,
             name + ": the evidence's restart distance is the last stage run again from the line intersections' lattice, bit for bit");
         Check(outcome.evidence.fit_restart_lean_deg < 1e-3, name + ": the restart ends at the fit's lean");
+        Check(again.last_stage_replayed, name + ": the last stage run again from where the fit stood before it ends where the fit ended, bit for bit");
         Check(outcome.evidence.residual_max_px > outcome.evidence.residual_rms_px && outcome.evidence.residual_max_px <= settings.detection.final_gate_px,
             name + ": the largest residual lies between the rms and the final gate");
 
