@@ -1245,6 +1245,16 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME wpd_product_live_gate_contracts COMMAND a0_wpd_product_live_gate_tests)
     set_tests_properties(wpd_product_live_gate_contracts PROPERTIES TIMEOUT 60)
+    # The camera of the product camera agent (ProductLiveCamera, ADR-0036 decision 2, item 1-a) on a fake IPortableDevice that
+    # implements SendCommand only: the send order, the thread rule, the gate's refusals, the confirmation after Stop and the cleanup
+    # Stop. No device, no camera, not linked into any product or agent binary, independent of A0_BUILD_WPD_DUAL_PREVIEW.
+    add_executable(a0_wpd_product_live_camera_tests tests/wpd_product_live_camera_tests.cpp)
+    target_link_libraries(a0_wpd_product_live_camera_tests PRIVATE a0_wpd_live_view_transfer ole32 shell32 windowscodecs PortableDeviceGuids)
+    if(MSVC)
+        target_compile_options(a0_wpd_product_live_camera_tests PRIVATE /W4 /permissive- /EHsc /utf-8)
+    endif()
+    add_test(NAME wpd_product_live_camera_contracts COMMAND a0_wpd_product_live_camera_tests)
+    set_tests_properties(wpd_product_live_camera_contracts PROPERTIES TIMEOUT 60)
     # Read-only camera settings (#416 stage A): table, property description parser, display, comparison,
     # the read-only gate and the read flow against synthetic bodies. No device, no camera, and independent of
     # A0_BUILD_WPD_DUAL_PREVIEW.

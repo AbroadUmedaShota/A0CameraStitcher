@@ -6,11 +6,11 @@
 // one function with its own checks. The core has no default for anything the derived camera decides: Send, IdentityMapPath,
 // RunCleanupOnly, BetweenFrames, OnTransferFailed, OnFrame, OnFirstFrameLocked, OnFrameStored, OnLoopEnd and OnWorkerEnd are called on
 // the derived type, so a camera that does not write one of them does not compile. The core names no environment variable and no
-// identity map location.
+// identity map location: the camera gives it through IdentityMapPath, and DiscoverRegistered takes it as an argument.
 //
 // Included inside the anonymous namespace of the host's main file, after the host defined Log(const std::string&) (a host that does not
 // define it does not link), and after the host wrote `using Microsoft::WRL::ComPtr;` and included, at file scope: <wincodec.h>, <atomic>, <chrono>, <mutex>, <optional>,
-// <span>, <sstream>, <thread>, the WPD headers, and these project headers: d810_level_average.hpp, d810_live_frame.hpp,
+// <span>, <sstream>, <thread>, <filesystem>, <string>, <utility>, <vector>, the WPD headers, and these project headers: d810_level_average.hpp, d810_live_frame.hpp,
 // wpd_live_view_transfer.hpp, preview_shutdown.hpp, preview_lifecycle.hpp, hardware_process_lease.hpp and wpd_transport.hpp.
 using Clock=std::chrono::steady_clock;
 void Check(HRESULT hr,const char* step){if(hr!=S_OK){std::ostringstream s;s<<step<<" hr=0x"<<std::hex<<static_cast<unsigned long>(hr);throw std::runtime_error(s.str());}}
@@ -51,6 +51,64 @@ Pixels Decode(IWICImagingFactory* factory,std::span<const unsigned char> jpeg){
     Check(factory->CreateFormatConverter(&converter),"WIC converter");
     Check(converter->Initialize(frame.Get(),GUID_WICPixelFormat32bppBGR,WICBitmapDitherTypeNone,nullptr,0,WICBitmapPaletteTypeCustom),"WIC convert");
     p.bytes.resize(static_cast<size_t>(p.width)*p.height*4);Check(converter->CopyPixels(nullptr,p.width*4,static_cast<UINT>(p.bytes.size()),p.bytes.data()),"JPEG pixels");return p;
+}
+// A registered body that was found on the bus: its alias and the WPD id it answers under.
+struct RegisteredCamera {std::string alias;std::wstring id;};
+// A D810 found on the bus: its WPD id and the identity read from the opened body.
+struct FoundCamera {std::wstring id;std::string identity;};
+// Pairs every registered alias (alias and identity from the map, in map order) with the one body found for it, and refuses anything else:
+// no registered alias, two aliases with one identity, an alias without a body, two bodies with one identity, or a body that no alias
+// names. Opens nothing.
+std::vector<RegisteredCamera> MatchRegisteredCameras(const std::vector<std::pair<std::string,std::string>>& registered,const std::vector<FoundCamera>& found){
+    if(registered.empty())throw std::runtime_error("no registered camera");
+    for(size_t i=0;i<registered.size();++i){
+        if(registered[i].second.empty())throw std::runtime_error("registered identity is empty");
+        for(size_t j=i+1;j<registered.size();++j)if(registered[i].second==registered[j].second)throw std::runtime_error("registered identities are not distinct");
+    }
+    std::vector<RegisteredCamera> result;
+    for(const auto& [alias,identity]:registered){
+        const FoundCamera* match=nullptr;
+        for(const auto& body:found)if(body.identity==identity){
+            if(match)throw std::runtime_error("duplicate binding");
+            match=&body;
+        }
+        if(!match)throw std::runtime_error("registered camera not found");
+        result.push_back({alias,match->id});
+    }
+    for(const auto& body:found){
+        bool named=false;
+        for(const auto& entry:registered)if(entry.second==body.identity)named=true;
+        if(!named)throw std::runtime_error("unbound D810");
+    }
+    return result;
+}
+// The registered bodies on the bus. The location of the identity map is the caller's argument; the core has no default for it.
+// This opens every D810 once, for reading, to read its identity, so the caller runs it only inside the press that starts the Live View
+// and never at start-up or when a state is asked for.
+std::vector<RegisteredCamera> DiscoverRegistered(const std::filesystem::path& map_path){
+    IdentityMap map(map_path);
+    std::vector<std::pair<std::string,std::string>> registered;
+    for(const char* alias:{"CAM-A","CAM-B"})if(const auto identity=map.FindIdentity(alias))registered.emplace_back(alias,*identity);
+    if(registered.empty())throw std::runtime_error("no registered camera");
+    ComPtr<IPortableDeviceManager> manager;Check(CoCreateInstance(CLSID_PortableDeviceManager,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&manager)),"manager");
+    Check(manager->RefreshDeviceList(),"refresh");DWORD count{};Check(manager->GetDevices(nullptr,&count),"device count");
+    if(count>32)throw std::runtime_error("device count limit");
+    std::vector<PWSTR> ids(count,nullptr);
+    struct Free {std::vector<PWSTR>& ids;~Free(){for(auto id:ids)CoTaskMemFree(id);}} free{ids};
+    Check(manager->GetDevices(ids.data(),&count),"devices");
+    std::vector<FoundCamera> found;
+    for(DWORD i=0;i<count;++i){
+        DWORD n{};if(manager->GetDeviceFriendlyName(ids[i],nullptr,&n)!=S_OK || n==0 || n>4096)continue;
+        std::wstring name(n,L'\0');Check(manager->GetDeviceFriendlyName(ids[i],name.data(),&n),"friendly name");
+        if(name.find(L"D810")==std::wstring::npos)continue;
+        auto device=Open(ids[i],GENERIC_READ);std::string identity;
+        try{identity=Identity(device.Get());}catch(...){device->Close();throw;}
+        Check(device->Close(),"discovery close");
+        found.push_back({ids[i],std::move(identity)});
+    }
+    auto result=MatchRegisteredCameras(registered,found);
+    Log("inventory registered="+std::to_string(registered.size())+" bound="+std::to_string(result.size())+" SDK=0");
+    return result;
 }
 // What the bodies of one pair share. The host builds it from its own variables, so every camera of the pair reads the same stop flags.
 struct LivePairShared {
