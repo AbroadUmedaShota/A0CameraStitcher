@@ -2,8 +2,8 @@
 //
 // The entry checks the arguments, the parent process and the absence of the Nikon
 // SDK modules, takes COM and the process lease, and then serves the pipe until the
-// parent ends. This stage has no camera: the only session is ClosedSession below,
-// which refuses everything and opens nothing. Nothing in this file starts a camera.
+// parent ends. The session (wpd_camera_agent_session.hpp) opens no camera until a
+// StartLive press arrives over the pipe; nothing in this file starts one.
 //
 // Order of the entry (each step ends the process with its own exit code):
 //   1. arguments   exactly the three options below, in this order, nothing else
@@ -14,26 +14,47 @@
 //   6. serve       the pipe, until the parent ends (see wpd_camera_agent_dispatcher.hpp).
 //                  The session is stopped and closed before the lease is released.
 //
+// This file is compiled with /utf-8 (the Live worker's sentences are Japanese).
+//
 // Nothing is read from the environment and no path or option is accepted from
 // the command line: the Agent has no other way to be configured.
 
+#include "a0/phase0/experimental/d810_level_average.hpp"
+#include "a0/phase0/experimental/d810_live_frame.hpp"
+#include "a0/phase0/experimental/preview_lifecycle.hpp"
+#include "a0/phase0/experimental/preview_shutdown.hpp"
+#include "a0/phase0/experimental/wpd_agent_paths.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_dispatcher.hpp"
+#include "a0/phase0/experimental/wpd_live_pair.hpp"
+#include "a0/phase0/experimental/wpd_live_view_transfer.hpp"
+#include "a0/phase0/experimental/wpd_product_live_gate.hpp"
 #include "a0/phase0/hardware_process_lease.hpp"
 #include "a0/phase0/transport_error.hpp"
+#include "a0/phase0/wpd_identity.hpp"
 
 #include <Windows.h>
 #include <objbase.h>
+#include <wincodec.h>
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cctype>
+#include <chrono>
+#include <concepts>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
 #include <limits>
+#include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
+#include <sstream>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -236,34 +257,22 @@ std::string SafeCategory(const std::string& category) {
     return safe;
 }
 
-// The session of this stage. It has no camera and no registered alias: hello and
-// state are answered with the fixed AgentFailure refusal, every press is refused as
-// not allowed, there is never a frame, and there is nothing to stop or close. It
-// opens nothing and sends nothing.
-class ClosedSession final {
-  public:
-    std::vector<std::string> RegisteredAliases() { return {}; }
-    a0::phase0::experimental::WpdAgentAnswer<a0::phase0::experimental::WpdAgentStatePayload> State() {
-        return a0::phase0::experimental::WpdAgentRejection::AgentFailure;
-    }
-    std::optional<a0::phase0::experimental::WpdAgentRejection> Press(a0::phase0::experimental::WpdAgentPress) {
-        return a0::phase0::experimental::WpdAgentRejection::PressNotAllowed;
-    }
-    a0::phase0::experimental::WpdAgentAnswer<a0::phase0::experimental::WpdAgentFramePayload> Frame(
-        const std::string&) {
-        return a0::phase0::experimental::WpdAgentRejection::LiveViewFrameUnavailable;
-    }
-    void Tick() {}
-    void RequestStop() {}
-    void StopAndClose() {}
-};
+// The Live worker (common core), the product camera and the session. They are read here, after the entry's own checks above, and use
+// the host's Log. The session opens no body until a StartLive press arrives; it never starts by itself.
+using namespace a0::phase0;
+using namespace a0::phase0::experimental;
+using Microsoft::WRL::ComPtr;
+#include "a0/phase0/experimental/wpd_live_camera_core.hpp"
+#include "a0/phase0/experimental/wpd_product_live_camera.hpp"
+#include "a0/phase0/experimental/wpd_camera_agent_session.hpp"
+
+using ProductSession = WpdCameraAgentSession<ProductLiveCamera, ProductAgentBackend>;
 
 // Serves the pipe with the lease held. The session is stopped and closed before this
 // returns, so the caller releases the lease only after that.
 int Serve(const AgentArguments& arguments, HANDLE parent) {
-    using namespace a0::phase0::experimental;
-    ClosedSession session;
-    WpdCameraAgentDispatcher<ClosedSession> dispatcher(
+    ProductSession session;
+    WpdCameraAgentDispatcher<ProductSession> dispatcher(
         session, arguments.parent_process_id,
         [parent] { return WaitForSingleObject(parent, 0) == WAIT_TIMEOUT; },
         [](std::string_view line) { Log(line); });
