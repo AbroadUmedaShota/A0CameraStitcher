@@ -95,10 +95,12 @@ void Log(const std::string& value){
     const auto utc=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
     std::cout<<value<<" log_sequence="<<++log_sequence<<" log_mono_ms="<<GetTickCount64()<<" log_utc_unix_ms="<<utc<<std::endl;
 }
-void Check(HRESULT hr,const char* step){if(hr!=S_OK){std::ostringstream s;s<<step<<" hr=0x"<<std::hex<<static_cast<unsigned long>(hr);throw std::runtime_error(s.str());}}
+#include "a0/phase0/experimental/wpd_live_camera_core.hpp"
+// Both camera Live Views read the same stop flags and the same I/O lock; the cameras are built on this.
+LivePairShared live_pair_shared{stopping,camera_end_observed,ready_count,2,wpd_io_mutex,shutdown_stages};
 struct ComScope {ComScope(){Check(CoInitializeEx(nullptr,COINIT_MULTITHREADED),"COM initialize");}~ComScope(){CoUninitialize();}};
-WpdValues Values(){WpdValues v;Check(CoCreateInstance(CLSID_PortableDeviceValues,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&v)),"values");return v;}
 #include "wpd_dual_preview_camera.hpp"
+using Camera=DevPreviewCamera;
 #include "wpd_dual_preview_af.hpp"
 #if defined(A0_ENABLE_WPD_LIVE_CAPTURE_PROBE)
 #include "wpd_dual_preview_live_probe.hpp" // #426 stage 4: the session hand-over and the probe thread
