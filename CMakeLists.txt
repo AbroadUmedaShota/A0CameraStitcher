@@ -2590,13 +2590,15 @@ endif()
 
 # Source, link and entry checks of the production WPD Camera Agent (#351). They read files and the linker map; the one that runs the Agent
 # runs it with wrong arguments only, so it ends in the argument check and never takes the camera-control lease.
-#  - A custom target preprocesses the Agent's main source and tests/wpd_camera_agent_product_path_probe.cpp (the product camera, its core and
-#    its gate) with the definitions, include paths and options of the Agent target. It runs on every build, so the text that the checks read
-#    is never older than the headers.
-#  - wpd_camera_agent_source_contracts: no development path, one send port behind the gate, no #if, no environment read (S-1 to S-3).
-#  - wpd_camera_agent_map_contracts: the linker map of the Agent holds no development, SDK or card-deletion symbol (K-2).
-#  - wpd_camera_agent_entry_contracts: three options only, arguments checked before the lease; bad invocations exit with 2 (S-4).
-#  - wpd_camera_agent_session_contracts: the session source does not call a function that sends to the camera (skipped until it exists).
+#  - Custom targets preprocess every source that is compiled into the Agent (the sources of the executable and of the static libraries it
+#    links; the lists are in cmake/a0_wpd_camera_agent_isolation.cmake, and configure stops when the Agent has a source that is not on them)
+#    and tests/wpd_camera_agent_product_path_probe.cpp (the product camera, its core and its gate), with the definitions, include paths and
+#    options of the Agent target. They run on every build, so the text that the checks read is never older than the headers.
+#  - wpd_camera_agent_source_contracts: forbidden words, #if, environment and registry reads, and the one send port behind the gate, over all
+#    of those translation units.
+#  - wpd_camera_agent_map_contracts: the linker map of the Agent holds no development, SDK, card-deletion or environment-reading symbol.
+#  - wpd_camera_agent_entry_contracts: three options only, arguments checked before the lease; bad invocations exit with 2.
+#  - wpd_camera_agent_session_contracts: the session source does not call a function that sends to the camera.
 if(BUILD_TESTING AND A0_BUILD_WPD_CAMERA_AGENT AND MSVC)
     set(a0_agent_check_dir "${CMAKE_BINARY_DIR}/wpd_camera_agent_source_check")
     set(a0_agent_definitions "$<TARGET_PROPERTY:A0CameraStitcher.WpdCameraAgent,COMPILE_DEFINITIONS>")
@@ -2609,24 +2611,39 @@ if(BUILD_TESTING AND A0_BUILD_WPD_CAMERA_AGENT AND MSVC)
     add_custom_target(A0CameraStitcher.WpdCameraAgent.Preprocess ALL
         COMMAND "${CMAKE_COMMAND}" -E make_directory "${a0_agent_check_dir}"
         COMMAND "${CMAKE_CXX_COMPILER}" ${a0_agent_preprocess_flags} "/Fi${a0_agent_check_dir}/agent_main.i"
-            "${CMAKE_SOURCE_DIR}/src/phase0/wpd_camera_agent_main.cpp"
+            "${CMAKE_SOURCE_DIR}/${A0_WPD_CAMERA_AGENT_MAIN_SOURCE}"
         COMMAND "${CMAKE_CXX_COMPILER}" ${a0_agent_preprocess_flags} "/Fi${a0_agent_check_dir}/product_path.i"
             "${CMAKE_SOURCE_DIR}/tests/wpd_camera_agent_product_path_probe.cpp"
         COMMAND_EXPAND_LISTS VERBATIM
         COMMENT "Preprocessing the Agent sources for the source checks")
+    # The other sources of the executable and the sources of the libraries it links (the libraries are preprocessed with the options of the
+    # Agent: the checks read words and conditionals, which do not depend on the library's own options).
+    set(a0_agent_other_units ${A0_WPD_CAMERA_AGENT_ALLOWED_SOURCES} ${A0_WPD_CAMERA_AGENT_ALLOWED_LIBRARY_SOURCES})
+    list(REMOVE_ITEM a0_agent_other_units "${A0_WPD_CAMERA_AGENT_MAIN_SOURCE}")
+    set(a0_agent_unit_list "")
+    foreach(a0_unit IN LISTS a0_agent_other_units)
+        get_filename_component(a0_unit_name "${a0_unit}" NAME_WE)
+        add_custom_command(TARGET A0CameraStitcher.WpdCameraAgent.Preprocess POST_BUILD
+            COMMAND "${CMAKE_CXX_COMPILER}" ${a0_agent_preprocess_flags} "/Fi${a0_agent_check_dir}/unit_${a0_unit_name}.i"
+                "${CMAKE_SOURCE_DIR}/${a0_unit}"
+            COMMAND_EXPAND_LISTS VERBATIM)
+        list(APPEND a0_agent_unit_list "${a0_agent_check_dir}/unit_${a0_unit_name}.i")
+    endforeach()
+    string(REPLACE ";" "|" a0_agent_unit_list "${a0_agent_unit_list}")
     add_test(NAME wpd_camera_agent_source_contracts
         COMMAND "${CMAKE_COMMAND}"
             "-DSOURCE_ROOT=${CMAKE_SOURCE_DIR}"
             "-DAGENT_PP=${a0_agent_check_dir}/agent_main.i"
+            "-DUNIT_PP_LIST=${a0_agent_unit_list}"
             "-DPRODUCT_PP=${a0_agent_check_dir}/product_path.i"
             "-DCAMERA_HEADER=${CMAKE_SOURCE_DIR}/src/phase0/include/a0/phase0/experimental/wpd_product_live_camera.hpp"
             "-DWORK_DIR=${a0_agent_check_dir}/source_copies"
             -P "${CMAKE_SOURCE_DIR}/tests/wpd_camera_agent_source_tests.cmake")
-    set_tests_properties(wpd_camera_agent_source_contracts PROPERTIES TIMEOUT 300)
+    set_tests_properties(wpd_camera_agent_source_contracts PROPERTIES TIMEOUT 900)
     add_test(NAME wpd_camera_agent_map_contracts
         COMMAND "${CMAKE_COMMAND}"
             "-DMAP=$<TARGET_FILE_DIR:A0CameraStitcher.WpdCameraAgent>/$<TARGET_FILE_BASE_NAME:A0CameraStitcher.WpdCameraAgent>.map"
-            "-DAGENT_MAIN=${CMAKE_SOURCE_DIR}/src/phase0/wpd_camera_agent_main.cpp"
+            "-DAGENT_PP=${a0_agent_check_dir}/agent_main.i"
             "-DWORK_DIR=${a0_agent_check_dir}/map_copies"
             -P "${CMAKE_SOURCE_DIR}/tests/wpd_camera_agent_map_tests.cmake")
     set_tests_properties(wpd_camera_agent_map_contracts PROPERTIES TIMEOUT 300)
@@ -2642,6 +2659,5 @@ if(BUILD_TESTING AND A0_BUILD_WPD_CAMERA_AGENT AND MSVC)
             "-DSOURCE_ROOT=${CMAKE_SOURCE_DIR}"
             "-DWORK_DIR=${a0_agent_check_dir}/session_copies"
             -P "${CMAKE_SOURCE_DIR}/tests/wpd_camera_agent_session_source_tests.cmake")
-    set_tests_properties(wpd_camera_agent_session_contracts PROPERTIES TIMEOUT 120
-        SKIP_REGULAR_EXPRESSION "PENDING [(]only after the Agent's session source exists[)]")
+    set_tests_properties(wpd_camera_agent_session_contracts PROPERTIES TIMEOUT 120)
 endif()
