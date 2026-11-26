@@ -1,0 +1,10 @@
+{
+  "schemaVersion": "a0.camera-agent.wpd-dual.v1",
+  "simulation": false,
+  "marker": "WpdDual",
+  "requestId": "wd-0105",
+  "operation": "frame",
+  "payload": {
+    "cameraAlias": "cam-a"
+  }
+}

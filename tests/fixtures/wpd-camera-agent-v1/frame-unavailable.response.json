@@ -1,0 +1,11 @@
+{
+  "schemaVersion": "a0.camera-agent.wpd-dual.v1",
+  "simulation": false,
+  "marker": "WpdDual",
+  "requestId": "wd-0005",
+  "success": false,
+  "resultCode": "LiveViewFrameUnavailable",
+  "payload": {
+    "detail": "no decoded frame is available for this camera"
+  }
+}

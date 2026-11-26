@@ -1,0 +1,11 @@
+{
+  "schemaVersion": "a0.camera-agent.wpd-dual.v1",
+  "simulation": false,
+  "marker": "WpdDual",
+  "requestId": "wd-0102",
+  "operation": "press",
+  "payload": {
+    "press": "PauseLive",
+    "pressId": "33333333333333333333333333333333"
+  }
+}

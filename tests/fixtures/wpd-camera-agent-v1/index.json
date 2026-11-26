@@ -1,0 +1,197 @@
+{
+  "fixtureSet": "wpd-camera-agent-v1",
+  "schemaVersion": "a0.camera-agent.wpd-dual.v1",
+  "marker": "WpdDual",
+  "limits": {
+    "maxRequestBytes": 65536,
+    "maxResponseBytes": 1048576,
+    "maxFrameBytes": 262144,
+    "maxFrameWidth": 1024,
+    "maxFrameHeight": 1024
+  },
+  "registeredAliases": [
+    "CAM-A",
+    "CAM-B"
+  ],
+  "preconditions": {
+    "idle": "session closed; no camera live; StartLive allowed, StopLive not allowed",
+    "live": "both cameras live; at least one decoded frame per camera; StopLive allowed",
+    "failed": "one camera failed, the other live; StopLive allowed"
+  },
+  "cases": [
+    {
+      "id": "hello",
+      "operation": "hello",
+      "kind": "accept",
+      "precondition": "idle",
+      "request": "hello.request.json",
+      "response": "hello.response.json",
+      "resultCode": "AgentHello"
+    },
+    {
+      "id": "state-idle",
+      "operation": "state",
+      "kind": "accept",
+      "precondition": "idle",
+      "request": "state.request.json",
+      "response": "state-idle.response.json",
+      "resultCode": "AgentState"
+    },
+    {
+      "id": "state-live",
+      "operation": "state",
+      "kind": "accept",
+      "precondition": "live",
+      "request": "state.request.json",
+      "response": "state-live.response.json",
+      "resultCode": "AgentState"
+    },
+    {
+      "id": "state-failed",
+      "operation": "state",
+      "kind": "accept",
+      "precondition": "failed",
+      "request": "state.request.json",
+      "response": "state-failed.response.json",
+      "resultCode": "AgentState"
+    },
+    {
+      "id": "state-at-limit",
+      "operation": "state",
+      "kind": "accept",
+      "precondition": "idle",
+      "requestSynthesis": {
+        "from": "state.request.json",
+        "padWithTrailingSpacesToTotalBytes": 65536
+      },
+      "response": "state-idle.response.json",
+      "resultCode": "AgentState",
+      "note": "request of exactly the limit is accepted"
+    },
+    {
+      "id": "press-start",
+      "operation": "press",
+      "kind": "accept",
+      "precondition": "idle",
+      "request": "press-start.request.json",
+      "response": "press-start.response.json",
+      "resultCode": "PressAccepted"
+    },
+    {
+      "id": "press-stop",
+      "operation": "press",
+      "kind": "accept",
+      "precondition": "live",
+      "request": "press-stop.request.json",
+      "response": "press-stop.response.json",
+      "resultCode": "PressAccepted"
+    },
+    {
+      "id": "frame",
+      "operation": "frame",
+      "kind": "accept",
+      "precondition": "live",
+      "request": "frame.request.json",
+      "response": "frame.response.json",
+      "resultCode": "LiveFrame"
+    },
+    {
+      "id": "frame-unavailable",
+      "operation": "frame",
+      "kind": "refuse",
+      "precondition": "idle",
+      "request": "frame.request.json",
+      "response": "frame-unavailable.response.json",
+      "resultCode": "LiveViewFrameUnavailable"
+    },
+    {
+      "id": "refuse-unknown-operation",
+      "operation": "rewind",
+      "kind": "refuse",
+      "precondition": "idle",
+      "request": "refuse-unknown-operation.request.json",
+      "response": "refuse-unknown-operation.response.json",
+      "resultCode": "UnsupportedOperation"
+    },
+    {
+      "id": "refuse-unknown-press",
+      "operation": "press",
+      "kind": "refuse",
+      "precondition": "idle",
+      "request": "refuse-unknown-press.request.json",
+      "response": "refuse-unknown-press.response.json",
+      "resultCode": "UnknownPress"
+    },
+    {
+      "id": "refuse-unknown-field",
+      "operation": "press",
+      "kind": "refuse",
+      "precondition": "idle",
+      "request": "refuse-unknown-field.request.json",
+      "response": "refuse-unknown-field.response.json",
+      "resultCode": "UnexpectedField"
+    },
+    {
+      "id": "refuse-too-large",
+      "operation": "state",
+      "kind": "refuse",
+      "precondition": "idle",
+      "requestSynthesis": {
+        "from": "state.request.json",
+        "padWithTrailingSpacesToTotalBytes": 65537
+      },
+      "response": "refuse-too-large.response.json",
+      "resultCode": "RequestTooLarge",
+      "note": "one byte over the limit; the request is not parsed, so the response requestId is rejected"
+    },
+    {
+      "id": "refuse-alias-case",
+      "operation": "frame",
+      "kind": "refuse",
+      "precondition": "live",
+      "request": "refuse-alias-case.request.json",
+      "response": "refuse-alias-case.response.json",
+      "resultCode": "UnknownCameraAlias"
+    },
+    {
+      "id": "refuse-alias-unregistered",
+      "operation": "frame",
+      "kind": "refuse",
+      "precondition": "live",
+      "request": "refuse-alias-unregistered.request.json",
+      "response": "refuse-alias-unregistered.response.json",
+      "resultCode": "UnknownCameraAlias"
+    },
+    {
+      "id": "refuse-press-reuse",
+      "operation": "press",
+      "kind": "refuse",
+      "precondition": "idle",
+      "after": [
+        "press-start"
+      ],
+      "request": "refuse-press-reuse.request.json",
+      "response": "refuse-press-reuse.response.json",
+      "resultCode": "PressAlreadySeen",
+      "note": "same pressId as press-start, new requestId"
+    },
+    {
+      "id": "refuse-press-not-allowed",
+      "operation": "press",
+      "kind": "refuse",
+      "precondition": "idle",
+      "request": "refuse-press-not-allowed.request.json",
+      "response": "refuse-press-not-allowed.response.json",
+      "resultCode": "PressNotAllowed"
+    },
+    {
+      "id": "refuse-wrong-marker",
+      "operation": "state",
+      "kind": "refuse",
+      "precondition": "idle",
+      "request": "refuse-wrong-marker.request.json",
+      "response": "refuse-wrong-marker.response.json",
+      "resultCode": "WpdDualProtocolRequired"
+    }
+  ]
+}
