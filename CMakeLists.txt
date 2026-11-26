@@ -1854,7 +1854,7 @@ if(BUILD_TESTING)
         # A tilt against the mat is marked old when the body says near horizontal (#440): the Live worker must call the one function
         # that does it, after the frame's level is stored (reads the source; runs nothing).
         add_test(NAME preview_mat_tilt_body_level_source_contracts
-            COMMAND "${CMAKE_COMMAND}" "-DSOURCE=${CMAKE_SOURCE_DIR}/src/phase0/experimental/wpd_dual_preview_main.cpp"
+            COMMAND "${CMAKE_COMMAND}" "-DSOURCE=${CMAKE_SOURCE_DIR}/src/phase0/experimental/wpd_dual_preview_camera.hpp"
                 -P "${CMAKE_SOURCE_DIR}/tests/mat_tilt_body_level_source_tests.cmake")
         set_tests_properties(preview_mat_tilt_body_level_source_contracts PROPERTIES TIMEOUT 30)
         # The presses and the button states of the session are in a header with no window, no way to send a command to a camera, no

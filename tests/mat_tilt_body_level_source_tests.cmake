@@ -3,7 +3,7 @@
 # does not (the call removed, put behind a comment or a condition on its line, or before the frame is stored) leaves an old value
 # shown as current, so the call must stand at the start of its own line. The
 # worker loop needs a camera, so this reads the source; the function itself is checked in --level-ui-smoke.
-# -DSOURCE=<wpd_dual_preview_main.cpp>. Reads the file only; runs nothing.
+# -DSOURCE=<wpd_dual_preview_camera.hpp>. Reads the file only; runs nothing.
 if(NOT DEFINED SOURCE OR NOT EXISTS "${SOURCE}")
     message(FATAL_ERROR "mat tilt body level source check: missing SOURCE")
 endif()
