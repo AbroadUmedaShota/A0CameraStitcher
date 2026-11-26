@@ -321,7 +321,7 @@ StillReviewResult WriteUncalibratedStillReview(const StillReviewRequest& r){
         const auto started=std::chrono::steady_clock::now();
         SeamBlendResult fixed;
         // Nothing is created before this point, so a refusal here leaves only the originals.
-        try{fixed=RenderMappedFixedSeam(a.image,b.image,*lens_pair,lens_condition->seam.column,kSeamBlendDesign,{},review_threads);}
+        try{fixed=RenderMappedFixedSeam(a.image,b.image,*lens_pair,lens_condition->seam.column,kSeamBlendDesign,kColorMatchFeathered,review_threads);}
         catch(const std::invalid_argument& error){throw FixedCompositeUnavailable(FixedCompositeSkip::size_differs,error.what());}
         blend_milliseconds=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count();
         // The raster is fixed by the condition: the output is never another size.
@@ -329,7 +329,7 @@ StillReviewResult WriteUncalibratedStillReview(const StillReviewRequest& r){
         rendered.image=std::move(fixed.image);seam=std::move(fixed.record);
     }else if(fixed_record){
         const auto started=std::chrono::steady_clock::now();
-        auto fixed=RenderPairFixedSeam(a.image,b.image,parameters,fixed_record->seam_column,kSeamBlendDesign,{},review_threads);
+        auto fixed=RenderPairFixedSeam(a.image,b.image,parameters,fixed_record->seam_column,kSeamBlendDesign,kColorMatchFeathered,review_threads);
         blend_milliseconds=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count();
         rendered.image=std::move(fixed.image);seam=std::move(fixed.record);
     }else if(r.blend==BlendMethod::seam_cut){

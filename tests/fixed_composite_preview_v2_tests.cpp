@@ -46,6 +46,28 @@ std::string HashOfImage(const render::BgrImage& image){
     return FixedCompositeBytesSha256(bytes);
 }
 
+// A hash that differs says what it was, so that a pin can be read off the failure.
+void CheckHash(const render::BgrImage& image,const char* expected,const char* what){
+    const auto actual=HashOfImage(image);
+    Check(actual==expected,what);
+    if(actual!=expected)std::cerr<<"  "<<what<<": actual "<<actual<<'\n';
+}
+// The columns between which two pictures of one size differ: the first and the last column with a differing byte.
+struct ChangedColumns {bool any{};unsigned first{},last{};};
+ChangedColumns ChangedBetween(const render::BgrImage& p,const render::BgrImage& q){
+    ChangedColumns c;
+    if(p.width!=q.width || p.height!=q.height)return c;
+    for(unsigned y=0;y<p.height;++y)for(unsigned x=0;x<p.width;++x)
+        for(unsigned k=0;k<3;++k)
+            if(p.bgr[(static_cast<size_t>(y)*p.width+x)*3+k]!=q.bgr[(static_cast<size_t>(y)*q.width+x)*3+k]){
+                if(!c.any){c.any=true;c.first=c.last=x;}else{c.first=std::min(c.first,x);c.last=std::max(c.last,x);}
+            }
+    return c;
+}
+bool SameFeatherSettings(const SeamFeather& p,const SeamFeather& q){
+    return p.half_window_pixels==q.half_window_pixels && p.median_rows==q.median_rows && p.fade_pixels==q.fade_pixels && p.sigma_rows==q.sigma_rows && p.limit==q.limit;
+}
+
 std::string ReadAll(const fs::path& path){std::ifstream in(path,std::ios::binary);return {std::istreambuf_iterator<char>(in),{}};}
 void WriteAll(const fs::path& path,const std::string& text){std::ofstream out(path,std::ios::binary|std::ios::trunc);out<<text;}
 fs::path TempParent(){
@@ -183,11 +205,51 @@ void V1IsPinned(){
     const auto before=RenderPairFixedSeam(Textured(320,214,1),Textured(320,214,2),plan.view.parameters,plan.view.seam_column,plan.settings,kColorMatchLuminanceRatio);
     CHECK(HashOfImage(before.image)=="fbe92c281b6686e4b5ba50e4dd6054d4c7096a96d16cb27674376abeb1441d47");
     const auto matched=RenderPairFixedSeam(Textured(320,214,1),Textured(320,214,2),plan.view.parameters,plan.view.seam_column,plan.settings);
-    CHECK(drawn.image.bgr==matched.image.bgr && drawn.record.color.mode==ColorMatchMode::rgb_paper);
+    // C draws the colour match with the seam feather (#429), scaled to the view by the factors of the blend settings. The same call
+    // with those values gives C's bytes; the match without the feather keeps the bytes C had before the feather was wired.
+    const auto feather=ScaleSeamFeather(kSeamFeatherDesign,320.0/1840,214.0/1228);
+    const auto feathered=RenderPairFixedSeam(Textured(320,214,1),Textured(320,214,2),plan.view.parameters,plan.view.seam_column,plan.settings,
+        ColorMatch{ColorMatchMode::rgb_paper,std::nullopt,feather});
+    CHECK(drawn.image.bgr==feathered.image.bgr && drawn.record.color.mode==ColorMatchMode::rgb_paper);
+    CHECK(drawn.record.feather.requested && drawn.record.feather.applied && drawn.record.feather.covered_rows>0);
+    CHECK(plan.color.mode==ColorMatchMode::rgb_paper && plan.color.feather && SameFeatherSettings(*plan.color.feather,feather));
     // The two frames are unrelated textures, not a page seen twice, so the gains are whatever the paper selection
-    // makes of them (about 1.15 in each channel here); the pin below holds the colour match to those bytes.
+    // makes of them (about 1.15 in each channel here); the pins below hold the colour match to those bytes.
     CHECK(drawn.record.color.global_measured && Near(drawn.record.color.global_gain[1],1.15,0.01));
-    CHECK(HashOfImage(drawn.image)=="6ff236fa9b758e3a2443c8abaf0f72657b63e254b3158e09d2541b364a65151e");
+    CheckHash(matched.image,"6ff236fa9b758e3a2443c8abaf0f72657b63e254b3158e09d2541b364a65151e","v1 colour match without the feather");
+    CheckHash(drawn.image,"24322b1de57c5110e26022168936cf76401eeae4fb17f8b1990674f06ccc835c","v1 C with the feather");
+    // What the feather changed: B only, from the A-only columns to the end of the fade.
+    const auto changed=ChangedBetween(drawn.image,matched.image);
+    CHECK(changed.any && changed.first+plan.settings.width_pixels>=plan.view.seam_column && changed.last<plan.view.seam_column+feather.fade_pixels);
+}
+
+// The live C of a lens-aware condition draws the colour match with the feather: its bytes are those of a direct call of the blend
+// with the same settings, the feather scaled by the factors of the blend settings (the view's columns on both axes), and they
+// differ from the match without it only between the A-only columns and the end of the fade.
+void LiveFeather(const FixedPreviewSource& source){
+    for(const auto& view:std::vector<std::pair<unsigned,unsigned>>{{320,214},{400,267}}){
+        const auto choice=ChoosePreviewC(source,MountOrientation::normal,view.first,view.second);
+        CHECK(choice.mode==PreviewCMode::fixed_composite && choice.plan.lens_aware && choice.plan.mapped);
+        if(choice.mode!=PreviewCMode::fixed_composite || !choice.plan.mapped)continue;
+        const auto& plan=choice.plan;
+        const double s=view.first/7360.0;
+        const auto feather=ScaleSeamFeather(kSeamFeatherDesign,s,s);
+        const ColorMatch wanted{ColorMatchMode::rgb_paper,std::nullopt,feather};
+        CHECK(plan.color.mode==ColorMatchMode::rgb_paper && !plan.color.gain_limit && plan.color.feather && SameFeatherSettings(*plan.color.feather,feather));
+        const auto a=Textured(view.first,view.second,1),b=Textured(view.first,view.second,2);
+        const auto drawn=RenderFixedPreview(plan,a,b);
+        const auto direct=RenderMappedFixedSeam(a,b,*plan.mapped,plan.view.seam_column,plan.settings,wanted);
+        const auto without=RenderMappedFixedSeam(a,b,*plan.mapped,plan.view.seam_column,plan.settings);
+        CHECK(drawn.image.bgr==direct.image.bgr && drawn.row_feather==direct.row_feather && drawn.record.seam_x==direct.record.seam_x);
+        CHECK(drawn.record.feather.requested && drawn.record.feather.applied && drawn.record.feather.covered_rows>0);
+        CHECK(drawn.record.feather.covered_rows==direct.record.feather.covered_rows && drawn.record.feather.offset_minimum==direct.record.feather.offset_minimum &&
+            drawn.record.feather.offset_maximum==direct.record.feather.offset_maximum);
+        const auto changed=ChangedBetween(drawn.image,without.image);
+        CHECK(changed.any && changed.first+plan.settings.width_pixels>=plan.view.seam_column && changed.last<plan.view.seam_column+feather.fade_pixels);
+        // The record of the colour match is the one of the render without the feather (the feather is added after it).
+        CHECK(drawn.record.color.global_gain==without.record.color.global_gain && drawn.record.color.paper_cells==without.record.color.paper_cells &&
+            drawn.record.ratio_minimum==without.record.ratio_minimum && drawn.record.ratio_maximum==without.record.ratio_maximum);
+    }
 }
 
 void Grid(){
@@ -471,7 +533,10 @@ void States(const fs::path& normal_folder,const fs::path& rotated_folder){
         CHECK(choice.plan.view.seam_column==241);
         CHECK(HashOfImage(RenderPairFixedSeam(Textured(320,214,1),Textured(320,214,2),choice.plan.view.parameters,choice.plan.view.seam_column,choice.plan.settings,kColorMatchLuminanceRatio).image)==
             "fbe92c281b6686e4b5ba50e4dd6054d4c7096a96d16cb27674376abeb1441d47");
-        CHECK(HashOfImage(RenderFixedPreview(choice.plan,Textured(320,214,1),Textured(320,214,2)).image)=="6ff236fa9b758e3a2443c8abaf0f72657b63e254b3158e09d2541b364a65151e");
+        CHECK(choice.plan.color.feather.has_value());
+        CheckHash(RenderPairFixedSeam(Textured(320,214,1),Textured(320,214,2),choice.plan.view.parameters,choice.plan.view.seam_column,choice.plan.settings).image,
+            "6ff236fa9b758e3a2443c8abaf0f72657b63e254b3158e09d2541b364a65151e","v1 colour match without the feather, from the file");
+        CheckHash(RenderFixedPreview(choice.plan,Textured(320,214,1),Textured(320,214,2)).image,"24322b1de57c5110e26022168936cf76401eeae4fb17f8b1990674f06ccc835c","v1 C with the feather, from the file");
         fs::remove_all(folder);
     }
 }
@@ -654,6 +719,7 @@ int main(int argc,char* argv[]){
                 Turned(source,turned);
                 States(normal.folder,rotated.folder);
                 Frames(source);
+                LiveFeather(source);
                 Texts(source);
                 if(measure)Measure(source);
             }

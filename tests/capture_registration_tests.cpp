@@ -641,7 +641,8 @@ ex::RegistrationRecordIdentity Identity(){
     return {fx::Hex64('7'),1,"wpd-fixed-composite-profile-0123456789abcdef.json",fx::Hex64('a'),fx::Hex64('b'),std::nullopt,"band-center-provisional"};
 }
 std::vector<std::uint8_t> V7Pixels(const rig::Rig& g,const render::BgrImage& a,const render::BgrImage& b,std::uint32_t seam){
-    return ex::RenderMappedFixedSeam(a,b,ex::ScaledDocumentMappedFixedSeamInput(g.parameters,1.0),seam,ex::kSeamBlendDesign).image.bgr;
+    // The composites of the capture and of the lens-aware review are drawn with the colour match and the seam feather (#429).
+    return ex::RenderMappedFixedSeam(a,b,ex::ScaledDocumentMappedFixedSeamInput(g.parameters,1.0),seam,ex::kSeamBlendDesign,ex::kColorMatchFeathered).image.bgr;
 }
 
 // The final gate's Omega aligned to layer 2's rows: layer 2 moved B's coverage at the top, so the final Omega begins 5 rows after
@@ -1628,7 +1629,7 @@ void ConfirmedCapture(){
     request.condition_sha256=sha;
     const std::uint32_t seam=request.estimator.geometry.seam_column;
     const auto render_with=[&](const ex::RegisteredMapping& m,const render::BgrImage& ia,const render::BgrImage& ib,std::uint32_t seam_column){
-        return ex::RenderMappedFixedSeam(ia,ib,ex::RegisteredDocumentMappedFixedSeamInput(g.parameters,m,seam_column),seam_column,ex::kSeamBlendDesign,{},4).image.bgr;
+        return ex::RenderMappedFixedSeam(ia,ib,ex::RegisteredDocumentMappedFixedSeamInput(g.parameters,m,seam_column),seam_column,ex::kSeamBlendDesign,ex::kColorMatchFeathered,4).image.bgr;
     };
     const cr::PoseParameters position_pose{0.05,-0.04,0.2,0.4,-0.2,0.1};
     const ex::SurfacePlane position_plane{0.5,0.001,0};
@@ -1639,6 +1640,16 @@ void ConfirmedCapture(){
     auto none=with(std::nullopt);
     auto p0=ex::PrepareCaptureRegistration(none);
     CHECK(p0.capture.level.level==ex::GeometryLevel::g1 && !p0.capture.confirmed_position && !p0.capture.confirmed_check);
+    // The composite is drawn with the colour match and the seam feather (#429): a direct call with the same inputs and kColorMatchFeathered gives its bytes
+    // and its record, and the call without the feather does not.
+    {
+        const auto direct=ex::RenderMappedFixedSeam(a,b,p0.mapped,seam,ex::kSeamBlendDesign,ex::kColorMatchFeathered,4);
+        const auto without=ex::RenderMappedFixedSeam(a,b,p0.mapped,seam,ex::kSeamBlendDesign,{},4);
+        CHECK(p0.composite.record.feather.requested && p0.composite.record.feather.applied && p0.composite.record.feather.covered_rows>0);
+        CHECK(p0.composite.image.bgr==direct.image.bgr && p0.composite.image.bgr!=without.image.bgr);
+        CHECK(p0.composite.record.feather.covered_rows==direct.record.feather.covered_rows && p0.composite.record.feather.offset_minimum==direct.record.feather.offset_minimum &&
+            p0.composite.record.feather.offset_maximum==direct.record.feather.offset_maximum);
+    }
     // 1. The condition's own position, from any source: the composite's bytes, the level and the estimate are those of the capture without a position.
     {
         for(const auto source:{ex::ConfirmedPositionSource::fixed_condition,ex::ConfirmedPositionSource::auto_start}){

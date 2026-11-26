@@ -87,6 +87,15 @@ inline a0::m2::experimental::SeamBlendSettings ScaleSeamBlendSettings(
     return s;
 }
 
+// The colour match of C: rgb-paper with the seam feather of #429, the design constants scaled to the view by the same factors as
+// the blend settings (ScaleSeamFeather), so the live view measures and fades the same stretch of the page as the JPEG. No
+// condition on the position checks: every render that applies the rgb-paper match applies the feather too.
+inline a0::m2::experimental::ColorMatch FeatheredColorMatch(double sx,double sy){
+    a0::m2::experimental::ColorMatch color;
+    color.feather=a0::m2::experimental::ScaleSeamFeather(a0::m2::experimental::kSeamFeatherDesign,sx,sy);
+    return color;
+}
+
 // The grid of the lens-aware C (condition v2): the same document region as the
 // JPEG of the condition, sampled at the pitch of the JPEG divided by the scale
 // of the view (docs/design/fixed-composite-lens.md 6.2). Document millimetres.
@@ -109,6 +118,8 @@ struct FixedPreviewPlan {
     // view.seam_column is the column in use for both versions; view.parameters is v1 only.
     a0::m2::experimental::FixedSeamCondition view;
     a0::m2::experimental::SeamBlendSettings settings{};
+    // The colour match RenderFixedPreview applies: rgb-paper with the seam feather scaled like `settings` (FeatheredColorMatch).
+    a0::m2::experimental::ColorMatch color{};
     std::uint32_t output_width{},output_height{};
     // From the condition record: the column of the full-size capture (v1) or of the
     // output raster of the JPEG (v2).
@@ -155,7 +166,7 @@ inline FixedPreviewPlan PlanFixedPreview(const a0::m2::experimental::FixedCompos
         return refuse(FixedCompositeSkip::seam_outside_overlap,error.what());
     }
     plan.scale_x=static_cast<double>(view_width)/condition.source_width;plan.scale_y=static_cast<double>(view_height)/condition.source_height;
-    try{plan.settings=ScaleSeamBlendSettings(a0::m2::experimental::kSeamBlendDesign,plan.scale_x,plan.scale_y);}
+    try{plan.settings=ScaleSeamBlendSettings(a0::m2::experimental::kSeamBlendDesign,plan.scale_x,plan.scale_y);plan.color=FeatheredColorMatch(plan.scale_x,plan.scale_y);}
     catch(const std::invalid_argument& error){return refuse(FixedCompositeSkip::size_differs,error.what());}
     const auto canvas=a0::m2::render::PlanPairCanvas(view_width,view_height,view_width,view_height,scaled.parameters);
     plan.output_width=canvas.output_width;plan.output_height=canvas.output_height;
@@ -320,7 +331,7 @@ inline FixedPreviewPlan PlanLensAwarePreview(const LensPreviewCondition& conditi
     const double sx=static_cast<double>(view_width)/static_cast<double>(a0::m2::kD810SensorWidthPixels);
     const double sy=static_cast<double>(view_height)/static_cast<double>(a0::m2::kD810SensorHeightPixels);
     plan.scale_x=sx;plan.scale_y=sy;
-    try{plan.settings=ScaleSeamBlendSettings(m2::kSeamBlendDesign,sx,sx);plan.grid=MakeFixedPreviewGrid(*condition.raster,sx);}
+    try{plan.settings=ScaleSeamBlendSettings(m2::kSeamBlendDesign,sx,sx);plan.color=FeatheredColorMatch(sx,sx);plan.grid=MakeFixedPreviewGrid(*condition.raster,sx);}
     catch(const std::invalid_argument& error){return refuse(FixedCompositeSkip::size_differs,error.what());}
     plan.output_width=plan.grid.width;plan.output_height=plan.grid.height;
     const bool turned=orientation==m2::MountOrientation::rotated_180;
@@ -588,9 +599,9 @@ inline a0::m2::experimental::SeamBlendResult RenderFixedPreview(const FixedPrevi
         throw std::invalid_argument("frames differ from the planned view size");
     if(plan.lens_aware){
         if(!plan.mapped)throw std::invalid_argument("fixed composite preview has no mapping");
-        return a0::m2::experimental::RenderMappedFixedSeam(a,b,*plan.mapped,plan.view.seam_column,plan.settings);
+        return a0::m2::experimental::RenderMappedFixedSeam(a,b,*plan.mapped,plan.view.seam_column,plan.settings,plan.color);
     }
-    return a0::m2::experimental::RenderPairFixedSeam(a,b,plan.view.parameters,plan.view.seam_column,plan.settings);
+    return a0::m2::experimental::RenderPairFixedSeam(a,b,plan.view.parameters,plan.view.seam_column,plan.settings,plan.color);
 }
 
 // The condition file beside the settings, read when a preview session starts.
