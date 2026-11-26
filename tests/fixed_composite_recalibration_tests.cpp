@@ -34,6 +34,7 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <limits>
 #include <numbers>
 #include <optional>
 #include <set>
@@ -3008,6 +3009,179 @@ void MatReadingsTurnIntoInputs(){
     }
 }
 
+// The samples that the stage reads from the range: the band is centred on the middle of the seam column (not on the middle of the range), and the frame's samples are
+// the range's 10 mm grid, split at that middle, each kept where the active revision's own matrix of that camera draws it inside the picture.
+void MatSamplesFromTheRange(){
+    const render::OutputRaster raster=ps::Raster(560000,400000,740000,470000,254);
+    const auto active=MakeActive(FolderNameOf("mat: the samples"),RigText(false),MountOrientation::normal,raster,[](FixedCompositeConditionV3& c){TestRanges(c);c.seam.column=520;});
+    const auto parent=BindFixedCompositeProfileV3(active.condition,RigText(false),kHash);
+    const auto samples=rc::MatSamplesOf(active.condition,parent);
+    const auto centre=cr::SurfaceOriginMm(active.condition.raster,active.condition.seam.column);
+    const double middle_of_range_x=(MmOf(raster.region_um.left)+MmOf(raster.region_um.right))/2;
+    Check(samples.numbering_band.size()==25,"mat samples: the band has 5 x 5 points");
+    bool band_ok=samples.numbering_band.size()==25;
+    for(std::size_t k=0;band_ok && k<25;++k){
+        const int i=static_cast<int>(k/5)-2,j=static_cast<int>(k%5)-2;
+        band_ok=std::abs(samples.numbering_band[k].x-(centre.x+10.0*i))<1e-9 && std::abs(samples.numbering_band[k].y-(centre.y+10.0*j))<1e-9;
+    }
+    Check(band_ok,"mat samples: the band is centred on the middle of the seam column, 10 mm apart");
+    Check(std::abs(centre.x-middle_of_range_x)>5,"mat samples: the scene's seam is not at the middle of the range, so the two centres differ");
+    const auto before=rc::CurrentMatricesOf(active.condition,parent);
+    std::size_t expected=0,found_a=0,found_b=0;
+    bool ok=true;
+    const double left=MmOf(raster.region_um.left),right=MmOf(raster.region_um.right),top=MmOf(raster.region_um.top),bottom=MmOf(raster.region_um.bottom);
+    for(int j=0;top+10.0*j<=bottom;++j)for(int i=0;left+10.0*i<=right;++i){
+        const double x=left+10.0*i,y=top+10.0*j;
+        const std::size_t camera=x<centre.x?0:1;
+        render::Point at{};
+        if(render::TryTransform(before[camera],{x,y},at) && at.x>=0 && at.x<=static_cast<double>(ps::kWidth)-1 && at.y>=0 && at.y<=static_cast<double>(ps::kHeight)-1)++expected;
+    }
+    for(const auto& s:samples.frame_samples){
+        (s.camera==0?found_a:found_b)++;
+        ok=ok && (s.camera==0)==(s.x_mm<centre.x) && std::abs(std::remainder(s.x_mm-left,10.0))<1e-9 && std::abs(std::remainder(s.y_mm-top,10.0))<1e-9;
+        render::Point at{};
+        ok=ok && render::TryTransform(before[static_cast<std::size_t>(s.camera)],{s.x_mm,s.y_mm},at) && at.x>=0 && at.x<=static_cast<double>(ps::kWidth)-1 && at.y>=0 && at.y<=static_cast<double>(ps::kHeight)-1;
+    }
+    Check(ok,"mat samples: every frame sample is on the 10 mm grid, on its camera's side of the seam's middle and inside that camera's picture");
+    Check(samples.frame_samples.size()==expected && found_a>=3 && found_b>=1,"mat samples: no grid point that the picture shows is left out, and each camera has some");
+}
+
+// The numbering from the paper's content: the pose that R1 found replaces camera B's matrix before, so a calibration that is 4.5 cells off still gives the true
+// numbering, and the numbering that the current calibration alone gives is not the true one.
+void MatNumberingFromThePaper(){
+    const render::OutputRaster raster=ps::Raster(560000,400000,740000,470000,254);
+    const MatRig rig("mat: the numbering from the paper",false,RigText(false),raster);
+    const cr::PoseModel model_b(rig.parent.parameters.camera_b);
+    cr::PoseParameters pose{};
+    pose.tx_mm=4.5*kMatCellMm;
+    const std::array<Mat,2> truth{rig.before[0],Normalised3(model_b.CameraHomography(pose))};
+    auto mi=MatInputsOf(rig,truth,std::nullopt);
+    const auto in=MakeInputs(rig.active,nullptr,nullptr);
+    const auto found=rc::PaperNumberingOf(in,mi,pose);
+    const auto is_true=[](const mat::NumberChoice& c){return c.turns==1 && c.shift_x==10 && c.shift_y==-19;};
+    Check(found.decided && found.findings.empty() && is_true(found.candidates[0].choice),"mat numbering: the true pose gives the true turn and integer");
+    Check(found.decided && found.candidates[0].spread_cells<1e-6 && std::abs(found.candidates[0].fraction.x)<1e-6 && std::abs(found.candidates[0].fraction.y)<1e-6,"mat numbering: nothing is left of the fraction");
+    // The current calibration alone (camera B 4.5 cells away from where it is): not the true integer, or no decision at all.
+    const auto alone=ProposeMat(rig,mi);
+    const bool alone_true=alone.mat.has_value() && alone.mat->stage.numbering.decided && is_true(alone.mat->stage.numbering.candidates[0].choice);
+    Check(!alone_true,"mat numbering: the current calibration alone does not find the true integer");
+    // With the paper's numbering the path makes the candidate, and camera B's matrix is where B truly is: it has moved 4.5 cells from the current calibration.
+    if(!found.decided)return;
+    mi.stage.choice=found.candidates[0].choice;
+    mi.choice_from_paper=true;
+    const auto p=ProposeMat(rig,mi);
+    if(!p.candidate)std::cerr<<"mat numbering: "<<p.detail<<'\n';
+    Check(p.candidate.has_value() && p.refusals.empty() && p.mat.has_value() && p.mat->stage.matrices.has_value(),"mat numbering: the path makes the candidate with the paper's numbering");
+    if(!p.mat || !p.mat->stage.matrices)return;
+    CheckNear(p.mat->stage.frame.residual_max_mm[1],4.5*kMatCellMm,1e-4,"mat numbering: camera B's move from the current calibration is what the pose says");
+    CheckNear(p.mat->stage.camera[1].corners.max_mm,4.5*kMatCellMm,1e-4,"mat numbering: camera B's corners moved by that much");
+    CheckNear(RelativeDifference(p.mat->stage.matrices->document_to_image[1],Normalised3(truth[1])),0,1e-6,"mat numbering: camera B's matrix is the true one");
+    // A paper turn that is not the current calibration's own: the path refuses, and the refusal is the turn's.
+    auto turned=mi;
+    turned.stage.choice=mat::NumberChoice{(found.candidates[0].choice.turns+1)%4,found.candidates[0].choice.shift_x,found.candidates[0].choice.shift_y};
+    const auto q=ProposeMat(rig,turned);
+    Check(!q.candidate.has_value() && q.refusals==std::vector<rc::Refusal>{rc::Refusal::mat_refused} && rc::RefusalReasonOf(q,rc::Refusal::mat_refused)=="mat-turn-differs","mat numbering: a turn that is not the current calibration's is refused as mat-turn-differs");
+    // The same choice taken as given (not from the paper) is not judged.
+    turned.choice_from_paper=false;
+    const auto r=ProposeMat(rig,turned);
+    Check(rc::RefusalReasonOf(r,rc::Refusal::mat_refused)!="mat-turn-differs" && rc::RefusalReasonOf(r,rc::Refusal::mat_refused)!="mat-turn-undecided","mat numbering: a given choice that is not from the paper is not judged for its turn");
+}
+
+// The judgements of the turn and of the paper's shift, and the state of a shift from an estimate.
+void MatPaperJudgements(){
+    mat::NumberingResult n;
+    n.decided=true;n.forced=true;n.current_turn_decided=true;n.forced_turn_differs_from_current=false;
+    Check(!mat::JudgePaperTurn(n).has_value(),"mat paper: a turn that is the search's and clear passes");
+    auto differs=n;differs.forced_turn_differs_from_current=true;
+    Check(mat::JudgePaperTurn(differs)==mat::Refusal::turn_differs,"mat paper: a turn that is not the search's is refused");
+    auto unclear=n;unclear.current_turn_decided=false;
+    Check(mat::JudgePaperTurn(unclear)==mat::Refusal::turn_undecided,"mat paper: a search that cannot tell its best turn from the second is refused");
+    unclear.forced_turn_differs_from_current=true;
+    Check(mat::JudgePaperTurn(unclear)==mat::Refusal::turn_undecided,"mat paper: the unclear search is told first");
+    auto found_not_given=n;found_not_given.forced=false;found_not_given.forced_turn_differs_from_current=true;
+    Check(!mat::JudgePaperTurn(found_not_given).has_value(),"mat paper: a numbering that was found, not given, has no turn to compare");
+    for(const auto code:{mat::Refusal::turn_undecided,mat::Refusal::turn_differs,mat::Refusal::paper_shift_over_line,mat::Refusal::paper_shift_doubtful})
+        Check(std::string(mat::RefusalCode(code)).rfind("mat-",0)==0,"mat paper: the codes of the paper's steps begin with mat-");
+    // The line is the fraction of a cell that kAlignmentLines gives, along the length of the shift (not along each axis).
+    const double cell=10.2,line=mat::kAlignmentLines.fraction_cells;
+    Check(!mat::JudgePaperShift(0.24*cell,0,cell).has_value() && !mat::JudgePaperShift(0,-0.24*cell,cell).has_value(),"mat paper: 0.24 of a cell passes");
+    Check(!mat::JudgePaperShift(line*cell,0,cell).has_value(),"mat paper: the line itself passes");
+    Check(mat::JudgePaperShift(0.26*cell,0,cell)==mat::Refusal::paper_shift_over_line,"mat paper: 0.26 of a cell is over");
+    Check(mat::JudgePaperShift(0.2*cell,0.2*cell,cell)==mat::Refusal::paper_shift_over_line,"mat paper: 0.2 of a cell on each axis (0.28 in all) is over");
+    Check(mat::JudgePaperShift(0.1*cell,0.1*cell,cell)==std::nullopt,"mat paper: 0.14 of a cell in all passes");
+    const double nan=std::numeric_limits<double>::quiet_NaN();
+    Check(mat::JudgePaperShift(nan,0,cell).has_value() && mat::JudgePaperShift(0,0,0).has_value() && mat::JudgePaperShift(0,0,nan).has_value(),"mat paper: a value that is not a number or a cell that is not there is over");
+    // The state of a shift from an estimate.
+    cr::RegistrationLimits limits;
+    limits.minimum_unique_blocks=3;
+    cr::RegistrationResult determined;
+    determined.diagnostics.coarse_shift.determined=true;
+    determined.diagnostics.coarse_shift.pose.tx_mm=1.5;determined.diagnostics.coarse_shift.pose.ty_mm=-0.25;determined.diagnostics.coarse_shift.pose.rz_deg=0.3;
+    const auto measured=rc::PaperShiftOf(determined,limits);
+    Check(measured.state==rc::PaperShiftState::measured && measured.pose.tx_mm==1.5 && measured.pose.ty_mm==-0.25 && measured.pose.rz_deg==0,"mat paper: a coarse shift that was determined is measured, with its two translations only");
+    cr::RegistrationResult shortage;
+    shortage.state=cr::RegistrationState::undetermined;shortage.reasons={"too-few-points"};
+    shortage.diagnostics.outer_iterations=1;shortage.diagnostics.coarse_vote.rival_anchor_support=0;
+    const auto not_measured=rc::PaperShiftOf(shortage,limits);
+    Check(not_measured.state==rc::PaperShiftState::not_measured && not_measured.reason=="too-few-points","mat paper: a lack of marks alone is not measured");
+    cr::RegistrationResult doubt=shortage;
+    doubt.reasons={"too-few-points","residual-shape"};
+    const auto doubtful=rc::PaperShiftOf(doubt,limits);
+    Check(doubtful.state==rc::PaperShiftState::doubtful && doubtful.reason=="residual-shape","mat paper: a reason that is not a lack of marks is doubtful");
+    cr::RegistrationResult silent;
+    Check(rc::PaperShiftOf(silent,limits).state==rc::PaperShiftState::doubtful,"mat paper: an estimate that says nothing is doubtful");
+}
+
+// The paper's shift in the mat path: without it the path is what it was, to the byte; with it, camera B's matrix is the stage's moved by its translations, the range
+// and the profile read that matrix, and a shift that is over its line, or doubtful, is refused.
+void MatPaperShiftInThePath(){
+    const render::OutputRaster raster=ps::Raster(560000,400000,740000,470000,254);
+    const MatRig rig("mat: the paper's shift",false,RigText(false),raster);
+    const Mat k=KOfProjection(rig.parent.parameters.camera_a);
+    const std::array<Mat,2> truth{Mul3(PanOfCamera(k,0.5),rig.before[0]),Mul3(rig.before[1],TranslateOnDrawing(4,0))};
+    auto mi=MatInputsOf(rig,truth,mat::NumberChoice{1,10,-19});
+    const auto plain=ProposeMat(rig,mi);
+    Check(plain.candidate.has_value() && plain.mat.has_value() && plain.mat->stage.matrices.has_value() && !plain.mat->paper_shift.has_value(),"mat shift: the path without a shift makes the candidate");
+    if(!plain.candidate || !plain.mat || !plain.mat->stage.matrices)return;
+    // An absent shift and a shift that was not measured are the same path, to the byte.
+    auto none=mi;
+    none.paper_shift=rc::PaperShift{};
+    const auto not_measured=ProposeMat(rig,none);
+    Check(not_measured.candidate.has_value() && not_measured.candidate->text==plain.candidate->text && not_measured.candidate->profile_bytes==plain.candidate->profile_bytes &&
+        not_measured.mat->paper_shift.has_value() && not_measured.mat->paper_shift->state==rc::PaperShiftState::not_measured,"mat shift: a shift that was not measured changes nothing");
+    // A shift of 0.1 of a cell: camera B's matrix is the stage's moved, camera A's is the stage's own.
+    auto shifted=mi;
+    rc::PaperShift shift;
+    shift.state=rc::PaperShiftState::measured;shift.pose.tx_mm=0.7;shift.pose.ty_mm=-0.4;shift.pose.rz_deg=0.5;
+    shifted.paper_shift=shift;
+    const auto p=ProposeMat(rig,shifted);
+    if(!p.candidate)std::cerr<<"mat shift: "<<p.detail<<'\n';
+    Check(p.candidate.has_value() && p.refusals.empty() && p.mat.has_value() && p.mat->stage.matrices.has_value(),"mat shift: a shift inside its line makes the candidate");
+    if(!p.mat || !p.mat->stage.matrices || !p.candidate)return;
+    const auto& stage_b=plain.mat->stage.matrices->document_to_image[1];
+    auto camera_b=rig.parent.parameters.camera_b;camera_b.document_to_image=stage_b;
+    cr::PoseParameters translation{};translation.tx_mm=0.7;translation.ty_mm=-0.4;
+    const Mat want=Normalised3(cr::PoseModel(camera_b).CameraHomography(translation));
+    Check(SameBitsOfMatrix(p.mat->stage.matrices->document_to_image[1],want),"mat shift: camera B's matrix is the stage's, moved by the two translations (the rotation is only recorded)");
+    Check(SameBitsOfMatrix(p.mat->stage.matrices->document_to_image[0],plain.mat->stage.matrices->document_to_image[0]),"mat shift: camera A's matrix is the stage's");
+    const auto read=RigProfileV2::Parse(p.candidate->profile_bytes).ValidateCalibrationForEvaluation(p.candidate->condition.raster,render::Resampling::bilinear);
+    Check(SameBitsOfMatrix(read.camera_b.document_to_image,want) && SameBitsOfMatrix(read.camera_a.document_to_image,plain.mat->stage.matrices->document_to_image[0]),"mat shift: the profile holds the shifted matrix of B and A's own");
+    Check(p.mat->paper_shift.has_value() && p.mat->paper_shift->state==rc::PaperShiftState::measured && p.mat->paper_shift->pose.rz_deg==0.5,"mat shift: the report holds the shift that was given, rotation included");
+    // The right edge is measured on the shifted matrices: a camera B that is moved by 0.7 mm to the right by the shift has its right side, and so the range, move with it.
+    const long long expected=WidthAfterRightSideMoved(rig.before[1],p.mat->stage.matrices->document_to_image[1],raster.width_pixels,MmOf(raster.region_um.top),MmOf(raster.region_um.bottom),25.4/raster.dpi);
+    Check(std::llabs(static_cast<long long>(p.candidate->condition.raster.width_pixels)-expected)<=1,"mat shift: the range follows the shifted matrix");
+    // Over its line (0.3 of a cell), doubtful: refused, with the stage's own code, and no candidate.
+    for(const auto& c:std::vector<std::pair<rc::PaperShift,const char*>>{
+            {[]{rc::PaperShift s;s.state=rc::PaperShiftState::measured;s.pose.tx_mm=0.3*kMatCellMm;return s;}(),"mat-paper-shift-over-line"},
+            {[]{rc::PaperShift s;s.state=rc::PaperShiftState::measured;s.pose.tx_mm=0.2*kMatCellMm;s.pose.ty_mm=0.2*kMatCellMm;return s;}(),"mat-paper-shift-over-line"},
+            {[]{rc::PaperShift s;s.state=rc::PaperShiftState::doubtful;s.reason="residual-shape";return s;}(),"mat-paper-shift-doubtful"}}){
+        auto refused=mi;
+        refused.paper_shift=c.first;
+        const auto q=ProposeMat(rig,refused);
+        Check(!q.candidate.has_value() && q.refusals==std::vector<rc::Refusal>{rc::Refusal::mat_refused} && rc::RefusalReasonOf(q,rc::Refusal::mat_refused)==c.second,(std::string("mat shift: refused as ")+c.second).c_str());
+    }
+}
+
 void MatPath(){
     MatNothingMoved();
     MatBothMoved();
@@ -3052,6 +3226,10 @@ int main(int argc,char** argv){
         run("diagnostics",VerificationDiagnostics,"the diagnostics of the check on the new profile");
         run("one-camera-bytes",OnePathIsUnchanged,"the path of one camera, byte for byte");
         run("mat-readings",MatReadingsTurnIntoInputs,"the grid readings of the mat turned into inputs");
+        run("mat-readings",MatSamplesFromTheRange,"the samples of the mat stage from the range");
+        run("mat-readings",MatPaperJudgements,"the judgements of the paper's turn and shift");
+        run("mat-readings",MatNumberingFromThePaper,"the numbering from the paper's content");
+        run("mat-readings",MatPaperShiftInThePath,"the paper's shift in the mat path");
         run("mat",MatPath,"the path of the mat");
     }catch(const std::exception& e){
         std::cerr<<"FAILED: an exception: "<<e.what()<<'\n';

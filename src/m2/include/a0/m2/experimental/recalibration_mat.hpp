@@ -72,6 +72,10 @@ enum class Refusal {
     right_edge_unmeasurable,      // the measurement error is over the line
     right_edge_exceeded,
     right_edge_too_few_nodes,
+    turn_undecided,               // a numbering taken from the paper's content: the current calibration's own search could not tell its best turn from the second best
+    turn_differs,                 // a numbering taken from the paper's content: its turn is not the one that the current calibration's own search found
+    paper_shift_over_line,        // the paper's shift of camera 1 is more than kAlignmentLines.fraction_cells of a cell
+    paper_shift_doubtful,         // the paper's shift could not be measured, and not for want of marks alone
 };
 // The codes of this stage all begin with "mat-", so that none of them can be taken for a code of the recalibration of one camera.
 [[nodiscard]] std::string_view RefusalCode(Refusal refusal);
@@ -232,6 +236,14 @@ struct Result {
 // candidate, then its median fraction (the larger component, by absolute value), then the second best candidate; the first one that fails is the
 // refusal (nullopt: decided). A given numbering is not judged.
 [[nodiscard]] std::optional<Refusal> JudgeNumbering(double best_spread_cells, double second_spread_cells, Point best_fraction);
+
+// The turn of a numbering that was taken from the paper's content (given as `Inputs::choice`), against the search that the current calibration alone makes
+// (what NumberFromCurrent keeps of it in `current_turn_decided` and `forced_turn_differs_from_current`). The current calibration's search has to be able to tell
+// its best turn from the second best, and the paper's turn has to be that best one. A numbering that was found, not given, is not judged here.
+[[nodiscard]] std::optional<Refusal> JudgePaperTurn(const NumberingResult& numbering);
+// The shift that the paper's content gives camera 1 (mm along the drawing's x and y) against the line: its length may be kAlignmentLines.fraction_cells of a
+// cell (`cell_mm`, the frame's), no more. nullopt: inside the line. A shift or a cell that is not finite, or a cell that is not positive, is over it.
+[[nodiscard]] std::optional<Refusal> JudgePaperShift(double tx_mm, double ty_mm, double cell_mm);
 
 // The matrix that takes the common grid (camera 0's frame) to camera 1's own grid: l_1 = Rot^T (l_0 - shift).
 [[nodiscard]] Mat3 CommonToTarget(const NumberChoice& choice);

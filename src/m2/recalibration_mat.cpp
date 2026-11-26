@@ -235,6 +235,10 @@ std::string_view RefusalCode(Refusal refusal) {
         case Refusal::right_edge_unmeasurable: return "mat-right-edge-unmeasurable";
         case Refusal::right_edge_exceeded: return "mat-right-edge-exceeded";
         case Refusal::right_edge_too_few_nodes: return "mat-right-edge-too-few-nodes";
+        case Refusal::turn_undecided: return "mat-turn-undecided";
+        case Refusal::turn_differs: return "mat-turn-differs";
+        case Refusal::paper_shift_over_line: return "mat-paper-shift-over-line";
+        case Refusal::paper_shift_doubtful: return "mat-paper-shift-doubtful";
     }
     return "mat-invalid-input";
 }
@@ -329,6 +333,18 @@ std::optional<Refusal> JudgeNumbering(double best_spread_cells, double second_sp
     // the larger component (the spread above is measured the same way, over both axes).
     if (!(std::max(std::abs(best_fraction.x), std::abs(best_fraction.y)) <= kAlignmentLines.fraction_cells)) return Refusal::alignment_fraction_over_line;
     if (!SecondIsClear(best_spread_cells, second_spread_cells)) return Refusal::alignment_second_close;
+    return std::nullopt;
+}
+
+std::optional<Refusal> JudgePaperTurn(const NumberingResult& numbering) {
+    if (!numbering.current_turn_decided) return Refusal::turn_undecided;
+    if (numbering.forced && numbering.forced_turn_differs_from_current) return Refusal::turn_differs;
+    return std::nullopt;
+}
+
+std::optional<Refusal> JudgePaperShift(double tx_mm, double ty_mm, double cell_mm) {
+    if (!std::isfinite(tx_mm) || !std::isfinite(ty_mm) || !std::isfinite(cell_mm) || !(cell_mm > 0)) return Refusal::paper_shift_over_line;
+    if (!(std::hypot(tx_mm, ty_mm) <= kAlignmentLines.fraction_cells * cell_mm)) return Refusal::paper_shift_over_line;
     return std::nullopt;
 }
 

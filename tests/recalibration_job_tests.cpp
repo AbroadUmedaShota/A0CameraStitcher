@@ -1024,6 +1024,13 @@ struct GridCalls {
     std::vector<std::string> aliases;
     std::vector<int> first_pixel;
     std::vector<double> projection_shift;
+    // The mat path of the computation: what it was given (the first pixel of each picture of the pair with the drawing, the pair's identity, the readings and the
+    // bottom edge of the root revision's raster), and the proposal that it answers with (a default one has no refusal and no candidate).
+    std::vector<std::array<int, 2>> propose_pixels;
+    std::vector<std::string> propose_pair_ids;
+    std::vector<std::array<rc::MatGridReading, 2>> propose_readings;
+    std::vector<std::int64_t> propose_roots;
+    rc::Proposal answer;
 };
 rc::MatGridReading ReadingOf(std::size_t camera, const std::string& refusal = {}) {
     const double d = static_cast<double>(camera) + 1.0;
@@ -1051,6 +1058,13 @@ RecalibrationComputation GridComputation(Fake mode, GridCalls& calls, std::array
         calls.projection_shift.push_back(projection.document_to_image[2]);
         if (stop) stop->request_stop();
         return ReadingOf(camera, refusals[camera]);
+    };
+    c.propose_from_mat = [&calls](const rc::Inputs& in, const std::array<rc::MatGridReading, 2>& readings, std::int64_t root_bottom_um) {
+        calls.propose_pixels.push_back({in.camera_a ? static_cast<int>(in.camera_a->bgr[0]) : -1, in.camera_b ? static_cast<int>(in.camera_b->bgr[0]) : -1});
+        calls.propose_pair_ids.push_back(in.pair_id);
+        calls.propose_readings.push_back(readings);
+        calls.propose_roots.push_back(root_bottom_um);
+        return calls.answer;
     };
     return c;
 }
@@ -1082,6 +1096,12 @@ void MatPairFirst(const Pair& pair) {
         const auto o = RunRecalibrationJob(r);
         CHECK(o.findings.size() == 1 && o.findings[0].klass == FindingClass::rejected && o.findings[0].code == "mat-check-not-run" && o.findings[0].reason.empty());
         CHECK(!o.ready && !o.candidate && o.verdict == RecalibrationVerdict::unusable && ran.empty());
+        // The mat path is given the two readings as they were measured, the pair with the drawing (not the pair on the mat), and the bottom edge of the root revision.
+        CHECK(calls.propose_pixels.size() == 1 && calls.propose_pair_ids == std::vector<std::string>({"pair-0042"}) && calls.propose_roots.size() == 1);
+        if (calls.propose_pixels.size() == 1) CHECK(std::abs(calls.propose_pixels[0][0] - 128) <= 3 && std::abs(calls.propose_pixels[0][1] - 131) <= 3);
+        if (calls.propose_roots.size() == 1) CHECK(calls.propose_roots[0] == Active(settings)->condition.raster.region_um.bottom);
+        if (calls.propose_readings.size() == 1)
+            for (std::size_t c = 0; c < 2; ++c) CHECK(calls.propose_readings[0][c].lattice_to_plane == ReadingOf(c).lattice_to_plane && calls.propose_readings[0][c].nodes.size() == ReadingOf(c).nodes.size());
         CHECK(calls.aliases == std::vector<std::string>({"CAM-A", "CAM-B"}) && calls.first_pixel.size() == 2);
         if (calls.first_pixel.size() == 2) CHECK(std::abs(calls.first_pixel[0] - 60) <= 3 && std::abs(calls.first_pixel[1] - 200) <= 3);
         if (calls.projection_shift.size() == 2) CHECK(calls.projection_shift[0] != calls.projection_shift[1] && std::abs(calls.projection_shift[0] - 100) < 1e-6 && std::abs(calls.projection_shift[1] + 5660) < 1e-6);
@@ -1097,11 +1117,11 @@ void MatPairFirst(const Pair& pair) {
         }
         CHECK(HasLine(o.log_lines, "recalibration_mat_grid camera=a measured=1 refusal=-") && HasLine(o.log_lines, "recalibration_mat_grid camera=b measured=1 refusal=-"));
         CHECK(AllPlain(o.log_lines) && AllPlain(o.screen_lines) && Snapshot(settings) == before);
-        // The record: the two cameras' readings, the photographs' hashes, and the identity and time. The pair with the drawing was not read.
+        // The record: the two cameras' readings, the photographs' hashes, and the identity and time; the pair with the drawing's hashes are its own.
         CHECK(Snapshot(r.staging_folder).size() == 1);
         const auto text = ReadAll(r.staging_folder / "recalibration-report.json");
         const auto report = Tree(text);
-        CHECK(PlainRecord(text) && At(At(report, "originalSha256"), "CAM-A").string.empty() && At(At(report, "originalSha256"), "CAM-B").string.empty());
+        CHECK(PlainRecord(text) && At(At(report, "originalSha256"), "CAM-A").string == HashOf(ReadAll(pair.frames.a)) && At(At(report, "originalSha256"), "CAM-B").string == HashOf(ReadAll(pair.frames.b)));
         const auto& grid = At(report, "matGrid");
         CHECK(At(grid, "pairId").string == "pair-0007" && At(grid, "measuredAtUtc").string == "2000-01-01T00:00:05Z");
         CHECK(At(At(grid, "originalSha256"), "CAM-A").string == HashOf(ReadAll(mat.frames.a)) && At(At(grid, "originalSha256"), "CAM-B").string == HashOf(ReadAll(mat.frames.b)));
@@ -1203,6 +1223,34 @@ void MatPairFirst(const Pair& pair) {
         r2.stop = during_source.get_token();
         const auto o2 = RunRecalibrationJob(r2);
         CHECK(o2.findings.size() == 1 && o2.findings[0].code == "stopped" && one.aliases.size() == 1 && !o2.mat_grid.has_value() && !o2.ready);
+    }
+    {   // What the mat path answers with is what the job says: a refusal of the path is rejected with the lower-level code as its reason, one of the other
+        // computation keeps its own class, and none of them leaves a candidate.
+        const struct {rc::Refusal refusal; const char* reason; FindingClass klass; const char* code;} cases[] = {
+            {rc::Refusal::mat_refused, "mat-turn-differs", FindingClass::rejected, "mat-refused"},
+            {rc::Refusal::mat_refused, "mat-turn-undecided", FindingClass::rejected, "mat-refused"},
+            {rc::Refusal::mat_refused, "mat-paper-shift-over-line", FindingClass::rejected, "mat-refused"},
+            {rc::Refusal::mat_refused, "mat-paper-shift-doubtful", FindingClass::rejected, "mat-refused"},
+            {rc::Refusal::mat_refused, "mat-alignment-spread-over-line", FindingClass::rejected, "mat-refused"},
+            {rc::Refusal::no_overlap, "insufficient-tiles", FindingClass::no_candidate, "no-overlap"},
+        };
+        int serial = 0;
+        for (const auto& c : cases) {
+            GridCalls calls;
+            calls.answer.refusals = {c.refusal};
+            calls.answer.refusal_reason[c.refusal] = c.reason;
+            const auto r = MatRequest(settings, pair, mat, "staging-mat-answer-" + std::to_string(serial++), GridComputation(Fake::ready, calls));
+            const auto o = RunRecalibrationJob(r);
+            CHECK(o.findings.size() == 1 && o.findings[0].klass == c.klass && o.findings[0].code == c.code && o.findings[0].reason == c.reason);
+            CHECK(!o.ready && !o.candidate && o.verdict == RecalibrationVerdict::unusable && calls.propose_readings.size() == 1);
+            CHECK(AllPlain(o.log_lines) && AllPlain(o.screen_lines) && Snapshot(r.staging_folder).size() == 1);
+        }
+        // The pair with the drawing is checked as before, after the measurement: the two cameras of the mat pair were measured, and the mat path is not called.
+        GridCalls calls;
+        auto r = MatRequest(settings, pair, mat, "staging-mat-drawing-hash", GridComputation(Fake::ready, calls));
+        r.sha_a = std::string(64, 'a');
+        const auto o = RunRecalibrationJob(r);
+        CHECK(o.findings.size() == 1 && o.findings[0].code == "hash-mismatch" && calls.aliases.size() == 2 && calls.propose_readings.empty() && o.mat_grid.has_value());
     }
     {   // Mistakes of the caller are exceptions, as for the pair with the drawing.
         GridCalls calls;

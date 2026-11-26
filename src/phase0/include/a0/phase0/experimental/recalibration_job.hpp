@@ -309,6 +309,12 @@ struct RecalibrationComputation {
     // in force. Empty by default: the grid measurement parts are not linked here, so a job whose caller gives no measurement stops at `mat-grid-unavailable`
     // when it was asked to measure a mat pair. A refusal of the measurement is a reading with `measured` false, not an exception.
     std::function<a0::m2::experimental::recalibration::MatGridReading(const a0::m2::render::BgrImage&,std::string_view,const a0::m2::render::CameraProjection&)> measure_grid;
+    // The mat path from the two readings of the mat pair and the pair with the drawing (the inputs hold the latter): used instead of `propose` when the request has a
+    // mat pair. The last argument is the bottom edge (micrometres) of the root revision's raster.
+    std::function<a0::m2::experimental::recalibration::Proposal(const a0::m2::experimental::recalibration::Inputs&,
+        const std::array<a0::m2::experimental::recalibration::MatGridReading,2>&,std::int64_t)> propose_from_mat=
+        [](const a0::m2::experimental::recalibration::Inputs& in,const std::array<a0::m2::experimental::recalibration::MatGridReading,2>& readings,std::int64_t root_bottom_um){
+            return a0::m2::experimental::recalibration::ProposeRecalibrationFromMat(in,readings,root_bottom_um);};
 };
 
 // The pair that is shot first, on the mat alone (no drawing laid on it), when the calibration of both cameras is asked for. The two originals of the request are
@@ -748,6 +754,8 @@ inline bool IsCanonicalOriginal(const fs::path& file,const wchar_t* alias){
         if(!made){find(FindingClass::no_candidate,"staging-exists");return finish();}
         staging_created=true;
 
+        std::optional<std::array<rc::MatGridReading,2>> mat_readings;   // set when the mat pair was measured and both cameras' grids were read
+        std::int64_t root_bottom_um=0;
         // 1b. The pair on the mat alone, when it was given: each camera's grid is measured from it (through the caller's measurement), and the photographs
         // are let go before the pair with the drawing is read, so that one pair of originals is in memory at a time. A camera whose grid was refused, for
         // whatever reason, ends the job here: nothing of the other camera is used in its place, and nothing after this is made.
@@ -793,9 +801,14 @@ inline bool IsCanonicalOriginal(const fs::path& file,const wchar_t* alias){
                 if(!r.measured){find(FindingClass::rejected,"mat-grid-not-measured",r.refusal);refused=true;}
             }
             out.mat_grid=std::move(grid);
-            // The stage of the mat is not made yet: a pair on the mat alone ends here, with the readings in the record and nothing offered.
-            if(!refused)find(FindingClass::rejected,"mat-check-not-run");
-            return finish();
+            if(refused)return finish();
+            mat_readings=out.mat_grid->reading;
+            // The bottom edge of the root revision's raster (the revision with no parent): what the bottom cut is measured against. A chain that cannot be
+            // read is a failure of the job (the active revision was read from the same chain).
+            root_bottom_um=active->condition.raster.region_um.bottom;
+            if(active->condition.revision.sequence>1)
+                root_bottom_um=m2e::LoadFixedCompositeConditionV3(request.settings_folder/std::string(m2e::kFixedCompositeRevisionFolderName)/m2e::FixedCompositeRevisionFileName(1),request.hash)
+                    .condition.raster.region_um.bottom;
         }
 
         // 2. The two originals: read, hashed, decoded in the stored pixel order (the registered composite does not rotate them).
@@ -829,7 +842,7 @@ inline bool IsCanonicalOriginal(const fs::path& file,const wchar_t* alias){
         in.control.stop=[stop]{return stop.stop_requested();};
         in.now=request.now;
         in.progress=[&](rc::Stage s){stage(RecalibrationStageOf(s));};
-        auto proposal=request.computation.propose(in);
+        auto proposal=mat_readings?request.computation.propose_from_mat(in,*mat_readings,root_bottom_um):request.computation.propose(in);
         images[0]=render::BgrImage{};images[1]=render::BgrImage{};in.camera_a=nullptr;in.camera_b=nullptr;
         if(stop_asked())return finish();   // the computation is done; the rebuild, the sample and the crops are not started
 
@@ -839,6 +852,12 @@ inline bool IsCanonicalOriginal(const fs::path& file,const wchar_t* alias){
         report.estimate_state=std::string(cr::RegistrationStateCode(proposal.estimate.state));report.estimate_reasons=proposal.estimate.reasons;
         verification=proposal.verification;
         out.findings=ClassifyProposal(proposal,limits);
+        if(mat_readings){
+            // The mat path does not check its candidate yet, so nothing of it is offered: a proposal with no refusal ends as "not checked", and one with refusals
+            // keeps what they say.
+            if(out.findings.empty())find(FindingClass::rejected,"mat-check-not-run");
+            return finish();
+        }
         std::optional<rc::Candidate> candidate=proposal.candidate;
         const bool only_unverified=OnlyUnverifiedCheck(proposal,limits);
         if(proposal.ready && !candidate){find(FindingClass::rejected,"profile-invalid");}

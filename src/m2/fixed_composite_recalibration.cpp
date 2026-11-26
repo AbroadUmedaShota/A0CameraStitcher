@@ -1409,7 +1409,26 @@ void RunMatPath(const Inputs& in,const MatCandidateInputs& mi,const FixedComposi
     // 1. the mat stage
     report.stage=mat::Build(stage);
     if(!report.stage.ok || !report.stage.matrices){RefuseByMat(out,report,report.stage.findings);return;}
-    const auto& matrices=*report.stage.matrices;
+    // A numbering that came from the paper's content is judged against the current calibration's own search.
+    if(mi.choice_from_paper)
+        if(const auto refusal=mat::JudgePaperTurn(report.stage.numbering)){RefuseByMat(out,report,{mat::Finding{*refusal,-1}});return;}
+    auto& matrices=*report.stage.matrices;
+    // The paper's shift of camera B, taken before anything reads the matrices: the range, the profile and the right edge are those of the shifted matrices.
+    if(mi.paper_shift){
+        const auto& shift=*mi.paper_shift;
+        report.paper_shift=shift;
+        if(shift.state==PaperShiftState::doubtful){RefuseByMat(out,report,{mat::Finding{mat::Refusal::paper_shift_doubtful,-1}});return;}
+        if(shift.state==PaperShiftState::measured){
+            if(const auto refusal=mat::JudgePaperShift(shift.pose.tx_mm,shift.pose.ty_mm,report.stage.frame.cell_mm)){RefuseByMat(out,report,{mat::Finding{*refusal,-1}});return;}
+            auto camera_b_stage=parent.parameters.camera_b;camera_b_stage.document_to_image=matrices.document_to_image[1];
+            PoseParameters translation{};translation.tx_mm=shift.pose.tx_mm;translation.ty_mm=shift.pose.ty_mm;
+            auto shifted=PoseModel(camera_b_stage).CameraHomography(translation);
+            const double scale=shifted[8];
+            if(!(std::abs(scale)>0) || !std::isfinite(scale)){RefuseByMat(out,report,{mat::Finding{mat::Refusal::paper_shift_doubtful,-1}});return;}
+            for(auto& v:shifted)v/=scale;
+            matrices.document_to_image[1]=shifted;
+        }
+    }
     auto camera_a_after=parent.parameters.camera_a;camera_a_after.document_to_image=matrices.document_to_image[0];
     auto camera_b_after=parent.parameters.camera_b;camera_b_after.document_to_image=matrices.document_to_image[1];
 
@@ -1529,6 +1548,23 @@ MatCandidateInputs MatInputsFromReadings(const std::array<MatGridReading,2>& rea
     return out;
 }
 
+namespace {
+// The stage's inputs as the mat path reads them: the caller's, with the intrinsics, the picture's size and the matrices before taken from the profile and the active revision
+// (the stage, the raster and the screen read the same "before").
+mat::Inputs PrepareMatStage(const MatCandidateInputs& mi,const FixedCompositeProfileBinding& parent,const std::array<render::Matrix3,2>& before){
+    mat::Inputs stage=mi.stage;
+    const std::array<const render::CameraProjection*,2> cameras{&parent.parameters.camera_a,&parent.parameters.camera_b};
+    for(std::size_t c=0;c<2;++c){
+        const auto& k=cameras[c]->intrinsics;
+        stage.camera[c].intrinsics={k.fx_pixels,k.fy_pixels,k.cx_pixels,k.cy_pixels};
+        stage.camera[c].image_width=static_cast<std::uint32_t>(kD810SensorWidthPixels);
+        stage.camera[c].image_height=static_cast<std::uint32_t>(kD810SensorHeightPixels);
+        stage.camera[c].current_document_to_image=before[c];
+    }
+    return stage;
+}
+}
+
 Proposal ProposeFromMat(const Inputs& in,const MatCandidateInputs& mi,std::string estimate_record_text){
     ValidateInputs(in,false);
     // A chain whose root ends below the active revision is not a chain of revisions that only give rows up: the caller's mistake.
@@ -1539,15 +1575,7 @@ Proposal ProposeFromMat(const Inputs& in,const MatCandidateInputs& mi,std::strin
     MatReport report;
     report.before=CurrentMatricesOf(in.active,parent);
     // The stage reads the same "before" as the raster and the screen, and the profile's own intrinsics.
-    mat::Inputs stage=mi.stage;
-    const std::array<const render::CameraProjection*,2> cameras{&parent.parameters.camera_a,&parent.parameters.camera_b};
-    for(std::size_t c=0;c<2;++c){
-        const auto& k=cameras[c]->intrinsics;
-        stage.camera[c].intrinsics={k.fx_pixels,k.fy_pixels,k.cx_pixels,k.cy_pixels};
-        stage.camera[c].image_width=static_cast<std::uint32_t>(kD810SensorWidthPixels);
-        stage.camera[c].image_height=static_cast<std::uint32_t>(kD810SensorHeightPixels);
-        stage.camera[c].current_document_to_image=report.before[c];
-    }
+    mat::Inputs stage=PrepareMatStage(mi,parent,report.before);
     out.estimate_record_text=std::move(estimate_record_text);
     out.estimate_record_sha256=in.hash(Bytes(out.estimate_record_text));
     FillPrevious(out.display,in.active);
@@ -1555,6 +1583,146 @@ Proposal ProposeFromMat(const Inputs& in,const MatCandidateInputs& mi,std::strin
     FillMatDisplay(out.display,report,stage);
     out.mat=std::move(report);
     return out;
+}
+
+MatSamples MatSamplesOf(const FixedCompositeConditionV3& active,const FixedCompositeProfileBinding& parent){
+    MatSamples out;
+    const Point centre=content_registration::SurfaceOriginMm(active.raster,active.seam.column);
+    for(int i=-2;i<=2;++i)
+        for(int j=-2;j<=2;++j)out.numbering_band.push_back({centre.x+10.0*static_cast<double>(i),centre.y+10.0*static_cast<double>(j)});
+    const auto before=CurrentMatricesOf(active,parent);
+    const auto& region=active.raster.region_um;
+    const double left=static_cast<double>(region.left)/1000.0,right=static_cast<double>(region.right)/1000.0;
+    const double top=static_cast<double>(region.top)/1000.0,bottom=static_cast<double>(region.bottom)/1000.0;
+    const double width=static_cast<double>(kD810SensorWidthPixels),height=static_cast<double>(kD810SensorHeightPixels);
+    for(int j=0;top+10.0*static_cast<double>(j)<=bottom;++j)
+        for(int i=0;left+10.0*static_cast<double>(i)<=right;++i){
+            const double x=left+10.0*static_cast<double>(i),y=top+10.0*static_cast<double>(j);
+            const int camera=x<centre.x?0:1;
+            Point at{};
+            if(!render::TryTransform(before[static_cast<std::size_t>(camera)],{x,y},at))continue;
+            if(at.x>=0 && at.x<=width-1 && at.y>=0 && at.y<=height-1)out.frame_samples.push_back({x,y,camera});
+        }
+    return out;
+}
+
+mat::NumberingResult PaperNumberingOf(const Inputs& in,const MatCandidateInputs& mi,const PoseParameters& wide_pose){
+    ValidateInputs(in,false);
+    const auto parent=BindFixedCompositeProfileV3(in.active,in.profile_bytes,in.hash);
+    const auto before=CurrentMatricesOf(in.active,parent);
+    mat::Inputs stage=PrepareMatStage(mi,parent,before);
+    stage.camera[1].current_document_to_image=PoseModel(parent.parameters.camera_b).CameraHomography(wide_pose);
+    stage.choice.reset();
+    return mat::NumberFromCurrent(stage);
+}
+
+PaperShift PaperShiftOf(const content_registration::RegistrationResult& estimate,const content_registration::RegistrationLimits& limits){
+    PaperShift out;
+    const auto& coarse=estimate.diagnostics.coarse_shift;
+    if(coarse.determined){
+        out.state=PaperShiftState::measured;
+        out.pose.tx_mm=coarse.pose.tx_mm;out.pose.ty_mm=coarse.pose.ty_mm;
+        return out;
+    }
+    const auto assessed=content_registration::AssessEvidenceShortage(estimate,limits);
+    if(assessed.shortage_only){
+        out.state=PaperShiftState::not_measured;
+        if(!estimate.reasons.empty())out.reason=estimate.reasons.front();
+    }else{
+        out.state=PaperShiftState::doubtful;
+        out.reason=assessed.doubt;
+    }
+    return out;
+}
+
+PaperShift MeasurePaperShift(const Inputs& in,const std::array<render::Matrix3,2>& matrices){
+    ValidateInputs(in,true);
+    const auto parent=BindFixedCompositeProfileV3(in.active,in.profile_bytes,in.hash);
+    auto camera_a=parent.parameters.camera_a;camera_a.document_to_image=matrices[0];
+    auto camera_b=parent.parameters.camera_b;camera_b.document_to_image=matrices[1];
+    const render::DocumentRenderParameters parameters(in.active.raster,camera_a,camera_b,parent.parameters.layout,parent.parameters.resampling);
+    content_registration::RegistrationSettings settings;
+    const auto& g=in.active.registration.geometry;
+    settings.geometry={in.active.seam.column,kSeamBlendDesign.width_pixels,g.omega_margin_px,g.guard_px,g.band_half_width_px};
+    settings.envelope=in.active.registration.envelope;settings.limits=in.active.registration.limits;settings.design=in.design;
+    settings.surface_envelope=std::nullopt;   // six degrees: the paper is taken to lie on the table
+    settings.base_pose=PoseParameters{};
+    content_registration::RegistrationResult estimate;
+    try{
+        content_registration::ValidateRegistrationSettings(settings);
+        estimate=content_registration::EstimateRegistration(*in.camera_a,*in.camera_b,parameters,settings,in.thread_count,in.control);
+    }catch(const std::invalid_argument&){
+        PaperShift failed;
+        failed.state=PaperShiftState::doubtful;failed.reason="estimate-failed";
+        return failed;
+    }
+    return PaperShiftOf(estimate,in.active.registration.limits);
+}
+
+namespace {
+std::string MatEstimateRecordText(const Inputs& in,const WideStart& wide,const mat::NumberingResult& numbering,const std::optional<PaperShift>& shift){
+    std::ostringstream s;
+    s.imbue(std::locale::classic());
+    s<<std::setprecision(17);
+    s<<"{\"schema\":\""<<kMatEstimateRecordSchema<<"\",\"pairId\":\""<<in.pair_id<<"\",\"originalSha256\":{\""<<kReferenceCamera<<"\":\""<<in.original_a_sha256<<"\",\""<<kTargetCamera<<"\":\""<<in.original_b_sha256<<"\"}"
+     <<",\"wideSearch\":{\"txMm\":"<<wide.pose.tx_mm<<",\"tyMm\":"<<wide.pose.ty_mm<<",\"rzDeg\":"<<wide.pose.rz_deg<<",\"tilesAgreed\":"<<wide.tiles_agreed<<",\"correspondences\":"<<wide.correspondences<<"}"
+     <<",\"numbering\":[";
+    for(std::size_t k=0;k<numbering.candidates.size();++k){
+        const auto& c=numbering.candidates[k];
+        s<<(k?",":"")<<"{\"turns\":"<<c.choice.turns<<",\"shiftX\":"<<c.choice.shift_x<<",\"shiftY\":"<<c.choice.shift_y<<",\"fractionX\":"<<c.fraction.x<<",\"fractionY\":"<<c.fraction.y<<",\"spreadCells\":"<<c.spread_cells<<"}";
+    }
+    s<<"],\"paperShift\":";
+    if(shift){
+        const char* state=shift->state==PaperShiftState::measured?"measured":shift->state==PaperShiftState::not_measured?"not-measured":"doubtful";
+        s<<"{\"state\":\""<<state<<"\",\"txMm\":"<<shift->pose.tx_mm<<",\"tyMm\":"<<shift->pose.ty_mm<<",\"reason\":\""<<shift->reason<<"\"}";
+    }else s<<"null";
+    s<<"}";
+    return s.str();
+}
+}
+
+Proposal ProposeRecalibrationFromMat(const Inputs& in,const std::array<MatGridReading,2>& readings,std::int64_t root_bottom_um){
+    ValidateInputs(in,true);
+    auto mi=MatInputsFromReadings(readings);
+    mi.root_bottom_um=root_bottom_um;
+    Proposal out;
+    const auto parent=BindFixedCompositeProfileV3(in.active,in.profile_bytes,in.hash);
+
+    // R1 on the pair with the drawing: where the paper's content says camera B is.
+    Announce(in,Stage::wide_search);
+    out.wide_performed=true;
+    out.wide=WideStartOn(in,parent.parameters);
+    if(Stopped(in)){Refuse(out,Refusal::stopped,"stopped after the wide search");return out;}
+    if(!out.wide.determined){Refuse(out,Refusal::no_overlap,"wide search: "+out.wide.reason,out.wide.reason);return out;}
+
+    // The numbering from R1's pose; what the current calibration alone would say is judged by the stage (choice_from_paper).
+    auto samples=MatSamplesOf(in.active,parent);
+    mi.stage.numbering_band=std::move(samples.numbering_band);
+    mi.stage.frame_samples=std::move(samples.frame_samples);
+    mi.stage.nominal_cell_mm=0;
+    const auto numbering=PaperNumberingOf(in,mi,out.wide.pose);
+    if(!numbering.decided){
+        std::vector<mat::Finding> findings=numbering.findings;
+        if(findings.empty())findings.push_back({mat::Refusal::invalid_input,-1});
+        Refuse(out,Refusal::mat_refused,"the mat path refused: "+FindingsText(findings),std::string(mat::RefusalCode(findings.front().refusal)));
+        return out;
+    }
+    mi.stage.choice=numbering.candidates[0].choice;
+    mi.choice_from_paper=true;
+
+    // The path once without the paper's shift, for the matrices that the shift is measured against; a refusal of it is the refusal of the whole.
+    Announce(in,Stage::fine_fit);
+    auto first=ProposeFromMat(in,mi,MatEstimateRecordText(in,out.wide,numbering,std::nullopt));
+    first.wide_performed=true;first.wide=out.wide;
+    if(!first.refusals.empty() || !first.mat || !first.mat->stage.matrices)return first;
+    if(Stopped(in)){Refuse(first,Refusal::stopped,"stopped before the paper's shift");first.candidate.reset();return first;}
+    const auto shift=MeasurePaperShift(in,first.mat->stage.matrices->document_to_image);
+    if(Stopped(in)){Refuse(first,Refusal::stopped,"stopped during the paper's shift");first.candidate.reset();return first;}
+
+    mi.paper_shift=shift;
+    auto second=ProposeFromMat(in,mi,MatEstimateRecordText(in,out.wide,numbering,shift));
+    second.wide_performed=true;second.wide=out.wide;
+    return second;
 }
 
 // ===== The verification =====================================================================================================
