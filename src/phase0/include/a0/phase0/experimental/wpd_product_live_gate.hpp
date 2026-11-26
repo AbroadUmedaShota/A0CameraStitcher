@@ -23,19 +23,30 @@
 //
 // Order inside one session: DeviceReady and property reads at any time before Stop,
 // Start once, get frame only between Start and Stop, Stop once and only after Start.
-// After Stop nothing is admitted. This gate does not reopen a session: a new Live View
-// run takes a new session and a new gate.
+// After a Stop the gate admits one thing only, to confirm that the Live View stopped:
+// DeviceReady, one request at a time, for kProductLiveCleanupWindow from the moment Stop
+// was admitted. This gate does not reopen a session: a new Live View run takes a new
+// session and a new gate.
 //
-// After the gate closes (a transport failure, a begin reply that names no transfer, an
-// END that did not confirm) only cleanup is admitted, once each and never resent: the
-// END of a transfer that is still open, and, when Start was sent in this session and
-// Stop was not, one DeviceReady and one Stop within kProductLiveCleanupWindow of the
-// moment the gate closed. This follows the idea of AdmitD810PreviewDispatch.
+// After the gate closes (a transport failure, a reply that does not say whether the body
+// did what was asked, a begin reply that names no transfer, an END that did not confirm)
+// only cleanup is admitted. Nothing is resent, and Start, frame and property reads are
+// never admitted again:
+//   - the END of a transfer that is still open (once);
+//   - when Start was sent in this session and Stop was not: DeviceReady (one request at a
+//     time, as often as needed) and Stop (once). The window of kProductLiveCleanupWindow
+//     opens at the first cleanup request that is admitted, not when the gate closed: the
+//     time between the two is not bounded here, because the caller first has to wait for
+//     the frame transfers of both cameras to end (a frame deadline and a cancel deadline).
+//     After the cleanup Stop only DeviceReady remains, inside the same window.
+// A Stop that was admitted before the gate closed is not repeated and nothing follows it.
+// This follows the idea of AdmitD810PreviewDispatch.
 //
-// One gate belongs to one open session of one camera and is used by one thread at a
-// time (the caller serializes the camera's I/O). Every request that Admit let through
-// must be followed by Observe (the reply) or TransportFailed (the transport threw).
-// The time arguments are the only clock input; they carry no list, setting or switch.
+// Promises of the caller: call Admit last, after the owner, stop-request and deadline checks,
+// inside the camera's I/O lock, and send at once; one gate is used by the thread of its own
+// worker only; every request that Admit let through is followed by Observe (the reply) or
+// TransportFailed (the transport threw), also on an exception path. The time argument of Admit is
+// the only clock input and carries no list, setting or switch: the product callers pass none.
 #include "a0/phase0/experimental/wpd_live_view_transfer.hpp"
 #include <PortableDevice.h>
 #include <WpdMtpExtensions.h>
@@ -57,6 +68,7 @@ struct ProductLiveRequestShape {
     ProductLiveOperation operation{ProductLiveOperation::DeviceReady};
     std::uint32_t property{}; // ReadProperty only
     std::wstring context;     // ReadData and EndTransfer only
+    DWORD bytes{};            // ReadData only: the size asked for
 };
 
 // Bounds of one transfer: the number of READ_DATA requests (the size of one request is
@@ -106,12 +118,11 @@ inline std::optional<ProductLiveRequestShape> ClassifyProductLiveRequest(IPortab
     if (IsEqualPropertyKey(command, WPD_COMMAND_MTP_EXT_READ_DATA) ||
         IsEqualPropertyKey(command, WPD_COMMAND_MTP_EXT_END_DATA_TRANSFER)) {
         const bool read = IsEqualPropertyKey(command, WPD_COMMAND_MTP_EXT_READ_DATA);
-        if (read) {
-            DWORD wanted{};
-            if (!ProductLiveUnsigned32(request, WPD_PROPERTY_MTP_EXT_TRANSFER_NUM_BYTES_TO_READ, wanted) ||
-                wanted == 0 || wanted > WpdLiveViewMaxChunkBytes) return {};
-        }
+        DWORD wanted{};
+        if (read && (!ProductLiveUnsigned32(request, WPD_PROPERTY_MTP_EXT_TRANSFER_NUM_BYTES_TO_READ, wanted) ||
+            wanted == 0 || wanted > WpdLiveViewMaxChunkBytes)) return {};
         if (!ProductLiveString(request, WPD_PROPERTY_MTP_EXT_TRANSFER_CONTEXT, shape.context) || shape.context.empty()) return {};
+        shape.bytes = wanted;
         shape.operation = read ? ProductLiveOperation::ReadData : ProductLiveOperation::EndTransfer;
         return shape;
     }
@@ -149,9 +160,10 @@ inline std::optional<ProductLiveRequestShape> ClassifyProductLiveRequest(IPortab
 // States: Idle, ExecutePending (a request without a transfer was admitted, its reply
 // not yet seen), BeginPending (a request that opens a transfer was admitted), ReadOpen
 // (a transfer is open and the gate holds its context, taken from the begin reply),
-// EndPending, Done (Stop was admitted and answered: nothing more) and Closed (after an
-// ambiguous transport failure, a begin reply that does not name a transfer, or an END
-// that did not close the transfer cleanly: cleanup only, see the top of this file).
+// EndPending, Confirming (Stop was admitted and answered: only DeviceReady, to confirm that
+// the Live View stopped) and Closed (after a transport failure, a reply that does not say
+// whether the body did what was asked, a begin reply that does not name a transfer, or an
+// END that did not close the transfer cleanly: cleanup only, see the top of this file).
 class WpdProductLiveGate {
 public:
     using Clock = std::chrono::steady_clock;
@@ -161,11 +173,18 @@ public:
         return admitted;
     }
     // The reply to the request that Admit let through.
-    void Observe(const WpdLiveViewExchange& reply, Clock::time_point now = Clock::now()) {
+    void Observe(const WpdLiveViewExchange& reply) {
         switch (state_) {
-        case State::ExecutePending:
-            state_ = stopped_ ? State::Done : State::Idle;
+        case State::ExecutePending: {
+            // Once Stop was admitted this is the reply to the Stop: the confirmation follows
+            // whatever the reply was, since Stop is never resent.
+            if (stopped_) { state_ = State::Confirming; break; }
+            // A refusal code of the body is an answer. Anything else (the dispatch failed, no
+            // result, no command status) does not say whether the request was done.
+            const auto result = InspectWpdLiveViewCommand(reply.status, reply.results.Get(), false);
+            state_ = (result.Ok() || result.error == WpdLiveViewResultError::MtpRejected) ? State::Idle : State::Closed;
             break;
+        }
         case State::BeginPending: {
             const auto begin = InspectWpdLiveViewTransferBegin(reply.status, reply.results.Get());
             if (!begin.context.empty()) {
@@ -179,29 +198,40 @@ public:
                 state_ = State::Idle;
             } else {
                 // A transfer may exist that this gate cannot name.
-                Close(now);
+                state_ = State::Closed;
             }
             break;
         }
+        case State::ReadOpen:
+            // A READ_DATA of the open transfer that did not give a readable chunk: no more
+            // reads, the END still goes, and the gate closes after it.
+            if (!InspectWpdLiveViewReadChunk(reply.status, reply.results.Get(), read_bytes_).result.Ok()) failed_ = true;
+            break;
         case State::EndPending: {
             context_.clear();
             const auto end = InspectWpdLiveViewCommand(reply.status, reply.results.Get(), true);
-            if (!failed_ && end.Ok()) state_ = State::Idle;
-            else Close(now);
+            state_ = (!failed_ && end.Ok()) ? State::Idle : State::Closed;
             break;
         }
-        default: break; // the reply to a READ_DATA of the open transfer, or to a cleanup request
+        case State::Confirming:
+            confirm_pending_ = false;
+            break;
+        case State::Closed:
+            cleanup_pending_ = false;
+            break;
+        default: break;
         }
     }
     // The transport threw: the request may or may not have reached the body. Cleanup only
     // from here on. The END of a transfer that is already open stays admitted (once), so
     // that the transfer is closed.
-    void TransportFailed(Clock::time_point now = Clock::now()) {
+    void TransportFailed() {
         failed_ = true;
-        if (state_ != State::ReadOpen && state_ != State::Done) Close(now);
+        if (state_ == State::Closed) cleanup_pending_ = false;
+        else if (state_ != State::ReadOpen) state_ = State::Closed;
     }
     bool Closed() const { return state_ == State::Closed; }
-    // Stop was admitted: nothing more will be.
+    // Stop was admitted.
     bool Finished() const { return stopped_; }
     bool TransferOpen() const {
         return state_ == State::ReadOpen || state_ == State::BeginPending || state_ == State::EndPending;
@@ -209,10 +239,9 @@ public:
     std::size_t Admitted() const { return admitted_; }
     std::size_t Rejected() const { return rejected_; }
 private:
-    enum class State { Idle, ExecutePending, BeginPending, ReadOpen, EndPending, Done, Closed };
-    void Close(Clock::time_point now) {
-        if (!closed_) { closed_ = true; closed_at_ = now; }
-        state_ = State::Closed;
+    enum class State { Idle, ExecutePending, BeginPending, ReadOpen, EndPending, Confirming, Closed };
+    static bool InWindow(Clock::time_point from, Clock::time_point now) {
+        return now >= from && now - from <= kProductLiveCleanupWindow;
     }
     bool Decide(IPortableDeviceValues* request, Clock::time_point now) {
         const auto shape = ClassifyProductLiveRequest(request);
@@ -231,6 +260,7 @@ private:
             case ProductLiveOperation::Stop:
                 if (!started_ || stopped_) return false;
                 stopped_ = true;
+                stop_at_ = now;
                 state_ = State::ExecutePending;
                 return true;
             case ProductLiveOperation::Frame:
@@ -247,6 +277,7 @@ private:
             if (shape->operation == ProductLiveOperation::ReadData && !failed_ && shape->context == context_ &&
                 reads_ < kProductLiveMaxReadsPerTransfer) {
                 ++reads_;
+                read_bytes_ = shape->bytes;
                 return true;
             }
             if (shape->operation == ProductLiveOperation::EndTransfer && shape->context == context_) {
@@ -254,28 +285,35 @@ private:
                 return true;
             }
             return false;
-        case State::Closed:
-            // Cleanup of a Live View that Start may have opened: one DeviceReady and one Stop,
-            // inside the window, never after a Stop, never resent.
-            if (!started_ || stopped_ || now < closed_at_ || now - closed_at_ > kProductLiveCleanupWindow) return false;
-            if (shape->operation == ProductLiveOperation::DeviceReady && !cleanup_ready_) {
-                cleanup_ready_ = true;
-                return true;
-            }
-            if (shape->operation == ProductLiveOperation::Stop) {
-                stopped_ = true;
-                return true;
-            }
-            return false;
+        case State::Confirming:
+            // The confirmation that the Live View stopped: DeviceReady, one request at a time.
+            if (shape->operation != ProductLiveOperation::DeviceReady || confirm_pending_ || !InWindow(stop_at_, now)) return false;
+            confirm_pending_ = true;
+            return true;
+        case State::Closed: {
+            // Cleanup of a Live View that Start may have opened. A Stop that was admitted before the
+            // gate closed is not repeated and nothing follows it.
+            if (!started_ || (stopped_ && !cleanup_stop_) || cleanup_pending_) return false;
+            const bool ready = shape->operation == ProductLiveOperation::DeviceReady;
+            const bool stop = shape->operation == ProductLiveOperation::Stop && !stopped_;
+            if (!ready && !stop) return false;
+            // The window opens with the first cleanup request, not when the gate closed.
+            if (cleanup_started_ && !InWindow(cleanup_at_, now)) return false;
+            if (!cleanup_started_) { cleanup_started_ = true; cleanup_at_ = now; }
+            if (stop) { stopped_ = true; cleanup_stop_ = true; }
+            cleanup_pending_ = true;
+            return true;
+        }
         default: return false;
         }
     }
     State state_{State::Idle};
     std::wstring context_;
     std::size_t admitted_{}, rejected_{}, reads_{};
+    DWORD read_bytes_{};
     bool failed_{};
-    bool started_{}, stopped_{}, cleanup_ready_{};
-    bool closed_{};
-    Clock::time_point closed_at_{};
+    bool started_{}, stopped_{}, cleanup_stop_{};
+    bool confirm_pending_{}, cleanup_pending_{}, cleanup_started_{};
+    Clock::time_point stop_at_{}, cleanup_at_{};
 };
 } // namespace a0::phase0::experimental

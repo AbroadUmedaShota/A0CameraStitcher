@@ -84,7 +84,14 @@ WpdLiveViewExchange BeginReply(const wchar_t* context, std::uint64_t total = 8) 
     return {S_OK, result};
 }
 WpdLiveViewExchange FinalReply(DWORD mtp = 0x2001) { return {S_OK, Reply(true, mtp)}; }
-WpdLiveViewExchange ReadReply() { return {S_OK, Reply()}; }
+// The reply to a READ_DATA that delivered `count` bytes (at most 16).
+WpdLiveViewExchange ReadReply(DWORD count = 4) {
+    static unsigned char bytes[16]{};
+    auto result = Reply();
+    result->SetUnsignedIntegerValue(WPD_PROPERTY_MTP_EXT_TRANSFER_NUM_BYTES_READ, count);
+    result->SetBufferValue(WPD_PROPERTY_MTP_EXT_TRANSFER_DATA, bytes, count);
+    return {S_OK, result};
+}
 WpdLiveViewExchange CommandFailedReply() {
     auto result = Reply();
     result->SetErrorValue(WPD_PROPERTY_COMMON_HRESULT, E_FAIL);
@@ -95,6 +102,12 @@ WpdLiveViewExchange NoTransferReply(int variant) {
     if (variant == 0) return CommandFailedReply();
     if (variant == 1) return {E_FAIL, nullptr};
     if (variant == 2) return {S_OK, Reply()}; // success without a context
+    return {S_OK, nullptr};
+}
+// The reply of an execute-style request that does not say whether it was done, in several shapes.
+WpdLiveViewExchange UnclearReply(int variant) {
+    if (variant == 0) return CommandFailedReply();
+    if (variant == 1) return {E_FAIL, nullptr};
     return {S_OK, nullptr};
 }
 // The reply of an END that does not confirm, in several shapes.
@@ -111,7 +124,7 @@ bool Admits(const WpdValues& request) {
 }
 void StartUp(WpdProductLiveGate& gate, Time now = t0) {
     check(gate.Admit(Start().Get(), now), "start up: Start admitted");
-    gate.Observe(FinalReply(), now);
+    gate.Observe(FinalReply());
 }
 bool AdmitsStarted(const WpdValues& request) {
     WpdProductLiveGate gate;
@@ -122,14 +135,14 @@ bool AdmitsStarted(const WpdValues& request) {
 void OpenTransfer(WpdProductLiveGate& gate, const wchar_t* context) {
     StartUp(gate);
     check(gate.Admit(Frame().Get(), t0), "open: begin admitted");
-    gate.Observe(BeginReply(context), t0);
+    gate.Observe(BeginReply(context));
     check(gate.TransferOpen() && !gate.Closed(), "open: transfer open");
 }
 // A started gate closed by a begin that names no transfer, at `when`.
 void CloseStarted(WpdProductLiveGate& gate, Time when) {
     StartUp(gate, when);
     check(gate.Admit(Frame().Get(), when), "close: begin admitted");
-    gate.Observe(NoTransferReply(0), when);
+    gate.Observe(NoTransferReply(0));
     check(gate.Closed(), "close: closed");
 }
 
@@ -153,20 +166,22 @@ void AdmittedShapes() {
     {
         WpdProductLiveGate gate;
         check(gate.Admit(Ready().Get(), t0), "ready");
-        gate.Observe(FinalReply(), t0);
+        gate.Observe(FinalReply());
         StartUp(gate);
         check(!gate.Closed() && !gate.TransferOpen() && gate.Admitted() == 2 && gate.Rejected() == 0, "no transfer after start");
     }
-    {   // After Stop nothing is admitted.
+    {   // After Stop only DeviceReady is admitted (the confirmation).
         WpdProductLiveGate gate;
         StartUp(gate);
         check(gate.Admit(Stop().Get(), t0), "stop");
         check(!gate.Admit(Ready().Get(), t0), "one request in flight");
-        gate.Observe(FinalReply(), t0);
+        gate.Observe(FinalReply());
         check(gate.Finished() && !gate.Closed(), "finished after stop");
-        for (const auto& request : {Start(), Stop(), Ready(), Frame(), Property(0xd1a2), ReadOf(L"c1"), EndOf(L"c1")})
-            check(!gate.Admit(request.Get(), t0), "nothing after Stop");
-        gate.TransportFailed(t0);
+        for (const auto& request : {Start(), Stop(), Frame(), Property(0xd1a2), ReadOf(L"c1"), EndOf(L"c1"), Exec(Kind::WithoutData, 0x90c1, {})})
+            check(!gate.Admit(request.Get(), t0), "nothing but DeviceReady after Stop");
+        check(gate.Admit(Ready().Get(), t0), "the confirmation");
+        gate.Observe(FinalReply());
+        gate.TransportFailed();
         for (const auto& request : {Start(), Stop(), Ready(), Frame(), Property(0xd1a2)})
             check(!gate.Admit(request.Get(), t0), "nothing after Stop and a late failure");
     }
@@ -307,17 +322,30 @@ void FullOpcodeSweep() {
     using Values = std::vector<DWORD>;
     const std::vector<Args> shapes{Args{Values{}}, Args{Values{0}}, Args{Values{0xd1a2}}, Args{Values{0xd1a4}}, Args{Values{0xd061}},
         Args{Values{0xd1a2, 0}}, Args{Values{0xd10b}}};
-    const auto on_list = [](bool started, Kind kind, DWORD opcode, const Args& args) {
+    // The states the sweep starts from: a new gate, a started gate, a gate after Stop (confirming) and a started
+    // gate that closed (cleanup).
+    enum Mode { Fresh, Started, Stopped, ClosedStarted };
+    const auto on_list = [](Mode mode, Kind kind, DWORD opcode, const Args& args) {
         if (args.values.empty()) {
-            if (kind == Kind::WithoutData) return opcode == 0x90c8 || (started ? opcode == 0x9202 : opcode == 0x9201);
-            return kind == Kind::ToRead && started && opcode == 0x9203;
+            if (kind == Kind::WithoutData) {
+                switch (mode) {
+                case Fresh: return opcode == 0x90c8 || opcode == 0x9201;
+                case Started: return opcode == 0x90c8 || opcode == 0x9202;
+                case Stopped: return opcode == 0x90c8;
+                default: return opcode == 0x90c8 || opcode == 0x9202;
+                }
+            }
+            return kind == Kind::ToRead && mode == Started && opcode == 0x9203;
         }
-        return kind == Kind::ToRead && opcode == 0x1015 && args.values.size() == 1 &&
+        return (mode == Fresh || mode == Started) && kind == Kind::ToRead && opcode == 0x1015 && args.values.size() == 1 &&
             (args.values[0] == 0xd1a2 || args.values[0] == 0xd1a4 || args.values[0] == 0xd061);
     };
     const auto start_request = Start();
-    const auto start_reply = FinalReply();
-    for (const bool started : {false, true}) {
+    const auto stop_request = Stop();
+    const auto frame_request = Frame();
+    const auto ok_reply = FinalReply();
+    const auto no_transfer_reply = NoTransferReply(0);
+    for (const Mode mode : {Fresh, Started, Stopped, ClosedStarted}) {
         std::size_t admitted_count = 0, mismatches = 0, total = 0;
         for (const auto kind : {Kind::WithoutData, Kind::ToRead, Kind::ToWrite}) {
             for (const auto& args : shapes) {
@@ -333,14 +361,22 @@ void FullOpcodeSweep() {
                 for (DWORD opcode = 0; opcode <= 0xffff; ++opcode) {
                     request->SetUnsignedIntegerValue(WPD_PROPERTY_MTP_EXT_OPERATION_CODE, opcode);
                     WpdProductLiveGate gate;
-                    if (started) {
+                    if (mode != Fresh) {
                         gate.Admit(start_request.Get(), t0);
-                        gate.Observe(start_reply, t0);
+                        gate.Observe(ok_reply);
+                    }
+                    if (mode == Stopped) {
+                        gate.Admit(stop_request.Get(), t0);
+                        gate.Observe(ok_reply);
+                    }
+                    if (mode == ClosedStarted) {
+                        gate.Admit(frame_request.Get(), t0);
+                        gate.Observe(no_transfer_reply);
                     }
                     const bool admitted = gate.Admit(request.Get(), t0);
                     ++total;
                     if (admitted) ++admitted_count;
-                    if (admitted != on_list(started, kind, opcode, args)) ++mismatches;
+                    if (admitted != on_list(mode, kind, opcode, args)) ++mismatches;
                 }
             }
         }
@@ -348,7 +384,9 @@ void FullOpcodeSweep() {
         check(mismatches == 0, "only the list passes (full operation number sweep)");
         // Fresh: 0x9201 and 0x90c8 without arguments, 0x1015 with each of the three codes.
         // Started: 0x9202, 0x90c8, 0x9203 without arguments, 0x1015 with each of the three codes.
-        check(admitted_count == (started ? 3u : 2u) + 3u, "the number of admitted requests is the size of the list");
+        // Stopped: 0x90c8 only. Closed: 0x90c8 and 0x9202 only.
+        const std::size_t expected = mode == Fresh ? 5 : mode == Started ? 6 : mode == Stopped ? 1 : 2;
+        check(admitted_count == expected, "the number of admitted requests is the size of the list");
     }
 }
 
@@ -362,13 +400,13 @@ void TransferFlow() {
     // One request in flight: nothing else until the reply is seen.
     for (const auto& request : {Frame(), Ready(), Start(), Stop(), Property(0xd1a2), ReadOf(L"c1"), EndOf(L"c1")})
         check(!gate.Admit(request.Get(), t0), "nothing while the begin reply is pending");
-    gate.Observe(BeginReply(L"c1"), t0);
+    gate.Observe(BeginReply(L"c1"));
     check(gate.TransferOpen() && !gate.Closed(), "open after the begin reply");
     // Only this transfer's steps.
     check(gate.Admit(ReadOf(L"c1").Get(), t0), "read 1");
-    gate.Observe(ReadReply(), t0);
+    gate.Observe(ReadReply());
     check(gate.Admit(ReadOf(L"c1", 64 * 1024).Get(), t0), "read of the chunk limit");
-    gate.Observe(ReadReply(), t0);
+    gate.Observe(ReadReply());
     check(!gate.Admit(ReadOf(L"c2").Get(), t0), "READ_DATA of another context");
     check(!gate.Admit(ReadOf(L"c").Get(), t0), "READ_DATA of a prefix of the context");
     check(!gate.Admit(ReadOf(L"c1 ").Get(), t0), "READ_DATA of the context plus a space");
@@ -384,29 +422,29 @@ void TransferFlow() {
     for (const auto& request : {Frame(), Ready(), Start(), Stop(), Property(0xd1a2), Property(0xd061)})
         check(!gate.Admit(request.Get(), t0), "no new operation while a transfer is open");
     check(gate.Admit(ReadOf(L"c1").Get(), t0), "the open transfer is still readable");
-    gate.Observe(ReadReply(), t0);
+    gate.Observe(ReadReply());
     check(gate.Admit(EndOf(L"c1").Get(), t0), "END of the open transfer");
     check(!gate.Admit(ReadOf(L"c1").Get(), t0), "READ_DATA after END was admitted");
     check(!gate.Admit(EndOf(L"c1").Get(), t0), "second END");
     check(!gate.Admit(Frame().Get(), t0), "nothing before the END reply");
-    gate.Observe(FinalReply(), t0);
+    gate.Observe(FinalReply());
     check(!gate.TransferOpen() && !gate.Closed(), "idle after a clean END");
     check(!gate.Admit(ReadOf(L"c1").Get(), t0), "stale context after END");
     check(!gate.Admit(EndOf(L"c1").Get(), t0), "stale END");
     // A new transfer under a new context.
     check(gate.Admit(Property(0xd1a4).Get(), t0), "0x1015 begin");
-    gate.Observe(BeginReply(L"c2"), t0);
+    gate.Observe(BeginReply(L"c2"));
     check(!gate.Admit(ReadOf(L"c1").Get(), t0), "old context while c2 is open");
     check(gate.Admit(ReadOf(L"c2").Get(), t0), "new context");
-    gate.Observe(ReadReply(), t0);
+    gate.Observe(ReadReply());
     check(gate.Admit(EndOf(L"c2").Get(), t0), "END c2");
-    gate.Observe(FinalReply(), t0);
+    gate.Observe(FinalReply());
     // Operations without a transfer reopen after their reply.
     check(gate.Admit(Ready().Get(), t0), "device ready");
     check(!gate.Admit(Stop().Get(), t0), "one request in flight");
-    gate.Observe(FinalReply(), t0);
+    gate.Observe(FinalReply());
     check(gate.Admit(Stop().Get(), t0), "stop");
-    gate.Observe(FinalReply(), t0);
+    gate.Observe(FinalReply());
     check(!gate.Closed() && !gate.TransferOpen() && gate.Finished(), "ends finished");
 }
 
@@ -415,15 +453,15 @@ void ReadLimit() {
     OpenTransfer(gate, L"c1");
     for (std::size_t i = 0; i < kProductLiveMaxReadsPerTransfer; ++i) {
         if (!gate.Admit(ReadOf(L"c1").Get(), t0)) { check(false, "a read below the limit was refused"); break; }
-        gate.Observe(ReadReply(), t0);
+        gate.Observe(ReadReply());
     }
     check(!gate.Admit(ReadOf(L"c1").Get(), t0), "the read past the limit is refused");
     check(!gate.Closed() && gate.TransferOpen(), "the limit does not close the transfer");
     check(gate.Admit(EndOf(L"c1").Get(), t0), "END after the limit");
-    gate.Observe(FinalReply(), t0);
+    gate.Observe(FinalReply());
     // The count starts again with the next transfer.
     check(gate.Admit(Frame().Get(), t0), "next frame");
-    gate.Observe(BeginReply(L"c2"), t0);
+    gate.Observe(BeginReply(L"c2"));
     check(gate.Admit(ReadOf(L"c2").Get(), t0), "the count starts again");
 }
 
@@ -431,7 +469,7 @@ void BeginFailures() {
     {   // The body refuses the begin with an MTP code: no transfer, the gate stays usable.
         WpdProductLiveGate gate;
         check(gate.Admit(Property(0xd1a2).Get(), t0), "property read");
-        gate.Observe({S_OK, Reply(true, 0x2005)}, t0);
+        gate.Observe({S_OK, Reply(true, 0x2005)});
         check(!gate.Closed() && !gate.TransferOpen(), "MTP refusal of the begin: idle");
         check(!gate.Admit(ReadOf(L"c1").Get(), t0), "no transfer after a refused begin");
         check(gate.Admit(Property(0xd1a2).Get(), t0), "a property can be asked again");
@@ -440,7 +478,7 @@ void BeginFailures() {
     for (int variant = 0; variant < 4; ++variant) {
         WpdProductLiveGate gate;
         check(gate.Admit(Property(0xd1a2).Get(), t0), "begin");
-        gate.Observe(NoTransferReply(variant), t0);
+        gate.Observe(NoTransferReply(variant));
         check(gate.Closed(), "a begin reply that names no transfer closes the gate");
         for (const auto& request : {Start(), Stop(), Ready(), Frame(), Property(0xd1a2), ReadOf(L"c1"), EndOf(L"c1")})
             check(!gate.Admit(request.Get(), t0), "closed gate before Start admits nothing");
@@ -449,72 +487,208 @@ void BeginFailures() {
         WpdProductLiveGate gate;
         StartUp(gate);
         check(gate.Admit(Frame().Get(), t0), "frame");
-        gate.Observe(BeginReply(L"c1", 0), t0);
+        gate.Observe(BeginReply(L"c1", 0));
         check(gate.TransferOpen() && !gate.Closed(), "context kept");
         check(gate.Admit(EndOf(L"c1").Get(), t0), "END of the kept context");
-        gate.Observe(FinalReply(), t0);
+        gate.Observe(FinalReply());
         check(!gate.Closed(), "clean END after an invalid size");
     }
     {   // A reply with no admitted request pending changes nothing.
         WpdProductLiveGate gate;
-        gate.Observe(BeginReply(L"c1"), t0);
+        gate.Observe(BeginReply(L"c1"));
         check(!gate.TransferOpen() && !gate.Closed(), "a stray reply opens nothing");
         check(!gate.Admit(ReadOf(L"c1").Get(), t0), "a stray reply gives no context");
     }
 }
 
-// After the gate closed with Start sent and Stop not: one DeviceReady and one Stop inside the window, and
-// the END of an open transfer. Nothing else.
+// After a Stop that the gate admitted in the ordinary way: only DeviceReady, one request at a time, for the
+// window from the moment Stop was admitted.
+void Confirmation() {
+    const auto ms = [](int n) { return std::chrono::milliseconds(n); };
+    {
+        WpdProductLiveGate gate;
+        StartUp(gate, After(ms(0)));
+        check(gate.Admit(Stop().Get(), After(ms(100))), "stop");
+        check(!gate.Admit(Ready().Get(), After(ms(101))), "no DeviceReady before the Stop reply");
+        gate.Observe(FinalReply());
+        check(gate.Finished() && !gate.Closed(), "finished");
+        check(!gate.Admit(Ready().Get(), After(ms(99))), "a time before the Stop");
+        // Repeated as often as needed (the body answers busy for a while), one at a time.
+        for (int i = 0; i < 50; ++i) {
+            check(gate.Admit(Ready().Get(), After(ms(200 + i * 100))), "repeated DeviceReady");
+            check(!gate.Admit(Ready().Get(), After(ms(200 + i * 100))), "one DeviceReady at a time");
+            gate.Observe(FinalReply(0x2019)); // DeviceBusy
+        }
+        for (const auto& request : {Start(), Stop(), Frame(), Property(0xd1a2), Property(0xd061), ReadOf(L"c1"), EndOf(L"c1"),
+                 Exec(Kind::WithoutData, 0x90c1, {}), Exec(Kind::WithoutData, 0x9204, {1, 10}), Exec(Kind::ToRead, 0x90c8, {})})
+            check(!gate.Admit(request.Get(), After(ms(300))), "nothing but DeviceReady after Stop");
+        const auto edge = After(ms(100)) + kProductLiveCleanupWindow;
+        check(gate.Admit(Ready().Get(), edge), "DeviceReady at the end of the window");
+        gate.Observe(FinalReply());
+        check(!gate.Admit(Ready().Get(), edge + ms(1)), "DeviceReady after the window");
+        check(!gate.Closed(), "the window does not close the gate");
+    }
+    for (int variant = 0; variant < 3; ++variant) {   // the Stop reply says nothing clear: Stop is not resent, the confirmation goes on
+        WpdProductLiveGate gate;
+        StartUp(gate);
+        check(gate.Admit(Stop().Get(), t0), "stop");
+        gate.Observe(UnclearReply(variant));
+        check(!gate.Closed() && gate.Finished(), "not closed by the Stop reply");
+        check(!gate.Admit(Stop().Get(), t0), "Stop is not resent");
+        check(gate.Admit(Ready().Get(), t0), "the confirmation after an unclear Stop reply");
+    }
+    {   // The transport threw at Stop, or at a confirmation: nothing follows.
+        WpdProductLiveGate gate;
+        StartUp(gate);
+        check(gate.Admit(Stop().Get(), t0), "stop");
+        gate.TransportFailed();
+        check(gate.Closed(), "closed");
+        check(!gate.Admit(Stop().Get(), t0) && !gate.Admit(Ready().Get(), t0), "nothing after a throw at Stop");
+        WpdProductLiveGate other;
+        StartUp(other);
+        check(other.Admit(Stop().Get(), t0), "stop");
+        other.Observe(FinalReply());
+        check(other.Admit(Ready().Get(), t0), "confirmation");
+        other.TransportFailed();
+        check(!other.Admit(Stop().Get(), t0) && !other.Admit(Ready().Get(), t0) && !other.Admit(Frame().Get(), t0), "nothing after a throw at the confirmation");
+    }
+}
+
+// Replies of execute-style requests that do not say whether the request was done close the gate. A refusal
+// code of the body does not.
+void ExecuteReplies() {
+    for (int variant = 0; variant < 3; ++variant) {
+        {   // DeviceReady before Start.
+            WpdProductLiveGate gate;
+            check(gate.Admit(Ready().Get(), t0), "ready");
+            gate.Observe(UnclearReply(variant));
+            check(gate.Closed(), "an unclear DeviceReady reply closes the gate");
+            check(!gate.Admit(Start().Get(), t0) && !gate.Admit(Stop().Get(), t0), "nothing without a Start");
+        }
+        {   // Start.
+            WpdProductLiveGate gate;
+            check(gate.Admit(Start().Get(), t0), "start");
+            gate.Observe(UnclearReply(variant));
+            check(gate.Closed(), "an unclear Start reply closes the gate");
+            check(!gate.Admit(Frame().Get(), t0) && !gate.Admit(Start().Get(), t0) && !gate.Admit(Property(0xd1a2).Get(), t0), "no frame, Start or property after it");
+            check(gate.Admit(Stop().Get(), t0), "the cleanup Stop is admitted");
+        }
+    }
+    for (const DWORD code : {0x2019u, 0x2005u, 0xa00bu}) {   // an explicit refusal code of the body
+        WpdProductLiveGate gate;
+        check(gate.Admit(Start().Get(), t0), "start");
+        gate.Observe(FinalReply(code));
+        check(!gate.Closed(), "a refusal code does not close the gate");
+        check(gate.Admit(Ready().Get(), t0), "DeviceReady goes on (busy or refused)");
+        gate.Observe(FinalReply(code));
+        check(!gate.Closed() && gate.Admit(Stop().Get(), t0), "Stop goes on");
+    }
+    {   // A READ_DATA reply that is not a readable chunk: no more reads, the END goes, then the gate closes.
+        for (int variant = 0; variant < 4; ++variant) {
+            WpdProductLiveGate gate;
+            OpenTransfer(gate, L"c1");
+            check(gate.Admit(ReadOf(L"c1").Get(), t0), "read");
+            if (variant == 0) gate.Observe(CommandFailedReply());
+            else if (variant == 1) gate.Observe({E_FAIL, nullptr});
+            else if (variant == 2) gate.Observe({S_OK, Reply()}); // no byte count, no data
+            else gate.Observe(ReadReply()); // control: a readable chunk
+            if (variant < 3) {
+                check(gate.TransferOpen() && !gate.Closed(), "still open");
+                check(!gate.Admit(ReadOf(L"c1").Get(), t0), "no read after an unreadable chunk");
+                check(gate.Admit(EndOf(L"c1").Get(), t0), "END goes");
+                gate.Observe(FinalReply());
+                check(gate.Closed(), "closed after the END of a transfer with an unreadable chunk");
+            } else {
+                check(gate.Admit(ReadOf(L"c1").Get(), t0), "a readable chunk of the size asked for keeps reading");
+            }
+        }
+        WpdProductLiveGate gate;   // more bytes than asked for is not a readable chunk either
+        OpenTransfer(gate, L"c1");
+        check(gate.Admit(ReadOf(L"c1", 4).Get(), t0), "read of 4");
+        gate.Observe(ReadReply(8));
+        check(!gate.Admit(ReadOf(L"c1", 4).Get(), t0), "a chunk longer than asked for stops the reads");
+    }
+}
+
+// After the gate closed with Start sent and Stop not: DeviceReady (one request at a time, repeated) and one
+// Stop inside the window that opens with the first cleanup request, and the END of an open transfer.
 void Cleanup() {
+    const auto ms = [](int n) { return std::chrono::milliseconds(n); };
     for (int variant = 0; variant < 4; ++variant) {   // closed by a begin that names no transfer
         WpdProductLiveGate gate;
-        StartUp(gate, After(std::chrono::milliseconds(0)));
-        check(gate.Admit(Frame().Get(), After(std::chrono::milliseconds(5))), "frame");
-        gate.Observe(NoTransferReply(variant), After(std::chrono::milliseconds(10)));
+        StartUp(gate, After(ms(0)));
+        check(gate.Admit(Frame().Get(), After(ms(5))), "frame");
+        gate.Observe(NoTransferReply(variant));
         check(gate.Closed() && !gate.Finished(), "closed");
-        const auto at = After(std::chrono::milliseconds(1000));
+        const auto at = After(ms(1000));
         for (const auto& request : {Start(), Frame(), Property(0xd1a2), Property(0xd061), ReadOf(L"c1"), EndOf(L"c1"),
                  Exec(Kind::WithoutData, 0x90c1, {}), Exec(Kind::WithoutData, 0x9204, {1, 10}), Exec(Kind::ToWrite, 0x9202, {})})
             check(!gate.Admit(request.Get(), at), "closed: only cleanup is admitted");
-        check(gate.Admit(Ready().Get(), at), "closed: one DeviceReady");
-        gate.Observe(FinalReply(), at);
-        check(!gate.Admit(Ready().Get(), at), "closed: no second DeviceReady");
-        check(gate.Admit(Stop().Get(), at), "closed: one Stop");
-        gate.Observe(CommandFailedReply(), at);
-        check(gate.Finished(), "finished after the cleanup Stop");
-        for (const auto& request : {Start(), Stop(), Ready(), Frame(), Property(0xd1a2), ReadOf(L"c1"), EndOf(L"c1")})
-            check(!gate.Admit(request.Get(), at), "nothing after the cleanup Stop, whatever its reply was");
+        check(gate.Admit(Ready().Get(), at), "closed: DeviceReady");
+        check(!gate.Admit(Ready().Get(), at) && !gate.Admit(Stop().Get(), at), "closed: one request at a time");
+        gate.Observe(FinalReply(0x2019));
+        check(gate.Admit(Ready().Get(), at + ms(50)), "closed: DeviceReady again (the body was busy)");
+        gate.Observe(FinalReply(0x2019));
+        check(gate.Admit(Stop().Get(), at + ms(100)), "closed: one Stop");
+        check(gate.Finished(), "finished");
+        gate.Observe(CommandFailedReply());
+        check(!gate.Admit(Stop().Get(), at + ms(150)), "closed: no second Stop, whatever the first reply was");
+        check(gate.Admit(Ready().Get(), at + ms(200)), "closed: DeviceReady after the Stop");
+        gate.Observe(FinalReply());
+        for (const auto& request : {Start(), Stop(), Frame(), Property(0xd1a2), ReadOf(L"c1"), EndOf(L"c1")})
+            check(!gate.Admit(request.Get(), at + ms(300)), "nothing but DeviceReady after the cleanup Stop");
     }
     {   // Stop without a DeviceReady first.
         WpdProductLiveGate gate;
         CloseStarted(gate, t0);
-        check(gate.Admit(Stop().Get(), After(std::chrono::milliseconds(1))), "Stop alone");
-        check(!gate.Admit(Ready().Get(), After(std::chrono::milliseconds(2))), "no DeviceReady after Stop");
+        check(gate.Admit(Stop().Get(), After(ms(1))), "Stop alone");
+        check(!gate.Admit(Ready().Get(), After(ms(2))), "one request at a time");
+        gate.Observe(FinalReply());
+        check(gate.Admit(Ready().Get(), After(ms(3))), "DeviceReady after Stop");
     }
-    {   // The window: from the moment the gate closed, ten seconds.
+    {   // The window opens with the first cleanup request. How long the gate stayed closed before it is not limited.
         WpdProductLiveGate gate;
-        CloseStarted(gate, After(std::chrono::milliseconds(100)));
-        const auto edge = After(std::chrono::milliseconds(100)) + kProductLiveCleanupWindow;
-        check(!gate.Admit(Stop().Get(), edge + std::chrono::milliseconds(1)), "Stop after the window");
-        check(!gate.Admit(Ready().Get(), edge + std::chrono::milliseconds(1)), "DeviceReady after the window");
-        check(!gate.Admit(Stop().Get(), t0), "a time before the gate closed");
-        check(gate.Admit(Ready().Get(), edge), "DeviceReady at the end of the window");
+        CloseStarted(gate, After(ms(100)));
+        const auto first = After(ms(100)) + std::chrono::seconds(60);
+        check(gate.Admit(Ready().Get(), first), "first cleanup request long after the gate closed");
+        gate.Observe(FinalReply(0x2019));
+        check(!gate.Admit(Ready().Get(), first - ms(1)), "a time before the first cleanup request");
+        check(gate.Admit(Ready().Get(), first + std::chrono::seconds(5)), "repeated inside the window");
+        gate.Observe(FinalReply(0x2019));
+        const auto edge = first + kProductLiveCleanupWindow;
         check(gate.Admit(Stop().Get(), edge), "Stop at the end of the window");
+        gate.Observe(FinalReply());
+        check(gate.Admit(Ready().Get(), edge), "DeviceReady at the end of the window");
+        gate.Observe(FinalReply());
+        check(!gate.Admit(Ready().Get(), edge + ms(1)), "DeviceReady after the window");
+        check(gate.Closed() && gate.Finished(), "still closed and finished");
+    }
+    {   // A repeated DeviceReady and a Stop are refused outside the window.
+        WpdProductLiveGate gate;
+        CloseStarted(gate, t0);
+        const auto first = After(ms(500));
+        check(gate.Admit(Ready().Get(), first), "first cleanup request");
+        gate.Observe(FinalReply());
+        const auto late = first + kProductLiveCleanupWindow + ms(1);
+        check(!gate.Admit(Ready().Get(), late), "a repeated DeviceReady outside the window");
+        check(!gate.Admit(Stop().Get(), late), "Stop outside the window");
     }
     {   // The transport threw at Start: the Live View may be on, so one Stop is admitted.
         WpdProductLiveGate gate;
         check(gate.Admit(Start().Get(), t0), "start");
-        gate.TransportFailed(t0);
+        gate.TransportFailed();
         check(gate.Closed(), "closed after a throw at Start");
         check(!gate.Admit(Start().Get(), t0) && !gate.Admit(Frame().Get(), t0), "no new Start and no frame");
         check(gate.Admit(Stop().Get(), After(std::chrono::seconds(5))), "cleanup Stop after a throw at Start");
-        check(!gate.Admit(Stop().Get(), After(std::chrono::seconds(5))), "no second Stop");
+        gate.TransportFailed(); // the Stop itself threw: it is not resent
+        check(!gate.Admit(Stop().Get(), After(std::chrono::seconds(6))), "no second Stop");
+        check(gate.Admit(Ready().Get(), After(std::chrono::seconds(6))), "DeviceReady after the Stop");
     }
     {   // The transport threw at Stop: no resend.
         WpdProductLiveGate gate;
         StartUp(gate);
         check(gate.Admit(Stop().Get(), t0), "stop");
-        gate.TransportFailed(t0);
+        gate.TransportFailed();
         check(gate.Closed() && gate.Finished(), "closed and finished");
         check(!gate.Admit(Stop().Get(), t0) && !gate.Admit(Ready().Get(), t0), "Stop is not resent after a throw");
     }
@@ -522,7 +696,7 @@ void Cleanup() {
         WpdProductLiveGate gate;
         StartUp(gate);
         check(gate.Admit(Frame().Get(), t0), "frame");
-        gate.TransportFailed(t0);
+        gate.TransportFailed();
         check(gate.Closed(), "closed after a throw at the begin");
         check(!gate.Admit(EndOf(L"c1").Get(), t0) && !gate.Admit(ReadOf(L"c1").Get(), t0), "no transfer to end");
         check(gate.Admit(Stop().Get(), t0), "cleanup Stop");
@@ -530,15 +704,16 @@ void Cleanup() {
     {   // Not started: a throw leaves nothing to clean up.
         WpdProductLiveGate gate;
         check(gate.Admit(Ready().Get(), t0), "ready");
-        gate.TransportFailed(t0);
+        gate.TransportFailed();
         check(gate.Closed(), "closed");
         check(!gate.Admit(Stop().Get(), t0) && !gate.Admit(Ready().Get(), t0) && !gate.Admit(Start().Get(), t0), "nothing without a Start");
     }
-    {   // The transport threw at a READ_DATA: no more reads, one END, then the cleanup window starts at the END reply.
+    {   // The transport threw at a READ_DATA: no more reads, one END, then cleanup. The gap before the first
+        // cleanup request is not limited.
         WpdProductLiveGate gate;
         OpenTransfer(gate, L"c1");
         check(gate.Admit(ReadOf(L"c1").Get(), t0), "read");
-        gate.TransportFailed(t0);
+        gate.TransportFailed();
         check(!gate.Closed() && gate.TransferOpen(), "the open transfer stays endable");
         check(!gate.Admit(ReadOf(L"c1").Get(), t0), "no read after a throw");
         check(!gate.Admit(Frame().Get(), t0) && !gate.Admit(Stop().Get(), t0) && !gate.Admit(Ready().Get(), t0),
@@ -546,16 +721,15 @@ void Cleanup() {
         const auto end_at = After(std::chrono::seconds(30));
         check(gate.Admit(EndOf(L"c1").Get(), end_at), "END once");
         check(!gate.Admit(EndOf(L"c1").Get(), end_at), "END only once");
-        gate.Observe(FinalReply(), end_at);
+        gate.Observe(FinalReply());
         check(gate.Closed(), "closed after the END of a failed transfer");
-        check(!gate.Admit(Stop().Get(), end_at + kProductLiveCleanupWindow + std::chrono::milliseconds(1)), "the window starts at the END reply");
-        check(gate.Admit(Stop().Get(), end_at + std::chrono::seconds(9)), "Stop inside that window");
+        check(gate.Admit(Stop().Get(), end_at + std::chrono::seconds(60)), "Stop long after the END reply");
     }
     {   // The transport threw at the END.
         WpdProductLiveGate gate;
         OpenTransfer(gate, L"c1");
         check(gate.Admit(EndOf(L"c1").Get(), t0), "END");
-        gate.TransportFailed(t0);
+        gate.TransportFailed();
         check(gate.Closed(), "closed after a throw at END");
         check(!gate.Admit(EndOf(L"c1").Get(), t0), "no second END");
         check(gate.Admit(Stop().Get(), t0), "cleanup Stop");
@@ -564,31 +738,14 @@ void Cleanup() {
         WpdProductLiveGate gate;
         OpenTransfer(gate, L"c1");
         check(gate.Admit(EndOf(L"c1").Get(), t0), "END");
-        gate.Observe(UnconfirmedEndReply(variant), t0);
+        gate.Observe(UnconfirmedEndReply(variant));
         check(gate.Closed(), "an END that did not confirm closes the gate");
         check(!gate.Admit(Frame().Get(), t0) && !gate.Admit(EndOf(L"c1").Get(), t0) && !gate.Admit(ReadOf(L"c1").Get(), t0),
             "closed after an unconfirmed END");
         check(gate.Admit(Stop().Get(), t0), "cleanup Stop after an unconfirmed END");
     }
-    {   // A reply to a READ_DATA that fails does not change the state; the END still goes.
-        WpdProductLiveGate gate;
-        OpenTransfer(gate, L"c1");
-        check(gate.Admit(ReadOf(L"c1").Get(), t0), "read");
-        gate.Observe(CommandFailedReply(), t0);
-        check(gate.TransferOpen() && !gate.Closed(), "still open");
-        check(gate.Admit(EndOf(L"c1").Get(), t0), "END");
-        gate.Observe(FinalReply(), t0);
-        check(!gate.Closed() && !gate.TransferOpen(), "clean");
-    }
-    {   // After a normal Stop, a late failure opens nothing.
-        WpdProductLiveGate gate;
-        StartUp(gate);
-        check(gate.Admit(Stop().Get(), t0), "stop");
-        gate.Observe(FinalReply(), t0);
-        gate.TransportFailed(t0);
-        check(!gate.Admit(Stop().Get(), t0) && !gate.Admit(Ready().Get(), t0), "still nothing");
-    }
 }
+
 } // namespace
 
 int main() {
@@ -600,6 +757,8 @@ int main() {
     TransferFlow();
     ReadLimit();
     BeginFailures();
+    Confirmation();
+    ExecuteReplies();
     Cleanup();
     std::cout << "wpd_product_live_gate_tests: " << (checks - failures) << "/" << checks << " checks passed\n";
     CoUninitialize();
