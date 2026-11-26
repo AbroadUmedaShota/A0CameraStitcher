@@ -345,10 +345,20 @@ if (await WpfCommandLifetimeContracts.RunAsync(reportCases: false) != 0)
     Console.Error.WriteLine("FAIL WPF command ownership and failure preservation contracts");
     // remaining= is the number of checks after the one that stopped the run (every top-level try block and
     // RunScenarioAsync call below); scripts/Test-M3Simulated.ps1 derives it from this file and compares.
-    Console.Error.WriteLine("UNRUN runner=normal remaining=122 reason=lifetime-contract-failure; exit=1");
+    Console.Error.WriteLine("UNRUN runner=normal remaining=123 reason=lifetime-contract-failure; exit=1");
     return 1;
 }
 Console.WriteLine("PASS WPF command ownership and failure preservation contracts");
+try
+{
+    await WpdCameraAgentLifecycleContracts.RunAsync();
+    Console.WriteLine("PASS the WPD dual Camera Agent lifecycle starts with three arguments, asks hello only, never starts a live view, never kills an Agent that was pressed on, and stops and waits at shutdown (#351)");
+}
+catch (Exception exception)
+{
+    failures.Add("the WPD dual Camera Agent lifecycle starts with three arguments, asks hello only, never starts a live view, never kills an Agent that was pressed on, and stops and waits at shutdown (#351)");
+    Console.Error.WriteLine($"FAIL the WPD dual Camera Agent lifecycle starts with three arguments, asks hello only, never starts a live view, never kills an Agent that was pressed on, and stops and waits at shutdown (#351): {exception}");
+}
 try
 {
     RunSyncOnStaRenderThread(LiveRegionContracts.Run);
