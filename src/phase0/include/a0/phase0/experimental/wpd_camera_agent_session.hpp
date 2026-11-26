@@ -365,13 +365,32 @@ private:
         }
     }
 
+    // The COM apartment of the starter thread, taken like the Live worker takes its own: multithreaded, and given back only if it was taken.
+    class StarterApartment final {
+    public:
+        StarterApartment():status_(CoInitializeEx(nullptr,COINIT_MULTITHREADED)){}
+        ~StarterApartment(){if(SUCCEEDED(status_))CoUninitialize();}
+        StarterApartment(const StarterApartment&)=delete;
+        StarterApartment& operator=(const StarterApartment&)=delete;
+        bool Ready() const noexcept{return SUCCEEDED(status_);}
+    private:
+        HRESULT status_;
+    };
+
     // The starter thread: looks for the bodies (no mutex held), then, under the mutex, makes the session or notes why it could not. Unless
     // the ending or a stop press came meanwhile: then it starts nothing.
     static void StartBodies(std::shared_ptr<Shared> shared,Backend backend,std::vector<std::string> aliases){
         std::vector<RegisteredCamera> found;
-        bool discovered=true;
-        try{found=backend.Discover();}
-        catch(...){discovered=false;}
+        bool discovered=false;
+        {
+            // Looking for the bodies goes through COM, and this thread is new: it takes the multithreaded apartment here and gives it
+            // back before the mutex is taken, whichever way this block ends.
+            const StarterApartment apartment;
+            if(apartment.Ready()){
+                try{found=backend.Discover();discovered=true;}
+                catch(...){}
+            }
+        }
         std::unique_lock lock(shared->mutex);
         auto& s=*shared;
         const auto end=[&]{
