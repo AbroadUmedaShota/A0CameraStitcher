@@ -65,6 +65,12 @@ var tests = new (string Name, Func<Task> Run)[]
     ("bound Live View blocks capture activation until the stop is confirmed (#291)", DualBoundLiveViewBlocksActivationUntilStoppedAsync),
     ("bound Live View refuses the other host's marker and extra fields, and leaves binding operations alone (#291)", DualBoundLiveViewRejectsForeignMarkersAsync),
     ("bound Live View treats an exited Agent generation as a lost binding (#291)", DualBoundLiveViewExitedAgentAsync),
+    ("WPD dual Agent codec reads and writes every accepted sample and the client writes them field for field (#351)", WpdCameraAgentProtocolTests.AcceptedSamplesAsync),
+    ("WPD dual Agent codec reads every refusal sample as a typed refusal and refuses to write what the samples refuse (#351)", WpdCameraAgentProtocolTests.RefusalSamplesAsync),
+    ("WPD dual Agent codec treats unknown, missing, repeated or out-of-range fields, paths and identifiers as violations (#351)", WpdCameraAgentProtocolTests.BrokenAnswersAreViolationsAsync),
+    ("WPD dual Agent client sends one request per call, never retries or resends a press (#351)", WpdCameraAgentProtocolTests.ClientSendsOneRequestPerCallAndNeverRetriesAsync),
+    ("WPD dual Agent client distrusts an Agent that breaks the agreement and still sends a stop (#351)", WpdCameraAgentProtocolTests.ClientDistrustsAnAgentThatBreaksTheAgreementAsync),
+    ("WPD dual Agent client talks over a real named pipe with the server identity check (#351)", WpdCameraAgentProtocolTests.ClientTalksOverARealNamedPipeAsync),
 };
 
 var failures = new List<string>();
