@@ -526,7 +526,7 @@ inline HeightMm HeightInMm(const ex::RegistrationWarning& w, const RegistrationT
     }
     case C::time_budget: return "時間が足りなかったため、一部の処理を省きました";
     case C::position_by_hand: return "手で直した位置で作りました";
-    case C::position_from_live: return "ライブで決めた位置で作りました（撮影の後の自動調整では位置を決められませんでした）";
+    case C::position_from_live: return "ライブで決めた位置で作りました";
     case C::estimate_beyond_envelope: {
         constexpr std::array<std::pair<const char*, const char*>, 6> kComponents{{{"camera-position", "位置"}, {"camera-rotation", "回り"}, {"camera-tilt", "傾き"},
             {"camera-height", "高さ"}, {"surface-height", "紙の高さ"}, {"surface-tilt", "紙の傾き"}}};
@@ -844,10 +844,61 @@ inline bool DxUnmeasured(const ex::registration_gate::RegistrationGateResult& ga
 }
 
 // ---- The confirmed position (#437, report v9) ----
-// What a person is told about the position the window gave the capture, once the composite is made: whose position the JPEG has, and when
-// the live view and the JPEG differ. Made from the record alone (the position, its check, the level, the condition's hash and base pose), so
-// the window and a saved report say the same. Empty when there is nothing to say: no position was given, it is the condition's own, or the
-// estimate on the originals was used and the position was not.
+// The one place that says how far two positions are from each other at the seam: the position measured on the two originals and the position
+// the capture was given (the live view's). The record's sentence (ConfirmedPositionText) and the live row (LivePlacementCaptureText,
+// LiveManualStateText) both call it, so that they cannot say different things. The number is always the difference between the given position
+// and the estimate; `subject` says whose position the sentence is about. `used`: the JPEG was made with the given position, so the sentence
+// says how far the JPEG's position is from the estimate. `given`: the JPEG has the condition's own position (the cheap check refused the
+// given one), so the sentence says how far the live view's position is from the estimate and not that the JPEG is.
+enum class SeamDifferenceSubject { used, given };
+// `px`: the record's difference (pixels of the JPEG's raster); empty when no estimate on the originals could be put against the position.
+// `pitch_mm`: the pitch of the JPEG's pixels (0 when unknown: no mm is given; no mm either when it reads as zero). `estimate_beyond_range`:
+// the estimate on the originals is outside the condition's ranges, which is why no difference is given when `px` is empty.
+[[nodiscard]] inline std::string SeamDifferencePhrase(const std::optional<double>& px, double pitch_mm, bool estimate_beyond_range, SeamDifferenceSubject subject) {
+    using namespace registration_text_detail;
+    const bool live = subject == SeamDifferenceSubject::given;
+    if (px && std::isfinite(*px) && *px >= 0) {
+        if (Fixed(*px, Decimals(Unit::px)) == "0")
+            return live ? "ライブの位置と、撮った写真から測った位置との差は、継ぎ目で 0 px でした" : "撮った写真から測った位置との差は、継ぎ目で 0 px でした";
+        std::string text = std::string(live ? "ライブの位置は、撮った写真から測った位置と継ぎ目で最大 " : "撮った写真から測った位置とは、継ぎ目で最大 ") + Q(*px, Unit::px);
+        if (std::isfinite(pitch_mm) && pitch_mm > 0) {
+            const double mm = *px * pitch_mm;
+            if (std::isfinite(mm) && Fixed(mm, Decimals(Unit::mm) + 1) != "0") return text + "、約 " + Q(mm, Unit::mm, 1) + " 違います";
+        }
+        return text + " 違います";
+    }
+    if (estimate_beyond_range) return "撮った写真から測った位置は条件の範囲の外で、継ぎ目の差は出していません";
+    return "自動では測れませんでした";
+}
+// The estimate on the originals is trusted but outside the condition's ranges (the pose, or the paper's height or tilt).
+[[nodiscard]] inline bool ConfirmedEstimateBeyondRange(const a0::m2::experimental::SavedFixedCompositeRegistration& record) {
+    namespace cr = a0::m2::experimental::content_registration;
+    const auto& capture = record.registration;
+    const auto& estimate = capture.registration;
+    const bool trusted = estimate.has_estimate && (estimate.state == cr::RegistrationState::verified || estimate.state == cr::RegistrationState::out_of_envelope);
+    return trusted && (!estimate.exceeded.empty() || capture.surface.exceeded.height || capture.surface.exceeded.tilt);
+}
+// What a record gives to the sentences about the seam difference: the difference (empty when the record has none), the pitch of the JPEG's
+// pixels (0 when the raster has no dpi) and whether the estimate was beyond the condition's ranges. The one place that makes them from a record:
+// the record's own sentence and the window (which hands them to the live view) both take them from here, so that they do not differ.
+struct ConfirmedSeamDifference {
+    std::optional<double> px;
+    double pitch_mm{0.0};
+    bool beyond_range{false};
+};
+[[nodiscard]] inline ConfirmedSeamDifference ConfirmedSeamDifferenceOf(const a0::m2::experimental::SavedFixedCompositeRegistration& record) {
+    ConfirmedSeamDifference difference;
+    if (record.registration.confirmed_check) difference.px = record.registration.confirmed_check->seam_difference_px;
+    difference.pitch_mm = record.raster.dpi ? 25.4 / static_cast<double>(record.raster.dpi) : 0.0;
+    difference.beyond_range = ConfirmedEstimateBeyondRange(record);
+    return difference;
+}
+// What a person is told about the position the window gave the capture, once the composite is made: whose position the JPEG has, and how far
+// the estimate on the originals is from it at the seam. The capture does not move the position: the JPEG is made with the position the live
+// view drew, and the estimate is only measured. Made from the record alone (the position, its check, the level, the gate, the derived ranges,
+// the condition's hash and base pose), so the window and a saved report say the same. Empty when there is nothing to say: no position was
+// given, or (a report made before the capture kept the position) the estimate on the originals was used and the position was not.
+// "合わせ直してください" is added only on the two existing lines: the gate failed, or the estimate is beyond the condition's ranges.
 [[nodiscard]] inline std::string ConfirmedPositionText(const a0::m2::experimental::SavedFixedCompositeRegistration& record) {
     using namespace registration_text_detail;
     namespace ex2 = a0::m2::experimental;
@@ -860,19 +911,27 @@ inline bool DxUnmeasured(const ex::registration_gate::RegistrationGateResult& ga
         return std::string("撮影の前に固定の合成条件が変わったので、ライブの位置を使わずに、新しい条件で JPEG を作りました。") +
             (by_hand ? "手で直した位置を捨て、ライブは新しい条件の位置に戻し、自動調整を 1 回行います" : "ライブは新しい条件の位置に戻し、自動調整を 1 回行います");
     }
-    if (ex2::IsConditionPosition(position, record.base_pose)) return {};
+    const bool condition_position = ex2::IsConditionPosition(position, record.base_pose);
+    const auto seam = ConfirmedSeamDifferenceOf(record);
+    const bool beyond = seam.beyond_range;
+    const auto say = [&](SeamDifferenceSubject subject) { return SeamDifferencePhrase(seam.px, seam.pitch_mm, beyond, subject); };
+    const std::string difference = say(SeamDifferenceSubject::used);
+    const std::string again = capture.gate.state == ex2::registration_gate::GateState::fail || beyond ? "。合わせ直してください（「自動調整」を押す）" : "";
+    // The JPEG was made with the position the live view drew: the level confirmed, or G4 for the condition's own position.
     if (check.used) {
-        if (!by_hand) return "ライブで決めた位置で作りました（撮影の後の自動調整では位置を決められませんでした）";
-        return "手で直した位置で JPEG を作りました（" +
-            (check.seam_difference_px ? "自動で測ると継ぎ目で最大 " + Q(*check.seam_difference_px, Unit::px) + " 違います" : std::string("自動では測れませんでした")) + "）";
+        if (by_hand) return "手で直した位置で JPEG を作りました（" + difference + "）" + again;
+        return "ライブで決めた位置で作りました（" + difference + "）" + again;
     }
     if (capture.level.level != ex2::GeometryLevel::g4) return {};
+    if (condition_position) return "ライブで見ていた条件の位置で作りました（" + difference + "）" + again;
+    // The cheap check refused the position: G4. The live view keeps the position.
     std::string why = "安い検査に通らないため";
     if (!capture.level.reasons.empty()) {
         why = capture.level.reasons.back() == "output-uncovered-at-level" ? "出力の端が覆われないため" : "継ぎ目が重なりの外に出るため";
     }
-    if (by_hand) return "手で直した位置では" + why + "、JPEG は条件の位置で作りました。ライブは手で直した位置のままです";
-    return "撮影の後の自動調整では位置を決められず、ライブで決めた位置では" + why + "、JPEG は条件の位置で作りました。ライブも条件の位置にしました";
+    const std::string measured = check.seam_difference_px ? "。" + say(SeamDifferenceSubject::given) : std::string{};
+    if (by_hand) return "手で直した位置では" + why + "、JPEG は条件の位置で作りました。ライブは手で直した位置のままです" + measured + again;
+    return "ライブで決めた位置では" + why + "、JPEG は条件の位置で作りました。ライブは決めた位置のままです" + measured + again;
 }
 
 // The assessment as a heading for the list of warnings (not "合格").

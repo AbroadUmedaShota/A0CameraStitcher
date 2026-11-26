@@ -670,7 +670,7 @@ int main() {
         beyond_warning.interpretations = {"camera-position", "camera-rotation"};
         const auto beyond = RegistrationWarningText(beyond_warning, none);
         CheckText(by_hand, "手で直した位置で作りました", "position-by-hand");
-        CheckText(from_live, "ライブで決めた位置で作りました（撮影の後の自動調整では位置を決められませんでした）", "position-from-live");
+        CheckText(from_live, "ライブで決めた位置で作りました", "position-from-live");
         CheckText(beyond, "撮影した画像から測った B の位置か紙の面が、許される範囲より大きく動いています（位置、回り）。設置が動いたかもしれません。この JPEG はライブの画面で決めていた位置で作り、測った位置は当てていません。校正の取り直しが要るかもしれません", "estimate-beyond-envelope");
         beyond_warning.interpretations = {"camera-height", "surface-height", "surface-tilt"};
         CheckText(RegistrationWarningText(beyond_warning, none), "撮影した画像から測った B の位置か紙の面が、許される範囲より大きく動いています（高さ、紙の高さ、紙の傾き）。設置が動いたかもしれません。この JPEG はライブの画面で決めていた位置で作り、測った位置は当てていません。校正の取り直しが要るかもしれません", "estimate-beyond-envelope with the paper");
@@ -716,35 +716,127 @@ int main() {
         using L = ex::GeometryLevel;
         CheckText(ConfirmedPositionText(ex::SavedFixedCompositeRegistration{}), "", "no position, nothing to say");
         set(S::auto_button, L::g1, false, 1.5, sha, {});
-        CheckText(ConfirmedPositionText(record), "", "the estimate on the originals was used: nothing to say");
+        CheckText(ConfirmedPositionText(record), "", "a report made before the capture kept the position: the estimate on the originals was used, nothing to say");
         set(S::auto_button, L::confirmed, true, std::nullopt, sha, {});
-        CheckText(ConfirmedPositionText(record), "ライブで決めた位置で作りました（撮影の後の自動調整では位置を決められませんでした）", "the live position was used");
+        CheckText(ConfirmedPositionText(record), "ライブで決めた位置で作りました（自動では測れませんでした）", "the live position was used, no estimate");
+        set(S::auto_start, L::confirmed, true, 1.5, sha, {});
+        CheckText(ConfirmedPositionText(record), "ライブで決めた位置で作りました（撮った写真から測った位置とは、継ぎ目で最大 1.5 px 違います）", "the live position was used, the estimate hit");
+        Check(!Contains(ConfirmedPositionText(record), "撮影の後の自動調整"), "no adjustment after the shot is named");
         set(S::manual, L::confirmed, true, 2.5, sha, {});
-        CheckText(ConfirmedPositionText(record), "手で直した位置で JPEG を作りました（自動で測ると継ぎ目で最大 2.5 px 違います）", "the hand position was used, the estimate hit");
+        CheckText(ConfirmedPositionText(record), "手で直した位置で JPEG を作りました（撮った写真から測った位置とは、継ぎ目で最大 2.5 px 違います）", "the hand position was used, the estimate hit");
         set(S::manual, L::confirmed, true, 0.0, sha, {});
-        CheckText(ConfirmedPositionText(record), "手で直した位置で JPEG を作りました（自動で測ると継ぎ目で最大 0 px 違います）", "the hand position was used, the same as the estimate");
+        CheckText(ConfirmedPositionText(record), "手で直した位置で JPEG を作りました（撮った写真から測った位置との差は、継ぎ目で 0 px でした）", "the hand position was used, the same as the estimate");
         set(S::manual, L::confirmed, true, std::nullopt, sha, {});
         CheckText(ConfirmedPositionText(record), "手で直した位置で JPEG を作りました（自動では測れませんでした）", "the hand position was used, no estimate");
+        // The number says what it is a difference of, and gives mm when the raster's pitch is known (254 dpi: 0.1 mm for a pixel).
+        record.raster = render::OutputRaster{render::DocumentRegionUm{0, 0, 0, 0}, 254, 0, 0};
+        set(S::auto_button, L::confirmed, true, 2.4567, sha, {});
+        CheckText(ConfirmedPositionText(record), "ライブで決めた位置で作りました（撮った写真から測った位置とは、継ぎ目で最大 2.46 px、約 0.25 mm 違います）", "the difference in px and in mm");
+        set(S::manual, L::confirmed, true, 3.5, sha, {});
+        CheckText(ConfirmedPositionText(record), "手で直した位置で JPEG を作りました（撮った写真から測った位置とは、継ぎ目で最大 3.5 px、約 0.35 mm 違います）", "the hand position, in px and in mm");
+        set(S::auto_button, L::confirmed, true, 0.0, sha, {});
+        CheckText(ConfirmedPositionText(record), "ライブで決めた位置で作りました（撮った写真から測った位置との差は、継ぎ目で 0 px でした）", "no difference is said as a number of zero, without mm");
+        // A difference that reads as zero in px (two digits) is said as zero, not as "最大 0 px" and not with mm; 0.005 px is the first one that reads 0.01.
+        for (const double small : {1e-9, 0.004, 0.0049}) {
+            set(S::auto_button, L::confirmed, true, small, sha, {});
+            CheckText(ConfirmedPositionText(record), "ライブで決めた位置で作りました（撮った写真から測った位置との差は、継ぎ目で 0 px でした）", "a difference that reads as zero in px is said as zero");
+        }
+        set(S::auto_button, L::confirmed, true, 0.006, sha, {});
+        CheckText(ConfirmedPositionText(record), "ライブで決めた位置で作りました（撮った写真から測った位置とは、継ぎ目で最大 0.01 px 違います）", "the first difference that reads above zero in px, with no mm that reads as zero");
+        // mm that reads as zero is not given (not "約 0 mm"); the first mm that reads above zero is.
+        set(S::auto_button, L::confirmed, true, 0.04, sha, {});
+        CheckText(ConfirmedPositionText(record), "ライブで決めた位置で作りました（撮った写真から測った位置とは、継ぎ目で最大 0.04 px 違います）", "mm that reads as zero is left out");
+        set(S::auto_button, L::confirmed, true, 0.06, sha, {});
+        CheckText(ConfirmedPositionText(record), "ライブで決めた位置で作りました（撮った写真から測った位置とは、継ぎ目で最大 0.06 px、約 0.01 mm 違います）", "mm that reads above zero is given");
+        set(S::auto_button, L::confirmed, true, 0.0, sha, {});
+        set(S::auto_button, L::confirmed, true, std::nullopt, sha, {});
+        CheckText(ConfirmedPositionText(record), "ライブで決めた位置で作りました（自動では測れませんでした）", "no estimate: not measured");
+        // An estimate that was measured but is beyond the condition's ranges is not "not measured".
+        record.registration.registration.has_estimate = true;
+        record.registration.registration.state = cr::RegistrationState::out_of_envelope;
+        record.registration.registration.exceeded = {cr::EnvelopeComponent::position};
+        CheckText(ConfirmedPositionText(record), "ライブで決めた位置で作りました（撮った写真から測った位置は条件の範囲の外で、継ぎ目の差は出していません）。合わせ直してください（「自動調整」を押す）", "the estimate is beyond the ranges and no difference is given");
+        {
+            // What the window hands to the live view is made from the record by the same function: no difference, the pitch of 254 dpi, beyond the ranges.
+            const auto seam = ConfirmedSeamDifferenceOf(record);
+            Check(!seam.px && seam.pitch_mm == 25.4 / 254 && seam.beyond_range, "the record's difference, pitch and range flag for the live view");
+            record.registration.confirmed_check->seam_difference_px = 1.5;
+            const auto with_number = ConfirmedSeamDifferenceOf(record);
+            Check(with_number.px == 1.5 && with_number.pitch_mm == 25.4 / 254 && with_number.beyond_range, "the record's number is the one given");
+            record.registration.confirmed_check->seam_difference_px = std::nullopt;
+        }
+        record.registration = ex::CaptureRegistration{};
+        record.raster = render::OutputRaster{render::DocumentRegionUm{0, 0, 0, 0}, 0, 0, 0};
         set(S::manual, L::g4, false, 1.0, sha, {"seam-outside-overlap-at-level"});
-        CheckText(ConfirmedPositionText(record), "手で直した位置では継ぎ目が重なりの外に出るため、JPEG は条件の位置で作りました。ライブは手で直した位置のままです", "the hand position was refused, the seam");
+        CheckText(ConfirmedPositionText(record), "手で直した位置では継ぎ目が重なりの外に出るため、JPEG は条件の位置で作りました。ライブは手で直した位置のままです。ライブの位置は、撮った写真から測った位置と継ぎ目で最大 1 px 違います",
+                  "the hand position was refused, the seam");
         set(S::manual, L::g4, false, std::nullopt, sha, {"output-uncovered-at-level"});
         CheckText(ConfirmedPositionText(record), "手で直した位置では出力の端が覆われないため、JPEG は条件の位置で作りました。ライブは手で直した位置のままです", "the hand position was refused, the output edge");
-        set(S::auto_start, L::g4, false, std::nullopt, sha, {"seam-outside-overlap-at-level", "seam-outside-overlap-at-level", "output-uncovered-at-level"});
-        CheckText(ConfirmedPositionText(record), "撮影の後の自動調整では位置を決められず、ライブで決めた位置では出力の端が覆われないため、JPEG は条件の位置で作りました。ライブも条件の位置にしました", "the live position was refused");
+        // The cheap check refused an automatic position: the same sentence as for a hand position, and the live view keeps it too.
+        set(S::auto_start, L::g4, false, std::nullopt, sha, {"output-uncovered-at-level"});
+        CheckText(ConfirmedPositionText(record), "ライブで決めた位置では出力の端が覆われないため、JPEG は条件の位置で作りました。ライブは決めた位置のままです", "the live position was refused");
+        set(S::auto_button, L::g4, false, 0.5, sha, {"seam-outside-overlap-at-level"});
+        CheckText(ConfirmedPositionText(record), "ライブで決めた位置では継ぎ目が重なりの外に出るため、JPEG は条件の位置で作りました。ライブは決めた位置のままです。ライブの位置は、撮った写真から測った位置と継ぎ目で最大 0.5 px 違います",
+                  "the live position was refused, the estimate hit");
+        // The JPEG has the condition's position here, so the difference is said to be the live position's and not the JPEG's; mm and zero follow the same rules.
+        record.raster = render::OutputRaster{render::DocumentRegionUm{0, 0, 0, 0}, 254, 0, 0};
+        set(S::auto_button, L::g4, false, 2.4567, sha, {"seam-outside-overlap-at-level"});
+        CheckText(ConfirmedPositionText(record), "ライブで決めた位置では継ぎ目が重なりの外に出るため、JPEG は条件の位置で作りました。ライブは決めた位置のままです。ライブの位置は、撮った写真から測った位置と継ぎ目で最大 2.46 px、約 0.25 mm 違います",
+                  "the live position was refused, in px and in mm");
+        set(S::manual, L::g4, false, 0.0, sha, {"seam-outside-overlap-at-level"});
+        CheckText(ConfirmedPositionText(record), "手で直した位置では継ぎ目が重なりの外に出るため、JPEG は条件の位置で作りました。ライブは手で直した位置のままです。ライブの位置と、撮った写真から測った位置との差は、継ぎ目で 0 px でした",
+                  "the hand position was refused, no difference");
+        set(S::manual, L::g4, false, 0.004, sha, {"seam-outside-overlap-at-level"});
+        CheckText(ConfirmedPositionText(record), "手で直した位置では継ぎ目が重なりの外に出るため、JPEG は条件の位置で作りました。ライブは手で直した位置のままです。ライブの位置と、撮った写真から測った位置との差は、継ぎ目で 0 px でした",
+                  "the hand position was refused, a difference that reads as zero");
+        record.raster = render::OutputRaster{render::DocumentRegionUm{0, 0, 0, 0}, 0, 0, 0};
         set(S::auto_start, L::g4, false, std::nullopt, sha, {});
-        CheckText(ConfirmedPositionText(record), "撮影の後の自動調整では位置を決められず、ライブで決めた位置では安い検査に通らないため、JPEG は条件の位置で作りました。ライブも条件の位置にしました", "refused, no reason recorded");
+        CheckText(ConfirmedPositionText(record), "ライブで決めた位置では安い検査に通らないため、JPEG は条件の位置で作りました。ライブは決めた位置のままです", "refused, no reason recorded");
         set(S::auto_button, L::g3, false, std::nullopt, std::string(64, '8'), {});
         CheckText(ConfirmedPositionText(record), "撮影の前に固定の合成条件が変わったので、ライブの位置を使わずに、新しい条件で JPEG を作りました。ライブは新しい条件の位置に戻し、自動調整を 1 回行います", "another condition");
         set(S::manual, L::g4, false, std::nullopt, std::string(64, '8'), {});
         CheckText(ConfirmedPositionText(record), "撮影の前に固定の合成条件が変わったので、ライブの位置を使わずに、新しい条件で JPEG を作りました。手で直した位置を捨て、ライブは新しい条件の位置に戻し、自動調整を 1 回行います",
                   "another condition, a hand position");
-        // The condition's own position: nothing to say, whatever the source and the level.
-        set(S::auto_button, L::g4, false, std::nullopt, sha, {});
-        record.registration.confirmed_position->mapping.pose = record.base_pose;
-        CheckText(ConfirmedPositionText(record), "", "the condition's own position");
+        // The condition's own position (the live view had nothing decided): the JPEG is made with it, at G4, and the sentence says so with the difference.
+        for (const auto code : {S::fixed_condition, S::auto_button}) {
+            set(code, L::g4, false, std::nullopt, sha, {});
+            record.registration.confirmed_position->mapping.pose = record.base_pose;
+            CheckText(ConfirmedPositionText(record), "ライブで見ていた条件の位置で作りました（自動では測れませんでした）", "the condition's own position");
+            record.registration.confirmed_check->seam_difference_px = 3.25;
+            CheckText(ConfirmedPositionText(record), "ライブで見ていた条件の位置で作りました（撮った写真から測った位置とは、継ぎ目で最大 3.25 px 違います）", "the condition's own position, the estimate hit");
+            // A report made before the capture kept the position: the condition's own position at G1 says nothing, as it did.
+            record.registration.level.level = L::g1;
+            CheckText(ConfirmedPositionText(record), "", "the condition's own position in a report made before");
+        }
         for (const auto code : {S::auto_button, S::manual}) {
             set(code, L::g4, false, std::nullopt, sha, {"seam-outside-overlap-at-level"});
             for (const auto& text : {ConfirmedPositionText(record)}) CheckSentence(text, "a sentence of the record");
+        }
+        // "合わせ直してください" only on the two existing lines: the gate failed, or the estimate (trusted) is beyond the condition's ranges.
+        {
+            const std::string again = "。合わせ直してください（「自動調整」を押す）";
+            set(S::auto_button, L::confirmed, true, 1.5, sha, {});
+            const auto plain = ConfirmedPositionText(record);
+            Check(!Contains(plain, "合わせ直して"), "nothing to do: no request to adjust again");
+            record.registration.gate.state = rg::GateState::fail;
+            CheckText(ConfirmedPositionText(record), plain + again, "the gate failed");
+            for (const auto state : {rg::GateState::pass, rg::GateState::undetermined, rg::GateState::not_run}) {
+                record.registration.gate.state = state;
+                Check(ConfirmedPositionText(record) == plain, "a gate that did not fail asks for nothing");
+            }
+            record.registration.registration.has_estimate = true;
+            record.registration.registration.state = cr::RegistrationState::verified;
+            record.registration.registration.exceeded = {cr::EnvelopeComponent::position};
+            CheckText(ConfirmedPositionText(record), plain + again, "the estimate is beyond a range");
+            record.registration.registration.state = cr::RegistrationState::undetermined;
+            Check(ConfirmedPositionText(record) == plain, "an estimate that is not trusted asks for nothing");
+            record.registration.registration.state = cr::RegistrationState::out_of_envelope;
+            record.registration.registration.exceeded.clear();
+            record.registration.surface.exceeded.tilt = true;
+            CheckText(ConfirmedPositionText(record), plain + again, "the estimated paper is beyond a range");
+            set(S::manual, L::g4, false, std::nullopt, sha, {"seam-outside-overlap-at-level"});
+            Check(Contains(ConfirmedPositionText(record), "ライブは手で直した位置のままです" + again), "the request follows the sentence of a refused position");
+            record.registration = ex::CaptureRegistration{};
         }
     }
     SurfaceRuleFailedText();

@@ -180,45 +180,64 @@ void DrawFailed(){
     CHECK(machine.WantedSerial()==wanted+1 && machine.Counters().not_decided==1);
 }
 
-// 7. A shot: P becomes the JPEG's mapping bit for bit, layer 2 is left out and noted, and nothing is asked for.
+// 7. A shot does not move P (#437): the JPEG was made with P (level confirmed) or, when the cheap check refused P, with the condition's own position
+// (G4). P, its source, its serial and what was said of it stay; the record's difference at the seam is noted; nothing is asked for.
 void AfterCapture(){
     auto machine=Placed(Pose{0.3,-0.1,0.5,2.0,-1.0,0.2});
     const auto live=machine.View();
+    const auto serial=machine.Serial(),wanted=machine.WantedSerial();
+    CHECK(machine.ApplyCapture(live.mapping,"confirmed",kSha,std::nullopt,serial,2.5));
+    const auto view=machine.View();
+    CHECK(Same(view.mapping,live.mapping) && view.serial==serial && view.source==LivePlacementSource::auto_start && machine.WantedSerial()==wanted+1);
+    CHECK(view.activity==LivePlacementActivity::idle && !view.ask && view.outcome==live.outcome && !machine.BeginJob());
+    CHECK(view.capture && view.capture->level=="confirmed" && view.capture->made_with_placement && !view.capture->layer_two_dropped && Same(view.capture->before,live.mapping) &&
+        view.capture->before_source==LivePlacementSource::auto_start && view.capture->difference_px==2.5);
+    // A difference that is not a number, or negative, is not kept; none given, none kept.
+    for(const std::optional<double> bad:{std::optional<double>{},std::optional<double>{-1.0},std::optional<double>{std::numeric_limits<double>::quiet_NaN()},
+        std::optional<double>{std::numeric_limits<double>::infinity()}}){
+        auto other=Placed(Pose{0.3,0,0,1.0,0,0});
+        CHECK(other.ApplyCapture(other.Placement(),"confirmed",kSha,std::nullopt,std::nullopt,bad) && other.Capture() && !other.Capture()->difference_px);
+    }
+    // G4: the cheap check refused P and the JPEG has the condition's own position; P stays, with its serial and source.
+    auto refused=Placed(Pose{0.3,0,0,1.0,0,0});
+    const auto p=refused.View();
+    CHECK(refused.ApplyCapture(ex::RegisteredMapping{kBase,{},std::nullopt},"G4",kSha,0.5,p.serial,1.25) && Same(refused.Placement(),p.mapping) && refused.Serial()==p.serial &&
+        refused.Source()==LivePlacementSource::auto_start);
+    CHECK(refused.Capture() && !refused.Capture()->made_with_placement && !refused.Capture()->layer_two_dropped && !refused.Capture()->layer_two_max_px && refused.Capture()->difference_px==1.25);
+    // The condition's own P at G4: the JPEG was made with it.
+    auto own=Started();
+    const auto own_serial=own.Serial();
+    CHECK(own.ApplyCapture(ex::RegisteredMapping{kBase,{},std::nullopt},"G4",kSha) && own.Capture()->made_with_placement && own.Source()==LivePlacementSource::fixed_condition &&
+        own.Serial()==own_serial);
+    // Levels that a capture with P does not have (G1 to G3, whatever the mapping), a G4 that is not the condition's own and a confirmed that is not P: refused,
+    // nothing changes, and the capture is over all the same.
     ex::RegisteredMapping jpeg{Pose{0.31,-0.12,0.52,2.25,-1.125,0.21},ex::SurfacePlane{3.5,0.0015,-0.0025},std::nullopt};
     ex::ParallaxProfile profile;
     profile.q_px={0.0,0.5,0.0};profile.row_spacing_px=10;profile.a_px=4;profile.l_px=8;
     jpeg.parallax=profile;
-    const auto serial=machine.Serial(),wanted=machine.WantedSerial();
-    CHECK(machine.ApplyCapture(jpeg,"G1",kSha,0.5));
-    const auto view=machine.View();
-    CHECK(Same(view.mapping,jpeg) && !view.mapping.parallax);   // the nine numbers are the JPEG's, to the bit
-    CHECK(view.serial==serial+1 && machine.WantedSerial()==wanted+1 && view.source==LivePlacementSource::after_capture);
-    CHECK(view.activity==LivePlacementActivity::idle && !view.ask && view.outcome==LivePlacementOutcomeKind::none && !machine.BeginJob());
-    CHECK(view.capture && view.capture->level=="G1" && view.capture->layer_two_dropped && Same(view.capture->before,live.mapping) &&
-        view.capture->before_source==LivePlacementSource::auto_start && !view.capture->difference_px);
-    CHECK(view.capture->layer_two_max_px && *view.capture->layer_two_max_px==0.5);   // the largest shift of what was dropped, as the caller gave it
-    CHECK(machine.CaptureDifferencePending());
-    machine.SetCaptureDifference(std::numeric_limits<double>::quiet_NaN());
-    machine.SetCaptureDifference(-1.0);
-    CHECK(machine.CaptureDifferencePending());
-    machine.SetCaptureDifference(2.5);
-    CHECK(!machine.CaptureDifferencePending() && machine.Capture()->difference_px==2.5);
-    // A level without layer 2: nothing is dropped.
-    auto plain=Placed(Pose{0.3,0,0,1.0,0,0});
-    CHECK(plain.ApplyCapture(ex::RegisteredMapping{kBase,{},std::nullopt},"G4",kSha,0.5) && !plain.Capture()->layer_two_dropped && !plain.Capture()->layer_two_max_px &&
-        Same(plain.Placement(),ex::RegisteredMapping{kBase,{},std::nullopt}));
-    // A profile whose samples are all zero is no layer 2 either.
-    ex::RegisteredMapping flat{kBase,{},std::nullopt};
-    ex::ParallaxProfile zero;zero.q_px={0.0,0.0};
-    flat.parallax=zero;
-    auto zeros=Placed(Pose{0.3,0,0,1.0,0,0});
-    CHECK(zeros.ApplyCapture(flat,"G2",kSha,0.5) && !zeros.Capture()->layer_two_dropped && !zeros.Capture()->layer_two_max_px);
-    // A layer 2 with no usable number (none, zero, negative, not finite): dropped, and no number is kept.
-    for(const std::optional<double> number:{std::optional<double>{},std::optional<double>{0.0},std::optional<double>{-0.5},std::optional<double>{std::numeric_limits<double>::infinity()},
-        std::optional<double>{std::numeric_limits<double>::quiet_NaN()}}){
-        auto without=Placed(Pose{0.3,0,0,1.0,0,0});
-        CHECK(without.ApplyCapture(jpeg,"G1",kSha,number) && without.Capture()->layer_two_dropped && !without.Capture()->layer_two_max_px);
+    for(const char* level:{"G1","G2","G3"}){
+        for(const auto& mapping:{jpeg,live.mapping,ex::RegisteredMapping{kBase,{},std::nullopt}}){
+            auto shot=Placed(Pose{0.3,-0.1,0.5,2.0,-1.0,0.2});
+            const auto before=shot.View();
+            CHECK(shot.BeginCapture(true).admission==LiveCaptureAdmission::accepted);
+            CHECK(!shot.ApplyCapture(mapping,level,kSha,0.5) && !shot.Capturing() && !shot.Capture());
+            CHECK(Same(shot.Placement(),before.mapping) && shot.Serial()==before.serial && shot.Source()==before.source);
+        }
     }
+    // An estimate that decided nothing before the shot: the shot is what is said after it; a placed estimate's outcome stays.
+    {
+        auto failed=Placed(Pose{0.3,0,0,1.0,0,0});
+        CHECK(failed.RequestEstimate(LiveEstimateAsk::button)==LiveAskResult::accepted);
+        const auto job=failed.BeginJob();
+        CHECK(job.has_value());
+        if(job)failed.Accept(*job,LiveEstimateOutcome{});
+        CHECK(failed.View().outcome==LivePlacementOutcomeKind::not_decided);
+        CHECK(failed.ApplyCapture(failed.Placement(),"confirmed",kSha) && failed.View().outcome==LivePlacementOutcomeKind::none && failed.View().last_failure.empty() &&
+            failed.Source()==LivePlacementSource::auto_start);
+    }
+    auto not_condition=Placed(Pose{0.3,0,0,1.0,0,0});
+    CHECK(!not_condition.ApplyCapture(not_condition.Placement(),"G4",kSha) && !not_condition.Capture());
+    CHECK(!not_condition.ApplyCapture(jpeg,"confirmed",kSha) && !not_condition.Capture());
 }
 
 // 7b. Layer 2 of the capture's record, for the sentence and the two log lines: the largest shift is taken from the record's summary only for a
@@ -252,21 +271,22 @@ void CaptureRefused(){
 
 // 9. A shot ends what was asked for: a job in flight and a position that waits are dropped, and their result is not taken.
 void CaptureEndsWhatWasAsked(){
+    const ex::RegisteredMapping condition{kBase,{},std::nullopt};
     auto machine=Started();
     const auto job=machine.BeginJob();
-    CHECK(machine.ApplyCapture(ex::RegisteredMapping{Pose{0.5,0,0,0,0,0},{},std::nullopt},"G2",kSha));
-    CHECK(machine.Activity()==LivePlacementActivity::idle && machine.Source()==LivePlacementSource::after_capture);
+    CHECK(machine.ApplyCapture(condition,"G4",kSha));
+    CHECK(machine.Activity()==LivePlacementActivity::idle && machine.Source()==LivePlacementSource::fixed_condition);
     CHECK(machine.Accept(*job,Usable(Pose{9,0,0,0,0,0}))==LivePlacementMachine::AcceptKind::discarded_stale);
-    CHECK(!machine.HasPending() && machine.Placement().pose.rx_deg==0.5);
+    CHECK(!machine.HasPending() && Same(machine.Placement(),condition));
     // A position that waits to be drawn when the shot ends is dropped.
     auto waiting=Started();
     const auto second=waiting.BeginJob();
     waiting.Accept(*second,Usable(Pose{0.7,0,0,0,0,0}));
     CHECK(waiting.HasPending());
-    CHECK(waiting.ApplyCapture(ex::RegisteredMapping{Pose{0.5,0,0,0,0,0},{},std::nullopt},"G3",kSha));
-    CHECK(!waiting.HasPending() && waiting.Wanted().pose.rx_deg==0.5);
+    CHECK(waiting.ApplyCapture(condition,"G4",kSha));
+    CHECK(!waiting.HasPending() && Same(waiting.Wanted(),condition));
     waiting.Committed();
-    CHECK(waiting.Placement().pose.rx_deg==0.5 && waiting.Source()==LivePlacementSource::after_capture);
+    CHECK(Same(waiting.Placement(),condition) && waiting.Source()==LivePlacementSource::fixed_condition);
 }
 
 // 10. The next session: the same condition keeps P, whatever it came from; another condition goes back to the condition's position and
@@ -277,12 +297,12 @@ void NextSession(){
     auto serial=machine.Serial();
     machine.BeginSession(kSha,kBase,true);
     CHECK(machine.Serial()==serial && machine.Source()==LivePlacementSource::auto_start && machine.Activity()==LivePlacementActivity::idle && machine.Placement().pose.rx_deg==0.3);
-    // After a shot.
-    CHECK(machine.ApplyCapture(ex::RegisteredMapping{Pose{0.5,0,0,0,0,0},{},std::nullopt},"G1",kSha));
-    serial=machine.Serial();
+    // After a shot (it kept P).
+    CHECK(machine.ApplyCapture(machine.Placement(),"confirmed",kSha));
+    CHECK(machine.Serial()==serial);
     machine.BeginSession(kSha,kBase,true);
-    CHECK(machine.Serial()==serial && machine.Source()==LivePlacementSource::after_capture && machine.Activity()==LivePlacementActivity::idle && !machine.BeginJob());
-    CHECK(machine.Capture() && machine.Capture()->level=="G1");
+    CHECK(machine.Serial()==serial && machine.Source()==LivePlacementSource::auto_start && machine.Activity()==LivePlacementActivity::idle && !machine.BeginJob());
+    CHECK(machine.Capture() && machine.Capture()->level=="confirmed" && machine.Placement().pose.rx_deg==0.3);
     // A session that began while an estimate waited keeps asking, once.
     auto waiting=Started();
     waiting.BeginSession(kSha,kBase,true);
@@ -318,8 +338,9 @@ void ValueSemantics(){
     auto machine=Placed(Pose{0.3,0,0,1.0,0,0});
     auto copy=machine;
     CHECK(copy.Serial()==machine.Serial() && Same(copy.Placement(),machine.Placement()));
-    CHECK(copy.ApplyCapture(ex::RegisteredMapping{Pose{0.8,0,0,0,0,0},{},std::nullopt},"G2",kSha));
-    CHECK(machine.Placement().pose.rx_deg==0.3 && copy.Placement().pose.rx_deg==0.8 && machine.Source()==LivePlacementSource::auto_start);
+    CHECK(copy.ApplyCapture(copy.Placement(),"confirmed",kSha,std::nullopt,std::nullopt,1.5));
+    CHECK(copy.Capture() && copy.Capture()->difference_px==1.5 && !machine.Capture() && machine.Source()==LivePlacementSource::auto_start);
+    CHECK(copy.RequestEstimate(LiveEstimateAsk::button)==LiveAskResult::accepted && machine.Activity()==LivePlacementActivity::idle);
 }
 
 // 12. Nothing in the machine reads time or frames: the same calls give the same answers, and a long run of calls with nothing asked does not
@@ -368,10 +389,10 @@ void BeyondEnvelope(){
     machine.Committed();
     auto view=machine.View();
     CHECK(view.beyond_envelope && view.exceeded_components==std::vector<std::string>{"rotation"});
-    // A shot is not an estimate that was outside a range.
-    CHECK(machine.ApplyCapture(ex::RegisteredMapping{Pose{0,0,2.6,1.0,0,0},{},std::nullopt},"G1",kSha));
+    // A shot keeps P and what was said of it (#437).
+    CHECK(machine.ApplyCapture(machine.Placement(),"confirmed",kSha));
     view=machine.View();
-    CHECK(!view.beyond_envelope && view.exceeded_components.empty());
+    CHECK(view.beyond_envelope && view.exceeded_components==std::vector<std::string>{"rotation"});
 }
 
 // ---- Hand steps and the freeze of a capture (#437 stage 2) ----
@@ -580,12 +601,14 @@ void HandBurstAcrossTheDrawWindows(){
         CHECK(!out.entered || !(*out.entered==total));
         CHECK(!Same(out.placement,result.second));
     }
-    {   // P was replaced by something that is not a press of the caller (a shot's result): a press before the picture is drawn with it is refused, and changes nothing
+    {   // P was replaced by something that is not a press of the caller (an estimate's result): a press before the picture is drawn with it is refused, and
+        // changes nothing
         Toy toy;
         auto machine=Placed(Pose{0.3,-0.1,0.5,2.0,-1.0,0.2});
-        CHECK(machine.BeginCapture(true).admission==LiveCaptureAdmission::accepted);
-        const ex::RegisteredMapping jpeg{Pose{0.31,-0.12,0.52,2.25,-1.125,0.0},ex::SurfacePlane{3.5,0.0015,-0.0025},std::nullopt};
-        CHECK(machine.ApplyCapture(jpeg,"G1",kSha));
+        CHECK(machine.RequestEstimate(LiveEstimateAsk::button)==LiveAskResult::accepted);
+        const auto job=machine.BeginJob();
+        CHECK(job.has_value());
+        if(job){machine.Accept(*job,Usable(Pose{0.31,-0.12,0.52,2.25,-1.125,0.0},ex::SurfacePlane{3.5,0.0015,-0.0025}));machine.Committed();}
         const auto before=machine.View();
         const auto refused=machine.HandStep(Counts(3),LiveHandContext{true,false},toy.Fn());
         CHECK(refused.outcome==LiveHandOutcome::refused_not_drawn && toy.seen.empty());
@@ -938,8 +961,8 @@ void CaptureFreezesP(){
     }
 }
 
-// 23. The result of a capture: `confirmed` leaves P as it is (the source and the serial too); a hand position stays by hand even when the JPEG
-// fell to the condition's position; the other levels make P the JPEG's mapping as before, the serial moving only when P changes.
+// 23. The result of a capture leaves P as it is (the source and the serial too), whatever the level it can have (#437): `confirmed`, or G4 when the JPEG
+// fell to the condition's position; a hand position stays by hand. G1 to G3 are refused.
 void CaptureResultKeepsP(){
     Toy toy;
     // confirmed, P by estimate (a position that was outside the envelope keeps what was said about it).
@@ -954,7 +977,7 @@ void CaptureResultKeepsP(){
         CHECK(machine.ApplyCapture(drawn,"confirmed",kSha,std::nullopt,grant->serial));
         const auto view=machine.View();
         CHECK(view.serial==serial && view.source==LivePlacementSource::auto_start && Same(view.mapping,drawn) && view.beyond_envelope && !view.capturing);
-        CHECK(view.capture && view.capture->level=="confirmed" && view.capture->difference_px==0.0 && !machine.CaptureDifferencePending() && Same(view.capture->before,drawn));
+        CHECK(view.capture && view.capture->level=="confirmed" && view.capture->made_with_placement && !view.capture->difference_px && Same(view.capture->before,drawn));
         CHECK(view.activity==LivePlacementActivity::idle && !view.ask && !machine.BeginJob());
     }
     // confirmed with another mapping, or another serial: refused, and the capture is over all the same.
@@ -987,17 +1010,17 @@ void CaptureResultKeepsP(){
         const auto before=machine.View();
         for(const char* level:{"G1","G2","G3"})CHECK(!machine.ApplyCapture(ex::RegisteredMapping{kBase,{},std::nullopt},level,kSha) && machine.Source()==LivePlacementSource::manual && machine.Serial()==before.serial);
     }
-    // Any other P: the JPEG's mapping, as before; the serial moves when P's nine numbers or its source change, and not otherwise.
+    // An estimate's P: G1 to G3 are refused, G4 (the cheap check refused P) and confirmed keep it; the serial never moves.
     {
         auto machine=Placed(Pose{0.3,-0.1,0.5,2.0,-1.0,0.2});
-        const auto serial=machine.Serial();
+        const auto before=machine.View();
         const ex::RegisteredMapping jpeg{Pose{0.31,-0.12,0.52,2.25,-1.125,0.21},{},std::nullopt};
-        CHECK(machine.ApplyCapture(jpeg,"G1",kSha) && machine.Serial()==serial+1 && machine.Source()==LivePlacementSource::after_capture);
-        CHECK(machine.ApplyCapture(jpeg,"G1",kSha) && machine.Serial()==serial+1);   // the same position from the same source: P did not change
-        CHECK(machine.ApplyCapture(ex::RegisteredMapping{kBase,{},std::nullopt},"G4",kSha) && machine.Serial()==serial+2);
-        // confirmed after a shot: P stays after-capture.
+        for(const char* level:{"G1","G2","G3"})CHECK(!machine.ApplyCapture(jpeg,level,kSha) && machine.Serial()==before.serial && Same(machine.Placement(),before.mapping));
+        CHECK(machine.ApplyCapture(ex::RegisteredMapping{kBase,{},std::nullopt},"G4",kSha) && machine.Serial()==before.serial && Same(machine.Placement(),before.mapping) &&
+            machine.Source()==LivePlacementSource::auto_start && !machine.Capture()->made_with_placement);
         const auto grant=machine.BeginCapture(true).grant;
-        CHECK(machine.ApplyCapture(machine.Placement(),"confirmed",kSha,std::nullopt,grant->serial) && machine.Source()==LivePlacementSource::after_capture && machine.Serial()==serial+2);
+        CHECK(machine.ApplyCapture(machine.Placement(),"confirmed",kSha,std::nullopt,grant->serial) && machine.Source()==LivePlacementSource::auto_start &&
+            machine.Serial()==before.serial && machine.Capture()->made_with_placement);
     }
     // A pair capture, the result of which is applied, ends what a hand step left waiting too (the freeze took it, so nothing is left).
     {
