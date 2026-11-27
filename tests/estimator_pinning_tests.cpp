@@ -20,6 +20,12 @@
 // uses the math library (cos, sin, pow, exp), so each scene also pins a hash of its input frames; a mismatch there means
 // the frames changed (the generator or the math library), a mismatch only in the result means the estimator changed.
 //
+// The base pose. The estimator takes the pose p_b of the condition as the start, the prior centre and the origin of the ranges, and it
+// has a separate way for a base pose of zero. Most scenes below have a base pose of zero; the ones with `base` in the name carry a
+// base pose that is not zero, on the capture path (pose alone and with the paper), on the live path, and in a scene where a pose is
+// outside the ranges seen from zero and inside them seen from p_b. Their lines carry the base pose, and the pose and the checks are
+// also written in decimals, so that the lines can be read as they stand.
+//
 // No camera, window or file. Compiled with /fp:precise.
 #include "a0/phase0/experimental/live_registration_runtime.hpp"
 #include "estimator_pinning_expected.hpp"
@@ -40,6 +46,10 @@
 #include <string>
 #include <string_view>
 #include <vector>
+
+#if defined(_MSC_VER) && defined(_M_X64)
+#include <math.h>
+#endif
 
 using namespace a0::phase0::experimental;
 namespace ex = a0::m2::experimental;
@@ -108,6 +118,14 @@ std::string HexPose(const Pose& p) {
     return HexOf(p.rx_deg) + " " + HexOf(p.ry_deg) + " " + HexOf(p.rz_deg) + " " + HexOf(p.tx_mm) + " " + HexOf(p.ty_mm) + " " + HexOf(p.tz_percent);
 }
 std::string HexPlane(const ex::SurfacePlane& p) { return HexOf(p.h0_mm) + " " + HexOf(p.slope_x) + " " + HexOf(p.slope_y); }
+Pose Difference(const Pose& a, const Pose& b) {
+    return Pose{a.rx_deg-b.rx_deg, a.ry_deg-b.ry_deg, a.rz_deg-b.rz_deg, a.tx_mm-b.tx_mm, a.ty_mm-b.ty_mm, a.tz_percent-b.tz_percent};
+}
+std::string DecimalPose(const Pose& p) {
+    char text[200];
+    std::snprintf(text, sizeof text, "%.4f %.4f %.4f %.4f %.4f %.4f", p.rx_deg, p.ry_deg, p.rz_deg, p.tx_mm, p.ty_mm, p.tz_percent);
+    return text;
+}
 
 // The checks of a result: the four pose components or the two surface ones.
 void PutChecks(Digest& d, const std::vector<cr::ComponentCheck>& checks_of) {
@@ -264,6 +282,27 @@ Lines Describe(const LiveEstimateOutcome& o) {
     return out;
 }
 
+// The checks of a result as they can be read: the value and the limit of each component, with `!` where the limit is exceeded. The value
+// is the one the estimator compares with the range, which for a base pose that is not zero is seen from p_b.
+std::string DecimalChecks(const cr::RegistrationResult& r) {
+    std::string out;
+    for (const auto* list : {&r.components, &r.surface_components})
+        for (const auto& c : *list) {
+            char text[96];
+            std::snprintf(text, sizeof text, "%s:%.4f/%.4f%s", std::string(cr::EnvelopeComponentCode(c.component)).c_str(), c.value, c.limit, c.exceeded ? "!" : "");
+            out += (out.empty() ? "" : " ") + std::string(text);
+        }
+    return out;
+}
+// Lines for a scene with a base pose that is not zero, put after the two input lines: the base pose (bits), whether it is zero (the
+// estimator's own test), the estimated pose and its difference from p_b in decimals, and the checks in decimals when there are any.
+void InsertBaseLines(std::vector<std::string>& values, const Pose& base, const Pose& estimated, const std::string& checks_text) {
+    std::vector<std::string> added{"base_pose=" + HexPose(base), std::string("base_zero=") + (base.IsZero() ? "1" : "0"),
+        "pose_decimal=" + DecimalPose(estimated), "pose_from_base_decimal=" + DecimalPose(Difference(estimated, base))};
+    if (!checks_text.empty()) added.push_back("checks_decimal=" + checks_text);
+    values.insert(values.begin() + 2, added.begin(), added.end());
+}
+
 // ---- Expected values and their comparison ------------------------------------------------------------------------------
 struct Produced { std::string scene; std::vector<std::string> lines; };
 std::vector<Produced>& AllProduced() { static std::vector<Produced> all; return all; }
@@ -323,8 +362,9 @@ void GeneratorScene() {
 
 // ---- The capture path --------------------------------------------------------------------------------------------------------
 // The settings of tests/content_registration_tests.cpp for the synthetic rig (a raster of 48 dpi, so lengths in pixels are small).
-cr::RegistrationSettings CaptureSettings(unsigned seam_column, bool surface) {
+cr::RegistrationSettings CaptureSettings(unsigned seam_column, bool surface, const Pose& base_pose) {
     cr::RegistrationSettings s;
+    s.base_pose = base_pose;
     s.geometry = {seam_column, 8, 4, 40, 400};
     s.envelope = {10.0, 2.0, 1.0, 1.0};
     s.limits.brown_lowe_alpha = 8; s.limits.brown_lowe_beta = 0.3; s.limits.minimum_unique_blocks = 2;
@@ -350,6 +390,7 @@ struct CaptureScene {
     bool paper_up;      // the paper is 5 mm above the table (a plane through the seam column)
     Pose b_pose;
     bool surface;       // the settings carry a surface envelope
+    Pose base_pose{};   // p_b of the condition; B's pose is given against the calibrated pose, so it is p_b plus the move from p_b
 };
 
 void CapturePath() {
@@ -364,14 +405,22 @@ void CapturePath() {
     ps::PatternSpec plain;
     plain.kind = ps::PatternKind::plain;
 
-    // Five scenes: a pose that is found (six components), a pose and a paper that are found (eight), a sheet with nothing to
-    // register on (undetermined), a pattern that repeats (undetermined, in the paper mode), and a pose beyond the range.
+    // Five scenes with a base pose of zero: a pose that is found (six components), a pose and a paper that are found (eight), a sheet
+    // with nothing to register on (undetermined), a pattern that repeats (undetermined, in the paper mode), and a pose beyond the range.
+    // Three scenes with a base pose that is not zero: the first two are the first two above with the base pose added to B's pose, and
+    // in the third B's rotation is 2.5 degrees against a range of 2, which is outside the range seen from zero and inside it seen
+    // from p_b (a rotation of 1.5 degrees).
+    const Pose base_small{0.1, -0.1, 0.3, 1.0, -0.5, 0.2};
+    const Pose base_turned{0.1, -0.1, 1.5, 1.0, -0.5, 0.2};
     const CaptureScene scenes[]{
         {"capture-pose-verified", waves, false, Pose{0.3, -0.2, 0.8, 3.0, -2.0, 0.5}, false},
         {"capture-surface-verified", waves, true, Pose{0.3, -0.2, 0.8, 3.0, -2.0, 0.5}, true},
         {"capture-undetermined-plain", plain, false, Pose{0.2, 0, 0, 2.0, 0, 0}, false},
         {"capture-undetermined-repeating", cells, false, Pose{0, 0, 0, 2.0, 0, 0}, true},
         {"capture-out-of-envelope", waves, false, Pose{0, 0, 3.5, 0, 0, 0}, false},
+        {"capture-base-pose-verified", waves, false, Pose{0.4, -0.3, 1.1, 4.0, -2.5, 0.7}, false, base_small},
+        {"capture-base-surface-verified", waves, true, Pose{0.4, -0.3, 1.1, 4.0, -2.5, 0.7}, true, base_small},
+        {"capture-base-range-from-base", waves, false, Pose{0.3, -0.2, 2.5, 3.0, -2.0, 0.5}, false, base_turned},
     };
     for (const auto& c : scenes) {
         const auto begin = std::chrono::steady_clock::now();
@@ -383,14 +432,38 @@ void CapturePath() {
         const ps::SceneModel model(rig, seam, spec);
         const auto image_a = ps::RenderRaw(model, ps::Camera::a);
         const auto image_b = ps::RenderRaw(model, ps::Camera::b);
-        const auto settings = CaptureSettings(seam.column, c.surface);
+        const auto settings = CaptureSettings(seam.column, c.surface, c.base_pose);
         const auto rendered = Seconds(begin);
         const auto result = cr::EstimateRegistration(image_a, image_b, parameters, settings, 4);
         auto lines = Describe(result);
         lines.values.insert(lines.values.begin(), {"input_a=" + InputLine(image_a), "input_b=" + InputLine(image_b)});
+        const bool based = !c.base_pose.IsZero();
+        if (based) InsertBaseLines(lines.values, c.base_pose, result.pose, DecimalChecks(result));
         Pin(c.name, lines.values);
         std::cerr << "info " << c.name << ": " << cr::RegistrationStateCode(result.state) << " [" << Join(result.reasons) << "], frames " << rendered << " s, whole " << Seconds(begin) << " s\n";
 
+        if (based) {
+            // The scene is meant to take the way of a base pose that is not zero, and to be found.
+            Check(!settings.base_pose.IsZero(), std::string(c.name) + ": the base pose is not zero");
+            Check(result.state == cr::RegistrationState::verified, std::string(c.name) + ": the estimate is verified");
+            // The pin sees a small change of the estimator's own constants on this way too.
+            auto moved = settings;
+            moved.design.tukey_constant += 0.001;
+            const auto other = cr::EstimateRegistration(image_a, image_b, parameters, moved, 4);
+            auto other_lines = Describe(other);
+            other_lines.values.insert(other_lines.values.begin(), {"input_a=" + InputLine(image_a), "input_b=" + InputLine(image_b)});
+            InsertBaseLines(other_lines.values, c.base_pose, other.pose, DecimalChecks(other));
+            Check(!SameLines(other_lines.values, lines.values), std::string(c.name) + ": a design constant moved by a thousandth changes the written-down result");
+        }
+        if (std::string(c.name) == "capture-base-range-from-base") {
+            // The same frames with a base pose of zero: B's rotation is outside the range seen from zero, so the result is another one.
+            auto from_zero = settings;
+            from_zero.base_pose = Pose{};
+            const auto zero_result = cr::EstimateRegistration(image_a, image_b, parameters, from_zero, 4);
+            Check(zero_result.state != cr::RegistrationState::verified, std::string(c.name) + ": seen from a base pose of zero the estimate is not verified");
+            Check(zero_result.state != result.state || zero_result.reasons != result.reasons || zero_result.exceeded != result.exceeded,
+                std::string(c.name) + ": the range is read from p_b, not from zero");
+        }
         // One thread gives the same bytes as four.
         if (std::string(c.name) == "capture-pose-verified") {
             const auto one = cr::EstimateRegistration(image_a, image_b, parameters, settings, 1);
@@ -454,12 +527,13 @@ LiveRegistrationRanges Ranges(bool surface = true) {
 struct LiveRig {
     ps::Rig rig{ps::StandardRig()};
     ps::SeamPlacement seam{ps::PlaceSeam(rig)};
+    Pose base_pose;     // p_b of the condition: the live job carries it, and the condition's fixed mapping is drawn with it
     std::shared_ptr<LiveRegistrationContext> context;
     FixedPreviewPlan plan;
-    LiveRig() {
+    explicit LiveRig(const Pose& base = Pose{}) : base_pose(base) {
         const auto parameters = rig.Parameters();
         const auto grid = MakeFixedPreviewGrid(rig.raster, kScale);
-        const ex::RegisteredMapping fixed{Pose{}, {}, std::nullopt};
+        const ex::RegisteredMapping fixed{base_pose, {}, std::nullopt};
         const auto maps = synthetic_live_view_maps::NominalMaps({ps::kRawWidth, ps::kRawHeight}, {kViewWidth, kViewHeight});
         context = std::make_shared<LiveRegistrationContext>(parameters, rig.raster, seam.column, grid, maps.camera_b, kViewWidth, kViewHeight, false, fixed);
         context->live_limits = LiveLimits();
@@ -500,6 +574,8 @@ LiveEstimateOutcome RunLiveEstimate(const LiveRig& live, const LiveRegistrationR
         [design](const LiveEstimatorInputs& in) { return EstimateLiveRegistration(in, design); }, ranges);
     LiveJob job;
     job.kind = LiveJobKind::full;
+    job.base_pose = live.base_pose;
+    job.start_pose = live.base_pose;
     return estimator(job, a, b);
 }
 Lines LiveLines(const LiveEstimateOutcome& outcome, const render::BgrImage& a, const render::BgrImage& b) {
@@ -535,6 +611,31 @@ void LivePath() {
         const auto other = RunLiveEstimate(live, Ranges(), moved, frames.a, frames.b);
         Check(!SameLines(LiveLines(other, frames.a, frames.b).values, lines.values),
             "live-surface-usable: a design constant moved by a thousandth changes the written-down outcome");
+    }
+    // A condition whose base pose is not zero: the job carries p_b and the fixed mapping is drawn with it. B is moved from p_b as in the
+    // first scene, the paper is 5 mm up, and the estimate is a full one with the paper surface.
+    {
+        const auto begin = std::chrono::steady_clock::now();
+        const Pose base{0.1, -0.1, 0.3, 1.0, -0.5, 0.2};
+        const LiveRig based(base);
+        ps::HeightField field;
+        field.plane = ps::PlaneOver(based.seam, 5.0, 0, 0);
+        const auto frames = MakeLiveFrames(based, waves, field, Pose{0.3, 0.0, -0.3, 4.0, -2.5, 0.6}, 811);
+        const auto outcome = RunLiveEstimate(based, Ranges(), design, frames.a, frames.b);
+        auto lines = LiveLines(outcome, frames.a, frames.b);
+        InsertBaseLines(lines.values, base, outcome.pose, "");
+        Pin("live-base-surface-usable", lines.values);
+        std::cerr << "info live-base-surface-usable: usable " << outcome.usable << " [" << Join(outcome.reasons) << "], whole " << Seconds(begin) << " s\n";
+
+        Check(!based.base_pose.IsZero(), "live-base-surface-usable: the base pose is not zero");
+        Check(outcome.usable, "live-base-surface-usable: the estimate is usable");
+        // The pin sees a small change of the estimator's own constants on this way too.
+        auto moved = design;
+        moved.grid.estimator.tukey_constant += 0.001;
+        const auto other = RunLiveEstimate(based, Ranges(), moved, frames.a, frames.b);
+        auto other_lines = LiveLines(other, frames.a, frames.b);
+        InsertBaseLines(other_lines.values, base, other.pose, "");
+        Check(!SameLines(other_lines.values, lines.values), "live-base-surface-usable: a design constant moved by a thousandth changes the written-down outcome");
     }
     // The pose alone (the condition has no surface envelope; six components).
     {
@@ -593,6 +694,15 @@ void WritingDownSeesOneBit() {
     Check(Hex64(BitsOf(1.0)) == "3ff0000000000000" && Hex64(BitsOf(-0.0)) == "8000000000000000", "a double is written as its 64 bits");
 }
 
+// Every scene of the expected values was produced, once. A Pin call that is removed leaves its scene without a comparison; this finds it.
+void CheckEveryExpectedSceneWasUsed() {
+    for (const auto& e : estimator_pinning::ExpectedScenes()) {
+        int produced = 0;
+        for (const auto& p : AllProduced()) if (p.scene == e.scene) ++produced;
+        Check(produced == 1, std::string(e.scene) + ": the expected scene was produced exactly once (" + std::to_string(produced) + " times)");
+    }
+}
+
 void PrintExpected() {
     std::cout << "#pragma once\n// Expected output of the estimator on the scenes of tests/estimator_pinning_tests.cpp, as the code produced it when the test was added.\n"
                  "// Written by `m2_estimator_pinning_contracts --print`; regenerate only when a change of the estimator's output is meant.\n"
@@ -614,12 +724,20 @@ void PrintExpected() {
 
 int main(int argc, char** argv) {
     print_mode = argc > 1 && std::string(argv[1]) == "--print";
+#if defined(_MSC_VER) && defined(_M_X64)
+    // The runtime of MSVC on x64 takes FMA3 versions of cos, sin, exp and pow on a CPU that has FMA3, and they can differ from the others
+    // in the last bit. The frames of the scenes and the estimator both call them, so they are switched off here: the expected values then
+    // do not depend on the CPU that runs the test.
+    const int fma3_after = _set_FMA3_enable(0);
+    std::cerr << "info FMA3 of the runtime's math functions after the switch: " << fma3_after << '\n';
+#endif
     const auto started = std::chrono::steady_clock::now();
     try {
         WritingDownSeesOneBit();
         GeneratorScene();
         CapturePath();
         LivePath();
+        if (!print_mode) CheckEveryExpectedSceneWasUsed();
     } catch (const std::exception& error) {
         std::cerr << "FAILED: exception " << error.what() << '\n';
         ++failures;
