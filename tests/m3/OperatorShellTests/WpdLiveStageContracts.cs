@@ -1095,46 +1095,87 @@ internal static class WpdLiveStageContracts
     }
 
     /// <summary>
-    /// Renders the real window with a fake client that is already live (nothing is pressed) to a PNG.
-    /// The pictures are made here, with real JPEG encoding, and say that they are test pictures.
+    /// The window of the WPD route, built as the product builds it (the hardware dual environment) on a fake Agent
+    /// life, and what a press reaches in it. The window controls must be reachable under every overlay; the live
+    /// button must be reachable once the person agreed, with nothing else covering the stage; and no button that
+    /// captures can be pressed. Reach is decided by hit testing, not by the enabled and visible flags, which stay
+    /// true under an overlay.
     /// </summary>
-    internal static async Task RenderShotAsync(string outputPath)
+    internal static async Task RunWindowReachAsync()
     {
-        var root = Path.Combine(Path.GetTempPath(), "A0-WpdLiveShot-" + Guid.NewGuid().ToString("N"));
+        var root = Path.Combine(Path.GetTempPath(), "A0-WpdReach-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         var rig = Rig.Create(["CAM-A", "CAM-B"], runLoop: false, realDecoder: true);
         rig.Client.RealJpeg = true;
-        rig.Client.GoLive();
         MainWindow? window = null;
         try
         {
-            window = new MainWindow(root, rig.Host, rig.Options)
-            {
-                Left = -10000,
-                Top = -10000,
-                ShowActivated = false,
-                ShowInTaskbar = false,
-            };
+            window = NewWpdWindow(root, rig);
             window.Show();
             var shell = (OperatorShellViewModel)window.DataContext;
-            await WaitForAsync(() => shell.WpdLiveStage!.Panes.Count == 2, "the panes are built");
+            await WaitForAsync(
+                () => rig.Host.EnsureCalls == 1 && shell.WpdLiveStage!.Panes.Count == 2 && shell.UiState == OperatorUiState.AwaitingSafetyAck,
+                "the Agent is started, the panes are built and the consent is asked for");
+            window.UpdateLayout();
+
+            var canvas = (Grid)window.FindName("RootCanvas");
+            var close = (Button)window.FindName("TitleBar_CloseButton");
+            var live = (Button)window.FindName("WpdLiveStage_PrimaryButton");
+            var bindingOverlay = (FrameworkElement)window.FindName("DualBindingOverlay");
+            var captureButtons = OverlayReach.LogicalDescendants<Button>(window)
+                .Where(button => ReferenceEquals(button.Command, shell.CaptureCommand) ||
+                                 ReferenceEquals(button.Command, shell.CaptureWithAutoFocusCommand))
+                .ToArray();
+            var bindingMenu = OverlayReach.LogicalDescendants<MenuItem>(window)
+                .Single(item => ReferenceEquals(item.Command, shell.ShowBindingDemoCommand));
+            Check.True(captureButtons.Length >= 2, "the capture buttons were found in the markup");
+
+            void RequireNothingPressesCapture(string when)
+            {
+                foreach (var button in captureButtons)
+                {
+                    Check.False(
+                        OverlayReach.IsReachable(canvas, button) && button.Command.CanExecute(button.CommandParameter),
+                        $"{when}: a capture button must not be pressable.");
+                }
+
+                Check.False(bindingOverlay.IsVisible, $"{when}: the assignment overlay must not show on the WPD route.");
+                Check.True(bindingMenu.Visibility != Visibility.Visible, $"{when}: the assignment menu entry must not be offered.");
+            }
+
+            // At the start: the consent overlay is up. It is the only one, and the window controls are above it.
+            Check.True(shell.IsConsentOverlayVisible, "the consent overlay is up at the start");
+            Check.True(
+                OverlayReach.ShowingOverlays(canvas).SequenceEqual(["overlay with ZIndex 10"]),
+                "only the consent overlay (ZIndex 10) is up: " + string.Join(", ", OverlayReach.ShowingOverlays(canvas)));
+            OverlayReach.Require(canvas, close, "close, with the consent overlay showing");
+            RequireNothingPressesCapture("start");
+
+            // After the agreement: nothing covers the stage, and the live button is the one thing to press.
             shell.IsPhysicalShutterAckAccepted = true;
             shell.IsExclusiveUseAckAccepted = true;
             shell.AcceptSafetyCommand.Execute(null);
-            await shell.WpdLiveStage!.PollOnceAsync();
-            await WaitForAsync(() => shell.WpdLiveStage.Panes.All(pane => pane.IsLive), "both panes are live");
-            await Task.Delay(1500);
             window.UpdateLayout();
-            var canvas = (Grid)window.FindName("RootCanvas");
-            var width = (int)canvas.ActualWidth;
-            var height = (int)canvas.ActualHeight;
-            var bitmap = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
-            bitmap.Render(canvas);
-            var encoder = new PngBitmapEncoder();
-            encoder.Frames.Add(BitmapFrame.Create(bitmap));
-            using var stream = File.Create(outputPath);
-            encoder.Save(stream);
-            Console.WriteLine($"saved {width}x{height}");
+            Check.Equal(0, OverlayReach.ShowingOverlays(canvas).Count);
+            OverlayReach.Require(canvas, live, "the live button after the agreement");
+            Check.Equal("ライブ開始", (string)live.Content);
+            OverlayReach.Require(canvas, close, "close, after the agreement");
+            RequireNothingPressesCapture("after the agreement");
+            Check.Equal(0, rig.Client.Presses.Count);
+
+            // While live: the same button now stops it.
+            rig.Client.GoLive();
+            await shell.WpdLiveStage!.PollOnceAsync();
+            window.UpdateLayout();
+            Check.Equal(0, OverlayReach.ShowingOverlays(canvas).Count);
+            Check.Equal("ライブ停止", (string)live.Content);
+            OverlayReach.Require(canvas, live, "the stop button while live");
+            OverlayReach.Require(canvas, close, "close, while live");
+            RequireNothingPressesCapture("while live");
+            Check.Equal(0, rig.Client.Presses.Count);
+
+            // The reason the controls stay reachable: the title bar is above every other direct child of the canvas.
+            OverlayReach.RequireTitleBarAboveEveryOverlay(canvas);
         }
         finally
         {
@@ -1146,6 +1187,83 @@ internal static class WpdLiveStageContracts
 
             Directory.Delete(root, recursive: true);
         }
+    }
+
+    private static MainWindow NewWpdWindow(string root, Rig rig) =>
+        new(root, rig.Host, rig.Options)
+        {
+            Left = -10000,
+            Top = -10000,
+            ShowActivated = false,
+            ShowInTaskbar = false,
+        };
+
+    /// <summary>
+    /// Renders the real window of the WPD route (built as the product builds it) in three states to
+    /// "&lt;name&gt;-1.png" (at the start, with the consent overlay), "-2.png" (after the agreement, nothing pressed)
+    /// and "-3.png" (a fake client that is live; nothing pressed). The pictures are made here, with real JPEG
+    /// encoding, and say that they are test pictures.
+    /// </summary>
+    internal static async Task RenderShotAsync(string outputPath)
+    {
+        var root = Path.Combine(Path.GetTempPath(), "A0-WpdLiveShot-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        var rig = Rig.Create(["CAM-A", "CAM-B"], runLoop: false, realDecoder: true);
+        rig.Client.RealJpeg = true;
+        MainWindow? window = null;
+        try
+        {
+            window = NewWpdWindow(root, rig);
+            window.Show();
+            var shell = (OperatorShellViewModel)window.DataContext;
+            await WaitForAsync(
+                () => rig.Host.EnsureCalls == 1 && shell.WpdLiveStage!.Panes.Count == 2 && shell.UiState == OperatorUiState.AwaitingSafetyAck,
+                "the panes are built and the consent is asked for");
+            var stem = Path.Combine(
+                Path.GetDirectoryName(Path.GetFullPath(outputPath))!,
+                Path.GetFileNameWithoutExtension(outputPath));
+
+            await Task.Delay(500);
+            RenderCanvas(window, stem + "-1.png");
+
+            shell.IsPhysicalShutterAckAccepted = true;
+            shell.IsExclusiveUseAckAccepted = true;
+            shell.AcceptSafetyCommand.Execute(null);
+            await Task.Delay(500);
+            RenderCanvas(window, stem + "-2.png");
+
+            rig.Client.GoLive();
+            await shell.WpdLiveStage!.PollOnceAsync();
+            await WaitForAsync(() => shell.WpdLiveStage.Panes.All(pane => pane.IsLive), "both panes are live");
+            await Task.Delay(1500);
+            RenderCanvas(window, stem + "-3.png");
+            Check.Equal(0, rig.Client.Presses.Count);
+        }
+        finally
+        {
+            if (window is not null)
+            {
+                window.Close();
+                await Task.Yield();
+            }
+
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private static void RenderCanvas(MainWindow window, string path)
+    {
+        window.UpdateLayout();
+        var canvas = (Grid)window.FindName("RootCanvas");
+        var width = (int)canvas.ActualWidth;
+        var height = (int)canvas.ActualHeight;
+        var bitmap = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
+        bitmap.Render(canvas);
+        var encoder = new PngBitmapEncoder();
+        encoder.Frames.Add(BitmapFrame.Create(bitmap));
+        using var stream = File.Create(path);
+        encoder.Save(stream);
+        Console.WriteLine($"saved {width}x{height} {Path.GetFileName(path)}");
     }
 
     private static async Task WaitForAsync(Func<bool> condition, string description)

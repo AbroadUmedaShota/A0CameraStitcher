@@ -173,8 +173,9 @@ try {
         Assert-Condition ($button.GetAttribute('Focusable') -ne 'False') 'A dual binding overlay button must never be made unfocusable (issue #62).'
     }
     Assert-Condition ($windowText.Contains('AutomationProperties.LiveSetting="Assertive"')) 'The binding invalidation notice must announce itself assertively (issue #62).'
-    # Window-close "confirming" indicator (issue #228). It must not live inside the binding overlay (✕ can be pressed
-    # after that overlay is gone), its text must be the announced live region (an explicit AutomationProperties.Name on
+    # Window-close "confirming" indicator (issue #228). It must not live inside the binding overlay (the close control
+    # is reachable under every overlay, and the indicator also shows when the binding overlay does not, for example once
+    # the binding is Ready), its text must be the announced live region (an explicit AutomationProperties.Name on
     # it would replace the text for a screen reader), and the code-behind must raise it before disabling the window.
     $confirmingNode = @($windowXml.SelectNodes('//*[@*[local-name()="Visibility" and contains(., "DualBinding.IsShutdownConfirming")]]')) | Select-Object -First 1
     Assert-Condition ($null -ne $confirmingNode) 'The window must bind an indicator to DualBinding.IsShutdownConfirming (issue #228).'
@@ -603,8 +604,9 @@ try {
         Assert-Condition (-not $wpdStageRoot[0].OuterXml.Contains($wpdBannedWord)) "The WPD live stage markup must not say '$wpdBannedWord' (issues #291, #351)."
         Assert-Condition (-not $wpdStageText.Contains($wpdBannedWord)) "The WPD live stage view model must not say '$wpdBannedWord' (issues #291, #351)."
     }
-    # The route's overlays (issue #351). The camera assignment overlay belongs to the SDK route: the WPD route does not
-    # show it, yet keeps the assignment required so that hiding it opens no capture gate.
+    # The route's overlays and the window controls (issue #351). The camera assignment overlay belongs to the SDK route:
+    # the WPD route does not show it, yet keeps the assignment required so that hiding it opens no capture gate. The
+    # window controls sit above every other direct child of the canvas, so no overlay can cover them.
     $xamlNamespace = 'http://schemas.microsoft.com/winfx/2006/xaml'
     $bindingOverlayRoot = @($windowXml.SelectNodes('//*[@*[local-name()="Name" and .="DualBindingOverlay"]]'))
     Assert-Condition ($bindingOverlayRoot.Count -eq 1 -and $bindingOverlayRoot[0].GetAttribute('Name', $xamlNamespace) -eq 'DualBindingOverlay') 'The camera assignment overlay must carry the name DualBindingOverlay (issue #351).'
@@ -622,6 +624,26 @@ try {
     foreach ($beginBindingNode in @($windowXml.SelectNodes('//*[@*[contains(., "BeginBindingCommand")]]'))) {
         Assert-Condition ($null -ne $beginBindingNode.SelectSingleNode('ancestor-or-self::*[@*[local-name()="Name" and .="DualBindingOverlay"]]')) 'The command that starts the camera assignment may be reached only from inside the assignment overlay (issue #351).'
     }
+    $rootCanvasNode = @($windowXml.SelectNodes('//*[@*[local-name()="Name" and .="RootCanvas"]]'))
+    Assert-Condition ($rootCanvasNode.Count -eq 1) 'MainWindow.xaml must have one RootCanvas (issue #351).'
+    $canvasChildren = @($rootCanvasNode[0].ChildNodes | Where-Object { $_.NodeType -eq 'Element' -and $_.LocalName -notlike 'Grid.*' })
+    $titleBarNode = @($canvasChildren | Where-Object { $_.GetAttribute('Name', $xamlNamespace) -eq 'TitleBar' })
+    Assert-Condition ($titleBarNode.Count -eq 1) 'The canvas must have one direct child named TitleBar (issue #351).'
+    $titleBarZ = if ($titleBarNode[0].HasAttribute('Panel.ZIndex')) { [int]$titleBarNode[0].GetAttribute('Panel.ZIndex') } else { 0 }
+    $otherZ = @($canvasChildren | Where-Object { -not [object]::ReferenceEquals($_, $titleBarNode[0]) } | ForEach-Object { if ($_.HasAttribute('Panel.ZIndex')) { [int]$_.GetAttribute('Panel.ZIndex') } else { 0 } })
+    Assert-Condition ($otherZ.Count -ge 3 -and $titleBarZ -gt ($otherZ | Measure-Object -Maximum).Maximum) "The title bar (ZIndex $titleBarZ) must sit above every other direct child of the canvas (highest $(($otherZ | Measure-Object -Maximum).Maximum)) (issue #351)."
+    $closeNode = @($titleBarNode[0].SelectNodes('.//*[@*[local-name()="Name" and .="TitleBar_CloseButton"]]'))
+    Assert-Condition ($closeNode.Count -eq 1 -and $closeNode[0].LocalName -eq 'Button' -and $closeNode[0].GetAttribute('Click') -eq 'CloseWindow_Click') 'The close button must be named TitleBar_CloseButton, sit in the title bar and call CloseWindow_Click (issue #351).'
+    # A window for tests may be built in the hardware dual environment only from the test assembly: the application
+    # reaches the window only through its public constructor, and the test constructor stays internal.
+    $mainWindowCodeText = Get-Content -Raw -LiteralPath (Join-Path $RepositoryRoot 'src/m3/OperatorShell/MainWindow.xaml.cs')
+    Assert-Condition ($mainWindowCodeText.Contains('internal MainWindow(string syntheticTestRoot, IWpdAgentHost wpdAgentHost, WpdLiveStageOptions? wpdLiveStageOptions)')) 'The window built for tests on a fake Agent life must stay internal (issue #351).'
+    Assert-Condition ($mainWindowCodeText -match 'environment == DualCameraExecutionEnvironment\.HardwareDual && syntheticTestRoot is null\s*\?\s*HardwareSingleAppSessionLease\.Acquire\(\)') 'Only a window without a test root may take the exclusive session lease (issue #351).'
+    foreach ($testWindowWord in @('syntheticTestRoot', 'IWpdAgentHost', 'WpdLiveStageOptions', 'GetFullPath')) {
+        Assert-Condition (-not $appStartupTextEarly.Contains($testWindowWord)) "App.xaml.cs must not reach the window built for tests ('$testWindowWord') (issue #351)."
+    }
+    $windowCreations = @(Get-ChildItem -LiteralPath $shellRoot -Recurse -Filter '*.cs' | Where-Object { $_.FullName -notmatch '[\\/](obj|bin)[\\/]' } | Select-String -Pattern 'new MainWindow\(' | ForEach-Object { $_.Path } | Sort-Object -Unique)
+    Assert-Condition (@($windowCreations | Where-Object { -not ($_.EndsWith('App.xaml.cs') -or $_.EndsWith('LaunchWindow.xaml.cs')) }).Count -eq 0) 'Only App and the launch window may create the operator window (issue #351).'
     # Contracts build the WPD shell in one place only, so no contract builds a composition the product never builds.
     $wpdContractsText = Get-Content -Raw -LiteralPath (Join-Path $RepositoryRoot 'tests/m3/OperatorShellTests/WpdLiveStageContracts.cs')
     Assert-Condition (([regex]::Matches($wpdContractsText, 'wpdLiveStage:')).Count -eq 1 -and $wpdContractsText.Contains('private static class WpdRouteShell')) 'WpdLiveStageContracts must pass a WPD stage to a shell in one helper only (issue #351).'

@@ -74,8 +74,11 @@ public partial class MainWindow : Window
     }
 
     // Isolated software-only product root with the WPD live stage on a fake Agent life. For the test assembly only.
+    // The window is composed as the production WPD route is (the hardware dual environment), so a test sees the
+    // same overlays, gates and texts. The only differences are at the border: the product root, the Agent life and
+    // no exclusive OS lease, because a test root never touches a camera.
     internal MainWindow(string syntheticTestRoot, IWpdAgentHost wpdAgentHost, WpdLiveStageOptions? wpdLiveStageOptions)
-        : this(DualCameraExecutionEnvironment.TestSynthetic, null, null, false, null, null, 1,
+        : this(DualCameraExecutionEnvironment.HardwareDual, null, null, false, null, null, 1,
             Path.GetFullPath(syntheticTestRoot), wpdAgentHost ?? throw new ArgumentNullException(nameof(wpdAgentHost)),
             wpdLiveStageOptions)
     {
@@ -108,9 +111,11 @@ public partial class MainWindow : Window
                 nameof(captureRecoveryRunCount));
         }
 
-        if (syntheticTestRoot is not null && environment != DualCameraExecutionEnvironment.TestSynthetic)
+        // A test root may stand in for the hardware environment only together with a fake WPD Agent life.
+        if (syntheticTestRoot is not null && environment != DualCameraExecutionEnvironment.TestSynthetic &&
+            wpdAgentHost is null)
             throw new ArgumentException("Synthetic test root cannot be used with hardware.", nameof(syntheticTestRoot));
-        if (wpdAgentHost is not null && syntheticTestRoot is null && environment != DualCameraExecutionEnvironment.HardwareDual)
+        if (wpdAgentHost is not null && environment != DualCameraExecutionEnvironment.HardwareDual)
             throw new ArgumentException("The WPD route runs only in the hardware environment.", nameof(wpdAgentHost));
         if (wpdAgentHost is not null && (captureRecoveryOnly || dualWpdCameraMapPath is not null || dualCameraAgentExecutablePath is not null))
             throw new ArgumentException("The WPD route takes none of the dual Camera Agent options.", nameof(wpdAgentHost));
@@ -120,7 +125,8 @@ public partial class MainWindow : Window
         // HardwareDual shares the same exclusive OS-lease Single uses: at most one
         // hardware operator window (Single or Dual) may be open in this Windows logon
         // session, so a mode switch can only start Dual after Single has fully exited.
-        _sessionLease = environment == DualCameraExecutionEnvironment.HardwareDual
+        // A window on a test root takes no lease: it never touches a camera, and tests build windows one after another.
+        _sessionLease = environment == DualCameraExecutionEnvironment.HardwareDual && syntheticTestRoot is null
             ? HardwareSingleAppSessionLease.Acquire()
             : null;
         try

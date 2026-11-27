@@ -49,7 +49,10 @@
                 </Grid.RowDefinitions>
 
                 <!-- ============================ タイトルバー ============================ -->
-                <Border Grid.Row="0" Background="{StaticResource BarBrush}"
+                <!-- The window controls (close, minimize, maximize, move) sit above every overlay in this
+                     window, so a person can always reach them. Keep this value higher than the ZIndex of
+                     every other direct child of RootCanvas. -->
+                <Border x:Name="TitleBar" Grid.Row="0" Panel.ZIndex="20" Background="{StaticResource BarBrush}"
                         BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,0,0,1"
                         MouseLeftButtonDown="TitleBar_MouseLeftButtonDown">
                     <DockPanel LastChildFill="False">
@@ -98,7 +101,7 @@
                                 Visibility="{Binding IsSafetyAckPending, Converter={StaticResource BoolToVisibilityConverter}}"
                                 AutomationProperties.Name="{Binding SafetyAckAutomationName}" />
 
-                        <Button DockPanel.Dock="Right" Style="{StaticResource CloseCaptionButtonStyle}"
+                        <Button x:Name="TitleBar_CloseButton" DockPanel.Dock="Right" Style="{StaticResource CloseCaptionButtonStyle}"
                                 Content="✕" Click="CloseWindow_Click"
                                 AutomationProperties.Name="ウィンドウを閉じる" />
                         <Button DockPanel.Dock="Right" Style="{StaticResource CaptionButtonStyle}"
