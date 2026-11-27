@@ -54,6 +54,10 @@ struct CaptureUiOutcome {StillCaptureOutcome capture;std::optional<a0::m2::exper
     // The composite and its report are both saved and the 180-second window closed before the writer returned. The composite is kept;
     // the row says the window was passed.
     bool deadline_passed{};
+    // The composite and its report are both saved, and the report could not be read back (it is there but does not read, or holds no
+    // registration record). The composite is shown as made and not confirmed: its record is not used (review->fixed_composite_registration
+    // is empty), so the live C is not given its position.
+    bool report_unverified{};
     // Set once both originals are saved (#440): what the tilt against the mat is measured from, after the composite step.
     std::vector<MatTiltSource> mat_tilt_sources;};
 std::future<CaptureUiOutcome> capture_future;
@@ -1997,14 +2001,24 @@ CaptureUiOutcome SavePairReview(const std::array<std::wstring,2>& ids,ReviewGeom
             return result;
         }
         // The report is read back from the file, and from here on the composite is described by what was read: the status row, the log and the
-        // position that the live C takes after the shot. A report that cannot be read back (or has no registration record) is a composite that
-        // failed: it ends as every failure after the originals were saved does (the JPEG of a report that is not there is removed, the originals
-        // stay), and no position is applied.
+        // position that the live C takes after the shot. A report that is not there leaves a JPEG without one: that ends as every failure after
+        // the originals were saved does (the JPEG is removed, the originals stay), and no position is applied. A report that is there and cannot
+        // be read back (or has no registration record) leaves a composite that was made and is not confirmed: it is kept and said so, its record
+        // is not used, and no position is applied.
         if(result.review->fixed_composite_registration){
             if(pair_report_tamper_override)pair_report_tamper_override(result.review->report);
-            const auto saved=a0::m2::experimental::LoadSavedStillReview(result.review->report);
-            if(!saved.fixed_composite_registration)throw std::runtime_error("the saved report holds no registration record");
-            result.review->fixed_composite_registration=saved.fixed_composite_registration;
+            std::error_code report_error;
+            const auto report_status=std::filesystem::status(result.review->report,report_error);
+            if(report_status.type()==std::filesystem::file_type::not_found || report_error==std::errc::no_such_file_or_directory)
+                throw std::runtime_error("the saved report is not there");
+            try{
+                const auto saved=a0::m2::experimental::LoadSavedStillReview(result.review->report);
+                if(!saved.fixed_composite_registration)throw std::runtime_error("the saved report holds no registration record");
+                result.review->fixed_composite_registration=saved.fixed_composite_registration;
+            }catch(const std::exception& error){
+                result.report_unverified=true;result.review->fixed_composite_registration.reset();
+                Log("pair_review_report_unverified=1 files_retained=1 position_given_to_live=0 reason="+ErrorSummary(error));
+            }
         }
         // The composite and its report are both written and verified: a window that closed meanwhile does not undo them (owner's
         // decision). The row says the window was passed; the gate is not_run when it had no time.
@@ -2020,7 +2034,7 @@ CaptureUiOutcome SavePairReview(const std::array<std::wstring,2>& ids,ReviewGeom
             line<<"pair_review_fixed_composite_lens seam_column="<<lens->seam_column<<" seam_origin="<<lens->seam_origin<<" scale_status="<<a0::m2::experimental::FixedScaleStatusCode(lens->scale.status)
                 <<" scale_reason="<<a0::m2::experimental::FixedScaleReasonCode(lens->scale.reason)<<" applied_scale="<<lens->scale.applied_scale<<" limit_percent="<<lens->scale.limit_percent
                 <<" used_tiles="<<lens->scale.used_tiles<<" policy_check="<<a0::m2::experimental::FixedPolicyCheckCode(lens->policy_limit.check)<<" estimate_ms="<<result.review->alignment_milliseconds<<" quality_accepted=0";Log(line.str());}
-        if(const auto& seam=result.review->blend){std::ostringstream line;line.imbue(std::locale::classic());
+        if(const auto& seam=result.review->blend;seam && !result.report_unverified){std::ostringstream line;line.imbue(std::locale::classic());
             line<<"pair_review_blend method="<<(result.review->fixed_composite || result.review->fixed_composite_lens || result.review->fixed_composite_registration?"fixed-seam":"seam-cut")<<" seam_x="<<seam->summary.x_minimum<<".."<<seam->summary.x_maximum<<" ratio="<<seam->ratio_minimum<<".."<<seam->ratio_maximum
                 <<" saturation_limited="<<seam->saturation_limited_pixels<<" ms="<<result.review->blend_milliseconds<<" quality_accepted=0";Log(line.str());}
         // v8 (#417): the level, the pose of B and the paper surface, the gate, every warning and the time of each stage. No path and
@@ -2061,6 +2075,7 @@ bool ReviewIsCalibrated(const a0::m2::experimental::StillReviewResult& review){
 std::wstring SavedCaptureStatus(const CaptureUiOutcome& result){
     std::wstring status=L"保存済み: "+result.capture.path.wstring();
     if(result.review && result.deadline_passed)status+=L"（制限時間の180秒を過ぎましたが、合成は作れています）";
+    if(result.review && result.report_unverified)status+=L" "+WidenUtf8(UnverifiedCompositeText());
     if(result.composite_skip)status=L"原画像2枚を保存しました（A: "+result.originals[0].wstring()+L"）。合成はしていません: "+WidenUtf8(a0::m2::experimental::FixedCompositeSkipText(*result.composite_skip));
     if(result.composite_failure){
         // The composite step threw after both originals were saved: not a failed capture. The reason is a few words, never the exception's text.
@@ -2553,6 +2568,22 @@ int RunPairV3UiSmoke(const std::filesystem::path& fixtures){
             level.mapping=m2e::RegisteredMapping{m2e::content_registration::PoseParameters{0.2,0.05,0.4,3.0,0.5,0.0},m2e::SurfacePlane{2.0,0.001,-0.001},std::nullopt};
             live_after_shot(moved,"live after the real review with a P that moves B (confirmed)",true);
         }
+        // What a review folder holds: the composite JPEG, the report, and anything else (a partial file, a second JPEG).
+        struct ReviewFiles {unsigned jpegs{},reports{},others{};};
+        const auto files_of_review=[](const std::filesystem::path& folder){
+            ReviewFiles files;std::error_code ec;
+            for(const auto& entry:std::filesystem::directory_iterator(folder,ec)){
+                const auto name=entry.path().filename();
+                if(name==L"uncalibrated-review.jpg")++files.jpegs;else if(name==L"uncalibrated-review.json")++files.reports;else ++files.others;
+            }
+            return files;
+        };
+        // Every stage of the time plan is in the record as dropped, for the time.
+        const auto all_dropped_for_time=[](const m2e::TimeBudgetRecord& plan){
+            bool all=plan.planned.empty() && plan.skipped.size()==plan.cost_model.stage_ms.size();
+            for(const auto& skipped:plan.skipped)all=all && skipped.reason=="time-budget";
+            return all;
+        };
         // 1c. A shot with a hand-set position (#437 stage 2): a hand step through the real runtime and the real check of this condition, a pair capture
         //     that is given the position, the report that the writer wrote (read back from the file), and the two log lines: the live line that was
         //     written when the position was drawn, and the capture's line that is written from the report. Their serial, source, cameras and nine
@@ -2655,7 +2686,7 @@ int RunPairV3UiSmoke(const std::filesystem::path& fixtures){
                 // a shot that was not given a position (a calibration's sample, a caller without a window): the report has none
                 const auto without=capture(v3.folder);
                 check(without.review && without.review->fixed_composite_registration && !without.review->fixed_composite_registration->registration.confirmed_position,"hand: no position given, none recorded");
-                // A report that cannot be read back (it is taken away after it was written): the shot is a failed composite, the JPEG of a report that is not
+                // A report that is not there any more (it is taken away after it was written): the shot is a failed composite, the JPEG of a report that is not
                 // there is removed, no position is applied and the position is free again.
                 const auto position_before=live_runtime->Status().placement;
                 const bool began_again=BeginLiveCapture(live_runtime->CurrentPlan());
@@ -2665,13 +2696,61 @@ int RunPairV3UiSmoke(const std::filesystem::path& fixtures){
                 const auto lost=capture(v3.folder,m2e::MountOrientation::normal,std::nullopt,pending_confirmed);
                 pair_report_tamper_override=nullptr;
                 check(!lost.review && lost.composite_failure && lost.composite_cleanup==ReportlessCleanup::removed && std::filesystem::exists(lost.originals[0]) && std::filesystem::exists(lost.originals[1]),
-                    "hand: a report that cannot be read back is a failed composite, its JPEG is removed and the originals stay");
+                    "hand: a report that is not there is a failed composite, its JPEG is removed and the originals stay");
                 const auto lost_log=captured.str().substr(before_tamper);
                 check(lost_log.find("pair_composite_failed=1")!=std::string::npos && lost_log.find("pair_review_confirmed_position")==std::string::npos,"hand: the failure is logged and no line of the position is written from the writer's copy");
                 ApplyOrEndCapture(lost);
                 {const auto now=live_runtime->Status().placement;
                     check(!live_capture_held && !pending_confirmed && !now.capturing && now.source==LivePlacementSource::manual && now.serial==position_before.serial &&
                         LivePlacementSameMapping(now.mapping,position_before.mapping),"hand: nothing is applied and the position is free again");}
+                // A report that is there and cannot be read back: the composite was made and is not confirmed. The JPEG and the report stay, the row says
+                // the composite was made and could not be checked (not that it was not made), its record is not used, and no position is applied.
+                {
+                    const bool began_unread=BeginLiveCapture(live_runtime->CurrentPlan());
+                    check(began_unread && live_capture_held && pending_confirmed,"unread report: a capture holds the position");
+                    pair_report_tamper_override=[](const std::filesystem::path& report){std::ofstream broken(report,std::ios::binary|std::ios::trunc);broken<<"{\"schema\":";};
+                    const auto before_unread=captured.str().size();
+                    const auto unread=capture(v3.folder,m2e::MountOrientation::normal,std::nullopt,pending_confirmed);
+                    pair_report_tamper_override=nullptr;
+                    check(unread.capture.success && unread.capture.closed && unread.review && !unread.composite_failure && !unread.composite_skip && unread.report_unverified &&
+                        !unread.review->fixed_composite_registration && std::filesystem::exists(unread.review->jpeg) && std::filesystem::exists(unread.review->report),
+                        "unread report: the composite is kept and marked as not confirmed, its record is not used");
+                    if(unread.review){const auto files=files_of_review(unread.review->jpeg.parent_path());check(files.jpegs==1 && files.reports==1 && files.others==0,"unread report: one JPEG and one report");}
+                    const auto unread_status=SavedCaptureStatus(unread);
+                    check(unread_status.find(L"保存済み: ")==0 && unread_status.find(L"合成画像は作りましたが")!=std::wstring::npos && unread_status.find(L"確かめられませんでした")!=std::wstring::npos &&
+                        unread_status.find(L"位置はライブに渡していません")!=std::wstring::npos && unread_status.find(L"合成は作れませんでした")==std::wstring::npos && unread_status.find(L"G4")==std::wstring::npos,
+                        "unread report: the row says the composite was made, was not confirmed and gave no position to the live C");
+                    const auto unread_log=captured.str().substr(before_unread);
+                    check(unread_log.find("pair_review_report_unverified=1 files_retained=1 position_given_to_live=0")!=std::string::npos && unread_log.find("pair_composite_failed")==std::string::npos &&
+                        unread_log.find("pair_review_confirmed_position")==std::string::npos && unread_log.find("pair_review_registration")==std::string::npos && unread_log.find(work.string())==std::string::npos,
+                        "unread report: logged as not confirmed, no line of the record, no path");
+                    ApplyOrEndCapture(unread);
+                    const auto now=live_runtime->Status().placement;
+                    check(!live_capture_held && !pending_confirmed && !now.capturing && now.source==LivePlacementSource::manual && now.serial==position_before.serial &&
+                        LivePlacementSameMapping(now.mapping,position_before.mapping),"unread report: nothing is applied and the position is free again");
+                }
+                // The window is over before the composite begins and the capture was given a position: the JPEG is drawn with that position, with no
+                // stage run (every stage is dropped for the time), and the JPEG and the report are written.
+                {
+                    const bool began_late=BeginLiveCapture(live_runtime->CurrentPlan());
+                    check(began_late && live_capture_held && pending_confirmed,"late with a position: a capture holds the position");
+                    const auto given_late=pending_confirmed;
+                    a0::m2::detail::SetReviewDeadlineExpiresAtCheckTestHook(1);
+                    const auto late=capture(v3.folder,m2e::MountOrientation::normal,std::nullopt,pending_confirmed);
+                    a0::m2::detail::SetReviewDeadlineExpiresAtCheckTestHook(0);
+                    check(late.capture.success && late.capture.closed && late.review && !late.composite_failure && !late.composite_skip && late.deadline_passed && late.review->deadline_passed,
+                        "late with a position: the composite is made and the window is said to be passed");
+                    if(late.review && late.review->fixed_composite_registration && given_late){
+                        const auto& record=*late.review->fixed_composite_registration;
+                        check(record.registration.level.level==m2e::GeometryLevel::confirmed && record.registration.confirmed_check && record.registration.confirmed_check->used &&
+                            record.registration.confirmed_position && record.registration.confirmed_position->serial==given_late->serial &&
+                            LivePlacementSameMapping(record.registration.level.mapping,given_late->mapping),"late with a position: drawn with the position that was given");
+                        check(all_dropped_for_time(record.registration.time_budget),"late with a position: every stage was dropped for the time");
+                        check(record.registration.gate.state==m2e::registration_gate::GateState::not_run,"late with a position: the gate was not run, so nothing is said to have passed");
+                    }else check(false,"late with a position: the record is there");
+                    if(late.review){const auto files=files_of_review(late.review->jpeg.parent_path());check(files.jpegs==1 && files.reports==1 && files.others==0,"late with a position: one JPEG and one report");}
+                    EndLiveCaptureHold();
+                }
                 // A pair asked for while the check of a hand press runs (the check is held until the capture's result is in): through the worker, the
                 // report has the position that was drawn when the pair was asked for, and the press that was checked meanwhile moves nothing.
                 {
@@ -2793,17 +2872,59 @@ int RunPairV3UiSmoke(const std::filesystem::path& fixtures){
         const auto failed_but_kept=[&](const CaptureUiOutcome& r){
             return r.capture.success && r.capture.closed && !r.review && !r.composite_skip && r.composite_failure && std::filesystem::exists(r.originals[0]) && std::filesystem::exists(r.originals[1]);
         };
-        {   // 7a. The 180-second window is over before the composite begins.
+        // What a composite made after the window closed looks like: kept, with its JPEG and its report (one of each, nothing else in the folder),
+        // the window said to be passed, the gate not run, and the row saying the composite was made. `every_stage_dropped`: no stage ran.
+        const auto made_after_the_window=[&](const CaptureUiOutcome& r,const std::string& log,const char* label,bool every_stage_dropped){
+            const std::string name(label);
+            check(r.capture.success && r.capture.closed && r.review && !r.composite_failure && !r.composite_skip && !r.report_unverified,(name+": the composite is kept").c_str());
+            check(r.deadline_passed && r.review && r.review->deadline_passed,(name+": the outcome says the window was passed").c_str());
+            if(!r.review)return;
+            const auto files=files_of_review(r.review->jpeg.parent_path());
+            check(files.jpegs==1 && files.reports==1 && files.others==0 && std::filesystem::exists(r.review->jpeg) && std::filesystem::exists(r.review->report),(name+": one JPEG and one report, nothing else").c_str());
+            bool loads=false;m2e::SavedStillReview saved;
+            try{saved=m2e::LoadSavedStillReview(r.review->report);loads=true;}catch(const std::exception&){}
+            check(loads && saved.fixed_composite_registration,(name+": the report reads back").c_str());
+            if(loads && saved.fixed_composite_registration){
+                const auto& record=saved.fixed_composite_registration->registration;
+                check(record.gate.state==m2e::registration_gate::GateState::not_run,(name+": the gate was not run").c_str());
+                bool gate_dropped=false;
+                for(const auto& skipped:record.time_budget.skipped)gate_dropped=gate_dropped || (skipped.stage==m2e::ReviewStage::gate && skipped.reason=="time-budget");
+                check(gate_dropped,(name+": the time budget in the report names the gate as dropped").c_str());
+                if(every_stage_dropped)check(all_dropped_for_time(record.time_budget),(name+": every stage was dropped for the time").c_str());
+            }
+            const auto status=SavedCaptureStatus(r);
+            check(status.find(L"保存済み: ")==0 && status.find(L"制限時間")!=std::wstring::npos && status.find(L"合成は作れています")!=std::wstring::npos &&
+                status.find(L"合成は作れませんでした")==std::wstring::npos,(name+": the row says the window was passed and the composite was made").c_str());
+            check(log.find("pair_review_after_deadline=1 files_retained=1")!=std::string::npos && log.find("pair_composite_failed")==std::string::npos &&
+                log.find("pair_review_failure")==std::string::npos && log.find(work.string())==std::string::npos,(name+": logged as kept, not as a failure, no path").c_str());
+        };
+        {   // 7a. The 180-second window is over before the composite begins: the composite is made all the same (every stage dropped, the condition's
+            // own position), with its JPEG and its report; the window is said to be passed and nothing is said to have passed the gate.
             const auto before=captured.str().size();const auto composites=composites_under_reviews();
             const auto r=capture(v3.folder,m2e::MountOrientation::normal,Clock::now()+std::chrono::milliseconds(1));
-            check(failed_but_kept(r) && *r.composite_failure==CompositeFailureReason::time_limit,"expired window: originals kept, reason time_limit");
-            const auto status=SavedCaptureStatus(r);
-            check(status.find(L"合成は作れませんでした")!=std::wstring::npos && status.find(L"原画像2枚は保存済みです")!=std::wstring::npos && status.find(L"180秒")!=std::wstring::npos &&
-                status.find(L"撮影・保存に失敗")==std::wstring::npos,"expired window: the row says the composite was not made and the originals are saved");
-            const auto log=captured.str().substr(before);
-            check(log.find("pair_composite_failed=1 reason=time_limit originals_saved=2")!=std::string::npos && log.find("pair_review_failure")==std::string::npos &&
-                log.find(work.string())==std::string::npos,"expired window: logged as a composite failure, no path in the log");
-            check(composites_under_reviews()==composites,"expired window: no composite left behind");
+            made_after_the_window(r,captured.str().substr(before),"expired window",true);
+            check(composites_under_reviews()==composites+1,"expired window: exactly one composite was added");
+            if(r.review && r.review->fixed_composite_registration)check(r.review->fixed_composite_registration->registration.level.level==m2e::GeometryLevel::g4,"expired window: no position given, drawn with the condition's own (G4)");
+        }
+        // 7a'. The window is over at each of the seven places where the writer asks whether it is. The n-th check and every later one find the
+        // deadline passed; the composite, its JPEG and its report are there every time, one of each. An 8th check does not exist (the last case below
+        // is an ordinary capture), so the seven are all of them.
+        for(unsigned site=1;site<=7;++site){
+            const auto before=captured.str().size();const auto composites=composites_under_reviews();
+            a0::m2::detail::SetReviewDeadlineExpiresAtCheckTestHook(site);
+            const auto r=capture(v3.folder);
+            a0::m2::detail::SetReviewDeadlineExpiresAtCheckTestHook(0);
+            // The first two checks come before the stages are planned: nothing runs. A later one finds the stages done, and drops the gate.
+            made_after_the_window(r,captured.str().substr(before),("deadline found passed at check "+std::to_string(site)).c_str(),site<=2);
+            check(composites_under_reviews()==composites+1,("deadline found passed at check "+std::to_string(site)+": exactly one composite was added").c_str());
+        }
+        {
+            const auto composites=composites_under_reviews();
+            a0::m2::detail::SetReviewDeadlineExpiresAtCheckTestHook(8);
+            const auto r=capture(v3.folder);
+            a0::m2::detail::SetReviewDeadlineExpiresAtCheckTestHook(0);
+            check(r.capture.success && r.capture.closed && r.review && !r.composite_failure && !r.deadline_passed && r.review && !r.review->deadline_passed && composites_under_reviews()==composites+1,
+                "an 8th check does not exist: the capture is an ordinary one, so the writer asks seven times");
         }
         {   // 7b. Another failure after the JPEG is renamed and before its report exists: the JPEG would pass for a finished composite.
             static std::filesystem::path reviews_root;reviews_root=work/"reviews";

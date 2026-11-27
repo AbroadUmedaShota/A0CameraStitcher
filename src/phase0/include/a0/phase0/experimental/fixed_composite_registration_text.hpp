@@ -995,6 +995,13 @@ struct ConfirmedSeamDifference {
     return "時間が足りなかったため、次の処理を省きました: " + names;
 }
 
+// ---- A composite that was made and whose report could not be read back ----
+// The JPEG and its report are on disk; the report was read back to describe the composite and did not read (or held no registration
+// record). The row says the composite exists, that nothing is confirmed about it, and that the live C was not given its position.
+[[nodiscard]] inline std::string UnverifiedCompositeText() {
+    return "合成画像は作りましたが、保存した報告を読み戻して確かめられませんでした。この画像は確認できていません。位置はライブに渡していません。";
+}
+
 // ---- A composite that could not be made, with the originals already saved ----
 // Why the composite step threw after both originals were on disk. The originals are kept in every case.
 enum class CompositeFailureReason {time_limit, out_of_memory, other};
