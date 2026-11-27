@@ -58,7 +58,24 @@ MappingCoverCheck RegisteredMappingCoverOfCapturedFrames(const render::DocumentR
 }
 #include "still_review_report_impl.hpp"
 StillReviewResult WriteUncalibratedStillReview(const StillReviewRequest& r){
-    const auto active=[&]{if(std::chrono::steady_clock::now()>=r.deadline)throw std::runtime_error("review transaction deadline; files retained");};
+    // The registered fixed composite (condition v3) runs after both originals are saved, and a window that closes meanwhile does not
+    // take the composite away (#437): from the first check that finds the deadline passed it drops every stage it still can (the
+    // remaining time it gives the stages is 0), draws with the position it was given or else the condition's own, and writes its
+    // JPEG and its report. `deadline_passed` is set and stays set. Every other review keeps the rule it had: a check that finds the
+    // deadline passed stops the writer with an exception while the JPEG is not yet saved.
+    // Tests can make the n-th check (and every later one) find the deadline passed (SetReviewDeadlineExpiresAtCheckTestHook).
+    bool deadline_passed=false;
+    unsigned deadline_checks=0;
+    const bool survives_deadline=r.fixed_composite_registration.has_value();
+    const auto active=[&]{
+        const auto forced=review_deadline_expires_at_check.load(std::memory_order_acquire);
+        ++deadline_checks;
+        if(std::chrono::steady_clock::now()>=r.deadline || (forced && deadline_checks>=forced)){
+            if(!survives_deadline)throw std::runtime_error("review transaction deadline; files retained");
+            deadline_passed=true;
+        }
+    };
+    const auto note_deadline=[&]{if(std::chrono::steady_clock::now()>=r.deadline)deadline_passed=true;};
     active();
     const auto hash_valid=[](const std::string& hash){return hash.size()==64 && hash.find_first_not_of("0123456789abcdef")==std::string::npos;};
     if(!hash_valid(r.camera_a_sha256) || !hash_valid(r.camera_b_sha256) || r.pair_id.empty() || r.pair_id.size()>80 ||
@@ -215,7 +232,8 @@ StillReviewResult WriteUncalibratedStillReview(const StillReviewRequest& r){
         q.cover_check=[profile_parameters,seam,review_threads](const RegisteredMapping& m){
             return RegisteredMappingCoverOnThreads(*profile_parameters,m,seam,kSeamBlendDesign,review_threads);
         };
-        q.remaining_ms=[deadline=r.deadline]{return std::chrono::duration<double,std::milli>(deadline-std::chrono::steady_clock::now()).count();};
+        // Once a check has found the deadline passed there is no time left for any stage, whatever the clock says.
+        q.remaining_ms=[&r,&deadline_passed]{return deadline_passed?0.0:std::chrono::duration<double,std::milli>(r.deadline-std::chrono::steady_clock::now()).count();};
         q.thread_count=review_threads;
         // #437: the window's confirmed position and the condition it is compared with. The estimate does not see them (p_b stays its start).
         q.confirmed_position=r.fixed_composite_registration->confirmed_position;q.condition_sha256=r.fixed_composite_registration->condition_sha256;
@@ -369,11 +387,10 @@ StillReviewResult WriteUncalibratedStillReview(const StillReviewRequest& r){
         }
         ValidateSnapshotHash(decoded,saved,"saved review");
     }
-    // The composite JPEG is saved and verified. From here the deadline no longer undoes it: a window that closes meanwhile is noted
-    // (StillReviewResult::deadline_passed) and the report is still written, so that the JPEG never stays without one. The gate takes
-    // the time that is left (none: it is not run and the report says so); a gate that has begun is finished and kept.
-    bool deadline_passed=false;
-    const auto note_deadline=[&]{if(std::chrono::steady_clock::now()>=r.deadline)deadline_passed=true;};
+    // The composite JPEG is saved and verified. The deadline does not undo it (for the registered composite it never did, once the
+    // originals were saved): a window that closes meanwhile is noted (StillReviewResult::deadline_passed) and the report is still
+    // written, so that the JPEG never stays without one. The gate takes the time that is left (none: it is not run and the report
+    // says so); a gate that has begun is finished and kept.
     InvokeTestHook(after_review_jpeg_hook);note_deadline();
     // #417: the gate on Omega with the pair the composite was drawn from, now that the JPEG is safe; then the report's record.
     std::optional<SavedFixedCompositeRegistration> reg_record;
