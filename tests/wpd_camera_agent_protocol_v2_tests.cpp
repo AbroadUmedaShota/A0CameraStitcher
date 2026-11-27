@@ -249,6 +249,7 @@ struct Fixtures {
     std::vector<std::string> movable_aliases;
     std::vector<std::string> directions;
     std::vector<std::string> sizes;
+    std::string refusal_details_file;
     std::vector<FixtureCase> cases;
     std::vector<FixtureCase> v1_codec_cases;
 };
@@ -320,6 +321,7 @@ std::optional<Fixtures> LoadFixtures(const std::filesystem::path& directory) {
     fixtures.aliases = StringsOf(root, "registeredAliases");
     fixtures.movable_aliases = StringsOf(root, "movableAliases");
     fixtures.directions = StringsOf(root, "directions");
+    fixtures.refusal_details_file = StringOf(root, "refusalDetails");
     fixtures.sizes = StringsOf(root, "sizes");
     for (const auto& entry : root.object.at("cases").array) fixtures.cases.push_back(CaseOf(entry));
     for (const auto& entry : root.object.at("v1Codec").object.at("cases").array) {
@@ -661,8 +663,15 @@ void TestFixtureDirectory(const Fixtures& fixtures) {
     Check(fixtures.movable_aliases == std::vector<std::string>({"CAM-B"}),
           "index lists CAM-B as the movable camera");
     Check(IsValidWpdAgentAliasList(fixtures.aliases), "registered aliases are a valid list");
+    Check(std::count_if(fixtures.cases.begin(), fixtures.cases.end(),
+                        [](const FixtureCase& item) { return item.kind == "accept"; }) == 16,
+          "index has 16 accepted cases");
+    Check(std::count_if(fixtures.cases.begin(), fixtures.cases.end(),
+                        [](const FixtureCase& item) { return item.kind == "refuse"; }) == 22,
+          "index has 22 refused cases");
+    Check(!fixtures.refusal_details_file.empty(), "index names the refusal sentence list");
 
-    std::set<std::string> referenced{"index.json", "README.md"};
+    std::set<std::string> referenced{"index.json", "README.md", fixtures.refusal_details_file};
     std::set<std::string> ids;
     for (const FixtureCase& item : fixtures.cases) {
         Check(ids.insert(item.id).second, "case ids are unique");
@@ -698,6 +707,39 @@ void TestFixtureDirectory(const Fixtures& fixtures) {
     }
     for (const char* operation : {"hello", "state", "press", "frame", "compositeFrame"}) {
         CheckNamed(operations.contains(operation), "samples", std::string("a sample has the operation ") + operation);
+    }
+}
+
+// The one fixed sentence of each of the 21 refusal codes. Seven of the codes have no refusal sample, so this list
+// is what keeps the C++ table and the C# table the same text. The C# tests read the same file.
+void TestRefusalDetailTable(const Fixtures& fixtures) {
+    const JsonValue list = ParseJson(ReadFixture(fixtures, fixtures.refusal_details_file));
+    const auto found = list.object.find("refusals");
+    Check(found != list.object.end() && found->second.kind == JsonKind::array, "the refusal list is an array");
+    if (found == list.object.end() || found->second.kind != JsonKind::array) return;
+    const auto& rows = found->second.array;
+    Check(rows.size() == kWpdAgentV2Rejections.size(), "the refusal list has one row for each code of the table");
+    std::set<std::string> codes;
+    for (std::size_t index = 0; index < rows.size() && index < kWpdAgentV2Rejections.size(); ++index) {
+        const std::string code = StringOf(rows[index], "code");
+        const std::string detail = StringOf(rows[index], "detail");
+        Check(codes.insert(code).second, "the refusal list names a code once");
+        CheckNamed(code == kWpdAgentV2Rejections[index].code, code, "the refusal list keeps the order of the table");
+        CheckNamed(detail == kWpdAgentV2Rejections[index].detail, code, "the table sentence is the one of the list");
+        const auto rejection = WpdAgentV2RejectionFromCode(code);
+        CheckNamed(rejection.has_value() && WpdAgentV2RejectionDetail(*rejection) == detail, code,
+                   "the sentence the builder writes is the one of the list");
+    }
+    // Every refusal answer of the samples carries the sentence of its code.
+    for (const FixtureCase& item : fixtures.cases) {
+        if (item.kind != "refuse") continue;
+        const auto rejection = WpdAgentV2RejectionFromCode(item.result_code);
+        CheckNamed(rejection.has_value(), item.id, "the refusal sample has a known code");
+        if (!rejection.has_value()) continue;
+        const JsonValue answer = ParseJson(ReadFixture(fixtures, item.response_file));
+        CheckNamed(StringOf(answer.object.at("payload"), "detail") ==
+                       std::string(WpdAgentV2RejectionDetail(*rejection)),
+                   item.id, "the refusal answer carries the sentence of its code");
     }
 }
 
@@ -1985,6 +2027,7 @@ int main(int argc, char** argv) {
         }
         TestNamesAndConstants();
         TestFixtureDirectory(*fixtures);
+        TestRefusalDetailTable(*fixtures);
         TestV1CodecRefusesV2(*fixtures);
         TestV2CodecRefusesV1Samples(argv[2]);
         TestRequestStages();

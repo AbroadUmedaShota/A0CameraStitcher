@@ -14,6 +14,7 @@
 | `directions`・`sizes` | 手で動かす向きと刻みの表（順も固定） |
 | `limits` | v1 の限度に、合成の絵・文・行の数の限度を足した物 |
 | `preconditions` | `initial`（起動直後）・`idle`（前のライブで手で直した位置を持ったまま停止）・`live`・`liveStepped`（手の刻みを使った後）・`liveNotBuilt`（今の位置の絵を作れない）・`liveChecking`（手の確かめの途中）・`failed` |
+| `refusalDetails` | `refusal-details.json`。21 個の拒む符号と、符号ごとに決まった 1 文（`detail`）の一覧。見本の拒む答えが無い符号も含む。C++ の codec と C# の codec の試験が、それぞれの表をこの一覧と全件突き合わせる |
 | `v1Codec` | 今の v1 の codec に v2 の頼みを渡した時の答え。`accept` の頼みはどれも、v1 の封筒の `WpdDualProtocolRequired` で拒まれ、答えの `requestId` は頼みのもの |
 
 64 KiB を超える頼みはファイルに置かず、`requestSynthesis` で `state.request.json` の末尾に空白を足して作る（v1 と同じ）。

@@ -225,7 +225,7 @@ static class WpdCameraAgentProtocolV2Tests
         Check.Equal(WpdCameraAgentProtocolV2.MaximumCameraCount, limits.GetProperty("maxCameras").GetInt32());
 
         var accepted = cases.Where(sample => sample.Accept).ToList();
-        Check.True(accepted.Count >= 16, "The samples must carry the accepted cases of all five operations.");
+        Check.Equal(16, accepted.Count);
         Check.SequenceEqual(registered.Skip(1), movable);
 
         byte[]? frameJpeg = null;
@@ -416,7 +416,7 @@ static class WpdCameraAgentProtocolV2Tests
     {
         var cases = LoadCases(out _, out var registered, out _);
         var refused = cases.Where(sample => !sample.Accept).ToList();
-        Check.True(refused.Count >= 20, "The samples must carry the refusals.");
+        Check.Equal(22, refused.Count);
 
         foreach (var sample in refused)
         {
@@ -1056,6 +1056,81 @@ static class WpdCameraAgentProtocolV2Tests
     }
 
     // ---- the v2 codec is not used by anything that runs yet ---------------------------------------
+
+    // The one fixed sentence of each of the 21 refusal codes. Seven of the codes have no refusal sample, so this
+    // list is what keeps this table and the C++ table the same text. The C++ tests read the same file.
+    public static Task RefusalDetailTableAsync()
+    {
+        using var index = JsonDocument.Parse(Read("index.json"));
+        var fileName = index.RootElement.GetProperty("refusalDetails").GetString()!;
+        using var list = JsonDocument.Parse(Read(fileName));
+        var rows = list.RootElement.GetProperty("refusals").EnumerateArray()
+            .Select(row => (Code: row.GetProperty("code").GetString()!, Detail: row.GetProperty("detail").GetString()!))
+            .ToList();
+
+        Check.Equal(21, rows.Count);
+        Check.Equal(21, WpdCameraAgentProtocolV2.RefusalDetails.Count);
+        Check.Equal(21, rows.Select(row => row.Code).Distinct(StringComparer.Ordinal).Count());
+        foreach (var (code, detail) in rows)
+        {
+            Check.True(
+                WpdCameraAgentProtocolV2.RefusalDetails.TryGetValue(code, out var own),
+                $"{code}: the table has no sentence for this code.");
+            Check.Equal(detail, own!);
+        }
+
+        // Every code constant of the codec is in the list, so a code cannot be added without its sentence.
+        var constants = typeof(WpdCameraAgentProtocolV2.RefusalCodes)
+            .GetFields(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static)
+            .Where(field => field.IsLiteral && field.FieldType == typeof(string))
+            .Select(field => (string)field.GetRawConstantValue()!)
+            .OrderBy(code => code, StringComparer.Ordinal)
+            .ToList();
+        Check.SequenceEqual(constants, rows.Select(row => row.Code).OrderBy(code => code, StringComparer.Ordinal));
+
+        // Every refusal answer of the samples carries the sentence of its code.
+        foreach (var sample in LoadCases(out _, out _, out _).Where(sample => !sample.Accept))
+        {
+            var detail = Node(sample.Response)["payload"]!["detail"]!.GetValue<string>();
+            Check.Equal(rows.Single(row => row.Code == sample.ResultCode).Detail, detail);
+        }
+
+        return Task.CompletedTask;
+    }
+
+    // A state is read against the list the Agent gave in hello. A list that is empty, too long, repeated or not
+    // made of camera aliases is refused before the answer is read, so that a state with no cameras and no level
+    // rows is never accepted.
+    public static Task StateReaderRefusesAMalformedAliasListAsync()
+    {
+        var json = Read("state-live.response.json");
+        var requestId = RequestIdOf("state.request.json");
+        string[] registered = ["CAM-A", "CAM-B"];
+        Check.True(WpdCameraAgentProtocolV2Codec.DeserializeStateResponse(json, requestId, registered).Succeeded, "The sample is accepted with the right list.");
+
+        string[][] bad =
+        [
+            Array.Empty<string>(),
+            ["CAM-A", "CAM-A"],
+            ["CAM-A", "cam-b"],
+            ["CAM-A", ""],
+            ["CAM-A", "CAM-B", "CAM-C", "CAM-D", "CAM-E", "CAM-F", "CAM-G", "CAM-H", "CAM-I"],
+        ];
+        foreach (var list in bad)
+        {
+            Check.Throws<ArgumentException>(() => WpdCameraAgentProtocolV2Codec.DeserializeStateResponse(json, requestId, list));
+        }
+
+        // A state that lists no camera and no level row is not accepted against an empty list.
+        var empty = Mutate("state-live.response.json", root =>
+        {
+            root["payload"]!["cameras"] = new JsonArray();
+            root["payload"]!["level"] = new JsonArray();
+        });
+        Check.Throws<ArgumentException>(() => WpdCameraAgentProtocolV2Codec.DeserializeStateResponse(empty, requestId, []));
+        Check.Throws<ArgumentNullException>(() => WpdCameraAgentProtocolV2Codec.DeserializeStateResponse(json, requestId, null!));
+        return Task.CompletedTask;
+    }
 
     public static Task V2CodecIsNotReferencedByTheAppAsync()
     {

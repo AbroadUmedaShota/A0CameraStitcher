@@ -583,12 +583,28 @@ public static partial class WpdCameraAgentProtocolV2Codec
         });
     }
 
+    // The list a state is read against is the one the Agent gave in hello: 1 to 8 camera aliases, none twice. An
+    // empty or malformed list would let a state with no cameras and no level rows be accepted, so it is refused
+    // before anything is read. This is a fault of the caller, not of the Agent.
+    private static void RequireRegisteredAliases(IReadOnlyList<string> registeredAliases)
+    {
+        ArgumentNullException.ThrowIfNull(registeredAliases);
+        if (registeredAliases.Count is < 1 or > WpdCameraAgentProtocolV2.MaximumCameraCount ||
+            registeredAliases.Any(alias => !IsValidAlias(alias)) ||
+            registeredAliases.Distinct(StringComparer.Ordinal).Count() != registeredAliases.Count)
+        {
+            throw new ArgumentException(
+                "The registered aliases are 1 to 8 camera aliases without repeats.",
+                nameof(registeredAliases));
+        }
+    }
+
     public static WpdCameraAgentReply<WpdV2StateResult> DeserializeStateResponse(
         string json,
         string expectedRequestId,
         IReadOnlyList<string> registeredAliases)
     {
-        ArgumentNullException.ThrowIfNull(registeredAliases);
+        RequireRegisteredAliases(registeredAliases);
         using var envelope = ParseEnvelope(json, expectedRequestId);
         if (!envelope.Success)
         {

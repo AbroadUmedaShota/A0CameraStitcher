@@ -77,6 +77,8 @@ var tests = new (string Name, Func<Task> Run)[]
     ("WPD dual v2 codec treats unknown, missing, repeated or out-of-range fields, other sentences, paths and identifiers as violations (#351)", WpdCameraAgentProtocolV2Tests.BrokenAnswersAreViolationsAsync),
     ("WPD dual v2 text rules are the v1 rules and name no camera alias in the composite display (#351)", WpdCameraAgentProtocolV2Tests.TextRulesAreTheV1RulesAndNameNoAliasAsync),
     ("WPD dual v1 codec and v2 codec refuse each other's answers (#351)", WpdCameraAgentProtocolV2Tests.V1CodecAndV2CodecRefuseEachOtherAsync),
+    ("WPD dual v2 refusal sentences are the same list in both codecs (#351)", WpdCameraAgentProtocolV2Tests.RefusalDetailTableAsync),
+    ("WPD dual v2 codec refuses a state read against a malformed alias list (#351)", WpdCameraAgentProtocolV2Tests.StateReaderRefusesAMalformedAliasListAsync),
     ("WPD dual v2 codec is not referenced by the app's source yet (#351)", WpdCameraAgentProtocolV2Tests.V2CodecIsNotReferencedByTheAppAsync),
 };
 
