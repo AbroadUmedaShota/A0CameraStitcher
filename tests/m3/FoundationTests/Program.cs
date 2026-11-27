@@ -78,6 +78,11 @@ var tests = new (string Name, Func<Task> Run)[]
     ("WPD dual v2 text rules are the v1 rules and name no camera alias in the composite display (#351)", WpdCameraAgentProtocolV2Tests.TextRulesAreTheV1RulesAndNameNoAliasAsync),
     ("WPD dual v1 codec and v2 codec refuse each other's answers (#351)", WpdCameraAgentProtocolV2Tests.V1CodecAndV2CodecRefuseEachOtherAsync),
     ("WPD dual v2 codec is not referenced by the app's source yet (#351)", WpdCameraAgentProtocolV2Tests.V2CodecIsNotReferencedByTheAppAsync),
+    ("joined video status keeps the Agent's words byte for byte and never drops the not-verified row (#351)", LiveCompositeStatusTests.AgentWordsReachTheScreenUnchangedAsync),
+    ("joined video status refuses an answer that would hide the not-verified row and owns its lists (#351)", LiveCompositeStatusTests.StatusRefusesWhatWouldHideTheUnverifiedRowAsync),
+    ("hand steps are pressable only when the Agent's stage, the Agent and the screen all allow them (#351)", LiveCompositeStatusTests.StepPositionNeedsEveryPermissionAsync),
+    ("hand step requests follow the Agent's table and carry the serial of the picture on screen (#351)", LiveCompositeStatusTests.HandStepRequestsFollowTheAgentTableAsync),
+    ("joined video status is not in effect: nothing in the shipped path builds or reads it yet (#351)", LiveCompositeStatusTests.NothingInTheShippedPathUsesTheStatusYetAsync),
 };
 
 var failures = new List<string>();
