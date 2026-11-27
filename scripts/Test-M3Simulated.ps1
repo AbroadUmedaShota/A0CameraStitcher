@@ -249,7 +249,7 @@ try {
     foreach ($marker in @('AutoFocusCommand', 'CanExecuteAutoFocus', 'IsFocusTargetOutsideLiveCameraDomain', 'IsFocusPanelAvailable', 'DualCameraExecutionEnvironment.HardwareDual', 'MfCoarseForwardCommand', 'MfFineForwardCommand', 'TogglePeakingCommand', 'FocusPeakingOverlayRenderer', 'SwitchLiveCameraToTargetDomainCommand', 'CameraAFocusStatusText', 'FocusExecutionResult', 'LastPreCaptureAutoFocusResult')) {
         Assert-Condition ($viewModelText.Contains($marker)) "Operator shell is missing required focus panel marker (issue #31): $marker"
     }
-    foreach ($marker in @('フォーカスパネル AF実行 MFステップ ピーキング 固定状態チップ 撮影系操作', 'フォーカスパネル 実機モードでは無効表示 fail-closed 理由', 'MF粗ステップ', 'MF微ステップ', 'フォーカスピーキング')) {
+    foreach ($marker in @('フォーカスパネル AF実行 MFステップ ピーキング 固定状態チップ 撮影系操作', 'MF粗ステップ', 'MF微ステップ', 'フォーカスピーキング')) {
         Assert-Condition ($windowText.Contains($marker)) "Operator shell window is missing required focus panel binding/marker (issue #31): $marker"
     }
     $peakingRendererPath = Join-Path $RepositoryRoot 'src/m3/OperatorShell/Simulated/FocusPeakingOverlayRenderer.cs'
@@ -619,6 +619,24 @@ try {
     Assert-Condition ($viewModelText -match 'public bool CanChangeOperatingMode\s*=>\s*!IsWpdRoute\s*&&') 'The operating mode must not change on the WPD route (issue #351).'
     Assert-Condition ($viewModelText -match 'public void SelectStageCamera\(string alias\)\s*\{\s*if \(IsWpdRoute\)\s*\{[^}]*return;') 'The stage keys must do nothing on the WPD route (issue #351).'
     Assert-Condition ($viewModelText -match 'public bool IsBindingMenuVisible\s*=>\s*!IsWpdRoute;') 'The assignment menu entry must not be offered on the WPD route (issue #351).'
+    # The history window can write an adoption of a result of the routes that capture: the WPD route opens none.
+    Assert-Condition ($viewModelText -match 'public bool CanOpenHistoricalReview\s*=>\s*!IsWpdRoute\s*&&') 'The history window must not open on the WPD route (issue #351).'
+    # The values and words of the routes that capture are shown on the WPD route only through members that say it: the
+    # severity tags, the retry note, the footer and the capture record of the bottom band are not written into the
+    # markup as fixed texts.
+    Assert-Condition (@($windowXml.SelectNodes('//*[@Text="Blocker" or @Text="Caution"]')).Count -eq 0) 'The severity tags Blocker and Caution must be bound to the route aware labels (issue #351).'
+    Assert-Condition (-not $windowText.Contains('Nikon D810')) 'The camera footer must come from CameraSpecFooterText, not from fixed markup text (issue #351).'
+    $retryNote = @($windowXml.SelectNodes('//*[contains(@Text, "NO AUTO RETRY")]'))
+    Assert-Condition ($retryNote.Count -eq 1 -and $retryNote[0].GetAttribute('Visibility').StartsWith('{Binding IsNoAutoRetryNoteVisible,')) 'The retry note of the capture routes must be shown through IsNoAutoRetryNoteVisible (issue #351).'
+    $captureRecordRuns = @($windowXml.SelectNodes('//*[local-name()="Run" and (@Text="撮影ID " or @Text="原画像 " or @Text="合成 ")]'))
+    Assert-Condition ($captureRecordRuns.Count -eq 3) 'The bottom band must hold the transaction id, originals and stitch parts (issue #351).'
+    foreach ($captureRecordRun in $captureRecordRuns) {
+        Assert-Condition ($captureRecordRun.ParentNode.GetAttribute('Visibility').StartsWith('{Binding IsStatusBarCaptureRecordVisible,')) 'The capture record of the bottom band must be shown through IsStatusBarCaptureRecordVisible (issue #351).'
+    }
+    Assert-Condition ($viewModelText -match 'public bool IsStatusBarCaptureRecordVisible\s*=>\s*!IsWpdRoute;') 'The bottom band shows no capture record on the WPD route (issue #351).'
+    Assert-Condition ($viewModelText -match 'public bool IsNoAutoRetryNoteVisible\s*=>\s*!IsWpdRoute;') 'The retry note of the capture routes is not shown on the WPD route (issue #351).'
+    # The spoken name of the focus panel's reason is route aware: the other routes keep their words, from the view model.
+    Assert-Condition ($windowText.Contains('{Binding FocusPanelUnavailableAutomationName}') -and $viewModelText.Contains('フォーカスパネル 実機モードでは無効表示 fail-closed 理由')) 'The focus panel reason must keep its spoken name for the routes that capture, through FocusPanelUnavailableAutomationName (issue #31).'
     $bindingMenuNode = @($windowXml.SelectNodes('//*[@*[local-name()="Command" and .="{Binding ShowBindingDemoCommand}"]]'))
     Assert-Condition ($bindingMenuNode.Count -eq 1 -and $bindingMenuNode[0].GetAttribute('Visibility').StartsWith('{Binding IsBindingMenuVisible,')) 'The assignment menu entry must be shown through IsBindingMenuVisible (issue #351).'
     foreach ($beginBindingNode in @($windowXml.SelectNodes('//*[@*[contains(., "BeginBindingCommand")]]'))) {

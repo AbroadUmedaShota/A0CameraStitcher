@@ -56,6 +56,8 @@ internal static class WpdLiveStageContracts
         await TheShellGivesTheStageItsAvailabilityAndHidesTheOtherStagesAsync();
         await TheWpdRouteInTheHardwareCompositionOffersLiveOnlyAsync();
         await TheWpdRouteOpensNoCapturePathFromARecordOfAnEarlierCaptureAsync();
+        await TheWpdRouteShowsNothingOfAnEarlierCaptureAndNoValueOfTheOtherRoutesAsync();
+        await TheOtherRoutesKeepTheirOwnWordsAsync();
         SourcesSendNoPressExceptThroughTheOneButtonAndOneStop();
     }
 
@@ -814,9 +816,7 @@ internal static class WpdLiveStageContracts
             Check.True(shell.IsWpdLiveStageVisible, "the WPD stage is shown");
             foreach (var row in new[] { shell.CameraAStatus, shell.CameraBStatus })
             {
-                Check.True(
-                    row.Contains("機体照合", StringComparison.Ordinal) && !row.Contains("ライブ表示", StringComparison.Ordinal),
-                    "the camera row keeps its other parts but leaves out the live view flag the stage speaks for");
+                Check.Equal(OperatorShellViewModel.WpdCameraRowText, row);
             }
 
             Check.False(shell.IsStandardStageVisible, "the ordinary stage is hidden");
@@ -859,9 +859,18 @@ internal static class WpdLiveStageContracts
         }
     }
 
+    /// <summary>Words of the other routes' inner vocabulary: a person of the live-only screen must not meet them
+    /// anywhere, in a menu or in a spoken name either.</summary>
+    private static readonly string[] InnerWordsNotShownOnTheWpdRoute =
+    [
+        "機体照合", "提供元", "binding", "Agent", "pipe", "Hardware", "SIMULATED", "fail-closed", "hardware-required",
+        "human gate", "Blocker", "Caution", "NO AUTO RETRY", "RIG-SIM",
+    ];
+
+    /// <summary>What is on screen must also claim no check that was not made and show no capture record.</summary>
     private static readonly string[] WordsNotShownOnTheWpdRoute =
     [
-        "機体照合", "提供元", "binding", "Agent", "pipe", "Hardware", "SIMULATED", "fail-closed", "RIG-SIM",
+        ..InnerWordsNotShownOnTheWpdRoute, "readiness", "撮影可能", "整合", "空を確認", "撮影ID",
     ];
 
     private static void RequireOrdinaryWords(string name, string text)
@@ -870,6 +879,13 @@ internal static class WpdLiveStageContracts
         {
             Check.False(text.Contains(word, StringComparison.OrdinalIgnoreCase), $"{name} must not say '{word}': {text}");
         }
+
+        // "同意済み" is the person's own agreement and "登録済み" names the cameras the live view will look for; both
+        // are true. Any other "済" says a check was made.
+        var withoutTrueWords = text
+            .Replace("同意済み", string.Empty, StringComparison.Ordinal)
+            .Replace("登録済み", string.Empty, StringComparison.Ordinal);
+        Check.False(withoutTrueWords.Contains('済'), $"{name} must not say that something is done or checked: {text}");
 
         Check.False(Regex.IsMatch(text, "[0-9a-fA-F]{16,}"), $"{name} must not show an identifier: {text}");
         Check.False(
@@ -932,10 +948,63 @@ internal static class WpdLiveStageContracts
                     ("overall state", shell.OverallStateText),
                     ("status chip", shell.ReadyStatusChipText),
                     ("profile line", shell.ProfileText),
+                    ("camera A row", shell.CameraAStatus),
+                    ("camera B row", shell.CameraBStatus),
+                    ("setup judgement", shell.SetupStatusText),
+                    ("planned correction", shell.CorrectionText),
+                    ("physical adjustment", shell.PhysicalAdjustmentText),
+                    ("blocker", shell.BlockerText),
+                    ("caution", shell.CautionText),
+                    ("info", shell.InfoText),
+                    ("blocker label", shell.BlockerLabel),
+                    ("caution label", shell.CautionLabel),
+                    ("info label", shell.InfoLabel),
+                    ("operating mode description", shell.OperatingModeDescription),
+                    ("camera selection label", shell.CameraSelectionLabel),
+                    ("output label", shell.OutputDirectoryLabel),
+                    ("output", shell.OutputDirectory),
+                    ("capture button", shell.CaptureButtonText),
+                    ("capture button name", shell.CaptureButtonAutomationName),
+                    ("focus reason", shell.FocusPanelUnavailableReason),
+                    ("focus reason name", shell.FocusPanelUnavailableAutomationName),
+                    ("focus target", shell.FocusPanelCameraAlias),
+                    ("consent state", shell.SafetyAckText),
+                    ("earlier records", shell.ReviewStatusText),
+                    ("bottom band", shell.StatusBarLiveOnlyText),
+                    ("footer", shell.CameraSpecFooterText),
+                    ("transaction id", shell.LastTransactionId),
+                    ("history menu name", shell.HistoricalReviewMenuAutomationName),
+                    ("saved conditions tip", shell.SavedConditionsMenuToolTip),
+                    ("saved conditions name", shell.SavedConditionsMenuAutomationName),
                 })
                 {
                     RequireOrdinaryWords($"{when}: {name}", text);
                 }
+
+                // The live-only screen says what it does and does not do, in its own words.
+                Check.Equal(OperatorShellViewModel.WpdCameraRowText, shell.CameraAStatus);
+                Check.Equal(OperatorShellViewModel.WpdCameraRowText, shell.CameraBStatus);
+                Check.Equal(OperatorShellViewModel.WpdSetupStatusText, shell.SetupStatusText);
+                Check.Equal(OperatorShellViewModel.WpdCorrectionText, shell.CorrectionText);
+                Check.Equal(OperatorShellViewModel.WpdPhysicalAdjustmentText, shell.PhysicalAdjustmentText);
+                Check.Equal(OperatorShellViewModel.WpdBlockerText, shell.BlockerText);
+                Check.Equal(OperatorShellViewModel.WpdCautionText, shell.CautionText);
+                Check.Equal(OperatorShellViewModel.WpdInfoText, shell.InfoText);
+                Check.Equal(OperatorShellViewModel.WpdOperatingModeText, shell.OperatingModeDescription);
+                Check.Equal(OperatorShellViewModel.WpdCaptureButtonText, shell.CaptureButtonText);
+                Check.Equal(OperatorShellViewModel.WpdFocusUnavailableText, shell.FocusPanelUnavailableReason);
+                Check.Equal(OperatorShellViewModel.WpdOutputDirectoryText, shell.OutputDirectory);
+                Check.Equal(OperatorShellViewModel.WpdStatusBarText, shell.StatusBarLiveOnlyText);
+                Check.Equal(OperatorShellViewModel.WpdFooterText, shell.CameraSpecFooterText);
+
+                // What belongs to the routes that capture is not offered or shown.
+                Check.False(shell.CanOpenHistoricalReview, $"{when}: no history window that can write an adoption");
+                Check.False(shell.TryBeginHistoricalReview(), $"{when}: the history window cannot be begun");
+                Check.False(shell.CanSelectCamera, $"{when}: the live view of both cameras is not a choice of one");
+                Check.True(shell.IsActionZonePreparing && !shell.IsActionZoneReview && !shell.IsActionZoneProcessing, $"{when}: only the preparing part of the action zone");
+                Check.False(shell.ShowAutomaticStitchInstruction, $"{when}: no instruction to stitch");
+                Check.False(shell.IsStatusBarCaptureRecordVisible, $"{when}: no capture record in the bottom band");
+                Check.False(shell.IsNoAutoRetryNoteVisible, $"{when}: no retry note of the capture routes");
             }
 
             Probe("built");
@@ -1042,6 +1111,168 @@ internal static class WpdLiveStageContracts
             Check.False(noFlow.CaptureCommand.CanExecute(null), "the capture command is closed without a flow");
             Check.False(noFlow.CanChangeOperatingMode, "the operating mode cannot change without a flow");
             Check.Equal(0, noFlowRig.Client.Presses.Count);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Puts records of earlier captures in every root the window reads: a failed one-camera capture of the simulation, an
+    /// unanswered capture of the other hardware route, and a pending and an accepted result in the review store.
+    /// </summary>
+    private static async Task SeedRecordsOfEarlierCapturesAsync(string root)
+    {
+        var seed = new OperatorShellViewModel(new SimulationFoundationService(Path.Combine(root, "simulated")));
+        await seed.InitializeAsync(CancellationToken.None);
+        seed.SelectedOperatingMode = "1台構成";
+        seed.SelectedCamera = "CAM-B";
+        seed.AcceptSafetyCommand.Execute(null);
+        seed.SelectedDiagnosticScenario = "Live View停止失敗";
+        seed.DiagnosticCommand.Execute(null);
+        await WaitForAsync(() => seed.TransactionStartCount == 1 && !seed.IsBusy, "the earlier failed capture is on record");
+        Check.Equal(OperatorUiState.FailedPartial, seed.UiState);
+
+        var productRoot = Path.Combine(root, "product");
+        var transactionId = Guid.NewGuid();
+        var startedAt = DateTimeOffset.UtcNow;
+        new HardwareDualTransactionSnapshotStore(productRoot).SavePending(new DualHardwareCaptureRequest(
+            transactionId,
+            Path.Combine(productRoot, "transactions", transactionId.ToString("N")),
+            DualCameraIdentitySnapshot.AnonymousTestSyntheticReady(),
+            HardwareDualCaptureProfile.ApprovedSynthetic(),
+            DualCameraRigProfile.ApprovedSynthetic(),
+            new HardwareDualOperatorConfirmations(true, true, true, true, true),
+            startedAt,
+            startedAt.AddSeconds(180)));
+
+        var reviews = new FileOperatorReviewStore(Path.Combine(productRoot, "operator-review"));
+        // One result that was recorded pending and then accepted, and one that is still pending.
+        var accepted = new OperatorReviewRecord
+        {
+            ResultId = Guid.NewGuid().ToString("N"),
+            TransactionId = Guid.NewGuid().ToString("N"),
+            ReviewKind = "Product",
+            State = "Pending",
+            UpdatedAtUtc = DateTimeOffset.UtcNow,
+        };
+        await reviews.SaveAsync(accepted);
+        await reviews.SaveAsync(accepted with { State = "Accepted", UpdatedAtUtc = DateTimeOffset.UtcNow });
+        await reviews.SaveAsync(new OperatorReviewRecord
+        {
+            ResultId = Guid.NewGuid().ToString("N"),
+            TransactionId = Guid.NewGuid().ToString("N"),
+            ReviewKind = "Product",
+            State = "Pending",
+            UpdatedAtUtc = DateTimeOffset.UtcNow,
+        });
+    }
+
+    private static async Task TheWpdRouteShowsNothingOfAnEarlierCaptureAndNoValueOfTheOtherRoutesAsync()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "A0CameraStitcher-M3-OperatorShellTests", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            await SeedRecordsOfEarlierCapturesAsync(root);
+            var rig = Rig.Create("CAM-A", "CAM-B");
+            var shell = WpdRouteShell.Create(root, rig);
+            await shell.InitializeAsync(CancellationToken.None);
+            await shell.InitializeWpdLiveStageAsync(CancellationToken.None);
+
+            // The records are read (they stay on record and in the technical detail), and none of them is shown.
+            Check.True(
+                shell.TechnicalDetail.Contains("earlier incomplete captures on record: 1", StringComparison.Ordinal),
+                "the earlier failed capture was found: " + shell.TechnicalDetail);
+            Check.Equal(OperatorShellViewModel.BuildWpdRecordsText(1, 1), shell.ReviewStatusText);
+            Check.Equal(OperatorShellViewModel.WpdLiveOnlyStartMessage, shell.StatusMessage);
+            Check.False(shell.IsSingleCameraMode, "an earlier one-camera capture does not make the live-only screen a one-camera screen");
+            Check.Equal("2台構成", shell.SelectedOperatingMode);
+            Check.Equal(OperatorUiState.AwaitingSafetyAck, shell.UiState);
+            Check.False(Regex.IsMatch(shell.LastTransactionId, "[0-9a-fA-F]{16,}"), "no transaction id is shown: " + shell.LastTransactionId);
+
+            void Probe(string when)
+            {
+                Check.False(shell.CanCapture, $"{when}: no capture, with or without a record of an earlier one");
+                Check.Equal(OperatorShellViewModel.WpdCaptureButtonText, shell.CaptureButtonText);
+                Check.Equal(OperatorShellViewModel.WpdCaptureNotYetReason, shell.CaptureDisabledReason);
+                foreach (var (name, text) in new[]
+                {
+                    ("banner", shell.BannerText),
+                    ("window title", shell.WindowTitle),
+                    ("status message", shell.StatusMessage),
+                    ("capture button", shell.CaptureButtonText),
+                    ("capture button name", shell.CaptureButtonAutomationName),
+                    ("capture reason", shell.CaptureDisabledReason),
+                    ("earlier records", shell.ReviewStatusText),
+                    ("transaction id", shell.LastTransactionId),
+                    ("originals", shell.RetainedOriginals),
+                    ("stitch", shell.StitchResult),
+                    ("capture result", shell.CaptureResult),
+                    ("camera A row", shell.CameraAStatus),
+                    ("camera B row", shell.CameraBStatus),
+                    ("overall", shell.OverallStateText),
+                    ("operating mode", shell.SelectedOperatingMode),
+                    ("operating mode description", shell.OperatingModeDescription),
+                })
+                {
+                    RequireOrdinaryWords($"{when}: {name}", text);
+                }
+            }
+
+            Probe("initialized");
+            shell.IsPhysicalShutterAckAccepted = true;
+            shell.IsExclusiveUseAckAccepted = true;
+            shell.AcceptSafetyCommand.Execute(null);
+            Probe("consented");
+            Check.True(rig.Stage.CanUsePrimaryAction, "the records of earlier captures do not stop the live view");
+            await PressAsync(rig.Stage);
+            rig.Client.GoLive();
+            await rig.Stage.PollOnceAsync();
+            Probe("live");
+            Check.True(rig.Client.Presses.SequenceEqual([WpdPress.StartLive]), "only the start was pressed");
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>The other routes say what they said before: the live-only branches change nothing there.</summary>
+    private static async Task TheOtherRoutesKeepTheirOwnWordsAsync()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "A0CameraStitcher-M3-OperatorShellTests", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var simulated = new OperatorShellViewModel(new SimulationFoundationService(Path.Combine(root, "simulated")));
+            var hardware = new OperatorShellViewModel(
+                new SimulationFoundationService(Path.Combine(root, "hardware")),
+                DualCameraProductComposition.Create(Path.Combine(root, "product"), DualCameraExecutionEnvironment.HardwareDual, null));
+            await simulated.InitializeAsync(CancellationToken.None);
+            await hardware.InitializeAsync(CancellationToken.None);
+            foreach (var (name, shell) in new[] { ("simulated", simulated), ("hardware", hardware) })
+            {
+                Check.False(shell.IsWpdRoute, $"{name}: not the live-only route");
+                Check.Equal("Blocker", shell.BlockerLabel);
+                Check.Equal("Caution", shell.CautionLabel);
+                Check.Equal("Info", shell.InfoLabel);
+                Check.True(shell.IsNoAutoRetryNoteVisible && shell.IsStatusBarCaptureRecordVisible, $"{name}: the capture parts stay");
+                Check.Equal("CAM-A / CAM-B: Nikon D810 ／ 7360×4912 ／ JPEG Fine L", shell.CameraSpecFooterText);
+                Check.Equal("2台を順次撮影する（確認なし）", shell.CaptureButtonText);
+                Check.Equal("CAM-A→CAM-Bを順次撮影し、両原画像を合成します。一台欠けても自動で一台構成へ変更しません。", shell.OperatingModeDescription);
+                Check.Equal("ライブ表示するカメラ（1台ずつ）", shell.CameraSelectionLabel);
+                Check.Equal("保存先（このPC内のフォルダのみ）", shell.OutputDirectoryLabel);
+                Check.Equal("未同意 — 撮影禁止", shell.SafetyAckText);
+                Check.Equal("実機モードでは、承認までフォーカスパネルを無効表示とします（fail-closed）。UIとSIMULATEDだけを先行実装しており、実機へのAF・MFコマンド配線はhardware-requiredの別Issueとhuman gate承認後にだけ有効化します。", shell.FocusPanelUnavailableReason);
+                Check.Equal("フォーカスパネル 実機モードでは無効表示 fail-closed 理由", shell.FocusPanelUnavailableAutomationName);
+                Check.Equal("未採用の履歴 詳細確認と明示採用 ライブ表示と機体照合の開始前に利用", shell.HistoricalReviewMenuAutomationName);
+                Check.Equal("ライブ表示と機体照合の開始前に利用できます。", shell.SavedConditionsMenuToolTip);
+                Check.True(shell.CanSelectCamera, $"{name}: the choice of a camera stays");
+                Check.True(shell.CanOpenHistoricalReview, $"{name}: the history window stays");
+                Check.Equal("CAM-A", shell.FocusPanelCameraAlias);
+            }
         }
         finally
         {
@@ -1270,6 +1501,179 @@ internal static class WpdLiveStageContracts
             Check.True(typeof(MainWindow).GetField("_dualAgentLifecycle", fields)!.GetValue(window) is null, "a window on a test root makes no SDK Agent life");
             var shell = (OperatorShellViewModel)window.DataContext;
             Check.True(shell.IsWpdRoute && shell.IsHardwareDualEnvironment, "it is the live-only route in the hardware environment");
+        }
+        finally
+        {
+            if (window is not null)
+            {
+                window.Close();
+                await Task.Yield();
+            }
+
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private sealed class ShownTexts
+    {
+        /// <summary>Text a person reads on the window now (text blocks, text boxes, the window title).</summary>
+        public List<string> Texts { get; } = [];
+
+        /// <summary>Spoken names, help texts and tool tips of what is on screen.</summary>
+        public List<string> Names { get; } = [];
+
+        /// <summary>Headers, tool tips and spoken names of the menu entries that are offered (a closed menu has its
+        /// entries in the logical tree only).</summary>
+        public List<string> MenuTexts { get; } = [];
+    }
+
+    /// <summary>
+    /// Gathers every text of the window that a person can see: the visible part of the visual tree, in any state of
+    /// the overlays (a text under an overlay counts, as the person sees it through the scrim), and the menu entries
+    /// that are offered.
+    /// </summary>
+    private static ShownTexts CollectShownTexts(MainWindow window)
+    {
+        window.UpdateLayout();
+        var shown = new ShownTexts();
+        void Add(List<string> into, string? text)
+        {
+            if (!string.IsNullOrWhiteSpace(text))
+            {
+                into.Add(text);
+            }
+        }
+
+        void Walk(DependencyObject node)
+        {
+            if (node is UIElement { IsVisible: false })
+            {
+                return;
+            }
+
+            switch (node)
+            {
+                case TextBlock textBlock:
+                    Add(shown.Texts, textBlock.Text);
+                    break;
+                case TextBox textBox:
+                    Add(shown.Texts, textBox.Text);
+                    break;
+            }
+
+            if (node is FrameworkElement element)
+            {
+                Add(shown.Names, System.Windows.Automation.AutomationProperties.GetName(element));
+                Add(shown.Names, System.Windows.Automation.AutomationProperties.GetHelpText(element));
+                if (ToolTipService.GetToolTip(element) is string tip)
+                {
+                    Add(shown.Names, tip);
+                }
+            }
+
+            if (node is Visual)
+            {
+                for (var index = 0; index < VisualTreeHelper.GetChildrenCount(node); index++)
+                {
+                    Walk(VisualTreeHelper.GetChild(node, index));
+                }
+            }
+        }
+
+        Add(shown.Texts, window.Title);
+        Walk(window);
+
+        void AddMenu(ItemsControl parent)
+        {
+            foreach (var item in parent.Items.OfType<MenuItem>().Where(item => item.Visibility == Visibility.Visible))
+            {
+                Add(shown.MenuTexts, item.Header as string);
+                Add(shown.MenuTexts, System.Windows.Automation.AutomationProperties.GetName(item));
+                if (item.ToolTip is string tip)
+                {
+                    Add(shown.MenuTexts, tip);
+                }
+
+                AddMenu(item);
+            }
+        }
+
+        foreach (var menu in OverlayReach.LogicalDescendants<Menu>(window).Where(menu => menu.IsVisible))
+        {
+            AddMenu(menu);
+        }
+
+        return shown;
+    }
+
+    private static void RequireNoInnerWords(string name, string text)
+    {
+        foreach (var word in InnerWordsNotShownOnTheWpdRoute)
+        {
+            Check.False(text.Contains(word, StringComparison.OrdinalIgnoreCase), $"{name} must not say '{word}': {text}");
+        }
+
+        Check.False(Regex.IsMatch(text, "[0-9a-fA-F]{16,}"), $"{name} must not show an identifier: {text}");
+    }
+
+    /// <summary>
+    /// The real window of the WPD route, built as the product builds it, over roots that hold records of earlier
+    /// captures: in each state, no text a person can see says a word of the other routes' inner vocabulary, claims a
+    /// check that was not made, or shows an identifier of an earlier capture.
+    /// </summary>
+    internal static async Task RunWindowTextAsync()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "A0-WpdText-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        MainWindow? window = null;
+        try
+        {
+            await SeedRecordsOfEarlierCapturesAsync(root);
+            var rig = Rig.Create(["CAM-A", "CAM-B"], runLoop: false, realDecoder: true);
+            rig.Client.RealJpeg = true;
+            window = NewWpdWindow(root, rig);
+            window.Show();
+            var shell = (OperatorShellViewModel)window.DataContext;
+            await WaitForAsync(
+                () => rig.Host.EnsureCalls == 1 && shell.WpdLiveStage!.Panes.Count == 2 && shell.UiState == OperatorUiState.AwaitingSafetyAck,
+                "the Agent is started, the panes are built and the consent is asked for");
+
+            void RequireNothingWrongIsShown(string when)
+            {
+                var shown = CollectShownTexts(window!);
+                Check.True(shown.Texts.Count >= 25, $"{when}: the walk reached the texts of the window (found {shown.Texts.Count})");
+                Check.True(shown.MenuTexts.Count >= 8, $"{when}: the walk reached the menu entries (found {shown.MenuTexts.Count})");
+                Check.True(shown.Texts.Contains(OperatorShellViewModel.WpdLiveOnlyBanner), $"{when}: the status chip is on screen");
+                Check.True(shown.Texts.Contains(OperatorShellViewModel.WpdStatusBarText), $"{when}: the bottom band says there is no capture");
+                Check.True(shown.Texts.Contains(OperatorShellViewModel.WpdCameraRowText), $"{when}: the camera rows say nothing was checked");
+                Check.False(shown.Texts.Contains("Blocker") || shown.Texts.Contains("Caution"), $"{when}: no English severity tag");
+                foreach (var text in shown.Texts)
+                {
+                    RequireOrdinaryWords($"{when}: a text on screen", text);
+                }
+
+                foreach (var text in shown.Names)
+                {
+                    RequireNoInnerWords($"{when}: a spoken name or tool tip of what is on screen", text);
+                }
+
+                foreach (var text in shown.MenuTexts)
+                {
+                    RequireNoInnerWords($"{when}: a menu entry", text);
+                }
+            }
+
+            RequireNothingWrongIsShown("at the start, with the consent overlay");
+
+            shell.IsPhysicalShutterAckAccepted = true;
+            shell.IsExclusiveUseAckAccepted = true;
+            shell.AcceptSafetyCommand.Execute(null);
+            RequireNothingWrongIsShown("after the agreement");
+
+            rig.Client.GoLive();
+            await shell.WpdLiveStage!.PollOnceAsync();
+            RequireNothingWrongIsShown("while live");
+            Check.Equal(0, rig.Client.Presses.Count);
         }
         finally
         {

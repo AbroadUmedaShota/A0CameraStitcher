@@ -55,6 +55,7 @@ if (args is ["--wpd-window-reach"])
         RunOnStaRenderThread(WpdLiveStageContracts.RunWindowReachAsync);
         RunOnStaRenderThread(OverlayReach.RunSdkRouteAsync);
         RunOnStaRenderThread(WpdLiveStageContracts.RunWindowGuardsAsync);
+        RunOnStaRenderThread(WpdLiveStageContracts.RunWindowTextAsync);
         Console.WriteLine("PASS what a press reaches in the real window; hardwareOperations=0");
         return 0;
     }
@@ -405,6 +406,7 @@ try
     RunOnStaRenderThread(WpdLiveStageContracts.RunWindowReachAsync);
     RunOnStaRenderThread(OverlayReach.RunSdkRouteAsync);
     RunOnStaRenderThread(WpdLiveStageContracts.RunWindowGuardsAsync);
+    RunOnStaRenderThread(WpdLiveStageContracts.RunWindowTextAsync);
     Console.WriteLine("PASS what a press reaches in the real window (by hit testing): the window controls are above every overlay on both routes, the WPD route shows no assignment overlay and its live button is reachable after the agreement, and no capture button can be pressed (#351)");
 }
 catch (Exception exception)
