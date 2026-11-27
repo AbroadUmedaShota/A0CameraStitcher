@@ -2433,6 +2433,18 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME m2_content_registration_contracts COMMAND m2_content_registration_contracts)
     set_tests_properties(m2_content_registration_contracts PROPERTIES TIMEOUT 1800)
+    # The present output of the estimator, bit for bit, on synthetic scenes: the capture path (EstimateRegistration) and the entrance of the
+    # live estimate with one pair of frames. The expected values are what the code produced when the test was added
+    # (tests/estimator_pinning_expected.hpp; `m2_estimator_pinning_contracts --print` writes them). Camera, window and file free.
+    # The values were made with the MSVC runtime's math functions, so the test is registered for MSVC only.
+    if(MSVC)
+        add_executable(m2_estimator_pinning_contracts tests/estimator_pinning_tests.cpp)
+        target_include_directories(m2_estimator_pinning_contracts PRIVATE src/phase0/include src/common/include tests)
+        target_link_libraries(m2_estimator_pinning_contracts PRIVATE a0_m2_fixed_composite_v2 a0_m2_fixed_composite a0_m2_seam_blend a0_m2_content_registration a0_m2_registration_pose a0_m2_render)
+        target_compile_options(m2_estimator_pinning_contracts PRIVATE /W4 /permissive- /EHsc /fp:precise /utf-8)
+        add_test(NAME m2_estimator_pinning_contracts COMMAND m2_estimator_pinning_contracts)
+        set_tests_properties(m2_estimator_pinning_contracts PROPERTIES TIMEOUT 600)
+    endif()
     # The mat stage of the one-button recalibration (#434): scenes made from a true pose and a true mat shape, the numbering, the shared shape and the fixed
     # point, the frame, the numbers of each camera, the stop lines, the right edge's measurement, and the numbers of a second implementation (the fixture).
     # Camera and file free apart from reading the fixture.
