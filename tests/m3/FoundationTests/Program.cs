@@ -79,6 +79,15 @@ var tests = new (string Name, Func<Task> Run)[]
     ("WPD dual v1 codec and v2 codec refuse each other's answers (#351)", WpdCameraAgentProtocolV2Tests.V1CodecAndV2CodecRefuseEachOtherAsync),
     ("WPD dual v2 refusal sentences are the same list in both codecs (#351)", WpdCameraAgentProtocolV2Tests.RefusalDetailTableAsync),
     ("WPD dual v2 codec refuses a state read against a malformed alias list (#351)", WpdCameraAgentProtocolV2Tests.StateReaderRefusesAMalformedAliasListAsync),
+    ("WPD dual v2 client writes and reads every sample, and the hello comes first (#351)", WpdCameraAgentClientV2Tests.ClientWritesAndReadsEverySampleAsync),
+    ("WPD dual v2 client reads every refusal sample as a typed refusal (#351)", WpdCameraAgentClientV2Tests.ClientReadsEveryRefusalSampleAsTypedAsync),
+    ("WPD dual v2 client writes nothing before an accepted hello (#351)", WpdCameraAgentClientV2Tests.NothingIsWrittenBeforeAnAcceptedHelloAsync),
+    ("WPD dual v2 client stops at an Agent of stage 1 and never falls back to v1 (#351)", WpdCameraAgentClientV2Tests.AnAgentOfStageOneStopsTheClientAndNothingFallsBackToV1Async),
+    ("WPD dual v2 client sends nothing again and makes no press ID for a retry (#351)", WpdCameraAgentClientV2Tests.NothingIsSentAgainAndNoPressIdIsMadeForARetryAsync),
+    ("WPD dual v2 client sends only hello, state and stop to a distrusted Agent (#351)", WpdCameraAgentClientV2Tests.ADistrustedAgentGetsOnlyHelloStateAndStopAsync),
+    ("WPD dual v2 handshake tells a version mismatch from the other endings (#351)", WpdCameraAgentClientV2Tests.HandshakeTellsAMismatchFromOtherEndingsAsync),
+    ("WPD dual v2 stop waits for the live view to end and never sends an unanswered stop again (#351)", WpdCameraAgentClientV2Tests.StopWaitsForTheLiveViewToEndAndNeverSendsAnUnansweredStopAgainAsync),
+    ("WPD dual v2 client talks over a real named pipe and an answer over the limit is cut off (#351)", WpdCameraAgentClientV2Tests.ClientTalksOverARealNamedPipeAndAnAnswerLongerThanTheLimitIsCutOffAsync),
     ("WPD dual v2 codec is not referenced by the app's source yet (#351)", WpdCameraAgentProtocolV2Tests.V2CodecIsNotReferencedByTheAppAsync),
 };
 

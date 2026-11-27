@@ -1132,18 +1132,36 @@ static class WpdCameraAgentProtocolV2Tests
         return Task.CompletedTask;
     }
 
+    // The stage 2 client and the stage 2 parts of the Agent's life are written, but the app does not use them yet:
+    // the operator app still speaks stage 1 only. This test is what holds that, and it holds it by the names of
+    // the stage 2 types. Every source file under src, whatever its kind (the operator app, the review tool, the
+    // projects, the project files), may not name a stage 2 type, except the three files that define them. The v1
+    // client is among the files that are scanned, so it cannot name one either.
+    //
+    // The change that connects the client to the app removes this test and puts in its place a check of the
+    // screen's own use of the client (which type the view model is given, and that the screen reads the stage from
+    // the hello only). Until then this is the check that the screen is not connected.
     public static Task V2CodecIsNotReferencedByTheAppAsync()
     {
         var root = FindRepositoryRoot();
         var source = Path.Combine(root, "src");
         Check.True(Directory.Exists(source), "The source folder was not found next to the repository root.");
 
-        var own = Path.Combine(source, "m3", "Foundation", "Hardware", "WpdCameraAgentProtocolV2.cs");
-        Check.True(File.Exists(own), "The v2 codec's own file was not found.");
+        string[] definingFiles =
+        [
+            Path.Combine(source, "m3", "Foundation", "Hardware", "WpdCameraAgentProtocolV2.cs"),
+            Path.Combine(source, "m3", "Foundation", "Hardware", "WpdCameraAgentClientV2.cs"),
+            Path.Combine(source, "m3", "Foundation", "Hardware", "WpdCameraAgentLifetimeV2.cs"),
+        ];
+        foreach (var file in definingFiles)
+        {
+            Check.True(File.Exists(file), $"The stage 2 file '{Path.GetFileName(file)}' was not found.");
+        }
 
         string[] names =
         [
-            "WpdCameraAgentProtocolV2", "WpdV2", "WpdStepDirection", "WpdStepSize", "WpdCompositeStatus",
+            "WpdCameraAgentProtocolV2", "WpdCameraAgentClientV2", "IWpdCameraAgentClientV2", "WpdCameraAgentLifetimeV2",
+            "WpdAgentHandshakeResultV2", "WpdV2", "WpdStepDirection", "WpdStepSize", "WpdCompositeStatus",
             "WpdPlacementSource", "WpdLevelMark",
         ];
         var scanned = 0;
@@ -1163,7 +1181,7 @@ static class WpdCameraAgentProtocolV2Tests
             }
 
             scanned++;
-            if (string.Equals(Path.GetFullPath(file), Path.GetFullPath(own), StringComparison.OrdinalIgnoreCase))
+            if (definingFiles.Any(own => string.Equals(Path.GetFullPath(file), Path.GetFullPath(own), StringComparison.OrdinalIgnoreCase)))
             {
                 continue;
             }
@@ -1173,18 +1191,15 @@ static class WpdCameraAgentProtocolV2Tests
             {
                 Check.False(
                     text.Contains(name, StringComparison.Ordinal),
-                    $"The source file '{relative}' mentions '{name}'. The v2 client is not connected to the app yet.");
+                    $"The source file '{relative}' mentions '{name}'. The stage 2 client is not connected to the app yet.");
             }
         }
 
         // The operator app and the other projects of the solution are among the files that were scanned.
         Check.True(scanned > 50, "The scan found too few files to be a scan of the source folder.");
         Check.True(File.Exists(Path.Combine(source, "m3", "Foundation", "Hardware", "WpdCameraAgentClient.cs")), "The v1 client is in the scanned folder.");
+        Check.True(File.Exists(Path.Combine(source, "m3", "OperatorShell", "Hardware", "WpdCameraAgentLifecycle.cs")), "The operator app's lifecycle is in the scanned folder.");
         Check.True(Directory.Exists(Path.Combine(source, "m3", "OperatorShell")), "The operator shell is in the scanned folder.");
-
-        // The codec is the one thing in its namespace that the v1 client does not reach.
-        var v1Client = File.ReadAllText(Path.Combine(source, "m3", "Foundation", "Hardware", "WpdCameraAgentClient.cs"));
-        Check.False(v1Client.Contains("V2", StringComparison.Ordinal), "The v1 client does not speak v2.");
         return Task.CompletedTask;
     }
 
