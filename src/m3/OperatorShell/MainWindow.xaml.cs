@@ -117,6 +117,9 @@ public partial class MainWindow : Window
             throw new ArgumentException("Synthetic test root cannot be used with hardware.", nameof(syntheticTestRoot));
         if (wpdAgentHost is not null && environment != DualCameraExecutionEnvironment.HardwareDual)
             throw new ArgumentException("The WPD route runs only in the hardware environment.", nameof(wpdAgentHost));
+        // A test root never starts a real Agent: the host that does is refused there.
+        if (syntheticTestRoot is not null && wpdAgentHost is WpdCameraAgentLifecycle)
+            throw new ArgumentException("A test root cannot be combined with the real Agent life.", nameof(wpdAgentHost));
         if (wpdAgentHost is not null && (captureRecoveryOnly || dualWpdCameraMapPath is not null || dualCameraAgentExecutablePath is not null))
             throw new ArgumentException("The WPD route takes none of the dual Camera Agent options.", nameof(wpdAgentHost));
 
@@ -145,7 +148,7 @@ public partial class MainWindow : Window
             IHardwareDualCaptureRecoveryOnlyWorkflow? captureRecoveryOnlyWorkflow = null;
             CaptureRecoveryOnlyFiveRunCoordinator? captureRecoveryOnlyFiveRunCoordinator = null;
             // The WPD route has no dual Camera Agent and no WPD camera map: its Agent finds its own.
-            if (environment == DualCameraExecutionEnvironment.HardwareDual && _wpdAgentHost is null)
+            if (environment == DualCameraExecutionEnvironment.HardwareDual && _wpdAgentHost is null && syntheticTestRoot is null)
             {
                 var resolvedCaptureProfilePath = captureRecoveryOnly
                     ? Path.GetFullPath(approvedCaptureProfilePath!)

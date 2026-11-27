@@ -1,4 +1,5 @@
 using System.IO;
+using System.Reflection;
 using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Controls;
@@ -842,12 +843,16 @@ internal static class WpdLiveStageContracts
     /// </summary>
     private static class WpdRouteShell
     {
-        public static OperatorShellViewModel Create(string root, Rig rig)
+        /// <param name="withoutFlow">Builds the shell with no dual flow at all. The product never does; it is used
+        /// to show that the closed capture gate does not rest on the flow.</param>
+        public static OperatorShellViewModel Create(string root, Rig rig, bool withoutFlow = false)
         {
             var productRoot = Path.Combine(root, "product");
             return new OperatorShellViewModel(
                 new SimulationFoundationService(Path.Combine(root, "simulated")),
-                DualCameraProductComposition.Create(productRoot, DualCameraExecutionEnvironment.HardwareDual, null),
+                withoutFlow
+                    ? null
+                    : DualCameraProductComposition.Create(productRoot, DualCameraExecutionEnvironment.HardwareDual, null),
                 dualBindingTransport: null,
                 operatorReviewStore: new FileOperatorReviewStore(Path.Combine(productRoot, "operator-review")),
                 wpdLiveStage: rig.Stage);
@@ -907,6 +912,12 @@ internal static class WpdLiveStageContracts
                 Check.Equal(OperatorShellViewModel.WpdCaptureNotYetReason, shell.CaptureDisabledReason);
                 Check.Equal(OperatorShellViewModel.WpdLiveOnlyBanner, shell.BannerText);
                 Check.Equal(OperatorShellViewModel.WpdCameraCheckText, shell.DualCameraIdentityStatusText);
+                Check.Equal(
+                    shell.SafetyAcknowledged
+                        ? OperatorShellViewModel.WpdLiveOnlyStateText
+                        : OperatorShellViewModel.WpdAwaitingConsentStateText,
+                    shell.OverallStateText);
+                Check.Equal(OperatorShellViewModel.WpdProfileText, shell.ProfileText);
 
                 foreach (var (name, text) in new[]
                 {
@@ -918,6 +929,9 @@ internal static class WpdLiveStageContracts
                     ("capture reason", shell.CaptureDisabledReason),
                     ("camera check", shell.DualCameraIdentityStatusText),
                     ("camera check name", shell.DualCameraIdentityStatusAutomationName),
+                    ("overall state", shell.OverallStateText),
+                    ("status chip", shell.ReadyStatusChipText),
+                    ("profile line", shell.ProfileText),
                 })
                 {
                     RequireOrdinaryWords($"{when}: {name}", text);
@@ -1015,6 +1029,19 @@ internal static class WpdLiveStageContracts
             Check.False(shell.CaptureCommand.CanExecute(null), "the capture command is closed");
             Check.Equal(OperatorShellViewModel.WpdCaptureNotYetReason, shell.CaptureDisabledReason);
             Check.Equal(0, rig.Client.Presses.Count);
+
+            // The gate is the outermost term of the capture condition, so it holds without a flow as well, which the
+            // single-camera and no-flow branches of the condition would otherwise let through.
+            var noFlowRig = Rig.Create("CAM-A", "CAM-B");
+            var noFlow = WpdRouteShell.Create(Path.Combine(root, "no-flow"), noFlowRig, withoutFlow: true);
+            await noFlow.InitializeAsync(CancellationToken.None);
+            noFlow.IsPhysicalShutterAckAccepted = true;
+            noFlow.IsExclusiveUseAckAccepted = true;
+            noFlow.AcceptSafetyCommand.Execute(null);
+            Check.False(noFlow.CanCapture, "no capture without a flow either");
+            Check.False(noFlow.CaptureCommand.CanExecute(null), "the capture command is closed without a flow");
+            Check.False(noFlow.CanChangeOperatingMode, "the operating mode cannot change without a flow");
+            Check.Equal(0, noFlowRig.Client.Presses.Count);
         }
         finally
         {
@@ -1176,6 +1203,73 @@ internal static class WpdLiveStageContracts
 
             // The reason the controls stay reachable: the title bar is above every other direct child of the canvas.
             OverlayReach.RequireTitleBarAboveEveryOverlay(canvas);
+        }
+        finally
+        {
+            if (window is not null)
+            {
+                window.Close();
+                await Task.Yield();
+            }
+
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// The window built for tests may stand in for the hardware environment only with a fake Agent life, never starts
+    /// the SDK Agent life, takes no exclusive session lease, and refuses every option of the other routes.
+    /// </summary>
+    internal static async Task RunWindowGuardsAsync()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "A0-WpdGuards-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        MainWindow? window = null;
+        try
+        {
+            var rig = Rig.Create("CAM-A", "CAM-B");
+            var windowConstructor = typeof(MainWindow)
+                .GetConstructors(BindingFlags.NonPublic | BindingFlags.Instance)
+                .Single(candidate => candidate.GetParameters().Length == 10);
+
+            void Rejects(string what, params object?[] arguments)
+            {
+                try
+                {
+                    var built = (MainWindow)windowConstructor.Invoke(arguments);
+                    built.Close();
+                }
+                catch (TargetInvocationException error) when (error.InnerException is ArgumentException)
+                {
+                    return;
+                }
+
+                throw new InvalidOperationException($"{what}: the window must not be built.");
+            }
+
+            // Parameters: environment, SDK Agent path, camera map, recovery-only, profile, proof, run count, test root,
+            // WPD Agent life, stage options.
+            var hardware = DualCameraExecutionEnvironment.HardwareDual;
+            var synthetic = DualCameraExecutionEnvironment.TestSynthetic;
+            Rejects("the hardware environment on a test root without a fake Agent life", hardware, null, null, false, null, null, 1, root, null, null);
+            Rejects("a fake Agent life outside the hardware environment", synthetic, null, null, false, null, null, 1, root, rig.Host, rig.Options);
+            var realLifeFile = Path.Combine(root, "A0CameraStitcher.WpdCameraAgent.exe");
+            File.WriteAllBytes(realLifeFile, [0]);
+            Rejects(
+                "the real Agent life on a test root",
+                hardware, null, null, false, null, null, 1, root, new WpdCameraAgentLifecycle(AppContext.BaseDirectory, realLifeFile), null);
+            Rejects("the SDK Agent path on the WPD route", hardware, realLifeFile, null, false, null, null, 1, root, rig.Host, rig.Options);
+            Rejects("a camera map on the WPD route", hardware, null, realLifeFile, false, null, null, 1, root, rig.Host, rig.Options);
+            Rejects("recovery-only on the WPD route", hardware, null, null, true, realLifeFile, realLifeFile, 1, root, rig.Host, rig.Options);
+
+            // The window that is built takes no lease and makes no SDK Agent life.
+            window = NewWpdWindow(root, rig);
+            window.Show();
+            var fields = BindingFlags.NonPublic | BindingFlags.Instance;
+            Check.True(typeof(MainWindow).GetField("_sessionLease", fields)!.GetValue(window) is null, "a window on a test root takes no session lease");
+            Check.True(typeof(MainWindow).GetField("_dualAgentLifecycle", fields)!.GetValue(window) is null, "a window on a test root makes no SDK Agent life");
+            var shell = (OperatorShellViewModel)window.DataContext;
+            Check.True(shell.IsWpdRoute && shell.IsHardwareDualEnvironment, "it is the live-only route in the hardware environment");
         }
         finally
         {

@@ -634,11 +634,20 @@ try {
     Assert-Condition ($otherZ.Count -ge 3 -and $titleBarZ -gt ($otherZ | Measure-Object -Maximum).Maximum) "The title bar (ZIndex $titleBarZ) must sit above every other direct child of the canvas (highest $(($otherZ | Measure-Object -Maximum).Maximum)) (issue #351)."
     $closeNode = @($titleBarNode[0].SelectNodes('.//*[@*[local-name()="Name" and .="TitleBar_CloseButton"]]'))
     Assert-Condition ($closeNode.Count -eq 1 -and $closeNode[0].LocalName -eq 'Button' -and $closeNode[0].GetAttribute('Click') -eq 'CloseWindow_Click') 'The close button must be named TitleBar_CloseButton, sit in the title bar and call CloseWindow_Click (issue #351).'
+    # The title bar carries the window controls and the consent chip only: no menu, and no command other than the one
+    # that reopens the consent; the only handlers are the three window buttons.
+    Assert-Condition (@($titleBarNode[0].SelectNodes('.//*[local-name()="Menu" or local-name()="MenuItem" or local-name()="ContextMenu"]')).Count -eq 0) 'The title bar must not hold a menu (issue #351).'
+    $titleBarCommands = @($titleBarNode[0].SelectNodes('descendant-or-self::*/@Command') | ForEach-Object { $_.Value })
+    Assert-Condition ($titleBarCommands.Count -eq 1 -and $titleBarCommands[0] -eq '{Binding ShowConsentCommand}') 'The title bar may carry only the command that reopens the consent (issue #351).'
+    $titleBarClicks = @($titleBarNode[0].SelectNodes('descendant-or-self::*/@Click') | ForEach-Object { $_.Value } | Sort-Object)
+    Assert-Condition (($titleBarClicks -join ',') -eq 'CloseWindow_Click,MaximizeWindow_Click,MinimizeWindow_Click') "The title bar may handle only the three window buttons; found: $($titleBarClicks -join ',') (issue #351)."
     # A window for tests may be built in the hardware dual environment only from the test assembly: the application
     # reaches the window only through its public constructor, and the test constructor stays internal.
     $mainWindowCodeText = Get-Content -Raw -LiteralPath (Join-Path $RepositoryRoot 'src/m3/OperatorShell/MainWindow.xaml.cs')
     Assert-Condition ($mainWindowCodeText.Contains('internal MainWindow(string syntheticTestRoot, IWpdAgentHost wpdAgentHost, WpdLiveStageOptions? wpdLiveStageOptions)')) 'The window built for tests on a fake Agent life must stay internal (issue #351).'
     Assert-Condition ($mainWindowCodeText -match 'environment == DualCameraExecutionEnvironment\.HardwareDual && syntheticTestRoot is null\s*\?\s*HardwareSingleAppSessionLease\.Acquire\(\)') 'Only a window without a test root may take the exclusive session lease (issue #351).'
+    Assert-Condition ($mainWindowCodeText.Contains('wpdAgentHost is WpdCameraAgentLifecycle')) 'A window on a test root must refuse the real Agent life (issue #351).'
+    Assert-Condition ($mainWindowCodeText -match '_wpdAgentHost is null && syntheticTestRoot is null\)') 'The SDK Agent life must not be made for a window on a test root (issue #351).'
     foreach ($testWindowWord in @('syntheticTestRoot', 'IWpdAgentHost', 'WpdLiveStageOptions', 'GetFullPath')) {
         Assert-Condition (-not $appStartupTextEarly.Contains($testWindowWord)) "App.xaml.cs must not reach the window built for tests ('$testWindowWord') (issue #351)."
     }

@@ -54,6 +54,7 @@ if (args is ["--wpd-window-reach"])
     {
         RunOnStaRenderThread(WpdLiveStageContracts.RunWindowReachAsync);
         RunOnStaRenderThread(OverlayReach.RunSdkRouteAsync);
+        RunOnStaRenderThread(WpdLiveStageContracts.RunWindowGuardsAsync);
         Console.WriteLine("PASS what a press reaches in the real window; hardwareOperations=0");
         return 0;
     }
@@ -403,6 +404,7 @@ try
 {
     RunOnStaRenderThread(WpdLiveStageContracts.RunWindowReachAsync);
     RunOnStaRenderThread(OverlayReach.RunSdkRouteAsync);
+    RunOnStaRenderThread(WpdLiveStageContracts.RunWindowGuardsAsync);
     Console.WriteLine("PASS what a press reaches in the real window (by hit testing): the window controls are above every overlay on both routes, the WPD route shows no assignment overlay and its live button is reachable after the agreement, and no capture button can be pressed (#351)");
 }
 catch (Exception exception)
@@ -7943,6 +7945,7 @@ static async Task DualBindingOverlayGatesCaptureAsync()
 
         Check.True(shell.DualBinding.IsRequired, "HardwareDual must require a binding.");
         Check.True(shell.DualBinding.IsOverlayVisible, "The binding overlay must cover the screen until Ready.");
+        Check.True(shell.IsDualBindingOverlayVisible, "The shell shows the overlay on the SDK route until Ready.");
         Check.False(shell.CanCapture, "Capture must not start before the binding is confirmed.");
         Check.True(
             shell.CaptureDisabledReason.Contains("機体照合", StringComparison.Ordinal),
@@ -8122,8 +8125,20 @@ static async Task DualBindingOverlayInvalidationRestartsTheFlowAsync()
         var shell = HardwareDualShellWithSimulatedBinding(root, agent);
         await shell.InitializeAsync(CancellationToken.None);
         shell.AcceptSafetyCommand.Execute(null);
+        // The shell's own overlay property must follow the binding's: every change is announced, so the window shows
+        // the overlay again as soon as the binding is invalidated.
+        var overlayNotices = new List<bool>();
+        shell.PropertyChanged += (_, changed) =>
+        {
+            if (changed.PropertyName == nameof(OperatorShellViewModel.IsDualBindingOverlayVisible))
+            {
+                overlayNotices.Add(shell.IsDualBindingOverlayVisible);
+            }
+        };
         await CompleteDualBindingAsync(shell.DualBinding);
         Check.True(shell.CanCapture, "The confirmed binding must enable capture.");
+        Check.False(shell.IsDualBindingOverlayVisible, "A Ready binding must uncover the screen in the shell too.");
+        await WaitUntilAsync(() => overlayNotices.Count > 0 && !overlayNotices[^1], "The shell must announce that the overlay went away.");
 
         // A Ready binding cannot learn it was invalidated on its own -- nothing pushes. The probe
         // that runs immediately before a capture is what asks, and it has to refuse before any
@@ -8145,6 +8160,8 @@ static async Task DualBindingOverlayInvalidationRestartsTheFlowAsync()
             "The overlay must name the invalidation reason in words the operator can act on.");
         Check.False(shell.CanCapture, "An invalidated binding must block capture immediately.");
         Check.True(shell.DualBinding.IsOverlayVisible, "The overlay must cover the screen again.");
+        Check.True(shell.IsDualBindingOverlayVisible, "The shell must show the overlay again.");
+        await WaitUntilAsync(() => overlayNotices[^1], "The shell must announce that the overlay is back.");
 
         shell.DualBinding.BeginBindingCommand.Execute(null);
         await WaitUntilAsync(

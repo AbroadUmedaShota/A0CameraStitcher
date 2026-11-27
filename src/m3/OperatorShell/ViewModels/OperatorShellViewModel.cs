@@ -43,6 +43,9 @@ public sealed class OperatorShellViewModel : ObservableObject
     internal const string WpdLiveOnlyConsentedMessage =
         "排他使用へ同意しました。［ライブ開始］を押すと、2 台のカメラのライブ表示が始まります。撮影はまだできません。";
     internal const string WpdCaptureNotYetReason = "撮影はまだできません。いま使えるのはライブ表示だけです。";
+    internal const string WpdLiveOnlyStateText = "ライブ表示のみ";
+    internal const string WpdAwaitingConsentStateText = "同意待ち";
+    internal const string WpdProfileText = "設置の条件は使っていません（ライブ表示のみ）";
     internal const string WpdCameraCheckText = "カメラの確かめ: ライブ開始の時に、登録済みの 2 台かを確かめます";
     public const string HardwareDualCaptureRecoveryOnlyBanner =
         "実機2台 / 撮影・原画像保存のみ / 合成保留 / A0品質未承認";
@@ -577,6 +580,7 @@ public sealed class OperatorShellViewModel : ObservableObject
             if (SetProperty(ref _safetyAcknowledged, value))
             {
                 OnPropertyChanged(nameof(SafetyAckText));
+                OnPropertyChanged(nameof(OverallStateText));
                 OnPropertyChanged(nameof(SafetyAckAutomationName));
                 OnPropertyChanged(nameof(IsConsentOverlayVisible));
                 OnPropertyChanged(nameof(IsSafetyAckPending));
@@ -729,7 +733,9 @@ public sealed class OperatorShellViewModel : ObservableObject
     public string ProcessingResultLabel => IsCaptureRecoveryOnlyMode
         ? "原画像2枚（合成保留）"
         : IsSingleCameraMode ? "単体出力" : "合成";
-    public string OverallStateText => UiState switch
+    public string OverallStateText => IsWpdRoute
+        ? (SafetyAcknowledged ? WpdLiveOnlyStateText : WpdAwaitingConsentStateText)
+        : UiState switch
     {
         OperatorUiState.Ready => "撮影可能",
         OperatorUiState.ReadyWithCorrection => "補正予定・撮影可能",
@@ -2270,6 +2276,8 @@ public sealed class OperatorShellViewModel : ObservableObject
 
     public string ProfileText => IsCaptureRecoveryOnlyMode
         ? "撮影・回収のみ / 合成保留 / A0品質未承認"
+        : IsWpdRoute
+        ? WpdProfileText
         : $"{_readiness.Profile.ProfileId} / v{_readiness.Profile.Version} / 期限 {_readiness.Profile.ExpiresOn:yyyy-MM-dd}";
     public string OutputDirectory => IsCaptureRecoveryOnlyMode
         ? (string.IsNullOrWhiteSpace(_captureRecoveryOnlyTransactionDirectory)
