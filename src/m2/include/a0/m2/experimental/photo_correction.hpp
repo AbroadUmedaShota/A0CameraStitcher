@@ -1,16 +1,20 @@
 #pragma once
+#include "a0/m2/experimental/seam_gate_line.hpp"
+
 #include <array>
 #include <cmath>
 #include <cstddef>
 #include <limits>
 #include <optional>
 #include <string_view>
+#include <variant>
 
 namespace a0::m2::experimental::photo_correction {
 // The decision of the photo correction (#437, docs/DECISIONS.md ADR-0046): after a pair capture that was given the confirmed position,
 // whether the position is replaced by the mapping that the estimate on the two originals found. Pure: the decision reads one structure
 // and returns a code; it holds no clock, file, window or estimator, and it never measures anything. Header only, free of every other
-// library of the project.
+// library of the project: it includes only seam_gate_line.hpp, which reads the standard library only and holds the seam gate's line
+// (SeamLineExceeded) that the decision shares with the warning of a pair capture.
 //
 // The table is read from the top and the first row that holds decides. A position changes in one row only (`corrected`), and that row is
 // reached only when every row above it has been passed, so a hand-set position, an estimate that is not verified, a mapping beyond the
@@ -111,14 +115,12 @@ struct Verdict {
     [[nodiscard]] friend bool operator==(const Verdict& a,const Verdict& b){return a.outcome==b.outcome;}
 };
 
-// ---- The seam gate's line ----
-// Whether a maximum of the seam gate is beyond the line: the maximum plus the guard band is above the limit. The expression of the warning
-// `seam-displacement` of a pair capture (the same operands in the same order), kept in this one function for the decision and the warning.
-// It is the bare expression: a value that is not a number is "not beyond", so a caller that has to tell it from a measured value checks it
-// first (IsUsableMaximum).
-[[nodiscard]] constexpr bool SeamLineExceeded(double maximum_px,double guard_band_px,double limit_px){
-    return maximum_px+guard_band_px>limit_px;
-}
+// The answer of the first stage when none of the rows 1 to 9 holds: the composite has to be remade before the table can go on. It holds no
+// outcome and has no ChangesPosition, so that "no answer yet" can never be read as a correction.
+struct NeedsRemake {};
+// The result of the first stage: a Verdict (the decision is made, no remake is wanted) or NeedsRemake. A variant does not convert to bool,
+// so a caller has to name the case it handles.
+using BeforeRemake=std::variant<Verdict,NeedsRemake>;
 
 // ---- Which numbers are usable ----
 // A maximum of the seam gate or a seam difference: finite and not below 0.
@@ -135,10 +137,10 @@ namespace detail {
 }
 
 // ---- The decision ----
-// Rows 1 to 9: everything that is known before the composite is remade. A value means the decision is already made and no remake is wanted.
-// An empty value means none of the rows 1 to 9 holds: the caller remakes the composite with the candidate mapping, measures the seam gate on it,
-// puts the maximum in `gate_remade_maximum_px` and calls Decide. The remake is needed exactly when this returns no value.
-[[nodiscard]] inline std::optional<Verdict> DecideBeforeRemake(const Input& in){
+// Rows 1 to 9: everything that is known before the composite is remade. A Verdict means the decision is already made and no remake is wanted.
+// NeedsRemake means none of the rows 1 to 9 holds: the caller remakes the composite with the candidate mapping, measures the seam gate on it,
+// puts the maximum in `gate_remade_maximum_px` and calls Decide. The remake is needed exactly when this returns NeedsRemake.
+[[nodiscard]] inline BeforeRemake DecideBeforeRemake(const Input& in){
     if(!in.position_given)return Verdict{Outcome::not_given};                                                                // row 1
     if(!in.minimum_difference_px || !IsUsableMinimumDifference(*in.minimum_difference_px))return Verdict{Outcome::kept_not_enabled};   // row 2
     if(in.position_set_by_hand)return Verdict{Outcome::kept_by_hand};                                                        // row 3
@@ -150,12 +152,13 @@ namespace detail {
         return Verdict{Outcome::kept_gate_unmeasured};
     if(!SeamLineExceeded(*in.gate_given_maximum_px,in.gate_guard_band_px,in.gate_limit_px))return Verdict{Outcome::kept_gate_within_line};   // row 8
     if(!in.time_budget_allows_remake)return Verdict{Outcome::kept_time_budget};                                              // row 9
-    return std::nullopt;
+    return NeedsRemake{};
 }
 // The whole table. Rows 1 to 9 are decided as in DecideBeforeRemake whatever `gate_remade_maximum_px` holds; rows 10 to 12 read it.
 // A caller that has not measured the remade composite gets `kept_remade_unmeasured` here, and never a correction.
 [[nodiscard]] inline Verdict Decide(const Input& in){
-    if(const auto early=DecideBeforeRemake(in))return *early;
+    const auto early=DecideBeforeRemake(in);
+    if(const auto* decided=std::get_if<Verdict>(&early))return *decided;
     if(!detail::Measured(in.gate_remade_maximum_px))return Verdict{Outcome::kept_remade_unmeasured};                          // row 10
     // Row 11: the remade composite is better only when its maximum plus the guard band is below the given position's maximum.
     if(!(*in.gate_remade_maximum_px+in.gate_guard_band_px<*in.gate_given_maximum_px))return Verdict{Outcome::kept_no_improvement};

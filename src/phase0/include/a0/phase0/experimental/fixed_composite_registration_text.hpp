@@ -2,6 +2,7 @@
 #include "a0/m2/experimental/capture_registration.hpp"
 #include "a0/m2/experimental/registration_gate.hpp"
 #include "a0/m2/experimental/registration_mapping.hpp"
+#include "a0/m2/experimental/seam_gate_line.hpp"
 
 #include <algorithm>
 #include <array>
@@ -768,7 +769,7 @@ inline bool DxUnmeasured(const ex::registration_gate::RegistrationGateResult& ga
                 if (*maximum > *line) {
                     const auto shown = AgainstLimit(*maximum, *line, Unit::px);
                     text += "（最大 " + shown.first + "、基準 " + shown.second + "）";
-                } else if (std::isfinite(gate.seam_gate->limits.guard_band_px) && *maximum + gate.seam_gate->limits.guard_band_px > *line) {
+                } else if (std::isfinite(gate.seam_gate->limits.guard_band_px) && a0::m2::experimental::SeamLineExceeded(*maximum, gate.seam_gate->limits.guard_band_px, *line)) {
                     text += "（最大 " + Q(*maximum, Unit::px) + "。測定の不確かさを含めると基準 " + Q(*line, Unit::px) + " を超えます）";
                 } else {
                     text += "（最大 " + Q(*maximum, Unit::px) + "）";

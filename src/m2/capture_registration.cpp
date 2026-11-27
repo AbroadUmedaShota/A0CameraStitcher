@@ -3,6 +3,7 @@
 #include "a0/common/protocol_json.hpp"
 #include "a0/m2/experimental/confirmed_position.hpp"
 #include "a0/m2/experimental/fixed_composite_maps.hpp"
+#include "a0/m2/experimental/seam_gate_line.hpp"
 
 #include <algorithm>
 #include <charconv>
@@ -1066,7 +1067,7 @@ std::vector<RegistrationWarning> DeriveRegistrationWarnings(const CaptureRegistr
     const auto& g=c.gate;
     if(g.state!=rg::GateState::not_run){
         bool gate_warned=false;
-        if(g.after.maximum_px && *g.after.maximum_px+l.seam_guard_band_px>l.seam_limit_px){
+        if(g.after.maximum_px && SeamLineExceeded(*g.after.maximum_px,l.seam_guard_band_px,l.seam_limit_px)){
             auto w=Make(WarningCode::seam_displacement,WarningClass::exceeded,WarningComponent::seam,*g.after.maximum_px+l.seam_guard_band_px,l.seam_limit_px,WarningUnit::px,
                 g.cause==rg::GateCause::none?Remedy::retake:RemedyOf(rg::GateCauseRemedy(g.cause),Remedy::retake));
             if(g.cause!=rg::GateCause::none)w.interpretations={std::string(rg::GateCauseCode(g.cause))};

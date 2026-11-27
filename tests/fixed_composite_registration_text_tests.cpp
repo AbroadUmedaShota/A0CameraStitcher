@@ -477,6 +477,37 @@ int main() {
         CheckText(RegistrationGateStateText(g), "継ぎ目のズレが基準を超えています（最大 2.5 px、基準 1 px）", "fail, displacement");
         g.after.maximum_px = 0.9;
         CheckText(RegistrationGateStateText(g), "継ぎ目のズレが基準を超えています（最大 0.9 px。測定の不確かさを含めると基準 1 px を超えます）", "fail by the uncertainty");
+        // The three readings of the line follow one expression: over the line itself, over it only with the guard band (the sentence about the
+        // uncertainty), and inside. Over a grid of lines and maxima and at the edge of each; a guard band that is not finite is never read.
+        {
+            const auto saved_limits = g.seam_gate->limits;
+            const auto saved_maximum = g.after.maximum_px;
+            long long over_count = 0, uncertain_count = 0, inside_count = 0;
+            for (const double limit : {0.5, 1.0, 3.25}) {
+                for (const double guard : {0.0, 0.25, 0.5, std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::infinity()}) {
+                    const double edge = limit - (std::isfinite(guard) ? guard : 0.0);
+                    std::vector<double> maxima{edge, std::nextafter(edge, 2.0 * limit), std::nextafter(edge, 0.0), limit, std::nextafter(limit, 2.0 * limit),
+                        std::nextafter(limit, 0.0), 0.0};
+                    for (int i = 1; i <= 40; ++i) maxima.push_back(0.125 * i);
+                    for (const double maximum : maxima) {
+                        g.seam_gate->limits.limit_px = limit;
+                        g.seam_gate->limits.guard_band_px = guard;
+                        g.after.maximum_px = maximum;
+                        const std::string text = RegistrationGateStateText(g);
+                        const bool over = maximum > limit;
+                        const bool uncertain = !over && std::isfinite(guard) && maximum + guard > limit;
+                        const std::string what = "line " + std::to_string(limit) + " guard " + std::to_string(guard) + " maximum " + std::to_string(maximum);
+                        Check(Contains(text, "測定の不確かさを含めると") == uncertain, "uncertainty sentence: " + what);
+                        Check(Contains(text, "、基準 ") == over, "over the line itself: " + what);
+                        Check(Contains(text, "基準を超えています") && Contains(text, "最大 "), "a failed gate keeps its sentence: " + what);
+                        (over ? over_count : uncertain ? uncertain_count : inside_count)++;
+                    }
+                }
+            }
+            Check(over_count > 0 && uncertain_count > 0 && inside_count > 0, "the grid reaches all three readings");
+            g.seam_gate->limits = saved_limits;
+            g.after.maximum_px = saved_maximum;
+        }
 
         // The guidance by the cause: a paper that stands up never sends the person to calibrate again.
         g.state = rg::GateState::fail;

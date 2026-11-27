@@ -257,6 +257,32 @@ void Derivations(){
         CHECK(r.assessment.state==ex::AssessmentState::outside_criteria);
         CHECK(Reads(ReportText(r)));
     }
+    // The line of that warning is the one expression of the seam gate's line (SeamLineExceeded). Over a grid of lines and maxima, at the
+    // edge of each line and one step either side, the warning is given exactly when the maximum plus the guard band is above the limit, as
+    // the expression was written out where it stood before it was shared. The value of the warning is that sum, and its limit the limit.
+    {
+        long long seen=0,given=0;
+        for(const double limit:{0.5,1.0,3.25})
+            for(const double guard:{0.0,0.25,0.5}){
+                const double edge=limit-guard;
+                std::vector<double> maxima{edge,std::nextafter(edge,2.0*limit),std::nextafter(edge,0.0),edge+1e-9,edge-1e-9,limit,0.0,
+                    std::numeric_limits<double>::quiet_NaN(),std::numeric_limits<double>::infinity()};
+                for(int i=1;i<=40;++i)maxima.push_back(0.125*i);
+                for(const double maximum:maxima){
+                    auto r=base;r.registration.gate.state=rg::GateState::fail;r.registration.gate.cause=rg::GateCause::lift;
+                    r.registration.gate.remedy="shift-drawing-horizontal";
+                    r.limits.seam_limit_px=limit;r.limits.seam_guard_band_px=guard;
+                    r.registration.gate.after.maximum_px=maximum;r.seam_gate_json="{\"schema\":\"a0.seam-gate.v1\",\"state\":\"fail\"}";
+                    ex::DeriveSavedFixedCompositeRegistration(r,kHash);
+                    const bool expected=maximum+guard>limit;
+                    const bool warned=HasCode(r.warnings,ex::WarningCode::seam_displacement);
+                    ++seen;if(warned)++given;
+                    if(warned!=expected)CHECK(warned==expected);
+                    for(const auto& w:r.warnings)if(w.code==ex::WarningCode::seam_displacement)CHECK(w.value==maximum+guard && w.limit==limit);
+                }
+            }
+        CHECK(seen>0 && given>0 && given<seen);
+    }
     // The gate's own findings become the warnings of 11.17.2.
     {
         auto r=base;auto& g=r.registration.gate;g.state=rg::GateState::undetermined;

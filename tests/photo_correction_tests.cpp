@@ -3,6 +3,7 @@
 // camera, window, clock and file free, and it links no library of the project. Every line and every measured number here is made up for the
 // test (none is a value of the product or of a measurement); the product reads its lines from the condition.
 #include "a0/m2/experimental/photo_correction.hpp"
+#include "a0/m2/experimental/seam_gate_line.hpp"
 
 #include <array>
 #include <cmath>
@@ -12,9 +13,30 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <type_traits>
+#include <utility>
+#include <variant>
 #include <vector>
 
+namespace ex=a0::m2::experimental;
 namespace pc=a0::m2::experimental::photo_correction;
+
+// The result of the first stage is a variant of a verdict and "a remake is needed", and it is not a bool: the form `if(!early)` that would
+// read "no answer yet" as "go on and replace the position" cannot be written. "A remake is needed" holds no outcome and has no
+// ChangesPosition, so nothing can read a correction out of it.
+static_assert(std::is_same_v<pc::BeforeRemake,std::variant<pc::Verdict,pc::NeedsRemake>>);
+static_assert(!std::is_constructible_v<bool,pc::BeforeRemake>);
+static_assert(!std::is_convertible_v<pc::BeforeRemake,bool>);
+static_assert(std::is_empty_v<pc::NeedsRemake>);
+namespace {
+template<class T,class=void>struct HasChangesPosition:std::false_type{};
+template<class T>struct HasChangesPosition<T,std::void_t<decltype(std::declval<const T&>().ChangesPosition())>>:std::true_type{};
+}
+static_assert(HasChangesPosition<pc::Verdict>::value);          // the detector itself sees a member when there is one
+static_assert(!HasChangesPosition<pc::NeedsRemake>::value);
+static_assert(!HasChangesPosition<pc::BeforeRemake>::value);
+// The seam gate's line is a constant expression and reads its operands in the order maximum, guard band, limit.
+static_assert(!ex::SeamLineExceeded(1.5,0.5,2.0) && ex::SeamLineExceeded(1.75,0.5,2.0) && !ex::SeamLineExceeded(0.5,1.5,2.0));
 
 namespace {
 long long checks=0;int failures=0;
@@ -47,6 +69,7 @@ pc::Input Passing(){
 }
 pc::Outcome OutcomeOf(const pc::Input& in){return pc::Decide(in).outcome;}
 bool Is(const pc::Input& in,pc::Outcome expected){return OutcomeOf(in)==expected;}
+bool NeedsRemakeOf(const pc::Input& in){return std::holds_alternative<pc::NeedsRemake>(pc::DecideBeforeRemake(in));}
 
 // ---- Each row on its own ----
 // `row` is the row (1 to 11) that the input is made to stop at, `variant` picks one of the several ways row 4 can hold. The input is the
@@ -91,14 +114,15 @@ void TheTwoStages(){
     for(int row=1;row<=11;++row){
         auto in=Passing();BreakRow(in,row);
         const auto early=pc::DecideBeforeRemake(in);
+        const auto* decided=std::get_if<pc::Verdict>(&early);
         if(row<=9){
-            CHECK(early.has_value());
-            if(early)CHECK(*early==pc::Decide(in));
-        }else CHECK(!early.has_value());
+            CHECK(decided!=nullptr && !std::holds_alternative<pc::NeedsRemake>(early));
+            if(decided)CHECK(*decided==pc::Decide(in));
+        }else CHECK(decided==nullptr && std::holds_alternative<pc::NeedsRemake>(early));
     }
     // A caller that has not measured the remade composite yet: the remake is wanted, nothing is decided, and the whole table never corrects.
     auto in=Passing();in.gate_remade_maximum_px.reset();
-    CHECK(!pc::DecideBeforeRemake(in).has_value());
+    CHECK(NeedsRemakeOf(in));
     CHECK(Is(in,pc::Outcome::kept_remade_unmeasured));
     // The first stage does not read the remade composite: any value there gives the same answer for rows 1 to 9.
     for(int row=1;row<=9;++row){
@@ -107,7 +131,7 @@ void TheTwoStages(){
             auto a=Passing();BreakRow(a,row);
             auto b=a;b.gate_remade_maximum_px=remade;
             CHECK(OutcomeOf(a)==OutcomeOf(b));
-            CHECK(pc::DecideBeforeRemake(a).has_value() && pc::DecideBeforeRemake(b).has_value());
+            CHECK(!NeedsRemakeOf(a) && !NeedsRemakeOf(b));
         }
     }
     // The outcomes that need the remade composite are exactly rows 10 to 12.
@@ -133,7 +157,7 @@ void TheTopRowDecides(){
             if(pc::OutcomeRow(outcome)!=top)std::cerr<<"mask "<<mask<<" variant "<<variant<<": row "<<pc::OutcomeRow(outcome)<<" expected "<<top<<'\n';
             CHECK(pc::OutcomeRow(outcome)==top);
             CHECK(pc::Decide(in).ChangesPosition()==(top==12));
-            CHECK(pc::DecideBeforeRemake(in).has_value()==(top<=9));
+            CHECK(NeedsRemakeOf(in)==(top>=10));
         }
     }
     // Named pairs (a hand-set position that is also not verified, and so on): the upper row wins.
@@ -256,18 +280,37 @@ void UnusableInputs(){
 // The one expression: the maximum plus the guard band is above the limit. It is compared with the expression written out here, on a grid and at
 // its edges, so that a change of the operands or of the comparison is seen.
 void TheSeamLine(){
-    for(const double limit:{0.75,2.0,3.5})
+    for(const double limit:{0.75,2.0,3.25})
         for(const double guard:{0.0,0.25,0.5})
             for(int i=-8;i<=60;++i){
                 const double maximum=0.125*i;
                 const bool expected=maximum+guard>limit;
-                CHECK(pc::SeamLineExceeded(maximum,guard,limit)==expected);
+                CHECK(ex::SeamLineExceeded(maximum,guard,limit)==expected);
             }
-    CHECK(!pc::SeamLineExceeded(1.5,0.5,2.0));
-    CHECK(pc::SeamLineExceeded(1.5+1e-9,0.5,2.0));
-    CHECK(!pc::SeamLineExceeded(2.0,0.0,2.0));
-    CHECK(pc::SeamLineExceeded(std::nextafter(2.0,kInf),0.0,2.0));
-    CHECK(!pc::SeamLineExceeded(0.0,0.5,2.0));
+    // The same on the edge of every grid line, one step either side, and with numbers that are not usable in every place (a comparison with
+    // a number that is not a number is false, so it is "not beyond"; an infinite maximum is beyond any finite line).
+    {
+        const std::array<double,7> specials{kNaN,kInf,-kInf,-1.0,0.0,0.5,2.0};
+        for(const double limit:specials)for(const double guard:specials)for(const double maximum:specials)
+            CHECK(ex::SeamLineExceeded(maximum,guard,limit)==(maximum+guard>limit));
+        for(const double limit:{0.75,2.0,3.25})
+            for(const double guard:{0.0,0.25,0.5}){
+                const double edge=limit-guard;
+                for(const double maximum:{edge,std::nextafter(edge,kInf),std::nextafter(edge,-kInf),edge+1e-9,edge-1e-9})
+                    CHECK(ex::SeamLineExceeded(maximum,guard,limit)==(maximum+guard>limit));
+                CHECK(!ex::SeamLineExceeded(edge,guard,limit));
+                CHECK(ex::SeamLineExceeded(std::nextafter(edge,kInf),guard,limit)==(std::nextafter(edge,kInf)+guard>limit));
+            }
+        CHECK(!ex::SeamLineExceeded(kNaN,0.5,2.0));
+        CHECK(ex::SeamLineExceeded(kInf,0.5,2.0));
+        CHECK(!ex::SeamLineExceeded(1.0,kNaN,2.0));
+        CHECK(!ex::SeamLineExceeded(1.0,0.5,kNaN));
+    }
+    CHECK(!ex::SeamLineExceeded(1.5,0.5,2.0));
+    CHECK(ex::SeamLineExceeded(1.5+1e-9,0.5,2.0));
+    CHECK(!ex::SeamLineExceeded(2.0,0.0,2.0));
+    CHECK(ex::SeamLineExceeded(std::nextafter(2.0,kInf),0.0,2.0));
+    CHECK(!ex::SeamLineExceeded(0.0,0.5,2.0));
     // The decision uses it: a maximum on either side of the line gives the two outcomes.
     {auto in=Passing();in.gate_given_maximum_px=1.5;CHECK(Is(in,pc::Outcome::kept_gate_within_line));}
     {auto in=Passing();in.gate_given_maximum_px=1.6;CHECK(!Is(in,pc::Outcome::kept_gate_within_line));}
@@ -313,10 +356,17 @@ void NeverChangesUnlessEveryConditionHolds(){
             if(verdict.ChangesPosition()!=all){CHECK(verdict.ChangesPosition()==all);return;}
             if(verdict.ChangesPosition()!=(verdict.outcome==pc::Outcome::corrected)){CHECK(false);return;}
             const int row=pc::OutcomeRow(verdict.outcome);
-            // Each failing condition stops the decision at its own row or above.
-            const auto stops_by=[&](bool holds,int own_row){if(!holds && row>own_row){CHECK(holds || row<=own_row);}};
-            stops_by(given_ok,1);stops_by(enabled,2);stops_by(!by_hand,3);stops_by(trusted,4);stops_by(inside,5);stops_by(above_band,6);
-            stops_by(given_measured,7);stops_by(beyond_line,8);stops_by(time_ok,9);stops_by(remade_measured,10);stops_by(better,11);
+            // The decision stops at the first row, from the top, whose condition fails, and at the last row when none fails. That row is found
+            // here from the conditions alone and has to be the row of the outcome itself, so that the order of the rows and the row of every
+            // outcome are fixed over the whole sweep.
+            const std::array<std::pair<bool,int>,11> conditions{{{given_ok,1},{enabled,2},{!by_hand,3},{trusted,4},{inside,5},{above_band,6},
+                {given_measured,7},{beyond_line,8},{time_ok,9},{remade_measured,10},{better,11}}};
+            int first_failing=12;
+            for(const auto& condition:conditions)if(!condition.first){first_failing=condition.second;break;}
+            if(row!=first_failing){
+                std::cerr<<"row "<<row<<" expected "<<first_failing<<" (flags "<<flags<<")\n";
+                CHECK(row==first_failing);return;
+            }
             // The named cases of the invariant, one by one.
             if(by_hand)CHECK(row<=3);
             if(in.estimate_present && !in.estimate_verified)CHECK(row<=4);
@@ -325,8 +375,8 @@ void NeverChangesUnlessEveryConditionHolds(){
             if(given_measured && remade_measured && !better)CHECK(row<=11);
             // The first stage agrees with the whole table on rows 1 to 9.
             const auto early=pc::DecideBeforeRemake(in);
-            if(early){CHECK(early->outcome==verdict.outcome);CHECK(row<=9);}
-            else CHECK(row>=10);
+            if(const auto* decided=std::get_if<pc::Verdict>(&early)){CHECK(decided->outcome==verdict.outcome);CHECK(row<=9);}
+            else{CHECK(std::holds_alternative<pc::NeedsRemake>(early));CHECK(row>=10);}
         }
     }
     CHECK(total==128LL*6*8*8*9*8);
