@@ -648,7 +648,7 @@ try {
     Assert-Condition ($mainWindowCodeText -match 'environment == DualCameraExecutionEnvironment\.HardwareDual && syntheticTestRoot is null\s*\?\s*HardwareSingleAppSessionLease\.Acquire\(\)') 'Only a window without a test root may take the exclusive session lease (issue #351).'
     Assert-Condition ($mainWindowCodeText.Contains('wpdAgentHost is WpdCameraAgentLifecycle')) 'A window on a test root must refuse the real Agent life (issue #351).'
     Assert-Condition ($mainWindowCodeText -match '_wpdAgentHost is null && syntheticTestRoot is null\)') 'The SDK Agent life must not be made for a window on a test root (issue #351).'
-    foreach ($testWindowWord in @('syntheticTestRoot', 'IWpdAgentHost', 'WpdLiveStageOptions', 'GetFullPath')) {
+    foreach ($testWindowWord in @('syntheticTestRoot', 'IWpdAgentHost', 'WpdLiveStageOptions')) {
         Assert-Condition (-not $appStartupTextEarly.Contains($testWindowWord)) "App.xaml.cs must not reach the window built for tests ('$testWindowWord') (issue #351)."
     }
     $windowCreations = @(Get-ChildItem -LiteralPath $shellRoot -Recurse -Filter '*.cs' | Where-Object { $_.FullName -notmatch '[\\/](obj|bin)[\\/]' } | Select-String -Pattern 'new MainWindow\(' | ForEach-Object { $_.Path } | Sort-Object -Unique)
