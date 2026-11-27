@@ -57,9 +57,17 @@ namespace a0::phase0::experimental {
 //  seam-dx-unmeasured    rows_mm: the rows where the left-right displacement was not measured
 //  seam-unmeasurable     rows_mm: the rows
 //  seam-wide-search      value: the offset along the baseline, px (or mm)
-//  geometry-level        the level and its reasons come from RegistrationTextContext::geometry_level
+//  geometry-level        the level and its reasons come from RegistrationTextContext::geometry_level; whether the capture was given a position, and
+//                        whether the estimate on the originals could be put against it, come from RegistrationTextContext::level_situation
 //  position-by-hand, position-from-live, estimate-beyond-envelope (report v9, #437)
 //                        no value; estimate-beyond-envelope names the pose components that exceeded in `interpretations` (camera-position ...)
+
+// What the sentence of the geometry level needs besides the decision. A capture that was given a position (the live view's) is made with it, whatever
+// the estimate on the originals says; the level is then G4 for the condition's own position, and "the estimate was not trusted" is not why.
+struct GeometryLevelSituation {
+    bool position_given{false};     // a position was given for this condition (the JPEG is made with it)
+    bool estimate_usable{false};    // the estimate on the originals passed the cheap check, so it could be put against the position
+};
 
 // What the sentence of a warning needs besides the warning itself: the drawing-frame values behind the pose and the surface.
 struct RegistrationTextContext {
@@ -72,6 +80,7 @@ struct RegistrationTextContext {
     std::optional<a0::m2::render::Point> baseline;         // e_b: the camera-position sentence leaves out the motion along it (it goes to surface-height)
     std::optional<a0::m2::experimental::parallax_correction::ParallaxSummary> parallax_summary;   // the height for seam-lift
     const a0::m2::experimental::GeometryLevelDecision* geometry_level{};   // for the geometry-level warning; the caller keeps it alive
+    GeometryLevelSituation level_situation;                                 // for the geometry-level warning; the default is a capture without a given position
 };
 
 namespace registration_text_detail {
@@ -265,7 +274,9 @@ inline HeightMm HeightInMm(const ex::RegistrationWarning& w, const RegistrationT
     return "不明な段";
 }
 // The geometry level and the reason it is below the best one ("位置合わせを G3（一様なずれだけ）で行いました。理由: …").
-[[nodiscard]] inline std::string GeometryLevelText(const a0::m2::experimental::GeometryLevelDecision& level) {
+// `situation`: a capture given a position and an estimate that could be put against it says that the position is why the level is G4;
+// every other capture says what it said before.
+[[nodiscard]] inline std::string GeometryLevelText(const a0::m2::experimental::GeometryLevelDecision& level, const GeometryLevelSituation& situation = {}) {
     using namespace registration_text_detail;
     std::vector<std::string> reasons;
     for (const auto& code : level.reasons) {
@@ -279,6 +290,8 @@ inline HeightMm HeightInMm(const ex::RegistrationWarning& w, const RegistrationT
     if (!reasons.empty()) {
         text += "。理由: ";
         for (std::size_t i = 0; i < reasons.size(); ++i) text += (i ? "、" : "") + reasons[i];
+    } else if (level.level == a0::m2::experimental::GeometryLevel::g4 && situation.position_given && situation.estimate_usable) {
+        text += "。理由: ライブで見ていた位置（条件の位置）で作る決まりのため";
     } else if (level.level != a0::m2::experimental::GeometryLevel::g1 && level.level != a0::m2::experimental::GeometryLevel::confirmed) {
         text += "。理由: 上の段に必要な推定が確かでないか、使えなかったため";
     }
@@ -521,7 +534,10 @@ inline HeightMm HeightInMm(const ex::RegistrationWarning& w, const RegistrationT
         std::string why;
         if (Has(warning.interpretations, "estimate-failed")) why = "（B の姿勢の推定が途中で失敗しました）";
         else if (Has(warning.interpretations, "layer-two-failed")) why = "（紙の浮きの補正が途中で失敗しました）";
-        if (context.geometry_level) return GeometryLevelText(*context.geometry_level) + why;
+        if (context.geometry_level) return GeometryLevelText(*context.geometry_level, context.level_situation) + why;
+        // Without the decision: a given position with a usable estimate was not made without the estimate for want of one.
+        if (context.level_situation.position_given && context.level_situation.estimate_usable)
+            return "位置合わせは、ライブで見ていた位置のまま行いました。撮った写真から測った位置は当てていません" + why;
         return "位置合わせは、推定が確かでない部分を当てない段で行いました" + why;
     }
     case C::time_budget: return "時間が足りなかったため、一部の処理を省きました";
@@ -892,6 +908,16 @@ struct ConfirmedSeamDifference {
     difference.pitch_mm = record.raster.dpi ? 25.4 / static_cast<double>(record.raster.dpi) : 0.0;
     difference.beyond_range = ConfirmedEstimateBeyondRange(record);
     return difference;
+}
+// What the sentence of the geometry level needs from a record: whether a position was given for the record's condition (the rule of the capture:
+// the position's condition is the record's, and the record has one), and whether the estimate on the originals could be put against it (the cheap
+// check passed: the decision holds it, or, in a record read back, the check has the difference at the seam). Made from the record alone.
+[[nodiscard]] inline GeometryLevelSituation GeometryLevelSituationOf(const a0::m2::experimental::SavedFixedCompositeRegistration& record) {
+    const auto& capture = record.registration;
+    GeometryLevelSituation situation;
+    situation.position_given = capture.confirmed_position && !record.condition_sha256.empty() && capture.confirmed_position->condition_sha256 == record.condition_sha256;
+    situation.estimate_usable = situation.position_given && (capture.level.estimate_hit.has_value() || (capture.confirmed_check && capture.confirmed_check->seam_difference_px.has_value()));
+    return situation;
 }
 // What a person is told about the position the window gave the capture, once the composite is made: whose position the JPEG has, and how far
 // the estimate on the originals is from it at the seam. The capture does not move the position: the JPEG is made with the position the live

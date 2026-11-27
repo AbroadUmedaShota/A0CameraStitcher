@@ -292,6 +292,28 @@ void SentencesAndMachine() {
         CHECK(Contains(ConfirmedPositionText(r), "ライブで見ていた条件の位置で作りました（撮った写真から測った位置とは、継ぎ目で最大 1.3 px、約 0.13 mm 違います）"));
         CHECK(apply(machine, r) && LivePlacementSameMapping(machine.Placement(), condition) && machine.Source() == LivePlacementSource::fixed_condition && machine.Serial() == before.serial);
         CHECK(same_number(ConfirmedPositionText(r), LivePlacementStateText(machine.View()), "撮った写真から測った位置とは、継ぎ目で最大 1.3 px、約 0.13 mm 違います"));
+        // The status row and the warning of the level say the position, and not that the estimate was unusable (the estimate was measured against the position).
+        {
+            const std::string given = "位置合わせを G4（固定の合成条件のまま）で行いました。理由: ライブで見ていた位置（条件の位置）で作る決まりのため";
+            const std::string unusable = "位置合わせを G4（固定の合成条件のまま）で行いました。理由: 上の段に必要な推定が確かでないか、使えなかったため";
+            r.warnings.push_back(m2e::RegistrationWarning{});
+            m2e::StillReviewResult review;
+            review.fixed_composite_registration = r;
+            auto lines = DescribeRegistrationReview(review);
+            CHECK(!lines.status.empty() && lines.status.front() == given);
+            CHECK(lines.warnings.size() == 1 && Contains(lines.warnings.front(), given) && !Contains(lines.warnings.front(), "確かでない"));
+            // The estimate could not be put against the position: the sentence that was always said.
+            review.fixed_composite_registration->registration.confirmed_check->seam_difference_px.reset();
+            lines = DescribeRegistrationReview(review);
+            CHECK(!lines.status.empty() && lines.status.front() == unusable);
+            CHECK(lines.warnings.size() == 1 && Contains(lines.warnings.front(), unusable));
+            // No position was given: the same sentence, whatever the check says.
+            review.fixed_composite_registration->registration.confirmed_position.reset();
+            review.fixed_composite_registration->registration.confirmed_check.reset();
+            lines = DescribeRegistrationReview(review);
+            CHECK(!lines.status.empty() && lines.status.front() == unusable);
+            CHECK(lines.warnings.size() == 1 && Contains(lines.warnings.front(), unusable));
+        }
     }
     // The condition changed before the shot: the result is not applied to the live view, and the next session goes back to the new condition's position and asks once.
     {
