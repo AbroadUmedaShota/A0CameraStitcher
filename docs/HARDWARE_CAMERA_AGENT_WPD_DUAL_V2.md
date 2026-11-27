@@ -1,6 +1,6 @@
 # WPD Dual Camera Agent v2 — 撮影用アプリの合成表示・手の位置調整・本体の水準器の取り決め（案）
 
-Status: 案。取り決めと見本だけ。codec（C++・C#）と Agent は未実装・未ビルド（※未検証）。この文書は決まりを定めない。`AGENTS.md` と `docs/DECISIONS.md` は変えていない
+Status: 案。取り決めと見本と、それを読み書きする codec（C++・C#。まだ Agent にも画面にもつながない）。Agent の係と WPF は未実装（※未検証）。この文書は決まりを定めない。`AGENTS.md` と `docs/DECISIONS.md` は変えていない
 Schema: `a0.camera-agent.wpd-dual.v2`（※案名。名前と marker は実装の票で変えてよい。変えたら見本も同時に直す）
 Issue: #351（ADR-0050 の段 2）· 土台: `docs/HARDWARE_CAMERA_AGENT_WPD_DUAL_V1.md`
 
@@ -61,12 +61,12 @@ v1 の alias・`pressId`・数の形はそのまま使う。増える物:
 | --- | --- |
 | `direction` | `left`・`right`・`up`・`down`・`rotateCcw`・`rotateCw` のどれか。この順に固定。大文字小文字を区別する |
 | `size` | `fine`・`coarse` のどれか。この順に固定。大文字小文字を区別する |
-| `seenSerial` | 0 以上の整数。大きさは codec では見ない（Agent の手の係が見る） |
+| `seenSerial` | 0 から 2,147,483,647 までの整数（先頭に 0 を付けない・符号・小数・指数なし）。範囲の外と整数でない値は `InvalidFieldType`。codec が見るのは型と範囲だけで、今の `serial` との大小は Agent の手の係が見る（下の `press`） |
 | `kind`（帯の行の種類） | 英字 1〜32 文字。列挙ではない。client は知らない `kind` の行も、受けた順にそのまま出す。同じ `kind` の行は 1 つだけ |
 | `composite.status` | `unavailable`・`drawn`・`notBuilt` のどれか |
 | `placement.source` | `none`・`fixed-condition`・`manual` のどれか（記録とライブのログの綴りと同じ） |
 | `level[].mark` | `none`・`collecting`・`bodyUnverified` のどれか |
-| 文 | v1 と同じ（UTF-8 で 512 バイトまで・制御文字なし・パスと識別子なし）。空にできない欄は下に書く |
+| 文 | v1 と同じ（UTF-8 で 512 バイトまで・制御文字なし・パスと識別子なし）。空にできない欄は下に書く。つないだ映像の表示に出す文（帯の行・水準器の行・刻みの量・動かす映像の位置の言葉・押下の理由）は、カメラの alias（`CAM-` と英字 1 文字。大文字小文字を区別しない）も書かない。位置の言葉（「右側の映像」など）で言い、言葉は Agent が条件の左右の並びから作る。カメラ個別の `failureText` は、そのカメラのタブに出る文なので alias を書いてよい |
 
 ## 操作
 
@@ -82,7 +82,9 @@ v1 の alias・`pressId`・数の形はそのまま使う。増える物:
   "cameras": ["CAM-A", "CAM-B"],
   "presses": ["StartLive", "StopLive", "StepPosition"],
   "stepPosition": {
-    "cameras": ["CAM-B"],
+    "cameras": [
+      { "alias": "CAM-B", "text": "右側の映像" }
+    ],
     "directions": ["left", "right", "up", "down", "rotateCcw", "rotateCw"],
     "sizes": [
       { "size": "fine", "text": "4 px・0.05°" },
@@ -97,7 +99,7 @@ v1 の alias・`pressId`・数の形はそのまま使う。増える物:
 | `stage` | `2` だけ |
 | `cameras` | v1 と同じ。1〜8 個、重複なし。先頭は必ず基準のカメラ（位置を動かさない側。Agent の定数で決まる） |
 | `presses` | `["StartLive", "StopLive", "StepPosition"]` の順に固定 |
-| `stepPosition.cameras` | 動かせるカメラ。`cameras` から先頭を除いた物と同じ（順も同じ）。0〜7 個 |
+| `stepPosition.cameras` | 動かせるカメラ。`cameras` から先頭を除いた物と同じ（順も同じ）。0〜7 個。1 件は `{alias, text}` の 2 項目で、`alias` は client が頼みに入れる物、`text` は画面に出す位置の言葉（「右側の映像」など。空にできない・alias を書かない）。位置の言葉は Agent が条件の左右の並びから作る。client は alias から言葉を作らない |
 | `stepPosition.directions` | 6 つの向きを上の順に |
 | `stepPosition.sizes` | 刻みの表。`size` は `fine`・`coarse` の順、`text` はその刻みの量を表す文（空でない）。量は開発用の画面と同じ Agent の定数で、client は量を送らない |
 
@@ -181,10 +183,10 @@ v1 の alias・`pressId`・数の形はそのまま使う。増える物:
 | --- | --- | --- |
 | `bodyUnverified` | 本体の値が新しく、前後が測れている | 開発用の画面と同じ書式で、左右と前後の値と、注記（本体の値の 1 秒の平均・精度は未検証） |
 | `collecting` | 前後が測れているが、1 秒の平均がまだ | 「水準器: 値を集めています（1秒の平均）」 |
-| `none` | それ以外のすべて（前後が測れない＝レンズが下を向いている、値が無い、ライブが止まっているか遅れている） | どの場合も同じ固定の 1 文: 「本体の水準器: 値がありません（カメラが下を向いている間は、本体は傾きの量を返しません）」 |
+| `none` | それ以外のすべて（前後が測れない＝レンズが下を向いている、値が無い、ライブが止まっているか遅れている） | どの場合も同じ固定の 1 文: 「本体の水準器: 値は出ていません（本体の値は、カメラが水平に近い時だけ出します）」 |
 
 - 段 2 は、`AGENTS.md` の #342・#440 の項の (1)（本体の水準器）だけを運ぶ。写真から測るテーブルに対する傾き (2) は、この schema に無い
-- 本体の値からは「水平」「平行」「合っている」「通った」と言わない。`none` の文は量・向き・平行のどれにも触れず、場合で変わらない
+- 本体の値からは「水平」「平行」「合っている」「通った」と言わない。`none` の文の括弧の中はアプリの決まりだけを言い、今の向き・理由・量・向き・平行のどれにも触れず、場合で変わらない（試験は、`none` の文が 1 つの固定の文である事、数字・矢印・「平行」「水平です」「合って」「通った」を含まない事を見る）
 - 本体の生の値（固定小数の語）は運ばない。Agent が判断して、`mark` と `text` にして渡す
 
 ### `press`
@@ -209,7 +211,11 @@ v1 の alias・`pressId`・数の形はそのまま使う。増える物:
 
 成功（`PressAccepted`）の `payload` は、要求の `payload` をそのまま返す。
 
-- `seenSerial` は、押した時に画面に出ていた絵（`compositeFrame` の `placementSerial`）の番号。client は画面に絵が出ている時にだけ `StepPosition` を送る（※仮定）
+- `seenSerial` は、押した時に画面に出ていた絵（`compositeFrame` の `placementSerial`）の番号。client は画面に絵が出ている時にだけ `StepPosition` を送る（※仮定）。codec が見るのは型と範囲（0 から 2,147,483,647 の整数）だけ。大小の判断は Agent の手の係が次の規則で行う（Agent の中の約束。この schema の項目にはならない）
+  - 手の係は、手以外の出来事で位置を最後に変えた時の `serial`（段 2 では、条件の内容が変わって条件の位置に戻した時だけ）を持つ
+  - `seenSerial` がそれより小さい（その出来事より前の絵に対する押下）時は、量を足さず `serial` も変えず、`PressAccepted` で受けて `handNotice` の文で言う
+  - `seenSerial` が今の `serial` より大きい時も、同じく量を足さず、`PressAccepted` で受けて `handNotice` の文で言う（正しい client では起きない。ログには別の符号を出す）
+  - それ以外（手以外の出来事の `serial` 以上で、今の `serial` 以下）は、待たせて量を足し合わせる。同じ条件でライブを止めて始め直しても `serial` は変わらないので、その後の押下は断らない
 - `PressAccepted` は「受けて、手順に入った」ことを表す。位置が変わったことは表さない。結果は `state` の `placement.serial` と、帯の `handNotice` 行で見る
 - 範囲の端・継ぎ目が重なりの外に出る・解けない量・確かめの途中の押下・画面の絵が古い（`seenSerial` が、位置を最後に手以外の出来事で変えた時より前の絵を指す）時も、`PressAccepted` で受ける。結果は `handNotice` の文（開発用の画面と同じ文）で言う。確かめの途中の押下は、拒まず、待たせて量を足し合わせる（開発用の画面と同じ）
 - `PressNotAllowed` で拒むのは「今は受けられない」時だけ。ライブが動いていない、条件が無いか読めない、止まりかけ
@@ -270,7 +276,7 @@ Agent は上から順に評価し、最初に当たった物で答える。v1 �
 | 9 | `press` の `payload` の項目の組が、その押下の組と違う（型の誤りは `InvalidFieldType`。`seenSerial` が整数でない場合を含む） | `UnexpectedField` | 要求のもの |
 | 10 | 値の形が不正。この順で見る: `pressId` → `InvalidPressId`、`cameraAlias`（形が alias でない、または `hello` の一覧に無い。大文字小文字も区別する）→ `UnknownCameraAlias`、`direction` が表に無い → `UnknownDirection`、`size` が表に無い → `UnknownStepSize` | 左の符号 | 要求のもの |
 | 11 | 同じ `pressId` を、この Agent がすでに受けている | `PressAlreadySeen` | 要求のもの |
-| 11 | 受けた `pressId` を覚える表が満杯（1,024 件、※仮の値） | `PressIdTableFull` | 要求のもの |
+| 11 | 受けた `pressId` を覚える表が満杯。`StartLive` は制御の押下の表（1,024 件）、`StepPosition` は手の刻みの表（65,536 件）。`StopLive` は表が満杯でもこの順では断らず、印を覚えずに次の判断へ進む（下の「押下の印の表」）。※仮の値 | `PressIdTableFull` | 要求のもの |
 | 11 | `StepPosition` の `cameraAlias` が基準のカメラ（`cameras` の先頭） | `CameraNotMovable` | 要求のもの |
 | 11 | 押下が今は受けられない（`StepPosition` は、ライブが動いていない・条件が無いか読めない・止まりかけ） | `PressNotAllowed` | 要求のもの |
 | 11 | `frame` の frame が無い | `LiveViewFrameUnavailable` | 要求のもの |
@@ -290,10 +296,23 @@ Agent は上から順に評価し、最初に当たった物で答える。v1 �
 | `CompositeFrameUnavailable` | `no composite frame is available` |
 | `CompositeFrameTooLarge` | `the composite frame is larger than the limit` |
 
+## 押下の印の表
+
+Agent が受けた `pressId` を覚える表は 2 つに分ける。どの `pressId` も、どちらの表でも、どの押下でも、2 度は使えない（`PressAlreadySeen`）。
+
+| 表 | 入れる押下 | 上限 | 満杯の時 |
+| --- | --- | --- | --- |
+| 制御の表 | `StartLive`・`StopLive` | 1,024 件（※仮の値） | `StartLive` は `PressIdTableFull` で断る（fail closed）。`StopLive` は印を覚えずに、断らず次の判断（`PressNotAllowed` など）へ進む。止める向きなので、同じ `StopLive` を重ねて受けても害は無い。満杯の表が、ライブを止める押下まで効かなくしてはならない |
+| 手の刻みの表 | `StepPosition` | 65,536 件（※仮の値。1 件 16 バイト程度で約 1 MiB。1 秒に 1 回押しても満杯まで約 18 時間 ※推定） | `StepPosition` だけを `PressIdTableFull` で断る。ほかの押下は制御の表で判断し、影響を受けない |
+
+- 手の刻みの表は古い印を捨てない。捨てた `pressId` を送り直されると、`seenSerial` が今の `serial` と同じなら刻みがもう 1 回効くため。長い作業でも断る形で足りる上限にする
+- 拒否した押下（`CameraNotMovable`・`PressNotAllowed` など）の `pressId` も、形が正しく新しい物は覚える（同じ要求を 2 回送って違う答えを返さないため）
+- この約束は codec（`WpdAgentV2PressLedger`）の型に入れた。押下を受ける Agent の係（dispatcher）が、押下ごとに印の表を引き、`StopLive` の答えを「覚えずに判断」にする部分は、Agent の係の票で作る（この文書の段階では未接続）
+
 ## 押下
 
 - 押下の表は `StartLive`・`StopLive`・`StepPosition` の 3 つで、Agent のコードに固定する。ファイル・環境変数・引数・パイプの要求から受けない
-- `StartLive`・`StopLive` の扱いは v1 と同じ
+- `StartLive`・`StopLive` の扱いは v1 と同じ（印の表は上の「押下の印の表」）
 - `StepPosition` は、Agent が押下を受けた時に、自分の進行役の錠の中でもう一度判断する。WPF のボタンが押せたことも、`state` の `allowed` が `true` だったことも根拠にしない。判断が許さなければ `PressNotAllowed`
 - 動かせるのは `hello` の `stepPosition.cameras` のカメラだけ。基準のカメラ（`cameras` の先頭）を動かす頼みは `CameraNotMovable`
 - 刻みの量・調整できる範囲・継ぎ目が重なりの外に出る場合の扱いは Agent が決める（#437 の項に従う）。client は量を送らず、範囲を計算しない
@@ -315,9 +334,11 @@ v1 と同じ。応答の中身は、alias・状態の符号・数・パスを含
 
 client は応答を受けたら、封筒と `payload` の項目の過不足に加えて、次を確かめ、1 つでも合わなければ不正な応答として扱う。
 
-- `hello`: `stepPosition.cameras` が `cameras` の先頭を除いた物と同じ。向きと刻みの表が固定の順
+- `hello`: `stepPosition.cameras` の `alias` が `cameras` の先頭を除いた物と同じ順で、`text`（位置の言葉）が空でなく alias を書いていない。向きと刻みの表が固定の順
+- 拒否: `detail` が、その `resultCode` の決まった 1 文と同じ。違う文（頼みの中身を写した文を含む）は不正な応答
 - `state`: `cameras`・`presses`・`level` が `hello` の順。`composite.unconfirmed` が `true`、`rows` の 1 行目が `unconfirmed`、同じ `kind` が 2 度出ない。`composite.frameNumber` が 0 であるのは `status` が `unavailable` の時だけ。`placement.source` が `none` なら `serial` は 0。`allowed` と `reason` の関係
-- `compositeFrame`: v1 の `frame` と同じ確かめに加えて、`frameNumber` が 1 以上
+- `compositeFrame`: v1 の `frame` と同じ確かめに加えて、`frameNumber` が 1 以上、`placementSerial` が 0 以上
+- 文: 帯の行・水準器の行・刻みの量・位置の言葉・押下の理由が、v1 と同じ文の約束に加えて alias を書いていない
 
 ## 見本
 
@@ -368,14 +389,17 @@ client は応答を受けたら、封筒と `payload` の項目の過不足に�
 
 | 点 | 状態 |
 | --- | --- |
-| 今の v1 の codec が v2 の `hello` を `WpdDualProtocolRequired`（v1 の封筒・要求の `requestId`）で拒むこと | ※未実行。v1 の検査の順をソースで読んだだけ。codec の試験で確かめる |
+| 今の v1 の codec が v2 の頼みと答えを拒むこと（`hello` は `WpdDualProtocolRequired`・v1 の封筒・要求の `requestId`） | v1 の codec（C++・C#）をそのまま呼ぶ試験で確かめる（C++ と C# の v2 の試験）。結果は変更の報告に書く |
 | 画面の絵が古い押下（`seenSerial`）を `PressAccepted` で受けて `handNotice` で言う形 | ※仮定。設計の「窓と同じ規則」を、押下を拒まない形で写した。実装の票で確かめる |
 | `status` 行と `handNotice` 行の文、`position` 行の言い回し（手の量の書き方） | ※仮の文。文は C++ の側で 1 度だけ決め、窓と Agent が同じ関数を呼ぶ |
+| 水準器の行の頭に位置の言葉（「左側のカメラ」など）を付けるか。付けるなら `text` に入れるか、WPF の見出しにするか | ※要確認。`none` の文は固定の 1 文のまま位置の言葉を持たない。見本の `bodyUnverified`・`collecting` の文にも付けていない |
 | `bodyUnverified` の文の書式（ラベルと注記のつなぎ方） | ※仮。窓から移す部品が出す書式に合わせる。見本の数は作り物 |
 | `none` の固定の文が、`AGENTS.md` の #342・#440 の項の「本体の値から作った物を出さない」に当たらないこと | ※要確認（読みを頼む） |
 | 絵に文字を重ねない（未確認の札と数は行の文で出す） | ※要確認 |
 | 条件ファイルを Agent が決まった場所から、ライブを始めるたびに読むこと | ※要確認 |
+| 位置の言葉（「右側の映像」など）を Agent が条件の左右の並びから作ること。2 台に固定した表は作らない | ※要確認。見本の言葉は案 |
+| 押下の印の表の分け方（制御 1,024・手の刻み 65,536）と、`StopLive` を満杯でも判断する約束 | codec の型（`WpdAgentV2PressLedger`）と試験は入れた。Agent の係での接続は未実装 |
 | 手の刻みで拒否した押下の `pressId` も覚えること | ※要確認 |
 | 押下の間引き（長押し・連打） | ※未決 |
-| `PressIdTableFull` の 1,024 件、`cameras` の 8 台、文の 512 バイト、帯の行の 16 行、合成の絵の 256 KiB と 1,024 px | ※仮の値 |
+| 押下の印の表の 1,024 件（制御）・65,536 件（手の刻み）、`cameras` の 8 台、文の 512 バイト、帯の行の 16 行、合成の絵の 256 KiB と 1,024 px | ※仮の値 |
 | schema 名と marker（`WpdDual`） | ※案名 |
