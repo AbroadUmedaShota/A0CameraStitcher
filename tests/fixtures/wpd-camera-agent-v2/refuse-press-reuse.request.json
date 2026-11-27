@@ -1,0 +1,14 @@
+{
+  "schemaVersion": "a0.camera-agent.wpd-dual.v2",
+  "simulation": false,
+  "marker": "WpdDual",
+  "requestId": "wd-0114",
+  "operation": "press",
+  "payload": {
+    "press": "StepPosition",
+    "pressId": "efefefefefefefefefefefefefefefef",
+    "cameraAlias": "CAM-B",
+    "direction": "up",
+    "size": "fine"
+  }
+}

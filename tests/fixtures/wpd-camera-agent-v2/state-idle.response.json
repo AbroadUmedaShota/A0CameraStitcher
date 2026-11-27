@@ -1,0 +1,164 @@
+{
+  "schemaVersion": "a0.camera-agent.wpd-dual.v2",
+  "simulation": false,
+  "marker": "WpdDual",
+  "requestId": "wd-0002",
+  "success": true,
+  "resultCode": "AgentState",
+  "payload": {
+    "cameras": [
+      {
+        "alias": "CAM-A",
+        "state": "stopped",
+        "frameCount": 0,
+        "frameAgeMs": null,
+        "failureText": ""
+      },
+      {
+        "alias": "CAM-B",
+        "state": "stopped",
+        "frameCount": 0,
+        "frameAgeMs": null,
+        "failureText": ""
+      }
+    ],
+    "presses": [
+      {
+        "press": "StartLive",
+        "allowed": true,
+        "reason": ""
+      },
+      {
+        "press": "StopLive",
+        "allowed": false,
+        "reason": "ライブは動いていません"
+      },
+      {
+        "press": "StepPosition",
+        "allowed": false,
+        "reason": "映像を止めている間は動かせません"
+      }
+    ],
+    "composite": {
+      "status": "unavailable",
+      "unconfirmed": true,
+      "frameNumber": 0,
+      "rows": [
+        {
+          "kind": "unconfirmed",
+          "text": "未確認: この合成はまだ確かめていません（校正が正式ではありません）"
+        },
+        {
+          "kind": "status",
+          "text": "つないだ映像はまだ出ていません（ライブを始めてください）"
+        },
+        {
+          "kind": "seamStill",
+          "text": "継ぎ目の線（撮影）: まだ撮影していません"
+        }
+      ]
+    },
+    "placement": {
+      "source": "condition",
+      "serial": 0,
+      "moves": [
+        {
+          "alias": "CAM-B",
+          "direction": "left",
+          "size": "fine",
+          "allowed": false,
+          "reason": "映像を止めている間は動かせません"
+        },
+        {
+          "alias": "CAM-B",
+          "direction": "left",
+          "size": "coarse",
+          "allowed": false,
+          "reason": "映像を止めている間は動かせません"
+        },
+        {
+          "alias": "CAM-B",
+          "direction": "right",
+          "size": "fine",
+          "allowed": false,
+          "reason": "映像を止めている間は動かせません"
+        },
+        {
+          "alias": "CAM-B",
+          "direction": "right",
+          "size": "coarse",
+          "allowed": false,
+          "reason": "映像を止めている間は動かせません"
+        },
+        {
+          "alias": "CAM-B",
+          "direction": "up",
+          "size": "fine",
+          "allowed": false,
+          "reason": "映像を止めている間は動かせません"
+        },
+        {
+          "alias": "CAM-B",
+          "direction": "up",
+          "size": "coarse",
+          "allowed": false,
+          "reason": "映像を止めている間は動かせません"
+        },
+        {
+          "alias": "CAM-B",
+          "direction": "down",
+          "size": "fine",
+          "allowed": false,
+          "reason": "映像を止めている間は動かせません"
+        },
+        {
+          "alias": "CAM-B",
+          "direction": "down",
+          "size": "coarse",
+          "allowed": false,
+          "reason": "映像を止めている間は動かせません"
+        },
+        {
+          "alias": "CAM-B",
+          "direction": "rotateCcw",
+          "size": "fine",
+          "allowed": false,
+          "reason": "映像を止めている間は動かせません"
+        },
+        {
+          "alias": "CAM-B",
+          "direction": "rotateCcw",
+          "size": "coarse",
+          "allowed": false,
+          "reason": "映像を止めている間は動かせません"
+        },
+        {
+          "alias": "CAM-B",
+          "direction": "rotateCw",
+          "size": "fine",
+          "allowed": false,
+          "reason": "映像を止めている間は動かせません"
+        },
+        {
+          "alias": "CAM-B",
+          "direction": "rotateCw",
+          "size": "coarse",
+          "allowed": false,
+          "reason": "映像を止めている間は動かせません"
+        }
+      ]
+    },
+    "level": [
+      {
+        "alias": "CAM-A",
+        "mark": "none",
+        "text": "まだ測っていません"
+      },
+      {
+        "alias": "CAM-B",
+        "mark": "none",
+        "text": "まだ測っていません"
+      }
+    ]
+  }
+}
