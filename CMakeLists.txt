@@ -1507,6 +1507,19 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME preview_live_registration_estimator_contracts COMMAND a0_live_registration_estimator_tests)
     set_tests_properties(preview_live_registration_estimator_contracts PROPERTIES TIMEOUT 900)
+    # The picture of C without a window (live_composite_frame.hpp): the reduction, the choice, the plan in force and the drawing compared with the
+    # code as the preview had it, the pixels of a condition v3 made by the tool and read by the preview's reader, what is not drawn, and the header
+    # read as a file (no word of an Agent's check, no #if, no window). Camera free, window free.
+    add_executable(a0_live_composite_frame_tests tests/live_composite_frame_tests.cpp)
+    target_include_directories(a0_live_composite_frame_tests PRIVATE src/phase0/include src/common/include)
+    target_compile_definitions(a0_live_composite_frame_tests PRIVATE NOMINMAX)
+    target_link_libraries(a0_live_composite_frame_tests PRIVATE a0_m2_fixed_composite_v2 a0_m2_fixed_composite a0_m2_seam_blend a0_m2_content_registration a0_m2_registration_pose a0_m2_render)
+    if(MSVC)
+        target_compile_options(a0_live_composite_frame_tests PRIVATE /W4 /permissive- /EHsc /fp:precise /utf-8)
+    endif()
+    add_test(NAME preview_live_composite_frame_contracts COMMAND a0_live_composite_frame_tests
+        "${CMAKE_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/tests/fixtures/rig-profile-v2")
+    set_tests_properties(preview_live_composite_frame_contracts PROPERTIES TIMEOUT 900)
     add_executable(a0_seam_blend_tests tests/seam_blend_tests.cpp)
     target_link_libraries(a0_seam_blend_tests PRIVATE a0_m2_render a0_m2_seam_blend)
     add_test(NAME m2_seam_blend_contracts COMMAND a0_seam_blend_tests)
@@ -2707,4 +2720,11 @@ if(BUILD_TESTING AND A0_BUILD_WPD_CAMERA_AGENT AND MSVC)
             "-DWORK_DIR=${a0_agent_check_dir}/session_copies"
             -P "${CMAKE_SOURCE_DIR}/tests/wpd_camera_agent_session_source_tests.cmake")
     set_tests_properties(wpd_camera_agent_session_contracts PROPERTIES TIMEOUT 120)
+    # The picture of C without a window is not in the Agent yet (the change of the stage that draws C removes this test).
+    add_test(NAME wpd_camera_agent_live_composite_not_enabled
+        COMMAND "${CMAKE_COMMAND}"
+            "-DAGENT_PP=${a0_agent_check_dir}/agent_main.i"
+            "-DUNIT_PP_LIST=${a0_agent_unit_list}"
+            -P "${CMAKE_SOURCE_DIR}/tests/live_composite_frame_not_enabled.cmake")
+    set_tests_properties(wpd_camera_agent_live_composite_not_enabled PROPERTIES TIMEOUT 300)
 endif()

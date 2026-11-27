@@ -34,6 +34,7 @@
 #include "a0/phase0/experimental/still_alignment_text.hpp"
 #include "a0/phase0/experimental/fixed_composite_text.hpp"
 #include "a0/phase0/experimental/fixed_composite_preview.hpp"
+#include "a0/phase0/experimental/live_composite_frame.hpp"
 #include "a0/phase0/experimental/preview_window_title.hpp"
 #if defined(A0_ENABLE_WPD_RECALIBRATION)
 #include "a0/phase0/experimental/recalibration_job.hpp" // #434, only with A0_BUILD_WPD_RECALIBRATION: the button that makes the calibration again

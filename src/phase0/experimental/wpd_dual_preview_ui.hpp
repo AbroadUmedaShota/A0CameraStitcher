@@ -371,23 +371,10 @@ PreviewEndRestartObservation ObserveCameraEndRestart(){
     return view;
 }
 void ClearMerge(){std::lock_guard lock(merged.mutex);merged.pixels={};merged.source_a={};merged.source_b={};merged.auto_requested=false;merged.auto_busy=false;merged.decided=false;merged.position_refusal.clear();merged.drawn_plan.reset();}
-Pixels ToPixels(const a0::m2::render::BgrImage& image){
-    Pixels next{image.width,image.height,{}};next.bytes.resize(static_cast<size_t>(next.width)*next.height*4);
-    for(size_t i=0,j=0;i<image.bgr.size();i+=3,j+=4)std::copy_n(image.bgr.data()+i,3,next.bytes.data()+j);
-    return next;
-}
-a0::m2::render::BgrImage SmallBgr(const Pixels& p){
-    // Bound C's CPU work independently of A/B acquisition and display.
-    const auto divisor=std::max(1u,(std::max(p.width,p.height)+639)/640);
-    a0::m2::render::BgrImage result{p.width/divisor,p.height/divisor,{}};
-    result.bgr.resize(static_cast<size_t>(result.width)*result.height*3);
-    for(UINT y=0;y<result.height;++y)for(UINT x=0;x<result.width;++x){
-        const auto source=(static_cast<size_t>(y*divisor)*p.width+x*divisor)*4;
-        const auto target=(static_cast<size_t>(y)*result.width+x)*3;
-        std::copy_n(p.bytes.data()+source,3,result.bgr.data()+target);
-    }
-    return result;
-}
+// The pictures of C are made by live_composite_frame.hpp (no window); these only change the form of a frame for the window.
+Pixels PixelsOf(LiveFramePixels&& frame){return Pixels{frame.width,frame.height,std::move(frame.bytes)};}
+Pixels ToPixels(const a0::m2::render::BgrImage& image){return PixelsOf(LiveFramePixelsOf(image));}
+a0::m2::render::BgrImage SmallBgr(const Pixels& p){return ReduceLiveFrame(p);}
 // One frame pair of C when a fixed composite condition exists (#401). Display only. fixed_composite draws
 // the pair with the scaled condition and measures the brightness ratio from these two frames; unavailable
 // draws nothing and leaves the reason in merged.error. The pair still counts as seen (sources and revision
@@ -395,24 +382,23 @@ a0::m2::render::BgrImage SmallBgr(const Pixels& p){
 void PublishFixedC(const FixedPreviewChoice& choice,const a0::m2::render::BgrImage& a,const a0::m2::render::BgrImage& b,
     Clock::time_point time_a,Clock::time_point time_b,std::uint64_t revision,const std::stop_token& stop){
     const auto current=[&]{return !stopping && !stop.stop_requested() && merged.revision==revision && PreviewPairFresh(Clock::now(),time_a,time_b);};
-    if(choice.mode==PreviewCMode::unavailable){
+    const auto not_drawn=[&](const std::string& text){std::lock_guard lock(merged.mutex);merged.pixels={};merged.drawn_plan.reset();merged.error=WidenUtf8(text);};
+    auto drawn=DrawLiveComposite(choice,a,b);
+    if(drawn.outcome==LiveCompositeOutcome::unavailable){
         std::lock_guard lock(merged.mutex);
-        if(current()){merged.pixels={};merged.drawn_plan.reset();merged.source_a=time_a;merged.source_b=time_b;merged.rendered_revision=revision;merged.error=FixedPreviewUnavailableText(*choice.plan.skip);}
+        if(current()){merged.pixels={};merged.drawn_plan.reset();merged.source_a=time_a;merged.source_b=time_b;merged.rendered_revision=revision;merged.error=WidenUtf8(drawn.text);}
         return;
     }
+    if(drawn.outcome!=LiveCompositeOutcome::drawn){not_drawn(drawn.text);return;}
     try{
-        auto drawn=RenderFixedPreview(choice.plan,a,b);
-        auto next=ToPixels(drawn.image);
+        auto next=PixelsOf(std::move(drawn.pixels));
         std::lock_guard lock(merged.mutex);
         if(current()){
             merged.pixels=std::move(next);merged.source_a=time_a;merged.source_b=time_b;merged.rendered_revision=revision;++merged.frames;merged.error.clear();
             merged.drawn_plan=std::make_shared<const FixedPreviewPlan>(choice.plan);
-            merged.ratio_minimum=drawn.record.ratio_minimum;merged.ratio_maximum=drawn.record.ratio_maximum;merged.seam_column=choice.plan.view.seam_column;
+            merged.ratio_minimum=drawn.ratio_minimum;merged.ratio_maximum=drawn.ratio_maximum;merged.seam_column=drawn.seam_column;
         }
-    }catch(const std::exception&){
-        std::lock_guard lock(merged.mutex);merged.pixels={};merged.drawn_plan.reset();
-        merged.error=L"固定の合成条件でCを描けませんでした。A/Bのフレームの大きさを確認してください";
-    }
+    }catch(const std::exception&){not_drawn(LiveCompositeDrawFailedText());}
 }
 // The frames that the worker of the live registration estimates from (#417 LC): the same reduced and oriented pair that C is drawn
 // from. LivePairReady is cheap (timestamps only); SnapshotLivePair copies and reduces. Neither holds a camera lock longer than a copy.
@@ -426,8 +412,8 @@ bool SnapshotLivePair(a0::m2::render::BgrImage& small_a,a0::m2::render::BgrImage
     for(int i=0;i<2;++i){auto& c=*cameras[i];std::lock_guard lock(c.mutex);
         if(i==0){a=c.pixels;time_a=c.last;}else{b=c.pixels;time_b=c.last;}}
     if(a.bytes.empty() || b.bytes.empty() || !PreviewPairFresh(Clock::now(),time_a,time_b))return false;
-    small_a=SmallBgr(a);small_b=SmallBgr(b);
-    a0::m2::experimental::OrientRenderInput(small_a,mount_orientation);a0::m2::experimental::OrientRenderInput(small_b,mount_orientation);
+    auto pair=ReduceLivePair(a,b,mount_orientation);
+    small_a=std::move(pair.a);small_b=std::move(pair.b);
     return true;
 }
 // The loop of C. With a live registration (condition v3) a second thread runs for as long as this loop does: the worker that
@@ -435,7 +421,7 @@ bool SnapshotLivePair(a0::m2::render::BgrImage& small_a,a0::m2::render::BgrImage
 // the 80 ms pass never estimates and never bakes.
 void MergeLoop(std::stop_token stop){
     std::uint64_t last_a{},last_b{},last_revision=~std::uint64_t{};
-    std::optional<FixedPreviewChoice> choice;unsigned choice_width{},choice_height{};
+    LiveCompositeChoice selection;const auto& choice=selection.choice;
     const auto runtime=live_runtime;
     std::jthread live_worker;
     if(runtime){
@@ -465,21 +451,17 @@ void MergeLoop(std::stop_token stop){
         if(PreviewPairFresh(Clock::now(),time_a,time_b) && !a.bytes.empty() && !b.bytes.empty() &&
             (sequence_a!=last_a || sequence_b!=last_b || revision!=last_revision)){
             try{
-                auto small_a=SmallBgr(a),small_b=SmallBgr(b);
                 // Proposal, manual shifts and render all share the oriented frame.
-                a0::m2::experimental::OrientRenderInput(small_a,mount_orientation);a0::m2::experimental::OrientRenderInput(small_b,mount_orientation);
+                auto reduced=ReduceLivePair(a,b,mount_orientation);auto& small_a=reduced.a;auto& small_b=reduced.b;
                 // #401: how C is drawn depends on the condition file and the frame size, not on the frame content.
-                if(!choice || choice_width!=small_a.width || choice_height!=small_a.height){
-                    choice=ChoosePreviewC(fixed_source,mount_orientation,small_a.width,small_a.height);choice_width=small_a.width;choice_height=small_a.height;
+                if(selection.Refresh(fixed_source,mount_orientation,small_a.width,small_a.height)){
                     LogPreviewChoice(*choice);
                     // #417: the plan chosen for this size is the fixed mapping; the worker bakes B's table from it.
                     if(runtime){if(choice->mode==PreviewCMode::fixed_composite && choice->plan.live)runtime->PublishBase(choice->plan);else runtime->ClearBase();}
                 }
                 // The plan in force: the base plan until the worker has baked one for the mapping that it estimated.
-                const FixedPreviewChoice* shown=&*choice;FixedPreviewChoice baked_choice;
-                if(runtime && choice->mode==PreviewCMode::fixed_composite && choice->plan.live){
-                    if(const auto current=runtime->CurrentPlan()){baked_choice.mode=choice->mode;baked_choice.plan=*current;shown=&baked_choice;}
-                }
+                const auto baked_choice=BakedChoiceInForce(*choice,runtime);
+                const FixedPreviewChoice* shown=baked_choice?&*baked_choice:&*choice;
                 bool align=false;
                 {std::lock_guard lock(merged.mutex);
                     merged.source_width=small_a.width;merged.source_height=small_a.height;
