@@ -346,7 +346,7 @@ struct Inspector {
         if(registration){
             // The level and the gate, as the preview's status row says them (report values only).
             const auto& f=*current.record.fixed_composite_registration;
-            status=a0::phase0::experimental::WidenUtf8(a0::phase0::experimental::GeometryLevelText(f.registration.level))+L" / "+a0::phase0::experimental::WidenUtf8(RegistrationGateSentence(f));
+            status=a0::phase0::experimental::WidenUtf8(a0::phase0::experimental::GeometryLevelText(f.registration.level,a0::phase0::experimental::GeometryLevelSituationOf(f)))+L" / "+a0::phase0::experimental::WidenUtf8(RegistrationGateSentence(f));
             EnableChanges(true);return;
         }
         if(lens){status=a0::phase0::experimental::FixedCompositeLensLine(*current.record.fixed_composite_lens);EnableChanges(true);return;}

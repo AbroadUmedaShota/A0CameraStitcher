@@ -245,6 +245,51 @@ int main() {
         CheckText(GeometryLevelText(level), "位置合わせを G1（姿勢・紙面・紙の浮きを補正）で行いました", "geometry level G1");
         level.beyond_envelope_applied = true;
         CheckText(GeometryLevelText(level), "位置合わせを G1（姿勢・紙面・紙の浮きを補正）で行いました。許容の範囲を超えた量も、推定が確かなので当てています", "geometry level G1 beyond");
+        // A capture given a position, made with the condition's own position at G4: the position is why, and the estimate is named only when it was not usable.
+        {
+            ex::GeometryLevelDecision g4;
+            g4.level = ex::GeometryLevel::g4;
+            const std::string head = "位置合わせを G4（固定の合成条件のまま）で行いました。理由: ";
+            const std::string unusable = "上の段に必要な推定が確かでないか、使えなかったため";
+            const std::string by_position = "ライブで見ていた位置（条件の位置）で作る決まりのため";
+            CheckText(GeometryLevelText(g4, GeometryLevelSituation{true, true}), head + by_position, "G4, a given position, the estimate was usable");
+            CheckText(GeometryLevelText(g4, GeometryLevelSituation{true, false}), head + unusable, "G4, a given position, the estimate was not usable");
+            CheckText(GeometryLevelText(g4, GeometryLevelSituation{false, false}), head + unusable, "G4, no given position, no estimate");
+            CheckText(GeometryLevelText(g4, GeometryLevelSituation{false, true}), head + unusable, "G4, no given position: the estimate flag alone changes nothing");
+            CheckText(GeometryLevelText(g4), GeometryLevelText(g4, GeometryLevelSituation{}), "no situation is a capture without a given position");
+            CheckText(GeometryLevelText(g4), head + unusable, "G4 without the situation, as before");
+            Check(!Contains(GeometryLevelText(g4, GeometryLevelSituation{true, true}), "確かでない"), "a given position with a usable estimate never says the estimate was not trusted");
+            CheckSentence(GeometryLevelText(g4, GeometryLevelSituation{true, true}), "G4, a given position");
+            // The reasons of the level come first; the situation only replaces the default reason.
+            g4.reasons = {"seam-outside-overlap-at-level"};
+            CheckText(GeometryLevelText(g4, GeometryLevelSituation{true, true}), head + "継ぎ目が重なりの外に出るため", "G4 with a reason, a given position");
+            g4.reasons.clear();
+            // Only G4 takes it: the other levels say what they said.
+            for (const auto l : {ex::GeometryLevel::g2, ex::GeometryLevel::g3}) {
+                ex::GeometryLevelDecision other;
+                other.level = l;
+                CheckText(GeometryLevelText(other, GeometryLevelSituation{true, true}), GeometryLevelText(other), "a level above G4 is not changed by the situation");
+            }
+            // The warning: with the decision, it says the same as the level's sentence; without it, the plainer sentence says the position and not the lack of an estimate.
+            auto context = rich;
+            context.geometry_level = &g4;
+            context.level_situation = GeometryLevelSituation{true, true};
+            const auto warning = W(Code::geometry_level, Cls::notice, 3, std::nullopt, Unit::rows);
+            CheckText(RegistrationWarningText(warning, context), head + by_position, "geometry-level warning, a given position, the estimate was usable");
+            context.level_situation = GeometryLevelSituation{true, false};
+            CheckText(RegistrationWarningText(warning, context), head + unusable, "geometry-level warning, a given position, the estimate was not usable");
+            context.geometry_level = nullptr;
+            CheckText(RegistrationWarningText(warning, context), "位置合わせは、推定が確かでない部分を当てない段で行いました", "geometry-level warning without the decision, the estimate was not usable");
+            context.level_situation = GeometryLevelSituation{};
+            CheckText(RegistrationWarningText(warning, context), "位置合わせは、推定が確かでない部分を当てない段で行いました", "geometry-level warning without the decision, no given position");
+            CheckText(RegistrationWarningText(warning, rich), "位置合わせは、推定が確かでない部分を当てない段で行いました", "geometry-level warning with the default context");
+            context.level_situation = GeometryLevelSituation{true, true};
+            CheckText(RegistrationWarningText(warning, context), "位置合わせは、ライブで見ていた位置のまま行いました。撮った写真から測った位置は当てていません", "geometry-level warning without the decision, a given position, the estimate was usable");
+            CheckSentence(RegistrationWarningText(warning, context), "geometry-level warning without the decision, a given position");
+            auto threw = warning;
+            threw.interpretations = {"estimate-failed"};
+            CheckText(RegistrationWarningText(threw, context), "位置合わせは、ライブで見ていた位置のまま行いました。撮った写真から測った位置は当てていません（B の姿勢の推定が途中で失敗しました）", "the same, the estimate threw");
+        }
         auto c = rich;
         level.beyond_envelope_applied = false;
         level.level = ex::GeometryLevel::g3;
@@ -811,6 +856,39 @@ int main() {
         for (const auto code : {S::auto_button, S::manual}) {
             set(code, L::g4, false, std::nullopt, sha, {"seam-outside-overlap-at-level"});
             for (const auto& text : {ConfirmedPositionText(record)}) CheckSentence(text, "a sentence of the record");
+        }
+        // What the sentence of the level takes from the record: a position given for the record's condition, and whether the estimate could be put against it.
+        {
+            const auto same = [](const GeometryLevelSituation& a, bool given, bool usable) { return a.position_given == given && a.estimate_usable == usable; };
+            CHECK(same(GeometryLevelSituationOf(ex::SavedFixedCompositeRegistration{}), false, false));
+            set(S::fixed_condition, L::g4, false, std::nullopt, sha, {});
+            CHECK(same(GeometryLevelSituationOf(record), true, false));
+            record.registration.confirmed_check->seam_difference_px = 3.25;
+            CHECK(same(GeometryLevelSituationOf(record), true, true));
+            record.registration.confirmed_check->seam_difference_px = 0.0;
+            CHECK(same(GeometryLevelSituationOf(record), true, true));
+            record.registration.confirmed_check->seam_difference_px = std::nullopt;
+            record.registration.level.estimate_hit = ex::RegisteredMapping{};
+            CHECK(same(GeometryLevelSituationOf(record), true, true));
+            record.registration.confirmed_check.reset();
+            CHECK(same(GeometryLevelSituationOf(record), true, true));
+            // A position of another condition was not used, and a record without the condition's hash has no position that belongs to it.
+            set(S::auto_button, L::g4, false, 1.0, std::string(64, '8'), {});
+            record.registration.level.estimate_hit = ex::RegisteredMapping{};
+            CHECK(same(GeometryLevelSituationOf(record), false, false));
+            set(S::auto_button, L::g4, false, 1.0, sha, {});
+            record.condition_sha256.clear();
+            CHECK(same(GeometryLevelSituationOf(record), false, false));
+            record.condition_sha256 = sha;
+            // The sentence of the level from the record, in the case that was wrong: a given position, G4, the estimate usable.
+            set(S::fixed_condition, L::g4, false, 3.25, sha, {});
+            CheckText(GeometryLevelText(record.registration.level, GeometryLevelSituationOf(record)),
+                      "位置合わせを G4（固定の合成条件のまま）で行いました。理由: ライブで見ていた位置（条件の位置）で作る決まりのため", "the level's sentence of a record with a given position and a usable estimate");
+            set(S::fixed_condition, L::g4, false, std::nullopt, sha, {});
+            record.registration.level.estimate_hit.reset();
+            CheckText(GeometryLevelText(record.registration.level, GeometryLevelSituationOf(record)),
+                      "位置合わせを G4（固定の合成条件のまま）で行いました。理由: 上の段に必要な推定が確かでないか、使えなかったため", "the level's sentence of a record with a given position and no estimate");
+            record.registration = ex::CaptureRegistration{};
         }
         // "合わせ直してください" only on the two existing lines: the gate failed, or the estimate (trusted) is beyond the condition's ranges.
         {

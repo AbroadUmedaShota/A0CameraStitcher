@@ -193,6 +193,7 @@ inline RegistrationTextContext ContextOf(const ex::SavedFixedCompositeRegistrati
     if(registration_text_detail::HasDirection(capture.parallax.baseline))context.baseline=capture.parallax.baseline;
     context.parallax_summary=capture.parallax.summary;
     context.geometry_level=&capture.level;
+    context.level_situation=GeometryLevelSituationOf(record);
     return context;
 }
 }
@@ -228,7 +229,7 @@ inline RegistrationTextContext ContextOf(const ex::SavedFixedCompositeRegistrati
 
     // The status row: the level and why; the pose of B and the surface; the gate and its largest displacement; the warnings and the
     // assessment; the stages the time budget dropped.
-    lines.status.push_back(GeometryLevelText(capture.level));
+    lines.status.push_back(GeometryLevelText(capture.level,context.level_situation));
     if(auto position=ConfirmedPositionText(record);!position.empty())lines.status.push_back(std::move(position));
     lines.status.push_back(RegistrationPoseSummaryText(capture.registration,context)+"。"+SurfaceText(capture.surface));
     lines.status.push_back(RegistrationGateStateText(capture.gate));
