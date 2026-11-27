@@ -31,11 +31,11 @@
       "sizes": [
         {
           "size": "fine",
-          "text": "1 px・0.01°"
+          "text": "4 px・0.05°"
         },
         {
           "size": "coarse",
-          "text": "4 px・0.05°"
+          "text": "12 px・0.2°"
         }
       ]
     }

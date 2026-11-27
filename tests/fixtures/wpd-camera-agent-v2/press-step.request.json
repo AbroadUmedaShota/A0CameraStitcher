@@ -9,6 +9,7 @@
     "pressId": "efefefefefefefefefefefefefefefef",
     "cameraAlias": "CAM-B",
     "direction": "right",
-    "size": "fine"
+    "size": "fine",
+    "seenSerial": 0
   }
 }

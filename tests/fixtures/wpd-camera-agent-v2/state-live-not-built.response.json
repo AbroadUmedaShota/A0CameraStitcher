@@ -1,0 +1,86 @@
+{
+  "schemaVersion": "a0.camera-agent.wpd-dual.v2",
+  "simulation": false,
+  "marker": "WpdDual",
+  "requestId": "wd-0002",
+  "success": true,
+  "resultCode": "AgentState",
+  "payload": {
+    "cameras": [
+      {
+        "alias": "CAM-A",
+        "state": "live",
+        "frameCount": 33,
+        "frameAgeMs": 45,
+        "failureText": ""
+      },
+      {
+        "alias": "CAM-B",
+        "state": "live",
+        "frameCount": 32,
+        "frameAgeMs": 60,
+        "failureText": ""
+      }
+    ],
+    "presses": [
+      {
+        "press": "StartLive",
+        "allowed": false,
+        "reason": "ライブは動いています"
+      },
+      {
+        "press": "StopLive",
+        "allowed": true,
+        "reason": ""
+      },
+      {
+        "press": "StepPosition",
+        "allowed": true,
+        "reason": ""
+      }
+    ],
+    "composite": {
+      "status": "notBuilt",
+      "unconfirmed": true,
+      "frameNumber": 12,
+      "rows": [
+        {
+          "kind": "unconfirmed",
+          "text": "未確認　この合成はまだ確かめていません（校正が正式ではありません）"
+        },
+        {
+          "kind": "position",
+          "text": "位置: 手で直した位置（継ぎ目に沿って +12 px・横切って 0 px・回り +0.05°。手で直す前の位置から）"
+        },
+        {
+          "kind": "seamVideo",
+          "text": "継ぎ目のずれ（映像）: この画面では測りません"
+        },
+        {
+          "kind": "seamStill",
+          "text": "継ぎ目の線 約 0.11 mm（1 px）: まだ撮影していません"
+        },
+        {
+          "kind": "status",
+          "text": "この位置ではつないだ映像を作れませんでした。直前の位置のまま表示しています"
+        }
+      ]
+    },
+    "placement": {
+      "source": "manual",
+      "serial": 3
+    },
+    "level": [
+      {
+        "alias": "CAM-A",
+        "mark": "none",
+        "text": "本体の水準器: 値がありません（カメラが下を向いている間は、本体は傾きの量を返しません）"
+      },
+      {
+        "alias": "CAM-B",
+        "mark": "none",
+        "text": "本体の水準器: 値がありません（カメラが下を向いている間は、本体は傾きの量を返しません）"
+      }
+    ]
+  }
+}

@@ -8,6 +8,7 @@
     "press": "StepPosition",
     "pressId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
     "cameraAlias": "CAM-B",
-    "direction": "left"
+    "direction": "left",
+    "seenSerial": 0
   }
 }

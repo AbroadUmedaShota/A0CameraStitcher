@@ -2,7 +2,7 @@
   "schemaVersion": "a0.camera-agent.wpd-dual.v2",
   "simulation": false,
   "marker": "WpdDual",
-  "requestId": "wd-0112",
+  "requestId": "wd-0116",
   "success": false,
   "resultCode": "PressNotAllowed",
   "payload": {

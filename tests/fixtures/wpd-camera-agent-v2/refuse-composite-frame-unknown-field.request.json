@@ -2,7 +2,7 @@
   "schemaVersion": "a0.camera-agent.wpd-dual.v2",
   "simulation": false,
   "marker": "WpdDual",
-  "requestId": "wd-0106",
+  "requestId": "wd-0110",
   "operation": "compositeFrame",
   "payload": {
     "cameraAlias": "CAM-A"

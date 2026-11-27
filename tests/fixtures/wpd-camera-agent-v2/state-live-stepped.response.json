@@ -40,132 +40,42 @@
       }
     ],
     "composite": {
-      "status": "handStepped",
+      "status": "drawn",
       "unconfirmed": true,
       "frameNumber": 12,
       "rows": [
         {
           "kind": "unconfirmed",
-          "text": "未確認: この合成はまだ確かめていません（校正が正式ではありません）"
+          "text": "未確認　この合成はまだ確かめていません（校正が正式ではありません）"
         },
         {
-          "kind": "status",
-          "text": "手で動かした位置で表示しています（動かした映像: CAM-B）"
+          "kind": "position",
+          "text": "位置: 手で直した位置（継ぎ目に沿って +8 px・横切って 0 px・回り +0.05°。手で直す前の位置から）"
         },
         {
           "kind": "seamVideo",
-          "text": "継ぎ目のずれ（映像）: 測れていません"
-        },
-        {
-          "kind": "seamCalibration",
-          "text": "校正の時の継ぎ目: 線 1.0 px の内です（最大 0.5 px）"
+          "text": "継ぎ目のずれ（映像）: この画面では測りません"
         },
         {
           "kind": "seamStill",
-          "text": "継ぎ目の線（撮影）: まだ撮影していません"
+          "text": "継ぎ目の線 約 0.11 mm（1 px）: まだ撮影していません"
         }
       ]
     },
     "placement": {
-      "source": "hand",
-      "serial": 2,
-      "moves": [
-        {
-          "alias": "CAM-B",
-          "direction": "left",
-          "size": "fine",
-          "allowed": true,
-          "reason": ""
-        },
-        {
-          "alias": "CAM-B",
-          "direction": "left",
-          "size": "coarse",
-          "allowed": true,
-          "reason": ""
-        },
-        {
-          "alias": "CAM-B",
-          "direction": "right",
-          "size": "fine",
-          "allowed": true,
-          "reason": ""
-        },
-        {
-          "alias": "CAM-B",
-          "direction": "right",
-          "size": "coarse",
-          "allowed": false,
-          "reason": "これ以上は動かせません（調整できる範囲の端です）"
-        },
-        {
-          "alias": "CAM-B",
-          "direction": "up",
-          "size": "fine",
-          "allowed": true,
-          "reason": ""
-        },
-        {
-          "alias": "CAM-B",
-          "direction": "up",
-          "size": "coarse",
-          "allowed": true,
-          "reason": ""
-        },
-        {
-          "alias": "CAM-B",
-          "direction": "down",
-          "size": "fine",
-          "allowed": true,
-          "reason": ""
-        },
-        {
-          "alias": "CAM-B",
-          "direction": "down",
-          "size": "coarse",
-          "allowed": true,
-          "reason": ""
-        },
-        {
-          "alias": "CAM-B",
-          "direction": "rotateCcw",
-          "size": "fine",
-          "allowed": true,
-          "reason": ""
-        },
-        {
-          "alias": "CAM-B",
-          "direction": "rotateCcw",
-          "size": "coarse",
-          "allowed": true,
-          "reason": ""
-        },
-        {
-          "alias": "CAM-B",
-          "direction": "rotateCw",
-          "size": "fine",
-          "allowed": true,
-          "reason": ""
-        },
-        {
-          "alias": "CAM-B",
-          "direction": "rotateCw",
-          "size": "coarse",
-          "allowed": true,
-          "reason": ""
-        }
-      ]
+      "source": "manual",
+      "serial": 2
     },
     "level": [
       {
         "alias": "CAM-A",
         "mark": "bodyUnverified",
-        "text": "左右 1.0°・前後 -2.0°（本体の値・未確認）"
+        "text": "水準器: 左右 1.0° / 前後 -2.0°　本体の値の1秒の平均です。精度は未検証。"
       },
       {
         "alias": "CAM-B",
-        "mark": "none",
-        "text": "まだ測っていません"
+        "mark": "collecting",
+        "text": "水準器: 値を集めています（1秒の平均）"
       }
     ]
   }

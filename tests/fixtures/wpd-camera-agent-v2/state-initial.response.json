@@ -1,0 +1,74 @@
+{
+  "schemaVersion": "a0.camera-agent.wpd-dual.v2",
+  "simulation": false,
+  "marker": "WpdDual",
+  "requestId": "wd-0002",
+  "success": true,
+  "resultCode": "AgentState",
+  "payload": {
+    "cameras": [
+      {
+        "alias": "CAM-A",
+        "state": "stopped",
+        "frameCount": 0,
+        "frameAgeMs": null,
+        "failureText": ""
+      },
+      {
+        "alias": "CAM-B",
+        "state": "stopped",
+        "frameCount": 0,
+        "frameAgeMs": null,
+        "failureText": ""
+      }
+    ],
+    "presses": [
+      {
+        "press": "StartLive",
+        "allowed": true,
+        "reason": ""
+      },
+      {
+        "press": "StopLive",
+        "allowed": false,
+        "reason": "ライブは動いていません"
+      },
+      {
+        "press": "StepPosition",
+        "allowed": false,
+        "reason": "映像を止めている間は動かせません"
+      }
+    ],
+    "composite": {
+      "status": "unavailable",
+      "unconfirmed": true,
+      "frameNumber": 0,
+      "rows": [
+        {
+          "kind": "unconfirmed",
+          "text": "未確認　この合成はまだ確かめていません（校正が正式ではありません）"
+        },
+        {
+          "kind": "status",
+          "text": "つないだ映像はまだ出ていません（ライブを始めてください）"
+        }
+      ]
+    },
+    "placement": {
+      "source": "none",
+      "serial": 0
+    },
+    "level": [
+      {
+        "alias": "CAM-A",
+        "mark": "none",
+        "text": "本体の水準器: 値がありません（カメラが下を向いている間は、本体は傾きの量を返しません）"
+      },
+      {
+        "alias": "CAM-B",
+        "mark": "none",
+        "text": "本体の水準器: 値がありません（カメラが下を向いている間は、本体は傾きの量を返しません）"
+      }
+    ]
+  }
+}

@@ -6,7 +6,6 @@
   "success": false,
   "resultCode": "CompositeFrameUnavailable",
   "payload": {
-    "detail": "no composite frame is available",
-    "reason": "NotLive"
+    "detail": "no composite frame is available"
   }
 }

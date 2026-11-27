@@ -35,10 +35,13 @@
     "coarse"
   ],
   "preconditions": {
-    "idle": "session closed; no camera live; StartLive allowed, StopLive and StepPosition not allowed",
-    "live": "both cameras live; at least one decoded frame per camera; a composite drawn from the condition position (placement serial 0); StopLive allowed; every move allowed",
-    "liveStepped": "both cameras live; hand steps already applied (placement serial 2, source hand); composite frame 12 drawn at serial 2; every move allowed except CAM-B right coarse",
-    "failed": "one camera failed, the other live; StopLive allowed; no move allowed"
+    "initial": "Agent just started; the condition has not been read; no camera live; StartLive allowed, StopLive and StepPosition not allowed; placement source none, serial 0",
+    "idle": "stopped after a live run; the condition was read; a hand-moved position is kept (source manual, serial 5); no camera live; StartLive allowed, StopLive and StepPosition not allowed",
+    "live": "both cameras live; at least one decoded frame per camera; composite frame 7 drawn from the condition position (source fixed-condition, serial 0); StopLive and StepPosition allowed",
+    "liveStepped": "both cameras live; hand steps applied (source manual, serial 2); composite frame 12 drawn at serial 2; one more CAM-B right coarse step reaches the edge of the adjustable range",
+    "liveNotBuilt": "both cameras live; source manual, serial 3; the composite of serial 3 could not be built, so composite frame 12 (serial 2) is still the newest",
+    "liveChecking": "as liveStepped, and a hand check of an earlier StepPosition is still running",
+    "failed": "one camera failed, the other live; StopLive allowed; StepPosition not allowed"
   },
   "v1Codec": {
     "note": "what the v1 codec answers to a v2 request. A request of this set with kind accept reaches the protocol identity check of the v1 codec and is refused with WpdDualProtocolRequired in a v1 envelope; the response requestId is the request's own id.",
@@ -56,10 +59,20 @@
       "id": "hello",
       "operation": "hello",
       "kind": "accept",
-      "precondition": "idle",
+      "precondition": "initial",
       "request": "hello.request.json",
       "response": "hello.response.json",
       "resultCode": "AgentHello"
+    },
+    {
+      "id": "state-initial",
+      "operation": "state",
+      "kind": "accept",
+      "precondition": "initial",
+      "request": "state.request.json",
+      "response": "state-initial.response.json",
+      "resultCode": "AgentState",
+      "note": "source none, serial 0: the condition has not been read yet"
     },
     {
       "id": "state-idle",
@@ -68,7 +81,8 @@
       "precondition": "idle",
       "request": "state.request.json",
       "response": "state-idle.response.json",
-      "resultCode": "AgentState"
+      "resultCode": "AgentState",
+      "note": "stopped after a live run; the hand-moved position and its serial are kept"
     },
     {
       "id": "state-live",
@@ -89,6 +103,29 @@
       "resultCode": "AgentState"
     },
     {
+      "id": "state-live-hand-refused",
+      "operation": "state",
+      "kind": "accept",
+      "precondition": "liveStepped",
+      "after": [
+        "press-step-at-edge"
+      ],
+      "request": "state.request.json",
+      "response": "state-live-hand-refused.response.json",
+      "resultCode": "AgentState",
+      "note": "the serial is unchanged; the handNotice row says the step reached the edge"
+    },
+    {
+      "id": "state-live-not-built",
+      "operation": "state",
+      "kind": "accept",
+      "precondition": "liveNotBuilt",
+      "request": "state.request.json",
+      "response": "state-live-not-built.response.json",
+      "resultCode": "AgentState",
+      "note": "composite frame 12 was drawn at serial 2, the placement serial is 3"
+    },
+    {
       "id": "state-failed",
       "operation": "state",
       "kind": "accept",
@@ -101,12 +138,12 @@
       "id": "state-at-limit",
       "operation": "state",
       "kind": "accept",
-      "precondition": "idle",
+      "precondition": "initial",
       "requestSynthesis": {
         "from": "state.request.json",
         "padWithTrailingSpacesToTotalBytes": 65536
       },
-      "response": "state-idle.response.json",
+      "response": "state-initial.response.json",
       "resultCode": "AgentState",
       "note": "request of exactly the limit is accepted"
     },
@@ -135,7 +172,28 @@
       "precondition": "live",
       "request": "press-step.request.json",
       "response": "press-step.response.json",
-      "resultCode": "PressAccepted"
+      "resultCode": "PressAccepted",
+      "note": "seenSerial is the serial of the composite on the screen"
+    },
+    {
+      "id": "press-step-at-edge",
+      "operation": "press",
+      "kind": "accept",
+      "precondition": "liveStepped",
+      "request": "press-step-at-edge.request.json",
+      "response": "press-step-at-edge.response.json",
+      "resultCode": "PressAccepted",
+      "note": "CAM-B right coarse reaches the edge of the adjustable range; accepted, the result is told by the handNotice row"
+    },
+    {
+      "id": "press-step-while-checking",
+      "operation": "press",
+      "kind": "accept",
+      "precondition": "liveChecking",
+      "request": "press-step-while-checking.request.json",
+      "response": "press-step-while-checking.response.json",
+      "resultCode": "PressAccepted",
+      "note": "a press during a running hand check is not refused; the agent waits and adds the amounts"
     },
     {
       "id": "frame",
@@ -172,7 +230,8 @@
       "precondition": "idle",
       "request": "composite-frame.request.json",
       "response": "composite-frame-unavailable.response.json",
-      "resultCode": "CompositeFrameUnavailable"
+      "resultCode": "CompositeFrameUnavailable",
+      "note": "the payload is the detail only; the reason is in state.composite and its status row"
     },
     {
       "id": "refuse-unknown-operation",
@@ -223,6 +282,26 @@
       "note": "StepPosition without size"
     },
     {
+      "id": "refuse-step-missing-seen-serial",
+      "operation": "press",
+      "kind": "refuse",
+      "precondition": "live",
+      "request": "refuse-step-missing-seen-serial.request.json",
+      "response": "refuse-step-missing-seen-serial.response.json",
+      "resultCode": "UnexpectedField",
+      "note": "StepPosition without seenSerial"
+    },
+    {
+      "id": "refuse-step-seen-serial-type",
+      "operation": "press",
+      "kind": "refuse",
+      "precondition": "live",
+      "request": "refuse-step-seen-serial-type.request.json",
+      "response": "refuse-step-seen-serial-type.response.json",
+      "resultCode": "InvalidFieldType",
+      "note": "seenSerial is a string"
+    },
+    {
       "id": "refuse-composite-frame-unknown-field",
       "operation": "compositeFrame",
       "kind": "refuse",
@@ -261,7 +340,7 @@
       "request": "refuse-step-reference-camera.request.json",
       "response": "refuse-step-reference-camera.response.json",
       "resultCode": "CameraNotMovable",
-      "note": "the first alias of the hello list is the reference camera"
+      "note": "the reference camera is the first alias of the hello list"
     },
     {
       "id": "refuse-step-unknown-direction",
@@ -297,17 +376,8 @@
       "precondition": "idle",
       "request": "refuse-step-not-allowed.request.json",
       "response": "refuse-step-not-allowed.response.json",
-      "resultCode": "PressNotAllowed"
-    },
-    {
-      "id": "refuse-step-range-edge",
-      "operation": "press",
-      "kind": "refuse",
-      "precondition": "liveStepped",
-      "request": "refuse-step-range-edge.request.json",
-      "response": "refuse-step-range-edge.response.json",
       "resultCode": "PressNotAllowed",
-      "note": "the move is listed with allowed false in state-live-stepped; the Agent judges again"
+      "note": "the live is not running"
     },
     {
       "id": "refuse-press-reuse",

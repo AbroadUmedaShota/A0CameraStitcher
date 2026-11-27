@@ -46,118 +46,36 @@
       "rows": [
         {
           "kind": "unconfirmed",
-          "text": "未確認: この合成はまだ確かめていません（校正が正式ではありません）"
+          "text": "未確認　この合成はまだ確かめていません（校正が正式ではありません）"
         },
         {
-          "kind": "status",
-          "text": "つないだ映像はまだ出ていません（ライブを始めてください）"
+          "kind": "position",
+          "text": "位置: 手で直した位置（継ぎ目に沿って +16 px・横切って 0 px・回り +0.05°。手で直す前の位置から）"
         },
         {
           "kind": "seamStill",
-          "text": "継ぎ目の線（撮影）: まだ撮影していません"
+          "text": "継ぎ目の線 約 0.11 mm（1 px）: まだ撮影していません"
+        },
+        {
+          "kind": "status",
+          "text": "つないだ映像は、ライブを始めると出ます"
         }
       ]
     },
     "placement": {
-      "source": "condition",
-      "serial": 0,
-      "moves": [
-        {
-          "alias": "CAM-B",
-          "direction": "left",
-          "size": "fine",
-          "allowed": false,
-          "reason": "映像を止めている間は動かせません"
-        },
-        {
-          "alias": "CAM-B",
-          "direction": "left",
-          "size": "coarse",
-          "allowed": false,
-          "reason": "映像を止めている間は動かせません"
-        },
-        {
-          "alias": "CAM-B",
-          "direction": "right",
-          "size": "fine",
-          "allowed": false,
-          "reason": "映像を止めている間は動かせません"
-        },
-        {
-          "alias": "CAM-B",
-          "direction": "right",
-          "size": "coarse",
-          "allowed": false,
-          "reason": "映像を止めている間は動かせません"
-        },
-        {
-          "alias": "CAM-B",
-          "direction": "up",
-          "size": "fine",
-          "allowed": false,
-          "reason": "映像を止めている間は動かせません"
-        },
-        {
-          "alias": "CAM-B",
-          "direction": "up",
-          "size": "coarse",
-          "allowed": false,
-          "reason": "映像を止めている間は動かせません"
-        },
-        {
-          "alias": "CAM-B",
-          "direction": "down",
-          "size": "fine",
-          "allowed": false,
-          "reason": "映像を止めている間は動かせません"
-        },
-        {
-          "alias": "CAM-B",
-          "direction": "down",
-          "size": "coarse",
-          "allowed": false,
-          "reason": "映像を止めている間は動かせません"
-        },
-        {
-          "alias": "CAM-B",
-          "direction": "rotateCcw",
-          "size": "fine",
-          "allowed": false,
-          "reason": "映像を止めている間は動かせません"
-        },
-        {
-          "alias": "CAM-B",
-          "direction": "rotateCcw",
-          "size": "coarse",
-          "allowed": false,
-          "reason": "映像を止めている間は動かせません"
-        },
-        {
-          "alias": "CAM-B",
-          "direction": "rotateCw",
-          "size": "fine",
-          "allowed": false,
-          "reason": "映像を止めている間は動かせません"
-        },
-        {
-          "alias": "CAM-B",
-          "direction": "rotateCw",
-          "size": "coarse",
-          "allowed": false,
-          "reason": "映像を止めている間は動かせません"
-        }
-      ]
+      "source": "manual",
+      "serial": 5
     },
     "level": [
       {
         "alias": "CAM-A",
         "mark": "none",
-        "text": "まだ測っていません"
+        "text": "本体の水準器: 値がありません（カメラが下を向いている間は、本体は傾きの量を返しません）"
       },
       {
         "alias": "CAM-B",
         "mark": "none",
-        "text": "まだ測っていません"
+        "text": "本体の水準器: 値がありません（カメラが下を向いている間は、本体は傾きの量を返しません）"
       }
     ]
   }
