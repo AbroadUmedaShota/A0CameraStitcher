@@ -37,6 +37,13 @@ public sealed class OperatorShellViewModel : ObservableObject
 {
     public const string SimulationBanner = "模擬動作（実機未接続）";
     public const string HardwareDualPendingBanner = "実機2台 / 機体照合の提供元が未接続 / 撮影禁止";
+    public const string WpdLiveOnlyBanner = "実機2台 / ライブ表示のみ / 撮影はまだできません";
+    internal const string WpdLiveOnlyStartMessage =
+        "2 台のカメラのライブ表示ができます。同意のあと［ライブ開始］を押してください。撮影はまだできません。";
+    internal const string WpdLiveOnlyConsentedMessage =
+        "排他使用へ同意しました。［ライブ開始］を押すと、2 台のカメラのライブ表示が始まります。撮影はまだできません。";
+    internal const string WpdCaptureNotYetReason = "撮影はまだできません。いま使えるのはライブ表示だけです。";
+    internal const string WpdCameraCheckText = "カメラの確かめ: ライブ開始の時に、登録済みの 2 台かを確かめます";
     public const string HardwareDualCaptureRecoveryOnlyBanner =
         "実機2台 / 撮影・原画像保存のみ / 合成保留 / A0品質未承認";
     private const string SingleModeLabel = "1台構成";
@@ -314,7 +321,9 @@ public sealed class OperatorShellViewModel : ObservableObject
         // NoLauncherProcessIdで必ずfail-closedにするため、模擬bindingを実機合格にはしない。
         if (isHardwareDual)
         {
-            _statusMessage = captureRecoveryOnlyWorkflow is null
+            _statusMessage = IsWpdRoute
+                ? WpdLiveOnlyStartMessage
+                : captureRecoveryOnlyWorkflow is null
                 ? "実機2台モードです。機体照合が完了するまで撮影は禁止です。"
                 : "実機2台の撮影・回収専用モードです。安全確認と機体照合が完了するまで撮影は禁止です。";
             _technicalDetail = "execution=HardwareDual / capture=not-started / automatic retry count: 0";
@@ -386,11 +395,25 @@ public sealed class OperatorShellViewModel : ObservableObject
 
     public bool IsHardwareDualEnvironment =>
         _dualCameraFlow?.ExecutionEnvironment == DualCameraExecutionEnvironment.HardwareDual;
+
+    /// <summary>True on the WPD route (live display only). The route is chosen once when the window is built and
+    /// never changes. Every branch keyed on it only narrows what can be pressed or shown, never widens it.</summary>
+    internal bool IsWpdRoute => WpdLiveStage is not null;
+
+    /// <summary>The camera assignment overlay belongs to the SDK route. The WPD route has no assignment step: the
+    /// camera agent checks the registered cameras each time the live view starts. The gate itself
+    /// (<see cref="DualBindingViewModel.IsRequired"/>) stays set, so hiding the overlay opens nothing.</summary>
+    public bool IsDualBindingOverlayVisible => DualBinding.IsOverlayVisible && !IsWpdRoute;
+
+    /// <summary>The menu entry that shows the assignment screen is offered on the SDK route only.</summary>
+    public bool IsBindingMenuVisible => !IsWpdRoute;
     public string BannerText => IsCaptureRecoveryOnlyMode
         ? HardwareDualCaptureRecoveryOnlyBanner
-        : IsHardwareDualEnvironment
-            ? HardwareDualPendingBanner
-            : SimulationBanner;
+        : IsWpdRoute
+            ? WpdLiveOnlyBanner
+            : IsHardwareDualEnvironment
+                ? HardwareDualPendingBanner
+                : SimulationBanner;
     public string WindowTitle => $"A0 Camera Stitcher — {BannerText}";
     public string WindowAutomationName => IsCaptureRecoveryOnlyMode
         ? $"A0 Camera Stitcher 撮影画面 / {BannerText} / 実シャッター同期未保証"
@@ -661,7 +684,7 @@ public sealed class OperatorShellViewModel : ObservableObject
 
     public string ActivityText => IsBusy ? "操作をロック中" : "操作受付中";
     public bool IsSingleCameraMode => SelectedOperatingMode == SingleModeLabel;
-    public bool CanChangeOperatingMode => !IsCaptureRecoveryOnlyMode && !IsBusy && !IsLiveViewActive && !_isPreCaptureAutoFocusRunning && !_isCaptureStarting &&
+    public bool CanChangeOperatingMode => !IsWpdRoute && !IsCaptureRecoveryOnlyMode && !IsBusy && !IsLiveViewActive && !_isPreCaptureAutoFocusRunning && !_isCaptureStarting &&
         UiState is OperatorUiState.AwaitingSafetyAck or OperatorUiState.CheckingReadiness or OperatorUiState.NotReady or OperatorUiState.Ready or OperatorUiState.ReadyWithCorrection;
     public bool CanSelectCamera => !IsCaptureRecoveryOnlyMode && !IsBusy && !IsLiveViewActive && !_isPreCaptureAutoFocusRunning && !_isCaptureStarting &&
         UiState is not (OperatorUiState.Capturing or OperatorUiState.Stitching or OperatorUiState.Review or OperatorUiState.FailedPartial or OperatorUiState.Degraded);
@@ -1006,6 +1029,12 @@ public sealed class OperatorShellViewModel : ObservableObject
     /// 切替できない状態のときは黙って無視する（キーで状態ゲートを迂回させない）。</summary>
     public void SelectStageCamera(string alias)
     {
+        if (IsWpdRoute)
+        {
+            // The WPD stage has one button for the live view; these keys do nothing there.
+            return;
+        }
+
         if (IsHardwareDualEnvironment)
         {
             // Issue #291: on the real rig the same keys move the Live View, through the same gates
@@ -2378,7 +2407,9 @@ public sealed class OperatorShellViewModel : ObservableObject
     // ordinary HardwareDual の同一撮影ID読み直しは既存host契約どおりbinding gate対象外。
     // CaptureRecoveryOnlyは再起動後の新しいAgentがbinding pipeから始まるため、同一ID照会だけでも
     // CAM-A/Bを再割当してcapture hostへactivationしなければならない（新規撮影は送らない）。
-    public bool CanCapture => !_historicalReviewOpen && !_isPreCaptureAutoFocusRunning && !_isCaptureStarting &&
+    // The WPD route shows the live view only. The first term keeps every capture path closed there, including the
+    // same-ID re-read below, which reads a record root shared with the SDK route. Only a later stage may lift it.
+    public bool CanCapture => !IsWpdRoute && !_historicalReviewOpen && !_isPreCaptureAutoFocusRunning && !_isCaptureStarting &&
         (HasRecoverableHardwareDualTransaction ||
         (HasRecoverableCaptureRecoveryOnlyTransaction &&
          (!DualBinding.IsRequired || DualBinding.IsReady) &&
@@ -2403,7 +2434,9 @@ public sealed class OperatorShellViewModel : ObservableObject
     internal const string CaptureStartingReasonText =
         "撮影の開始処理中です。機体照合とAgentの応答を待っています。完了までお待ちください。";
 
-    public string CaptureDisabledReason => _isPreCaptureAutoFocusRunning
+    public string CaptureDisabledReason => IsWpdRoute
+        ? WpdCaptureNotYetReason
+        : _isPreCaptureAutoFocusRunning
         ? "撮影+AF: 各カメラの撮影直前AFを実行中です。完了までお待ちください。"
         : _isCaptureStarting && !IsBusy
         ? CaptureStartingReasonText
@@ -2464,7 +2497,9 @@ public sealed class OperatorShellViewModel : ObservableObject
     /// <see cref="CaptureDisabledReason"/>が既に読んでいる同じ<see cref="IDualCameraProductFlow.IdentitySnapshot"/>
     /// を専用の表示文字列として公開するだけで、新しい業務ロジックは追加しない — 撮影失敗を
     /// 待たずにidentity状態を確認できるようにする目的のみ。</summary>
-    public string DualCameraIdentityStatusText => IsCaptureRecoveryOnlyMode
+    public string DualCameraIdentityStatusText => IsWpdRoute
+        ? WpdCameraCheckText
+        : IsCaptureRecoveryOnlyMode
         ? $"同一Agent内の機体照合: {DualBinding.Phase} / 撮影引継ぎ: {(DualBinding.IsCaptureHostActivated ? "完了" : "未実施")}"
         : _dualCameraFlow is null
         ? "DualCamera未接続"
@@ -2802,7 +2837,9 @@ public sealed class OperatorShellViewModel : ObservableObject
     private void AcceptSafety()
     {
         SafetyAcknowledged = true;
-        StatusMessage = "排他使用へ同意しました。撮影できる状態かを確認しました。";
+        StatusMessage = IsWpdRoute
+            ? WpdLiveOnlyConsentedMessage
+            : "排他使用へ同意しました。撮影できる状態かを確認しました。";
         RebuildReadiness(preserveOutcomeState: UiState == OperatorUiState.FailedPartial);
     }
 
@@ -3503,6 +3540,7 @@ public sealed class OperatorShellViewModel : ObservableObject
             or nameof(DualBindingViewModel.IsCaptureHostActivated)
             or nameof(DualBindingViewModel.IsBusy)
             or nameof(DualBindingViewModel.IsShutdownBlocked)
+            or nameof(DualBindingViewModel.IsOverlayVisible)
             or nameof(DualBindingViewModel.Phase)))
         {
             return;
@@ -3519,6 +3557,7 @@ public sealed class OperatorShellViewModel : ObservableObject
 
     private void NotifyBindingGateChanged()
     {
+        OnPropertyChanged(nameof(IsDualBindingOverlayVisible));
         OnPropertyChanged(nameof(CanOpenHistoricalReview));
         OnPropertyChanged(nameof(CanCapture));
         OnPropertyChanged(nameof(CanCaptureWithAutoFocus));

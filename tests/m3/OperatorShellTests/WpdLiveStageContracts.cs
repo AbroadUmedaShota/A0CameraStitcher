@@ -5,6 +5,7 @@ using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using A0CameraStitcher.M3.Foundation;
+using A0CameraStitcher.M3.Foundation.DualCamera;
 using A0CameraStitcher.M3.Foundation.Hardware;
 using A0CameraStitcher.M3.OperatorShell;
 using A0CameraStitcher.M3.OperatorShell.Hardware;
@@ -52,6 +53,8 @@ internal static class WpdLiveStageContracts
         await TheLoopPollsAndStopsWithoutAnyPressAsync();
         JpegHeaderIsReadBeforeAnyDecoder();
         await TheShellGivesTheStageItsAvailabilityAndHidesTheOtherStagesAsync();
+        await TheWpdRouteInTheHardwareCompositionOffersLiveOnlyAsync();
+        await TheWpdRouteOpensNoCapturePathFromARecordOfAnEarlierCaptureAsync();
         SourcesSendNoPressExceptThroughTheOneButtonAndOneStop();
     }
 
@@ -800,11 +803,9 @@ internal static class WpdLiveStageContracts
             await ordinary.InitializeWpdLiveStageAsync(CancellationToken.None);
 
             // The WPD shell starts the Agent when asked, and starts the live view only after the person agreed.
+            // It is composed as the window composes it for the WPD route (the hardware dual environment).
             var rig = Rig.Create("CAM-A", "CAM-B");
-            var shell = new OperatorShellViewModel(
-                new SimulationFoundationService(Path.Combine(root, "wpd")),
-                null,
-                wpdLiveStage: rig.Stage);
+            var shell = WpdRouteShell.Create(Path.Combine(root, "wpd"), rig);
             await shell.InitializeAsync(CancellationToken.None);
             Check.Equal(0, rig.Host.EnsureCalls);
             await shell.InitializeWpdLiveStageAsync(CancellationToken.None);
@@ -826,6 +827,193 @@ internal static class WpdLiveStageContracts
             shell.IsExclusiveUseAckAccepted = true;
             shell.AcceptSafetyCommand.Execute(null);
             Check.True(rig.Stage.CanUsePrimaryAction, "the start is offered after the agreement");
+            Check.Equal(0, rig.Client.Presses.Count);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// The shell of the WPD route as the production window composes it: the hardware dual environment, no assignment
+    /// transport and no capture request provider. This is the only place of this file that passes a WPD stage to a
+    /// shell, so no contract builds a combination the product never builds.
+    /// </summary>
+    private static class WpdRouteShell
+    {
+        public static OperatorShellViewModel Create(string root, Rig rig)
+        {
+            var productRoot = Path.Combine(root, "product");
+            return new OperatorShellViewModel(
+                new SimulationFoundationService(Path.Combine(root, "simulated")),
+                DualCameraProductComposition.Create(productRoot, DualCameraExecutionEnvironment.HardwareDual, null),
+                dualBindingTransport: null,
+                operatorReviewStore: new FileOperatorReviewStore(Path.Combine(productRoot, "operator-review")),
+                wpdLiveStage: rig.Stage);
+        }
+    }
+
+    private static readonly string[] WordsNotShownOnTheWpdRoute =
+    [
+        "機体照合", "提供元", "binding", "Agent", "pipe", "Hardware", "SIMULATED", "fail-closed", "RIG-SIM",
+    ];
+
+    private static void RequireOrdinaryWords(string name, string text)
+    {
+        foreach (var word in WordsNotShownOnTheWpdRoute)
+        {
+            Check.False(text.Contains(word, StringComparison.OrdinalIgnoreCase), $"{name} must not say '{word}': {text}");
+        }
+
+        Check.False(Regex.IsMatch(text, "[0-9a-fA-F]{16,}"), $"{name} must not show an identifier: {text}");
+        Check.False(
+            text.Contains(":\\", StringComparison.Ordinal) || text.Contains("\\\\?\\", StringComparison.Ordinal),
+            $"{name} must not show a path: {text}");
+    }
+
+    private static async Task TheWpdRouteInTheHardwareCompositionOffersLiveOnlyAsync()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "A0CameraStitcher-M3-OperatorShellTests", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var rig = Rig.Create("CAM-A", "CAM-B");
+            var shell = WpdRouteShell.Create(root, rig);
+
+            void Probe(string when)
+            {
+                Check.True(shell.IsHardwareDualEnvironment, $"{when}: the route is composed as the hardware dual environment");
+                Check.True(shell.IsWpdRoute && shell.IsWpdLiveStageVisible, $"{when}: the WPD stage is the stage");
+                Check.False(shell.IsDualLiveStageVisible || shell.IsStandardStageVisible, $"{when}: no other stage shows");
+
+                // The assignment screen is hidden, and hiding it opens no capture gate: the requirement stays and
+                // nothing can complete it.
+                Check.False(shell.IsDualBindingOverlayVisible, $"{when}: the assignment overlay is not shown");
+                Check.False(shell.IsBindingMenuVisible, $"{when}: the menu entry for the assignment screen is not offered");
+                Check.True(shell.DualBinding.IsRequired, $"{when}: the assignment is still required");
+                Check.False(shell.DualBinding.IsReady, $"{when}: the assignment is never ready on this route");
+                Check.True(shell.DualBinding.IsOverlayVisible, $"{when}: the gate itself is as closed as before");
+                Check.False(shell.ShowBindingDemoCommand.CanExecute(null), $"{when}: the assignment screen cannot be called up");
+
+                // Nothing that captures, focuses, or changes the operating mode can be pressed.
+                Check.False(shell.CanCapture, $"{when}: no capture");
+                Check.False(shell.CanCaptureWithAutoFocus, $"{when}: no capture with focus");
+                Check.False(shell.CanChangeOperatingMode, $"{when}: the operating mode cannot change");
+                Check.False(shell.CaptureCommand.CanExecute(null), $"{when}: capture command");
+                Check.False(shell.CaptureWithAutoFocusCommand.CanExecute(null), $"{when}: capture with focus command");
+                Check.False(shell.DiagnosticCommand.CanExecute(null), $"{when}: diagnostic capture command");
+                Check.False(shell.AutoFocusCommand.CanExecute(null), $"{when}: focus command");
+                Check.Equal(OperatorShellViewModel.WpdCaptureNotYetReason, shell.CaptureDisabledReason);
+                Check.Equal(OperatorShellViewModel.WpdLiveOnlyBanner, shell.BannerText);
+                Check.Equal(OperatorShellViewModel.WpdCameraCheckText, shell.DualCameraIdentityStatusText);
+
+                foreach (var (name, text) in new[]
+                {
+                    ("banner", shell.BannerText),
+                    ("window title", shell.WindowTitle),
+                    ("window name", shell.WindowAutomationName),
+                    ("environment chip name", shell.EnvironmentStatusAutomationName),
+                    ("status message", shell.StatusMessage),
+                    ("capture reason", shell.CaptureDisabledReason),
+                    ("camera check", shell.DualCameraIdentityStatusText),
+                    ("camera check name", shell.DualCameraIdentityStatusAutomationName),
+                })
+                {
+                    RequireOrdinaryWords($"{when}: {name}", text);
+                }
+            }
+
+            Probe("built");
+            Check.Equal(OperatorShellViewModel.WpdLiveOnlyStartMessage, shell.StatusMessage);
+            await shell.InitializeAsync(CancellationToken.None);
+            Probe("initialized");
+            await shell.InitializeWpdLiveStageAsync(CancellationToken.None);
+            Probe("agent started");
+
+            // The operating mode does not change, and the stage keys do nothing.
+            var modeBefore = shell.SelectedOperatingMode;
+            shell.SelectedOperatingMode = shell.OperatingModeOptions.Single(option => option != modeBefore);
+            Check.Equal(modeBefore, shell.SelectedOperatingMode);
+            var otherStageBefore = shell.DualLiveStage.State;
+            var stageModeBefore = shell.SelectedStageMode;
+            shell.SelectStageCamera("CAM-A");
+            shell.SelectStageCamera("CAM-B");
+            Check.Equal(otherStageBefore, shell.DualLiveStage.State);
+            Check.True(shell.DualLiveStage.LiveAlias is null, "no key moved the other route's live view");
+            Check.Equal(stageModeBefore, shell.SelectedStageMode);
+            Check.Equal(0, rig.Client.Presses.Count);
+            Probe("keys pressed");
+
+            Check.False(rig.Stage.CanUsePrimaryAction, "no start before the person agreed");
+            shell.IsPhysicalShutterAckAccepted = true;
+            shell.IsExclusiveUseAckAccepted = true;
+            shell.AcceptSafetyCommand.Execute(null);
+            Check.Equal(OperatorShellViewModel.WpdLiveOnlyConsentedMessage, shell.StatusMessage);
+            Probe("consented");
+            Check.True(rig.Stage.CanUsePrimaryAction, "the live view can be started after the agreement");
+            Check.Equal(0, rig.Client.Presses.Count);
+
+            await PressAsync(rig.Stage);
+            Probe("starting");
+            rig.Client.GoLive();
+            await rig.Stage.PollOnceAsync();
+            Check.Equal(WpdLiveStagePhase.Live, rig.Stage.Phase);
+            Probe("live");
+            await PressAsync(rig.Stage);
+            Probe("stopped");
+
+            // The only presses that reached the Agent are the two the person made on the one button.
+            Check.True(
+                rig.Client.Presses.SequenceEqual([WpdPress.StartLive, WpdPress.StopLive]),
+                "only the start and the stop were pressed");
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private static async Task TheWpdRouteOpensNoCapturePathFromARecordOfAnEarlierCaptureAsync()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "A0CameraStitcher-M3-OperatorShellTests", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            // A capture of the other route whose answer never arrived is on record in the same product root. The other
+            // route may read that record again; the WPD route must not.
+            var productRoot = Path.Combine(root, "product");
+            var transactionId = Guid.NewGuid();
+            var startedAt = DateTimeOffset.UtcNow;
+            new HardwareDualTransactionSnapshotStore(productRoot).SavePending(new DualHardwareCaptureRequest(
+                transactionId,
+                Path.Combine(productRoot, "transactions", transactionId.ToString("N")),
+                DualCameraIdentitySnapshot.AnonymousTestSyntheticReady(),
+                HardwareDualCaptureProfile.ApprovedSynthetic(),
+                DualCameraRigProfile.ApprovedSynthetic(),
+                new HardwareDualOperatorConfirmations(true, true, true, true, true),
+                startedAt,
+                startedAt.AddSeconds(180)));
+
+            var otherRouteFlow = DualCameraProductComposition.Create(productRoot, DualCameraExecutionEnvironment.HardwareDual, null);
+            Check.True(
+                otherRouteFlow.Current?.FailureCode == DualCameraFailureCode.AgentResponseUnknown,
+                "the record of the unanswered capture is restored into the flow");
+            var otherRoute = new OperatorShellViewModel(new SimulationFoundationService(Path.Combine(root, "other")), otherRouteFlow);
+            Check.True(
+                otherRoute.CanCapture,
+                "the other route offers to read the unanswered capture again (so this scenario would open a path)");
+
+            var rig = Rig.Create("CAM-A", "CAM-B");
+            var shell = WpdRouteShell.Create(root, rig);
+            await shell.InitializeAsync(CancellationToken.None);
+            await shell.InitializeWpdLiveStageAsync(CancellationToken.None);
+            shell.IsPhysicalShutterAckAccepted = true;
+            shell.IsExclusiveUseAckAccepted = true;
+            shell.AcceptSafetyCommand.Execute(null);
+            Check.False(shell.CanCapture, "the WPD route offers no capture, not even a re-read of an earlier one");
+            Check.False(shell.CaptureCommand.CanExecute(null), "the capture command is closed");
+            Check.Equal(OperatorShellViewModel.WpdCaptureNotYetReason, shell.CaptureDisabledReason);
             Check.Equal(0, rig.Client.Presses.Count);
         }
         finally

@@ -603,6 +603,28 @@ try {
         Assert-Condition (-not $wpdStageRoot[0].OuterXml.Contains($wpdBannedWord)) "The WPD live stage markup must not say '$wpdBannedWord' (issues #291, #351)."
         Assert-Condition (-not $wpdStageText.Contains($wpdBannedWord)) "The WPD live stage view model must not say '$wpdBannedWord' (issues #291, #351)."
     }
+    # The route's overlays (issue #351). The camera assignment overlay belongs to the SDK route: the WPD route does not
+    # show it, yet keeps the assignment required so that hiding it opens no capture gate.
+    $xamlNamespace = 'http://schemas.microsoft.com/winfx/2006/xaml'
+    $bindingOverlayRoot = @($windowXml.SelectNodes('//*[@*[local-name()="Name" and .="DualBindingOverlay"]]'))
+    Assert-Condition ($bindingOverlayRoot.Count -eq 1 -and $bindingOverlayRoot[0].GetAttribute('Name', $xamlNamespace) -eq 'DualBindingOverlay') 'The camera assignment overlay must carry the name DualBindingOverlay (issue #351).'
+    $bindingOverlayVisibility = $bindingOverlayRoot[0].GetAttribute('Visibility')
+    Assert-Condition ($bindingOverlayVisibility.StartsWith('{Binding IsDualBindingOverlayVisible,') -and -not $bindingOverlayVisibility.Contains('DualBinding.IsOverlayVisible')) 'The camera assignment overlay must be shown through IsDualBindingOverlayVisible, not straight from DualBinding.IsOverlayVisible (issue #351).'
+    Assert-Condition ($viewModelText -match 'public bool IsDualBindingOverlayVisible\s*=>\s*DualBinding\.IsOverlayVisible\s*&&\s*!IsWpdRoute;') 'IsDualBindingOverlayVisible must be DualBinding.IsOverlayVisible && !IsWpdRoute (issue #351).'
+    Assert-Condition ($viewModelText -match 'internal bool IsWpdRoute\s*=>\s*WpdLiveStage is not null;') 'IsWpdRoute must be decided by the WPD stage alone (issue #351).'
+    Assert-Condition ($viewModelText -match 'isRequired:\s*isHardwareDual') 'The camera assignment must stay required in the hardware dual environment, on the WPD route too (issue #351).'
+    Assert-Condition ($viewModelText -match 'public bool CanCapture\s*=>\s*!IsWpdRoute\s*&&') 'CanCapture must be closed on the WPD route before any other term (issue #351).'
+    Assert-Condition ($viewModelText -match 'public bool CanChangeOperatingMode\s*=>\s*!IsWpdRoute\s*&&') 'The operating mode must not change on the WPD route (issue #351).'
+    Assert-Condition ($viewModelText -match 'public void SelectStageCamera\(string alias\)\s*\{\s*if \(IsWpdRoute\)\s*\{[^}]*return;') 'The stage keys must do nothing on the WPD route (issue #351).'
+    Assert-Condition ($viewModelText -match 'public bool IsBindingMenuVisible\s*=>\s*!IsWpdRoute;') 'The assignment menu entry must not be offered on the WPD route (issue #351).'
+    $bindingMenuNode = @($windowXml.SelectNodes('//*[@*[local-name()="Command" and .="{Binding ShowBindingDemoCommand}"]]'))
+    Assert-Condition ($bindingMenuNode.Count -eq 1 -and $bindingMenuNode[0].GetAttribute('Visibility').StartsWith('{Binding IsBindingMenuVisible,')) 'The assignment menu entry must be shown through IsBindingMenuVisible (issue #351).'
+    foreach ($beginBindingNode in @($windowXml.SelectNodes('//*[@*[contains(., "BeginBindingCommand")]]'))) {
+        Assert-Condition ($null -ne $beginBindingNode.SelectSingleNode('ancestor-or-self::*[@*[local-name()="Name" and .="DualBindingOverlay"]]')) 'The command that starts the camera assignment may be reached only from inside the assignment overlay (issue #351).'
+    }
+    # Contracts build the WPD shell in one place only, so no contract builds a composition the product never builds.
+    $wpdContractsText = Get-Content -Raw -LiteralPath (Join-Path $RepositoryRoot 'tests/m3/OperatorShellTests/WpdLiveStageContracts.cs')
+    Assert-Condition (([regex]::Matches($wpdContractsText, 'wpdLiveStage:')).Count -eq 1 -and $wpdContractsText.Contains('private static class WpdRouteShell')) 'WpdLiveStageContracts must pass a WPD stage to a shell in one helper only (issue #351).'
     # Route switch for the WPD dual path (issue #351). The switch exists only as a build property; the launch
     # option is recognized only when it is on; the application reads only the build-time value.
     $shellProjectText = Get-Content -Raw -LiteralPath $shellProject

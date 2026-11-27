@@ -185,6 +185,7 @@
                                 <!-- Simulationでは機体照合の流れだけを確認する表示切替。
                                      HardwareDualでは実機割当そのものだが、起動時から必須なのでこの項目は無効になる。 -->
                                 <MenuItem Header="{Binding BindingMenuHeader}" Command="{Binding ShowBindingDemoCommand}"
+                                          Visibility="{Binding IsBindingMenuVisible, Converter={StaticResource BoolToVisibilityConverter}}"
                                           AutomationProperties.Name="{Binding BindingMenuAutomationName}" />
                                 <Separator />
                                 <MenuItem Header="readiness再検査(_R)" Command="{Binding PrepareNewCaptureCommand}" IsEnabled="{Binding CanPrepareNewCapture}"
@@ -2086,10 +2087,13 @@
                      ADR-0025。2台のうち「いま表示している1台」を CAM-A / CAM-B のどちらかへ
                      操作者が明示的に割り当てる。2台を同時に表示しないのは、並べて見比べる操作
                      こそがこの画面の防ごうとしている取り違えそのものだから。
-                     割当が Ready になるまで撮影は開始できない（Single へのフォールバックも無い）。 -->
-                <Grid Grid.Row="0" Grid.RowSpan="4" Panel.ZIndex="9"
+                     割当が Ready になるまで撮影は開始できない（Single へのフォールバックも無い）。
+                     The WPD route does not show this overlay: it has no assignment step, because the camera
+                     agent checks the registered cameras each time the live view starts. The gate stays set
+                     there, so hiding the overlay does not open capture. -->
+                <Grid x:Name="DualBindingOverlay" Grid.Row="0" Grid.RowSpan="4" Panel.ZIndex="9"
                       Background="{StaticResource ModalScrimBrush}"
-                      Visibility="{Binding DualBinding.IsOverlayVisible, Converter={StaticResource BoolToVisibilityConverter}}"
+                      Visibility="{Binding IsDualBindingOverlayVisible, Converter={StaticResource BoolToVisibilityConverter}}"
                       AutomationProperties.Name="{Binding DualBinding.OverlayAutomationName}">
                     <Border Width="760" HorizontalAlignment="Center" VerticalAlignment="Center" Padding="28"
                             Background="{StaticResource BarBrush}" BorderBrush="{StaticResource BorderStrongBrush}"
