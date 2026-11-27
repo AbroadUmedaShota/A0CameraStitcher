@@ -261,6 +261,7 @@ inline HeightMm HeightInMm(const ex::RegistrationWarning& w, const RegistrationT
     case L::g3: return "G3（一様なずれだけ）";
     case L::g4: return "G4（固定の合成条件のまま）";
     case L::confirmed: return "確定した位置（ライブの位置。紙の浮きは補正しない）";
+    case L::photo_corrected: return "写真に合わせて直した位置（紙の浮きは補正しない）";
     }
     return "不明な段";
 }
@@ -279,7 +280,8 @@ inline HeightMm HeightInMm(const ex::RegistrationWarning& w, const RegistrationT
     if (!reasons.empty()) {
         text += "。理由: ";
         for (std::size_t i = 0; i < reasons.size(); ++i) text += (i ? "、" : "") + reasons[i];
-    } else if (level.level != a0::m2::experimental::GeometryLevel::g1 && level.level != a0::m2::experimental::GeometryLevel::confirmed) {
+    } else if (level.level != a0::m2::experimental::GeometryLevel::g1 && level.level != a0::m2::experimental::GeometryLevel::confirmed &&
+               level.level != a0::m2::experimental::GeometryLevel::photo_corrected) {
         text += "。理由: 上の段に必要な推定が確かでないか、使えなかったため";
     }
     if (level.beyond_envelope_applied) text += "。許容の範囲を超えた量も、推定が確かなので当てています";
@@ -932,6 +934,79 @@ struct ConfirmedSeamDifference {
     const std::string measured = check.seam_difference_px ? "。" + say(SeamDifferenceSubject::given) : std::string{};
     if (by_hand) return "手で直した位置では" + why + "、JPEG は条件の位置で作りました。ライブは手で直した位置のままです" + measured + again;
     return "ライブで決めた位置では" + why + "、JPEG は条件の位置で作りました。ライブは決めた位置のままです" + measured + again;
+}
+
+// ---- The photo correction, the last resort of a composite and the warning tolerance (report v11) ----
+// What a person is told about the photo correction of a pair capture: whether the position was replaced by the position that the two originals
+// gave, or why it was kept. Made from the record alone. Empty when there is nothing to say: the record is not a report v11's, the capture was not
+// given a position of its own condition, or the condition does not carry the lower limit of the seam difference (the capture is what it was
+// before the photo correction existed). The sentences say what was done and the numbers; the choice that follows (retake or output) is the
+// screen's, and a sentence that ends in a button the screen does not have is not written here. A composite that is past the seam gate's line is
+// said to be past it, whatever was done to the position.
+[[nodiscard]] inline std::string PhotoCorrectionText(const a0::m2::experimental::SavedFixedCompositeRegistration& record) {
+    using namespace registration_text_detail;
+    const auto& capture = record.registration;
+    if (!capture.photo_correction) return {};
+    const auto& p = *capture.photo_correction;
+    const auto& limits = record.limits;
+    const auto px = [](double value) { return Q(value, Unit::px); };
+    const auto maximum = [](const std::optional<double>& value) { return value ? Q(*value, Unit::px) : std::string("不明"); };
+    const auto difference = [&]() { return p.seam_difference_px ? px(*p.seam_difference_px) : std::string("不明"); };
+    const std::string& code = p.outcome;
+    if (code == "corrected") {
+        std::string text = "写真に合わせて位置を直しました。この JPEG は直した位置で作りました（継ぎ目のずれ " + maximum(p.given_gate.maximum_px) + " → " +
+            (p.remade_gate ? maximum(p.remade_gate->maximum_px) : std::string("不明")) + "、基準 " + px(limits.seam_limit_px) + "）";
+        if (p.remade_gate && p.remade_gate->maximum_px && *p.remade_gate->maximum_px + limits.seam_guard_band_px > limits.seam_limit_px)
+            text += "。直した後も継ぎ目のずれが基準を超えています";
+        return text;
+    }
+    if (code == "kept-gate-within-line") return "位置はそのままです（継ぎ目のずれ " + maximum(p.given_gate.maximum_px) + "、基準 " + px(limits.seam_limit_px) + " 以内）";
+    if (code == "kept-difference-within-band") {
+        std::string text = "位置はそのままです。撮った写真から測った位置との差は、継ぎ目で最大 " + difference() + " で、直す下限（" +
+            (p.minimum_difference_px ? px(*p.minimum_difference_px) : std::string("不明")) + "）以下です";
+        if (p.given_gate.maximum_px) text += "（継ぎ目のずれ " + px(*p.given_gate.maximum_px) + "）";
+        return text;
+    }
+    if (code == "kept-by-hand") {
+        std::string text = "手で直した位置のままです（自動では直しません）";
+        if (p.seam_difference_px) text += "。撮った写真から測った位置とは、継ぎ目で最大 " + px(*p.seam_difference_px) + " 違います";
+        return text;
+    }
+    if (code == "kept-no-improvement")
+        return "撮った写真から測った位置で作り直しても継ぎ目のずれが小さくならないため、位置はそのままです（" + maximum(p.given_gate.maximum_px) + " → " +
+            (p.remade_gate ? maximum(p.remade_gate->maximum_px) : std::string("不明")) + "）。小さくならない状態が続く時は、ワンボタン校正をやり直してください";
+    if (code == "kept-estimate-not-verified") return "撮った写真からずれを測れませんでした。位置は前のままです。続く時はワンボタン校正をやり直してください";
+    if (code == "kept-beyond-range")
+        return "撮った写真から測った位置が、許される範囲より大きく動いています。設置が動いたかもしれません。位置は前のままです。ワンボタン校正をやり直してください";
+    if (code == "kept-gate-unmeasured") return "継ぎ目のずれを確かめられませんでした。位置は前のままです。仕上がりを見て確かめてください";
+    if (code == "kept-remade-unmeasured")
+        return "撮った写真から測った位置で作り直した合成の継ぎ目のずれを確かめられませんでした。位置は前のままです。仕上がりを見て確かめてください";
+    if (code == "kept-time-budget") return "時間が足りず、写真に合わせて直す処理を省きました。位置は前のままです";
+    return {};   // not-given, kept-not-enabled (nothing to say), or a code this sentence does not know
+}
+// Why a composite was made by a last resort, from the code the record keeps. A code that is not known gives no sentence (it is never printed).
+[[nodiscard]] inline std::string CompositeFallbackText(std::string_view code) {
+    if (code == "position-refused") return "渡された位置を使えなかったため、条件の位置で作りました";
+    if (code == "condition-mapping-uncovered")
+        return "条件の位置では継ぎ目が重なりの外に出るか、出力の端が覆われないため、撮った写真から測った位置（紙の浮きは補正しない）で作りました";
+    if (code == "base-pose-beyond-range") return "条件の位置が許される範囲の外です。校正をやり直してください";
+    if (code == "record-rederived") return "記録を作る途中で問題が起きたため、継ぎ目のずれの測定を外して記録を作り直しました";
+    if (code == "redrawn") return "描く途中で問題が起きたため、写真からの推定を使わずに条件の位置で描き直しました";
+    return {};
+}
+// The record's own sentence about its composite's last resort (empty: it was made the usual way, or the record is not a report v11's).
+[[nodiscard]] inline std::string CompositeFallbackText(const a0::m2::experimental::SavedFixedCompositeRegistration& record) {
+    return record.registration.composite_fallback ? CompositeFallbackText(*record.registration.composite_fallback) : std::string{};
+}
+// The tolerance the screen warns about a seam displacement with, and where it came from (empty: the record is not a report v11's, or the source
+// is not known).
+[[nodiscard]] inline std::string WarningToleranceText(const a0::m2::experimental::SavedFixedCompositeRegistration& record) {
+    using namespace registration_text_detail;
+    const auto& tolerance = record.registration.warning_tolerance;
+    if (!tolerance) return {};
+    if (tolerance->source == a0::m2::experimental::kWarningToleranceSeamLine) return "ずれの警告を出す許容: 継ぎ目の基準と同じ（" + Q(tolerance->px, Unit::px) + "）";
+    if (tolerance->source == a0::m2::experimental::kWarningToleranceCondition) return "ずれの警告を出す許容: 条件で選んだ値（" + Q(tolerance->px, Unit::px) + "）";
+    return {};
 }
 
 // The assessment as a heading for the list of warnings (not "合格").

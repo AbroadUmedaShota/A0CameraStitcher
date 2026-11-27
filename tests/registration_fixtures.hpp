@@ -416,4 +416,38 @@ inline std::string ReportV9Text(ReportV8Options o={}){
     o.v9=true;o.schema="a0.uncalibrated-still-review.v9";
     return ReportV8Text(o);
 }
+
+// The three members that the report v11 adds to fixedCompositeRegistration (after confirmedPositionCheck, before geometryLevel): photoCorrection,
+// compositeFallback and warningTolerance, written the way the document says (formats 4.15), from the values as given. Nothing is checked: a
+// combination that the reader refuses is built as asked, so that a test can put it into a report.
+struct PhotoGateSpec {
+    std::string state{"pass"},cause{"none"};
+    std::optional<double> maximum_px;
+};
+struct PhotoCorrectionSpec {
+    std::string outcome{"not-given"};
+    std::optional<double> minimum_difference_px,seam_difference_px;
+    PhotoGateSpec given_gate;
+    std::optional<PhotoGateSpec> remade_gate;
+    struct Mapping {Pose pose;double h0_mm{0},slope_x{0},slope_y{0};};
+    std::optional<Mapping> corrected_mapping;
+    std::optional<std::string> fallback;                  // compositeFallback: null unless set
+    double tolerance_px{1};
+    std::string tolerance_source{"seam-line"};
+};
+inline std::string PhotoGateJson(const PhotoGateSpec& g){
+    using namespace detail;
+    return "{\"state\":"+Str(g.state)+",\"cause\":"+Str(g.cause)+",\"maximumPx\":"+OptNum(g.maximum_px)+"}";
+}
+inline std::string ReportV11MembersJson(const PhotoCorrectionSpec& p){
+    using namespace detail;
+    std::string s="\"photoCorrection\":{\"outcome\":"+Str(p.outcome)+",\"minimumSeamDifferencePx\":"+OptNum(p.minimum_difference_px)+",\"seamDifferencePx\":"+
+        OptNum(p.seam_difference_px)+",\"givenGate\":"+PhotoGateJson(p.given_gate)+",\"remadeGate\":"+(p.remade_gate?PhotoGateJson(*p.remade_gate):std::string("null"))+
+        ",\"correctedMapping\":";
+    if(p.corrected_mapping){const auto& m=*p.corrected_mapping;
+        s+="{\"pose\":"+PoseJson(m.pose)+",\"surface\":{\"h0Mm\":"+Num(m.h0_mm)+",\"slopeX\":"+Num(m.slope_x)+",\"slopeY\":"+Num(m.slope_y)+"}}";
+    }else s+="null";
+    s+="},\"compositeFallback\":"+(p.fallback?Str(*p.fallback):std::string("null"))+",\"warningTolerance\":{\"px\":"+Num(p.tolerance_px)+",\"source\":"+Str(p.tolerance_source)+"}";
+    return s;
+}
 }

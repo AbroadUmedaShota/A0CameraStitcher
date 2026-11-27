@@ -36,7 +36,10 @@ namespace a0::m2::experimental {
 // every level.
 // confirmed (#437, report v9): the window's confirmed position (ConfirmedPosition below): its pose and surface, no layer 2.
 // It is a candidate only when a position was given for this condition, and then only it and G4 are (never G1 to G3).
-enum class GeometryLevel {g1,g2,g3,g4,confirmed};
+// photo-corrected (report v11): the mapping that the estimate on the two originals found (its pose and the plane turned about the seam
+// line, no layer 2, the shape of G2), made the capture's mapping because the photo correction found the given position worse (the record's
+// photoCorrection says why). Only the report v11 has it.
+enum class GeometryLevel {g1,g2,g3,g4,confirmed,photo_corrected};
 [[nodiscard]] constexpr std::string_view GeometryLevelCode(GeometryLevel level){
     switch(level){
     case GeometryLevel::g1:return "G1";
@@ -44,11 +47,13 @@ enum class GeometryLevel {g1,g2,g3,g4,confirmed};
     case GeometryLevel::g3:return "G3";
     case GeometryLevel::g4:return "G4";
     case GeometryLevel::confirmed:return "confirmed";
+    case GeometryLevel::photo_corrected:return "photo-corrected";
     }
     return {};
 }
 [[nodiscard]] constexpr std::optional<GeometryLevel> ParseGeometryLevel(std::string_view text){
-    for(const auto l:{GeometryLevel::g1,GeometryLevel::g2,GeometryLevel::g3,GeometryLevel::g4,GeometryLevel::confirmed})if(GeometryLevelCode(l)==text)return l;
+    for(const auto l:{GeometryLevel::g1,GeometryLevel::g2,GeometryLevel::g3,GeometryLevel::g4,GeometryLevel::confirmed,GeometryLevel::photo_corrected})
+        if(GeometryLevelCode(l)==text)return l;
     return std::nullopt;
 }
 
@@ -389,6 +394,51 @@ struct LayerTwoPointSource {
     std::optional<std::string> fallback_reason;   // not used: edge-share, no-points or measurer-failed
 };
 
+// ---- The photo correction, the composite's last resort and the warning tolerance (report v11) ----
+// What the report v11 records of the photo correction of a pair capture, of a composite made by a last resort, and of the tolerance the
+// screen warns with. Nothing here decides anything: a capture decides, and the record keeps what it decided so that a reader can check the
+// numbers against the rules of the formats document 4.15. Written and read only by the report v11.
+//
+// The outcome codes of the photo correction, in the order of the decision's table (row 1 first). The position changes in `corrected` only.
+inline constexpr std::array<std::string_view,12> kPhotoCorrectionOutcomeCodes{
+    "not-given","kept-not-enabled","kept-by-hand","kept-estimate-not-verified","kept-beyond-range","kept-difference-within-band",
+    "kept-gate-unmeasured","kept-gate-within-line","kept-time-budget","kept-remade-unmeasured","kept-no-improvement","corrected"};
+// The row (1 to 12) of an outcome code, 0 for any other text (exact match: no case folding, no trimming).
+[[nodiscard]] constexpr int PhotoCorrectionOutcomeRow(std::string_view code){
+    for(std::size_t i=0;i<kPhotoCorrectionOutcomeCodes.size();++i)if(kPhotoCorrectionOutcomeCodes[i]==code)return static_cast<int>(i)+1;
+    return 0;
+}
+inline constexpr int kPhotoCorrectionRowCorrected=12;
+// Why a composite was made by a last resort (the capture's usual way could not draw it), when it was.
+inline constexpr std::array<std::string_view,5> kCompositeFallbackCodes{
+    "position-refused","condition-mapping-uncovered","base-pose-beyond-range","record-rederived","redrawn"};
+[[nodiscard]] constexpr bool IsCompositeFallbackCode(std::string_view code){
+    for(const auto c:kCompositeFallbackCodes)if(c==code)return true;
+    return false;
+}
+// Where the tolerance the screen warns with came from: the seam gate's own line (the tolerance is that line) or the condition's chosen value.
+inline constexpr std::string_view kWarningToleranceSeamLine="seam-line",kWarningToleranceCondition="condition";
+
+// The seam gate's result on one composite, as the photo correction keeps it: the state, the cause and the maximum (output px; empty when the
+// gate measured none, which is always so for a gate that did not run).
+struct PhotoCorrectionGate {
+    registration_gate::GateState state{registration_gate::GateState::not_run};
+    registration_gate::GateCause cause{registration_gate::GateCause::none};
+    std::optional<double> maximum_px;
+};
+struct PhotoCorrectionRecord {
+    std::string outcome;                              // one of kPhotoCorrectionOutcomeCodes
+    std::optional<double> minimum_difference_px;      // the condition's lower limit of the seam difference, when it has one
+    std::optional<double> seam_difference_px;         // the seam difference of the estimate's mapping and the given position, when measured
+    PhotoCorrectionGate given_gate;                   // the gate on the composite made first (with the given position, or the level the capture chose)
+    std::optional<PhotoCorrectionGate> remade_gate;   // the gate on the composite remade with the estimate's mapping (rows 10 to 12)
+    std::optional<RegisteredMapping> corrected_mapping;   // the estimate's mapping (pose and surface, no layer 2) when the position was corrected
+};
+struct WarningToleranceRecord {
+    double px{};                                      // output px
+    std::string source;                               // kWarningToleranceSeamLine or kWarningToleranceCondition
+};
+
 // ---- What the capture decided ----
 struct CaptureRegistration {
     content_registration::RegistrationResult registration;   // the pose estimate; components are measured from p_b (RegistrationComponentsFromBase)
@@ -409,6 +459,12 @@ struct CaptureRegistration {
     // (content_registration::SurfaceAppliedAcrossWidthOfLambda). It depends on the calibration only, so it is set at every level. Empty: not
     // set; a v10 writer refuses that, and the v8 and v9 writers do not write it.
     std::optional<double> seam_line_lambda;
+    // Report v11: what the photo correction decided (always set for a v11 writer), the reason a composite was made by a last resort (empty:
+    // it was made the usual way) and the tolerance the screen warns with (always set for a v11 writer). The v8 to v10 writers refuse a
+    // record that has any of them, or the level photo-corrected.
+    std::optional<PhotoCorrectionRecord> photo_correction;
+    std::optional<std::string> composite_fallback;
+    std::optional<WarningToleranceRecord> warning_tolerance;
 };
 
 // The four range components of p-hat - p_b (11.19.2): |(dtx, dty)| mm, |drz| deg, |(drx, dry)| deg, |dtz| percent, each against
@@ -480,7 +536,11 @@ struct SavedFixedCompositeRegistration {
 // estimated plane turned about the seam line (SurfaceAppliedAcrossWidthOfLambda of the estimated plane, all zero when none was estimated,
 // and the lambda), never the estimated plane itself. A v10 confirmed position has no slope across the width (ConfirmedPositionV10Fault).
 // Everything else is v9's, name for name.
-enum class RegistrationReportFormat {v8,v9,v10};
+// v11 (schema a0.uncalibrated-still-review.v11) is v10 with three members of fixedCompositeRegistration after confirmedPositionCheck:
+// photoCorrection (the outcome code of the photo correction, its numbers and the corrected mapping), compositeFallback (a code or null) and
+// warningTolerance ({px, source}), and the geometry level photo-corrected. confirmedPosition keeps its meaning (the position as it was given);
+// the corrected mapping is a member of photoCorrection. Everything else is v10's, name for name.
+enum class RegistrationReportFormat {v8,v9,v10,v11};
 // What a v10 report cannot carry of a confirmed position (empty: it can): a slope across the width that is not 0, compared by value (-0 is
 // 0). The v10 writer, the v10 reader and the capture's entrance that writes v10 call this one function; PositionFault (all versions) is
 // not changed by it.
@@ -490,7 +550,9 @@ enum class RegistrationReportFormat {v8,v9,v10};
 // locale, -0 written as 0. The record must be consistent (its derived fields equal to their derivation); the writer checks it
 // and throws std::logic_error otherwise, so a report it writes is one the reader accepts. A record with a confirmed position, the level
 // confirmed or a v9 warning cannot be written as v8 (std::logic_error). A record without a seam line lambda, or one that breaks the v10
-// rules above, cannot be written as v10 (std::logic_error); the v8 and v9 writers do not read the lambda.
+// rules above, cannot be written as v10 (std::logic_error); the v8 and v9 writers do not read the lambda. A record without its photo
+// correction or its warning tolerance, or one whose three v11 members do not agree with the rest of the record, cannot be written as v11; a
+// record that has any v11 member or the level photo-corrected cannot be written as v8 to v10 (std::logic_error).
 [[nodiscard]] std::string FixedCompositeRegistrationJson(const SavedFixedCompositeRegistration& record,RegistrationReportFormat format=RegistrationReportFormat::v8);
 [[nodiscard]] std::string RegistrationWarningsJson(const std::vector<RegistrationWarning>& warnings);
 [[nodiscard]] std::string RegistrationAssessmentJson(const RegistrationAssessment& assessment);
@@ -633,13 +695,17 @@ struct RegistrationRecordIdentity {
 [[nodiscard]] SavedFixedCompositeRegistration RecordOfCapture(const RegistrationRecordIdentity& identity,const CaptureRegistrationRequest& request,
     const PreparedCaptureRegistration& prepared,const FixedCompositeSha256& hash);
 
-// The strict reader of a whole v8, v9 or v10 report text's three members above (the rest of the report is the caller's; the report's
+// The strict reader of a whole v8, v9, v10 or v11 report text's three members above (the rest of the report is the caller's; the report's
 // schema names the version, and any other schema is refused). Rejects a missing, extra or duplicated member, a value of the wrong kind or
 // out of range, an unknown code, any derived field that differs from its derivation (components, applied flags, warnings, assessment, both
 // geometry hashes), and any text that the writer would not write for the values read. A v8 text that has anything of v9 is refused: the
 // v8 reader reads a v8 report as it always did. A v9 text whose level confirmed has a mapping that is not its confirmed position, or whose
 // position and check disagree with the rest of the record, is refused. A v8 or v9 text with a surfaceRule is refused, and so is a v10 text
 // without one, with an unknown rule, a G1 or G2 mapping whose plane is not the turned plane of its estimate and lambda (or whose plane
-// cannot be turned), or a confirmed position with a slope across the width. Every failure is std::invalid_argument.
+// cannot be turned), or a confirmed position with a slope across the width. A v11 text is refused for a v11 member that is missing, extra or
+// of the wrong kind, an outcome, fallback or tolerance source that is not a known code, and any number or code of the three members that
+// breaks the rules of the formats document 4.15 against the rest of the record (a corrected mapping without the outcome corrected or the
+// other way round, a gate or a difference that does not fit the outcome, the level photo-corrected without it). A v8 to v10 text that has a
+// v11 member or the level photo-corrected is refused. Every failure is std::invalid_argument.
 [[nodiscard]] SavedFixedCompositeRegistration ReadFixedCompositeRegistrationReport(std::string_view report_text,const FixedCompositeSha256& hash);
 }
