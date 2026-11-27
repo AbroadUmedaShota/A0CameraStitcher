@@ -173,8 +173,9 @@ try {
         Assert-Condition ($button.GetAttribute('Focusable') -ne 'False') 'A dual binding overlay button must never be made unfocusable (issue #62).'
     }
     Assert-Condition ($windowText.Contains('AutomationProperties.LiveSetting="Assertive"')) 'The binding invalidation notice must announce itself assertively (issue #62).'
-    # Window-close "confirming" indicator (issue #228). It must not live inside the binding overlay (✕ can be pressed
-    # after that overlay is gone), its text must be the announced live region (an explicit AutomationProperties.Name on
+    # Window-close "confirming" indicator (issue #228). It must not live inside the binding overlay (the close control
+    # is reachable under every overlay, and the indicator also shows when the binding overlay does not, for example once
+    # the binding is Ready), its text must be the announced live region (an explicit AutomationProperties.Name on
     # it would replace the text for a screen reader), and the code-behind must raise it before disabling the window.
     $confirmingNode = @($windowXml.SelectNodes('//*[@*[local-name()="Visibility" and contains(., "DualBinding.IsShutdownConfirming")]]')) | Select-Object -First 1
     Assert-Condition ($null -ne $confirmingNode) 'The window must bind an indicator to DualBinding.IsShutdownConfirming (issue #228).'
@@ -248,7 +249,7 @@ try {
     foreach ($marker in @('AutoFocusCommand', 'CanExecuteAutoFocus', 'IsFocusTargetOutsideLiveCameraDomain', 'IsFocusPanelAvailable', 'DualCameraExecutionEnvironment.HardwareDual', 'MfCoarseForwardCommand', 'MfFineForwardCommand', 'TogglePeakingCommand', 'FocusPeakingOverlayRenderer', 'SwitchLiveCameraToTargetDomainCommand', 'CameraAFocusStatusText', 'FocusExecutionResult', 'LastPreCaptureAutoFocusResult')) {
         Assert-Condition ($viewModelText.Contains($marker)) "Operator shell is missing required focus panel marker (issue #31): $marker"
     }
-    foreach ($marker in @('フォーカスパネル AF実行 MFステップ ピーキング 固定状態チップ 撮影系操作', 'フォーカスパネル 実機モードでは無効表示 fail-closed 理由', 'MF粗ステップ', 'MF微ステップ', 'フォーカスピーキング')) {
+    foreach ($marker in @('フォーカスパネル AF実行 MFステップ ピーキング 固定状態チップ 撮影系操作', 'MF粗ステップ', 'MF微ステップ', 'フォーカスピーキング')) {
         Assert-Condition ($windowText.Contains($marker)) "Operator shell window is missing required focus panel binding/marker (issue #31): $marker"
     }
     $peakingRendererPath = Join-Path $RepositoryRoot 'src/m3/OperatorShell/Simulated/FocusPeakingOverlayRenderer.cs'
@@ -603,6 +604,78 @@ try {
         Assert-Condition (-not $wpdStageRoot[0].OuterXml.Contains($wpdBannedWord)) "The WPD live stage markup must not say '$wpdBannedWord' (issues #291, #351)."
         Assert-Condition (-not $wpdStageText.Contains($wpdBannedWord)) "The WPD live stage view model must not say '$wpdBannedWord' (issues #291, #351)."
     }
+    # The route's overlays and the window controls (issue #351). The camera assignment overlay belongs to the SDK route:
+    # the WPD route does not show it, yet keeps the assignment required so that hiding it opens no capture gate. The
+    # window controls sit above every other direct child of the canvas, so no overlay can cover them.
+    $xamlNamespace = 'http://schemas.microsoft.com/winfx/2006/xaml'
+    $bindingOverlayRoot = @($windowXml.SelectNodes('//*[@*[local-name()="Name" and .="DualBindingOverlay"]]'))
+    Assert-Condition ($bindingOverlayRoot.Count -eq 1 -and $bindingOverlayRoot[0].GetAttribute('Name', $xamlNamespace) -eq 'DualBindingOverlay') 'The camera assignment overlay must carry the name DualBindingOverlay (issue #351).'
+    $bindingOverlayVisibility = $bindingOverlayRoot[0].GetAttribute('Visibility')
+    Assert-Condition ($bindingOverlayVisibility.StartsWith('{Binding IsDualBindingOverlayVisible,') -and -not $bindingOverlayVisibility.Contains('DualBinding.IsOverlayVisible')) 'The camera assignment overlay must be shown through IsDualBindingOverlayVisible, not straight from DualBinding.IsOverlayVisible (issue #351).'
+    Assert-Condition ($viewModelText -match 'public bool IsDualBindingOverlayVisible\s*=>\s*DualBinding\.IsOverlayVisible\s*&&\s*!IsWpdRoute;') 'IsDualBindingOverlayVisible must be DualBinding.IsOverlayVisible && !IsWpdRoute (issue #351).'
+    Assert-Condition ($viewModelText -match 'internal bool IsWpdRoute\s*=>\s*WpdLiveStage is not null;') 'IsWpdRoute must be decided by the WPD stage alone (issue #351).'
+    Assert-Condition ($viewModelText -match 'isRequired:\s*isHardwareDual') 'The camera assignment must stay required in the hardware dual environment, on the WPD route too (issue #351).'
+    Assert-Condition ($viewModelText -match 'public bool CanCapture\s*=>\s*!IsWpdRoute\s*&&') 'CanCapture must be closed on the WPD route before any other term (issue #351).'
+    Assert-Condition ($viewModelText -match 'public bool CanChangeOperatingMode\s*=>\s*!IsWpdRoute\s*&&') 'The operating mode must not change on the WPD route (issue #351).'
+    Assert-Condition ($viewModelText -match 'public void SelectStageCamera\(string alias\)\s*\{\s*if \(IsWpdRoute\)\s*\{[^}]*return;') 'The stage keys must do nothing on the WPD route (issue #351).'
+    Assert-Condition ($viewModelText -match 'public bool IsBindingMenuVisible\s*=>\s*!IsWpdRoute;') 'The assignment menu entry must not be offered on the WPD route (issue #351).'
+    # The history window can write an adoption of a result of the routes that capture: the WPD route opens none.
+    Assert-Condition ($viewModelText -match 'public bool CanOpenHistoricalReview\s*=>\s*!IsWpdRoute\s*&&') 'The history window must not open on the WPD route (issue #351).'
+    # The values and words of the routes that capture are shown on the WPD route only through members that say it: the
+    # severity tags, the retry note, the footer and the capture record of the bottom band are not written into the
+    # markup as fixed texts.
+    Assert-Condition (@($windowXml.SelectNodes('//*[@Text="Blocker" or @Text="Caution"]')).Count -eq 0) 'The severity tags Blocker and Caution must be bound to the route aware labels (issue #351).'
+    Assert-Condition (-not $windowText.Contains('Nikon D810')) 'The camera footer must come from CameraSpecFooterText, not from fixed markup text (issue #351).'
+    $retryNote = @($windowXml.SelectNodes('//*[contains(@Text, "NO AUTO RETRY")]'))
+    Assert-Condition ($retryNote.Count -eq 1 -and $retryNote[0].GetAttribute('Visibility').StartsWith('{Binding IsNoAutoRetryNoteVisible,')) 'The retry note of the capture routes must be shown through IsNoAutoRetryNoteVisible (issue #351).'
+    $captureRecordRuns = @($windowXml.SelectNodes('//*[local-name()="Run" and (@Text="撮影ID " or @Text="原画像 " or @Text="合成 ")]'))
+    Assert-Condition ($captureRecordRuns.Count -eq 3) 'The bottom band must hold the transaction id, originals and stitch parts (issue #351).'
+    foreach ($captureRecordRun in $captureRecordRuns) {
+        Assert-Condition ($captureRecordRun.ParentNode.GetAttribute('Visibility').StartsWith('{Binding IsStatusBarCaptureRecordVisible,')) 'The capture record of the bottom band must be shown through IsStatusBarCaptureRecordVisible (issue #351).'
+    }
+    Assert-Condition ($viewModelText -match 'public bool IsStatusBarCaptureRecordVisible\s*=>\s*!IsWpdRoute;') 'The bottom band shows no capture record on the WPD route (issue #351).'
+    Assert-Condition ($viewModelText -match 'public bool IsNoAutoRetryNoteVisible\s*=>\s*!IsWpdRoute;') 'The retry note of the capture routes is not shown on the WPD route (issue #351).'
+    # The setup badge keeps its accent colours on the routes that judge the setup and is drawn plainly on the WPD route.
+    Assert-Condition ($viewModelText -match 'public bool IsSetupStatusEmphasized\s*=>\s*!IsWpdRoute;' -and ([regex]::Matches($windowText, '\{Binding IsSetupStatusEmphasized\}')).Count -eq 2) 'The setup badge must be drawn plainly on the WPD route, through IsSetupStatusEmphasized (issue #351).'
+    # The spoken name of the focus panel's reason is route aware: the other routes keep their words, from the view model.
+    Assert-Condition ($windowText.Contains('{Binding FocusPanelUnavailableAutomationName}') -and $viewModelText.Contains('フォーカスパネル 実機モードでは無効表示 fail-closed 理由')) 'The focus panel reason must keep its spoken name for the routes that capture, through FocusPanelUnavailableAutomationName (issue #31).'
+    $bindingMenuNode = @($windowXml.SelectNodes('//*[@*[local-name()="Command" and .="{Binding ShowBindingDemoCommand}"]]'))
+    Assert-Condition ($bindingMenuNode.Count -eq 1 -and $bindingMenuNode[0].GetAttribute('Visibility').StartsWith('{Binding IsBindingMenuVisible,')) 'The assignment menu entry must be shown through IsBindingMenuVisible (issue #351).'
+    foreach ($beginBindingNode in @($windowXml.SelectNodes('//*[@*[contains(., "BeginBindingCommand")]]'))) {
+        Assert-Condition ($null -ne $beginBindingNode.SelectSingleNode('ancestor-or-self::*[@*[local-name()="Name" and .="DualBindingOverlay"]]')) 'The command that starts the camera assignment may be reached only from inside the assignment overlay (issue #351).'
+    }
+    $rootCanvasNode = @($windowXml.SelectNodes('//*[@*[local-name()="Name" and .="RootCanvas"]]'))
+    Assert-Condition ($rootCanvasNode.Count -eq 1) 'MainWindow.xaml must have one RootCanvas (issue #351).'
+    $canvasChildren = @($rootCanvasNode[0].ChildNodes | Where-Object { $_.NodeType -eq 'Element' -and $_.LocalName -notlike 'Grid.*' })
+    $titleBarNode = @($canvasChildren | Where-Object { $_.GetAttribute('Name', $xamlNamespace) -eq 'TitleBar' })
+    Assert-Condition ($titleBarNode.Count -eq 1) 'The canvas must have one direct child named TitleBar (issue #351).'
+    $titleBarZ = if ($titleBarNode[0].HasAttribute('Panel.ZIndex')) { [int]$titleBarNode[0].GetAttribute('Panel.ZIndex') } else { 0 }
+    $otherZ = @($canvasChildren | Where-Object { -not [object]::ReferenceEquals($_, $titleBarNode[0]) } | ForEach-Object { if ($_.HasAttribute('Panel.ZIndex')) { [int]$_.GetAttribute('Panel.ZIndex') } else { 0 } })
+    Assert-Condition ($otherZ.Count -ge 3 -and $titleBarZ -gt ($otherZ | Measure-Object -Maximum).Maximum) "The title bar (ZIndex $titleBarZ) must sit above every other direct child of the canvas (highest $(($otherZ | Measure-Object -Maximum).Maximum)) (issue #351)."
+    $closeNode = @($titleBarNode[0].SelectNodes('.//*[@*[local-name()="Name" and .="TitleBar_CloseButton"]]'))
+    Assert-Condition ($closeNode.Count -eq 1 -and $closeNode[0].LocalName -eq 'Button' -and $closeNode[0].GetAttribute('Click') -eq 'CloseWindow_Click') 'The close button must be named TitleBar_CloseButton, sit in the title bar and call CloseWindow_Click (issue #351).'
+    # The title bar carries the window controls and the consent chip only: no menu, and no command other than the one
+    # that reopens the consent; the only handlers are the three window buttons.
+    Assert-Condition (@($titleBarNode[0].SelectNodes('.//*[local-name()="Menu" or local-name()="MenuItem" or local-name()="ContextMenu"]')).Count -eq 0) 'The title bar must not hold a menu (issue #351).'
+    $titleBarCommands = @($titleBarNode[0].SelectNodes('descendant-or-self::*/@Command') | ForEach-Object { $_.Value })
+    Assert-Condition ($titleBarCommands.Count -eq 1 -and $titleBarCommands[0] -eq '{Binding ShowConsentCommand}') 'The title bar may carry only the command that reopens the consent (issue #351).'
+    $titleBarClicks = @($titleBarNode[0].SelectNodes('descendant-or-self::*/@Click') | ForEach-Object { $_.Value } | Sort-Object)
+    Assert-Condition (($titleBarClicks -join ',') -eq 'CloseWindow_Click,MaximizeWindow_Click,MinimizeWindow_Click') "The title bar may handle only the three window buttons; found: $($titleBarClicks -join ',') (issue #351)."
+    # A window for tests may be built in the hardware dual environment only from the test assembly: the application
+    # reaches the window only through its public constructor, and the test constructor stays internal.
+    $mainWindowCodeText = Get-Content -Raw -LiteralPath (Join-Path $RepositoryRoot 'src/m3/OperatorShell/MainWindow.xaml.cs')
+    Assert-Condition ($mainWindowCodeText.Contains('internal MainWindow(string syntheticTestRoot, IWpdAgentHost wpdAgentHost, WpdLiveStageOptions? wpdLiveStageOptions)')) 'The window built for tests on a fake Agent life must stay internal (issue #351).'
+    Assert-Condition ($mainWindowCodeText -match 'environment == DualCameraExecutionEnvironment\.HardwareDual && syntheticTestRoot is null\s*\?\s*HardwareSingleAppSessionLease\.Acquire\(\)') 'Only a window without a test root may take the exclusive session lease (issue #351).'
+    Assert-Condition ($mainWindowCodeText.Contains('wpdAgentHost is WpdCameraAgentLifecycle')) 'A window on a test root must refuse the real Agent life (issue #351).'
+    Assert-Condition ($mainWindowCodeText -match '_wpdAgentHost is null && syntheticTestRoot is null\)') 'The SDK Agent life must not be made for a window on a test root (issue #351).'
+    foreach ($testWindowWord in @('syntheticTestRoot', 'IWpdAgentHost', 'WpdLiveStageOptions')) {
+        Assert-Condition (-not $appStartupTextEarly.Contains($testWindowWord)) "App.xaml.cs must not reach the window built for tests ('$testWindowWord') (issue #351)."
+    }
+    $windowCreations = @(Get-ChildItem -LiteralPath $shellRoot -Recurse -Filter '*.cs' | Where-Object { $_.FullName -notmatch '[\\/](obj|bin)[\\/]' } | Select-String -Pattern 'new MainWindow\(' | ForEach-Object { $_.Path } | Sort-Object -Unique)
+    Assert-Condition (@($windowCreations | Where-Object { -not ($_.EndsWith('App.xaml.cs') -or $_.EndsWith('LaunchWindow.xaml.cs')) }).Count -eq 0) 'Only App and the launch window may create the operator window (issue #351).'
+    # Contracts build the WPD shell in one place only, so no contract builds a composition the product never builds.
+    $wpdContractsText = Get-Content -Raw -LiteralPath (Join-Path $RepositoryRoot 'tests/m3/OperatorShellTests/WpdLiveStageContracts.cs')
+    Assert-Condition (([regex]::Matches($wpdContractsText, 'wpdLiveStage:')).Count -eq 1 -and $wpdContractsText.Contains('private static class WpdRouteShell')) 'WpdLiveStageContracts must pass a WPD stage to a shell in one helper only (issue #351).'
     # Route switch for the WPD dual path (issue #351). The switch exists only as a build property; the launch
     # option is recognized only when it is on; the application reads only the build-time value.
     $shellProjectText = Get-Content -Raw -LiteralPath $shellProject

@@ -49,7 +49,10 @@
                 </Grid.RowDefinitions>
 
                 <!-- ============================ タイトルバー ============================ -->
-                <Border Grid.Row="0" Background="{StaticResource BarBrush}"
+                <!-- The window controls (close, minimize, maximize, move) sit above every overlay in this
+                     window, so a person can always reach them. Keep this value higher than the ZIndex of
+                     every other direct child of RootCanvas. -->
+                <Border x:Name="TitleBar" Grid.Row="0" Panel.ZIndex="20" Background="{StaticResource BarBrush}"
                         BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,0,0,1"
                         MouseLeftButtonDown="TitleBar_MouseLeftButtonDown">
                     <DockPanel LastChildFill="False">
@@ -98,7 +101,7 @@
                                 Visibility="{Binding IsSafetyAckPending, Converter={StaticResource BoolToVisibilityConverter}}"
                                 AutomationProperties.Name="{Binding SafetyAckAutomationName}" />
 
-                        <Button DockPanel.Dock="Right" Style="{StaticResource CloseCaptionButtonStyle}"
+                        <Button x:Name="TitleBar_CloseButton" DockPanel.Dock="Right" Style="{StaticResource CloseCaptionButtonStyle}"
                                 Content="✕" Click="CloseWindow_Click"
                                 AutomationProperties.Name="ウィンドウを閉じる" />
                         <Button DockPanel.Dock="Right" Style="{StaticResource CaptionButtonStyle}"
@@ -133,13 +136,13 @@
                                 <MenuItem Header="未採用の履歴(_H)..." Click="OnOpenHistoricalReview"
                                           IsEnabled="{Binding CanOpenHistoricalReview}"
                                           AutomationProperties.AutomationId="OpenHistoricalReview"
-                                          AutomationProperties.Name="未採用の履歴 詳細確認と明示採用 ライブ表示と機体照合の開始前に利用" />
+                                          AutomationProperties.Name="{Binding HistoricalReviewMenuAutomationName}" />
                                 <MenuItem Header="保存した補正条件を確認(_C)..." Click="OnOpenSavedEvaluationConditions"
                                           IsEnabled="{Binding CanOpenHistoricalReview}"
                                           AutomationProperties.AutomationId="OpenSavedEvaluationConditions"
                                           ToolTipService.ShowOnDisabled="True"
-                                          ToolTip="ライブ表示と機体照合の開始前に利用できます。"
-                                          AutomationProperties.Name="ファイル 保存した補正条件を確認 設定内容のみ確認 ライブ表示と機体照合の開始前に利用" />
+                                          ToolTip="{Binding SavedConditionsMenuToolTip}"
+                                          AutomationProperties.Name="{Binding SavedConditionsMenuAutomationName}" />
                                 <MenuItem Header="保存先を指定(_L)..." Click="ChooseExportDirectory_Click"
                                           IsEnabled="{Binding CanChangeExportDirectory}"
                                           Visibility="{Binding IsStandardStageVisible, Converter={StaticResource BoolToVisibilityConverter}}"
@@ -185,6 +188,7 @@
                                 <!-- Simulationでは機体照合の流れだけを確認する表示切替。
                                      HardwareDualでは実機割当そのものだが、起動時から必須なのでこの項目は無効になる。 -->
                                 <MenuItem Header="{Binding BindingMenuHeader}" Command="{Binding ShowBindingDemoCommand}"
+                                          Visibility="{Binding IsBindingMenuVisible, Converter={StaticResource BoolToVisibilityConverter}}"
                                           AutomationProperties.Name="{Binding BindingMenuAutomationName}" />
                                 <Separator />
                                 <MenuItem Header="readiness再検査(_R)" Command="{Binding PrepareNewCaptureCommand}" IsEnabled="{Binding CanPrepareNewCapture}"
@@ -1394,7 +1398,7 @@
                                         <Border Margin="0,8,0,0" Padding="10" Background="{StaticResource InfoTintBrush}"
                                                 BorderBrush="{StaticResource InfoBorderBrush}" BorderThickness="1"
                                                 Visibility="{Binding IsFocusPanelUnavailable, Converter={StaticResource BoolToVisibilityConverter}}"
-                                                AutomationProperties.Name="フォーカスパネル 実機モードでは無効表示 fail-closed 理由">
+                                                AutomationProperties.Name="{Binding FocusPanelUnavailableAutomationName}">
                                             <TextBlock Text="{Binding FocusPanelUnavailableReason}" TextWrapping="Wrap"
                                                        FontSize="{StaticResource FontSizeCompact}"
                                                        Foreground="{StaticResource InfoBrush}" />
@@ -1499,14 +1503,34 @@
                                             <DockPanel LastChildFill="False">
                                                 <TextBlock DockPanel.Dock="Left" Text="設置判定" VerticalAlignment="Center"
                                                            Style="{StaticResource MutedTextStyle}" />
-                                                <Border DockPanel.Dock="Right" Padding="10,0" Height="24"
-                                                        Background="{StaticResource AccentTintBrush}"
-                                                        BorderBrush="{StaticResource AccentBrush}" BorderThickness="1">
+                                                <Border DockPanel.Dock="Right" Padding="10,0" Height="24" BorderThickness="1">
+                                                    <Border.Style>
+                                                        <Style TargetType="Border">
+                                                            <Setter Property="Background" Value="{StaticResource AccentTintBrush}" />
+                                                            <Setter Property="BorderBrush" Value="{StaticResource AccentBrush}" />
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding IsSetupStatusEmphasized}" Value="False">
+                                                                    <Setter Property="Background" Value="Transparent" />
+                                                                    <Setter Property="BorderBrush" Value="{StaticResource BorderBrush}" />
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </Border.Style>
                                                     <TextBlock Text="{Binding SetupStatusText}" VerticalAlignment="Center"
                                                                FontSize="{StaticResource FontSizeBody}" FontWeight="Medium"
-                                                               Foreground="{StaticResource AccentBrightBrush}"
                                                                AutomationProperties.LiveSetting="Polite" controls:LiveRegion.Announce="True"
-                                                               AutomationProperties.Name="{Binding SetupStatusText, StringFormat='設置判定 {0}'}" />
+                                                               AutomationProperties.Name="{Binding SetupStatusText, StringFormat='設置判定 {0}'}">
+                                                        <TextBlock.Style>
+                                                            <Style TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
+                                                                <Setter Property="Foreground" Value="{StaticResource AccentBrightBrush}" />
+                                                                <Style.Triggers>
+                                                                    <DataTrigger Binding="{Binding IsSetupStatusEmphasized}" Value="False">
+                                                                        <Setter Property="Foreground" Value="{StaticResource TextMutedBrush}" />
+                                                                    </DataTrigger>
+                                                                </Style.Triggers>
+                                                            </Style>
+                                                        </TextBlock.Style>
+                                                    </TextBlock>
                                                 </Border>
                                             </DockPanel>
                                             <Border Height="1" Margin="0,10" Background="{StaticResource BorderBrush}" />
@@ -1903,19 +1927,19 @@
                                                     <RowDefinition Height="Auto" />
                                                     <RowDefinition Height="Auto" />
                                                 </Grid.RowDefinitions>
-                                                <TextBlock Grid.Row="0" Text="Blocker" Style="{StaticResource SeverityTagStyle}"
+                                                <TextBlock Grid.Row="0" Text="{Binding BlockerLabel}" Style="{StaticResource SeverityTagStyle}"
                                                            Foreground="{StaticResource BlockerBrush}" Margin="0,0,8,4" />
                                                 <TextBlock Grid.Row="0" Grid.Column="1" Text="{Binding BlockerText}" TextWrapping="Wrap" Margin="0,0,0,4"
                                                            FontSize="{StaticResource FontSizeCompact}"
                                                            Foreground="{StaticResource BlockerBrush}"
                                                            AutomationProperties.LiveSetting="Assertive" controls:LiveRegion.Announce="True" />
-                                                <TextBlock Grid.Row="1" Text="Caution" Style="{StaticResource SeverityTagStyle}"
+                                                <TextBlock Grid.Row="1" Text="{Binding CautionLabel}" Style="{StaticResource SeverityTagStyle}"
                                                            Foreground="{StaticResource CautionBrush}" Margin="0,0,8,4" />
                                                 <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding CautionText}" TextWrapping="Wrap" Margin="0,0,0,4"
                                                            FontSize="{StaticResource FontSizeCompact}"
                                                            Foreground="{StaticResource CautionBrush}"
                                                            AutomationProperties.LiveSetting="Polite" controls:LiveRegion.Announce="True" />
-                                                <TextBlock Grid.Row="2" Text="Info" Style="{StaticResource SeverityTagStyle}"
+                                                <TextBlock Grid.Row="2" Text="{Binding InfoLabel}" Style="{StaticResource SeverityTagStyle}"
                                                            Foreground="{StaticResource InfoBrush}" Margin="0,0,8,0" />
                                                 <TextBlock Grid.Row="2" Grid.Column="1" Text="{Binding InfoText}" TextWrapping="Wrap"
                                                            FontSize="{StaticResource FontSizeCompact}"
@@ -1923,6 +1947,7 @@
                                             </Grid>
                                             <TextBlock Margin="0,8,0,0" FontSize="{StaticResource FontSizeCompact}"
                                                        Foreground="{StaticResource TextMutedBrush}"
+                                                       Visibility="{Binding IsNoAutoRetryNoteVisible, Converter={StaticResource BoolToVisibilityConverter}}"
                                                        Text="NO AUTO RETRY ／ 撮影失敗（再開不可）は再開・再試行しません。自動再試行回数は0回固定です。" />
                                         </StackPanel>
                                     </Border>
@@ -1930,7 +1955,7 @@
 
                                     <TextBlock Grid.Row="4" Margin="0,8,0,0" Style="{StaticResource MonoTextStyle}"
                                                TextWrapping="Wrap"
-                                               Text="CAM-A / CAM-B: Nikon D810 ／ 7360×4912 ／ JPEG Fine L" />
+                                               Text="{Binding CameraSpecFooterText}" />
                                 </Grid>
                             </Grid>
                         </Border>
@@ -2058,22 +2083,33 @@
                 <Border Grid.Row="3" Background="{StaticResource BarBrush}"
                         BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,1,0,0">
                     <DockPanel LastChildFill="False" Margin="14,0">
+                        <!-- The live-only route has no capture record to show: the part of the band that reads the
+                             transaction id, the originals and the stitch is for the routes that capture. -->
                         <TextBlock DockPanel.Dock="Left" VerticalAlignment="Center" Style="{StaticResource MonoTextStyle}"
-                                   FontSize="{StaticResource FontSizeCompact}">
+                                   FontSize="{StaticResource FontSizeCompact}"
+                                   Visibility="{Binding IsStatusBarCaptureRecordVisible, Converter={StaticResource BoolToVisibilityConverter}}">
                             <Run Text="撮影ID " /><Run Text="{Binding LastTransactionId, Mode=OneWay}" />
                         </TextBlock>
                         <TextBlock DockPanel.Dock="Left" Text="|" Margin="14,0" VerticalAlignment="Center"
-                                   Style="{StaticResource MonoTextStyle}" Foreground="{StaticResource BorderStrongBrush}" />
+                                   Style="{StaticResource MonoTextStyle}" Foreground="{StaticResource BorderStrongBrush}"
+                                   Visibility="{Binding IsStatusBarCaptureRecordVisible, Converter={StaticResource BoolToVisibilityConverter}}" />
                         <TextBlock DockPanel.Dock="Left" VerticalAlignment="Center" Style="{StaticResource MonoTextStyle}"
-                                   FontSize="{StaticResource FontSizeCompact}" TextTrimming="CharacterEllipsis" MaxWidth="360">
+                                   FontSize="{StaticResource FontSizeCompact}" TextTrimming="CharacterEllipsis" MaxWidth="360"
+                                   Visibility="{Binding IsStatusBarCaptureRecordVisible, Converter={StaticResource BoolToVisibilityConverter}}">
                             <Run Text="原画像 " /><Run Text="{Binding RetainedOriginals, Mode=OneWay}" />
                         </TextBlock>
                         <TextBlock DockPanel.Dock="Left" Text="|" Margin="14,0" VerticalAlignment="Center"
-                                   Style="{StaticResource MonoTextStyle}" Foreground="{StaticResource BorderStrongBrush}" />
+                                   Style="{StaticResource MonoTextStyle}" Foreground="{StaticResource BorderStrongBrush}"
+                                   Visibility="{Binding IsStatusBarCaptureRecordVisible, Converter={StaticResource BoolToVisibilityConverter}}" />
                         <TextBlock DockPanel.Dock="Left" VerticalAlignment="Center" Style="{StaticResource MonoTextStyle}"
-                                   FontSize="{StaticResource FontSizeCompact}" TextTrimming="CharacterEllipsis" MaxWidth="420">
+                                   FontSize="{StaticResource FontSizeCompact}" TextTrimming="CharacterEllipsis" MaxWidth="420"
+                                   Visibility="{Binding IsStatusBarCaptureRecordVisible, Converter={StaticResource BoolToVisibilityConverter}}">
                             <Run Text="合成 " /><Run Text="{Binding StitchResult, Mode=OneWay}" />
                         </TextBlock>
+                        <TextBlock x:Name="StatusBar_LiveOnlyText" DockPanel.Dock="Left" VerticalAlignment="Center"
+                                   Style="{StaticResource MonoTextStyle}" FontSize="{StaticResource FontSizeCompact}"
+                                   Text="{Binding StatusBarLiveOnlyText}"
+                                   Visibility="{Binding IsWpdLiveStageVisible, Converter={StaticResource BoolToVisibilityConverter}}" />
 
                         <TextBlock DockPanel.Dock="Right" VerticalAlignment="Center"
                                    Style="{StaticResource MonoTextStyle}" FontSize="{StaticResource FontSizeCompact}"
@@ -2086,10 +2122,13 @@
                      ADR-0025。2台のうち「いま表示している1台」を CAM-A / CAM-B のどちらかへ
                      操作者が明示的に割り当てる。2台を同時に表示しないのは、並べて見比べる操作
                      こそがこの画面の防ごうとしている取り違えそのものだから。
-                     割当が Ready になるまで撮影は開始できない（Single へのフォールバックも無い）。 -->
-                <Grid Grid.Row="0" Grid.RowSpan="4" Panel.ZIndex="9"
+                     割当が Ready になるまで撮影は開始できない（Single へのフォールバックも無い）。
+                     The WPD route does not show this overlay: it has no assignment step, because the camera
+                     agent checks the registered cameras each time the live view starts. The gate stays set
+                     there, so hiding the overlay does not open capture. -->
+                <Grid x:Name="DualBindingOverlay" Grid.Row="0" Grid.RowSpan="4" Panel.ZIndex="9"
                       Background="{StaticResource ModalScrimBrush}"
-                      Visibility="{Binding DualBinding.IsOverlayVisible, Converter={StaticResource BoolToVisibilityConverter}}"
+                      Visibility="{Binding IsDualBindingOverlayVisible, Converter={StaticResource BoolToVisibilityConverter}}"
                       AutomationProperties.Name="{Binding DualBinding.OverlayAutomationName}">
                     <Border Width="760" HorizontalAlignment="Center" VerticalAlignment="Center" Padding="28"
                             Background="{StaticResource BarBrush}" BorderBrush="{StaticResource BorderStrongBrush}"
