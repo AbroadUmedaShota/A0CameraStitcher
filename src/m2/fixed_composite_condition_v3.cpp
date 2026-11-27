@@ -321,7 +321,12 @@ FixedCompositeProfileBinding BindParsed(const FixedCompositeConditionV3& c,const
 // The registration values (registration, seamGate, revisionRules): the members of a record and of the policy file are the same.
 FixedCompositeConditionV3::Registration ParseRegistration(const JsonValue& value){
     FixedCompositeConditionV3::Registration r;
-    const auto& reg=Object(value,"registration",{"envelope","limits","geometry","surfaceEnvelope","applyBeyondEnvelope","surfaceScaleWarnPercent","parallax","live"});
+    // photoCorrection is the one member that may be absent; when it is there the object has the nine members, and when it is not the eight.
+    // Its value is an object (null is not accepted: an absent member is how the record says "not enabled").
+    const bool has_photo_correction=value.kind==JsonKind::object && value.object.contains("photoCorrection");
+    const auto& reg=has_photo_correction?
+        Object(value,"registration",{"envelope","limits","geometry","surfaceEnvelope","applyBeyondEnvelope","surfaceScaleWarnPercent","parallax","live","photoCorrection"}):
+        Object(value,"registration",{"envelope","limits","geometry","surfaceEnvelope","applyBeyondEnvelope","surfaceScaleWarnPercent","parallax","live"});
     const auto& env=Object(At(reg,"envelope"),"registration.envelope",{"positionMm","rotationDeg","tiltDeg","heightPercent"});
     r.envelope.position_mm=Real(At(env,"positionMm"),"positionMm");
     r.envelope.rotation_deg=Real(At(env,"rotationDeg"),"rotationDeg");
@@ -345,6 +350,10 @@ FixedCompositeConditionV3::Registration ParseRegistration(const JsonValue& value
     if(const auto& live=At(reg,"live");!IsNull(live)){
         const auto& o=Object(live,"registration.live",{"limits"});
         r.live=FixedCompositeConditionV3::Registration::Live{ParseLimits(At(o,"limits"),"registration.live.limits")};
+    }
+    if(has_photo_correction){
+        const auto& o=Object(At(reg,"photoCorrection"),"registration.photoCorrection",{"minimumSeamDifferencePx"});
+        r.photo_correction=FixedCompositeConditionV3::Registration::PhotoCorrection{Real(At(o,"minimumSeamDifferencePx"),"minimumSeamDifferencePx")};
     }
     return r;
 }
@@ -402,6 +411,9 @@ void ValidateRegistrationValues(const FixedCompositeConditionV3::Registration& r
         Reject("registration.surfaceScaleWarnPercent is not a finite non-negative percent");
     if(r.parallax && !Positive(r.parallax->max_lift_mm))Reject("registration.parallax.maxLiftMm is not positive and finite");
     if(r.live)ValidateLimits(r.live->limits,"registration.live.limits");
+    // Zero is a measure (every difference qualifies); a negative, NaN or infinite number is not.
+    if(r.photo_correction && !(std::isfinite(r.photo_correction->minimum_seam_difference_px) && r.photo_correction->minimum_seam_difference_px>=0))
+        Reject("registration.photoCorrection.minimumSeamDifferencePx is not a finite non-negative number");
     if(!(Positive(seam_gate.limit_px) && Positive(seam_gate.guard_band_px)))Reject("seamGate is not set (positive and finite)");
     // The field is reserved and its value is null: no upper bound on a manual adjustment (the owner's decision 9). Nothing refuses by it.
     if(revision_rules.manual_adjustment_max_seam_px && !Positive(*revision_rules.manual_adjustment_max_seam_px))
@@ -465,7 +477,9 @@ std::string FormatFixedCompositeConditionV3(const FixedCompositeConditionV3& c){
     s+=std::string(",\"applyBeyondEnvelope\":")+(*reg.apply_beyond_envelope?"true":"false")+",\"surfaceScaleWarnPercent\":"+
         (reg.surface_scale_warn_percent?Num(*reg.surface_scale_warn_percent):std::string("null"))+",\"parallax\":"+
         (reg.parallax?"{\"maxLiftMm\":"+Num(reg.parallax->max_lift_mm)+"}":std::string("null"))+",\"live\":"+
-        (reg.live?"{\"limits\":"+FormatLimits(reg.live->limits)+"}":std::string("null"))+"},\"seamGate\":{\"limitPx\":"+Num(c.seam_gate.limit_px)+
+        (reg.live?"{\"limits\":"+FormatLimits(reg.live->limits)+"}":std::string("null"))+
+        (reg.photo_correction?",\"photoCorrection\":{\"minimumSeamDifferencePx\":"+Num(reg.photo_correction->minimum_seam_difference_px)+"}":std::string())+
+        "},\"seamGate\":{\"limitPx\":"+Num(c.seam_gate.limit_px)+
         ",\"guardBandPx\":"+Num(c.seam_gate.guard_band_px)+"},\"revisionRules\":{\"manualAdjustmentMaxSeamPx\":"+
         (c.revision_rules.manual_adjustment_max_seam_px?Num(*c.revision_rules.manual_adjustment_max_seam_px):std::string("null"))+"}}";
     return s;

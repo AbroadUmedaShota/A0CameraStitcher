@@ -9,8 +9,10 @@
 #include "a0/m2/experimental/seam_blend.hpp"
 #include "a0/m2/rig_profile_v2.hpp"
 #include "registration_fixtures.hpp"
+#include <bit>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -540,6 +542,154 @@ void PolicyReader(){
     CHECK(!off_values.registration.surface_envelope && !off_values.registration.parallax);
 }
 
+bool SameBitsOf(double a,double b){return std::bit_cast<std::uint64_t>(a)==std::bit_cast<std::uint64_t>(b);}
+
+// registration.photoCorrection is the one optional member of the record. Without it the record keeps its bytes (the canonical tail above is
+// the check of that); with it, the member is read, written and carried to every later revision.
+void PhotoCorrectionMember(){
+    const auto nan=std::numeric_limits<double>::quiet_NaN(),inf=std::numeric_limits<double>::infinity();
+    const std::string anchor="\"live\":null},";
+    const auto without=FormatFixedCompositeConditionV3(Make(Request(draft)));
+    const auto with_text=[&](const std::string& member){return Replace(without,anchor,"\"live\":null"+member+"},");};
+    CHECK(without.find("photoCorrection")==std::string::npos);
+    {
+        // Without the member: read as absent, written back to the same bytes, and not written as null.
+        const auto back=ParseFixedCompositeConditionV3(without);
+        CHECK(!back.registration.photo_correction && FormatFixedCompositeConditionV3(back)==without);
+        CHECK(without.find("\"live\":null},\"seamGate\"")!=std::string::npos);
+    }
+    // With the member: the value is a number, in the output's px, and every number that is a measure is accepted, zero included.
+    for(const double value:{0.0,-0.0,0.25,3.0,3.25,1000.0,0.1+0.2,1.0/3.0}){
+        auto request=Request(draft);
+        request.registration.photo_correction=FixedCompositeConditionV3::Registration::PhotoCorrection{value};
+        const auto text=FormatFixedCompositeConditionV3(Make(request));
+        CHECK(text==with_text(",\"photoCorrection\":{\"minimumSeamDifferencePx\":"+N(value)+"}"));
+        const auto back=ParseFixedCompositeConditionV3(text);
+        CHECK(back.registration.photo_correction && SameBitsOf(back.registration.photo_correction->minimum_seam_difference_px,value==0?0.0:value));
+        CHECK(FormatFixedCompositeConditionV3(back)==text);
+        // The member changes nothing else of the record.
+        CHECK(Replace(text,",\"photoCorrection\":{\"minimumSeamDifferencePx\":"+N(value)+"}","")==without);
+    }
+    // The writer refuses a value that is not a measure.
+    for(const double value:{-0.25,-1e-300,nan,inf,-inf}){
+        auto request=Request(draft);
+        request.registration.photo_correction=FixedCompositeConditionV3::Registration::PhotoCorrection{value};
+        Check(Throws([&]{(void)FormatFixedCompositeConditionV3(Make(request));}),"the writer refuses a photo-correction value that is not a measure");
+    }
+    {   // A member that is present but was never given a value is not a measure either (NaN is the type's own empty value).
+        auto request=Request(draft);
+        request.registration.photo_correction=FixedCompositeConditionV3::Registration::PhotoCorrection{};
+        REJECT(Make(request));
+    }
+    // The strict reader.
+    const auto good=with_text(",\"photoCorrection\":{\"minimumSeamDifferencePx\":3.25}");
+    CHECK(!Throws([&]{(void)ParseFixedCompositeConditionV3(good);}));
+    const auto bad=[&](const std::string& text,const std::string& what){
+        Check(Throws([&]{(void)ParseFixedCompositeConditionV3(text);}),("rejects: "+what).c_str());
+    };
+    const auto member=[&](const std::string& value){return with_text(",\"photoCorrection\":"+value);};
+    bad(member("{\"minimumSeamDifferencePx\":-1}"),"negative");
+    bad(member("{\"minimumSeamDifferencePx\":-0.001}"),"slightly negative");
+    bad(member("{\"minimumSeamDifferencePx\":\"3.25\"}"),"a string");
+    bad(member("{\"minimumSeamDifferencePx\":null}"),"a null value");
+    bad(member("{\"minimumSeamDifferencePx\":true}"),"a boolean");
+    bad(member("{\"minimumSeamDifferencePx\":[3.25]}"),"an array");
+    bad(member("{\"minimumSeamDifferencePx\":{}}"),"an object");
+    bad(member("{\"minimumSeamDifferencePx\":NaN}"),"NaN");
+    bad(member("{\"minimumSeamDifferencePx\":Infinity}"),"Infinity");
+    bad(member("{\"minimumSeamDifferencePx\":1e999}"),"a number beyond the double range");
+    bad(member("{\"minimumSeamDifferencePx\":-1e999}"),"a negative number beyond the double range");
+    bad(member("null"),"the member null");
+    bad(member("3.25"),"the member a number");
+    bad(member("\"3.25\""),"the member a string");
+    bad(member("[]"),"the member an array");
+    bad(member("true"),"the member a boolean");
+    bad(member("{}"),"an empty object");
+    bad(member("{\"minimumSeamDifferencePxx\":3.25}"),"a misnamed member");
+    bad(member("{\"minimumSeamDifferencePx\":3.25,\"extra\":1}"),"an extra member");
+    bad(member("{\"minimumSeamDifferencePx\":3.25,\"minimumSeamDifferencePx\":3.25}"),"a duplicate value");
+    bad(Replace(good,",\"photoCorrection\":{\"minimumSeamDifferencePx\":3.25}",",\"photoCorrection\":{\"minimumSeamDifferencePx\":3.25},\"photoCorrection\":{\"minimumSeamDifferencePx\":3.25}"),"a duplicate member");
+    bad(Replace(good,"\"photoCorrection\"","\"photoCorrectionX\""),"a misnamed member of the registration");
+    bad(Replace(good,"\"live\":null,",""),"another member missing next to the optional one");
+    bad(Replace(Replace(good,",\"photoCorrection\":{\"minimumSeamDifferencePx\":3.25}",""),"\"seamGate\"","\"photoCorrection\":{\"minimumSeamDifferencePx\":3.25},\"seamGate\""),"the member outside the registration");
+    bad(Replace(good,"\"revisionRules\":{","\"revisionRules\":{\"photoCorrection\":{\"minimumSeamDifferencePx\":3.25},"),"the member in another object");
+    // The order of the members does not matter to the reader; the writer's order is the canonical one.
+    const auto first=Replace(good,"\"envelope\":{","\"photoCorrection\":{\"minimumSeamDifferencePx\":3.25},\"envelope\":{");
+    const auto first_text=Replace(first,",\"photoCorrection\":{\"minimumSeamDifferencePx\":3.25}},\"seamGate\"","},\"seamGate\"");
+    CHECK(!Throws([&]{(void)ParseFixedCompositeConditionV3(first_text);}) && FormatFixedCompositeConditionV3(ParseFixedCompositeConditionV3(first_text))==good);
+
+    // The policy file has the same members as the record, so it takes the member in the same way.
+    const std::string schema="a0.wpd-registration-policy.v1";
+    const auto policy=std::string("{\"schema\":\"a0.wpd-registration-policy.v1\",")+CanonicalTail();
+    CHECK(!ParseFixedCompositeRegistrationPolicyV3(policy,schema).registration.photo_correction);
+    const auto policy_with=Replace(policy,anchor,"\"live\":null,\"photoCorrection\":{\"minimumSeamDifferencePx\":2.75}},");
+    const auto from_policy=ParseFixedCompositeRegistrationPolicyV3(policy_with,schema);
+    CHECK(from_policy.registration.photo_correction && SameBitsOf(from_policy.registration.photo_correction->minimum_seam_difference_px,2.75));
+    for(const char* value:{"-1","\"1\"","null","NaN","1e999"})
+        Check(Throws([&]{(void)ParseFixedCompositeRegistrationPolicyV3(Replace(policy_with,"\"minimumSeamDifferencePx\":2.75","\"minimumSeamDifferencePx\":"+std::string(value)),schema);}),("the policy rejects the value "+std::string(value)).c_str());
+    Check(Throws([&]{(void)ParseFixedCompositeRegistrationPolicyV3(Replace(policy_with,"\"photoCorrection\":{\"minimumSeamDifferencePx\":2.75}","\"photoCorrection\":null"),schema);}),"the policy rejects a null member");
+
+    // The shared fixture builder writes the member the way the writer does.
+    namespace rf=a0::tests::registration_fixtures;
+    rf::ConditionV3Options o;
+    o.photo_correction_minimum_seam_difference_px=3.25;
+    const auto fixture=rf::ConditionV3Text(o);
+    CHECK(fixture.find("\"photoCorrection\":{\"minimumSeamDifferencePx\":3.25}")!=std::string::npos);
+    CHECK(!Throws([&]{(void)ParseFixedCompositeConditionV3(fixture);}) && FormatFixedCompositeConditionV3(ParseFixedCompositeConditionV3(fixture))==fixture);
+    CHECK(rf::ConditionV3Text({}).find("photoCorrection")==std::string::npos);
+
+    // Carried: every kind of revision that copies the registration of the one before keeps the member, and a revision that does not
+    // have it in the parent does not get it. A rollback must carry the content of the revision it restores, the member included.
+    {
+        auto chain=MakeSettings("photo-correction");
+        Append(chain,Change(FixedCompositeRevisionKind::created),[](FixedCompositeV3Request& r){
+            r.registration.photo_correction=FixedCompositeConditionV3::Registration::PhotoCorrection{3.25};});
+        Append(chain,SavedEstimate(),[](FixedCompositeV3Request& r){r.base_pose={0.5,-0.25,0.125,1.5,-1.25,0.5};});
+        Append(chain,Manual(0.5,-0.25,0.01,12.75),[](FixedCompositeV3Request& r){r.base_pose.tx_mm=1.75;});
+        Append(chain,Change(FixedCompositeRevisionKind::values),[](FixedCompositeV3Request& r){
+            r.policy_sha256=std::string(64,'f');r.registration.photo_correction=FixedCompositeConditionV3::Registration::PhotoCorrection{7.5};});
+        Append(chain,Rollback(HashOf(chain.texts[1])),[&](FixedCompositeV3Request& r){
+            r.registration=chain.records[1].registration;r.base_pose=chain.records[1].base_pose;r.policy_sha256=chain.records[1].source.policy_sha256;});
+        for(size_t i=0;i<chain.records.size();++i){
+            const auto& c=chain.records[i];
+            const double expected=i==3?7.5:3.25;
+            Check(c.registration.photo_correction && SameBitsOf(c.registration.photo_correction->minimum_seam_difference_px,expected),"the member is carried through the chain");
+            Check(chain.texts[i].find("\"photoCorrection\":{\"minimumSeamDifferencePx\":"+N(expected)+"}},\"seamGate\"")!=std::string::npos,"the member is in the file");
+        }
+        const auto loaded=LoadActiveFixedCompositeRevisionV3(chain.revisions,kHash);
+        CHECK(loaded && loaded->condition.revision.sequence==5 && loaded->condition.registration.photo_correction &&
+            SameBitsOf(loaded->condition.registration.photo_correction->minimum_seam_difference_px,3.25));
+        std::error_code ignored;fs::remove_all(chain.settings,ignored);
+    }
+    {
+        // A chain without the member stays without it, and its files do not mention it.
+        auto chain=MakeSettings("photo-correction-absent");
+        Append(chain,Change(FixedCompositeRevisionKind::created));
+        Append(chain,SavedEstimate());
+        Append(chain,Manual(0.5,-0.25,0.01,12.75));
+        for(size_t i=0;i<chain.records.size();++i)
+            Check(!chain.records[i].registration.photo_correction && chain.texts[i].find("photoCorrection")==std::string::npos,"a chain without the member stays without it");
+        CHECK(LoadActiveFixedCompositeRevisionV3(chain.revisions,kHash)->condition.revision.sequence==3);
+        std::error_code ignored;fs::remove_all(chain.settings,ignored);
+    }
+    {
+        // A rollback that drops the member of the revision it restores (or adds one it did not have) is not that revision's content.
+        for(const bool restored_has_it:{true,false}){
+            auto chain=MakeSettings(restored_has_it?"photo-correction-dropped":"photo-correction-added");
+            Append(chain,Change(FixedCompositeRevisionKind::created),[&](FixedCompositeV3Request& r){
+                if(restored_has_it)r.registration.photo_correction=FixedCompositeConditionV3::Registration::PhotoCorrection{3.25};});
+            Append(chain,Change(FixedCompositeRevisionKind::values),[&](FixedCompositeV3Request& r){
+                r.policy_sha256=std::string(64,'f');r.registration.envelope.position_mm=6;});
+            Append(chain,Rollback(HashOf(chain.texts[0])),[&](FixedCompositeV3Request& r){
+                r.registration=chain.records[0].registration;r.base_pose=chain.records[0].base_pose;r.policy_sha256=chain.records[0].source.policy_sha256;
+                if(restored_has_it)r.registration.photo_correction.reset();
+                else r.registration.photo_correction=FixedCompositeConditionV3::Registration::PhotoCorrection{3.25};});
+            Check(Throws([&]{(void)LoadActiveFixedCompositeRevisionV3(chain.revisions,kHash);}),"a rollback that differs from the restored revision in the member is refused");
+            std::error_code ignored;fs::remove_all(chain.settings,ignored);
+        }
+    }
+}
+
 // The canonical texts that the shared fixture builder (registration_fixtures.hpp) makes are the texts this writer writes, byte for byte.
 void FixtureTexts(){
     namespace rf=a0::tests::registration_fixtures;
@@ -964,7 +1114,7 @@ int main(int argc,char* argv[]){
         const fs::path fixtures=argv[1];
         draft=ReadAll(fixtures/"calibrated-draft.json");approved=ReadAll(fixtures/"approved.json");blank=ReadAll(fixtures/"template.json");
         if(draft.empty() || approved.empty() || blank.empty())throw std::runtime_error("fixture profiles are missing");
-        Names();MakeAndFormat();KindsRoundTrip();MakeRejects();ParseRejects();PolicyReader();FixtureTexts();Binding();Files();AnyEntrance();ManualBeyondEnvelope();
+        Names();MakeAndFormat();KindsRoundTrip();MakeRejects();ParseRejects();PolicyReader();PhotoCorrectionMember();FixtureTexts();Binding();Files();AnyEntrance();ManualBeyondEnvelope();
     }catch(const std::exception& e){++failures;std::cerr<<"unexpected exception: "<<e.what()<<'\n';}
     std::cout<<checks<<" checks, "<<failures<<" failures\n";
     return failures?1:0;

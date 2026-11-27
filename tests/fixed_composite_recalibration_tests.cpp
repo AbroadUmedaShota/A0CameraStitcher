@@ -2369,10 +2369,14 @@ struct MatRig {
     FixedCompositeProfileBinding parent;
     std::array<Mat,2> before{};
     // `convergence_px` above 0 sets the condition's line for the check of the new profile (the tests' own is 0.05 px, tighter than what the estimator keeps against an exact geometry).
-    MatRig(const std::string& name,bool turned_,const std::string& profile_,const render::OutputRaster& raster_,double convergence_px=0)
+    // `photo_correction_px` puts the condition's optional photo-correction member in the parent.
+    MatRig(const std::string& name,bool turned_,const std::string& profile_,const render::OutputRaster& raster_,double convergence_px=0,
+        std::optional<double> photo_correction_px=std::nullopt)
         :turned(turned_),profile(profile_),raster(raster_),
          active(MakeActive(FolderNameOf(name),profile_,turned_?MountOrientation::rotated_180:MountOrientation::normal,raster_,
-             [convergence_px](FixedCompositeConditionV3& c){TestRanges(c);if(convergence_px>0)c.registration.limits.convergence_px=convergence_px;})),
+             [convergence_px,photo_correction_px](FixedCompositeConditionV3& c){
+                 TestRanges(c);if(convergence_px>0)c.registration.limits.convergence_px=convergence_px;
+                 if(photo_correction_px)c.registration.photo_correction=FixedCompositeConditionV3::Registration::PhotoCorrection{*photo_correction_px};})),
          parent(BindFixedCompositeProfileV3(active.condition,profile_,kHash)),before(rc::CurrentMatricesOf(active.condition,parent)){}
     ~MatRig(){std::error_code ignored;fs::remove_all(active.settings,ignored);}
     MatRig(const MatRig&)=delete;
@@ -2422,6 +2426,54 @@ double RelativeDifference(const Mat& a,const Mat& b){
 render::Point DrawnBy(const Mat& candidate,const Mat& truth,render::Point mat_cells){
     const auto on_drawing=Project(LatticeToDrawing(),mat_cells);
     return Project(render::Invert(candidate),Project(Normalised3(truth),on_drawing));
+}
+
+// A new revision copies the registration members of its parent whole, so the optional photo-correction member goes to the child on both paths
+// (the pose path and the mat path): bit for bit when the parent has it, and absent from the text when it does not.
+bool SameBitsOfDouble(double a,double b){return std::bit_cast<std::uint64_t>(a)==std::bit_cast<std::uint64_t>(b);}
+void CheckPhotoCorrectionOfChild(const rc::Candidate& cand,const std::optional<double>& parent_value,const std::string& name){
+    const auto& c=cand.condition;
+    Check(c.registration.photo_correction.has_value()==parent_value.has_value(),(name+": the member is the parent's (present or absent)").c_str());
+    if(parent_value && c.registration.photo_correction)
+        Check(SameBitsOfDouble(c.registration.photo_correction->minimum_seam_difference_px,*parent_value),(name+": the member's value is the parent's, bit for bit").c_str());
+    Check((cand.text.find("\"photoCorrection\"")!=std::string::npos)==parent_value.has_value(),(name+": the text of the revision has the member exactly when the parent has it").c_str());
+    // What was written is what the reader gives back.
+    const auto back=ParseFixedCompositeConditionV3(cand.text.substr(0,cand.text.size()-1));
+    Check(back.registration.photo_correction.has_value()==parent_value.has_value() &&
+        (!parent_value || SameBitsOfDouble(back.registration.photo_correction->minimum_seam_difference_px,*parent_value)),(name+": the text is read back with the member").c_str());
+    Check(FormatFixedCompositeConditionV3(back)+"\n"==cand.text,(name+": the text is the writer's").c_str());
+}
+void PhotoCorrectionCarried(){
+    const std::vector<std::optional<double>> values{std::nullopt,3.25,0.0};
+    {   // the pose path
+        const auto profile=RigText(false);
+        const render::OutputRaster raster=ps::Raster(560000,100000,740000,260000,254);
+        const auto parameters=RigProfileV2::Parse(profile).ValidateCalibrationForEvaluation(raster,render::Resampling::bilinear);
+        const rc::ProfileFit fit{0.1,0.3,50};
+        for(const auto& value:values){
+            const std::string name=std::string("pose path, parent ")+(value?"with the member "+std::to_string(*value):std::string("without it"));
+            auto active=MakeActive("photo-correction-pose",profile,MountOrientation::normal,raster,[&](FixedCompositeConditionV3& c){
+                TestRanges(c);
+                if(value)c.registration.photo_correction=FixedCompositeConditionV3::Registration::PhotoCorrection{*value};
+            });
+            Check(active.condition.registration.photo_correction.has_value()==value.has_value(),(name+": the parent was read back from its file").c_str());
+            const auto proposal=rc::ProposeFromPose(MakeInputs(active,nullptr,nullptr),PoseForShift(parameters.camera_b,30.0,false),fit,"{\"schema\":\"test-record\"}");
+            Check(proposal.candidate.has_value(),(name+": a candidate is made").c_str());
+            if(proposal.candidate)CheckPhotoCorrectionOfChild(*proposal.candidate,value,name);
+            std::error_code ignored;fs::remove_all(active.settings,ignored);
+        }
+    }
+    {   // the mat path
+        const render::OutputRaster raster=ps::Raster(560000,400000,740000,470000,254);
+        for(const auto& value:values){
+            const std::string name=std::string("mat path, parent ")+(value?"with the member "+std::to_string(*value):std::string("without it"));
+            const MatRig rig(name,false,RigText(false),raster,0,value);
+            Check(rig.active.condition.registration.photo_correction.has_value()==value.has_value(),(name+": the parent was read back from its file").c_str());
+            const auto proposal=ProposeMat(rig,MatInputsOf(rig,rig.before,std::nullopt));
+            Check(proposal.candidate.has_value(),(name+": a candidate is made").c_str());
+            if(proposal.candidate)CheckPhotoCorrectionOfChild(*proposal.candidate,value,name);
+        }
+    }
 }
 
 // The differences of two JSON trees, as paths.
@@ -3376,6 +3428,7 @@ int main(int argc,char** argv){
         run("mat-readings",MatCheckDecision,"the decision on the check of a candidate of the mat path");
         run("mat-whole",MatWholePath,"the whole path of the mat on rendered pictures");
         run("mat",MatPath,"the path of the mat");
+        run("photo-correction",PhotoCorrectionCarried,"the photo-correction member carried to a new revision");
     }catch(const std::exception& e){
         std::cerr<<"FAILED: an exception: "<<e.what()<<'\n';
         return 1;

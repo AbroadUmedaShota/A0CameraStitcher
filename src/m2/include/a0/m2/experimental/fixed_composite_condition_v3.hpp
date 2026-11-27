@@ -33,7 +33,8 @@ namespace a0::m2::experimental {
 //
 // There is no default for any range, line or limit in code (design 11.13 item 6): a member that holds one is NaN or
 // optional, and ValidateFixedCompositeConditionV3 refuses an unset one. A layer whose range is absent is not applied, and the
-// record says so by writing null (the reader does not accept a missing member).
+// record says so by writing null (the reader does not accept a missing member). The one exception is registration.photoCorrection,
+// which is a member that exists only when it has a value (see FixedCompositeConditionV3::Registration::PhotoCorrection).
 //
 // What is checked where (11.23): the record's format on reading (every capture, inside the 180-second deadline); the checks
 // that need the mapped composite -- the seam and half the blend width inside B's cover over the whole parameter range, the
@@ -137,6 +138,12 @@ struct FixedCompositeConditionV3 {
         // Reserved for the live view (11.21): the estimator's limits in the live view's pixels. Written as null until then.
         struct Live {content_registration::RegistrationLimits limits;};
         std::optional<Live> live;
+        // The smallest seam difference, in output px, between the position in use and the position estimated from a captured
+        // photo that is worth correcting. The only optional member of the record: a record without it keeps its bytes (it is
+        // neither read as null nor written as null), and a record with it carries it into every later revision. Absent means the
+        // record does not enable correction from photos; there is no default value in code.
+        struct PhotoCorrection {double minimum_seam_difference_px=std::numeric_limits<double>::quiet_NaN();};
+        std::optional<PhotoCorrection> photo_correction;
     } registration;
     struct SeamGateLine {                                      // #385 owner values
         double limit_px=std::numeric_limits<double>::quiet_NaN();

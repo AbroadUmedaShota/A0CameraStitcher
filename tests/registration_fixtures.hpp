@@ -121,6 +121,7 @@ struct ConditionV3Options {
     std::optional<double> surface_scale_warn_percent;                     // none: null
     std::optional<double> parallax_max_lift_mm{1};                        // none: null
     std::optional<Limits9> live_limits;                                   // none: live is null
+    std::optional<double> photo_correction_minimum_seam_difference_px;    // none: the member is absent (not null)
     SeamGateLine seam_gate;
     std::optional<double> manual_adjustment_max_seam_px;                  // none: null
 };
@@ -149,6 +150,7 @@ inline std::string ConditionV3Text(const ConditionV3Options& o={}){
         ",\"applyBeyondEnvelope\":"+Bool(o.apply_beyond_envelope)+",\"surfaceScaleWarnPercent\":"+OptNum(o.surface_scale_warn_percent)+
         ",\"parallax\":"+(o.parallax_max_lift_mm?"{\"maxLiftMm\":"+Num(*o.parallax_max_lift_mm)+"}":std::string("null"))+
         ",\"live\":"+(o.live_limits?"{\"limits\":"+Limits9Json(*o.live_limits)+"}":std::string("null"))+
+        (o.photo_correction_minimum_seam_difference_px?",\"photoCorrection\":{\"minimumSeamDifferencePx\":"+Num(*o.photo_correction_minimum_seam_difference_px)+"}":std::string())+
         "},\"seamGate\":{\"limitPx\":"+Num(o.seam_gate.limit_px)+",\"guardBandPx\":"+Num(o.seam_gate.guard_band_px)+
         "},\"revisionRules\":{\"manualAdjustmentMaxSeamPx\":"+OptNum(o.manual_adjustment_max_seam_px)+"}}";
     return s;
