@@ -1,7 +1,7 @@
 # WPD Dual Camera Agent v2 — 撮影用アプリの合成表示・手の位置調整・本体の水準器の取り決め（案）
 
 Status: 案。取り決めと見本と、それを読み書きする codec（C++・C#。まだ Agent にも画面にもつながない）。Agent の係と WPF は未実装（※未検証）。この文書は決まりを定めない。`AGENTS.md` と `docs/DECISIONS.md` は変えていない
-Schema: `a0.camera-agent.wpd-dual.v2`（※案名。名前と marker は実装の票で変えてよい。変えたら見本も同時に直す）
+Schema: `a0.camera-agent.wpd-dual.v2`（※案名。名前と marker は実装の変更で変えてよい。変えたら見本も同時に直す）
 Issue: #351（ADR-0050 の段 2）· 土台: `docs/HARDWARE_CAMERA_AGENT_WPD_DUAL_V1.md`
 
 撮影用のアプリ（WPF）と、WPD で 2 台のカメラのライブを動かす Camera Agent（C++、Nikon SDK を読み込まない）の間で、名前付きパイプに流す JSON の取り決めの、段 2 の版。読者は Agent と WPF の client を実装・保守する開発者で、v1 の文書を読んである前提で書く。v1 と同じ所は繰り返さず、差だけを書く。
@@ -307,7 +307,7 @@ Agent が受けた `pressId` を覚える表は 2 つに分ける。どの `pres
 
 - 手の刻みの表は古い印を捨てない。捨てた `pressId` を送り直されると、`seenSerial` が今の `serial` と同じなら刻みがもう 1 回効くため。長い作業でも断る形で足りる上限にする
 - 拒否した押下（`CameraNotMovable`・`PressNotAllowed` など）の `pressId` も、形が正しく新しい物は覚える（同じ要求を 2 回送って違う答えを返さないため）
-- この約束は codec（`WpdAgentV2PressLedger`）の型に入れた。押下を受ける Agent の係（dispatcher）が、押下ごとに印の表を引き、`StopLive` の答えを「覚えずに判断」にする部分は、Agent の係の票で作る（この文書の段階では未接続）
+- この約束は codec（`WpdAgentV2PressLedger`）の型に入れた。押下を受ける Agent の係（dispatcher）が、押下ごとに印の表を引き、`StopLive` の答えを「覚えずに判断」にする部分は、Agent の係の変更で作る（この文書の段階では未接続）
 
 ## 押下
 
@@ -316,7 +316,7 @@ Agent が受けた `pressId` を覚える表は 2 つに分ける。どの `pres
 - `StepPosition` は、Agent が押下を受けた時に、自分の進行役の錠の中でもう一度判断する。WPF のボタンが押せたことも、`state` の `allowed` が `true` だったことも根拠にしない。判断が許さなければ `PressNotAllowed`
 - 動かせるのは `hello` の `stepPosition.cameras` のカメラだけ。基準のカメラ（`cameras` の先頭）を動かす頼みは `CameraNotMovable`
 - 刻みの量・調整できる範囲・継ぎ目が重なりの外に出る場合の扱いは Agent が決める（#437 の項に従う）。client は量を送らず、範囲を計算しない
-- 1 回の押下で動くのは 1 つのカメラの 1 つの刻み。長押しや連打の間引きは client の票で決める（※要確認）
+- 1 回の押下で動くのは 1 つのカメラの 1 つの刻み。長押しや連打の間引きは client の変更で決める（※要確認）
 - WPF は、答えが来ない押下を送り直さない。送り直したくなったら、`state` を読み、新しい `pressId` で人の操作としてやり直す
 - 手の位置調整はカメラの操作ではなく、Agent の中の位置の更新。コマンドライン・自動操作の入口は無く、人の操作から送る（`AGENTS.md` の ADR-0050 の項）
 
@@ -385,12 +385,12 @@ client は応答を受けたら、封筒と `payload` の項目の過不足に�
 
 ## 実機で確かめていない点
 
-この文書と見本は、コードにもカメラにも当てていない（※未検証）。codec と Agent の実装、およびライブの実機での動きは、段 2 の実装の票と実機の初回で確かめる。
+この文書と見本は、コードにもカメラにも当てていない（※未検証）。codec と Agent の実装、およびライブの実機での動きは、段 2 の実装の変更と実機の初回で確かめる。
 
 | 点 | 状態 |
 | --- | --- |
 | 今の v1 の codec が v2 の頼みと答えを拒むこと（`hello` は `WpdDualProtocolRequired`・v1 の封筒・要求の `requestId`） | v1 の codec（C++・C#）をそのまま呼ぶ試験で確かめる（C++ と C# の v2 の試験）。結果は変更の報告に書く |
-| 画面の絵が古い押下（`seenSerial`）を `PressAccepted` で受けて `handNotice` で言う形 | ※仮定。設計の「窓と同じ規則」を、押下を拒まない形で写した。実装の票で確かめる |
+| 画面の絵が古い押下（`seenSerial`）を `PressAccepted` で受けて `handNotice` で言う形 | ※仮定。設計の「窓と同じ規則」を、押下を拒まない形で写した。実装の変更で確かめる |
 | `status` 行と `handNotice` 行の文、`position` 行の言い回し（手の量の書き方） | ※仮の文。文は C++ の側で 1 度だけ決め、窓と Agent が同じ関数を呼ぶ |
 | 水準器の行の頭に位置の言葉（「左側のカメラ」など）を付けるか。付けるなら `text` に入れるか、WPF の見出しにするか | ※要確認。`none` の文は固定の 1 文のまま位置の言葉を持たない。見本の `bodyUnverified`・`collecting` の文にも付けていない |
 | `bodyUnverified` の文の書式（ラベルと注記のつなぎ方） | ※仮。窓から移す部品が出す書式に合わせる。見本の数は作り物 |

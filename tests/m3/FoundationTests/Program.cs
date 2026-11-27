@@ -71,6 +71,13 @@ var tests = new (string Name, Func<Task> Run)[]
     ("WPD dual Agent client sends one request per call, never retries or resends a press (#351)", WpdCameraAgentProtocolTests.ClientSendsOneRequestPerCallAndNeverRetriesAsync),
     ("WPD dual Agent client distrusts an Agent that breaks the agreement and still sends a stop (#351)", WpdCameraAgentProtocolTests.ClientDistrustsAnAgentThatBreaksTheAgreementAsync),
     ("WPD dual Agent client talks over a real named pipe with the server identity check (#351)", WpdCameraAgentProtocolTests.ClientTalksOverARealNamedPipeAsync),
+    ("WPD dual v2 codec reads and writes every accepted sample and the client writes the requests byte for byte (#351)", WpdCameraAgentProtocolV2Tests.AcceptedSamplesAsync),
+    ("WPD dual v2 codec reads every refusal sample as a typed refusal and refuses to write what the samples refuse (#351)", WpdCameraAgentProtocolV2Tests.RefusalSamplesAsync),
+    ("WPD dual v2 client writes the hand step field for field and only for a movable camera (#351)", WpdCameraAgentProtocolV2Tests.StepRequestsAreWrittenFieldForFieldAsync),
+    ("WPD dual v2 codec treats unknown, missing, repeated or out-of-range fields, other sentences, paths and identifiers as violations (#351)", WpdCameraAgentProtocolV2Tests.BrokenAnswersAreViolationsAsync),
+    ("WPD dual v2 text rules are the v1 rules and name no camera alias in the composite display (#351)", WpdCameraAgentProtocolV2Tests.TextRulesAreTheV1RulesAndNameNoAliasAsync),
+    ("WPD dual v1 codec and v2 codec refuse each other's answers (#351)", WpdCameraAgentProtocolV2Tests.V1CodecAndV2CodecRefuseEachOtherAsync),
+    ("WPD dual v2 codec is not referenced by the app's source yet (#351)", WpdCameraAgentProtocolV2Tests.V2CodecIsNotReferencedByTheAppAsync),
 };
 
 var failures = new List<string>();

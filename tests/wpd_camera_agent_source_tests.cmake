@@ -74,8 +74,14 @@ a0_forbid("Resources(" "Resources[ \t\n]*[(]" "void injected_resources(Object* o
 foreach(opcode 9205 9204 90c1 90c0 1016 9207 90c2 90cb)
     a0_forbid("opcode 0x${opcode}" "0x${opcode}" "const unsigned injected_opcode=0X${opcode}@SC@")
 endforeach()
-# Includes that must not be read by the Agent's translation unit (their contents declare the card deletion and the development map).
-set(forbidden_includes "/phase0/phase0.hpp" "/phase0/wpd_transport.hpp")
+# The stage 2 pipe agreement (a0.camera-agent.wpd-dual.v2) is not on yet: its schema text and its codec names are in none of the Agent's
+# translation units, and its header is read by none of them. The Agent speaks v1 until the change that turns stage 2 on; that change
+# takes these two words and the include below out and adds its own checks.
+a0_forbid("the v2 pipe schema text" "wpd-dual[.]v2" "const char* injected_schema = \"a0.camera-agent.wpd-dual.v2\"@SC@")
+a0_forbid("a v2 pipe codec name" "WpdAgentV2" "struct injected_WpdAgentV2Request{}@SC@")
+# Includes that must not be read by the Agent's translation unit (their contents declare the card deletion and the development map; and
+# the v2 pipe codec, which is not on yet).
+set(forbidden_includes "/phase0/phase0.hpp" "/phase0/wpd_transport.hpp" "/experimental/wpd_camera_agent_protocol_v2.hpp")
 # The one preprocessor conditional that may be in a file the Agent reads: this exact line, once, in this file (relative to the repository
 # root). Its only effect is to refuse more when the Nikon SDK definition is present, and the isolation stops configure when it is.
 set(allowed_conditional_file "src/phase0/hardware_process_lease.cpp")
