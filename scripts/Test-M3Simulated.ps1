@@ -635,6 +635,8 @@ try {
     }
     Assert-Condition ($viewModelText -match 'public bool IsStatusBarCaptureRecordVisible\s*=>\s*!IsWpdRoute;') 'The bottom band shows no capture record on the WPD route (issue #351).'
     Assert-Condition ($viewModelText -match 'public bool IsNoAutoRetryNoteVisible\s*=>\s*!IsWpdRoute;') 'The retry note of the capture routes is not shown on the WPD route (issue #351).'
+    # The setup badge keeps its accent colours on the routes that judge the setup and is drawn plainly on the WPD route.
+    Assert-Condition ($viewModelText -match 'public bool IsSetupStatusEmphasized\s*=>\s*!IsWpdRoute;' -and ([regex]::Matches($windowText, '\{Binding IsSetupStatusEmphasized\}')).Count -eq 2) 'The setup badge must be drawn plainly on the WPD route, through IsSetupStatusEmphasized (issue #351).'
     # The spoken name of the focus panel's reason is route aware: the other routes keep their words, from the view model.
     Assert-Condition ($windowText.Contains('{Binding FocusPanelUnavailableAutomationName}') -and $viewModelText.Contains('フォーカスパネル 実機モードでは無効表示 fail-closed 理由')) 'The focus panel reason must keep its spoken name for the routes that capture, through FocusPanelUnavailableAutomationName (issue #31).'
     $bindingMenuNode = @($windowXml.SelectNodes('//*[@*[local-name()="Command" and .="{Binding ShowBindingDemoCommand}"]]'))

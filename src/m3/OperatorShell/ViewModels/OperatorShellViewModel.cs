@@ -49,7 +49,7 @@ public sealed class OperatorShellViewModel : ObservableObject
     internal const string WpdCameraCheckText = "カメラの確かめ: ライブ開始の時に、登録済みの 2 台かを確かめます";
     // What the live-only screen says in the places that show values of the other routes. None of these claims a
     // check that was not made, and none of them uses a word of the other routes' internal vocabulary.
-    internal const string WpdCameraRowText = "接続・設定・カードは、まだ確かめていません";
+    internal const string WpdCameraRowText = "撮影の準備（設定・カード）は、まだ確かめていません";
     internal const string WpdSetupStatusText = "設置の判定は、まだしていません";
     internal const string WpdCorrectionText = "自動補正は行いません";
     internal const string WpdPhysicalAdjustmentText = "位置合わせは、この画面ではまだ使えません";
@@ -70,6 +70,7 @@ public sealed class OperatorShellViewModel : ObservableObject
     internal const string WpdStatusBarText = "ライブ表示のみ（撮影・原画像・合成は、まだありません）";
     internal const string WpdFooterText = "撮影の設定（画像サイズ・画質）は、まだ確かめていません";
     internal const string WpdHistoryUnavailableText = "この画面では、まだ使えません。";
+    internal const string WpdRecordsUnreadableText = "前の撮影の記録を読めませんでした（ライブ表示は使えます）";
     internal static string BuildWpdRecordsText(int acceptedCount, int pendingCount) =>
         $"前の撮影の記録: 採用した結果 {acceptedCount} 件・未確認の結果 {pendingCount} 件";
     public const string HardwareDualCaptureRecoveryOnlyBanner =
@@ -445,6 +446,10 @@ public sealed class OperatorShellViewModel : ObservableObject
     public string CautionLabel => IsWpdRoute ? "注意" : "Caution";
     public string InfoLabel => IsWpdRoute ? "お知らせ" : "Info";
     public bool IsNoAutoRetryNoteVisible => !IsWpdRoute;
+
+    /// <summary>The setup judgement badge is drawn in the accent colours on the routes that judge the setup. The
+    /// live-only route does not judge it, so its badge is drawn plainly and cannot be read as a pass.</summary>
+    public bool IsSetupStatusEmphasized => !IsWpdRoute;
     public string CameraSpecFooterText => IsWpdRoute
         ? WpdFooterText
         : "CAM-A / CAM-B: Nikon D810 ／ 7360×4912 ／ JPEG Fine L";
@@ -2497,6 +2502,9 @@ public sealed class OperatorShellViewModel : ObservableObject
     // CAM-A/Bを再割当してcapture hostへactivationしなければならない（新規撮影は送らない）。
     // The WPD route shows the live view only. The first term keeps every capture path closed there, including the
     // same-ID re-read below, which reads a record root shared with the SDK route. Only a later stage may lift it.
+    // The WPD start-up branch of InitializeAsync does not take the earlier records into the screen state, and so
+    // skips the check made when they are taken in. When this term is lifted for the WPD route, take the records in
+    // at start-up and run that check again first.
     public bool CanCapture => !IsWpdRoute && !_historicalReviewOpen && !_isPreCaptureAutoFocusRunning && !_isCaptureStarting &&
         (HasRecoverableHardwareDualTransaction ||
         (HasRecoverableCaptureRecoveryOnlyTransaction &&
@@ -2882,6 +2890,9 @@ public sealed class OperatorShellViewModel : ObservableObject
             {
                 // The earlier incomplete captures belong to the routes that capture. The live-only screen does not
                 // adopt them as its own state or show their ids; the count stays in the technical detail.
+                // This branch also skips the check that ApplyCaptureResult runs on the records, which latches
+                // _initializationFailed. CanCapture is closed for this route, so nothing depends on it yet. Before
+                // opening capture on this route, take the records in here and run that check again.
                 TechnicalDetail += $"\nearlier incomplete captures on record: {recovered.Count}";
                 UiState = OperatorUiState.AwaitingSafetyAck;
                 StatusMessage = WpdLiveOnlyStartMessage;
@@ -2913,7 +2924,16 @@ public sealed class OperatorShellViewModel : ObservableObject
             // （PR #152 レビュー指摘・要修正2）。
             UiState = OperatorUiState.FailedPartial;
             _initializationFailed = true;
-            StatusMessage = "起動時の状態確認に失敗しました。fail-closedのため新規撮影はできません。";
+            StatusMessage = IsWpdRoute
+                ? WpdRecordsUnreadableText
+                : "起動時の状態確認に失敗しました。fail-closedのため新規撮影はできません。";
+            if (IsWpdRoute)
+            {
+                // The live-only screen shows no result band, so the status message is not on screen there. The
+                // record line is the one place that can tell the person the earlier records were not read.
+                _reviewStatusText = WpdRecordsUnreadableText;
+                OnPropertyChanged(nameof(ReviewStatusText));
+            }
             TechnicalDetail = $"error code: {exception.GetType().Name} / {exception.Message}";
         }
         finally

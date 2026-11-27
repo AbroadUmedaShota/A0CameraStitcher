@@ -57,6 +57,7 @@ internal static class WpdLiveStageContracts
         await TheWpdRouteInTheHardwareCompositionOffersLiveOnlyAsync();
         await TheWpdRouteOpensNoCapturePathFromARecordOfAnEarlierCaptureAsync();
         await TheWpdRouteShowsNothingOfAnEarlierCaptureAndNoValueOfTheOtherRoutesAsync();
+        await TheWpdRouteSaysSoInPlainWordsWhenTheEarlierRecordsCannotBeReadAsync();
         await TheOtherRoutesKeepTheirOwnWordsAsync();
         SourcesSendNoPressExceptThroughTheOneButtonAndOneStop();
     }
@@ -845,11 +846,16 @@ internal static class WpdLiveStageContracts
     {
         /// <param name="withoutFlow">Builds the shell with no dual flow at all. The product never does; it is used
         /// to show that the closed capture gate does not rest on the flow.</param>
-        public static OperatorShellViewModel Create(string root, Rig rig, bool withoutFlow = false)
+        /// <param name="transactionService">Replaces the transaction service, to make the start-up check fail.</param>
+        public static OperatorShellViewModel Create(
+            string root,
+            Rig rig,
+            bool withoutFlow = false,
+            ISimulatedTransactionService? transactionService = null)
         {
             var productRoot = Path.Combine(root, "product");
             return new OperatorShellViewModel(
-                new SimulationFoundationService(Path.Combine(root, "simulated")),
+                transactionService ?? new SimulationFoundationService(Path.Combine(root, "simulated")),
                 withoutFlow
                     ? null
                     : DualCameraProductComposition.Create(productRoot, DualCameraExecutionEnvironment.HardwareDual, null),
@@ -1005,6 +1011,11 @@ internal static class WpdLiveStageContracts
                 Check.False(shell.ShowAutomaticStitchInstruction, $"{when}: no instruction to stitch");
                 Check.False(shell.IsStatusBarCaptureRecordVisible, $"{when}: no capture record in the bottom band");
                 Check.False(shell.IsNoAutoRetryNoteVisible, $"{when}: no retry note of the capture routes");
+                Check.False(shell.IsSetupStatusEmphasized, $"{when}: the setup badge is plain, as nothing was judged");
+                Check.False(shell.PrepareNewCaptureCommand.CanExecute(null), $"{when}: no preparing of a new capture");
+                Check.False(
+                    OperatorShellViewModel.WpdCameraRowText.Contains("接続", StringComparison.Ordinal),
+                    $"{when}: the camera row leaves the connection to the live view");
             }
 
             Probe("built");
@@ -1239,6 +1250,51 @@ internal static class WpdLiveStageContracts
         }
     }
 
+    /// <summary>
+    /// When the check of the earlier records fails at start-up, the live-only screen says so in plain words, and what
+    /// can be pressed does not change: the live view can still be started after the agreement, and no capture or
+    /// preparing of a new capture opens.
+    /// </summary>
+    private static async Task TheWpdRouteSaysSoInPlainWordsWhenTheEarlierRecordsCannotBeReadAsync()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "A0CameraStitcher-M3-OperatorShellTests", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var rig = Rig.Create("CAM-A", "CAM-B");
+            var shell = WpdRouteShell.Create(root, rig, transactionService: new FailingInitializeTransactionService());
+            await shell.InitializeAsync(CancellationToken.None);
+            await shell.InitializeWpdLiveStageAsync(CancellationToken.None);
+
+            void Probe(string when)
+            {
+                Check.Equal(OperatorShellViewModel.WpdRecordsUnreadableText, shell.ReviewStatusText);
+                RequireOrdinaryWords($"{when}: the line of the earlier records", shell.ReviewStatusText);
+                RequireOrdinaryWords($"{when}: the status message", shell.StatusMessage);
+                Check.False(shell.CanCapture, $"{when}: no capture");
+                Check.False(shell.PrepareNewCaptureCommand.CanExecute(null), $"{when}: no preparing of a new capture");
+                Check.False(shell.CanOpenHistoricalReview, $"{when}: no history window");
+            }
+
+            Probe("initialized");
+            Check.Equal(OperatorShellViewModel.WpdRecordsUnreadableText, shell.StatusMessage);
+            shell.IsPhysicalShutterAckAccepted = true;
+            shell.IsExclusiveUseAckAccepted = true;
+            shell.AcceptSafetyCommand.Execute(null);
+            Probe("consented");
+            Check.True(rig.Stage.CanUsePrimaryAction, "the unreadable records do not stop the live view, as the words say");
+            await PressAsync(rig.Stage);
+            rig.Client.GoLive();
+            await rig.Stage.PollOnceAsync();
+            Probe("live");
+            Check.True(rig.Client.Presses.SequenceEqual([WpdPress.StartLive]), "only the start was pressed");
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     /// <summary>The other routes say what they said before: the live-only branches change nothing there.</summary>
     private static async Task TheOtherRoutesKeepTheirOwnWordsAsync()
     {
@@ -1259,6 +1315,7 @@ internal static class WpdLiveStageContracts
                 Check.Equal("Caution", shell.CautionLabel);
                 Check.Equal("Info", shell.InfoLabel);
                 Check.True(shell.IsNoAutoRetryNoteVisible && shell.IsStatusBarCaptureRecordVisible, $"{name}: the capture parts stay");
+                Check.True(shell.IsSetupStatusEmphasized, $"{name}: the setup badge keeps its colours");
                 Check.Equal("CAM-A / CAM-B: Nikon D810 ／ 7360×4912 ／ JPEG Fine L", shell.CameraSpecFooterText);
                 Check.Equal("2台を順次撮影する（確認なし）", shell.CaptureButtonText);
                 Check.Equal("CAM-A→CAM-Bを順次撮影し、両原画像を合成します。一台欠けても自動で一台構成へ変更しません。", shell.OperatingModeDescription);
@@ -1646,6 +1703,14 @@ internal static class WpdLiveStageContracts
                 Check.True(shown.Texts.Contains(OperatorShellViewModel.WpdLiveOnlyBanner), $"{when}: the status chip is on screen");
                 Check.True(shown.Texts.Contains(OperatorShellViewModel.WpdStatusBarText), $"{when}: the bottom band says there is no capture");
                 Check.True(shown.Texts.Contains(OperatorShellViewModel.WpdCameraRowText), $"{when}: the camera rows say nothing was checked");
+                // The records of earlier captures reached the window: their counts are on screen and in the technical
+                // detail. Without this the walk would pass over an empty root as well.
+                Check.True(
+                    shown.Texts.Contains(OperatorShellViewModel.BuildWpdRecordsText(1, 1)),
+                    $"{when}: the counts of the earlier records are on screen");
+                Check.True(
+                    shell.TechnicalDetail.Contains("earlier incomplete captures on record: 1", StringComparison.Ordinal),
+                    $"{when}: the earlier incomplete capture was read: {shell.TechnicalDetail}");
                 Check.False(shown.Texts.Contains("Blocker") || shown.Texts.Contains("Caution"), $"{when}: no English severity tag");
                 foreach (var text in shown.Texts)
                 {
@@ -1672,6 +1737,7 @@ internal static class WpdLiveStageContracts
 
             rig.Client.GoLive();
             await shell.WpdLiveStage!.PollOnceAsync();
+            Check.Equal(WpdLiveStagePhase.Live, shell.WpdLiveStage.Phase);
             RequireNothingWrongIsShown("while live");
             Check.Equal(0, rig.Client.Presses.Count);
         }
