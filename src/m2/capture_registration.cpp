@@ -1101,16 +1101,22 @@ const char* PhotoCorrectionFault(const SavedFixedCompositeRegistration& r){
     const bool lines_usable=photo_correction::AreUsableLines(limit,guard);
     if(row==7 && p.given_gate.maximum_px && lines_usable)return "photo correction row 7 gate";
     if(row>=8 && (!p.given_gate.maximum_px || !lines_usable))return "photo correction row 8 gate";
-    if(row==8 && SeamLineExceeded(*p.given_gate.maximum_px,guard,limit))return "photo correction row 8 line";
-    if(row>=9 && !SeamLineExceeded(*p.given_gate.maximum_px,guard,limit))return "photo correction row 9 line";
+    // Row 8 keeps the position only when the first composite's gate does not call for a remake: its maximum is within the line and its
+    // placement was not contradicted (ADR-0046, the placement contradiction revision of its second amendment).
+    const bool calls_for_remake=photo_correction::GateCallsForRemake(*p.given_gate.maximum_px,guard,limit,p.given_gate.placement_mismatch);
+    if(row==8 && calls_for_remake)return "photo correction row 8 line";
+    if(row>=9 && !calls_for_remake)return "photo correction row 9 line";
     // The gate on the composite remade with the estimate's mapping (rows 10 to 12 only).
     if((row>=10)!=p.remade_gate.has_value())return "photo correction remade gate";
     if(p.remade_gate){
         if(const char* fault=PhotoCorrectionGateFault(*p.remade_gate);*fault)return fault;
         if((row==10)==p.remade_gate->maximum_px.has_value())return "photo correction remade maximum";
         if(row>=11){
-            const bool better=photo_correction::RemadeIsBetter(*p.remade_gate->maximum_px,guard,*p.given_gate.maximum_px);
-            if((row==12)!=better)return "photo correction remade against the first";
+            // Rows 11 and 12: a remake whose placement was contradicted is never taken; when the first composite's was, the maxima are not
+            // compared; otherwise the remake is taken when it is better by more than the guard band.
+            const bool taken=photo_correction::RemadeIsTaken(*p.remade_gate->maximum_px,p.remade_gate->placement_mismatch,*p.given_gate.maximum_px,
+                p.given_gate.placement_mismatch,guard);
+            if((row==12)!=taken)return "photo correction remade against the first";
         }
     }
     // The corrected mapping and the level are the outcome corrected, and nothing else.

@@ -2729,14 +2729,23 @@ void ReportV11PlacementMismatch(double lambda){
         rg::RegistrationGateResult not_run;not_run.findings.push_back({"global-placement-mismatch","retake"});
         CHECK(!ex::PhotoCorrectionGateOf(not_run).placement_mismatch);
     }
-    // Row 8 with the first composite's placement contradicted (a failure by displacement with the maximum inside the line): the report's gate
-    // has the finding, and the record's member says so.
+    // The first composite's placement contradicted (a failure by displacement with the maximum inside the line): the report's gate has the
+    // finding, and the record's member says so. Its gate calls for a remake, so the record is one of row 9 on (here row 9, no time for the remake);
+    // the same record at row 8 is refused.
     ex::PhotoCorrectionGate first=GateWith(0.5);
     first.state=rg::GateState::fail;first.cause=rg::GateCause::displacement;first.placement_mismatch=true;
-    auto spec=SpecOfRow(8,lambda);spec.given_gate=GateSpecOf(first);
-    auto r=RecordOfRow(8,spec,lambda);
+    auto spec=SpecOfRow(9,lambda);spec.given_gate=GateSpecOf(first);
+    auto r=RecordOfRow(9,spec,lambda);
     SetReportGate(r,first);ex::DeriveSavedFixedCompositeRegistration(r,kHash);
     CHECK(WriterRefusal(r).empty());
+    {
+        auto at8=SpecOfRow(8,lambda);at8.given_gate=GateSpecOf(first);
+        auto r8=RecordOfRow(8,at8,lambda);
+        SetReportGate(r8,first);ex::DeriveSavedFixedCompositeRegistration(r8,kHash);
+        CHECK(WriterRefusal(r8)=="report v11 record is not consistent: photo correction row 8 line");
+        const auto text8=ReplacedOnce(ReportTextV11(r),"\"outcome\":\"kept-time-budget\"","\"outcome\":\"kept-gate-within-line\"",__LINE__);
+        CHECK(ReadRefusal(text8)=="report v11: photo correction row 8 line");
+    }
     const auto text=ReportTextV11(r);
     CHECK(Reads(text));
     CHECK(text.find("\"givenGate\":{\"state\":\"fail\",\"cause\":\"displacement\",\"maximumPx\":0.5,\"placementMismatch\":true}")!=std::string::npos);
@@ -2772,8 +2781,51 @@ void ReportV11PlacementMismatch(double lambda){
     };
     refused(7,[](fx::PhotoCorrectionSpec& c){c.given_gate.placement_mismatch=true;},"photo correction gate placement",__LINE__);
     refused(10,[](fx::PhotoCorrectionSpec& c){c.remade_gate->placement_mismatch=true;},"photo correction gate placement",__LINE__);
-    refused(8,[](fx::PhotoCorrectionSpec& c){c.given_gate.placement_mismatch=true;},"photo correction gate against the report's",__LINE__);
-    refused(12,[](fx::PhotoCorrectionSpec& c){c.remade_gate->placement_mismatch=true;},"photo correction gate against the report's",__LINE__);
+    // A contradicted first composite is never kept at row 8, and a contradicted remake is never taken (the rows' rules come before the comparison
+    // with the report's gate).
+    refused(8,[](fx::PhotoCorrectionSpec& c){c.given_gate.placement_mismatch=true;},"photo correction row 8 line",__LINE__);
+    refused(12,[](fx::PhotoCorrectionSpec& c){c.remade_gate->placement_mismatch=true;},"photo correction remade against the first",__LINE__);
+    // The first composite contradicted and the remake not: the remake is taken whatever the two maxima (here a larger one), so row 12 is read and
+    // row 11 is refused.
+    {
+        auto at12=SpecOfRow(12,lambda);at12.given_gate.placement_mismatch=true;at12.remade_gate=GateSpecOf(GateWith(2.5));
+        auto r12=RecordOfRow(12,at12,lambda);
+        SetReportGate(r12,GateWith(2.5));ex::DeriveSavedFixedCompositeRegistration(r12,kHash);
+        CHECK(WriterRefusal(r12).empty() && Reads(ReportTextV11(r12)));
+        auto at11=SpecOfRow(11,lambda);at11.given_gate.placement_mismatch=true;at11.remade_gate=GateSpecOf(GateWith(2.5));
+        CHECK(WriterRefusal(RecordOfRow(11,at11,lambda))=="report v11 record is not consistent: photo correction remade against the first");
+    }
+}
+// Two named scenes of the remade composite's ruling on its placement. A ruling that could not confirm the placement (the finding
+// placement-unverified) and one that a trusted estimate confirmed (verifiedBy estimate) are not a contradicted placement: the gate's copy has
+// no placement mismatch, and the decision compares the two maxima as before.
+void ReportV11RemadeRulings(){
+    namespace phc=a0::m2::experimental::photo_correction;
+    const auto remade_ruling=[](rg::GateState state,rg::PlacementBasis basis,bool unverified){
+        rg::RegistrationGateResult g;
+        g.state=state;g.cause=rg::GateCause::none;g.after.maximum_px=0.5;g.placement=basis;
+        if(unverified)g.gate_findings.push_back({"placement-unverified","review-visually"});
+        return g;
+    };
+    const auto decide=[](const ex::PhotoCorrectionGate& remade){
+        phc::Input in;
+        in.position_given=true;in.minimum_difference_px=2.25;in.estimate_present=true;in.estimate_trusted=true;in.candidate_present=true;
+        in.within_range=true;in.difference_px=2.75;in.gate_given_maximum_px=2.5;in.gate_limit_px=1;in.gate_guard_band_px=0.25;
+        in.time_budget_allows_remake=true;in.gate_remade_maximum_px=remade.maximum_px;in.gate_remade_placement_mismatch=remade.placement_mismatch;
+        return phc::Decide(in).outcome;
+    };
+    {   // the remade composite's ruling could not confirm its placement
+        const auto copy=ex::PhotoCorrectionGateOf(remade_ruling(rg::GateState::undetermined,rg::PlacementBasis::none,true));
+        CHECK(!copy.placement_mismatch && copy.state==rg::GateState::undetermined);
+        CHECK(decide(copy)==phc::Outcome::corrected);
+    }
+    {   // the remade composite's placement confirmed by a trusted estimate
+        const auto copy=ex::PhotoCorrectionGateOf(remade_ruling(rg::GateState::pass,rg::PlacementBasis::estimate,false));
+        CHECK(!copy.placement_mismatch && copy.state==rg::GateState::pass);
+        CHECK(decide(copy)==phc::Outcome::corrected);
+        auto worse=copy;worse.maximum_px=2.4;   // not better by more than the guard band: kept, as without a ruling on the placement
+        CHECK(decide(worse)==phc::Outcome::kept_no_improvement);
+    }
 }
 void ReportV11(){
     std::cout<<"report v11\n";
@@ -2921,6 +2973,7 @@ void ReportV11(){
     ReportV11BeyondRange(lambda);
     ReportV11LevelRule(lambda);
     ReportV11PlacementMismatch(lambda);
+    ReportV11RemadeRulings();
     // The gate on the composite made first.
     REFUSED(7,changed.given_gate=GateSpecOf(GateWith(0.4)),"photo correction row 7 gate");
     REFUSED(8,changed.given_gate=fx::PhotoGateSpec{},"photo correction row 8 gate");

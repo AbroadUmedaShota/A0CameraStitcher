@@ -78,7 +78,7 @@ Issue #417（撮影ごとに図面の中身で左右のカメラの継ぎ目を�
 - v2 の `scaleAutoCorrectionMaxPercent` は v3 に残さない（倍率 k を使わない。設計 11.20.2）
 - `registration.surfaceScaleWarnPercent` の欄は残すが、運用の値は null で、縮尺の狂いの警告は出さない（所有者の決定 10）。値が入っても警告の符号は無い
 - `revisionRules.manualAdjustmentMaxSeamPx` の欄は残すが、運用の値は null で、手直しの量に上限は無い（所有者の決定 9）。上限で拒否する処理と警告は作らない
-- `registration.photoCorrection.minimumSeamDifferencePx` は、撮った写真の推定と使っている位置の継ぎ目での差がこの値以下なら位置を直さない下限（ADR-0046 の改定案 2、設計 11.32）。`registration` の最後のメンバーとして `live` の直後に書く。決まり 2 と 8 の任意の欄の例外で、版は v3 のまま。方針ファイル（`wpd-registration-policy.json`）にも同じ名前で書ける。無い方針からは無い改訂ができ、ある方針からはある改訂ができる（親の改訂に欄があるのに方針ファイルに無い `values` は、道具が断る。上の注）。校正（`recalibrated`）・手直し・`rollback` は、親（`rollback` は戻す先）の欄をそのまま写す。この欄を知らない読み手は欄のある条件を `condition_invalid` で拒否し、その改訂の列全体を使わない。状態: この欄を読み書きする実装は main に未統合（※未実装の間、今の読み手はこの欄のある条件を拒否する）。欄を読んで写真からの直しを決める所も ※未実装
+- `registration.photoCorrection.minimumSeamDifferencePx` は、撮った写真の推定と使っている位置の継ぎ目での差がこの値以下なら位置を直さない下限（ADR-0046 の改定案 2、設計 11.32）。`registration` の最後のメンバーとして `live` の直後に書く。決まり 2 と 8 の任意の欄の例外で、版は v3 のまま。方針ファイル（`wpd-registration-policy.json`）にも同じ名前で書ける。無い方針からは無い改訂ができ、ある方針からはある改訂ができる（親の改訂に欄があるのに方針ファイルに無い `values` は、道具が断る。上の注）。校正（`recalibrated`）・手直し・`rollback` は、親（`rollback` は戻す先）の欄をそのまま写す。この欄を知らない読み手は欄のある条件を `condition_invalid` で拒否し、その改訂の列全体を使わない。状態: この欄の読み書き（条件 v3 の読み手・書き手・道具）は実装済み。欄を読んで撮影ごとに写真からの直しを決め、報告 v11 を書く撮影の道は ※未実装（撮影の道につなぐ変更で入る。それまで撮影は報告 v10 を書き、欄があっても位置を直さない）
 
 ## 4. 報告 v8（`a0.uncalibrated-still-review.v8`）
 
@@ -449,11 +449,11 @@ v10 は、`confirmedPosition.surface.slopeX` が 0 でない位置を書かず�
 | 5 | `kept-beyond-range` | 確かな推定が、条件の範囲の外（姿勢の成分、推定した紙面の高さ・傾き、推定器の `out-of-envelope` のどれか）。範囲の外を当てない条件では候補が作られないので、差は null になる。当てる条件では差が数のこともある | 推定は確か（`verified` か `out-of-envelope`）で範囲の外。差は数でも null でもよい |
 | 6 | `kept-difference-within-band` | 差が下限以下 | 差 ≤ 下限。推定は `verified`、範囲の内、差は数 |
 | 7 | `kept-gate-unmeasured` | 渡された位置の合成の継ぎ目の最大が無い | 差 > 下限。`givenGate.maximumPx` は null（線が使えない時も） |
-| 8 | `kept-gate-within-line` | その最大が基準に届かない | `givenGate.maximumPx` + 余裕 ≤ 線 |
-| 9 | `kept-time-budget` | 時間の計画に作り直しの段が入らない | `givenGate.maximumPx` + 余裕 > 線。`remadeGate` は null |
+| 8 | `kept-gate-within-line` | その最大が基準に届かず、配置の食い違いも無い | `givenGate.maximumPx` + 余裕 ≤ 線、かつ `givenGate.placementMismatch` が偽（`GateCallsForRemake` が偽） |
+| 9 | `kept-time-budget` | 時間の計画に作り直しの段が入らない | `givenGate.maximumPx` + 余裕 > 線か、`givenGate.placementMismatch` が真（`GateCallsForRemake` が真。行 10〜12 も同じ）。`remadeGate` は null |
 | 10 | `kept-remade-unmeasured` | 作り直した合成の最大が無い | `remadeGate.maximumPx` は null |
-| 11 | `kept-no-improvement` | 作り直した合成が、余裕より多くは良くなっていない | `remadeGate.maximumPx` + 余裕 ≥ `givenGate.maximumPx` |
-| 12 | `corrected` | 位置を写真から測った写像に替えた | `remadeGate.maximumPx` + 余裕 < `givenGate.maximumPx`。`correctedMapping` が有り、段は `photo-corrected` |
+| 11 | `kept-no-improvement` | 作り直した合成の配置が食い違っているか、余裕より多くは良くなっていない | `remadeGate.placementMismatch` が真か、`givenGate.placementMismatch` が偽で `remadeGate.maximumPx` + 余裕 ≥ `givenGate.maximumPx`（`RemadeIsTaken` が偽） |
+| 12 | `corrected` | 位置を写真から測った写像に替えた | `remadeGate.placementMismatch` が偽で、`givenGate.placementMismatch` が真か `remadeGate.maximumPx` + 余裕 < `givenGate.maximumPx`（`RemadeIsTaken` が真。直す前の合成に食い違いがある時は、2 つの最大を比べない）。`correctedMapping` が有り、段は `photo-corrected` |
 
 線は `limits.seamGate.limitPx`、余裕は `limits.seamGate.guardBandPx`。「届く」の式は警告 `seam-displacement` の式と同じ（最大 + 余裕 > 線）。コードにこれらの数の既定値は無い。
 
@@ -473,12 +473,12 @@ v10 は、`confirmedPosition.surface.slopeX` が 0 でない位置を書かず�
 - `photo correction row 6`・`photo correction row 7`: 行 6 は差 ≤ 下限、行 7 以降は差 > 下限（等しいのは行 6）
 - `photo correction gate maximum`: `givenGate`・`remadeGate` の最大が有限で 0 以上でない、または `state` が `not-run` なのに最大が有る
 - `photo correction gate placement`: `givenGate`・`remadeGate` の `state` が `not-run` なのに `placementMismatch` が真
-- `photo correction row 7 gate`・`photo correction row 8 gate`・`photo correction row 8 line`・`photo correction row 9 line`: 行 7 は最大が無いか線が使えない（線 > 0、0 ≤ 余裕 < 線 を満たさない）時だけ。行 8 以降は最大が有り、線が使える。行 8 は最大 + 余裕 ≤ 線、行 9 以降は >
-- `photo correction remade gate`・`photo correction remade maximum`・`photo correction remade against the first`: `remadeGate` は行 10 以降だけ。最大は行 10 で無く、行 11・12 で有る。行 12 は 作り直した最大 + 余裕 < 最初の最大 で、行 11 はそうでない
+- `photo correction row 7 gate`・`photo correction row 8 gate`・`photo correction row 8 line`・`photo correction row 9 line`: 行 7 は最大が無いか線が使えない（線 > 0、0 ≤ 余裕 < 線 を満たさない）時だけ。行 8 以降は最大が有り、線が使える。行 8 は最大 + 余裕 ≤ 線で `givenGate.placementMismatch` が偽、行 9 以降はそうでない（`GateCallsForRemake`）
+- `photo correction remade gate`・`photo correction remade maximum`・`photo correction remade against the first`: `remadeGate` は行 10 以降だけ。最大は行 10 で無く、行 11・12 で有る。行 12 は `RemadeIsTaken` が真（作り直した `placementMismatch` が偽で、最初の `placementMismatch` が真か、作り直した最大 + 余裕 < 最初の最大）で、行 11 はそうでない
 - `photo correction mapping`・`photo correction level`・`photo correction mapping against the level`: `correctedMapping` は行 12 だけ。段 `photo-corrected` も行 12 だけ。位置を渡された撮影で、位置を変えなかった行（2〜11。最後の手で作った合成を除く）の段は `confirmed` か G4 だけ（G1〜G3 は v11 では書かず、読まない）。直した写像は、推定の姿勢と、段の写像の紙面（推定した紙面を継ぎ目の線のまわりに回した物。4.14）にビットで同じで、層 2 が無く、段の `reasons` は空
 - `refused position with a position`・`refused position outcome`・`refused position without a fallback`・`refused position condition`・`refused position not refused`: 4.15.5（位置の欄の確かめより前に見る）
 - `composite fallback`・`composite fallback with a correction`・`composite fallback without the refused position`: 4.15.3
-- `photo correction gate against the report's`: 報告の `gate` は、直した時は `remadeGate`、そうでない時は `givenGate` と、`state`・`cause`・`after.maximumPx` が同じで、`placementMismatch` が報告の `gate` の所見（`global-placement-mismatch` が有るか）と同じ（最後の手で作った合成は、自分の `gate` を持つので比べない）。行 8・9・11・12 の確かめは `placementMismatch` を見ない
+- `photo correction gate against the report's`: 報告の `gate` は、直した時は `remadeGate`、そうでない時は `givenGate` と、`state`・`cause`・`after.maximumPx` が同じで、`placementMismatch` が報告の `gate` の所見（`global-placement-mismatch` が有るか）と同じ（最後の手で作った合成は、自分の `gate` を持つので比べない）
 - `warning tolerance`・`warning tolerance source`・`warning tolerance against the seam gate's line`: 4.15.4
 
 読み手は、ほかの拒否（欄の欠け・余り・型の違い・符号・数の字面）も v10 と同じに行い、`photoCorrection` の中の欄の欠け・余りも拒否する。段の選び、時間の計画の段、候補の有無は記録に無いので確かめない（行 4・5・9 の「その行になる理由」が記録から言えない所は、確かめない）。
