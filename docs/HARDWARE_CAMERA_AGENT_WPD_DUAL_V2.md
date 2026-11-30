@@ -296,7 +296,7 @@ Agent は上から順に評価し、最初に当たった物で答える。v1 �
 | 11 | `compositeFrame` の絵が 262,144 バイトを超える | `CompositeFrameTooLarge` | 要求のもの |
 | 12 | 想定外の例外 | `AgentFailure` | 要求のもの |
 
-- 順 11 は、封筒と `payload` の形が全部正しい要求にだけ当てる。順 11 の中は上から順に見る。拒否した要求は状態を変えない。ただし `pressId` は、形が正しく新しい物なら、許された押下でも順 11 の拒否（`CameraNotMovable`・`PressNotAllowed`）を受けた押下でも覚える（同じ要求を 2 回送って違う答えを返さないため。※要確認）
+- 順 11 は、封筒と `payload` の形が全部正しい要求にだけ当てる。順 11 の中は上から順に見る。押下（`PressAlreadySeen`・`PressIdTableFull`・`CameraNotMovable`・`PressNotAllowed`）の順は codec の 1 つの関数（`WpdAgentV2JudgePress`）だけが持ち、Agent の係は押下をこの関数でしか判断しない（押下の許しはセッションの状態に依るので、前の 2 段を通った時だけ呼ばれる述語として渡す）。拒否した要求は状態を変えない。ただし `pressId` は、形が正しく新しい物なら、許された押下でも順 11 の拒否（`CameraNotMovable`・`PressNotAllowed`）を受けた押下でも覚える（同じ要求を 2 回送って違う答えを返さないため。※要確認）
 - 拒否の `payload` は、すべて `detail` だけ。`detail` は `resultCode` ごとに決まった英語の 1 文。v1 にある符号の文は v1 と同じで、増える符号は次のとおり
 
 | `resultCode` | `detail` |
@@ -318,7 +318,7 @@ Agent が受けた `pressId` を覚える表は 2 つに分ける。どの `pres
 
 - 手の刻みの表は古い印を捨てない。捨てた `pressId` を送り直されると、`seenSerial` が今の `serial` と同じなら刻みがもう 1 回効くため。長い作業でも断る形で足りる上限にする
 - 拒否した押下（`CameraNotMovable`・`PressNotAllowed` など）の `pressId` も、形が正しく新しい物は覚える（同じ要求を 2 回送って違う答えを返さないため）
-- この約束は codec（`WpdAgentV2PressLedger`）の型に入れた。押下を受ける Agent の係（dispatcher）が、押下ごとに印の表を引き、`StopLive` の答えを「覚えずに判断」にする部分は、Agent の係の変更で作る（この文書の段階では未接続）
+- この約束は codec（`WpdAgentV2PressLedger`。押下の判定の関数と同じヘッダ）の型に入れた。押下を受ける Agent の係（dispatcher）が、押下ごとに印の表を引き、`StopLive` の答えを「覚えずに判断」にする部分は、Agent の係の変更で作る（この文書の段階では未接続）
 
 ## 押下
 

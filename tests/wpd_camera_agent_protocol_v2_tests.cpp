@@ -1,4 +1,7 @@
 #include "a0/phase0/experimental/wpd_camera_agent_protocol_v2.hpp"
+#include "a0/phase0/experimental/wpd_camera_agent_v2_press_judge.hpp"
+#include "a0/phase0/experimental/wpd_camera_agent_v2_response_reader.hpp"
+#include "a0/phase0/experimental/wpd_camera_agent_v2_text.hpp"
 
 #include <algorithm>
 #include <cstddef>
@@ -387,33 +390,19 @@ Outcome Judge(
     case WpdAgentV2Operation::State:
         return accept();
     case WpdAgentV2Operation::Press: {
-        switch (ledger.Remember(item.press, item.press_id)) {
-        case WpdAgentV2PressLedger::Outcome::AlreadySeen:
-            return refuse(WpdAgentV2Rejection::PressAlreadySeen);
-        case WpdAgentV2PressLedger::Outcome::TableFull:
-            return refuse(WpdAgentV2Rejection::PressIdTableFull);
-        case WpdAgentV2PressLedger::Outcome::Invalid:
-            return refuse(WpdAgentV2Rejection::InvalidPressId);
-        case WpdAgentV2PressLedger::Outcome::Fresh:
-        case WpdAgentV2PressLedger::Outcome::FreshNotRemembered:
-            break;
-        }
-        if (const auto target = WpdAgentV2StepTargetRejection(item, aliases)) {
-            return refuse(*target);
-        }
-        bool allowed = false;
-        switch (item.press) {
-        case WpdAgentV2Press::StartLive:
-            allowed = precondition == "initial" || precondition == "idle";
-            break;
-        case WpdAgentV2Press::StopLive:
-            allowed = IsLiveLike(precondition) || precondition == "failed";
-            break;
-        case WpdAgentV2Press::StepPosition:
-            allowed = IsLiveLike(precondition);
-            break;
-        }
-        return allowed ? accept() : refuse(WpdAgentV2Rejection::PressNotAllowed);
+        const auto allowed_now = [&]() {
+            switch (item.press) {
+            case WpdAgentV2Press::StartLive:
+                return precondition == "initial" || precondition == "idle";
+            case WpdAgentV2Press::StopLive:
+                return IsLiveLike(precondition) || precondition == "failed";
+            case WpdAgentV2Press::StepPosition:
+                return IsLiveLike(precondition);
+            }
+            return false;
+        };
+        const WpdAgentV2PressJudgment judgment = WpdAgentV2JudgePress(item, ledger, aliases, allowed_now);
+        return judgment.rejection.has_value() ? refuse(*judgment.rejection) : accept();
     }
     case WpdAgentV2Operation::Frame: {
         const bool available = IsLiveLike(precondition) ||
@@ -1363,6 +1352,145 @@ void TestPressLedger() {
 }
 
 // ---------------------------------------------------------------------------
+// WpdAgentV2JudgePress: the order of the checks after the form of the request
+// ---------------------------------------------------------------------------
+
+std::string ControlPayloadOf(const char* press, const std::string& id) {
+    return std::string("{\"press\":\"") + press + "\",\"pressId\":\"" + id + "\"}";
+}
+
+std::string StepPayloadOf(const std::string& id, const char* alias) {
+    return std::string("{\"press\":\"StepPosition\",\"pressId\":\"") + id + "\",\"cameraAlias\":\"" + alias +
+           "\",\"direction\":\"left\",\"size\":\"fine\",\"seenSerial\":0}";
+}
+
+WpdAgentV2Request PressRequestOf(const std::string& payload) {
+    const WpdAgentV2RequestParse parsed =
+        ParseWpdAgentV2Request(Req("\"r-1\"", "\"press\"", payload), kAliases);
+    Check(parsed.ok, "the press request used by the judgement tests is read");
+    return parsed.request;
+}
+
+void TestJudgePress() {
+    using Outcome = WpdAgentV2PressLedger::Outcome;
+    using R = WpdAgentV2Rejection;
+    int asked = 0;
+    const auto allowed = [&asked]() {
+        ++asked;
+        return true;
+    };
+    const auto not_allowed = [&asked]() {
+        ++asked;
+        return false;
+    };
+
+    // Accepted: the id is remembered, and the session's rule is asked once.
+    {
+        WpdAgentV2PressLedger ledger;
+        asked = 0;
+        const auto judgment = WpdAgentV2JudgePress(
+            PressRequestOf(ControlPayloadOf("StartLive", IdOf(1))), ledger, kAliases, allowed);
+        Check(!judgment.rejection.has_value(), "an allowed press is accepted");
+        Check(judgment.ledger_outcome == Outcome::Fresh && judgment.IdRemembered(), "an accepted id is remembered");
+        Check(asked == 1 && ledger.ControlSize() == 1U, "the session's rule is asked once");
+    }
+    // The session's rule is the last check: its refusal is PressNotAllowed, and the id stays remembered.
+    {
+        WpdAgentV2PressLedger ledger;
+        asked = 0;
+        const WpdAgentV2Request request = PressRequestOf(ControlPayloadOf("StartLive", IdOf(1)));
+        const auto first = WpdAgentV2JudgePress(request, ledger, kAliases, not_allowed);
+        Check(first.rejection == R::PressNotAllowed && asked == 1, "a press the session does not allow is refused");
+        Check(first.IdRemembered(), "the id of a refused press stays remembered");
+        asked = 0;
+        const auto second = WpdAgentV2JudgePress(request, ledger, kAliases, allowed);
+        Check(second.rejection == R::PressAlreadySeen && asked == 0,
+              "the same id is refused by the ledger before the session's rule is asked");
+        Check(second.ledger_outcome == Outcome::AlreadySeen && !second.IdRemembered(), "a seen id is not remembered again");
+    }
+    // The reference camera is judged after the ledger and before the session's rule.
+    {
+        WpdAgentV2PressLedger ledger;
+        asked = 0;
+        const WpdAgentV2Request request = PressRequestOf(StepPayloadOf(IdOf(2), "CAM-A"));
+        const auto judgment = WpdAgentV2JudgePress(request, ledger, kAliases, not_allowed);
+        Check(judgment.rejection == R::CameraNotMovable && asked == 0,
+              "the reference camera is refused before the session's rule is asked");
+        Check(judgment.IdRemembered() && ledger.StepSize() == 1U, "the id of the refused step is remembered");
+        const auto again = WpdAgentV2JudgePress(request, ledger, kAliases, allowed);
+        Check(again.rejection == R::PressAlreadySeen, "the ledger comes before the reference camera");
+        const auto movable = WpdAgentV2JudgePress(
+            PressRequestOf(StepPayloadOf(IdOf(3), "CAM-B")), ledger, kAliases, allowed);
+        Check(!movable.rejection.has_value(), "a camera that is not the reference is judged by the session's rule");
+    }
+    // An id that is not an id: refused by the ledger, nothing remembered, the session's rule not asked.
+    {
+        WpdAgentV2PressLedger ledger;
+        asked = 0;
+        WpdAgentV2Request request = PressRequestOf(ControlPayloadOf("StopLive", IdOf(4)));
+        request.press_id = "not an id";
+        const auto judgment = WpdAgentV2JudgePress(request, ledger, kAliases, allowed);
+        Check(judgment.rejection == R::InvalidPressId && asked == 0 && ledger.ControlSize() == 0U,
+              "an id that is not an id is refused and not remembered");
+    }
+    // Only a press is judged here.
+    {
+        WpdAgentV2PressLedger ledger;
+        asked = 0;
+        WpdAgentV2Request request = PressRequestOf(ControlPayloadOf("StopLive", IdOf(5)));
+        for (const WpdAgentV2Operation operation :
+             {WpdAgentV2Operation::Hello, WpdAgentV2Operation::State, WpdAgentV2Operation::Frame,
+              WpdAgentV2Operation::CompositeFrame}) {
+            request.operation = operation;
+            const auto judgment = WpdAgentV2JudgePress(request, ledger, kAliases, allowed);
+            Check(judgment.rejection == R::AgentFailure && asked == 0 && !judgment.IdRemembered(),
+                  "an operation that is not a press is not judged as one");
+        }
+        Check(ledger.ControlSize() == 0U && ledger.StepSize() == 0U, "nothing is remembered for them");
+    }
+    // The tables full: a StartLive and a StepPosition are refused by the ledger (the session's rule is not asked); a StopLive is
+    // judged and accepted without being remembered, and the judgement says so.
+    {
+        WpdAgentV2PressLedger ledger;
+        for (std::size_t index = 0; index < kWpdAgentV2ControlLedgerCapacity; ++index) {
+            (void)ledger.Remember(WpdAgentV2Press::StartLive, IdOf(1'000U + index));
+        }
+        asked = 0;
+        const auto start = WpdAgentV2JudgePress(
+            PressRequestOf(ControlPayloadOf("StartLive", IdOf(9'000U))), ledger, kAliases, allowed);
+        Check(start.rejection == R::PressIdTableFull && asked == 0 && !start.IdRemembered(),
+              "a StartLive is refused with the control table full");
+        const auto stop = WpdAgentV2JudgePress(
+            PressRequestOf(ControlPayloadOf("StopLive", IdOf(9'001U))), ledger, kAliases, allowed);
+        Check(!stop.rejection.has_value() && asked == 1, "a StopLive is judged by the session's rule with the control table full");
+        Check(stop.ledger_outcome == Outcome::FreshNotRemembered && !stop.IdRemembered(),
+              "the judgement says that the id of the StopLive was not remembered");
+        Check(ledger.ControlSize() == kWpdAgentV2ControlLedgerCapacity, "the control table did not grow");
+        const auto stop_refused = WpdAgentV2JudgePress(
+            PressRequestOf(ControlPayloadOf("StopLive", IdOf(9'002U))), ledger, kAliases, not_allowed);
+        Check(stop_refused.rejection == R::PressNotAllowed && stop_refused.ledger_outcome == Outcome::FreshNotRemembered,
+              "a StopLive that the session does not allow is refused for that, with the control table full");
+        const auto step = WpdAgentV2JudgePress(
+            PressRequestOf(StepPayloadOf(IdOf(9'003U), "CAM-B")), ledger, kAliases, allowed);
+        Check(!step.rejection.has_value() && step.IdRemembered(),
+              "the table of the hand steps is not touched by a full control table");
+    }
+    {
+        WpdAgentV2PressLedger ledger;
+        for (std::size_t index = 0; index < kWpdAgentV2StepLedgerCapacity; ++index) {
+            (void)ledger.Remember(WpdAgentV2Press::StepPosition, IdOf(1'000U + index));
+        }
+        asked = 0;
+        const auto step = WpdAgentV2JudgePress(
+            PressRequestOf(StepPayloadOf(IdOf(900'000U), "CAM-B")), ledger, kAliases, allowed);
+        Check(step.rejection == R::PressIdTableFull && asked == 0, "a StepPosition is refused with the step table full");
+        const auto start = WpdAgentV2JudgePress(
+            PressRequestOf(ControlPayloadOf("StartLive", IdOf(900'001U))), ledger, kAliases, allowed);
+        Check(!start.rejection.has_value(), "a full step table leaves the control presses alone");
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Text rules in every text field
 // ---------------------------------------------------------------------------
 
@@ -2065,6 +2193,7 @@ int main(int argc, char** argv) {
         TestRequestStages();
         TestRequestBuilder();
         TestPressLedger();
+        TestJudgePress();
         TestBuilders();
         TestResponseReaderRefusals(*fixtures);
     } catch (const std::exception& error) {
