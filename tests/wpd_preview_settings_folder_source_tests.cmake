@@ -9,6 +9,9 @@
 #     are outside these directories and are not changed by this check.
 #  2. The known folder is asked for by wpd_agent_paths.hpp (once, in WpdAppDataFolder) and by wpd_settings_write.hpp (once, the second
 #     asker that the settings write already had), and by no other file of those directories.
+#     The capture record store (src/phase0/record_store and its headers) is scanned as well: it asks the known folder for nothing and reads
+#     no environment variable. Its one place of the known folder (record_root_system.cpp) calls WpdAppDataFolder and nothing else, so the
+#     places of the holds and the records cannot come apart from the places of the settings.
 #  3. Each of the six files of the preview that work a place out calls the known folder functions, and the main file includes the header.
 #  4. The check is not blind: the same check fails on a copy of each source with one forbidden word added, and does not fail on a copy
 #     with the word added in a comment only.
@@ -21,7 +24,15 @@ set(shared "${SOURCE_ROOT}/src/phase0/include/a0/phase0/experimental")
 
 file(GLOB scanned_experimental "${experimental}/wpd_*")
 file(GLOB scanned_shared "${shared}/wpd_*")
-set(scanned ${scanned_experimental} ${scanned_shared})
+file(GLOB scanned_store
+    "${SOURCE_ROOT}/src/phase0/record_store/*.cpp"
+    "${SOURCE_ROOT}/src/phase0/record_store/detail/*.hpp"
+    "${SOURCE_ROOT}/src/phase0/include/a0/phase0/record_store/*.hpp")
+list(LENGTH scanned_store scanned_store_count)
+if(scanned_store_count LESS 10)
+    message(FATAL_ERROR "preview settings folder source check: only ${scanned_store_count} record store files found: the check may be blind")
+endif()
+set(scanned ${scanned_experimental} ${scanned_shared} ${scanned_store})
 list(LENGTH scanned scanned_count)
 if(scanned_count LESS 15)
     message(FATAL_ERROR "preview settings folder source check: only ${scanned_count} files found: the check may be blind")
@@ -113,6 +124,17 @@ expect_calls(wpd_dual_preview_main.cpp AgentIdentityMapPath WpdPhase0Folder)
 expect_calls(wpd_dual_preview_ui.hpp WpdPhase0Folder WpdAppDataFolder)
 expect_calls(wpd_recalibration_ui.hpp WpdPhase0Folder WpdAppDataFolder)
 expect_calls(wpd_settings_write_ui.hpp AgentIdentityMapPath)
+# The one place where the record store asks for the known folder: it calls WpdAppDataFolder and nothing else of the sort.
+file(READ "${SOURCE_ROOT}/src/phase0/record_store/record_root_system.cpp" store_system_text)
+strip_comments("${store_system_text}" store_system_code)
+string(REGEX MATCHALL "WpdAppDataFolder[(][)]" store_calls "${store_system_code}")
+if(NOT store_calls)
+    message(FATAL_ERROR "preview settings folder source check: record_root_system.cpp does not call WpdAppDataFolder()")
+endif()
+string(REGEX MATCHALL "AgentIdentityMapPath|WpdPhase0Folder|SHGetKnownFolderPath|FOLDERID_" store_other "${store_system_code}")
+if(store_other)
+    message(FATAL_ERROR "preview settings folder source check: record_root_system.cpp asks for the known folder another way: ${store_other}")
+endif()
 file(READ "${experimental}/wpd_dual_preview_main.cpp" main_text)
 if(NOT main_text MATCHES "#include \"a0/phase0/experimental/wpd_agent_paths[.]hpp\"")
     message(FATAL_ERROR "preview settings folder source check: wpd_dual_preview_main.cpp does not include wpd_agent_paths.hpp")
@@ -130,6 +152,24 @@ foreach(word IN LISTS forbidden_words)
         message(FATAL_ERROR "preview settings folder source check: the check stopped at ${word} in a comment: ${in_comment}")
     endif()
 endforeach()
+# The record store is covered by the same check: a forbidden word in its sources is seen, and a known folder asker in them is counted.
+check_environment("record_root_system.cpp" "${store_system_text}\nvoid injected(){getenv(0)}\n" store_mutated)
+if(NOT store_mutated)
+    message(FATAL_ERROR "preview settings folder source check: the check did not see an environment read added to a record store source")
+endif()
+check_environment("record_root_system.cpp" "${store_system_text}\n// getenv(0)\n" store_in_comment)
+if(store_in_comment)
+    message(FATAL_ERROR "preview settings folder source check: the check stopped at getenv in a comment of a record store source")
+endif()
+strip_comments("${store_system_text}\nvoid injected(){SHGetKnownFolderPath(0)}\n" store_asker_code)
+string(REGEX MATCHALL "SHGetKnownFolderPath" store_askers "${store_asker_code}")
+if(NOT store_askers)
+    message(FATAL_ERROR "preview settings folder source check: the check did not count a known folder asker added to a record store source")
+endif()
+string(REGEX MATCHALL "AgentIdentityMapPath|WpdPhase0Folder|SHGetKnownFolderPath|FOLDERID_" store_other_mutated "${store_asker_code}")
+if(NOT store_other_mutated)
+    message(FATAL_ERROR "preview settings folder source check: the check did not see another way to ask the known folder in record_root_system.cpp")
+endif()
 # A second GetEnvironmentVariable beside the named one in the same file is seen.
 check_environment("${allowed_environment_file}" "${ui_text}\nvoid injected(){GetEnvironmentVariableW(L\"OTHER\",0,0)}\n" second)
 if(NOT second)
