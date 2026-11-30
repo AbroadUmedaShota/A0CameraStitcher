@@ -249,6 +249,7 @@ struct Fixtures {
     std::vector<std::string> movable_aliases;
     std::vector<std::string> directions;
     std::vector<std::string> sizes;
+    std::string refusal_details_file;
     std::vector<FixtureCase> cases;
     std::vector<FixtureCase> v1_codec_cases;
 };
@@ -320,6 +321,7 @@ std::optional<Fixtures> LoadFixtures(const std::filesystem::path& directory) {
     fixtures.aliases = StringsOf(root, "registeredAliases");
     fixtures.movable_aliases = StringsOf(root, "movableAliases");
     fixtures.directions = StringsOf(root, "directions");
+    fixtures.refusal_details_file = StringOf(root, "refusalDetails");
     fixtures.sizes = StringsOf(root, "sizes");
     for (const auto& entry : root.object.at("cases").array) fixtures.cases.push_back(CaseOf(entry));
     for (const auto& entry : root.object.at("v1Codec").object.at("cases").array) {
@@ -562,13 +564,7 @@ void CheckSampleStructure(const Fixtures& fixtures) {
         if (!read.ok) continue;
         if (const auto* hello = std::get_if<WpdAgentV2HelloPayload>(&read.response.payload)) {
             CheckNamed(hello->cameras == fixtures.aliases, item.id, "hello lists the registered aliases");
-            std::vector<std::string> movable;
-            for (const auto& camera : hello->step_cameras) {
-                movable.push_back(camera.alias);
-                CheckNamed(!camera.text.empty() && !WpdAgentV2TextMentionsCameraAlias(camera.text), item.id,
-                           "a movable camera has a position word that does not name an alias");
-            }
-            CheckNamed(movable == fixtures.movable_aliases, item.id,
+            CheckNamed(hello->movable_cameras == fixtures.movable_aliases, item.id,
                        "hello lists the movable aliases of the index");
             CheckNamed(!hello->cameras.empty() && hello->cameras.front() == "CAM-A", item.id,
                        "the reference camera is the first alias");
@@ -591,8 +587,22 @@ void CheckSampleStructure(const Fixtures& fixtures) {
             for (const auto& row : composite.rows) {
                 CheckNamed(!WpdAgentV2TextMentionsCameraAlias(row.text), item.id, "a band row does not name an alias");
             }
+            {
+                std::vector<std::string> movable;
+                for (const auto& camera : state->step_cameras) {
+                    movable.push_back(camera.alias);
+                    CheckNamed(!camera.text.empty() && !WpdAgentV2TextMentionsCameraAlias(camera.text), item.id,
+                               "a movable camera has a position word that does not name an alias");
+                }
+                CheckNamed(movable == fixtures.movable_aliases, item.id,
+                           "state lists the movable aliases of the index");
+            }
             for (const auto& entry : state->level) {
                 CheckNamed(!WpdAgentV2TextMentionsCameraAlias(entry.text), item.id, "a level row does not name an alias");
+                CheckNamed(IsWpdAgentV2NonEmptyText(entry.position), item.id,
+                           "a level position is not empty and does not name an alias");
+                CheckNamed(entry.text.find(entry.position) == std::string::npos, item.id,
+                           "the level text does not carry the position word");
             }
             for (const auto& press : state->presses) {
                 CheckNamed(!WpdAgentV2TextMentionsCameraAlias(press.reason), item.id, "a reason does not name an alias");
@@ -661,8 +671,15 @@ void TestFixtureDirectory(const Fixtures& fixtures) {
     Check(fixtures.movable_aliases == std::vector<std::string>({"CAM-B"}),
           "index lists CAM-B as the movable camera");
     Check(IsValidWpdAgentAliasList(fixtures.aliases), "registered aliases are a valid list");
+    Check(std::count_if(fixtures.cases.begin(), fixtures.cases.end(),
+                        [](const FixtureCase& item) { return item.kind == "accept"; }) == 16,
+          "index has 16 accepted cases");
+    Check(std::count_if(fixtures.cases.begin(), fixtures.cases.end(),
+                        [](const FixtureCase& item) { return item.kind == "refuse"; }) == 22,
+          "index has 22 refused cases");
+    Check(!fixtures.refusal_details_file.empty(), "index names the refusal sentence list");
 
-    std::set<std::string> referenced{"index.json", "README.md"};
+    std::set<std::string> referenced{"index.json", "README.md", fixtures.refusal_details_file};
     std::set<std::string> ids;
     for (const FixtureCase& item : fixtures.cases) {
         Check(ids.insert(item.id).second, "case ids are unique");
@@ -698,6 +715,39 @@ void TestFixtureDirectory(const Fixtures& fixtures) {
     }
     for (const char* operation : {"hello", "state", "press", "frame", "compositeFrame"}) {
         CheckNamed(operations.contains(operation), "samples", std::string("a sample has the operation ") + operation);
+    }
+}
+
+// The one fixed sentence of each of the 21 refusal codes. Seven of the codes have no refusal sample, so this list
+// is what keeps the C++ table and the C# table the same text. The C# tests read the same file.
+void TestRefusalDetailTable(const Fixtures& fixtures) {
+    const JsonValue list = ParseJson(ReadFixture(fixtures, fixtures.refusal_details_file));
+    const auto found = list.object.find("refusals");
+    Check(found != list.object.end() && found->second.kind == JsonKind::array, "the refusal list is an array");
+    if (found == list.object.end() || found->second.kind != JsonKind::array) return;
+    const auto& rows = found->second.array;
+    Check(rows.size() == kWpdAgentV2Rejections.size(), "the refusal list has one row for each code of the table");
+    std::set<std::string> codes;
+    for (std::size_t index = 0; index < rows.size() && index < kWpdAgentV2Rejections.size(); ++index) {
+        const std::string code = StringOf(rows[index], "code");
+        const std::string detail = StringOf(rows[index], "detail");
+        Check(codes.insert(code).second, "the refusal list names a code once");
+        CheckNamed(code == kWpdAgentV2Rejections[index].code, code, "the refusal list keeps the order of the table");
+        CheckNamed(detail == kWpdAgentV2Rejections[index].detail, code, "the table sentence is the one of the list");
+        const auto rejection = WpdAgentV2RejectionFromCode(code);
+        CheckNamed(rejection.has_value() && WpdAgentV2RejectionDetail(*rejection) == detail, code,
+                   "the sentence the builder writes is the one of the list");
+    }
+    // Every refusal answer of the samples carries the sentence of its code.
+    for (const FixtureCase& item : fixtures.cases) {
+        if (item.kind != "refuse") continue;
+        const auto rejection = WpdAgentV2RejectionFromCode(item.result_code);
+        CheckNamed(rejection.has_value(), item.id, "the refusal sample has a known code");
+        if (!rejection.has_value()) continue;
+        const JsonValue answer = ParseJson(ReadFixture(fixtures, item.response_file));
+        CheckNamed(StringOf(answer.object.at("payload"), "detail") ==
+                       std::string(WpdAgentV2RejectionDetail(*rejection)),
+                   item.id, "the refusal answer carries the sentence of its code");
     }
 }
 
@@ -1345,15 +1395,16 @@ WpdAgentV2StatePayload GoodState() {
     state.composite.frame_number = 5;
     state.composite.rows = {{"unconfirmed", "unconfirmed composite"}, {"position", "position text"}};
     state.placement = {WpdAgentV2PlacementSource::Manual, 2};
-    state.level = {{"CAM-A", WpdAgentV2LevelMark::None, "no value"},
-                   {"CAM-B", WpdAgentV2LevelMark::Collecting, "collecting"}};
+    state.level = {{"CAM-A", "the camera on the left", WpdAgentV2LevelMark::None, "no value"},
+                   {"CAM-B", "the camera on the right", WpdAgentV2LevelMark::Collecting, "collecting"}};
+    state.step_cameras = {{"CAM-B", "the video on the right"}};
     return state;
 }
 
 WpdAgentV2HelloPayload GoodHello() {
     WpdAgentV2HelloPayload hello;
     hello.cameras = kAliases;
-    hello.step_cameras = {{"CAM-B", "the video on the right"}};
+    hello.movable_cameras = {"CAM-B"};
     hello.sizes = {{WpdAgentV2StepSize::Fine, "4 px"}, {WpdAgentV2StepSize::Coarse, "12 px"}};
     return hello;
 }
@@ -1402,6 +1453,8 @@ void TestBuilders() {
         };
         CheckNamed(build_with([&](auto& s) { s.composite.rows[1].text = text; }), "row text", text);
         CheckNamed(build_with([&](auto& s) { s.level[0].text = text; }), "level text", text);
+        CheckNamed(build_with([&](auto& s) { s.level[0].position = text; }), "level position", text);
+        CheckNamed(build_with([&](auto& s) { s.step_cameras[0].text = text; }), "movable camera position word", text);
         CheckNamed(build_with([&](auto& s) { s.presses[0].reason = text; }), "reason", text);
         CheckNamed(build_with([&](auto& s) {
                        s.cameras[0].state = WpdAgentCameraState::Failed;
@@ -1423,6 +1476,8 @@ void TestBuilders() {
         };
         CheckNamed(reader_refuses({"payload", "composite", "rows", "1", "text"}), "reader row text", text);
         CheckNamed(reader_refuses({"payload", "level", "0", "text"}), "reader level text", text);
+        CheckNamed(reader_refuses({"payload", "level", "0", "position"}), "reader level position", text);
+        CheckNamed(reader_refuses({"payload", "stepPosition", "cameras", "0", "text"}), "reader movable camera position word", text);
         CheckNamed(reader_refuses({"payload", "presses", "0", "reason"}), "reader reason", text);
         const std::string hello_text = BuildWpdAgentV2HelloResponse("r-1", GoodHello());
         JsonValue hello_root = ParseJson(hello_text);
@@ -1439,6 +1494,8 @@ void TestBuilders() {
         };
         CheckNamed(build_with([&](auto& s) { s.composite.rows[1].text = text; }), "row text names an alias", text);
         CheckNamed(build_with([&](auto& s) { s.level[0].text = text; }), "level text names an alias", text);
+        CheckNamed(build_with([&](auto& s) { s.level[0].position = text; }), "level position names an alias", text);
+        CheckNamed(build_with([&](auto& s) { s.step_cameras[0].text = text; }), "movable camera position word names an alias", text);
         CheckNamed(build_with([&](auto& s) { s.presses[0].reason = text; }), "reason names an alias", text);
         WpdAgentV2HelloPayload hello = GoodHello();
         hello.sizes[0].text = text;
@@ -1447,9 +1504,9 @@ void TestBuilders() {
         JsonValue root = ParseJson(good);
         *Find(root, {"payload", "composite", "rows", "1", "text"}) = Str(text);
         CheckNamed(!ParseWpdAgentV2Response(Serialize(root)).ok, "reader: row text names an alias", text);
-        JsonValue hello_root = ParseJson(BuildWpdAgentV2HelloResponse("r-1", GoodHello()));
-        *Find(hello_root, {"payload", "stepPosition", "cameras", "0", "text"}) = Str(text);
-        CheckNamed(!ParseWpdAgentV2Response(Serialize(hello_root)).ok, "reader: position word names an alias", text);
+        JsonValue step_root = ParseJson(good);
+        *Find(step_root, {"payload", "stepPosition", "cameras", "0", "text"}) = Str(text);
+        CheckNamed(!ParseWpdAgentV2Response(Serialize(step_root)).ok, "reader: position word names an alias", text);
     }
     {
         WpdAgentV2StatePayload state = GoodState();
@@ -1468,6 +1525,11 @@ void TestBuilders() {
         Check(!Throws([&] { (void)BuildWpdAgentV2StateResponse("r-1", state, kAliases); }), "a 512 byte row text is written");
         state.composite.rows[1].text = std::string(513, 'x');
         Check(Throws([&] { (void)BuildWpdAgentV2StateResponse("r-1", state, kAliases); }), "a 513 byte row text is not");
+        state = GoodState();
+        state.level[0].position = std::string(512, 'x');
+        Check(!Throws([&] { (void)BuildWpdAgentV2StateResponse("r-1", state, kAliases); }), "a 512 byte level position is written");
+        state.level[0].position = std::string(513, 'x');
+        Check(Throws([&] { (void)BuildWpdAgentV2StateResponse("r-1", state, kAliases); }), "a 513 byte level position is not");
     }
 
     // Rules of the state that the builder holds.
@@ -1501,6 +1563,10 @@ void TestBuilders() {
     state_refused([](auto& s) { s.level.pop_back(); }, "fewer level entries than cameras");
     state_refused([](auto& s) { s.level[0].alias = "CAM-B"; }, "the level entries are not in the order of the cameras");
     state_refused([](auto& s) { s.level[0].text.clear(); }, "an empty level text");
+    state_refused([](auto& s) { s.level[0].position.clear(); }, "an empty level position");
+    state_refused([](auto& s) { s.step_cameras[0].text.clear(); }, "an empty movable camera position word");
+    state_refused([](auto& s) { s.step_cameras.clear(); }, "no movable cameras for two cameras");
+    state_refused([](auto& s) { s.step_cameras[0].alias = "CAM-A"; }, "the movable camera is the reference camera");
     state_refused([](auto& s) { s.cameras[0].frame_age_ms.reset(); }, "frame age null with frames");
     state_refused([](auto& s) { s.cameras[0].failure_text = "x"; }, "failure text on a live camera");
     {
@@ -1524,15 +1590,11 @@ void TestBuilders() {
         CheckNamed(Throws([&] { (void)BuildWpdAgentV2HelloResponse("r-1", hello); }), "hello rule", name);
     };
     hello_refused([](auto& h) { h.stage = 1; }, "stage 1");
-    hello_refused([](auto& h) { h.cameras.clear(); h.step_cameras.clear(); }, "no cameras");
+    hello_refused([](auto& h) { h.cameras.clear(); h.movable_cameras.clear(); }, "no cameras");
     hello_refused([](auto& h) { h.cameras = {"CAM-A", "CAM-A"}; }, "a repeated alias");
-    hello_refused([](auto& h) { h.step_cameras = {{"CAM-A", "the video on the left"}}; }, "the movable camera is the reference camera");
-    hello_refused([](auto& h) { h.step_cameras[0].text.clear(); }, "an empty position word");
-    hello_refused([](auto& h) { h.step_cameras[0].text = "CAM-B video"; }, "a position word that names the alias");
-    hello_refused([](auto& h) { h.step_cameras[0].text = "cam-b"; }, "a position word that names the alias in lower case");
-    hello_refused([](auto& h) { h.step_cameras[0].text = "C:\\data"; }, "a position word with a path");
-    hello_refused([](auto& h) { h.step_cameras.clear(); }, "no movable cameras for two cameras");
-    hello_refused([](auto& h) { h.step_cameras = {{"CAM-B", "right"}, {"CAM-C", "far right"}}; }, "movable cameras that are not cameras");
+    hello_refused([](auto& h) { h.movable_cameras = {"CAM-A"}; }, "the movable camera is the reference camera");
+    hello_refused([](auto& h) { h.movable_cameras.clear(); }, "no movable cameras for two cameras");
+    hello_refused([](auto& h) { h.movable_cameras = {"CAM-B", "CAM-C"}; }, "movable cameras that are not cameras");
     hello_refused([](auto& h) { h.sizes.pop_back(); }, "one size");
     hello_refused([](auto& h) { std::swap(h.sizes[0], h.sizes[1]); }, "sizes in another order");
     hello_refused([](auto& h) { h.sizes[0].text.clear(); }, "an empty amount text");
@@ -1540,13 +1602,13 @@ void TestBuilders() {
         // A one camera rig has no movable camera; that is not a violation.
         WpdAgentV2HelloPayload hello = GoodHello();
         hello.cameras = {"CAM-A"};
-        hello.step_cameras.clear();
+        hello.movable_cameras.clear();
         Check(!Throws([&] { (void)BuildWpdAgentV2HelloResponse("r-1", hello); }), "a one camera hello is written");
         // 8 cameras are the limit.
         hello.cameras = {"CAM-A", "CAM-B", "CAM-C", "CAM-D", "CAM-E", "CAM-F", "CAM-G", "CAM-H"};
-        hello.step_cameras.clear();
+        hello.movable_cameras.clear();
         for (std::size_t index = 1; index < hello.cameras.size(); ++index) {
-            hello.step_cameras.push_back({hello.cameras[index], "video number " + std::to_string(index)});
+            hello.movable_cameras.push_back(hello.cameras[index]);
         }
         Check(!Throws([&] { (void)BuildWpdAgentV2HelloResponse("r-1", hello); }), "an 8 camera hello is written");
     }
@@ -1713,17 +1775,13 @@ void TestResponseReaderRefusals(const Fixtures& fixtures) {
     mutate("hello.response.json", "a fourth press", {"payload", "presses"},
            Arr({Str("StartLive"), Str("StopLive"), Str("StepPosition"), Str("PauseLive")}));
     mutate("hello.response.json", "movable cameras that include the reference", {"payload", "stepPosition", "cameras"},
-           Arr({Obj({{"alias", Str("CAM-A")}, {"text", Str("left side")}}),
-                Obj({{"alias", Str("CAM-B")}, {"text", Str("right side")}})}));
-    mutate("hello.response.json", "movable cameras as plain aliases", {"payload", "stepPosition", "cameras"},
-           Arr({Str("CAM-B")}));
+           Arr({Str("CAM-A"), Str("CAM-B")}));
+    mutate("hello.response.json", "movable cameras with a position word", {"payload", "stepPosition", "cameras"},
+           Arr({Obj({{"alias", Str("CAM-B")}, {"text", Str("right side")}})}));
     mutate("hello.response.json", "a movable camera that is the reference", {"payload", "stepPosition", "cameras"},
-           Arr({Obj({{"alias", Str("CAM-A")}, {"text", Str("left side")}})}));
-    mutate("hello.response.json", "a movable camera without a position word", {"payload", "stepPosition", "cameras", "0", "text"}, Str(""));
-    mutate("hello.response.json", "a movable camera position word with an alias", {"payload", "stepPosition", "cameras", "0", "text"}, Str("CAM-B"));
-    mutate("hello.response.json", "a movable camera alias case", {"payload", "stepPosition", "cameras", "0", "alias"}, Str("cam-b"));
-    add("hello.response.json", "movable camera extra", {"payload", "stepPosition", "cameras", "0"}, "extra");
-    remove("hello.response.json", "movable camera without text", {"payload", "stepPosition", "cameras", "0"}, "text");
+           Arr({Str("CAM-A")}));
+    mutate("hello.response.json", "a movable camera alias case", {"payload", "stepPosition", "cameras", "0"}, Str("cam-b"));
+    mutate("hello.response.json", "a movable camera alias type", {"payload", "stepPosition", "cameras", "0"}, Num("1"));
     mutate("hello.response.json", "no movable cameras", {"payload", "stepPosition", "cameras"}, Arr({}));
     mutate("hello.response.json", "directions in another order", {"payload", "stepPosition", "directions"},
            Arr({Str("right"), Str("left"), Str("up"), Str("down"), Str("rotateCcw"), Str("rotateCw")}));
@@ -1754,6 +1812,7 @@ void TestResponseReaderRefusals(const Fixtures& fixtures) {
     remove("state-live.response.json", "row without kind", {"payload", "composite", "rows", "0"}, "kind");
     add("state-live.response.json", "level extra", {"payload", "level", "0"}, "extra");
     remove("state-live.response.json", "level without mark", {"payload", "level", "0"}, "mark");
+    remove("state-live.response.json", "level without position", {"payload", "level", "0"}, "position");
     add("state-live.response.json", "camera extra", {"payload", "cameras", "0"}, "extra");
     add("state-live.response.json", "press extra", {"payload", "presses", "0"}, "extra");
     // The moves table of the earlier draft is not part of v2.
@@ -1787,6 +1846,21 @@ void TestResponseReaderRefusals(const Fixtures& fixtures) {
     mutate("state-live.response.json", "level alias", {"payload", "level", "0", "alias"}, Str("CAM-B"));
     mutate("state-live.response.json", "level entries", {"payload", "level"}, Arr({}));
     mutate("state-live.response.json", "an empty level text", {"payload", "level", "0", "text"}, Str(""));
+    mutate("state-live.response.json", "an empty level position", {"payload", "level", "0", "position"}, Str(""));
+    mutate("state-live.response.json", "a level position type", {"payload", "level", "0", "position"}, Num("1"));
+    remove("state-live.response.json", "state without stepPosition", {"payload"}, "stepPosition");
+    add("state-live.response.json", "state stepPosition extra", {"payload", "stepPosition"}, "extra");
+    remove("state-live.response.json", "state stepPosition without cameras", {"payload", "stepPosition"}, "cameras");
+    add("state-live.response.json", "state movable camera extra", {"payload", "stepPosition", "cameras", "0"}, "extra");
+    remove("state-live.response.json", "state movable camera without text", {"payload", "stepPosition", "cameras", "0"}, "text");
+    mutate("state-live.response.json", "state movable camera as an alias string", {"payload", "stepPosition", "cameras"}, Arr({Str("CAM-B")}));
+    mutate("state-live.response.json", "state movable cameras that are not the cameras without the first", {"payload", "stepPosition", "cameras"},
+           Arr({Obj({{"alias", Str("CAM-A")}, {"text", Str("left side")}})}));
+    mutate("state-live.response.json", "state no movable cameras for two cameras", {"payload", "stepPosition", "cameras"}, Arr({}));
+    mutate("state-live.response.json", "state movable camera alias case", {"payload", "stepPosition", "cameras", "0", "alias"}, Str("cam-b"));
+    mutate("state-live.response.json", "state movable camera without a position word", {"payload", "stepPosition", "cameras", "0", "text"}, Str(""));
+    mutate("state-live.response.json", "state movable camera position word with an alias", {"payload", "stepPosition", "cameras", "0", "text"}, Str("CAM-B"));
+    mutate("state-live.response.json", "state movable camera position word type", {"payload", "stepPosition", "cameras", "0", "text"}, Num("1"));
     mutate("state-live.response.json", "press StepPosition name", {"payload", "presses", "2", "press"}, Str("StopLive"));
     mutate("state-live.response.json", "reason with allowed", {"payload", "presses", "2", "reason"}, Str("not now"));
     mutate("state-live.response.json", "camera alias", {"payload", "cameras", "0", "alias"}, Str("CAM-B"));
@@ -1985,6 +2059,7 @@ int main(int argc, char** argv) {
         }
         TestNamesAndConstants();
         TestFixtureDirectory(*fixtures);
+        TestRefusalDetailTable(*fixtures);
         TestV1CodecRefusesV2(*fixtures);
         TestV2CodecRefusesV1Samples(argv[2]);
         TestRequestStages();

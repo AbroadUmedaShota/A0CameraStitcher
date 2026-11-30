@@ -162,8 +162,8 @@ static class WpdCameraAgentProtocolV2Tests
             Press = press,
             PressId = payload["pressId"]!.GetValue<string>(),
             CameraAlias = payload["cameraAlias"]!.GetValue<string>(),
-            Direction = (WpdStepDirection)WpdCameraAgentProtocolV2.DirectionNames.ToList().IndexOf(payload["direction"]!.GetValue<string>()),
-            Size = (WpdStepSize)WpdCameraAgentProtocolV2.StepSizeNames.ToList().IndexOf(payload["size"]!.GetValue<string>()),
+            Direction = (WpdV2StepDirection)WpdCameraAgentProtocolV2.DirectionNames.ToList().IndexOf(payload["direction"]!.GetValue<string>()),
+            Size = (WpdV2StepSize)WpdCameraAgentProtocolV2.StepSizeNames.ToList().IndexOf(payload["size"]!.GetValue<string>()),
             SeenSerial = payload["seenSerial"]!.GetValue<int>(),
         };
     }
@@ -225,7 +225,7 @@ static class WpdCameraAgentProtocolV2Tests
         Check.Equal(WpdCameraAgentProtocolV2.MaximumCameraCount, limits.GetProperty("maxCameras").GetInt32());
 
         var accepted = cases.Where(sample => sample.Accept).ToList();
-        Check.True(accepted.Count >= 16, "The samples must carry the accepted cases of all five operations.");
+        Check.Equal(16, accepted.Count);
         Check.SequenceEqual(registered.Skip(1), movable);
 
         byte[]? frameJpeg = null;
@@ -249,13 +249,10 @@ static class WpdCameraAgentProtocolV2Tests
                     Check.Equal(WpdCameraAgentProtocolV2.Stage, hello.Stage);
                     Check.SequenceEqual(registered, hello.Cameras);
                     Check.SequenceEqual(WpdCameraAgentProtocolV2.PressNames.Required, hello.Presses);
-                    Check.SequenceEqual(movable, hello.StepCameras.Select(camera => camera.Alias));
-                    Check.True(
-                        hello.StepCameras.All(camera => camera.Text.Length > 0 && !WpdCameraAgentProtocolV2Codec.TextMentionsCameraAlias(camera.Text)),
-                        $"{sample.Id}: a movable camera has a position word that does not name an alias.");
+                    Check.SequenceEqual(movable, hello.MovableCameras);
                     Check.Equal(2, hello.Sizes.Count);
-                    Check.Equal(WpdStepSize.Fine, hello.Sizes[0].Size);
-                    Check.Equal(WpdStepSize.Coarse, hello.Sizes[1].Size);
+                    Check.Equal(WpdV2StepSize.Fine, hello.Sizes[0].Size);
+                    Check.Equal(WpdV2StepSize.Coarse, hello.Sizes[1].Size);
                     var expected = Node(sample.Response)["payload"]!["stepPosition"]!["sizes"]!.AsArray();
                     for (var index = 0; index < expected.Count; index++)
                     {
@@ -355,8 +352,8 @@ static class WpdCameraAgentProtocolV2Tests
         var composite = expected["composite"]!.AsObject();
         Check.Equal(composite["status"]!.GetValue<string>(), state.Composite.Status switch
         {
-            WpdCompositeStatus.Unavailable => "unavailable",
-            WpdCompositeStatus.Drawn => "drawn",
+            WpdV2CompositeStatus.Unavailable => "unavailable",
+            WpdV2CompositeStatus.Drawn => "drawn",
             _ => "notBuilt",
         });
         Check.True(state.Composite.Unconfirmed, $"{id}: the composite is marked unconfirmed.");
@@ -376,18 +373,18 @@ static class WpdCameraAgentProtocolV2Tests
         Check.Equal("unconfirmed", state.Composite.Rows[0].Kind);
         var kinds = state.Composite.Rows.Select(row => row.Kind).ToList();
         Check.False(kinds.Contains("seamCalibration"), $"{id}: there is no calibration seam row in stage 2.");
-        Check.Equal(state.Placement.Source != WpdPlacementSource.None, kinds.Contains("seamStill"));
-        Check.Equal(state.Composite.Status != WpdCompositeStatus.Unavailable, kinds.Contains("seamVideo"));
+        Check.Equal(state.Placement.Source != WpdV2PlacementSource.None, kinds.Contains("seamStill"));
+        Check.Equal(state.Composite.Status != WpdV2CompositeStatus.Unavailable, kinds.Contains("seamVideo"));
 
         var placement = expected["placement"]!.AsObject();
         Check.Equal(placement["source"]!.GetValue<string>(), state.Placement.Source switch
         {
-            WpdPlacementSource.None => "none",
-            WpdPlacementSource.FixedCondition => "fixed-condition",
+            WpdV2PlacementSource.None => "none",
+            WpdV2PlacementSource.FixedCondition => "fixed-condition",
             _ => "manual",
         });
         Check.Equal(placement["serial"]!.GetValue<int>(), state.Placement.Serial);
-        if (state.Placement.Source == WpdPlacementSource.Manual)
+        if (state.Placement.Source == WpdV2PlacementSource.Manual)
         {
             Check.True(state.Placement.Serial >= 1, $"{id}: a hand-moved placement has a serial.");
         }
@@ -396,10 +393,18 @@ static class WpdCameraAgentProtocolV2Tests
         for (var index = 0; index < level.Count; index++)
         {
             Check.Equal(level[index]!["text"]!.GetValue<string>(), state.Level[index].Text);
+            Check.Equal(level[index]!["position"]!.GetValue<string>(), state.Level[index].Position);
+            Check.False(
+                string.IsNullOrEmpty(state.Level[index].Position) ||
+                WpdCameraAgentProtocolV2Codec.TextMentionsCameraAlias(state.Level[index].Position),
+                $"{id}: a level position is not empty and does not name a camera alias.");
+            Check.False(
+                state.Level[index].Text.Contains(state.Level[index].Position, StringComparison.Ordinal),
+                $"{id}: the level text does not carry the position word.");
             Check.False(
                 WpdCameraAgentProtocolV2Codec.TextMentionsCameraAlias(state.Level[index].Text),
                 $"{id}: a level row does not name a camera alias.");
-            if (state.Level[index].Mark == WpdLevelMark.None)
+            if (state.Level[index].Mark == WpdV2LevelMark.None)
             {
                 // One fixed sentence: no number, no direction, nothing that says parallel or level.
                 Check.False(state.Level[index].Text.Any(char.IsAsciiDigit), $"{id}: the none level text has no number.");
@@ -410,13 +415,24 @@ static class WpdCameraAgentProtocolV2Tests
                     $"{id}: the none level text does not say parallel, level, passed or give a direction.");
             }
         }
+        var stepExpected = expected["stepPosition"]!["cameras"]!.AsArray();
+        Check.Equal(stepExpected.Count, state.StepCameras.Count);
+        Check.SequenceEqual(registered.Skip(1), state.StepCameras.Select(camera => camera.Alias));
+        for (var index = 0; index < stepExpected.Count; index++)
+        {
+            Check.Equal(stepExpected[index]!["text"]!.GetValue<string>(), state.StepCameras[index].Text);
+            Check.False(
+                string.IsNullOrEmpty(state.StepCameras[index].Text) ||
+                WpdCameraAgentProtocolV2Codec.TextMentionsCameraAlias(state.StepCameras[index].Text),
+                $"{id}: a movable camera has a position word that does not name a camera alias.");
+        }
     }
 
     public static Task RefusalSamplesAsync()
     {
         var cases = LoadCases(out _, out var registered, out _);
         var refused = cases.Where(sample => !sample.Accept).ToList();
-        Check.True(refused.Count >= 20, "The samples must carry the refusals.");
+        Check.Equal(22, refused.Count);
 
         foreach (var sample in refused)
         {
@@ -477,12 +493,12 @@ static class WpdCameraAgentProtocolV2Tests
                 case "refuse-step-direction-case":
                     // The client names a direction by its enum; a value outside the table is not written.
                     Violates("UnknownDirection", () => WpdCameraAgentProtocolV2Codec.CreateStepPositionRequest(
-                        "r-1", NewId(), "CAM-B", (WpdStepDirection)99, WpdStepSize.Fine, 0, Hello()));
+                        "r-1", NewId(), "CAM-B", (WpdV2StepDirection)99, WpdV2StepSize.Fine, 0, Hello()));
                     outcome = "client has no such direction (UnknownDirection)";
                     break;
                 case "refuse-step-unknown-size":
                     Violates("UnknownStepSize", () => WpdCameraAgentProtocolV2Codec.CreateStepPositionRequest(
-                        "r-1", NewId(), "CAM-B", WpdStepDirection.Left, (WpdStepSize)99, 0, Hello()));
+                        "r-1", NewId(), "CAM-B", WpdV2StepDirection.Left, (WpdV2StepSize)99, 0, Hello()));
                     outcome = "client has no such size (UnknownStepSize)";
                     break;
                 case "refuse-unknown-operation":
@@ -525,9 +541,9 @@ static class WpdCameraAgentProtocolV2Tests
         var hello = Hello();
         var id = WpdCameraAgentProtocolV2Codec.NewPressId();
         var index = 0;
-        foreach (var direction in Enum.GetValues<WpdStepDirection>())
+        foreach (var direction in Enum.GetValues<WpdV2StepDirection>())
         {
-            foreach (var size in Enum.GetValues<WpdStepSize>())
+            foreach (var size in Enum.GetValues<WpdV2StepSize>())
             {
                 var seen = index++;
                 var written = WpdCameraAgentProtocolV2Codec.CreateStepPositionRequest("r-1", id, "CAM-B", direction, size, seen, hello);
@@ -541,19 +557,19 @@ static class WpdCameraAgentProtocolV2Tests
         }
 
         // seenSerial: 0 and the largest are written, a negative one is not.
-        Check.True(WpdCameraAgentProtocolV2Codec.CreateStepPositionRequest("r-1", id, "CAM-B", WpdStepDirection.Left, WpdStepSize.Fine, 0, hello).Contains("\"seenSerial\":0}"),
+        Check.True(WpdCameraAgentProtocolV2Codec.CreateStepPositionRequest("r-1", id, "CAM-B", WpdV2StepDirection.Left, WpdV2StepSize.Fine, 0, hello).Contains("\"seenSerial\":0}"),
             "seenSerial 0 is written.");
-        Check.True(WpdCameraAgentProtocolV2Codec.CreateStepPositionRequest("r-1", id, "CAM-B", WpdStepDirection.Left, WpdStepSize.Fine, int.MaxValue, hello).Contains("\"seenSerial\":2147483647}"),
+        Check.True(WpdCameraAgentProtocolV2Codec.CreateStepPositionRequest("r-1", id, "CAM-B", WpdV2StepDirection.Left, WpdV2StepSize.Fine, int.MaxValue, hello).Contains("\"seenSerial\":2147483647}"),
             "the largest seenSerial is written.");
-        Violates("InvalidFieldType", () => WpdCameraAgentProtocolV2Codec.CreateStepPositionRequest("r-1", id, "CAM-B", WpdStepDirection.Left, WpdStepSize.Fine, -1, hello));
+        Violates("InvalidFieldType", () => WpdCameraAgentProtocolV2Codec.CreateStepPositionRequest("r-1", id, "CAM-B", WpdV2StepDirection.Left, WpdV2StepSize.Fine, -1, hello));
 
         // Only a movable camera that the Agent listed is moved.
-        Violates("CameraNotMovable", () => WpdCameraAgentProtocolV2Codec.CreateStepPositionRequest("r-1", id, "CAM-A", WpdStepDirection.Left, WpdStepSize.Fine, 0, hello));
-        Violates("UnknownCameraAlias", () => WpdCameraAgentProtocolV2Codec.CreateStepPositionRequest("r-1", id, "cam-b", WpdStepDirection.Left, WpdStepSize.Fine, 0, hello));
-        Violates("UnknownCameraAlias", () => WpdCameraAgentProtocolV2Codec.CreateStepPositionRequest("r-1", id, "CAM-C", WpdStepDirection.Left, WpdStepSize.Fine, 0, hello));
-        Violates("InvalidPressId", () => WpdCameraAgentProtocolV2Codec.CreateStepPositionRequest("r-1", new string('0', 32), "CAM-B", WpdStepDirection.Left, WpdStepSize.Fine, 0, hello));
-        Violates("InvalidPressId", () => WpdCameraAgentProtocolV2Codec.CreateStepPositionRequest("r-1", id.ToUpperInvariant(), "CAM-B", WpdStepDirection.Left, WpdStepSize.Fine, 0, hello));
-        Violates("InvalidRequestId", () => WpdCameraAgentProtocolV2Codec.CreateStepPositionRequest("bad id", id, "CAM-B", WpdStepDirection.Left, WpdStepSize.Fine, 0, hello));
+        Violates("CameraNotMovable", () => WpdCameraAgentProtocolV2Codec.CreateStepPositionRequest("r-1", id, "CAM-A", WpdV2StepDirection.Left, WpdV2StepSize.Fine, 0, hello));
+        Violates("UnknownCameraAlias", () => WpdCameraAgentProtocolV2Codec.CreateStepPositionRequest("r-1", id, "cam-b", WpdV2StepDirection.Left, WpdV2StepSize.Fine, 0, hello));
+        Violates("UnknownCameraAlias", () => WpdCameraAgentProtocolV2Codec.CreateStepPositionRequest("r-1", id, "CAM-C", WpdV2StepDirection.Left, WpdV2StepSize.Fine, 0, hello));
+        Violates("InvalidPressId", () => WpdCameraAgentProtocolV2Codec.CreateStepPositionRequest("r-1", new string('0', 32), "CAM-B", WpdV2StepDirection.Left, WpdV2StepSize.Fine, 0, hello));
+        Violates("InvalidPressId", () => WpdCameraAgentProtocolV2Codec.CreateStepPositionRequest("r-1", id.ToUpperInvariant(), "CAM-B", WpdV2StepDirection.Left, WpdV2StepSize.Fine, 0, hello));
+        Violates("InvalidRequestId", () => WpdCameraAgentProtocolV2Codec.CreateStepPositionRequest("bad id", id, "CAM-B", WpdV2StepDirection.Left, WpdV2StepSize.Fine, 0, hello));
 
         // A StepPosition is not written by the call for the two plain presses.
         Violates("UnexpectedField", () => WpdCameraAgentProtocolV2Codec.CreatePressRequest("r-1", WpdV2Press.StepPosition, id));
@@ -687,8 +703,9 @@ static class WpdCameraAgentProtocolV2Tests
             Violates("InvalidPayload", () => State(Mutate("state-live.response.json", root => Press(root, 0)["reason"] = text)));
             Violates("InvalidPayload", () => State(Mutate("state-live.response.json", root => Row(root, 1)["text"] = text)));
             Violates("InvalidPayload", () => State(Mutate("state-live.response.json", root => Level(root, 0)["text"] = text)));
+            Violates("InvalidPayload", () => State(Mutate("state-live.response.json", root => Level(root, 0)["position"] = text)));
             Violates("InvalidPayload", () => Hello(Mutate("hello.response.json", root => Size(root, 1)["text"] = text)));
-            Violates("InvalidPayload", () => Hello(Mutate("hello.response.json", root => Step(root, 0)["text"] = text)));
+            Violates("InvalidPayload", () => State(Mutate("state-live.response.json", root => Step(root, 0)["text"] = text)));
             // The v1 codec refuses the same texts in its own failure text.
             Violates("InvalidPayload", () => WpdCameraAgentProtocolCodec.DeserializeStateResponse(
                 MutateV1("state-failed.response.json", root => root["payload"]!["cameras"]!.AsArray()[0]!["failureText"] = text),
@@ -706,6 +723,7 @@ static class WpdCameraAgentProtocolV2Tests
             State(Mutate("state-failed.response.json", root => Camera(root, 0)["failureText"] = text));
             State(Mutate("state-live.response.json", root => Row(root, 1)["text"] = text));
             State(Mutate("state-live.response.json", root => Level(root, 0)["text"] = text));
+            State(Mutate("state-live.response.json", root => Level(root, 0)["position"] = text));
             State(Mutate("state-live.response.json", root => Press(root, 0)["reason"] = text));
         }
 
@@ -715,9 +733,10 @@ static class WpdCameraAgentProtocolV2Tests
         {
             Violates("InvalidPayload", () => State(Mutate("state-live.response.json", root => Row(root, 1)["text"] = text)));
             Violates("InvalidPayload", () => State(Mutate("state-live.response.json", root => Level(root, 0)["text"] = text)));
+            Violates("InvalidPayload", () => State(Mutate("state-live.response.json", root => Level(root, 0)["position"] = text)));
             Violates("InvalidPayload", () => State(Mutate("state-live.response.json", root => Press(root, 0)["reason"] = text)));
             Violates("InvalidPayload", () => Hello(Mutate("hello.response.json", root => Size(root, 0)["text"] = text)));
-            Violates("InvalidPayload", () => Hello(Mutate("hello.response.json", root => Step(root, 0)["text"] = text)));
+            Violates("InvalidPayload", () => State(Mutate("state-live.response.json", root => Step(root, 0)["text"] = text)));
         }
 
         // The failure text of a camera is shown with the camera's own tab; it may name the alias.
@@ -854,8 +873,10 @@ static class WpdCameraAgentProtocolV2Tests
         Violates("UnexpectedField", () => Hello(Mutate("hello.response.json", root => Payload(root)["extra"] = 1)));
         Violates("UnexpectedField", () => Hello(Mutate("hello.response.json", root => Payload(root).Remove("stage"))));
         Violates("UnexpectedField", () => Hello(Mutate("hello.response.json", root => Payload(root).Remove("stepPosition"))));
-        Violates("InvalidPayload", () => Hello(Mutate("hello.response.json", root => Payload(root)["stage"] = 1)));
-        Violates("InvalidPayload", () => Hello(Mutate("hello.response.json", root => Payload(root)["stage"] = 3)));
+        // A v2 envelope that says another stage is not an Agent of this agreement: the same code as another schema.
+        Violates("WpdDualProtocolRequired", () => Hello(Mutate("hello.response.json", root => Payload(root)["stage"] = 1)));
+        Violates("WpdDualProtocolRequired", () => Hello(Mutate("hello.response.json", root => Payload(root)["stage"] = 3)));
+        Violates("InvalidFieldType", () => Hello(Mutate("hello.response.json", root => Payload(root)["stage"] = JsonNode.Parse("3.0"))));
         Violates("InvalidFieldType", () => Hello(Mutate("hello.response.json", root => Payload(root)["stage"] = "2")));
         Violates("InvalidPayload", () => Hello(Mutate("hello.response.json", root => Payload(root)["cameras"] = new JsonArray())));
         Violates("InvalidPayload", () => Hello(Mutate("hello.response.json", root => Payload(root)["cameras"] = new JsonArray("CAM-A", "CAM-A"))));
@@ -866,16 +887,16 @@ static class WpdCameraAgentProtocolV2Tests
         JsonObject StepPosition(JsonObject root) => root["payload"]!["stepPosition"]!.AsObject();
         JsonObject Movable(string alias, string text) => new() { ["alias"] = alias, ["text"] = text };
         Violates("UnexpectedField", () => Hello(Mutate("hello.response.json", root => StepPosition(root)["extra"] = 1)));
-        Violates("InvalidFieldType", () => Hello(Mutate("hello.response.json", root => StepPosition(root)["cameras"] = new JsonArray("CAM-B"))));
+        // hello carries the aliases of the movable cameras only; the words for them are in state.
+        Violates("InvalidFieldType", () => Hello(Mutate("hello.response.json", root =>
+            StepPosition(root)["cameras"] = new JsonArray(Movable("CAM-B", "right side")))));
         Violates("InvalidPayload", () => Hello(Mutate("hello.response.json", root =>
-            StepPosition(root)["cameras"] = new JsonArray(Movable("CAM-A", "left side"), Movable("CAM-B", "right side")))));
+            StepPosition(root)["cameras"] = new JsonArray("CAM-A", "CAM-B"))));
         Violates("InvalidPayload", () => Hello(Mutate("hello.response.json", root =>
-            StepPosition(root)["cameras"] = new JsonArray(Movable("CAM-A", "left side")))));
+            StepPosition(root)["cameras"] = new JsonArray("CAM-A"))));
         Violates("InvalidPayload", () => Hello(Mutate("hello.response.json", root => StepPosition(root)["cameras"] = new JsonArray())));
-        Violates("InvalidPayload", () => Hello(Mutate("hello.response.json", root => StepPosition(root)["cameras"]!.AsArray()[0]!["alias"] = "cam-b")));
-        Violates("InvalidPayload", () => Hello(Mutate("hello.response.json", root => StepPosition(root)["cameras"]!.AsArray()[0]!["text"] = string.Empty)));
-        Violates("UnexpectedField", () => Hello(Mutate("hello.response.json", root => StepPosition(root)["cameras"]!.AsArray()[0]!.AsObject()["extra"] = 1)));
-        Violates("UnexpectedField", () => Hello(Mutate("hello.response.json", root => StepPosition(root)["cameras"]!.AsArray()[0]!.AsObject().Remove("text"))));
+        Violates("InvalidPayload", () => Hello(Mutate("hello.response.json", root => StepPosition(root)["cameras"]!.AsArray()[0] = "cam-b")));
+        Violates("InvalidFieldType", () => Hello(Mutate("hello.response.json", root => StepPosition(root)["cameras"]!.AsArray()[0] = 1)));
         Violates("InvalidPayload", () => Hello(Mutate("hello.response.json", root =>
             StepPosition(root)["directions"] = new JsonArray("right", "left", "up", "down", "rotateCcw", "rotateCw"))));
         Violates("InvalidPayload", () => Hello(Mutate("hello.response.json", root =>
@@ -893,11 +914,11 @@ static class WpdCameraAgentProtocolV2Tests
             Mutate("hello.response.json", root =>
             {
                 Payload(root)["cameras"] = new JsonArray(eight.Select(alias => (JsonNode?)alias).ToArray());
-                StepPosition(root)["cameras"] = new JsonArray(eight.Skip(1).Select(alias => (JsonNode?)Movable(alias, "video " + alias[^1..].ToLowerInvariant())).ToArray());
+                StepPosition(root)["cameras"] = new JsonArray(eight.Skip(1).Select(alias => (JsonNode?)alias).ToArray());
             }),
             helloId);
         Check.Equal(8, eightHello.Value!.Cameras.Count);
-        Check.Equal(7, eightHello.Value.StepCameras.Count);
+        Check.Equal(7, eightHello.Value.MovableCameras.Count);
         // A one camera rig has nothing to move; that is not a violation either.
         var oneHello = WpdCameraAgentProtocolV2Codec.DeserializeHelloResponse(
             Mutate("hello.response.json", root =>
@@ -906,7 +927,7 @@ static class WpdCameraAgentProtocolV2Tests
                 StepPosition(root)["cameras"] = new JsonArray();
             }),
             helloId);
-        Check.Equal(0, oneHello.Value!.StepCameras.Count);
+        Check.Equal(0, oneHello.Value!.MovableCameras.Count);
 
         // state: fields.
         Violates("UnexpectedField", () => State(Mutate("state-live.response.json", root => Payload(root)["extra"] = 1)));
@@ -923,6 +944,7 @@ static class WpdCameraAgentProtocolV2Tests
         Violates("UnexpectedField", () => State(Mutate("state-live.response.json", root => Row(root, 0).Remove("kind"))));
         Violates("UnexpectedField", () => State(Mutate("state-live.response.json", root => Level(root, 0)["extra"] = 1)));
         Violates("UnexpectedField", () => State(Mutate("state-live.response.json", root => Level(root, 0).Remove("mark"))));
+        Violates("UnexpectedField", () => State(Mutate("state-live.response.json", root => Level(root, 0).Remove("position"))));
         Violates("UnexpectedField", () => State(Mutate("state-live.response.json", root => CameraOf(root, 0)["extra"] = 1)));
         Violates("UnexpectedField", () => State(Mutate("state-live.response.json", root => PressOf(root, 0)["extra"] = 1)));
 
@@ -944,6 +966,7 @@ static class WpdCameraAgentProtocolV2Tests
         Violates("InvalidPayload", () => State(Mutate("state-live.response.json", root => Row(root, 1)["kind"] = new string('a', 33))));
         Violates("InvalidPayload", () => State(Mutate("state-live.response.json", root => Row(root, 1)["text"] = string.Empty)));
         Violates("InvalidFieldType", () => State(Mutate("state-live.response.json", root => Row(root, 1)["text"] = 1)));
+        Violates("InvalidFieldType", () => State(Mutate("state-live.response.json", root => Level(root, 0)["position"] = 1)));
         Violates("InvalidPayload", () => State(Mutate("state-live.response.json", root =>
         {
             var rows = CompositeOf(root)["rows"]!.AsArray();
@@ -963,6 +986,20 @@ static class WpdCameraAgentProtocolV2Tests
         Violates("InvalidPayload", () => State(Mutate("state-live.response.json", root => Level(root, 0)["alias"] = "CAM-B")));
         Violates("InvalidPayload", () => State(Mutate("state-live.response.json", root => root["payload"]!["level"] = new JsonArray())));
         Violates("InvalidPayload", () => State(Mutate("state-live.response.json", root => Level(root, 0)["text"] = string.Empty)));
+        Violates("InvalidPayload", () => State(Mutate("state-live.response.json", root => Level(root, 0)["position"] = string.Empty)));
+        JsonObject StepWord(JsonObject root, int index) => root["payload"]!["stepPosition"]!["cameras"]!.AsArray()[index]!.AsObject();
+        Violates("InvalidPayload", () => State(Mutate("state-live.response.json", root => StepWord(root, 0)["text"] = string.Empty)));
+        Violates("InvalidPayload", () => State(Mutate("state-live.response.json", root => StepWord(root, 0)["text"] = "CAM-B")));
+        Violates("InvalidFieldType", () => State(Mutate("state-live.response.json", root => StepWord(root, 0)["text"] = 1)));
+        Violates("InvalidPayload", () => State(Mutate("state-live.response.json", root => StepWord(root, 0)["alias"] = "cam-b")));
+        Violates("InvalidPayload", () => State(Mutate("state-live.response.json", root => StepWord(root, 0)["alias"] = "CAM-A")));
+        Violates("InvalidPayload", () => State(Mutate("state-live.response.json", root => root["payload"]!["stepPosition"]!["cameras"] = new JsonArray())));
+        Violates("InvalidFieldType", () => State(Mutate("state-live.response.json", root => root["payload"]!["stepPosition"]!["cameras"] = new JsonArray("CAM-B"))));
+        Violates("UnexpectedField", () => State(Mutate("state-live.response.json", root => StepWord(root, 0)["extra"] = 1)));
+        Violates("UnexpectedField", () => State(Mutate("state-live.response.json", root => StepWord(root, 0).Remove("text"))));
+        Violates("UnexpectedField", () => State(Mutate("state-live.response.json", root => root["payload"]!["stepPosition"]!.AsObject()["extra"] = 1)));
+        Violates("UnexpectedField", () => State(Mutate("state-live.response.json", root => root["payload"]!["stepPosition"]!.AsObject().Remove("cameras"))));
+        Violates("UnexpectedField", () => State(Mutate("state-live.response.json", root => Payload(root).Remove("stepPosition"))));
         Violates("InvalidPayload", () => State(Mutate("state-live.response.json", root => PressOf(root, 2)["press"] = "StopLive")));
         Violates("InvalidPayload", () => State(Mutate("state-live.response.json", root => PressOf(root, 2)["reason"] = "not now")));
         Violates("InvalidPayload", () => State(Mutate("state-idle.response.json", root => PressOf(root, 1)["reason"] = string.Empty)));
@@ -1057,19 +1094,115 @@ static class WpdCameraAgentProtocolV2Tests
 
     // ---- the v2 codec is not used by anything that runs yet ---------------------------------------
 
+    // The one fixed sentence of each of the 21 refusal codes. Seven of the codes have no refusal sample, so this
+    // list is what keeps this table and the C++ table the same text. The C++ tests read the same file.
+    public static Task RefusalDetailTableAsync()
+    {
+        using var index = JsonDocument.Parse(Read("index.json"));
+        var fileName = index.RootElement.GetProperty("refusalDetails").GetString()!;
+        using var list = JsonDocument.Parse(Read(fileName));
+        var rows = list.RootElement.GetProperty("refusals").EnumerateArray()
+            .Select(row => (Code: row.GetProperty("code").GetString()!, Detail: row.GetProperty("detail").GetString()!))
+            .ToList();
+
+        Check.Equal(21, rows.Count);
+        Check.Equal(21, WpdCameraAgentProtocolV2.RefusalDetails.Count);
+        Check.Equal(21, rows.Select(row => row.Code).Distinct(StringComparer.Ordinal).Count());
+        foreach (var (code, detail) in rows)
+        {
+            Check.True(
+                WpdCameraAgentProtocolV2.RefusalDetails.TryGetValue(code, out var own),
+                $"{code}: the table has no sentence for this code.");
+            Check.Equal(detail, own!);
+        }
+
+        // Every code constant of the codec is in the list, so a code cannot be added without its sentence.
+        var constants = typeof(WpdCameraAgentProtocolV2.RefusalCodes)
+            .GetFields(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static)
+            .Where(field => field.IsLiteral && field.FieldType == typeof(string))
+            .Select(field => (string)field.GetRawConstantValue()!)
+            .OrderBy(code => code, StringComparer.Ordinal)
+            .ToList();
+        Check.SequenceEqual(constants, rows.Select(row => row.Code).OrderBy(code => code, StringComparer.Ordinal));
+
+        // Every refusal answer of the samples carries the sentence of its code.
+        foreach (var sample in LoadCases(out _, out _, out _).Where(sample => !sample.Accept))
+        {
+            var detail = Node(sample.Response)["payload"]!["detail"]!.GetValue<string>();
+            Check.Equal(rows.Single(row => row.Code == sample.ResultCode).Detail, detail);
+        }
+
+        return Task.CompletedTask;
+    }
+
+    // A state is read against the list the Agent gave in hello. A list that is empty, too long, repeated or not
+    // made of camera aliases is refused before the answer is read, so that a state with no cameras and no level
+    // rows is never accepted.
+    public static Task StateReaderRefusesAMalformedAliasListAsync()
+    {
+        var json = Read("state-live.response.json");
+        var requestId = RequestIdOf("state.request.json");
+        string[] registered = ["CAM-A", "CAM-B"];
+        Check.True(WpdCameraAgentProtocolV2Codec.DeserializeStateResponse(json, requestId, registered).Succeeded, "The sample is accepted with the right list.");
+
+        string[][] bad =
+        [
+            Array.Empty<string>(),
+            ["CAM-A", "CAM-A"],
+            ["CAM-A", "cam-b"],
+            ["CAM-A", ""],
+            ["CAM-A", "CAM-B", "CAM-C", "CAM-D", "CAM-E", "CAM-F", "CAM-G", "CAM-H", "CAM-I"],
+        ];
+        foreach (var list in bad)
+        {
+            Check.Throws<ArgumentException>(() => WpdCameraAgentProtocolV2Codec.DeserializeStateResponse(json, requestId, list));
+        }
+
+        // A state that lists no camera and no level row is not accepted against an empty list.
+        var empty = Mutate("state-live.response.json", root =>
+        {
+            root["payload"]!["cameras"] = new JsonArray();
+            root["payload"]!["level"] = new JsonArray();
+        });
+        Check.Throws<ArgumentException>(() => WpdCameraAgentProtocolV2Codec.DeserializeStateResponse(empty, requestId, []));
+        Check.Throws<ArgumentNullException>(() => WpdCameraAgentProtocolV2Codec.DeserializeStateResponse(json, requestId, null!));
+        return Task.CompletedTask;
+    }
+
+    // The stage 2 client and the stage 2 parts of the Agent's life are written, but the app does not use them yet:
+    // the operator app still speaks stage 1 only. This test is what holds that, and it holds it by the names of
+    // the stage 2 types. Every source file under src, whatever its kind (the operator app, the review tool, the
+    // projects, the project files), may not name a stage 2 type, except the three files that define them. The v1
+    // client is among the files that are scanned, so it cannot name one either.
+    //
+    // The change that connects the client to the app removes this test and puts in its place a check of the
+    // screen's own use of the client (which type the view model is given, and that the screen reads the stage from
+    // the hello only). Until then this is the check that the screen is not connected.
+    // A change that names a stage 2 type in a file other than the three (the connecting change, or the code that
+    // maps the stage 2 types to the screen's display types) removes the names it uses from the list below, in the
+    // same commit, and adds a check of its own for the files that may name them.
     public static Task V2CodecIsNotReferencedByTheAppAsync()
     {
         var root = FindRepositoryRoot();
         var source = Path.Combine(root, "src");
         Check.True(Directory.Exists(source), "The source folder was not found next to the repository root.");
 
-        var own = Path.Combine(source, "m3", "Foundation", "Hardware", "WpdCameraAgentProtocolV2.cs");
-        Check.True(File.Exists(own), "The v2 codec's own file was not found.");
+        string[] definingFiles =
+        [
+            Path.Combine(source, "m3", "Foundation", "Hardware", "WpdCameraAgentProtocolV2.cs"),
+            Path.Combine(source, "m3", "Foundation", "Hardware", "WpdCameraAgentClientV2.cs"),
+            Path.Combine(source, "m3", "Foundation", "Hardware", "WpdCameraAgentLifetimeV2.cs"),
+        ];
+        foreach (var file in definingFiles)
+        {
+            Check.True(File.Exists(file), $"The stage 2 file '{Path.GetFileName(file)}' was not found.");
+        }
 
         string[] names =
         [
-            "WpdCameraAgentProtocolV2", "WpdV2", "WpdStepDirection", "WpdStepSize", "WpdCompositeStatus",
-            "WpdPlacementSource", "WpdLevelMark",
+            "WpdCameraAgentProtocolV2", "WpdCameraAgentClientV2", "IWpdCameraAgentClientV2", "WpdCameraAgentLifetimeV2",
+            "WpdAgentHandshakeResultV2", "WpdV2", "WpdV2StepDirection", "WpdV2StepSize", "WpdV2CompositeStatus",
+            "WpdV2PlacementSource", "WpdV2LevelMark",
         ];
         var scanned = 0;
         foreach (var file in Directory.EnumerateFiles(source, "*", SearchOption.AllDirectories))
@@ -1088,7 +1221,7 @@ static class WpdCameraAgentProtocolV2Tests
             }
 
             scanned++;
-            if (string.Equals(Path.GetFullPath(file), Path.GetFullPath(own), StringComparison.OrdinalIgnoreCase))
+            if (definingFiles.Any(own => string.Equals(Path.GetFullPath(file), Path.GetFullPath(own), StringComparison.OrdinalIgnoreCase)))
             {
                 continue;
             }
@@ -1098,18 +1231,34 @@ static class WpdCameraAgentProtocolV2Tests
             {
                 Check.False(
                     text.Contains(name, StringComparison.Ordinal),
-                    $"The source file '{relative}' mentions '{name}'. The v2 client is not connected to the app yet.");
+                    $"The source file '{relative}' mentions '{name}'. The stage 2 client is not connected to the app yet.");
             }
         }
 
         // The operator app and the other projects of the solution are among the files that were scanned.
         Check.True(scanned > 50, "The scan found too few files to be a scan of the source folder.");
         Check.True(File.Exists(Path.Combine(source, "m3", "Foundation", "Hardware", "WpdCameraAgentClient.cs")), "The v1 client is in the scanned folder.");
+        Check.True(File.Exists(Path.Combine(source, "m3", "OperatorShell", "Hardware", "WpdCameraAgentLifecycle.cs")), "The operator app's lifecycle is in the scanned folder.");
         Check.True(Directory.Exists(Path.Combine(source, "m3", "OperatorShell")), "The operator shell is in the scanned folder.");
+        return Task.CompletedTask;
+    }
 
-        // The codec is the one thing in its namespace that the v1 client does not reach.
-        var v1Client = File.ReadAllText(Path.Combine(source, "m3", "Foundation", "Hardware", "WpdCameraAgentClient.cs"));
-        Check.False(v1Client.Contains("V2", StringComparison.Ordinal), "The v1 client does not speak v2.");
+    // The part of the Agent's life that talks to it only stops the live view. It never makes a press that a person
+    // did not make, other than the stops of the closing, so it names neither StartLive nor a hand step.
+    public static Task LifetimeSourceSendsNoStartAndNoHandStepAsync()
+    {
+        var path = Path.Combine(
+            FindRepositoryRoot(), "src", "m3", "Foundation", "Hardware", "WpdCameraAgentLifetimeV2.cs");
+        Check.True(File.Exists(path), "The stage 2 lifetime source was not found.");
+        var text = File.ReadAllText(path);
+        Check.True(text.Contains("StopLive", StringComparison.Ordinal), "The lifetime sends the stop.");
+        foreach (var word in new[] { "StartLive", "StepPosition" })
+        {
+            Check.False(
+                text.Contains(word, StringComparison.Ordinal),
+                $"The lifetime source names '{word}'; the closing sends stops only.");
+        }
+
         return Task.CompletedTask;
     }
 

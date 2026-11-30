@@ -20,7 +20,7 @@ Issue: #351（ADR-0050 の段 2）· 土台: `docs/HARDWARE_CAMERA_AGENT_WPD_DUA
 | 操作 | 向き | v1 からの差 |
 | --- | --- | --- |
 | `hello` | WPF → Agent | `stage` が 2。押下の表に `StepPosition` が増え、その引数の表（`stepPosition`）が付く |
-| `state` | WPF → Agent | 合成の状態と帯の行（`composite`）、位置の出どころと通し番号（`placement`）、水準器の行（`level`）が増える |
+| `state` | WPF → Agent | 合成の状態と帯の行（`composite`）、位置の出どころと通し番号（`placement`）、水準器の行（`level`）、動かせるカメラの位置の言葉（`stepPosition`）が増える |
 | `press` | WPF → Agent | `StepPosition`（手で位置を動かす）が増える。押下ごとに `payload` の項目の組が決まる。`StepPosition` は、押した時に画面に出ていた絵の番号（`seenSerial`）を送る |
 | `frame` | WPF → Agent | 変更なし（1 台の最新の frame） |
 | `compositeFrame` | WPF → Agent | 新しい操作。つないだ映像（合成 C）の最新の 1 枚を受け取る |
@@ -39,7 +39,7 @@ Issue: #351（ADR-0050 の段 2）· 土台: `docs/HARDWARE_CAMERA_AGENT_WPD_DUA
 | `hello.presses` | `StartLive`・`StopLive` | 末尾に `StepPosition` |
 | `hello.stepPosition` | 無い | 動かせるカメラ・向きの表・刻みの表（量の文付き） |
 | `state.presses` | 2 件 | 3 件（`StepPosition` が増える） |
-| `state.composite`・`placement`・`level` | 無い | 増える。`placement` は `source` と `serial` だけで、向き・刻みごとの可否の表は持たない |
+| `state.composite`・`placement`・`level`・`stepPosition` | 無い | 増える。`placement` は `source` と `serial` だけで、向き・刻みごとの可否の表は持たない |
 | `press` の `payload` | 常に `press`・`pressId` | `StepPosition` だけ、`cameraAlias`・`direction`・`size`・`seenSerial` が増える |
 | `compositeFrame` | 無い | 増える。答えの符号は `CompositeFrame` |
 | 拒否の `resultCode` | v1 の一覧 | `CompositeFrameUnavailable`・`CompositeFrameTooLarge`・`CameraNotMovable`・`UnknownDirection`・`UnknownStepSize` が増える。拒否の `payload` は v1 と同じく `detail` だけ |
@@ -66,13 +66,14 @@ v1 の alias・`pressId`・数の形はそのまま使う。増える物:
 | `composite.status` | `unavailable`・`drawn`・`notBuilt` のどれか |
 | `placement.source` | `none`・`fixed-condition`・`manual` のどれか（記録とライブのログの綴りと同じ） |
 | `level[].mark` | `none`・`collecting`・`bodyUnverified` のどれか |
-| 文 | v1 と同じ（UTF-8 で 512 バイトまで・制御文字なし・パスと識別子なし）。空にできない欄は下に書く。つないだ映像の表示に出す文（帯の行・水準器の行・刻みの量・動かす映像の位置の言葉・押下の理由）は、カメラの alias（`CAM-` と英字 1 文字。大文字小文字を区別しない）も書かない。位置の言葉（「右側の映像」など）で言い、言葉は Agent が条件の左右の並びから作る。カメラ個別の `failureText` は、そのカメラのタブに出る文なので alias を書いてよい |
+| `level[].position`・`stepPosition.cameras[].text`（`state`） | カメラの位置の言葉（「左側のカメラ」など）。空にできない・alias を書かない・512 バイトまで |
+| 文 | v1 と同じ（UTF-8 で 512 バイトまで・制御文字なし・パスと識別子なし）。空にできない欄は下に書く。つないだ映像の表示に出す文（帯の行・水準器の行とその位置の言葉・刻みの量・動かす映像の位置の言葉・押下の理由）は、カメラの alias（`CAM-` と英字 1 文字。大文字小文字を区別しない）も書かない。位置の言葉（「右側の映像」など）で言い、言葉は Agent が条件の左右の並びから作る。カメラ個別の `failureText` は、そのカメラのタブに出る文なので alias を書いてよい |
 
 ## 操作
 
 ### `hello`
 
-押下の表、手の位置調整の表、登録済みの alias を返す。カメラは開かない。要求の `payload` は `{}`。
+押下の表、手の位置調整の表、登録済みの alias を返す。カメラは開かない。要求の `payload` は `{}`。`hello` には Agent のプロセスが動いている間に変わらない物だけを入れる。条件で変わる言葉は入れない（2 回目の `hello` が 1 つでも違えば client は Agent を信用しない）。
 
 成功（`AgentHello`）の `payload`:
 
@@ -82,9 +83,7 @@ v1 の alias・`pressId`・数の形はそのまま使う。増える物:
   "cameras": ["CAM-A", "CAM-B"],
   "presses": ["StartLive", "StopLive", "StepPosition"],
   "stepPosition": {
-    "cameras": [
-      { "alias": "CAM-B", "text": "右側の映像" }
-    ],
+    "cameras": ["CAM-B"],
     "directions": ["left", "right", "up", "down", "rotateCcw", "rotateCw"],
     "sizes": [
       { "size": "fine", "text": "4 px・0.05°" },
@@ -99,7 +98,7 @@ v1 の alias・`pressId`・数の形はそのまま使う。増える物:
 | `stage` | `2` だけ |
 | `cameras` | v1 と同じ。1〜8 個、重複なし。先頭は必ず基準のカメラ（位置を動かさない側。Agent の定数で決まる） |
 | `presses` | `["StartLive", "StopLive", "StepPosition"]` の順に固定 |
-| `stepPosition.cameras` | 動かせるカメラ。`cameras` から先頭を除いた物と同じ（順も同じ）。0〜7 個。1 件は `{alias, text}` の 2 項目で、`alias` は client が頼みに入れる物、`text` は画面に出す位置の言葉（「右側の映像」など。空にできない・alias を書かない）。位置の言葉は Agent が条件の左右の並びから作る。client は alias から言葉を作らない |
+| `stepPosition.cameras` | 動かせるカメラの alias。`cameras` から先頭を除いた物と同じ（順も同じ）。0〜7 個。client が頼みに入れる alias はこれ。画面に出す位置の言葉は条件で変わるので `hello` に置かず、`state` の `stepPosition.cameras` に置く |
 | `stepPosition.directions` | 6 つの向きを上の順に |
 | `stepPosition.sizes` | 刻みの表。`size` は `fine`・`coarse` の順、`text` はその刻みの量を表す文（空でない）。量は開発用の画面と同じ Agent の定数で、client は量を送らない |
 
@@ -107,7 +106,7 @@ v1 の alias・`pressId`・数の形はそのまま使う。増える物:
 
 今の状態を返す。カメラは開かない。要求の `payload` は `{}`。見本は `state-initial`・`state-idle`・`state-live`・`state-live-stepped`・`state-live-hand-refused`・`state-live-not-built`・`state-failed`。
 
-`payload` は `cameras`・`presses`・`composite`・`placement`・`level` の 5 項目。
+`payload` は `cameras`・`presses`・`composite`・`placement`・`level`・`stepPosition` の 6 項目。
 
 `cameras` は v1 と同じ。`presses` は `hello` の `presses` と同じ 3 件を同じ順に、`{press, allowed, reason}` で返す（`allowed` と `reason` の関係は v1 と同じ）。`StepPosition` の `allowed` は「今、手の位置調整を受けられる状態か」。`false` になるのは、ライブが動いていない・条件が無いか読めない・止まりかけの時だけで、`reason` にその理由を書く。範囲の端や、継ぎ目が重なりの外に出る場合は `false` にしない（押した後の結果として、帯の `handNotice` 行で言う）。
 
@@ -168,14 +167,22 @@ v1 の alias・`pressId`・数の形はそのまま使う。増える物:
 - `serial` を `compositeFrame` の `placementSerial` と突き合わせると、手の刻みが絵に出たかが分かる。`placementSerial` が `serial` より小さい間は、絵が今の位置を映していない
 - 手の刻みの可否の表は持たない。範囲の端・継ぎ目が重なりの外に出る・解けない量は、押下を受けた後の結果として、帯の `handNotice` 行の文で言う（開発用の画面は押す前にボタンを止めず、押した後に確かめて文で断る。それと同じ動きにするため）
 
+#### `stepPosition`
+
+```json
+{ "cameras": [ { "alias": "CAM-B", "text": "右側の映像" } ] }
+```
+
+動かせるカメラに付ける位置の言葉。`cameras` は `hello` の `stepPosition.cameras` と同じ alias を同じ順に並べ、1 件は `{alias, text}` の 2 項目。`text` は画面に出す位置の言葉（空にできない・alias を書かない・512 バイトまで）で、Agent が条件のカメラの並びから作る。条件が読めていない間（`placement.source` が `none`）は左右を言わず、登録の順で言う固定の言葉（「2 台目の映像」）にする。client は alias から言葉を作らない。`level[].position` と同じ約束の言葉で、同じ関数から作る。
+
 #### `level`
 
 カメラごとに 1 件、`cameras` と同じ順。
 
 ```json
 [
-  { "alias": "CAM-A", "mark": "bodyUnverified", "text": "水準器: 左右 1.0° / 前後 -2.0°　本体の値の1秒の平均です。精度は未検証。" },
-  { "alias": "CAM-B", "mark": "collecting", "text": "水準器: 値を集めています（1秒の平均）" }
+  { "alias": "CAM-A", "position": "左側のカメラ", "mark": "bodyUnverified", "text": "水準器: 左右 1.0° / 前後 -2.0°　本体の値の1秒の平均です。精度は未検証。" },
+  { "alias": "CAM-B", "position": "右側のカメラ", "mark": "collecting", "text": "水準器: 値を集めています（1秒の平均）" }
 ]
 ```
 
@@ -184,6 +191,10 @@ v1 の alias・`pressId`・数の形はそのまま使う。増える物:
 | `bodyUnverified` | 本体の値が新しく、前後が測れている | 開発用の画面と同じ書式で、左右と前後の値と、注記（本体の値の 1 秒の平均・精度は未検証） |
 | `collecting` | 前後が測れているが、1 秒の平均がまだ | 「水準器: 値を集めています（1秒の平均）」 |
 | `none` | それ以外のすべて（前後が測れない＝レンズが下を向いている、値が無い、ライブが止まっているか遅れている） | どの場合も同じ固定の 1 文: 「本体の水準器: 値は出ていません（本体の値は、カメラが水平に近い時だけ出します）」 |
+
+- `position` は、その行がどのカメラの物かを画面が見出しとして出す言葉。Agent が条件のカメラの並び（左右）から作り、画面はバイトのまま出す。`text` には入れない（`text` は場合ごとに固定の文で、位置の言葉を足すと `none` の文が 1 つの固定の文でなくなる）
+- 条件が読めていない間（`placement.source` が `none`）は、左右を言わず登録の順で言う固定の言葉にする（「1 台目のカメラ」「2 台目のカメラ」…）
+- 言葉は `hello` の動かせるカメラの位置の言葉と、同じ条件の間は同じ並びで作る。`position` の文の約束は、ほかの表示の文と同じ（alias を書かない・空にしない・512 バイトまで）
 
 - 段 2 は、`AGENTS.md` の #342・#440 の項の (1)（本体の水準器）だけを運ぶ。写真から測るテーブルに対する傾き (2) は、この schema に無い
 - 本体の値からは「水平」「平行」「合っている」「通った」と言わない。`none` の文の括弧の中はアプリの決まりだけを言い、今の向き・理由・量・向き・平行のどれにも触れず、場合で変わらない（試験は、`none` の文が 1 つの固定の文である事、数字・矢印・「平行」「水平です」「合って」「通った」を含まない事を見る）
@@ -334,11 +345,11 @@ v1 と同じ。応答の中身は、alias・状態の符号・数・パスを含
 
 client は応答を受けたら、封筒と `payload` の項目の過不足に加えて、次を確かめ、1 つでも合わなければ不正な応答として扱う。
 
-- `hello`: `stepPosition.cameras` の `alias` が `cameras` の先頭を除いた物と同じ順で、`text`（位置の言葉）が空でなく alias を書いていない。向きと刻みの表が固定の順
+- `hello`: `stepPosition.cameras` が `cameras` の先頭を除いた物と同じ順。向きと刻みの表が固定の順。`stage` が 2 でない `hello` は `WpdDualProtocolRequired` として扱う（この取り決めの Agent ではない）
 - 拒否: `detail` が、その `resultCode` の決まった 1 文と同じ。違う文（頼みの中身を写した文を含む）は不正な応答
-- `state`: `cameras`・`presses`・`level` が `hello` の順。`composite.unconfirmed` が `true`、`rows` の 1 行目が `unconfirmed`、同じ `kind` が 2 度出ない。`composite.frameNumber` が 0 であるのは `status` が `unavailable` の時だけ。`placement.source` が `none` なら `serial` は 0。`allowed` と `reason` の関係
+- `state`: `cameras`・`presses`・`level` が `hello` の順で、`stepPosition.cameras` の `alias` が `cameras` の先頭を除いた物と同じ順。`composite.unconfirmed` が `true`、`rows` の 1 行目が `unconfirmed`、同じ `kind` が 2 度出ない。`composite.frameNumber` が 0 であるのは `status` が `unavailable` の時だけ。`placement.source` が `none` なら `serial` は 0。`allowed` と `reason` の関係
 - `compositeFrame`: v1 の `frame` と同じ確かめに加えて、`frameNumber` が 1 以上、`placementSerial` が 0 以上
-- 文: 帯の行・水準器の行・刻みの量・位置の言葉・押下の理由が、v1 と同じ文の約束に加えて alias を書いていない
+- 文: 帯の行・水準器の行とその `position`・刻みの量・位置の言葉・押下の理由が、v1 と同じ文の約束に加えて alias を書いていない。`level[].position` は空でもない
 
 ## 見本
 

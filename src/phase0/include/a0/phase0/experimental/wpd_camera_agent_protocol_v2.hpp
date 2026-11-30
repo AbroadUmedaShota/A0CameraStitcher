@@ -25,8 +25,8 @@
 //   - A refusal carries a fixed sentence per result code. It never echoes
 //     anything taken from the request (not the alias, the direction, the size
 //     or the serial).
-//   - Text that goes out (reasons, rows, level texts, amount texts, camera
-//     position words) follows the v1 text rules and is never empty where the
+//   - Text that goes out (reasons, rows, level positions and texts, amount
+//     texts, camera position words) follows the v1 text rules and is never empty where the
 //     document says so. The sentences of the composite display do not name a
 //     camera alias: they use position words that the Agent makes. A value that
 //     fails the rules is not sent: the builders throw instead.
@@ -758,7 +758,19 @@ struct WpdAgentV2Placement {
 
 struct WpdAgentV2LevelEntry {
     std::string alias;
+    // The Agent's own words for where the camera is ("the camera on the left"),
+    // never empty and never naming an alias. Not part of `text`.
+    std::string position;
     WpdAgentV2LevelMark mark{WpdAgentV2LevelMark::None};
+    std::string text;
+};
+
+// A camera that may be moved: its alias (what the client sends) and the position
+// word that the screen shows ("the video on the right"), made by the Agent from
+// the condition. It is carried by `state`, not by `hello`, because it changes
+// with the condition.
+struct WpdAgentV2StepCamera {
+    std::string alias;
     std::string text;
 };
 
@@ -769,6 +781,9 @@ struct WpdAgentV2StatePayload {
     WpdAgentV2Composite composite;
     WpdAgentV2Placement placement;
     std::vector<WpdAgentV2LevelEntry> level;
+    // The cameras that may be moved with the words for them: the cameras of
+    // `hello` without the first, in the same order.
+    std::vector<WpdAgentV2StepCamera> step_cameras;
 };
 
 struct WpdAgentV2StepSizeText {
@@ -777,19 +792,13 @@ struct WpdAgentV2StepSizeText {
     std::string text;
 };
 
-// A camera that may be moved: its alias (what the client sends) and the position
-// word that the screen shows ("the video on the right"), made by the Agent.
-struct WpdAgentV2StepCamera {
-    std::string alias;
-    std::string text;
-};
-
+// `hello` holds only what does not change while the Agent runs.
 struct WpdAgentV2HelloPayload {
     std::uint32_t stage{kWpdAgentV2Stage};
     std::vector<std::string> cameras;
-    // The cameras that may be moved: `cameras` without its first (reference)
-    // alias, in the same order.
-    std::vector<WpdAgentV2StepCamera> step_cameras;
+    // The aliases of the cameras that may be moved: `cameras` without its first
+    // (reference) alias, in the same order.
+    std::vector<std::string> movable_cameras;
     std::vector<WpdAgentV2StepSizeText> sizes;
 };
 
@@ -816,15 +825,12 @@ struct WpdAgentV2CompositeFramePayload {
 [[nodiscard]] inline const char* CheckWpdAgentV2Hello(const WpdAgentV2HelloPayload& hello) {
     if (hello.stage != kWpdAgentV2Stage) return "the stage is not the supported stage";
     if (!IsValidWpdAgentAliasList(hello.cameras)) return "the camera alias list is not allowed";
-    if (hello.step_cameras.size() + 1U != hello.cameras.size()) {
+    if (hello.movable_cameras.size() + 1U != hello.cameras.size()) {
         return "the movable cameras are not the cameras without the first one";
     }
-    for (std::size_t index = 0; index < hello.step_cameras.size(); ++index) {
-        if (hello.step_cameras[index].alias != hello.cameras[index + 1U]) {
+    for (std::size_t index = 0; index < hello.movable_cameras.size(); ++index) {
+        if (hello.movable_cameras[index] != hello.cameras[index + 1U]) {
             return "the movable cameras are not the cameras without the first one";
-        }
-        if (!IsWpdAgentV2NonEmptyText(hello.step_cameras[index].text)) {
-            return "a camera position word is not allowed";
         }
     }
     if (hello.sizes.size() != kWpdAgentV2StepSizes.size()) {
@@ -926,8 +932,23 @@ struct WpdAgentV2CompositeFramePayload {
         if (state.level[index].alias != state.cameras[index].alias) {
             return "the level entries differ from the cameras";
         }
+        if (!IsWpdAgentV2NonEmptyText(state.level[index].position)) {
+            return "a level position is not allowed";
+        }
         if (!IsWpdAgentV2NonEmptyText(state.level[index].text)) {
             return "a level text is not allowed";
+        }
+    }
+
+    if (state.step_cameras.size() + 1U != state.cameras.size()) {
+        return "the movable cameras are not the cameras without the first one";
+    }
+    for (std::size_t index = 0; index < state.step_cameras.size(); ++index) {
+        if (state.step_cameras[index].alias != state.cameras[index + 1U].alias) {
+            return "the movable cameras are not the cameras without the first one";
+        }
+        if (!IsWpdAgentV2NonEmptyText(state.step_cameras[index].text)) {
+            return "a camera position word is not allowed";
         }
     }
     return nullptr;
@@ -950,10 +971,9 @@ struct WpdAgentV2CompositeFramePayload {
         output += Quote(WpdAgentV2PressName(kWpdAgentV2Presses[index]));
     }
     output += "],\"stepPosition\":{\"cameras\":[";
-    for (std::size_t index = 0; index < hello.step_cameras.size(); ++index) {
+    for (std::size_t index = 0; index < hello.movable_cameras.size(); ++index) {
         if (index != 0) output += ',';
-        output += "{\"alias\":" + Quote(hello.step_cameras[index].alias);
-        output += ",\"text\":" + Quote(hello.step_cameras[index].text) + "}";
+        output += Quote(hello.movable_cameras[index]);
     }
     output += "],\"directions\":[";
     for (std::size_t index = 0; index < kWpdAgentV2Directions.size(); ++index) {
@@ -1015,10 +1035,17 @@ struct WpdAgentV2CompositeFramePayload {
         const auto& entry = state.level[index];
         if (index != 0) output += ',';
         output += "{\"alias\":" + Quote(entry.alias);
+        output += ",\"position\":" + Quote(entry.position);
         output += ",\"mark\":" + Quote(WpdAgentV2LevelMarkName(entry.mark));
         output += ",\"text\":" + Quote(entry.text) + "}";
     }
-    output += "]}}";
+    output += "],\"stepPosition\":{\"cameras\":[";
+    for (std::size_t index = 0; index < state.step_cameras.size(); ++index) {
+        const auto& camera = state.step_cameras[index];
+        if (index != 0) output += ',';
+        output += "{\"alias\":" + Quote(camera.alias) + ",\"text\":" + Quote(camera.text) + "}";
+    }
+    output += "]}}}";
     return output;
 }
 
@@ -1213,7 +1240,7 @@ namespace wpd_agent_v2_detail {
     }
     out.stage = *stage;
     out.cameras.clear();
-    out.step_cameras.clear();
+    out.movable_cameras.clear();
     out.sizes.clear();
     for (const auto& element : cameras->array) {
         if (element.kind != JsonKind::string) return "a camera alias is not a string";
@@ -1240,13 +1267,8 @@ namespace wpd_agent_v2_detail {
         return "a step position field has the wrong type";
     }
     for (const auto& element : step_cameras->array) {
-        if (!HasExactKeys(element, {"alias", "text"})) {
-            return "a movable camera entry has fields that are not the documented fields";
-        }
-        const JsonValue* alias = Member(element, "alias", JsonKind::string);
-        const JsonValue* text = Member(element, "text", JsonKind::string);
-        if (alias == nullptr || text == nullptr) return "a movable camera entry field has the wrong type";
-        out.step_cameras.push_back(WpdAgentV2StepCamera{alias->string, text->string});
+        if (element.kind != JsonKind::string) return "a movable camera is not an alias string";
+        out.movable_cameras.push_back(element.string);
     }
     if (directions->array.size() != kWpdAgentV2Directions.size()) {
         return "the direction table is not the fixed table";
@@ -1273,7 +1295,8 @@ namespace wpd_agent_v2_detail {
 
 [[nodiscard]] inline const char* ReadStatePayload(
     const JsonValue& payload, WpdAgentV2StatePayload& out) {
-    if (!HasExactKeys(payload, {"cameras", "presses", "composite", "placement", "level"})) {
+    if (!HasExactKeys(payload, {"cameras", "presses", "composite", "placement", "level",
+                                "stepPosition"})) {
         return "the state payload fields are not the documented fields";
     }
     const JsonValue* cameras = Member(payload, "cameras", JsonKind::array);
@@ -1281,13 +1304,15 @@ namespace wpd_agent_v2_detail {
     const JsonValue* composite = Member(payload, "composite", JsonKind::object);
     const JsonValue* placement = Member(payload, "placement", JsonKind::object);
     const JsonValue* level = Member(payload, "level", JsonKind::array);
+    const JsonValue* step_position = Member(payload, "stepPosition", JsonKind::object);
     if (cameras == nullptr || presses == nullptr || composite == nullptr || placement == nullptr ||
-        level == nullptr) {
+        level == nullptr || step_position == nullptr) {
         return "a state field has the wrong type";
     }
     out.cameras.clear();
     out.presses.clear();
     out.level.clear();
+    out.step_cameras.clear();
     out.composite = WpdAgentV2Composite{};
     out.placement = WpdAgentV2Placement{};
     for (const auto& element : cameras->array) {
@@ -1387,18 +1412,36 @@ namespace wpd_agent_v2_detail {
 
     // level
     for (const auto& element : level->array) {
-        if (!HasExactKeys(element, {"alias", "mark", "text"})) {
+        if (!HasExactKeys(element, {"alias", "position", "mark", "text"})) {
             return "a level entry has fields that are not the documented fields";
         }
         const JsonValue* alias = Member(element, "alias", JsonKind::string);
+        const JsonValue* position = Member(element, "position", JsonKind::string);
         const JsonValue* mark = Member(element, "mark", JsonKind::string);
         const JsonValue* text = Member(element, "text", JsonKind::string);
-        if (alias == nullptr || mark == nullptr || text == nullptr) {
+        if (alias == nullptr || position == nullptr || mark == nullptr || text == nullptr) {
             return "a level entry field has the wrong type";
         }
         const std::optional<WpdAgentV2LevelMark> known_mark = WpdAgentV2LevelMarkFromName(mark->string);
         if (!known_mark.has_value()) return "a level mark is not a known mark";
-        out.level.push_back(WpdAgentV2LevelEntry{alias->string, *known_mark, text->string});
+        out.level.push_back(
+            WpdAgentV2LevelEntry{alias->string, position->string, *known_mark, text->string});
+    }
+
+    // stepPosition
+    if (!HasExactKeys(*step_position, {"cameras"})) {
+        return "the step position fields are not the documented fields";
+    }
+    const JsonValue* step_cameras = Member(*step_position, "cameras", JsonKind::array);
+    if (step_cameras == nullptr) return "a step position field has the wrong type";
+    for (const auto& element : step_cameras->array) {
+        if (!HasExactKeys(element, {"alias", "text"})) {
+            return "a movable camera entry has fields that are not the documented fields";
+        }
+        const JsonValue* alias = Member(element, "alias", JsonKind::string);
+        const JsonValue* text = Member(element, "text", JsonKind::string);
+        if (alias == nullptr || text == nullptr) return "a movable camera entry field has the wrong type";
+        out.step_cameras.push_back(WpdAgentV2StepCamera{alias->string, text->string});
     }
     return nullptr;
 }
