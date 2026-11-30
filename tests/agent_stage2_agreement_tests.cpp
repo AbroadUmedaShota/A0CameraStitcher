@@ -863,34 +863,36 @@ void ACameraThatStoppedStopsC(const fs::path& folder) {
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }
     Expect(going_up, "pictures keep coming while both cameras run");
-    // Both cameras publish nothing new (the pair has the same frame numbers): nothing is drawn again.
+    // Both cameras publish nothing new (the pair has the same frame numbers): nothing is drawn again. The picture may stay (its number does not
+    // change) or be refused once the frames are old; it never counts on.
+    const auto number = [](const std::optional<WpdAgentV2CompositeFramePayload>& picture) { return picture ? picture->frame_number : 0U; };
     world.frames_held = true;
     Rounds(agent, 15);
     const auto held = CompositeFrame(agent);
     const int encoded = encoder_calls.load();
     Rounds(agent, 60);
     const auto later = CompositeFrame(agent);
-    Expect(held && later && later->frame_number == held->frame_number, "a pair of the same frame numbers is not drawn again: " +
-        std::to_string(held ? held->frame_number : 0) + " -> " + std::to_string(later ? later->frame_number : 0));
+    Expect(number(later) == number(held) || !later.has_value(), "a pair of the same frame numbers is not drawn again: " + std::to_string(number(held)) + " -> " + std::to_string(number(later)));
     Expect(encoder_calls.load() == encoded, "no picture was made of frames that did not change");
     world.frames_held = false;
-    // Camera B stops while camera A runs: after the time that the preview allows a pair to be old, C is not drawn from the old frame of B.
+    // Camera B stops while camera A runs: after the time that the preview allows a pair to be old, C is not drawn from the old frame of B: the
+    // composite is refused, the band says that C is waited for, and nothing is made.
     world.hold_b = true;
     Rounds(agent, 200);   // about four seconds, more than the two seconds of a fresh pair
-    const auto stopped = CompositeFrame(agent);
+    std::string code;
+    const auto stopped = CompositeFrame(agent, &code);
     const int encoded_b = encoder_calls.load();
+    Expect(!stopped.has_value() && code == "CompositeFrameUnavailable", "the composite is refused while one camera is stopped: " + code);
+    const auto waiting = State(agent);
+    Expect(RowText(waiting, "status") == AgentCompositeWaitingText(), "the band says that C is waited for: " + RowText(waiting, "status"));
     Rounds(agent, 60);
-    const auto after = CompositeFrame(agent);
-    Expect(after && stopped && after->frame_number == stopped->frame_number, "C is not drawn on from a camera that stopped: " +
-        std::to_string(stopped ? stopped->frame_number : 0) + " -> " + std::to_string(after ? after->frame_number : 0));
-    Expect(encoder_calls.load() == encoded_b, "no picture was made while one camera was stopped");
+    Expect(!CompositeFrame(agent).has_value() && encoder_calls.load() == encoded_b, "nothing is made while one camera is stopped");
     // It goes on when the camera does.
     world.hold_b = false;
     bool resumed = false;
     for (int round = 0; round < 200 && !resumed; ++round) {
         agent.dispatcher.Tick();
-        const auto now = CompositeFrame(agent);
-        resumed = now && stopped && now->frame_number > stopped->frame_number;
+        resumed = CompositeFrame(agent).has_value();
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }
     Expect(resumed, "pictures come again when the camera does");
