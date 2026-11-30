@@ -10,7 +10,7 @@
 
 | 項目 | 意味 |
 | --- | --- |
-| `movableAliases` | 動かせるカメラの alias。`hello` の `cameras` の先頭（基準のカメラ）を除いた物。`hello` の `stepPosition.cameras` は、この alias と画面に出す位置の言葉（`text`。alias を書かない）の組 |
+| `movableAliases` | 動かせるカメラの alias。`hello` の `cameras` の先頭（基準のカメラ）を除いた物。`hello` の `stepPosition.cameras` は、この alias だけの並び。画面に出す位置の言葉は条件で変わるので `hello` に置かず、`state` の `stepPosition.cameras` に `{alias, text}`（`text` は alias を書かない）で置く。`state` の `level[].position` も同じ約束の言葉 |
 | `directions`・`sizes` | 手で動かす向きと刻みの表（順も固定） |
 | `limits` | v1 の限度に、合成の絵・文・行の数の限度を足した物 |
 | `preconditions` | `initial`（起動直後）・`idle`（前のライブで手で直した位置を持ったまま停止）・`live`・`liveStepped`（手の刻みを使った後）・`liveNotBuilt`（今の位置の絵を作れない）・`liveChecking`（手の確かめの途中）・`failed` |

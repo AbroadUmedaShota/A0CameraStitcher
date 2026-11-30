@@ -76,12 +76,17 @@ foreach(opcode 9205 9204 90c1 90c0 1016 9207 90c2 90cb)
 endforeach()
 # The stage 2 pipe agreement (a0.camera-agent.wpd-dual.v2) is not on yet: its schema text and its codec names are in none of the Agent's
 # translation units, and its header is read by none of them. The Agent speaks v1 until the change that turns stage 2 on; that change
-# takes these two words and the include below out and adds its own checks.
+# takes these two words and the includes below out and adds its own checks. The words cover the names of the headers that were split
+# out of the codec header too (they all keep the WpdAgentV2 prefix); the includes below name every one of the four headers. The include of
+# the reader of the answers is not taken out by that change: the Agent writes answers and never reads them.
 a0_forbid("the v2 pipe schema text" "wpd-dual[.]v2" "const char* injected_schema = \"a0.camera-agent.wpd-dual.v2\"@SC@")
 a0_forbid("a v2 pipe codec name" "WpdAgentV2" "struct injected_WpdAgentV2Request{}@SC@")
 # Includes that must not be read by the Agent's translation unit (their contents declare the card deletion and the development map; and
-# the v2 pipe codec, which is not on yet).
-set(forbidden_includes "/phase0/phase0.hpp" "/phase0/wpd_transport.hpp" "/experimental/wpd_camera_agent_protocol_v2.hpp")
+# the v2 pipe codec, which is not on yet: its header, and the headers for the text rules, the judgement of a press and the reader of the
+# answers).
+set(forbidden_includes "/phase0/phase0.hpp" "/phase0/wpd_transport.hpp" "/experimental/wpd_camera_agent_protocol_v2.hpp"
+    "/experimental/wpd_camera_agent_v2_text.hpp" "/experimental/wpd_camera_agent_v2_press_judge.hpp"
+    "/experimental/wpd_camera_agent_v2_response_reader.hpp")
 # The one preprocessor conditional that may be in a file the Agent reads: this exact line, once, in this file (relative to the repository
 # root). Its only effect is to refuse more when the Nikon SDK definition is present, and the isolation stops configure when it is.
 set(allowed_conditional_file "src/phase0/hardware_process_lease.cpp")

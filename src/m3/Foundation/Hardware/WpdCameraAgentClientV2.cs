@@ -280,7 +280,7 @@ public sealed class WpdCameraAgentClientV2 : IWpdCameraAgentClientV2
         return await ExchangeAsync(
             request,
             _requestTimeout,
-            json => WpdCameraAgentProtocolV2Codec.DeserializeFrameResponse(json, requestId, cameraAlias),
+            json => WpdCameraAgentProtocolV2Codec.DeserializeFrameResponse(json, requestId, cameraAlias, aliases),
             cancellationToken).ConfigureAwait(false);
     }
 
