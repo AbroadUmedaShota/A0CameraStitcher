@@ -51,7 +51,13 @@ std::string SuffixText(FileSuffix suffix) {
 
 } // namespace
 
-// The constructor and the accessor of the root are here and not next to ForKnownFolder, so that a program that uses a root made elsewhere\n// does not pull in ForKnownFolder (and the two questions it asks of the system).\nTrustedRecordRoot::TrustedRecordRoot(fs::path path) : path_(std::move(path)) {}\n\nconst fs::path& TrustedRecordRoot::Path() const noexcept { return path_; }\n\nRecordRun::RecordRun(fs::path root_path, fs::path run_path)
+// The constructor and the accessor of the root are here and not next to ForKnownFolder, so that a program that uses a root made
+// elsewhere does not pull in ForKnownFolder (and the two questions it asks of the system).
+TrustedRecordRoot::TrustedRecordRoot(fs::path path) : path_(std::move(path)) {}
+
+const fs::path& TrustedRecordRoot::Path() const noexcept { return path_; }
+
+RecordRun::RecordRun(fs::path root_path, fs::path run_path)
     : root_path_(std::move(root_path)), run_path_(std::move(run_path)) {}
 
 const fs::path& RecordRun::Path() const noexcept { return run_path_; }

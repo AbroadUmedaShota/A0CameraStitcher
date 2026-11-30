@@ -260,8 +260,8 @@ struct Layout {
     fs::path root;
     fs::path run;
     fs::path transport;
-    fs::path capture;       // capture\
-    fs::path capture_alias; // capture\CAM-A\
+    fs::path capture;       // the capture folder
+    fs::path capture_alias; // the capture folder of CAM-A
     fs::path quarantine;
     fs::path quarantine_capture;
     fs::path quarantine_alias;
