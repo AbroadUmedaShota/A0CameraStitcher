@@ -689,18 +689,44 @@ try {
     # opens a file, the registry, the environment, a process or a native call, and nothing reads an argument to raise the stage.
     foreach ($pictureFile in @(Get-ChildItem -LiteralPath $shellRoot -Recurse -Filter '*.cs' | Where-Object { $_.FullName -notmatch '[\\/](obj|bin)[\\/]' })) {
         $pictureText = Get-Content -Raw -LiteralPath $pictureFile.FullName
-        if ($pictureText -match 'GetCompositeFrameAsync|WpdV2CompositeFrameResult|PictureImage') {
-            foreach ($writePattern in @('DllImport', 'LibraryImport', 'ComImport', 'GetEnvironmentVariable', 'Registry', 'Process\.Start', 'ProcessStartInfo', 'Diagnostics\.Process', 'Environment\.', 'File\.', 'Directory\.', 'FileStream', 'StreamWriter', 'BinaryWriter', '\.Save\(', 'Marshal\.', 'GetCommandLineArgs')) {
+        if ($pictureText -match 'GetCompositeFrameAsync|WpdV2CompositeFrameResult|PictureImage|WpdCompositeStage_') {
+            foreach ($writePattern in @('DllImport', 'LibraryImport', 'ComImport', 'GetEnvironmentVariable', 'Registry', 'Process\.Start', 'ProcessStartInfo', 'Diagnostics\.Process', 'new\s+Process\b', 'Environment\.', 'File\.', 'FileInfo', 'OpenWrite', 'Directory\.', 'FileStream', 'StreamWriter', 'BinaryWriter', '\.Save\(', 'Marshal\.', 'GetCommandLineArgs')) {
                 Assert-Condition ($pictureText -cnotmatch $writePattern) "$($pictureFile.Name) holds the joined picture and must not contain '$writePattern': the picture is shown, never written (issue #351)."
             }
         }
     }
     Assert-Condition (([regex]::Matches($compositeStageText, 'GetCompositeFrameAsync\(')).Count -eq 1) 'The joined picture is asked for in one place (issue #351).'
+    Assert-Condition (([regex]::Matches($compositeStageText, 'GetFrameAsync\(')).Count -eq 1) 'A camera frame is asked for in one place (issue #351).'
+    # Nothing that draws or encodes a picture exists in the operator app outside the simulated sources: the joined picture and the
+    # frames of the cameras reach the screen as image sources and are never turned into a file (a window that read the picture
+    # out of the screen and encoded it would hold none of the words above).
+    $pictureEncoders = @(Get-ChildItem -LiteralPath $shellRoot -Recurse -Filter '*.cs' | Where-Object { $_.FullName -notmatch '[\\/](obj|bin|Simulated)[\\/]' } | Select-String -Pattern 'BitmapEncoder|RenderTargetBitmap')
+    Assert-Condition ($pictureEncoders.Count -eq 0) "Nothing in the operator app outside Simulated may encode or draw a picture: $(@($pictureEncoders | ForEach-Object { $_.Path }) -join ', ') (issue #351)."
+    # The window of the product passes no joined video stage: the last two arguments of the public constructor's call are null, in
+    # that spelling, and the stage's own source has no flag for a state it cannot read (such a state is the not-trusted path).
+    Assert-Condition ($mainWindowCodeText -match 'new WpdCameraAgentLifecycle\(AppContext\.BaseDirectory, wpdCameraAgentExecutablePath\),\s*null, null\)') 'The public window constructor must pass no test options and no joined video stage (issue #351).'
+    Assert-Condition (-not $compositeStageText.Contains('_unreadable')) 'A state that cannot be read has no flag of its own: it is the not-trusted path (issue #351).'
+    # The view is held in one field. It starts as the joined video and changes only in the setter the screen's list binds to.
+    Assert-Condition (([regex]::Matches($compositeStageText, '\b_viewMode\s*=(?!=)')).Count -eq 2 -and $compositeStageText.Contains('private WpdCompositeViewMode _viewMode = WpdCompositeViewMode.Joined;')) 'The view must start as the joined video and change only in its setter (issue #351).'
+    Assert-Condition (([regex]::Matches($compositeStageText, 'new\(WpdCompositeViewMode\.(Joined|PerCamera),')).Count -eq 2) 'The view switch offers exactly two choices (issue #351).'
     # What can be pressed in the joined video stage: one button command and one hand step command, and no handler of any other kind.
     $compositeNodes = @($windowXml.SelectNodes('//*[@*[local-name()="Name" and starts-with(., "WpdCompositeStage_")]]'))
     Assert-Condition ($compositeNodes.Count -ge 12) "MainWindow.xaml must keep the joined video stage; found only $($compositeNodes.Count) elements named WpdCompositeStage_* (issue #351)."
     $compositeRoot = @($compositeNodes | Where-Object { $_.GetAttribute('Name', 'http://schemas.microsoft.com/winfx/2006/xaml') -eq 'WpdCompositeStage_Root' })
     Assert-Condition ($compositeRoot.Count -eq 1 -and $compositeRoot[0].GetAttribute('Visibility').StartsWith('{Binding IsWpdCompositeStageVisible')) 'The joined video stage must be shown only through IsWpdCompositeStageVisible (issue #351).'
+    # The view switch: one list of two choices bound to the stage, and nothing else to press. The level place is always there,
+    # with its fixed sentence shown by the stage while no status exists; the band shows only with a status in the joined view.
+    function Get-CompositeNode([string]$name) { @($compositeNodes | Where-Object { $_.GetAttribute('Name', 'http://schemas.microsoft.com/winfx/2006/xaml') -eq $name }) }
+    $viewModeNode = @(Get-CompositeNode 'WpdCompositeStage_ViewMode')
+    Assert-Condition ($viewModeNode.Count -eq 1 -and $viewModeNode[0].LocalName -eq 'ListBox' -and $viewModeNode[0].GetAttribute('ItemsSource') -eq '{Binding WpdCompositeStage.ViewModeOptions}' -and $viewModeNode[0].GetAttribute('SelectedValue') -eq '{Binding WpdCompositeStage.SelectedViewMode, Mode=TwoWay}' -and -not $viewModeNode[0].HasAttribute('Command') -and -not $viewModeNode[0].HasAttribute('ItemContainerStyle')) 'The view switch must be one list bound to the stage with no command and no handler (issue #351).'
+    $levelNode = @(Get-CompositeNode 'WpdCompositeStage_Level')
+    Assert-Condition ($levelNode.Count -eq 1 -and -not $levelNode[0].HasAttribute('Visibility')) 'The level place must always be shown (issue #351).'
+    $levelNotShownNode = @(Get-CompositeNode 'WpdCompositeStage_LevelNotShown')
+    Assert-Condition ($levelNotShownNode.Count -eq 1 -and $levelNotShownNode[0].GetAttribute('Text') -eq '{Binding WpdCompositeStage.LevelNotShownText}' -and $levelNotShownNode[0].GetAttribute('Visibility').StartsWith('{Binding WpdCompositeStage.IsLevelNotShownVisible')) 'The level place must show the screen''s fixed sentence while there is no status (issue #351).'
+    $bandNode = @(Get-CompositeNode 'WpdCompositeStage_Band')
+    Assert-Condition ($bandNode.Count -eq 1 -and $bandNode[0].GetAttribute('Visibility').StartsWith('{Binding WpdCompositeStage.IsBandVisible')) 'The band must show only through the stage''s own decision (issue #351).'
+    $panesNode = @(Get-CompositeNode 'WpdCompositeStage_Panes')
+    Assert-Condition ($panesNode.Count -eq 1 -and $panesNode[0].GetAttribute('ItemsSource') -eq '{Binding WpdCompositeStage.Panes}' -and $panesNode[0].GetAttribute('Visibility').StartsWith('{Binding WpdCompositeStage.IsPerCameraViewSelected')) 'The cameras one by one must show only in the per-camera view (issue #351).'
     $stepDirections = @()
     foreach ($compositeElement in @($compositeRoot[0].SelectNodes('descendant-or-self::*'))) {
         Assert-Condition ($compositeElement.LocalName -notmatch '(^|\.)(InputBindings|KeyBinding|MouseBinding|EventSetter|EventTrigger|Behaviors)$') "The joined video stage element <$($compositeElement.LocalName)> must not carry an input binding, event setter or behavior (issue #351)."

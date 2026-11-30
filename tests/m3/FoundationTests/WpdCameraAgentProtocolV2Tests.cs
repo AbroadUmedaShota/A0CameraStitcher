@@ -1315,8 +1315,34 @@ static class WpdCameraAgentProtocolV2Tests
                     stageMayName.Any(allowed => text.Contains(allowed, StringComparison.Ordinal)),
                     "The joined video stage was read but names none of the stage 2 types, so the scan of it proves nothing.");
                 Check.False(text.Contains("HelloAsync", StringComparison.Ordinal), "The joined video stage never says hello: the first hello is the lifecycle's.");
+
+                // The stage's own file is held too (the scan of the other files does not read it): its name is written twice (the
+                // class and its one constructor), the constructor is internal and takes the lifecycle it is given, nothing makes
+                // a lifecycle here, and the lifecycle is assigned in the constructor only. A public way in, a factory, or a stage
+                // that makes its own lifecycle (in any spelling, a target-typed new among them) would break one of these.
+                Check.Equal(2, Regex.Matches(text, @"\bWpdCompositeStageViewModel\b").Count);
+                Check.True(
+                    Regex.IsMatch(text, @"\binternal\s+WpdCompositeStageViewModel\s*\(\s*WpdCameraAgentLifecycleV2\s+host\b"),
+                    "The joined video stage has one constructor, internal, that takes the lifecycle it is given.");
+                Check.False(
+                    Regex.IsMatch(text, @"\bnew\s+WpdCameraAgentLifecycleV2\b"),
+                    "The joined video stage must not make a stage 2 lifecycle.");
+                Check.Equal(1, Regex.Matches(text, @"\b_host\s*=(?!=)").Count);
                 continue;
             }
+
+            // The name of the joined video stage appears only where it is passed on: the window's constructors and the shell's
+            // constructor and property. A file that names it more (to make it, to hold it) changes a count here.
+            var stageNameCount = Regex.Matches(text, @"\bWpdCompositeStageViewModel\b").Count;
+            var stageNameAllowed = Path.GetFileName(file) switch
+            {
+                "MainWindow.xaml.cs" => 2,
+                "OperatorShellViewModel.cs" => 2,
+                _ => 0,
+            };
+            Check.True(
+                stageNameCount == stageNameAllowed,
+                $"The source file '{relative}' names the joined video stage {stageNameCount} times; it may name it {stageNameAllowed} times.");
 
             foreach (var name in names)
             {

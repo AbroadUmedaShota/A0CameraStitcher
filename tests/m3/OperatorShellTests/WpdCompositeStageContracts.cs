@@ -29,10 +29,23 @@ internal static class WpdCompositeStageContracts
         await ThePressesNeedTheAgentTheScreenAndStageTwoAsync();
         await AnAgentOfAnotherVersionIsNotTalkedToAndNothingFallsBackAsync();
         await AStateThatCannotBeReadKeepsEveryHandStepOffAndSaysWhyAsync();
+        await AStateThatCannotBeReadIsTreatedAsAnAgentThatIsNotTrustedAsync();
+        await AStateThatCannotBeReadBeforeAnyPressSendsNothingAsync();
+        await NoWordOfTheAgentStaysWhenItIsNotTrustedOrOutOfContactAsync();
+        await AnAnswerThatDidNotComeHidesTheLevelUntilTheNextStateAsync();
+        await ReadingAgainShowsOnlyTheNewStatesWordsAsync();
+        await ContactLostAfterRepeatedSilenceOffersOnlyAReadingAgainAsync();
         await ANewAgentStartsWithAnEmptyScreenAsync();
         await TheAgentsNoticeForAnOldPictureIsShownAsItWasSentAsync();
+        await AHandStepIsForThePictureSeenWhenTheButtonWasPressedAsync();
         await AnAnswerThatBreaksTheAgreementClosesTheDisplayAsync();
+        await TheLoopReadsAgainAndStopsWhenTheAgentIsNotTrustedOrTheStageClosesAsync();
         await ClosingStopsTheLiveViewAndNeverKillsAPressedAgentAsync();
+        await TheJoinedVideoIsShownFirstAndTheCamerasOnlyWhenAPersonPicksThemAsync();
+        await ThePerCameraViewReadsEachCamerasFrameAndNoJoinedPictureAsync();
+        await HandStepsAreOffWhileThePerCameraViewIsShownAsync();
+        await APerCameraFrameThatBreaksTheAgreementClosesTheDisplayAsync();
+        await ThePerCameraViewNeverSwitchesByItselfAsync();
         SourcesKeepToTheirPlaces();
     }
 
@@ -107,6 +120,42 @@ internal static class WpdCompositeStageContracts
             Check.True(sampleRows.All(row => bandTexts.Contains(row)), "every row of the band is on the screen, as it was sent");
             Check.True(shell.LiveCompositeControls.IsJoinedViewActive, "the controls of the screen show the joined video");
 
+            // The view switch: two choices, both reachable by a press. Picking sends nothing; the joined video is the default.
+            var viewMode = (ListBox)window.FindName("WpdCompositeStage_ViewMode");
+            var panes = (ItemsControl)window.FindName("WpdCompositeStage_Panes");
+            var levelNotShown = (FrameworkElement)window.FindName("WpdCompositeStage_LevelNotShown");
+            Check.Equal(2, viewMode.Items.Count);
+            Check.Equal(WpdCompositeViewMode.Joined, (WpdCompositeViewMode)viewMode.SelectedValue);
+            Check.False(panes.IsVisible, "the cameras are not shown at first");
+            Check.False(levelNotShown.IsVisible, "the level lines are shown, so the fixed sentence is not");
+            for (var index = 0; index < viewMode.Items.Count; index++)
+            {
+                var item = (FrameworkElement)viewMode.ItemContainerGenerator.ContainerFromIndex(index);
+                Check.True(OverlayReach.IsReachable(canvas, item), $"view choice {index} is reachable: " + OverlayReach.Describe(canvas, item));
+            }
+
+            var operationsBeforePick = rig.Agent.OperationTotal;
+            var pressesBeforePick = rig.Agent.PressCount;
+            viewMode.SelectedIndex = 1;
+            window.UpdateLayout();
+            Check.Equal(WpdCompositeViewMode.PerCamera, rig.Stage.SelectedViewMode);
+            Check.True(panes.IsVisible && !picture.IsVisible && !band.IsVisible && level.IsVisible, "the cameras show; the joined picture and the band do not; the level place stays");
+            Check.Equal(operationsBeforePick, rig.Agent.OperationTotal);
+            Check.Equal(pressesBeforePick, rig.Agent.PressCount);
+            await rig.Stage.PollOnceAsync();
+            window.UpdateLayout();
+            Check.Equal(2, VisualDescendants<Image>(panes).Count(image => image.Source is not null));
+            foreach (var step in stepButtons)
+            {
+                Check.False(step.Button.Command.CanExecute(step.Button.CommandParameter), $"{step.Button.Name} cannot be pressed in the per-camera view");
+            }
+
+            viewMode.SelectedIndex = 0;
+            window.UpdateLayout();
+            await rig.Stage.PollOnceAsync();
+            window.UpdateLayout();
+            Check.True(picture.IsVisible && band.IsVisible && !panes.IsVisible, "the joined video is back");
+
             // All six hand steps are reachable by a press and enabled.
             foreach (var step in stepButtons)
             {
@@ -136,6 +185,11 @@ internal static class WpdCompositeStageContracts
             {
                 window.Close();
                 await Task.Yield();
+                if (rig.Agents.Count > 0 && rig.Launcher.Launches.Count > 0)
+                {
+                    // The close ends the live view and releases the Agent's handle.
+                    await WaitForAsync(() => !rig.Agent.Live && rig.Launcher.Launches[0].Process.Disposed, "the close stopped the live view and released the Agent");
+                }
             }
 
             Directory.Delete(root, recursive: true);
@@ -144,7 +198,8 @@ internal static class WpdCompositeStageContracts
 
     /// <summary>
     /// Renders the window of the stage 2 route in three states to "&lt;name&gt;-1.png" (right after the start), "-2.png"
-    /// (the live view with the joined picture, the band and the level lines) and "-3.png" (after hand steps). The pictures
+    /// (the live view with the joined picture, the band and the level lines), "-3.png" (after hand steps) and "-4.png" (the
+    /// cameras shown one by one). The pictures
     /// are made here and are synthetic; the Agent is the fake one.
     /// </summary>
     internal static async Task RenderShotAsync(string outputPath)
@@ -191,6 +246,13 @@ internal static class WpdCompositeStageContracts
 
             await Task.Delay(700);
             RenderCanvas(window, stem + "-3.png");
+
+            // The cameras one by one (the view switch picked by the person).
+            var viewMode = (ListBox)window.FindName("WpdCompositeStage_ViewMode");
+            viewMode.SelectedIndex = 1;
+            await rig.Stage.PollOnceAsync();
+            await Task.Delay(700);
+            RenderCanvas(window, stem + "-4.png");
         }
         finally
         {
@@ -318,9 +380,17 @@ internal static class WpdCompositeStageContracts
         await rig.Stage.PollOnceAsync();
         Check.True(rig.Stage.CurrentPictureSerial > seenSerial, "the picture was drawn again for the new position");
 
-        // A press that is not a direction is not a press.
+        // The sentence after a step that the Agent took is the screen's own, and it comes before the phase.
+        Check.True(rig.Stage.StatusText.StartsWith(WpdCompositeStageText.StepAccepted, StringComparison.Ordinal), "the step was accepted: " + rig.Stage.StatusText);
+
+        // A press that is not a direction is not a press: only the six names the buttons carry are directions.
         var before = rig.Agent.Steps.Count;
-        Check.False(rig.Stage.StepCommand.CanExecute("Sideways"), "an unknown direction cannot be pressed");
+        foreach (var notADirection in new[] { "Sideways", "0", "1", "Left, Right", "left", " Left", "Left ", "" })
+        {
+            Check.False(rig.Stage.StepCommand.CanExecute(notADirection), $"'{notADirection}' is not a direction and cannot be pressed");
+            await PressStepAsync(rig.Stage, notADirection);
+        }
+
         Check.False(rig.Stage.StepCommand.CanExecute(null), "no direction cannot be pressed");
         Check.Equal(before, rig.Agent.Steps.Count);
     }
@@ -367,6 +437,20 @@ internal static class WpdCompositeStageContracts
 
                 // The same decision is the button's: the command can run exactly when the decision allows.
                 Check.Equal(decision.Allowed, rig.Stage.StepCommand.CanExecute("Left"));
+
+                // A step that is called when it cannot be pressed sends nothing (the button's reach is not the only guard).
+                if (!decision.Allowed)
+                {
+                    var stepsBefore = rig.Agent.Steps.Count;
+                    var operationsBefore = rig.Agent.Operations.Count;
+                    foreach (var name in new[] { "Left", "Right", "Up", "Down", "RotateCcw", "RotateCw" })
+                    {
+                        await rig.Stage.StepAsync(name);
+                    }
+
+                    Check.Equal(stepsBefore, rig.Agent.Steps.Count);
+                    Check.Equal(operationsBefore, rig.Agent.Operations.Count);
+                }
                 table.Add($"{screenAllows}/{agentState}/{decision.Allowed}");
             }
         }
@@ -436,11 +520,295 @@ internal static class WpdCompositeStageContracts
         Check.True(waiting.Stage.PositionStep.DisabledReason != LiveCompositeStatus.AgentNotTrusted, "not reading yet is not the same as not trusted");
         Check.Equal(WpdLiveStageText.ReasonReadingState, waiting.Stage.PositionStep.DisabledReason);
 
-        // The state is read again once the Agent sends one that belongs to its hello.
+        // An Agent that sent a state that cannot be read is not trusted any more: it is not read again, whatever it sends next
+        // (the person closes the app and opens it again, as the words say).
+        var stateCalls = scripted.Client.StateCalls;
         scripted.Client.StateAt = _ => scripted.Client.GoodState;
         await scripted.Stage.PollOnceAsync();
-        Check.True(scripted.Stage.Status is not null, "a good state is read again");
-        Check.True(scripted.Stage.PositionStep.DisabledReason != LiveCompositeStatus.AgentNotTrusted, "no longer not trusted");
+        Check.Equal(stateCalls, scripted.Client.StateCalls);
+        Check.True(scripted.Stage.Status is null, "a good state after it does not bring the status back");
+        Check.Equal(LiveCompositeStatus.AgentNotTrusted, scripted.Stage.PositionStep.DisabledReason);
+    }
+
+    // ---- a state that cannot be read, an answer that broke the agreement, silence: the screen holds nothing of the Agent ----
+
+    private static async Task StartScriptedLiveAsync(ScriptedRig rig)
+    {
+        await rig.Stage.InitializeAsync();
+        rig.Stage.ApplyAvailability(Availability(true));
+
+        // The scripted Agent takes the start and its answer does not come; the next reading says live.
+        await PressPrimaryAsync(rig.Stage);
+        await rig.Stage.PollOnceAsync();
+        Check.True(rig.Stage.HasPicture && rig.Stage.Status is not null, "live, with a picture and a status");
+        Check.True(rig.Stage.PositionStep.Allowed, "the hand steps can be pressed: " + rig.Stage.PositionStep.DisabledReason);
+    }
+
+    // What the screen shows when the Agent is not trusted, out of contact or silent: only the screen's fixed words.
+    private static async Task AssertNoWordOfTheAgentStaysAsync(WpdCompositeStageViewModel stage, Bound bound, string expectedAlert, string what)
+    {
+        Check.True(stage.Status is null, $"{what}: no status");
+        Check.False(stage.HasPicture, $"{what}: no picture");
+        Check.Equal(0, stage.MovableCameras.Count);
+        Check.True(stage.Panes.All(pane => !pane.IsImageVisible), $"{what}: no picture of a camera");
+        Check.False(bound.Controls.IsJoinedViewActive, $"{what}: the controls show no joined video");
+        Check.Equal(0, bound.Controls.BandRows.Count);
+        Check.Equal(0, bound.Controls.JoinedLevelRows.Count);
+        Check.Equal(0, bound.Controls.JoinedMovableCameras.Count);
+        Check.Equal(0, bound.Controls.JoinedStepSizes.Count);
+        Check.False(stage.IsBandVisible, $"{what}: no band");
+        Check.True(stage.IsLevelNotShownVisible, $"{what}: the level place says it shows nothing");
+        Check.Equal(WpdCompositeStageText.LevelNotShown, stage.LevelNotShownText);
+        Check.Equal(WpdCompositeStageText.PicturePlaceholderClosed, stage.PicturePlaceholderText);
+        Check.Equal(expectedAlert, stage.AlertText);
+        Check.Equal(string.Empty, stage.StatusText);
+        Check.False(stage.PositionStep.Allowed, $"{what}: no hand step");
+        Check.False(stage.StepCommand.CanExecute("Left"), $"{what}: the command cannot run");
+        foreach (var name in new[] { "Left", "Right", "Up", "Down", "RotateCcw", "RotateCw" })
+        {
+            await stage.StepAsync(name);
+        }
+    }
+
+    private static async Task AStateThatCannotBeReadIsTreatedAsAnAgentThatIsNotTrustedAsync()
+    {
+        using var rig = new ScriptedRig();
+        var bound = new Bound(rig.Stage);
+        await StartScriptedLiveAsync(rig);
+        Check.Equal(1, rig.Client.Presses.Count(press => press == "StartLive"));
+        var frameCalls = rig.Client.CompositeFrameCalls;
+
+        // A state of another Agent: its level lines are not the cameras of the hello. The codec of the pipe refuses such a
+        // state before it gets this far (it reads every line against the same cameras), so only a client at the interface can
+        // hand it over: this is the one place where the screen's own handling of an unreadable state is tested alone.
+        rig.Client.StateAt = _ => rig.Client.LiveState with { Level = [] };
+        await rig.Stage.PollOnceAsync();
+        await AssertNoWordOfTheAgentStaysAsync(rig.Stage, bound, WpdLiveStageText.AlertDistrustedAgreement, "an unreadable state");
+        Check.True(rig.Stage.Table is null, "the Agent is not used any more, so its table is dropped");
+        Check.False(rig.Stage.CanUsePrimaryAction, "nothing can be started or stopped");
+        Check.Equal(WpdLiveStageText.ReasonDistrusted, rig.Stage.PrimaryActionDisabledReason);
+        Check.Equal(LiveCompositeStatus.AgentNotTrusted, rig.Stage.PositionStep.DisabledReason);
+
+        // One stop for an Agent a press had reached, and nothing else: no picture is asked for, no step is sent.
+        Check.Equal(1, rig.Client.Presses.Count(press => press == "StopLive"));
+        Check.Equal(1, rig.Client.Presses.Count(press => press == "StartLive"));
+        Check.Equal(0, rig.Client.Steps.Count);
+        Check.Equal(frameCalls, rig.Client.CompositeFrameCalls);
+
+        // It is not read again.
+        var stateCalls = rig.Client.StateCalls;
+        await rig.Stage.PollOnceAsync();
+        Check.Equal(stateCalls, rig.Client.StateCalls);
+        Check.Equal(frameCalls, rig.Client.CompositeFrameCalls);
+        Check.Equal(1, rig.Client.Presses.Count(press => press == "StopLive"));
+    }
+
+    private static async Task AStateThatCannotBeReadBeforeAnyPressSendsNothingAsync()
+    {
+        using var rig = new ScriptedRig();
+        var bound = new Bound(rig.Stage);
+        rig.Client.StateAt = _ => rig.Client.GoodState with { Level = [] };
+        await rig.Stage.InitializeAsync();
+        rig.Stage.ApplyAvailability(Availability(true));
+        await AssertNoWordOfTheAgentStaysAsync(rig.Stage, bound, WpdLiveStageText.AlertDistrustedAgreement, "an unreadable first state");
+        Check.Equal(0, rig.Client.Presses.Count);
+        Check.Equal(0, rig.Client.Steps.Count);
+        Check.Equal(0, rig.Client.CompositeFrameCalls);
+    }
+
+    private static async Task NoWordOfTheAgentStaysWhenItIsNotTrustedOrOutOfContactAsync()
+    {
+        // What the Agent said before: a camera that failed, with the Agent's own sentence for it.
+        var scenarios = new (string What, string Alert, bool OffersReadingAgain, Func<ScriptedRig, Task> Arrange)[]
+        {
+            (
+                "a state that cannot be read",
+                WpdLiveStageText.AlertDistrustedAgreement,
+                false,
+                async rig =>
+                {
+                    rig.Client.StateAt = _ => rig.Client.LiveState with { Level = [] };
+                    await rig.Stage.PollOnceAsync();
+                }),
+            (
+                "an answer that breaks the agreement",
+                WpdLiveStageText.AlertDistrustedAgreement,
+                false,
+                async rig =>
+                {
+                    rig.Client.StateAt = _ => throw new HardwareProtocolViolationException("InvalidPayload", "A test answer that breaks the agreement.");
+                    await rig.Stage.PollOnceAsync();
+                }),
+            (
+                "answers that stopped coming",
+                WpdLiveStageText.AlertLostContact,
+                true,
+                async rig =>
+                {
+                    rig.Client.StateAt = _ => throw new IOException("The pipe went away (a test).");
+                    for (var attempt = 0; attempt < ScriptedRig.FailureLimit; attempt++)
+                    {
+                        await rig.Stage.PollOnceAsync();
+                    }
+                }),
+            (
+                "a failure nobody foresaw",
+                WpdLiveStageText.UnexpectedFailureReadAgain,
+                true,
+                async rig =>
+                {
+                    rig.Client.StateAt = _ => rig.Client.LiveState;
+                    await rig.Stage.PollOnceAsync();
+                    rig.Client.CompositeFrameAt = () => throw new NullReferenceException("A test failure nobody foresaw.");
+                    await PressPrimaryAsync(rig.Stage);
+                }),
+        };
+
+        foreach (var scenario in scenarios)
+        {
+            using var rig = new ScriptedRig();
+            var bound = new Bound(rig.Stage);
+            await StartScriptedLiveAsync(rig);
+
+            // The Agent has said something with its own words: a failed camera.
+            rig.Client.StateAt = _ => rig.Client.FailedState;
+            await rig.Stage.PollOnceAsync();
+            var failureText = rig.Client.FailedState.Cameras.Single(camera => camera.State == WpdCameraState.Failed).FailureText;
+            Check.True(failureText.Length > 0 && rig.Stage.AlertText.Contains(failureText, StringComparison.Ordinal), "the Agent's sentence about the failed camera is shown while it is read");
+
+            await scenario.Arrange(rig);
+            await AssertNoWordOfTheAgentStaysAsync(rig.Stage, bound, scenario.Alert, scenario.What);
+            Check.False(rig.Stage.AlertText.Contains(failureText, StringComparison.Ordinal), $"{scenario.What}: the failure sentence of the camera is gone");
+            Check.Equal(0, rig.Client.Steps.Count);
+            if (scenario.OffersReadingAgain)
+            {
+                Check.Equal(WpdLiveStageText.ReadAgainButton, rig.Stage.PrimaryActionText);
+                Check.True(rig.Stage.CanUsePrimaryAction, $"{scenario.What}: the person can read the state again");
+                Check.True(rig.Stage.Table is not null, $"{scenario.What}: the table of the hello is kept for the reading again");
+            }
+            else
+            {
+                Check.False(rig.Stage.CanUsePrimaryAction, $"{scenario.What}: nothing can be pressed");
+                Check.Equal(WpdLiveStageText.ReasonDistrusted, rig.Stage.PrimaryActionDisabledReason);
+                Check.True(rig.Stage.Table is null, $"{scenario.What}: the table is dropped with the Agent");
+            }
+        }
+    }
+
+    private static async Task AnAnswerThatDidNotComeHidesTheLevelUntilTheNextStateAsync()
+    {
+        using var rig = new ScriptedRig();
+        var bound = new Bound(rig.Stage);
+        await StartScriptedLiveAsync(rig);
+        var liveLevelTexts = bound.Controls.JoinedLevelRows.Select(row => row.Text).ToArray();
+        Check.True(liveLevelTexts.Length == 2 && bound.Controls.BandRows.Count > 0, "the level lines and the band are shown while the state is read");
+
+        // One answer that did not come: no word of the Agent is shown, and nothing is decided from the state before it.
+        rig.Client.StateAt = _ => throw new IOException("The pipe went away (a test).");
+        await rig.Stage.PollOnceAsync();
+        Check.True(rig.Stage.Status is null, "no status");
+        Check.Equal(0, bound.Controls.JoinedLevelRows.Count);
+        Check.Equal(0, bound.Controls.BandRows.Count);
+        Check.True(rig.Stage.IsLevelNotShownVisible && !rig.Stage.IsBandVisible, "the level place says it shows nothing, and there is no band");
+        Check.True(rig.Stage.StatusText.Contains(WpdLiveStageText.StatusWaitingAnswerWithCount(1, ScriptedRig.FailureLimit), StringComparison.Ordinal), "the state says how many answers did not come: " + rig.Stage.StatusText);
+        Check.False(rig.Stage.HasPicture, "no picture");
+        Check.False(rig.Stage.PositionStep.Allowed, "no hand step");
+        Check.Equal(WpdLiveStageText.ReasonReadingState, rig.Stage.PositionStep.DisabledReason);
+        Check.False(rig.Stage.CanUsePrimaryAction, "the button is not decided from the state before");
+        Check.Equal(WpdLiveStageText.ReasonReadingState, rig.Stage.PrimaryActionDisabledReason);
+        Check.Equal(string.Empty, rig.Stage.AlertText);
+
+        // The next state that is read brings the level lines back, from that state.
+        rig.Client.StateAt = _ => rig.Client.LiveState with { Level = ChangedLevel(rig.Client.LiveState, "試験の新しい水準器の文") };
+        await rig.Stage.PollOnceAsync();
+        Check.True(rig.Stage.Status is not null, "the status is back");
+        Check.True(bound.Controls.JoinedLevelRows.All(row => row.Text == "試験の新しい水準器の文") && bound.Controls.JoinedLevelRows.Count == 2, "the level lines are the new state's");
+        Check.True(rig.Stage.IsBandVisible && !rig.Stage.IsLevelNotShownVisible, "the band is back and the fixed sentence is gone");
+        Check.True(rig.Stage.HasPicture, "the picture is back");
+        Check.True(rig.Stage.StatusText.Contains(WpdLiveStageText.StatusLive, StringComparison.Ordinal), "the state says live: " + rig.Stage.StatusText);
+    }
+
+    private static IReadOnlyList<WpdV2LevelEntry> ChangedLevel(WpdV2StateResult state, string text) =>
+        state.Level.Select(entry => entry with { Text = text }).ToArray();
+
+    private static async Task ReadingAgainShowsOnlyTheNewStatesWordsAsync()
+    {
+        using var rig = new ScriptedRig();
+        var bound = new Bound(rig.Stage);
+        await StartScriptedLiveAsync(rig);
+        var oldWords = bound.Controls.JoinedLevelRows.Select(row => row.Text).Distinct().ToArray();
+        Check.True(oldWords.Length > 0, "the first state's level words are on the screen");
+
+        var beforeSilence = bound.Log.Count;
+        rig.Client.StateAt = _ => throw new IOException("The pipe went away (a test).");
+        for (var attempt = 0; attempt < ScriptedRig.FailureLimit; attempt++)
+        {
+            await rig.Stage.PollOnceAsync();
+        }
+
+        Check.Equal(WpdLiveStageText.AlertLostContact, rig.Stage.AlertText);
+        Check.Equal(WpdLiveStageText.ReadAgainButton, rig.Stage.PrimaryActionText);
+
+        // The Agent now says other words. From this point on, no old word may be shown at any moment.
+        const string newWords = "試験の読み直しの後の水準器の文";
+        rig.Client.StateAt = _ => rig.Client.LiveState with { Level = ChangedLevel(rig.Client.LiveState, newWords) };
+        var firstNewMoment = bound.Log.Count;
+        await PressPrimaryAsync(rig.Stage);
+        Check.True(rig.Stage.Status is not null, "the state was read again");
+        Check.True(bound.Controls.JoinedLevelRows.Count == 2 && bound.Controls.JoinedLevelRows.All(row => row.Text == newWords), "the new state's words are on the screen");
+        Check.True(bound.Log.Count > firstNewMoment, "the screen was updated by the reading");
+        foreach (var moment in bound.Log.Skip(beforeSilence))
+        {
+            foreach (var oldWord in oldWords)
+            {
+                Check.False(moment.Contains(oldWord, StringComparison.Ordinal), "an old word of the Agent was shown after contact was lost");
+            }
+        }
+
+        Check.Equal(string.Empty, rig.Stage.AlertText);
+        Check.Equal(0, rig.Client.Steps.Count);
+        Check.Equal(1, rig.Client.Presses.Count);
+    }
+
+    private static async Task ContactLostAfterRepeatedSilenceOffersOnlyAReadingAgainAsync()
+    {
+        // The pipe's own fake: the transport throws, so the real client and codec are on the path.
+        using var rig = new Rig();
+        await rig.Stage.InitializeAsync();
+        rig.Stage.ApplyAvailability(Availability(true));
+        await PressPrimaryAsync(rig.Stage);
+        await rig.Stage.PollOnceAsync();
+        Check.True(rig.Stage.HasPicture, "a picture before the silence");
+
+        rig.Agent.ThrowOnState = true;
+        for (var attempt = 0; attempt < Rig.FailureLimit; attempt++)
+        {
+            await rig.Stage.PollOnceAsync();
+            Check.False(rig.Stage.HasPicture, "no picture while an answer did not come");
+            Check.True(rig.Stage.Status is null, "no status while an answer did not come");
+        }
+
+        Check.False(rig.Stage.HasPicture, "no picture");
+        Check.True(rig.Stage.Status is null, "no status");
+        Check.False(rig.Stage.PositionStep.Allowed, "no hand step");
+        Check.Equal(WpdLiveStageText.AlertLostContact, rig.Stage.PositionStep.DisabledReason);
+        Check.Equal(WpdLiveStageText.AlertLostContact, rig.Stage.AlertText);
+        Check.Equal(WpdLiveStageText.ReadAgainButton, rig.Stage.PrimaryActionText);
+        Check.True(rig.Stage.CanUsePrimaryAction, "reading again can be pressed");
+        var pressCount = rig.Agent.PressCount;
+        var operations = rig.Agent.Operations.Count;
+
+        // A poll of a screen that lost contact asks nothing.
+        await rig.Stage.PollOnceAsync();
+        Check.Equal(operations, rig.Agent.Operations.Count);
+
+        // Reading again is the person's press; it reads the state and sends no press to the Agent.
+        rig.Agent.ThrowOnState = false;
+        await PressPrimaryAsync(rig.Stage);
+        Check.True(rig.Stage.Status is not null, "the state was read again");
+        Check.Equal(pressCount, rig.Agent.PressCount);
+        Check.Equal(0, rig.Agent.UnexpectedOperations.Count);
+        Check.Equal(string.Empty, rig.Stage.AlertText);
     }
 
     private static async Task ANewAgentStartsWithAnEmptyScreenAsync()
@@ -495,9 +863,43 @@ internal static class WpdCompositeStageContracts
             "the notice is the same bytes");
     }
 
+    // A hand step is for the picture the person saw when the button was pressed, not for one that a reading put on the
+    // screen while the press waited for its turn. The Agent judges whether the picture is still the newest.
+    private static async Task AHandStepIsForThePictureSeenWhenTheButtonWasPressedAsync()
+    {
+        using var rig = new Rig();
+        await rig.Stage.InitializeAsync();
+        rig.Stage.ApplyAvailability(Availability(true));
+        await PressPrimaryAsync(rig.Stage);
+        await rig.Stage.PollOnceAsync();
+        var seenSerial = rig.Stage.CurrentPictureSerial;
+        Check.Equal(0, seenSerial);
+
+        // A reading is on its way (the Agent's answer is held), and the Agent has drawn a picture for a newer position.
+        var gate = new TaskCompletionSource();
+        rig.Agent.StateGate = gate.Task;
+        rig.Agent.Serial = 5;
+        rig.Agent.FrameNumber++;
+        var reading = rig.Stage.PollOnceAsync();
+        await WaitForAsync(() => rig.Agent.StateGateReached, "the reading waits for the Agent's answer");
+
+        // The person presses; the press waits for the reading to end.
+        var step = rig.Stage.StepAsync(nameof(LiveHandStepDirection.Left));
+        Check.Equal(0, rig.Agent.Steps.Count);
+        gate.SetResult();
+        await reading;
+        await step;
+
+        Check.Equal(1, rig.Agent.Steps.Count);
+        Check.Equal(5, rig.Agent.SerialAtLastStep);
+        Check.Equal(seenSerial, rig.Agent.Steps[0]["seenSerial"]!.GetValue<int>());
+        Check.Equal(0, rig.Agent.UnexpectedOperations.Count);
+    }
+
     private static async Task AnAnswerThatBreaksTheAgreementClosesTheDisplayAsync()
     {
         using var rig = new Rig();
+        var bound = new Bound(rig.Stage);
         await rig.Stage.InitializeAsync();
         rig.Stage.ApplyAvailability(Availability(true));
         await PressPrimaryAsync(rig.Stage);
@@ -513,10 +915,58 @@ internal static class WpdCompositeStageContracts
         Check.False(rig.Stage.CanUsePrimaryAction, "nothing can be started");
         Check.Equal(WpdLiveStageText.ReasonDistrusted, rig.Stage.PrimaryActionDisabledReason);
 
+        // Nothing of the Agent stays: no status, and the band and the level lines are gone as the window shows them.
+        Check.True(rig.Stage.Status is null, "no status after the break");
+        Check.False(bound.Controls.IsJoinedViewActive, "the controls show no joined video");
+        Check.True(bound.Controls.BandRows.Count == 0 && bound.Controls.JoinedLevelRows.Count == 0, "no band and no level lines");
+
         // One stop was sent, for an Agent a press had reached; no start and no hand step came after the break.
         Check.Equal(1, rig.Agent.Presses.Count(press => press == "StopLive"));
         Check.Equal(1, rig.Agent.Presses.Count(press => press == "StartLive"));
         Check.Equal(0, rig.Agent.Steps.Count);
+    }
+
+    // The loop of readings (the one the window runs) keeps reading while the Agent is trusted, and not after: not once the Agent
+    // is not trusted, and not once the stage is closed. A wait that does not end is the Agent's answer being late.
+    private static async Task TheLoopReadsAgainAndStopsWhenTheAgentIsNotTrustedOrTheStageClosesAsync()
+    {
+        var delay = new HeldDelay();
+        using var rig = new Rig(runLoop: true, delay: delay.WaitAsync);
+        await rig.Stage.InitializeAsync();
+        rig.Stage.ApplyAvailability(Availability(true));
+        await WaitForAsync(() => delay.Waiting == 1, "the loop waits between two readings");
+        var statesRead = rig.Agent.CountOf("state");
+        Check.True(statesRead >= 2, "the loop read the state again after the first reading: " + statesRead);
+
+        // Each end of a wait is one more reading.
+        delay.Release();
+        await WaitForAsync(() => delay.Waiting == 1 && rig.Agent.CountOf("state") > statesRead, "one more reading");
+        Check.Equal(0, rig.Agent.PressCount);
+
+        // An answer that breaks the agreement ends the loop: no reading after it, whatever the wait does.
+        rig.Agent.GarbageNextState = true;
+        delay.Release();
+        await WaitForAsync(() => rig.Stage.AlertText == WpdLiveStageText.AlertDistrustedAgreement, "the answer that breaks the agreement was read");
+        var operations = rig.Agent.OperationTotal;
+        delay.Release();
+        await Task.Delay(150);
+        Check.Equal(operations, rig.Agent.OperationTotal);
+        Check.Equal(0, delay.Waiting);
+
+        // The close ends the loop of another stage as well, and no reading comes after the close.
+        var delay2 = new HeldDelay();
+        using var rig2 = new Rig(runLoop: true, delay: delay2.WaitAsync);
+        await rig2.Stage.InitializeAsync();
+        rig2.Stage.ApplyAvailability(Availability(true));
+        await WaitForAsync(() => delay2.Waiting == 1, "the loop of the second stage waits");
+        var result = await rig2.Stage.ShutdownAsync();
+        Check.True(result.Completed, "the close is confirmed");
+        var closed = rig2.Agent.OperationTotal;
+        delay2.Release();
+        await Task.Delay(150);
+        Check.Equal(closed, rig2.Agent.OperationTotal);
+        Check.Equal(0, delay2.Waiting);
+        Check.True(rig2.Launcher.Launches[0].Process.Disposed, "the handle is released");
     }
 
     private static async Task ClosingStopsTheLiveViewAndNeverKillsAPressedAgentAsync()
@@ -543,6 +993,158 @@ internal static class WpdCompositeStageContracts
         Check.True(idleResult.Completed, "the idle close is confirmed");
         Check.Equal(1, idle.Launcher.Launches[0].Process.TerminateCalls);
         Check.Equal(0, idle.Agent.PressCount);
+    }
+
+    // ---- the view switch: the joined video, or each camera's own picture --------------------------------------
+
+    private static async Task<Rig> LiveRigAsync()
+    {
+        var rig = new Rig();
+        await rig.Stage.InitializeAsync();
+        rig.Stage.ApplyAvailability(Availability(true));
+        await PressPrimaryAsync(rig.Stage);
+        await rig.Stage.PollOnceAsync();
+        Check.True(rig.Stage.HasPicture, "the joined picture is on the screen");
+        return rig;
+    }
+
+    private static async Task TheJoinedVideoIsShownFirstAndTheCamerasOnlyWhenAPersonPicksThemAsync()
+    {
+        using var rig = await LiveRigAsync();
+        Check.Equal(WpdCompositeViewMode.Joined, rig.Stage.SelectedViewMode);
+        Check.True(rig.Stage.ViewModeOptions.Select(option => (option.Mode, option.Text)).SequenceEqual(
+            [(WpdCompositeViewMode.Joined, "つないだ映像"), (WpdCompositeViewMode.PerCamera, "カメラごと")]), "two choices, the joined video first");
+        Check.Equal(0, rig.Agent.CountOf("frame"));
+        Check.True(rig.Agent.CountOf("compositeFrame") >= 1, "the joined picture was asked for");
+
+        // Picking sends nothing at all: no press, no step, no operation.
+        var operations = rig.Agent.OperationTotal;
+        var presses = rig.Agent.PressCount;
+        rig.Stage.SelectedViewMode = WpdCompositeViewMode.PerCamera;
+        Check.Equal(WpdCompositeViewMode.PerCamera, rig.Stage.SelectedViewMode);
+        Check.Equal(operations, rig.Agent.OperationTotal);
+        Check.Equal(presses, rig.Agent.PressCount);
+        Check.False(rig.Stage.HasPicture, "the joined picture that is no longer shown is dropped");
+
+        // A new stage starts with the default again: the choice is kept nowhere.
+        using var other = new Rig();
+        Check.Equal(WpdCompositeViewMode.Joined, other.Stage.SelectedViewMode);
+
+        // A value that is not a choice changes nothing.
+        rig.Stage.SelectedViewMode = (WpdCompositeViewMode)7;
+        Check.Equal(WpdCompositeViewMode.PerCamera, rig.Stage.SelectedViewMode);
+        Check.Equal(0, rig.Agent.UnexpectedOperations.Count);
+    }
+
+    private static async Task ThePerCameraViewReadsEachCamerasFrameAndNoJoinedPictureAsync()
+    {
+        using var rig = await LiveRigAsync();
+        var composites = rig.Agent.CountOf("compositeFrame");
+        rig.Stage.SelectedViewMode = WpdCompositeViewMode.PerCamera;
+        Check.Equal(2, rig.Stage.Panes.Count);
+        Check.True(rig.Stage.Panes.Select(pane => pane.Alias).SequenceEqual(["CAM-A", "CAM-B"]), "one pane for each camera of the hello, in its order");
+        await rig.Stage.PollOnceAsync();
+
+        Check.True(rig.Agent.FrameRequests.SequenceEqual(["CAM-A", "CAM-B"]), "each camera's frame, in the hello's order: " + string.Join(",", rig.Agent.FrameRequests));
+        Check.Equal(composites, rig.Agent.CountOf("compositeFrame"));
+        Check.True(rig.Stage.Panes.All(pane => pane.IsLive && pane.IsImageVisible), "both panes are live with a picture");
+        Check.False(rig.Stage.HasPicture, "no joined picture");
+        Check.False(rig.Stage.IsBandVisible, "no band in the per-camera view");
+        Check.True(rig.Stage.Status is not null && !rig.Stage.IsLevelNotShownVisible, "the level lines are still shown");
+        Check.Equal(WpdLiveStageText.Heading, rig.Stage.HeadingText);
+        Check.Equal(WpdLiveStageText.PermanentNote, rig.Stage.PermanentNoteText);
+
+        // The frame count did not move: nothing is asked for again.
+        await rig.Stage.PollOnceAsync();
+        Check.Equal(2, rig.Agent.FrameRequests.Count);
+
+        // Back to the joined video: the joined picture is asked for again, and no frame of a camera.
+        rig.Stage.SelectedViewMode = WpdCompositeViewMode.Joined;
+        Check.True(rig.Stage.Panes.All(pane => !pane.IsImageVisible), "the pictures of the cameras are dropped");
+        await rig.Stage.PollOnceAsync();
+        Check.True(rig.Stage.HasPicture, "the joined picture is back");
+        Check.Equal(2, rig.Agent.FrameRequests.Count);
+        Check.True(rig.Stage.IsBandVisible, "the band is back");
+        Check.Equal(WpdCompositeStageText.Heading, rig.Stage.HeadingText);
+        Check.Equal(0, rig.Agent.UnexpectedOperations.Count);
+    }
+
+    private static async Task HandStepsAreOffWhileThePerCameraViewIsShownAsync()
+    {
+        using var rig = await LiveRigAsync();
+        Check.True(rig.Stage.PositionStep.Allowed, "the hand steps can be pressed with the joined picture");
+
+        rig.Stage.SelectedViewMode = WpdCompositeViewMode.PerCamera;
+        await rig.Stage.PollOnceAsync();
+        Check.False(rig.Stage.PositionStep.Allowed, "no hand step in the per-camera view");
+        Check.Equal(WpdCompositeStageText.StepOffPerCameraView, rig.Stage.PositionStep.DisabledReason);
+        Check.False(rig.Stage.StepCommand.CanExecute("Left"), "the command cannot run");
+        foreach (var name in new[] { "Left", "Right", "Up", "Down", "RotateCcw", "RotateCw" })
+        {
+            await rig.Stage.StepAsync(name);
+        }
+
+        Check.Equal(0, rig.Agent.Steps.Count);
+
+        // The start and stop of the live view are still the person's to press in this view.
+        Check.True(rig.Stage.CanUsePrimaryAction, "the live view can still be stopped from this view");
+
+        // Back in the joined view with its picture on the screen, the hand steps can be pressed again.
+        rig.Stage.SelectedViewMode = WpdCompositeViewMode.Joined;
+        Check.False(rig.Stage.PositionStep.Allowed, "no picture yet");
+        await rig.Stage.PollOnceAsync();
+        Check.True(rig.Stage.PositionStep.Allowed, "the hand steps can be pressed again: " + rig.Stage.PositionStep.DisabledReason);
+        await rig.Stage.StepAsync("Left");
+        Check.Equal(1, rig.Agent.Steps.Count);
+    }
+
+    private static async Task APerCameraFrameThatBreaksTheAgreementClosesTheDisplayAsync()
+    {
+        using var rig = await LiveRigAsync();
+        var bound = new Bound(rig.Stage);
+        rig.Stage.SelectedViewMode = WpdCompositeViewMode.PerCamera;
+        rig.Agent.FrameWidthLie = true;
+        await rig.Stage.PollOnceAsync();
+
+        Check.Equal(WpdLiveStageText.AlertDistrustedFrame, rig.Stage.AlertText);
+        Check.True(rig.Stage.Panes.All(pane => pane.State == WpdLivePaneState.Closed && !pane.IsImageVisible), "the panes are closed with no picture");
+        Check.True(rig.Stage.Status is null && rig.Stage.Table is null, "nothing of the Agent is kept");
+        Check.False(rig.Stage.CanUsePrimaryAction, "nothing can be pressed");
+        Check.Equal(1, rig.Agent.Presses.Count(press => press == "StopLive"));
+        Check.Equal(0, rig.Agent.Steps.Count);
+        var operations = rig.Agent.OperationTotal;
+        await rig.Stage.PollOnceAsync();
+        Check.Equal(operations, rig.Agent.OperationTotal);
+        Check.True(bound.Controls.BandRows.Count == 0 && bound.Controls.JoinedLevelRows.Count == 0, "no band and no level lines");
+    }
+
+    private static async Task ThePerCameraViewNeverSwitchesByItselfAsync()
+    {
+        using var rig = new Rig();
+        await rig.Stage.InitializeAsync();
+        rig.Stage.ApplyAvailability(Availability(true));
+        rig.Agent.MutatePayload = payload =>
+        {
+            // The joined video cannot be drawn.
+            payload["composite"]!["status"] = "unavailable";
+            payload["composite"]!["frameNumber"] = 0;
+        };
+        await PressPrimaryAsync(rig.Stage);
+        for (var attempt = 0; attempt < 4; attempt++)
+        {
+            await rig.Stage.PollOnceAsync();
+            Check.Equal(WpdCompositeViewMode.Joined, rig.Stage.SelectedViewMode);
+        }
+
+        Check.False(rig.Stage.HasPicture, "no joined picture when the Agent cannot draw one");
+        Check.Equal(0, rig.Agent.CountOf("frame"));
+        Check.Equal(0, rig.Agent.CountOf("compositeFrame"));
+
+        // The Agent ending changes nothing either.
+        rig.Launcher.Launches[0].Process.Exit(3);
+        await rig.Stage.PollOnceAsync();
+        Check.Equal(WpdCompositeViewMode.Joined, rig.Stage.SelectedViewMode);
+        Check.Equal(0, rig.Agent.CountOf("frame"));
     }
 
     private static void SourcesKeepToTheirPlaces()
@@ -577,6 +1179,18 @@ internal static class WpdCompositeStageContracts
         Check.Equal(1, Count(stage, "_client.PressAsync("));
         Check.Equal(1, Count(stage, "client.GetCompositeFrameAsync("));
         Check.Equal(1, Count(stage, "client.GetStateAsync("));
+
+        // Each camera's own frame is asked for in one place, inside a try, and the joined picture and the camera's picture are never both asked for.
+        Check.Equal(1, Count(stage, "client.GetFrameAsync("));
+        Check.True(Regex.IsMatch(stage, @"try\s*\{\s*reply = await client\.GetFrameAsync\("), "the camera's frame is awaited inside a try");
+        Check.True(Regex.IsMatch(stage, @"try\s*\{\s*reply = await client\.GetCompositeFrameAsync\("), "the joined picture is awaited inside a try");
+        Check.False(stage.Contains("_unreadable", StringComparison.Ordinal), "a state that cannot be read has no flag of its own: it is the not-trusted path");
+
+        // The words "no frame yet" are the same in both agreements, so the screen may use the one constant it already has.
+        Check.Equal(WpdCameraAgentProtocolV2.RefusalCodes.FrameUnavailable, WpdCameraAgentProtocol.RefusalCodes.FrameUnavailable);
+
+        // The view is kept nowhere: the stage holds it in a field and nothing reads or writes a setting.
+        Check.Equal(0, Count(stage, "Settings"));
     }
 
     // ---- helpers --------------------------------------------------------------------------------
@@ -739,9 +1353,12 @@ internal static class WpdCompositeStageContracts
 
         public int StepCount { get; private set; }
 
-        public int Serial { get; private set; }
+        public int Serial { get; set; }
 
-        public int FrameNumber { get; private set; } = 12;
+        /// <summary>The position serial the Agent held when the newest hand step arrived (before it moved).</summary>
+        public int SerialAtLastStep { get; private set; } = -1;
+
+        public int FrameNumber { get; set; } = 12;
 
         public bool RefuseHandSteps { get; set; }
 
@@ -754,7 +1371,46 @@ internal static class WpdCompositeStageContracts
 
         public bool HandNoticeOnNextState { get; set; }
 
+        private readonly object _operationsLock = new();
+        private TaskCompletionSource? _gateReached;
+
+        /// <summary>Every operation that reached the Agent, in order. Read through <see cref="CountOf"/> while a loop may be running.</summary>
         public List<string> Operations { get; } = [];
+
+        public int OperationTotal
+        {
+            get
+            {
+                lock (_operationsLock)
+                {
+                    return Operations.Count;
+                }
+            }
+        }
+
+        public int CountOf(string operation)
+        {
+            lock (_operationsLock)
+            {
+                return Operations.Count(item => item == operation);
+            }
+        }
+
+        /// <summary>When set, the answer to the next states waits for this task (the reading is late).</summary>
+        public Task? StateGate { get; set; }
+
+        public bool StateGateReached => _gateReached?.Task.IsCompleted ?? false;
+
+        /// <summary>The transport breaks (the pipe went away) for every state while true.</summary>
+        public bool ThrowOnState { get; set; }
+
+        /// <summary>The width a camera's frame declares is not the width of its picture while true.</summary>
+        public bool FrameWidthLie { get; set; }
+
+        /// <summary>Changes the payload of every state before it is sent (a test shapes what the Agent says).</summary>
+        public Action<JsonNode>? MutatePayload { get; set; }
+
+        public List<string> FrameRequests { get; } = [];
 
         public List<string> Presses { get; } = [];
 
@@ -764,20 +1420,41 @@ internal static class WpdCompositeStageContracts
 
         public int PressCount => Presses.Count + Steps.Count;
 
-        public Task<string> SendAsync(string requestJson, CancellationToken cancellationToken = default)
+        public async Task<string> SendAsync(string requestJson, CancellationToken cancellationToken = default)
         {
             var request = JsonNode.Parse(requestJson)!;
             var requestId = request["requestId"]!.GetValue<string>();
             var operation = request["operation"]!.GetValue<string>();
-            Operations.Add(operation);
-            return Task.FromResult(operation switch
+            lock (_operationsLock)
+            {
+                Operations.Add(operation);
+            }
+
+            if (operation == "state")
+            {
+                if (ThrowOnState)
+                {
+                    throw new IOException("The pipe went away (a test).");
+                }
+
+                if (StateGate is { } gate)
+                {
+                    StateGate = null;
+                    _gateReached = new TaskCompletionSource();
+                    _gateReached.SetResult();
+                    await gate.ConfigureAwait(false);
+                }
+            }
+
+            return operation switch
             {
                 "hello" => Hello(requestId),
                 "state" => State(requestId),
                 "press" => Press(requestId, request["payload"]!),
                 "compositeFrame" => CompositeFrame(requestId),
+                "frame" => Frame(requestId, request["payload"]!),
                 _ => Unexpected(operation),
-            });
+            };
         }
 
         private string Unexpected(string operation)
@@ -830,6 +1507,35 @@ internal static class WpdCompositeStageContracts
                 }
             }
 
+            MutatePayload?.Invoke(node["payload"]!);
+            return node.ToJsonString();
+        }
+
+        private string Frame(string requestId, JsonNode payload)
+        {
+            var alias = payload["cameraAlias"]!.GetValue<string>();
+            lock (_operationsLock)
+            {
+                FrameRequests.Add(alias);
+            }
+
+            if (!Live)
+            {
+                var none = Sample("frame-unavailable.response.json");
+                none["requestId"] = requestId;
+                return none.ToJsonString();
+            }
+
+            var jpeg = SyntheticPicture.MakeCamera(alias, out var width, out var height);
+            var node = Sample("frame.response.json");
+            node["requestId"] = requestId;
+            var answer = node["payload"]!;
+            answer["cameraAlias"] = alias;
+            answer["frameNumber"] = alias == "CAM-A" ? 12 : 11;
+            answer["width"] = FrameWidthLie ? width + 8 : width;
+            answer["height"] = height;
+            answer["frameBytes"] = jpeg.Length;
+            answer["frameBase64"] = Convert.ToBase64String(jpeg);
             return node.ToJsonString();
         }
 
@@ -852,6 +1558,7 @@ internal static class WpdCompositeStageContracts
                     node = Sample("press-stop.response.json");
                     break;
                 case "StepPosition":
+                    SerialAtLastStep = Serial;
                     StepCount++;
                     Serial = StepCount;
                     FrameNumber++;
@@ -882,23 +1589,70 @@ internal static class WpdCompositeStageContracts
                 return none.ToJsonString();
             }
 
-            var jpeg = SyntheticPicture.Make(StepCount, out var width, out var height);
-            var node = Sample("composite-frame.response.json");
-            node["requestId"] = requestId;
-            var payload = node["payload"]!;
-            payload["frameNumber"] = FrameNumber;
-            payload["placementSerial"] = Serial;
-            payload["width"] = width;
-            payload["height"] = height;
-            payload["frameBytes"] = jpeg.Length;
-            payload["frameBase64"] = Convert.ToBase64String(jpeg);
-            return node.ToJsonString();
+            return SyntheticPicture.CompositeJson(requestId, FrameNumber, Serial, StepCount);
         }
     }
 
     /// <summary>A picture that is made here: two panels with a grid, the right one shifted a little for every hand step. Nothing of a real scene.</summary>
     internal static class SyntheticPicture
     {
+        /// <summary>The Agent's answer for the joined picture, as the sample writes it, with a picture made here.</summary>
+        public static string CompositeJson(string requestId, int frameNumber, int placementSerial, int steps)
+        {
+            var jpeg = Make(steps, out var width, out var height);
+            var node = Sample("composite-frame.response.json");
+            node["requestId"] = requestId;
+            var payload = node["payload"]!;
+            payload["frameNumber"] = frameNumber;
+            payload["placementSerial"] = placementSerial;
+            payload["width"] = width;
+            payload["height"] = height;
+            payload["frameBytes"] = jpeg.Length;
+            payload["frameBase64"] = Convert.ToBase64String(jpeg);
+            return node.ToJsonString();
+        }
+
+        /// <summary>One camera's own picture: one panel of one colour (blue for the first camera, orange for the others) with a grid and a small square.</summary>
+        public static byte[] MakeCamera(string alias, out int width, out int height)
+        {
+            width = 320;
+            height = 212;
+            var first = alias == "CAM-A";
+            var pixels = new byte[width * height * 3];
+            for (var y = 0; y < height; y++)
+            {
+                for (var x = 0; x < width; x++)
+                {
+                    var blue = first ? (byte)(120 + (x * 100 / width)) : (byte)40;
+                    var green = (byte)((first ? 70 : 110) + (y * 60 / height));
+                    var red = first ? (byte)40 : (byte)(200 + (x * 50 / width));
+                    if (x % 40 == 0 || y % 40 == 0)
+                    {
+                        blue = (byte)(blue / 2);
+                        green = (byte)(green / 2);
+                        red = (byte)(red / 2);
+                    }
+
+                    if (x >= 60 && x < 76 && y >= 80 && y < 96)
+                    {
+                        blue = green = red = 245;
+                    }
+
+                    var offset = ((y * width) + x) * 3;
+                    pixels[offset] = blue;
+                    pixels[offset + 1] = green;
+                    pixels[offset + 2] = red;
+                }
+            }
+
+            var bitmap = BitmapSource.Create(width, height, 96, 96, PixelFormats.Bgr24, null, pixels, width * 3);
+            var encoder = new JpegBitmapEncoder { QualityLevel = 85 };
+            encoder.Frames.Add(BitmapFrame.Create(bitmap));
+            using var stream = new MemoryStream();
+            encoder.Save(stream);
+            return stream.ToArray();
+        }
+
         public static byte[] Make(int steps, out int width, out int height)
         {
             width = 640;
@@ -970,7 +1724,10 @@ internal static class WpdCompositeStageContracts
     {
         private readonly string _root = Path.Combine(Path.GetTempPath(), "A0CameraStitcher-wpd-composite", Guid.NewGuid().ToString("N"));
 
-        public Rig(bool runLoop = false)
+        /// <summary>How many answers in a row may fail before contact counts as lost, for the stages of these contracts.</summary>
+        public const int FailureLimit = 3;
+
+        public Rig(bool runLoop = false, Func<TimeSpan, CancellationToken, Task>? delay = null)
         {
             var baseDirectory = Path.Combine(_root, "app");
             Directory.CreateDirectory(baseDirectory);
@@ -1000,7 +1757,12 @@ internal static class WpdCompositeStageContracts
                 new WpdAgentLifecycleOptions());
             Stage = new WpdCompositeStageViewModel(
                 House,
-                new WpdLiveStageOptions { RunPollLoop = runLoop, Delay = static (_, _) => Task.CompletedTask });
+                new WpdLiveStageOptions
+                {
+                    RunPollLoop = runLoop,
+                    Delay = delay ?? (static (_, _) => Task.CompletedTask),
+                    MaxConsecutiveFailures = FailureLimit,
+                });
         }
 
         public bool NextAgentSaysStageOne { get; set; }
@@ -1039,16 +1801,37 @@ internal static class WpdCompositeStageContracts
             var registered = new[] { "CAM-A", "CAM-B" };
             _hello = WpdCameraAgentProtocolV2Codec.DeserializeHelloResponse(
                 File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "fixtures", "wpd-camera-agent-v2", "hello.response.json")), "wd-0001").Value!;
-            GoodState = WpdCameraAgentProtocolV2Codec.DeserializeStateResponse(
-                File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "fixtures", "wpd-camera-agent-v2", "state-initial.response.json")),
-                Sample("state-initial.response.json")["requestId"]!.GetValue<string>(),
-                registered).Value!;
-            StateAt = _ => GoodState;
+            WpdV2StateResult Read(string name) =>
+                WpdCameraAgentProtocolV2Codec.DeserializeStateResponse(
+                    File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "fixtures", "wpd-camera-agent-v2", name)),
+                    Sample(name)["requestId"]!.GetValue<string>(),
+                    registered).Value!;
+            GoodState = Read("state-initial.response.json");
+            LiveState = Read("state-live.response.json");
+            FailedState = Read("state-failed.response.json");
+            StateAt = _ => Live ? LiveState : GoodState;
+            CompositeFrameAt = () => WpdCameraAgentProtocolV2Codec.DeserializeCompositeFrameResponse(
+                SyntheticPicture.CompositeJson("wd-0001", 12, 0, 0), "wd-0001");
         }
 
         public WpdV2StateResult GoodState { get; }
 
+        public WpdV2StateResult LiveState { get; }
+
+        public WpdV2StateResult FailedState { get; }
+
+        /// <summary>What the scripted Agent says it is doing: the press that reached it set this, though its answer never comes.</summary>
+        public bool Live { get; set; }
+
         public Func<int, WpdV2StateResult> StateAt { get; set; }
+
+        public Func<WpdCameraAgentReply<WpdV2CompositeFrameResult>> CompositeFrameAt { get; set; }
+
+        public List<string> Presses { get; } = [];
+
+        public List<string> Steps { get; } = [];
+
+        public int CompositeFrameCalls { get; private set; }
 
         public int StateCalls { get; private set; }
 
@@ -1070,26 +1853,40 @@ internal static class WpdCompositeStageContracts
             return Task.FromResult(WpdCameraAgentReply<WpdV2StateResult>.Accepted(state));
         }
 
-        public Task<WpdCameraAgentReply<WpdV2PressResult>> PressAsync(WpdV2Press press, CancellationToken cancellationToken = default) =>
-            throw new InvalidOperationException("The script presses nothing.");
+        // A press reaches the scripted Agent and changes what it says, and its answer never comes (the pipe is silent after it).
+        public Task<WpdCameraAgentReply<WpdV2PressResult>> PressAsync(WpdV2Press press, CancellationToken cancellationToken = default)
+        {
+            Presses.Add(press.ToString());
+            Live = press == WpdV2Press.StartLive;
+            return Task.FromException<WpdCameraAgentReply<WpdV2PressResult>>(new IOException("The answer to a press did not come (a test)."));
+        }
 
         public Task<WpdCameraAgentReply<WpdV2PressResult>> StepPositionAsync(
             string cameraAlias,
             WpdV2StepDirection direction,
             WpdV2StepSize size,
             int seenSerial,
-            CancellationToken cancellationToken = default) =>
-            throw new InvalidOperationException("The script presses nothing.");
+            CancellationToken cancellationToken = default)
+        {
+            Steps.Add($"{cameraAlias}/{direction}/{size}/{seenSerial}");
+            return Task.FromException<WpdCameraAgentReply<WpdV2PressResult>>(new IOException("The answer to a step did not come (a test)."));
+        }
 
         public Task<WpdCameraAgentReply<WpdFrameResult>> GetFrameAsync(string cameraAlias, CancellationToken cancellationToken = default) =>
             throw new InvalidOperationException("The script asks for no frame.");
 
-        public Task<WpdCameraAgentReply<WpdV2CompositeFrameResult>> GetCompositeFrameAsync(CancellationToken cancellationToken = default) =>
-            throw new InvalidOperationException("The script asks for no frame.");
+        public Task<WpdCameraAgentReply<WpdV2CompositeFrameResult>> GetCompositeFrameAsync(CancellationToken cancellationToken = default)
+        {
+            CompositeFrameCalls++;
+            return Task.FromResult(CompositeFrameAt());
+        }
     }
 
     private sealed class ScriptedRig : IDisposable
     {
+        /// <summary>How many answers in a row may fail before contact counts as lost.</summary>
+        public const int FailureLimit = 3;
+
         private readonly string _root = Path.Combine(Path.GetTempPath(), "A0CameraStitcher-wpd-composite", Guid.NewGuid().ToString("N"));
 
         public ScriptedRig()
@@ -1111,7 +1908,7 @@ internal static class WpdCompositeStageContracts
                 new WpdAgentLifecycleOptions());
             Stage = new WpdCompositeStageViewModel(
                 house,
-                new WpdLiveStageOptions { RunPollLoop = false, Delay = static (_, _) => Task.CompletedTask });
+                new WpdLiveStageOptions { RunPollLoop = false, Delay = static (_, _) => Task.CompletedTask, MaxConsecutiveFailures = FailureLimit });
         }
 
         public ScriptedClient Client { get; }
@@ -1127,6 +1924,65 @@ internal static class WpdCompositeStageContracts
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
                 // A leftover test folder under the temp directory is harmless.
+            }
+        }
+    }
+
+    /// <summary>The controls of the screen, fed the way the window feeds them, with a record of what they held at every update.</summary>
+    private sealed class Bound
+    {
+        public Bound(WpdCompositeStageViewModel stage)
+        {
+            Controls = new LiveCompositeControlsViewModel();
+            stage.JoinedViewChanged += (_, _) =>
+            {
+                Controls.ApplyJoined(stage.Status, stage.Table, stage.PositionStep);
+                Log.Add(string.Join("|", Controls.JoinedLevelRows.Select(row => row.Text).Concat(Controls.BandRows.Select(row => row.Text))));
+            };
+        }
+
+        public LiveCompositeControlsViewModel Controls { get; }
+
+        /// <summary>The words of the level lines and the band at each update, oldest first.</summary>
+        public List<string> Log { get; } = [];
+    }
+
+    /// <summary>A wait between two readings that ends only when the test lets it (or when it is cancelled).</summary>
+    private sealed class HeldDelay
+    {
+        private readonly List<TaskCompletionSource> _waiters = [];
+
+        public int Waiting
+        {
+            get
+            {
+                lock (_waiters)
+                {
+                    return _waiters.Count(waiter => !waiter.Task.IsCompleted);
+                }
+            }
+        }
+
+        public Task WaitAsync(TimeSpan span, CancellationToken token)
+        {
+            var waiter = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            lock (_waiters)
+            {
+                _waiters.Add(waiter);
+            }
+
+            token.Register(() => waiter.TrySetCanceled(token));
+            return waiter.Task;
+        }
+
+        public void Release()
+        {
+            lock (_waiters)
+            {
+                foreach (var waiter in _waiters)
+                {
+                    waiter.TrySetResult();
+                }
             }
         }
     }
