@@ -22,6 +22,7 @@
 #include "a0/m2/experimental/fixed_composite_maps.hpp"
 #include "a0/m2/experimental/seam_blend.hpp"
 #include "a0/phase0/experimental/live_registration_runtime.hpp"
+#include "a0/phase0/experimental/live_registration_estimate.hpp"
 #include "parallax_scene.hpp"
 #include "synthetic_live_view_maps.hpp"
 

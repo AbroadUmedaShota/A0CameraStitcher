@@ -3,6 +3,7 @@
 // with a scripted estimator. The rig is two pinhole cameras built here from known poses; no file, camera, clock or window.
 #include "a0/m2/experimental/fixed_composite_maps.hpp"
 #include "a0/phase0/experimental/live_registration_runtime.hpp"
+#include "a0/phase0/experimental/live_registration_estimate.hpp"
 #include <algorithm>
 #include <array>
 #include <atomic>

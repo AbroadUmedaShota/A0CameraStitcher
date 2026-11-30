@@ -28,6 +28,7 @@
 //
 // No camera, window or file. Compiled with /fp:precise.
 #include "a0/phase0/experimental/live_registration_runtime.hpp"
+#include "a0/phase0/experimental/live_registration_estimate.hpp"
 #include "estimator_pinning_expected.hpp"
 #include "parallax_scene.hpp"
 #include "synthetic_live_view_maps.hpp"
