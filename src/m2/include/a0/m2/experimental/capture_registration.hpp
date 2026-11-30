@@ -5,6 +5,7 @@
 #include "a0/m2/experimental/fast_seam_measurer.hpp"
 #include "a0/m2/experimental/fixed_composite_profile_common.hpp"
 #include "a0/m2/experimental/parallax_correction.hpp"
+#include "a0/m2/experimental/photo_correction.hpp"
 #include "a0/m2/experimental/registration_gate.hpp"
 #include "a0/m2/experimental/registration_mapping.hpp"
 #include "a0/m2/experimental/seam_blend.hpp"
@@ -36,7 +37,10 @@ namespace a0::m2::experimental {
 // every level.
 // confirmed (#437, report v9): the window's confirmed position (ConfirmedPosition below): its pose and surface, no layer 2.
 // It is a candidate only when a position was given for this condition, and then only it and G4 are (never G1 to G3).
-enum class GeometryLevel {g1,g2,g3,g4,confirmed};
+// photo-corrected (report v11): the mapping that the estimate on the two originals found (its pose and the plane turned about the seam
+// line, no layer 2, the shape of G2), made the capture's mapping because the photo correction found the given position worse (the record's
+// photoCorrection says why). Only the report v11 has it.
+enum class GeometryLevel {g1,g2,g3,g4,confirmed,photo_corrected};
 [[nodiscard]] constexpr std::string_view GeometryLevelCode(GeometryLevel level){
     switch(level){
     case GeometryLevel::g1:return "G1";
@@ -44,11 +48,13 @@ enum class GeometryLevel {g1,g2,g3,g4,confirmed};
     case GeometryLevel::g3:return "G3";
     case GeometryLevel::g4:return "G4";
     case GeometryLevel::confirmed:return "confirmed";
+    case GeometryLevel::photo_corrected:return "photo-corrected";
     }
     return {};
 }
 [[nodiscard]] constexpr std::optional<GeometryLevel> ParseGeometryLevel(std::string_view text){
-    for(const auto l:{GeometryLevel::g1,GeometryLevel::g2,GeometryLevel::g3,GeometryLevel::g4,GeometryLevel::confirmed})if(GeometryLevelCode(l)==text)return l;
+    for(const auto l:{GeometryLevel::g1,GeometryLevel::g2,GeometryLevel::g3,GeometryLevel::g4,GeometryLevel::confirmed,GeometryLevel::photo_corrected})
+        if(GeometryLevelCode(l)==text)return l;
     return std::nullopt;
 }
 
@@ -375,6 +381,13 @@ struct TimeBudgetRecord {
 // Which stages to run for the remaining time (pure; no clock inside). The tail reserve is always kept; stages are dropped in
 // the order of ReviewStage. Throws std::invalid_argument for a negative or non-finite input.
 [[nodiscard]] TimeBudgetRecord PlanReviewStages(double remaining_ms,const ReviewStageCosts& costs);
+// The stage photo-correction of the time plan (#437): the photo correction's remake, that is the composite drawn again with the estimate's
+// mapping and the seam gate on it. It is the first stage the plan drops, before every stage of ReviewStage, so keeping it never takes
+// time from them: the plan of the seven stages is the same with it and without it. It is not one of the record's stages (the report's
+// timeBudget keeps the seven; whether the remake had time is the photo correction's row 9). Kept when the remaining time holds the tail
+// reserve, the stages that still have to run (`stages_to_run_ms`, their costs) and this stage's cost. Pure; throws std::invalid_argument
+// for a negative or non-finite input.
+[[nodiscard]] bool PlanPhotoCorrectionStage(double remaining_ms,const ReviewStageCosts& costs,double stages_to_run_ms,double stage_ms);
 
 // ---- Where layer 2's points come from (design 11.31) ----
 // band: the points of the band measurement (the seam gate's measurer), as before. fast_measurer: the points of the fast measurer
@@ -387,6 +400,63 @@ struct LayerTwoPointSource {
     std::optional<double> edge_share{};        // the share of content points that ended at the search edge (empty: not measured)
     double edge_share_line{};                  // the line it was held to (the design's)
     std::optional<std::string> fallback_reason;   // not used: edge-share, no-points or measurer-failed
+};
+
+// ---- The photo correction, the composite's last resort and the warning tolerance (report v11) ----
+// What the report v11 records of the photo correction of a pair capture, of a composite made by a last resort, and of the tolerance the
+// screen warns with. Nothing here decides anything: a capture decides, and the record keeps what it decided so that a reader can check the
+// numbers against the rules of the formats document 4.15. Written and read only by the report v11.
+//
+// The outcome codes and their rows are the decision's (photo_correction.hpp: OutcomeCode, ParseOutcome, OutcomeRow, kAllOutcomes). The row of a
+// recorded code (1 to 12), 0 for any other text (exact match: no case folding, no trimming).
+[[nodiscard]] constexpr int PhotoCorrectionOutcomeRow(std::string_view code){
+    const auto outcome=photo_correction::ParseOutcome(code);
+    return outcome?photo_correction::OutcomeRow(*outcome):0;
+}
+inline constexpr int kPhotoCorrectionRowCorrected=photo_correction::OutcomeRow(photo_correction::Outcome::corrected);
+// Why a composite was made by a last resort (the capture's usual way could not draw it), when it was.
+inline constexpr std::array<std::string_view,5> kCompositeFallbackCodes{
+    "position-refused","condition-mapping-uncovered","base-pose-beyond-range","record-rederived","redrawn"};
+[[nodiscard]] constexpr bool IsCompositeFallbackCode(std::string_view code){
+    for(const auto c:kCompositeFallbackCodes)if(c==code)return true;
+    return false;
+}
+// Where the tolerance the screen warns with came from: the seam gate's own line (the tolerance is that line) or the condition's chosen value.
+inline constexpr std::string_view kWarningToleranceSeamLine="seam-line",kWarningToleranceCondition="condition";
+
+// The seam gate's result on one composite, as the photo correction keeps it: the state, the cause, the maximum (output px; empty when the
+// gate measured none, which is always so for a gate that did not run) and whether the gate found its placement contradicted (the finding
+// global-placement-mismatch; false for a gate that did not run). With a contradicted placement the maximum was measured at a placement the
+// wide search contradicts and does not say how far that composite is off.
+struct PhotoCorrectionGate {
+    registration_gate::GateState state{registration_gate::GateState::not_run};
+    registration_gate::GateCause cause{registration_gate::GateCause::none};
+    std::optional<double> maximum_px;
+    bool placement_mismatch{false};
+};
+// The photo correction's copy of a seam gate's result: its state, its cause, its maximum (after layer 2) and PlacementContradicted.
+[[nodiscard]] inline PhotoCorrectionGate PhotoCorrectionGateOf(const registration_gate::RegistrationGateResult& gate){
+    PhotoCorrectionGate g;
+    g.state=gate.state;g.cause=gate.cause;g.maximum_px=gate.after.maximum_px;
+    g.placement_mismatch=gate.state!=registration_gate::GateState::not_run && registration_gate::PlacementContradicted(gate);
+    return g;
+}
+struct PhotoCorrectionRecord {
+    std::string outcome;                              // one of the decision's codes (photo_correction::OutcomeCode)
+    std::optional<double> minimum_difference_px;      // the condition's lower limit of the seam difference, when it has one
+    std::optional<double> seam_difference_px;         // the seam difference of the estimate's mapping and the given position, when measured
+    PhotoCorrectionGate given_gate;                   // the gate on the composite made first (with the given position, or the level the capture chose)
+    std::optional<PhotoCorrectionGate> remade_gate;   // the gate on the composite remade with the estimate's mapping (rows 10 to 12)
+    std::optional<RegisteredMapping> corrected_mapping;   // the estimate's mapping (pose and surface, no layer 2) when the position was corrected
+};
+struct WarningToleranceRecord {
+    double px{};                                      // output px
+    std::string source;                               // kWarningToleranceSeamLine or kWarningToleranceCondition
+};
+// The position of the condition's own that the window gave and the capture's entrance refused (a position outside the ranges, or one with a slope
+// across the width). Only a position that a report can carry is written (PositionFault is empty); another is left out and the member is empty.
+struct RefusedPositionRecord {
+    std::optional<ConfirmedPosition> position;
 };
 
 // ---- What the capture decided ----
@@ -409,6 +479,15 @@ struct CaptureRegistration {
     // (content_registration::SurfaceAppliedAcrossWidthOfLambda). It depends on the calibration only, so it is set at every level. Empty: not
     // set; a v10 writer refuses that, and the v8 and v9 writers do not write it.
     std::optional<double> seam_line_lambda;
+    // Report v11: what the photo correction decided (always set for a v11 writer), the reason a composite was made by a last resort (empty:
+    // it was made the usual way) and the tolerance the screen warns with (always set for a v11 writer). The v8 to v10 writers refuse a
+    // record that has any of them, or the level photo-corrected.
+    std::optional<PhotoCorrectionRecord> photo_correction;
+    std::optional<std::string> composite_fallback;
+    std::optional<WarningToleranceRecord> warning_tolerance;
+    // Report v11: the position the window gave that the entrance refused (empty: none was refused). Then confirmed_position and confirmed_check
+    // are empty, the outcome is not-given and a composite fallback is set. The v8 to v10 writers refuse a record that has it.
+    std::optional<RefusedPositionRecord> refused_position;
 };
 
 // The four range components of p-hat - p_b (11.19.2): |(dtx, dty)| mm, |drz| deg, |(drx, dry)| deg, |dtz| percent, each against
@@ -480,7 +559,11 @@ struct SavedFixedCompositeRegistration {
 // estimated plane turned about the seam line (SurfaceAppliedAcrossWidthOfLambda of the estimated plane, all zero when none was estimated,
 // and the lambda), never the estimated plane itself. A v10 confirmed position has no slope across the width (ConfirmedPositionV10Fault).
 // Everything else is v9's, name for name.
-enum class RegistrationReportFormat {v8,v9,v10};
+// v11 (schema a0.uncalibrated-still-review.v11) is v10 with four members of fixedCompositeRegistration after confirmedPositionCheck:
+// photoCorrection (the outcome code of the photo correction, its numbers and the corrected mapping), compositeFallback (a code or null),
+// warningTolerance ({px, source}) and refusedPosition (null, or the position the entrance refused), and the geometry level photo-corrected. confirmedPosition keeps its meaning (the position as it was given);
+// the corrected mapping is a member of photoCorrection. Everything else is v10's, name for name.
+enum class RegistrationReportFormat {v8,v9,v10,v11};
 // What a v10 report cannot carry of a confirmed position (empty: it can): a slope across the width that is not 0, compared by value (-0 is
 // 0). The v10 writer, the v10 reader and the capture's entrance that writes v10 call this one function; PositionFault (all versions) is
 // not changed by it.
@@ -490,7 +573,9 @@ enum class RegistrationReportFormat {v8,v9,v10};
 // locale, -0 written as 0. The record must be consistent (its derived fields equal to their derivation); the writer checks it
 // and throws std::logic_error otherwise, so a report it writes is one the reader accepts. A record with a confirmed position, the level
 // confirmed or a v9 warning cannot be written as v8 (std::logic_error). A record without a seam line lambda, or one that breaks the v10
-// rules above, cannot be written as v10 (std::logic_error); the v8 and v9 writers do not read the lambda.
+// rules above, cannot be written as v10 (std::logic_error); the v8 and v9 writers do not read the lambda. A record without its photo
+// correction or its warning tolerance, or one whose three v11 members do not agree with the rest of the record, cannot be written as v11; a
+// record that has any v11 member or the level photo-corrected cannot be written as v8 to v10 (std::logic_error).
 [[nodiscard]] std::string FixedCompositeRegistrationJson(const SavedFixedCompositeRegistration& record,RegistrationReportFormat format=RegistrationReportFormat::v8);
 [[nodiscard]] std::string RegistrationWarningsJson(const std::vector<RegistrationWarning>& warnings);
 [[nodiscard]] std::string RegistrationAssessmentJson(const RegistrationAssessment& assessment);
@@ -545,6 +630,9 @@ struct CaptureRegistrationDesign {
     // the fast measurer's points when they pass its stops, else the band's. fast_measurer holds the measurer's constants.
     LayerTwoPoints layer_two_points{LayerTwoPoints::band};
     fast_seam_measurer::Design fast_measurer{fast_seam_measurer::kDesignDraft};
+    // The cost of the stage photo-correction (PlanPhotoCorrectionStage), ms: the remake's composite and its seam gate with the band the gate
+    // measures itself. Not in the report (the record's time plan has the seven stages of ReviewStage). Finite and not below 0.
+    double photo_correction_ms{};
 };
 // Whether the design's band holds layer 2's points (parallax.column_radius_px rounded up, and the point patch) and Omega's half width.
 // A band_measure_half_width_px of 0 leaves the band to the estimator's, as before, and always holds.
@@ -573,6 +661,12 @@ struct CaptureRegistrationRequest {
     // (its condition_sha256 differs) is recorded and not used. Empty: the composite is what it was before the position existed.
     std::optional<ConfirmedPosition> confirmed_position;
     std::string condition_sha256;
+    // #437: the condition's lower limit of the seam difference of the photo correction (registration.photoCorrection.minimumSeamDifferencePx),
+    // when the condition carries it. Empty: the photo correction does not move the position (row 2 for a capture given a position).
+    std::optional<double> photo_correction_minimum_difference_px;
+    // #437: the caller's live view takes a position corrected from the photos (StillReviewRequest::FixedCompositeRegistration has the rule for
+    // setting it). False: the lower limit above is not handed to the decision (row 2) and the record carries none (PhotoCorrectionLowerLimitOf).
+    bool live_takes_photo_correction{false};
 };
 // How long the stages took, from remaining_ms (empty without it). For the log only: never in the report.
 struct CaptureStageMilliseconds {
@@ -593,6 +687,12 @@ struct PreparedCaptureRegistration {
     // M0: the mapping the band before layer 2 was measured with (the estimated pose and the estimated plane turned about the seam line,
     // the plane whose height is also layer 2's baseline paper height). Empty when that stage did not make it. Not in the report.
     std::optional<RegisteredMapping> layer_two_mapping;
+    // #437: whether the first plan of the capture kept the stage photo-correction (PlanPhotoCorrectionStage with every stage still to run).
+    // Without a deadline it is kept.
+    bool photo_correction_planned{true};
+    // The time plan's record as it was before the seam gate was measured (MeasureCaptureRegistrationGate sets it): the gate on a remade
+    // composite is planned again from it.
+    TimeBudgetRecord time_budget_before_gate;
 };
 // A stage that throws (the estimate with its settings; layer 2 with the mapping M0 and the band under it, or the plane M0 applies) is
 // dropped with the reason stage-failed and the capture goes on: the estimate gives G4 (registration.reasons estimate-failed), layer 2
@@ -608,6 +708,57 @@ struct PreparedCaptureRegistration {
 // stage. A gate that throws leaves the gate not_run
 // with the reason stage-failed (the wide search, and a band not measured before layer 2, with it); std::bad_alloc is passed on.
 void MeasureCaptureRegistrationGate(const CaptureRegistrationRequest& request,PreparedCaptureRegistration& prepared);
+
+// How the seam gate is asked at a level, all in one answer: keep the band measured before layer 2 for the gate (G1 and G2: B was placed by
+// that estimate; at any other level the gate measures its own band), run the wide-search diagnostic (design 11.6 item 4: G3, G4, confirmed
+// and photo-corrected), and let a trusted estimate confirm the placement when the anchors do not (G1 and G2, design 11.30; given to the gate
+// only when the estimate is trusted and its own wide check contradicted nothing). photo-corrected is asked as confirmed is: a capture given a
+// position compares the composite made with it and the one remade with the estimate's mapping, so both are measured alike, and the remade
+// one's placement is verified by the anchors or not at all. PrepareCaptureRegistration (the band it keeps) and MeasureCaptureRegistrationGate
+// read this answer only; LevelAppliesEstimate, which says what the record means (the mapping applies the estimate), is another function.
+struct GateSettings {
+    bool keep_band_before_layer_two{};
+    bool wide_search{};
+    bool estimate_may_confirm_placement{};
+};
+[[nodiscard]] GateSettings GateSettingsOfLevel(GeometryLevel level);
+
+// ---- The photo correction on the capture path (#437, docs/DECISIONS.md ADR-0046; formats document 4.15) ----
+// Whether a capture's estimate is beyond the condition's range (the decision's within_range is its negation): the estimator says
+// out-of-envelope, a component of the pose measured from the base pose is past the envelope, or the estimated plane's height or tilt is past
+// the surface envelope. The components and the plane's flags are derived from the capture's quantities as a record derives them, so the
+// decision, the writer and the reader of a record judge the same capture alike; on a trusted estimate it is SelectGeometryLevel's own
+// "beyond" (the estimator's out-of-envelope aside).
+[[nodiscard]] bool PhotoCorrectionBeyondRange(const CaptureRegistration& capture,const content_registration::PoseParameters& base_pose,
+    const RegistrationLines& lines);
+// The lower limit the photo correction is given: the request's own when its caller's live view takes a corrected position, otherwise none (the
+// capture is then made as one whose condition carries no limit: row 2, no limit in the record). The only place that reads
+// live_takes_photo_correction: the decision's input and the record both take the limit from here.
+[[nodiscard]] std::optional<double> PhotoCorrectionLowerLimitOf(const CaptureRegistrationRequest& request);
+// The decision's input of a capture whose seam gate on the composite made first was measured: the position given for the request's own
+// condition, the condition's lower limit, the estimate, its candidate (level.estimate_hit), the range, the seam difference of the check, the
+// gate's maximum and its placement mismatch (PhotoCorrectionGateOf) and the lines. `time_budget_allows_remake` is the time plan's answer for
+// the stage photo-correction. The remade gate's members keep their defaults (no maximum; a contradicted placement, so that the input can
+// never correct before the remade gate is read).
+[[nodiscard]] photo_correction::Input PhotoCorrectionInputOf(const CaptureRegistrationRequest& request,const CaptureRegistration& capture,
+    bool time_budget_allows_remake);
+// The photo correction of one capture, after MeasureCaptureRegistrationGate on the composite made first. It decides with the decision
+// (photo_correction::DecideBeforeRemake). When the decision needs a remake, the composite is drawn again with the estimate's mapping at the
+// level photo-corrected (no layer 2), from the same originals and the same estimate (no estimate, layer 2 or coarse stage runs again), the
+// seam gate is measured on it (asked at that level: GateSettingsOfLevel) and the decision is made
+// (photo_correction::Decide) with that gate's maximum and placement mismatch. When the position is corrected, `prepared` becomes the remade
+// capture (its composite, its pair, its level, its gate and time plan); otherwise it stays the first and the remade composite is dropped.
+// A remake that throws, std::bad_alloc included, is a remade gate that did not run (row 10): the first composite stays. Sets
+// capture.photo_correction and capture.warning_tolerance (the seam gate's own line), so the record can be written as v11. The time plan's
+// stage photo-correction is asked when the remake is due: kept by the first plan (PreparedCaptureRegistration::photo_correction_planned) and
+// by the time left then. Never changes the given position or its record (confirmed_position).
+void ApplyPhotoCorrection(const CaptureRegistrationRequest& request,PreparedCaptureRegistration& prepared);
+// For tests: makes the next remakes of ApplyPhotoCorrection fail (every one until it is set back to none), so that the scene of row 10 (a remake that
+// throws) can be run: runtime_error is an ordinary failure, out_of_memory throws std::bad_alloc. The product never sets it: it is none.
+enum class RemakeFailureForTest { none, runtime_error, out_of_memory };
+void SetRemakeFailureForTest(RemakeFailureForTest failure) noexcept;
+// For tests: how many times PrepareCaptureRegistration has run the pose estimate in this process. The photo correction never runs it.
+[[nodiscard]] std::uint64_t CaptureEstimateRunsForTest();
 
 // Layer 2's holes are built around the gate rows of the layout before layer 2 (parallax_correction::ParallaxRows: row i at
 // first_row + i * row_step), and the measurer puts its rows at the first row of Omega's band + spacing / 2, then every spacing.
@@ -633,13 +784,17 @@ struct RegistrationRecordIdentity {
 [[nodiscard]] SavedFixedCompositeRegistration RecordOfCapture(const RegistrationRecordIdentity& identity,const CaptureRegistrationRequest& request,
     const PreparedCaptureRegistration& prepared,const FixedCompositeSha256& hash);
 
-// The strict reader of a whole v8, v9 or v10 report text's three members above (the rest of the report is the caller's; the report's
+// The strict reader of a whole v8, v9, v10 or v11 report text's three members above (the rest of the report is the caller's; the report's
 // schema names the version, and any other schema is refused). Rejects a missing, extra or duplicated member, a value of the wrong kind or
 // out of range, an unknown code, any derived field that differs from its derivation (components, applied flags, warnings, assessment, both
 // geometry hashes), and any text that the writer would not write for the values read. A v8 text that has anything of v9 is refused: the
 // v8 reader reads a v8 report as it always did. A v9 text whose level confirmed has a mapping that is not its confirmed position, or whose
 // position and check disagree with the rest of the record, is refused. A v8 or v9 text with a surfaceRule is refused, and so is a v10 text
 // without one, with an unknown rule, a G1 or G2 mapping whose plane is not the turned plane of its estimate and lambda (or whose plane
-// cannot be turned), or a confirmed position with a slope across the width. Every failure is std::invalid_argument.
+// cannot be turned), or a confirmed position with a slope across the width. A v11 text is refused for a v11 member that is missing, extra or
+// of the wrong kind, an outcome, fallback or tolerance source that is not a known code, and any number or code of the three members that
+// breaks the rules of the formats document 4.15 against the rest of the record (a corrected mapping without the outcome corrected or the
+// other way round, a gate or a difference that does not fit the outcome, the level photo-corrected without it). A v8 to v10 text that has a
+// v11 member or the level photo-corrected is refused. Every failure is std::invalid_argument.
 [[nodiscard]] SavedFixedCompositeRegistration ReadFixedCompositeRegistrationReport(std::string_view report_text,const FixedCompositeSha256& hash);
 }

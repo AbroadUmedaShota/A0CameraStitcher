@@ -60,10 +60,10 @@ MappingCoverCheck RegisteredMappingCoverOfCapturedFrames(const render::DocumentR
 StillReviewResult WriteUncalibratedStillReview(const StillReviewRequest& r){
     // The registered fixed composite (condition v3) of a pair capture runs after both originals are saved, and a window that closes
     // meanwhile does not take the composite away (#437): from the first check that finds the deadline passed it drops every stage it
-    // still can (the remaining time it gives the stages is 0), draws with the position it was given or else the condition's own, and
-    // writes its JPEG and its report. `deadline_passed` is set and stays set. Every other review keeps the rule it had (a calibration's
-    // sample included: its request does not set survives_deadline): a check that finds the deadline passed stops the writer with an
-    // exception while the JPEG is not yet saved.
+    // still can (the remaining time it gives the stages is 0; the photo correction's remake is one of them), draws with the position it
+    // was given or else the condition's own, and writes its JPEG and its report. `deadline_passed` is set and stays set. Every other
+    // review keeps the rule it had (a calibration's sample included: its request does not set survives_deadline): a check that finds
+    // the deadline passed stops the writer with an exception while the JPEG is not yet saved.
     // Tests can make the n-th check (and every later one) find the deadline passed (SetReviewDeadlineExpiresAtCheckTestHook).
     bool deadline_passed=false;
     unsigned deadline_checks=0;
@@ -120,7 +120,7 @@ StillReviewResult WriteUncalibratedStillReview(const StillReviewRequest& r){
         reg_condition=g.condition;reg_profile=g.profile;
         // A position the report cannot carry is refused before anything is created.
         if(g.confirmed_position)ValidateConfirmedPosition(*g.confirmed_position);
-        // The report is v10, which carries no position with a slope across the width.
+        // The report is v11, which carries no position with a slope across the width (as v10).
         if(g.confirmed_position){if(const char* fault=ConfirmedPositionV10Fault(*g.confirmed_position);*fault)throw std::invalid_argument(std::string("confirmed position: ")+fault);}
         // A capture draws with the condition, so a base pose outside the envelope is refused here whatever the revision's kind.
         try{ValidateFixedCompositeConditionV3(*reg_condition);RequireFixedCompositeBasePoseInEnvelopeV3(*reg_condition);}
@@ -211,7 +211,8 @@ StillReviewResult WriteUncalibratedStillReview(const StillReviewRequest& r){
         }catch(const std::invalid_argument& error){throw FixedCompositeUnavailable(FixedCompositeSkip::seam_outside_overlap,error.what());}
     }
     // #417: the registered composite works on the stored order its mapping is defined on: the estimate, layer 2, the level (each
-    // candidate through the cheap check) and the composite now; the gate measures the same pair after the JPEG is written.
+    // candidate through the cheap check), the composite and the gate on it now; then (#437) the photo correction, which may draw the
+    // composite again with the estimate's mapping and measure the gate on that one. Only the composite it chose is written, once.
     std::optional<CaptureRegistrationRequest> reg_request;std::optional<PreparedCaptureRegistration> reg_prepared;double reg_milliseconds{};
     if(reg_condition){
         const auto& c=*reg_condition;
@@ -238,13 +239,23 @@ StillReviewResult WriteUncalibratedStillReview(const StillReviewRequest& r){
         q.thread_count=review_threads;
         // #437: the window's confirmed position and the condition it is compared with. The estimate does not see them (p_b stays its start).
         q.confirmed_position=r.fixed_composite_registration->confirmed_position;q.condition_sha256=r.fixed_composite_registration->condition_sha256;
+        // The photo correction's lower limit, when the condition carries it (no value in code: without it the position is never corrected).
+        if(c.registration.photo_correction)q.photo_correction_minimum_difference_px=c.registration.photo_correction->minimum_seam_difference_px;
+        q.live_takes_photo_correction=r.fixed_composite_registration->live_takes_photo_correction;
         const auto started=std::chrono::steady_clock::now();
         // Nothing is created before this point, so a refusal here leaves only the originals.
         try{reg_prepared=PrepareCaptureRegistration(q);}
         catch(const GeometryLevelUnavailable& error){throw FixedCompositeUnavailable(error.SeamCovered()?FixedCompositeSkip::size_differs:FixedCompositeSkip::seam_outside_overlap,error.what());}
-        reg_milliseconds=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count();
         reg_request=std::move(q);
         active();
+        // The gate on the composite made first, then the photo correction (formats document 4.15): drawn with the given position, gate,
+        // decision, and only when it decides so, drawn with the estimate's mapping, gate, decision. Neither stops the capture: a gate that
+        // has no time is not run, a remake that has no time or throws keeps the first composite. Past the deadline nothing more is run
+        // (the time left is 0) and the composite made first is written.
+        MeasureCaptureRegistrationGate(*reg_request,*reg_prepared);
+        ApplyPhotoCorrection(*reg_request,*reg_prepared);
+        note_deadline();
+        reg_milliseconds=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count();
     }    // Only the decoded copies turn; the locked originals stay byte-identical. The registered composite keeps the stored order.
     if(!reg_condition){OrientRenderInput(a.image,r.geometry.orientation);OrientRenderInput(b.image,r.geometry.orientation);}
     int translation_x=static_cast<int>(parameters.camera_b_to_camera_a[2]),translation_y=static_cast<int>(parameters.camera_b_to_camera_a[5]);
@@ -356,8 +367,8 @@ StillReviewResult WriteUncalibratedStillReview(const StillReviewRequest& r){
         blend_milliseconds=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count();
         rendered.image=std::move(cut.image);seam=std::move(cut.record);
     }else rendered=render::RenderPair(a.image,b.image,parameters);
-    // The registered composite's gate measures the same originals after the JPEG is written (addendum 11.25).
-    if(!reg_prepared){a.image={};b.image={};}
+    // The registered composite's gate and photo correction have run on the originals: nothing reads their pixels from here on.
+    a.image={};b.image={};
     active();
     std::filesystem::create_directories(job.parent_path());pins.Pin(job.parent_path(),true);
     if(!std::filesystem::create_directory(job))throw std::runtime_error("cannot reserve new review directory");pins.Pin(job,true);
@@ -390,14 +401,11 @@ StillReviewResult WriteUncalibratedStillReview(const StillReviewRequest& r){
     }
     // The composite JPEG is saved and verified. The deadline does not undo it, for any review: no check after this point stops the
     // writer. A window that closes meanwhile is noted (StillReviewResult::deadline_passed) and the report is still written, so that
-    // the JPEG never stays without one. The gate takes the time that is left (none: it is not run and the report says so); a gate
-    // that has begun is finished and kept.
+    // the JPEG never stays without one.
     InvokeTestHook(after_review_jpeg_hook);note_deadline();
-    // #417: the gate on Omega with the pair the composite was drawn from, now that the JPEG is safe; then the report's record.
+    // #417: the report's record of the registered composite (its gate and the photo correction were measured before the JPEG).
     std::optional<SavedFixedCompositeRegistration> reg_record;
     if(reg_prepared){
-        MeasureCaptureRegistrationGate(*reg_request,*reg_prepared);
-        a.image={};b.image={};note_deadline();
         const auto& c=*reg_condition;
         RegistrationRecordIdentity id;
         id.condition_sha256=r.fixed_composite_registration->condition_sha256;id.condition_sequence=c.revision.sequence;id.profile_file=c.source.profile_file;
@@ -409,7 +417,7 @@ StillReviewResult WriteUncalibratedStillReview(const StillReviewRequest& r){
     std::ostringstream report;
     report.imbue(std::locale::classic());report<<std::setprecision(17);
     const bool similarity=r.manual_revision && (r.manual_revision->rotation_degrees!=0 || r.manual_revision->scale!=1);
-    const char* schema=reg_record?"a0.uncalibrated-still-review.v10":lens_record?"a0.uncalibrated-still-review.v7":fixed_record?"a0.uncalibrated-still-review.v6":automatic?"a0.uncalibrated-still-review.v5":similarity?"a0.uncalibrated-still-review.v3":r.manual_revision?"a0.uncalibrated-still-review.v2":"a0.uncalibrated-still-review.v1";
+    const char* schema=reg_record?"a0.uncalibrated-still-review.v11":lens_record?"a0.uncalibrated-still-review.v7":fixed_record?"a0.uncalibrated-still-review.v6":automatic?"a0.uncalibrated-still-review.v5":similarity?"a0.uncalibrated-still-review.v3":r.manual_revision?"a0.uncalibrated-still-review.v2":"a0.uncalibrated-still-review.v1";
     report<<"{\"schema\":\""<<schema<<"\",\"pairId\":\""<<r.pair_id
         <<"\",\"state\":\"UncalibratedReviewReady\",\"productQualityAccepted\":false,\"physicalScaleVerified\":false,\"liveToStillFieldOfViewVerified\":false,\"automaticRetryCount\":0,\"inputs\":["
         <<"{\"alias\":\"CAM-A\",\"path\":\""<<ReviewPathJson(a_path)<<"\",\"sha256\":\""<<r.camera_a_sha256<<"\",\"bytes\":"<<a.compressed.size()<<"},"
@@ -446,7 +454,7 @@ StillReviewResult WriteUncalibratedStillReview(const StillReviewRequest& r){
         }else report<<"null";
         report<<"}";
     }
-    if(reg_record){report<<",\"geometryBasis\":\"fixed-composite-registration\",\"fixedCompositeRegistration\":"<<FixedCompositeRegistrationJson(*reg_record,RegistrationReportFormat::v10);WriteFixedSeamBlendJson(report,*seam);
+    if(reg_record){report<<",\"geometryBasis\":\"fixed-composite-registration\",\"fixedCompositeRegistration\":"<<FixedCompositeRegistrationJson(*reg_record,RegistrationReportFormat::v11);WriteFixedSeamBlendJson(report,*seam);
         report<<",\"warnings\":"<<RegistrationWarningsJson(reg_record->warnings)<<",\"assessment\":"<<RegistrationAssessmentJson(reg_record->assessment);}
     else if(lens_record){report<<",\"geometryBasis\":\"fixed-composite-lens\"";WriteFixedCompositeLensJson(report,*lens_record);WriteFixedSeamBlendJson(report,*seam);}
     else if(fixed_record){report<<",\"geometryBasis\":\"fixed-composite\",\"adjustment\":{\"anchor\":\"image-center\",\"rotationDegrees\":"<<fixed_condition->mapping.rotation_degrees<<",\"scale\":"<<fixed_condition->mapping.scale<<"},\"crop\":{\"left\":"<<parameters.crop.left<<",\"top\":"<<parameters.crop.top<<",\"right\":"<<parameters.crop.right<<",\"bottom\":"<<parameters.crop.bottom<<"}";

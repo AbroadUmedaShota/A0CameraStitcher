@@ -79,7 +79,7 @@ std::string base_profile;
 
 void Written(const Outcome& o,const Settings& s,const char* name){
     std::cout<<name<<": "<<Describe(o)<<'\n';
-    CHECK(o.saved.fixed_composite_registration.has_value() && !o.saved.fixed_composite_lens && o.text.find("\"a0.uncalibrated-still-review.v10\"")!=std::string::npos);
+    CHECK(o.saved.fixed_composite_registration.has_value() && !o.saved.fixed_composite_lens && o.text.find("\"a0.uncalibrated-still-review.v11\"")!=std::string::npos);
     CHECK(o.text.find("\"translation\"")==std::string::npos && o.text.find("\"geometryBasis\":\"fixed-composite-registration\"")!=std::string::npos);
     CHECK(o.saved.width==s.loaded.condition.raster.width_pixels && o.saved.height==s.loaded.condition.raster.height_pixels);
     const auto& f=*o.saved.fixed_composite_registration;
@@ -87,10 +87,10 @@ void Written(const Outcome& o,const Settings& s,const char* name){
     CHECK(f.registration.gate.state!=registration_gate::GateState::not_run);   // 900 s is time for every stage
     CHECK(o.result.registration_milliseconds.has_value() && o.result.fixed_composite_registration.has_value());
     // What the writer kept is what the reader reads.
-    CHECK(FixedCompositeRegistrationJson(*o.result.fixed_composite_registration)==FixedCompositeRegistrationJson(f));
+    CHECK(FixedCompositeRegistrationJson(*o.result.fixed_composite_registration,RegistrationReportFormat::v11)==FixedCompositeRegistrationJson(f,RegistrationReportFormat::v11));
 }
 
-// `flat` is a capture of flat frames (G4), whose report v10 can be told as a v8 one.
+// `flat` is a capture of flat frames (G4), whose report v11 can be told as a v8 one.
 void Tamper(const Outcome& o,const Outcome& flat){
     std::cout<<"a changed report is refused\n";
     const auto damaged=root/"damaged";fs::create_directories(damaged);
@@ -99,8 +99,9 @@ void Tamper(const Outcome& o,const Outcome& flat){
     const auto loads=[&](const std::string& text){WriteText(report,text);try{(void)LoadSavedStillReview(report);}catch(const std::exception&){return false;}return true;};
     CHECK(loads(o.text));
     {
-        // A report at G4 that was written without a position is, apart from its schema, the v8 report plus two null members and the surface rule. The
-        // v8 file as a whole is read by the loader (the schema picks the reader) and gives the record that the v10 file gives.
+        // A report at G4 that was written without a position is, apart from its schema, the v8 report plus two null members, the four members of v11
+        // and the surface rule. The v8 file as a whole is read by the loader (the schema picks the reader) and gives the record that the v11 file gives
+        // without its v11 members.
         const auto remove_once=[](std::string& text,const std::string& member,const char* what,int line){
             const auto at=text.find(member);
             Check(at!=std::string::npos && text.find(member,at+1)==std::string::npos,what,line);
@@ -108,16 +109,21 @@ void Tamper(const Outcome& o,const Outcome& flat){
         };
         const std::string nulls=",\"confirmedPosition\":null,\"confirmedPositionCheck\":null";
         auto v8=flat.text;
-        remove_once(v8,nulls,"the v10 file has the two null members once",__LINE__);
+        remove_once(v8,nulls,"the v11 file has the two null members once",__LINE__);
+        {   // The four members of v11 (the photo correction, the fallback, the warning tolerance and the refused position), up to the level.
+            const auto begin=v8.find(",\"photoCorrection\":"),end=v8.find(",\"geometryLevel\":");
+            Check(begin!=std::string::npos && end!=std::string::npos && begin<end && v8.find(",\"photoCorrection\":",begin+1)==std::string::npos,"the v11 file has its members once",__LINE__);
+            if(begin!=std::string::npos && end!=std::string::npos && begin<end)v8.erase(begin,end-begin);
+        }
         const auto& written=flat.result.fixed_composite_registration;
         CHECK(written && written->registration.seam_line_lambda);
         if(written && written->registration.seam_line_lambda)
             remove_once(v8,",\"surfaceRule\":{\"rule\":\"level-through-seam-line\",\"lambda\":"+FormatRecordNumber(*written->registration.seam_line_lambda)+"}",
-                "the v10 file has its surface rule once",__LINE__);
-        const std::string v10_schema="a0.uncalibrated-still-review.v10";
-        const auto schema=v8.find(v10_schema);
-        Check(schema!=std::string::npos,"the v10 file names its schema",__LINE__);
-        if(schema!=std::string::npos)v8.replace(schema,v10_schema.size(),"a0.uncalibrated-still-review.v8");
+                "the v11 file has its surface rule once",__LINE__);
+        const std::string v11_schema="a0.uncalibrated-still-review.v11";
+        const auto schema=v8.find(v11_schema);
+        Check(schema!=std::string::npos,"the v11 file names its schema",__LINE__);
+        if(schema!=std::string::npos)v8.replace(schema,v11_schema.size(),"a0.uncalibrated-still-review.v8");
         const auto as_v8=root/"as-v8";fs::create_directories(as_v8);
         fs::copy_file(flat.saved.jpeg,as_v8/"uncalibrated-review.jpg",fs::copy_options::overwrite_existing);
         WriteText(as_v8/"uncalibrated-review.json",v8);
@@ -127,8 +133,11 @@ void Tamper(const Outcome& o,const Outcome& flat){
             CHECK(v8_record.has_value() && v8_record->registration.level.level==flat.saved.fixed_composite_registration->registration.level.level &&
                 !v8_record->registration.confirmed_position && !v8_record->registration.confirmed_check);
             if(v8_record){
-                CHECK(FixedCompositeRegistrationJson(*v8_record)==FixedCompositeRegistrationJson(*flat.saved.fixed_composite_registration));
-                CHECK(FixedCompositeRegistrationJson(*v8_record,RegistrationReportFormat::v9)==FixedCompositeRegistrationJson(*flat.saved.fixed_composite_registration,RegistrationReportFormat::v9));
+                auto older=*flat.saved.fixed_composite_registration;
+                older.registration.photo_correction.reset();older.registration.composite_fallback.reset();older.registration.warning_tolerance.reset();
+                older.registration.refused_position.reset();
+                CHECK(FixedCompositeRegistrationJson(*v8_record)==FixedCompositeRegistrationJson(older));
+                CHECK(FixedCompositeRegistrationJson(*v8_record,RegistrationReportFormat::v9)==FixedCompositeRegistrationJson(older,RegistrationReportFormat::v9));
             }
         }catch(const std::exception& error){Check(false,("the v8 file is read: "+std::string(error.what())).c_str(),__LINE__);}
     }
@@ -144,9 +153,10 @@ void Tamper(const Outcome& o,const Outcome& flat){
     };
 #define REJECTED(a,b) rejected(a,b,__LINE__)
     const auto& f=*o.saved.fixed_composite_registration;
-    REJECTED("a0.uncalibrated-still-review.v10","a0.uncalibrated-still-review.v7");
-    REJECTED("a0.uncalibrated-still-review.v10","a0.uncalibrated-still-review.v8");   // v8 has no confirmedPosition members
-    REJECTED("a0.uncalibrated-still-review.v10","a0.uncalibrated-still-review.v9");
+    REJECTED("a0.uncalibrated-still-review.v11","a0.uncalibrated-still-review.v7");
+    REJECTED("a0.uncalibrated-still-review.v11","a0.uncalibrated-still-review.v8");   // v8 has no confirmedPosition members
+    REJECTED("a0.uncalibrated-still-review.v11","a0.uncalibrated-still-review.v9");
+    REJECTED("a0.uncalibrated-still-review.v11","a0.uncalibrated-still-review.v10");  // v10 has no photoCorrection members
     REJECTED("\"productQualityAccepted\":false","\"productQualityAccepted\":true");
     REJECTED("\"geometryBasis\":\"fixed-composite-registration\"","\"geometryBasis\":\"fixed-composite-lens\"");
     REJECTED("\"fixedCompositeRegistration\":{","\"fixedCompositeRegistration\":{\"extra\":0,");
@@ -162,23 +172,23 @@ void Tamper(const Outcome& o,const Outcome& flat){
 #undef REJECTED
 }
 
-// The capture writes a v10 report (the surface rule of the G1 and G2 mappings), and the loader opens it. The lambda it wrote is the one of the
+// The capture writes a v11 report (v10's surface rule of the G1 and G2 mappings, and the photo correction), and the loader opens it. The lambda it wrote is the one of the
 // profile's camera A and the condition's raster and seam column, bit for bit; the G1 or G2 plane is the estimated one turned about the seam line.
-void ReadsV10(const Outcome& o,const Settings& s){
-    std::cout<<"the capture writes v10\n";
-    const auto folder=root/"v10";fs::create_directories(folder);
+void ReadsWritten(const Outcome& o,const Settings& s){
+    std::cout<<"the capture writes v11\n";
+    const auto folder=root/"v11-written";fs::create_directories(folder);
     fs::copy_file(o.saved.jpeg,folder/"uncalibrated-review.jpg",fs::copy_options::overwrite_existing);
     const auto report=folder/"uncalibrated-review.json";
     const auto& f=*o.saved.fixed_composite_registration;
     const double lambda=content_registration::SeamLineLambda(content_registration::PoseModel(s.loaded.profile.parameters.camera_a).Centre({}),
         content_registration::SurfaceOriginMm(s.loaded.condition.raster,s.loaded.condition.seam.column));
-    CHECK(o.text.find("\"a0.uncalibrated-still-review.v10\"")!=std::string::npos);
+    CHECK(o.text.find("\"a0.uncalibrated-still-review.v11\"")!=std::string::npos);
     // The writer's lambda bit for bit; the one read back by value (the record writes -0 as 0).
     const auto& written=o.result.fixed_composite_registration;
     CHECK(written && written->registration.seam_line_lambda && std::memcmp(&*written->registration.seam_line_lambda,&lambda,sizeof lambda)==0);
     CHECK(f.registration.seam_line_lambda && *f.registration.seam_line_lambda==lambda);
-    // What the writer kept and what the loader read are the same v10 record.
-    CHECK(written && FixedCompositeRegistrationJson(*written,RegistrationReportFormat::v10)==FixedCompositeRegistrationJson(f,RegistrationReportFormat::v10));
+    // What the writer kept and what the loader read are the same v11 record.
+    CHECK(written && FixedCompositeRegistrationJson(*written,RegistrationReportFormat::v11)==FixedCompositeRegistrationJson(f,RegistrationReportFormat::v11));
     const auto level=f.registration.level.level;
     if(level==GeometryLevel::g1 || level==GeometryLevel::g2){
         const auto estimated=f.registration.surface.state==SurfaceState::estimated?f.registration.surface.plane:SurfacePlane{};
@@ -191,12 +201,57 @@ void ReadsV10(const Outcome& o,const Settings& s){
         if(at!=std::string::npos)text.replace(at,from.size(),to);
         return text;
     };
-    // The same file without its surface rule, or named v9, is refused.
+    // The same file without its surface rule, or named v9 or v10, is refused.
     const auto rule=",\"surfaceRule\":{\"rule\":\"level-through-seam-line\",\"lambda\":"+FormatRecordNumber(lambda)+"}";
     const auto loads=[&](const std::string& t){WriteText(report,t);try{(void)LoadSavedStillReview(report);}catch(const std::exception&){return false;}return true;};
     CHECK(loads(o.text));
     CHECK(!loads(replaced(o.text,rule,"")));
-    CHECK(!loads(replaced(o.text,"\"a0.uncalibrated-still-review.v10\"","\"a0.uncalibrated-still-review.v9\"")));
+    CHECK(!loads(replaced(o.text,"\"a0.uncalibrated-still-review.v11\"","\"a0.uncalibrated-still-review.v9\"")));
+    CHECK(!loads(replaced(o.text,"\"a0.uncalibrated-still-review.v11\"","\"a0.uncalibrated-still-review.v10\"")));
+}
+
+// The capture's v11 members (#437): a capture that was not given a position records the outcome not-given, the gate on its composite as its
+// first gate, no fallback and the seam gate's line as the warning tolerance. The same file in the v10 form (the members taken out, the schema
+// named v10) is still read; the members that do not fit the record are refused.
+void ReadsV11(const Outcome& o){
+    std::cout<<"the capture's v11 members\n";
+    const auto folder=root/"v11";fs::create_directories(folder);
+    fs::copy_file(o.saved.jpeg,folder/"uncalibrated-review.jpg",fs::copy_options::overwrite_existing);
+    const auto report=folder/"uncalibrated-review.json";
+    const auto loads=[&](const std::string& t){WriteText(report,t);try{(void)LoadSavedStillReview(report);}catch(const std::exception&){return false;}return true;};
+    const auto replaced=[&](std::string text,const std::string& from,const std::string& to){
+        const auto at=text.find(from);
+        Check(at!=std::string::npos && text.find(from,at+1)==std::string::npos,("one occurrence: "+from.substr(0,40)).c_str(),__LINE__);
+        if(at!=std::string::npos)text.replace(at,from.size(),to);
+        return text;
+    };
+    CHECK(o.saved.fixed_composite_registration.has_value());
+    if(!o.saved.fixed_composite_registration)return;
+    const auto& f=*o.saved.fixed_composite_registration;
+    CHECK(!f.registration.confirmed_position && !f.registration.confirmed_check && !f.registration.composite_fallback && !f.registration.refused_position);
+    CHECK(f.registration.photo_correction && f.registration.photo_correction->outcome=="not-given" && !f.registration.photo_correction->remade_gate &&
+        !f.registration.photo_correction->corrected_mapping);
+    if(f.registration.photo_correction){
+        const auto& given=f.registration.photo_correction->given_gate;
+        CHECK(given.state==f.registration.gate.state && given.cause==f.registration.gate.cause && given.maximum_px==f.registration.gate.after.maximum_px);
+    }
+    CHECK(f.registration.warning_tolerance && f.registration.warning_tolerance->px==f.limits.seam_limit_px &&
+        f.registration.warning_tolerance->source==kWarningToleranceSeamLine);
+    CHECK(loads(o.text));
+    // The v10 form of the same record: the four members out, the schema v10.
+    {
+        auto older=f;
+        older.registration.photo_correction.reset();older.registration.composite_fallback.reset();older.registration.warning_tolerance.reset();
+        older.registration.refused_position.reset();
+        const auto v10=replaced(replaced(o.text,FixedCompositeRegistrationJson(f,RegistrationReportFormat::v11),FixedCompositeRegistrationJson(older,RegistrationReportFormat::v10)),
+            "\"a0.uncalibrated-still-review.v11\"","\"a0.uncalibrated-still-review.v10\"");
+        CHECK(loads(v10));
+        CHECK(!loads(replaced(v10,"\"a0.uncalibrated-still-review.v10\"","\"a0.uncalibrated-still-review.v11\"")));
+    }
+    // A member that does not fit the record, or a code that is not one.
+    CHECK(!loads(replaced(o.text,"\"outcome\":\"not-given\"","\"outcome\":\"corrected\"")));
+    CHECK(!loads(replaced(o.text,"\"compositeFallback\":null","\"compositeFallback\":\"mystery\"")));
+    CHECK(!loads(replaced(o.text,"\"source\":\"seam-line\"","\"source\":\"mystery\"")));
 }
 
 void Refusals(const Outcome& o,const Settings& s,const Frames& frames){
@@ -254,8 +309,9 @@ void SameAsV7(const Settings& s){
 void ConfirmedThroughTheWriter(const Settings& s,const Frames& textured,const Outcome& plain){
     std::cout<<"a confirmed position through the writer\n";
     const auto& base=s.loaded.condition.base_pose;
-    CHECK(plain.text.find("\"a0.uncalibrated-still-review.v10\"")!=std::string::npos &&
-        plain.text.find("\"confirmedPosition\":null,\"confirmedPositionCheck\":null,\"geometryLevel\":{\"level\":\"G1\"")!=std::string::npos);
+    CHECK(plain.text.find("\"a0.uncalibrated-still-review.v11\"")!=std::string::npos &&
+        plain.text.find("\"confirmedPosition\":null,\"confirmedPositionCheck\":null,\"photoCorrection\":{\"outcome\":\"not-given\"")!=std::string::npos &&
+        plain.text.find("\"refusedPosition\":null,\"geometryLevel\":{\"level\":\"G1\"")!=std::string::npos);
     CHECK(!plain.saved.fixed_composite_registration->registration.confirmed_position && !plain.saved.fixed_composite_registration->registration.confirmed_check);
     int counter=0;
     const auto run_with=[&](const Frames& frames,const ConfirmedPosition& p){
@@ -312,7 +368,8 @@ void ConfirmedThroughTheWriter(const Settings& s,const Frames& textured,const Ou
     {
         const auto frames=MakeFrames(root,"flat-confirmed",Flat(128),Flat(128));
         const auto flat=Run(RequestFor(frames,"plain",s,4));
-        CHECK(registration(flat).level.level==GeometryLevel::g4 && flat.text.find("\"confirmedPosition\":null,\"confirmedPositionCheck\":null,\"geometryLevel\":{\"level\":\"G4\"")!=std::string::npos);
+        CHECK(registration(flat).level.level==GeometryLevel::g4 && flat.text.find("\"confirmedPosition\":null,\"confirmedPositionCheck\":null,\"photoCorrection\":{\"outcome\":\"not-given\"")!=std::string::npos &&
+            flat.text.find("\"refusedPosition\":null,\"geometryLevel\":{\"level\":\"G4\"")!=std::string::npos);
         for(const auto source:{ConfirmedPositionSource::after_capture,ConfirmedPositionSource::manual}){
             const auto given=position(source,pose,plane,s.loaded.file_sha256);
             const auto o=run_with(frames,given);
@@ -328,6 +385,79 @@ void ConfirmedThroughTheWriter(const Settings& s,const Frames& textured,const Ou
         REJECT(WriteUncalibratedStillReview(q));
         CHECK(!fs::exists(frames.root/"bad-position"));
     }
+}
+
+// The photo correction through the writer (WriteUncalibratedStillReview): the lower limit of the condition reaches the decision, a caller that does
+// not take the corrected position gets the position it gave, and a remake that throws leaves the first composite as the only JPEG.
+//  (1) a condition without the lower limit and a position given: kept-not-enabled, whatever the caller says;
+//  (2) a condition with the limit and a caller that does not say it takes the corrected position: kept-not-enabled, the JPEG of (1) byte for byte, no limit
+//      in the record;
+//  (3) the limit and a caller that says it does: the decision runs with the limit (the position is moved past it, so it is corrected);
+//  (4) the same capture with a remake that throws, an ordinary failure and memory that runs out alike: one JPEG and one report, row 10, the JPEG of (1)
+//      byte for byte;
+//  (5) the corrected capture of (3) leaves one JPEG and one report, and the next capture given its corrected mapping is not corrected again and
+//      writes the same JPEG.
+void PhotoCorrectionThroughTheWriter(const Settings& s,const Frames& textured){
+    std::cout<<"the photo correction through the writer\n";
+    constexpr double kLowerLimit=0.05;   // a made-up number of this test
+    auto limited=s;
+    limited.loaded.condition.registration.photo_correction=FixedCompositeConditionV3::Registration::PhotoCorrection{kLowerLimit};
+    ConfirmedPosition given;
+    given.mapping=RegisteredMapping{content_registration::PoseParameters{0.1,0,0.05,0.5,0.25,0},SurfacePlane{0.5,0.0,0},std::nullopt};
+    given.source=ConfirmedPositionSource::after_capture;given.serial=4;given.condition_sha256=s.loaded.file_sha256;
+    int counter=0;
+    const auto run_with=[&](const Settings& condition,bool caller_takes_it){
+        const auto name="photo-correction-"+std::to_string(++counter);
+        auto q=RequestFor(textured,name.c_str(),condition,4);
+        q.fixed_composite_registration->confirmed_position=given;
+        q.fixed_composite_registration->live_takes_photo_correction=caller_takes_it;
+        return std::make_pair(Run(q),textured.root/name);
+    };
+    const auto decided=[](const Outcome& o)->const PhotoCorrectionRecord&{return *o.saved.fixed_composite_registration->registration.photo_correction;};
+    const auto level=[](const Outcome& o){return o.saved.fixed_composite_registration->registration.level.level;};
+    const auto count=[](const fs::path& folder,const fs::path& extension){
+        std::size_t n=0;
+        for(const auto& entry:fs::directory_iterator(folder))if(entry.is_regular_file() && entry.path().extension()==extension)++n;
+        return n;
+    };
+    const auto without_limit=run_with(s,true);
+    const auto not_declared=run_with(limited,false);
+    CHECK(decided(without_limit.first).outcome=="kept-not-enabled" && !decided(without_limit.first).minimum_difference_px && level(without_limit.first)==GeometryLevel::confirmed);
+    CHECK(decided(not_declared.first).outcome=="kept-not-enabled" && !decided(not_declared.first).minimum_difference_px && level(not_declared.first)==GeometryLevel::confirmed);
+    CHECK(not_declared.first.saved.jpeg_sha256==without_limit.first.saved.jpeg_sha256);
+    const auto taken=run_with(limited,true);
+    std::cout<<"  caller that takes it: "<<decided(taken.first).outcome<<'\n';
+    CHECK(decided(taken.first).minimum_difference_px==std::optional<double>(kLowerLimit));
+    CHECK(decided(taken.first).seam_difference_px && *decided(taken.first).seam_difference_px>kLowerLimit);
+    CHECK(decided(taken.first).outcome=="corrected" && level(taken.first)==GeometryLevel::photo_corrected && taken.first.saved.jpeg_sha256!=without_limit.first.saved.jpeg_sha256);
+    // (5) The corrected capture leaves one JPEG and one report. The next capture is given the corrected mapping (what a live view that takes it gives):
+    // the estimate finds the same mapping, the difference is exactly 0, nothing is remade, and its JPEG is the corrected capture's, byte for byte
+    // (the JPEG of a correction is drawn with the mapping its record says).
+    CHECK(count(taken.second,taken.first.result.jpeg.extension())==1 && count(taken.second,taken.first.result.report.extension())==1);
+    CHECK(decided(taken.first).corrected_mapping.has_value());
+    if(decided(taken.first).corrected_mapping){
+        auto next=given;next.mapping=*decided(taken.first).corrected_mapping;
+        auto q=RequestFor(textured,"photo-correction-next",limited,4);
+        q.fixed_composite_registration->confirmed_position=next;q.fixed_composite_registration->live_takes_photo_correction=true;
+        const auto again=Run(q);
+        std::cout<<"  the next capture, given the corrected mapping: "<<decided(again).outcome<<'\n';
+        CHECK(decided(again).outcome=="kept-difference-within-band" && decided(again).seam_difference_px==std::optional<double>(0.0) && !decided(again).remade_gate);
+        CHECK(level(again)==GeometryLevel::confirmed && again.saved.jpeg_sha256==taken.first.saved.jpeg_sha256);
+    }
+    struct Failure {const char* what;RemakeFailureForTest kind;};
+    for(const auto& f:{Failure{"an ordinary failure",RemakeFailureForTest::runtime_error},Failure{"memory that runs out",RemakeFailureForTest::out_of_memory}}){
+        std::cout<<"  remake with "<<f.what<<'\n';
+        SetRemakeFailureForTest(f.kind);
+        std::optional<std::pair<Outcome,fs::path>> failed;
+        try{failed=run_with(limited,true);}catch(...){SetRemakeFailureForTest(RemakeFailureForTest::none);throw;}
+        SetRemakeFailureForTest(RemakeFailureForTest::none);
+        const auto& o=failed->first;
+        CHECK(decided(o).outcome=="kept-remade-unmeasured" && decided(o).remade_gate && !decided(o).remade_gate->maximum_px && !decided(o).corrected_mapping);
+        CHECK(level(o)==GeometryLevel::confirmed && o.text.find("\"outcome\":\"kept-remade-unmeasured\"")!=std::string::npos);
+        CHECK(o.saved.jpeg_sha256==without_limit.first.saved.jpeg_sha256);
+        CHECK(!o.result.jpeg.extension().empty() && count(failed->second,o.result.jpeg.extension())==1 && count(failed->second,o.result.report.extension())==1);
+    }
+    SetRemakeFailureForTest(RemakeFailureForTest::none);
 }
 
 // The capture's entrance (report v10): a confirmed position with a slope across the width, from any source, is refused as an input error
@@ -380,11 +510,13 @@ int main(int argc,char** argv){
         CHECK(turned.saved.fixed_composite_registration->registration.level.level==four.saved.fixed_composite_registration->registration.level.level);
         const auto flat_frames=MakeFrames(root,"flat-tamper",Flat(128),Flat(128));
         Tamper(four,Run(RequestFor(flat_frames,"review",upright,4)));
-        ReadsV10(four,upright);
+        ReadsWritten(four,upright);
+        ReadsV11(four);
         Refusals(four,upright,frames);
         SameAsV7(upright);
         ConfirmedThroughTheWriter(upright,frames,four);
         EntranceRefusesSlopedPosition(upright);
+        PhotoCorrectionThroughTheWriter(upright,frames);
         std::cout<<"checks="<<checks<<" failures="<<failures<<" seconds="<<Since(started)<<"\n";
         std::error_code ignored;fs::remove_all(root,ignored);
         return failures?1:0;

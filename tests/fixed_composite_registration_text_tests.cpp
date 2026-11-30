@@ -124,6 +124,278 @@ void SurfaceRuleFailedText() {
     CheckText(GeometryLevelText(level), "位置合わせを G4（固定の合成条件のまま）で行いました。理由: " + why + "、継ぎ目が重なりの外に出るため", "surface rule failed, then the position's seam");
     CheckSentence(GeometryLevelText(level), "surface rule failed sentence");
 }
+
+// The photo correction of report v11: one sentence for every outcome that has something to say, the numbers of the record, the words of the other
+// sentences (nothing that says passed, nothing about a choice or a button that the screen does not have), the sentences of the composite's last
+// resorts and of the warning tolerance, and the name of the level photo-corrected.
+// The placement contradiction revision of ADR-0046 (its 4), the scene where the remade composite's ruling could not confirm its placement: the first
+// composite's placement was contradicted, the remade one's gate found no contradiction and could not decide (the finding placement-unverified). The
+// position was corrected; the sentence says so with the contradiction of the first, never that it passed or is within the line, and the gate's
+// sentence says that the placement could not be confirmed. (The record, its warning placement-unverified and its assessment are held by
+// ReportV11RemadeUnverified of m2_capture_registration_contracts.)
+void RemadePlacementUnverifiedTexts() {
+    namespace rg = a0::m2::experimental::registration_gate;
+    ex::SavedFixedCompositeRegistration record;
+    record.limits.seam_limit_px = 1;
+    record.limits.seam_guard_band_px = 0.25;
+    ex::PhotoCorrectionRecord p;
+    p.outcome = "corrected";
+    p.minimum_difference_px = 2.25;
+    p.seam_difference_px = 2.75;
+    p.given_gate.state = rg::GateState::fail;
+    p.given_gate.cause = rg::GateCause::displacement;
+    p.given_gate.maximum_px = 0.5;
+    p.given_gate.placement_mismatch = true;
+    ex::PhotoCorrectionGate remade;
+    remade.state = rg::GateState::undetermined;
+    remade.cause = rg::GateCause::none;
+    remade.maximum_px = 0.5;
+    p.remade_gate = remade;
+    record.registration.photo_correction = p;
+    auto& gate = record.registration.gate;
+    gate.state = rg::GateState::undetermined;
+    gate.cause = rg::GateCause::none;
+    gate.after.maximum_px = 0.5;
+    gate.gate_findings = {{"placement-unverified", "review-visually"}};
+    const auto text = PhotoCorrectionText(record);
+    Check(text.rfind("写真に合わせて位置を直しました", 0) == 0 && Contains(text, "直す前の合成は、図面の配置が、周りの模様から見た位置と食い違っていました"),
+        "remade placement unverified: the correction and the first composite's contradiction are said");
+    for (const char* never : {"以内", "合格", "通りました", "基準内"}) Check(!Contains(text, never), std::string("remade placement unverified: never ") + never);
+    Check(Contains(RegistrationGateStateText(gate), "図面の配置を確かめられませんでした"), "remade placement unverified: the gate says the placement could not be confirmed");
+}
+
+void PhotoCorrectionTexts() {
+    const auto outcome = [](const std::string& code, std::optional<double> lower, std::optional<double> difference, std::optional<double> given,
+                            std::optional<double> remade) {
+        ex::SavedFixedCompositeRegistration record;
+        record.limits.seam_limit_px = 1;
+        record.limits.seam_guard_band_px = 0.25;
+        ex::PhotoCorrectionRecord p;
+        p.outcome = code;
+        p.minimum_difference_px = lower;
+        p.seam_difference_px = difference;
+        p.given_gate.maximum_px = given;
+        p.given_gate.state = ex::registration_gate::GateState::pass;
+        if (remade) {
+            ex::PhotoCorrectionGate g;
+            g.maximum_px = remade;
+            p.remade_gate = g;
+        }
+        record.registration.photo_correction = p;
+        return record;
+    };
+    // A record that is not a report v11's has no sentence.
+    CheckText(PhotoCorrectionText(ex::SavedFixedCompositeRegistration{}), "", "no photo correction in the record");
+    CheckText(CompositeFallbackText(ex::SavedFixedCompositeRegistration{}), "", "no fallback in the record");
+    CheckText(WarningToleranceText(ex::SavedFixedCompositeRegistration{}), "", "no tolerance in the record");
+    // The twelve outcomes: one says nothing (the capture was not given a position of its own), eleven say what was done, each with its own words.
+    std::vector<std::string> said;
+    for (const auto each : ex::photo_correction::kAllOutcomes) {
+        const auto code = ex::photo_correction::OutcomeCode(each);
+        const auto text = PhotoCorrectionText(outcome(std::string(code), 2.25, 1.75, 2.5, 2.4));
+        if (code == "not-given") {
+            CheckText(text, "", std::string("nothing to say: ") + std::string(code));
+            continue;
+        }
+        CheckSentence(text, std::string("photo correction: ") + std::string(code));
+        Check(std::find(said.begin(), said.end(), text) == said.end(), "each outcome has its own sentence: " + std::string(code));
+        said.push_back(text);
+        // What the screen offers is the screen's to say: no choice, no button, no word for passed, and nothing about the live view that is not done here.
+        for (const char* word : {"出力する", "撮り直", "自動に戻す", "ライブ", "通りました", "合格"}) Check(!Contains(text, word), std::string("no '") + word + "': " + text);
+    }
+    Check(said.size() == 11, "eleven outcomes have a sentence");
+    CheckText(PhotoCorrectionText(outcome("kept-not-enabled", std::nullopt, std::nullopt, 2.5, std::nullopt)),
+              "写真で位置を直す設定が条件に無いか、この画面ではまだ使えないため、写真に合わせた直しはしていません", "kept, the condition has no setting or the caller cannot take the correction yet");
+    // The earlier sentence said the condition had no setting; a capture kept for the other reason (the caller does not take a corrected position)
+    // had a setting, so it must not be said.
+    Check(!Contains(PhotoCorrectionText(outcome("kept-not-enabled", std::nullopt, std::nullopt, 2.5, std::nullopt)), "この条件には写真で位置を直す設定が無い"),
+          "kept-not-enabled does not say the condition has no setting");
+    CheckText(PhotoCorrectionText(outcome("not-a-code", 2.25, 1.75, 2.5, 2.4)), "", "a code that is not known is not printed");
+    // The sentences with numbers: the record's, in px with the digits the other sentences give.
+    CheckText(PhotoCorrectionText(outcome("corrected", 2.25, 2.75, 2.5, 1.25)),
+              "写真に合わせて位置を直しました。この JPEG は直した位置で作りました（継ぎ目のずれ 2.5 px → 1.25 px、基準 1 px）。直した後も継ぎ目のずれが基準を超えています",
+              "corrected, still past the line");
+    CheckText(PhotoCorrectionText(outcome("corrected", 2.25, 2.75, 2.5, 0.5)),
+              "写真に合わせて位置を直しました。この JPEG は直した位置で作りました（継ぎ目のずれ 2.5 px → 0.5 px、基準 1 px）", "corrected, inside the line");
+    // The guard band counts: a maximum of 0.75 plus 0.25 is the line itself (inside), a hair more is past it.
+    Check(!Contains(PhotoCorrectionText(outcome("corrected", 2.25, 2.75, 2.5, 0.75)), "超えています"), "the maximum plus the guard band at the line is inside");
+    Check(Contains(PhotoCorrectionText(outcome("corrected", 2.25, 2.75, 2.5, 0.76)), "超えています"), "the maximum plus the guard band past the line is past it");
+    CheckText(PhotoCorrectionText(outcome("kept-gate-within-line", 2.25, 2.75, 0.5, std::nullopt)), "位置はそのままです（継ぎ目のずれ 0.5 px、基準 1 px 以内）",
+              "kept, inside the line");
+    {   // A gate that did not pass, with the maximum inside the line: the gate's own words for its state and cause, with the pairs the gate makes
+        // (registration_gate.cpp). "Within the line" only for a pass and for places not measured without any of the three findings that turn a
+        // pass into "could not decide" (and without a last resort, whose report gate is another composite's). Another cause is said to be
+        // outside the criteria, with no line and no other reason. A gate that could not decide gives no line. None says passed.
+        using GS = ex::registration_gate::GateState;
+        using GC = ex::registration_gate::GateCause;
+        const auto kept = [&](GS state, GC cause, std::vector<std::string> findings, std::optional<std::string> fallback) {
+            auto record = outcome("kept-gate-within-line", 2.25, 2.75, 0.5, std::nullopt);
+            record.registration.photo_correction->given_gate.state = state;
+            record.registration.photo_correction->given_gate.cause = cause;
+            for (const auto& reason : findings) record.registration.gate.gate_findings.push_back({reason, "review-visually"});
+            record.registration.composite_fallback = fallback;
+            const auto text = PhotoCorrectionText(record);
+            for (const char* word : {"基準内", "通りました", "合格", "別の理由", "超えています"}) Check(!Contains(text, word), std::string("no '") + word + "': " + text);
+            return text;
+        };
+        const auto no_line = [&](const std::string& text) {
+            for (const char* word : {"以内", "基準 "}) Check(!Contains(text, word), std::string("no '") + word + "': " + text);
+        };
+        // Places not measured, none of the three findings: within the line (as before). A finding that is not one of the three changes nothing.
+        CheckText(kept(GS::fail, GC::unmeasurable, {}, std::nullopt), "位置はそのままです（測れた所の継ぎ目のずれ 0.5 px、基準 1 px 以内）。継ぎ目のズレを測れない所があります",
+                  "kept, inside the line, the gate could not measure places");
+        CheckText(kept(GS::fail, GC::unmeasurable, {"unconfirmed-content"}, std::nullopt),
+                  "位置はそのままです（測れた所の継ぎ目のずれ 0.5 px、基準 1 px 以内）。継ぎ目のズレを測れない所があります", "kept, places not measured, another finding");
+        // Places not measured with one of the three findings: no line, and the first of them is said.
+        {
+            const auto unverified = kept(GS::fail, GC::unmeasurable, {"unconfirmed-content", "placement-unverified"}, std::nullopt);
+            CheckText(unverified, "位置はそのままです（測れた所の継ぎ目のずれ 0.5 px）。継ぎ目のズレを測れない所があります。図面の配置を確かめられませんでした",
+                      "kept, places not measured, placement unverified");
+            no_line(unverified);
+            const auto dx = kept(GS::fail, GC::unmeasurable, {"dx-unmeasured", "placement-unverified"}, std::nullopt);
+            CheckText(dx, "位置はそのままです（測れた所の継ぎ目のずれ 0.5 px）。継ぎ目のズレを測れない所があります。左右のずれを測れた行がありません（横の線しかありません）",
+                      "kept, places not measured, the baseline component not measured");
+            no_line(dx);
+            const auto transition = kept(GS::fail, GC::unmeasurable, {"transition-outside-band"}, std::nullopt);
+            CheckText(transition, "位置はそのままです（測れた所の継ぎ目のずれ 0.5 px）。継ぎ目のズレを測れない所があります。継ぎ目の確認の設定に問題があります",
+                      "kept, places not measured, mixing outside the measured band");
+            no_line(transition);
+        }
+        // A last resort: the report's gate is another composite's, so its findings are not read and the line is not said.
+        for (const std::vector<std::string> findings : {std::vector<std::string>{}, std::vector<std::string>{"placement-unverified"}}) {
+            const auto text = kept(GS::fail, GC::unmeasurable, findings, std::string("redrawn"));
+            CheckText(text, "位置はそのままです（測れた所の継ぎ目のずれ 0.5 px）。継ぎ目のズレを測れない所があります", "kept, places not measured, a last resort");
+            no_line(text);
+        }
+        // Another cause: outside the criteria, with no line.
+        for (const auto cause : {GC::displacement, GC::lift}) {
+            const auto text = kept(GS::fail, cause, {}, std::nullopt);
+            CheckText(text, "位置はそのままです（測れた所の継ぎ目のずれ 0.5 px）。継ぎ目の確かめは基準を外れています", "kept, inside the line, the gate failed for another cause");
+            Check(!Contains(text, "測れない") && !Contains(text, "以内"), "no 'measure' and no 'within': " + text);
+        }
+        const auto undetermined = kept(GS::undetermined, GC::none, {}, std::nullopt);
+        CheckText(undetermined, "位置はそのままです（測れた所の継ぎ目のずれ 0.5 px）。継ぎ目のズレを判定できませんでした", "kept, inside the line, the gate could not decide");
+        for (const char* word : {"測れない", "以内", "基準"}) Check(!Contains(undetermined, word), std::string("no '") + word + "': " + undetermined);
+    }
+    {   // A composite whose placement was contradicted: its maximum is the measured places', never shown as within the line, and the same sentence
+        // says that the placement is contradicted (rows 6, 8, 11 and 12).
+        const auto contradicted = [&](std::string code, std::optional<double> given, std::optional<double> remade, bool first, bool second) {
+            auto record = outcome(code, 2.25, code == "kept-difference-within-band" ? 1.75 : 2.75, given, remade);
+            auto& p = *record.registration.photo_correction;
+            if (code == "kept-gate-within-line") {
+                p.given_gate.state = ex::registration_gate::GateState::fail;
+                p.given_gate.cause = ex::registration_gate::GateCause::displacement;
+            }
+            p.given_gate.placement_mismatch = first;
+            if (p.remade_gate) p.remade_gate->placement_mismatch = second;
+            const auto text = PhotoCorrectionText(record);
+            for (const char* word : {"以内", "基準内", "通りました", "合格", "別の理由"}) Check(!Contains(text, word), std::string("no '") + word + "': " + text);
+            return text;
+        };
+        CheckText(contradicted("kept-difference-within-band", 0.5, std::nullopt, true, false),
+                  "位置はそのままです。撮った写真から測った位置との差は、継ぎ目で最大 1.75 px で、直す下限（2.25 px）以下です（測れた所の継ぎ目のずれ 0.5 px。図面の配置が、周りの模様から見た位置と食い違っています）",
+                  "row 6, the first composite contradicted");
+        {   // A hand-made record whose first composite was contradicted under a pass, or under places not measured without the three findings,
+            // never says "within the line" (a capture does not make these pairs).
+            auto record = outcome("kept-gate-within-line", 2.25, 2.75, 0.5, std::nullopt);
+            record.registration.photo_correction->given_gate.placement_mismatch = true;
+            CheckText(PhotoCorrectionText(record), "位置はそのままです（測れた所の継ぎ目のずれ 0.5 px）。図面の配置が、周りの模様から見た位置と食い違っています",
+                      "row 8, a pass with a contradicted placement");
+            record.registration.photo_correction->given_gate.state = ex::registration_gate::GateState::fail;
+            record.registration.photo_correction->given_gate.cause = ex::registration_gate::GateCause::unmeasurable;
+            CheckText(PhotoCorrectionText(record),
+                      "位置はそのままです（測れた所の継ぎ目のずれ 0.5 px）。継ぎ目のズレを測れない所があります。図面の配置が、周りの模様から見た位置と食い違っています",
+                      "row 8, places not measured with a contradicted placement");
+        }
+        CheckText(contradicted("kept-gate-within-line", 0.5, std::nullopt, true, false),
+                  "位置はそのままです（測れた所の継ぎ目のずれ 0.5 px）。継ぎ目の確かめは基準を外れています。図面の配置が、周りの模様から見た位置と食い違っています",
+                  "row 8, the first composite contradicted");
+        {
+            const auto remade_only = contradicted("kept-no-improvement", 2.5, 0.5, false, true);
+            CheckText(remade_only, "撮った写真から測った位置で作り直した合成も、図面の配置が、周りの模様から見た位置と食い違っていたため、位置はそのままです（直す前の継ぎ目のずれ 2.5 px、作り直した合成の測れた所の継ぎ目のずれ 0.5 px）",
+                      "row 11, the remade composite contradicted");
+            Check(!Contains(remade_only, "小さくならない"), "a contradicted remake is not said not to be smaller: " + remade_only);
+            const auto both = contradicted("kept-no-improvement", 2.5, 0.5, true, true);
+            CheckText(both, "撮った写真から測った位置で作り直した合成も、図面の配置が、周りの模様から見た位置と食い違っていたため、位置はそのままです（直す前の合成の測れた所の継ぎ目のずれ 2.5 px、作り直した合成の測れた所の継ぎ目のずれ 0.5 px）",
+                      "row 11, both composites contradicted");
+            Check(!Contains(both, "小さくならない"), "a contradicted remake is not said not to be smaller: " + both);
+        }
+        CheckText(contradicted("kept-no-improvement", 2.5, 2.4, true, false),
+                  "撮った写真から測った位置で作り直しても継ぎ目のずれが小さくならないため、位置はそのままです（直す前の合成は、図面の配置が、周りの模様から見た位置と食い違っています。作り直した合成の継ぎ目のずれ 2.4 px）。小さくならない状態が続く時は、ワンボタン校正をやり直してください",
+                  "row 11, the first composite contradicted");
+        CheckText(contradicted("corrected", 2.5, 0.5, true, false),
+                  "写真に合わせて位置を直しました。この JPEG は直した位置で作りました（直す前の合成は、図面の配置が、周りの模様から見た位置と食い違っていました。直した後の継ぎ目のずれ 0.5 px、基準 1 px）",
+                  "row 12, the first composite contradicted");
+        CheckText(contradicted("corrected", 2.5, 1.25, true, false),
+                  "写真に合わせて位置を直しました。この JPEG は直した位置で作りました（直す前の合成は、図面の配置が、周りの模様から見た位置と食い違っていました。直した後の継ぎ目のずれ 1.25 px、基準 1 px）。直した後も継ぎ目のずれが基準を超えています",
+                  "row 12, the first composite contradicted, still past the line");
+        CheckText(contradicted("corrected", 2.5, 0.5, false, true),
+                  "写真に合わせて位置を直しました。この JPEG は直した位置で作りました（継ぎ目のずれ 2.5 px → 0.5 px、基準 1 px）。直した後の合成も、図面の配置が、周りの模様から見た位置と食い違っています",
+                  "row 12, the remade composite contradicted");
+    }
+    CheckText(PhotoCorrectionText(outcome("kept-difference-within-band", 2.25, 1.75, 2.5, std::nullopt)),
+              "位置はそのままです。撮った写真から測った位置との差は、継ぎ目で最大 1.75 px で、直す下限（2.25 px）以下です（継ぎ目のずれ 2.5 px）", "kept, the difference within the band");
+    CheckText(PhotoCorrectionText(outcome("kept-difference-within-band", 2.25, 1.75, std::nullopt, std::nullopt)),
+              "位置はそのままです。撮った写真から測った位置との差は、継ぎ目で最大 1.75 px で、直す下限（2.25 px）以下です", "kept, the difference within the band, no gate");
+    CheckText(PhotoCorrectionText(outcome("kept-by-hand", 2.25, 1.5, 2.5, std::nullopt)),
+              "手で直した位置のままです（自動では直しません）。撮った写真から測った位置とは、継ぎ目で最大 1.5 px 違います", "kept, by hand");
+    CheckText(PhotoCorrectionText(outcome("kept-by-hand", 2.25, std::nullopt, 2.5, std::nullopt)), "手で直した位置のままです（自動では直しません）", "kept, by hand, no difference");
+    CheckText(PhotoCorrectionText(outcome("kept-no-improvement", 2.25, 2.75, 2.5, 2.4)),
+              "撮った写真から測った位置で作り直しても継ぎ目のずれが小さくならないため、位置はそのままです（2.5 px → 2.4 px）。小さくならない状態が続く時は、ワンボタン校正をやり直してください",
+              "kept, no improvement");
+    CheckText(PhotoCorrectionText(outcome("kept-estimate-not-verified", 2.25, std::nullopt, 2.5, std::nullopt)),
+              "撮った写真からずれを測れませんでした。位置は前のままです。続く時はワンボタン校正をやり直してください", "kept, the estimate is not verified");
+    CheckText(PhotoCorrectionText(outcome("kept-beyond-range", 2.25, 2.75, 2.5, std::nullopt)),
+              "撮った写真から測った位置か紙の面が、許される範囲より大きく動いています。設置が動いたかもしれません。位置は前のままです。ワンボタン校正をやり直してください",
+              "kept, beyond the range");
+    CheckText(PhotoCorrectionText(outcome("kept-gate-unmeasured", 2.25, 2.75, std::nullopt, std::nullopt)),
+              "継ぎ目のずれを確かめられませんでした。位置は前のままです。仕上がりを見て確かめてください", "kept, the gate measured nothing");
+    CheckText(PhotoCorrectionText(outcome("kept-remade-unmeasured", 2.25, 2.75, 2.5, std::nullopt)),
+              "撮った写真から測った位置で作り直した合成の継ぎ目のずれを確かめられませんでした。位置は前のままです。仕上がりを見て確かめてください", "kept, the remade gate measured nothing");
+    CheckText(PhotoCorrectionText(outcome("kept-time-budget", 2.25, 2.75, 2.5, std::nullopt)), "時間が足りず、写真に合わせて直す処理を省きました。位置は前のままです",
+              "kept, no time");
+    // A number that is missing reads "不明", never a number.
+    Check(Contains(PhotoCorrectionText(outcome("corrected", 2.25, 2.75, std::nullopt, 0.5)), "不明 → 0.5 px"), "a gate without a maximum is not a number");
+
+    // The last resorts of a composite.
+    std::vector<std::string> fallbacks;
+    for (const auto code : ex::kCompositeFallbackCodes) {
+        const auto text = CompositeFallbackText(code);
+        CheckSentence(text, std::string("composite fallback: ") + std::string(code));
+        Check(std::find(fallbacks.begin(), fallbacks.end(), text) == fallbacks.end(), "each fallback has its own sentence: " + std::string(code));
+        fallbacks.push_back(text);
+        for (const char* word : {"通りました", "合格", "出力する", "撮り直"}) Check(!Contains(text, word), std::string("no '") + word + "': " + text);
+    }
+    CheckText(CompositeFallbackText("position-refused"), "渡された位置を使えなかったため、条件の位置で作りました", "fallback: the position was refused");
+    CheckText(CompositeFallbackText("base-pose-beyond-range"), "条件の位置が許される範囲の外です。校正をやり直してください", "fallback: the condition's position is beyond the range");
+    CheckText(CompositeFallbackText("mystery"), "", "a fallback that is not known is not printed");
+    CheckText(CompositeFallbackText(""), "", "no code, no sentence");
+    {
+        ex::SavedFixedCompositeRegistration record;
+        CheckText(CompositeFallbackText(record), "", "made the usual way");
+        record.registration.composite_fallback = "redrawn";
+        CheckText(CompositeFallbackText(record), CompositeFallbackText("redrawn"), "the record's own fallback");
+    }
+    // The tolerance and where it came from.
+    {
+        ex::SavedFixedCompositeRegistration record;
+        record.registration.warning_tolerance = ex::WarningToleranceRecord{1.0, "seam-line"};
+        CheckText(WarningToleranceText(record), "ずれの警告を出す許容: 継ぎ目の基準と同じ（1 px）", "tolerance: the seam gate's line");
+        record.registration.warning_tolerance = ex::WarningToleranceRecord{2.5, "condition"};
+        CheckText(WarningToleranceText(record), "ずれの警告を出す許容: 条件で選んだ値（2.5 px）", "tolerance: the condition's");
+        CheckSentence(WarningToleranceText(record), "tolerance sentence");
+        record.registration.warning_tolerance = ex::WarningToleranceRecord{2.5, "mystery"};
+        CheckText(WarningToleranceText(record), "", "a source that is not known is not printed");
+    }
+    // The level photo-corrected: its name, and no reason of being below another level (it is chosen because the estimate was good).
+    ex::GeometryLevelDecision level;
+    level.level = ex::GeometryLevel::photo_corrected;
+    CheckText(GeometryLevelText(level), "位置合わせを 写真に合わせて直した位置（紙の浮きは補正しない）で行いました", "geometry level photo-corrected");
+    CheckSentence(GeometryLevelName(ex::GeometryLevel::photo_corrected), "the name of the level photo-corrected");
+    level.beyond_envelope_applied = true;
+    CheckText(GeometryLevelText(level), "位置合わせを 写真に合わせて直した位置（紙の浮きは補正しない）で行いました。許容の範囲を超えた量も、推定が確かなので当てています",
+              "geometry level photo-corrected beyond");
+}
 }   // namespace
 
 int main() {
@@ -522,6 +794,53 @@ int main() {
         CheckText(RegistrationGateStateText(g), "継ぎ目のズレが基準を超えています（最大 2.5 px、基準 1 px）", "fail, displacement");
         g.after.maximum_px = 0.9;
         CheckText(RegistrationGateStateText(g), "継ぎ目のズレが基準を超えています（最大 0.9 px。測定の不確かさを含めると基準 1 px を超えます）", "fail by the uncertainty");
+        // The three readings of the line follow one expression: over the line itself, over it only with the guard band (the sentence about the
+        // uncertainty), and inside. Over a grid of lines and maxima and at the edge of each; a guard band that is not finite is never read.
+        {
+            const auto saved_limits = g.seam_gate->limits;
+            const auto saved_maximum = g.after.maximum_px;
+            long long over_count = 0, uncertain_count = 0, inside_count = 0;
+            for (const double limit : {0.5, 1.0, 3.25}) {
+                for (const double guard : {0.0, 0.25, 0.5, std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::infinity()}) {
+                    const double edge = limit - (std::isfinite(guard) ? guard : 0.0);
+                    std::vector<double> maxima{edge, std::nextafter(edge, 2.0 * limit), std::nextafter(edge, 0.0), limit, std::nextafter(limit, 2.0 * limit),
+                        std::nextafter(limit, 0.0), 0.0};
+                    for (int i = 1; i <= 40; ++i) maxima.push_back(0.125 * i);
+                    for (const double maximum : maxima) {
+                        g.seam_gate->limits.limit_px = limit;
+                        g.seam_gate->limits.guard_band_px = guard;
+                        g.after.maximum_px = maximum;
+                        const std::string text = RegistrationGateStateText(g);
+                        const bool over = maximum > limit;
+                        const bool uncertain = !over && std::isfinite(guard) && maximum + guard > limit;
+                        const std::string what = "line " + std::to_string(limit) + " guard " + std::to_string(guard) + " maximum " + std::to_string(maximum);
+                        Check(Contains(text, "測定の不確かさを含めると") == uncertain, "uncertainty sentence: " + what);
+                        Check(Contains(text, "、基準 ") == over, "over the line itself: " + what);
+                        Check(Contains(text, "基準を超えています") && Contains(text, "最大 "), "a failed gate keeps its sentence: " + what);
+                        (over ? over_count : uncertain ? uncertain_count : inside_count)++;
+                    }
+                }
+            }
+            Check(over_count > 0 && uncertain_count > 0 && inside_count > 0, "the grid reaches all three readings");
+            g.seam_gate->limits = saved_limits;
+            g.after.maximum_px = saved_maximum;
+        }
+        {   // Inside the line: with a contradicted placement the maximum is the measured places' and the finding is said; without it, as before.
+            const auto kept_findings = g.findings;
+            g.after.maximum_px = 0.5;
+            g.findings.clear();
+            CheckText(RegistrationGateStateText(g), "継ぎ目のズレが基準を超えています（最大 0.5 px）", "fail inside the line, no contradicted placement");
+            g.findings = {{"global-placement-mismatch", "retake"}};
+            CheckText(RegistrationGateStateText(g), "継ぎ目のズレが基準を超えています（測れた所の最大 0.5 px。図面の配置が、周りの模様から見た位置と食い違っています）",
+                      "fail inside the line, the placement contradicted");
+            Check(ex::registration_gate::PlacementContradicted(g), "the finding is read as a contradicted placement");
+            g.after.maximum_px = 2.5;   // past the line: as before, whatever the findings
+            CheckText(RegistrationGateStateText(g), "継ぎ目のズレが基準を超えています（最大 2.5 px、基準 1 px）", "fail past the line, the placement contradicted");
+            g.findings = {{"global-placement-unverified", "review-visually"}};
+            Check(!ex::registration_gate::PlacementContradicted(g), "another finding is not a contradicted placement");
+            g.findings = kept_findings;
+            g.after.maximum_px = 0.9;
+        }
 
         // The guidance by the cause: a paper that stands up never sends the person to calibrate again.
         g.state = rg::GateState::fail;
@@ -918,6 +1237,8 @@ int main() {
         }
     }
     SurfaceRuleFailedText();
+    PhotoCorrectionTexts();
+    RemadePlacementUnverifiedTexts();
 
     std::cout << checks << " checks, " << failures << " failures\n";
     return failures == 0 ? 0 : 1;

@@ -2776,6 +2776,11 @@ if(BUILD_TESTING)
     target_link_libraries(m2_fixed_composite_recalibration_contracts PRIVATE a0_m2_fixed_composite_recalibration ole32 windowscodecs a0_m2_fixed_composite_condition_writer a0_live_view_map_nominal)
     a0_add_registration_lane_test(m2_capture_registration_contracts tests/capture_registration_tests.cpp)
     target_link_libraries(m2_capture_registration_contracts PRIVATE a0_m2_capture_registration a0_m2_fixed_composite_v2)
+    if(MSVC)
+        # The report v11's checks keep many whole records on the stack of one function at a time; with the frames of what they call, the
+        # default 1 MB stack overflows. 8 MB for this test only.
+        target_link_options(m2_capture_registration_contracts PRIVATE /STACK:8388608)
+    endif()
     # The pure parts of the confirmed position (#437 stage 2): the one written form of a number, the entered amounts and the expression that turns them
     # into a position (against the condition tool's earlier expression), the difference at the seam, and the envelope and cover checks of a hand step.
     a0_add_registration_lane_test(m2_confirmed_position_contracts tests/confirmed_position_tests.cpp
@@ -2783,6 +2788,15 @@ if(BUILD_TESTING)
     target_link_libraries(m2_confirmed_position_contracts PRIVATE a0_m2_fixed_composite_condition_writer)
     target_include_directories(m2_confirmed_position_contracts PRIVATE src/phase0/include src/common/include)
     target_link_libraries(m2_confirmed_position_contracts PRIVATE a0_m2_confirmed_position a0_m2_fixed_composite_v2)
+    # The decision of the photo correction (#437): the table of rows that says whether a position found from the photographs replaces the confirmed
+    # one, with its edges, its order and its codes. Header only and linked to no library of the project.
+    a0_add_registration_lane_test(m2_photo_correction_contracts tests/photo_correction_tests.cpp)
+    target_include_directories(m2_photo_correction_contracts PRIVATE src/m2/include)
+    # No caller of the product declares that its live view takes a position corrected from the photos (#437): the declaration keeps its false
+    # default until the change that makes a caller's live view take it, with that caller's live/JPEG agreement test (reads the sources; runs nothing).
+    add_test(NAME m2_photo_correction_caller_source_contracts
+        COMMAND "${CMAKE_COMMAND}" "-DSOURCE_ROOT=${CMAKE_SOURCE_DIR}" -P "${CMAKE_SOURCE_DIR}/tests/photo_correction_caller_source_tests.cmake")
+    set_tests_properties(m2_photo_correction_caller_source_contracts PROPERTIES TIMEOUT 120)
     a0_add_registration_lane_test(m2_fixed_composite_registration_text_contracts tests/fixed_composite_registration_text_tests.cpp)
     target_include_directories(m2_fixed_composite_registration_text_contracts PRIVATE src/phase0/include)
     target_link_libraries(m2_fixed_composite_registration_text_contracts PRIVATE a0_m2_capture_registration)
