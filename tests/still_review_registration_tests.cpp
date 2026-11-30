@@ -387,6 +387,66 @@ void ConfirmedThroughTheWriter(const Settings& s,const Frames& textured,const Ou
     }
 }
 
+// The photo correction through the writer (WriteUncalibratedStillReview): the lower limit of the condition reaches the decision, a caller that does
+// not take the corrected position gets the position it gave, and a remake that throws leaves the first composite as the only JPEG.
+//  (1) a condition without the lower limit and a position given: kept-not-enabled, whatever the caller says;
+//  (2) a condition with the limit and a caller that does not say it takes the corrected position: kept-not-enabled, the JPEG of (1) byte for byte, no limit
+//      in the record;
+//  (3) the limit and a caller that says it does: the decision runs with the limit (the position is moved past it, so it is corrected);
+//  (4) the same capture with a remake that throws, an ordinary failure and memory that runs out alike: one JPEG and one report, row 10, the JPEG of (1)
+//      byte for byte.
+void PhotoCorrectionThroughTheWriter(const Settings& s,const Frames& textured){
+    std::cout<<"the photo correction through the writer
+";
+    constexpr double kLowerLimit=0.05;   // a made-up number of this test
+    auto limited=s;
+    limited.loaded.condition.registration.photo_correction=FixedCompositeConditionV3::Registration::PhotoCorrection{kLowerLimit};
+    ConfirmedPosition given;
+    given.mapping=RegisteredMapping{content_registration::PoseParameters{0.1,0,0.05,0.5,0.25,0},SurfacePlane{0.5,0.0,0},std::nullopt};
+    given.source=ConfirmedPositionSource::after_capture;given.serial=4;given.condition_sha256=s.loaded.file_sha256;
+    int counter=0;
+    const auto run_with=[&](const Settings& condition,bool caller_takes_it){
+        const auto name="photo-correction-"+std::to_string(++counter);
+        auto q=RequestFor(textured,name.c_str(),condition,4);
+        q.fixed_composite_registration->confirmed_position=given;
+        q.fixed_composite_registration->live_takes_photo_correction=caller_takes_it;
+        return std::make_pair(Run(q),textured.root/name);
+    };
+    const auto decided=[](const Outcome& o)->const PhotoCorrectionRecord&{return *o.saved.fixed_composite_registration->registration.photo_correction;};
+    const auto level=[](const Outcome& o){return o.saved.fixed_composite_registration->registration.level.level;};
+    const auto count=[](const fs::path& folder,const fs::path& extension){
+        std::size_t n=0;
+        for(const auto& entry:fs::directory_iterator(folder))if(entry.is_regular_file() && entry.path().extension()==extension)++n;
+        return n;
+    };
+    const auto without_limit=run_with(s,true);
+    const auto not_declared=run_with(limited,false);
+    CHECK(decided(without_limit.first).outcome=="kept-not-enabled" && !decided(without_limit.first).minimum_difference_px && level(without_limit.first)==GeometryLevel::confirmed);
+    CHECK(decided(not_declared.first).outcome=="kept-not-enabled" && !decided(not_declared.first).minimum_difference_px && level(not_declared.first)==GeometryLevel::confirmed);
+    CHECK(not_declared.first.saved.jpeg_sha256==without_limit.first.saved.jpeg_sha256);
+    const auto taken=run_with(limited,true);
+    std::cout<<"  caller that takes it: "<<decided(taken.first).outcome<<'
+';
+    CHECK(decided(taken.first).minimum_difference_px==std::optional<double>(kLowerLimit));
+    CHECK(decided(taken.first).seam_difference_px && *decided(taken.first).seam_difference_px>kLowerLimit);
+    CHECK(decided(taken.first).outcome=="corrected" && level(taken.first)==GeometryLevel::photo_corrected && taken.first.saved.jpeg_sha256!=without_limit.first.saved.jpeg_sha256);
+    struct Failure {const char* what;RemakeFailureForTest kind;};
+    for(const auto& f:{Failure{"an ordinary failure",RemakeFailureForTest::runtime_error},Failure{"memory that runs out",RemakeFailureForTest::out_of_memory}}){
+        std::cout<<"  remake with "<<f.what<<'
+';
+        SetRemakeFailureForTest(f.kind);
+        std::optional<std::pair<Outcome,fs::path>> failed;
+        try{failed=run_with(limited,true);}catch(...){SetRemakeFailureForTest(RemakeFailureForTest::none);throw;}
+        SetRemakeFailureForTest(RemakeFailureForTest::none);
+        const auto& o=failed->first;
+        CHECK(decided(o).outcome=="kept-remade-unmeasured" && decided(o).remade_gate && !decided(o).remade_gate->maximum_px && !decided(o).corrected_mapping);
+        CHECK(level(o)==GeometryLevel::confirmed && o.text.find("\"outcome\":\"kept-remade-unmeasured\"")!=std::string::npos);
+        CHECK(o.saved.jpeg_sha256==without_limit.first.saved.jpeg_sha256);
+        CHECK(!o.result.jpeg.extension().empty() && count(failed->second,o.result.jpeg.extension())==1 && count(failed->second,o.result.report.extension())==1);
+    }
+    SetRemakeFailureForTest(RemakeFailureForTest::none);
+}
+
 // The capture's entrance (report v10): a confirmed position with a slope across the width, from any source, is refused as an input error
 // (std::invalid_argument, "confirmed position: ...") before anything is created; the report v10 cannot carry one.
 void EntranceRefusesSlopedPosition(const Settings& s){
@@ -443,6 +503,7 @@ int main(int argc,char** argv){
         SameAsV7(upright);
         ConfirmedThroughTheWriter(upright,frames,four);
         EntranceRefusesSlopedPosition(upright);
+        PhotoCorrectionThroughTheWriter(upright,frames);
         std::cout<<"checks="<<checks<<" failures="<<failures<<" seconds="<<Since(started)<<"\n";
         std::error_code ignored;fs::remove_all(root,ignored);
         return failures?1:0;

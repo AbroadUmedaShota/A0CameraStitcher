@@ -3211,13 +3211,15 @@ A0_TEST_OWN_FRAME void PhotoCorrectionCapture(){
     const auto given=[&](ex::ConfirmedPositionSource source,const ex::RegisteredMapping& m){
         auto r=request;r.confirmed_position=Position(source,m.pose,m.surface);return r;
     };
-    const auto moved=[&](double tx,double ty,double rz,double h0){
-        auto m=hit;m.pose.tx_mm+=tx;m.pose.ty_mm+=ty;m.pose.rz_deg+=rz;m.surface.h0_mm+=h0;return m;
+    const auto moved_from=[&](const ex::RegisteredMapping& base,double tx,double ty,double rz,double h0){
+        auto m=base;m.pose.tx_mm+=tx;m.pose.ty_mm+=ty;m.pose.rz_deg+=rz;m.surface.h0_mm+=h0;return m;
     };
-    // (a) The position is the estimate's own mapping with a little noise, ten times: never corrected (the difference is within the lower limit).
+    const auto moved=[&](double tx,double ty,double rz,double h0){return moved_from(hit,tx,ty,rz,h0);};
+    // (a) The position is the true position with a little noise, ten times: never corrected (the difference to the estimate is within the lower
+    // limit). The noise is centred on the true position and not on the estimate, so that an estimate that is off the truth shows as a difference.
     for(int k=0;k<10;++k){
         const double e=0.02*(k-5);
-        const auto r=given(ex::ConfirmedPositionSource::after_capture,moved(e,-0.5*e,0.002*(k%3-1),0.05*(k%2)));
+        const auto r=given(ex::ConfirmedPositionSource::after_capture,moved_from(truth,e,-0.5*e,0.002*(k%3-1),0.05*(k%2)));
         const auto x=run(r);
         CHECK(outcome(x)=="kept-difference-within-band" && x.prepared.capture.level.level==ex::GeometryLevel::confirmed && !x.prepared.capture.photo_correction->remade_gate);
         recorded(x,r,__LINE__);
@@ -3329,6 +3331,34 @@ A0_TEST_OWN_FRAME void PhotoCorrectionCapture(){
         const auto before=ex::CaptureEstimateRunsForTest();
         ex::ApplyPhotoCorrection(r,prepared);
         CHECK(ex::CaptureEstimateRunsForTest()==before && prepared.capture.photo_correction && prepared.capture.photo_correction->remade_gate.has_value());
+    }
+    // (i) A remake that throws (row 10), an ordinary failure and memory that runs out alike: the position given stays, its composite is the one
+    // kept (the one a caller that does not take the correction gets), the remade gate is recorded as not run, and the v11 writer and reader take
+    // the record. The same capture without the failure is corrected, so the scenes reach the remake.
+    {
+        const auto r=given(ex::ConfirmedPositionSource::after_capture,far);
+        CHECK(outcome(run(r))=="corrected");
+        auto without=r;without.live_takes_photo_correction=false;
+        const auto kept=run(without);
+        struct Failure {const char* what;ex::RemakeFailureForTest kind;};
+        for(const auto& f:{Failure{"an ordinary failure",ex::RemakeFailureForTest::runtime_error},Failure{"memory that runs out",ex::RemakeFailureForTest::out_of_memory}}){
+            std::cout<<"  remake with "<<f.what<<'
+';
+            ex::SetRemakeFailureForTest(f.kind);
+            std::optional<Run> failed;
+            try{failed=run(r);}catch(...){ex::SetRemakeFailureForTest(ex::RemakeFailureForTest::none);throw;}
+            ex::SetRemakeFailureForTest(ex::RemakeFailureForTest::none);
+            const auto& x=*failed;
+            const auto& c=x.prepared.capture;
+            const auto& p=c.photo_correction;
+            CHECK(outcome(x)=="kept-remade-unmeasured");
+            CHECK(p && p->remade_gate && !p->remade_gate->maximum_px && p->remade_gate->state==rg::GateState::not_run && !p->corrected_mapping);
+            CHECK(c.level.level==ex::GeometryLevel::confirmed && SameBits(c.level.mapping.pose,far.pose) && SamePlaneBits(c.level.mapping.surface,far.surface));
+            CHECK(x.prepared.composite.image.bgr==kept.prepared.composite.image.bgr);
+            CHECK(c.confirmed_position && SameBits(c.confirmed_position->mapping.pose,far.pose) && c.confirmed_check && c.confirmed_check->used);
+            recorded(x,r,__LINE__);
+        }
+        CHECK(outcome(run(r))=="corrected");
     }
     // The caller does not take a corrected position (the default of the request), the condition carries the lower limit and the position is moved
     // past it: row 2. The JPEG is the given position's, the record carries no limit, the estimate ran once, and the capture is the one a condition

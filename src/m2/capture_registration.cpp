@@ -1709,6 +1709,8 @@ sg::SeamMeasurement MeasureSeamWithAnchors(const render::BgrImage& a,const rende
 
 // How many times a capture ran the pose estimate (CaptureEstimateRunsForTest).
 std::atomic<std::uint64_t> g_capture_estimate_runs{0};
+// The failure that a test asked the remake of the photo correction to make (SetRemakeFailureForTest).
+std::atomic<RemakeFailureForTest> g_remake_failure{RemakeFailureForTest::none};
 
 // Runs one stage of the capture. A stage that throws is dropped and the capture goes on one level lower: the composite is made in
 // every case (the owner's decision 1). std::bad_alloc is not a stage's failure and goes to the caller.
@@ -2177,6 +2179,11 @@ namespace {
 // estimate, the surface, layer 2, the folds and the position's record are the first capture's; nothing is estimated again. The gate is
 // planned again from the time plan as it was before the first gate, and is asked at the level photo-corrected (GateSettingsOfLevel).
 PreparedCaptureRegistration RemadeWithEstimate(const CaptureRegistrationRequest& r,const PreparedCaptureRegistration& first){
+    switch(g_remake_failure.load(std::memory_order_acquire)){
+        case RemakeFailureForTest::runtime_error:throw std::runtime_error("the remake failed (test)");
+        case RemakeFailureForTest::out_of_memory:throw std::bad_alloc();
+        case RemakeFailureForTest::none:break;
+    }
     const auto& hit=*first.capture.level.estimate_hit;
     PreparedCaptureRegistration out;
     out.capture=first.capture;
@@ -2243,6 +2250,8 @@ void ApplyPhotoCorrection(const CaptureRegistrationRequest& r,PreparedCaptureReg
     prepared.capture.photo_correction=std::move(record);
     prepared.capture.warning_tolerance=WarningToleranceRecord{r.lines.seam_limit_px,std::string(kWarningToleranceSeamLine)};
 }
+
+void SetRemakeFailureForTest(RemakeFailureForTest failure) noexcept{g_remake_failure.store(failure,std::memory_order_release);}
 
 std::uint64_t CaptureEstimateRunsForTest(){return g_capture_estimate_runs.load(std::memory_order_relaxed);}
 

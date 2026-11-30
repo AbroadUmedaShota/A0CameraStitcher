@@ -753,6 +753,10 @@ struct GateSettings {
 // stage photo-correction is asked when the remake is due: kept by the first plan (PreparedCaptureRegistration::photo_correction_planned) and
 // by the time left then. Never changes the given position or its record (confirmed_position).
 void ApplyPhotoCorrection(const CaptureRegistrationRequest& request,PreparedCaptureRegistration& prepared);
+// For tests: makes the next remakes of ApplyPhotoCorrection fail (every one until it is set back to none), so that the scene of row 10 (a remake that
+// throws) can be run: runtime_error is an ordinary failure, out_of_memory throws std::bad_alloc. The product never sets it: it is none.
+enum class RemakeFailureForTest { none, runtime_error, out_of_memory };
+void SetRemakeFailureForTest(RemakeFailureForTest failure) noexcept;
 // For tests: how many times PrepareCaptureRegistration has run the pose estimate in this process. The photo correction never runs it.
 [[nodiscard]] std::uint64_t CaptureEstimateRunsForTest();
 
