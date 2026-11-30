@@ -3415,9 +3415,20 @@ A0_TEST_OWN_FRAME void ReportV11RemadeUnverified(double lambda){
     }
 }
 
-int main(){
+int main(int argc,char** argv){
     // Every line is written at once, so that the last one before a crash is in the log.
     std::cout<<std::unitbuf;
+    // With the argument report-v11, the report v11's checks alone (the short ones; the capture paths take minutes).
+    if(argc>1 && std::string(argv[1])=="report-v11"){
+        try{
+            ReportV11();
+            const double lambda=LambdaOf(Record(ex::GeometryLevel::g2),60);
+            ReportV11DecisionGrid(lambda);
+            ReportV11RemadeUnverified(lambda);
+        }catch(const std::exception& error){std::cerr<<"unexpected exception: "<<error.what()<<'\n';return 1;}
+        std::cout<<checks<<" checks, "<<failures<<" failures\n";
+        return failures?1:0;
+    }
     try{
         RoundTrip();
         Tamper();

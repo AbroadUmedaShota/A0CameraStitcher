@@ -2547,6 +2547,11 @@ if(BUILD_TESTING)
     target_link_libraries(m2_fixed_composite_recalibration_contracts PRIVATE a0_m2_fixed_composite_recalibration ole32 windowscodecs a0_live_view_map_nominal)
     a0_add_registration_lane_test(m2_capture_registration_contracts tests/capture_registration_tests.cpp)
     target_link_libraries(m2_capture_registration_contracts PRIVATE a0_m2_capture_registration a0_m2_fixed_composite_v2)
+    if(MSVC)
+        # The report v11's checks keep many whole records on the stack of one function at a time; with the frames of what they call, the
+        # default 1 MB stack overflows. 8 MB for this test only.
+        target_link_options(m2_capture_registration_contracts PRIVATE /STACK:8388608)
+    endif()
     # The pure parts of the confirmed position (#437 stage 2): the one written form of a number, the entered amounts and the expression that turns them
     # into a position (against the condition tool's earlier expression), the difference at the seam, and the envelope and cover checks of a hand step.
     a0_add_registration_lane_test(m2_confirmed_position_contracts tests/confirmed_position_tests.cpp
