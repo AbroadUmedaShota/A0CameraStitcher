@@ -394,7 +394,9 @@ void ConfirmedThroughTheWriter(const Settings& s,const Frames& textured,const Ou
 //      in the record;
 //  (3) the limit and a caller that says it does: the decision runs with the limit (the position is moved past it, so it is corrected);
 //  (4) the same capture with a remake that throws, an ordinary failure and memory that runs out alike: one JPEG and one report, row 10, the JPEG of (1)
-//      byte for byte.
+//      byte for byte;
+//  (5) the corrected capture of (3) leaves one JPEG and one report, and the next capture given its corrected mapping is not corrected again and
+//      writes the same JPEG.
 void PhotoCorrectionThroughTheWriter(const Settings& s,const Frames& textured){
     std::cout<<"the photo correction through the writer\n";
     constexpr double kLowerLimit=0.05;   // a made-up number of this test
@@ -428,6 +430,20 @@ void PhotoCorrectionThroughTheWriter(const Settings& s,const Frames& textured){
     CHECK(decided(taken.first).minimum_difference_px==std::optional<double>(kLowerLimit));
     CHECK(decided(taken.first).seam_difference_px && *decided(taken.first).seam_difference_px>kLowerLimit);
     CHECK(decided(taken.first).outcome=="corrected" && level(taken.first)==GeometryLevel::photo_corrected && taken.first.saved.jpeg_sha256!=without_limit.first.saved.jpeg_sha256);
+    // (5) The corrected capture leaves one JPEG and one report. The next capture is given the corrected mapping (what a live view that takes it gives):
+    // the estimate finds the same mapping, the difference is exactly 0, nothing is remade, and its JPEG is the corrected capture's, byte for byte
+    // (the JPEG of a correction is drawn with the mapping its record says).
+    CHECK(count(taken.second,taken.first.result.jpeg.extension())==1 && count(taken.second,taken.first.result.report.extension())==1);
+    CHECK(decided(taken.first).corrected_mapping.has_value());
+    if(decided(taken.first).corrected_mapping){
+        auto next=given;next.mapping=*decided(taken.first).corrected_mapping;
+        auto q=RequestFor(textured,"photo-correction-next",limited,4);
+        q.fixed_composite_registration->confirmed_position=next;q.fixed_composite_registration->live_takes_photo_correction=true;
+        const auto again=Run(q);
+        std::cout<<"  the next capture, given the corrected mapping: "<<decided(again).outcome<<'\n';
+        CHECK(decided(again).outcome=="kept-difference-within-band" && decided(again).seam_difference_px==std::optional<double>(0.0) && !decided(again).remade_gate);
+        CHECK(level(again)==GeometryLevel::confirmed && again.saved.jpeg_sha256==taken.first.saved.jpeg_sha256);
+    }
     struct Failure {const char* what;RemakeFailureForTest kind;};
     for(const auto& f:{Failure{"an ordinary failure",RemakeFailureForTest::runtime_error},Failure{"memory that runs out",RemakeFailureForTest::out_of_memory}}){
         std::cout<<"  remake with "<<f.what<<'\n';
