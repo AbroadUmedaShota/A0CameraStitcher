@@ -47,6 +47,7 @@ internal static class WpdCompositeStageContracts
         await HandStepsAreOffWhileThePerCameraViewIsShownAsync();
         await APerCameraFrameThatBreaksTheAgreementClosesTheDisplayAsync();
         await ThePerCameraViewNeverSwitchesByItselfAsync();
+        await NoWordOfTheAgentStaysInThePanesWhenAnAnswerDoesNotComeAsync();
         SourcesKeepToTheirPlaces();
     }
 
@@ -962,9 +963,12 @@ internal static class WpdCompositeStageContracts
         rig.Agent.GarbageNextState = true;
         delay.Release();
         await WaitForAsync(() => rig.Stage.AlertText == WpdLiveStageText.AlertDistrustedAgreement, "the answer that breaks the agreement was read");
+        // A reading taken through the stage's own lock ends only after the loop has left its turn, so what the loop does next
+        // (wait again, or end) has been decided when it returns: a loop that went on would be waiting.
+        await rig.Stage.PollOnceAsync();
         var operations = rig.Agent.OperationTotal;
         delay.Release();
-        await Task.Delay(150);
+        await rig.Stage.PollOnceAsync();
         Check.Equal(operations, rig.Agent.OperationTotal);
         Check.Equal(0, delay.Waiting);
 
@@ -976,9 +980,11 @@ internal static class WpdCompositeStageContracts
         await WaitForAsync(() => delay2.Waiting == 1, "the loop of the second stage waits");
         var result = await rig2.Stage.ShutdownAsync();
         Check.True(result.Completed, "the close is confirmed");
+
+        // The close cancels the wait itself: no wait is left, and letting go of any wait reads nothing.
+        Check.Equal(0, delay2.Waiting);
         var closed = rig2.Agent.OperationTotal;
         delay2.Release();
-        await Task.Delay(150);
         Check.Equal(closed, rig2.Agent.OperationTotal);
         Check.Equal(0, delay2.Waiting);
         Check.True(rig2.Launcher.Launches[0].Process.Disposed, "the handle is released");
@@ -1131,6 +1137,87 @@ internal static class WpdCompositeStageContracts
         await rig.Stage.PollOnceAsync();
         Check.Equal(operations, rig.Agent.OperationTotal);
         Check.True(bound.Controls.BandRows.Count == 0 && bound.Controls.JoinedLevelRows.Count == 0, "no band and no level lines");
+    }
+
+    // In the cameras view each pane holds the camera program's words too (the failure sentence of a camera). When an answer does
+    // not come, contact is lost or the Agent is not trusted, none of those words stays in any pane, and no picture.
+    private static async Task NoWordOfTheAgentStaysInThePanesWhenAnAnswerDoesNotComeAsync()
+    {
+        const string failureSentence = "試験のカメラの失敗の文";
+        var scenarios = new (string What, WpdLivePaneState PaneState, bool Recovers, Func<Rig, Task> Arrange)[]
+        {
+            (
+                "one answer that did not come",
+                WpdLivePaneState.NoAgent,
+                true,
+                async rig =>
+                {
+                    rig.Agent.ThrowOnState = true;
+                    await rig.Stage.PollOnceAsync();
+                }),
+            (
+                "answers that stopped coming",
+                WpdLivePaneState.NoAgent,
+                false,
+                async rig =>
+                {
+                    rig.Agent.ThrowOnState = true;
+                    for (var attempt = 0; attempt < Rig.FailureLimit; attempt++)
+                    {
+                        await rig.Stage.PollOnceAsync();
+                    }
+                }),
+            (
+                "an answer that breaks the agreement",
+                WpdLivePaneState.Closed,
+                false,
+                async rig =>
+                {
+                    rig.Agent.GarbageNextState = true;
+                    await rig.Stage.PollOnceAsync();
+                }),
+        };
+
+        foreach (var scenario in scenarios)
+        {
+            using var rig = await LiveRigAsync();
+
+            // The first camera has failed, with the Agent's sentence for it; the second one is live.
+            rig.Agent.MutatePayload = payload =>
+            {
+                var camera = payload["cameras"]![0]!;
+                camera["state"] = "failed";
+                camera["failureText"] = failureSentence;
+                camera["frameAgeMs"] = 3000;
+            };
+            rig.Stage.SelectedViewMode = WpdCompositeViewMode.PerCamera;
+            await rig.Stage.PollOnceAsync();
+            var failedPane = rig.Stage.Panes[0];
+            var livePane = rig.Stage.Panes[1];
+            Check.True(failedPane.DetailText == failureSentence && failedPane.IsDetailVisible, $"{scenario.What}: the Agent's sentence for the failed camera is shown while it is read");
+            Check.True(livePane.IsLive && livePane.IsImageVisible, $"{scenario.What}: the other camera is live with a picture");
+
+            await scenario.Arrange(rig);
+            foreach (var pane in rig.Stage.Panes)
+            {
+                Check.Equal(scenario.PaneState, pane.State);
+                Check.Equal(string.Empty, pane.DetailText);
+                Check.False(pane.IsDetailVisible, $"{scenario.What}: no detail in {pane.Alias}");
+                Check.False(pane.IsImageVisible, $"{scenario.What}: no picture in {pane.Alias}");
+                Check.False(pane.IsLive, $"{scenario.What}: {pane.Alias} is not live");
+            }
+
+            Check.False(rig.Stage.AlertText.Contains(failureSentence, StringComparison.Ordinal), $"{scenario.What}: the alert holds no word of the camera program's failure sentence");
+
+            if (scenario.Recovers)
+            {
+                // The next state that is read brings the panes back, from that state.
+                rig.Agent.ThrowOnState = false;
+                await rig.Stage.PollOnceAsync();
+                Check.True(rig.Stage.Panes[0].DetailText == failureSentence, "the failed camera's sentence is the new state's");
+                Check.True(rig.Stage.Panes[1].IsLive && rig.Stage.Panes[1].IsImageVisible, "the live camera is back with a picture");
+            }
+        }
     }
 
     private static async Task ThePerCameraViewNeverSwitchesByItselfAsync()

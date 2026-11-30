@@ -881,12 +881,15 @@ public sealed class WpdCompositeStageViewModel : ObservableObject
         // again. The table of hand steps is the hello's and stays; a later state brings the status back.
         _status = null;
         DropPicture();
+
+        // The panes hold the camera program's words too (the failure sentence of a camera): they are closed with the rest, in the
+        // screen's fixed words, until a state is read again. Dropping the pictures alone would leave those sentences on the screen.
+        ClosePanes(WpdLivePaneState.NoAgent);
         if (_consecutiveFailures >= _options.MaxConsecutiveFailures)
         {
             _lostContact = true;
             _actionText = string.Empty;
             _lastState = null;
-            ClosePanes(WpdLivePaneState.NoAgent);
             StopLoop();
         }
 
