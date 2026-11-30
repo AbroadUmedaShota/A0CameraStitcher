@@ -1367,8 +1367,13 @@ static class WpdCameraAgentProtocolV2Tests
 
             var text = File.ReadAllText(file);
             var name = Path.GetFileName(file);
+            // Any file that names the stage 2 client in any spelling (its interface, the concrete client), the lifetime, the
+            // Agent's life for stage 2 is counted, so a screen that holds the client through "var" and names only the life is not
+            // missed.
             if (!text.Contains("IWpdCameraAgentClientV2", StringComparison.Ordinal) &&
-                !text.Contains("WpdCameraAgentLifetimeV2", StringComparison.Ordinal))
+                !text.Contains("WpdCameraAgentClientV2", StringComparison.Ordinal) &&
+                !text.Contains("WpdCameraAgentLifetimeV2", StringComparison.Ordinal) &&
+                !text.Contains("WpdCameraAgentLifecycleV2", StringComparison.Ordinal))
             {
                 continue;
             }
@@ -1424,6 +1429,36 @@ static class WpdCameraAgentProtocolV2Tests
         Check.Throws<ArgumentException>(() => WpdCameraAgentProtocolV2Codec.DeserializeFrameResponse(frame, frameId, "CAM-Z", registered));
         Check.Throws<ArgumentException>(() => WpdCameraAgentProtocolV2Codec.DeserializeFrameResponse(frame, frameId, "CAM-A", []));
         Check.Throws<ArgumentException>(() => WpdCameraAgentProtocolV2Codec.DeserializeFrameResponse(frame, frameId, "CAM-A", ["CAM-B", "CAM-C"]));
+
+        // A hand step is read against what was sent as a hand step: an empty or undefined camera, direction, size or serial is
+        // a fault of the caller.
+        var stepRequestId = RequestIdOf("press-step.request.json");
+        var stepResponse = Read("press-step.response.json");
+        var goodStep = new WpdV2PressResult
+        {
+            Press = WpdV2Press.StepPosition,
+            PressId = "efefefefefefefefefefefefefefefef",
+            CameraAlias = "CAM-B",
+            Direction = WpdV2StepDirection.Right,
+            Size = WpdV2StepSize.Fine,
+            SeenSerial = 0,
+        };
+        Check.True(WpdCameraAgentProtocolV2Codec.DeserializePressResponse(stepResponse, stepRequestId, goodStep).Succeeded, "A hand step is read against what was sent.");
+        foreach (var badStep in new[]
+                 {
+                     goodStep with { CameraAlias = null },
+                     goodStep with { CameraAlias = string.Empty },
+                     goodStep with { CameraAlias = "cam-b" },
+                     goodStep with { Direction = null },
+                     goodStep with { Direction = (WpdV2StepDirection)99 },
+                     goodStep with { Size = null },
+                     goodStep with { Size = (WpdV2StepSize)99 },
+                     goodStep with { SeenSerial = null },
+                     goodStep with { SeenSerial = -1 },
+                 })
+        {
+            Check.Throws<ArgumentException>(() => WpdCameraAgentProtocolV2Codec.DeserializePressResponse(stepResponse, stepRequestId, badStep));
+        }
 
         var pressId = RequestIdOf("press-start.request.json");
         foreach (var badPressId in new[] { string.Empty, "ABABABABABABABABABABABABABABABAB", new string('0', 32), "abab" })

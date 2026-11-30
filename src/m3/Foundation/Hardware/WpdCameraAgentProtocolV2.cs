@@ -740,6 +740,16 @@ public static partial class WpdCameraAgentProtocolV2Codec
             throw new ArgumentException("The press ID that the answer is read against is not a press ID.", nameof(sent));
         }
 
+        // What a hand step was sent as is checked as well: an acceptance is read against the camera, the direction, the
+        // size and the serial that were sent, and an empty or undefined one is a fault of the caller, not of the Agent.
+        if (sent.Press == WpdV2Press.StepPosition &&
+            (sent.CameraAlias is null || !IsValidAlias(sent.CameraAlias) || sent.SeenSerial is null or < 0 ||
+             sent.Direction is not { } sentDirection || !Enum.IsDefined(sentDirection) ||
+             sent.Size is not { } sentSize || !Enum.IsDefined(sentSize)))
+        {
+            throw new ArgumentException("What the hand step was sent as is not a hand step that the answer can be read against.", nameof(sent));
+        }
+
         using var envelope = ParseEnvelope(json, expectedRequestId);
         if (!envelope.Success)
         {
