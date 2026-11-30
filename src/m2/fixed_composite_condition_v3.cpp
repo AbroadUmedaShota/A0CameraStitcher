@@ -2,9 +2,6 @@
 #include "a0/m2/rig_profile_v2.hpp"
 #include "a0/m2/experimental/parallax_correction.hpp"
 #include "a0/m2/experimental/seam_blend.hpp"
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
 #include <Windows.h>
 #include <algorithm>
 #include <cctype>
@@ -36,12 +33,6 @@ constexpr long long kMaximumRegionUm=1'000'000'000;
 // Largest count of blocks, in the limits (a count of blocks of the estimator's coarse stage).
 constexpr long long kMaximumBlocks=1'000'000;
 
-std::runtime_error IoError(const char* what){
-    return std::runtime_error(std::string("fixed composite condition v3 ")+what+" (error "+std::to_string(GetLastError())+")");
-}
-void RemoveOwnPartial(const std::filesystem::path& partial){
-    std::error_code ignored;std::filesystem::remove(partial,ignored);
-}
 std::string_view WithoutBom(std::string_view text){
     if(text.starts_with("\xEF\xBB\xBF"))text.remove_prefix(3); // encoding marker only
     return text;
@@ -96,49 +87,6 @@ std::string ReadRegularFile(const std::filesystem::path& file,std::size_t limit,
     text.resize(static_cast<size_t>(in.gcount()));
     if(text.size()>limit)throw std::invalid_argument(std::string(what)+" too large");
     return text;
-}
-
-// Writes `text` as a NEW file: an exclusive partial beside it, flushed, read back and compared (and checked by `verify`), then moved
-// without replacing. An existing file or partial is never overwritten. (The same steps as the v2 writer's.)
-void WriteNewFile(const std::filesystem::path& file,const std::string& text,const char* what,const std::function<bool(const std::string&)>& verify){
-    std::error_code error;
-    const auto parent=file.parent_path();
-    if(file.filename().empty() || (!parent.empty() && !std::filesystem::is_directory(parent,error)))
-        throw std::invalid_argument(std::string(what)+" folder does not exist");
-    const auto existing=std::filesystem::symlink_status(file,error);
-    if(existing.type()!=std::filesystem::file_type::not_found) // MSVC also sets `error` for a missing file
-        throw std::invalid_argument(std::string(what)+" already exists; never overwrite");
-    auto partial=file;partial+=L".partial";
-    // Exclusive: a partial that is already there is somebody else's, not ours to reuse.
-    const HANDLE handle=CreateFileW(partial.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
-    if(handle==INVALID_HANDLE_VALUE){
-        if(GetLastError()==ERROR_FILE_EXISTS || GetLastError()==ERROR_ALREADY_EXISTS)
-            throw std::invalid_argument(std::string(what)+" partial already exists");
-        throw IoError("partial cannot be created");
-    }
-    bool open=true;
-    try{
-        DWORD written{};
-        if(!WriteFile(handle,text.data(),static_cast<DWORD>(text.size()),&written,nullptr) || written!=text.size())throw IoError("write failed");
-        if(!FlushFileBuffers(handle))throw IoError("flush failed");
-        open=false;if(!CloseHandle(handle))throw IoError("close failed");
-    }catch(...){
-        if(open)CloseHandle(handle);RemoveOwnPartial(partial);throw;
-    }
-    try{
-        std::string reread;
-        { // closed before the move
-            std::ifstream in(partial,std::ios::binary);
-            reread.assign(std::istreambuf_iterator<char>(in),std::istreambuf_iterator<char>());
-        }
-        if(reread!=text || !verify(reread))
-            throw std::runtime_error(std::string(what)+" partial changed");
-        // No MOVEFILE_REPLACE_EXISTING: an existing target makes the move fail.
-        if(!MoveFileExW(partial.c_str(),file.c_str(),MOVEFILE_WRITE_THROUGH))
-            throw IoError("cannot be moved into place without replacing");
-    }catch(...){
-        RemoveOwnPartial(partial);throw;
-    }
 }
 
 // ---- Number text ----
@@ -650,18 +598,4 @@ std::optional<LoadedFixedCompositeConditionV3> LoadActiveFixedCompositeRevisionV
     return BindLoaded(revisions.rbegin()->second,last_text,hash);
 }
 
-void WriteFixedCompositeConditionV3(const std::filesystem::path& folder,const FixedCompositeConditionV3& condition){
-    // Format validates; the file ends with a newline.
-    const auto text=FormatFixedCompositeConditionV3(condition)+"\n";
-    const auto name=FixedCompositeRevisionFileName(condition.revision.sequence);
-    if(condition.revision.sequence>1){
-        // A revision is written after the one before it, so a number is never skipped.
-        std::error_code error;
-        const auto before=std::filesystem::symlink_status(folder/FixedCompositeRevisionFileName(condition.revision.sequence-1),error);
-        if(before.type()!=std::filesystem::file_type::regular)throw std::invalid_argument("the previous revision is not there; a revision number is never skipped");
-    }
-    WriteNewFile(folder/name,text,"fixed composite revision",[&](const std::string& reread){
-        return FormatFixedCompositeConditionV3(ParseFixedCompositeConditionV3(reread))+"\n"==text;
-    });
-}
 }

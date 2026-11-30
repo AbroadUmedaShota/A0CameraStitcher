@@ -307,10 +307,10 @@ else()
     target_compile_options(a0_m2_seam_blend PRIVATE -Wall -Wextra -Wpedantic -ffp-contract=off)
 endif()
 
-# Fixed composite condition record (#399): strict reader and formatter, the
-# overlap-band seam default and the exclusive file writer. Development only;
-# it holds no approval and is not part of the product stitch path.
-add_library(a0_m2_fixed_composite src/m2/fixed_composite_condition.cpp src/m2/fixed_scale_correction.cpp)
+# Fixed composite condition record (#399): strict reader and formatter (the record's code is in the header) and the
+# overlap-band seam default. Development only; it holds no approval and is not part of the product stitch path.
+# The exclusive file writers of the records are in a0_m2_fixed_composite_condition_writer.
+add_library(a0_m2_fixed_composite src/m2/fixed_scale_correction.cpp)
 target_include_directories(a0_m2_fixed_composite PUBLIC src/m2/include src/common/include)
 target_link_libraries(a0_m2_fixed_composite PUBLIC a0_m2_render)
 target_compile_definitions(a0_m2_fixed_composite PRIVATE UNICODE _UNICODE NOMINMAX)
@@ -427,6 +427,20 @@ if(MSVC)
     target_compile_options(a0_m2_fixed_composite_v2 PRIVATE /W4 /permissive- /EHsc /utf-8)
 else()
     target_compile_options(a0_m2_fixed_composite_v2 PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+
+# The writers of the condition records and of the profile file beside them (v1, v2 and v3): an exclusive partial, flushed, read back and moved
+# without replacing (CreateFileW, WriteFile, MoveFileExW, remove of the own partial). Apart from the readers so that a program that only reads
+# a condition does not hold them: the window, the tools and the tests link this library; the camera program does not.
+add_library(a0_m2_fixed_composite_condition_writer src/m2/fixed_composite_condition_write.cpp src/m2/fixed_composite_condition_write_v2.cpp
+    src/m2/fixed_composite_condition_write_v3.cpp)
+target_include_directories(a0_m2_fixed_composite_condition_writer PUBLIC src/m2/include src/common/include PRIVATE src/m2)
+target_link_libraries(a0_m2_fixed_composite_condition_writer PUBLIC a0_m2_fixed_composite_v2 a0_m2_fixed_composite)
+target_compile_definitions(a0_m2_fixed_composite_condition_writer PRIVATE UNICODE _UNICODE NOMINMAX)
+if(MSVC)
+    target_compile_options(a0_m2_fixed_composite_condition_writer PRIVATE /W4 /permissive- /EHsc /utf-8)
+else()
+    target_compile_options(a0_m2_fixed_composite_condition_writer PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 
 # Per-capture registration of camera B by the content of the overlap (#417 P2, docs/design/fixed-composite-registration.md):
@@ -1421,7 +1435,7 @@ if(BUILD_TESTING)
     # blend settings at view scale, seam fit, choice of C. Camera free.
     add_executable(a0_fixed_composite_preview_tests tests/fixed_composite_preview_tests.cpp)
     target_include_directories(a0_fixed_composite_preview_tests PRIVATE src/phase0/include src/common/include)
-    target_link_libraries(a0_fixed_composite_preview_tests PRIVATE a0_m2_fixed_composite_v2 a0_m2_fixed_composite a0_m2_seam_blend a0_m2_render)
+    target_link_libraries(a0_fixed_composite_preview_tests PRIVATE a0_m2_fixed_composite_v2 a0_m2_fixed_composite a0_m2_seam_blend a0_m2_render a0_m2_fixed_composite_condition_writer)
     if(MSVC)
         target_compile_options(a0_fixed_composite_preview_tests PRIVATE /W4 /permissive- /EHsc /utf-8)
     endif()
@@ -1431,7 +1445,7 @@ if(BUILD_TESTING)
     # grid and seam against the full-size mapping, the choice of C, the texts, and the v1 pin.
     add_executable(a0_fixed_composite_preview_v2_tests tests/fixed_composite_preview_v2_tests.cpp)
     target_include_directories(a0_fixed_composite_preview_v2_tests PRIVATE src/phase0/include src/common/include)
-    target_link_libraries(a0_fixed_composite_preview_v2_tests PRIVATE a0_m2_fixed_composite_v2 a0_m2_fixed_composite a0_m2_seam_blend a0_m2_render)
+    target_link_libraries(a0_fixed_composite_preview_v2_tests PRIVATE a0_m2_fixed_composite_v2 a0_m2_fixed_composite a0_m2_seam_blend a0_m2_render a0_m2_fixed_composite_condition_writer)
     if(MSVC)
         target_compile_options(a0_fixed_composite_preview_v2_tests PRIVATE /W4 /permissive- /EHsc /utf-8)
     endif()
@@ -1443,7 +1457,7 @@ if(BUILD_TESTING)
     # fixed mapping and a zero base pose it is the v2 C byte for byte.
     add_executable(a0_fixed_composite_preview_v3_tests tests/fixed_composite_preview_v3_tests.cpp)
     target_include_directories(a0_fixed_composite_preview_v3_tests PRIVATE src/phase0/include src/common/include)
-    target_link_libraries(a0_fixed_composite_preview_v3_tests PRIVATE a0_m2_fixed_composite_v2 a0_m2_fixed_composite a0_m2_seam_blend a0_m2_render)
+    target_link_libraries(a0_fixed_composite_preview_v3_tests PRIVATE a0_m2_fixed_composite_v2 a0_m2_fixed_composite a0_m2_seam_blend a0_m2_render a0_m2_fixed_composite_condition_writer)
     if(MSVC)
         target_compile_options(a0_fixed_composite_preview_v3_tests PRIVATE /W4 /permissive- /EHsc /fp:precise /utf-8)
     endif()
@@ -1525,7 +1539,7 @@ if(BUILD_TESTING)
     add_executable(a0_live_composite_frame_tests tests/live_composite_frame_tests.cpp)
     target_include_directories(a0_live_composite_frame_tests PRIVATE src/phase0/include src/common/include)
     target_compile_definitions(a0_live_composite_frame_tests PRIVATE NOMINMAX)
-    target_link_libraries(a0_live_composite_frame_tests PRIVATE a0_m2_fixed_composite_v2 a0_m2_fixed_composite a0_m2_seam_blend a0_m2_content_registration a0_m2_registration_pose a0_m2_render)
+    target_link_libraries(a0_live_composite_frame_tests PRIVATE a0_m2_fixed_composite_v2 a0_m2_fixed_composite a0_m2_seam_blend a0_m2_content_registration a0_m2_registration_pose a0_m2_render a0_m2_fixed_composite_condition_writer)
     if(MSVC)
         target_compile_options(a0_live_composite_frame_tests PRIVATE /W4 /permissive- /EHsc /fp:precise /utf-8)
     endif()
@@ -1559,7 +1573,7 @@ if(BUILD_TESTING)
     add_test(NAME m2_seam_blend_threads_contracts COMMAND a0_seam_blend_threads_tests)
     set_tests_properties(m2_seam_blend_threads_contracts PROPERTIES TIMEOUT 600)
     add_executable(a0_fixed_composite_condition_tests tests/fixed_composite_condition_tests.cpp)
-    target_link_libraries(a0_fixed_composite_condition_tests PRIVATE a0_m2_fixed_composite)
+    target_link_libraries(a0_fixed_composite_condition_tests PRIVATE a0_m2_fixed_composite a0_m2_fixed_composite_condition_writer)
     if(MSVC)
         target_compile_options(a0_fixed_composite_condition_tests PRIVATE /W4 /permissive- /EHsc /utf-8)
     endif()
@@ -1602,7 +1616,7 @@ if(BUILD_TESTING)
         target_compile_definitions(a0_m2_offline_stitcher PRIVATE A0_ENABLE_UNCALIBRATED_REVIEW=1)
         target_link_libraries(a0_m2_offline_stitcher PRIVATE a0_m2_overlap_estimation a0_m2_seam_blend a0_m2_fixed_composite a0_m2_fixed_composite_v2 a0_m2_capture_registration)
         add_executable(a0_still_review_tests tests/still_review_tests.cpp)
-        target_link_libraries(a0_still_review_tests PRIVATE a0_m2_offline_stitcher a0_m2_fixed_composite a0_phase0_core ole32 windowscodecs)
+        target_link_libraries(a0_still_review_tests PRIVATE a0_m2_offline_stitcher a0_m2_fixed_composite a0_phase0_core ole32 windowscodecs a0_m2_fixed_composite_condition_writer)
         target_compile_definitions(a0_still_review_tests PRIVATE NOMINMAX)
         if(MSVC)
             target_compile_options(a0_still_review_tests PRIVATE /utf-8)
@@ -1613,7 +1627,7 @@ if(BUILD_TESTING)
         # the v7 report. Full-size synthetic frames, no camera.
         add_executable(a0_still_review_lens_tests tests/still_review_lens_tests.cpp)
         target_include_directories(a0_still_review_lens_tests PRIVATE src/phase0/include)
-        target_link_libraries(a0_still_review_lens_tests PRIVATE a0_m2_offline_stitcher a0_m2_fixed_composite a0_m2_fixed_composite_v2 ole32 windowscodecs)
+        target_link_libraries(a0_still_review_lens_tests PRIVATE a0_m2_offline_stitcher a0_m2_fixed_composite a0_m2_fixed_composite_v2 ole32 windowscodecs a0_m2_fixed_composite_condition_writer)
         target_compile_definitions(a0_still_review_lens_tests PRIVATE NOMINMAX)
         if(MSVC)
             target_compile_options(a0_still_review_lens_tests PRIVATE /W4 /permissive- /EHsc /utf-8)
@@ -1625,7 +1639,7 @@ if(BUILD_TESTING)
         # The JPEG path of the registered fixed composite (#417 J8): a condition v3 revision and its profile, the capture
         # registration (estimate, layer 2, level, composite, gate), the v8 report. Full-size synthetic frames, no camera, no window.
         add_executable(a0_still_review_registration_tests tests/still_review_registration_tests.cpp)
-        target_link_libraries(a0_still_review_registration_tests PRIVATE a0_m2_offline_stitcher a0_m2_fixed_composite a0_m2_fixed_composite_v2 a0_m2_capture_registration a0_m2_rig_profile_v2 ole32 windowscodecs)
+        target_link_libraries(a0_still_review_registration_tests PRIVATE a0_m2_offline_stitcher a0_m2_fixed_composite a0_m2_fixed_composite_v2 a0_m2_capture_registration a0_m2_rig_profile_v2 ole32 windowscodecs a0_m2_fixed_composite_condition_writer)
         target_compile_definitions(a0_still_review_registration_tests PRIVATE NOMINMAX)
         if(MSVC)
             target_compile_options(a0_still_review_registration_tests PRIVATE /W4 /permissive- /EHsc /utf-8)
@@ -1637,7 +1651,7 @@ if(BUILD_TESTING)
         # lines made from a real report. Full-size synthetic frames, no camera, no window.
         add_executable(a0_pair_review_registration_tests tests/pair_review_registration_tests.cpp)
         target_include_directories(a0_pair_review_registration_tests PRIVATE src/phase0/include)
-        target_link_libraries(a0_pair_review_registration_tests PRIVATE a0_m2_offline_stitcher a0_m2_fixed_composite a0_m2_fixed_composite_v2 a0_m2_capture_registration a0_m2_rig_profile_v2 ole32 windowscodecs)
+        target_link_libraries(a0_pair_review_registration_tests PRIVATE a0_m2_offline_stitcher a0_m2_fixed_composite a0_m2_fixed_composite_v2 a0_m2_capture_registration a0_m2_rig_profile_v2 ole32 windowscodecs a0_m2_fixed_composite_condition_writer)
         target_compile_definitions(a0_pair_review_registration_tests PRIVATE NOMINMAX)
         if(MSVC)
             target_compile_options(a0_pair_review_registration_tests PRIVATE /W4 /permissive- /EHsc /utf-8)
@@ -1673,7 +1687,7 @@ if(BUILD_TESTING)
         # the composite's pixels, the PNG record, and the inspector (--export-seam-crops, --seam-crops-smoke). No camera.
         add_executable(a0_seam_crops_tests tests/seam_crops_tests.cpp)
         target_include_directories(a0_seam_crops_tests PRIVATE src/phase0/include)
-        target_link_libraries(a0_seam_crops_tests PRIVATE a0_m2_offline_stitcher a0_m2_fixed_composite a0_m2_fixed_composite_v2 a0_m2_capture_registration a0_m2_rig_profile_v2 a0_phase0_core ole32 windowscodecs)
+        target_link_libraries(a0_seam_crops_tests PRIVATE a0_m2_offline_stitcher a0_m2_fixed_composite a0_m2_fixed_composite_v2 a0_m2_capture_registration a0_m2_rig_profile_v2 a0_phase0_core ole32 windowscodecs a0_m2_fixed_composite_condition_writer)
         target_compile_definitions(a0_seam_crops_tests PRIVATE NOMINMAX)
         if(MSVC)
             target_compile_options(a0_seam_crops_tests PRIVATE /W4 /permissive- /EHsc /utf-8)
@@ -1688,7 +1702,7 @@ if(BUILD_TESTING)
         # Camera and window free.
         add_executable(a0_still_review_condition_v3_tests tests/still_review_condition_v3_tests.cpp)
         target_include_directories(a0_still_review_condition_v3_tests PRIVATE src/phase0/include src/common/include)
-        target_link_libraries(a0_still_review_condition_v3_tests PRIVATE a0_m2_fixed_composite_v2)
+        target_link_libraries(a0_still_review_condition_v3_tests PRIVATE a0_m2_fixed_composite_v2 a0_m2_fixed_composite_condition_writer)
         target_compile_definitions(a0_still_review_condition_v3_tests PRIVATE NOMINMAX)
         if(MSVC)
             target_compile_options(a0_still_review_condition_v3_tests PRIVATE /W4 /permissive- /EHsc /fp:precise /utf-8)
@@ -1715,7 +1729,7 @@ if(BUILD_TESTING)
         add_executable(a0_recalibration_job_tests tests/recalibration_job_tests.cpp)
         target_include_directories(a0_recalibration_job_tests PRIVATE src/phase0/include src/common/include)
         target_link_libraries(a0_recalibration_job_tests PRIVATE a0_m2_offline_stitcher a0_m2_fixed_composite a0_m2_fixed_composite_v2 a0_m2_capture_registration
-            a0_m2_rig_profile_v2 a0_m2_fixed_composite_recalibration ole32 windowscodecs)
+            a0_m2_rig_profile_v2 a0_m2_fixed_composite_recalibration ole32 windowscodecs a0_m2_fixed_composite_condition_writer)
         target_compile_definitions(a0_recalibration_job_tests PRIVATE NOMINMAX)
         if(MSVC)
             target_compile_options(a0_recalibration_job_tests PRIVATE /W4 /permissive- /EHsc /fp:precise /utf-8)
@@ -1739,7 +1753,7 @@ if(BUILD_TESTING)
         add_test(NAME review_alignment_contracts COMMAND a0_review_alignment_tests)
         add_executable(A0CameraStitcher.StillReview src/phase0/experimental/still_review_main.cpp)
         target_include_directories(A0CameraStitcher.StillReview PRIVATE src/phase0/include)
-        target_link_libraries(A0CameraStitcher.StillReview PRIVATE a0_m2_offline_stitcher a0_m2_fixed_composite a0_m2_fixed_composite_v2 user32 gdi32 windowscodecs ole32 comdlg32)
+        target_link_libraries(A0CameraStitcher.StillReview PRIVATE a0_m2_offline_stitcher a0_m2_fixed_composite a0_m2_fixed_composite_v2 user32 gdi32 windowscodecs ole32 comdlg32 a0_m2_fixed_composite_condition_writer)
         target_compile_definitions(A0CameraStitcher.StillReview PRIVATE UNICODE _UNICODE NOMINMAX)
         if(A0_BUILD_WPD_RECALIBRATION)
             target_link_libraries(A0CameraStitcher.StillReview PRIVATE a0_m2_fixed_composite_recalibration a0_recalibration_grid_reading)
@@ -1764,7 +1778,7 @@ if(BUILD_TESTING)
         add_dependencies(A0CameraStitcher.WpdDualPreview A0CameraStitcher.StillReview)
         # The libraries the preview's main links; the test binary of the confirmation screen uses the same list, so a library
         # added to the preview is added to both here.
-        set(a0_wpd_dual_preview_link_libraries a0_phase0_core a0_wpd_live_view_transfer a0_m2_render a0_m2_overlap_estimation a0_m2_offline_stitcher a0_m2_fixed_composite a0_m2_fixed_composite_v2 a0_m2_content_registration a0_m2_confirmed_position a0_m2_grid_sheet_tilt user32 gdi32 windowscodecs ole32 PortableDeviceGuids)
+        set(a0_wpd_dual_preview_link_libraries a0_phase0_core a0_wpd_live_view_transfer a0_m2_render a0_m2_overlap_estimation a0_m2_offline_stitcher a0_m2_fixed_composite a0_m2_fixed_composite_v2 a0_m2_fixed_composite_condition_writer a0_m2_content_registration a0_m2_confirmed_position a0_m2_grid_sheet_tilt user32 gdi32 windowscodecs ole32 PortableDeviceGuids)
         target_link_libraries(A0CameraStitcher.WpdDualPreview PRIVATE ${a0_wpd_dual_preview_link_libraries})
         target_compile_definitions(A0CameraStitcher.WpdDualPreview PRIVATE UNICODE _UNICODE NOMINMAX)
         add_test(NAME preview_level_ui_contracts COMMAND A0CameraStitcher.WpdDualPreview --level-ui-smoke)
@@ -2379,13 +2393,28 @@ if(BUILD_TESTING)
         "${CMAKE_SOURCE_DIR}/tests/fixtures/rig-profile-v2")
 
     add_executable(a0_fixed_composite_condition_v2_tests tests/fixed_composite_condition_v2_tests.cpp)
-    target_link_libraries(a0_fixed_composite_condition_v2_tests PRIVATE a0_m2_fixed_composite_v2)
+    target_link_libraries(a0_fixed_composite_condition_v2_tests PRIVATE a0_m2_fixed_composite_v2 a0_m2_fixed_composite_condition_writer)
     if(MSVC)
         target_compile_options(a0_fixed_composite_condition_v2_tests PRIVATE /W4 /permissive- /EHsc /utf-8)
     endif()
     add_test(NAME m2_fixed_composite_condition_v2_contracts COMMAND a0_fixed_composite_condition_v2_tests
         "${CMAKE_SOURCE_DIR}/tests/fixtures/rig-profile-v2")
     set_tests_properties(m2_fixed_composite_condition_v2_contracts PROPERTIES TIMEOUT 60)
+    # The link closure of a program that reads a condition and writes none: the readers of the condition v2 and v3 are linked without
+    # a0_m2_fixed_composite_condition_writer, and the map of the link has no object or name of a writer. Camera free, window free.
+    add_executable(a0_condition_reader_closure_tests tests/condition_reader_closure_tests.cpp)
+    target_link_libraries(a0_condition_reader_closure_tests PRIVATE a0_m2_fixed_composite_v2)
+    a0_defer_to_end_of_configure(a0_assert_no_link_dependency a0_condition_reader_closure_tests
+        FORBIDDEN_LIBRARIES a0_m2_fixed_composite_condition_writer)
+    if(MSVC)
+        target_compile_options(a0_condition_reader_closure_tests PRIVATE /W4 /permissive- /EHsc /utf-8)
+        target_link_options(a0_condition_reader_closure_tests PRIVATE "/MAP:$<TARGET_FILE_DIR:a0_condition_reader_closure_tests>/a0_condition_reader_closure_tests.map")
+    endif()
+    add_test(NAME condition_reader_closure
+        COMMAND "${CMAKE_COMMAND}" "-DEXE=$<TARGET_FILE:a0_condition_reader_closure_tests>"
+            "-DMAP=$<TARGET_FILE_DIR:a0_condition_reader_closure_tests>/a0_condition_reader_closure_tests.map"
+            -P "${CMAKE_SOURCE_DIR}/tests/condition_reader_closure_tests.cmake")
+    set_tests_properties(condition_reader_closure PROPERTIES TIMEOUT 60)
 
     # Mappings, scale centre and the creation checks of the v2 condition (#405 W6).
     add_executable(a0_fixed_composite_creation_tests tests/fixed_composite_creation_tests.cpp)
@@ -2412,7 +2441,7 @@ if(BUILD_TESTING)
     # the profile copy, the policy limit and the recorded mount orientation.
     add_executable(a0_fixed_composite_tool_v2_tests tests/fixed_composite_tool_v2_tests.cpp)
     target_include_directories(a0_fixed_composite_tool_v2_tests PRIVATE src/phase0/include src/common/include)
-    target_link_libraries(a0_fixed_composite_tool_v2_tests PRIVATE a0_m2_fixed_composite_v2)
+    target_link_libraries(a0_fixed_composite_tool_v2_tests PRIVATE a0_m2_fixed_composite_v2 a0_m2_fixed_composite_condition_writer)
     if(MSVC)
         target_compile_options(a0_fixed_composite_tool_v2_tests PRIVATE /W4 /permissive- /EHsc /utf-8)
     endif()
@@ -2574,23 +2603,24 @@ if(BUILD_TESTING)
     a0_defer_to_end_of_configure(a0_assert_no_link_dependency m2_fast_seam_measurer_contracts)
     a0_add_registration_lane_test(m2_fixed_composite_condition_v3_contracts tests/fixed_composite_condition_v3_tests.cpp
         "${CMAKE_SOURCE_DIR}/tests/fixtures/rig-profile-v2")
-    target_link_libraries(m2_fixed_composite_condition_v3_contracts PRIVATE a0_m2_fixed_composite_v2)
+    target_link_libraries(m2_fixed_composite_condition_v3_contracts PRIVATE a0_m2_fixed_composite_v2 a0_m2_fixed_composite_condition_writer)
     a0_add_registration_lane_test(m2_fixed_composite_tool_v3_contracts tests/fixed_composite_tool_v3_tests.cpp
         "${CMAKE_SOURCE_DIR}/tests/fixtures/rig-profile-v2")
     target_include_directories(m2_fixed_composite_tool_v3_contracts PRIVATE src/phase0/include src/common/include)
-    target_link_libraries(m2_fixed_composite_tool_v3_contracts PRIVATE a0_m2_fixed_composite_v2)
+    target_link_libraries(m2_fixed_composite_tool_v3_contracts PRIVATE a0_m2_fixed_composite_v2 a0_m2_fixed_composite_condition_writer)
     # Recalibration of camera B from one pair (#434): the kind recalibrated of the condition v3, the pose baked into a new draft profile, the
     # candidate revision and its checks, and the whole path on rendered synthetic pairs. Camera and file free (the settings are a temporary folder).
     a0_add_registration_lane_test(m2_fixed_composite_recalibration_contracts tests/fixed_composite_recalibration_tests.cpp
         "${CMAKE_SOURCE_DIR}/tests/fixtures/rig-profile-v2")
     target_include_directories(m2_fixed_composite_recalibration_contracts PRIVATE src/phase0/include src/common/include)
-    target_link_libraries(m2_fixed_composite_recalibration_contracts PRIVATE a0_m2_fixed_composite_recalibration ole32 windowscodecs)
+    target_link_libraries(m2_fixed_composite_recalibration_contracts PRIVATE a0_m2_fixed_composite_recalibration ole32 windowscodecs a0_m2_fixed_composite_condition_writer)
     a0_add_registration_lane_test(m2_capture_registration_contracts tests/capture_registration_tests.cpp)
     target_link_libraries(m2_capture_registration_contracts PRIVATE a0_m2_capture_registration a0_m2_fixed_composite_v2)
     # The pure parts of the confirmed position (#437 stage 2): the one written form of a number, the entered amounts and the expression that turns them
     # into a position (against the condition tool's earlier expression), the difference at the seam, and the envelope and cover checks of a hand step.
     a0_add_registration_lane_test(m2_confirmed_position_contracts tests/confirmed_position_tests.cpp
         "${CMAKE_SOURCE_DIR}/tests/fixtures/rig-profile-v2")
+    target_link_libraries(m2_confirmed_position_contracts PRIVATE a0_m2_fixed_composite_condition_writer)
     target_include_directories(m2_confirmed_position_contracts PRIVATE src/phase0/include src/common/include)
     target_link_libraries(m2_confirmed_position_contracts PRIVATE a0_m2_confirmed_position a0_m2_fixed_composite_v2)
     a0_add_registration_lane_test(m2_fixed_composite_registration_text_contracts tests/fixed_composite_registration_text_tests.cpp)

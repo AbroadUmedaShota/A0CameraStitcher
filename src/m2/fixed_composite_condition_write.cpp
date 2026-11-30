@@ -1,7 +1,4 @@
 #include "a0/m2/experimental/fixed_composite_condition.hpp"
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
 #include <Windows.h>
 #include <iterator>
 
