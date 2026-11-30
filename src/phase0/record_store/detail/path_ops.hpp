@@ -1,0 +1,114 @@
+#pragma once
+
+// Private to the capture record store. The functions here take paths; they are reached from the store's own sources only. The
+// camera agent includes agent_records.hpp, never this header.
+
+#include "a0/phase0/record_store/agent_records.hpp"
+
+#include <chrono>
+#include <cstddef>
+#include <filesystem>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace a0::phase0::record_store::detail {
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// Lengths. A path of 260 characters or more does not fit in MAX_PATH, and the reparse-point check cannot tell a path that is too
+// long from a parent that is not made yet (see IsReparsePoint). The root is therefore kept short enough that the longest path the
+// store makes stays below the limit, and every path is checked again before it is made, opened or moved.
+inline constexpr std::size_t kMaxPathChars = 259;
+// run-<13 digits>-<10 digits>
+inline constexpr std::size_t kMaxRunIdChars = 4 + 13 + 1 + 10;
+// CAM-A, CAM-B, CAM-C, CAM-D
+inline constexpr std::size_t kMaxAliasChars = 5;
+// camera-original_jpg: the name the camera agent gives the image it receives, after SanitizeFileName
+inline constexpr std::size_t kMaxSourceNameChars = 19;
+
+// \pairs\<run>\quarantine\capture\<alias>\watchdog_<source name>.bin, the longest path under the root.
+inline constexpr std::size_t kLongestRelativeChars =
+    (1 + sizeof("pairs") - 1) +
+    (1 + kMaxRunIdChars) +
+    (1 + sizeof("quarantine") - 1) +
+    (1 + sizeof("capture") - 1) +
+    (1 + kMaxAliasChars) +
+    (1 + sizeof("watchdog_") - 1 + kMaxSourceNameChars + sizeof(".bin") - 1);
+
+inline constexpr std::size_t kMaxRootChars = kMaxPathChars - kLongestRelativeChars;
+static_assert(kLongestRelativeChars == 93);
+static_assert(kMaxRootChars == 166);
+
+// Throws RecordStoreError when the path (as an absolute path) has more than kMaxPathChars characters.
+void CheckPathLength(const std::filesystem::path& path);
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// Moved from the evidence writer without a change of behaviour.
+
+[[nodiscard]] std::string SanitizeFileName(std::string_view value);
+[[nodiscard]] bool IsSafeName(std::string_view value) noexcept;
+[[nodiscard]] bool IsReparsePoint(const std::filesystem::path& path);
+void PrepareReparseFreeDirectory(
+    const std::filesystem::path& trusted_root,
+    const std::filesystem::path& directory);
+void WriteBytesExclusive(
+    const std::filesystem::path& path,
+    const std::vector<unsigned char>& bytes);
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// New.
+
+[[nodiscard]] bool IsRunIdShape(std::string_view value) noexcept;
+
+// Throws RecordStoreError when `target` or any folder above it, from the volume down, is a reparse point.
+void RequireReparseFreeChain(const std::filesystem::path& target);
+
+// Like PrepareReparseFreeDirectory but makes nothing: `directory` must exist under `trusted_root`, be a directory, and have no
+// reparse point in its chain (the root's chain included).
+void RequireReparseFreeDirectory(
+    const std::filesystem::path& trusted_root,
+    const std::filesystem::path& directory);
+
+// Makes exactly one folder. Its parent must exist and be a reparse-free directory under `trusted_root`; refuses when the folder
+// already exists. The chain is checked again after the folder is made.
+void CreateDirectoryExclusive(
+    const std::filesystem::path& trusted_root,
+    const std::filesystem::path& directory);
+
+// Moves `from` to `to` without replacing. Checks the chain of the parent of `to` just before the move.
+void PublishWithoutReplace(
+    const std::filesystem::path& from,
+    const std::filesystem::path& to);
+
+[[nodiscard]] std::unique_ptr<ExclusiveStream> OpenExclusiveFile(const std::filesystem::path& path);
+
+[[nodiscard]] PersistOutcome PersistOriginalExactlyOne(
+    const std::filesystem::path& run_root,
+    std::string_view transaction_id,
+    std::string_view camera_alias,
+    const std::vector<Candidate>& candidates,
+    std::optional<std::chrono::steady_clock::time_point> transaction_deadline,
+    const std::function<void()>& before_atomic_rename,
+    const std::function<std::chrono::steady_clock::time_point()>& steady_now,
+    const StateCallback& on_state);
+
+// Longest path that PersistOriginalExactlyOne makes for these candidates; the caller checks it against kMaxPathChars.
+[[nodiscard]] std::size_t LongestPersistPathChars(
+    const std::filesystem::path& run_root,
+    std::string_view transaction_id,
+    std::string_view camera_alias,
+    const std::vector<Candidate>& candidates);
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// Two questions that the root check asks of the system. They are only declared here. The definitions are in one of two small
+// libraries: the real one (known folder, GetDriveTypeW) or the one that tests link to choose the answers.
+
+// <local application data>\A0CameraStitcher
+[[nodiscard]] std::filesystem::path KnownFolderBase();
+// GetDriveTypeW of "X:\". The value is the Win32 drive type (DRIVE_FIXED is 3).
+[[nodiscard]] unsigned DriveTypeOf(const std::wstring& drive_root);
+
+} // namespace a0::phase0::record_store::detail

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "a0/phase0/record_store/agent_records.hpp"
+#include "a0/phase0/record_store/caller_paths.hpp"
 #include "a0/phase0/sha256_hex.hpp"
 #include "a0/phase0/transport_error.hpp"
 #include "a0/phase0/wpd_identity.hpp"
@@ -843,7 +845,12 @@ private:
     int requested_pairs,
     const std::function<HybridPairResult()>& capture_pair_once);
 
-[[nodiscard]] std::string NewRunId();
+// Moved to the capture record store (record_store/agent_records.hpp, caller_paths.hpp); the names stay available here.
+using record_store::DecodedJpegInfo;
+using record_store::FullyDecodeJpeg;
+using record_store::IsValidJpeg;
+using record_store::NewRunId;
+using record_store::caller::WriteBytesExclusive;
 [[nodiscard]] std::filesystem::path DefaultIdentityMapPath();
 [[nodiscard]] std::filesystem::path DefaultSingleIdentityV3Path();
 void PersistSingleIdentityV3(
@@ -851,16 +858,8 @@ void PersistSingleIdentityV3(
     std::string_view alias,
     const std::vector<CameraInfo>& sdk_cameras,
     const std::vector<CameraInfo>& wpd_cameras);
-[[nodiscard]] bool IsValidJpeg(const std::vector<unsigned char>& bytes);
 [[nodiscard]] std::vector<unsigned char> ExtractD810LiveViewJpeg(
     const std::vector<unsigned char>& frame_with_header);
-
-// Creates `path` exclusively (CREATE_NEW), does not follow a reparse point,
-// writes through, and flushes before closing. Throws when anything already
-// exists at `path` or the parent directory is not a prepared local directory.
-void WriteBytesExclusive(
-    const std::filesystem::path& path,
-    const std::vector<unsigned char>& bytes);
 [[nodiscard]] std::optional<std::vector<std::string>> ParsePackedStringLabels(
     const std::vector<unsigned char>& bytes,
     std::size_t maximum_labels,

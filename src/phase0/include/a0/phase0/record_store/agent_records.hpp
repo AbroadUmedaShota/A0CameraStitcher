@@ -1,0 +1,213 @@
+#pragma once
+
+// The part of the capture record store that the camera agent may use.
+//
+// Everything the agent writes into the capture record folder goes through this header. It takes no path and no unchecked string:
+//   - the record root is made from the known folder of the current user only (TrustedRecordRoot::ForKnownFolder),
+//   - a run folder is made exclusively under that root (RecordRun::CreateExclusive),
+//   - names are checked once (SafeName::Check, RunId::Check) and only the checked types are accepted afterwards,
+//   - places inside a run are named by RunPart, never by a path.
+// Declarations only: there is no function body in this header, so a translation unit that includes it carries no write call.
+// The functions that take a path live in a separate header for the operator window and the command line tool.
+
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <span>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <type_traits>
+#include <vector>
+
+namespace a0::phase0::record_store {
+
+// Raised by the checks of this store when a place cannot be written safely (root, length, reparse point, name shape).
+class RecordStoreError final : public std::runtime_error {
+public:
+    explicit RecordStoreError(const std::string& message);
+};
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// JPEG checks on bytes.
+
+inline constexpr std::size_t kMaximumJpegBytes = 256U * 1024U * 1024U;
+
+struct DecodedJpegInfo {
+    std::uint32_t width{};
+    std::uint32_t height{};
+};
+
+// Marker check only: starts with FF D8, ends with FF D9.
+[[nodiscard]] bool IsValidJpeg(const std::vector<unsigned char>& bytes);
+
+// Uses Windows Imaging Component and reads every decoded pixel. Marker-only JPEG validation is intentionally insufficient for
+// PC-direct originals.
+[[nodiscard]] DecodedJpegInfo FullyDecodeJpeg(
+    const std::vector<unsigned char>& bytes,
+    std::uint32_t expected_width,
+    std::uint32_t expected_height);
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// Checked names.
+
+// run-<milliseconds>-<sequence>
+[[nodiscard]] std::string NewRunId();
+
+// 1 to 64 characters of [A-Za-z0-9_-]. Made by Check only.
+class SafeName final {
+public:
+    [[nodiscard]] static std::optional<SafeName> Check(std::string_view value);
+    [[nodiscard]] const std::string& Str() const noexcept;
+
+private:
+    explicit SafeName(std::string value);
+    std::string value_;
+};
+
+// A run ID: run-<1 to 13 digits>-<1 to 10 digits>, and a SafeName. The shape that NewRunId makes. Made by Check only.
+class RunId final {
+public:
+    [[nodiscard]] static std::optional<RunId> Check(std::string_view value);
+    [[nodiscard]] const std::string& Str() const noexcept;
+
+private:
+    explicit RunId(std::string value);
+    std::string value_;
+};
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// Root and run.
+
+// The one folder the agent writes under: <local application data>\A0CameraStitcher\operator-wpd.
+// There is one maker, ForKnownFolder. It works the place out from the known folder of the user, checks it (drive-qualified local
+// path on a fixed drive, no device or stream syntax, a length that leaves room for the longest path the store makes, no reparse
+// point from the volume down) and does not create anything. No constructor takes a path.
+class TrustedRecordRoot final {
+public:
+    [[nodiscard]] static TrustedRecordRoot ForKnownFolder();
+    [[nodiscard]] const std::filesystem::path& Path() const noexcept;
+
+private:
+    explicit TrustedRecordRoot(std::filesystem::path path);
+    std::filesystem::path path_;
+};
+
+static_assert(!std::is_constructible_v<TrustedRecordRoot, std::filesystem::path>);
+static_assert(!std::is_convertible_v<std::filesystem::path, TrustedRecordRoot>);
+static_assert(!std::is_default_constructible_v<TrustedRecordRoot>);
+
+struct RootFoldersState {
+    bool root_created{false};
+    bool pairs_present{false};
+    bool approved_settings_present{false};
+};
+
+// Makes the root, pairs\ and approved-settings\ only when the root does not exist. When the root exists nothing is made and the
+// state says which of the two folders are there (a folder that is missing is not made again).
+[[nodiscard]] RootFoldersState EnsureRootFolders(const TrustedRecordRoot& root);
+
+// A run folder: pairs\<run ID>\, made exclusively. There is no other maker.
+class RecordRun final {
+public:
+    // Fails when pairs\ is missing or the run folder already exists. Does not make pairs\.
+    [[nodiscard]] static RecordRun CreateExclusive(const TrustedRecordRoot& root, const RunId& id);
+    [[nodiscard]] const std::filesystem::path& Path() const noexcept;
+    [[nodiscard]] const std::filesystem::path& RootPath() const noexcept;
+
+private:
+    RecordRun(std::filesystem::path root_path, std::filesystem::path run_path);
+    std::filesystem::path root_path_;
+    std::filesystem::path run_path_;
+};
+
+// Places inside a run folder.
+//   transport           transport\
+//   capture             capture\<alias>\
+//   quarantine_capture  quarantine\capture\<alias>\
+//   state               state\
+//   review              review\
+// capture and quarantine_capture need an alias; the others take none.
+enum class RunPart {
+    transport,
+    capture,
+    quarantine_capture,
+    state,
+    review,
+};
+
+enum class FileSuffix {
+    json,        // .json
+    bin,         // .bin
+    jpg_partial, // .jpg.partial
+};
+
+// Makes the folder of a part (and its parents). Checks the chain from the volume down again before and after.
+void CreateRunPart(
+    const RecordRun& run,
+    RunPart part,
+    const std::optional<SafeName>& alias = std::nullopt);
+
+// Writes one new file in a part, exclusively: fails when anything exists under the name, and never follows a link.
+void WriteRunFileExclusive(
+    const RecordRun& run,
+    RunPart part,
+    const std::optional<SafeName>& alias,
+    const SafeName& name,
+    FileSuffix suffix,
+    const std::vector<unsigned char>& bytes);
+
+// A new file in a part that is written in pieces (the bytes of a transfer in progress). Exclusive like WriteRunFileExclusive.
+class ExclusiveStream {
+public:
+    virtual ~ExclusiveStream();
+    virtual void Write(std::span<const unsigned char> bytes) = 0;
+    // Flushes to disk and closes. Throws when either fails. A stream that is destroyed without Finish is closed and left as is.
+    virtual void Finish() = 0;
+};
+
+[[nodiscard]] std::unique_ptr<ExclusiveStream> OpenExclusiveStream(
+    const RecordRun& run,
+    RunPart part,
+    const std::optional<SafeName>& alias,
+    const SafeName& name,
+    FileSuffix suffix);
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// The original image.
+
+// One image found after a capture. The bytes are not copied: they must outlive the call.
+struct Candidate {
+    std::string_view source_name;
+    const std::vector<unsigned char>& bytes;
+    bool attributable{true};
+};
+
+struct PersistOutcome {
+    bool success{false};
+    std::filesystem::path path;
+    std::uintmax_t bytes{0};
+    std::string sha256;
+    std::string error_category;
+    std::string error_detail;
+};
+
+// Called with a state name and a note (empty when there is none) at the points where the run records a state.
+using StateCallback = std::function<void(std::string_view state, std::string_view note)>;
+
+// Keeps exactly one attributable JPEG as capture\<alias>\original.jpg: writes original.jpg.partial, renames it without replacing,
+// reads it back and checks size, JPEG markers and SHA-256. Anything else (none, several, late, not a JPEG) is kept in
+// quarantine\capture\<alias>\. The deadline is checked before the write, after the partial file, before the rename, after the
+// rename and after the read-back; the rename is never done after the deadline.
+[[nodiscard]] PersistOutcome PersistOriginalExactlyOne(
+    const RecordRun& run,
+    const SafeName& alias,
+    const std::vector<Candidate>& candidates,
+    std::optional<std::chrono::steady_clock::time_point> deadline,
+    const StateCallback& on_state);
+
+} // namespace a0::phase0::record_store

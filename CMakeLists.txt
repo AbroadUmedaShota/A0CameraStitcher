@@ -44,8 +44,56 @@ if(NIKON_D810_SDK_ROOT)
     endif()
 endif()
 
-add_library(a0_phase0_core
-    src/phase0/cli_safety.cpp
+# The capture record store: the guards for the folders that capture evidence is written into (reparse-point chain, exclusive create,
+# no replacing rename, name and length checks). Split in libraries so that the camera agent can use the part that takes no path and
+# cannot reach the part that takes one.
+#   a0_phase0_base                      TransportError and Sha256Hex (moved out of a0_phase0_core; the same files)
+#   a0_phase0_record_store              the store itself; agent_records.hpp is the header the camera agent may include
+#   a0_phase0_record_store_system_root  the real answers to "where is the known folder" and "is this drive fixed"
+#   a0_phase0_record_store_test_root    the answers a test chooses (tests only; never linked together with the system root)
+#   a0_phase0_record_store_caller       the functions that take a path (caller_paths.hpp), for the window and the command line tools
+add_library(a0_phase0_base STATIC
+    src/phase0/transport_error.cpp
+    src/phase0/sha256_hex.cpp
+)
+target_include_directories(a0_phase0_base PUBLIC src/phase0/include src/common/include)
+target_compile_definitions(a0_phase0_base PRIVATE UNICODE _UNICODE NOMINMAX)
+target_link_libraries(a0_phase0_base PRIVATE bcrypt)
+
+add_library(a0_phase0_record_store STATIC
+    src/phase0/record_store/agent_records.cpp
+    src/phase0/record_store/jpeg_check.cpp
+    src/phase0/record_store/original_persist.cpp
+    src/phase0/record_store/record_paths.cpp
+    src/phase0/record_store/record_root_known_folder.cpp
+    src/phase0/record_store/record_write.cpp
+)
+target_compile_definitions(a0_phase0_record_store PRIVATE UNICODE _UNICODE NOMINMAX)
+target_link_libraries(a0_phase0_record_store PUBLIC a0_phase0_base PRIVATE ole32 windowscodecs)
+
+add_library(a0_phase0_record_store_system_root STATIC
+    src/phase0/record_store/record_root_system.cpp
+)
+target_compile_definitions(a0_phase0_record_store_system_root PRIVATE UNICODE _UNICODE NOMINMAX)
+target_link_libraries(a0_phase0_record_store_system_root PUBLIC a0_phase0_record_store PRIVATE shell32 ole32)
+
+add_library(a0_phase0_record_store_caller STATIC
+    src/phase0/record_store/caller_paths.cpp
+)
+target_compile_definitions(a0_phase0_record_store_caller PRIVATE UNICODE _UNICODE NOMINMAX)
+target_link_libraries(a0_phase0_record_store_caller PUBLIC a0_phase0_record_store)
+
+if(MSVC)
+    foreach(a0_record_store_target a0_phase0_base a0_phase0_record_store a0_phase0_record_store_system_root a0_phase0_record_store_caller)
+        target_compile_options(${a0_record_store_target} PRIVATE /W4 /permissive- /EHsc /utf-8)
+    endforeach()
+else()
+    foreach(a0_record_store_target a0_phase0_base a0_phase0_record_store a0_phase0_record_store_system_root a0_phase0_record_store_caller)
+        target_compile_options(${a0_record_store_target} PRIVATE -Wall -Wextra -Wpedantic)
+    endforeach()
+endif()
+
+add_library(a0_phase0_core    src/phase0/cli_safety.cpp
     src/phase0/dual_binding_camera_agent.cpp
     src/phase0/dual_bound_live_view.cpp
     src/phase0/dual_hardware_capture_backend.cpp
@@ -55,8 +103,6 @@ add_library(a0_phase0_core
     src/phase0/hardware_camera_agent.cpp
     src/phase0/hardware_camera_agent_pipe.cpp
     src/phase0/phase0.cpp
-    src/phase0/transport_error.cpp
-    src/phase0/sha256_hex.cpp
     src/phase0/wpd_identity.cpp
     src/phase0/fake_camera_transport.cpp
     src/phase0/hardware_process_lease.cpp
@@ -70,6 +116,7 @@ add_library(a0_phase0_core
 )
 target_include_directories(a0_phase0_core PUBLIC src/phase0/include src/common/include)
 target_compile_definitions(a0_phase0_core PRIVATE UNICODE _UNICODE NOMINMAX)
+target_link_libraries(a0_phase0_core PUBLIC a0_phase0_base a0_phase0_record_store_caller)
 target_link_libraries(a0_phase0_core PRIVATE advapi32 bcrypt ole32 shell32 PortableDeviceGuids windowscodecs)
 
 if(A0_NIKON_SDK_AVAILABLE)
@@ -1056,6 +1103,45 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME phase0_contracts COMMAND a0_phase0_tests)
 
+    # The capture record store (#351): the guards for the folders that capture evidence is written into.
+    #  - a0_phase0_record_store_test_root gives the root check the answers a test chooses (known folder, drive type); a test that
+    #    makes a record root links it and never the real answers (a0_phase0_record_store_system_root).
+    #  - phase0_record_store_contracts: the store alone (not a0_phase0_core, not the real known-folder answers).
+    #  - phase0_record_store_root_parity_contracts: the same root places given to the store and to the hardware Camera Agent's check.
+    #  - phase0_record_store_source_contracts: what the camera agent sees of the store, one maker of the root type, nothing copied.
+    add_library(a0_phase0_record_store_test_root STATIC tests/record_root_test_seam.cpp)
+    target_include_directories(a0_phase0_record_store_test_root PUBLIC tests PRIVATE src/phase0/record_store)
+    target_compile_definitions(a0_phase0_record_store_test_root PRIVATE UNICODE _UNICODE NOMINMAX)
+    target_link_libraries(a0_phase0_record_store_test_root PUBLIC a0_phase0_record_store)
+
+    add_executable(a0_phase0_record_store_tests tests/record_store_contract_tests.cpp)
+    target_link_libraries(a0_phase0_record_store_tests PRIVATE a0_phase0_record_store_test_root a0_phase0_record_store_caller ole32 windowscodecs)
+    target_compile_definitions(a0_phase0_record_store_tests PRIVATE UNICODE _UNICODE NOMINMAX)
+    add_test(NAME phase0_record_store_contracts COMMAND a0_phase0_record_store_tests)
+
+    add_executable(a0_phase0_record_store_root_parity_tests tests/record_store_root_parity_tests.cpp)
+    target_link_libraries(a0_phase0_record_store_root_parity_tests PRIVATE a0_phase0_record_store_test_root a0_phase0_core ole32 windowscodecs)
+    target_compile_definitions(a0_phase0_record_store_root_parity_tests PRIVATE UNICODE _UNICODE NOMINMAX)
+    add_test(NAME phase0_record_store_root_parity_contracts COMMAND a0_phase0_record_store_root_parity_tests)
+
+    if(MSVC)
+        foreach(a0_record_store_test a0_phase0_record_store_test_root a0_phase0_record_store_tests a0_phase0_record_store_root_parity_tests)
+            target_compile_options(${a0_record_store_test} PRIVATE /W4 /permissive- /EHsc /utf-8)
+        endforeach()
+        set(a0_record_store_check_dir "${CMAKE_BINARY_DIR}/record_store_source_check")
+        add_custom_target(A0CameraStitcher.RecordStore.AgentViewPreprocess ALL
+            COMMAND "${CMAKE_COMMAND}" -E make_directory "${a0_record_store_check_dir}"
+            COMMAND "${CMAKE_CXX_COMPILER}" /nologo /P /utf-8 /std:c++20 "-I${CMAKE_SOURCE_DIR}/src/phase0/include"
+                "/Fi${a0_record_store_check_dir}/agent_view.i" "${CMAKE_SOURCE_DIR}/tests/record_store_agent_view_probe.cpp"
+            VERBATIM
+            COMMENT "Preprocessing the header that the camera agent sees of the capture record store")
+        add_test(NAME phase0_record_store_source_contracts
+            COMMAND "${CMAKE_COMMAND}"
+                "-DSOURCE_ROOT=${CMAKE_SOURCE_DIR}"
+                "-DAGENT_VIEW_PP=${a0_record_store_check_dir}/agent_view.i"
+                -P "${CMAKE_SOURCE_DIR}/tests/record_store_source_tests.cmake")
+        set_tests_properties(phase0_record_store_source_contracts PROPERTIES TIMEOUT 300)
+    endif()
     # Header-only policy with no MAID/Windows dependency, so it builds and
     # runs regardless of A0_NIKON_SDK_AVAILABLE (see sdk_pending_command.hpp).
     add_executable(a0_sdk_pending_command_tests tests/sdk_pending_command_tests.cpp)

@@ -2,6 +2,8 @@
 #include "identity_json_text.hpp"
 
 #include "a0/phase0/hardware_camera_agent.hpp"
+#include "a0/phase0/record_store/agent_records.hpp"
+#include "a0/phase0/record_store/caller_paths.hpp"
 
 #include <Windows.h>
 #include <bcrypt.h>
@@ -180,14 +182,6 @@ std::string NowIso8601() {
     return stream.str();
 }
 
-std::string SanitizeFileName(std::string_view value) {
-    std::string result;
-    for (const char ch : value) {
-        result.push_back(std::isalnum(static_cast<unsigned char>(ch)) || ch == '-' || ch == '_' ? ch : '_');
-    }
-    return result.empty() ? "candidate" : result;
-}
-
 std::optional<std::string> EnvironmentValue(const char* name) {
     char* buffer = nullptr;
     std::size_t size = 0;
@@ -196,129 +190,6 @@ std::optional<std::string> EnvironmentValue(const char* name) {
     std::free(buffer);
     return value;
 }
-
-bool IsMissingAttributesError(DWORD error) noexcept {
-    return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND;
-}
-
-bool IsReparsePoint(const fs::path& path) {
-    SetLastError(ERROR_SUCCESS);
-    const DWORD attributes = GetFileAttributesW(path.c_str());
-    if (attributes != INVALID_FILE_ATTRIBUTES) {
-        return (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
-    }
-    // GitHub Issue #144: GetFileAttributesW はリンクを辿らず reparse point 自身の
-    // 属性を返すため、生きた/切れたジャンクションや symlink はこの関数の分岐に
-    // 入る前に「INVALID_FILE_ATTRIBUTES ではない」側で正しく検出できる
-    // (P/Invoke 実測・reviewer_security いろは確認済み、2026-08-25。err=0 で
-    // FILE_ATTRIBUTE_REPARSE_POINT が立つ。共有違反中のファイルも err=0 で
-    // 通常属性が返るだけで、この分岐には来ない)。
-    // この分岐が塞ぐのは属性取得そのものが失敗するケース: 実測で
-    // ERROR_ACCESS_DENIED(5) / ERROR_INVALID_NAME(123) / ERROR_BAD_NETPATH(53)
-    // を確認しており、これらは検査できなかっただけなので reparse とみなして
-    // fail-closed にする(fail-open で安全と誤判定しない)。
-    // 既知の残存ギャップ: ERROR_PATH_NOT_FOUND(3) は「親ディレクトリが未作成」の
-    // 正常系(fail-closed が誤検知しないために false が必要)と「MAX_PATH 超過」を
-    // 区別できず、後者は今も fail-open のまま(実測確認済み・未解決)。
-    // dual_hardware_camera_agent_store.cpp の AttributesOrMissing と同じ方針。
-    return !IsMissingAttributesError(GetLastError());
-}
-
-void PrepareReparseFreeEvidenceDirectory(
-    const fs::path& trusted_root,
-    const fs::path& directory) {
-    const fs::path absolute_root = fs::absolute(trusted_root).lexically_normal();
-    const fs::path absolute_directory = fs::absolute(directory).lexically_normal();
-    const fs::path relative = absolute_directory.lexically_relative(absolute_root);
-    if ((!relative.empty() && std::any_of(
-            relative.begin(), relative.end(), [](const fs::path& component) {
-                return component == "..";
-            })) || absolute_root.root_path() != absolute_directory.root_path()) {
-        throw std::runtime_error("evidence directory escaped its trusted run root");
-    }
-    const auto validate_chain = [&](const fs::path& target) {
-        fs::path current = target.root_path();
-        const fs::path from_volume = target.lexically_relative(current);
-        for (const auto& component : from_volume) {
-            current /= component;
-            if (IsReparsePoint(current)) {
-                throw std::runtime_error(
-                    "evidence directory path contains a reparse point");
-            }
-        }
-    };
-    validate_chain(absolute_root);
-    validate_chain(absolute_directory);
-    fs::create_directories(absolute_directory);
-    validate_chain(absolute_directory);
-    std::error_code type_error;
-    if (!fs::is_directory(absolute_directory, type_error) || type_error) {
-        throw std::runtime_error("evidence directory is not a local directory");
-    }
-}
-
-} // namespace
-
-void WriteBytesExclusive(const fs::path& path, const std::vector<unsigned char>& bytes) {
-    std::error_code parent_error;
-    if (!fs::is_directory(path.parent_path(), parent_error) || parent_error) {
-        throw std::runtime_error("evidence parent directory was not prepared");
-    }
-    HANDLE handle = CreateFileW(
-        path.c_str(),
-        GENERIC_WRITE,
-        0,
-        nullptr,
-        CREATE_NEW,
-        // GitHub Issue #144: FILE_FLAG_OPEN_REPARSE_POINT が無いと CREATE_NEW は
-        // リンクを辿るため、事前に切れた symlink を置かれると証跡(canonical
-        // original を含む)が攻撃者の選んだパスへ書かれる。リンク自体を開く指定に
-        // して、何かが既に存在するパスへは書かずに fail-closed にする。
-        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_WRITE_THROUGH | FILE_FLAG_OPEN_REPARSE_POINT,
-        nullptr);
-    if (handle == INVALID_HANDLE_VALUE) {
-        throw std::system_error(
-            static_cast<int>(GetLastError()),
-            std::system_category(),
-            "cannot exclusively create evidence file");
-    }
-    try {
-        std::size_t offset = 0;
-        while (offset < bytes.size()) {
-            const DWORD chunk = static_cast<DWORD>(std::min<std::size_t>(
-                bytes.size() - offset,
-                static_cast<std::size_t>(std::numeric_limits<DWORD>::max())));
-            DWORD written = 0;
-            if (!WriteFile(handle, bytes.data() + offset, chunk, &written, nullptr) ||
-                written != chunk) {
-                throw std::system_error(
-                    static_cast<int>(GetLastError()),
-                    std::system_category(),
-                    "cannot write evidence file");
-            }
-            offset += written;
-        }
-        if (!FlushFileBuffers(handle)) {
-            throw std::system_error(
-                static_cast<int>(GetLastError()),
-                std::system_category(),
-                "cannot durably flush evidence file");
-        }
-        if (!CloseHandle(handle)) {
-            handle = INVALID_HANDLE_VALUE;
-            throw std::system_error(
-                static_cast<int>(GetLastError()),
-                std::system_category(),
-                "cannot close evidence file");
-        }
-        handle = INVALID_HANDLE_VALUE;
-    } catch (...) {
-        if (handle != INVALID_HANDLE_VALUE) CloseHandle(handle);
-        throw;
-    }
-}
-
-namespace {
 
 class ActiveGuard {
 public:
@@ -389,10 +260,7 @@ OperatorGate::OperatorGate(
 }
 
 bool OperatorGate::IsSafeName(std::string_view value) noexcept {
-    if (value.empty() || value.size() > 64) return false;
-    return std::all_of(value.begin(), value.end(), [](unsigned char character) {
-        return std::isalnum(character) || character == '_' || character == '-';
-    });
+    return record_store::SafeName::Check(value).has_value();
 }
 
 const fs::path& OperatorGate::ReadyPath() const noexcept { return ready_path_; }
@@ -703,7 +571,7 @@ EvidenceWriter::EvidenceWriter(fs::path artifacts_root, std::string run_id, std:
     // same path as both the trusted root and the directory being validated makes
     // lexically_relative() compare the path to itself, so it can never observe the ".."
     // component a hostile run_id would introduce.
-    PrepareReparseFreeEvidenceDirectory(artifacts_root_, run_root_);
+    record_store::caller::PrepareReparseFreeDirectory(artifacts_root_, run_root_);
 }
 
 void EvidenceWriter::AppendEvent(std::string_view json_line) {
@@ -736,87 +604,37 @@ FrameEvidence EvidenceWriter::PersistExactlyOne(std::string_view transaction_id,
                                                  std::optional<std::chrono::steady_clock::time_point> transaction_deadline,
                                                  const std::function<void()>& before_atomic_rename,
                                                  const std::function<std::chrono::steady_clock::time_point()>& steady_now) {
+    // The judgement and the writes are in the capture record store. This function hands the candidates over without copying their
+    // bytes, records the states the store reports in the same order as before, and writes the Persisted line on success.
+    std::vector<record_store::Candidate> store_candidates;
+    store_candidates.reserve(candidates.size());
+    for (const auto& candidate : candidates) {
+        store_candidates.push_back(record_store::Candidate{
+            candidate.source_name, candidate.bytes, candidate.attributable});
+    }
+    const record_store::PersistOutcome outcome = record_store::caller::PersistOriginalExactlyOne(
+        run_root_, transaction_id, camera_alias, store_candidates, transaction_deadline,
+        before_atomic_rename, steady_now,
+        [&](std::string_view state, std::string_view note) {
+            RecordState(transaction_id, state, camera_alias, note);
+        });
     FrameEvidence frame;
     frame.camera_alias = std::string(camera_alias);
-    const auto now = [&] {
-        return steady_now ? steady_now() : std::chrono::steady_clock::now();
-    };
-    const auto deadline_expired = [&] {
-        return transaction_deadline && now() >= *transaction_deadline;
-    };
-    const auto watchdog_failure = [&](const fs::path& diagnostic_path) {
-        frame.path = diagnostic_path;
-        frame.error_category = "transaction_watchdog";
-        frame.error_detail = "capture transaction watchdog expired before canonical PC original completion";
-        RecordState(transaction_id, "PcOriginalPersistWatchdogExpired", camera_alias, frame.error_detail);
-        return frame;
-    };
-    if (candidates.size() != 1 || !candidates.front().attributable || !IsValidJpeg(candidates.front().bytes)) {
-        frame.error_category = candidates.empty() ? "no_candidate" :
-            (candidates.size() > 1 ? "ambiguous_candidates" :
-                (!candidates.front().attributable ? "late_candidate" : "invalid_jpeg"));
-        const fs::path quarantine = run_root_ / "quarantine" /
-            std::string(transaction_id) / std::string(camera_alias);
-        if (!candidates.empty()) {
-            PrepareReparseFreeEvidenceDirectory(run_root_, quarantine);
-        }
-        for (std::size_t index = 0; index < candidates.size(); ++index) {
-            const auto& candidate = candidates[index];
-            WriteBytesExclusive(quarantine / (std::to_string(index) + "_" + SanitizeFileName(candidate.source_name) + ".bin"), candidate.bytes);
-        }
-        RecordState(transaction_id, "Quarantined", camera_alias);
-        return frame;
+    frame.success = outcome.success;
+    frame.path = outcome.path;
+    frame.sha256 = outcome.sha256;
+    frame.bytes = outcome.bytes;
+    frame.error_category = outcome.error_category;
+    frame.error_detail = outcome.error_detail;
+    if (frame.success) {
+        std::ostringstream event;
+        event << "{\"timestamp\":\"" << NowIso8601() << "\",\"runId\":\"" << JsonEscape(run_id_)
+              << "\",\"transactionId\":\"" << JsonEscape(transaction_id) << "\",\"state\":\"Persisted\",\"cameraAlias\":\""
+              << JsonEscape(camera_alias) << "\",\"bytes\":" << frame.bytes << ",\"sha256\":\"" << frame.sha256 << "\"}";
+        AppendEvent(event.str());
     }
-    if (deadline_expired()) {
-        const fs::path quarantine = run_root_ / "quarantine" /
-            std::string(transaction_id) / std::string(camera_alias);
-        PrepareReparseFreeEvidenceDirectory(run_root_, quarantine);
-        WriteBytesExclusive(quarantine / ("watchdog_" + SanitizeFileName(candidates.front().source_name) + ".bin"),
-            candidates.front().bytes);
-        return watchdog_failure(quarantine);
-    }
-    const fs::path directory = run_root_ / std::string(transaction_id) / std::string(camera_alias);
-    const fs::path partial = directory / "original.jpg.partial";
-    const fs::path final = directory / "original.jpg";
-    frame.bytes = candidates.front().bytes.size();
-    frame.sha256 = Sha256Hex(candidates.front().bytes);
-    PrepareReparseFreeEvidenceDirectory(run_root_, directory);
-    WriteBytesExclusive(partial, candidates.front().bytes);
-    if (deadline_expired()) return watchdog_failure(partial);
-    if (fs::exists(final)) throw std::runtime_error("refusing to overwrite an original JPEG");
-    if (before_atomic_rename) before_atomic_rename();
-    if (deadline_expired()) return watchdog_failure(partial);
-    if (!MoveFileExW(partial.c_str(), final.c_str(), MOVEFILE_WRITE_THROUGH)) {
-        throw std::system_error(
-            static_cast<int>(GetLastError()),
-            std::system_category(),
-            "cannot atomically publish durable original JPEG");
-    }
-    frame.path = final;
-    if (deadline_expired()) return watchdog_failure(final);
-    std::error_code size_error;
-    const auto persisted_size = fs::file_size(final, size_error);
-    std::ifstream persisted_stream(final, std::ios::binary);
-    const std::vector<unsigned char> persisted_bytes{
-        std::istreambuf_iterator<char>(persisted_stream),
-        std::istreambuf_iterator<char>()};
-    if (size_error || persisted_stream.bad() || persisted_size != frame.bytes ||
-        persisted_bytes.size() != frame.bytes || !IsValidJpeg(persisted_bytes) ||
-        Sha256Hex(persisted_bytes) != frame.sha256) {
-        frame.error_category = "pc_original_verification_failed";
-        RecordState(transaction_id, "PcOriginalVerificationFailed", camera_alias);
-        return frame;
-    }
-    if (deadline_expired()) return watchdog_failure(final);
-    frame.success = true;
-    std::ostringstream event;
-    event << "{\"timestamp\":\"" << NowIso8601() << "\",\"runId\":\"" << JsonEscape(run_id_)
-          << "\",\"transactionId\":\"" << JsonEscape(transaction_id) << "\",\"state\":\"Persisted\",\"cameraAlias\":\""
-          << JsonEscape(camera_alias) << "\",\"bytes\":" << frame.bytes << ",\"sha256\":\"" << frame.sha256 << "\"}";
-    AppendEvent(event.str());
     return frame;
 }
-
 FrameEvidence EvidenceWriter::QuarantineUnconfirmed(
     std::string_view transaction_id, std::string_view camera_alias,
     const std::vector<ImageCandidate>& candidates, std::string_view command_detail) {
@@ -825,14 +643,16 @@ FrameEvidence EvidenceWriter::QuarantineUnconfirmed(
     const fs::path quarantine = run_root_ / "quarantine" /
         std::string(transaction_id) / std::string(camera_alias);
     if (!candidates.empty()) {
-        PrepareReparseFreeEvidenceDirectory(run_root_, quarantine);
+        record_store::caller::PrepareReparseFreeDirectory(run_root_, quarantine);
     }
     frame.path = quarantine;
     for (std::size_t index = 0; index < candidates.size(); ++index) {
         const auto& candidate = candidates[index];
         const auto bytes = candidate.bytes.size();
         const auto sha256 = Sha256Hex(candidate.bytes);
-        WriteBytesExclusive(quarantine / (std::to_string(index) + "_" + SanitizeFileName(candidate.source_name) + ".bin"), candidate.bytes);
+        record_store::caller::WriteBytesExclusive(
+            quarantine / (std::to_string(index) + "_" + record_store::caller::SanitizeFileName(candidate.source_name) + ".bin"),
+            candidate.bytes);
         std::ostringstream event;
         event << "{\"timestamp\":\"" << NowIso8601() << "\",\"runId\":\"" << JsonEscape(run_id_)
               << "\",\"transactionId\":\"" << JsonEscape(transaction_id)
@@ -2468,12 +2288,6 @@ fs::path PersistLiveViewHandoffSummary(
     return summary;
 }
 
-std::string NewRunId() {
-    static std::atomic<unsigned long long> sequence{0};
-    const auto millis = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-    return "run-" + std::to_string(millis) + '-' + std::to_string(++sequence);
-}
-
 fs::path DefaultIdentityMapPath() {
     const auto local_app_data = EnvironmentValue("LOCALAPPDATA");
     if (!local_app_data || local_app_data->empty()) throw std::runtime_error("LOCALAPPDATA is unavailable");
@@ -2522,7 +2336,7 @@ void PersistSingleIdentityV3(
     fs::path current = absolute.root_path();
     for (const auto& component : absolute.lexically_relative(current)) {
         current /= component;
-        if (IsReparsePoint(current)) {
+        if (record_store::caller::IsReparsePoint(current)) {
             throw std::runtime_error("identity-v3 path chain must be reparse-free");
         }
     }
@@ -2555,10 +2369,6 @@ void PersistSingleIdentityV3(
             static_cast<int>(error), std::system_category(),
             "cannot publish SingleCamera identity-v3");
     }
-}
-
-bool IsValidJpeg(const std::vector<unsigned char>& bytes) {
-    return bytes.size() >= 4 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[bytes.size() - 2] == 0xFF && bytes.back() == 0xD9;
 }
 
 std::vector<unsigned char> ExtractD810LiveViewJpeg(const std::vector<unsigned char>& frame_with_header) {

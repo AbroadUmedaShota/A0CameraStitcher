@@ -119,17 +119,8 @@ public:
         InspectPcDirectDiagnostics() const = 0;
 };
 
-struct DecodedJpegInfo {
-    std::uint32_t width{};
-    std::uint32_t height{};
-};
-
-// Uses Windows Imaging Component and reads every decoded pixel. Marker-only
-// JPEG validation is intentionally insufficient for PC-direct originals.
-[[nodiscard]] DecodedJpegInfo FullyDecodeJpeg(
-    const std::vector<unsigned char>& bytes,
-    std::uint32_t expected_width,
-    std::uint32_t expected_height);
+// DecodedJpegInfo and FullyDecodeJpeg are in the capture record store (record_store/agent_records.hpp); phase0.hpp makes the
+// names available in a0::phase0.
 
 struct PcDirectCaptureRequest {
     std::string transaction_id;

@@ -1,0 +1,143 @@
+// The functions of agent_records.hpp. Each one builds its own path from a checked root, a checked run and checked names, checks the
+// length of the path and the chain from the volume down, and then calls the guards that were moved out of the evidence writer.
+
+#include "detail/path_ops.hpp"
+
+#include <Windows.h>
+
+#include <stdexcept>
+#include <string>
+#include <utility>
+
+namespace fs = std::filesystem;
+
+namespace a0::phase0::record_store {
+namespace {
+
+bool IsPlainDirectory(const fs::path& path) {
+    std::error_code type_error;
+    return fs::is_directory(path, type_error) && !type_error && !detail::IsReparsePoint(path);
+}
+
+// The folder of a part of a run. capture and quarantine_capture need an alias; the other parts take none.
+fs::path PartDirectory(
+    const RecordRun& run,
+    RunPart part,
+    const std::optional<SafeName>& alias) {
+    const bool needs_alias = part == RunPart::capture || part == RunPart::quarantine_capture;
+    if (needs_alias != alias.has_value()) {
+        throw RecordStoreError(needs_alias
+            ? "this part of a run needs a camera alias"
+            : "this part of a run takes no camera alias");
+    }
+    switch (part) {
+    case RunPart::transport: return run.Path() / "transport";
+    case RunPart::capture: return run.Path() / "capture" / alias->Str();
+    case RunPart::quarantine_capture: return run.Path() / "quarantine" / "capture" / alias->Str();
+    case RunPart::state: return run.Path() / "state";
+    case RunPart::review: return run.Path() / "review";
+    }
+    throw RecordStoreError("unknown part of a run");
+}
+
+std::string SuffixText(FileSuffix suffix) {
+    switch (suffix) {
+    case FileSuffix::json: return ".json";
+    case FileSuffix::bin: return ".bin";
+    case FileSuffix::jpg_partial: return ".jpg.partial";
+    }
+    throw RecordStoreError("unknown file suffix");
+}
+
+} // namespace
+
+// The constructor and the accessor of the root are here and not next to ForKnownFolder, so that a program that uses a root made elsewhere\n// does not pull in ForKnownFolder (and the two questions it asks of the system).\nTrustedRecordRoot::TrustedRecordRoot(fs::path path) : path_(std::move(path)) {}\n\nconst fs::path& TrustedRecordRoot::Path() const noexcept { return path_; }\n\nRecordRun::RecordRun(fs::path root_path, fs::path run_path)
+    : root_path_(std::move(root_path)), run_path_(std::move(run_path)) {}
+
+const fs::path& RecordRun::Path() const noexcept { return run_path_; }
+
+const fs::path& RecordRun::RootPath() const noexcept { return root_path_; }
+
+RecordRun RecordRun::CreateExclusive(const TrustedRecordRoot& root, const RunId& id) {
+    const fs::path run_path = root.Path() / "pairs" / id.Str();
+    detail::CheckPathLength(run_path);
+    detail::CreateDirectoryExclusive(root.Path(), run_path);
+    return RecordRun(root.Path(), run_path);
+}
+
+RootFoldersState EnsureRootFolders(const TrustedRecordRoot& root) {
+    const fs::path& path = root.Path();
+    detail::CheckPathLength(path / "approved-settings");
+    detail::RequireReparseFreeChain(path);
+    std::error_code exists_error;
+    const bool existed = fs::exists(path, exists_error);
+    if (exists_error) throw RecordStoreError("capture record root cannot be inspected");
+    RootFoldersState state;
+    if (!existed) {
+        detail::PrepareReparseFreeDirectory(path, path);
+        detail::PrepareReparseFreeDirectory(path, path / "pairs");
+        detail::PrepareReparseFreeDirectory(path, path / "approved-settings");
+        state.root_created = true;
+        state.pairs_present = true;
+        state.approved_settings_present = true;
+        return state;
+    }
+    if (!IsPlainDirectory(path)) throw RecordStoreError("capture record root is not a local directory");
+    state.pairs_present = IsPlainDirectory(path / "pairs");
+    state.approved_settings_present = IsPlainDirectory(path / "approved-settings");
+    return state;
+}
+
+void CreateRunPart(
+    const RecordRun& run,
+    RunPart part,
+    const std::optional<SafeName>& alias) {
+    const fs::path directory = PartDirectory(run, part, alias);
+    detail::CheckPathLength(directory);
+    detail::RequireReparseFreeDirectory(run.RootPath(), run.Path());
+    detail::PrepareReparseFreeDirectory(run.Path(), directory);
+}
+
+void WriteRunFileExclusive(
+    const RecordRun& run,
+    RunPart part,
+    const std::optional<SafeName>& alias,
+    const SafeName& name,
+    FileSuffix suffix,
+    const std::vector<unsigned char>& bytes) {
+    const fs::path directory = PartDirectory(run, part, alias);
+    const fs::path file = directory / (name.Str() + SuffixText(suffix));
+    detail::CheckPathLength(file);
+    detail::RequireReparseFreeDirectory(run.Path(), directory);
+    detail::WriteBytesExclusive(file, bytes);
+}
+
+std::unique_ptr<ExclusiveStream> OpenExclusiveStream(
+    const RecordRun& run,
+    RunPart part,
+    const std::optional<SafeName>& alias,
+    const SafeName& name,
+    FileSuffix suffix) {
+    const fs::path directory = PartDirectory(run, part, alias);
+    const fs::path file = directory / (name.Str() + SuffixText(suffix));
+    detail::CheckPathLength(file);
+    detail::RequireReparseFreeDirectory(run.Path(), directory);
+    return detail::OpenExclusiveFile(file);
+}
+
+PersistOutcome PersistOriginalExactlyOne(
+    const RecordRun& run,
+    const SafeName& alias,
+    const std::vector<Candidate>& candidates,
+    std::optional<std::chrono::steady_clock::time_point> deadline,
+    const StateCallback& on_state) {
+    constexpr std::string_view transaction = "capture";
+    if (detail::LongestPersistPathChars(run.Path(), transaction, alias.Str(), candidates) > detail::kMaxPathChars) {
+        throw RecordStoreError("capture record path is too long to be written safely");
+    }
+    detail::RequireReparseFreeChain(run.Path());
+    return detail::PersistOriginalExactlyOne(
+        run.Path(), transaction, alias.Str(), candidates, deadline, {}, {}, on_state);
+}
+
+} // namespace a0::phase0::record_store
