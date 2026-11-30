@@ -1348,11 +1348,12 @@ void TestStreamAndCallbackFailures() {
     }
     // A failure of the place is still a RecordStoreError when a callback is given.
     {
-        PlaceFile(run.Path() / "capture", "x");
+        const RecordRun obstructed = RecordRun::CreateExclusive(root, Id("run-1700000000000-2"));
+        PlaceFile(obstructed.Path() / "capture", "x");
         const std::vector<unsigned char> jpeg = FakeJpeg(40, 0x99);
         const std::vector<Candidate> candidates{Candidate{"camera-original.jpg", jpeg, true}};
         const StateCallback quiet = [](std::string_view, std::string_view) {};
-        Check(ThrowsAs<RecordStoreError>([&] { (void)PersistOriginalExactlyOne(run, alias, candidates, std::nullopt, quiet); }),
+        Check(ThrowsAs<RecordStoreError>([&] { (void)PersistOriginalExactlyOne(obstructed, alias, candidates, std::nullopt, quiet); }),
             "a failure of the place is a RecordStoreError when a callback is given");
     }
 }
