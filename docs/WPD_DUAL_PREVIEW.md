@@ -430,7 +430,12 @@ CAM-Aの露出の5項目（露出モード・ISO感度自動制御・ISO・シ�
 
 **値の入れ方**: 開発用プレビューの build の CMake の cache 値 2 つ。それぞれ `scale_x,scale_y,offset_x,offset_y`（カンマ区切り、空白なし）。2 つとも空（既定）か、2 つとも入っているか。
 - 数の形（符号・整数部・小数部・指数）は configure が確かめ、違えば止まる。止まる時も値は表示しない。
-- 値が入っている時だけ、`A0CameraStitcher.WpdDualPreview` に compile definition として渡る（数 8 つと、2 つの文字列の SHA-256 の頭 8 桁）。試験の binary にも、ファイルにも渡さない。`build/reference` では止まる。
+- 数 8 つは、configure が組み立ての置き場（`build/` の下）に書く生成ヘッダ `a0_live_view_map_values.hpp` で受ける（`cmake/a0_live_view_map.cmake`）。リポジトリのヘッダ `live_view_frame_map.hpp` はこの名前を include するだけで、`#if` を持たない。生成ヘッダは中身の違う 3 つのフォルダ（`generated/live-view-map/` の `measured`・`nominal`・`synthetic`）に書かれ、target はフォルダごとの INTERFACE target（`a0_live_view_map_measured`・`a0_live_view_map_nominal`・`a0_live_view_map_synthetic`）を link して読む。
+  - `measured`: cache の値があればその数と、2 つの文字列の SHA-256 の頭 8 桁の札。無ければ名目の数と札 `none`。読んでよいのは `A0CameraStitcher.WpdDualPreview` だけで、private で link する。configure の終わりに全 target を調べ、許した名前のほかが読んでいたら止める。撮影用アプリの置き場には値を入れられない（`cmake/a0_wpd_camera_agent_isolation.cmake` の 3 番）。
+  - `nominal`: いつも名目の数と札 `none`。S のヘッダを読むそのほかの target（試験の binary を含む）が link する。
+  - `synthetic`: 試験の作り物の値と札 `synthetic`。S の出どころを調べる小さな試験（`preview_live_view_frame_map_contracts`）だけが link する。
+  - cache の値が試験の作り物と同じ文字列の時は、`measured` のフォルダの札も `synthetic` になる。
+  - 生成ヘッダは `.gitignore` に名前で入れてある。`build/reference` では、値を入れた configure は止まる。
 - configure の出力は「値あり（値は出さない）」と 8 桁の札だけ。
 - 値はこのリポジトリに書かない（コード・試験・文書・commit・Issue のどこにも）。操作 PC で configure する時のコマンドラインの値としてだけ持つ。試験は合成の値だけを使う。
 - 入れた値の形の検査（有限、倍率が名目の ±1 %、ずれが ±3 ライブ画素）は compile の時に行い、外れると build が止まる。黙って名目に戻さない。
@@ -440,4 +445,4 @@ CAM-Aの露出の5項目（露出モード・ISO感度自動制御・ISO・シ�
 
 **変えない物**: C の格子の刻み・継ぎ目の列・混ぜ幅は名目の倍率のまま（紙面をどれだけ細かく標本にするかで、位置の正しさには効かない）。JPEG の経路は S を使わない。推定器・範囲・`applyBeyondEnvelope`・止める線・画面の文（「未確認」の表示）は変えない。ライブの推定が S の誤りを h0 などで埋めていた分は、S を入れると写真の推定に寄る見込み（※実機での確かめは別）。
 
-**試験**: `preview_fixed_composite_v2_contracts`（A と B で違う S の計画の表が、全出力画素で `LiveViewOfRaw` とビット一致・両方の取り付けの向き・値の無い build は名目で出どころが `nominal`）、`preview_fixed_composite_v3_contracts`（登録済みの B の表と焼き直しも同じ）、`preview_live_view_frame_map_contracts`（値のある build の出どころ。合成の値を自分で持つ小さな試験）、`m2_live_capture_agreement_contracts`（製品の写像を通らない縮め方で、S のある枠を作り、S のある計画では写真の推定と線の内で合い、名目の計画では合わない）。
+**試験**: `preview_fixed_composite_v2_contracts`（A と B で違う S の計画の表が、全出力画素で `LiveViewOfRaw` とビット一致・両方の取り付けの向き・値の無い build は名目で出どころが `nominal`）、`preview_fixed_composite_v3_contracts`（登録済みの B の表と焼き直しも同じ）、`preview_live_view_frame_map_contracts`（値のある build の出どころ。合成の値の生成ヘッダ（`synthetic`）だけを読む小さな試験）、`m2_live_capture_agreement_contracts`（製品の写像を通らない縮め方で、S のある枠を作り、S のある計画では写真の推定と線の内で合い、名目の計画では合わない）。
