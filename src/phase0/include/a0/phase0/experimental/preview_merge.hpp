@@ -2,6 +2,7 @@
 #include "a0/m2/render.hpp"
 #include "a0/m2/experimental/mount_orientation.hpp"
 #include "a0/m2/experimental/overlap_estimation.hpp"
+#include "a0/phase0/experimental/preview_pair_fresh.hpp"
 #include <chrono>
 #include <cstdlib>
 #include <string>
@@ -41,12 +42,5 @@ inline const wchar_t* OverlapUndeterminedLabel(a0::m2::experimental::OverlapUnde
     case R::none:break;
     }
     throw std::invalid_argument("no undetermined reason");
-}
-// Same expiry rule for A, B and C. A rendered C must also match the current
-// session and geometry revision; callers discard it on either transition.
-inline bool PreviewPairFresh(std::chrono::steady_clock::time_point now,
-    std::chrono::steady_clock::time_point a,std::chrono::steady_clock::time_point b){
-    return a.time_since_epoch().count()>0 && b.time_since_epoch().count()>0 &&
-        now>=a && now>=b && now-a<std::chrono::seconds(2) && now-b<std::chrono::seconds(2);
 }
 }

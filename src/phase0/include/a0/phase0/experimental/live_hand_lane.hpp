@@ -151,6 +151,8 @@ struct LiveHandCheckCounters {std::atomic<int> running{0},peak{0},total{0};};
 }
 
 // ---- What the lane reads of its host ----------------------------------------------------------------------------------------------------
+// `log` and `redact` are copied when a check starts and are called from the check's thread until ~LiveHandLane returns: whatever they point at
+// must live longer than the lane. The others are called by the thread that calls the lane.
 struct LiveHandHost {
     // The runtime that a press steps (empty: no session).
     std::function<std::shared_ptr<LiveRegistrationRuntime>()> runtime;

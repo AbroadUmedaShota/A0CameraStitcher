@@ -1716,6 +1716,21 @@ if(BUILD_TESTING)
         endif()
         add_test(NAME live_hand_lane_contracts COMMAND a0_live_hand_lane_tests "${CMAKE_SOURCE_DIR}")
         set_tests_properties(live_hand_lane_contracts PROPERTIES TIMEOUT 1800)
+        # The lanes of the stage 2 Camera Agent (#351), driven through the real stage 2 dispatcher and session (with the stage 1 session under
+        # it), on fake cameras, a fake backend, a temporary settings folder with a condition v3 made by the development tool, a stand-in JPEG
+        # encoder and a synthetic S; and the sources read as files (where the folders are named, the judgement of a press, the Agent's main
+        # still without stage 2). No camera, no pipe, no window.
+        add_executable(a0_agent_stage2_host_tests tests/agent_stage2_host_tests.cpp)
+        target_include_directories(a0_agent_stage2_host_tests PRIVATE src/phase0/include src/common/include tests)
+        target_compile_definitions(a0_agent_stage2_host_tests PRIVATE UNICODE _UNICODE NOMINMAX)
+        target_link_libraries(a0_agent_stage2_host_tests PRIVATE a0_wpd_live_view_transfer a0_m2_offline_stitcher a0_m2_fixed_composite a0_m2_fixed_composite_v2 a0_m2_capture_registration a0_m2_confirmed_position a0_m2_rig_profile_v2 a0_m2_seam_blend a0_m2_content_registration a0_m2_registration_pose a0_m2_render advapi32 ole32 shell32 windowscodecs PortableDeviceGuids a0_live_view_map_nominal)
+        if(MSVC)
+            target_compile_options(a0_agent_stage2_host_tests PRIVATE /W4 /permissive- /EHsc /fp:precise /utf-8)
+            # The test reads its own map: the entrance of the live estimate is not in the lanes.
+            target_link_options(a0_agent_stage2_host_tests PRIVATE /MAP)
+        endif()
+        add_test(NAME agent_stage2_host_contracts COMMAND a0_agent_stage2_host_tests "${CMAKE_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/tests/fixtures/rig-profile-v2")
+        set_tests_properties(agent_stage2_host_contracts PROPERTIES TIMEOUT 1800)
         # The seam's top, middle and bottom at native size (#418 stage 0): the row and column decisions, the crops against
         # the composite's pixels, the PNG record, and the inspector (--export-seam-crops, --seam-crops-smoke). No camera.
         add_executable(a0_seam_crops_tests tests/seam_crops_tests.cpp)

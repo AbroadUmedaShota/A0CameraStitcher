@@ -23,13 +23,9 @@ static_assert(sizeof("\xE3\x81\x82")==4 && sizeof("あ")==4,"the compiler must r
 
 namespace a0::phase0::experimental {
 
-// What the row shows. `none` is every state in which the body's values are not shown.
+// What the row shows. `none` is every state in which the body's values are not shown. The part holds the meaning only: how a mark is
+// spelled on the pipe of the Camera Agent belongs to the pipe agreement, and the Agent writes one as the other.
 enum class LevelTextMark {none,collecting,body_unverified};
-
-// The name of a mark on the pipe of the Camera Agent and in a report.
-inline const char* LevelTextMarkName(LevelTextMark mark){
-    return mark==LevelTextMark::collecting?"collecting":mark==LevelTextMark::body_unverified?"bodyUnverified":"none";
-}
 
 // The one sentence of a row whose mark is `none`. It is the same in every state that gives `none`, it names no state of the body and
 // no value, and its bracket says only the rule of the application.
