@@ -29,7 +29,9 @@ namespace a0::phase0::record_store {
 // Raised when a place cannot be written safely or a write fails (root, length, reparse point, name shape, the operating system
 // refusing). Every function of this header that writes or makes a folder reports such a failure as this type, with a fixed text
 // that holds no path; when the operating system gave an error code, the code is in the text as a number. An exception of another
-// kind (running out of memory) passes through as it is. The JPEG functions throw TransportError.
+// kind (running out of memory) passes through as it is. So does anything that the state callback of PersistOriginalExactlyOne
+// throws: it is the caller's own failure and is thrown again as it was. The JPEG functions throw TransportError.
+// The stream that OpenExclusiveStream gives reports its failures the same way.
 class RecordStoreError final : public std::runtime_error {
 public:
     explicit RecordStoreError(const std::string& message);

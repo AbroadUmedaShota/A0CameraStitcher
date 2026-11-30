@@ -107,45 +107,50 @@ public:
     HandleStream(const HandleStream&) = delete;
     HandleStream& operator=(const HandleStream&) = delete;
 
+    // Both functions report every failure as a RecordStoreError (the promise of agent_records.hpp): a full disk, a failed flush.
     void Write(std::span<const unsigned char> bytes) override {
-        if (handle_ == INVALID_HANDLE_VALUE) {
-            throw RecordStoreError("capture record stream is already finished");
-        }
-        std::size_t offset = 0;
-        while (offset < bytes.size()) {
-            const DWORD chunk = static_cast<DWORD>(std::min<std::size_t>(
-                bytes.size() - offset,
-                static_cast<std::size_t>(std::numeric_limits<DWORD>::max())));
-            DWORD written = 0;
-            if (!WriteFile(handle_, bytes.data() + offset, chunk, &written, nullptr) ||
-                written != chunk) {
-                throw std::system_error(
-                    static_cast<int>(GetLastError()),
-                    std::system_category(),
-                    "cannot write capture record stream");
+        Guarded([&] {
+            if (handle_ == INVALID_HANDLE_VALUE) {
+                throw RecordStoreError("capture record stream is already finished");
             }
-            offset += written;
-        }
+            std::size_t offset = 0;
+            while (offset < bytes.size()) {
+                const DWORD chunk = static_cast<DWORD>(std::min<std::size_t>(
+                    bytes.size() - offset,
+                    static_cast<std::size_t>(std::numeric_limits<DWORD>::max())));
+                DWORD written = 0;
+                if (!WriteFile(handle_, bytes.data() + offset, chunk, &written, nullptr) ||
+                    written != chunk) {
+                    throw std::system_error(
+                        static_cast<int>(GetLastError()),
+                        std::system_category(),
+                        "cannot write capture record stream");
+                }
+                offset += written;
+            }
+        });
     }
 
     void Finish() override {
-        if (handle_ == INVALID_HANDLE_VALUE) {
-            throw RecordStoreError("capture record stream is already finished");
-        }
-        if (!FlushFileBuffers(handle_)) {
-            throw std::system_error(
-                static_cast<int>(GetLastError()),
-                std::system_category(),
-                "cannot durably flush capture record stream");
-        }
-        const HANDLE handle = handle_;
-        handle_ = INVALID_HANDLE_VALUE;
-        if (!CloseHandle(handle)) {
-            throw std::system_error(
-                static_cast<int>(GetLastError()),
-                std::system_category(),
-                "cannot close capture record stream");
-        }
+        Guarded([&] {
+            if (handle_ == INVALID_HANDLE_VALUE) {
+                throw RecordStoreError("capture record stream is already finished");
+            }
+            if (!FlushFileBuffers(handle_)) {
+                throw std::system_error(
+                    static_cast<int>(GetLastError()),
+                    std::system_category(),
+                    "cannot durably flush capture record stream");
+            }
+            const HANDLE handle = handle_;
+            handle_ = INVALID_HANDLE_VALUE;
+            if (!CloseHandle(handle)) {
+                throw std::system_error(
+                    static_cast<int>(GetLastError()),
+                    std::system_category(),
+                    "cannot close capture record stream");
+            }
+        });
     }
 
 private:

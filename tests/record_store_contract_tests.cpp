@@ -15,6 +15,7 @@
 
 #include <Windows.h>
 #include <cwctype>
+#include <cstdint>
 
 #include <algorithm>
 #include <atomic>
@@ -445,7 +446,8 @@ void TestPartsAndFiles() {
         stream->Write(first);
         stream->Write(second);
         stream->Finish();
-        Check(Throws([&] { stream->Write(first); }), "a finished stream takes no more bytes");
+        Check(ThrowsAs<RecordStoreError>([&] { stream->Write(first); }), "a finished stream takes no more bytes, as a RecordStoreError");
+        Check(ThrowsAs<RecordStoreError>([&] { stream->Finish(); }), "a finished stream is not finished twice, as a RecordStoreError");
     }
     Check(ReadAll(layout.transport / "CAM-B.jpg.partial") == Bytes("abcdefg"), "a stream writes its pieces in order");
     Check(Throws([&] {
@@ -1280,6 +1282,81 @@ void TestFailureTextHasNoPath() {
     Check(Contains(exists_text, "183"), "the error code of the system is in the text as a number");
 }
 
+// ---------------------------------------------------------------------------------------------------------------------------
+// The stream and the state callback keep the promise of the header
+
+struct CallerFailure {
+    int number;
+};
+
+void TestStreamAndCallbackFailures() {
+    RecordFixture fixture;
+    const TrustedRecordRoot root = fixture.Root();
+    (void)EnsureRootFolders(root);
+    const RecordRun run = RecordRun::CreateExclusive(root, Id("run-1700000000000-1"));
+    MakeAllParts(run);
+    const std::optional<SafeName> none;
+
+    // A write that the operating system refuses (a buffer that cannot be read) comes out as a RecordStoreError with the code as a
+    // number and no path. The stream is closed when it goes out of scope.
+    {
+        auto stream = OpenExclusiveStream(run, RunPart::transport, none, Name("CAM-A"), FileSuffix::jpg_partial);
+        const auto* unreadable = reinterpret_cast<const unsigned char*>(static_cast<std::uintptr_t>(0x10));
+        const Outcome write = Try([&] { stream->Write(std::span<const unsigned char>(unreadable, 4)); });
+        Check(write.record_store_error, "a refused write is a RecordStoreError");
+        Check(Contains(write.text, "error code"), "a refused write keeps the code of the system as a number");
+        Check(!Contains(write.text, fixture.Box().Root().string()), "a refused write holds no path");
+    }
+
+    // What the state callback throws is not a failure of the place: it comes out as it was thrown.
+    const SafeName alias = Name("CAM-A");
+    const std::vector<Candidate> none_found;
+    {
+        std::string seen;
+        const StateCallback throws_runtime_error = [&](std::string_view state, std::string_view) {
+            seen = std::string(state);
+            throw std::runtime_error("callback failed");
+        };
+        const Outcome outcome = Try([&] { (void)PersistOriginalExactlyOne(run, alias, none_found, std::nullopt, throws_runtime_error); });
+        Check(outcome.threw && !outcome.record_store_error, "a runtime error of the callback is not turned into a RecordStoreError");
+        Check(outcome.text == "callback failed", "the text of the callback's runtime error is kept");
+        Check(seen == "Quarantined", "the callback was called at the state of the store");
+    }
+    {
+        const StateCallback throws_transport_error = [](std::string_view, std::string_view) {
+            throw a0::phase0::TransportError("callback_category", "callback transport failure");
+        };
+        bool kept = false;
+        try {
+            (void)PersistOriginalExactlyOne(run, alias, none_found, std::nullopt, throws_transport_error);
+        } catch (const a0::phase0::TransportError& error) {
+            kept = error.Category() == "callback_category";
+        } catch (...) {
+        }
+        Check(kept, "a TransportError of the callback keeps its type and its category");
+    }
+    {
+        const StateCallback throws_other = [](std::string_view, std::string_view) { throw CallerFailure{7}; };
+        int number = 0;
+        try {
+            (void)PersistOriginalExactlyOne(run, alias, none_found, std::nullopt, throws_other);
+        } catch (const CallerFailure& failure) {
+            number = failure.number;
+        } catch (...) {
+        }
+        Check(number == 7, "an exception of any other type from the callback passes through");
+    }
+    // A failure of the place is still a RecordStoreError when a callback is given.
+    {
+        PlaceFile(run.Path() / "capture", "x");
+        const std::vector<unsigned char> jpeg = FakeJpeg(40, 0x99);
+        const std::vector<Candidate> candidates{Candidate{"camera-original.jpg", jpeg, true}};
+        const StateCallback quiet = [](std::string_view, std::string_view) {};
+        Check(ThrowsAs<RecordStoreError>([&] { (void)PersistOriginalExactlyOne(run, alias, candidates, std::nullopt, quiet); }),
+            "a failure of the place is a RecordStoreError when a callback is given");
+    }
+}
+
 void RunTest(const char* name, void (*test)()) {
     try {
         test();
@@ -1300,6 +1377,7 @@ int main() {
     RunTest("TestRunIsExclusive", TestRunIsExclusive);
     RunTest("TestEscapeIsRefused", TestEscapeIsRefused);
     RunTest("TestFailureTextHasNoPath", TestFailureTextHasNoPath);
+    RunTest("TestStreamAndCallbackFailures", TestStreamAndCallbackFailures);
     RunTest("TestPartsAndFiles", TestPartsAndFiles);
     RunTest("TestPersistOutcomes", TestPersistOutcomes);
     RunTest("TestTakenNames", TestTakenNames);

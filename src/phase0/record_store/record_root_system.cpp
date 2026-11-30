@@ -7,9 +7,10 @@
 
 namespace a0::phase0::record_store::detail {
 
-// <local application data>\A0CameraStitcher, two folders above the identity map of the product camera agent.
+// <local application data>\A0CameraStitcher: the application data folder of the product, from the one function that asks the known
+// folder. The store asks nothing itself, so the places of the settings, the records and the holds cannot come apart.
 std::filesystem::path KnownFolderBase() {
-    return experimental::AgentIdentityMapPath().parent_path().parent_path();
+    return experimental::WpdAppDataFolder();
 }
 
 unsigned DriveTypeOf(const std::wstring& drive_root) {

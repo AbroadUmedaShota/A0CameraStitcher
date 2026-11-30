@@ -5,6 +5,7 @@
 
 #include <Windows.h>
 
+#include <exception>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -159,15 +160,34 @@ PersistOutcome PersistOriginalExactlyOne(
     const std::vector<Candidate>& candidates,
     std::optional<std::chrono::steady_clock::time_point> deadline,
     const StateCallback& on_state) {
-    return detail::Guarded([&] {
-        constexpr std::string_view transaction = "capture";
-        if (detail::LongestPersistPathChars(run.Path(), transaction, alias.Str(), candidates) > detail::kMaxPathChars) {
-            throw RecordStoreError("capture record path is too long to be written safely");
-        }
-        detail::RequireReparseFreeChain(run.Path());
-        return detail::PersistOriginalExactlyOne(
-            run.Path(), transaction, alias.Str(), candidates, deadline, {}, {}, on_state);
-    });
+    // The caller's state callback is not part of the store: what it throws must come out as it was thrown, not as a failure of the
+    // place. The callback is called through a wrapper that keeps the exception, stops the work with a marker that Guarded does not
+    // catch (it is not a runtime error), and the exception is thrown again from outside Guarded.
+    struct CallbackFailed {};
+    std::exception_ptr callback_failure;
+    const StateCallback guarded_callback = on_state
+        ? StateCallback([&](std::string_view state, std::string_view note) {
+              try {
+                  on_state(state, note);
+              } catch (...) {
+                  callback_failure = std::current_exception();
+                  throw CallbackFailed{};
+              }
+          })
+        : StateCallback{};
+    try {
+        return detail::Guarded([&] {
+            constexpr std::string_view transaction = "capture";
+            if (detail::LongestPersistPathChars(run.Path(), transaction, alias.Str(), candidates) > detail::kMaxPathChars) {
+                throw RecordStoreError("capture record path is too long to be written safely");
+            }
+            detail::RequireReparseFreeChain(run.Path());
+            return detail::PersistOriginalExactlyOne(
+                run.Path(), transaction, alias.Str(), candidates, deadline, {}, {}, guarded_callback);
+        });
+    } catch (const CallbackFailed&) {
+        std::rethrow_exception(callback_failure);
+    }
 }
 
 } // namespace a0::phase0::record_store
