@@ -1,0 +1,173 @@
+{
+  "schemaVersion": "a0.camera-agent.wpd-dual.v3",
+  "simulation": false,
+  "marker": "WpdDual",
+  "requestId": "wd-0002",
+  "success": true,
+  "resultCode": "AgentState",
+  "payload": {
+    "cameras": [
+      {
+        "alias": "CAM-A",
+        "state": "stopped",
+        "frameCount": 0,
+        "frameAgeMs": null,
+        "failureText": ""
+      },
+      {
+        "alias": "CAM-B",
+        "state": "stopped",
+        "frameCount": 0,
+        "frameAgeMs": null,
+        "failureText": ""
+      }
+    ],
+    "presses": [
+      {
+        "press": "StartLive",
+        "allowed": true,
+        "reason": ""
+      },
+      {
+        "press": "StopLive",
+        "allowed": false,
+        "reason": "ライブは動いていません"
+      },
+      {
+        "press": "StepPosition",
+        "allowed": false,
+        "reason": "映像を止めている間は動かせません"
+      },
+      {
+        "press": "CapturePair",
+        "allowed": false,
+        "reason": "ライブを始めてから撮影できます"
+      },
+      {
+        "press": "ReturnToAutomatic",
+        "allowed": false,
+        "reason": "手で直した位置はありません"
+      },
+      {
+        "press": "ReleaseCameraHold",
+        "allowed": false,
+        "reason": "止めはありません"
+      },
+      {
+        "press": "ApproveCaptureSettings",
+        "allowed": false,
+        "reason": "撮影の設定は承認済みです"
+      }
+    ],
+    "composite": {
+      "status": "unavailable",
+      "unconfirmed": true,
+      "frameNumber": 0,
+      "rows": [
+        {
+          "kind": "unconfirmed",
+          "text": "未確認　この合成はまだ確かめていません（校正が正式ではありません）"
+        },
+        {
+          "kind": "status",
+          "text": "つないだ映像は、ライブを始めると出ます"
+        }
+      ]
+    },
+    "placement": {
+      "source": "fixed-condition",
+      "serial": 0
+    },
+    "level": [
+      {
+        "alias": "CAM-A",
+        "position": "左側のカメラ",
+        "mark": "none",
+        "text": "本体の水準器: 値は出ていません（本体の値は、カメラが水平に近い時だけ出します）",
+        "photoTilt": {
+          "state": "none",
+          "figure": "none",
+          "old": false,
+          "text": []
+        }
+      },
+      {
+        "alias": "CAM-B",
+        "position": "右側のカメラ",
+        "mark": "none",
+        "text": "本体の水準器: 値は出ていません（本体の値は、カメラが水平に近い時だけ出します）",
+        "photoTilt": {
+          "state": "none",
+          "figure": "none",
+          "old": false,
+          "text": []
+        }
+      }
+    ],
+    "stepPosition": {
+      "cameras": [
+        {
+          "alias": "CAM-B",
+          "text": "右側の映像"
+        }
+      ]
+    },
+    "capture": {
+      "status": "ended",
+      "rows": [],
+      "allowed": {
+        "allowed": false,
+        "code": "liveNotRunning",
+        "reason": "ライブを始めてから撮影できます"
+      },
+      "result": {
+        "runId": "run-111-1",
+        "kind": "none",
+        "cameraSide": "failed",
+        "rows": [
+          {
+            "kind": "result",
+            "text": "撮影できませんでした。もう一度撮影してください"
+          }
+        ],
+        "choices": [
+          "retake"
+        ],
+        "warnings": [],
+        "record": {
+          "decision": "none",
+          "gate": null,
+          "tolerance": null,
+          "lastResort": "",
+          "photoCorrection": "not-given",
+          "pastDeadline": false,
+          "overLine": false
+        },
+        "images": [],
+        "seamColumn": null
+      }
+    },
+    "holds": [],
+    "holdsReadable": true,
+    "settings": {
+      "status": "approved",
+      "settingsSerial": 73519,
+      "rows": [
+        {
+          "kind": "settingsRead",
+          "text": "撮影の設定: 両方のカメラで同じです（ISO 100・シャッター 1/125・絞り f/8）"
+        },
+        {
+          "kind": "settingsNotice",
+          "text": "この設定で承認済みです。"
+        }
+      ],
+      "action": "この設定で承認",
+      "confirm": {
+        "text": "読んだ撮影の設定を承認しますか。承認すると、次の撮影からこの設定で撮ります。設定が変わった時は、もう一度承認が要ります。",
+        "accept": "承認する",
+        "cancel": "やめる"
+      }
+    }
+  }
+}

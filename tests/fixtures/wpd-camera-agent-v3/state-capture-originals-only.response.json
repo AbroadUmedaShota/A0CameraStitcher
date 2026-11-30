@@ -1,0 +1,198 @@
+{
+  "schemaVersion": "a0.camera-agent.wpd-dual.v3",
+  "simulation": false,
+  "marker": "WpdDual",
+  "requestId": "wd-0002",
+  "success": true,
+  "resultCode": "AgentState",
+  "payload": {
+    "cameras": [
+      {
+        "alias": "CAM-A",
+        "state": "live",
+        "frameCount": 30,
+        "frameAgeMs": 45,
+        "failureText": ""
+      },
+      {
+        "alias": "CAM-B",
+        "state": "live",
+        "frameCount": 29,
+        "frameAgeMs": 60,
+        "failureText": ""
+      }
+    ],
+    "presses": [
+      {
+        "press": "StartLive",
+        "allowed": false,
+        "reason": "ライブは動いています"
+      },
+      {
+        "press": "StopLive",
+        "allowed": true,
+        "reason": ""
+      },
+      {
+        "press": "StepPosition",
+        "allowed": true,
+        "reason": ""
+      },
+      {
+        "press": "CapturePair",
+        "allowed": true,
+        "reason": ""
+      },
+      {
+        "press": "ReturnToAutomatic",
+        "allowed": false,
+        "reason": "手で直した位置はありません"
+      },
+      {
+        "press": "ReleaseCameraHold",
+        "allowed": false,
+        "reason": "ライブは動いています"
+      },
+      {
+        "press": "ApproveCaptureSettings",
+        "allowed": false,
+        "reason": "撮影の設定は承認済みです"
+      }
+    ],
+    "composite": {
+      "status": "drawn",
+      "unconfirmed": true,
+      "frameNumber": 13,
+      "rows": [
+        {
+          "kind": "unconfirmed",
+          "text": "未確認　この合成はまだ確かめていません（校正が正式ではありません）"
+        },
+        {
+          "kind": "position",
+          "text": "位置: 校正の時のまま"
+        },
+        {
+          "kind": "seamVideo",
+          "text": "継ぎ目のずれ（映像）: この画面では測りません"
+        },
+        {
+          "kind": "seamStill",
+          "text": "継ぎ目の線 約 0.11 mm（1 px）: まだ撮影していません"
+        }
+      ]
+    },
+    "placement": {
+      "source": "fixed-condition",
+      "serial": 0
+    },
+    "level": [
+      {
+        "alias": "CAM-A",
+        "position": "左側のカメラ",
+        "mark": "none",
+        "text": "本体の水準器: 値は出ていません（本体の値は、カメラが水平に近い時だけ出します）",
+        "photoTilt": {
+          "state": "none",
+          "figure": "none",
+          "old": false,
+          "text": []
+        }
+      },
+      {
+        "alias": "CAM-B",
+        "position": "右側のカメラ",
+        "mark": "none",
+        "text": "本体の水準器: 値は出ていません（本体の値は、カメラが水平に近い時だけ出します）",
+        "photoTilt": {
+          "state": "none",
+          "figure": "none",
+          "old": false,
+          "text": []
+        }
+      }
+    ],
+    "stepPosition": {
+      "cameras": [
+        {
+          "alias": "CAM-B",
+          "text": "右側の映像"
+        }
+      ]
+    },
+    "capture": {
+      "status": "ended",
+      "rows": [],
+      "allowed": {
+        "allowed": true,
+        "code": "",
+        "reason": ""
+      },
+      "result": {
+        "runId": "run-111-1",
+        "kind": "originalsOnly",
+        "cameraSide": "complete",
+        "rows": [
+          {
+            "kind": "result",
+            "text": "原画像は保存しました。つないだ画像は作れませんでした"
+          },
+          {
+            "kind": "reason",
+            "text": "写っている範囲が継ぎ目に届いていません。撮り直してください"
+          }
+        ],
+        "choices": [
+          "retake"
+        ],
+        "warnings": [],
+        "record": {
+          "decision": "none",
+          "gate": null,
+          "tolerance": null,
+          "lastResort": "",
+          "photoCorrection": "not-given",
+          "pastDeadline": false,
+          "overLine": false
+        },
+        "images": [
+          {
+            "role": "original",
+            "cameraAlias": "CAM-A",
+            "sha256": "c354cbea6fb793e145e1c3196a87f29be2a341e88fb11ee643796db63c673642",
+            "bytes": 644
+          },
+          {
+            "role": "original",
+            "cameraAlias": "CAM-B",
+            "sha256": "c354cbea6fb793e145e1c3196a87f29be2a341e88fb11ee643796db63c673642",
+            "bytes": 644
+          }
+        ],
+        "seamColumn": null
+      }
+    },
+    "holds": [],
+    "holdsReadable": true,
+    "settings": {
+      "status": "approved",
+      "settingsSerial": 73519,
+      "rows": [
+        {
+          "kind": "settingsRead",
+          "text": "撮影の設定: 両方のカメラで同じです（ISO 100・シャッター 1/125・絞り f/8）"
+        },
+        {
+          "kind": "settingsNotice",
+          "text": "この設定で承認済みです。"
+        }
+      ],
+      "action": "この設定で承認",
+      "confirm": {
+        "text": "読んだ撮影の設定を承認しますか。承認すると、次の撮影からこの設定で撮ります。設定が変わった時は、もう一度承認が要ります。",
+        "accept": "承認する",
+        "cancel": "やめる"
+      }
+    }
+  }
+}

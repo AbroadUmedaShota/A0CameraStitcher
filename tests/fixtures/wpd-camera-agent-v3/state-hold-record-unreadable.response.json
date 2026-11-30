@@ -1,0 +1,177 @@
+{
+  "schemaVersion": "a0.camera-agent.wpd-dual.v3",
+  "simulation": false,
+  "marker": "WpdDual",
+  "requestId": "wd-0002",
+  "success": true,
+  "resultCode": "AgentState",
+  "payload": {
+    "cameras": [
+      {
+        "alias": "CAM-A",
+        "state": "stopped",
+        "frameCount": 0,
+        "frameAgeMs": null,
+        "failureText": ""
+      },
+      {
+        "alias": "CAM-B",
+        "state": "stopped",
+        "frameCount": 0,
+        "frameAgeMs": null,
+        "failureText": ""
+      }
+    ],
+    "presses": [
+      {
+        "press": "StartLive",
+        "allowed": true,
+        "reason": ""
+      },
+      {
+        "press": "StopLive",
+        "allowed": false,
+        "reason": "ライブは動いていません"
+      },
+      {
+        "press": "StepPosition",
+        "allowed": false,
+        "reason": "映像を止めている間は動かせません"
+      },
+      {
+        "press": "CapturePair",
+        "allowed": false,
+        "reason": "撮影を止めているカメラがあります"
+      },
+      {
+        "press": "ReturnToAutomatic",
+        "allowed": false,
+        "reason": "手で直した位置はありません"
+      },
+      {
+        "press": "ReleaseCameraHold",
+        "allowed": true,
+        "reason": ""
+      },
+      {
+        "press": "ApproveCaptureSettings",
+        "allowed": false,
+        "reason": "撮影の設定をまだ読んでいません"
+      }
+    ],
+    "composite": {
+      "status": "unavailable",
+      "unconfirmed": true,
+      "frameNumber": 0,
+      "rows": [
+        {
+          "kind": "unconfirmed",
+          "text": "未確認　この合成はまだ確かめていません（校正が正式ではありません）"
+        },
+        {
+          "kind": "status",
+          "text": "つないだ映像はまだ出ていません（ライブを始めてください）"
+        }
+      ]
+    },
+    "placement": {
+      "source": "none",
+      "serial": 0
+    },
+    "level": [
+      {
+        "alias": "CAM-A",
+        "position": "1 台目のカメラ",
+        "mark": "none",
+        "text": "本体の水準器: 値は出ていません（本体の値は、カメラが水平に近い時だけ出します）",
+        "photoTilt": {
+          "state": "none",
+          "figure": "none",
+          "old": false,
+          "text": []
+        }
+      },
+      {
+        "alias": "CAM-B",
+        "position": "2 台目のカメラ",
+        "mark": "none",
+        "text": "本体の水準器: 値は出ていません（本体の値は、カメラが水平に近い時だけ出します）",
+        "photoTilt": {
+          "state": "none",
+          "figure": "none",
+          "old": false,
+          "text": []
+        }
+      }
+    ],
+    "stepPosition": {
+      "cameras": [
+        {
+          "alias": "CAM-B",
+          "text": "2 台目の映像"
+        }
+      ]
+    },
+    "capture": {
+      "status": "none",
+      "rows": [],
+      "allowed": {
+        "allowed": false,
+        "code": "cameraHold",
+        "reason": "撮影を止めているカメラがあります"
+      },
+      "result": null
+    },
+    "holds": [
+      {
+        "alias": "CAM-B",
+        "kind": "powerCycle",
+        "cause": "recordUnreadable",
+        "holdSerial": 90412,
+        "rows": [
+          {
+            "kind": "holdReason",
+            "text": "CAM-B: 撮影を止める記録の中身が読めません。止まっている物として扱います。"
+          },
+          {
+            "kind": "holdAction",
+            "text": "CAM-B の電源を切って入れ直してから、下のボタンを押してください。押すまで撮影はできません。"
+          }
+        ],
+        "resultRows": [
+          {
+            "kind": "holdReason",
+            "text": "CAM-B: 撮影を止める記録の中身が読めません。止まっている物として扱います。"
+          },
+          {
+            "kind": "holdAction",
+            "text": "CAM-B の電源を切って入れ直してから、準備の画面の『CAM-B の電源を入れ直しました』を押してください。押すまで撮影はできません。"
+          }
+        ],
+        "action": "CAM-B の電源を入れ直しました",
+        "confirm": {
+          "text": "CAM-B の電源を切って入れ直しましたか。押すと、この止めを解いて撮影できるようにします。",
+          "accept": "入れ直した",
+          "cancel": "まだ"
+        }
+      }
+    ],
+    "holdsReadable": true,
+    "settings": {
+      "status": "unread",
+      "settingsSerial": 0,
+      "rows": [
+        {
+          "kind": "settingsUnread",
+          "text": "撮影の設定は、撮影を押した時に読みます"
+        }
+      ],
+      "action": "この設定で承認",
+      "confirm": {
+        "text": "読んだ撮影の設定を承認しますか。承認すると、次の撮影からこの設定で撮ります。設定が変わった時は、もう一度承認が要ります。",
+        "accept": "承認する",
+        "cancel": "やめる"
+      }
+    }
+  }
+}

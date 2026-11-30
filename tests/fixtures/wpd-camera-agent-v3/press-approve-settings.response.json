@@ -1,0 +1,13 @@
+{
+  "schemaVersion": "a0.camera-agent.wpd-dual.v3",
+  "simulation": false,
+  "marker": "WpdDual",
+  "requestId": "wd-0015",
+  "success": true,
+  "resultCode": "PressAccepted",
+  "payload": {
+    "press": "ApproveCaptureSettings",
+    "pressId": "bdbdbdbdbdbdbdbdbdbdbdbdbdbdbdbd",
+    "seenSettingsSerial": 73519
+  }
+}
