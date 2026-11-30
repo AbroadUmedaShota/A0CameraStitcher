@@ -313,6 +313,7 @@ static class LiveCompositeStatusTests
         var blockedByAgent = 0;
         var blockedByStage = 0;
         var blockedByPicture = 0;
+        var refusingSamples = 0;
         var walked = 0;
         foreach (var screen in screens)
         {
@@ -392,23 +393,13 @@ static class LiveCompositeStatusTests
                     blockedByPicture++;
                 }
 
-                // The Agent refuses and gives no reason: the screen still says something, and says it is the Agent.
+                // The Agent refuses and gives no reason: such a refusal cannot be made, so there is no status to walk. The
+                // 3 samples where the Agent refuses (initial, idle and failed) each carry a reason of their own.
                 if (!agentAllows)
                 {
-                    var spoken = BuildStatus(sample);
-                    var silent = LiveCompositeStatus.Create(
-                        2,
-                        spoken.DrawState,
-                        spoken.FrameNumber,
-                        spoken.Rows,
-                        spoken.Placement,
-                        spoken.Levels,
-                        spoken.MovableCameras,
-                        LiveCompositePressPermission.Deny(string.Empty));
-                    var silentDecision = OperatorReadinessEvaluator.EvaluatePositionStep(screen.Availability, silent, picture);
-                    Check.False(silentDecision.Allowed, "A refusal without a reason is still a refusal.");
-                    Check.True(silentDecision.DisabledReason.Length > 0, "A refusal without a reason still needs words on the screen.");
-                    walked++;
+                    Check.True(agentReason.Length > 0, "A refusal in the samples carries its reason.");
+                    Check.Throws<ArgumentException>(() => LiveCompositePressPermission.Deny(string.Empty));
+                    refusingSamples++;
                 }
             }
         }
@@ -418,10 +409,57 @@ static class LiveCompositeStatusTests
             blockedByScreen > 0 && blockedByAgent > 0 && blockedByStage > 0 && blockedByPicture > 0,
             "The walk must reach every kind of block.");
         // 30 screens x (2 without an answer (with and without a picture)
-        //   + 7 samples x (stage 1 + 3 other stages + stage 2 + stage 2 without a picture)
-        //   + 3 samples where the Agent refuses (silent)): the three refusing samples are initial, idle and failed.
-        Check.Equal(30 * (2 + (7 * 6) + 3), walked);
+        //   + 7 samples x (stage 1 + 3 other stages + stage 2 + stage 2 without a picture)).
+        // The walk of a refusal that gave no reason (3 samples per screen) is gone: that status can no longer be made, and
+        // the three refusing samples (initial, idle and failed) are counted on their own.
+        Check.Equal(30 * (2 + (7 * 6)), walked);
+        Check.Equal(30 * 3, refusingSamples);
         return Task.CompletedTask;
+    }
+
+    // The words "the camera program does not accept it now" are defined once in the source of the operator app: in the
+    // stage 1 text of the shell. The stage 2 types, the rule and the mapping have no words of their own for a refusal
+    // without a reason: the Agent's reason is shown as it is, or the refusal is not made.
+    public static Task TheWordsForAnAgentThatGaveNoReasonAreDefinedOnceAsync()
+    {
+        const string Words = "カメラ用のプログラムが今は受け付けません";
+        var root = FindRepositoryRoot();
+        var holders = new List<string>();
+        foreach (var file in Directory.EnumerateFiles(Path.Combine(root, "src", "m3"), "*.cs", SearchOption.AllDirectories))
+        {
+            if (file.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase) ||
+                file.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            var count = Regex.Matches(File.ReadAllText(file), Regex.Escape(Words)).Count;
+            holders.AddRange(Enumerable.Repeat(Path.GetFileName(file), count));
+        }
+
+        Check.SequenceEqual(["WpdLiveStageViewModel.cs"], holders);
+        Check.False(
+            typeof(LiveCompositeStatus).GetFields(BindingFlags.Public | BindingFlags.Static | BindingFlags.NonPublic)
+                .Any(field => field.IsLiteral && Equals(field.GetRawConstantValue(), Words)),
+            "The display types must not hold these words.");
+        Check.True(
+            typeof(LiveCompositeStatus).GetMethod("PictureIsBehind") is null,
+            "The screen does not decide that a picture is old: the Agent does.");
+        return Task.CompletedTask;
+    }
+
+    internal static void EveryScreenKeepsTheStepOffWithoutAStatus()
+    {
+        var picture = SamplePicture();
+        var screens = Screens();
+        foreach (var screen in screens)
+        {
+            foreach (var shown in new[] { picture, null })
+            {
+                var decision = OperatorReadinessEvaluator.EvaluatePositionStep(screen.Availability, null, shown);
+                Check.False(decision.Allowed, $"With no status no step is pressable ({screen.Name}).");
+            }
+        }
     }
 
     // ---- 3. Hand step requests -------------------------------------------------------------------
@@ -533,14 +571,6 @@ static class LiveCompositeStatusTests
         Check.Throws<ArgumentException>(() => LiveHandStepTable.Create([], [new LiveHandStepOption((LiveHandStepSize)99, "a")]));
         Check.Throws<ArgumentException>(() => LiveHandStepTable.Create([], [null!]));
 
-        // The picture counters are only compared.
-        var notBuilt = BuildStatus("live-not-built");
-        Check.Equal(3, notBuilt.Placement.Serial);
-        Check.True(notBuilt.PictureIsBehind(PictureAt(12, 2)), "A picture drawn at serial 2 is behind serial 3.");
-        Check.False(notBuilt.PictureIsBehind(PictureAt(12, 3)), "A picture drawn at serial 3 is current.");
-        Check.False(notBuilt.PictureIsBehind(PictureAt(13, 4)), "A picture ahead of the position is not behind.");
-        var stepped = BuildStatus("live-stepped");
-        Check.False(stepped.PictureIsBehind(PictureAt(12, stepped.Placement.Serial)), "The picture of the same serial is current.");
         return Task.CompletedTask;
     }
 
@@ -632,14 +662,14 @@ static class LiveCompositeStatusTests
         var pictureFactory = typeof(LiveCompositePicture).GetMethod("Create", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.DeclaredOnly);
         Check.True(pictureFactory is { IsAssembly: true }, "The picture is made by one internal call, which is not public.");
 
-        // A permitted press says no reason; a refusal says one, and an empty one is shown with the screen's fixed words.
+        // A permitted press says no reason; a refusal says one, and a refusal without one is not made.
         var allow = LiveCompositePressPermission.Allow();
         Check.True(allow.Allowed, "Allow() allows.");
         Check.Equal(string.Empty, allow.Reason);
         var deny = LiveCompositePressPermission.Deny("reason words");
         Check.False(deny.Allowed, "Deny() refuses.");
         Check.Equal("reason words", deny.Reason);
-        Check.False(LiveCompositePressPermission.Deny(string.Empty).Allowed, "A refusal without a reason is still a refusal.");
+        Check.Throws<ArgumentException>(() => LiveCompositePressPermission.Deny(string.Empty));
         Check.Throws<ArgumentNullException>(() => LiveCompositePressPermission.Deny(null!));
 
         // A picture is not made from a counter that is not a count.

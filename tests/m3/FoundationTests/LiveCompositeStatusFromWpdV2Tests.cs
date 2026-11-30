@@ -229,6 +229,18 @@ static class LiveCompositeStatusFromWpdV2Tests
         Check.Throws<ArgumentException>(() => LiveCompositeStatusFromWpdV2.ToStatus(
             hello with { MovableCameras = [] }, live));
 
+        // The level lines are for the cameras hello listed, in its order: a state of another Agent is refused.
+        Check.SequenceEqual(hello.Cameras, live.Level.Select(entry => entry.Alias));
+        Check.Throws<ArgumentException>(() => LiveCompositeStatusFromWpdV2.ToStatus(hello, live with { Level = [] }));
+        Check.Throws<ArgumentException>(() => LiveCompositeStatusFromWpdV2.ToStatus(
+            hello, live with { Level = [live.Level[0]] }));
+        Check.Throws<ArgumentException>(() => LiveCompositeStatusFromWpdV2.ToStatus(
+            hello, live with { Level = [live.Level[1], live.Level[0]] }));
+        Check.Throws<ArgumentException>(() => LiveCompositeStatusFromWpdV2.ToStatus(
+            hello, live with { Level = [live.Level[0], live.Level[1] with { Alias = "CAM-Z" }] }));
+        Check.Throws<ArgumentException>(() => LiveCompositeStatusFromWpdV2.ToStatus(
+            hello with { Cameras = ["CAM-A"], MovableCameras = [] }, live with { StepCameras = [] }));
+
         // The hand step permission is carried once.
         Check.Throws<ArgumentException>(() => LiveCompositeStatusFromWpdV2.ToStatus(
             hello, live with { Presses = [live.Presses[0], live.Presses[1]] }));
@@ -244,6 +256,46 @@ static class LiveCompositeStatusFromWpdV2Tests
         Check.Throws<ArgumentNullException>(() => LiveCompositeStatusFromWpdV2.ToHandStepTable(null!));
         Check.Throws<ArgumentNullException>(() => LiveCompositeStatusFromWpdV2.ToPicture(null!));
         Check.Throws<ArgumentNullException>(() => LiveCompositeStatusFromWpdV2.ToStepArguments(null!));
+        return Task.CompletedTask;
+    }
+
+    // A state that cannot be read as the agreement says (here, a refusal of the hand step that gives no reason) is not read
+    // at all: no status, no hand step pressable, and the fixed words for the screen.
+    public static Task AStateThatCannotBeReadKeepsEveryHandStepOffAsync()
+    {
+        var hello = LiveCompositeStatusTests.Hello();
+        var idle = LiveCompositeStatusTests.State("idle");
+        var live = LiveCompositeStatusTests.State("live");
+        Check.True(idle.Presses[2].Press == WpdV2Press.StepPosition && !idle.Presses[2].Allowed, "The idle sample refuses the hand step.");
+        var silent = idle with { Presses = [idle.Presses[0], idle.Presses[1], idle.Presses[2] with { Reason = string.Empty }] };
+
+        // The mapping refuses it, and the refusal is the type's own: the Agent's reason is never replaced by words of the screen.
+        Check.Throws<ArgumentException>(() => LiveCompositeStatusFromWpdV2.ToStatus(hello, silent));
+        Check.False(LiveCompositeStatusFromWpdV2.TryToStatus(hello, silent, out var none), "A refusal without a reason is not read.");
+        Check.True(none is null, "No status is made from it.");
+
+        // A state that belongs to another Agent is not read either.
+        Check.False(LiveCompositeStatusFromWpdV2.TryToStatus(hello, live with { Level = [] }, out none), "A state of another Agent is not read.");
+        Check.True(none is null, "No status is made from it.");
+
+        // A good state is read, and the same status is made as by the throwing call.
+        Check.True(LiveCompositeStatusFromWpdV2.TryToStatus(hello, live, out var read), "A good state is read.");
+        var direct = LiveCompositeStatusFromWpdV2.ToStatus(hello, live);
+        Check.Equal(direct.StepPosition, read!.StepPosition);
+        Check.Equal(direct.FrameNumber, read.FrameNumber);
+        Check.Equal(direct.Placement, read.Placement);
+
+        // Nothing else is hidden: a missing argument is the caller's mistake and still throws.
+        Check.Throws<ArgumentNullException>(() => LiveCompositeStatusFromWpdV2.TryToStatus(null!, live, out _));
+        Check.Throws<ArgumentNullException>(() => LiveCompositeStatusFromWpdV2.TryToStatus(hello, null!, out _));
+
+        // With no status, no screen presses a step, and the words are the fixed ones.
+        LiveCompositeStatusTests.EveryScreenKeepsTheStepOffWithoutAStatus();
+
+        var words = LiveCompositeStatusFromWpdV2.NotTrustedDecision();
+        Check.False(words.Allowed, "The decision for a state that cannot be read is not pressable.");
+        Check.Equal(LiveCompositeStatus.AgentNotTrusted, words.DisabledReason);
+        Check.True(words.DisabledReason.Length > 0, "It says why.");
         return Task.CompletedTask;
     }
 
@@ -322,7 +374,6 @@ static class LiveCompositeStatusFromWpdV2Tests
         // on, the request still says the picture that was seen.
         var notBuilt = LiveCompositeStatusTests.BuildStatus("live-not-built");
         Check.Equal(3, notBuilt.Placement.Serial);
-        Check.True(notBuilt.PictureIsBehind(picture), "The picture of serial 2 is behind the position of serial 3.");
         var request = LiveHandStepRequest.Create(
             LiveCompositeStatusTests.BuildTable(), notBuilt, "CAM-B", LiveHandStepDirection.Left, LiveHandStepSize.Fine, picture);
         Check.Equal(2, request.SeenSerial);

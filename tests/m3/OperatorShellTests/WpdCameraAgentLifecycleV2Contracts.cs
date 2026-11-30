@@ -17,8 +17,10 @@ internal static class WpdCameraAgentLifecycleV2Contracts
         await AVersionMismatchEndsAnAgentNothingWasPressedOnAsync();
         await AHandStepIsCountedAndTheAgentIsNotKilledAsync();
         await APressWithoutAnAnswerIsCountedBeforeItIsSentAsync();
+        await AHandStepThatTheChecksRefuseIsNotCountedAsync();
         await ANewAgentGetsANewClientAsync();
         await TheClosingSendsStopsOnlyAndAtMostThreeAsync();
+        await AnAgentThatEndsOnItsOwnIsSeenWhileStartingAndWhileClosingAsync();
         TheResultOfTheFirstHelloIsMappedInOnePlace();
         await BothVersionsHoldTheSameCountsAndDelaysAsync();
         await TheTimeOfAStartAndAStopAnswerIsKeptInMemoryAsync();
@@ -188,6 +190,38 @@ internal static class WpdCameraAgentLifecycleV2Contracts
         stuck.AssertMessagesAreClean();
     }
 
+    // A hand step that the checks refuse is not sent, so it is not a press: nothing reached the Agent, the child is
+    // still one that nothing was pressed on, and no press ID is used for it.
+    private static async Task AHandStepThatTheChecksRefuseIsNotCountedAsync()
+    {
+        using var rig = new RigV2();
+        var client = (await rig.Lifecycle.EnsureStartedAsync()).Client!;
+        var fake = rig.Clients[0];
+
+        // The reference camera is not movable, an alias that was not registered, a serial below zero.
+        foreach (var (alias, serial) in new[] { ("CAM-A", 0), ("CAM-Z", 0), ("CAM-B", -1) })
+        {
+            await Check.ThrowsAsync<HardwareProtocolViolationException>(
+                () => client.StepPositionAsync(alias, WpdV2StepDirection.Left, WpdV2StepSize.Fine, serial));
+            Check.False(rig.Lifecycle.Snapshot.PressAttempted, "a refused step is not counted");
+        }
+
+        Check.Equal(0, fake.StepCalls);
+
+        // Nothing was pressed, so the idle child is ended at the close like any child nothing was pressed on.
+        var shutdown = await rig.Lifecycle.ShutdownAsync();
+        Check.True(shutdown.Completed, "the close completes");
+        Check.Equal(1, rig.Launcher.Launches[0].Process.TerminateCalls);
+        Check.Equal(0, fake.Presses.Count);
+
+        // A step that passes the checks is counted, and it is sent.
+        using var passing = new RigV2();
+        var passingClient = (await passing.Lifecycle.EnsureStartedAsync()).Client!;
+        await passingClient.StepPositionAsync("CAM-B", WpdV2StepDirection.Left, WpdV2StepSize.Fine, 0);
+        Check.True(passing.Lifecycle.Snapshot.PressAttempted, "a step that is sent is counted");
+        Check.Equal(1, passing.Clients[0].StepCalls);
+    }
+
     // (d) A client is made for one Agent process only. A new Agent gets a new client, a new press history and a new generation.
     private static async Task ANewAgentGetsANewClientAsync()
     {
@@ -240,7 +274,7 @@ internal static class WpdCameraAgentLifecycleV2Contracts
             await client.PressAsync(WpdV2Press.StartLive);
             await client.StepPositionAsync("CAM-B", WpdV2StepDirection.Left, WpdV2StepSize.Fine, 0);
             var fake = rig.Clients[0];
-            Check.Equal(WpdCameraAgentLifetimeV2.MaximumStopPressesPerShutdown, 3);
+            Check.Equal(3, WpdCameraAgentLifetimeV2.MaximumStopPressesPerShutdown);
 
             var shutdown = await rig.Lifecycle.ShutdownAsync();
             Check.False(shutdown.Completed, "the live view never ended");
@@ -279,6 +313,53 @@ internal static class WpdCameraAgentLifecycleV2Contracts
             Check.False(shutdown.Completed, "a refused stop does not end the live view");
             Check.Equal(1, rig.Clients[0].Presses.Count(press => press == WpdV2Press.StopLive));
             Check.Equal(7, rig.Clients[0].StateCalls);
+        }
+    }
+
+    // The process ends on its own: while the first hello is waited for, and while the stop is waited for. Both are seen
+    // through the process's own state, so an Agent that ended is never waited on to the end and never ended again.
+    private static async Task AnAgentThatEndsOnItsOwnIsSeenWhileStartingAndWhileClosingAsync()
+    {
+        using (var rig = new RigV2(configure: fake => fake.Hello = HelloMode.NoAnswer))
+        {
+            rig.OnDelay = () =>
+            {
+                if (rig.Delays.Count == 2)
+                {
+                    rig.Launcher.Launches[0].Process.Exit(3);
+                }
+            };
+            var result = await rig.Lifecycle.EnsureStartedAsync();
+            Check.Equal(WpdAgentStartFailure.ExitedDuringStart, result.Failure);
+            Check.True(result.Message.Contains("終了コード 3", StringComparison.Ordinal), "the exit code is in the sentence");
+            Check.Equal(0, rig.Launcher.Launches[0].Process.TerminateCalls);
+            Check.True(rig.Clients[0].HelloCalls < RigV2.DefaultOptions.StartupAttempts, "the wait for the hello ended when the process did");
+            Check.Equal(WpdAgentLifecyclePhase.StartFailed, rig.Lifecycle.Snapshot.Phase);
+            rig.Messages.Add(result.Message);
+            rig.AssertMessagesAreClean();
+        }
+
+        using (var rig = new RigV2(configure: fake => fake.StateAt = _ => StateOf(WpdCameraState.Live, stopAllowed: false)))
+        {
+            var client = (await rig.Lifecycle.EnsureStartedAsync()).Client!;
+            await client.PressAsync(WpdV2Press.StartLive);
+            var process = rig.Launcher.Launches[0].Process;
+            var delaysBefore = rig.Delays.Count;
+            rig.OnDelay = () =>
+            {
+                if (rig.Delays.Count == delaysBefore + 2)
+                {
+                    process.Exit(0);
+                }
+            };
+
+            var shutdown = await rig.Lifecycle.ShutdownAsync();
+            Check.True(shutdown.Completed, "an Agent that ended has nothing left open");
+            Check.Equal(WpdAgentLifecyclePhase.Closed, rig.Lifecycle.Snapshot.Phase);
+            Check.Equal(0, process.TerminateCalls);
+            Check.True(process.Disposed, "the handle is released");
+            Check.True(rig.Clients[0].StateCalls < RigV2.DefaultOptions.StopPollAttempts, "the wait for the stop ended when the process did");
+            rig.AssertMessagesAreClean();
         }
     }
 
@@ -402,7 +483,8 @@ internal static class WpdCameraAgentLifecycleV2Contracts
 
     private sealed record Measure(int HelloTries, List<TimeSpan> StartupDelays, List<TimeSpan> StopDelays, int StateReads, int Stops);
 
-    // The answer time of a StartLive and a StopLive is kept as a number of milliseconds and nothing else.
+    // The answer time of a press is kept as a number of milliseconds and nothing else, in a place of its own: the latest
+    // few of each kind, after the Agent's lines, each marked as the app's own.
     private static async Task TheTimeOfAStartAndAStopAnswerIsKeptInMemoryAsync()
     {
         var log = new WpdAgentDiagnosticLog();
@@ -419,24 +501,40 @@ internal static class WpdCameraAgentLifecycleV2Contracts
         await client.PressAsync(WpdV2Press.StopLive);
         await client.StepPositionAsync("CAM-B", WpdV2StepDirection.Left, WpdV2StepSize.Fine, 0);
 
-        Check.Equal(2, log.Lines.Count);
-        Check.True(Regex.IsMatch(log.Lines[0], "^StartLive answered in [0-9]+ ms$"), "the first line is the start answer time");
-        Check.True(Regex.IsMatch(log.Lines[1], "^StopLive answered in [0-9]+ ms$"), "a refused stop is an answer too");
-        Check.True(rig.Lifecycle.DiagnosticText.Contains(log.Lines[0], StringComparison.Ordinal), "the lines are in the technical text");
+        var lines = rig.Lifecycle.DiagnosticText.Split('\n');
+        Check.Equal(2, lines.Length);
+        Check.True(Regex.IsMatch(lines[0], "^app: StartLive answered in [0-9]+ ms$"), "the first line is the start answer time");
+        Check.True(Regex.IsMatch(lines[1], "^app: StopLive answered in [0-9]+ ms$"), "a refused stop is an answer too");
+        Check.Equal(0, log.Lines.Count);
 
         // A press that got no answer has no answer time.
         rig.Clients[0].PressAnswer = (_, _) => PressMode.NoAnswer;
         await Check.ThrowsAsync<IOException>(() => client.PressAsync(WpdV2Press.StartLive));
-        Check.Equal(2, log.Lines.Count);
+        Check.Equal(2, rig.Lifecycle.DiagnosticText.Split('\n').Length);
 
-        // A record that cannot be written never changes what a press does.
-        var failing = new WpdAgentDiagnosticLog(_ => throw new InvalidOperationException("The sanitizer failed."));
-        using var failingRig = new RigV2(diagnostics: failing);
-        var failingClient = (await failingRig.Lifecycle.EnsureStartedAsync()).Client!;
-        var reply = await failingClient.PressAsync(WpdV2Press.StartLive);
-        Check.True(reply.Succeeded, "the press is answered although the record failed");
-        Check.Equal(1, failingRig.Clients[0].Presses.Count);
-        Check.Equal(0, failing.Lines.Count);
+        // Only the latest few of each kind are kept, and the Agent's own lines keep their room: a full standard
+        // error record neither loses an answer time nor is crowded by one.
+        rig.Clients[0].PressAnswer = (_, _) => PressMode.Accept;
+        for (var index = 0; index < 12; index++)
+        {
+            await client.PressAsync(WpdV2Press.StartLive);
+        }
+
+        for (var index = 0; index < WpdAgentDiagnosticLog.MaximumLines + 20; index++)
+        {
+            log.Append($"agent line {index}");
+        }
+
+        var text = rig.Lifecycle.DiagnosticText;
+        var kept = text.Split('\n');
+        Check.Equal(WpdAgentDiagnosticLog.MaximumLines + 2 + WpdAgentAnswerTimes.MaximumPerKind + 1, kept.Length);
+        Check.Equal(WpdAgentAnswerTimes.MaximumPerKind, kept.Count(line => line.StartsWith("app: StartLive answered in ", StringComparison.Ordinal)));
+        Check.Equal(1, kept.Count(line => line.StartsWith("app: StopLive answered in ", StringComparison.Ordinal)));
+        Check.True(kept.Take(kept.Length - WpdAgentAnswerTimes.MaximumPerKind - 1).All(line => !line.StartsWith("app: ", StringComparison.Ordinal)), "the app's lines come after the Agent's");
+        Check.True(
+            kept.Where(line => line.StartsWith("app: ", StringComparison.Ordinal))
+                .All(line => Regex.IsMatch(line, "^app: (StartLive|StopLive) answered in [0-9]+ ms$")),
+            "the app's lines hold the kind of press and a number only");
 
         // The production constructor starts nothing, and its text is empty until something is recorded.
         using var production = new AppFolder();
@@ -494,7 +592,23 @@ internal static class WpdCameraAgentLifecycleV2Contracts
         Check.False(house.Contains("WpdV2Press.StepPosition", StringComparison.Ordinal), "the house moves no camera");
         Check.False(house.Contains(".Kill(", StringComparison.Ordinal) || house.Contains("TryTerminate", StringComparison.Ordinal), "the house ends no process");
         Check.False(house.Contains("ProcessStartInfo", StringComparison.Ordinal), "the house starts no process");
-        Check.False(house.Contains("WpdCameraAgentProtocolV2", StringComparison.Ordinal), "the house does not read the codec");
+        Check.Equal(1, CountOccurrences(house, "WpdCameraAgentProtocolV2"));
+        Check.Equal(1, CountOccurrences(house, "WpdCameraAgentProtocolV2Codec.ValidateStepPosition("));
+
+        // The two versions get their counts, delays and connect time from one place each: the same options type with its
+        // own defaults, never a value written for one version, and the one connect time. The talk is not handed the
+        // host's options through another way, so the text of the stage 1 talk stays as it was.
+        foreach (var source in new[] { host, house })
+        {
+            Check.Equal(1, Regex.Matches(source, @"new WpdAgentLifecycleOptions\(\)").Count);
+            Check.Equal(0, Regex.Matches(source, @"new WpdAgentLifecycleOptions\s*\{").Count);
+            Check.Equal(1, CountOccurrences(source, "connectTimeout: WpdCameraAgentLaunch.PipeConnectTimeout"));
+        }
+
+        // The count of presses is decided in the host's run: the host ends a child through it, and the stage 2 file
+        // never reaches it.
+        Check.Equal(2, CountOccurrences(host, "TryBeginEnding("));
+        Check.Equal(0, CountOccurrences(house, "TryBeginEnding("));
 
         // The result of the first hello is written as a failure of the start in one function.
         Check.Equal(1, CountOccurrences(house, "WpdAgentStartFailure.VersionMismatch"));
@@ -871,6 +985,8 @@ internal static class WpdCameraAgentLifecycleV2Contracts
 
         public List<string> Messages { get; } = [];
 
+        public Action? OnDelay { get; set; }
+
         private IHardwareCameraAgentTransport CreateTransport(string pipeName, int agentProcessId)
         {
             TransportRequests.Add((pipeName, agentProcessId));
@@ -889,6 +1005,7 @@ internal static class WpdCameraAgentLifecycleV2Contracts
         private Task DelayAsync(TimeSpan delay, CancellationToken cancellationToken)
         {
             Delays.Add(delay);
+            OnDelay?.Invoke();
             return Task.CompletedTask;
         }
 

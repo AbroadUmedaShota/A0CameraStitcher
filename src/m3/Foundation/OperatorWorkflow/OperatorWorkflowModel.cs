@@ -298,8 +298,7 @@ public static class OperatorReadinessEvaluator
 
         if (!agent.StepPosition.Allowed)
         {
-            return OperatorActionDecision.Block(
-                agent.StepPosition.Reason.Length > 0 ? agent.StepPosition.Reason : LiveCompositeStatus.AgentGaveNoReason);
+            return OperatorActionDecision.Block(agent.StepPosition.Reason);
         }
 
         if (picture is null)

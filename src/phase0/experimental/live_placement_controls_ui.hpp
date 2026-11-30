@@ -104,7 +104,7 @@ void NoteLiveStopLostPresses(unsigned presses){
 void UpdateHandUndrawnMark(){live_hand.UpdateUndrawnMark();}
 // The refusal of the estimate button is said until the hand has stopped moving; then what the checks meanwhile would have said is said (often nothing).
 void LiveEstimateRefusalEndsWhenStill(){live_hand.EstimateRefusalEndsWhenStill();}
-void StartLiveHand(const a0::m2::experimental::HandCounts& delta,unsigned presses=1){live_hand.Start(delta,presses);}
+void StartLiveHand(const a0::m2::experimental::HandCounts& delta,unsigned presses=1){live_hand.Start(live_runtime,delta,presses);}
 // One press of a hand button (the UI thread). The check is never run here (LiveHandLane::Press).
 void PressLiveHand(LiveHandButton button){(void)live_hand.Press(button);}
 // The result of the check that ran (the UI thread, from the timer and before the capture's own steps).

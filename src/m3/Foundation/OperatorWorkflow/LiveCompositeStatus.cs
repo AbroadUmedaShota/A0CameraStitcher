@@ -84,7 +84,7 @@ public sealed record LiveCompositePressPermission
 
     public bool Allowed { get; }
 
-    /// <summary>Empty exactly when the press is allowed. A refusal whose reason is empty is shown with <see cref="LiveCompositeStatus.AgentGaveNoReason"/>.</summary>
+    /// <summary>Empty exactly when the press is allowed. A refusal always carries the Agent's reason: one without it is refused when it is made.</summary>
     public string Reason { get; }
 
     public static LiveCompositePressPermission Allow() => new(true, string.Empty);
@@ -92,6 +92,11 @@ public sealed record LiveCompositePressPermission
     public static LiveCompositePressPermission Deny(string reason)
     {
         ArgumentNullException.ThrowIfNull(reason);
+        if (reason.Length == 0)
+        {
+            throw new ArgumentException("A refusal carries the Agent's reason; one without a reason is not a refusal of the agreement.", nameof(reason));
+        }
+
         return new LiveCompositePressPermission(false, reason);
     }
 }
@@ -258,9 +263,10 @@ public sealed class LiveCompositeStatus
     public const string UnconfirmedRowKind = "unconfirmed";
 
     /// <summary>
-    /// Shown when the Agent does not allow a press and gives no reason. The Agent's own reason is always used when there is one.
+    /// Shown for the hand steps when a state of the Agent could not be read as the agreement says (a state that does not
+    /// belong to the hello, a refusal without its reason, and the like). No step is pressable then.
     /// </summary>
-    public const string AgentGaveNoReason = "カメラ用のプログラムが今は受け付けません";
+    public const string AgentNotTrusted = "カメラ用のプログラムの答えが決められた形と合わなかったため、操作できません";
 
     /// <summary>
     /// Shown when the Agent allows a hand step but no joined video picture is on the screen to say which position was seen.
@@ -372,15 +378,5 @@ public sealed class LiveCompositeStatus
             Array.AsReadOnly(levels.ToArray()),
             Array.AsReadOnly(movableCameras.ToArray()),
             stepPosition);
-    }
-
-    /// <summary>
-    /// True when the picture was drawn for an older position than the one the Agent holds now. Only the two counters are
-    /// compared; the screen does not decide what an older picture means beyond saying that it is not the current position.
-    /// </summary>
-    public bool PictureIsBehind(LiveCompositePicture picture)
-    {
-        ArgumentNullException.ThrowIfNull(picture);
-        return picture.PlacementSerial < Placement.Serial;
     }
 }

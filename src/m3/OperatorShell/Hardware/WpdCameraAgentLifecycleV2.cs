@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Globalization;
 using A0CameraStitcher.M3.Foundation.Hardware;
 
 namespace A0CameraStitcher.M3.OperatorShell.Hardware;
@@ -12,6 +11,10 @@ namespace A0CameraStitcher.M3.OperatorShell.Hardware;
 /// <see cref="WpdAgentLifecycleOptions"/>: this version has no values of its own.
 /// </summary>
 /// <remarks>
+/// <para>
+/// The rules that matter most (an Agent that a press may have reached is never killed, a press is counted before it
+/// is sent, a shutdown neither kills nor throws) are kept by <see cref="WpdAgentProcessHost{TClient}"/>, not here.
+/// </para>
 /// <para>
 /// The app does not use this class yet. It starts nothing by itself, presses nothing for the person and sends only
 /// what <see cref="WpdCameraAgentLifetimeV2"/> sends: the first <c>hello</c> and the stops of the closing.
@@ -26,6 +29,7 @@ namespace A0CameraStitcher.M3.OperatorShell.Hardware;
 internal sealed class WpdCameraAgentLifecycleV2 : IAsyncDisposable
 {
     private readonly WpdAgentProcessHost<IWpdCameraAgentClientV2> _host;
+    private readonly WpdAgentAnswerTimes _answerTimes = new();
 
     /// <param name="baseDirectory">The folder the app runs from. The Agent must sit directly in it.</param>
     /// <param name="agentExecutablePath">The Agent's path; checked by <see cref="CameraAgentExecutablePolicy.Resolve"/>.</param>
@@ -69,16 +73,25 @@ internal sealed class WpdCameraAgentLifecycleV2 : IAsyncDisposable
             parentIdentity,
             pipeNameFactory,
             transportFactory,
-            new WpdAgentTalkV2(clientFactory, delay, options, diagnostics is null ? null : diagnostics.Append),
+            new WpdAgentTalkV2(clientFactory, delay, options, _answerTimes),
             options,
             diagnostics);
     }
 
     /// <summary>
-    /// The Agent's standard error lines, sanitized and bounded, and the time each StartLive and StopLive answer
-    /// took (a number of milliseconds), for the technical information dialog. Memory only.
+    /// The Agent's standard error lines, sanitized and bounded, for the technical information dialog; after them,
+    /// the app's own lines (each starts with <see cref="WpdAgentAnswerTimes.LinePrefix"/>): how long the latest few
+    /// start and stop answers took, in milliseconds. Memory only.
     /// </summary>
-    public string DiagnosticText => _host.DiagnosticText;
+    public string DiagnosticText
+    {
+        get
+        {
+            var agent = _host.DiagnosticText;
+            var own = _answerTimes.Format();
+            return agent.Length == 0 ? own : own.Length == 0 ? agent : agent + "\n" + own;
+        }
+    }
 
     /// <summary>The current state. Reads the child's process state each time, so an exit shows without any event.</summary>
     public WpdAgentLifecycleSnapshot Snapshot => _host.Snapshot;
@@ -111,13 +124,13 @@ internal sealed class WpdAgentTalkV2 : IWpdAgentTalk<IWpdCameraAgentClientV2>
     private readonly Func<IHardwareCameraAgentTransport, IWpdCameraAgentClientV2> _clientFactory;
     private readonly Func<TimeSpan, CancellationToken, Task> _delay;
     private readonly WpdAgentLifecycleOptions _options;
-    private readonly Action<string>? _recordAnswerTime;
+    private readonly WpdAgentAnswerTimes? _answerTimes;
 
     public WpdAgentTalkV2(
         Func<IHardwareCameraAgentTransport, IWpdCameraAgentClientV2> clientFactory,
         Func<TimeSpan, CancellationToken, Task> delay,
         WpdAgentLifecycleOptions options,
-        Action<string>? recordAnswerTime)
+        WpdAgentAnswerTimes? answerTimes)
     {
         _clientFactory = clientFactory ?? throw new ArgumentNullException(nameof(clientFactory));
         _delay = delay ?? throw new ArgumentNullException(nameof(delay));
@@ -129,11 +142,11 @@ internal sealed class WpdAgentTalkV2 : IWpdAgentTalk<IWpdCameraAgentClientV2>
                 $"A shutdown sends at most {WpdCameraAgentLifetimeV2.MaximumStopPressesPerShutdown} stops.");
         }
 
-        _recordAnswerTime = recordAnswerTime;
+        _answerTimes = answerTimes;
     }
 
     public IWpdCameraAgentClientV2 CreateClient(WpdAgentRun<IWpdCameraAgentClientV2> run, IHardwareCameraAgentTransport transport) =>
-        new PressTrackingClientV2(run, _clientFactory(transport), _recordAnswerTime);
+        new PressTrackingClientV2(run, _clientFactory(transport), _answerTimes);
 
     public bool IsDistrusted(IWpdCameraAgentClientV2 client) => client.IsDistrusted;
 
@@ -179,13 +192,14 @@ internal sealed class WpdAgentTalkV2 : IWpdAgentTalk<IWpdCameraAgentClientV2>
 
     /// <summary>
     /// Counts a press and a hand step before it is sent, so one whose answer never came still counts. The count is
-    /// what decides that the Agent is not killed. A StartLive and a StopLive answer is timed (a number of
-    /// milliseconds, kept in memory for the technical information dialog).
+    /// what decides that the Agent is not killed. A hand step that the checks refuse is not sent, so it is not
+    /// counted. The answer to a press is timed (a number of milliseconds, kept in memory for the technical
+    /// information dialog).
     /// </summary>
     private sealed class PressTrackingClientV2(
         WpdAgentRun<IWpdCameraAgentClientV2> run,
         IWpdCameraAgentClientV2 inner,
-        Action<string>? recordAnswerTime) : IWpdCameraAgentClientV2
+        WpdAgentAnswerTimes? answerTimes) : IWpdCameraAgentClientV2
     {
         public IReadOnlyList<string> RegisteredAliases => inner.RegisteredAliases;
 
@@ -217,6 +231,13 @@ internal sealed class WpdAgentTalkV2 : IWpdAgentTalk<IWpdCameraAgentClientV2>
             int seenSerial,
             CancellationToken cancellationToken = default)
         {
+            // The checks the client makes before it sends are made here first, so that a step they refuse is not
+            // counted as a press: nothing reaches the Agent for it.
+            if (inner.AcceptedHello is { } hello && !inner.IsDistrusted && !inner.IsVersionMismatch)
+            {
+                WpdCameraAgentProtocolV2Codec.ValidateStepPosition(cameraAlias, direction, size, seenSerial, hello);
+            }
+
             CountBeforeSending();
             return inner.StepPositionAsync(cameraAlias, direction, size, seenSerial, cancellationToken);
         }
@@ -248,24 +269,9 @@ internal sealed class WpdAgentTalkV2 : IWpdAgentTalk<IWpdCameraAgentClientV2>
             return reply;
         }
 
-        // Only the number of milliseconds is kept. The record is for the person who reads the technical information;
-        // whatever goes wrong with it never changes what a press does.
         private void RecordAnswerTime(WpdV2Press press, long started)
         {
-            if (recordAnswerTime is null)
-            {
-                return;
-            }
-
-            try
-            {
-                var milliseconds = (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds;
-                recordAnswerTime(string.Create(CultureInfo.InvariantCulture, $"{press} answered in {milliseconds} ms"));
-            }
-            catch (Exception exception) when (exception is not OutOfMemoryException)
-            {
-                // The record is lost; the press is not.
-            }
+            answerTimes?.Record(press.ToString(), (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds);
         }
     }
 }
