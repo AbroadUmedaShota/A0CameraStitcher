@@ -1392,16 +1392,49 @@ void WhileTheCorrectionWaits(){
     CHECK(machine.HandStep(Counts(3),kReady,toy.Fn()).outcome==LiveHandOutcome::accepted && Bits(toy.seen.back().first,kCorrected) && toy.seen.back().second==Counts(3));
     machine.Committed();
     CHECK(machine.Source()==LivePlacementSource::manual && machine.View().base_source==LivePlacementSource::after_capture && Bits(*machine.View().hand_base,kCorrected));
-    // A session of the same condition drops the position that waits as when it cannot be drawn; another condition drops everything.
+    // The window starts Live again right after it applies the capture's result: the machine is copied into the new session, which begins
+    // with the same condition. The position that waits is carried into that one session; it is dropped as not drawn when another begins.
+    // Another condition drops everything.
     {
-        auto same=Placed(Pose{0.3,-0.1,0.5,2.0,-1.0,0.2});
-        const auto before=same.View();
-        CHECK(TakeCorrection(same));
-        same.BeginSession(kSha,kBase,true);
-        CHECK(!same.HasPending() && Bits(same.Placement(),before.mapping) && same.Serial()==before.serial && same.Source()==before.source);
-        CHECK(same.View().photo_corrected_not_drawn && !same.View().photo_corrected_wanted && same.Counters().photo_corrections_not_drawn==1);
-        const auto begin=same.BeginCapture(true);
-        CHECK(begin.admission==LiveCaptureAdmission::accepted && Bits(begin.grant->mapping,before.mapping) && begin.grant->serial==before.serial);
+        auto taken=Placed(Pose{0.3,-0.1,0.5,2.0,-1.0,0.2});
+        const auto before=taken.View();
+        CHECK(TakeCorrection(taken));
+        // The first session after the shot, on a copy (as the window carries the machine into the new runtime): it still waits.
+        auto carried=taken;
+        const auto wanted=carried.WantedSerial();
+        carried.BeginSession(kSha,kBase,true);
+        const auto still=[&](const LivePlacementMachine& machine){
+            const auto view=machine.View();
+            return machine.PendingIsPhotoCorrection() && Bits(machine.Wanted(),kCorrected) && machine.WantedSerial()==wanted && Bits(view.mapping,before.mapping) &&
+                view.serial==before.serial && view.source==before.source && view.photo_corrected_wanted && Bits(*view.photo_corrected_wanted,kCorrected) &&
+                !view.photo_corrected_not_drawn && view.counters.photo_corrections_not_drawn==0;
+        };
+        CHECK(still(carried));
+        for(const bool drawn:{true,false}){
+            CHECK(carried.BeginCapture(drawn).admission==LiveCaptureAdmission::not_drawn);
+            CHECK(still(carried) && !carried.Capturing());
+        }
+        CHECK(still(taken));   // the machine it was copied from is not touched
+        // Drawn in that session: P becomes it, and the next pair capture is given it.
+        {
+            auto drawn=carried;
+            drawn.Committed();
+            const auto view=drawn.View();
+            CHECK(Bits(view.mapping,kCorrected) && view.source==LivePlacementSource::after_capture && view.serial==before.serial+1 && !drawn.HasPending());
+            CHECK(!view.photo_corrected_wanted && !view.photo_corrected_not_drawn && view.counters.photo_corrections_drawn==1);
+            const auto begin=drawn.BeginCapture(true);
+            CHECK(begin.admission==LiveCaptureAdmission::accepted && begin.grant && Bits(begin.grant->mapping,kCorrected) && begin.grant->serial==before.serial+1);
+        }
+        // Not drawn, and a session of the same condition begins again: dropped as not drawn. P stays and the next pair capture is given it.
+        {
+            auto again=carried;
+            again.BeginSession(kSha,kBase,true);
+            const auto view=again.View();
+            CHECK(!again.HasPending() && Bits(view.mapping,before.mapping) && view.serial==before.serial && view.source==before.source);
+            CHECK(view.photo_corrected_not_drawn && !view.photo_corrected_wanted && view.counters.photo_corrections_not_drawn==1);
+            const auto begin=again.BeginCapture(true);
+            CHECK(begin.admission==LiveCaptureAdmission::accepted && begin.grant && Bits(begin.grant->mapping,before.mapping) && begin.grant->serial==before.serial);
+        }
     }
     {
         auto other=Placed(Pose{0.3,-0.1,0.5,2.0,-1.0,0.2});

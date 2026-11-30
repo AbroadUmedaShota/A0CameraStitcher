@@ -29,7 +29,9 @@ namespace a0::phase0::experimental {
 //  - a capture's JPEG was remade with a position corrected from the photos (the geometry level photo-corrected): that position, layer 2
 //    left out, waits to be drawn, and P becomes it with the source after-capture once the live C has drawn it, not before. A hand-set P is
 //    never replaced. Until it is drawn, no pair capture and no hand step is taken; when it cannot be drawn, P stays and the view says that
-//    the JPEG of that capture was made with a position the live C does not draw.
+//    the JPEG of that capture was made with a position the live C does not draw. The position waits across the one session of the same
+//    condition that begins after the shot (the window starts Live again before it draws), and is dropped as not drawn when another one
+//    begins.
 // A capture whose JPEG was made with P (the level confirmed) or with the condition's own position (G4) does not move P.
 // Time and the content of the frames change nothing: no follow-up, no change detection, no holding time, no retry. An estimate that
 // cannot decide a position leaves P as it is and says why.
@@ -227,8 +229,9 @@ struct LivePlacementView {
     bool hand_discarded_by_condition{false};  // the session began with another condition and a hand-set P was dropped
     bool capturing{false};                    // a pair capture was requested and its result is not in
     // A position corrected from the photos (#437). photo_corrected_wanted: it waits to be drawn (no pair capture and no hand step is taken
-    // meanwhile). photo_corrected_not_drawn: it could not be drawn, or a session began before it was, so P stayed and the JPEG of the last
-    // capture was made with a position the live C does not draw (until P changes, or another capture's result is applied).
+    // meanwhile). photo_corrected_not_drawn: it could not be drawn, or a second session of the same condition began before it was, so P
+    // stayed and the JPEG of the last capture was made with a position the live C does not draw (until P changes, or another capture's
+    // result is applied).
     std::optional<a0::m2::experimental::RegisteredMapping> photo_corrected_wanted;
     bool photo_corrected_not_drawn{false};
 };
@@ -349,8 +352,11 @@ public:
     //    with it) and one estimate is asked for (start for the first session, condition-changed otherwise). A request that was waiting is replaced;
     //  - the same condition: P stays as it is, whatever it came from (a hand-set P too), and nothing is asked for (a restart of Live by hand,
     //    or after a shot). A request that was left (an estimate that was running when the last session ended, or one that a capture kept)
-    //    is asked for again, once. A position corrected from the photos that waited to be drawn is dropped as when it could not be drawn
-    //    (DrawFailed): P stays, and the view says that the JPEG of that capture was made with a position the live C does not draw.
+    //    is asked for again, once. A position corrected from the photos that waits to be drawn is carried into this session once: the window
+    //    starts Live again right after it applies the capture's result, and the new session draws it (nothing else changes: P, its source,
+    //    its serial, what is wanted and the counters stay). When a session of the same condition begins again and it is still not drawn, it is
+    //    dropped as when it could not be drawn (DrawFailed): P stays, and the view says that the JPEG of that capture was made with a position
+    //    the live C does not draw.
     // `live_enabled` is false when the condition has no registration.live: nothing is ever estimated, and P can still be set by a shot or by hand.
     // Throws std::invalid_argument for an empty sha or a base pose that is not finite.
     void BeginSession(const std::string& condition_sha256,const a0::m2::experimental::content_registration::PoseParameters& base_pose,bool live_enabled){
@@ -368,7 +374,11 @@ public:
             return;
         }
         // The same condition: the worker of the session before is gone, so a job that was running did not finish and is asked for again.
-        if(PhotoCorrectionWaits())DropPhotoCorrection();
+        // A position corrected from the photos crosses one session (the one that begins after the shot), not two.
+        if(PhotoCorrectionWaits()){
+            if(!pending_->carried)pending_->carried=true;
+            else DropPhotoCorrection();
+        }
         base_=base_pose;
         in_flight_=false;
         if(activity_==LivePlacementActivity::estimating && !pending_)activity_=LivePlacementActivity::requested;
@@ -766,8 +776,9 @@ private:
     using Surface=a0::m2::experimental::SurfacePlane;
     // estimate: an estimate's position. hand_manual: a hand step's position. hand_restore: a hand step whose position is not by hand (the
     // sum came back to 0, or the result is the condition's own position): P becomes it with the source `source` and no hand mark.
-    // photo_corrected: a capture's position corrected from the photos: P becomes it with the source after-capture and no hand mark. Only the
-    // two hand kinds carry hand_base and base_source: code that reads them asks HandWaits(), never "not an estimate".
+    // photo_corrected: a capture's position corrected from the photos: P becomes it with the source after-capture and no hand mark. It is
+    // carried across one session of the same condition (`carried` says it was), and dropped as not drawn at the next. Only the two hand kinds
+    // carry hand_base and base_source: code that reads them asks HandWaits(), never "not an estimate".
     enum class PendingKind {estimate,hand_manual,hand_restore,photo_corrected};
     struct Pending {
         PendingKind kind{PendingKind::estimate};
@@ -782,6 +793,8 @@ private:
         bool returned_to_base{false};
         bool base_beyond_envelope{false};
         std::vector<std::string> base_exceeded;
+        // photo_corrected: a session of the same condition began while it waited (it was carried into that session once)
+        bool carried{false};
     };
     static bool Finite(const Pose& p){
         for(const double v:{p.rx_deg,p.ry_deg,p.rz_deg,p.tx_mm,p.ty_mm,p.tz_percent})if(!std::isfinite(v))return false;
