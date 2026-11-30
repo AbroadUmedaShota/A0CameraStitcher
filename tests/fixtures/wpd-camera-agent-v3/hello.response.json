@@ -1,0 +1,48 @@
+{
+  "schemaVersion": "a0.camera-agent.wpd-dual.v3",
+  "simulation": false,
+  "marker": "WpdDual",
+  "requestId": "wd-0001",
+  "success": true,
+  "resultCode": "AgentHello",
+  "payload": {
+    "stage": 3,
+    "cameras": [
+      "CAM-A",
+      "CAM-B"
+    ],
+    "presses": [
+      "StartLive",
+      "StopLive",
+      "StepPosition",
+      "CapturePair",
+      "ReturnToAutomatic",
+      "ReleaseCameraHold",
+      "SetUnknownRecordsAside",
+      "ApproveCaptureSettings"
+    ],
+    "stepPosition": {
+      "cameras": [
+        "CAM-B"
+      ],
+      "directions": [
+        "left",
+        "right",
+        "up",
+        "down",
+        "rotateCcw",
+        "rotateCw"
+      ],
+      "sizes": [
+        {
+          "size": "fine",
+          "text": "4 px・0.05°"
+        },
+        {
+          "size": "coarse",
+          "text": "12 px・0.2°"
+        }
+      ]
+    }
+  }
+}

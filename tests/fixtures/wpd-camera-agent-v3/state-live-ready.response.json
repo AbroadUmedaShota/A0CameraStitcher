@@ -1,0 +1,158 @@
+{
+  "schemaVersion": "a0.camera-agent.wpd-dual.v3",
+  "simulation": false,
+  "marker": "WpdDual",
+  "requestId": "wd-0002",
+  "success": true,
+  "resultCode": "AgentState",
+  "payload": {
+    "cameras": [
+      {
+        "alias": "CAM-A",
+        "state": "live",
+        "frameCount": 30,
+        "frameAgeMs": 45,
+        "failureText": ""
+      },
+      {
+        "alias": "CAM-B",
+        "state": "live",
+        "frameCount": 29,
+        "frameAgeMs": 60,
+        "failureText": ""
+      }
+    ],
+    "presses": [
+      {
+        "press": "StartLive",
+        "allowed": false,
+        "reason": "ライブは動いています"
+      },
+      {
+        "press": "StopLive",
+        "allowed": true,
+        "reason": ""
+      },
+      {
+        "press": "StepPosition",
+        "allowed": true,
+        "reason": ""
+      },
+      {
+        "press": "CapturePair",
+        "allowed": true,
+        "reason": ""
+      },
+      {
+        "press": "ReturnToAutomatic",
+        "allowed": false,
+        "reason": "手で直した位置はありません"
+      },
+      {
+        "press": "ReleaseCameraHold",
+        "allowed": false,
+        "reason": "ライブは動いています"
+      },
+      {
+        "press": "SetUnknownRecordsAside",
+        "allowed": false,
+        "reason": "知らない記録はありません"
+      },
+      {
+        "press": "ApproveCaptureSettings",
+        "allowed": false,
+        "reason": "ライブは動いています"
+      }
+    ],
+    "composite": {
+      "status": "drawn",
+      "unconfirmed": true,
+      "frameNumber": 12,
+      "rows": [
+        {
+          "kind": "unconfirmed",
+          "text": "未確認　この合成はまだ確かめていません（校正が正式ではありません）"
+        },
+        {
+          "kind": "position",
+          "text": "位置: 校正の時のまま"
+        },
+        {
+          "kind": "seamVideo",
+          "text": "継ぎ目のずれ（映像）: この画面では測りません"
+        },
+        {
+          "kind": "seamStill",
+          "text": "継ぎ目の線 約 0.11 mm（1 px）: まだ撮影していません"
+        }
+      ]
+    },
+    "placement": {
+      "source": "fixed-condition",
+      "serial": 0
+    },
+    "level": [
+      {
+        "alias": "CAM-A",
+        "position": "左側のカメラ",
+        "mark": "bodyUnverified",
+        "text": "水準器: 左右 1.0° / 前後 -2.0°　本体の値の1秒の平均です。精度は未検証。",
+        "photoTilt": {
+          "state": "tilted",
+          "figure": "arrowUpRight",
+          "old": true,
+          "text": [
+            "写真で測った傾き: 左右 0.4° / 前後 -1.0°　精度は未検証。",
+            "1 時間より前の写真で測りました（その後 1 回撮影しました）"
+          ]
+        }
+      },
+      {
+        "alias": "CAM-B",
+        "position": "右側のカメラ",
+        "mark": "none",
+        "text": "本体の水準器: 値は出ていません（本体の値は、カメラが水平に近い時だけ出します）",
+        "photoTilt": {
+          "state": "none",
+          "figure": "none",
+          "old": false,
+          "text": []
+        }
+      }
+    ],
+    "stepPosition": {
+      "cameras": [
+        {
+          "alias": "CAM-B",
+          "text": "右側の映像"
+        }
+      ]
+    },
+    "capture": {
+      "status": "none",
+      "rows": [],
+      "allowed": {
+        "allowed": true,
+        "code": "",
+        "reason": ""
+      },
+      "result": null
+    },
+    "holds": [],
+    "holdsReadable": true,
+    "settings": {
+      "status": "approved",
+      "settingsSerial": 4,
+      "rows": [
+        {
+          "kind": "settingsRead",
+          "text": "撮影の設定: 両方のカメラで同じです（ISO 100・シャッター 1/125・絞り f/8）"
+        },
+        {
+          "kind": "settingsNotice",
+          "text": "この設定で承認済みです。"
+        }
+      ]
+    }
+  }
+}

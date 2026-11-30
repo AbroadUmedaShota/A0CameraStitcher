@@ -1,0 +1,200 @@
+{
+  "schemaVersion": "a0.camera-agent.wpd-dual.v3",
+  "simulation": false,
+  "marker": "WpdDual",
+  "requestId": "wd-0002",
+  "success": true,
+  "resultCode": "AgentState",
+  "payload": {
+    "cameras": [
+      {
+        "alias": "CAM-A",
+        "state": "stopped",
+        "frameCount": 0,
+        "frameAgeMs": null,
+        "failureText": ""
+      },
+      {
+        "alias": "CAM-B",
+        "state": "stopped",
+        "frameCount": 0,
+        "frameAgeMs": null,
+        "failureText": ""
+      }
+    ],
+    "presses": [
+      {
+        "press": "StartLive",
+        "allowed": true,
+        "reason": ""
+      },
+      {
+        "press": "StopLive",
+        "allowed": false,
+        "reason": "ライブは動いていません"
+      },
+      {
+        "press": "StepPosition",
+        "allowed": false,
+        "reason": "映像を止めている間は動かせません"
+      },
+      {
+        "press": "CapturePair",
+        "allowed": false,
+        "reason": "撮影を止める記録が読めません"
+      },
+      {
+        "press": "ReturnToAutomatic",
+        "allowed": false,
+        "reason": "手で直した位置はありません"
+      },
+      {
+        "press": "ReleaseCameraHold",
+        "allowed": true,
+        "reason": ""
+      },
+      {
+        "press": "SetUnknownRecordsAside",
+        "allowed": false,
+        "reason": "知らない記録はありません"
+      },
+      {
+        "press": "ApproveCaptureSettings",
+        "allowed": false,
+        "reason": "撮影を止める記録が読めません"
+      }
+    ],
+    "composite": {
+      "status": "unavailable",
+      "unconfirmed": true,
+      "frameNumber": 0,
+      "rows": [
+        {
+          "kind": "unconfirmed",
+          "text": "未確認　この合成はまだ確かめていません（校正が正式ではありません）"
+        },
+        {
+          "kind": "status",
+          "text": "つないだ映像はまだ出ていません（ライブを始めてください）"
+        }
+      ]
+    },
+    "placement": {
+      "source": "none",
+      "serial": 0
+    },
+    "level": [
+      {
+        "alias": "CAM-A",
+        "position": "1 台目のカメラ",
+        "mark": "none",
+        "text": "本体の水準器: 値は出ていません（本体の値は、カメラが水平に近い時だけ出します）",
+        "photoTilt": {
+          "state": "none",
+          "figure": "none",
+          "old": false,
+          "text": []
+        }
+      },
+      {
+        "alias": "CAM-B",
+        "position": "2 台目のカメラ",
+        "mark": "none",
+        "text": "本体の水準器: 値は出ていません（本体の値は、カメラが水平に近い時だけ出します）",
+        "photoTilt": {
+          "state": "none",
+          "figure": "none",
+          "old": false,
+          "text": []
+        }
+      }
+    ],
+    "stepPosition": {
+      "cameras": [
+        {
+          "alias": "CAM-B",
+          "text": "2 台目の映像"
+        }
+      ]
+    },
+    "capture": {
+      "status": "none",
+      "rows": [],
+      "allowed": {
+        "allowed": false,
+        "code": "holdRecordUnreadable",
+        "reason": "撮影を止める記録が読めません"
+      },
+      "result": null
+    },
+    "holds": [
+      {
+        "alias": "CAM-A",
+        "kind": "recordsMissing",
+        "reason": "recordUnreadable",
+        "holdSerial": 34,
+        "rows": [
+          {
+            "kind": "holdReason",
+            "text": "撮影を止める記録の置き場が見つかりません。"
+          },
+          {
+            "kind": "holdAction",
+            "text": "両方のカメラの電源を入れ直してから、下のボタンを押してください。"
+          }
+        ],
+        "resultRows": [
+          {
+            "kind": "holdReason",
+            "text": "撮影を止める記録の置き場が見つかりません。"
+          },
+          {
+            "kind": "holdAction",
+            "text": "両方のカメラの電源を入れ直してから、準備の画面の『両方の電源を入れ直しました』を押してください。"
+          }
+        ],
+        "action": "両方の電源を入れ直しました",
+        "confirm": "両方のカメラの電源を切って入れ直しましたか。押すと、撮影を止める記録を作り直します。"
+      },
+      {
+        "alias": "CAM-B",
+        "kind": "recordsMissing",
+        "reason": "recordUnreadable",
+        "holdSerial": 34,
+        "rows": [
+          {
+            "kind": "holdReason",
+            "text": "撮影を止める記録の置き場が見つかりません。"
+          },
+          {
+            "kind": "holdAction",
+            "text": "両方のカメラの電源を入れ直してから、下のボタンを押してください。"
+          }
+        ],
+        "resultRows": [
+          {
+            "kind": "holdReason",
+            "text": "撮影を止める記録の置き場が見つかりません。"
+          },
+          {
+            "kind": "holdAction",
+            "text": "両方のカメラの電源を入れ直してから、準備の画面の『両方の電源を入れ直しました』を押してください。"
+          }
+        ],
+        "action": "両方の電源を入れ直しました",
+        "confirm": "両方のカメラの電源を切って入れ直しましたか。押すと、撮影を止める記録を作り直します。"
+      }
+    ],
+    "holdsReadable": false,
+    "settings": {
+      "status": "unread",
+      "settingsSerial": 0,
+      "rows": [
+        {
+          "kind": "settingsUnread",
+          "text": "撮影の設定は、撮影を始める時に読みます"
+        }
+      ]
+    }
+  }
+}
