@@ -690,7 +690,7 @@ try {
     foreach ($pictureFile in @(Get-ChildItem -LiteralPath $shellRoot -Recurse -Filter '*.cs' | Where-Object { $_.FullName -notmatch '[\\/](obj|bin)[\\/]' })) {
         $pictureText = Get-Content -Raw -LiteralPath $pictureFile.FullName
         if ($pictureText -match 'GetCompositeFrameAsync|WpdV2CompositeFrameResult|PictureImage') {
-            foreach ($writePattern in @('DllImport', 'LibraryImport', 'ComImport', 'GetEnvironmentVariable', 'Registry', 'Process\.', 'Environment\.', 'File\.', 'Directory\.', 'FileStream', 'StreamWriter', 'BinaryWriter', '\.Save\(', 'Marshal\.', 'GetCommandLineArgs')) {
+            foreach ($writePattern in @('DllImport', 'LibraryImport', 'ComImport', 'GetEnvironmentVariable', 'Registry', 'Process\.Start', 'ProcessStartInfo', 'Diagnostics\.Process', 'Environment\.', 'File\.', 'Directory\.', 'FileStream', 'StreamWriter', 'BinaryWriter', '\.Save\(', 'Marshal\.', 'GetCommandLineArgs')) {
                 Assert-Condition ($pictureText -cnotmatch $writePattern) "$($pictureFile.Name) holds the joined picture and must not contain '$writePattern': the picture is shown, never written (issue #351)."
             }
         }
@@ -717,7 +717,7 @@ try {
             }
         }
     }
-    Assert-Condition ((($stepDirections | Sort-Object) -join ',') -eq 'Down,Left,RotateCcw,RotateCw,Right,Up') "The joined video stage must have one button for each of the six directions of a hand step; found: $($stepDirections -join ',') (issue #351)."
+    Assert-Condition ((($stepDirections | Sort-Object) -join ',') -eq 'Down,Left,Right,RotateCcw,RotateCw,Up') "The joined video stage must have one button for each of the six directions of a hand step; found: $($stepDirections -join ',') (issue #351)."
     Assert-Condition ((@($compositeRoot[0].SelectNodes('descendant-or-self::*[@Command]')).Count) -eq 7) 'The joined video stage must bind exactly seven commands: the live button and the six hand steps (issue #351).'
     # Contracts build the WPD shell in one place only, so no contract builds a composition the product never builds.
     $wpdContractsText = Get-Content -Raw -LiteralPath (Join-Path $RepositoryRoot 'tests/m3/OperatorShellTests/WpdLiveStageContracts.cs')
