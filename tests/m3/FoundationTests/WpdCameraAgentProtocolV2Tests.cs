@@ -284,7 +284,7 @@ static class WpdCameraAgentProtocolV2Tests
                 case "frame":
                 {
                     var alias = Node(RequestFileOf(sample))["payload"]!["cameraAlias"]!.GetValue<string>();
-                    var reply = WpdCameraAgentProtocolV2Codec.DeserializeFrameResponse(json, requestId, alias);
+                    var reply = WpdCameraAgentProtocolV2Codec.DeserializeFrameResponse(json, requestId, alias, registered);
                     Check.True(reply.Succeeded, $"{sample.Id}: the frame must be accepted.");
                     var expected = Node(sample.Response)["payload"]!.AsObject();
                     var frame = reply.Value!;
@@ -445,7 +445,7 @@ static class WpdCameraAgentProtocolV2Tests
             {
                 "state" => WpdCameraAgentProtocolV2Codec.DeserializeStateResponse(json, requestId, registered).Refusal,
                 "press" => WpdCameraAgentProtocolV2Codec.DeserializePressResponse(json, requestId, sent).Refusal,
-                "frame" => WpdCameraAgentProtocolV2Codec.DeserializeFrameResponse(json, requestId, "CAM-A").Refusal,
+                "frame" => WpdCameraAgentProtocolV2Codec.DeserializeFrameResponse(json, requestId, "CAM-A", registered).Refusal,
                 "compositeFrame" => WpdCameraAgentProtocolV2Codec.DeserializeCompositeFrameResponse(json, requestId).Refusal,
                 _ => WpdCameraAgentProtocolV2Codec.DeserializeHelloResponse(json, requestId).Refusal,
             };
@@ -784,7 +784,7 @@ static class WpdCameraAgentProtocolV2Tests
         void State(string json) => WpdCameraAgentProtocolV2Codec.DeserializeStateResponse(json, stateId, registered);
         void Step(string json) => WpdCameraAgentProtocolV2Codec.DeserializePressResponse(json, stepId, stepSent);
         void Start(string json) => WpdCameraAgentProtocolV2Codec.DeserializePressResponse(json, startId, startSent);
-        void Frame(string json) => WpdCameraAgentProtocolV2Codec.DeserializeFrameResponse(json, frameId, "CAM-A");
+        void Frame(string json) => WpdCameraAgentProtocolV2Codec.DeserializeFrameResponse(json, frameId, "CAM-A", registered);
         void Composite(string json) => WpdCameraAgentProtocolV2Codec.DeserializeCompositeFrameResponse(json, compositeId);
         JsonObject Payload(JsonObject root) => root["payload"]!.AsObject();
         JsonObject CompositeOf(JsonObject root) => root["payload"]!["composite"]!.AsObject();
@@ -1240,6 +1240,49 @@ static class WpdCameraAgentProtocolV2Tests
         Check.True(File.Exists(Path.Combine(source, "m3", "Foundation", "Hardware", "WpdCameraAgentClient.cs")), "The v1 client is in the scanned folder.");
         Check.True(File.Exists(Path.Combine(source, "m3", "OperatorShell", "Hardware", "WpdCameraAgentLifecycle.cs")), "The operator app's lifecycle is in the scanned folder.");
         Check.True(Directory.Exists(Path.Combine(source, "m3", "OperatorShell")), "The operator shell is in the scanned folder.");
+        return Task.CompletedTask;
+    }
+
+    // An answer is never read against nothing: a request ID, a camera or a press ID that is empty or malformed, and a
+    // list of cameras that is empty, are faults of the caller. They are refused before the answer is looked at, with an
+    // ArgumentException (not a violation of the agreement, which would make the Agent distrusted).
+    public static Task AnAnswerIsNotReadAgainstAnEmptyExpectationAsync()
+    {
+        string[] registered = ["CAM-A", "CAM-B"];
+        var sent = new WpdV2PressResult { Press = WpdV2Press.StartLive, PressId = new string('a', 32) };
+        var hello = Read("hello.response.json");
+        var state = Read("state-live.response.json");
+        var press = Read("press-start.response.json");
+        var frame = Read("frame.response.json");
+        var composite = Read("composite-frame.response.json");
+
+        // The good calls are read.
+        Check.True(WpdCameraAgentProtocolV2Codec.DeserializeHelloResponse(hello, RequestIdOf("hello.request.json")).Succeeded, "A good hello is read.");
+        Check.True(WpdCameraAgentProtocolV2Codec.DeserializeFrameResponse(frame, RequestIdOf("frame.request.json"), "CAM-A", registered).Succeeded, "A good frame is read.");
+
+        foreach (var badId in new[] { string.Empty, "bad id", new string('x', 129) })
+        {
+            Check.Throws<ArgumentException>(() => WpdCameraAgentProtocolV2Codec.DeserializeHelloResponse(hello, badId));
+            Check.Throws<ArgumentException>(() => WpdCameraAgentProtocolV2Codec.DeserializeStateResponse(state, badId, registered));
+            Check.Throws<ArgumentException>(() => WpdCameraAgentProtocolV2Codec.DeserializePressResponse(press, badId, sent));
+            Check.Throws<ArgumentException>(() => WpdCameraAgentProtocolV2Codec.DeserializeFrameResponse(frame, badId, "CAM-A", registered));
+            Check.Throws<ArgumentException>(() => WpdCameraAgentProtocolV2Codec.DeserializeCompositeFrameResponse(composite, badId));
+        }
+
+        var frameId = RequestIdOf("frame.request.json");
+        Check.Throws<ArgumentException>(() => WpdCameraAgentProtocolV2Codec.DeserializeFrameResponse(frame, frameId, string.Empty, registered));
+        Check.Throws<ArgumentException>(() => WpdCameraAgentProtocolV2Codec.DeserializeFrameResponse(frame, frameId, "cam-a", registered));
+        Check.Throws<ArgumentException>(() => WpdCameraAgentProtocolV2Codec.DeserializeFrameResponse(frame, frameId, "CAM-Z", registered));
+        Check.Throws<ArgumentException>(() => WpdCameraAgentProtocolV2Codec.DeserializeFrameResponse(frame, frameId, "CAM-A", []));
+        Check.Throws<ArgumentException>(() => WpdCameraAgentProtocolV2Codec.DeserializeFrameResponse(frame, frameId, "CAM-A", ["CAM-B", "CAM-C"]));
+
+        var pressId = RequestIdOf("press-start.request.json");
+        foreach (var badPressId in new[] { string.Empty, "ABABABABABABABABABABABABABABABAB", new string('0', 32), "abab" })
+        {
+            Check.Throws<ArgumentException>(() => WpdCameraAgentProtocolV2Codec.DeserializePressResponse(
+                press, pressId, new WpdV2PressResult { Press = WpdV2Press.StartLive, PressId = badPressId }));
+        }
+
         return Task.CompletedTask;
     }
 

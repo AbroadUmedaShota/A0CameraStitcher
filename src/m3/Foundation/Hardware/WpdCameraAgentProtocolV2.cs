@@ -610,6 +610,20 @@ public static partial class WpdCameraAgentProtocolV2Codec
         });
     }
 
+    // What an answer is read against is never left empty or malformed: an expectation that is, is a fault of the
+    // caller (an ArgumentException), not of the Agent, so it does not mark the Agent as breaking the agreement.
+    private static void RequireRequestIdShape(string expectedRequestId)
+    {
+        try
+        {
+            DualBindingCameraAgentProtocolCodec.ValidateRequestId(expectedRequestId);
+        }
+        catch (HardwareProtocolViolationException exception)
+        {
+            throw new ArgumentException("The request ID that the answer is read against is not a request ID.", nameof(expectedRequestId), exception);
+        }
+    }
+
     // The list a state is read against is the one the Agent gave in hello: 1 to 8 camera aliases, none twice. An
     // empty or malformed list would let a state with no cameras and no level rows be accepted, so it is refused
     // before anything is read. This is a fault of the caller, not of the Agent.
@@ -721,6 +735,11 @@ public static partial class WpdCameraAgentProtocolV2Codec
         WpdV2PressResult sent)
     {
         ArgumentNullException.ThrowIfNull(sent);
+        if (!IsValidPressId(sent.PressId))
+        {
+            throw new ArgumentException("The press ID that the answer is read against is not a press ID.", nameof(sent));
+        }
+
         using var envelope = ParseEnvelope(json, expectedRequestId);
         if (!envelope.Success)
         {
@@ -751,11 +770,23 @@ public static partial class WpdCameraAgentProtocolV2Codec
         return WpdCameraAgentReply<WpdV2PressResult>.Accepted(sent);
     }
 
+    /// <summary>
+    /// Reads the answer to a frame request. <paramref name="expectedAlias"/> is the camera that was asked for, and
+    /// it is one of <paramref name="registeredAliases"/>, the list the Agent gave in <c>hello</c>; an alias that is
+    /// empty or malformed, or a list that is, is a fault of the caller.
+    /// </summary>
     public static WpdCameraAgentReply<WpdFrameResult> DeserializeFrameResponse(
         string json,
         string expectedRequestId,
-        string expectedAlias)
+        string expectedAlias,
+        IReadOnlyList<string> registeredAliases)
     {
+        RequireRegisteredAliases(registeredAliases);
+        if (!IsValidAlias(expectedAlias) || !registeredAliases.Contains(expectedAlias, StringComparer.Ordinal))
+        {
+            throw new ArgumentException("The camera that the frame is read against is not a registered camera.", nameof(expectedAlias));
+        }
+
         using var envelope = ParseEnvelope(json, expectedRequestId);
         if (!envelope.Success)
         {
@@ -888,6 +919,7 @@ public static partial class WpdCameraAgentProtocolV2Codec
 
     private static ParsedEnvelope ParseEnvelope(string json, string expectedRequestId)
     {
+        RequireRequestIdShape(expectedRequestId);
         if (string.IsNullOrEmpty(json) ||
             Encoding.UTF8.GetByteCount(json) > WpdCameraAgentProtocolV2.MaximumResponseBytes)
         {
