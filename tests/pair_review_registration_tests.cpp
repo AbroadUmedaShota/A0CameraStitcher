@@ -698,6 +698,7 @@ int main(int argc, char** argv) {
             for (const auto& s : read.time_budget.skipped) gate_dropped = gate_dropped || (s.stage == m2e::ReviewStage::gate && s.reason == "time-budget");
             const bool before_gate = site <= 3;
             if (before_gate) CHECK(read.gate.state == m2e::registration_gate::GateState::not_run && gate_dropped);
+            else CHECK(read.gate.state != m2e::registration_gate::GateState::not_run && !gate_dropped);   // measured in time: the result stays
             // The photo correction is recorded either way (no position was given: not-given).
             CHECK(read.photo_correction && read.photo_correction->outcome == "not-given");
             if (site <= 2) {
