@@ -3342,8 +3342,7 @@ A0_TEST_OWN_FRAME void PhotoCorrectionCapture(){
         const auto kept=run(without);
         struct Failure {const char* what;ex::RemakeFailureForTest kind;};
         for(const auto& f:{Failure{"an ordinary failure",ex::RemakeFailureForTest::runtime_error},Failure{"memory that runs out",ex::RemakeFailureForTest::out_of_memory}}){
-            std::cout<<"  remake with "<<f.what<<'
-';
+            std::cout<<"  remake with "<<f.what<<'\n';
             ex::SetRemakeFailureForTest(f.kind);
             std::optional<Run> failed;
             try{failed=run(r);}catch(...){ex::SetRemakeFailureForTest(ex::RemakeFailureForTest::none);throw;}

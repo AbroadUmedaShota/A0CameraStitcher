@@ -628,8 +628,7 @@ int main(int argc, char** argv) {
                     if (saved.fixed_composite_registration) {
                         const auto& read = saved.fixed_composite_registration->registration;
                         const auto& decided = read.photo_correction;
-                        std::cout << "limit not declared: outcome " << (decided ? decided->outcome : std::string("none")) << ", level " << m2e::GeometryLevelCode(read.level.level) << '
-';
+                        std::cout << "limit not declared: outcome " << (decided ? decided->outcome : std::string("none")) << ", level " << m2e::GeometryLevelCode(read.level.level) << '\n';
                         CHECK(read.confirmed_check && read.confirmed_check->seam_difference_px && *read.confirmed_check->seam_difference_px > kLowerLimit);   // it would have been corrected
                         CHECK(decided && decided->outcome == "kept-not-enabled" && !decided->minimum_difference_px && !decided->corrected_mapping && !decided->remade_gate);
                         CHECK(read.level.level == m2e::GeometryLevel::confirmed && read.confirmed_check && read.confirmed_check->used);
