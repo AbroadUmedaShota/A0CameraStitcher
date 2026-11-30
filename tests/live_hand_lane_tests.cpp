@@ -269,6 +269,14 @@ struct Pair {
     void BakeDraw(){Settle();a.Bake();b.Bake();a.Draw();b.Draw();}
     void Stopping(bool value){a.screen.stopping=value;b.screen.stopping=value;}
     void Same(const std::string& where){const auto d=Differences();Check(d.empty(),where+": "+d);}
+    // The worker bakes and the screen draws until what was accepted is the position that is drawn, and the lane has taken the mark down.
+    void Settled(){
+        for(int i=0;i<20;++i){
+            BakeDraw();AdvanceBoth();
+            if(!Busy() && !a.screen.runtime->Status().placement.hand_wanted && a.screen.runtime->DrawnWithPlacement(a.screen.drawn) && !lane.undrawn)return;
+        }
+    }
+    bool Busy(){return lane.Busy() || old.LiveHandBusy();}
 };
 
 // What the runs reached, counted from the lines of the lane's side (the two sides are equal, line by line). The scripts and the fixed situations are
@@ -355,6 +363,7 @@ void OvertakenOnce(){
     p.BakeDraw();p.AdvanceBoth();
     CHECK(p.lane.future.valid() && p.lane.last_presses==2 && p.lane.queued_presses==0 && HasLine(p.a.screen.lines,"C ui_live_hand_queue_run presses=2"));
     p.Settle();p.AdvanceBoth();
+    p.Settled();
     const auto entered=p.a.screen.runtime->Status().placement.hand_entered;
     CHECK(entered && *entered==SumOf({LiveHandButton::right,LiveHandButton::up}) && p.a.entered.load()==2 && p.lane.stale_retries==0);
     p.Same("overtaken once, entered again");
@@ -420,6 +429,7 @@ void DrainDuringACheck(){
     p.a.NewRuntime();p.b.NewRuntime();
     p.PressBoth(LiveHandButton::left);
     p.Settle();p.AdvanceBoth();
+    p.Settled();
     const auto entered=p.a.screen.runtime->Status().placement.hand_entered;
     CHECK(entered && *entered==SumOf({LiveHandButton::left}) && p.lane.queued_presses==0);
     p.Same("the next session");
@@ -461,10 +471,10 @@ void EstimateRefusalDuringAStep(){
     p.PressBoth(LiveHandButton::right);
     p.lane.SetNotice(LiveEstimateRefusedByHandText());p.old.SetLiveNotice(LiveEstimateRefusedByHandText());
     p.Settle();p.AdvanceBoth();
-    CHECK(p.lane.notice==LiveEstimateRefusedByHandText());
+    CHECK(p.lane.notice==LiveEstimateRefusedByHandText() && p.lane.notice_after_hand==LiveHandWithdrewEstimateText());
     p.Same("the refusal stays while the position is not drawn");
-    p.BakeDraw();p.AdvanceBoth();p.AdvanceBoth();
-    CHECK(p.lane.notice.empty());
+    p.Settled();
+    CHECK(p.lane.notice==LiveHandWithdrewEstimateText());   // what the accepted check said, which waited behind the refusal
     p.Same("the refusal goes when the hand has stopped");
     Tally(p.a);
 }
