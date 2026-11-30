@@ -417,8 +417,8 @@ inline std::string ReportV9Text(ReportV8Options o={}){
     return ReportV8Text(o);
 }
 
-// The three members that the report v11 adds to fixedCompositeRegistration (after confirmedPositionCheck, before geometryLevel): photoCorrection,
-// compositeFallback and warningTolerance, written the way the document says (formats 4.15), from the values as given. Nothing is checked: a
+// The four members that the report v11 adds to fixedCompositeRegistration (after confirmedPositionCheck, before geometryLevel): photoCorrection,
+// compositeFallback, warningTolerance and refusedPosition, written the way the document says (formats 4.15), from the values as given. Nothing is checked: a
 // combination that the reader refuses is built as asked, so that a test can put it into a report.
 struct PhotoGateSpec {
     std::string state{"pass"},cause{"none"};
@@ -434,6 +434,7 @@ struct PhotoCorrectionSpec {
     std::optional<std::string> fallback;                  // compositeFallback: null unless set
     double tolerance_px{1};
     std::string tolerance_source{"seam-line"};
+    std::string refused_position_json{"null"};            // refusedPosition: the JSON value as it is written
 };
 inline std::string PhotoGateJson(const PhotoGateSpec& g){
     using namespace detail;
@@ -447,7 +448,7 @@ inline std::string ReportV11MembersJson(const PhotoCorrectionSpec& p){
     if(p.corrected_mapping){const auto& m=*p.corrected_mapping;
         s+="{\"pose\":"+PoseJson(m.pose)+",\"surface\":{\"h0Mm\":"+Num(m.h0_mm)+",\"slopeX\":"+Num(m.slope_x)+",\"slopeY\":"+Num(m.slope_y)+"}}";
     }else s+="null";
-    s+="},\"compositeFallback\":"+(p.fallback?Str(*p.fallback):std::string("null"))+",\"warningTolerance\":{\"px\":"+Num(p.tolerance_px)+",\"source\":"+Str(p.tolerance_source)+"}";
+    s+="},\"compositeFallback\":"+(p.fallback?Str(*p.fallback):std::string("null"))+",\"warningTolerance\":{\"px\":"+Num(p.tolerance_px)+",\"source\":"+Str(p.tolerance_source)+"},\"refusedPosition\":"+p.refused_position_json;
     return s;
 }
 }

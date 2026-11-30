@@ -139,6 +139,7 @@ void PhotoCorrectionTexts() {
         p.minimum_difference_px = lower;
         p.seam_difference_px = difference;
         p.given_gate.maximum_px = given;
+        p.given_gate.state = ex::registration_gate::GateState::pass;
         if (remade) {
             ex::PhotoCorrectionGate g;
             g.maximum_px = remade;
@@ -151,11 +152,11 @@ void PhotoCorrectionTexts() {
     CheckText(PhotoCorrectionText(ex::SavedFixedCompositeRegistration{}), "", "no photo correction in the record");
     CheckText(CompositeFallbackText(ex::SavedFixedCompositeRegistration{}), "", "no fallback in the record");
     CheckText(WarningToleranceText(ex::SavedFixedCompositeRegistration{}), "", "no tolerance in the record");
-    // The twelve outcomes: two say nothing (the capture is what it was before the correction existed), ten say what was done, each with its own words.
+    // The twelve outcomes: one says nothing (the capture was not given a position of its own), eleven say what was done, each with its own words.
     std::vector<std::string> said;
     for (const auto code : ex::kPhotoCorrectionOutcomeCodes) {
-        const auto text = PhotoCorrectionText(outcome(std::string(code), 3.5, 2.9, 4.1, 3.9));
-        if (code == "not-given" || code == "kept-not-enabled") {
+        const auto text = PhotoCorrectionText(outcome(std::string(code), 2.25, 1.75, 2.5, 2.4));
+        if (code == "not-given") {
             CheckText(text, "", std::string("nothing to say: ") + std::string(code));
             continue;
         }
@@ -165,42 +166,53 @@ void PhotoCorrectionTexts() {
         // What the screen offers is the screen's to say: no choice, no button, no word for passed, and nothing about the live view that is not done here.
         for (const char* word : {"出力する", "撮り直", "自動に戻す", "ライブ", "通りました", "合格"}) Check(!Contains(text, word), std::string("no '") + word + "': " + text);
     }
-    Check(said.size() == 10, "ten outcomes have a sentence");
-    CheckText(PhotoCorrectionText(outcome("not-a-code", 3.5, 2.9, 4.1, 3.9)), "", "a code that is not known is not printed");
+    Check(said.size() == 11, "eleven outcomes have a sentence");
+    CheckText(PhotoCorrectionText(outcome("kept-not-enabled", std::nullopt, std::nullopt, 2.5, std::nullopt)),
+              "この条件には写真で位置を直す設定が無いため、写真に合わせた直しはしていません", "kept, the condition has no setting to correct by the photo");
+    CheckText(PhotoCorrectionText(outcome("not-a-code", 2.25, 1.75, 2.5, 2.4)), "", "a code that is not known is not printed");
     // The sentences with numbers: the record's, in px with the digits the other sentences give.
-    CheckText(PhotoCorrectionText(outcome("corrected", 3.5, 3.75, 4.0, 1.6)),
-              "写真に合わせて位置を直しました。この JPEG は直した位置で作りました（継ぎ目のずれ 4 px → 1.6 px、基準 1 px）。直した後も継ぎ目のずれが基準を超えています",
+    CheckText(PhotoCorrectionText(outcome("corrected", 2.25, 2.75, 2.5, 1.25)),
+              "写真に合わせて位置を直しました。この JPEG は直した位置で作りました（継ぎ目のずれ 2.5 px → 1.25 px、基準 1 px）。直した後も継ぎ目のずれが基準を超えています",
               "corrected, still past the line");
-    CheckText(PhotoCorrectionText(outcome("corrected", 3.5, 3.75, 4.0, 0.5)),
-              "写真に合わせて位置を直しました。この JPEG は直した位置で作りました（継ぎ目のずれ 4 px → 0.5 px、基準 1 px）", "corrected, inside the line");
+    CheckText(PhotoCorrectionText(outcome("corrected", 2.25, 2.75, 2.5, 0.5)),
+              "写真に合わせて位置を直しました。この JPEG は直した位置で作りました（継ぎ目のずれ 2.5 px → 0.5 px、基準 1 px）", "corrected, inside the line");
     // The guard band counts: a maximum of 0.75 plus 0.25 is the line itself (inside), a hair more is past it.
-    Check(!Contains(PhotoCorrectionText(outcome("corrected", 3.5, 3.75, 4.0, 0.75)), "超えています"), "the maximum plus the guard band at the line is inside");
-    Check(Contains(PhotoCorrectionText(outcome("corrected", 3.5, 3.75, 4.0, 0.76)), "超えています"), "the maximum plus the guard band past the line is past it");
-    CheckText(PhotoCorrectionText(outcome("kept-gate-within-line", 3.5, 3.75, 0.6, std::nullopt)), "位置はそのままです（継ぎ目のずれ 0.6 px、基準 1 px 以内）",
+    Check(!Contains(PhotoCorrectionText(outcome("corrected", 2.25, 2.75, 2.5, 0.75)), "超えています"), "the maximum plus the guard band at the line is inside");
+    Check(Contains(PhotoCorrectionText(outcome("corrected", 2.25, 2.75, 2.5, 0.76)), "超えています"), "the maximum plus the guard band past the line is past it");
+    CheckText(PhotoCorrectionText(outcome("kept-gate-within-line", 2.25, 2.75, 0.5, std::nullopt)), "位置はそのままです（継ぎ目のずれ 0.5 px、基準 1 px 以内）",
               "kept, inside the line");
-    CheckText(PhotoCorrectionText(outcome("kept-difference-within-band", 3.5, 2.9, 4.1, std::nullopt)),
-              "位置はそのままです。撮った写真から測った位置との差は、継ぎ目で最大 2.9 px で、直す下限（3.5 px）以下です（継ぎ目のずれ 4.1 px）", "kept, the difference within the band");
-    CheckText(PhotoCorrectionText(outcome("kept-difference-within-band", 3.5, 2.9, std::nullopt, std::nullopt)),
-              "位置はそのままです。撮った写真から測った位置との差は、継ぎ目で最大 2.9 px で、直す下限（3.5 px）以下です", "kept, the difference within the band, no gate");
-    CheckText(PhotoCorrectionText(outcome("kept-by-hand", 3.5, 3.2, 4.1, std::nullopt)),
-              "手で直した位置のままです（自動では直しません）。撮った写真から測った位置とは、継ぎ目で最大 3.2 px 違います", "kept, by hand");
-    CheckText(PhotoCorrectionText(outcome("kept-by-hand", 3.5, std::nullopt, 4.1, std::nullopt)), "手で直した位置のままです（自動では直しません）", "kept, by hand, no difference");
-    CheckText(PhotoCorrectionText(outcome("kept-no-improvement", 3.5, 3.75, 4.0, 3.9)),
-              "撮った写真から測った位置で作り直しても継ぎ目のずれが小さくならないため、位置はそのままです（4 px → 3.9 px）。小さくならない状態が続く時は、ワンボタン校正をやり直してください",
+    {   // a gate that did not pass has places it could not measure: the sentence says the measured ones
+        auto record = outcome("kept-gate-within-line", 2.25, 2.75, 0.5, std::nullopt);
+        for (const auto state : {ex::registration_gate::GateState::not_run, ex::registration_gate::GateState::fail}) {
+            record.registration.photo_correction->given_gate.state = state;
+            const auto text = PhotoCorrectionText(record);
+            CheckText(text, "位置はそのままです（測れた所の継ぎ目のずれ 0.5 px、基準 1 px 以内。測れない所があります）", "kept, inside the line, with places not measured");
+            Check(!Contains(text, "基準内") && !Contains(text, "通りました") && !Contains(text, "合格"), "no word for passed: " + text);
+        }
+    }
+    CheckText(PhotoCorrectionText(outcome("kept-difference-within-band", 2.25, 1.75, 2.5, std::nullopt)),
+              "位置はそのままです。撮った写真から測った位置との差は、継ぎ目で最大 1.75 px で、直す下限（2.25 px）以下です（継ぎ目のずれ 2.5 px）", "kept, the difference within the band");
+    CheckText(PhotoCorrectionText(outcome("kept-difference-within-band", 2.25, 1.75, std::nullopt, std::nullopt)),
+              "位置はそのままです。撮った写真から測った位置との差は、継ぎ目で最大 1.75 px で、直す下限（2.25 px）以下です", "kept, the difference within the band, no gate");
+    CheckText(PhotoCorrectionText(outcome("kept-by-hand", 2.25, 1.5, 2.5, std::nullopt)),
+              "手で直した位置のままです（自動では直しません）。撮った写真から測った位置とは、継ぎ目で最大 1.5 px 違います", "kept, by hand");
+    CheckText(PhotoCorrectionText(outcome("kept-by-hand", 2.25, std::nullopt, 2.5, std::nullopt)), "手で直した位置のままです（自動では直しません）", "kept, by hand, no difference");
+    CheckText(PhotoCorrectionText(outcome("kept-no-improvement", 2.25, 2.75, 2.5, 2.4)),
+              "撮った写真から測った位置で作り直しても継ぎ目のずれが小さくならないため、位置はそのままです（2.5 px → 2.4 px）。小さくならない状態が続く時は、ワンボタン校正をやり直してください",
               "kept, no improvement");
-    CheckText(PhotoCorrectionText(outcome("kept-estimate-not-verified", 3.5, std::nullopt, 4.1, std::nullopt)),
+    CheckText(PhotoCorrectionText(outcome("kept-estimate-not-verified", 2.25, std::nullopt, 2.5, std::nullopt)),
               "撮った写真からずれを測れませんでした。位置は前のままです。続く時はワンボタン校正をやり直してください", "kept, the estimate is not verified");
-    CheckText(PhotoCorrectionText(outcome("kept-beyond-range", 3.5, 3.75, 4.1, std::nullopt)),
-              "撮った写真から測った位置が、許される範囲より大きく動いています。設置が動いたかもしれません。位置は前のままです。ワンボタン校正をやり直してください",
+    CheckText(PhotoCorrectionText(outcome("kept-beyond-range", 2.25, 2.75, 2.5, std::nullopt)),
+              "撮った写真から測った位置か紙の面が、許される範囲より大きく動いています。設置が動いたかもしれません。位置は前のままです。ワンボタン校正をやり直してください",
               "kept, beyond the range");
-    CheckText(PhotoCorrectionText(outcome("kept-gate-unmeasured", 3.5, 3.75, std::nullopt, std::nullopt)),
+    CheckText(PhotoCorrectionText(outcome("kept-gate-unmeasured", 2.25, 2.75, std::nullopt, std::nullopt)),
               "継ぎ目のずれを確かめられませんでした。位置は前のままです。仕上がりを見て確かめてください", "kept, the gate measured nothing");
-    CheckText(PhotoCorrectionText(outcome("kept-remade-unmeasured", 3.5, 3.75, 4.0, std::nullopt)),
+    CheckText(PhotoCorrectionText(outcome("kept-remade-unmeasured", 2.25, 2.75, 2.5, std::nullopt)),
               "撮った写真から測った位置で作り直した合成の継ぎ目のずれを確かめられませんでした。位置は前のままです。仕上がりを見て確かめてください", "kept, the remade gate measured nothing");
-    CheckText(PhotoCorrectionText(outcome("kept-time-budget", 3.5, 3.75, 4.0, std::nullopt)), "時間が足りず、写真に合わせて直す処理を省きました。位置は前のままです",
+    CheckText(PhotoCorrectionText(outcome("kept-time-budget", 2.25, 2.75, 2.5, std::nullopt)), "時間が足りず、写真に合わせて直す処理を省きました。位置は前のままです",
               "kept, no time");
     // A number that is missing reads "不明", never a number.
-    Check(Contains(PhotoCorrectionText(outcome("corrected", 3.5, 3.75, std::nullopt, 0.5)), "不明 → 0.5 px"), "a gate without a maximum is not a number");
+    Check(Contains(PhotoCorrectionText(outcome("corrected", 2.25, 2.75, std::nullopt, 0.5)), "不明 → 0.5 px"), "a gate without a maximum is not a number");
 
     // The last resorts of a composite.
     std::vector<std::string> fallbacks;

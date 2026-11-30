@@ -939,8 +939,8 @@ struct ConfirmedSeamDifference {
 // ---- The photo correction, the last resort of a composite and the warning tolerance (report v11) ----
 // What a person is told about the photo correction of a pair capture: whether the position was replaced by the position that the two originals
 // gave, or why it was kept. Made from the record alone. Empty when there is nothing to say: the record is not a report v11's, the capture was not
-// given a position of its own condition, or the condition does not carry the lower limit of the seam difference (the capture is what it was
-// before the photo correction existed). The sentences say what was done and the numbers; the choice that follows (retake or output) is the
+// given a position of its own condition (not-given). A condition that does not carry the lower limit of the seam difference says so
+// (kept-not-enabled), so that a capture that is not corrected for that reason is not taken for one that was judged. The sentences say what was done and the numbers; the choice that follows (retake or output) is the
 // screen's, and a sentence that ends in a button the screen does not have is not written here. A composite that is past the seam gate's line is
 // said to be past it, whatever was done to the position.
 [[nodiscard]] inline std::string PhotoCorrectionText(const a0::m2::experimental::SavedFixedCompositeRegistration& record) {
@@ -960,7 +960,13 @@ struct ConfirmedSeamDifference {
             text += "。直した後も継ぎ目のずれが基準を超えています";
         return text;
     }
-    if (code == "kept-gate-within-line") return "位置はそのままです（継ぎ目のずれ " + maximum(p.given_gate.maximum_px) + "、基準 " + px(limits.seam_limit_px) + " 以内）";
+    if (code == "kept-not-enabled") return "この条件には写真で位置を直す設定が無いため、写真に合わせた直しはしていません";
+    if (code == "kept-gate-within-line") {
+        // The row is decided by the maximum alone: a gate that did not pass has places it could not measure, which the sentence says.
+        if (p.given_gate.state != ex::registration_gate::GateState::pass)
+            return "位置はそのままです（測れた所の継ぎ目のずれ " + maximum(p.given_gate.maximum_px) + "、基準 " + px(limits.seam_limit_px) + " 以内。測れない所があります）";
+        return "位置はそのままです（継ぎ目のずれ " + maximum(p.given_gate.maximum_px) + "、基準 " + px(limits.seam_limit_px) + " 以内）";
+    }
     if (code == "kept-difference-within-band") {
         std::string text = "位置はそのままです。撮った写真から測った位置との差は、継ぎ目で最大 " + difference() + " で、直す下限（" +
             (p.minimum_difference_px ? px(*p.minimum_difference_px) : std::string("不明")) + "）以下です";
@@ -977,12 +983,12 @@ struct ConfirmedSeamDifference {
             (p.remade_gate ? maximum(p.remade_gate->maximum_px) : std::string("不明")) + "）。小さくならない状態が続く時は、ワンボタン校正をやり直してください";
     if (code == "kept-estimate-not-verified") return "撮った写真からずれを測れませんでした。位置は前のままです。続く時はワンボタン校正をやり直してください";
     if (code == "kept-beyond-range")
-        return "撮った写真から測った位置が、許される範囲より大きく動いています。設置が動いたかもしれません。位置は前のままです。ワンボタン校正をやり直してください";
+        return "撮った写真から測った位置か紙の面が、許される範囲より大きく動いています。設置が動いたかもしれません。位置は前のままです。ワンボタン校正をやり直してください";
     if (code == "kept-gate-unmeasured") return "継ぎ目のずれを確かめられませんでした。位置は前のままです。仕上がりを見て確かめてください";
     if (code == "kept-remade-unmeasured")
         return "撮った写真から測った位置で作り直した合成の継ぎ目のずれを確かめられませんでした。位置は前のままです。仕上がりを見て確かめてください";
     if (code == "kept-time-budget") return "時間が足りず、写真に合わせて直す処理を省きました。位置は前のままです";
-    return {};   // not-given, kept-not-enabled (nothing to say), or a code this sentence does not know
+    return {};   // not-given (nothing to say), or a code this sentence does not know
 }
 // Why a composite was made by a last resort, from the code the record keeps. A code that is not known gives no sentence (it is never printed).
 [[nodiscard]] inline std::string CompositeFallbackText(std::string_view code) {

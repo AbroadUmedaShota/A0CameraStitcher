@@ -234,6 +234,10 @@ std::string WarningToleranceJson(const std::optional<WarningToleranceRecord>& re
     if(!record)throw std::logic_error("report v11 record has no warning tolerance");
     return "{\"px\":"+Num(record->px)+",\"source\":"+Text(record->source)+"}";
 }
+std::string RefusedPositionJson(const std::optional<RefusedPositionRecord>& record){
+    if(!record)return "null";
+    return "{\"position\":"+ConfirmedPositionJson(record->position)+"}";
+}
 std::string MappingJson(const RegisteredMapping& m){
     std::string s="{\"pose\":"+PoseJson(m.pose)+",\"surface\":{\"h0Mm\":"+Num(m.surface.h0_mm)+",\"slopeX\":"+Num(m.surface.slope_x)+",\"slopeY\":"+Num(m.surface.slope_y)+"},\"parallax\":";
     if(m.parallax){const auto& p=*m.parallax;
@@ -319,7 +323,8 @@ std::string RecordJsonUnchecked(const SavedFixedCompositeRegistration& r,Registr
         ",\"folds\":"+FoldsJson(c.parallax.folds)+",\"pointSource\":"+PointSourceJson(c.point_source)+
         (AtLeastV9(format)?",\"confirmedPosition\":"+ConfirmedPositionJson(c.confirmed_position)+",\"confirmedPositionCheck\":"+ConfirmedCheckJson(c.confirmed_check):std::string{})+
         (AtLeastV11(format)?",\"photoCorrection\":"+PhotoCorrectionJson(c.photo_correction)+",\"compositeFallback\":"+
-            (c.composite_fallback?Text(*c.composite_fallback):std::string("null"))+",\"warningTolerance\":"+WarningToleranceJson(c.warning_tolerance):std::string{})+
+            (c.composite_fallback?Text(*c.composite_fallback):std::string("null"))+",\"warningTolerance\":"+WarningToleranceJson(c.warning_tolerance)+
+            ",\"refusedPosition\":"+RefusedPositionJson(c.refused_position):std::string{})+
         ",\"geometryLevel\":"+LevelJson(c.level,c.coarse_shift,surface_rule_lambda)+",\"gate\":"+GateJson(c.gate,r.seam_gate_json)+
         ",\"timeBudget\":"+TimeBudgetJson(c.time_budget)+",\"geometryHash\":"+Text(c.geometry_hash)+"}";
     return s;
@@ -556,7 +561,7 @@ ConfirmedPosition ReadConfirmedPosition(const Value& v){
 SavedFixedCompositeRegistration ReadRecord(const Value& v,RegistrationReportFormat format){
     if(AtLeastV11(format))
         Fields(v,{"condition","profile","raster","seam","layout","basePose","limits","registration","surface","parallax","folds","pointSource","confirmedPosition","confirmedPositionCheck",
-            "photoCorrection","compositeFallback","warningTolerance","geometryLevel","gate","timeBudget","geometryHash"});
+            "photoCorrection","compositeFallback","warningTolerance","refusedPosition","geometryLevel","gate","timeBudget","geometryHash"});
     else if(AtLeastV9(format))
         Fields(v,{"condition","profile","raster","seam","layout","basePose","limits","registration","surface","parallax","folds","pointSource","confirmedPosition","confirmedPositionCheck","geometryLevel","gate","timeBudget","geometryHash"});
     else
@@ -749,6 +754,12 @@ SavedFixedCompositeRegistration ReadRecord(const Value& v,RegistrationReportForm
         if(!IsNull(At(v,"compositeFallback")))c.composite_fallback=ReadText(At(v,"compositeFallback"));
         const auto& t=At(v,"warningTolerance");Fields(t,{"px","source"});
         c.warning_tolerance=WarningToleranceRecord{ReadNum(At(t,"px")),ReadText(At(t,"source"))};
+        if(!IsNull(At(v,"refusedPosition"))){
+            const auto& o=At(v,"refusedPosition");Fields(o,{"position"});
+            RefusedPositionRecord refused;
+            if(!IsNull(At(o,"position")))refused.position=ReadConfirmedPosition(At(o,"position"));
+            c.refused_position=std::move(refused);
+        }
     }
     // geometryLevel
     {
@@ -1030,10 +1041,19 @@ const char* PhotoCorrectionGateFault(const PhotoCorrectionGate& g){
 bool SameGate(const PhotoCorrectionGate& p,const rg::RegistrationGateResult& g){
     return p.state==g.state && p.cause==g.cause && SameOptionalNumber(p.maximum_px,g.after.maximum_px);
 }
-// What the three v11 members must satisfy against the rest of the record (the v11 writer and reader check the same; empty: consistent;
+// Whether the capture's estimate is beyond what the condition allows (the photo correction's "within range" is the negation): the estimator says
+// it is out of the envelope, a component of the pose from the base pose is past the envelope, or the estimated plane's height or tilt is past the
+// surface envelope. It reads the record's derived fields only, which the writer and the reader both derive again, so a record is judged alike by
+// both.
+bool PhotoCorrectionBeyondRange(const CaptureRegistration& c){
+    if(c.registration.has_estimate && c.registration.state==cr::RegistrationState::out_of_envelope)return true;
+    if(AnyExceeded(c.registration.components))return true;
+    return c.surface.state==SurfaceState::estimated && (c.surface.exceeded.height || c.surface.exceeded.tilt);
+}
+// What the four v11 members must satisfy against the rest of the record (the v11 writer and reader check the same; empty: consistent;
 // formats document 4.15). The rows are the decision's table (kPhotoCorrectionOutcomeCodes): a row's rule holds for the rows after it as well
-// when the row before it did not decide. What the record cannot tell (the time plan of row 9, the candidate and range of rows 4 and 5) is not
-// checked.
+// when the row before it did not decide. What the record cannot tell (the time plan of row 9, whether a candidate was made in rows 4 and 5) is
+// not checked.
 const char* PhotoCorrectionFault(const SavedFixedCompositeRegistration& r){
     const auto& c=r.registration;
     if(!c.photo_correction)return "photo correction missing";
@@ -1042,6 +1062,18 @@ const char* PhotoCorrectionFault(const SavedFixedCompositeRegistration& r){
     const int row=PhotoCorrectionOutcomeRow(p.outcome);
     if(!row)return "photo correction outcome";
     const bool corrected=row==kPhotoCorrectionRowCorrected;
+    // A position the entrance refused is kept apart from the confirmed one: the capture was given none that it could use, and says so by a last
+    // resort. A position in it is the condition's own and one that the entrance does refuse.
+    if(c.refused_position){
+        if(c.confirmed_position || c.confirmed_check)return "refused position with a position";
+        if(row!=1)return "refused position outcome";
+        if(!c.composite_fallback)return "refused position without a fallback";
+        if(const auto& refused=c.refused_position->position){
+            if(const char* fault=PositionFault(*refused);*fault)return fault;
+            if(refused->condition_sha256!=r.condition_sha256)return "refused position condition";
+            if(!*PositionRangeFault(*refused,r.base_pose,r.limits) && !*ConfirmedPositionV10Fault(*refused))return "refused position not refused";
+        }
+    }
     // The lower limit (row 2: the condition has none; row 3 on: it has one) and the seam difference (the check's own).
     if(p.minimum_difference_px && !UsableQuantity(*p.minimum_difference_px))return "photo correction lower limit";
     if((row==2 && p.minimum_difference_px) || (row>=3 && !p.minimum_difference_px))return "photo correction lower limit";
@@ -1052,11 +1084,15 @@ const char* PhotoCorrectionFault(const SavedFixedCompositeRegistration& r){
     if((row==1)==given)return "photo correction against the position";
     const bool by_hand=given && c.confirmed_position->source==ConfirmedPositionSource::manual;
     if((row==3 && !by_hand) || (row>=4 && by_hand))return "photo correction against the hand position";
+    // Row 4 is an estimate that could not be used (none, not trusted, or none that was measured against a candidate) and row 5 a trusted one that is
+    // beyond the range; rows 6 on have a verified estimate within the range and a seam difference. A difference is only recorded for a trusted
+    // estimate and a candidate, and a candidate is only made within the range or where the condition applies a range beyond (then row 5 as well).
+    const bool trusted=Trusted(c.registration);
     const bool verified=c.registration.has_estimate && c.registration.state==cr::RegistrationState::verified;
-    const bool surface_beyond=c.surface.state==SurfaceState::estimated && (c.surface.exceeded.height || c.surface.exceeded.tilt);
-    if(row==4 && verified && p.seam_difference_px)return "photo correction row 4";
-    if(row>=5 && (!p.seam_difference_px || !Trusted(c.registration)))return "photo correction row 5";
-    if(row>=6 && (!verified || surface_beyond))return "photo correction range";
+    const bool beyond=PhotoCorrectionBeyondRange(c);
+    if(row==4 && (p.seam_difference_px || (trusted && beyond)))return "photo correction row 4";
+    if(row==5 && !(trusted && beyond))return "photo correction row 5";
+    if(row>=6 && (!verified || beyond || !p.seam_difference_px))return "photo correction range";
     if(row==6 && !(*p.seam_difference_px<=*p.minimum_difference_px))return "photo correction row 6";
     if(row>=7 && !(*p.seam_difference_px>*p.minimum_difference_px))return "photo correction row 7";
     // The gate on the composite made first.
@@ -1080,6 +1116,8 @@ const char* PhotoCorrectionFault(const SavedFixedCompositeRegistration& r){
     // The corrected mapping and the level are the outcome corrected, and nothing else.
     if(corrected!=p.corrected_mapping.has_value())return "photo correction mapping";
     if(corrected!=(c.level.level==GeometryLevel::photo_corrected))return "photo correction level";
+    // A capture that was given a position and kept it (not a composite made by a last resort) chose its level from the confirmed one and G4 only.
+    if(given && !corrected && !c.composite_fallback && c.level.level!=GeometryLevel::confirmed && c.level.level!=GeometryLevel::g4)return "photo correction level";
     if(corrected){
         const auto& m=*p.corrected_mapping;
         if(m.parallax || !c.registration.has_estimate || !SamePose(m.pose,c.registration.pose) || !SamePose(m.pose,c.level.mapping.pose) ||
@@ -1090,7 +1128,7 @@ const char* PhotoCorrectionFault(const SavedFixedCompositeRegistration& r){
     if(c.composite_fallback){
         if(!IsCompositeFallbackCode(*c.composite_fallback))return "composite fallback";
         if(corrected)return "composite fallback with a correction";
-        if(*c.composite_fallback=="position-refused" && !given)return "composite fallback without a position";
+        if(*c.composite_fallback=="position-refused" && !c.refused_position)return "composite fallback without the refused position";
     }else if(!SameGate(corrected?*p.remade_gate:p.given_gate,c.gate))return "photo correction gate against the report's";
     const auto& t=*c.warning_tolerance;
     if(!std::isfinite(t.px) || !(t.px>0))return "warning tolerance";
@@ -1404,7 +1442,7 @@ std::string FixedCompositeRegistrationJson(const SavedFixedCompositeRegistration
     if(AtLeastV10(format))check(*SurfaceRuleFault(r.registration)==0,SurfaceRuleFault(r.registration));
     // v11 has the photo correction, the composite fallback and the warning tolerance; before v11 none of them, and not the level photo-corrected.
     if(AtLeastV11(format))check(*PhotoCorrectionFault(r)==0,PhotoCorrectionFault(r));
-    else check(!r.registration.photo_correction && !r.registration.composite_fallback && !r.registration.warning_tolerance &&
+    else check(!r.registration.photo_correction && !r.registration.composite_fallback && !r.registration.warning_tolerance && !r.registration.refused_position &&
         r.registration.level.level!=GeometryLevel::photo_corrected,"the record is v11's");
     const auto text=RecordJsonUnchecked(r,format);
     // v8 has no place for a confirmed position, its check or the level confirmed (and no warning of v9 follows without them).

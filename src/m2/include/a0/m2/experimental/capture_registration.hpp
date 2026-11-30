@@ -438,6 +438,11 @@ struct WarningToleranceRecord {
     double px{};                                      // output px
     std::string source;                               // kWarningToleranceSeamLine or kWarningToleranceCondition
 };
+// The position of the condition's own that the window gave and the capture's entrance refused (a position outside the ranges, or one with a slope
+// across the width). Only a position that a report can carry is written (PositionFault is empty); another is left out and the member is empty.
+struct RefusedPositionRecord {
+    std::optional<ConfirmedPosition> position;
+};
 
 // ---- What the capture decided ----
 struct CaptureRegistration {
@@ -465,6 +470,9 @@ struct CaptureRegistration {
     std::optional<PhotoCorrectionRecord> photo_correction;
     std::optional<std::string> composite_fallback;
     std::optional<WarningToleranceRecord> warning_tolerance;
+    // Report v11: the position the window gave that the entrance refused (empty: none was refused). Then confirmed_position and confirmed_check
+    // are empty, the outcome is not-given and a composite fallback is set. The v8 to v10 writers refuse a record that has it.
+    std::optional<RefusedPositionRecord> refused_position;
 };
 
 // The four range components of p-hat - p_b (11.19.2): |(dtx, dty)| mm, |drz| deg, |(drx, dry)| deg, |dtz| percent, each against
@@ -536,9 +544,9 @@ struct SavedFixedCompositeRegistration {
 // estimated plane turned about the seam line (SurfaceAppliedAcrossWidthOfLambda of the estimated plane, all zero when none was estimated,
 // and the lambda), never the estimated plane itself. A v10 confirmed position has no slope across the width (ConfirmedPositionV10Fault).
 // Everything else is v9's, name for name.
-// v11 (schema a0.uncalibrated-still-review.v11) is v10 with three members of fixedCompositeRegistration after confirmedPositionCheck:
-// photoCorrection (the outcome code of the photo correction, its numbers and the corrected mapping), compositeFallback (a code or null) and
-// warningTolerance ({px, source}), and the geometry level photo-corrected. confirmedPosition keeps its meaning (the position as it was given);
+// v11 (schema a0.uncalibrated-still-review.v11) is v10 with four members of fixedCompositeRegistration after confirmedPositionCheck:
+// photoCorrection (the outcome code of the photo correction, its numbers and the corrected mapping), compositeFallback (a code or null),
+// warningTolerance ({px, source}) and refusedPosition (null, or the position the entrance refused), and the geometry level photo-corrected. confirmedPosition keeps its meaning (the position as it was given);
 // the corrected mapping is a member of photoCorrection. Everything else is v10's, name for name.
 enum class RegistrationReportFormat {v8,v9,v10,v11};
 // What a v10 report cannot carry of a confirmed position (empty: it can): a slope across the width that is not 0, compared by value (-0 is
