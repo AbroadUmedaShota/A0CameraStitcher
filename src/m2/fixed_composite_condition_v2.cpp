@@ -1,8 +1,6 @@
 #include "a0/m2/experimental/fixed_composite_condition_v2.hpp"
 #include "a0/m2/rig_profile_v2.hpp"
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
+#include "fixed_composite_condition_v2_io.hpp"
 #include <Windows.h>
 #include <array>
 #include <cctype>
@@ -15,20 +13,15 @@ namespace json=a0::common::protocol_json;
 using json::JsonKind;
 using json::JsonValue;
 
-[[noreturn]] void Reject(const std::string& what){throw std::invalid_argument("fixed composite condition v2: "+what);}
+using condition_v2_io::Reject;
+using condition_v2_io::ReadRegularFile;
+using condition_v2_io::Bytes;
 struct Failure {[[noreturn]] static void Fail(std::string_view code,std::string_view){Reject("JSON "+std::string(code));}};
 
 // Largest region coordinate the record accepts, in micrometres (1 km). The
 // profile's own sheet bounds are far inside this; the record just needs a
 // range that cannot overflow the exact raster arithmetic.
 constexpr long long kMaximumRegionUm=1'000'000'000;
-
-std::runtime_error IoError(const char* what){
-    return std::runtime_error(std::string("fixed composite condition v2 ")+what+" (error "+std::to_string(GetLastError())+")");
-}
-void RemoveOwnPartial(const std::filesystem::path& partial){
-    std::error_code ignored;std::filesystem::remove(partial,ignored);
-}
 
 std::string_view WithoutBom(std::string_view text){
     if(text.starts_with("\xEF\xBB\xBF"))text.remove_prefix(3); // encoding marker only
@@ -75,21 +68,6 @@ bool EqualsIgnoringCase(std::string_view a,std::wstring_view wide){
     return true;
 }
 
-// Reads at most `limit` bytes of a regular file. not_found is reported through
-// `found` so the caller decides whether absence is allowed.
-std::string ReadRegularFile(const std::filesystem::path& file,std::size_t limit,const char* what,bool& found){
-    std::error_code error;const auto status=std::filesystem::symlink_status(file,error);
-    found=true;
-    if(status.type()==std::filesystem::file_type::not_found){found=false;return {};}
-    if(error || status.type()!=std::filesystem::file_type::regular)throw std::invalid_argument(std::string(what)+" is not a regular file");
-    std::ifstream in(file,std::ios::binary);if(!in)throw std::runtime_error(std::string(what)+" unreadable");
-    std::string text;text.resize(limit+1);in.read(text.data(),static_cast<std::streamsize>(text.size()));
-    if(in.bad())throw std::runtime_error(std::string(what)+" unreadable");
-    text.resize(static_cast<size_t>(in.gcount()));
-    if(text.size()>limit)throw std::invalid_argument(std::string(what)+" too large");
-    return text;
-}
-std::vector<unsigned char> Bytes(std::string_view text){return std::vector<unsigned char>(text.begin(),text.end());}
 
 // Binds an already parsed profile. `file_sha256` is the hash of the bytes the
 // profile was parsed from.
@@ -292,78 +270,6 @@ std::optional<LoadedFixedCompositeConditionAny> fixed_composite_detail::LoadFixe
     catch(const std::invalid_argument& error){throw FixedCompositeProfileError(FixedCompositeProfileError::Kind::differs,error.what());}
     auto& binding=*bound;
     return LoadedFixedCompositeConditionAny{LoadedFixedCompositeConditionV2{std::move(condition),hash(Bytes(text)),std::move(binding)}};
-}
-
-namespace {
-// Writes `text` as a NEW file: an exclusive partial beside it, flushed, read back
-// and compared (and checked by `verify`), then moved without replacing. An existing
-// file or partial is never overwritten.
-void WriteNewFile(const std::filesystem::path& file,const std::string& text,const char* what,
-    const std::function<bool(const std::string&)>& verify){
-    std::error_code error;
-    const auto parent=file.parent_path();
-    if(file.filename().empty() || (!parent.empty() && !std::filesystem::is_directory(parent,error)))
-        throw std::invalid_argument(std::string(what)+" folder does not exist");
-    const auto existing=std::filesystem::symlink_status(file,error);
-    if(existing.type()!=std::filesystem::file_type::not_found) // MSVC also sets `error` for a missing file
-        throw std::invalid_argument(std::string(what)+" already exists; never overwrite");
-    auto partial=file;partial+=L".partial";
-    // Exclusive: a partial that is already there is somebody else's, not ours to reuse.
-    const HANDLE handle=CreateFileW(partial.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
-    if(handle==INVALID_HANDLE_VALUE){
-        if(GetLastError()==ERROR_FILE_EXISTS || GetLastError()==ERROR_ALREADY_EXISTS)
-            throw std::invalid_argument(std::string(what)+" partial already exists");
-        throw IoError("partial cannot be created");
-    }
-    bool open=true;
-    try{
-        DWORD written{};
-        if(!WriteFile(handle,text.data(),static_cast<DWORD>(text.size()),&written,nullptr) || written!=text.size())throw IoError("write failed");
-        if(!FlushFileBuffers(handle))throw IoError("flush failed");
-        open=false;if(!CloseHandle(handle))throw IoError("close failed");
-    }catch(...){
-        if(open)CloseHandle(handle);RemoveOwnPartial(partial);throw;
-    }
-    try{
-        std::string reread;
-        { // closed before the move
-            std::ifstream in(partial,std::ios::binary);
-            reread.assign(std::istreambuf_iterator<char>(in),std::istreambuf_iterator<char>());
-        }
-        if(reread!=text || !verify(reread))
-            throw std::runtime_error(std::string(what)+" partial changed");
-        // No MOVEFILE_REPLACE_EXISTING: an existing target makes the move fail.
-        if(!MoveFileExW(partial.c_str(),file.c_str(),MOVEFILE_WRITE_THROUGH))
-            throw IoError("cannot be moved into place without replacing");
-    }catch(...){
-        RemoveOwnPartial(partial);throw;
-    }
-}
-} // namespace
-
-void WriteFixedCompositeConditionV2(const std::filesystem::path& file,const FixedCompositeConditionV2& condition){
-    // Format validates; the file ends with a newline.
-    const auto text=FormatFixedCompositeConditionV2(condition)+"\n";
-    WriteNewFile(file,text,"fixed composite condition",[&](const std::string& reread){
-        return FormatFixedCompositeConditionV2(ParseFixedCompositeConditionV2(reread))+"\n"==text;
-    });
-}
-
-std::string CopyFixedCompositeProfile(const std::filesystem::path& folder,std::string_view profile_bytes,const FixedCompositeSha256& hash){
-    if(!hash)Reject("no SHA-256 provider");
-    if(profile_bytes.size()>kMaximumFixedCompositeProfileBytes)Reject("the profile is too large");
-    const auto name=FixedCompositeProfileFileName(hash(Bytes(profile_bytes)));
-    const auto target=folder/name;
-    bool found{};
-    const auto existing=ReadRegularFile(target,kMaximumFixedCompositeProfileBytes,"fixed composite profile",found);
-    if(found){
-        // The name carries the first 16 hex digits of the SHA-256: the same name with other bytes is not ours to replace.
-        if(existing!=profile_bytes)Reject("a different profile already has this name; never overwrite");
-        return name;
-    }
-    const std::string text(profile_bytes);
-    WriteNewFile(target,text,"fixed composite profile",[&](const std::string& reread){return reread==text;});
-    return name;
 }
 
 std::string FixedCompositeBytesSha256(const std::vector<unsigned char>& bytes){
