@@ -134,7 +134,7 @@ LivePlacementMachine live_placement_carry;
 // Read again at every preview session start, so a condition made between sessions is used.
 void LoadFixedSource(){
     try{
-        auto file=DefaultIdentityMapPath();file.replace_filename(a0::m2::experimental::kFixedCompositeConditionName);
+        auto file=WpdPhase0Folder()/a0::m2::experimental::kFixedCompositeConditionName;
 #if defined(A0_ENABLE_WPD_RECALIBRATION)
         if(recalibration_settings_override)file=*recalibration_settings_override/a0::m2::experimental::kFixedCompositeConditionName;
 #endif
@@ -1972,7 +1972,7 @@ CaptureUiOutcome SavePairReview(const std::array<std::wstring,2>& ids,ReviewGeom
 #endif
     ){
     CaptureUiOutcome result;
-    const auto root=pair_review_root_override?*pair_review_root_override:DefaultIdentityMapPath().parent_path().parent_path()/"wpd-pair-reviews";
+    const auto root=pair_review_root_override?*pair_review_root_override:WpdAppDataFolder()/"wpd-pair-reviews";
     EvidenceWriter evidence(root,NewRunId(),"wpd-uncalibrated-pair-review");
     const auto review_directory=evidence.RunRoot()/"review";
     // True from the moment both originals are on disk. A throw after that is a composite that was not made, never a lost capture.
@@ -1982,7 +1982,7 @@ CaptureUiOutcome SavePairReview(const std::array<std::wstring,2>& ids,ReviewGeom
         // Read first and on every capture, so a condition made between captures is used. The v1 (similarity) and
         // v2 (lens-aware, with its profile) records share the file name; the schema decides (#405 W4). A v3 record is the
         // revision in force in the revisions folder beside it (#417); a v1 or v2 file together with a revision is condition-invalid.
-        auto condition_file=DefaultIdentityMapPath();condition_file.replace_filename(a0::m2::experimental::kFixedCompositeConditionName);
+        auto condition_file=WpdPhase0Folder()/a0::m2::experimental::kFixedCompositeConditionName;
         if(pair_settings_folder_override)condition_file=*pair_settings_folder_override/a0::m2::experimental::kFixedCompositeConditionName;
         const auto selection=a0::m2::experimental::SelectFixedComposite(condition_file,[](const std::vector<unsigned char>& bytes){return a0::phase0::Sha256Hex(bytes);});
         if(!selection.loaded && selection.reason!=a0::m2::experimental::FixedCompositeSkip::condition_absent)Log("pair_fixed_composite_condition_unusable reason="+std::string(a0::m2::experimental::FixedCompositeSkipCode(selection.reason))+" detail="+RedactPaths(selection.detail));

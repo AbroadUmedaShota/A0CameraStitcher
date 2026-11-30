@@ -12,6 +12,7 @@
 #include "a0/phase0/experimental/wpd_settings_read.hpp"
 #include "a0/phase0/hardware_process_lease.hpp"
 #include "a0/phase0/wpd_transport.hpp"
+#include "a0/phase0/experimental/wpd_agent_paths.hpp" // where the settings and the records sit: the same known folder as the product Agent
 #include "a0/phase0/pc_direct_capture.hpp"
 #include <wincodec.h>
 #include <array>
@@ -114,7 +115,7 @@ int ReadCaptureDiagnostics(const std::array<std::wstring,2>& ids,bool inspect_ev
         Camera c;c.id=ids[i];c.alias=i==0?"CAM-A":"CAM-B";std::jthread watchdog;
         try{
             c.device=Open(c.id,GENERIC_READ|GENERIC_WRITE);c.opened=true;
-            auto map_path=DefaultIdentityMapPath();map_path.replace_filename("camera-map-wpd.json");IdentityMap map(map_path);
+            auto map_path=AgentIdentityMapPath();IdentityMap map(map_path);
             if(map.FindAlias(Identity(c.device.Get()))!=std::optional<std::string>(c.alias))throw std::runtime_error("diagnostic camera alias mismatch");
             watchdog=std::jthread([&](std::stop_token stop){
                 const auto hr=CoInitializeEx(nullptr,COINIT_MULTITHREADED);
@@ -187,7 +188,7 @@ int RunIsolatedAStartDiagnostics(const std::array<std::wstring,2>& ids,bool insp
         Log(c.alias+" isolated_transport_open_begin=1");
         c.device=Open(c.id,GENERIC_READ|GENERIC_WRITE);c.opened=true;
         Log(c.alias+" isolated_transport_open_complete=1");
-        auto map_path=DefaultIdentityMapPath();map_path.replace_filename("camera-map-wpd.json");IdentityMap map(map_path);
+        auto map_path=AgentIdentityMapPath();IdentityMap map(map_path);
         if(map.FindAlias(Identity(c.device.Get()))!=std::optional<std::string>(c.alias))throw std::runtime_error("isolated diagnostic camera alias mismatch");
         watchdog=std::jthread([&](std::stop_token stop){
             const auto hr=CoInitializeEx(nullptr,COINIT_MULTITHREADED);
@@ -362,12 +363,12 @@ int main(int argc,char** argv){
         if(!cleanup_only){
             // Settings sit beside camera-map-wpd.json. A rejected file stops
             // startup before the hardware lease or any camera session.
-            auto settings=DefaultIdentityMapPath();settings.replace_filename(kMountOrientationSettingsName);
+            const auto settings=WpdPhase0Folder()/kMountOrientationSettingsName;
             const auto configured=LoadMountOrientationSettings(settings);
             mount_orientation=requested_orientation.value_or(configured.value_or(MountOrientation::normal));
             Log(std::string("mount_orientation=")+a0::m2::experimental::MountOrientationName(mount_orientation)+" source="+
                 (requested_orientation?"argument":configured?"settings":"default")+" originals_rotated=0");
-            auto policy_file=DefaultIdentityMapPath();policy_file.replace_filename(kMergePolicySettingsName);
+            const auto policy_file=WpdPhase0Folder()/kMergePolicySettingsName;
             merge_policy=LoadMergePolicySettings(policy_file,[](const std::vector<unsigned char>& bytes){return a0::phase0::Sha256Hex(bytes);});
             std::ostringstream policy_log;policy_log.imbue(std::locale::classic());policy_log<<"merge_policy=";
             if(merge_policy){policy_log<<"settings sha256="<<merge_policy->sha256<<" rotation_max_degrees="<<merge_policy->rotation_max_degrees<<" scale_max_percent=";

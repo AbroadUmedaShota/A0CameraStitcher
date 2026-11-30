@@ -90,10 +90,10 @@ std::array<HWND,kRecalFlowCount> recal_flow_buttons{};
 
 // ---- Where things are ----
 std::filesystem::path RecalibrationSettingsFolder(){
-    return recalibration_settings_override?*recalibration_settings_override:DefaultIdentityMapPath().parent_path();
+    return recalibration_settings_override?*recalibration_settings_override:WpdPhase0Folder();
 }
 std::filesystem::path RecalibrationReviewRoot(){
-    return pair_review_root_override?*pair_review_root_override:DefaultIdentityMapPath().parent_path().parent_path()/"wpd-pair-reviews";
+    return pair_review_root_override?*pair_review_root_override:WpdAppDataFolder()/"wpd-pair-reviews";
 }
 // Live is stopped and the screen holds the cameras' place: no AF, no capture, no settings read, no restart by hand.
 bool RecalibrationHoldsLive(){

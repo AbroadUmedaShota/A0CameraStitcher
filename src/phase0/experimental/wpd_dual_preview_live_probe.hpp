@@ -61,7 +61,7 @@ LiveProbeThreadOutcome RunLiveProbeOnCamera(Camera& camera,Clock::time_point dea
     // The guard comes first: a failure in anything below, the log line included, must not leave the session lent.
     struct Giveback {Camera& camera;PreviewSessionOwner::Token token;~Giveback(){camera.owner.Return(token);}} giveback{camera,*token};
     Log(camera.alias+" live_capture_probe_lend lent=1");
-    EvidenceWriter evidence(DefaultIdentityMapPath().parent_path().parent_path()/"wpd-live-capture-probes",NewRunId(),"wpd-live-capture-probe-development");
+    EvidenceWriter evidence(WpdAppDataFolder()/"wpd-live-capture-probes",NewRunId(),"wpd-live-capture-probe-development");
     const auto partial_path=evidence.RunRoot()/(camera.alias+"-transport.jpg.partial");
     struct Partial {HANDLE handle{INVALID_HANDLE_VALUE};~Partial(){if(handle!=INVALID_HANDLE_VALUE)CloseHandle(handle);}} partial;
     partial.handle=CreateFileW(partial_path.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL|FILE_FLAG_OPEN_REPARSE_POINT|FILE_FLAG_WRITE_THROUGH,nullptr);
