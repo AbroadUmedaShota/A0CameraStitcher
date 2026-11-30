@@ -6,8 +6,10 @@
 #include "a0/m2/experimental/fixed_composite_maps.hpp"
 #include "a0/m2/experimental/fixed_composite_selection.hpp"
 #include <algorithm>
+#include <bit>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
@@ -552,7 +554,8 @@ void CreationCheckDirect(){
 }
 
 // The member registration.photoCorrection is put into the record by a `values` revision from a policy file that has it, as any other value of
-// the policy is; the tool needs no new command. Every later revision carries it, and a policy without it takes it out again.
+// the policy is; the tool needs no new command. Every later revision carries it. A `values` revision whose policy file lacks the member while
+// the parent has it is refused (nothing is written); a rollback to a revision without it is the way to drop it.
 void PhotoCorrectionByValues(){
     const auto root=NewFolder("photo-correction");
     const auto policy_file=root/"wpd-registration-policy.json";
@@ -595,19 +598,53 @@ void PhotoCorrectionByValues(){
         CHECK(active && active->condition.revision.sequence==3 && active->condition.registration.photo_correction &&
             active->condition.registration.photo_correction->minimum_seam_difference_px==2.25);
     }
+    // The parent has the member and the policy file does not: refused, the member is named, nothing is written and the active revision stays.
+    {
+        const auto before_refusal=Listing(root/kRevisions);
+        const auto active_before=active_of();
+        WriteAll(policy_file,Policy(6));
+        r=px::MakeFixedCompositeConditionV3File(Request(root,Kind::values),kHash,kNow);
+        CHECK(!r.made && !r.checked && Contains(r.message,"photoCorrection") && Contains(r.message,"rollback"));
+        CHECK(Listing(root/kRevisions)==before_refusal);
+        const auto active=active_of();
+        CHECK(active && active_before && active->file_sha256==active_before->file_sha256 && active->condition.revision.sequence==3 &&
+            active->condition.registration.photo_correction);
+    }
+    // The parent has the member and the policy file keeps it: the revision is made and the member is the same double, bit for bit.
+    {
+        const auto parent=active_of();
+        WriteAll(policy_file,Policy(6,true,true,10,2.25));
+        r=px::MakeFixedCompositeConditionV3File(Request(root,Kind::values),kHash,kNow);
+        Check(r.made,("values that keep the member: "+r.message).c_str());
+        const auto active=active_of();
+        CHECK(active && parent && active->condition.revision.sequence==4 && active->condition.registration.photo_correction && parent->condition.registration.photo_correction);
+        if(active && parent && active->condition.registration.photo_correction && parent->condition.registration.photo_correction)
+            CHECK(std::bit_cast<std::uint64_t>(active->condition.registration.photo_correction->minimum_seam_difference_px)==
+                std::bit_cast<std::uint64_t>(parent->condition.registration.photo_correction->minimum_seam_difference_px));
+    }
     auto back=Request(root,Kind::rollback);back.restore_sequence=1;
     r=px::MakeFixedCompositeConditionV3File(back,kHash,kNow);
     Check(r.made,("rollback to the revision without the member: "+r.message).c_str());
     {
         const auto active=active_of();
-        CHECK(active && active->condition.revision.sequence==4 && !active->condition.registration.photo_correction);
+        CHECK(active && active->condition.revision.sequence==5 && !active->condition.registration.photo_correction);
+    }
+    // The parent has no member and the policy file has none: made as before, and the record has no such member.
+    {
+        WriteAll(policy_file,Policy(6));
+        r=px::MakeFixedCompositeConditionV3File(Request(root,Kind::values),kHash,kNow);
+        Check(r.made,("values without the member on a parent without it: "+r.message).c_str());
+        const auto active=active_of();
+        CHECK(active && active->condition.revision.sequence==6 && !active->condition.registration.photo_correction &&
+            !Contains(ReadAll(root/kRevisions/"r000006.json"),"photoCorrection"));
     }
     // The member is a value of the policy like the others: a policy that has it again makes a revision that has it.
+    WriteAll(policy_file,Policy(5,true,true,10,2.25));
     r=px::MakeFixedCompositeConditionV3File(Request(root,Kind::values),kHash,kNow);
     Check(r.made,("values with the member again: "+r.message).c_str());
     {
         const auto active=active_of();
-        CHECK(active && active->condition.revision.sequence==5 && active->condition.registration.photo_correction);
+        CHECK(active && active->condition.revision.sequence==7 && active->condition.registration.photo_correction);
     }
     // A policy whose member is not a measure is refused and nothing is written.
     const auto before=Listing(root/kRevisions);

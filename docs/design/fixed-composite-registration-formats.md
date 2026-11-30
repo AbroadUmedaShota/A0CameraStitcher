@@ -60,6 +60,7 @@ Issue #417（撮影ごとに図面の中身で左右のカメラの継ぎ目を�
 | `registration.surfaceScaleWarnPercent` | `registration.surface_scale_warn_percent` | 有限 ≥ 0、か null | % | 必須（null 可） | V3 | 値は予約（運用の値は null） |
 | `registration.parallax` | `registration.parallax` | `{maxLiftMm}` 正の有限、か null | mm | 必須（null 可） | V3 | |
 | `registration.live` | `registration.live` | `{limits}`（9 値、C の px）か null | C の px・個 | 必須（null 可） | V3 が書く、LC が使う | null の間はライブの推定は走らない（設計 11.21）。値を入れるかは所有者に確認中（設計 11.29 N4） |
+| `registration.photoCorrection` | `registration.photo_correction` | `{minimumSeamDifferencePx}` 有限 ≥ 0（0 を含む。null・負・NaN・無限は拒否） | 出力 px | **欄ごと省く事ができる**（唯一の例外。null では書かない） | V3 | 撮影した写真から位置を直す価値のある、継ぎ目の差の下限。欄が無い記録は「写真での直しをしない」で、今までと同じバイト列で読み書きする。値にコードの既定は無い。再校正と手直しの改訂は親の値をそのまま写し、`rollback` は戻す先の改訂の値を写す |
 | `seamGate` | `seam_gate` | `{limitPx, guardBandPx}` 正の有限 | 出力 px | 必須 | V3 | |
 | `revisionRules.manualAdjustmentMaxSeamPx` | `revision_rules.manual_adjustment_max_seam_px` | 正の有限か null | 出力 px | 必須（null 可） | V3 | 予約（運用の値は null＝上限なし） |
 
@@ -72,6 +73,7 @@ Issue #417（撮影ごとに図面の中身で左右のカメラの継ぎ目を�
 - `revision.parentSha256` が null なのは `sequence` が 1 の時だけ
 - `registration.geometry.guardPx` は、推定の細の段のパッチ（`kRegistrationDesignDraft.fine_patch_px`、案で 64 px）の半分より大きい。半分以下だと推定の点が Ω の画素を読み、ゲートが推定の材料を測る事になる。読む時と作る時に弾く（`condition_invalid`）
 - `registration.parallax` が null でない時、Ω の半幅 `(混ぜ幅 + 1) / 2 + omegaMarginPx`（混ぜ幅は `kSeamBlendDesign.width_pixels`）は層 2 の a（`kParallaxDesignDraft.weight_flat_px`、案で 48 px）以下。超えると層 2 が毎回拒むので、読む時と作る時に弾く
+- `registration.photoCorrection` は、方針ファイルにも同じ形で、あれば書く（無くてよい）。親の改訂に欄があるのに方針ファイルに無い `values` は、欄が黙って消えるため道具が断り（改訂を作らない。欄の名前を出す）、欄の無い改訂へ戻すには `rollback` を使う。親に欄が無ければ、方針ファイルに無いまま欄の無い改訂ができる
 - 範囲、線、閾値にコードの既定値は置かない。欄が null の層は当てない（設計 11.13 の 6）
 - v2 の `scaleAutoCorrectionMaxPercent` は v3 に残さない（倍率 k を使わない。設計 11.20.2）
 - `registration.surfaceScaleWarnPercent` の欄は残すが、運用の値は null で、縮尺の狂いの警告は出さない（所有者の決定 10）。値が入っても警告の符号は無い
