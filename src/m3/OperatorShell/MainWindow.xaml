@@ -964,8 +964,93 @@
                                              人がボタンを押した時だけ送る。名前は WpdCompositeStage_ で始める。 -->
                                         <Grid x:Name="WpdCompositeStage_Root" Background="{StaticResource StageBrush}" Panel.ZIndex="1"
                                               Visibility="{Binding IsWpdCompositeStageVisible, Converter={StaticResource BoolToVisibilityConverter}}"
-                                              AutomationProperties.Name="つないだ映像">
+                                              AutomationProperties.Name="{Binding WpdCompositeStage.HeadingText}">
                                             <Grid Margin="16">
+                                            <Grid.Resources>
+                                                <!-- 「カメラごと」の欄の見た目。段 1 の欄と同じ作りで、この段の中だけで使う。 -->
+                                                <Style x:Key="WpdCompositeStage_FrameStyle" TargetType="Rectangle">
+                                                    <Setter Property="IsHitTestVisible" Value="False" />
+                                                    <Setter Property="Fill" Value="Transparent" />
+                                                    <Setter Property="StrokeThickness" Value="2" />
+                                                    <Setter Property="Stroke" Value="{StaticResource BorderStrongBrush}" />
+                                                    <Setter Property="StrokeDashArray" Value="{StaticResource StillPaneDashArray}" />
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding StateKey}" Value="live">
+                                                            <Setter Property="Stroke" Value="{StaticResource AccentBrush}" />
+                                                            <Setter Property="StrokeDashArray" Value="{x:Null}" />
+                                                        </DataTrigger>
+                                                        <DataTrigger Binding="{Binding StateKey}" Value="failed">
+                                                            <Setter Property="Stroke" Value="{StaticResource BlockerBorderBrush}" />
+                                                            <Setter Property="StrokeDashArray" Value="{x:Null}" />
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+
+                                                <Style x:Key="WpdCompositeStage_BadgeStyle" TargetType="Border">
+                                                    <Setter Property="Padding" Value="8,2" />
+                                                    <Setter Property="Background" Value="{StaticResource ControlSunkenBrush}" />
+                                                    <Setter Property="TextElement.Foreground" Value="{StaticResource TextSecondaryBrush}" />
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding StateKey}" Value="live">
+                                                            <Setter Property="Background" Value="{StaticResource AccentBrush}" />
+                                                            <Setter Property="TextElement.Foreground" Value="{StaticResource AccentOnBrush}" />
+                                                        </DataTrigger>
+                                                        <DataTrigger Binding="{Binding StateKey}" Value="failed">
+                                                            <Setter Property="TextElement.Foreground" Value="{StaticResource BlockerBrush}" />
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+
+                                                <DataTemplate x:Key="WpdCompositeStage_PaneTemplate">
+                                                    <Grid Margin="6,0" AutomationProperties.Name="{Binding AccessibleName}">
+                                                        <Grid.RowDefinitions>
+                                                            <RowDefinition Height="Auto" />
+                                                            <RowDefinition Height="*" />
+                                                            <RowDefinition Height="Auto" />
+                                                        </Grid.RowDefinitions>
+
+                                                        <DockPanel Grid.Row="0" Margin="0,0,0,6" LastChildFill="False">
+                                                            <Border DockPanel.Dock="Right" Style="{StaticResource WpdCompositeStage_BadgeStyle}">
+                                                                <TextBlock Text="{Binding BadgeText}" TextWrapping="NoWrap"
+                                                                           FontFamily="{StaticResource MonoFontFamily}"
+                                                                           FontSize="{StaticResource FontSizeBody}"
+                                                                           FontWeight="Medium" />
+                                                            </Border>
+                                                            <TextBlock DockPanel.Dock="Left" Text="{Binding Alias}" VerticalAlignment="Center"
+                                                                       FontFamily="{StaticResource MonoFontFamily}"
+                                                                       FontSize="{StaticResource FontSizeSection}"
+                                                                       Foreground="{StaticResource TextPrimaryBrush}"
+                                                                       FontWeight="Bold" />
+                                                        </DockPanel>
+
+                                                        <Grid Grid.Row="1">
+                                                            <Border Background="{StaticResource StageHatchBrush}"
+                                                                    Visibility="{Binding IsPlaceholderVisible, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                            <Image Source="{Binding Image}" Stretch="Uniform" Margin="4"
+                                                                   Visibility="{Binding IsImageVisible, Converter={StaticResource BoolToVisibilityConverter}}"
+                                                                   AutomationProperties.Name="ライブ表示の画像 確認用のみ" />
+                                                            <Border VerticalAlignment="Center" HorizontalAlignment="Center" Padding="10,6"
+                                                                    Background="{StaticResource StageChipBrush}"
+                                                                    Visibility="{Binding IsPlaceholderVisible, Converter={StaticResource BoolToVisibilityConverter}}">
+                                                                <TextBlock Text="{Binding PlaceholderText}" TextAlignment="Center" TextWrapping="Wrap"
+                                                                           Style="{StaticResource MutedTextStyle}" />
+                                                            </Border>
+                                                            <Rectangle Style="{StaticResource WpdCompositeStage_FrameStyle}" />
+                                                        </Grid>
+
+                                                        <Grid Grid.Row="2" Margin="0,6,0,0" MinHeight="28">
+                                                            <TextBlock Text="{Binding FooterText}" VerticalAlignment="Center"
+                                                                       FontFamily="{StaticResource MonoFontFamily}"
+                                                                       FontSize="{StaticResource FontSizeBody}"
+                                                                       Foreground="{StaticResource TextSecondaryBrush}"
+                                                                       Visibility="{Binding IsFooterTextVisible, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                            <TextBlock Text="{Binding DetailText}" VerticalAlignment="Center" TextWrapping="Wrap"
+                                                                       Foreground="{StaticResource BlockerBrush}"
+                                                                       Visibility="{Binding IsDetailVisible, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                        </Grid>
+                                                    </Grid>
+                                                </DataTemplate>
+                                            </Grid.Resources>
                                             <Grid.RowDefinitions>
                                                 <RowDefinition Height="Auto" />
                                                 <RowDefinition Height="Auto" />
@@ -978,6 +1063,7 @@
                                                 <Grid.ColumnDefinitions>
                                                     <ColumnDefinition Width="*" />
                                                     <ColumnDefinition Width="Auto" />
+                                                    <ColumnDefinition Width="Auto" />
                                                 </Grid.ColumnDefinitions>
                                                 <StackPanel Grid.Column="0" VerticalAlignment="Center">
                                                     <TextBlock Text="{Binding WpdCompositeStage.HeadingText}" FontWeight="Bold" TextWrapping="Wrap"
@@ -988,7 +1074,15 @@
                                                                AutomationProperties.LiveSetting="Polite"
                                                                controls:LiveRegion.Announce="True" />
                                                 </StackPanel>
-                                                <Button x:Name="WpdCompositeStage_PrimaryButton" Grid.Column="1" Margin="12,0,0,0" Padding="16,6"
+                                                <!-- 表示の切り替え: 人が選んだ時だけ変わる。送る物は無く、どこにも書かない。 -->
+                                                <ListBox x:Name="WpdCompositeStage_ViewMode" Grid.Column="1" Margin="12,0,0,0" VerticalAlignment="Center"
+                                                         Style="{StaticResource MonoSegmentListStyle}"
+                                                         ItemsSource="{Binding WpdCompositeStage.ViewModeOptions}"
+                                                         DisplayMemberPath="Text" SelectedValuePath="Mode"
+                                                         SelectedValue="{Binding WpdCompositeStage.SelectedViewMode, Mode=TwoWay}"
+                                                         IsEnabled="{Binding WpdCompositeStage.CanSelectViewMode}"
+                                                         AutomationProperties.Name="{Binding WpdCompositeStage.ViewModeAutomationName}" />
+                                                <Button x:Name="WpdCompositeStage_PrimaryButton" Grid.Column="2" Margin="12,0,0,0" Padding="16,6"
                                                         VerticalAlignment="Center" MinWidth="120"
                                                         Content="{Binding WpdCompositeStage.PrimaryActionText}"
                                                         Command="{Binding WpdCompositeStage.PrimaryActionCommand}"
@@ -1035,7 +1129,18 @@
                                                         <RowDefinition Height="Auto" />
                                                         <RowDefinition Height="Auto" />
                                                     </Grid.RowDefinitions>
-                                                    <Grid Grid.Row="0">
+                                                    <ItemsControl x:Name="WpdCompositeStage_Panes" Grid.Row="0" ItemsSource="{Binding WpdCompositeStage.Panes}"
+                                                                  ItemTemplate="{StaticResource WpdCompositeStage_PaneTemplate}"
+                                                                  IsTabStop="False"
+                                                                  Visibility="{Binding WpdCompositeStage.IsPerCameraViewSelected, Converter={StaticResource BoolToVisibilityConverter}}">
+                                                        <ItemsControl.ItemsPanel>
+                                                            <ItemsPanelTemplate>
+                                                                <UniformGrid Rows="1" />
+                                                            </ItemsPanelTemplate>
+                                                        </ItemsControl.ItemsPanel>
+                                                    </ItemsControl>
+                                                    <Grid Grid.Row="0"
+                                                          Visibility="{Binding WpdCompositeStage.IsJoinedViewSelected, Converter={StaticResource BoolToVisibilityConverter}}">
                                                         <Border Background="{StaticResource StageHatchBrush}"
                                                                 Visibility="{Binding WpdCompositeStage.IsPicturePlaceholderVisible, Converter={StaticResource BoolToVisibilityConverter}}" />
                                                         <Image x:Name="WpdCompositeStage_Picture" Source="{Binding WpdCompositeStage.PictureImage}"
@@ -1056,7 +1161,7 @@
                                                     <Border x:Name="WpdCompositeStage_Band" Grid.Row="1" Margin="0,8,0,0" Padding="10,5"
                                                             Background="{StaticResource StageChipBrush}"
                                                             BorderBrush="{StaticResource CautionBorderBrush}" BorderThickness="1"
-                                                            Visibility="{Binding LiveCompositeControls.IsJoinedViewActive, Converter={StaticResource BoolToVisibilityConverter}}"
+                                                            Visibility="{Binding WpdCompositeStage.IsBandVisible, Converter={StaticResource BoolToVisibilityConverter}}"
                                                             AutomationProperties.Name="つないだ映像の帯 未確認と数">
                                                         <ItemsControl ItemsSource="{Binding LiveCompositeControls.BandRows}" IsTabStop="False">
                                                             <ItemsControl.ItemTemplate>
@@ -1070,11 +1175,16 @@
                                                     </Border>
 
                                                     <!-- 水準器: カメラごとに 1 行。位置の言葉と文はカメラ用のプログラムの物。 -->
-                                                    <StackPanel x:Name="WpdCompositeStage_Level" Grid.Row="2" Margin="0,8,0,0"
-                                                                Visibility="{Binding LiveCompositeControls.IsJoinedViewActive, Converter={StaticResource BoolToVisibilityConverter}}">
+                                                    <StackPanel x:Name="WpdCompositeStage_Level" Grid.Row="2" Margin="0,8,0,0">
                                                         <TextBlock Text="水準器" FontWeight="Medium"
                                                                    FontSize="{StaticResource FontSizeBody}"
                                                                    Foreground="{StaticResource TextSecondaryBrush}" />
+                                                        <!-- 行が無い間は、この画面の固定の 1 文だけを出す。 -->
+                                                        <TextBlock x:Name="WpdCompositeStage_LevelNotShown" Margin="0,2,0,0" TextWrapping="Wrap"
+                                                                   Text="{Binding WpdCompositeStage.LevelNotShownText}"
+                                                                   Style="{StaticResource MutedTextStyle}"
+                                                                   FontSize="{StaticResource FontSizeBody}"
+                                                                   Visibility="{Binding WpdCompositeStage.IsLevelNotShownVisible, Converter={StaticResource BoolToVisibilityConverter}}" />
                                                         <ItemsControl ItemsSource="{Binding LiveCompositeControls.JoinedLevelRows}" IsTabStop="False">
                                                             <ItemsControl.ItemTemplate>
                                                                 <DataTemplate>

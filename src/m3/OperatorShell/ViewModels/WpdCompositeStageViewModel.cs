@@ -1,3 +1,4 @@
+using System.Collections.ObjectModel;
 using System.IO;
 using System.Windows.Input;
 using System.Windows.Media;
@@ -23,13 +24,32 @@ public static class WpdCompositeStageText
     public const string StepAccepted = "位置を動かす操作を受け付けました";
     public const string StepNotSent = "この操作は送りませんでした。画面の状態を確かめてください";
 
-    public const string HandStepHeading = "手で直す";
-    public const string MovableImageLabel = "動かす映像";
-    public const string StepSizeLabel = "刻み";
-    public const string LevelHeading = "水準器";
+    /// <summary>Shown in the place of the level lines while there is no state of the camera program that could be read.</summary>
+    public const string LevelNotShown = "いまは出していません（カメラ用のプログラムの状態を読めた時に出します）";
 
-    public const string AlertVersionMismatchKind = "block";
+    /// <summary>The reason the hand steps are off while the cameras are shown one by one.</summary>
+    public const string StepOffPerCameraView = "カメラごとの表示の間は、位置は動かせません。つないだ映像に切り替えてください";
+
+    /// <summary>The reason the hand steps are off while the camera program has ended or cannot be reached and no button is pending.</summary>
+    public const string StepOffAgentEnded = "カメラ用のプログラムが動いていないため、位置は動かせません";
+
+    public const string ViewJoinedText = "つないだ映像";
+    public const string ViewPerCameraText = "カメラごと";
+    public const string ViewModeAutomationName = "表示の切り替え";
 }
+
+/// <summary>How the live view is shown. The person picks it; nothing switches it by itself.</summary>
+public enum WpdCompositeViewMode
+{
+    /// <summary>The joined video the camera program draws (the default at every start).</summary>
+    Joined,
+
+    /// <summary>Each registered camera's own picture, side by side.</summary>
+    PerCamera,
+}
+
+/// <summary>One choice of the view switch.</summary>
+public sealed record WpdCompositeViewOption(WpdCompositeViewMode Mode, string Text);
 
 /// <summary>
 /// The live stage of the WPD route at stage 2 (Issue #351): the joined video of the two cameras, the band the Agent
@@ -45,8 +65,19 @@ public static class WpdCompositeStageText
 /// </para>
 /// <para>
 /// The Agent's sentences (the band, the level lines, the words for the movable cameras, the reason a press is not
-/// allowed) are shown as they came. A state that cannot be read is not read at all: no status exists, no hand step is
-/// pressable, and the fixed words for "not trusted" are shown instead of any word of the Agent.
+/// allowed) are shown as they came. A state that cannot be read is treated as an Agent that is not trusted any more:
+/// the display is closed, polling stops, one stop is sent when a press had reached the Agent, and the fixed words for
+/// "not trusted" are shown instead of any word of the Agent.
+/// </para>
+/// <para>
+/// While the Agent is not trusted, contact is lost, or an answer did not come, no word and no picture of the Agent stays on
+/// the screen (the band, the level lines, the words for the movable cameras, the failure sentence of a camera, the
+/// pictures). Only the screen's own fixed words are shown. The band and the level lines come back only from a state that
+/// was read after that.
+/// </para>
+/// <para>
+/// The view is the joined video (the default) or each camera's own picture, whichever the person picked. Only the picture
+/// of the view that is shown is asked for. Picking a view sends no press, is kept nowhere and never changes by itself.
 /// </para>
 /// <para>
 /// A new Agent is a new client and a clean screen: the status, the table of hand steps and the picture of the old one are
@@ -85,7 +116,8 @@ public sealed class WpdCompositeStageViewModel : ObservableObject
     private LiveHandStepTable? _table;
     private LiveCompositePicture? _picture;
     private ImageSource? _pictureImage;
-    private bool _unreadable;
+    private WpdCompositeViewMode _viewMode = WpdCompositeViewMode.Joined;
+    private readonly Dictionary<string, int> _askedFrameCount = new(StringComparer.Ordinal);
     private bool _initialized;
     private bool _hasBeenLive;
     private bool _pressInFlight;
@@ -124,9 +156,72 @@ public sealed class WpdCompositeStageViewModel : ObservableObject
 
     // ---- What the screen shows --------------------------------------------------------------------
 
-    public string HeadingText => WpdCompositeStageText.Heading;
+    public string HeadingText => _viewMode == WpdCompositeViewMode.PerCamera ? WpdLiveStageText.Heading : WpdCompositeStageText.Heading;
 
-    public string PermanentNoteText => WpdCompositeStageText.PermanentNote;
+    public string PermanentNoteText =>
+        _viewMode == WpdCompositeViewMode.PerCamera ? WpdLiveStageText.PermanentNote : WpdCompositeStageText.PermanentNote;
+
+    private static readonly IReadOnlyList<WpdCompositeViewOption> ViewOptions =
+    [
+        new(WpdCompositeViewMode.Joined, WpdCompositeStageText.ViewJoinedText),
+        new(WpdCompositeViewMode.PerCamera, WpdCompositeStageText.ViewPerCameraText),
+    ];
+
+    /// <summary>The two choices of the view switch, the joined video first.</summary>
+    public IReadOnlyList<WpdCompositeViewOption> ViewModeOptions => ViewOptions;
+
+    public string ViewModeAutomationName => WpdCompositeStageText.ViewModeAutomationName;
+
+    /// <summary>
+    /// The view the person picked. The joined video at every start. Picking sends no press and writes nothing, and the view
+    /// never changes by itself (not when the joined video cannot be drawn, not when an Agent ends).
+    /// </summary>
+    public WpdCompositeViewMode SelectedViewMode
+    {
+        get => _viewMode;
+        set
+        {
+            if (!Enum.IsDefined(value) || value == _viewMode)
+            {
+                OnPropertyChanged();
+                return;
+            }
+
+            _viewMode = value;
+            _askedFrameCount.Clear();
+
+            // What the view that is no longer shown held is dropped; the view now shown is filled by the next reading.
+            DropPicture();
+            if (value == WpdCompositeViewMode.PerCamera && ShownState is { } state)
+            {
+                ApplyPaneStatuses(state);
+            }
+            else
+            {
+                ClosePanes(_distrusted ? WpdLivePaneState.Closed : WpdLivePaneState.NoAgent);
+            }
+
+            RaiseAll();
+        }
+    }
+
+    /// <summary>False while the window is closing or the Agent is closed for good.</summary>
+    public bool CanSelectViewMode => !_closing && _link != AgentLink.Closed;
+
+    public bool IsJoinedViewSelected => _viewMode == WpdCompositeViewMode.Joined;
+
+    public bool IsPerCameraViewSelected => _viewMode == WpdCompositeViewMode.PerCamera;
+
+    /// <summary>One pane for each camera the hello listed, in its order. Shown while the cameras are shown one by one.</summary>
+    public ObservableCollection<WpdLivePaneViewModel> Panes { get; } = [];
+
+    /// <summary>The band belongs to the joined video: shown only with a status and only in the joined view.</summary>
+    public bool IsBandVisible => _status is not null && _viewMode == WpdCompositeViewMode.Joined;
+
+    /// <summary>The fixed sentence in the place of the level lines, shown while there is no status.</summary>
+    public string LevelNotShownText => WpdCompositeStageText.LevelNotShown;
+
+    public bool IsLevelNotShownVisible => _status is null;
 
     /// <summary>The joined picture the Agent drew last, or null when none is on the screen.</summary>
     public ImageSource? PictureImage => _pictureImage;
@@ -135,9 +230,11 @@ public sealed class WpdCompositeStageViewModel : ObservableObject
 
     public bool IsPicturePlaceholderVisible => _pictureImage is null;
 
+    // Only the screen's own words: nothing of the Agent is shown while the Agent is not trusted or out of contact.
     public string PicturePlaceholderText => _link switch
     {
         AgentLink.Closed => WpdCompositeStageText.PicturePlaceholderClosed,
+        AgentLink.Running when _distrusted || _lostContact => WpdCompositeStageText.PicturePlaceholderClosed,
         AgentLink.Running when _lastState is not null && _lastState.Cameras.Any(IsRunning) => WpdCompositeStageText.PicturePlaceholderWaiting,
         _ => WpdCompositeStageText.PicturePlaceholderNoPicture,
     };
@@ -328,6 +425,7 @@ public sealed class WpdCompositeStageViewModel : ObservableObject
     private void Forget(AgentLink link, string message)
     {
         DropJoinedView();
+        ClosePanes(WpdLivePaneState.NoAgent);
         _client = null;
         _lastState = null;
         _link = link;
@@ -366,6 +464,13 @@ public sealed class WpdCompositeStageViewModel : ObservableObject
             return false;
         }
 
+        // One pane for each camera the hello listed, in its order: the cameras are never a fixed pair.
+        Panes.Clear();
+        foreach (var alias in hello.Cameras)
+        {
+            Panes.Add(new WpdLivePaneViewModel(alias, _options.UtcNow));
+        }
+
         return true;
     }
 
@@ -375,7 +480,26 @@ public sealed class WpdCompositeStageViewModel : ObservableObject
         _table = null;
         _picture = null;
         _pictureImage = null;
-        _unreadable = false;
+        _askedFrameCount.Clear();
+    }
+
+    private WpdLivePaneViewModel? Pane(string alias) =>
+        Panes.FirstOrDefault(pane => string.Equals(pane.Alias, alias, StringComparison.Ordinal));
+
+    private void ClosePanes(WpdLivePaneState state)
+    {
+        foreach (var pane in Panes)
+        {
+            pane.Close(state);
+        }
+    }
+
+    private void ApplyPaneStatuses(WpdV2StateResult state)
+    {
+        foreach (var status in state.Cameras)
+        {
+            Pane(status.Alias)?.ApplyStatus(status);
+        }
     }
 
     // ---- Polling ----------------------------------------------------------------------------------
@@ -497,10 +621,19 @@ public sealed class WpdCompositeStageViewModel : ObservableObject
             return;
         }
 
-        ApplyState(client, state);
+        if (!TryApplyState(client, state))
+        {
+            // A state that cannot be read is not read at all: the Agent is treated as one that is not trusted any more.
+            await DistrustAsync(WpdLiveStageText.AlertDistrustedAgreement, token).ConfigureAwait(true);
+            return;
+        }
 
-        // The run of failed readings ends only when the picture of this same reading came through too.
-        if (await FetchPictureAsync(client, state, token).ConfigureAwait(true))
+        // The run of failed readings ends only when the picture of this same reading came through too. Only the picture of
+        // the view that is shown is asked for.
+        var pictureCame = _viewMode == WpdCompositeViewMode.PerCamera
+            ? await FetchFramesAsync(client, state, token).ConfigureAwait(true)
+            : await FetchPictureAsync(client, state, token).ConfigureAwait(true);
+        if (pictureCame)
         {
             _consecutiveFailures = 0;
         }
@@ -541,14 +674,22 @@ public sealed class WpdCompositeStageViewModel : ObservableObject
         _lastState = null;
         _actionText = string.Empty;
         DropJoinedView();
+        ClosePanes(WpdLivePaneState.NoAgent);
         StopLoop();
         RaiseAll();
     }
 
-    // The one place a state becomes a status. The hello it is read with is the one the Agent's own client holds.
-    private void ApplyState(IWpdCameraAgentClientV2 client, WpdV2StateResult state)
+    // The one place a state becomes a status. The hello it is read with is the one the Agent's own client holds. False when the
+    // state cannot be read: nothing of it is kept.
+    private bool TryApplyState(IWpdCameraAgentClientV2 client, WpdV2StateResult state)
     {
+        if (client.AcceptedHello is not { } hello || !LiveCompositeStatusFromWpdV2.TryToStatus(hello, state, out var status))
+        {
+            return false;
+        }
+
         _lastState = state;
+        _status = status;
         if (state.Cameras.Any(IsRunning))
         {
             _hasBeenLive = true;
@@ -556,21 +697,15 @@ public sealed class WpdCompositeStageViewModel : ObservableObject
         else
         {
             // No camera runs: the picture of the live view that ended is not shown any more.
-            _picture = null;
-            _pictureImage = null;
+            DropPicture();
         }
 
-        if (client.AcceptedHello is { } hello && LiveCompositeStatusFromWpdV2.TryToStatus(hello, state, out var status))
+        if (_viewMode == WpdCompositeViewMode.PerCamera)
         {
-            _status = status;
-            _unreadable = false;
+            ApplyPaneStatuses(state);
         }
-        else
-        {
-            // A state that cannot be read is not read at all: no status, and so no hand step.
-            _status = null;
-            _unreadable = true;
-        }
+
+        return true;
     }
 
     // True when the picture that was asked for came through, or none was asked for. False after a failure was recorded or the
@@ -605,6 +740,12 @@ public sealed class WpdCompositeStageViewModel : ObservableObject
             return false;
         }
 
+        if (_viewMode != WpdCompositeViewMode.Joined)
+        {
+            // The person picked the other view while the answer was on its way: this picture is not shown.
+            return true;
+        }
+
         if (reply.Value is not { } frame)
         {
             // No picture yet is an answer too, not a failure: the screen keeps what it had.
@@ -635,6 +776,91 @@ public sealed class WpdCompositeStageViewModel : ObservableObject
         return true;
     }
 
+    // The cameras shown one by one: for each camera that is live and whose frame count moved, its own picture is asked for, and
+    // only that (the joined picture is not asked for). True when every picture that was asked for came through, or none was
+    // asked for. False after a failure was recorded or the Agent was distrusted.
+    private async Task<bool> FetchFramesAsync(IWpdCameraAgentClientV2 client, WpdV2StateResult state, CancellationToken token)
+    {
+        foreach (var status in state.Cameras)
+        {
+            if (status.State != WpdCameraState.Live || status.FrameCount == 0 || Pane(status.Alias) is not { } pane)
+            {
+                continue;
+            }
+
+            if (pane.IsImageVisible && _askedFrameCount.TryGetValue(status.Alias, out var asked) && asked == status.FrameCount)
+            {
+                // The frame count did not move, so the picture on the screen is the newest one.
+                continue;
+            }
+
+            WpdCameraAgentReply<WpdFrameResult> reply;
+            try
+            {
+                reply = await client.GetFrameAsync(status.Alias, token).ConfigureAwait(true);
+            }
+            catch (HardwareProtocolViolationException)
+            {
+                await DistrustAsync(WpdLiveStageText.AlertDistrustedAgreement, token).ConfigureAwait(true);
+                return false;
+            }
+            catch (Exception exception) when (IsDistrustedTransportFailure(client, exception, token))
+            {
+                await DistrustAsync(WpdLiveStageText.AlertDistrustedAgreement, token).ConfigureAwait(true);
+                return false;
+            }
+            catch (Exception exception) when (IsTransportFailure(client, exception, token))
+            {
+                RecordFailure();
+                return false;
+            }
+
+            if (_viewMode != WpdCompositeViewMode.PerCamera)
+            {
+                // The person picked the other view while the answer was on its way: this picture is not shown.
+                return true;
+            }
+
+            if (reply.Value is not { } frame)
+            {
+                // The refusal for "no frame yet" has the same text in both agreements.
+                if (reply.Refusal?.ResultCode != WpdCameraAgentProtocol.RefusalCodes.FrameUnavailable)
+                {
+                    RecordFailure();
+                    return false;
+                }
+
+                // No frame yet is an answer too, not a failure.
+                continue;
+            }
+
+            if (frame.FrameNumber == pane.LastFrameNumber)
+            {
+                _askedFrameCount[status.Alias] = status.FrameCount;
+                continue;
+            }
+
+            // The size the JPEG names is read from its header and compared before any decoder sees it.
+            if (!WpdLiveFrameCheck.IsConsistent(frame))
+            {
+                await DistrustAsync(WpdLiveStageText.AlertDistrustedFrame, token).ConfigureAwait(true);
+                return false;
+            }
+
+            var image = Decode(frame.Jpeg);
+            if (image is null)
+            {
+                await DistrustAsync(WpdLiveStageText.AlertDistrustedFrame, token).ConfigureAwait(true);
+                return false;
+            }
+
+            pane.ApplyFrame(image, frame.FrameNumber);
+            _askedFrameCount[status.Alias] = status.FrameCount;
+        }
+
+        return true;
+    }
+
     private ImageSource? Decode(byte[] jpeg)
     {
         try
@@ -650,26 +876,34 @@ public sealed class WpdCompositeStageViewModel : ObservableObject
     private void RecordFailure()
     {
         _consecutiveFailures++;
+
+        // An answer that did not come is not read as live: no word and no picture of the Agent stays until it answers
+        // again. The table of hand steps is the hello's and stays; a later state brings the status back.
+        _status = null;
+        DropPicture();
         if (_consecutiveFailures >= _options.MaxConsecutiveFailures)
         {
             _lostContact = true;
             _actionText = string.Empty;
-            DropPicture();
+            _lastState = null;
+            ClosePanes(WpdLivePaneState.NoAgent);
             StopLoop();
-        }
-        else
-        {
-            // An answer that did not come is not read as live: no picture is shown until the Agent answers again.
-            DropPicture();
         }
 
         RaiseAll();
     }
 
+    // The joined picture is not shown, and no camera's own picture is shown as live until the Agent answers again.
     private void DropPicture()
     {
         _picture = null;
         _pictureImage = null;
+        foreach (var pane in Panes)
+        {
+            pane.MarkUnconfirmed();
+        }
+
+        _askedFrameCount.Clear();
     }
 
     // The Agent is not trusted any more: close what is shown, stop polling, and send one stop. Nothing is started.
@@ -678,7 +912,13 @@ public sealed class WpdCompositeStageViewModel : ObservableObject
         _distrusted = true;
         _distrustAlert = alert;
         _actionText = string.Empty;
+
+        // Nothing the Agent said stays on the screen, and the Agent's state is not used for any decision from now on.
+        _status = null;
+        _table = null;
+        _lastState = null;
         DropPicture();
+        ClosePanes(WpdLivePaneState.Closed);
         StopLoop();
         RaiseAll();
         if (_distrustStopSent || _client is null)
@@ -820,10 +1060,29 @@ public sealed class WpdCompositeStageViewModel : ObservableObject
 
     // ---- A hand step ------------------------------------------------------------------------------
 
-    private static LiveHandStepDirection? ParseDirection(string? name) =>
-        Enum.TryParse<LiveHandStepDirection>(name, ignoreCase: false, out var direction) && Enum.IsDefined(direction)
-            ? direction
-            : null;
+    // The six names the buttons carry, and nothing else: a number or a list of names is not a direction.
+    private static readonly (string Name, LiveHandStepDirection Direction)[] DirectionNames =
+    [
+        ("Left", LiveHandStepDirection.Left),
+        ("Right", LiveHandStepDirection.Right),
+        ("Up", LiveHandStepDirection.Up),
+        ("Down", LiveHandStepDirection.Down),
+        ("RotateCcw", LiveHandStepDirection.RotateCcw),
+        ("RotateCw", LiveHandStepDirection.RotateCw),
+    ];
+
+    private static LiveHandStepDirection? ParseDirection(string? name)
+    {
+        foreach (var entry in DirectionNames)
+        {
+            if (string.Equals(entry.Name, name, StringComparison.Ordinal))
+            {
+                return entry.Direction;
+            }
+        }
+
+        return null;
+    }
 
     // One hand step, only when a person presses its button. The request is made from what the screen holds (the status,
     // the table and the picture that is on the screen); a step the screen cannot make is not sent. Every call that reaches
@@ -836,12 +1095,16 @@ public sealed class WpdCompositeStageViewModel : ObservableObject
         }
 
         var token = _lifetime.Token;
+
+        // The picture the person was looking at when the button was pressed. A reading that replaces it while this waits for
+        // its turn does not change which picture the step is for: the Agent judges whether it is still the newest.
+        var seenPicture = _picture;
         await _io.WaitAsync(token).ConfigureAwait(true);
         try
         {
             // The state may have moved while this waited for its turn. What is pressed is what the button showed.
             if (!ComputePositionStep().Allowed ||
-                _client is not { } client || _status is not { } status || _table is not { } table || _picture is not { } picture)
+                _client is not { } client || _status is not { } status || _table is not { } table || seenPicture is not { } picture)
             {
                 return;
             }
@@ -922,7 +1185,10 @@ public sealed class WpdCompositeStageViewModel : ObservableObject
         {
             _lostContact = true;
             _unexpectedText = WpdLiveStageText.UnexpectedFailureReadAgain;
+            _status = null;
+            _lastState = null;
             DropPicture();
+            ClosePanes(WpdLivePaneState.NoAgent);
         }
 
         StopLoop();
@@ -975,7 +1241,9 @@ public sealed class WpdCompositeStageViewModel : ObservableObject
                 _pressInFlight ? WpdLiveStageText.ReasonBusy : string.Empty);
         }
 
-        if (_lastState is not { } state)
+        // The button is decided only from a state that was read and is still the newest one: with no state (not read yet, or
+        // an answer did not come) it says the state is being read.
+        if (ShownState is not { } state)
         {
             return new(
                 WpdPrimaryActionKind.None,
@@ -1016,6 +1284,10 @@ public sealed class WpdCompositeStageViewModel : ObservableObject
         return new(WpdPrimaryActionKind.StartLive, startText, startReason.Length == 0, startReason);
     }
 
+    // The state the screen decides from and shows: the one that was read and not given up since. Not while the Agent is not trusted,
+    // contact is lost or an answer did not come (the status is gone then), whatever was read before.
+    private WpdV2StateResult? ShownState => _status is null ? null : _lastState;
+
     // A press the state does not list is not allowed. The words for it are the screen's own: a state the codec read never
     // lacks a press, and one that is not allowed carries the Agent's reason.
     private static WpdV2PressStatus PressStatus(WpdV2StateResult state, WpdV2Press press) =>
@@ -1034,10 +1306,18 @@ public sealed class WpdCompositeStageViewModel : ObservableObject
 
         if (_link != AgentLink.Running)
         {
-            return OperatorActionDecision.Block(ComputePrimary().Reason.Length > 0 ? ComputePrimary().Reason : WpdLiveStageText.ReasonStarting);
+            var primaryReason = ComputePrimary().Reason;
+            if (primaryReason.Length > 0)
+            {
+                return OperatorActionDecision.Block(primaryReason);
+            }
+
+            // An Agent that ended or cannot be reached has no reason on the button when the button can restart it.
+            return OperatorActionDecision.Block(
+                _link is AgentLink.Unavailable or AgentLink.Exited ? WpdCompositeStageText.StepOffAgentEnded : WpdLiveStageText.ReasonStarting);
         }
 
-        if (_distrusted || _unreadable)
+        if (_distrusted)
         {
             return LiveCompositeStatusFromWpdV2.NotTrustedDecision();
         }
@@ -1047,9 +1327,14 @@ public sealed class WpdCompositeStageViewModel : ObservableObject
             return OperatorActionDecision.Block(WpdLiveStageText.AlertLostContact);
         }
 
-        if (_status is null)
+        if (_status is null || _table is null)
         {
             return OperatorActionDecision.Block(WpdLiveStageText.ReasonReadingState);
+        }
+
+        if (_viewMode == WpdCompositeViewMode.PerCamera)
+        {
+            return OperatorActionDecision.Block(WpdCompositeStageText.StepOffPerCameraView);
         }
 
         if (_screen is null)
@@ -1096,14 +1381,14 @@ public sealed class WpdCompositeStageViewModel : ObservableObject
             return string.Empty;
         }
 
-        if (_lastState is not { } state)
-        {
-            return WpdLiveStageText.StatusReadingState;
-        }
-
         if (_consecutiveFailures > 0)
         {
             return WpdLiveStageText.StatusWaitingAnswerWithCount(_consecutiveFailures, _options.MaxConsecutiveFailures);
+        }
+
+        if (ShownState is not { } state)
+        {
+            return WpdLiveStageText.StatusReadingState;
         }
 
         if (state.Cameras.Any(camera => camera.State == WpdCameraState.Stopping))
@@ -1164,7 +1449,7 @@ public sealed class WpdCompositeStageViewModel : ObservableObject
             return (WpdLiveStageText.AlertLostContact, "block");
         }
 
-        if (_lastState is { } state)
+        if (ShownState is { } state)
         {
             var failed = state.Cameras
                 .Where(camera => camera.State == WpdCameraState.Failed && camera.FailureText.Length > 0)
@@ -1211,6 +1496,7 @@ public sealed class WpdCompositeStageViewModel : ObservableObject
         try
         {
             DropPicture();
+            ClosePanes(WpdLivePaneState.Closed);
             WpdAgentShutdownResult result;
             try
             {
@@ -1280,6 +1566,14 @@ public sealed class WpdCompositeStageViewModel : ObservableObject
         // The controls of the screen take what the stage holds first, so that the lists they feed (the movable cameras, the
         // step sizes) are in place before the selections that point into them are announced.
         JoinedViewChanged?.Invoke(this, EventArgs.Empty);
+        OnPropertyChanged(nameof(HeadingText));
+        OnPropertyChanged(nameof(PermanentNoteText));
+        OnPropertyChanged(nameof(SelectedViewMode));
+        OnPropertyChanged(nameof(CanSelectViewMode));
+        OnPropertyChanged(nameof(IsJoinedViewSelected));
+        OnPropertyChanged(nameof(IsPerCameraViewSelected));
+        OnPropertyChanged(nameof(IsBandVisible));
+        OnPropertyChanged(nameof(IsLevelNotShownVisible));
         OnPropertyChanged(nameof(PictureImage));
         OnPropertyChanged(nameof(HasPicture));
         OnPropertyChanged(nameof(IsPicturePlaceholderVisible));

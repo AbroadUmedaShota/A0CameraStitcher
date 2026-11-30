@@ -85,14 +85,17 @@ public sealed class LiveCompositeControlsViewModel : ObservableObject
 
     /// <summary>
     /// Shows the joined video of the camera program: what its newest state said, the table of hand steps it offers, and the
-    /// one decision for the hand steps (made where the press is made). A null status is a state that is not there yet, or that
-    /// could not be read: the band, the level lines and the words are empty and the decision says why.
+    /// one decision for the hand steps (made where the press is made). A null status is a state that is not there yet, that
+    /// could not be read, or that is not to be shown (the Agent is not trusted, contact was lost, an answer did not come): the
+    /// band, the level lines, the words for the cameras and the step sizes are empty and the decision says why.
     /// </summary>
     public void ApplyJoined(LiveCompositeStatus? status, LiveHandStepTable? table, OperatorActionDecision positionStep)
     {
         ArgumentNullException.ThrowIfNull(positionStep);
         _joined = status;
-        _joinedTable = table;
+
+        // The step sizes are the camera program's words too: with no status there is nothing of it to show.
+        _joinedTable = status is null ? null : table;
         _positionStep = positionStep;
         _hasJoinedDecision = true;
         OnPropertyChanged(nameof(IsJoinedViewActive));
