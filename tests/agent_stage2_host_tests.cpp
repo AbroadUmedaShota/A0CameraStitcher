@@ -21,6 +21,7 @@
 #include "a0/phase0/experimental/agent_stage2_composite.hpp"
 #include "a0/phase0/experimental/agent_stage2_condition.hpp"
 #include "a0/phase0/experimental/agent_stage2_hand.hpp"
+#include "a0/phase0/experimental/agent_stage2_level.hpp"
 #include "a0/phase0/experimental/d810_level_average.hpp"
 #include "a0/phase0/experimental/d810_level_text.hpp"
 #include "a0/phase0/experimental/d810_live_frame.hpp"
@@ -796,6 +797,63 @@ void LaneWaitsForItsCheck(const fs::path& folder) {
     CHECK(line);
 }
 
+
+// ---- The level rows ----
+// The spelling of a mark is the pipe agreement's: the three marks of the part are written as the three of the pipe, one to one.
+void LevelMarks() {
+    const std::array<std::pair<LevelTextMark, std::string>, 3> marks{{{LevelTextMark::none, "none"}, {LevelTextMark::collecting, "collecting"},
+        {LevelTextMark::body_unverified, "bodyUnverified"}}};
+    for (const auto& [mark, spelling] : marks) {
+        Check(std::string(WpdAgentV2LevelMarkName(WpdAgentV2LevelMarkOf(mark))) == spelling, "the spelling of " + spelling);
+        Check(WpdAgentV2LevelMarkFromName(spelling) == WpdAgentV2LevelMarkOf(mark), "back from " + spelling);
+    }
+    CHECK(WpdAgentV2LevelMarkOf(LevelTextMark::none) != WpdAgentV2LevelMarkOf(LevelTextMark::collecting) &&
+        WpdAgentV2LevelMarkOf(LevelTextMark::collecting) != WpdAgentV2LevelMarkOf(LevelTextMark::body_unverified) &&
+        WpdAgentV2LevelMarkOf(LevelTextMark::none) != WpdAgentV2LevelMarkOf(LevelTextMark::body_unverified));
+}
+
+// Camera A near horizontal (roll 1.0, pitch -2.0), camera B with the lens down (no pitch): A's row gives the one-second mean in the part's words,
+// B's row the one fixed sentence; with Live stopped both say the fixed sentence.
+void LevelRows(const fs::path& folder) {
+    {
+        std::lock_guard lock(world.mutex);
+        world.level_a = D810LevelSample{D810LevelAngleOf(65536U), D810LevelAngleOf(358U * 65536U), D810LevelAngleOf(0xffffffffU)};
+        world.level_b = D810LevelSample{D810LevelAngleOf(5U * 65536U), D810LevelAngleOf(0xffffffffU), D810LevelAngleOf(0xffffffffU)};
+    }
+    Agent agent(Boundaries(folder));
+    auto state = State(agent);
+    CHECK(state.level.size() == 2 && state.level[0].mark == WpdAgentV2LevelMark::None && state.level[1].text == kLevelNoneText);
+    CHECK(StartAndDraw(agent).has_value());
+    bool collecting_seen = false;
+    const bool shown = PumpUntil(agent, [&] {
+        state = State(agent);
+        if (state.level[0].mark == WpdAgentV2LevelMark::Collecting) {
+            collecting_seen = true;
+            Check(state.level[0].text == kLevelCollectingText, "the collecting sentence");
+        }
+        return state.level[0].mark == WpdAgentV2LevelMark::BodyUnverified;
+    }, 10000);
+    CHECK(shown);
+    CHECK(state.level[0].text == std::string("水準器: 左右 1.0° / 前後 -2.0°") + kLevelTextSeparator + kLevelAverageNoteText);
+    CHECK(state.level[0].position == "左側のカメラ" && state.level[1].position == "右側のカメラ");
+    CHECK(state.level[1].mark == WpdAgentV2LevelMark::None && state.level[1].text == kLevelNoneText);
+    std::cerr << "  collecting seen before the mean: " << (collecting_seen ? 1 : 0) << std::endl;
+    // The words are renewed at most once a second while the kind of value stays: a new mean within the second does not change them.
+    {
+        std::lock_guard lock(world.mutex);
+        world.level_a = D810LevelSample{D810LevelAngleOf(3U * 65536U), D810LevelAngleOf(358U * 65536U), D810LevelAngleOf(0xffffffffU)};
+    }
+    const auto held = State(agent).level[0].text;
+    CHECK(held == state.level[0].text);
+    CHECK(PumpUntil(agent, [&] { return State(agent).level[0].text.find("左右 3.0°") != std::string::npos; }, 10000));
+    StopAndWait(agent);
+    state = State(agent);
+    CHECK(state.level[0].mark == WpdAgentV2LevelMark::None && state.level[0].text == kLevelNoneText && state.level[1].mark == WpdAgentV2LevelMark::None);
+    std::lock_guard lock(world.mutex);
+    world.level_a.reset();
+    world.level_b.reset();
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // The sources.
 // ---------------------------------------------------------------------------------------------------------------------
@@ -830,7 +888,8 @@ std::string Source(const fs::path& root, const std::string& relative) {
 void Sources(const fs::path& root) {
     const std::string inc = "src/phase0/include/a0/phase0/experimental/";
     const std::vector<std::string> lanes{inc + "agent_stage2_condition.hpp", inc + "agent_stage2_composite.hpp",
-        inc + "wpd_camera_agent_v2_dispatcher.hpp", inc + "wpd_camera_agent_v2_session.hpp", inc + "agent_stage2_hand.hpp"};
+        inc + "wpd_camera_agent_v2_dispatcher.hpp", inc + "wpd_camera_agent_v2_session.hpp", inc + "agent_stage2_hand.hpp",
+        inc + "agent_stage2_level.hpp"};
     // The settings folder and the condition file are named once each, in the condition header, by the same expressions as the window's.
     const auto condition = Source(root, lanes[0]);
     CHECK(Count(condition, "return WpdPhase0Folder();") == 1 && Count(condition, "WpdPhase0Folder()") == 1);
@@ -870,6 +929,9 @@ void Sources(const fs::path& root) {
     CHECK(Count(session_source, "AgentHandPress(") == 1 && Count(session_source, "->Press(") == 0 && Count(session_source, ".Press(") == 2);
     CHECK(Count(session_source, "AgentHandSessionBegins(") == 1 && Count(session_source, "NoteNonHandPlacementChange") == 0);
     CHECK(Count(session_source, "config.placement=runtime_->PlacementMachine();") == 1);
+    // The spelling of a level mark is written in the pipe agreement only, not in the part.
+    CHECK(Count(Source(root, inc + "d810_level_text.hpp"), "\"bodyUnverified\"") == 0);
+    CHECK(Count(Source(root, inc + "agent_stage2_level.hpp"), "\"bodyUnverified\"") == 0);
     // The words the Agent must not carry, and no #if, in the lanes.
     for (const auto& lane : lanes) {
         const auto text = Source(root, lane);
@@ -917,6 +979,9 @@ int main(int argc, char* argv[]) {
         StepLedger(normal);
         step("lane waits for its check");
         LaneWaitsForItsCheck(normal);
+        step("level");
+        LevelMarks();
+        LevelRows(normal);
         LogLines();
         std::error_code ignored;
         for (const auto& folder : {normal, rotated}) fs::remove_all(folder, ignored);

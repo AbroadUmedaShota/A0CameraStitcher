@@ -7,12 +7,14 @@
 //   - the hand lane (live_hand_lane.hpp, through agent_stage2_hand.hpp): a StepPosition is taken in with the serial of the picture the
 //     person saw, waits and is added up as in the development preview, is checked by CheckHandStep on the condition's profile, and what it
 //     came to is said in the band's handNotice row;
+//   - the level rows: the body's level of each camera from the header of its frames, in the words of d810_level_text.hpp, renewed at most
+//     once a second, with the mark spelled by the pipe agreement (agent_stage2_level.hpp);
 //   - the rows of the band and the answer of compositeFrame.
 // It is not read by the Agent's main yet: the change that turns stage 2 on includes it. Until then a camera-free host test drives it with the
 // stage 2 dispatcher (wpd_camera_agent_v2_dispatcher.hpp).
 //
 // Included inside the anonymous namespace of the host's main file, after wpd_camera_agent_session.hpp, with the host having included at file
-// scope: agent_stage2_condition.hpp, agent_stage2_composite.hpp, agent_stage2_hand.hpp, d810_level_text.hpp and
+// scope: agent_stage2_condition.hpp, agent_stage2_composite.hpp, agent_stage2_hand.hpp, agent_stage2_level.hpp and
 // wpd_camera_agent_v2_dispatcher.hpp.
 //
 // Threads. The dispatcher calls every member except StopAndClose with its host lock held (the pipe thread and the tick). The composite lane
@@ -93,12 +95,16 @@ public:
         state.composite=Composite();
         state.placement=Placement();
         const auto order=ConditionOrder(aliases);
-        for(const auto& alias:aliases){
+        const auto inputs=LevelInputs(aliases.size());
+        const auto now=LevelClock::now();
+        if(level_rows_.size()!=aliases.size())level_rows_.assign(aliases.size(),AgentLevelRow{});
+        for(std::size_t index=0;index<aliases.size();++index){
+            const auto& row=level_rows_[index].At(inputs[index],now);
             WpdAgentV2LevelEntry entry;
-            entry.alias=alias;
-            entry.position=WpdAgentV2PositionWord(alias,aliases,order?&*order:nullptr,WpdAgentV2PositionWordKind::Camera);
-            entry.mark=WpdAgentV2LevelMark::None;
-            entry.text=kLevelNoneText;
+            entry.alias=aliases[index];
+            entry.position=WpdAgentV2PositionWord(aliases[index],aliases,order?&*order:nullptr,WpdAgentV2PositionWordKind::Camera);
+            entry.mark=WpdAgentV2LevelMarkOf(row.mark);
+            entry.text=row.text;
             state.level.push_back(std::move(entry));
         }
         for(std::size_t index=1;index<aliases.size();++index){
@@ -246,6 +252,22 @@ private:
         return pair;
     }
 
+    // What each camera holds of the body's level now (the host lock's thread): the newest sample, when its frame arrived, whether that
+    // camera's Live View runs, and its history. A camera of no running session gives nothing (the row then says the one fixed sentence).
+    std::vector<AgentLevelInput> LevelInputs(std::size_t count){
+        std::vector<AgentLevelInput> inputs(count);
+        (void)base_.VisitRunningCameras([&](std::size_t index,Camera& camera){
+            if(index>=inputs.size())return;
+            std::lock_guard lock(camera.mutex);
+            auto& input=inputs[index];
+            input.active=camera.frames>0 && !camera.done && !camera.failed;
+            input.newest=camera.level;
+            input.received=camera.last;
+            input.history=camera.level_history;
+        });
+        return inputs;
+    }
+
     // The reason a StepPosition is not allowed now, or nullptr.
     const char* StepRefusal(){
         if(!base_.LiveRunning())return kAgentStepReasonNotLive;
@@ -326,5 +348,6 @@ private:
     std::shared_ptr<LiveRegistrationRuntime> runtime_;
     std::unique_ptr<AgentCompositeLane> lane_;
     std::unique_ptr<LiveHandLane> hand_;
+    std::vector<AgentLevelRow> level_rows_;
     bool closing_{false};
 };

@@ -151,7 +151,7 @@ void TheTable(){
      CHECK(row.label=="水準器: 左右 1.0° / 前後 -2.0°" && row.note==kNote);
      CHECK(row.text=="水準器: 左右 1.0° / 前後 -2.0°"+kSpace+kNote);
      CHECK(row.line_degrees && std::fabs(*row.line_degrees-1.)<1e-12 && row.reading_shown && row.kind==px::LevelHoldKind::horizontal);
-     CHECK(std::string(px::LevelTextMarkName(row.mark))=="bodyUnverified");}
+     CHECK(row.mark==px::LevelTextMark::body_unverified);}
     // The roll has no mean: the pitch is shown, the roll is said not to be measured, and there is no dial.
     {const auto row=px::D810LevelTextOf(true,Reading(Pose::near_horizontal,true,std::nullopt,Summary(358.)));
      CHECK(row.mark==px::LevelTextMark::body_unverified && row.label=="水準器: 左右 測れません / 前後 -2.0°" && !row.line_degrees && row.reading_shown);
@@ -171,7 +171,7 @@ void TheTable(){
         const auto row=px::D810LevelTextOf(true,reading);
         CHECK(row.mark==px::LevelTextMark::collecting && row.text==collecting && row.label==collecting && row.note==kNote);
         CHECK(!row.line_degrees && !row.reading_shown && row.kind==px::LevelHoldKind::none);
-        CHECK(std::string(px::LevelTextMarkName(row.mark))=="collecting");
+        CHECK(row.mark==px::LevelTextMark::collecting);
     }
     // Every other state is the one fixed sentence: the lens down (ready or not), no pose, and a body that is not visible whatever it said.
     const std::vector<Scene> nones{
@@ -182,7 +182,7 @@ void TheTable(){
     for(const auto& scene:nones){
         const auto row=px::D810LevelTextOf(scene.visible,scene.reading);
         CHECK(row.mark==px::LevelTextMark::none && row.text==kNone && row.label.empty() && row.note.empty() && !row.line_degrees);
-        CHECK(std::string(px::LevelTextMarkName(row.mark))=="none");
+        CHECK(row.mark==px::LevelTextMark::none);
     }
     // The hold kind and `reading_shown` of the lens down are what the window held before.
     {const auto row=px::D810LevelTextOf(true,Reading(Pose::downward,true,Summary(358.6),std::nullopt));
