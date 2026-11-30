@@ -31,13 +31,13 @@
 - `PressNotAllowed` の答えだけは、固定の文（`detail`）のほかに符号 `code` を持つ。ほかの拒否は `detail` だけ（`refusal-details.json` は 21 の符号と文で、v2 と同じ並び。`WpdDualProtocolRequired` の文だけが v3 になる）。`reason` は文の欄だけで、符号に使わない
 - `hello` の `pressRefusals` は、`code` ごとの断りの文の表。画面は `code` でこの表を引いて出す
 - 撮影が終わった時、`cameraSide` が `complete` で止めが無い組はライブが戻っている（`state-capture-composite` ほか）。期限・失敗・結果が分からない・シャッターを送らなかった・止めが立った組はライブが止まったまま
-- `result.warnings` は配列。`state-capture-composite-warning` は 2 つ重なる。合成が作れなかった理由は警告にせず、`result.rows` に書く（`state-capture-originals-only`）。合成の無い結果の `record.gate`・`record.tolerance`・`seamColumn` は `null`
+- `result.warnings` は配列。`state-capture-composite-warning` は 2 つ重なる。合成が作れなかった理由は警告にせず、`result.rows` に書く（`state-capture-originals-only`）。ゲートが測れなかった合成は `gate.maxPx` が `null` で、警告と出力の選びが出る（`state-capture-composite-unmeasured`）。`record.photoCorrection` は写真からの直しの判定の符号（12 個）と同じ綴り。合成の無い結果の `record.gate`・`record.tolerance`・`seamColumn` は `null`
 - `placement.source` の `after-capture`（`state-capture-corrected`）と、手で直した位置（`state-live-manual`・`state-capture-kept-by-hand`）
 - 設定は撮影の前の確かめで止める（`state-capture-stopped-settings`・`-stopped-settings-mismatch`）。`CapturePair` の押下では断らない。設定を読む前（`state-live`）は `settingsSerial` が 0
 - 止めの見本（`state-hold-*`）は、準備の画面に出す行 `rows` と、結果の画面に出す行 `resultRows` を両方持つ。結果の画面の行は、押すボタンを「準備の画面の『…』」と名指す。全部の台の止め（`recordsMissing`・`registrationChanged`・`unknownRecord`）は `alias` が `null` の 1 件で、押下 1 回で全部の台の止めを解く。`unknownRecord` は台の止めを並べて出し、解く押下は台の止めを動かさない
 - 止めを解く押下は `ReleaseCameraHold` だけ（`seenHoldSerial`）。知らない記録の止めも同じ押下で、Agent が知らない物を脇へ移す
 - `state.capture.result.cameraSide` は、合成の結果の `kind` とは別の欄。期限を過ぎた時は `kind` が `composite` のまま `cameraSide` が `deadline` になり、カメラ側は成功と言わない
-- 水準器の写真の傾きの印 `photoTilt` は、時刻を持たない。経過で言う（`12 分前の写真で測りました`・`1 時間より前の写真で測りました`・`（その後 1 回撮影しました）`）。`old` は本体が水平に近いと言った時だけ真（`state-live` の CAM-A）。75 分たっても本体が言わなければ `old` は偽（`state-live-ready`）
+- 水準器の写真の傾きの印 `photoTilt` は、時刻を持たない。経過で言う（`12 分前の写真で測りました`・`1 時間より前の写真で測りました`・`（その後 1 回撮影しました）`）。`old` は本体が水平に近いと言った時だけ真（`state-live` の CAM-A）。75 分たっても本体が言わなければ `old` は偽、一度付いた `old` は次の測りまで残る（`state-live-ready` の CAM-A と CAM-B）
 
 ## 組になっている見本
 

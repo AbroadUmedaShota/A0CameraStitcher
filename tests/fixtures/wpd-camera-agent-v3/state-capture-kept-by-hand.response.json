@@ -162,7 +162,7 @@
             "source": "condition"
           },
           "lastResort": "",
-          "photoCorrection": "position-by-hand",
+          "photoCorrection": "kept-by-hand",
           "pastDeadline": false,
           "overLine": false
         },

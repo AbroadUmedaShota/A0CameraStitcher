@@ -132,6 +132,10 @@
           {
             "kind": "seam",
             "text": "継ぎ目のずれ: 約 0.4 px（線 約 1 px）"
+          },
+          {
+            "kind": "correction",
+            "text": "写真からの位置の直しはしませんでした（継ぎ目のずれが線の内でした）"
           }
         ],
         "choices": [
@@ -155,7 +159,7 @@
             "source": "condition"
           },
           "lastResort": "",
-          "photoCorrection": "none",
+          "photoCorrection": "kept-gate-within-line",
           "pastDeadline": true,
           "overLine": false
         },

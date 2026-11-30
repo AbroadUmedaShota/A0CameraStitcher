@@ -140,6 +140,10 @@
           {
             "kind": "seam",
             "text": "継ぎ目のずれ: 約 1.6 px（線 約 1 px）"
+          },
+          {
+            "kind": "correction",
+            "text": "写真からの位置の直しはしませんでした（作り直した合成が、元の合成より良くなりませんでした）"
           }
         ],
         "choices": [
@@ -167,7 +171,7 @@
             "source": "condition"
           },
           "lastResort": "",
-          "photoCorrection": "none",
+          "photoCorrection": "kept-no-improvement",
           "pastDeadline": false,
           "overLine": true
         },

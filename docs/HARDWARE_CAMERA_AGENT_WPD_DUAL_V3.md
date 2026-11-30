@@ -49,8 +49,8 @@ Issue: #351（ADR-0050 の段 3）· 土台: `docs/HARDWARE_CAMERA_AGENT_WPD_DUA
 | --- | --- | --- |
 | `StartLive`・`StopLive` | `press`・`pressId` | v2 のまま。`StopLive` は撮影の途中でも受ける（下） |
 | `StepPosition` | `press`・`pressId`・`cameraAlias`・`direction`・`size`・`seenSerial` | v2 のまま |
-| `CapturePair` | `press`・`pressId`・`seenSerial` | 両台を撮る。`seenSerial` は押した時に画面に出ていた C の `placementSerial`。今の serial と**等しい時だけ**受ける（見た位置で撮る）。撮る前にライブは Agent が止める。撮った後にライブを戻す条件は「`capture`」の節 |
-| `ReturnToAutomatic` | `press`・`pressId`・`seenSerial` | 手で直した位置をやめ、最初の手の刻みの前の位置に、ビットまで同じに戻す（その位置の出どころは `fixed-condition` か `after-capture`）。`seenSerial` の扱いは `StepPosition` と同じ（v2 の手の係の規則。古い絵に対する押下は断らずに受け、`handNotice` の行で言う）。`CapturePair` の「等しい時だけ」にはしない |
+| `CapturePair` | `press`・`pressId`・`seenSerial` | 両台を撮る。`seenSerial` は押した時に画面に出ていた C の `placementSerial`。今の serial と**等しい時だけ**受ける（見た位置で撮る）。合成の条件が無い・読めなくて C の絵が無い時は、絵の番号が無いので、`state.placement.serial`（`source` が `none` なら 0）を送る。撮る前にライブは Agent が止める。撮った後にライブを戻す条件は「`capture`」の節 |
+| `ReturnToAutomatic` | `press`・`pressId`・`seenSerial` | 手で直した位置をやめ、最初の手の刻みの前の位置に、ビットまで同じに戻す（その位置の出どころは `fixed-condition` か `after-capture`）。`seenSerial` の扱いは `StepPosition` と同じ（v2 の手の係の規則。古い絵に対する押下は、位置を変えずに受け、`handNotice` の行で言う）。`CapturePair` の「等しい時だけ」にはしない |
 | `ReleaseCameraHold` | `press`・`pressId`・`seenHoldSerial` | 止めを解く。`seenHoldSerial` は `state.holds[]` のその止めの `holdSerial`。人がボタンを押した時だけ送る。止めの種類で押下を分けない（下の「止め」） |
 | `ApproveCaptureSettings` | `press`・`pressId`・`seenSettingsSerial` | 読んだ撮影の設定を承認する。`seenSettingsSerial` は `state.settings.settingsSerial`（1 以上）。承認は人が押した時だけで、画面を自動操作する担当は押さない |
 
@@ -79,7 +79,7 @@ Issue: #351（ADR-0050 の段 3）· 土台: `docs/HARDWARE_CAMERA_AGENT_WPD_DUA
 | `liveNotRunning`・`liveRunning` | ライブの状態が合わない。`CapturePair` では `capture.allowed.code` にも出る |
 | `captureRunning` | 撮影の途中 |
 | `seenSerialChanged` | `CapturePair` の `seenSerial` が今の serial と違う |
-| `compositeNotReady` | 両台の新しい frame がそろっていない、または今の位置で C を描けていない（写真からの直しの後の焼き直しが済む前を含む） |
+| `compositeNotReady` | 両台の新しい frame がそろっていない、または、条件が読めているのに今の位置で C を描けていない（写真からの直しの後の焼き直しが済む前を含む）。合成の条件が無い・読めない時は、この符号で断らない（撮影は受け、合成は「作れませんでした」と校正の選びで終わる） |
 | `cameraHold` | 止めが 1 つでも立っている |
 | `holdRecordUnreadable` | 止めの記録が読めない（`holdsReadable` が偽）。`CapturePair` と `ReleaseCameraHold` の断り |
 | `settingsWriteHold` | 開発用の窓の設定の書き込みの止めが効いている |
@@ -140,15 +140,15 @@ Agent が受けた `pressId` を覚える表は v2 のとおり 2 つに分け�
 
 | `code` | 意味 |
 | --- | --- |
-| `seam-displacement` | 継ぎ目のずれの最大が線を超えた |
-| `seam-dx-unmeasured`・`seam-unmeasurable` | 左右のずれを測れなかった行がある・継ぎ目の中身から測れなかった |
+| `seam-displacement` | 継ぎ目のずれの最大（`record.gate.maxPx`）が、操作する人の許容（`record.tolerance.px`。選ぶまでは線と同じ）を超えた |
+| `seam-dx-unmeasured`・`seam-unmeasurable` | 左右のずれを測れなかった行がある・継ぎ目の中身から測れなかった。`seam-unmeasurable` は、最大が測れなかった（`maxPx` が `null`）時に出る |
 | `placement-unverified` | 図面の配置を確かめられなかった |
 | `placement-mismatch` | 図面の配置が食い違っている（食い違いは線の超えと別の警告で、最大の数が小さくても出る） |
-| `gate-configuration`・`gate-not-run` | 継ぎ目のゲートの設定の問題・ゲートが動かなかった |
+| `gate-configuration`・`gate-not-run` | 継ぎ目のゲートの設定の問題・ゲートが動かなかった（`gate-not-run` も `maxPx` が `null`） |
 | `geometry-level`・`time-budget` | 位置合わせの段を省いた・時間の予算で段を省いた |
 | `capture-deadline` | 撮影の時間の枠を過ぎた（※報告に無い符号。この取り決めで 1 つ決めた名。要確認） |
 
-警告は重なる。同じ `code` は 1 つの結果に 2 度出さない。合成が作れなかった事は警告にしない（`kind` と `rows` で言う）。
+警告は重なる。同じ `code` は 1 つの結果に 2 度出さない。1 つの結果の警告の数の上限は、符号の数（`index.json` の `maxWarnings`）。合成が作れなかった事は警告にしない（`kind` と `rows` で言う）。
 
 #### `record`
 
@@ -156,15 +156,31 @@ Agent が受けた `pressId` を覚える表は v2 のとおり 2 つに分け�
 
 `decision`（`none`・`accepted`・`acceptedWithWarnings`）・`gate`・`tolerance`・`lastResort`（符号か空）・`photoCorrection`・`pastDeadline`・`overLine`。
 
-- `gate`（`{maxPx, linePx}`）と `tolerance`（`{px, source}`）は、合成を作った時だけ数があり、合成の無い結果では `null`（無い合成の数に読めないようにする）。`overLine` は `maxPx` が `linePx` を超えた時に真で、`seam-displacement` が `warnings` に入る
-- `photoCorrection`: `none`（直しの対象でない）・`applied`（写真から位置を直した）・`not-applied`（条件が合わず直さなかった）・`position-by-hand`（手で直した位置なので直さなかった）。※案名
+- `gate`（`{maxPx, linePx}`）と `tolerance`（`{px, source}`）は、合成を作った時だけあり、合成の無い結果では `null`（無い合成の数に読めないようにする）。合成では `linePx` と `tolerance.px` は数で、`maxPx` は数か `null`。`maxPx` が `null` なのは、ゲートが最大を測れなかった時で、その時だけ `warnings` に `seam-unmeasurable` か `gate-not-run` が入り、`overLine` は偽で `seam-displacement` は出ない（見本 `state-capture-composite-unmeasured`）。測れなくても `kind` は `composite` のままで、警告と 2 つの選び（`retake`・`output`）が出る。出力は止めない
+- 警告の線と記録の線は別の物: `seam-displacement` は `maxPx` が `tolerance.px`（許容）を超えた時、`overLine` は `maxPx` が `linePx`（ゲート自身の線）を超えた時に真。許容を選ぶまでは 2 つの数は同じ
+- `photoCorrection`: 写真からの位置の直しの判定の符号を、記録と同じ綴りでそのまま出す（12 個。`index.json` の `photoCorrectionCodes`）。直さなかった時に、どの条件が欠けたかを画面と記録で言うため。合成の結果の `rows` には、直した・直さなかった理由の行（`kind` が `correction`）を 1 つ置く。合成の無い結果は `not-given`（※要確認: 記録の符号表の「位置を渡されない」と同じ綴りを、判定をしなかった結果に使う）
+
+| 符号 | 意味 |
+| --- | --- |
+| `corrected` | 写真から位置を直した（`placement.source` は `after-capture`） |
+| `not-given` | 位置を渡されなかった（直しの判定をしなかった） |
+| `kept-not-enabled` | 条件が直しを有効にしていない |
+| `kept-by-hand` | 手で直した位置なので直さなかった（`placement.source` は `manual`） |
+| `kept-estimate-not-verified` | 推定が確かでない |
+| `kept-beyond-range` | 推定が範囲の外 |
+| `kept-difference-within-band` | 位置と推定の差が、条件の最小の差以内 |
+| `kept-gate-within-line` | 継ぎ目のずれが線の内で、直す必要が無い |
+| `kept-gate-unmeasured` | ゲートが最大を測れなかった |
+| `kept-time-budget` | 時間の予算が作り直しを許さない |
+| `kept-remade-unmeasured` | 作り直した合成の最大を測れなかった |
+| `kept-no-improvement` | 作り直した合成が良くならなかった |
 
 ### `placement`
 
 `{source, serial}`。`source` は `none`（条件をまだ読んでいない）・`fixed-condition`（条件に書いてある位置）・`manual`（手の刻みを使った位置）・`after-capture`（撮影の写真から直した位置）。`serial` は v2 と同じ数え方。
 
 - 写真から位置を直す（撮影の中で、直す条件がそろった時だけ）と、`source` は `after-capture` になり、`serial` は焼き直しが通ってから 1 進む。直す前は `CapturePair` を `compositeNotReady` で断る
-- 手で直した位置（`manual`）は、撮影が変えない。写真からの直しもしない（`record.photoCorrection` は `position-by-hand`）
+- 手で直した位置（`manual`）は、撮影が変えない。写真からの直しもしない（`record.photoCorrection` は `kept-by-hand`）
 - `ReturnToAutomatic` が許されるのは、`source` が `manual` で、ライブが動いていて、撮影の途中でない時だけ。戻った後の位置の出どころは、最初の手の刻みの前の位置（`fixed-condition` か `after-capture`）
 
 ### `holds`・`holdsReadable`
@@ -184,7 +200,7 @@ Agent が受けた `pressId` を覚える表は v2 のとおり 2 つに分け�
 - 並び: 全部の台の止め（`alias` が `null`）を先に、続けて台の止めを `cameras` の順・同じ台の中では `powerCycle`、`cardCheck` の順。同じ台に両方が立つ事がある（見本 `state-hold-same-camera`）。ボタンは 1 行に 1 つで、押すとその行の止めだけを解く
 - **全部の台の止め**: `recordsMissing`・`registrationChanged`・`unknownRecord` は、台ごとに並べず `alias` が `null` の 1 件で出す。同時に 1 件まで（優先は `recordsMissing`、`registrationChanged`、`unknownRecord` の順。※仮）。`recordsMissing`・`registrationChanged` の時は台の止めを並べない（押下 1 回で全部が動く）。`unknownRecord` の時は台の止めも並べる（この押下は台の止めを動かさない）
 - **解く押下は 1 つ**: 止めの種類で押下を分けない。`ReleaseCameraHold` を、止めの行の `holdSerial` で押す。`unknownRecord` の行で押した時、Agent は知らない物を脇へ移す（消さない）。WPF は止めの種類で押下を選ぶ判断を持たない
-- **読めない時**: 止めの置き場が読めない・列挙できない・reparse がある時は `holdsReadable` が偽で、`holds` は空、`CapturePair` は `holdRecordUnreadable` で断り、`ReleaseCameraHold` は許さない（アプリでは解けない）。ほかの時に `holds` が 1 つでもあれば、`CapturePair` は `cameraHold` で断る
+- **読めない時**: 止めの置き場が読めない・列挙できない・reparse がある時は `holdsReadable` が偽で、`holds` は空、`CapturePair` は `holdRecordUnreadable` で断り、`ReleaseCameraHold` は許さない（アプリでは解けない）。撮影の途中でない時に `holds` が 1 つでもあれば、`CapturePair` は `cameraHold` で断る（撮影の途中は `captureRunning` が先）。撮影の途中は、その撮影の先書きの印を `holds` に出さない（終わった時に残っていれば止めとして出る）
 - 解けるのはライブが動いていず、撮影の途中でない時だけ。準備へ戻る道では解けない
 - 文は、見本のとおり C++ が作る。WPF は書き換えない
 
@@ -203,8 +219,8 @@ Agent が受けた `pressId` を覚える表は v2 のとおり 2 つに分け�
 
 水準器の各行に、写真から測った傾きの印を足す: `{state, figure, old, text}`。`state` は `parallel`・`tilted`・`beyond`・`none`・`refused`、`figure` は `dot`・`none`・矢印 8 方向（`arrowUp`・`arrowUpRight`…）、`old` は古くなったか、`text` は C++ の 2 行（`none` の時は空）。
 
-- `figure` の矢印は、レンズが傾いている側を画面の上下左右で指す（`arrowUp` は画面の上）。向きは C++ が決め、WPF は角度を計算せず、形を描くだけ
-- `old` は、写真を撮った後に、本体が水平に近いと言った時だけ真（`AGENTS.md` の水準器の項）。経過の長さでは付けない。本体が値を出していない（`mark` が `none`）行で `old` は真にならない
+- `figure` の矢印は、レンズが傾いている側をそのカメラの映像の上下左右で指す（`arrowUp` は映像の上）。向きは C++ が決め、WPF は角度を計算せず、形を描くだけ
+- `old` は、写真を撮った後に、本体が水平に近いと言った時だけ真（`AGENTS.md` の水準器の項）。経過の長さでは付けない。付いた `old` は次の測りまで残る（カメラを下に戻して本体が値を出さなくなっても消えない）
 - 2 行目は、時刻を文にも欄にも入れず、経過で言う。形は `<N> 分前の写真で測りました`（N は 1〜59）、`1 分以内の写真で測りました`、`1 時間より前の写真で測りました`。測った後に撮影があれば `（その後 <M> 回撮影しました）` を続ける。経過は state を作るたびに C++ が作り直す。文の禁止の型（時刻 `\d{1,2}:\d{2}` を拒む）に例外は足さない
 - `photoTilt` に値を出すのは、`AGENTS.md` の水準器の項（#342・#440）を、写真から測った傾きを撮影用アプリに出す形に改める変更が入った後だけ。それまで Agent は、どの行も `state` を `none` で出す（見本には値のある行がある）
 
@@ -230,18 +246,19 @@ client は応答を受けたら、封筒と `payload` の項目の過不足に�
 1. `PressNotAllowed` は `code` を必ず持ち、その押下の `code` の表にある値。ほかの拒否は `detail` だけで、`code` を持たない。`detail` はその符号の決まった 1 文
 2. `hello` の `pressRefusals` は、`code` の一覧の全部に 1 文ずつ、一覧と同じ順。文は文の決まりに従う
 3. `capture.allowed` は `presses[]` の `CapturePair` の行と `allowed`・`reason` が同じ。`code` は許可の時だけ空で、断りの時は `CapturePair` の `code` の表にある値
-4. `holds` が 1 つでもあれば `CapturePair` は不可で `capture.allowed.code` は `cameraHold`。`holdsReadable` が偽なら `holds` は空、`code` は `holdRecordUnreadable`、`ReleaseCameraHold` は不可
+4. 撮影の途中でない時、`holds` が 1 つでもあれば `CapturePair` は不可で `capture.allowed.code` は `cameraHold`。撮影の途中は `holds` が空で、`code` は `captureRunning`。`holdsReadable` が偽なら `holds` は空、`code` は `holdRecordUnreadable`、`ReleaseCameraHold` は不可
 5. `holdSerial` は 1〜2,147,483,647 で、`holds[]` の中で重ならない。`alias` が `null` の行は全部の台の `kind` で `cause` が `null`、同時に 1 件まで。同じ `alias` と `kind` の行は 1 件まで。`recordsMissing`・`registrationChanged` の行がある時は、ほかの行が無い
-6. `kind` が `composite` ⇔ `choices` に `output`。`warnings` が空でない ⇒ `kind` が `composite`。`warnings` の `code` は一覧にあり、同じ `code` が 2 度出ない。`calibrate` は `kind` が `composite` でない時だけ。`retake` は必ず入る
+6. `kind` が `composite` ⇔ `choices` に `output`。`warnings` が空でない ⇒ `kind` が `composite`。`warnings` の `code` は一覧にあり、同じ `code` が 2 度出ない。`calibrate` は `kind` が `originalsOnly` の時だけ。`retake` は必ず入る
 7. `images`: 合成の画像は `kind` が `composite` の時だけ 1 つ。原画像の `cameraAlias` は `cameras` にあり、重ならない
-8. `cameraSide` が `deadline` ⇔ `record.pastDeadline` が真。`kind` が `composite` でない結果では `gate`・`tolerance`・`seamColumn` が `null`、`composite` ではこの 3 つに値がある
+8. `cameraSide` が `deadline` ⇔ `record.pastDeadline` が真。`kind` が `composite` でない結果では `gate`・`tolerance`・`seamColumn` が `null`、`composite` ではこの 3 つに値があり、`gate.linePx` と `tolerance.px` は数。`gate.maxPx` が `null` ⇔ `warnings` に `seam-unmeasurable` か `gate-not-run` がある（`null` の時、`overLine` は偽で `seam-displacement` は無い）。`maxPx` が数なら、`overLine` ⇔ `maxPx` が `linePx` を超えた、`seam-displacement` ⇔ `maxPx` が `tolerance.px` を超えた
 9. `status` が `ended` ⇔ `result` が `null` でない
 10. `placement.source` が `none` なら `serial` は 0。`ReturnToAutomatic` が許されるのは `source` が `manual` で、ライブが動いていて、撮影の途中でない時だけ
 11. `settings.status` が `unread` ⇔ `settingsSerial` が 0。それ以外は 1〜2,147,483,647。`seenSettingsSerial` の 0 は `InvalidFieldType`
-12. `photoTilt.state` が `none` ⇒ `figure` も `none`、`text` は空。`old` が真 ⇒ その行の `mark` は `none` でない
-13. 撮影の結果の `cameraSide` が `complete` で止めが無ければ、ライブは動いている。それ以外の結果では、ライブは動いていない（撮影の直後の `state` として）
-14. 撮影の途中は、`StopLive` 以外の押下は全部不可
-15. `runId` は `run-<数字>-<数字>`。`sha256` は 64 桁の 16 進で、文の欄に現れない
+12. `photoTilt.state` が `none` ⇒ `figure` も `none`、`text` は空。`old` が真 ⇒ `state` は `none` でない（`old` は付いたら次の測りまで残るので、`mark` との組は確かめない）
+13. 撮影の途中は、`StopLive` 以外の押下は全部不可
+14. `runId` は `run-<数字>-<数字>`。`sha256` は 64 桁の 16 進で、文の欄に現れない
+
+ライブの動きは、client の検証に入れない。`ended` は次の `CapturePair` まで続き、その間に人が `StartLive` を押せば、失敗の結果のままライブが動く。本体の上限でライブが止まる事もある。読み手は「撮影の直後」を知らないので、結果の `cameraSide` と止めの有無からライブの動きを確かめない。「`complete` で止めが無ければ戻り、ほかは戻らない」は、Agent の試験が、撮影が終わった直後の `state` の移りで見る。見本の撮影後の `state` は、その直後の形。
 
 ## 見本
 
@@ -250,10 +267,9 @@ client は応答を受けたら、封筒と `payload` の項目の過不足に�
 ## 決めていない所・※要確認
 
 - `PressNotAllowed` に符号 `code` を持たせる形と、押下ごとの `code` の表（上）。v2 の「拒否の答えは `detail` だけ」から外れる
-- `capture-deadline` の綴り、`record` の欄の名前と中身（`decision` の `accepted` は合格に読めるので、確認記録 v2 の欄と突き合わせる時に、出力した時に記録する種別と分かる名にする）、`photoCorrection` の値の名前
+- `capture-deadline` の綴り、`record` の欄の名前と中身（`decision` の `accepted` は合格に読めるので、確認記録 v2 の欄と突き合わせる時に、出力した時に記録する種別と分かる名にする）。`photoCorrection` の符号は、写真からの直しの判定の符号（12 個）と同じ綴り。合成の無い結果に `not-given` を使う事は要確認
 - `CapturePair` の断りの順、全部の台の止めの優先、全部の台の止めの `cause` を `null` にする事
 - `StopLive` を撮影の途中で受ける形（まだ送っていないシャッターだけを止める頼み）
-- `warnings` の上限（`maxWarnings` 16）
 - 写真の傾きの `figure` の名前と、矢印の向きの定義、`refused` の時の文
 - 承認の期限は決めていない。`settings` に期限の欄は無い
 

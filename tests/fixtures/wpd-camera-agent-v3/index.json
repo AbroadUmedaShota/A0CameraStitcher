@@ -16,7 +16,7 @@
     "maxCameras": 8,
     "maxHolds": 17,
     "maxImages": 9,
-    "maxWarnings": 16,
+    "maxWarnings": 10,
     "holdSerialBits": 31
   },
   "registeredAliases": [
@@ -111,10 +111,18 @@
     "capture-deadline"
   ],
   "photoCorrectionCodes": [
-    "none",
-    "applied",
-    "not-applied",
-    "position-by-hand"
+    "not-given",
+    "kept-not-enabled",
+    "kept-by-hand",
+    "kept-estimate-not-verified",
+    "kept-beyond-range",
+    "kept-difference-within-band",
+    "kept-gate-unmeasured",
+    "kept-gate-within-line",
+    "kept-time-budget",
+    "kept-remade-unmeasured",
+    "kept-no-improvement",
+    "corrected"
   ],
   "settingsStatuses": [
     "unread",
@@ -291,7 +299,7 @@
       "request": "state.request.json",
       "response": "state-live-ready.response.json",
       "resultCode": "AgentState",
-      "note": "settings approved; ApproveCaptureSettings refused with noSettingsToApprove; the photo tilt mark is 75 minutes old with one capture after it and is not old (only the body marks old)"
+      "note": "settings approved; ApproveCaptureSettings refused with noSettingsToApprove; CAM-A: a photo tilt mark 75 minutes old with one capture after it is not old (only the body marks old); CAM-B: the mark stays old after the body stops giving a value, until the next measurement"
     },
     {
       "id": "state-live-manual",
@@ -354,6 +362,16 @@
       "note": "seam over the line and a row that could not be measured: two warnings; the picture is made and output stays a choice"
     },
     {
+      "id": "state-capture-composite-unmeasured",
+      "operation": "state",
+      "kind": "accept",
+      "precondition": "endedLiveBack",
+      "request": "state.request.json",
+      "response": "state-capture-composite-unmeasured.response.json",
+      "resultCode": "AgentState",
+      "note": "the seam gate could not measure: gate.maxPx is null, a warning and both choices, output is not stopped"
+    },
+    {
       "id": "state-capture-corrected",
       "operation": "state",
       "kind": "accept",
@@ -371,7 +389,7 @@
       "request": "state.request.json",
       "response": "state-capture-kept-by-hand.response.json",
       "resultCode": "AgentState",
-      "note": "the position was set by hand and stays: photoCorrection position-by-hand, source manual, serial unchanged; ReturnToAutomatic allowed"
+      "note": "the position was set by hand and stays: photoCorrection kept-by-hand, source manual, serial unchanged; ReturnToAutomatic allowed"
     },
     {
       "id": "state-capture-composite-held",
@@ -381,7 +399,7 @@
       "request": "state.request.json",
       "response": "state-capture-composite-held.response.json",
       "resultCode": "AgentState",
-      "note": "the picture is made and a hold is up: output stays a choice, the next capture is refused with cameraHold, the live stays stopped"
+      "note": "the picture is made and a hold is up (the reading of the notifications was cut: cause inFlight): output stays a choice, the next capture is refused with cameraHold, the live stays stopped"
     },
     {
       "id": "state-capture-deadline",

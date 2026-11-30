@@ -134,8 +134,12 @@
             "text": "継ぎ目のずれ: 約 0.4 px（線 約 1 px）"
           },
           {
+            "kind": "correction",
+            "text": "写真からの位置の直しはしませんでした（継ぎ目のずれが線の内でした）"
+          },
+          {
             "kind": "holdNotice",
-            "text": "撮影の後に、前の写真の知らせがもう 1 件届きました。次の撮影の前に、準備の画面で止めを解いてください"
+            "text": "撮影の後、カメラの知らせを最後まで読めませんでした。次の撮影の前に、準備の画面で止めを解いてください"
           }
         ],
         "choices": [
@@ -154,7 +158,7 @@
             "source": "condition"
           },
           "lastResort": "",
-          "photoCorrection": "none",
+          "photoCorrection": "kept-gate-within-line",
           "pastDeadline": false,
           "overLine": false
         },
@@ -185,12 +189,12 @@
       {
         "alias": "CAM-B",
         "kind": "powerCycle",
-        "cause": "objectAfterFailure",
+        "cause": "inFlight",
         "holdSerial": 13962,
         "rows": [
           {
             "kind": "holdReason",
-            "text": "CAM-B: 撮影の後に、前の写真の知らせがもう 1 件届きました。カメラの中に写真が残っているかもしれません。"
+            "text": "CAM-B: 前の撮影が終わったか確かめられません。カメラの中に写真が残っているかもしれません。"
           },
           {
             "kind": "holdAction",
@@ -200,7 +204,7 @@
         "resultRows": [
           {
             "kind": "holdReason",
-            "text": "CAM-B: 撮影の後に、前の写真の知らせがもう 1 件届きました。カメラの中に写真が残っているかもしれません。"
+            "text": "CAM-B: 前の撮影が終わったか確かめられません。カメラの中に写真が残っているかもしれません。"
           },
           {
             "kind": "holdAction",
