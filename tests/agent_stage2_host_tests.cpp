@@ -646,6 +646,8 @@ void ConditionRefused() {
         {"mount", [](const fs::path& root) { WriteAll(root / kMountOrientationSettingsName, "{\"schema\":1}"); }, AgentConditionCode::mount_unreadable},
         {"v2",
             [](const fs::path& root) {
+                WriteAll(root / kMergePolicySettingsName,
+                    "{\"schema\":\"a0.wpd-merge-policy.v1\",\"rotationAutoCorrectionMaxDegrees\":2,\"scaleAutoCorrectionMaxPercent\":1}");
                 FixedConditionV2Request request;
                 request.profile = profile_path;
                 request.settings_folder = root;
@@ -965,6 +967,8 @@ void UnreadableAfterRead(const fs::path& folder) {
     CHECK(Step(agent, WpdAgentV2Direction::Right, 0) == "PressAccepted");
     CHECK(HandNotice(State(agent)) == LiveHandSeenSerialStaleText());
     StopAndWait(agent);
+    // A damaged file where the reader looks first (a folder of the v3 tool may have none there: it is removed again afterwards).
+    const bool had_file = fs::exists(AgentConditionFile(root));
     const auto bytes = ReadAll(AgentConditionFile(root));
     WriteAll(AgentConditionFile(root), "{\"schema\":\"a0.wpd-fixed-composite-condition.v3\",\"x\":");
     CHECK(Press(agent, WpdAgentV2Press::StartLive) == "PressAccepted");
@@ -975,7 +979,9 @@ void UnreadableAfterRead(const fs::path& folder) {
     CHECK(RowText(state, "status") == AgentConditionText(AgentConditionCode::invalid) && Row(state, "position") == nullptr);
     CHECK(!StepAllowed(state) && StepReason(state) == kAgentStepReasonNoCondition);
     StopAndWait(agent);
-    WriteAll(AgentConditionFile(root), bytes);
+    if (had_file) WriteAll(AgentConditionFile(root), bytes);
+    else fs::remove(AgentConditionFile(root));
+    CHECK(ReadAgentCondition(root, kHash).Read());
     const auto back = StartAndDraw(agent);
     CHECK(back && back->placement_serial == 1);
     state = State(agent);
