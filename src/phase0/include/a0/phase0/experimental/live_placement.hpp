@@ -23,9 +23,14 @@ namespace a0::phase0::experimental {
 //  - an estimate that was asked for ends with a position that can be drawn (an estimate is asked for twice: when a session begins with a
 //    condition the window has not seen, and when the button is pressed),
 //  - a person presses a hand step (#437 stage 2: along or across the seam, or about the optical axis, by whole counts of the smallest step),
+//  - a person returns to the automatic position (ReturnToAutomatic: the hand sum goes back to 0, so P goes back to the position before
+//    the first hand press, bit for bit),
 //  - the condition changes (P goes back to the condition's position and one estimate is asked for), or
-//  - a capture ends with a JPEG (P becomes the mapping that the JPEG was made with, layer 2 left out; a hand-set P and a P that the JPEG
-//    itself was made with stay as they are).
+//  - a capture's JPEG was remade with a position corrected from the photos (the geometry level photo-corrected): that position, layer 2
+//    left out, waits to be drawn, and P becomes it with the source after-capture once the live C has drawn it, not before. A hand-set P is
+//    never replaced. Until it is drawn, no pair capture and no hand step is taken; when it cannot be drawn, P stays and the view says that
+//    the JPEG of that capture was made with a position the live C does not draw.
+// A capture whose JPEG was made with P (the level confirmed) or with the condition's own position (G4) does not move P.
 // Time and the content of the frames change nothing: no follow-up, no change detection, no holding time, no retry. An estimate that
 // cannot decide a position leaves P as it is and says why.
 //
@@ -71,11 +76,12 @@ enum class LiveAskResult {accepted,busy,disabled,capturing};
 // What the last estimate that was asked for came to. none: no estimate was asked for since the session began (or P was replaced since).
 enum class LivePlacementOutcomeKind {none,placed,not_decided};
 
-// What is known about the last shot (#437: the shot does not move P). `level` is the geometry level of the JPEG ("confirmed", or "G4"; a note
-// read from an older session can have "G1" to "G3"); `before` is P as the live C drew it when the shutter was pressed, and stays P;
+// What is known about the last shot (#437: the shot does not move P, unless its JPEG was remade with a position corrected from the photos).
+// `level` is the geometry level of the JPEG ("confirmed", "G4", or "photo-corrected"; a note read from an older session can have "G1" to "G3");
+// `before` is P as the live C drew it when the shutter was pressed (it stays P, except that a photo-corrected position replaces it once drawn);
 // `made_with_placement`: the JPEG was made with P (the level confirmed, or G4 for the condition's own position), else the cheap check refused P
-// and the JPEG has the condition's own position. `difference_px` is the record's difference at the seam between the estimate on the originals
-// and P, in pixels of the JPEG's raster (confirmedPositionCheck.seamDifferencePx; empty when the estimate was not usable). Layer 2 is never in
+// and the JPEG has the condition's own position, or the JPEG was remade with the position corrected from the photos. `difference_px` is the
+// record's difference at the seam between the estimate on the originals and P, in pixels of the JPEG's raster (confirmedPositionCheck.seamDifferencePx; empty when the estimate was not usable). Layer 2 is never in
 // a JPEG made with P; `layer_two_max_px` is its largest shift in output pixels when a mapping had one (the record's
 // ParallaxSummary::max_shift_px), empty when layer 2 is absent or the record gave no usable number.
 struct LivePlacementCaptureNote {
@@ -94,6 +100,8 @@ struct LivePlacementCounters {
     // jobs: the jobs that BeginJob began; a job that was asked for again when a session began with the same condition counts again.
     std::uint64_t asked{},refused{},jobs{},placed{},not_decided{},released{},discarded_stale{};
     std::uint64_t hand_accepted{},hand_refused{},hand_withdrawn_estimates{},hand_draw_failed{},captures_begun{};
+    // Positions corrected from the photos: taken to be drawn (ApplyCapture), drawn (P became one), and dropped without being drawn.
+    std::uint64_t photo_corrections_taken{},photo_corrections_drawn{},photo_corrections_not_drawn{};
 };
 
 // ---- Hand steps and the freeze of a capture (#437 stage 2) ----
@@ -218,6 +226,11 @@ struct LivePlacementView {
     bool hand_returned{false};                // the last change of P went back to what it was before the hand steps
     bool hand_discarded_by_condition{false};  // the session began with another condition and a hand-set P was dropped
     bool capturing{false};                    // a pair capture was requested and its result is not in
+    // A position corrected from the photos (#437). photo_corrected_wanted: it waits to be drawn (no pair capture and no hand step is taken
+    // meanwhile). photo_corrected_not_drawn: it could not be drawn, or a session began before it was, so P stayed and the JPEG of the last
+    // capture was made with a position the live C does not draw (until P changes, or another capture's result is applied).
+    std::optional<a0::m2::experimental::RegisteredMapping> photo_corrected_wanted;
+    bool photo_corrected_not_drawn{false};
 };
 
 // The pose and the surface of a mapping as `key=value` fields for a log line (ASCII, the classic locale, 17 significant digits, no negative
@@ -282,6 +295,37 @@ inline constexpr std::string_view kLivePositionCheckFailedReason="position-check
 
 // The level code of a capture that was made with P itself (the geometry level `confirmed`, a0::m2::experimental::GeometryLevelCode).
 inline constexpr std::string_view kLiveCaptureConfirmedLevel="confirmed";
+// The level code of a capture whose JPEG was remade with a position corrected from the photos (the geometry level `photo-corrected`).
+inline constexpr std::string_view kLiveCapturePhotoCorrectedLevel="photo-corrected";
+
+// Whether a position corrected from the photos is taken (LivePlacementMachine::CheckPhotoCorrection). Everything but `accepted` changes nothing.
+enum class LivePhotoCorrectionAnswer {
+    accepted,
+    not_configured,     // no session has begun
+    other_condition,    // the JPEG was made from another condition than the session's
+    not_finite,         // the corrected mapping has a number that is not finite
+    layer_two,          // the corrected mapping carries a layer 2 that moves something (P never has one)
+    no_serial,          // the capture did not record the serial of the position it was given
+    other_serial,       // the serial it was given is not P's (P changed since, or the same record came again)
+    manual,             // P was set by hand: it is not replaced from the photos
+    hand_waiting,       // a hand step's position waits to be drawn: the press is not overridden
+    already_waiting,    // a position corrected from the photos waits to be drawn already
+};
+[[nodiscard]] inline std::string_view LivePhotoCorrectionAnswerCode(LivePhotoCorrectionAnswer answer){
+    switch(answer){
+    case LivePhotoCorrectionAnswer::accepted:return "accepted";
+    case LivePhotoCorrectionAnswer::not_configured:return "not-configured";
+    case LivePhotoCorrectionAnswer::other_condition:return "other-condition";
+    case LivePhotoCorrectionAnswer::not_finite:return "not-finite";
+    case LivePhotoCorrectionAnswer::layer_two:return "layer-two";
+    case LivePhotoCorrectionAnswer::no_serial:return "no-serial";
+    case LivePhotoCorrectionAnswer::other_serial:return "other-serial";
+    case LivePhotoCorrectionAnswer::manual:return "manual";
+    case LivePhotoCorrectionAnswer::hand_waiting:return "hand-waiting";
+    case LivePhotoCorrectionAnswer::already_waiting:return "already-waiting";
+    }
+    return {};
+}
 
 // The answer of the caller's check for a proposal, with whatever the check throws made into an answer (never swallowed: it is the reason of the
 // refusal). A proposal whose sum is 0 is not checked: it goes back to its base.
@@ -305,7 +349,8 @@ public:
     //    with it) and one estimate is asked for (start for the first session, condition-changed otherwise). A request that was waiting is replaced;
     //  - the same condition: P stays as it is, whatever it came from (a hand-set P too), and nothing is asked for (a restart of Live by hand,
     //    or after a shot). A request that was left (an estimate that was running when the last session ended, or one that a capture kept)
-    //    is asked for again, once.
+    //    is asked for again, once. A position corrected from the photos that waited to be drawn is dropped as when it could not be drawn
+    //    (DrawFailed): P stays, and the view says that the JPEG of that capture was made with a position the live C does not draw.
     // `live_enabled` is false when the condition has no registration.live: nothing is ever estimated, and P can still be set by a shot or by hand.
     // Throws std::invalid_argument for an empty sha or a base pose that is not finite.
     void BeginSession(const std::string& condition_sha256,const a0::m2::experimental::content_registration::PoseParameters& base_pose,bool live_enabled){
@@ -323,6 +368,7 @@ public:
             return;
         }
         // The same condition: the worker of the session before is gone, so a job that was running did not finish and is asked for again.
+        if(PhotoCorrectionWaits())DropPhotoCorrection();
         base_=base_pose;
         in_flight_=false;
         if(activity_==LivePlacementActivity::estimating && !pending_)activity_=LivePlacementActivity::requested;
@@ -335,11 +381,13 @@ public:
     [[nodiscard]] const std::string& ConditionSha256() const {return sha_;}
 
     // The button: one estimate is asked for. Refused while one is asked for or running, when the condition has no live estimate, and
-    // from a pair capture's request until its result is in.
+    // from a pair capture's request until its result is in. Refused as busy while a position corrected from the photos waits to be drawn:
+    // an estimate never replaces it before it is drawn.
     LiveAskResult RequestEstimate(LiveEstimateAsk ask){
         ++counters_.asked;
         if(!configured_ || !live_enabled_){++counters_.refused;return LiveAskResult::disabled;}
         if(capturing_){++counters_.refused;return LiveAskResult::capturing;}
+        if(PhotoCorrectionWaits()){++counters_.refused;return LiveAskResult::busy;}
         if(activity_!=LivePlacementActivity::idle){++counters_.refused;return LiveAskResult::busy;}
         Ask(ask);
         return LiveAskResult::accepted;
@@ -348,7 +396,7 @@ public:
     // The next job, or nullopt when nothing is asked for or one is running (or a pair capture holds P). Always a full estimate from the
     // condition's base pose.
     [[nodiscard]] std::optional<LiveJob> BeginJob(){
-        if(!configured_ || capturing_ || activity_!=LivePlacementActivity::requested || in_flight_)return std::nullopt;
+        if(!configured_ || capturing_ || activity_!=LivePlacementActivity::requested || in_flight_ || PhotoCorrectionWaits())return std::nullopt;
         LiveJob job;
         job.kind=LiveJobKind::full;
         job.full_reason=ask_==LiveEstimateAsk::button?LiveFullReason::button:ask_==LiveEstimateAsk::condition_changed?LiveFullReason::condition_reloaded:LiveFullReason::session_start;
@@ -363,11 +411,11 @@ public:
     enum class AcceptKind {pending_draw,not_decided,discarded_stale};
     // The outcome of a job. A usable one becomes the position that is wanted: P is replaced when it has been drawn (Committed), not before.
     // Anything else leaves P as it is, records the reasons, and asks for nothing more. The result of a job that a hand press, a pair
-    // capture or a new condition overtook is dropped.
+    // capture or a new condition overtook is dropped, and so is one that comes while a position corrected from the photos waits to be drawn.
     AcceptKind Accept(const LiveJob& job,const LiveEstimateOutcome& outcome){
         const bool mine=in_flight_ && job.id==in_flight_id_;
         if(mine)in_flight_=false;
-        if(!mine || job.revision!=revision_ || capturing_){
+        if(!mine || job.revision!=revision_ || capturing_ || PhotoCorrectionWaits()){
             ++counters_.discarded_stale;
             if(mine && activity_==LivePlacementActivity::estimating){activity_=LivePlacementActivity::idle;ask_.reset();}
             return AcceptKind::discarded_stale;
@@ -393,11 +441,14 @@ public:
         else if(activity_==LivePlacementActivity::estimating){activity_=LivePlacementActivity::idle;ask_.reset();}
     }
 
-    // The mapping that C has to be drawn with: the position that waits to be drawn (an estimate's or a hand step's), else P.
+    // The mapping that C has to be drawn with: the position that waits to be drawn (an estimate's, a hand step's or one corrected from the
+    // photos), else P.
     [[nodiscard]] const a0::m2::experimental::RegisteredMapping& Wanted() const {return pending_?pending_->mapping:placement_;}
     [[nodiscard]] bool HasPending() const {return pending_.has_value();}
-    // The position that waits to be drawn is an estimate's (not a hand step's).
+    // The position that waits to be drawn is an estimate's (not a hand step's, nor one corrected from the photos).
     [[nodiscard]] bool PendingIsEstimate() const {return pending_ && pending_->kind==PendingKind::estimate;}
+    // The position that waits to be drawn is one corrected from the photos (ApplyCapture at the level photo-corrected).
+    [[nodiscard]] bool PendingIsPhotoCorrection() const {return PhotoCorrectionWaits();}
     // Changes whenever Wanted() does (a position waits, a position that waited is dropped, a shot, a new condition), not when a pending
     // position becomes P.
     [[nodiscard]] std::uint64_t WantedSerial() const {return wanted_serial_;}
@@ -408,6 +459,7 @@ public:
         pending_.reset();
         placement_=pending.mapping;
         hand_discarded_by_condition_=false;
+        photo_not_drawn_=false;
         if(pending.kind==PendingKind::estimate){
             source_=pending.source;
             ClearHand();hand_returned_=false;
@@ -415,6 +467,15 @@ public:
             outcome_=LivePlacementOutcomeKind::placed;outcome_ask_=ask_;failure_.clear();
             activity_=LivePlacementActivity::idle;ask_.reset();
             ++counters_.placed;
+        }else if(pending.kind==PendingKind::photo_corrected){
+            // A position corrected from the photos: P is the mapping the capture's JPEG was remade with, after-capture, with no hand mark and
+            // nothing said of a range (the photo correction takes no position beyond a range). What an estimate came to before is not
+            // what made P.
+            source_=LivePlacementSource::after_capture;
+            ClearHand();hand_returned_=false;
+            beyond_envelope_=false;exceeded_.clear();
+            outcome_=LivePlacementOutcomeKind::none;outcome_ask_.reset();failure_.clear();
+            ++counters_.photo_corrections_drawn;
         }else{
             // A hand step: the position is by hand, or it is what it was before the hand steps (the sum came back to 0, or the result is
             // the condition's own position), and then no hand mark stays.
@@ -435,8 +496,11 @@ public:
         ++serial_;capture_.reset();
     }
     // The wanted mapping could not be drawn: a pending position is dropped and P stays (and the sum of a hand step that waited is P's again).
+    // A position corrected from the photos that could not be drawn leaves P, its source and its serial, and the view says that the JPEG of
+    // that capture was made with a position the live C does not draw; the next pair capture is taken with P.
     void DrawFailed(std::string reason){
         if(!pending_)return;
+        if(pending_->kind==PendingKind::photo_corrected){DropPhotoCorrection();return;}
         const bool estimate=pending_->kind==PendingKind::estimate;
         pending_.reset();
         ++wanted_serial_;
@@ -469,11 +533,13 @@ public:
         if(capturing_)return refuse(LiveHandOutcome::refused_capturing);
         if(!context.live_running)return refuse(LiveHandOutcome::refused_stopped);
         if(!context.drawn_with_placement)return refuse(LiveHandOutcome::refused_not_drawn);
+        // A position corrected from the photos waits to be drawn: the screen is not drawn with the position in force yet.
+        if(PhotoCorrectionWaits())return refuse(LiveHandOutcome::refused_not_drawn);
         if(delta.IsZero())return refuse(LiveHandOutcome::refused_zero);
         // What the press builds on: the position that waits when it is a hand step, else P (or P's own base when P is by hand).
         a0::m2::experimental::HandCounts before;
         auto& proposal=prepared.proposal;
-        if(pending_ && pending_->kind!=PendingKind::estimate){
+        if(HandWaits()){
             proposal.base=*pending_->hand_base;proposal.base_source=*pending_->base_source;before=pending_->total;
             proposal.base_beyond_envelope=pending_->base_beyond_envelope;proposal.base_exceeded=pending_->base_exceeded;
         }else if(source_==LivePlacementSource::manual){
@@ -495,6 +561,7 @@ public:
         const auto refuse=[&](LiveHandOutcome outcome){++counters_.hand_refused;result.outcome=outcome;return result;};
         if(!configured_)return refuse(LiveHandOutcome::refused_not_configured);
         if(capturing_)return refuse(LiveHandOutcome::refused_capturing);
+        if(PhotoCorrectionWaits())return refuse(LiveHandOutcome::refused_not_drawn);
         // Stale when what the press built on changed: P (serial), the hand position that waits (hand_serial), or anything that moved the revision
         // (another press, a capture, a new condition). An estimate's result that came meanwhile and waits to be drawn is not: it is withdrawn below.
         if(proposal.revision!=revision_ || proposal.hand_serial!=hand_serial_ || proposal.serial!=serial_)return refuse(LiveHandOutcome::refused_stale);
@@ -544,6 +611,25 @@ public:
         }
         return CommitHandStep(prepared.proposal,EvaluateLiveHandCheck(checker,prepared.proposal));
     }
+    // "Back to automatic": the press that takes off the whole sum entered by hand (the sum of the hand position that waits, else P's), so
+    // the answer is the one of a hand press whose sum comes back to 0: P goes back to the position before the first hand press, bit for bit,
+    // with the source it had, and no hand mark stays; P becomes it once drawn (Committed, serial +1), or at once when the hand position had
+    // not been drawn yet. Nothing is checked. It is refused as a hand press is (a pair capture holds P, Live is stopped, the screen is not
+    // drawn with P, a position corrected from the photos waits to be drawn), and with refused_zero when nothing was entered by hand (P is
+    // not by hand and no hand position waits); a refusal changes nothing.
+    LiveHandResult ReturnToAutomatic(const LiveHandContext& context){
+        a0::m2::experimental::HandCounts entered;
+        if(HandWaits())entered=pending_->total;
+        else if(source_==LivePlacementSource::manual)entered=hand_total_;
+        const auto negate=[](std::int32_t v,bool& ok){
+            if(v==std::numeric_limits<std::int32_t>::min()){ok=false;return std::int32_t{0};}
+            return static_cast<std::int32_t>(-v);
+        };
+        bool ok=true;
+        const a0::m2::experimental::HandCounts back{negate(entered.seam_dx,ok),negate(entered.seam_dy,ok),negate(entered.rotation,ok)};
+        if(!ok){++counters_.hand_refused;LiveHandResult refused;refused.outcome=LiveHandOutcome::refused_range;refused.total=entered;return refused;}
+        return HandStep(back,context,LiveHandChecker{});
+    }
 
     // ---- A pair capture (#437 stage 2) ----
     // The request of a pair capture: P is frozen until the capture's result is in (ApplyCapture, or EndCapture when there is none). What the
@@ -552,12 +638,14 @@ public:
     // dropped, and the estimate that was asked for stays asked for: it is gone when the JPEG's result is applied, and it runs once when Live
     // starts again if there is no JPEG. While frozen, a hand press and the button are refused, and no job begins.
     // `drawn_with_placement`: the picture on the screen was drawn with a table baked for P (the caller compares); without it the capture is
-    // not admitted and nothing changes. A capture of one camera is not a pair capture and does not call this.
+    // not admitted and nothing changes. While a position corrected from the photos waits to be drawn, the capture is not admitted either
+    // (not_drawn) and the position keeps waiting: no pair capture is admitted until it is drawn. A capture of one camera is not a pair
+    // capture and does not call this.
     LiveCaptureBegin BeginCapture(bool drawn_with_placement){
         LiveCaptureBegin begin;
         if(!configured_){begin.admission=LiveCaptureAdmission::not_configured;return begin;}
         if(capturing_){begin.admission=LiveCaptureAdmission::already_capturing;return begin;}
-        if(!drawn_with_placement){begin.admission=LiveCaptureAdmission::not_drawn;return begin;}
+        if(!drawn_with_placement || PhotoCorrectionWaits()){begin.admission=LiveCaptureAdmission::not_drawn;return begin;}
         begin.admission=LiveCaptureAdmission::accepted;
         begin.dropped_pending=pending_.has_value();
         begin.dropped_estimate=in_flight_ || activity_==LivePlacementActivity::estimating;
@@ -576,12 +664,19 @@ public:
     [[nodiscard]] bool Capturing() const {return capturing_;}
 
     // A capture ended with a JPEG made at geometry level `level` with `mapping` (the mapping of that level). The capture is over, whatever the
-    // answer. A request that waited, a job that ran and a position that waited are dropped. The capture does not move P (#437): P, its source,
-    // its serial and what was entered by hand stay as they are, whatever the level.
+    // answer. A request that waited, a job that ran and a position that waited are dropped. The capture does not move P at once (#437): P,
+    // its source, its serial and what was entered by hand stay as they are, whatever the level.
     //  - level "confirmed" (the JPEG was made with P): `mapping` must be P;
     //  - level "G4" (the JPEG was made with the condition's own position: P is the condition's own, or the cheap check refused P): `mapping`
     //    must be the condition's own;
+    //  - level "photo-corrected" (the JPEG was remade with a position corrected from the photos): taken only as CheckPhotoCorrection says
+    //    (the same condition, a finite mapping with no layer 2, `given_serial` recorded and equal to P's serial, P not by hand, no hand
+    //    position and no other corrected position waiting). `mapping`, layer 2 left out, then waits to be drawn (Wanted(), source
+    //    after-capture), and P becomes it when it has been drawn (Committed: P, the source after-capture and the serial +1), not before.
+    //    Until then no pair capture is admitted, a hand press is refused (not drawn) and an estimate is not asked for (busy). When it cannot
+    //    be drawn (DrawFailed), P stays;
     //  - any other level (G1 to G3: a JPEG made with a position that the live view did not draw) is refused and changes nothing.
+    // While a position corrected from the photos waits to be drawn, a capture's result of any level is refused and changes nothing.
     // `condition_sha256` is the sha of the condition the JPEG was made with: another one than the session's is refused (false) and
     // changes nothing. `given_serial`, when the capture recorded the position it was given, must be P's serial. `layer_two_max_px`: the
     // largest shift of a layer 2 in `mapping` (LivePlacementLayerTwoMaxPx), kept in the note. `seam_difference_px`: the record's difference
@@ -592,11 +687,14 @@ public:
         std::optional<double> layer_two_max_px=std::nullopt,std::optional<std::uint64_t> given_serial=std::nullopt,
         std::optional<double> seam_difference_px=std::nullopt,double difference_pitch_mm=0,bool difference_beyond_range=false){
         capturing_=false;
+        if(PhotoCorrectionWaits())return false;
         if(!configured_ || condition_sha256!=sha_ || !Finite(mapping.pose) || !Finite(mapping.surface))return false;
         if(given_serial && *given_serial!=serial_)return false;
         const a0::m2::experimental::RegisteredMapping condition{base_,{},std::nullopt};
+        const bool corrected=level==kLiveCapturePhotoCorrectedLevel;
         if(level==kLiveCaptureConfirmedLevel){if(!LivePlacementSameMapping(mapping,placement_))return false;}
         else if(level=="G4"){if(!LivePlacementSameMapping(mapping,condition))return false;}
+        else if(corrected){if(CheckPhotoCorrection(mapping,condition_sha256,given_serial)!=LivePhotoCorrectionAnswer::accepted)return false;}
         else return false;
         LivePlacementCaptureNote note;
         note.level=level;note.before=placement_;note.before_source=source_;
@@ -612,7 +710,32 @@ public:
         // An estimate that decided nothing before the shot is not what the row says after it: the shot is (a later estimate is said again).
         if(outcome_==LivePlacementOutcomeKind::not_decided){outcome_=LivePlacementOutcomeKind::none;outcome_ask_.reset();failure_.clear();}
         capture_=std::move(note);
+        photo_not_drawn_=false;
+        if(corrected){
+            Pending pending;
+            pending.kind=PendingKind::photo_corrected;
+            pending.mapping=a0::m2::experimental::RegisteredMapping{mapping.pose,mapping.surface,std::nullopt};
+            pending.source=LivePlacementSource::after_capture;
+            pending_=std::move(pending);
+            ++counters_.photo_corrections_taken;
+        }
         return true;
+    }
+    // Whether a capture's position corrected from the photos (the level photo-corrected) would be taken now, and why not. Changes nothing.
+    // The capture must have recorded the serial of the position it was given, and it must be P's: the same record that comes again after
+    // its position was drawn is refused (the serial moved).
+    [[nodiscard]] LivePhotoCorrectionAnswer CheckPhotoCorrection(const a0::m2::experimental::RegisteredMapping& mapping,const std::string& condition_sha256,
+        std::optional<std::uint64_t> given_serial) const {
+        if(!configured_)return LivePhotoCorrectionAnswer::not_configured;
+        if(condition_sha256!=sha_)return LivePhotoCorrectionAnswer::other_condition;
+        if(!Finite(mapping.pose) || !Finite(mapping.surface))return LivePhotoCorrectionAnswer::not_finite;
+        if(LivePlacementHasLayerTwo(mapping))return LivePhotoCorrectionAnswer::layer_two;
+        if(!given_serial)return LivePhotoCorrectionAnswer::no_serial;
+        if(*given_serial!=serial_)return LivePhotoCorrectionAnswer::other_serial;
+        if(source_==LivePlacementSource::manual)return LivePhotoCorrectionAnswer::manual;
+        if(HandWaits())return LivePhotoCorrectionAnswer::hand_waiting;
+        if(PhotoCorrectionWaits())return LivePhotoCorrectionAnswer::already_waiting;
+        return LivePhotoCorrectionAnswer::accepted;
     }
     [[nodiscard]] const std::optional<LivePlacementCaptureNote>& Capture() const {return capture_;}
 
@@ -631,8 +754,10 @@ public:
         view.live_enabled=live_enabled_;view.counters=counters_;
         view.base_source=base_source_;view.hand_base=hand_base_;
         if(source_==LivePlacementSource::manual)view.hand_entered=hand_total_;
-        if(pending_ && pending_->kind!=PendingKind::estimate)view.hand_wanted=pending_->total;
+        if(HandWaits())view.hand_wanted=pending_->total;
         view.hand_returned=hand_returned_;view.hand_discarded_by_condition=hand_discarded_by_condition_;view.capturing=capturing_;
+        if(PhotoCorrectionWaits())view.photo_corrected_wanted=pending_->mapping;
+        view.photo_corrected_not_drawn=photo_not_drawn_;
         return view;
     }
 
@@ -641,7 +766,9 @@ private:
     using Surface=a0::m2::experimental::SurfacePlane;
     // estimate: an estimate's position. hand_manual: a hand step's position. hand_restore: a hand step whose position is not by hand (the
     // sum came back to 0, or the result is the condition's own position): P becomes it with the source `source` and no hand mark.
-    enum class PendingKind {estimate,hand_manual,hand_restore};
+    // photo_corrected: a capture's position corrected from the photos: P becomes it with the source after-capture and no hand mark. Only the
+    // two hand kinds carry hand_base and base_source: code that reads them asks HandWaits(), never "not an estimate".
+    enum class PendingKind {estimate,hand_manual,hand_restore,photo_corrected};
     struct Pending {
         PendingKind kind{PendingKind::estimate};
         a0::m2::experimental::RegisteredMapping mapping;
@@ -663,12 +790,22 @@ private:
     static bool Finite(const Surface& s){return std::isfinite(s.h0_mm) && std::isfinite(s.slope_x) && std::isfinite(s.slope_y);}
     static void RequireFinite(const Pose& p){if(!Finite(p))throw std::invalid_argument("live placement: the base pose must be finite");}
     void ClearHand(){base_source_.reset();hand_base_.reset();hand_total_={};base_beyond_=false;base_exceeded_.clear();}
+    // A hand step's position waits to be drawn (its hand_base and base_source are set).
+    [[nodiscard]] bool HandWaits() const {return pending_ && (pending_->kind==PendingKind::hand_manual || pending_->kind==PendingKind::hand_restore);}
+    [[nodiscard]] bool PhotoCorrectionWaits() const {return pending_ && pending_->kind==PendingKind::photo_corrected;}
+    // A position corrected from the photos that waited is dropped without being drawn: P, its source and its serial stay.
+    void DropPhotoCorrection(){
+        pending_.reset();
+        ++wanted_serial_;
+        photo_not_drawn_=true;
+        ++counters_.photo_corrections_not_drawn;
+    }
     void ResetPlacement(){
         placement_=a0::m2::experimental::RegisteredMapping{base_,{},std::nullopt};
         source_=LivePlacementSource::fixed_condition;
         ClearHand();hand_returned_=false;hand_discarded_by_condition_=false;
         beyond_envelope_=false;exceeded_.clear();
-        pending_.reset();in_flight_=false;capture_.reset();
+        pending_.reset();in_flight_=false;capture_.reset();photo_not_drawn_=false;
         outcome_=LivePlacementOutcomeKind::none;outcome_ask_.reset();failure_.clear();
         activity_=LivePlacementActivity::idle;ask_.reset();
         ++revision_;++wanted_serial_;++serial_;
@@ -695,6 +832,9 @@ private:
     bool base_beyond_{false};                // what was said of hand_base: an estimate that was applied beyond a range
     std::vector<std::string> base_exceeded_;
     bool hand_returned_{false},hand_discarded_by_condition_{false};
+    // A position corrected from the photos was dropped without being drawn: the JPEG of the last capture was made with a position the live C
+    // does not draw. Cleared when P changes, a capture's result is applied, or the condition changes.
+    bool photo_not_drawn_{false};
     bool beyond_envelope_{false};
     std::vector<std::string> exceeded_;
     std::optional<Pending> pending_;
