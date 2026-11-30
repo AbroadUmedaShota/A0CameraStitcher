@@ -2562,6 +2562,11 @@ if(BUILD_TESTING)
     # one, with its edges, its order and its codes. Header only and linked to no library of the project.
     a0_add_registration_lane_test(m2_photo_correction_contracts tests/photo_correction_tests.cpp)
     target_include_directories(m2_photo_correction_contracts PRIVATE src/m2/include)
+    # No caller of the product declares that its live view takes a position corrected from the photos (#437): the declaration keeps its false
+    # default until the change that makes a caller's live view take it, with that caller's live/JPEG agreement test (reads the sources; runs nothing).
+    add_test(NAME m2_photo_correction_caller_source_contracts
+        COMMAND "${CMAKE_COMMAND}" "-DSOURCE_ROOT=${CMAKE_SOURCE_DIR}" -P "${CMAKE_SOURCE_DIR}/tests/photo_correction_caller_source_tests.cmake")
+    set_tests_properties(m2_photo_correction_caller_source_contracts PROPERTIES TIMEOUT 120)
     a0_add_registration_lane_test(m2_fixed_composite_registration_text_contracts tests/fixed_composite_registration_text_tests.cpp)
     target_include_directories(m2_fixed_composite_registration_text_contracts PRIVATE src/phase0/include)
     target_link_libraries(m2_fixed_composite_registration_text_contracts PRIVATE a0_m2_capture_registration)
