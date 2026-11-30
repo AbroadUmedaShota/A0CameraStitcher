@@ -1010,7 +1010,7 @@ struct ConfirmedSeamDifference {
         if (remade_contradicted) text += "。直した後の合成も、" + contradicted;
         return text;
     }
-    if (code == "kept-not-enabled") return "この条件には写真で位置を直す設定が無いため、写真に合わせた直しはしていません";
+    if (code == "kept-not-enabled") return "写真で位置を直す設定が条件に無いか、この画面ではまだ使えないため、写真に合わせた直しはしていません";
     if (code == "kept-gate-within-line") {
         // The row is decided by the maximum alone (the maximum plus the guard band is within the line). "Within the line" is said only when the
         // range the gate checked can be said to be within it: a pass, or a failure for places not measured without any of the three findings

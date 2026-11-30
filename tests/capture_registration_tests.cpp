@@ -3149,7 +3149,7 @@ std::optional<bool> LevelSaysBeyond(const ex::CaptureRegistration& c,const ex::C
     return d.beyond_envelope_applied;
 }
 
-// T2: the synthetic rig through the capture path (PrepareCaptureRegistration, MeasureCaptureRegistrationGate, ApplyPhotoCorrection), then the
+// The photo correction on the capture path: the synthetic rig through the capture path (PrepareCaptureRegistration, MeasureCaptureRegistrationGate, ApplyPhotoCorrection), then the
 // record (RecordOfCapture) through the v11 writer and reader. The cameras are the profile's own, so the true position of B is the base pose
 // with a flat sheet. The lower limit of the seam difference is a made-up number (kMadeUpLowerLimit).
 A0_TEST_OWN_FRAME void PhotoCorrectionCapture(){
@@ -3160,6 +3160,8 @@ A0_TEST_OWN_FRAME void PhotoCorrectionCapture(){
     const std::string sha=fx::Hex64('7');
     auto request=Request(g,a,b,4);
     request.condition_sha256=sha;request.photo_correction_minimum_difference_px=kMadeUpLowerLimit;
+    // The scenes below are a caller whose live view takes a corrected position (the two named scenes after (h) set it by their own request).
+    request.live_takes_photo_correction=true;
     const std::uint32_t seam=request.estimator.geometry.seam_column;
     const cr::PoseModel model_b(g.parameters.camera_b);
     const auto centre_a=cr::PoseModel(g.parameters.camera_a).Centre({});
@@ -3327,6 +3329,36 @@ A0_TEST_OWN_FRAME void PhotoCorrectionCapture(){
         const auto before=ex::CaptureEstimateRunsForTest();
         ex::ApplyPhotoCorrection(r,prepared);
         CHECK(ex::CaptureEstimateRunsForTest()==before && prepared.capture.photo_correction && prepared.capture.photo_correction->remade_gate.has_value());
+    }
+    // The caller does not take a corrected position (the default of the request), the condition carries the lower limit and the position is moved
+    // past it: row 2. The JPEG is the given position's, the record carries no limit, the estimate ran once, and the capture is the one a condition
+    // without the limit makes, bit for bit; the v11 writer and reader take the record.
+    {
+        auto r=given(ex::ConfirmedPositionSource::after_capture,far);r.live_takes_photo_correction=false;
+        const auto x=run(r);
+        const auto& c=x.prepared.capture;
+        CHECK(outcome(x)=="kept-not-enabled" && c.photo_correction && !c.photo_correction->minimum_difference_px && !c.photo_correction->corrected_mapping && !c.photo_correction->remade_gate);
+        CHECK(c.level.level==ex::GeometryLevel::confirmed && SameBits(c.level.mapping.pose,far.pose) && SamePlaneBits(c.level.mapping.surface,far.surface));
+        CHECK(!ex::PhotoCorrectionLowerLimitOf(r).has_value());
+        recorded(x,r,__LINE__);
+        auto without=given(ex::ConfirmedPositionSource::after_capture,far);without.photo_correction_minimum_difference_px.reset();
+        const auto y=run(without);
+        CHECK(outcome(y)=="kept-not-enabled" && x.prepared.composite.image.bgr==y.prepared.composite.image.bgr &&
+            ReportTextV11(x.record)==ReportTextV11(y.record));
+        // No position given: the limit is no more recorded than for a condition without it.
+        auto none=request;none.live_takes_photo_correction=false;
+        const auto z=run(none);
+        CHECK(outcome(z)=="not-given" && z.prepared.capture.photo_correction && !z.prepared.capture.photo_correction->minimum_difference_px);
+        recorded(z,none,__LINE__);
+    }
+    // The same capture of a caller that takes a corrected position: corrected, the limit recorded.
+    {
+        auto r=given(ex::ConfirmedPositionSource::after_capture,far);r.live_takes_photo_correction=true;
+        const auto x=run(r);
+        const auto& c=x.prepared.capture;
+        CHECK(ex::PhotoCorrectionLowerLimitOf(r)==std::optional<double>(kMadeUpLowerLimit));
+        CHECK(outcome(x)=="corrected" && c.level.level==ex::GeometryLevel::photo_corrected && c.photo_correction && c.photo_correction->minimum_difference_px==std::optional<double>(kMadeUpLowerLimit));
+        recorded(x,r,__LINE__);
     }
 }
 

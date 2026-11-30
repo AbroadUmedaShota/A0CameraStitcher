@@ -383,6 +383,12 @@ struct StillReviewRequest {
         // writes its JPEG and its report. False (a calibration's sample, whose window is its own): a check that finds the deadline passed stops the
         // writer with an exception, as for every other review.
         bool survives_deadline{false};
+        // #437: true only for a caller whose live view takes a position corrected from the photos: its live position machine accepts a capture
+        // at the level photo-corrected, draws it, and admits no pair capture until it is drawn. False (the default): the condition's lower limit
+        // of the photo correction is not handed to the decision, so the capture is made with the position it was given and records
+        // kept-not-enabled. Set it in code only, in the same change that adds the live/JPEG agreement test of that caller's path; it is never
+        // read from a file, an environment variable or a screen. Keep it the last field: callers build this struct by aggregate initialisation.
+        bool live_takes_photo_correction{false};
     };
     std::optional<FixedCompositeRegistration> fixed_composite_registration;
 };

@@ -2147,12 +2147,17 @@ GateSettings GateSettingsOfLevel(GeometryLevel level){
     return s;
 }
 
+std::optional<double> PhotoCorrectionLowerLimitOf(const CaptureRegistrationRequest& r){
+    if(!r.live_takes_photo_correction)return std::nullopt;
+    return r.photo_correction_minimum_difference_px;
+}
+
 photo_correction::Input PhotoCorrectionInputOf(const CaptureRegistrationRequest& r,const CaptureRegistration& c,bool time_budget_allows_remake){
     photo_correction::Input in;
     // A position of this request's condition that passed the entrance (a refused one stops the capture before this).
     const bool given=c.confirmed_position && !r.condition_sha256.empty() && c.confirmed_position->condition_sha256==r.condition_sha256;
     in.position_given=given;
-    in.minimum_difference_px=r.photo_correction_minimum_difference_px;
+    in.minimum_difference_px=PhotoCorrectionLowerLimitOf(r);
     in.position_set_by_hand=given && c.confirmed_position->source==ConfirmedPositionSource::manual;
     in.estimate_present=c.registration.has_estimate;
     in.estimate_trusted=Trusted(c.registration);
@@ -2199,7 +2204,7 @@ PreparedCaptureRegistration RemadeWithEstimate(const CaptureRegistrationRequest&
 void ApplyPhotoCorrection(const CaptureRegistrationRequest& r,PreparedCaptureRegistration& prepared){
     const auto& c=prepared.capture;
     PhotoCorrectionRecord record;
-    const auto& minimum=r.photo_correction_minimum_difference_px;
+    const auto minimum=PhotoCorrectionLowerLimitOf(r);
     if(minimum && photo_correction::IsUsableMinimumDifference(*minimum))record.minimum_difference_px=minimum;
     if(c.confirmed_check)record.seam_difference_px=c.confirmed_check->seam_difference_px;
     record.given_gate=PhotoCorrectionGateOf(c.gate);

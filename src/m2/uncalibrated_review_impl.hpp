@@ -241,6 +241,7 @@ StillReviewResult WriteUncalibratedStillReview(const StillReviewRequest& r){
         q.confirmed_position=r.fixed_composite_registration->confirmed_position;q.condition_sha256=r.fixed_composite_registration->condition_sha256;
         // The photo correction's lower limit, when the condition carries it (no value in code: without it the position is never corrected).
         if(c.registration.photo_correction)q.photo_correction_minimum_difference_px=c.registration.photo_correction->minimum_seam_difference_px;
+        q.live_takes_photo_correction=r.fixed_composite_registration->live_takes_photo_correction;
         const auto started=std::chrono::steady_clock::now();
         // Nothing is created before this point, so a refusal here leaves only the originals.
         try{reg_prepared=PrepareCaptureRegistration(q);}
