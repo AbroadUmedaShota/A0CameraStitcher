@@ -38,9 +38,9 @@ set(A0_LIVE_VIEW_MAP_MEASURED_USERS A0CameraStitcher.WpdDualPreview A0CameraStit
 
 set(a0_live_view_map_dir "${CMAKE_BINARY_DIR}/generated/live-view-map")
 
-# Writes the generated header of one folder. `numbers_a` and `numbers_b` are "scale_x,scale_y,offset_x,offset_y"; both empty: the nominal S,
+# Writes the generated header of one folder. `numbers_A` and `numbers_B` are "scale_x,scale_y,offset_x,offset_y"; both empty: the nominal S,
 # written as the expressions that live_view_frame_map.hpp compares with its own nominal S.
-function(a0_live_view_map_write_header kind has_values provenance label numbers_a numbers_b)
+function(a0_live_view_map_write_header kind has_values provenance label numbers_A numbers_B)
     if(has_values)
         set(a0_has_values "true")
         foreach(a0_side A B)
