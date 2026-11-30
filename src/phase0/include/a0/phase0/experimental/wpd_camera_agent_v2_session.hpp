@@ -98,7 +98,7 @@ public:
         state.presses.push_back({WpdAgentV2Press::StepPosition,step==nullptr,step?step:""});
         state.composite=Composite();
         state.placement=Placement();
-        const auto order=ConditionOrder(aliases);
+        const auto order=ConditionOrder();
         const auto inputs=LevelInputs(aliases.size());
         const auto now=LevelClock::now();
         if(level_rows_.size()!=aliases.size())level_rows_.assign(aliases.size(),AgentLevelRow{});
@@ -149,10 +149,10 @@ public:
         return std::get<WpdAgentFramePayload>(frame);
     }
 
-    // The newest picture of C, while Live runs. The same picture is answered until a new one is drawn.
+    // The newest picture of C, while Live runs and C is shown (both frames new). The same picture is answered until a new one is drawn.
     WpdAgentV2Answer<WpdAgentV2CompositeFramePayload> CompositeFrame(){
         if(!lane_ || !base_.LiveRunning())return WpdAgentV2Rejection::CompositeFrameUnavailable;
-        const auto picture=lane_->Picture();
+        const auto picture=lane_->ShownPicture();
         if(!picture)return WpdAgentV2Rejection::CompositeFrameUnavailable;
         WpdAgentV2CompositeFramePayload payload;
         payload.frame_number=picture->frame_number;
@@ -166,7 +166,9 @@ public:
     void Tick(){
         base_.Tick();
         // The lanes stop when the session stops (a press, a failure, the end of the workers), not while the bodies are still being looked for.
-        if(lane_ && lane_->Running() && !base_.LiveRunning() && !BodiesBeingLookedFor())lane_->RequestStop();
+        // The two are read under two locks, in this order: the state only goes from looking for the bodies to running and from running to
+        // stopped, so a look that ends between the two reads is seen as running, never as stopped.
+        if(lane_ && lane_->Running() && !BodiesBeingLookedFor() && !base_.LiveRunning())lane_->RequestStop();
         hand_->Advance();
     }
 
@@ -193,6 +195,8 @@ public:
     // A check runs, presses wait, or a position that a check accepted is not drawn yet.
     [[nodiscard]] bool HandBusy() const {return hand_->Busy() || hand_->queued_presses>0 || hand_->undrawn;}
     [[nodiscard]] std::optional<AgentCompositePicture> LastPicture() const {return lane_?lane_->Picture():std::nullopt;}
+    // The loop of C and the bake run and were not asked to stop.
+    [[nodiscard]] bool LanesRunning() const {return lane_ && lane_->Running();}
 
 private:
     static void LaneLog(const std::string& line){Log(AgentLogLine(line));}
@@ -278,6 +282,7 @@ private:
             target.height=static_cast<std::uint32_t>(camera.pixels.height);
             target.bytes.assign(camera.pixels.bytes.begin(),camera.pixels.bytes.end());
             (index==0?pair.number_a:pair.number_b)=camera.frames;
+            (index==0?pair.time_a:pair.time_b)=camera.last;
             (index==0?a:b)=true;
         });
         if(!running || !a || !b)return std::nullopt;
@@ -330,20 +335,25 @@ private:
         throw std::invalid_argument("unknown direction");
     }
 
-    // The aliases from left to right when a condition was read: the profile of a condition v3 has camera A on the left and B on the right.
-    std::optional<std::vector<std::string>> ConditionOrder(const std::vector<std::string>& aliases) const {
-        if(!condition_ || !condition_->Read() || aliases.size()!=2)return std::nullopt;
-        return aliases;
+    // The aliases from left to right when a condition was read, from its profile's camera order (none when the profile has no sides: the
+    // words then say the place in the registered order).
+    std::optional<std::vector<std::string>> ConditionOrder() const {
+        if(!condition_ || !condition_->Read())return std::nullopt;
+        return condition_->camera_order;
     }
 
-    WpdAgentV2Placement Placement() const {
+    WpdAgentV2Placement Placement(){
         WpdAgentV2Placement placement;
         if(!runtime_)return placement;
         const auto view=runtime_->Status().placement;
         switch(view.source){
         case LivePlacementSource::fixed_condition:placement.source=WpdAgentV2PlacementSource::FixedCondition;break;
         case LivePlacementSource::manual:placement.source=WpdAgentV2PlacementSource::Manual;break;
-        default:throw std::logic_error("the operator app has no position of this source");
+        default:
+            // A source that stage 2 never makes: no position is said (once in the log), rather than a failure of the whole state.
+            if(!placement_source_logged_)LaneLog("C agent_placement_source_unexpected=1 quality_accepted=0");
+            placement_source_logged_=true;
+            return placement;
         }
         placement.serial=static_cast<std::uint32_t>((std::min<std::uint64_t>)(view.serial,kWpdAgentV2MaxCounter));
         return placement;
@@ -368,6 +378,7 @@ private:
         }
         std::string status;
         if(condition_ && !condition_->Read())status=AgentConditionText(condition_->code);
+        else if(!live && lane_ && BodiesBeingLookedFor())status=AgentCompositeWaitingText();
         else if(!live)status=kAgentCompositeLiveStoppedText;
         else status=view.status_text;
         if(!status.empty())composite.rows.push_back({"status",status});
@@ -395,4 +406,5 @@ private:
     std::optional<LivePlacementMachine> placement_carry_;
     std::vector<AgentLevelRow> level_rows_;
     bool closing_{false};
+    bool placement_source_logged_{false};
 };

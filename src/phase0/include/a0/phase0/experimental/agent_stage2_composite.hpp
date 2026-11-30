@@ -17,6 +17,7 @@
 #include "a0/phase0/experimental/live_composite_frame.hpp"
 #include "a0/phase0/experimental/live_registration_runtime.hpp"
 #include "a0/phase0/experimental/live_view_frame_map.hpp"
+#include "a0/phase0/experimental/preview_pair_fresh.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -47,6 +48,8 @@ inline constexpr std::chrono::milliseconds kAgentBakePeriod{20};
 struct AgentFramePair {
     LiveFramePixels a, b;
     std::uint64_t number_a{}, number_b{};
+    // When each frame arrived (the cameras' own times of their newest frame).
+    std::chrono::steady_clock::time_point time_a{}, time_b{};
 };
 using AgentFrameSource = std::function<std::optional<AgentFramePair>()>;
 // The one place where a picture of C becomes a JPEG. The host gives it; an empty answer or an exception means that no JPEG was made.
@@ -165,11 +168,15 @@ public:
             std::mutex mutex;
             std::condition_variable_any wake;
             std::unique_lock lock(mutex);
+            // A pass that throws is logged once until a pass ends again.
+            bool failing = false;
             while (!stop.stop_requested()) {
                 try {
                     DrawOnce();
+                    failing = false;
                 } catch (...) {
-                    Log("C agent_composite pass_failure=1");
+                    if (!failing) Log("C agent_composite pass_failure=1");
+                    failing = true;
                 }
                 (void)wake.wait_for(lock, stop, config_.period, [] { return false; });
             }
@@ -197,6 +204,12 @@ public:
         std::lock_guard lock(mutex_);
         return picture_;
     }
+    // The newest picture while it is shown: not while the frames are not both new (the view says that C waits for them).
+    [[nodiscard]] std::optional<AgentCompositePicture> ShownPicture() const {
+        std::lock_guard lock(mutex_);
+        if (!view_.has_picture) return std::nullopt;
+        return picture_;
+    }
     // The plan that the newest picture was drawn with (the plan "on the screen").
     [[nodiscard]] std::shared_ptr<const FixedPreviewPlan> DrawnPlan() const {
         std::lock_guard lock(mutex_);
@@ -214,6 +227,16 @@ public:
             pair.reset();
         }
         if (!pair) return;
+        // As in the development preview: C is drawn only from a pair whose two frames are both new (PreviewPairFresh), and is not shown
+        // otherwise. A camera that stopped sending stops C.
+        if (!PreviewPairFresh(std::chrono::steady_clock::now(), pair->time_a, pair->time_b)) {
+            std::lock_guard lock(mutex_);
+            if (view_.state != AgentCompositeState::unavailable) view_.state = AgentCompositeState::waiting;
+            view_.has_picture = false;
+            view_.rebaking = false;
+            view_.status_text = AgentCompositeWaitingText();
+            return;
+        }
         const auto reduced = ReduceLivePair(pair->a, pair->b, config_.mount);
         const LiveViewMaps* maps = config_.view_maps ? &*config_.view_maps : nullptr;
         if (choice_.Refresh(config_.source, config_.mount, reduced.a.width, reduced.a.height, maps)) {
@@ -260,6 +283,13 @@ public:
             view_.status_text = picture_ ? AgentCompositeRebakingText() : AgentCompositeWaitingText();
             return;
         }
+        {
+            // As in the development preview: a pair that was drawn already is not drawn again (the same frame numbers), unless the plan of P
+            // changed since.
+            std::lock_guard lock(mutex_);
+            if (picture_ && view_.has_picture && picture_->plan == plan && pair->number_a == drawn_number_a_ && pair->number_b == drawn_number_b_)
+                return;
+        }
         FixedPreviewChoice draw;
         draw.mode = chosen.mode;
         draw.plan = *plan;
@@ -290,6 +320,8 @@ public:
         next.plan = plan;
         next.pixels = frame.pixels;
         picture_ = std::move(next);
+        drawn_number_a_ = pair->number_a;
+        drawn_number_b_ = pair->number_b;
         view_.state = AgentCompositeState::drawn;
         view_.has_picture = true;
         view_.frame_number = picture_->frame_number;
@@ -327,6 +359,7 @@ private:
     std::string last_failure_;
     mutable std::mutex mutex_;
     std::optional<AgentCompositePicture> picture_;
+    std::uint64_t drawn_number_a_{}, drawn_number_b_{};   // the frame numbers of the pair that picture_ was drawn from
     AgentCompositeView view_;
     std::jthread loop_, bake_;   // last: stopped and joined first
 };
