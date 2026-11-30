@@ -218,7 +218,8 @@ std::string ConfirmedCheckJson(const std::optional<ConfirmedPositionCheck>& chec
 }
 // The photo correction, the composite fallback and the warning tolerance (report v11, formats document 4.15).
 std::string PhotoCorrectionGateJson(const PhotoCorrectionGate& g){
-    return "{\"state\":"+Text(rg::GateStateCode(g.state))+",\"cause\":"+Text(rg::GateCauseCode(g.cause))+",\"maximumPx\":"+OptNum(g.maximum_px)+"}";
+    return "{\"state\":"+Text(rg::GateStateCode(g.state))+",\"cause\":"+Text(rg::GateCauseCode(g.cause))+",\"maximumPx\":"+OptNum(g.maximum_px)+
+        ",\"placementMismatch\":"+Bool(g.placement_mismatch)+"}";
 }
 std::string PhotoCorrectionJson(const std::optional<PhotoCorrectionRecord>& record){
     if(!record)throw std::logic_error("report v11 record has no photo correction");
@@ -515,11 +516,12 @@ std::string CanonicalText(const std::string& text){
 }
 
 PhotoCorrectionGate ReadPhotoCorrectionGate(const Value& v){
-    Fields(v,{"state","cause","maximumPx"});
+    Fields(v,{"state","cause","maximumPx","placementMismatch"});
     PhotoCorrectionGate g;
     const auto state=rg::ParseGateState(ReadText(At(v,"state")));if(!state)Reject("photo correction gate state");g.state=*state;
     const auto cause=rg::ParseGateCause(ReadText(At(v,"cause")));if(!cause)Reject("photo correction gate cause");g.cause=*cause;
     g.maximum_px=ReadOptNum(At(v,"maximumPx"));
+    g.placement_mismatch=ReadBool(At(v,"placementMismatch"));
     return g;
 }
 PhotoCorrectionRecord ReadPhotoCorrection(const Value& v){
@@ -1036,10 +1038,12 @@ bool SameOptionalNumber(const std::optional<double>& a,const std::optional<doubl
 bool UsableQuantity(double v){return std::isfinite(v) && v>=0;}
 const char* PhotoCorrectionGateFault(const PhotoCorrectionGate& g){
     if(g.maximum_px && (!UsableQuantity(*g.maximum_px) || g.state==rg::GateState::not_run))return "photo correction gate maximum";
+    // A gate that did not run found nothing, so it found no contradicted placement either.
+    if(g.placement_mismatch && g.state==rg::GateState::not_run)return "photo correction gate placement";
     return "";
 }
 bool SameGate(const PhotoCorrectionGate& p,const rg::RegistrationGateResult& g){
-    return p.state==g.state && p.cause==g.cause && SameOptionalNumber(p.maximum_px,g.after.maximum_px);
+    return p.state==g.state && p.cause==g.cause && SameOptionalNumber(p.maximum_px,g.after.maximum_px) && p.placement_mismatch==rg::PlacementContradicted(g);
 }
 // Whether the capture's estimate is beyond what the condition allows (the photo correction's "within range" is the negation): the estimator says
 // it is out of the envelope, a component of the pose from the base pose is past the envelope, or the estimated plane's height or tilt is past the
@@ -1278,7 +1282,7 @@ std::vector<RegistrationWarning> DeriveRegistrationWarnings(const CaptureRegistr
         }
         if(HasOwnReason(g.gate_findings,"placement-unverified")){
             out.push_back(Make(WarningCode::placement_unverified,WarningClass::unverified,WarningComponent::placement,0,std::nullopt,WarningUnit::rows,Remedy::review_visually));gate_warned=true;}
-        if(HasReason(g.findings,"global-placement-mismatch")){
+        if(rg::PlacementContradicted(g)){
             out.push_back(Make(WarningCode::placement_mismatch,WarningClass::exceeded,WarningComponent::placement,0,std::nullopt,WarningUnit::rows,Remedy::retake));gate_warned=true;}
         // A gate that did not pass with nothing above to say why is a configuration problem of the gate (transition outside the
         // band, or the seam gate's own undetermined reason): never left without a warning.

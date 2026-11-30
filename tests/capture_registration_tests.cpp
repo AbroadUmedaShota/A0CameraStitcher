@@ -2367,11 +2367,11 @@ ex::PhotoCorrectionGate GateWith(std::optional<double> maximum){
     return g;
 }
 fx::PhotoGateSpec GateSpecOf(const ex::PhotoCorrectionGate& g){
-    return fx::PhotoGateSpec{std::string(rg::GateStateCode(g.state)),std::string(rg::GateCauseCode(g.cause)),g.maximum_px};
+    return fx::PhotoGateSpec{std::string(rg::GateStateCode(g.state)),std::string(rg::GateCauseCode(g.cause)),g.maximum_px,g.placement_mismatch};
 }
 ex::PhotoCorrectionGate GateOfSpec(const fx::PhotoGateSpec& s){
     ex::PhotoCorrectionGate g;
-    g.state=*rg::ParseGateState(s.state);g.cause=*rg::ParseGateCause(s.cause);g.maximum_px=s.maximum_px;
+    g.state=*rg::ParseGateState(s.state);g.cause=*rg::ParseGateCause(s.cause);g.maximum_px=s.maximum_px;g.placement_mismatch=s.placement_mismatch;
     return g;
 }
 // The record's gate as GateWith says it.
@@ -2389,6 +2389,7 @@ void SetReportGate(ex::SavedFixedCompositeRegistration& r,const ex::PhotoCorrect
         c.gate.state=rg::GateState::fail;c.gate.cause=rg::GateCause::displacement;c.gate.remedy=std::string(rg::GateCauseRemedy(g.cause));
         r.seam_gate_json="{\"schema\":\"a0.seam-gate.v1\",\"state\":\"fail\"}";
     }
+    if(g.placement_mismatch)c.gate.findings.push_back({"global-placement-mismatch","retake"});
 }
 // The twelve rows of the decision's table, as a capture of that row would record them: the numbers the record needs (row 1 is a capture that was not
 // given a position of its condition, row 12 the one that corrected it).
@@ -2687,6 +2688,54 @@ void ReportV11Fallbacks(double lambda){
     }
 }
 
+// The gates of the photo correction record whether the seam gate found the placement contradicted (placementMismatch): copied from the gate,
+// written and read back, compared with the report's gate as the state, the cause and the maximum are, and never true for a gate that did not run.
+void ReportV11PlacementMismatch(double lambda){
+    {   // The copy of a gate's result.
+        rg::RegistrationGateResult gate;
+        gate.state=rg::GateState::fail;gate.cause=rg::GateCause::displacement;gate.after.maximum_px=0.5;
+        CHECK(!ex::PhotoCorrectionGateOf(gate).placement_mismatch);
+        gate.findings.push_back({"global-placement-mismatch","retake"});
+        const auto copy=ex::PhotoCorrectionGateOf(gate);
+        CHECK(copy.state==rg::GateState::fail && copy.cause==rg::GateCause::displacement && copy.maximum_px && *copy.maximum_px==0.5 && copy.placement_mismatch);
+        CHECK(rg::PlacementContradicted(gate));
+        rg::RegistrationGateResult not_run;not_run.findings.push_back({"global-placement-mismatch","retake"});
+        CHECK(!ex::PhotoCorrectionGateOf(not_run).placement_mismatch);
+    }
+    // Row 8 with the first composite's placement contradicted (a failure by displacement with the maximum inside the line): the report's gate
+    // has the finding, and the record's member says so.
+    ex::PhotoCorrectionGate first=GateWith(0.5);
+    first.state=rg::GateState::fail;first.cause=rg::GateCause::displacement;first.placement_mismatch=true;
+    auto spec=SpecOfRow(8,lambda);spec.given_gate=GateSpecOf(first);
+    auto r=RecordOfRow(8,spec,lambda);
+    SetReportGate(r,first);ex::DeriveSavedFixedCompositeRegistration(r,kHash);
+    CHECK(WriterRefusal(r).empty());
+    const auto text=ReportTextV11(r);
+    CHECK(Reads(text));
+    CHECK(text.find("\"givenGate\":{\"state\":\"fail\",\"cause\":\"displacement\",\"maximumPx\":0.5,\"placementMismatch\":true}")!=std::string::npos);
+    const auto back=ex::ReadFixedCompositeRegistrationReport(text,kHash);
+    CHECK(back.registration.photo_correction && back.registration.photo_correction->given_gate.placement_mismatch);
+    CHECK(ReportTextV11(back)==text);
+    // The member is false when the gate found no contradiction, and it is not optional.
+    {
+        const auto plain=ReportTextV11(RecordOfRow(8,lambda));
+        CHECK(plain.find("\"placementMismatch\":false}")!=std::string::npos && plain.find("\"placementMismatch\":true")==std::string::npos);
+        CHECK(!Reads(ReplacedOnce(plain,",\"placementMismatch\":false}","}",__LINE__)));
+        CHECK(!Reads(ReplacedOnce(plain,"\"placementMismatch\":false}","\"placementMismatch\":null}",__LINE__)));
+    }
+    // The member against the report's gate: a record that does not say what the report's gate found is refused by the writer and the reader.
+    {
+        auto silent=r;silent.registration.photo_correction->given_gate.placement_mismatch=false;
+        CHECK(WriterRefusal(silent)=="report v11 record is not consistent: photo correction gate against the report's");
+        CHECK(ReadRefusal(ReplacedOnce(text,"\"placementMismatch\":true","\"placementMismatch\":false",__LINE__))=="report v11: photo correction gate against the report's");
+    }
+    // A remade composite whose placement was contradicted is recorded at row 11 (the report's gate is the first composite's, so it is not compared).
+    {
+        auto remade=SpecOfRow(11,lambda);remade.remade_gate->placement_mismatch=true;
+        const auto at11=RecordOfRow(11,remade,lambda);
+        CHECK(WriterRefusal(at11).empty() && Reads(ReportTextV11(at11)));
+    }
+}
 void ReportV11(){
     std::cout<<"report v11\n";
     ReportV11Codes();
@@ -2772,6 +2821,7 @@ void ReportV11(){
         for(const auto& older_text:{ReportText(g2),ReportTextV9(g2),ReportTextV10(v10)}){
             const auto with_member=ReplacedOnce(older_text,",\"geometryLevel\":",",\"refusedPosition\":null,\"geometryLevel\":",__LINE__);
             CHECK(!Reads(with_member) && Reads(older_text));
+            CHECK(older_text.find("placementMismatch")==std::string::npos);
         }
     }
     // 3. A record that the rules of the document refuse, named by the first rule it breaks, in the writer ("report v11 record is not consistent: ...")
@@ -2831,6 +2881,7 @@ void ReportV11(){
     }
     ReportV11BeyondRange(lambda);
     ReportV11LevelRule(lambda);
+    ReportV11PlacementMismatch(lambda);
     // The gate on the composite made first.
     REFUSED(7,changed.given_gate=GateSpecOf(GateWith(0.4)),"photo correction row 7 gate");
     REFUSED(8,changed.given_gate=fx::PhotoGateSpec{},"photo correction row 8 gate");
@@ -2841,6 +2892,11 @@ void ReportV11(){
     REFUSED(8,changed.given_gate=GateSpecOf(GateWith(0.75)),"photo correction gate against the report's");
     REFUSED(8,changed.given_gate.state="undetermined","photo correction gate against the report's");
     REFUSED(12,changed.remade_gate=GateSpecOf(GateWith(0.4)),"photo correction gate against the report's");
+    // The placement mismatch: never on a gate that did not run, and the same as the report's gate for the gate it is compared with.
+    REFUSED(7,changed.given_gate.placement_mismatch=true,"photo correction gate placement");
+    REFUSED(10,changed.remade_gate->placement_mismatch=true,"photo correction gate placement");
+    REFUSED(8,changed.given_gate.placement_mismatch=true,"photo correction gate against the report's");
+    REFUSED(12,changed.remade_gate->placement_mismatch=true,"photo correction gate against the report's");
     // The composite made by a last resort has its own gate; it is never a correction; a position that was refused was given.
     REFUSED(8,changed.fallback="mystery","composite fallback");
     REFUSED(12,changed.fallback="redrawn","composite fallback with a correction");

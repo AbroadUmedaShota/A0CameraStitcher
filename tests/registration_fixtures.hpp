@@ -423,6 +423,7 @@ inline std::string ReportV9Text(ReportV8Options o={}){
 struct PhotoGateSpec {
     std::string state{"pass"},cause{"none"};
     std::optional<double> maximum_px;
+    bool placement_mismatch{false};
 };
 struct PhotoCorrectionSpec {
     std::string outcome{"not-given"};
@@ -438,7 +439,8 @@ struct PhotoCorrectionSpec {
 };
 inline std::string PhotoGateJson(const PhotoGateSpec& g){
     using namespace detail;
-    return "{\"state\":"+Str(g.state)+",\"cause\":"+Str(g.cause)+",\"maximumPx\":"+OptNum(g.maximum_px)+"}";
+    return "{\"state\":"+Str(g.state)+",\"cause\":"+Str(g.cause)+",\"maximumPx\":"+OptNum(g.maximum_px)+",\"placementMismatch\":"+
+        (g.placement_mismatch?"true":"false")+"}";
 }
 inline std::string ReportV11MembersJson(const PhotoCorrectionSpec& p){
     using namespace detail;

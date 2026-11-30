@@ -431,8 +431,8 @@ v10 は、`confirmedPosition.surface.slopeX` が 0 でない位置を書かず�
 | `outcome` | 12 個の符号のどれか（下の表）。大文字・空白・別の綴りは拒否 | いつも |
 | `minimumSeamDifferencePx` | 有限 ≥ 0 か null。条件が持つ「直す下限」（出力 px） | 行 3 以降は数。行 2 は null（条件に下限が無い）。行 1 は null か数 |
 | `seamDifferencePx` | 有限 ≥ 0 か null。写真から測った写像と渡された位置の、継ぎ目での差の最大（出力 px） | `confirmedPositionCheck.seamDifferencePx` と同じ値（両方 null か、同じ数）。数がある行は下の表 |
-| `givenGate` | `{state, cause, maximumPx}`（4.10 の `gate.state`・`gate.cause` の符号と、`gate.after.maximumPx` の値）。最初に作った合成（渡された位置、または撮影が選んだ段）の継ぎ目の判定 | いつも。`state` が `not-run` の時の `maximumPx` は null |
-| `remadeGate` | 上と同じ形か null。写真から測った写像で作り直した合成の継ぎ目の判定 | 行 10・11・12 だけ。作り直しが投げた時は `state` が `not-run`・`cause` が `none`・`maximumPx` が null |
+| `givenGate` | `{state, cause, maximumPx, placementMismatch}`（4.10 の `gate.state`・`gate.cause` の符号と、`gate.after.maximumPx` の値。`placementMismatch` は真偽で、継ぎ目のゲートの所見 `global-placement-mismatch` が有る事。警告 `placement-mismatch` と同じ式 `PlacementContradicted`）。最初に作った合成（渡された位置、または撮影が選んだ段）の継ぎ目の判定 | いつも。`state` が `not-run` の時の `maximumPx` は null、`placementMismatch` は偽 |
+| `remadeGate` | 上と同じ形か null。写真から測った写像で作り直した合成の継ぎ目の判定 | 行 10・11・12 だけ。作り直しが投げた時は `state` が `not-run`・`cause` が `none`・`maximumPx` が null・`placementMismatch` が偽 |
 | `correctedMapping` | `{pose, surface}`（`pose` は 6 値、`surface` は `{h0Mm, slopeX, slopeY}`。層 2 は無い）か null。直した写像 | 行 12 だけ |
 
 `outcome` の 12 個の符号は、判定の表の上から下の順。上の行から順に見て、最初に当たった行が決める。位置が替わるのは行 12 だけ。
@@ -469,12 +469,13 @@ v10 は、`confirmedPosition.surface.slopeX` が 0 でない位置を書かず�
 - `photo correction range`: 行 6 以降は、推定が `verified` で、範囲の内で、差が数
 - `photo correction row 6`・`photo correction row 7`: 行 6 は差 ≤ 下限、行 7 以降は差 > 下限（等しいのは行 6）
 - `photo correction gate maximum`: `givenGate`・`remadeGate` の最大が有限で 0 以上でない、または `state` が `not-run` なのに最大が有る
+- `photo correction gate placement`: `givenGate`・`remadeGate` の `state` が `not-run` なのに `placementMismatch` が真
 - `photo correction row 7 gate`・`photo correction row 8 gate`・`photo correction row 8 line`・`photo correction row 9 line`: 行 7 は最大が無いか線が使えない（線 > 0、0 ≤ 余裕 < 線 を満たさない）時だけ。行 8 以降は最大が有り、線が使える。行 8 は最大 + 余裕 ≤ 線、行 9 以降は >
 - `photo correction remade gate`・`photo correction remade maximum`・`photo correction remade against the first`: `remadeGate` は行 10 以降だけ。最大は行 10 で無く、行 11・12 で有る。行 12 は 作り直した最大 + 余裕 < 最初の最大 で、行 11 はそうでない
 - `photo correction mapping`・`photo correction level`・`photo correction mapping against the level`: `correctedMapping` は行 12 だけ。段 `photo-corrected` も行 12 だけ。位置を渡された撮影で、位置を変えなかった行（2〜11。最後の手で作った合成を除く）の段は `confirmed` か G4 だけ（G1〜G3 は v11 では書かず、読まない）。直した写像は、推定の姿勢と、段の写像の紙面（推定した紙面を継ぎ目の線のまわりに回した物。4.14）にビットで同じで、層 2 が無く、段の `reasons` は空
 - `refused position with a position`・`refused position outcome`・`refused position without a fallback`・`refused position condition`・`refused position not refused`: 4.15.5（位置の欄の確かめより前に見る）
 - `composite fallback`・`composite fallback with a correction`・`composite fallback without the refused position`: 4.15.3
-- `photo correction gate against the report's`: 報告の `gate` は、直した時は `remadeGate`、そうでない時は `givenGate` と、`state`・`cause`・`after.maximumPx` が同じ（最後の手で作った合成は、自分の `gate` を持つので比べない）
+- `photo correction gate against the report's`: 報告の `gate` は、直した時は `remadeGate`、そうでない時は `givenGate` と、`state`・`cause`・`after.maximumPx` が同じで、`placementMismatch` が報告の `gate` の所見（`global-placement-mismatch` が有るか）と同じ（最後の手で作った合成は、自分の `gate` を持つので比べない）。行 8・9・11・12 の確かめは `placementMismatch` を見ない
 - `warning tolerance`・`warning tolerance source`・`warning tolerance against the seam gate's line`: 4.15.4
 
 読み手は、ほかの拒否（欄の欠け・余り・型の違い・符号・数の字面）も v10 と同じに行い、`photoCorrection` の中の欄の欠け・余りも拒否する。段の選び、時間の計画の段、候補の有無は記録に無いので確かめない（行 4・5・9 の「その行になる理由」が記録から言えない所は、確かめない）。
@@ -537,18 +538,23 @@ v10 は、`confirmedPosition.surface.slopeX` が 0 でない位置を書かず�
 
 `fixed_composite_registration_text.hpp` が、記録から作る。符号だけが記録に有り、文は記録に入らない。所有者向けの語（「合格」ほか）は使わない。確かめていない事は言わない。画面の選び（撮り直す・出力する）と、まだ無いボタンは文に書かない。基準を超えている時は、直した後も「基準を超えています」と言う。
 
-- `PhotoCorrectionText(record)`: 行 1 は空（今までの撮影と同じ）。ほかは 1 行。数は記録の物（出力 px、`Q` の桁）
+- `PhotoCorrectionText(record)`: 行 1 は空（今までの撮影と同じ）。ほかは 1 行。数は記録の物（出力 px、`Q` の桁）。`placementMismatch` が真の合成の最大は、数の前に「測れた所の」を付けて「以内」とは言わず、その合成の配置が食い違っている事を同じ文で言う（行 6・8・11・12。下の各行）
   - `kept-not-enabled`: 「この条件には写真で位置を直す設定が無いため、写真に合わせた直しはしていません」
   - `corrected`: 「写真に合わせて位置を直しました。この JPEG は直した位置で作りました（継ぎ目のずれ A → B、基準 L）」。直した後の最大 + 余裕 > 線なら「。直した後も継ぎ目のずれが基準を超えています」を足す
+    - `givenGate` の `placementMismatch` が真: 「写真に合わせて位置を直しました。この JPEG は直した位置で作りました（直す前の合成は、図面の配置が、周りの模様から見た位置と食い違っていました。直した後の継ぎ目のずれ B、基準 L）」。直した後の最大 + 余裕 > 線なら、上と同じ句を足す
+    - `remadeGate` の `placementMismatch` が真: 末尾に「。直した後の合成も、図面の配置が、周りの模様から見た位置と食い違っています」を足す
   - `kept-gate-within-line`: 行は最大だけで決まる（最大 + 余裕 ≤ 線）。行 8 では、測れたずれも見込みのずれも線の内なので、継ぎ目の判定が `fail` で原因が `unmeasurable` でない時に残る理由は、配置の食い違いと、ゲートの知らない理由だけ。測れない所がある時と判定できない時は、ゲートの文（`RegistrationGateStateText`）と同じ句を使う。「基準 L 以内」と言うのは、ゲートが確かめた範囲が線の内と言える時（`pass` と、下の 2 行目）だけ。どの場合も「基準内」「通りました」「合格」「基準を超えています」「別の理由」とは言わない
     - `pass`: 「位置はそのままです（継ぎ目のずれ A、基準 L 以内）」
     - `fail` で原因が `unmeasurable`（報告のゲートの `gateFindings` に `dx-unmeasured`・`placement-unverified`・`transition-outside-band` のどれも無い）: 「位置はそのままです（測れた所の継ぎ目のずれ A、基準 L 以内）。継ぎ目のズレを測れない所があります」
     - `fail` で原因が `unmeasurable`（上の 3 つのどれかがある。ゲートが `pass` を「判定できない」に落とすのと同じ 3 つ）: 「位置はそのままです（測れた所の継ぎ目のずれ A）。継ぎ目のズレを測れない所があります」に、最初のその所見の文（例「。図面の配置を確かめられませんでした」）を足す。`compositeFallback` がある記録では、報告のゲートが別の合成の物なので所見を読まず、所見の文を足さない（「以内」も言わない）
-    - `fail` でほかの原因（`displacement`・`lift`・`pose`）: 「位置はそのままです（測れた所の継ぎ目のずれ A）。継ぎ目の確かめは基準を外れています」。「測れない所があります」とは言わない
+    - `fail` でほかの原因（`displacement`・`lift`・`pose`）: 「位置はそのままです（測れた所の継ぎ目のずれ A）。継ぎ目の確かめは基準を外れています」。「測れない所があります」とは言わない。`givenGate` の `placementMismatch` が真なら「。図面の配置が、周りの模様から見た位置と食い違っています」を足す
     - `undetermined`: 「位置はそのままです（測れた所の継ぎ目のずれ A）。継ぎ目のズレを判定できませんでした」。線は言わない
   - `kept-difference-within-band`: 「位置はそのままです。撮った写真から測った位置との差は、継ぎ目で最大 D で、直す下限（F）以下です」。最初の最大が有れば「（継ぎ目のずれ A）」を足す
+    - `givenGate` の `placementMismatch` が真: 足す句は「（測れた所の継ぎ目のずれ A。図面の配置が、周りの模様から見た位置と食い違っています）」
   - `kept-by-hand`: 「手で直した位置のままです（自動では直しません）」。差が有れば「。撮った写真から測った位置とは、継ぎ目で最大 D 違います」を足す
   - `kept-no-improvement`: 「撮った写真から測った位置で作り直しても継ぎ目のずれが小さくならないため、位置はそのままです（A → B）。小さくならない状態が続く時は、ワンボタン校正をやり直してください」
+    - `remadeGate` の `placementMismatch` が真: 「撮った写真から測った位置で作り直した合成も、図面の配置が、周りの模様から見た位置と食い違っていたため、位置はそのままです（直す前の継ぎ目のずれ A、作り直した合成の測れた所の継ぎ目のずれ B）」。`givenGate` も真なら「直す前の継ぎ目のずれ」を「直す前の合成の測れた所の継ぎ目のずれ」にする。「小さくならない」とは言わない
+    - `givenGate` の `placementMismatch` だけが真: 括弧の中を「直す前の合成は、図面の配置が、周りの模様から見た位置と食い違っています。作り直した合成の継ぎ目のずれ B」にする
   - `kept-estimate-not-verified`: 「撮った写真からずれを測れませんでした。位置は前のままです。続く時はワンボタン校正をやり直してください」
   - `kept-beyond-range`: 「撮った写真から測った位置か紙の面が、許される範囲より大きく動いています。設置が動いたかもしれません。位置は前のままです。ワンボタン校正をやり直してください」
   - `kept-gate-unmeasured`: 「継ぎ目のずれを確かめられませんでした。位置は前のままです。仕上がりを見て確かめてください」

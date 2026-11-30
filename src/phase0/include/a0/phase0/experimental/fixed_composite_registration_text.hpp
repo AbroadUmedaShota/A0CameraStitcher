@@ -966,11 +966,21 @@ struct ConfirmedSeamDifference {
     const auto maximum = [](const std::optional<double>& value) { return value ? Q(*value, Unit::px) : std::string("不明"); };
     const auto difference = [&]() { return p.seam_difference_px ? px(*p.seam_difference_px) : std::string("不明"); };
     const std::string& code = p.outcome;
+    // A composite whose gate found its placement contradicted has a maximum that was measured where the placement may be wrong: it is the
+    // measured places' maximum, never shown as within the line, and the same sentence says that the placement is contradicted.
+    const std::string contradicted = GateFindingText("global-placement-mismatch");
+    const bool given_contradicted = p.given_gate.placement_mismatch;
+    const bool remade_contradicted = p.remade_gate && p.remade_gate->placement_mismatch;
+    const std::string remade_maximum = p.remade_gate ? maximum(p.remade_gate->maximum_px) : std::string("不明");
     if (code == "corrected") {
-        std::string text = "写真に合わせて位置を直しました。この JPEG は直した位置で作りました（継ぎ目のずれ " + maximum(p.given_gate.maximum_px) + " → " +
-            (p.remade_gate ? maximum(p.remade_gate->maximum_px) : std::string("不明")) + "、基準 " + px(limits.seam_limit_px) + "）";
+        std::string text = given_contradicted
+            ? "写真に合わせて位置を直しました。この JPEG は直した位置で作りました（直す前の合成は、図面の配置が、周りの模様から見た位置と食い違っていました。直した後の継ぎ目のずれ " +
+                  remade_maximum + "、基準 " + px(limits.seam_limit_px) + "）"
+            : "写真に合わせて位置を直しました。この JPEG は直した位置で作りました（継ぎ目のずれ " + maximum(p.given_gate.maximum_px) + " → " + remade_maximum +
+                  "、基準 " + px(limits.seam_limit_px) + "）";
         if (p.remade_gate && p.remade_gate->maximum_px && *p.remade_gate->maximum_px + limits.seam_guard_band_px > limits.seam_limit_px)
             text += "。直した後も継ぎ目のずれが基準を超えています";
+        if (remade_contradicted) text += "。直した後の合成も、" + contradicted;
         return text;
     }
     if (code == "kept-not-enabled") return "この条件には写真で位置を直す設定が無いため、写真に合わせた直しはしていません";
@@ -1002,13 +1012,16 @@ struct ConfirmedSeamDifference {
             if (!finding.empty()) text += "。" + finding;
             return text;
         }
-        if (gate.state == S::fail) return "位置はそのままです（測れた所の継ぎ目のずれ " + measured + "）。継ぎ目の確かめは基準を外れています";
+        if (gate.state == S::fail)
+            return "位置はそのままです（測れた所の継ぎ目のずれ " + measured + "）。継ぎ目の確かめは基準を外れています" + (given_contradicted ? "。" + contradicted : std::string{});
         return "位置はそのままです（測れた所の継ぎ目のずれ " + measured + "）。" + std::string(kGateUndeterminedPhrase);
     }
     if (code == "kept-difference-within-band") {
         std::string text = "位置はそのままです。撮った写真から測った位置との差は、継ぎ目で最大 " + difference() + " で、直す下限（" +
             (p.minimum_difference_px ? px(*p.minimum_difference_px) : std::string("不明")) + "）以下です";
-        if (p.given_gate.maximum_px) text += "（継ぎ目のずれ " + px(*p.given_gate.maximum_px) + "）";
+        if (p.given_gate.maximum_px)
+            text += given_contradicted ? "（測れた所の継ぎ目のずれ " + px(*p.given_gate.maximum_px) + "。" + contradicted + "）"
+                                       : "（継ぎ目のずれ " + px(*p.given_gate.maximum_px) + "）";
         return text;
     }
     if (code == "kept-by-hand") {
@@ -1016,9 +1029,18 @@ struct ConfirmedSeamDifference {
         if (p.seam_difference_px) text += "。撮った写真から測った位置とは、継ぎ目で最大 " + px(*p.seam_difference_px) + " 違います";
         return text;
     }
-    if (code == "kept-no-improvement")
+    if (code == "kept-no-improvement") {
+        // A remade composite whose placement was contradicted is not taken whatever its maximum: it is not said not to be smaller.
+        if (remade_contradicted)
+            return "撮った写真から測った位置で作り直した合成も、図面の配置が、周りの模様から見た位置と食い違っていたため、位置はそのままです（" +
+                std::string(given_contradicted ? "直す前の合成の測れた所の継ぎ目のずれ " : "直す前の継ぎ目のずれ ") + maximum(p.given_gate.maximum_px) +
+                "、作り直した合成の測れた所の継ぎ目のずれ " + remade_maximum + "）";
+        if (given_contradicted)
+            return "撮った写真から測った位置で作り直しても継ぎ目のずれが小さくならないため、位置はそのままです（直す前の合成は、" + contradicted +
+                "。作り直した合成の継ぎ目のずれ " + remade_maximum + "）。小さくならない状態が続く時は、ワンボタン校正をやり直してください";
         return "撮った写真から測った位置で作り直しても継ぎ目のずれが小さくならないため、位置はそのままです（" + maximum(p.given_gate.maximum_px) + " → " +
-            (p.remade_gate ? maximum(p.remade_gate->maximum_px) : std::string("不明")) + "）。小さくならない状態が続く時は、ワンボタン校正をやり直してください";
+            remade_maximum + "）。小さくならない状態が続く時は、ワンボタン校正をやり直してください";
+    }
     if (code == "kept-estimate-not-verified") return "撮った写真からずれを測れませんでした。位置は前のままです。続く時はワンボタン校正をやり直してください";
     if (code == "kept-beyond-range")
         return "撮った写真から測った位置か紙の面が、許される範囲より大きく動いています。設置が動いたかもしれません。位置は前のままです。ワンボタン校正をやり直してください";

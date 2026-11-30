@@ -419,13 +419,23 @@ inline constexpr std::array<std::string_view,5> kCompositeFallbackCodes{
 // Where the tolerance the screen warns with came from: the seam gate's own line (the tolerance is that line) or the condition's chosen value.
 inline constexpr std::string_view kWarningToleranceSeamLine="seam-line",kWarningToleranceCondition="condition";
 
-// The seam gate's result on one composite, as the photo correction keeps it: the state, the cause and the maximum (output px; empty when the
-// gate measured none, which is always so for a gate that did not run).
+// The seam gate's result on one composite, as the photo correction keeps it: the state, the cause, the maximum (output px; empty when the
+// gate measured none, which is always so for a gate that did not run) and whether the gate found its placement contradicted (the finding
+// global-placement-mismatch; false for a gate that did not run). With a contradicted placement the maximum was measured at a placement the
+// wide search contradicts and does not say how far that composite is off.
 struct PhotoCorrectionGate {
     registration_gate::GateState state{registration_gate::GateState::not_run};
     registration_gate::GateCause cause{registration_gate::GateCause::none};
     std::optional<double> maximum_px;
+    bool placement_mismatch{false};
 };
+// The photo correction's copy of a seam gate's result: its state, its cause, its maximum (after layer 2) and PlacementContradicted.
+[[nodiscard]] inline PhotoCorrectionGate PhotoCorrectionGateOf(const registration_gate::RegistrationGateResult& gate){
+    PhotoCorrectionGate g;
+    g.state=gate.state;g.cause=gate.cause;g.maximum_px=gate.after.maximum_px;
+    g.placement_mismatch=gate.state!=registration_gate::GateState::not_run && registration_gate::PlacementContradicted(gate);
+    return g;
+}
 struct PhotoCorrectionRecord {
     std::string outcome;                              // one of kPhotoCorrectionOutcomeCodes
     std::optional<double> minimum_difference_px;      // the condition's lower limit of the seam difference, when it has one

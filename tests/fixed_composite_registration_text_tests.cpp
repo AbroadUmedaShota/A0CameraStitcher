@@ -236,6 +236,50 @@ void PhotoCorrectionTexts() {
         CheckText(undetermined, "位置はそのままです（測れた所の継ぎ目のずれ 0.5 px）。継ぎ目のズレを判定できませんでした", "kept, inside the line, the gate could not decide");
         for (const char* word : {"測れない", "以内", "基準"}) Check(!Contains(undetermined, word), std::string("no '") + word + "': " + undetermined);
     }
+    {   // A composite whose placement was contradicted: its maximum is the measured places', never shown as within the line, and the same sentence
+        // says that the placement is contradicted (rows 6, 8, 11 and 12).
+        const auto contradicted = [&](std::string code, std::optional<double> given, std::optional<double> remade, bool first, bool second) {
+            auto record = outcome(code, 2.25, code == "kept-difference-within-band" ? 1.75 : 2.75, given, remade);
+            auto& p = *record.registration.photo_correction;
+            if (code == "kept-gate-within-line") {
+                p.given_gate.state = ex::registration_gate::GateState::fail;
+                p.given_gate.cause = ex::registration_gate::GateCause::displacement;
+            }
+            p.given_gate.placement_mismatch = first;
+            if (p.remade_gate) p.remade_gate->placement_mismatch = second;
+            const auto text = PhotoCorrectionText(record);
+            for (const char* word : {"以内", "基準内", "通りました", "合格", "別の理由"}) Check(!Contains(text, word), std::string("no '") + word + "': " + text);
+            return text;
+        };
+        CheckText(contradicted("kept-difference-within-band", 0.5, std::nullopt, true, false),
+                  "位置はそのままです。撮った写真から測った位置との差は、継ぎ目で最大 1.75 px で、直す下限（2.25 px）以下です（測れた所の継ぎ目のずれ 0.5 px。図面の配置が、周りの模様から見た位置と食い違っています）",
+                  "row 6, the first composite contradicted");
+        CheckText(contradicted("kept-gate-within-line", 0.5, std::nullopt, true, false),
+                  "位置はそのままです（測れた所の継ぎ目のずれ 0.5 px）。継ぎ目の確かめは基準を外れています。図面の配置が、周りの模様から見た位置と食い違っています",
+                  "row 8, the first composite contradicted");
+        {
+            const auto remade_only = contradicted("kept-no-improvement", 2.5, 0.5, false, true);
+            CheckText(remade_only, "撮った写真から測った位置で作り直した合成も、図面の配置が、周りの模様から見た位置と食い違っていたため、位置はそのままです（直す前の継ぎ目のずれ 2.5 px、作り直した合成の測れた所の継ぎ目のずれ 0.5 px）",
+                      "row 11, the remade composite contradicted");
+            Check(!Contains(remade_only, "小さくならない"), "a contradicted remake is not said not to be smaller: " + remade_only);
+            const auto both = contradicted("kept-no-improvement", 2.5, 0.5, true, true);
+            CheckText(both, "撮った写真から測った位置で作り直した合成も、図面の配置が、周りの模様から見た位置と食い違っていたため、位置はそのままです（直す前の合成の測れた所の継ぎ目のずれ 2.5 px、作り直した合成の測れた所の継ぎ目のずれ 0.5 px）",
+                      "row 11, both composites contradicted");
+            Check(!Contains(both, "小さくならない"), "a contradicted remake is not said not to be smaller: " + both);
+        }
+        CheckText(contradicted("kept-no-improvement", 2.5, 2.4, true, false),
+                  "撮った写真から測った位置で作り直しても継ぎ目のずれが小さくならないため、位置はそのままです（直す前の合成は、図面の配置が、周りの模様から見た位置と食い違っています。作り直した合成の継ぎ目のずれ 2.4 px）。小さくならない状態が続く時は、ワンボタン校正をやり直してください",
+                  "row 11, the first composite contradicted");
+        CheckText(contradicted("corrected", 2.5, 0.5, true, false),
+                  "写真に合わせて位置を直しました。この JPEG は直した位置で作りました（直す前の合成は、図面の配置が、周りの模様から見た位置と食い違っていました。直した後の継ぎ目のずれ 0.5 px、基準 1 px）",
+                  "row 12, the first composite contradicted");
+        CheckText(contradicted("corrected", 2.5, 1.25, true, false),
+                  "写真に合わせて位置を直しました。この JPEG は直した位置で作りました（直す前の合成は、図面の配置が、周りの模様から見た位置と食い違っていました。直した後の継ぎ目のずれ 1.25 px、基準 1 px）。直した後も継ぎ目のずれが基準を超えています",
+                  "row 12, the first composite contradicted, still past the line");
+        CheckText(contradicted("corrected", 2.5, 0.5, false, true),
+                  "写真に合わせて位置を直しました。この JPEG は直した位置で作りました（継ぎ目のずれ 2.5 px → 0.5 px、基準 1 px）。直した後の合成も、図面の配置が、周りの模様から見た位置と食い違っています",
+                  "row 12, the remade composite contradicted");
+    }
     CheckText(PhotoCorrectionText(outcome("kept-difference-within-band", 2.25, 1.75, 2.5, std::nullopt)),
               "位置はそのままです。撮った写真から測った位置との差は、継ぎ目で最大 1.75 px で、直す下限（2.25 px）以下です（継ぎ目のずれ 2.5 px）", "kept, the difference within the band");
     CheckText(PhotoCorrectionText(outcome("kept-difference-within-band", 2.25, 1.75, std::nullopt, std::nullopt)),
