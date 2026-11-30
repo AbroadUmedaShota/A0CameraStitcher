@@ -271,6 +271,7 @@ inline HeightMm HeightInMm(const ex::RegistrationWarning& w, const RegistrationT
     case L::g3: return "G3（一様なずれだけ）";
     case L::g4: return "G4（固定の合成条件のまま）";
     case L::confirmed: return "確定した位置（ライブの位置。紙の浮きは補正しない）";
+    case L::photo_corrected: return "写真に合わせて直した位置（紙の浮きは補正しない）";
     }
     return "不明な段";
 }
@@ -293,7 +294,8 @@ inline HeightMm HeightInMm(const ex::RegistrationWarning& w, const RegistrationT
         for (std::size_t i = 0; i < reasons.size(); ++i) text += (i ? "、" : "") + reasons[i];
     } else if (level.level == a0::m2::experimental::GeometryLevel::g4 && situation.position_given && situation.estimate_usable) {
         text += "。理由: ライブで見ていた位置（条件の位置）で作る決まりのため";
-    } else if (level.level != a0::m2::experimental::GeometryLevel::g1 && level.level != a0::m2::experimental::GeometryLevel::confirmed) {
+    } else if (level.level != a0::m2::experimental::GeometryLevel::g1 && level.level != a0::m2::experimental::GeometryLevel::confirmed &&
+               level.level != a0::m2::experimental::GeometryLevel::photo_corrected) {
         text += "。理由: 上の段に必要な推定が確かでないか、使えなかったため";
     }
     if (level.beyond_envelope_applied) text += "。許容の範囲を超えた量も、推定が確かなので当てています";
@@ -728,6 +730,10 @@ enum class OrientationSubject {camera_a_at_calibration, camera_b_against_a};
 
 // ---- The gate (11.6, 11.22) ----
 namespace registration_text_detail {
+// The gate's own words for a gate that could not measure places (fail, cause unmeasurable) and for a gate that could not decide. The gate's
+// sentence and the photo correction's sentence use them, so the two say the same.
+inline constexpr std::string_view kGateUnmeasurablePhrase = "継ぎ目のズレを測れない所があります";
+inline constexpr std::string_view kGateUndeterminedPhrase = "継ぎ目のズレを判定できませんでした";
 inline std::optional<double> GateMaximum(const ex::registration_gate::RegistrationGateResult& gate) {
     if (gate.after.maximum_px && std::isfinite(*gate.after.maximum_px)) return gate.after.maximum_px;
     if (gate.seam_gate && gate.seam_gate->maximum_px && std::isfinite(*gate.seam_gate->maximum_px)) return gate.seam_gate->maximum_px;
@@ -755,6 +761,11 @@ inline std::string OwnGateFindingText(const std::string& reason) {
     if (reason == "transition-outside-band") return "継ぎ目の確認の設定に問題があります";
     return {};
 }
+// The three findings of the gate for the registered composite that turn a pass into "could not decide" (registration_gate.cpp: the baseline
+// component not measured in any row, a placement that nothing verified, a composite that mixes outside the measured Omega).
+inline bool TurnsPassUndecided(const std::string& reason) {
+    return reason == "dx-unmeasured" || reason == "placement-unverified" || reason == "transition-outside-band";
+}
 inline bool DxUnmeasured(const ex::registration_gate::RegistrationGateResult& gate) {
     using S = ex::registration_gate::GateState;
     if (gate.state == S::not_run) return false;
@@ -777,7 +788,7 @@ inline bool DxUnmeasured(const ex::registration_gate::RegistrationGateResult& ga
         break;
     case S::fail:
         if (gate.cause == Cause::unmeasurable) {
-            text = "継ぎ目のズレを測れない所があります";
+            text = kGateUnmeasurablePhrase;
         } else {
             const std::optional<double> line = gate.seam_gate && std::isfinite(gate.seam_gate->limits.limit_px) ? std::optional<double>(gate.seam_gate->limits.limit_px) : std::nullopt;
             text = "継ぎ目のズレが基準を超えています";
@@ -787,6 +798,10 @@ inline bool DxUnmeasured(const ex::registration_gate::RegistrationGateResult& ga
                     text += "（最大 " + shown.first + "、基準 " + shown.second + "）";
                 } else if (std::isfinite(gate.seam_gate->limits.guard_band_px) && a0::m2::experimental::SeamLineExceeded(*maximum, gate.seam_gate->limits.guard_band_px, *line)) {
                     text += "（最大 " + Q(*maximum, Unit::px) + "。測定の不確かさを含めると基準 " + Q(*line, Unit::px) + " を超えます）";
+                } else if (ex::registration_gate::PlacementContradicted(gate)) {
+                    // Inside the line, and the wide search contradicted the placement: the maximum was measured where the placement may be
+                    // wrong, so it is the measured places' maximum and the finding says why the gate failed.
+                    text += "（測れた所の最大 " + Q(*maximum, Unit::px) + "。" + GateFindingText("global-placement-mismatch") + "）";
                 } else {
                     text += "（最大 " + Q(*maximum, Unit::px) + "）";
                 }
@@ -796,14 +811,14 @@ inline bool DxUnmeasured(const ex::registration_gate::RegistrationGateResult& ga
         }
         break;
     case S::undetermined: {
-        text = "継ぎ目のズレを判定できませんでした";
+        text = kGateUndeterminedPhrase;
         std::string why;
         for (const auto& finding : gate.gate_findings) if (why.empty()) why = OwnGateFindingText(finding.reason);
         for (const auto& finding : gate.findings) if (why.empty() && gate.gate_findings.empty()) why = GateFindingText(finding.reason);
         if (!why.empty()) text += "。" + why;
         break;
     }
-    case S::not_run: text = "継ぎ目のズレを判定できませんでした（測定を行っていません）"; break;
+    case S::not_run: text = std::string(kGateUndeterminedPhrase) + "（測定を行っていません）"; break;
     }
     if (gate.state != S::not_run) {
         const auto& m = gate.maxima;
@@ -959,6 +974,132 @@ struct ConfirmedSeamDifference {
     const std::string measured = check.seam_difference_px ? "。" + say(SeamDifferenceSubject::given) : std::string{};
     if (by_hand) return "手で直した位置では" + why + "、JPEG は条件の位置で作りました。ライブは手で直した位置のままです" + measured + again;
     return "ライブで決めた位置では" + why + "、JPEG は条件の位置で作りました。ライブは決めた位置のままです" + measured + again;
+}
+
+// ---- The photo correction, the last resort of a composite and the warning tolerance (report v11) ----
+// What a person is told about the photo correction of a pair capture: whether the position was replaced by the position that the two originals
+// gave, or why it was kept. Made from the record alone. Empty when there is nothing to say: the record is not a report v11's, the capture was not
+// given a position of its own condition (not-given). A condition that does not carry the lower limit of the seam difference says so
+// (kept-not-enabled), so that a capture that is not corrected for that reason is not taken for one that was judged. The sentences say what was done and the numbers; the choice that follows (retake or output) is the
+// screen's, and a sentence that ends in a button the screen does not have is not written here. A composite that is past the seam gate's line is
+// said to be past it, whatever was done to the position.
+[[nodiscard]] inline std::string PhotoCorrectionText(const a0::m2::experimental::SavedFixedCompositeRegistration& record) {
+    using namespace registration_text_detail;
+    const auto& capture = record.registration;
+    if (!capture.photo_correction) return {};
+    const auto& p = *capture.photo_correction;
+    const auto& limits = record.limits;
+    const auto px = [](double value) { return Q(value, Unit::px); };
+    const auto maximum = [](const std::optional<double>& value) { return value ? Q(*value, Unit::px) : std::string("不明"); };
+    const auto difference = [&]() { return p.seam_difference_px ? px(*p.seam_difference_px) : std::string("不明"); };
+    const std::string& code = p.outcome;
+    // A composite whose gate found its placement contradicted has a maximum that was measured where the placement may be wrong: it is the
+    // measured places' maximum, never shown as within the line, and the same sentence says that the placement is contradicted.
+    const std::string contradicted = GateFindingText("global-placement-mismatch");
+    const bool given_contradicted = p.given_gate.placement_mismatch;
+    const bool remade_contradicted = p.remade_gate && p.remade_gate->placement_mismatch;
+    const std::string remade_maximum = p.remade_gate ? maximum(p.remade_gate->maximum_px) : std::string("不明");
+    if (code == "corrected") {
+        std::string text = given_contradicted
+            ? "写真に合わせて位置を直しました。この JPEG は直した位置で作りました（直す前の合成は、図面の配置が、周りの模様から見た位置と食い違っていました。直した後の継ぎ目のずれ " +
+                  remade_maximum + "、基準 " + px(limits.seam_limit_px) + "）"
+            : "写真に合わせて位置を直しました。この JPEG は直した位置で作りました（継ぎ目のずれ " + maximum(p.given_gate.maximum_px) + " → " + remade_maximum +
+                  "、基準 " + px(limits.seam_limit_px) + "）";
+        if (p.remade_gate && p.remade_gate->maximum_px && *p.remade_gate->maximum_px + limits.seam_guard_band_px > limits.seam_limit_px)
+            text += "。直した後も継ぎ目のずれが基準を超えています";
+        if (remade_contradicted) text += "。直した後の合成も、" + contradicted;
+        return text;
+    }
+    if (code == "kept-not-enabled") return "この条件には写真で位置を直す設定が無いため、写真に合わせた直しはしていません";
+    if (code == "kept-gate-within-line") {
+        // The row is decided by the maximum alone (the maximum plus the guard band is within the line). "Within the line" is said only when the
+        // range the gate checked can be said to be within it: a pass, or a failure for places not measured without any of the three findings
+        // that turn a pass into "could not decide" (registration_gate.cpp). For those, and when the record has a last resort (the report's gate
+        // is then another composite's, so its findings are not read), the line is not said. The phrases for places not measured and for a gate
+        // that could not decide are the gate's own. On row 8 the measured and the predicted displacement are both within the line, so a failure
+        // for another cause is a contradicted placement or a reason the gate does not know: it is said to be outside the criteria, with no line.
+        using S = ex::registration_gate::GateState;
+        const auto& gate = p.given_gate;
+        const std::string measured = maximum(gate.maximum_px), line = px(limits.seam_limit_px);
+        if (gate.state == S::pass) return "位置はそのままです（継ぎ目のずれ " + measured + "、基準 " + line + " 以内）";
+        if (gate.state == S::fail && gate.cause == ex::registration_gate::GateCause::unmeasurable) {
+            bool undecided = capture.composite_fallback.has_value();
+            std::string finding;
+            if (!undecided) {
+                for (const auto& f : capture.gate.gate_findings) {
+                    if (!TurnsPassUndecided(f.reason)) continue;
+                    undecided = true;
+                    finding = OwnGateFindingText(f.reason);
+                    break;
+                }
+            }
+            if (!undecided)
+                return "位置はそのままです（測れた所の継ぎ目のずれ " + measured + "、基準 " + line + " 以内）。" + std::string(kGateUnmeasurablePhrase);
+            std::string text = "位置はそのままです（測れた所の継ぎ目のずれ " + measured + "）。" + std::string(kGateUnmeasurablePhrase);
+            if (!finding.empty()) text += "。" + finding;
+            return text;
+        }
+        if (gate.state == S::fail)
+            return "位置はそのままです（測れた所の継ぎ目のずれ " + measured + "）。継ぎ目の確かめは基準を外れています" + (given_contradicted ? "。" + contradicted : std::string{});
+        return "位置はそのままです（測れた所の継ぎ目のずれ " + measured + "）。" + std::string(kGateUndeterminedPhrase);
+    }
+    if (code == "kept-difference-within-band") {
+        std::string text = "位置はそのままです。撮った写真から測った位置との差は、継ぎ目で最大 " + difference() + " で、直す下限（" +
+            (p.minimum_difference_px ? px(*p.minimum_difference_px) : std::string("不明")) + "）以下です";
+        if (p.given_gate.maximum_px)
+            text += given_contradicted ? "（測れた所の継ぎ目のずれ " + px(*p.given_gate.maximum_px) + "。" + contradicted + "）"
+                                       : "（継ぎ目のずれ " + px(*p.given_gate.maximum_px) + "）";
+        return text;
+    }
+    if (code == "kept-by-hand") {
+        std::string text = "手で直した位置のままです（自動では直しません）";
+        if (p.seam_difference_px) text += "。撮った写真から測った位置とは、継ぎ目で最大 " + px(*p.seam_difference_px) + " 違います";
+        return text;
+    }
+    if (code == "kept-no-improvement") {
+        // A remade composite whose placement was contradicted is not taken whatever its maximum: it is not said not to be smaller.
+        if (remade_contradicted)
+            return "撮った写真から測った位置で作り直した合成も、図面の配置が、周りの模様から見た位置と食い違っていたため、位置はそのままです（" +
+                std::string(given_contradicted ? "直す前の合成の測れた所の継ぎ目のずれ " : "直す前の継ぎ目のずれ ") + maximum(p.given_gate.maximum_px) +
+                "、作り直した合成の測れた所の継ぎ目のずれ " + remade_maximum + "）";
+        if (given_contradicted)
+            return "撮った写真から測った位置で作り直しても継ぎ目のずれが小さくならないため、位置はそのままです（直す前の合成は、" + contradicted +
+                "。作り直した合成の継ぎ目のずれ " + remade_maximum + "）。小さくならない状態が続く時は、ワンボタン校正をやり直してください";
+        return "撮った写真から測った位置で作り直しても継ぎ目のずれが小さくならないため、位置はそのままです（" + maximum(p.given_gate.maximum_px) + " → " +
+            remade_maximum + "）。小さくならない状態が続く時は、ワンボタン校正をやり直してください";
+    }
+    if (code == "kept-estimate-not-verified") return "撮った写真からずれを測れませんでした。位置は前のままです。続く時はワンボタン校正をやり直してください";
+    if (code == "kept-beyond-range")
+        return "撮った写真から測った位置か紙の面が、許される範囲より大きく動いています。設置が動いたかもしれません。位置は前のままです。ワンボタン校正をやり直してください";
+    if (code == "kept-gate-unmeasured") return "継ぎ目のずれを確かめられませんでした。位置は前のままです。仕上がりを見て確かめてください";
+    if (code == "kept-remade-unmeasured")
+        return "撮った写真から測った位置で作り直した合成の継ぎ目のずれを確かめられませんでした。位置は前のままです。仕上がりを見て確かめてください";
+    if (code == "kept-time-budget") return "時間が足りず、写真に合わせて直す処理を省きました。位置は前のままです";
+    return {};   // not-given (nothing to say), or a code this sentence does not know
+}
+// Why a composite was made by a last resort, from the code the record keeps. A code that is not known gives no sentence (it is never printed).
+[[nodiscard]] inline std::string CompositeFallbackText(std::string_view code) {
+    if (code == "position-refused") return "渡された位置を使えなかったため、条件の位置で作りました";
+    if (code == "condition-mapping-uncovered")
+        return "条件の位置では継ぎ目が重なりの外に出るか、出力の端が覆われないため、撮った写真から測った位置（紙の浮きは補正しない）で作りました";
+    if (code == "base-pose-beyond-range") return "条件の位置が許される範囲の外です。校正をやり直してください";
+    if (code == "record-rederived") return "記録を作る途中で問題が起きたため、継ぎ目のずれの測定を外して記録を作り直しました";
+    if (code == "redrawn") return "描く途中で問題が起きたため、写真からの推定を使わずに条件の位置で描き直しました";
+    return {};
+}
+// The record's own sentence about its composite's last resort (empty: it was made the usual way, or the record is not a report v11's).
+[[nodiscard]] inline std::string CompositeFallbackText(const a0::m2::experimental::SavedFixedCompositeRegistration& record) {
+    return record.registration.composite_fallback ? CompositeFallbackText(*record.registration.composite_fallback) : std::string{};
+}
+// The tolerance the screen warns about a seam displacement with, and where it came from (empty: the record is not a report v11's, or the source
+// is not known).
+[[nodiscard]] inline std::string WarningToleranceText(const a0::m2::experimental::SavedFixedCompositeRegistration& record) {
+    using namespace registration_text_detail;
+    const auto& tolerance = record.registration.warning_tolerance;
+    if (!tolerance) return {};
+    if (tolerance->source == a0::m2::experimental::kWarningToleranceSeamLine) return "ずれの警告を出す許容: 継ぎ目の基準と同じ（" + Q(tolerance->px, Unit::px) + "）";
+    if (tolerance->source == a0::m2::experimental::kWarningToleranceCondition) return "ずれの警告を出す許容: 条件で選んだ値（" + Q(tolerance->px, Unit::px) + "）";
+    return {};
 }
 
 // The assessment as a heading for the list of warnings (not "合格").

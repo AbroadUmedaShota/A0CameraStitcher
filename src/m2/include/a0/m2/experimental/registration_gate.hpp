@@ -255,6 +255,12 @@ struct RegistrationGateResult {
     std::optional<GateCorrectedReference> corrected;
     std::optional<seam_gate::SeamMeasurement> corrected_measurement;
 };
+// Whether the seam gate found the composite's placement contradicted by its wide search (the seam gate's finding
+// global-placement-mismatch). The one expression that the sentences, the warning placement-mismatch and the photo correction's record read.
+[[nodiscard]] inline bool PlacementContradicted(const RegistrationGateResult& gate){
+    for(const auto& finding:gate.findings)if(finding.reason=="global-placement-mismatch")return true;
+    return false;
+}
 
 // What the measure takes. The mapping pair is the one the composite was rendered from (the maker is in
 // fixed_composite_maps.hpp); the gate measures with that very pair.

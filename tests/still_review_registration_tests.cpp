@@ -199,6 +199,54 @@ void ReadsV10(const Outcome& o,const Settings& s){
     CHECK(!loads(replaced(o.text,"\"a0.uncalibrated-still-review.v10\"","\"a0.uncalibrated-still-review.v9\"")));
 }
 
+// The loader opens a report v11 (the photo correction, the composite fallback and the warning tolerance; the capture still writes v10). The v10
+// file of a capture that was not given a position, with its record written as v11 for the outcome not-given, is read back as the same record;
+// the same file under the other schema is refused, and so are the v11 members that do not fit the record.
+void ReadsV11(const Outcome& o){
+    std::cout<<"the loader opens a v11 report\n";
+    const auto folder=root/"v11";fs::create_directories(folder);
+    fs::copy_file(o.saved.jpeg,folder/"uncalibrated-review.jpg",fs::copy_options::overwrite_existing);
+    const auto report=folder/"uncalibrated-review.json";
+    const auto loads=[&](const std::string& t){WriteText(report,t);try{(void)LoadSavedStillReview(report);}catch(const std::exception&){return false;}return true;};
+    const auto replaced=[&](std::string text,const std::string& from,const std::string& to){
+        const auto at=text.find(from);
+        Check(at!=std::string::npos && text.find(from,at+1)==std::string::npos,("one occurrence: "+from.substr(0,40)).c_str(),__LINE__);
+        if(at!=std::string::npos)text.replace(at,from.size(),to);
+        return text;
+    };
+    CHECK(o.saved.fixed_composite_registration.has_value());
+    if(!o.saved.fixed_composite_registration)return;
+    auto f=*o.saved.fixed_composite_registration;
+    CHECK(!f.registration.confirmed_position && !f.registration.confirmed_check);
+    const auto& gate=f.registration.gate;
+    PhotoCorrectionRecord photo;
+    photo.outcome="not-given";
+    photo.given_gate.state=gate.state;photo.given_gate.cause=gate.cause;photo.given_gate.maximum_px=gate.after.maximum_px;
+    f.registration.photo_correction=photo;
+    f.registration.warning_tolerance=WarningToleranceRecord{f.limits.seam_limit_px,std::string(kWarningToleranceSeamLine)};
+    const auto v10=FixedCompositeRegistrationJson(*o.saved.fixed_composite_registration,RegistrationReportFormat::v10);
+    const auto v11=FixedCompositeRegistrationJson(f,RegistrationReportFormat::v11);
+    const std::string v10_schema="\"a0.uncalibrated-still-review.v10\"",v11_schema="\"a0.uncalibrated-still-review.v11\"";
+    const auto text=replaced(replaced(o.text,v10,v11),v10_schema,v11_schema);
+    CHECK(loads(text));
+    if(loads(text)){
+        const auto read=LoadSavedStillReview(report);
+        CHECK(read.fixed_composite_registration.has_value() && FixedCompositeRegistrationJson(*read.fixed_composite_registration,RegistrationReportFormat::v11)==v11);
+        CHECK(read.fixed_composite_registration && read.fixed_composite_registration->registration.photo_correction && read.fixed_composite_registration->registration.photo_correction->outcome=="not-given" &&
+            read.fixed_composite_registration->registration.warning_tolerance && !read.fixed_composite_registration->registration.composite_fallback);
+    }
+    // The v10 file is still read as it was, the v11 file named v10 has members too many, and the v10 file named v11 has too few.
+    CHECK(loads(o.text));
+    CHECK(!loads(replaced(text,v11_schema,v10_schema)));
+    CHECK(!loads(replaced(o.text,v10_schema,v11_schema)));
+    // A member that does not fit the record, or a fallback that is not a code.
+    const auto members=",\"photoCorrection\":";
+    CHECK(text.find(members)!=std::string::npos);
+    CHECK(!loads(replaced(text,"\"outcome\":\"not-given\"","\"outcome\":\"corrected\"")));
+    CHECK(!loads(replaced(text,"\"compositeFallback\":null","\"compositeFallback\":\"mystery\"")));
+    CHECK(!loads(replaced(text,"\"source\":\"seam-line\"","\"source\":\"mystery\"")));
+}
+
 void Refusals(const Outcome& o,const Settings& s,const Frames& frames){
     std::cout<<"tools that place B by a similarity refuse v8\n";
     REJECT(MakeFixedCompositeCondition(o.saved,kCreated,1.0));
@@ -381,6 +429,7 @@ int main(int argc,char** argv){
         const auto flat_frames=MakeFrames(root,"flat-tamper",Flat(128),Flat(128));
         Tamper(four,Run(RequestFor(flat_frames,"review",upright,4)));
         ReadsV10(four,upright);
+        ReadsV11(four);
         Refusals(four,upright,frames);
         SameAsV7(upright);
         ConfirmedThroughTheWriter(upright,frames,four);
