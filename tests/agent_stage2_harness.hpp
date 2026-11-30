@@ -320,6 +320,22 @@ LiveFramePixels ReferencePicture(const fs::path& folder, m2::MountOrientation mo
     if (frame.outcome != LiveCompositeOutcome::drawn) return {};
     return frame.pixels;
 }
+// The picture that the preview's shared drawing function makes of the two frames of the world with a given plan (the plan's table and seam, as
+// the merge loop of the window draws them). Nothing here chooses a plan: the plan is the one that is given.
+LiveFramePixels PictureOfPlan(const FixedPreviewPlan& plan, m2::MountOrientation mount) {
+    LiveFramePixels a{kFrameWidth, kFrameHeight, {}}, b{kFrameWidth, kFrameHeight, {}};
+    {
+        std::lock_guard lock(world.mutex);
+        a.bytes.assign(world.a.bytes.begin(), world.a.bytes.end());
+        b.bytes.assign(world.b.bytes.begin(), world.b.bytes.end());
+    }
+    const auto reduced = ReduceLivePair(a, b, mount);
+    FixedPreviewChoice choice;
+    choice.mode = PreviewCMode::fixed_composite;
+    choice.plan = plan;
+    const auto frame = DrawLiveComposite(choice, reduced.a, reduced.b);
+    return frame.outcome == LiveCompositeOutcome::drawn ? frame.pixels : LiveFramePixels{};
+}
 std::string ReferenceSha(const fs::path& folder, m2::MountOrientation mount, const LiveViewMaps* maps) {
     const auto picture = ReferencePicture(folder, mount, maps);
     return picture.bytes.empty() ? std::string("not-drawn") : PixelsSha(picture);

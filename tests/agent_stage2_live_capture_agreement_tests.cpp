@@ -5,8 +5,9 @@
 //    P, read from the plan of the picture that is on the pipe (nothing is baked again here), puts every sampled point of C's grid, for camera B and
 //    for camera A, on the pixel that the JPEG's maker (RegisteredDocumentOutputToCamera, and the lens projection of A) gives for that point once
 //    the made-up S of that camera is applied (written out here: scale, offset, and the flip of a turned mount after them), within 1e-6 live pixels;
-//    for three positions P (the condition's, after hand steps, at the edge of the range) and for both mount orientations; the same in drawing
-//    millimetres at the seam column and at the last column, against the line of the capture agreement test (0.113 mm). The log says where S came
+//    for the condition's position and after hand steps, in both mount orientations, and at the edge of the range in the normal one; the same in
+//    drawing millimetres at the seam column and at the last column, against the line of the capture agreement test (0.113 mm); and the pixels of
+//    the picture that was drawn with that plan are the shared drawing function's drawing of that plan from the same frames; The log says where S came
 //    from (measured, a label of "synthetic"), the first row of the band stays "unconfirmed", and a canary run (a made-up S with numbers that no
 //    other text could hold) finds none of the eight numbers, in any notation, in anything that leaves the Agent;
 //  - with the nominal S (a0_agent_stage2_live_capture_agreement_control_tests): the same comparison against the same made-up S is outside the line.
@@ -105,6 +106,7 @@ Gap GapOf(const FixedPreviewPlan& plan, const m2::RegisteredMapping& position, c
 struct Drawn {
     m2::RegisteredMapping position;
     std::shared_ptr<const FixedPreviewPlan> plan;
+    LiveFramePixels pixels;
     std::uint32_t serial{};
     bool ok{false};
 };
@@ -116,6 +118,7 @@ Drawn DrawnOf(Agent& agent) {
     if (!settled || !picture || !picture->plan || !runtime) return drawn;
     drawn.position = runtime->Status().placement.mapping;
     drawn.plan = picture->plan;
+    drawn.pixels = picture->pixels;
     drawn.serial = picture->placement_serial;
     drawn.ok = picture->placement_serial == runtime->Status().placement.serial && picture->plan->live != nullptr && picture->plan->mapped != nullptr;
     return drawn;
@@ -142,6 +145,9 @@ void ComparePositions(const fs::path& folder, bool turned, bool edge, const Live
         if (!drawn.ok) return;
         // The table was baked for this P, not for another one.
         Expect(SameMappingBits(drawn.plan->live->baked, drawn.position), "the baked table is P's: " + label);
+        // The contents are the drawing of this plan: the picture's pixels against the shared drawing function given the plan the picture carries.
+        const auto of_plan = PictureOfPlan(*drawn.plan, turned ? m2::MountOrientation::rotated_180 : m2::MountOrientation::normal);
+        Expect(!of_plan.bytes.empty() && drawn.pixels.bytes == of_plan.bytes, "the pixels are the drawing of the plan they were drawn with: " + label);
         const auto gap = GapOf(*drawn.plan, drawn.position, *loaded, turned, s);
         Expect(gap.grid_is_the_conditions, "C's grid is the condition's raster at C's scale: " + label);
         std::cerr << "  " << label << ": largest difference B " << std::setprecision(6) << gap.worst_b_px << " live px (" << gap.count_b << " points), A "
@@ -157,8 +163,8 @@ void ComparePositions(const fs::path& folder, bool turned, bool edge, const Live
             Expect(against_nominal.worst_b_px > 0.5 && against_nominal.worst_a_px > 0.5, "the same tables against the nominal S are not the same: " + label);
             Expect(std::max(against_nominal.seam_mm, against_nominal.last_mm) > kStretchLineMm, "against the nominal S the columns are outside the line: " + label);
         } else {
-            // The control: tables of the nominal S against the made-up S are outside the line at the seam column or the last column, and no
-            // point is within the 1e-6 of the maker's pixel with that S.
+            // The control: tables of the nominal S against the made-up S are outside the line at the seam column or the last column, and the
+            // largest difference of each camera is over half a live pixel.
             Expect(gap.worst_b_px > 0.5 && gap.worst_a_px > 0.5, "the nominal tables are not the made-up S's: " + label);
             Expect(std::max(gap.seam_mm, gap.last_mm) > kStretchLineMm, "the nominal tables leave the line at the seam or the last column: " + label);
         }

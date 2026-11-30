@@ -1696,7 +1696,7 @@ if(BUILD_TESTING)
         endif()
         add_test(NAME agent_stage2_agreement_contracts COMMAND a0_agent_stage2_agreement_tests "${CMAKE_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/tests/fixtures/rig-profile-v2")
         set_tests_properties(agent_stage2_agreement_contracts PROPERTIES TIMEOUT 1800)
-        # The tables that the Agent bakes for P against the JPEG maker's mapping with a made-up S, for three positions and both mount orientations; where S
+        # The tables that the Agent bakes for P against the JPEG maker's mapping with a made-up S, for the condition's position and after hand steps in both mount orientations and at the edge of the range in the normal one; where S
         # comes from in the log and the band; and a canary run that looks for the numbers of S in everything that leaves the Agent. One source, two programs:
         # the first links the made-up S (the synthetic folder of the build folder), the second the nominal S, and must fail the same comparison.
         foreach(a0_live_capture_agreement_kind synthetic nominal)

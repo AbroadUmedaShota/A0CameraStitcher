@@ -2,7 +2,8 @@
 // the same sentences. The Agent is driven through the real stage 2 dispatcher and session (tests/agent_stage2_harness.hpp, no camera, no pipe, no
 // window); the other side of every comparison is the development preview's own code, or the text it is specified to say:
 //  - the composite C: the BGRA pixels and the size of the Agent's picture are the ones of the preview's functions on the same frames, for both mount
-//    orientations and for the nominal S and a made-up S; the pictures differ between the two S and between the two orientations, so the test sees S;
+//    orientations and for the nominal S and a made-up S; the pictures differ between the two S, so the test sees S; and after hand steps the picture
+//    is the drawing of the plan that the window baked for the same position, and of the plan the picture carries, never of the condition's;
 //  - the position P: the preview's hand code as it was before it moved into the lane (live_hand_lane_reference.hpp) on a runtime made the way the
 //    window makes it is pressed with the same presses; the nine numbers of P, its source, its serial, the amounts entered and the sentences are the
 //    same after every press, up to the edge of the range;
@@ -152,6 +153,18 @@ void SameP(const std::string& where, const Placed& agent, const Placed& window, 
 void SameNotice(const std::string& where, const Placed& agent, const Placed& window) {
     Expect(agent.notice == window.notice, where + ": the sentence of the press: [" + agent.notice + "] | [" + window.notice + "]");
 }
+// The picture on the Agent (its pixels) against the shared drawing function given the plan that the window baked for the same P, and against the
+// drawing of the plan that the picture itself carries: the contents of a picture and the plan it is labelled with are the same one.
+void SamePicture(const std::string& where, Agent& agent, WindowSide& window, std::string* sha_out = nullptr) {
+    const auto picture = agent.session.LastPicture();
+    Expect(picture.has_value() && picture->plan != nullptr && window.screen.drawn != nullptr, where + ": a picture and a plan on both sides");
+    if (!picture || !picture->plan || !window.screen.drawn) return;
+    const auto from_window = PictureOfPlan(*window.screen.drawn, m2::MountOrientation::normal);
+    const auto from_own_plan = PictureOfPlan(*picture->plan, m2::MountOrientation::normal);
+    Expect(!from_window.bytes.empty() && picture->pixels.bytes == from_window.bytes, where + ": the picture is the window's plan drawn from the same frames");
+    Expect(!from_own_plan.bytes.empty() && picture->pixels.bytes == from_own_plan.bytes, where + ": the picture is the drawing of the plan it carries");
+    if (sha_out) *sha_out = PixelsSha(picture->pixels);
+}
 std::string FolderCopy(const fs::path& folder, const std::string& name) {
     const auto root = NewFolder(name);
     CopyFolder(folder, root);
@@ -221,6 +234,8 @@ void PositionAgreesWithWindow(const fs::path& folder) {
     window.BeginSession(root);
     CHECK(StartAndDraw(agent).has_value());
     SameP("at the start", OfAgent(agent), OfWindow(window));
+    std::string condition_picture;
+    SamePicture("at the start", agent, window, &condition_picture);
     Expect(OfAgent(agent).source == LivePlacementSource::fixed_condition && OfAgent(agent).serial == 1, "P is the condition's, serial 1");
     // One press at a time, each against the picture that is on the screen: the numbers, the source, the serial, the amounts and the sentence.
     const std::vector<Press1> script{
@@ -242,6 +257,10 @@ void PositionAgreesWithWindow(const fs::path& folder) {
         SameP(where, OfAgent(agent), OfWindow(window));
         SameNotice(where, OfAgent(agent), OfWindow(window));
         Expect(OfAgent(agent).source == LivePlacementSource::manual, where + ": P is a hand position");
+        std::string sha;
+        SamePicture(where, agent, window, &sha);
+        // The comparison has an effect: the picture of the first position that was set by hand is not the picture of the condition's position.
+        if (index == 1) Expect(sha != condition_picture, where + ": the picture moved with the first press (it is not the condition's picture)");
     }
     // Pressing on to one side, up to the edge of the range (or where the seam would leave the overlap): the same refusal at the same press, in the
     // same words, and a refused press moves nothing.
@@ -256,6 +275,7 @@ void PositionAgreesWithWindow(const fs::path& folder) {
         const auto a = OfAgent(agent), w = OfWindow(window);
         SameP("edge walk " + std::to_string(pressed), a, w);
         SameNotice("edge walk " + std::to_string(pressed), a, w);
+        SamePicture("edge walk " + std::to_string(pressed), agent, window);
         if (!a.notice.empty() && a.fields == before.fields) {
             refusal = a.notice;
             Expect(a.serial == before.serial, "a refused press does not change the serial");
@@ -272,6 +292,7 @@ void PositionAgreesWithWindow(const fs::path& folder) {
     }
     Expect(SettledNow(agent).has_value() && window.Settle(), "the burst settles in both");
     SameP("after a burst", OfAgent(agent), OfWindow(window), false);
+    SamePicture("after a burst", agent, window);
     // The window's log line of a session says the same condition and the first serial; the Agent logged its own, with a tag of eight digits.
     Expect(LogHas("C agent_condition result=read condition_tag="), "the Agent's condition line");
     StopAndWait(agent);
@@ -327,9 +348,16 @@ void CaptureIsGivenTheDrawnP(const fs::path& folder) {
     CHECK(begin.grant->serial == 2 && begin.grant->serial == drawn->placement_serial);
     CHECK(SameMappingBits(begin.grant->mapping, drawn->plan->live->baked));
     CHECK(begin.grant->hand_entered.has_value() && *begin.grant->hand_entered == LiveHandCountsOf(LiveHandButton::right, false));
-    // The one the preview's drawing is made with: the plan of the picture, drawn by the preview's own function, shows P's table (the picture on
-    // the pipe is the picture of this plan).
-    CHECK(ShaOfFakeJpeg(CompositeFrame(agent)->jpeg) == PixelsSha(drawn->pixels));
+    // The pixels of the picture are the shared drawing function's drawing of the plan the picture carries (the plan that P was baked into), and
+    // not of the condition's plan that was in force before the step; and the JPEG on the pipe was made of exactly these pixels.
+    const auto of_plan = PictureOfPlan(*drawn->plan, m2::MountOrientation::normal);
+    const auto of_old_plan = PictureOfPlan(*old_plan, m2::MountOrientation::normal);
+    CHECK(!of_plan.bytes.empty() && !of_old_plan.bytes.empty());
+    CHECK(PixelsSha(drawn->pixels) == PixelsSha(of_plan) && drawn->pixels.bytes == of_plan.bytes);
+    CHECK(PixelsSha(drawn->pixels) != PixelsSha(of_old_plan));
+    const auto on_the_pipe = CompositeFrame(agent);
+    CHECK(on_the_pipe.has_value());
+    if (on_the_pipe) CHECK(ShaOfFakeJpeg(on_the_pipe->jpeg) == PixelsSha(of_plan));
     // Frozen: a second request is refused and a press moves nothing; the sentence is the preview's.
     CHECK(runtime->BeginCapture(drawn->plan).admission == LiveCaptureAdmission::already_capturing);
     const auto before = LivePlacementFields(runtime->Status().placement.mapping);
@@ -842,6 +870,28 @@ void TheTwoStagesRefuseEachOther(const fs::path& folder) {
 // A camera that stopped: the preview draws C only from a fresh pair and does not draw a pair of the same frame numbers again. The Agent must
 // not go on drawing, and must not count frames, from frames that are old.
 // ---------------------------------------------------------------------------------------------------------------------
+// Waits, within `limit` rounds, until the picture (whether there is one, its number) and the count of the encoder's calls have not changed for five
+// rounds in a row. Returns false when they did not settle in time.
+bool Steady(Agent& agent, int limit = 250) {
+    struct Signature {
+        bool has{};
+        std::uint32_t number{};
+        int encoded{};
+        bool operator==(const Signature&) const = default;
+    };
+    Signature last;
+    int same = 0;
+    for (int round = 0; round < limit; ++round) {
+        agent.dispatcher.Tick();
+        const auto picture = CompositeFrame(agent);
+        const Signature now{picture.has_value(), picture ? picture->frame_number : 0U, encoder_calls.load()};
+        same = round > 0 && now == last ? same + 1 : 0;
+        last = now;
+        if (same >= 5) return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    return false;
+}
 void Rounds(Agent& agent, int count) {
     for (int round = 0; round < count; ++round) {
         agent.dispatcher.Tick();
@@ -867,7 +917,7 @@ void ACameraThatStoppedStopsC(const fs::path& folder) {
     // change) or be refused once the frames are old; it never counts on.
     const auto number = [](const std::optional<WpdAgentV2CompositeFramePayload>& picture) { return picture ? picture->frame_number : 0U; };
     world.frames_held = true;
-    Rounds(agent, 15);
+    Expect(Steady(agent), "the picture and the encoder settle once the frames are held");
     const auto held = CompositeFrame(agent);
     const int encoded = encoder_calls.load();
     Rounds(agent, 60);
@@ -878,9 +928,17 @@ void ACameraThatStoppedStopsC(const fs::path& folder) {
     // Camera B stops while camera A runs: after the time that the preview allows a pair to be old, C is not drawn from the old frame of B: the
     // composite is refused, the band says that C is waited for, and nothing is made.
     world.hold_b = true;
-    Rounds(agent, 200);   // about four seconds, more than the two seconds of a fresh pair
+    // The composite is refused once the old frame of B is too old for the preview (two seconds); the wait is by rounds, up to ten seconds.
     std::string code;
-    const auto stopped = CompositeFrame(agent, &code);
+    std::optional<WpdAgentV2CompositeFramePayload> stopped;
+    for (int round = 0; round < 500; ++round) {
+        agent.dispatcher.Tick();
+        stopped = CompositeFrame(agent, &code);
+        if (!stopped.has_value()) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    Expect(Steady(agent), "the picture and the encoder settle while one camera is stopped");
+    stopped = CompositeFrame(agent, &code);
     const int encoded_b = encoder_calls.load();
     Expect(!stopped.has_value() && code == "CompositeFrameUnavailable", "the composite is refused while one camera is stopped: " + code);
     const auto waiting = State(agent);
