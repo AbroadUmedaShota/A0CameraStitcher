@@ -153,6 +153,8 @@ struct World {
     // reaches a camera besides reading its frames. And a switch that holds the frames where they are.
     std::atomic<int> discover_calls{0}, cameras_made{0}, jpeg_reads{0}, cancel_calls{0};
     std::atomic<bool> frames_held{false};
+    // Camera B alone stops publishing (it keeps running, as a camera that has stopped answering).
+    std::atomic<bool> hold_b{false};
     // The identifiers of the two bodies the backend finds (a test may put recognisable ones).
     std::wstring body_a{L"body-a"}, body_b{L"body-b"};
 };
@@ -201,7 +203,7 @@ struct FakeCamera {
         opened = true;
         start_attempted = true;
         while (!stopping) {
-            if (world.frames_held && frames > 0) {
+            if ((world.frames_held || (alias == "CAM-B" && world.hold_b)) && frames > 0) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(5));
                 continue;
             }

@@ -503,6 +503,10 @@ void SessionsAndTheSerialOfThePicture(const fs::path& folder) {
     CHECK(SettledAt(agent, 2) && window.Settle());
     const auto before_stop = OfAgent(agent);
     SameP("before the stop", before_stop, OfWindow(window));
+    // A sentence is on the band when the session ends (a press on an old picture). The window clears its sentence when a session begins; so must
+    // the Agent, or the sentence of the session before stays under the next one.
+    Expect(Step(agent, WpdAgentV2Direction::Right, 0) == "PressAccepted", "an old-picture press before the stop");
+    Expect(PumpUntil(agent, [&] { return !agent.session.HandBusy(); }, 10000) && HandNotice(State(agent)) == LiveHandSeenSerialStaleText(), "a sentence is on the band before the stop");
     // The same condition: Live is stopped and started again. P, its source, its serial and the amounts go on, as they do in the window.
     StopAndWait(agent);
     window.BeginSession(root);
@@ -522,6 +526,8 @@ void SessionsAndTheSerialOfThePicture(const fs::path& folder) {
     Expect(OfAgent(agent).serial == before_stop.serial + 1 && OfAgent(agent).notice.empty(), "the press moved P by one step");
     const auto last_hand_serial = static_cast<std::uint32_t>(OfAgent(agent).serial);
     // Another condition: P goes back to the condition's and the serial goes one up; the amounts of the hand are gone, and no sentence is left.
+    Expect(Step(agent, WpdAgentV2Direction::Right, 0) == "PressAccepted", "an old-picture press before the second stop");
+    Expect(PumpUntil(agent, [&] { return !agent.session.HandBusy(); }, 10000) && HandNotice(State(agent)) == LiveHandSeenSerialStaleText(), "a sentence is on the band before the second stop");
     StopAndWait(agent);
     const auto other = MakeSettings("sessions-other", false, kOtherRegion);
     RemoveAll(root);
@@ -600,16 +606,35 @@ void NothingOfTheFolderLeaves() {
         std::string name;
         std::function<void(const fs::path&)> make;
     };
+    // The profile copy of a settings folder: the one regular file that is neither the condition, nor the policy, nor the mount orientation.
     const auto profile_file = [](const fs::path& root) {
         for (const auto& entry : fs::directory_iterator(root)) {
-            const auto name = entry.path().filename().string();
-            if (name != m2::kFixedCompositeConditionName && name != "wpd-registration-policy.json" && name != std::string(kMountOrientationSettingsName)) return entry.path();
+            const auto name = entry.path().filename();
+            if (entry.is_regular_file() && name != fs::path(m2::kFixedCompositeConditionName) && name != fs::path("wpd-registration-policy.json") &&
+                name != fs::path(kMountOrientationSettingsName)) {
+                return entry.path();
+            }
         }
         return fs::path();
     };
+    const auto seeded = [&](const fs::path& root, const std::string& name) {
+        const auto made = MakeSettings(needle + "-" + name, false, kRegion);
+        CopyFolder(made, root);
+        RemoveAll(made);
+    };
     const std::vector<Case> cases{
-        {"profile-removed", [&](const fs::path& root) { MakeSettings("x", false, kRegion); const auto made = MakeSettings(needle + "-seed", false, kRegion); CopyFolder(made, root); RemoveAll(made); const auto p = profile_file(root); if (!p.empty()) fs::remove(p); }},
-        {"profile-damaged", [&](const fs::path& root) { const auto made = MakeSettings(needle + "-seed2", false, kRegion); CopyFolder(made, root); RemoveAll(made); const auto p = profile_file(root); if (!p.empty()) WriteAll(p, "{\"schema\":"); }},
+        {"profile-removed", [&](const fs::path& root) {
+             seeded(root, "seed");
+             const auto profile = profile_file(root);
+             Expect(!profile.empty(), "the profile copy is found");
+             if (!profile.empty()) fs::remove(profile);
+         }},
+        {"profile-damaged", [&](const fs::path& root) {
+             seeded(root, "seed2");
+             const auto profile = profile_file(root);
+             Expect(!profile.empty(), "the profile copy is found");
+             if (!profile.empty()) WriteAll(profile, "{\"schema\":");
+         }},
         {"condition-is-a-folder", [](const fs::path& root) { fs::create_directories(AgentConditionFile(root)); }},
         {"mount-is-a-folder", [](const fs::path& root) { fs::create_directories(root / kMountOrientationSettingsName); }},
         {"condition-is-text", [](const fs::path& root) { WriteAll(AgentConditionFile(root), "not json at all"); }},
@@ -815,6 +840,101 @@ void TheTwoStagesRefuseEachOther(const fs::path& folder) {
     Expect(state.presses[0].allowed && state.cameras.size() == 2 && state.cameras[0].state == WpdAgentCameraState::Stopped, "no stage 1 request started Live in the stage 2 Agent");
     Expect(world.cameras_made == made2 && world.discover_calls == discovered2, "no body was looked for by a stage 1 request");
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// A camera that stopped: the preview draws C only from a fresh pair and does not draw a pair of the same frame numbers again. The Agent must
+// not go on drawing, and must not count frames, from frames that are old.
+// ---------------------------------------------------------------------------------------------------------------------
+void Rounds(Agent& agent, int count) {
+    for (int round = 0; round < count; ++round) {
+        agent.dispatcher.Tick();
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+}
+void ACameraThatStoppedStopsC(const fs::path& folder) {
+    ClearLog();
+    Agent agent(Boundaries(folder));
+    CHECK(StartAndDraw(agent).has_value());
+    // Both cameras alive: the pictures keep coming (the numbers go up).
+    const auto first = CompositeFrame(agent);
+    Expect(first.has_value(), "a picture is out");
+    bool going_up = false;
+    for (int round = 0; round < 100 && !going_up; ++round) {
+        agent.dispatcher.Tick();
+        const auto now = CompositeFrame(agent);
+        going_up = first && now && now->frame_number > first->frame_number;
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    Expect(going_up, "pictures keep coming while both cameras run");
+    // Both cameras publish nothing new (the pair has the same frame numbers): nothing is drawn again.
+    world.frames_held = true;
+    Rounds(agent, 15);
+    const auto held = CompositeFrame(agent);
+    const int encoded = encoder_calls.load();
+    Rounds(agent, 60);
+    const auto later = CompositeFrame(agent);
+    Expect(held && later && later->frame_number == held->frame_number, "a pair of the same frame numbers is not drawn again: " +
+        std::to_string(held ? held->frame_number : 0) + " -> " + std::to_string(later ? later->frame_number : 0));
+    Expect(encoder_calls.load() == encoded, "no picture was made of frames that did not change");
+    world.frames_held = false;
+    // Camera B stops while camera A runs: after the time that the preview allows a pair to be old, C is not drawn from the old frame of B.
+    world.hold_b = true;
+    Rounds(agent, 200);   // about four seconds, more than the two seconds of a fresh pair
+    const auto stopped = CompositeFrame(agent);
+    const int encoded_b = encoder_calls.load();
+    Rounds(agent, 60);
+    const auto after = CompositeFrame(agent);
+    Expect(after && stopped && after->frame_number == stopped->frame_number, "C is not drawn on from a camera that stopped: " +
+        std::to_string(stopped ? stopped->frame_number : 0) + " -> " + std::to_string(after ? after->frame_number : 0));
+    Expect(encoder_calls.load() == encoded_b, "no picture was made while one camera was stopped");
+    // It goes on when the camera does.
+    world.hold_b = false;
+    bool resumed = false;
+    for (int round = 0; round < 200 && !resumed; ++round) {
+        agent.dispatcher.Tick();
+        const auto now = CompositeFrame(agent);
+        resumed = now && stopped && now->frame_number > stopped->frame_number;
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    Expect(resumed, "pictures come again when the camera does");
+    StopAndWait(agent);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The words of the place come from the order that the rig profile gives the cameras, not from a fixed table.
+// ---------------------------------------------------------------------------------------------------------------------
+void PositionWordsFollowTheProfileOrder() {
+    // The shared profile with its cameras put one above the other.
+    std::string text = ReadAll(profile_path);
+    const std::string left_right = "CAM-A-left-CAM-B-right", top_bottom = "CAM-A-top-CAM-B-bottom";
+    const auto at = text.find(left_right);
+    Expect(at != std::string::npos, "the shared profile names its camera order");
+    if (at == std::string::npos) return;
+    text.replace(at, left_right.size(), top_bottom);
+    const auto folder_for_profile = NewFolder("order-profile");
+    const auto changed = folder_for_profile / "top-bottom-profile.json";
+    WriteAll(changed, text);
+    const auto saved = profile_path;
+    profile_path = changed;
+    const auto root = MakeSettings("order", false, kRegion);
+    profile_path = saved;
+    Agent agent(Boundaries(root));
+    CHECK(Press(agent, WpdAgentV2Press::StartLive) == "PressAccepted");
+    Expect(PumpUntil(agent, [&] { const auto s = State(agent); return s.cameras.size() == 2 && s.cameras[0].state == WpdAgentCameraState::Live; }, 10000), "the session runs");
+    const auto state = State(agent);
+    Expect(state.level.size() == 2 && state.step_cameras.size() == 1, "two level rows and one movable camera");
+    if (state.level.size() == 2 && state.step_cameras.size() == 1) {
+        for (const auto& entry : state.level) {
+            Expect(entry.position.find("左側") == std::string::npos && entry.position.find("右側") == std::string::npos,
+                "no side of left and right for a rig with one camera above the other: " + entry.position);
+        }
+        Expect(state.step_cameras[0].text.find("左側") == std::string::npos && state.step_cameras[0].text.find("右側") == std::string::npos,
+            "no side of left and right in the words of the movable camera: " + state.step_cameras[0].text);
+    }
+    StopAndWait(agent);
+    RemoveAll(root);
+    RemoveAll(folder_for_profile);
+}
 }  // namespace
 
 int main(int argc, char* argv[]) {
@@ -842,6 +962,10 @@ int main(int argc, char* argv[]) {
         SDoesNotTakeUnconfirmedOff(normal);
         step("step presses past the control table");
         StepPressesPastTheControlTable(normal);
+        step("a camera that stopped");
+        ACameraThatStoppedStopsC(normal);
+        step("the words of the place follow the profile");
+        PositionWordsFollowTheProfileOrder();
         step("nothing of the folder leaves");
         NothingOfTheFolderLeaves();
         step("names");
