@@ -709,8 +709,8 @@ void ConditionRefused() {
 // The log line form: no SHA-256 in full, the tag of eight digits.
 void LogLines() {
     const std::string sha(64, 'a');
-    CHECK(AgentLogLine("C live_placement condition_sha256=" + sha + " x=1") == "C live_placement condition_sha256=aaaaaaaa x=1");
-    CHECK(AgentLogLine("short=" + std::string(63, 'b')) == "short=" + std::string(63, 'b'));
+    CHECK(AgentShortHashes("C live_placement condition_sha256=" + sha + " x=1") == "C live_placement condition_sha256=aaaaaaaa x=1");
+    CHECK(AgentShortHashes("short=" + std::string(63, 'b')) == "short=" + std::string(63, 'b'));
     CHECK(AgentConditionTag(sha) == "aaaaaaaa" && AgentConditionTag("xyz") == "none");
     std::vector<std::string> every;
     {
@@ -1226,6 +1226,61 @@ void PositionWordsFromTheProfile(const fs::path& folder) {
     fs::remove_all(empty, ignored);
 }
 
+// The settings folder must be given and absolute: an empty or relative one is not read (it would be read from the current folder), even when
+// the current folder holds a condition that could be read.
+void FolderMustBeAbsolute(const fs::path& folder) {
+    CHECK(ReadAgentCondition(fs::path{}, kHash).code == AgentConditionCode::unreadable);
+    CHECK(ReadAgentCondition(fs::path("relative"), kHash).code == AgentConditionCode::unreadable);
+    const auto before = fs::current_path();
+    fs::current_path(folder);
+    CHECK(ReadAgentCondition(folder, kHash).Read());   // the folder itself is read
+    CHECK(ReadAgentCondition(fs::path{}, kHash).code == AgentConditionCode::unreadable);
+    CHECK(ReadAgentCondition(fs::path("."), kHash).code == AgentConditionCode::unreadable);
+    {
+        Agent agent(Boundaries(fs::path{}));
+        CHECK(Press(agent, WpdAgentV2Press::StartLive) == "PressAccepted");
+        CHECK(PumpUntil(agent, [&] { const auto s = State(agent); return s.cameras.size() == 2 && s.cameras[0].state == WpdAgentCameraState::Live; }, 5000));
+        const auto state = State(agent);
+        CHECK(RowText(state, "status") == AgentConditionText(AgentConditionCode::unreadable));
+        CHECK(state.placement.source == WpdAgentV2PlacementSource::None && !CompositeFrame(agent).has_value());
+        StopAndWait(agent);
+    }
+    fs::current_path(before);
+}
+
+// The loop of C never takes a period below its floor (a host that gives 0 would make it spin).
+void CompositePeriodFloor(const fs::path& folder) {
+    const auto read = ReadAgentCondition(folder, kHash);
+    CHECK(read.Read());
+    if (!read.Read()) return;
+    const auto& loaded = *read.source.loaded_v3;
+    LiveRegistrationRuntime::Config config;
+    config.base_pose = loaded.condition.base_pose;
+    config.condition_sha256 = loaded.file_sha256;
+    AgentCompositeLane::Config lane;
+    lane.source = read.source;
+    lane.runtime = std::make_shared<LiveRegistrationRuntime>(std::move(config), loaded.profile.parameters);
+    for (const auto period : {std::chrono::milliseconds(0), std::chrono::milliseconds(-5), std::chrono::milliseconds(19)}) {
+        lane.period = period;
+        const AgentCompositeLane made(lane);
+        CHECK(made.Period() == kAgentCompositeMinimumPeriod);
+    }
+    lane.period = std::chrono::milliseconds(20);
+    CHECK(AgentCompositeLane(lane).Period() == std::chrono::milliseconds(20));
+    lane.period = kAgentCompositePeriod;
+    CHECK(AgentCompositeLane(lane).Period() == kAgentCompositePeriod);
+}
+
+// The v2 dispatcher talks with its parent only: the parent's process id is allowed, another is not, and a dispatcher with no parent id allows
+// none.
+void PeerOfTheDispatcher(const fs::path& folder) {
+    Agent agent(Boundaries(folder));
+    CHECK(agent.dispatcher.PeerAllowed(4242));
+    CHECK(!agent.dispatcher.PeerAllowed(4243));
+    const Dispatcher orphan(agent.session, 0, [] { return true; }, [](std::string_view) {});
+    CHECK(!orphan.PeerAllowed(0) && !orphan.PeerAllowed(4242));
+}
+
 // One camera stops sending (B holds its frame, A goes on): as in the development preview, C is drawn only while both frames are new
 // (PreviewPairFresh, two seconds), so C stops, compositeFrame is refused and the band says that C waits; it comes back when B sends again.
 void OneCameraStops(const fs::path& folder) {
@@ -1352,9 +1407,25 @@ void Sources(const fs::path& root) {
         const auto text = Source(root, lane);
         for (const char* word : {"#if", "GetEnvironmentVariable", "getenv", "dupenv", "LoadLibrary", "GetProcAddress", "WpdSettings",
                  "DefaultIdentityMapPath", "wpd_dual_preview_", "live_placement_controls_ui", "live_registration_estimate", "EstimateLiveRegistration",
-                 "ConnectedLiveEstimatorEntrance", "RegOpenKey", "SendCommand"}) {
+                 "ConnectedLiveEstimatorEntrance", "RegOpenKey", "SendCommand", "ProductLiveCamera", "WpdProductLiveGate", "IPortableDevice",
+                 "CoInitialize"}) {
             Expect(text.find(word) == std::string::npos, lane + " does not hold " + word);
         }
+    }
+    // The Agent's filter of a log line is defined once under src/ (the stage 2 lanes shorten their hashes with a function of another name),
+    // and a line of the lanes is shortened first and then given to the host's Log.
+    {
+        std::size_t filters = 0, shorteners = 0;
+        for (const auto& entry : fs::recursive_directory_iterator(root / "src")) {
+            if (!entry.is_regular_file()) continue;
+            const auto extension = entry.path().extension().string();
+            if (extension != ".hpp" && extension != ".h" && extension != ".cpp") continue;
+            const auto text = ReadAll(entry.path());
+            filters += Count(text, "inline std::string AgentLogLine(");
+            shorteners += Count(text, "inline std::string AgentShortHashes(");
+        }
+        CHECK(filters == 1 && shorteners == 1);
+        CHECK(Count(session_source, "Log(AgentShortHashes(line));") == 1 && Count(session_source, "AgentLogLine(") == 0);
     }
     // Not on yet: the Agent's main reads none of the stage 2 headers and no word of v2.
     const auto agent_main = Source(root, "src/phase0/wpd_camera_agent_main.cpp");
@@ -1433,6 +1504,12 @@ int main(int argc, char* argv[]) {
         OneCameraStops(normal);
         step("position words from the profile");
         PositionWordsFromTheProfile(normal);
+        step("the folder must be absolute");
+        FolderMustBeAbsolute(normal);
+        step("the period of C has a floor");
+        CompositePeriodFloor(normal);
+        step("the peer of the dispatcher");
+        PeerOfTheDispatcher(normal);
         step("level");
         LevelMarks();
         LevelRows(normal);

@@ -121,9 +121,10 @@ inline constexpr std::array<AgentConditionCodeName, 12> kAgentConditionCodes{{
     return std::string(sha256.substr(0, 8));
 }
 
-// A log line as the Agent writes it: every run of 64 or more hex digits (a SHA-256, which the shared parts of the live C write whole) is cut
-// to its first eight digits. Nothing else is changed.
-[[nodiscard]] inline std::string AgentLogLine(std::string_view line) {
+// The first step of a log line of the stage 2 lanes: every run of 64 or more hex digits (a SHA-256, which the shared parts of the live C write
+// whole) is cut to its first eight digits. Nothing else is changed. The line then goes to the host's Log, which is the Agent's own filter of a
+// log line (wpd_agent_log_line.hpp); this function has a name of its own so that the two never stand for each other.
+[[nodiscard]] inline std::string AgentShortHashes(std::string_view line) {
     const auto hex = [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'); };
     std::string out;
     out.reserve(line.size());
@@ -180,6 +181,11 @@ struct AgentCondition {
 [[nodiscard]] inline AgentCondition ReadAgentCondition(const std::filesystem::path& folder,
     const a0::m2::experimental::FixedCompositeSha256& hash = a0::m2::experimental::FixedCompositeBytesSha256) noexcept {
     AgentCondition result;
+    // A folder that is not given, or not absolute, would be read from the current folder: it is not read, and nothing is opened.
+    if (folder.empty() || !folder.is_absolute()) {
+        result.code = AgentConditionCode::unreadable;
+        return result;
+    }
     try {
         try {
             const auto mount = LoadMountOrientationSettings(folder / kMountOrientationSettingsName);

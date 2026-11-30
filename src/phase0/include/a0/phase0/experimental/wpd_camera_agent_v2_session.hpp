@@ -199,7 +199,7 @@ public:
     [[nodiscard]] bool LanesRunning() const {return lane_ && lane_->Running();}
 
 private:
-    static void LaneLog(const std::string& line){Log(AgentLogLine(line));}
+    static void LaneLog(const std::string& line){Log(AgentShortHashes(line));}
 
     // An allowed StartLive (stage 1 has taken it): the lanes of the session before are ended and the lanes of this session begin. Whatever
     // goes wrong here leaves stage 1's session running with no lanes and the condition said as unreadable: the press was taken, and the answer

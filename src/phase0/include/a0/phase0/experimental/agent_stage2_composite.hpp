@@ -41,6 +41,8 @@
 namespace a0::phase0::experimental {
 
 inline constexpr std::chrono::milliseconds kAgentCompositePeriod{80};
+// The shortest period that the loop of C takes: a shorter one given by a host is taken as this one, so that the loop never spins.
+inline constexpr std::chrono::milliseconds kAgentCompositeMinimumPeriod{20};
 // The period of the runtime's worker (the bake of B's table).
 inline constexpr std::chrono::milliseconds kAgentBakePeriod{20};
 
@@ -148,6 +150,7 @@ public:
 
     explicit AgentCompositeLane(Config config) : config_(std::move(config)) {
         if (!config_.runtime) throw std::invalid_argument("composite lane: no runtime");
+        config_.period = (std::max)(config_.period, kAgentCompositeMinimumPeriod);
     }
     AgentCompositeLane(const AgentCompositeLane&) = delete;
     AgentCompositeLane& operator=(const AgentCompositeLane&) = delete;
@@ -216,6 +219,8 @@ public:
         return picture_ ? picture_->plan : nullptr;
     }
     [[nodiscard]] const std::shared_ptr<LiveRegistrationRuntime>& Runtime() const noexcept { return config_.runtime; }
+    // The period that the loop of C waits between passes (never below kAgentCompositeMinimumPeriod).
+    [[nodiscard]] std::chrono::milliseconds Period() const noexcept { return config_.period; }
 
     // One pass of the loop of C. Public so that the loop is the only thread that draws but a host can see what one pass does.
     void DrawOnce() {
