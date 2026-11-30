@@ -1119,6 +1119,8 @@ if(BUILD_TESTING)
 
     add_executable(a0_phase0_record_store_tests tests/record_store_contract_tests.cpp)
     target_link_libraries(a0_phase0_record_store_tests PRIVATE a0_phase0_record_store_test_root a0_phase0_record_store_caller ole32 windowscodecs)
+    # The contract tests call the private path functions directly (detail/path_ops.hpp), to see that they refuse a path that leaves the root.
+    target_include_directories(a0_phase0_record_store_tests PRIVATE src/phase0/record_store)
     target_compile_definitions(a0_phase0_record_store_tests PRIVATE UNICODE _UNICODE NOMINMAX)
     add_test(NAME phase0_record_store_contracts COMMAND a0_phase0_record_store_tests)
 
@@ -1127,8 +1129,14 @@ if(BUILD_TESTING)
     target_compile_definitions(a0_phase0_record_store_root_parity_tests PRIVATE UNICODE _UNICODE NOMINMAX)
     add_test(NAME phase0_record_store_root_parity_contracts COMMAND a0_phase0_record_store_root_parity_tests)
 
+    # Writes evidence in fixed situations and prints the files and the event lines; built against two versions of the library, the two
+    # outputs can be compared. It uses only the API of the evidence writer that exists in both. Not a test: it needs the other version.
+    add_executable(a0_evidence_output_dump tests/evidence_output_dump.cpp)
+    target_link_libraries(a0_evidence_output_dump PRIVATE a0_phase0_core)
+    target_compile_definitions(a0_evidence_output_dump PRIVATE UNICODE _UNICODE NOMINMAX)
+
     if(MSVC)
-        foreach(a0_record_store_test a0_phase0_record_store_test_root a0_phase0_record_store_tests a0_phase0_record_store_root_parity_tests)
+        foreach(a0_record_store_test a0_phase0_record_store_test_root a0_phase0_record_store_tests a0_phase0_record_store_root_parity_tests a0_evidence_output_dump)
             target_compile_options(${a0_record_store_test} PRIVATE /W4 /permissive- /EHsc /utf-8)
         endforeach()
         set(a0_record_store_check_dir "${CMAKE_BINARY_DIR}/record_store_source_check")
