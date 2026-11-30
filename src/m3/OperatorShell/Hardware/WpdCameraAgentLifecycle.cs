@@ -47,6 +47,9 @@ public enum WpdAgentStartFailure
     AgreementBroken,
     PreviousChildNotConfirmedStopped,
     Closed,
+
+    /// <summary>The Agent does not speak the version of the agreement this app was built for. Nothing was sent to it after its first answer.</summary>
+    VersionMismatch,
 }
 
 public sealed record WpdAgentStartResult
@@ -117,7 +120,7 @@ internal interface IWpdAgentProcess : IDisposable
     int? ExitCode { get; }
 
     /// <summary>
-    /// Ends the child and waits for it. Only <see cref="WpdCameraAgentLifecycle"/> calls this, and only for a
+    /// Ends the child and waits for it. Only <see cref="WpdAgentProcessHost{TClient}"/> calls this, and only for a
     /// child that nothing was ever pressed on.
     /// </summary>
     bool TryTerminate(TimeSpan wait);
@@ -132,6 +135,10 @@ internal interface IWpdAgentProcessLauncher
 /// <summary>The three arguments the Agent accepts, and the pipe name they carry.</summary>
 public static class WpdCameraAgentLaunch
 {
+    /// <summary>
+    /// The fixed start of every pipe name. The prefix does not stand for a version of the agreement: the version is
+    /// decided by the first hello only.
+    /// </summary>
     public const string PipeNamePrefix = "A0CameraStitcher.CameraAgent.WpdDual.v1";
 
     public const string PipeNameOption = "--pipe-name";
@@ -139,6 +146,9 @@ public static class WpdCameraAgentLaunch
     public const string ParentProcessIdOption = "--parent-process-id";
 
     public const string ParentCreationTimeOption = "--parent-creation-time";
+
+    /// <summary>How long a connection to the Agent's pipe is tried. The same for every version of the agreement.</summary>
+    internal static readonly TimeSpan PipeConnectTimeout = TimeSpan.FromSeconds(2);
 
     /// <summary>A pipe name that is new for each process. It is never fixed and never read from outside.</summary>
     public static string NewPipeName() => $"{PipeNamePrefix}.{Guid.NewGuid():N}";
@@ -172,10 +182,110 @@ public static class WpdCameraAgentLaunch
         value.All(character => character is >= 'a' and <= 'z' or >= 'A' and <= 'Z' or >= '0' and <= '9' or '.' or '-' or '_');
 }
 
+/// <summary>How a start ended, for the version of the agreement the host was given. The client is null when the start failed.</summary>
+internal sealed record WpdAgentStartOutcome<TClient>(TClient? Client, WpdAgentStartFailure Failure, string Message)
+    where TClient : class
+{
+    public bool Succeeded => Client is not null;
+
+    public static WpdAgentStartOutcome<TClient> Started(TClient client) =>
+        new(client, WpdAgentStartFailure.None, string.Empty);
+
+    public static WpdAgentStartOutcome<TClient> Failed(WpdAgentStartFailure failure, string message) =>
+        new(null, failure, message);
+}
+
 /// <summary>
-/// Starts, watches and ends the WPD dual Camera Agent (Issue #351, stage 1). It has the same shape as
-/// <see cref="DualCameraAgentLifecycle"/>: a fresh pipe name for every process, the server's process ID
-/// checked on every connection, and no kill once a press may have reached the Agent.
+/// The part of the Agent's life that talks to it, for one version of the agreement: making the client for a new
+/// Agent, the first <c>hello</c>, and the stop that is asked for and waited on when the app closes. The process
+/// itself (what is started, with which arguments, when it is ended) is not here: that is
+/// <see cref="WpdAgentProcessHost{TClient}"/>, which is the same for every version.
+/// </summary>
+internal interface IWpdAgentTalk<TClient>
+    where TClient : class
+{
+    /// <summary>
+    /// Makes the client of one new Agent. The client it returns counts every press, and every hand step, through
+    /// <paramref name="run"/> before it is sent. A client is used for one Agent process only.
+    /// </summary>
+    TClient CreateClient(WpdAgentRun<TClient> run, IHardwareCameraAgentTransport transport);
+
+    /// <summary>The first <c>hello</c>. Returns <see cref="WpdAgentStartFailure.None"/> when the Agent's answer was accepted.</summary>
+    Task<WpdAgentStartFailure> HandshakeAsync(WpdAgentRun<TClient> run, CancellationToken cancellationToken);
+
+    /// <summary>Asks for a stop and waits until the live view is over. True when it is, or when the process ended.</summary>
+    Task<bool> StopAndWaitAsync(WpdAgentRun<TClient> run, CancellationToken cancellationToken);
+
+    bool IsDistrusted(TClient client);
+}
+
+/// <summary>One Agent process, its client and whether anything was pressed on it. A new Agent is a new run.</summary>
+internal sealed class WpdAgentRun<TClient>(IWpdAgentProcess process)
+    where TClient : class
+{
+    private readonly object _pressLock = new();
+    private bool _pressAttempted;
+    private bool _ending;
+
+    public IWpdAgentProcess Process { get; } = process;
+
+    private TClient? _client;
+
+    /// <summary>The client that is handed out. Every press through it is counted.</summary>
+    public TClient Client =>
+        _client ?? throw new InvalidOperationException("The Agent's client has not been attached.");
+
+    /// <summary>The same client, or null when it was not attached (a start that failed before that).</summary>
+    public TClient? ClientIfAttached => _client;
+
+    public bool PressAttempted
+    {
+        get
+        {
+            lock (_pressLock)
+            {
+                return _pressAttempted;
+            }
+        }
+    }
+
+    public void Attach(TClient counted) => _client = counted;
+
+    /// <summary>Counts a press that is about to be sent. False once the child is being ended: nothing is sent then.</summary>
+    public bool TryMarkPressAttempted()
+    {
+        lock (_pressLock)
+        {
+            if (_ending)
+            {
+                return false;
+            }
+
+            _pressAttempted = true;
+            return true;
+        }
+    }
+
+    /// <summary>Decides to end the child. False when a press was ever attempted on it.</summary>
+    public bool TryBeginEnding()
+    {
+        lock (_pressLock)
+        {
+            if (_pressAttempted)
+            {
+                return false;
+            }
+
+            _ending = true;
+            return true;
+        }
+    }
+}
+
+/// <summary>
+/// Starts, watches and ends the WPD dual Camera Agent process, for any version of the agreement (Issue #351). A
+/// fresh pipe name for every process, the server's process ID checked on every connection, and no kill once a
+/// press may have reached the Agent. What is spoken to the Agent is given by <see cref="IWpdAgentTalk{TClient}"/>.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -193,7 +303,8 @@ public static class WpdCameraAgentLaunch
 /// attempted on that child. A press is counted before it is sent, so an unanswered press counts.
 /// </para>
 /// </remarks>
-public sealed class WpdCameraAgentLifecycle : IWpdAgentHost, IAsyncDisposable
+internal sealed class WpdAgentProcessHost<TClient> : IAsyncDisposable
+    where TClient : class
 {
     private readonly string _baseDirectory;
     private readonly string _candidateExecutable;
@@ -201,52 +312,31 @@ public sealed class WpdCameraAgentLifecycle : IWpdAgentHost, IAsyncDisposable
     private readonly Func<WpdParentIdentity> _parentIdentity;
     private readonly Func<string> _pipeNameFactory;
     private readonly Func<string, int, IHardwareCameraAgentTransport> _transportFactory;
-    private readonly Func<IHardwareCameraAgentTransport, IWpdCameraAgentClient> _clientFactory;
-    private readonly Func<TimeSpan, CancellationToken, Task> _delay;
+    private readonly IWpdAgentTalk<TClient> _talk;
     private readonly WpdAgentLifecycleOptions _options;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly object _sync = new();
 
     private readonly WpdAgentDiagnosticLog? _diagnostics;
 
-    private AgentRun? _run;
+    private WpdAgentRun<TClient>? _run;
     private WpdAgentLifecyclePhase _phase = WpdAgentLifecyclePhase.NotStarted;
     private string _message = string.Empty;
     private long _generation;
 
     /// <param name="baseDirectory">The folder the app runs from. The Agent must sit directly in it.</param>
     /// <param name="agentExecutablePath">The Agent's path; checked by <see cref="CameraAgentExecutablePolicy.Resolve"/>.</param>
-    public WpdCameraAgentLifecycle(string baseDirectory, string agentExecutablePath)
-        : this(baseDirectory, agentExecutablePath, new WpdAgentDiagnosticLog())
-    {
-    }
-
-    private WpdCameraAgentLifecycle(string baseDirectory, string agentExecutablePath, WpdAgentDiagnosticLog diagnostics)
-        : this(
-            baseDirectory,
-            agentExecutablePath,
-            new SystemWpdAgentProcessLauncher(diagnostics),
-            SystemWpdAgentProcessLauncher.CurrentProcessIdentity,
-            WpdCameraAgentLaunch.NewPipeName,
-            static (pipeName, agentProcessId) => new NamedPipeHardwareCameraAgentTransport(
-                pipeName, agentProcessId, connectTimeout: TimeSpan.FromSeconds(2)),
-            static transport => new WpdCameraAgentClient(transport),
-            static (delay, cancellationToken) => Task.Delay(delay, cancellationToken),
-            new WpdAgentLifecycleOptions())
-    {
-        _diagnostics = diagnostics;
-    }
-
-    internal WpdCameraAgentLifecycle(
+    /// <param name="talk">What is spoken to the Agent. Its counts and delays are the same <paramref name="options"/>.</param>
+    public WpdAgentProcessHost(
         string baseDirectory,
         string agentExecutablePath,
         IWpdAgentProcessLauncher launcher,
         Func<WpdParentIdentity> parentIdentity,
         Func<string> pipeNameFactory,
         Func<string, int, IHardwareCameraAgentTransport> transportFactory,
-        Func<IHardwareCameraAgentTransport, IWpdCameraAgentClient> clientFactory,
-        Func<TimeSpan, CancellationToken, Task> delay,
-        WpdAgentLifecycleOptions options)
+        IWpdAgentTalk<TClient> talk,
+        WpdAgentLifecycleOptions options,
+        WpdAgentDiagnosticLog? diagnostics)
     {
         _baseDirectory = baseDirectory ?? throw new ArgumentNullException(nameof(baseDirectory));
         _candidateExecutable = agentExecutablePath ?? throw new ArgumentNullException(nameof(agentExecutablePath));
@@ -254,13 +344,14 @@ public sealed class WpdCameraAgentLifecycle : IWpdAgentHost, IAsyncDisposable
         _parentIdentity = parentIdentity ?? throw new ArgumentNullException(nameof(parentIdentity));
         _pipeNameFactory = pipeNameFactory ?? throw new ArgumentNullException(nameof(pipeNameFactory));
         _transportFactory = transportFactory ?? throw new ArgumentNullException(nameof(transportFactory));
-        _clientFactory = clientFactory ?? throw new ArgumentNullException(nameof(clientFactory));
-        _delay = delay ?? throw new ArgumentNullException(nameof(delay));
+        _talk = talk ?? throw new ArgumentNullException(nameof(talk));
         _options = options ?? throw new ArgumentNullException(nameof(options));
         if (options.StartupAttempts < 1 || options.StopPollAttempts < 1 || options.MaxStopPresses < 1)
         {
             throw new ArgumentOutOfRangeException(nameof(options), "The attempt counts must be at least 1.");
         }
+
+        _diagnostics = diagnostics;
     }
 
     /// <summary>The Agent's standard error lines, sanitized and bounded, for the technical information dialog.</summary>
@@ -281,15 +372,16 @@ public sealed class WpdCameraAgentLifecycle : IWpdAgentHost, IAsyncDisposable
                     phase = WpdAgentLifecyclePhase.Exited;
                 }
 
+                var attached = run?.ClientIfAttached;
                 return new WpdAgentLifecycleSnapshot(
                     phase,
                     _generation,
                     run?.PressAttempted ?? false,
-                    run?.ClientIfAttached?.IsDistrusted ?? false,
+                    attached is not null && _talk.IsDistrusted(attached),
                     exited ? run!.Process.ExitCode : null,
                     phase == WpdAgentLifecyclePhase.StartFailed
                         ? _message
-                        : MessageFor(phase, exited ? run!.Process.ExitCode : null));
+                        : WpdAgentLifecycleText.MessageFor(phase, exited ? run!.Process.ExitCode : null));
             }
         }
     }
@@ -299,18 +391,20 @@ public sealed class WpdCameraAgentLifecycle : IWpdAgentHost, IAsyncDisposable
     /// is replaced by a new one (new pipe name, new client) only when this is called again; the replacement
     /// starts nothing live. Nothing here retries a failed start by itself.
     /// </summary>
-    public async Task<WpdAgentStartResult> EnsureStartedAsync(CancellationToken cancellationToken = default)
+    public async Task<WpdAgentStartOutcome<TClient>> EnsureStartedAsync(CancellationToken cancellationToken = default)
     {
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            AgentRun? previous;
+            WpdAgentRun<TClient>? previous;
             WpdAgentLifecyclePhase phase;
             lock (_sync)
             {
                 if (_phase is WpdAgentLifecyclePhase.Closing or WpdAgentLifecyclePhase.Closed)
                 {
-                    return WpdAgentStartResult.Failed(WpdAgentStartFailure.Closed, MessageFor(WpdAgentLifecyclePhase.Closed, null));
+                    return WpdAgentStartOutcome<TClient>.Failed(
+                        WpdAgentStartFailure.Closed,
+                        WpdAgentLifecycleText.MessageFor(WpdAgentLifecyclePhase.Closed, null));
                 }
 
                 previous = _run;
@@ -324,10 +418,10 @@ public sealed class WpdCameraAgentLifecycle : IWpdAgentHost, IAsyncDisposable
                     // Alive: reuse it, or refuse while an earlier child is not confirmed gone. A distrusted but
                     // alive Agent is not replaced either: a session may be open on it.
                     return phase == WpdAgentLifecyclePhase.Running
-                        ? WpdAgentStartResult.Started(previous.Client)
-                        : WpdAgentStartResult.Failed(
+                        ? WpdAgentStartOutcome<TClient>.Started(previous.Client)
+                        : WpdAgentStartOutcome<TClient>.Failed(
                             WpdAgentStartFailure.PreviousChildNotConfirmedStopped,
-                            MessageFor(WpdAgentLifecyclePhase.Blocked, null));
+                            WpdAgentLifecycleText.MessageFor(WpdAgentLifecyclePhase.Blocked, null));
                 }
 
                 // The child ended. Its press history, client and pipe name end with it.
@@ -347,7 +441,7 @@ public sealed class WpdCameraAgentLifecycle : IWpdAgentHost, IAsyncDisposable
         }
     }
 
-    private async Task<WpdAgentStartResult> StartNewAsync(CancellationToken cancellationToken)
+    private async Task<WpdAgentStartOutcome<TClient>> StartNewAsync(CancellationToken cancellationToken)
     {
         SetPhase(WpdAgentLifecyclePhase.Starting);
 
@@ -379,11 +473,11 @@ public sealed class WpdCameraAgentLifecycle : IWpdAgentHost, IAsyncDisposable
             return FailBeforeLaunch(WpdAgentStartFailure.LaunchFailed);
         }
 
-        var run = new AgentRun(process);
+        var run = new WpdAgentRun<TClient>(process);
         try
         {
             // The server's process ID is the one that was just launched. The transport checks it on every connection.
-            run.Attach(_clientFactory(_transportFactory(pipeName, process.Id)));
+            run.Attach(_talk.CreateClient(run, _transportFactory(pipeName, process.Id)));
         }
         catch (Exception exception) when (exception is not OutOfMemoryException)
         {
@@ -398,7 +492,7 @@ public sealed class WpdCameraAgentLifecycle : IWpdAgentHost, IAsyncDisposable
 
         try
         {
-            var failure = await HandshakeAsync(run, cancellationToken).ConfigureAwait(false);
+            var failure = await _talk.HandshakeAsync(run, cancellationToken).ConfigureAwait(false);
             if (failure != WpdAgentStartFailure.None)
             {
                 return FailAfterLaunch(process, run, failure);
@@ -412,14 +506,350 @@ public sealed class WpdCameraAgentLifecycle : IWpdAgentHost, IAsyncDisposable
         }
 
         SetPhase(WpdAgentLifecyclePhase.Running);
-        return WpdAgentStartResult.Started(run.Client);
+        return WpdAgentStartOutcome<TClient>.Started(run.Client);
     }
+
+    private WpdAgentStartOutcome<TClient> FailBeforeLaunch(WpdAgentStartFailure failure)
+    {
+        var message = WpdAgentLifecycleText.StartFailureMessage(failure, null);
+        SetPhase(WpdAgentLifecyclePhase.StartFailed, message);
+        return WpdAgentStartOutcome<TClient>.Failed(failure, message);
+    }
+
+    /// <summary>A start that did not complete after the child was launched. Nothing was pressed on the child.</summary>
+    private WpdAgentStartOutcome<TClient> FailAfterLaunch(IWpdAgentProcess process, WpdAgentRun<TClient> run, WpdAgentStartFailure failure)
+    {
+        var exitCode = process.HasExited ? process.ExitCode : null;
+        var message = WpdAgentLifecycleText.StartFailureMessage(failure, exitCode);
+        if (TerminateIfNothingWasPressed(run))
+        {
+            lock (_sync)
+            {
+                _run = null;
+            }
+
+            process.Dispose();
+            SetPhase(WpdAgentLifecyclePhase.StartFailed, message);
+        }
+        else
+        {
+            lock (_sync)
+            {
+                _run = run;
+            }
+
+            SetPhase(WpdAgentLifecyclePhase.Blocked);
+        }
+
+        return WpdAgentStartOutcome<TClient>.Failed(failure, message);
+    }
+
+    /// <summary>
+    /// Ends a child that nothing was ever pressed on. A child that a press may have reached is never ended here:
+    /// its session may be open, so it is asked to stop and waited for (see <see cref="ShutdownAsync"/>).
+    /// Returns true when the child is confirmed gone.
+    /// </summary>
+    private bool TerminateIfNothingWasPressed(WpdAgentRun<TClient> run)
+    {
+        if (run.Process.HasExited)
+        {
+            return true;
+        }
+
+        // Deciding to end the child and counting a press are one step under one lock: a press that is counted
+        // first keeps the child alive, and once the end is decided no press is sent to it any more.
+        if (!run.TryBeginEnding())
+        {
+            return false;
+        }
+
+        return run.Process.TryTerminate(_options.TerminateWait);
+    }
+
+    /// <summary>
+    /// Ends the live view and the Agent for good (the app is closing). When a press was attempted, it asks the
+    /// Agent to stop and waits until no camera is starting, live or stopping, or until the Agent has ended. It
+    /// never kills such an Agent. When the stop is not confirmed, the phase is <see cref="WpdAgentLifecyclePhase.Blocked"/>
+    /// and the caller keeps the window open; calling this again is an explicit new attempt.
+    /// </summary>
+    public async Task<WpdAgentShutdownResult> ShutdownAsync(CancellationToken cancellationToken = default)
+    {
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            WpdAgentRun<TClient>? run;
+            lock (_sync)
+            {
+                if (_phase == WpdAgentLifecyclePhase.Closed)
+                {
+                    return new WpdAgentShutdownResult(true, string.Empty);
+                }
+
+                run = _run;
+            }
+
+            if (run is not null)
+            {
+                SetPhase(WpdAgentLifecyclePhase.Closing);
+                bool finished;
+                try
+                {
+                    finished = run.Process.HasExited
+                        || (run.PressAttempted
+                            ? await _talk.StopAndWaitAsync(run, cancellationToken).ConfigureAwait(false)
+                            : TerminateIfNothingWasPressed(run));
+                }
+                catch (OperationCanceledException)
+                {
+                    // The caller gave up waiting. The child was not confirmed stopped.
+                    SetPhase(WpdAgentLifecyclePhase.Blocked);
+                    throw;
+                }
+
+                if (!finished)
+                {
+                    SetPhase(WpdAgentLifecyclePhase.Blocked);
+                    return new WpdAgentShutdownResult(false, WpdAgentLifecycleText.MessageFor(WpdAgentLifecyclePhase.Blocked, null));
+                }
+
+                lock (_sync)
+                {
+                    _run = null;
+                }
+
+                run.Process.Dispose();
+            }
+
+            SetPhase(WpdAgentLifecyclePhase.Closed);
+            return new WpdAgentShutdownResult(true, string.Empty);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        // The result is read from ShutdownAsync by a caller that wants it. Disposing never throws and never kills.
+        _ = await ShutdownAsync().ConfigureAwait(false);
+    }
+
+    private void SetPhase(WpdAgentLifecyclePhase phase, string message = "")
+    {
+        lock (_sync)
+        {
+            _phase = phase;
+            _message = message;
+        }
+    }
+}
+
+/// <summary>The fixed sentences of the Agent's life. They are the same for every version of the agreement.</summary>
+internal static class WpdAgentLifecycleText
+{
+    public static string StartFailureMessage(WpdAgentStartFailure failure, int? exitCode) => failure switch
+    {
+        WpdAgentStartFailure.ExecutableRejected => "カメラ用のプログラムが見つからないか、確認に通りませんでした。アプリを入れ直してから、もう一度起動してください。",
+        WpdAgentStartFailure.LaunchFailed => "カメラ用のプログラムを起動できませんでした。アプリを閉じて、もう一度起動してください。",
+        WpdAgentStartFailure.ExitedDuringStart => exitCode is { } code
+            ? $"カメラ用のプログラムが起動の途中で終了しました。{ExitReason(code)}"
+            : "カメラ用のプログラムが起動の途中で終了しました。アプリを閉じて、もう一度起動してください。",
+        WpdAgentStartFailure.NoAnswer => "カメラ用のプログラムから応答がありませんでした。しばらく待ってから、もう一度起動してください。",
+        WpdAgentStartFailure.PeerNotVerified => "接続先が、起動したカメラ用のプログラムであることを確認できませんでした。安全のため接続していません。アプリを閉じて、もう一度起動してください。",
+        WpdAgentStartFailure.HelloRefused => "カメラ用のプログラムが最初の確認を受け付けませんでした。アプリを閉じて、もう一度起動してください。",
+        WpdAgentStartFailure.AgreementBroken => "カメラ用のプログラムの答えが、決められた形と合いませんでした。アプリを閉じて、もう一度起動してください。",
+        WpdAgentStartFailure.VersionMismatch => "カメラ用のプログラムの版がこのアプリと合いません。アプリを入れ直してください。",
+        WpdAgentStartFailure.PreviousChildNotConfirmedStopped => MessageFor(WpdAgentLifecyclePhase.Blocked, null),
+        _ => MessageFor(WpdAgentLifecyclePhase.Closed, null),
+    };
+
+    /// <summary>
+    /// The sentence for an Agent exit code (the entry's codes: 2 arguments, 3 parent, 4 the camera maker's SDK
+    /// module found loaded inside the Agent itself, 5 COM, 6 lease, 7 serving failed, 8 pipe cut, 9 session
+    /// fault, 10 the session was not confirmed closed): the cause, then what to do. Each is a fixed sentence with
+    /// the code in it; none carries a path or an identifier, none says the Agent will be started again, because it
+    /// is not, and code 10 does not say the camera stopped. Whatever the Agent wrote to standard error is not part
+    /// of it: that goes, sanitized, to the diagnostic log.
+    /// </summary>
+    public static string ExitReason(int exitCode)
+    {
+        var (cause, action) = ExitParts(exitCode);
+        return cause + action;
+    }
+
+    // The cause ends with a full stop and names the code; the action is what a person does next.
+    private static (string Cause, string Action) ExitParts(int exitCode) => exitCode switch
+    {
+        2 => ($"起動の指定が合わなかったためです（終了コード {exitCode}）。", "もう一度始めても同じなら、この終了コードを添えて連絡してください。"),
+        3 => ($"起動元のアプリを確認できなかったためです（終了コード {exitCode}）。", "アプリを閉じて、開き直してください。"),
+        4 => ($"カメラ用のプログラムの中に、読み込んではいけない部品が入っていたためです（終了コード {exitCode}）。", "アプリを入れ直してください。同じなら、この終了コードを添えて連絡してください。"),
+        5 => ($"Windows の部品を準備できなかったためです（終了コード {exitCode}）。", "パソコンを再起動してから、もう一度始めてください。"),
+        6 => ($"カメラを別のアプリが使っている可能性があります（終了コード {exitCode}）。", "ほかのカメラ用アプリを閉じてから、もう一度始めてください。"),
+        7 => ($"カメラ用のプログラムがアプリからの呼びかけを受け付けられなくなったためです（終了コード {exitCode}）。", "アプリを閉じて、開き直してください。同じなら、この終了コードを添えて連絡してください。"),
+        8 => ($"アプリとの通信が切れたためです（終了コード {exitCode}）。", "アプリを閉じて、開き直してください。"),
+        9 => ($"カメラ用のプログラムの動きに異常があったためです（終了コード {exitCode}）。", "アプリを閉じて、開き直してください。同じなら、この終了コードを添えて連絡してください。"),
+        10 => ($"カメラが止まったかを確かめられないまま終わったためです（終了コード {exitCode}）。", "アプリを閉じて、開き直してください。同じなら、この終了コードを添えて連絡してください。"),
+        _ => ($"終了コード {exitCode}。", "もう一度始めても同じなら、この終了コードを添えて連絡してください。"),
+    };
+
+    public static string MessageFor(WpdAgentLifecyclePhase phase, int? exitCode) => phase switch
+    {
+        // What happened, why, what became of the display, what to do next.
+        WpdAgentLifecyclePhase.Exited => exitCode is { } code
+            ? $"カメラ用のプログラムが終了しました。{ExitParts(code).Cause}映像の表示は止まりました。{ExitParts(code).Action}"
+            : "カメラ用のプログラムが終了しました。映像の表示は止まりました。もう一度始めるには、[カメラ用のプログラムを起動する] を押してください。",
+        WpdAgentLifecyclePhase.Blocked =>
+            "前のカメラ用のプログラムが止まったことを確認できません。確認できるまで、新しく起動しません。しばらく待ってから、もう一度閉じてください。",
+        WpdAgentLifecyclePhase.Closed => "カメラ用のプログラムは閉じました。使うには、アプリを開き直してください。",
+        _ => string.Empty,
+    };
+}
+
+/// <summary>
+/// Starts, watches and ends the WPD dual Camera Agent (Issue #351, stage 1). It has the same shape as
+/// <see cref="DualCameraAgentLifecycle"/>: a fresh pipe name for every process, the server's process ID
+/// checked on every connection, and no kill once a press may have reached the Agent. The process is kept by
+/// <see cref="WpdAgentProcessHost{TClient}"/>; this class gives it the stage 1 agreement to speak.
+/// </summary>
+public sealed class WpdCameraAgentLifecycle : IWpdAgentHost, IAsyncDisposable
+{
+    private readonly WpdAgentProcessHost<IWpdCameraAgentClient> _host;
+
+    /// <param name="baseDirectory">The folder the app runs from. The Agent must sit directly in it.</param>
+    /// <param name="agentExecutablePath">The Agent's path; checked by <see cref="CameraAgentExecutablePolicy.Resolve"/>.</param>
+    public WpdCameraAgentLifecycle(string baseDirectory, string agentExecutablePath)
+        : this(baseDirectory, agentExecutablePath, new WpdAgentDiagnosticLog())
+    {
+    }
+
+    private WpdCameraAgentLifecycle(string baseDirectory, string agentExecutablePath, WpdAgentDiagnosticLog diagnostics)
+        : this(
+            baseDirectory,
+            agentExecutablePath,
+            new SystemWpdAgentProcessLauncher(diagnostics),
+            SystemWpdAgentProcessLauncher.CurrentProcessIdentity,
+            WpdCameraAgentLaunch.NewPipeName,
+            static (pipeName, agentProcessId) => new NamedPipeHardwareCameraAgentTransport(
+                pipeName, agentProcessId, connectTimeout: WpdCameraAgentLaunch.PipeConnectTimeout),
+            static transport => new WpdCameraAgentClient(transport),
+            static (delay, cancellationToken) => Task.Delay(delay, cancellationToken),
+            new WpdAgentLifecycleOptions(),
+            diagnostics)
+    {
+    }
+
+    internal WpdCameraAgentLifecycle(
+        string baseDirectory,
+        string agentExecutablePath,
+        IWpdAgentProcessLauncher launcher,
+        Func<WpdParentIdentity> parentIdentity,
+        Func<string> pipeNameFactory,
+        Func<string, int, IHardwareCameraAgentTransport> transportFactory,
+        Func<IHardwareCameraAgentTransport, IWpdCameraAgentClient> clientFactory,
+        Func<TimeSpan, CancellationToken, Task> delay,
+        WpdAgentLifecycleOptions options)
+        : this(
+            baseDirectory,
+            agentExecutablePath,
+            launcher,
+            parentIdentity,
+            pipeNameFactory,
+            transportFactory,
+            clientFactory,
+            delay,
+            options,
+            diagnostics: null)
+    {
+    }
+
+    private WpdCameraAgentLifecycle(
+        string baseDirectory,
+        string agentExecutablePath,
+        IWpdAgentProcessLauncher launcher,
+        Func<WpdParentIdentity> parentIdentity,
+        Func<string> pipeNameFactory,
+        Func<string, int, IHardwareCameraAgentTransport> transportFactory,
+        Func<IHardwareCameraAgentTransport, IWpdCameraAgentClient> clientFactory,
+        Func<TimeSpan, CancellationToken, Task> delay,
+        WpdAgentLifecycleOptions options,
+        WpdAgentDiagnosticLog? diagnostics)
+    {
+        _host = new WpdAgentProcessHost<IWpdCameraAgentClient>(
+            baseDirectory,
+            agentExecutablePath,
+            launcher,
+            parentIdentity,
+            pipeNameFactory,
+            transportFactory,
+            new WpdAgentTalkV1(clientFactory, delay, options),
+            options,
+            diagnostics);
+    }
+
+    /// <summary>The Agent's standard error lines, sanitized and bounded, for the technical information dialog.</summary>
+    public string DiagnosticText => _host.DiagnosticText;
+
+    /// <summary>The current state. Reads the child's process state each time, so an exit shows without any event.</summary>
+    public WpdAgentLifecycleSnapshot Snapshot => _host.Snapshot;
+
+    /// <summary>
+    /// Starts an Agent if none is running and returns its client. A running Agent is reused. An Agent that ended
+    /// is replaced by a new one (new pipe name, new client) only when this is called again; the replacement
+    /// starts nothing live. Nothing here retries a failed start by itself.
+    /// </summary>
+    public async Task<WpdAgentStartResult> EnsureStartedAsync(CancellationToken cancellationToken = default)
+    {
+        var outcome = await _host.EnsureStartedAsync(cancellationToken).ConfigureAwait(false);
+        return outcome.Client is { } client
+            ? WpdAgentStartResult.Started(client)
+            : WpdAgentStartResult.Failed(outcome.Failure, outcome.Message);
+    }
+
+    /// <summary>
+    /// Ends the live view and the Agent for good (the app is closing). When a press was attempted, it asks the
+    /// Agent to stop and waits until no camera is starting, live or stopping, or until the Agent has ended. It
+    /// never kills such an Agent. When the stop is not confirmed, the phase is <see cref="WpdAgentLifecyclePhase.Blocked"/>
+    /// and the caller keeps the window open; calling this again is an explicit new attempt.
+    /// </summary>
+    public Task<WpdAgentShutdownResult> ShutdownAsync(CancellationToken cancellationToken = default) =>
+        _host.ShutdownAsync(cancellationToken);
+
+    public ValueTask DisposeAsync() => _host.DisposeAsync();
+
+    internal static string ExitReason(int exitCode) => WpdAgentLifecycleText.ExitReason(exitCode);
+}
+
+/// <summary>
+/// The stage 1 agreement as the Agent's life speaks it: the first <c>hello</c> and the stop that is waited on at
+/// shutdown, with a client that counts every press before it is sent.
+/// </summary>
+internal sealed class WpdAgentTalkV1 : IWpdAgentTalk<IWpdCameraAgentClient>
+{
+    private readonly Func<IHardwareCameraAgentTransport, IWpdCameraAgentClient> _clientFactory;
+    private readonly Func<TimeSpan, CancellationToken, Task> _delay;
+    private readonly WpdAgentLifecycleOptions _options;
+
+    public WpdAgentTalkV1(
+        Func<IHardwareCameraAgentTransport, IWpdCameraAgentClient> clientFactory,
+        Func<TimeSpan, CancellationToken, Task> delay,
+        WpdAgentLifecycleOptions options)
+    {
+        _clientFactory = clientFactory ?? throw new ArgumentNullException(nameof(clientFactory));
+        _delay = delay ?? throw new ArgumentNullException(nameof(delay));
+        _options = options ?? throw new ArgumentNullException(nameof(options));
+    }
+
+    public IWpdCameraAgentClient CreateClient(WpdAgentRun<IWpdCameraAgentClient> run, IHardwareCameraAgentTransport transport) =>
+        new PressTrackingClient(run, _clientFactory(transport));
+
+    public bool IsDistrusted(IWpdCameraAgentClient client) => client.IsDistrusted;
 
     /// <summary>
     /// The first <c>hello</c>. It is a read that opens nothing, so it is tried again while the Agent is still
     /// building its pipe. A wrong server, an answer that breaks the agreement and a refusal end it at once.
     /// </summary>
-    private async Task<WpdAgentStartFailure> HandshakeAsync(AgentRun run, CancellationToken cancellationToken)
+    public async Task<WpdAgentStartFailure> HandshakeAsync(WpdAgentRun<IWpdCameraAgentClient> run, CancellationToken cancellationToken)
     {
         for (var attempt = 1; attempt <= _options.StartupAttempts; attempt++)
         {
@@ -456,133 +886,13 @@ public sealed class WpdCameraAgentLifecycle : IWpdAgentHost, IAsyncDisposable
         return run.Process.HasExited ? WpdAgentStartFailure.ExitedDuringStart : WpdAgentStartFailure.NoAnswer;
     }
 
-    private WpdAgentStartResult FailBeforeLaunch(WpdAgentStartFailure failure)
-    {
-        var message = StartFailureMessage(failure, null);
-        SetPhase(WpdAgentLifecyclePhase.StartFailed, message);
-        return WpdAgentStartResult.Failed(failure, message);
-    }
-
-    /// <summary>A start that did not complete after the child was launched. Nothing was pressed on the child.</summary>
-    private WpdAgentStartResult FailAfterLaunch(IWpdAgentProcess process, AgentRun run, WpdAgentStartFailure failure)
-    {
-        var exitCode = process.HasExited ? process.ExitCode : null;
-        var message = StartFailureMessage(failure, exitCode);
-        if (TerminateIfNothingWasPressed(run))
-        {
-            lock (_sync)
-            {
-                _run = null;
-            }
-
-            process.Dispose();
-            SetPhase(WpdAgentLifecyclePhase.StartFailed, message);
-        }
-        else
-        {
-            lock (_sync)
-            {
-                _run = run;
-            }
-
-            SetPhase(WpdAgentLifecyclePhase.Blocked);
-        }
-
-        return WpdAgentStartResult.Failed(failure, message);
-    }
-
-    /// <summary>
-    /// Ends a child that nothing was ever pressed on. A child that a press may have reached is never ended here:
-    /// its session may be open, so it is asked to stop and waited for (see <see cref="ShutdownAsync"/>).
-    /// Returns true when the child is confirmed gone.
-    /// </summary>
-    private bool TerminateIfNothingWasPressed(AgentRun run)
-    {
-        if (run.Process.HasExited)
-        {
-            return true;
-        }
-
-        // Deciding to end the child and counting a press are one step under one lock: a press that is counted
-        // first keeps the child alive, and once the end is decided no press is sent to it any more.
-        if (!run.TryBeginEnding())
-        {
-            return false;
-        }
-
-        return run.Process.TryTerminate(_options.TerminateWait);
-    }
-
-    /// <summary>
-    /// Ends the live view and the Agent for good (the app is closing). When a press was attempted, it asks the
-    /// Agent to stop and waits until no camera is starting, live or stopping, or until the Agent has ended. It
-    /// never kills such an Agent. When the stop is not confirmed, the phase is <see cref="WpdAgentLifecyclePhase.Blocked"/>
-    /// and the caller keeps the window open; calling this again is an explicit new attempt.
-    /// </summary>
-    public async Task<WpdAgentShutdownResult> ShutdownAsync(CancellationToken cancellationToken = default)
-    {
-        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
-        {
-            AgentRun? run;
-            lock (_sync)
-            {
-                if (_phase == WpdAgentLifecyclePhase.Closed)
-                {
-                    return new WpdAgentShutdownResult(true, string.Empty);
-                }
-
-                run = _run;
-            }
-
-            if (run is not null)
-            {
-                SetPhase(WpdAgentLifecyclePhase.Closing);
-                bool finished;
-                try
-                {
-                    finished = run.Process.HasExited
-                        || (run.PressAttempted
-                            ? await StopAndWaitAsync(run, cancellationToken).ConfigureAwait(false)
-                            : TerminateIfNothingWasPressed(run));
-                }
-                catch (OperationCanceledException)
-                {
-                    // The caller gave up waiting. The child was not confirmed stopped.
-                    SetPhase(WpdAgentLifecyclePhase.Blocked);
-                    throw;
-                }
-
-                if (!finished)
-                {
-                    SetPhase(WpdAgentLifecyclePhase.Blocked);
-                    return new WpdAgentShutdownResult(false, MessageFor(WpdAgentLifecyclePhase.Blocked, null));
-                }
-
-                lock (_sync)
-                {
-                    _run = null;
-                }
-
-                run.Process.Dispose();
-            }
-
-            SetPhase(WpdAgentLifecyclePhase.Closed);
-            return new WpdAgentShutdownResult(true, string.Empty);
-        }
-        finally
-        {
-            _gate.Release();
-        }
-    }
-
     /// <summary>
     /// Asks for a stop and reads <c>state</c> until the live view is over. A stop that got an answer may be sent
     /// again (new press ID, at most <see cref="WpdAgentLifecycleOptions.MaxStopPresses"/> in all) if the Agent
     /// still shows a camera starting or live and says a stop is allowed. A stop that got no answer is never sent
     /// again: it is read from <c>state</c>.
     /// </summary>
-    private async Task<bool> StopAndWaitAsync(AgentRun run, CancellationToken cancellationToken)
+    public async Task<bool> StopAndWaitAsync(WpdAgentRun<IWpdCameraAgentClient> run, CancellationToken cancellationToken)
     {
         var stopsSent = 0;
         var lastStopAnswered = true;
@@ -628,7 +938,7 @@ public sealed class WpdCameraAgentLifecycle : IWpdAgentHost, IAsyncDisposable
         return run.Process.HasExited;
     }
 
-    private static async Task<bool> SendStopAsync(AgentRun run, CancellationToken cancellationToken)
+    private static async Task<bool> SendStopAsync(WpdAgentRun<IWpdCameraAgentClient> run, CancellationToken cancellationToken)
     {
         try
         {
@@ -649,144 +959,11 @@ public sealed class WpdCameraAgentLifecycle : IWpdAgentHost, IAsyncDisposable
         exception is HardwareCameraAgentConnectException or TimeoutException or IOException
             or HardwareProtocolViolationException or InvalidOperationException;
 
-    public async ValueTask DisposeAsync()
-    {
-        // The result is read from ShutdownAsync by a caller that wants it. Disposing never throws and never kills.
-        _ = await ShutdownAsync().ConfigureAwait(false);
-    }
-
-    private void SetPhase(WpdAgentLifecyclePhase phase, string message = "")
-    {
-        lock (_sync)
-        {
-            _phase = phase;
-            _message = message;
-        }
-    }
-
-    private static string StartFailureMessage(WpdAgentStartFailure failure, int? exitCode) => failure switch
-    {
-        WpdAgentStartFailure.ExecutableRejected => "カメラ用のプログラムが見つからないか、確認に通りませんでした。アプリを入れ直してから、もう一度起動してください。",
-        WpdAgentStartFailure.LaunchFailed => "カメラ用のプログラムを起動できませんでした。アプリを閉じて、もう一度起動してください。",
-        WpdAgentStartFailure.ExitedDuringStart => exitCode is { } code
-            ? $"カメラ用のプログラムが起動の途中で終了しました。{ExitReason(code)}"
-            : "カメラ用のプログラムが起動の途中で終了しました。アプリを閉じて、もう一度起動してください。",
-        WpdAgentStartFailure.NoAnswer => "カメラ用のプログラムから応答がありませんでした。しばらく待ってから、もう一度起動してください。",
-        WpdAgentStartFailure.PeerNotVerified => "接続先が、起動したカメラ用のプログラムであることを確認できませんでした。安全のため接続していません。アプリを閉じて、もう一度起動してください。",
-        WpdAgentStartFailure.HelloRefused => "カメラ用のプログラムが最初の確認を受け付けませんでした。アプリを閉じて、もう一度起動してください。",
-        WpdAgentStartFailure.AgreementBroken => "カメラ用のプログラムの答えが、決められた形と合いませんでした。アプリを閉じて、もう一度起動してください。",
-        WpdAgentStartFailure.PreviousChildNotConfirmedStopped => MessageFor(WpdAgentLifecyclePhase.Blocked, null),
-        _ => MessageFor(WpdAgentLifecyclePhase.Closed, null),
-    };
-
-    /// <summary>
-    /// The sentence for an Agent exit code (the entry's codes: 2 arguments, 3 parent, 4 the camera maker's SDK
-    /// module found loaded inside the Agent itself, 5 COM, 6 lease, 7 serving failed, 8 pipe cut, 9 session
-    /// fault, 10 the session was not confirmed closed): the cause, then what to do. Each is a fixed sentence with
-    /// the code in it; none carries a path or an identifier, none says the Agent will be started again, because it
-    /// is not, and code 10 does not say the camera stopped. Whatever the Agent wrote to standard error is not part
-    /// of it: that goes, sanitized, to the diagnostic log.
-    /// </summary>
-    internal static string ExitReason(int exitCode)
-    {
-        var (cause, action) = ExitParts(exitCode);
-        return cause + action;
-    }
-
-    // The cause ends with a full stop and names the code; the action is what a person does next.
-    private static (string Cause, string Action) ExitParts(int exitCode) => exitCode switch
-    {
-        2 => ($"起動の指定が合わなかったためです（終了コード {exitCode}）。", "もう一度始めても同じなら、この終了コードを添えて連絡してください。"),
-        3 => ($"起動元のアプリを確認できなかったためです（終了コード {exitCode}）。", "アプリを閉じて、開き直してください。"),
-        4 => ($"カメラ用のプログラムの中に、読み込んではいけない部品が入っていたためです（終了コード {exitCode}）。", "アプリを入れ直してください。同じなら、この終了コードを添えて連絡してください。"),
-        5 => ($"Windows の部品を準備できなかったためです（終了コード {exitCode}）。", "パソコンを再起動してから、もう一度始めてください。"),
-        6 => ($"カメラを別のアプリが使っている可能性があります（終了コード {exitCode}）。", "ほかのカメラ用アプリを閉じてから、もう一度始めてください。"),
-        7 => ($"カメラ用のプログラムがアプリからの呼びかけを受け付けられなくなったためです（終了コード {exitCode}）。", "アプリを閉じて、開き直してください。同じなら、この終了コードを添えて連絡してください。"),
-        8 => ($"アプリとの通信が切れたためです（終了コード {exitCode}）。", "アプリを閉じて、開き直してください。"),
-        9 => ($"カメラ用のプログラムの動きに異常があったためです（終了コード {exitCode}）。", "アプリを閉じて、開き直してください。同じなら、この終了コードを添えて連絡してください。"),
-        10 => ($"カメラが止まったかを確かめられないまま終わったためです（終了コード {exitCode}）。", "アプリを閉じて、開き直してください。同じなら、この終了コードを添えて連絡してください。"),
-        _ => ($"終了コード {exitCode}。", "もう一度始めても同じなら、この終了コードを添えて連絡してください。"),
-    };
-
-    private static string MessageFor(WpdAgentLifecyclePhase phase, int? exitCode) => phase switch
-    {
-        // What happened, why, what became of the display, what to do next.
-        WpdAgentLifecyclePhase.Exited => exitCode is { } code
-            ? $"カメラ用のプログラムが終了しました。{ExitParts(code).Cause}映像の表示は止まりました。{ExitParts(code).Action}"
-            : "カメラ用のプログラムが終了しました。映像の表示は止まりました。もう一度始めるには、[カメラ用のプログラムを起動する] を押してください。",
-        WpdAgentLifecyclePhase.Blocked =>
-            "前のカメラ用のプログラムが止まったことを確認できません。確認できるまで、新しく起動しません。しばらく待ってから、もう一度閉じてください。",
-        WpdAgentLifecyclePhase.Closed => "カメラ用のプログラムは閉じました。使うには、アプリを開き直してください。",
-        _ => string.Empty,
-    };
-
-    /// <summary>One Agent process, its client and whether anything was pressed on it. A new Agent is a new run.</summary>
-    private sealed class AgentRun(IWpdAgentProcess process)
-    {
-        private readonly object _pressLock = new();
-        private bool _pressAttempted;
-        private bool _ending;
-
-        public IWpdAgentProcess Process { get; } = process;
-
-        private IWpdCameraAgentClient? _client;
-
-        /// <summary>The client that is handed out. Every press through it is counted.</summary>
-        public IWpdCameraAgentClient Client =>
-            _client ?? throw new InvalidOperationException("The Agent's client has not been attached.");
-
-        /// <summary>The same client, or null when it was not attached (a start that failed before that).</summary>
-        public IWpdCameraAgentClient? ClientIfAttached => _client;
-
-        public bool PressAttempted
-        {
-            get
-            {
-                lock (_pressLock)
-                {
-                    return _pressAttempted;
-                }
-            }
-        }
-
-        public void Attach(IWpdCameraAgentClient inner) => _client = new PressTrackingClient(this, inner);
-
-        /// <summary>Counts a press that is about to be sent. False once the child is being ended: nothing is sent then.</summary>
-        public bool TryMarkPressAttempted()
-        {
-            lock (_pressLock)
-            {
-                if (_ending)
-                {
-                    return false;
-                }
-
-                _pressAttempted = true;
-                return true;
-            }
-        }
-
-        /// <summary>Decides to end the child. False when a press was ever attempted on it.</summary>
-        public bool TryBeginEnding()
-        {
-            lock (_pressLock)
-            {
-                if (_pressAttempted)
-                {
-                    return false;
-                }
-
-                _ending = true;
-                return true;
-            }
-        }
-    }
-
     /// <summary>
     /// Counts a press before it is sent, so a press whose answer never came still counts. The count is what
     /// decides that the Agent is not killed.
     /// </summary>
-    private sealed class PressTrackingClient(AgentRun run, IWpdCameraAgentClient inner) : IWpdCameraAgentClient
+    private sealed class PressTrackingClient(WpdAgentRun<IWpdCameraAgentClient> run, IWpdCameraAgentClient inner) : IWpdCameraAgentClient
     {
         public IReadOnlyList<string> RegisteredAliases => inner.RegisteredAliases;
 
