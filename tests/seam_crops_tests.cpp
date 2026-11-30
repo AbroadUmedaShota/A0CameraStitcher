@@ -548,6 +548,9 @@ fs::path AsV8(const fs::path& root,const StillReviewResult& made,const std::stri
     if(level==GeometryLevel::g1 || level==GeometryLevel::g2)
         before.registration.level.mapping.surface=before.registration.surface.state==SurfaceState::estimated?before.registration.surface.plane:SurfacePlane{};
     before.registration.seam_line_lambda.reset();
+    // A writer before v11 kept no photo correction, no fallback, no warning tolerance and no refused position.
+    before.registration.photo_correction.reset();before.registration.composite_fallback.reset();
+    before.registration.warning_tolerance.reset();before.registration.refused_position.reset();
     DeriveSavedFixedCompositeRegistration(before,registered_review_fixture::kHash);
     bool replaced=true;
     const auto replace_once=[&](const std::string& from,const std::string& to){
@@ -556,11 +559,11 @@ fs::path AsV8(const fs::path& root,const StillReviewResult& made,const std::stri
         Check(once);replaced=replaced && once;
         if(once)text.replace(at,from.size(),to);
     };
-    replace_once("\"fixedCompositeRegistration\":"+FixedCompositeRegistrationJson(written,RegistrationReportFormat::v10),
+    replace_once("\"fixedCompositeRegistration\":"+FixedCompositeRegistrationJson(written,RegistrationReportFormat::v11),
         "\"fixedCompositeRegistration\":"+FixedCompositeRegistrationJson(before));
     replace_once("\"warnings\":"+RegistrationWarningsJson(written.warnings)+",\"assessment\":"+RegistrationAssessmentJson(written.assessment),
         "\"warnings\":"+RegistrationWarningsJson(before.warnings)+",\"assessment\":"+RegistrationAssessmentJson(before.assessment));
-    replace_once("a0.uncalibrated-still-review.v10","a0.uncalibrated-still-review.v8");
+    replace_once("a0.uncalibrated-still-review.v11","a0.uncalibrated-still-review.v8");
     if(!replaced)return folder/"uncalibrated-review.json";
     { std::ofstream out(folder/"uncalibrated-review.json",std::ios::binary|std::ios::trunc);out.write(text.data(),static_cast<std::streamsize>(text.size())); }
     fs::copy_file(made.jpeg,folder/"uncalibrated-review.jpg",fs::copy_options::overwrite_existing);
@@ -576,15 +579,15 @@ void Registered(const fs::path& root,const fs::path& inspector,const fs::path& f
         const auto name=std::string(turned?"turned":"upright");
         const auto settings=rf::MakeSettings(root/("settings-"+name),rf::ProfileText(base_profile,turned),turned?MountOrientation::rotated_180:MountOrientation::normal,rf::TallRaster());
         const auto frames=rf::TexturedFrames(root,"frames-"+name,settings,turned,world);
-        // A capture without a position (v10), the same capture with a position set by hand (v10, level confirmed), the first in the v8 form.
+        // A capture without a position (v11), the same capture with a position set by hand (v11, level confirmed), the first in the v8 form.
         const auto made=WriteUncalibratedStillReview(rf::RequestFor(frames,"review",settings,4));
         auto hand_request=rf::RequestFor(frames,"review-hand",settings,4);
         hand_request.fixed_composite_registration->confirmed_position=rf::HandPosition(settings);
         const auto by_hand=WriteUncalibratedStillReview(hand_request);
         Check(ReadBytes(made.jpeg)!=ReadBytes(by_hand.jpeg));   // the position changed the saved JPEG: the two cases do not show the same picture
         const std::vector<fs::path> guarded{settings.folder,fixture};
-        OneRegistered(root,inspector,made.report,turned,name,{"v10",false},guarded);
-        OneRegistered(root,inspector,by_hand.report,turned,name+"-hand",{"v10",true},guarded);
+        OneRegistered(root,inspector,made.report,turned,name,{"v11",false},guarded);
+        OneRegistered(root,inspector,by_hand.report,turned,name+"-hand",{"v11",true},guarded);
         OneRegistered(root,inspector,AsV8(root,made,name),turned,name+"-v8",{"v8",false},guarded);
         if(!turned){upright=made;upright_hand=by_hand;}
     }

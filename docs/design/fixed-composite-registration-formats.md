@@ -408,7 +408,7 @@ v10 は、`confirmedPosition.surface.slopeX` が 0 でない位置を書かず�
 
 撮影の後に位置を写真から直した結果（写真の直し）、いつもの道で描けなかった合成を最後の手で描いた理由、画面が警告を出す許容、撮影の入口が断った位置を記録する版。v10 との差はこれだけで、ほかの欄は名前・型・単位・並びとも v10 のまま。決まり 8 により版を上げた（欄と段の符号を足す。v10 の読み手は知らない欄を拒否する）。v8・v9・v10 の読み手は残し、今までどおり読む。
 
-状態: この版の書式、書き手の関数（`FixedCompositeRegistrationJson` の `RegistrationReportFormat::v11`）、読み手（`ReadFixedCompositeRegistrationReport`）、文、試験を入れた。撮影の道はまだ v10 を書く（撮影の道が v11 を書くのは、写真の直しを撮影の道に入れる時）。保存した報告を開く側は v11 の schema を v8 から v10 と同じ「登録済みの合成」として扱う。
+状態: この版の書式、書き手の関数（`FixedCompositeRegistrationJson` の `RegistrationReportFormat::v11`）、読み手（`ReadFixedCompositeRegistrationReport`）、文、試験を入れた。撮影の道は v11 を書く（写真の直しを撮影の道で判定する。`ApplyPhotoCorrection`）。撮影の道が書くのは `compositeFallback` が null、`refusedPosition` が null、`warningTolerance` が `{線, seam-line}` の記録だけ（最後の砦と、入口が断った位置を運ぶ事は後の変更）。保存した報告を開く側は v11 の schema を v8 から v10 と同じ「登録済みの合成」として扱う。v8 から v10 の読み手は残し、前に保存した報告を今までどおり読む。
 
 | JSON の名前 | C++ の名前 | 型 | 必須 | 埋める担当 |
 |---|---|---|---|---|
@@ -423,7 +423,7 @@ v10 は、`confirmedPosition.surface.slopeX` が 0 でない位置を書かず�
 - `confirmedPosition` と `confirmedPositionCheck` の意味は変えない。`confirmedPosition` は渡されたままの位置で、写真の直しで位置が替わっても書き換えない。直した写像は `photoCorrection.correctedMapping` に別に持つ。`confirmedPositionCheck.used` は「合成を渡された位置で作ったか」で、`geometryLevel.level` が `confirmed` である事と同値のまま（`photo-corrected` の合成では false）
 - 型は `capture_registration.hpp` の `PhotoCorrectionRecord`・`PhotoCorrectionGate`・`WarningToleranceRecord` と、`RefusedPositionRecord` と、`CaptureRegistration` の 4 つのメンバー（`photo_correction`・`composite_fallback`・`warning_tolerance`・`refused_position`）
 - v8・v9・v10 の読み手は、この 4 つの欄がある文と、段 `photo-corrected` を拒否する。v8・v9・v10 の書き手は、この 4 つの欄のどれかがある記録と、段 `photo-corrected` の記録を書かない（`std::logic_error`。文は `report v10 record is not consistent: the record is v11's` の形）。schema が v8・v9・v10 の文にこの 4 つの欄があれば拒否し（欄が多い）、schema が v11 の文に無ければ拒否する（欄が足りない）
-- 撮影の道が書く v10 の文は、この変更の前と 1 バイトも違わない（v10 の書き手はこの 4 つのメンバーを読まない）
+- v10 の書き手は、この版を入れる前と同じ文を書く（この 4 つのメンバーを読まない）。撮影の道は v10 を書かなくなった
 
 #### 4.15.1 `photoCorrection`
 

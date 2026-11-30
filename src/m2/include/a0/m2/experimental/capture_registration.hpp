@@ -381,6 +381,13 @@ struct TimeBudgetRecord {
 // Which stages to run for the remaining time (pure; no clock inside). The tail reserve is always kept; stages are dropped in
 // the order of ReviewStage. Throws std::invalid_argument for a negative or non-finite input.
 [[nodiscard]] TimeBudgetRecord PlanReviewStages(double remaining_ms,const ReviewStageCosts& costs);
+// The stage photo-correction of the time plan (#437): the photo correction's remake, that is the composite drawn again with the estimate's
+// mapping and the seam gate on it. It is the first stage the plan drops, before every stage of ReviewStage, so keeping it never takes
+// time from them: the plan of the seven stages is the same with it and without it. It is not one of the record's stages (the report's
+// timeBudget keeps the seven; whether the remake had time is the photo correction's row 9). Kept when the remaining time holds the tail
+// reserve, the stages that still have to run (`stages_to_run_ms`, their costs) and this stage's cost. Pure; throws std::invalid_argument
+// for a negative or non-finite input.
+[[nodiscard]] bool PlanPhotoCorrectionStage(double remaining_ms,const ReviewStageCosts& costs,double stages_to_run_ms,double stage_ms);
 
 // ---- Where layer 2's points come from (design 11.31) ----
 // band: the points of the band measurement (the seam gate's measurer), as before. fast_measurer: the points of the fast measurer
@@ -623,6 +630,9 @@ struct CaptureRegistrationDesign {
     // the fast measurer's points when they pass its stops, else the band's. fast_measurer holds the measurer's constants.
     LayerTwoPoints layer_two_points{LayerTwoPoints::band};
     fast_seam_measurer::Design fast_measurer{fast_seam_measurer::kDesignDraft};
+    // The cost of the stage photo-correction (PlanPhotoCorrectionStage), ms: the remake's composite and its seam gate with the band the gate
+    // measures itself. Not in the report (the record's time plan has the seven stages of ReviewStage). Finite and not below 0.
+    double photo_correction_ms{};
 };
 // Whether the design's band holds layer 2's points (parallax.column_radius_px rounded up, and the point patch) and Omega's half width.
 // A band_measure_half_width_px of 0 leaves the band to the estimator's, as before, and always holds.
@@ -651,6 +661,9 @@ struct CaptureRegistrationRequest {
     // (its condition_sha256 differs) is recorded and not used. Empty: the composite is what it was before the position existed.
     std::optional<ConfirmedPosition> confirmed_position;
     std::string condition_sha256;
+    // #437: the condition's lower limit of the seam difference of the photo correction (registration.photoCorrection.minimumSeamDifferencePx),
+    // when the condition carries it. Empty: the photo correction does not move the position (row 2 for a capture given a position).
+    std::optional<double> photo_correction_minimum_difference_px;
 };
 // How long the stages took, from remaining_ms (empty without it). For the log only: never in the report.
 struct CaptureStageMilliseconds {
@@ -671,6 +684,12 @@ struct PreparedCaptureRegistration {
     // M0: the mapping the band before layer 2 was measured with (the estimated pose and the estimated plane turned about the seam line,
     // the plane whose height is also layer 2's baseline paper height). Empty when that stage did not make it. Not in the report.
     std::optional<RegisteredMapping> layer_two_mapping;
+    // #437: whether the first plan of the capture kept the stage photo-correction (PlanPhotoCorrectionStage with every stage still to run).
+    // Without a deadline it is kept.
+    bool photo_correction_planned{true};
+    // The time plan's record as it was before the seam gate was measured (MeasureCaptureRegistrationGate sets it): the gate on a remade
+    // composite is planned again from it.
+    TimeBudgetRecord time_budget_before_gate;
 };
 // A stage that throws (the estimate with its settings; layer 2 with the mapping M0 and the band under it, or the plane M0 applies) is
 // dropped with the reason stage-failed and the capture goes on: the estimate gives G4 (registration.reasons estimate-failed), layer 2
@@ -686,6 +705,46 @@ struct PreparedCaptureRegistration {
 // stage. A gate that throws leaves the gate not_run
 // with the reason stage-failed (the wide search, and a band not measured before layer 2, with it); std::bad_alloc is passed on.
 void MeasureCaptureRegistrationGate(const CaptureRegistrationRequest& request,PreparedCaptureRegistration& prepared);
+
+// What the seam gate is asked to do at a level: run the wide-search diagnostic (G3, G4, confirmed and photo-corrected), and let a trusted
+// estimate confirm the placement when the anchors do not (G1 and G2, design 11.30; given to the gate only when the estimate is trusted and
+// its own wide check contradicted nothing). photo-corrected is asked as confirmed is: the composite remade with the estimate's mapping is
+// measured as the composite of a given position, and the band measured before layer 2 is not kept for it (the gate measures its own).
+// The one function MeasureCaptureRegistrationGate asks the gate with; LevelAppliesEstimate, which says what the record means, is another.
+struct GateSettings {
+    bool wide_search{};
+    bool estimate_may_confirm_placement{};
+};
+[[nodiscard]] GateSettings GateSettingsOfLevel(GeometryLevel level);
+
+// ---- The photo correction on the capture path (#437, docs/DECISIONS.md ADR-0046; formats document 4.15) ----
+// Whether a capture's estimate is beyond the condition's range (the decision's within_range is its negation): the estimator says
+// out-of-envelope, a component of the pose measured from the base pose is past the envelope, or the estimated plane's height or tilt is past
+// the surface envelope. The components and the plane's flags are derived from the capture's quantities as a record derives them, so the
+// decision, the writer and the reader of a record judge the same capture alike; on a trusted estimate it is SelectGeometryLevel's own
+// "beyond" (the estimator's out-of-envelope aside).
+[[nodiscard]] bool PhotoCorrectionBeyondRange(const CaptureRegistration& capture,const content_registration::PoseParameters& base_pose,
+    const RegistrationLines& lines);
+// The decision's input of a capture whose seam gate on the composite made first was measured: the position given for the request's own
+// condition, the condition's lower limit, the estimate, its candidate (level.estimate_hit), the range, the seam difference of the check, the
+// gate's maximum and its placement mismatch (PhotoCorrectionGateOf) and the lines. `time_budget_allows_remake` is the time plan's answer for
+// the stage photo-correction. The remade gate's members keep their defaults (no maximum; a contradicted placement, so that the input can
+// never correct before the remade gate is read).
+[[nodiscard]] photo_correction::Input PhotoCorrectionInputOf(const CaptureRegistrationRequest& request,const CaptureRegistration& capture,
+    bool time_budget_allows_remake);
+// The photo correction of one capture, after MeasureCaptureRegistrationGate on the composite made first. It decides with the decision
+// (photo_correction::DecideBeforeRemake). When the decision needs a remake, the composite is drawn again with the estimate's mapping at the
+// level photo-corrected (no layer 2), from the same originals and the same estimate (no estimate, layer 2 or coarse stage runs again), the
+// seam gate is measured on it (asked at that level: GateSettingsOfLevel) and the decision is made
+// (photo_correction::Decide) with that gate's maximum and placement mismatch. When the position is corrected, `prepared` becomes the remade
+// capture (its composite, its pair, its level, its gate and time plan); otherwise it stays the first and the remade composite is dropped.
+// A remake that throws, std::bad_alloc included, is a remade gate that did not run (row 10): the first composite stays. Sets
+// capture.photo_correction and capture.warning_tolerance (the seam gate's own line), so the record can be written as v11. The time plan's
+// stage photo-correction is asked when the remake is due: kept by the first plan (PreparedCaptureRegistration::photo_correction_planned) and
+// by the time left then. Never changes the given position or its record (confirmed_position).
+void ApplyPhotoCorrection(const CaptureRegistrationRequest& request,PreparedCaptureRegistration& prepared);
+// For tests: how many times PrepareCaptureRegistration has run the pose estimate in this process. The photo correction never runs it.
+[[nodiscard]] std::uint64_t CaptureEstimateRunsForTest();
 
 // Layer 2's holes are built around the gate rows of the layout before layer 2 (parallax_correction::ParallaxRows: row i at
 // first_row + i * row_step), and the measurer puts its rows at the first row of Omega's band + spacing / 2, then every spacing.

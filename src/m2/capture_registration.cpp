@@ -6,6 +6,7 @@
 #include "a0/m2/experimental/seam_gate_line.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <charconv>
 #include <cmath>
 #include <cstring>
@@ -1405,22 +1406,32 @@ static void DeriveSplit(pc::ParallaxResult& p){
         m.rows_with_hole+=row.hole;
     }
 }
+// The range fields of a capture (the components from the base pose and the plane's exceeded flags), derived from its quantities.
+static void DeriveRangeFields(CaptureRegistration& c,const cr::PoseParameters& base_pose,const RegistrationLines& limits){
+    c.registration.components=c.registration.has_estimate?RegistrationComponentsFromBase(c.registration.pose,base_pose,limits.envelope):std::vector<cr::ComponentCheck>{};
+    c.registration.exceeded.clear();
+    for(const auto& k:c.registration.components)if(k.exceeded)c.registration.exceeded.push_back(k.component);
+    if(c.surface.state==SurfaceState::estimated && limits.surface_envelope)
+        c.surface.exceeded={std::abs(c.surface.plane.h0_mm)>limits.surface_envelope->height_mm,c.surface.tilt_deg>limits.surface_envelope->tilt_deg};
+    else c.surface.exceeded={};
+}
 // Everything derived except the geometry hash (which needs the SHA-256 provider).
 static void DeriveRecordFields(SavedFixedCompositeRegistration& r){
     auto& c=r.registration;
     if(!r.limits.apply_beyond_envelope)throw std::invalid_argument("the record's lines have no applyBeyondEnvelope");
     DeriveSplit(c.parallax);
-    c.registration.components=c.registration.has_estimate?RegistrationComponentsFromBase(c.registration.pose,r.base_pose,r.limits.envelope):std::vector<cr::ComponentCheck>{};
-    c.registration.exceeded.clear();
-    for(const auto& k:c.registration.components)if(k.exceeded)c.registration.exceeded.push_back(k.component);
-    if(c.surface.state==SurfaceState::estimated && r.limits.surface_envelope)
-        c.surface.exceeded={std::abs(c.surface.plane.h0_mm)>r.limits.surface_envelope->height_mm,c.surface.tilt_deg>r.limits.surface_envelope->tilt_deg};
-    else c.surface.exceeded={};
+    DeriveRangeFields(c,r.base_pose,r.limits);
     c.surface.applied=LevelAppliesEstimate(c.level.level) && c.surface.state==SurfaceState::estimated;
     c.level.applied=AppliedOfLevel(c.level.level,c.level.mapping);
     c.level.beyond_envelope_applied=BeyondApplied(c,r.limits,r.base_pose);
     r.warnings=DeriveRegistrationWarnings(c,r.limits,r.base_pose,r.raster);
     r.assessment=DeriveRegistrationAssessment(r.warnings,c.gate.state);
+}
+bool PhotoCorrectionBeyondRange(const CaptureRegistration& capture,const cr::PoseParameters& base_pose,const RegistrationLines& lines){
+    // The two parts it reads, derived as a record derives them.
+    CaptureRegistration c;c.registration=capture.registration;c.surface=capture.surface;
+    DeriveRangeFields(c,base_pose,lines);
+    return PhotoCorrectionBeyondRange(c);
 }
 void DeriveSavedFixedCompositeRegistration(SavedFixedCompositeRegistration& r,const FixedCompositeSha256& hash){
     DeriveRecordFields(r);
@@ -1570,6 +1581,12 @@ TimeBudgetRecord PlanReviewStages(double remaining_ms,const ReviewStageCosts& co
     }
     return t;
 }
+bool PlanPhotoCorrectionStage(double remaining_ms,const ReviewStageCosts& costs,double stages_to_run_ms,double stage_ms){
+    for(const double v:{remaining_ms,costs.tail_reserve_ms,stages_to_run_ms,stage_ms})
+        if(!std::isfinite(v) || v<0)throw std::invalid_argument("the photo correction's stage needs finite, non-negative times");
+    // Dropped first: it is kept only when everything else still fits with it, as PlanReviewStages keeps a stage (the sum not past the budget).
+    return stages_to_run_ms+stage_ms<=remaining_ms-costs.tail_reserve_ms;
+}
 
 CaptureRegistrationDesign CaptureRegistrationDesignDraft(){
     CaptureRegistrationDesign d{sg::kSeamGateDesignCalibrated,sg::kSeamGateDesignCalibrated,{},pc::kParallaxDesignDraft,{}};
@@ -1613,6 +1630,11 @@ CaptureRegistrationDesign CaptureRegistrationDesignDraft(){
     d.omega.strip_rows=4096;d.band.strip_rows=4096;
     // One verify row in six, from the first (the owner's decision).
     d.verify_period_rows=6;d.verify_phase=0;
+    // The photo correction's remake (#437): the seam gate at the level photo-corrected runs the wide-search diagnostic and measures its own
+    // band (no band was kept for it), so those two stages and the gate, and a composite more (*estimate*, from the tail's share of the
+    // composite on that PC). Dropped first.
+    const auto cost=[&d](ReviewStage stage){return d.costs.stage_ms[static_cast<std::size_t>(stage)];};
+    d.photo_correction_ms=cost(ReviewStage::wide_search_diagnostic)+cost(ReviewStage::band_measurement)+cost(ReviewStage::gate)+5000;
     return d;
 }
 
@@ -1684,6 +1706,9 @@ sg::SeamMeasurement MeasureSeamWithAnchors(const render::BgrImage& a,const rende
     m.design=design;
     return m;
 }
+
+// How many times a capture ran the pose estimate (CaptureEstimateRunsForTest).
+std::atomic<std::uint64_t> g_capture_estimate_runs{0};
 
 // Runs one stage of the capture. A stage that throws is dropped and the capture goes on one level lower: the composite is made in
 // every case (the owner's decision 1). std::bad_alloc is not a stage's failure and goes to the caller.
@@ -1786,6 +1811,8 @@ PreparedCaptureRegistration PrepareCaptureRegistration(const CaptureRegistration
         throw std::invalid_argument("the estimator's stop margin is not finite and non-negative");
     if(r.design.verify_period_rows && r.design.verify_phase>=r.design.verify_period_rows)
         throw std::invalid_argument("the verify rows' phase is not below their period");
+    if(!std::isfinite(r.design.photo_correction_ms) || r.design.photo_correction_ms<0)
+        throw std::invalid_argument("the photo correction's stage cost is not finite and non-negative");
     if(!CaptureBandReachesLayerTwo(r.design,r.estimator.geometry.omega_half_width_px()))
         throw std::invalid_argument("the measured band does not hold layer 2's column radius and point patch, or Omega");
     if(r.design.layer_two_points==LayerTwoPoints::fast_measurer){
@@ -1797,6 +1824,13 @@ PreparedCaptureRegistration PrepareCaptureRegistration(const CaptureRegistration
     PreparedCaptureRegistration out;
     StagePlan plan(r.remaining_ms,r.design.costs);
     auto& c=out.capture;
+    // #437: the first plan of the stage photo-correction, dropped before any of the seven (it takes no time from them).
+    if(r.remaining_ms){
+        const double left=r.remaining_ms(),remaining=std::isfinite(left) && left>0?left:0.0;
+        double stages=0;for(const double s:r.design.costs.stage_ms)stages+=s;
+        out.photo_correction_planned=std::isfinite(stages) && std::isfinite(r.design.costs.tail_reserve_ms) && r.design.costs.tail_reserve_ms>=0 &&
+            PlanPhotoCorrectionStage(remaining,r.design.costs,stages,r.design.photo_correction_ms);
+    }
     {
         const auto calibrated=pc::MakeBaselineGeometry(*r.parameters,r.base_pose,0.0);
         out.baseline=calibrated.direction;out.baseline_px_per_mm=calibrated.k_px_per_mm;
@@ -1824,7 +1858,7 @@ PreparedCaptureRegistration PrepareCaptureRegistration(const CaptureRegistration
             control.stop=[remaining=r.remaining_ms,after]{return remaining()<after;};
         }
         // Settings the estimator refuses, or an estimate that throws: G4, with the reason (estimate-failed).
-        if(!RunStage([&]{cr::ValidateRegistrationSettings(settings);c.registration=cr::EstimateRegistration(*r.camera_a,*r.camera_b,*r.parameters,settings,r.thread_count,control);})){
+        if(!RunStage([&]{cr::ValidateRegistrationSettings(settings);g_capture_estimate_runs.fetch_add(1,std::memory_order_relaxed);c.registration=cr::EstimateRegistration(*r.camera_a,*r.camera_b,*r.parameters,settings,r.thread_count,control);})){
             c.registration=UnestimatedRegistration(r.lines,kEstimateFailed);
             plan.Drop(ReviewStage::fine_and_fit,kStageFailedReason);plan.Drop(ReviewStage::coarse,kStageFailedReason);
         }
@@ -1972,9 +2006,10 @@ static void MeasureGateStages(const CaptureRegistrationRequest& r,PreparedCaptur
         return;
     }
     auto g=GateRequestOf(r,prepared,prepared.mapped,c.level.mapping);
-    g.wide_search=wide && (c.level.level==GeometryLevel::g3 || c.level.level==GeometryLevel::g4 || c.level.level==GeometryLevel::confirmed);
+    const auto settings=GateSettingsOfLevel(c.level.level);
+    g.wide_search=wide && settings.wide_search;
     // 11.30: B placed by a trusted estimate whose own wide check contradicted nothing verifies the placement when the anchors do not.
-    if(LevelAppliesEstimate(c.level.level) && Trusted(c.registration) && c.registration.diagnostics.global_contradicted==0)
+    if(settings.estimate_may_confirm_placement && Trusted(c.registration) && c.registration.diagnostics.global_contradicted==0)
         g.placement_by_estimate=rg::PlacementByEstimate{c.registration.diagnostics.unique_blocks,c.registration.diagnostics.consistent_blocks};
     g.measure_whole_band_for_anchors=band;
     auto layout=rg::MakeRegistrationGateLayout(g);
@@ -2003,6 +2038,7 @@ static void MeasureGateStages(const CaptureRegistrationRequest& r,PreparedCaptur
 
 void MeasureCaptureRegistrationGate(const CaptureRegistrationRequest& r,PreparedCaptureRegistration& prepared){
     const auto before=prepared.capture.time_budget;
+    prepared.time_budget_before_gate=before;
     const bool band_done=prepared.band.has_value();
     if(RunStage([&]{MeasureGateStages(r,prepared);}))return;
     // The gate threw: the composite stands and is not judged (the gate not run, its warning unverified, gate-failed). The stages
@@ -2100,6 +2136,107 @@ SavedFixedCompositeRegistration ReadFixedCompositeRegistrationReport(std::string
 }
 
 namespace a0::m2::experimental {
+GateSettings GateSettingsOfLevel(GeometryLevel level){
+    GateSettings s;
+    // photo-corrected is asked as confirmed is (a remade composite is measured as a given position is): the wide-search diagnostic runs and no
+    // estimate confirms the placement. LevelAppliesEstimate keeps photo-corrected for what the record means (the mapping is the estimate's).
+    s.wide_search=level==GeometryLevel::g3 || level==GeometryLevel::g4 || level==GeometryLevel::confirmed || level==GeometryLevel::photo_corrected;
+    s.estimate_may_confirm_placement=level==GeometryLevel::g1 || level==GeometryLevel::g2;
+    return s;
+}
+
+photo_correction::Input PhotoCorrectionInputOf(const CaptureRegistrationRequest& r,const CaptureRegistration& c,bool time_budget_allows_remake){
+    photo_correction::Input in;
+    // A position of this request's condition that passed the entrance (a refused one stops the capture before this).
+    const bool given=c.confirmed_position && !r.condition_sha256.empty() && c.confirmed_position->condition_sha256==r.condition_sha256;
+    in.position_given=given;
+    in.minimum_difference_px=r.photo_correction_minimum_difference_px;
+    in.position_set_by_hand=given && c.confirmed_position->source==ConfirmedPositionSource::manual;
+    in.estimate_present=c.registration.has_estimate;
+    in.estimate_trusted=Trusted(c.registration);
+    in.candidate_present=c.level.estimate_hit.has_value();
+    in.within_range=!PhotoCorrectionBeyondRange(c,r.base_pose,r.lines);
+    if(c.confirmed_check && c.confirmed_check->seam_difference_px)in.difference_px=*c.confirmed_check->seam_difference_px;
+    const auto given_gate=PhotoCorrectionGateOf(c.gate);
+    in.gate_given_maximum_px=given_gate.maximum_px;
+    in.gate_given_placement_mismatch=given_gate.placement_mismatch;
+    in.gate_limit_px=r.lines.seam_limit_px;in.gate_guard_band_px=r.lines.seam_guard_band_px;
+    in.time_budget_allows_remake=time_budget_allows_remake;
+    return in;
+}
+
+namespace {
+// The composite remade with the estimate's mapping (the candidate, no layer 2) at the level photo-corrected, and the seam gate on it. The
+// estimate, the surface, layer 2, the folds and the position's record are the first capture's; nothing is estimated again. The gate is
+// planned again from the time plan as it was before the first gate, and is asked at the level photo-corrected (GateSettingsOfLevel).
+PreparedCaptureRegistration RemadeWithEstimate(const CaptureRegistrationRequest& r,const PreparedCaptureRegistration& first){
+    const auto& hit=*first.capture.level.estimate_hit;
+    PreparedCaptureRegistration out;
+    out.capture=first.capture;
+    auto& c=out.capture;
+    c.gate=rg::RegistrationGateResult{};
+    c.time_budget=first.time_budget_before_gate;
+    c.level.level=GeometryLevel::photo_corrected;c.level.mapping=RegisteredMapping{hit.pose,hit.surface,std::nullopt};c.level.reasons.clear();
+    c.level.applied=AppliedOfLevel(c.level.level,c.level.mapping);c.level.beyond_envelope_applied=false;
+    if(c.confirmed_check)c.confirmed_check->used=false;
+    out.baseline=first.baseline;out.baseline_px_per_mm=first.baseline_px_per_mm;
+    out.milliseconds=first.milliseconds;
+    out.photo_correction_planned=first.photo_correction_planned;
+    const auto now=[&r]()->std::optional<double>{if(!r.remaining_ms)return std::nullopt;const double v=r.remaining_ms();return std::isfinite(v) && v>0?v:0.0;};
+    const auto before=now();
+    out.mapped=RegisteredDocumentMappedFixedSeamInput(*r.parameters,c.level.mapping,r.estimator.geometry.seam_column);
+    out.composite=RenderMappedFixedSeam(*r.camera_a,*r.camera_b,out.mapped,r.estimator.geometry.seam_column,r.blend,kColorMatchFeathered,r.thread_count);
+    if(before)out.milliseconds.composite=*before-*now();
+    MeasureCaptureRegistrationGate(r,out);
+    return out;
+}
+}
+
+void ApplyPhotoCorrection(const CaptureRegistrationRequest& r,PreparedCaptureRegistration& prepared){
+    const auto& c=prepared.capture;
+    PhotoCorrectionRecord record;
+    const auto& minimum=r.photo_correction_minimum_difference_px;
+    if(minimum && photo_correction::IsUsableMinimumDifference(*minimum))record.minimum_difference_px=minimum;
+    if(c.confirmed_check)record.seam_difference_px=c.confirmed_check->seam_difference_px;
+    record.given_gate=PhotoCorrectionGateOf(c.gate);
+    // The stage photo-correction: kept by the first plan, and still kept with the time left now (every other stage has run).
+    bool time_allows=prepared.photo_correction_planned;
+    if(time_allows && r.remaining_ms){
+        const double left=r.remaining_ms();
+        time_allows=PlanPhotoCorrectionStage(std::isfinite(left) && left>0?left:0.0,r.design.costs,0.0,r.design.photo_correction_ms);
+    }
+    auto in=PhotoCorrectionInputOf(r,c,time_allows);
+    photo_correction::Verdict verdict;
+    std::optional<PreparedCaptureRegistration> remade;
+    const auto early=photo_correction::DecideBeforeRemake(in);
+    if(const auto* decided=std::get_if<photo_correction::Verdict>(&early))verdict=*decided;
+    else{
+        // A remake that throws is a remade gate that did not run: the first composite stays (row 10). Memory that runs out is the remake's
+        // only: its buffers go with it, and the first composite is kept.
+        PhotoCorrectionGate remade_gate;
+        try{
+            remade.emplace(RemadeWithEstimate(r,prepared));
+            remade_gate=PhotoCorrectionGateOf(remade->capture.gate);
+        }catch(const std::exception&){remade.reset();remade_gate=PhotoCorrectionGate{};}
+        in.gate_remade_maximum_px=remade_gate.maximum_px;
+        in.gate_remade_placement_mismatch=remade_gate.placement_mismatch;
+        record.remade_gate=remade_gate;
+        verdict=photo_correction::Decide(in);
+    }
+    record.outcome=std::string(photo_correction::OutcomeCode(verdict.outcome));
+    // Row 2 records no lower limit (the condition has none that is usable).
+    if(verdict.outcome==photo_correction::Outcome::kept_not_enabled)record.minimum_difference_px.reset();
+    if(verdict.ChangesPosition() && remade){
+        record.corrected_mapping=remade->capture.level.mapping;
+        prepared=std::move(*remade);
+    }
+    remade.reset();
+    prepared.capture.photo_correction=std::move(record);
+    prepared.capture.warning_tolerance=WarningToleranceRecord{r.lines.seam_limit_px,std::string(kWarningToleranceSeamLine)};
+}
+
+std::uint64_t CaptureEstimateRunsForTest(){return g_capture_estimate_runs.load(std::memory_order_relaxed);}
+
 SavedFixedCompositeRegistration RecordOfCapture(const RegistrationRecordIdentity& id,const CaptureRegistrationRequest& request,
     const PreparedCaptureRegistration& prepared,const FixedCompositeSha256& hash){
     SavedFixedCompositeRegistration r;

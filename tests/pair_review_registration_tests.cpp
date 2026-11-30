@@ -430,7 +430,7 @@ void LivePositionThroughTheWriter(const Settings& settings, const m2e::FixedComp
         CHECK(outcome.review.has_value() && !outcome.skip);
         if (!outcome.review || !outcome.review->fixed_composite_registration) return;
         const auto text = ReadText(outcome.review->report);
-        CHECK(Contains(text, "\"a0.uncalibrated-still-review.v10\""));
+        CHECK(Contains(text, "\"a0.uncalibrated-still-review.v11\""));
         const auto saved = m2e::LoadSavedStillReview(outcome.review->report);
         CHECK(saved.fixed_composite_registration.has_value() && saved.fixed_composite_registration->registration.confirmed_position.has_value());
         if (!saved.fixed_composite_registration || !saved.fixed_composite_registration->registration.confirmed_position) return;

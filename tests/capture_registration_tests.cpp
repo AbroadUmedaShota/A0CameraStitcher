@@ -3091,6 +3091,315 @@ void ReportV11(){
     }
 }
 
+// ---- The photo correction on the capture path (#437, ADR-0046 second amendment; formats document 4.15) ----
+// The time plan's stage photo-correction: dropped before any of the seven stages, so it never changes their plan.
+void PhotoCorrectionPlan(){
+    std::cout<<"the photo correction's stage in the time plan\n";
+    ex::ReviewStageCosts costs;costs.stage_ms={100,200,300,400,500,600,700};costs.tail_reserve_ms=800;
+    const double stages=100+200+300+400+500+600+700,stage=250;
+    // Every stage, the tail and the remake fit exactly: kept. A millisecond less: the remake is dropped, and the seven are planned as before.
+    CHECK(ex::PlanPhotoCorrectionStage(stages+800+stage,costs,stages,stage));
+    CHECK(!ex::PlanPhotoCorrectionStage(stages+800+stage-1,costs,stages,stage));
+    CHECK(ex::PlanReviewStages(stages+800+stage-1,costs).skipped.empty());
+    // With the other stages run, the time left decides alone (the tail is still kept).
+    CHECK(ex::PlanPhotoCorrectionStage(800+stage,costs,0,stage) && !ex::PlanPhotoCorrectionStage(800+stage-1,costs,0,stage));
+    for(const double bad:{-1.0,std::nan(""),std::numeric_limits<double>::infinity()}){
+        CHECK(Throws([&]{(void)ex::PlanPhotoCorrectionStage(bad,costs,0,stage);}) && Throws([&]{(void)ex::PlanPhotoCorrectionStage(1e9,costs,bad,stage);}) &&
+            Throws([&]{(void)ex::PlanPhotoCorrectionStage(1e9,costs,0,bad);}));
+    }
+    // The design's cost is finite and not below 0, and the capture refuses one that is not.
+    CHECK(std::isfinite(ex::CaptureRegistrationDesignDraft().photo_correction_ms) && ex::CaptureRegistrationDesignDraft().photo_correction_ms>0);
+}
+
+// What the gate is asked to do at each level. The composite remade with the estimate's mapping (photo-corrected) is asked as the composite of a
+// given position (confirmed) is, member for member; G1 to G4 as before.
+void PhotoCorrectionGateSettings(){
+    std::cout<<"the gate's settings of each level\n";
+    using L=ex::GeometryLevel;
+    const auto same=[](const ex::GateSettings& a,const ex::GateSettings& b){return a.wide_search==b.wide_search && a.estimate_may_confirm_placement==b.estimate_may_confirm_placement;};
+    CHECK(same(ex::GateSettingsOfLevel(L::photo_corrected),ex::GateSettingsOfLevel(L::confirmed)));
+    for(const auto l:{L::g1,L::g2})CHECK(!ex::GateSettingsOfLevel(l).wide_search && ex::GateSettingsOfLevel(l).estimate_may_confirm_placement);
+    for(const auto l:{L::g3,L::g4,L::confirmed})CHECK(ex::GateSettingsOfLevel(l).wide_search && !ex::GateSettingsOfLevel(l).estimate_may_confirm_placement);
+}
+
+// The level's answer of "beyond the range" for a trusted estimate (SelectGeometryLevel's G2 candidate, which records it), from the capture's
+// estimate and surface alone, with the request's lines and a condition that applies what is beyond.
+std::optional<bool> LevelSaysBeyond(const ex::CaptureRegistration& c,const ex::CaptureRegistrationRequest& r){
+    auto lines=r.lines;lines.apply_beyond_envelope=true;
+    ex::GeometryLevelInput in;
+    in.registration=&c.registration;in.surface=&c.surface;in.base_pose=r.base_pose;in.lines=&lines;in.seam_column=r.estimator.geometry.seam_column;
+    in.cover_check=[](const ex::RegisteredMapping&){return ex::MappingCoverCheck{true,true};};in.seam_line_lambda=c.seam_line_lambda;
+    const auto d=ex::SelectGeometryLevel(in);
+    if(d.level!=ex::GeometryLevel::g2)return std::nullopt;
+    return d.beyond_envelope_applied;
+}
+
+// T2: the synthetic rig through the capture path (PrepareCaptureRegistration, MeasureCaptureRegistrationGate, ApplyPhotoCorrection), then the
+// record (RecordOfCapture) through the v11 writer and reader. The cameras are the profile's own, so the true position of B is the base pose
+// with a flat sheet. The lower limit of the seam difference is a made-up number (kMadeUpLowerLimit).
+void PhotoCorrectionCapture(){
+    std::cout<<"the photo correction on the capture path\n";
+    namespace phc=a0::m2::experimental::photo_correction;
+    const rig::Rig g;
+    const auto a=rig::Raw(g.a,false),b=rig::Raw(g.b,false);
+    const std::string sha=fx::Hex64('7');
+    auto request=Request(g,a,b,4);
+    request.condition_sha256=sha;request.photo_correction_minimum_difference_px=kMadeUpLowerLimit;
+    const std::uint32_t seam=request.estimator.geometry.seam_column;
+    const cr::PoseModel model_b(g.parameters.camera_b);
+    const auto centre_a=cr::PoseModel(g.parameters.camera_a).Centre({});
+    const auto difference=[&](const ex::RegisteredMapping& x,const ex::RegisteredMapping& y){
+        return ex::SeamDifferencePx(model_b,centre_a,cr::SurfaceOriginMm(g.raster,seam),cr::FrameOfRaster(g.raster),x,y,seam,g.raster.height_pixels);
+    };
+    const ex::RegisteredMapping truth{request.base_pose,ex::SurfacePlane{},std::nullopt};
+    // The estimate's mapping (the candidate) from a capture without a position.
+    const auto p0=ex::PrepareCaptureRegistration(request);
+    CHECK(p0.capture.level.estimate_hit.has_value() && p0.capture.registration.state==cr::RegistrationState::verified);
+    if(!p0.capture.level.estimate_hit)return;
+    const auto hit=*p0.capture.level.estimate_hit;
+    struct Run {ex::PreparedCaptureRegistration prepared;rg::RegistrationGateResult given_gate;ex::SavedFixedCompositeRegistration record;std::uint64_t estimates{};};
+    // One capture through the path: the estimate runs once, whatever the photo correction does.
+    const auto run=[&](const ex::CaptureRegistrationRequest& r){
+        Run out;
+        const auto before=ex::CaptureEstimateRunsForTest();
+        out.prepared=ex::PrepareCaptureRegistration(r);
+        ex::MeasureCaptureRegistrationGate(r,out.prepared);
+        out.given_gate=out.prepared.capture.gate;
+        ex::ApplyPhotoCorrection(r,out.prepared);
+        out.estimates=ex::CaptureEstimateRunsForTest()-before;
+        out.record=ex::RecordOfCapture(Identity(),r,out.prepared,kHash);
+        return out;
+    };
+    const auto outcome=[](const Run& x){return x.prepared.capture.photo_correction?x.prepared.capture.photo_correction->outcome:std::string("none");};
+    // The record goes through the v11 writer and reader with its outcome; a trusted estimate's range is the level's ("beyond" in both, or neither).
+    const auto recorded=[&](const Run& x,const ex::CaptureRegistrationRequest& r,int line){
+        const auto refusal=WriterRefusal(x.record);
+        Check(refusal.empty(),("the v11 writer takes the capture's record: "+refusal).c_str(),line);
+        if(!refusal.empty())return;
+        const auto text=ReportTextV11(x.record);
+        Check(Reads(text),("the v11 reader takes the capture's record: "+ReadRefusal(text)).c_str(),line);
+        if(Reads(text)){
+            const auto back=ex::ReadFixedCompositeRegistrationReport(text,kHash);
+            Check(back.registration.photo_correction && back.registration.photo_correction->outcome==outcome(x) && ReportTextV11(back)==text,"the record reads back",line);
+        }
+        Check(x.estimates==1,"the estimate ran once",line);
+        const auto& c=x.prepared.capture;
+        if(c.registration.has_estimate && c.registration.state==cr::RegistrationState::verified){
+            const auto level=LevelSaysBeyond(c,r);
+            if(level)Check(*level==ex::PhotoCorrectionBeyondRange(c,r.base_pose,r.lines),"the range is the level's",line);
+        }else if(c.registration.has_estimate && c.registration.state==cr::RegistrationState::out_of_envelope){
+            Check(ex::PhotoCorrectionBeyondRange(c,r.base_pose,r.lines),"out of the envelope is beyond",line);
+        }
+    };
+    const auto given=[&](ex::ConfirmedPositionSource source,const ex::RegisteredMapping& m){
+        auto r=request;r.confirmed_position=Position(source,m.pose,m.surface);return r;
+    };
+    const auto moved=[&](double tx,double ty,double rz,double h0){
+        auto m=hit;m.pose.tx_mm+=tx;m.pose.ty_mm+=ty;m.pose.rz_deg+=rz;m.surface.h0_mm+=h0;return m;
+    };
+    // (a) The position is the estimate's own mapping with a little noise, ten times: never corrected (the difference is within the lower limit).
+    for(int k=0;k<10;++k){
+        const double e=0.02*(k-5);
+        const auto r=given(ex::ConfirmedPositionSource::after_capture,moved(e,-0.5*e,0.002*(k%3-1),0.05*(k%2)));
+        const auto x=run(r);
+        CHECK(outcome(x)=="kept-difference-within-band" && x.prepared.capture.level.level==ex::GeometryLevel::confirmed && !x.prepared.capture.photo_correction->remade_gate);
+        recorded(x,r,__LINE__);
+    }
+    // (b) Moved past the lower limit along the seam, across it, about the optical axis and in the paper's height: corrected. The corrected mapping is
+    // the estimate's, bit for bit; it is no farther from the true position than the given one; the remade gate is better or the first one's
+    // placement was contradicted; the report's gate is the remade composite's own gate, its composite the render of the estimate's mapping. The
+    // given position is recorded as it was given.
+    {
+        struct Move {const char* what;double tx,ty,rz,h0;};
+        for(const auto& m:{Move{"across the seam",4,0,0,0},Move{"along the seam",0,4,0,0},Move{"about the axis",0,0,1.5,0},Move{"paper height",0,0,0,10}}){
+            std::cout<<"  moved "<<m.what<<'\n';
+            const auto position=moved(m.tx,m.ty,m.rz,m.h0);
+            const auto r=given(ex::ConfirmedPositionSource::after_capture,position);
+            const auto x=run(r);
+            const auto& c=x.prepared.capture;
+            const auto& p=c.photo_correction;
+            CHECK(p && p->seam_difference_px && *p->seam_difference_px>kMadeUpLowerLimit);
+            std::cout<<"    outcome "<<outcome(x)<<", difference "<<(p && p->seam_difference_px?*p->seam_difference_px:-1.0)<<", first gate "
+                <<(p && p->given_gate.maximum_px?*p->given_gate.maximum_px:-1.0)<<", remade gate "<<(p && p->remade_gate && p->remade_gate->maximum_px?*p->remade_gate->maximum_px:-1.0)<<'\n';
+            CHECK(outcome(x)=="corrected");
+            recorded(x,r,__LINE__);
+            if(!p || outcome(x)!="corrected" || !p->corrected_mapping || !p->remade_gate)continue;
+            CHECK(c.level.level==ex::GeometryLevel::photo_corrected && SameBits(c.level.mapping.pose,hit.pose) && SamePlaneBits(c.level.mapping.surface,hit.surface) && !c.level.mapping.parallax);
+            CHECK(SameBits(p->corrected_mapping->pose,hit.pose) && SamePlaneBits(p->corrected_mapping->surface,hit.surface));
+            CHECK(difference(hit,truth)<=difference(position,truth));
+            CHECK(phc::RemadeIsTaken(*p->remade_gate->maximum_px,p->remade_gate->placement_mismatch,*p->given_gate.maximum_px,p->given_gate.placement_mismatch,request.lines.seam_guard_band_px));
+            // The report's gate is the remade composite's gate itself; the first one is kept as the record's givenGate.
+            const auto remade_copy=ex::PhotoCorrectionGateOf(c.gate);
+            CHECK(remade_copy.state==p->remade_gate->state && remade_copy.maximum_px==p->remade_gate->maximum_px && remade_copy.placement_mismatch==p->remade_gate->placement_mismatch);
+            const auto first_copy=ex::PhotoCorrectionGateOf(x.given_gate);
+            CHECK(first_copy.state==p->given_gate.state && first_copy.maximum_px==p->given_gate.maximum_px);
+            CHECK(x.prepared.composite.image.bgr==ex::RenderMappedFixedSeam(a,b,ex::RegisteredDocumentMappedFixedSeamInput(g.parameters,hit,seam),seam,ex::kSeamBlendDesign,ex::kColorMatchFeathered,4).image.bgr);
+            CHECK(c.confirmed_position && SameBits(c.confirmed_position->mapping.pose,position.pose) && c.confirmed_position->source==ex::ConfirmedPositionSource::after_capture &&
+                c.confirmed_check && !c.confirmed_check->used);
+            // The remade composite is asked as a given position's is (GateSettingsOfLevel): its placement is never the estimate's, and the
+            // wide-search diagnostic runs for it as it ran for the first.
+            CHECK(c.gate.placement!=rg::PlacementBasis::estimate && x.given_gate.placement!=rg::PlacementBasis::estimate);
+            CHECK(c.gate.wide_search.has_value()==x.given_gate.wide_search.has_value());
+        }
+    }
+    // (c) Moved by less than the lower limit (but moved): kept, within the band.
+    {
+        const auto r=given(ex::ConfirmedPositionSource::after_capture,moved(0.5,0,0,0));
+        const auto x=run(r);
+        const auto& p=x.prepared.capture.photo_correction;
+        CHECK(p && p->seam_difference_px && *p->seam_difference_px>0 && *p->seam_difference_px<=kMadeUpLowerLimit);
+        CHECK(outcome(x)=="kept-difference-within-band" && x.prepared.capture.level.level==ex::GeometryLevel::confirmed);
+        recorded(x,r,__LINE__);
+    }
+    const auto far=moved(4,0,0,0);
+    // (d) A blank sheet: no trusted estimate, the position stays.
+    {
+        const auto wa=rig::Raw(g.a,true),wb=rig::Raw(g.b,true);
+        auto blank=Request(g,wa,wb,4);blank.condition_sha256=sha;blank.photo_correction_minimum_difference_px=kMadeUpLowerLimit;
+        blank.confirmed_position=Position(ex::ConfirmedPositionSource::after_capture,far.pose,far.surface);
+        const auto x=run(blank);
+        CHECK(outcome(x)=="kept-estimate-not-verified" && x.prepared.capture.level.level==ex::GeometryLevel::confirmed);
+        recorded(x,blank,__LINE__);
+    }
+    // (e) Beyond the range (the condition applies it, so the candidate is made and the difference measured): the position stays.
+    {
+        auto r=given(ex::ConfirmedPositionSource::after_capture,far);
+        r.lines.envelope.position_mm=r.lines.envelope.rotation_deg=r.lines.envelope.tilt_deg=r.lines.envelope.height_percent=1e-12;
+        r.lines.apply_beyond_envelope=true;
+        // The position itself is inside what the entrance allows for an automatic position when the condition applies what is beyond.
+        const auto x=run(r);
+        CHECK(outcome(x)=="kept-beyond-range" && x.prepared.capture.level.level==ex::GeometryLevel::confirmed);
+        CHECK(ex::PhotoCorrectionBeyondRange(x.prepared.capture,r.base_pose,r.lines));
+        recorded(x,r,__LINE__);
+    }
+    // (f) Set by hand: never corrected, nothing remade.
+    {
+        const auto r=given(ex::ConfirmedPositionSource::manual,far);
+        const auto x=run(r);
+        CHECK(outcome(x)=="kept-by-hand" && x.prepared.capture.level.level==ex::GeometryLevel::confirmed && !x.prepared.capture.photo_correction->remade_gate);
+        recorded(x,r,__LINE__);
+    }
+    // (g) No time for the remake: every stage of the capture runs, the remake does not (row 9). Its first plan dropped it; the seven are planned.
+    {
+        auto r=given(ex::ConfirmedPositionSource::after_capture,far);
+        double stages=0;for(const double s:r.design.costs.stage_ms)stages+=s;
+        const double constant=stages+r.design.costs.tail_reserve_ms+r.design.photo_correction_ms-1;
+        r.remaining_ms=[constant]{return constant;};
+        const auto x=run(r);
+        CHECK(!x.prepared.photo_correction_planned && x.prepared.capture.time_budget.skipped.empty());
+        CHECK(outcome(x)=="kept-time-budget" && x.prepared.capture.level.level==ex::GeometryLevel::confirmed && !x.prepared.capture.photo_correction->remade_gate);
+        recorded(x,r,__LINE__);
+    }
+    // A condition without the lower limit: row 2, the limit not recorded.
+    {
+        auto r=given(ex::ConfirmedPositionSource::after_capture,far);r.photo_correction_minimum_difference_px.reset();
+        const auto x=run(r);
+        CHECK(outcome(x)=="kept-not-enabled" && !x.prepared.capture.photo_correction->minimum_difference_px);
+        recorded(x,r,__LINE__);
+    }
+    // No position: row 1, the composite is the capture's own level; the warning tolerance is the seam gate's line.
+    {
+        const auto x=run(request);
+        CHECK(outcome(x)=="not-given" && x.prepared.capture.warning_tolerance && x.prepared.capture.warning_tolerance->px==request.lines.seam_limit_px &&
+            x.prepared.capture.warning_tolerance->source=="seam-line");
+        recorded(x,request,__LINE__);
+    }
+    // (h) ApplyPhotoCorrection never runs the estimate, whatever it decides (a remake included).
+    {
+        const auto r=given(ex::ConfirmedPositionSource::after_capture,far);
+        auto prepared=ex::PrepareCaptureRegistration(r);
+        ex::MeasureCaptureRegistrationGate(r,prepared);
+        const auto before=ex::CaptureEstimateRunsForTest();
+        ex::ApplyPhotoCorrection(r,prepared);
+        CHECK(ex::CaptureEstimateRunsForTest()==before && prepared.capture.photo_correction && prepared.capture.photo_correction->remade_gate.has_value());
+    }
+}
+
+// The decision, the writer and the reader on one grid (with the two placement mismatches): an input of rows 8 to 12 → Decide → the record of that
+// outcome, which the writer and the reader take; the same record with any other of the twelve outcomes is refused by both.
+void ReportV11DecisionGrid(double lambda){
+    std::cout<<"report v11: the decision, the writer and the reader on one grid\n";
+    namespace phc=a0::m2::experimental::photo_correction;
+    const auto gate_of=[](std::optional<double> maximum,bool mismatch){
+        auto gate=GateWith(maximum);
+        if(gate.state!=rg::GateState::not_run && mismatch){gate.state=rg::GateState::fail;gate.cause=rg::GateCause::displacement;gate.placement_mismatch=true;}
+        return gate;
+    };
+    int taken=0,refused_others=0,cases=0;
+    for(const std::optional<double> given_maximum:{std::optional<double>(0.5),std::optional<double>(2.0)})
+    for(const bool given_mismatch:{false,true})
+    for(const bool time:{true,false})
+    for(const std::optional<double> remade_maximum:{std::optional<double>(),std::optional<double>(0.5),std::optional<double>(1.9),std::optional<double>(2.5)})
+    for(const bool remade_mismatch:{false,true}){
+        const auto first=gate_of(given_maximum,given_mismatch),remade=gate_of(remade_maximum,remade_mismatch);
+        phc::Input in;
+        in.position_given=true;in.minimum_difference_px=kMadeUpLowerLimit;in.estimate_present=true;in.estimate_trusted=true;in.candidate_present=true;
+        in.within_range=true;in.difference_px=3.0;in.gate_given_maximum_px=first.maximum_px;in.gate_given_placement_mismatch=first.placement_mismatch;
+        in.gate_limit_px=Lines().seam_limit_px;in.gate_guard_band_px=Lines().seam_guard_band_px;in.time_budget_allows_remake=time;
+        const auto early=phc::DecideBeforeRemake(in);
+        const bool remake=std::holds_alternative<phc::NeedsRemake>(early);
+        if(remake){in.gate_remade_maximum_px=remade.maximum_px;in.gate_remade_placement_mismatch=remade.placement_mismatch;}
+        const auto decided=phc::Decide(in).outcome;
+        const int row=phc::OutcomeRow(decided);
+        ++cases;
+        // The record of that outcome, with the gates of the grid.
+        auto spec=SpecOfRow(row,lambda);
+        spec.given_gate=GateSpecOf(first);
+        if(row>=10)spec.remade_gate=GateSpecOf(remade);else spec.remade_gate.reset();
+        auto r=RecordOfRow(row,spec,lambda);
+        SetReportGate(r,row==12?remade:first);ex::DeriveSavedFixedCompositeRegistration(r,kHash);
+        const auto refusal=WriterRefusal(r);
+        Check(refusal.empty(),("the writer takes the decided record: "+refusal).c_str(),__LINE__);
+        if(!refusal.empty())continue;
+        const auto text=ReportTextV11(r);
+        CHECK(Reads(text));
+        ++taken;
+        for(const auto other:phc::kAllOutcomes){
+            if(other==decided)continue;
+            const auto code=std::string(phc::OutcomeCode(other));
+            const bool reader_refuses=!Reads(ReplacedOnce(text,"\"outcome\":\""+std::string(phc::OutcomeCode(decided))+"\"","\"outcome\":\""+code+"\"",__LINE__));
+            auto changed=r;changed.registration.photo_correction->outcome=code;
+            const bool writer_refuses=!WriterRefusal(changed).empty();
+            Check(reader_refuses && writer_refuses,("another outcome is refused: "+code).c_str(),__LINE__);
+            refused_others+=reader_refuses && writer_refuses;
+        }
+    }
+    CHECK(cases==64 && taken==cases && refused_others==cases*11);
+}
+
+// The placement contradiction revision of ADR-0046 (its 4): the first composite's placement contradicted and the remade composite's ruling could not
+// confirm its placement (placement-unverified, verifiedBy none). The remade one is taken (row 12); its record says that the placement could not be
+// confirmed (the warning placement-unverified) and is not judged within the criteria. Through the gate's copy, the record, the writer and the reader.
+void ReportV11RemadeUnverified(double lambda){
+    std::cout<<"report v11: a remade composite whose placement could not be confirmed\n";
+    ex::PhotoCorrectionGate first=GateWith(0.5);
+    first.state=rg::GateState::fail;first.cause=rg::GateCause::displacement;first.placement_mismatch=true;
+    auto spec=SpecOfRow(12,lambda);
+    spec.given_gate=GateSpecOf(first);
+    // The remade gate as the gate gives it: undetermined, no cause, a maximum, the finding placement-unverified, the placement none.
+    auto r=RecordOfRow(12,spec,lambda);
+    SetReportGate(r,GateWith(0.5));
+    auto& gate=r.registration.gate;
+    gate.state=rg::GateState::undetermined;gate.cause=rg::GateCause::none;gate.placement=rg::PlacementBasis::none;
+    gate.gate_findings.push_back({"placement-unverified","review-visually"});
+    const auto copy=ex::PhotoCorrectionGateOf(gate);
+    CHECK(!copy.placement_mismatch && copy.state==rg::GateState::undetermined && copy.maximum_px && *copy.maximum_px==0.5);
+    r.registration.photo_correction->remade_gate=copy;
+    ex::DeriveSavedFixedCompositeRegistration(r,kHash);
+    const auto refusal=WriterRefusal(r);
+    CHECK(refusal.empty());
+    if(!refusal.empty()){std::cerr<<"  "<<refusal<<'\n';return;}
+    CHECK(r.registration.photo_correction->outcome=="corrected" && r.registration.level.level==ex::GeometryLevel::photo_corrected);
+    CHECK(FindWarning(r.warnings,ex::WarningCode::placement_unverified)!=nullptr && r.assessment.state!=ex::AssessmentState::within_criteria);
+    const auto text=ReportTextV11(r);
+    CHECK(Reads(text));
+    if(Reads(text)){
+        const auto back=ex::ReadFixedCompositeRegistrationReport(text,kHash);
+        CHECK(back.registration.photo_correction->remade_gate && back.registration.photo_correction->remade_gate->state==rg::GateState::undetermined &&
+            !back.registration.photo_correction->remade_gate->placement_mismatch && back.assessment.state==r.assessment.state);
+    }
+}
+
 int main(){
     try{
         RoundTrip();
@@ -3117,6 +3426,14 @@ int main(){
         ReportV10();
         AppliedSurface();
         ReportV11();
+        PhotoCorrectionPlan();
+        PhotoCorrectionGateSettings();
+        {
+            const double lambda=LambdaOf(Record(ex::GeometryLevel::g2),60);
+            ReportV11DecisionGrid(lambda);
+            ReportV11RemadeUnverified(lambda);
+        }
+        PhotoCorrectionCapture();
     }catch(const std::exception& error){std::cerr<<"unexpected exception: "<<error.what()<<'\n';return 1;}
     std::cout<<checks<<" checks, "<<failures<<" failures\n";
     return failures?1:0;
