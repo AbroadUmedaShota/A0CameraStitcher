@@ -30,6 +30,8 @@
 #include <future>
 #include <iostream>
 #include <iterator>
+#include <limits>
+#include <mutex>
 #include <memory>
 #include <optional>
 #include <set>
@@ -128,22 +130,33 @@ struct Session {
     std::atomic<bool> hold{false};      // a check that is held until the test lets it go
     std::atomic<bool> open{true};
     std::atomic<int> entered{0};
+    std::atomic<bool> throw_in_check{false},throw_in_log{false};
+    std::mutex runtime_mutex;
+    std::vector<std::string> runtime_lines;   // what the runtime logged (counted, not compared: the runtime's own lines carry no lane code)
     LiveFrameSource no_frames{[]{return false;},nullptr};
     LiveEstimator never{[](const LiveJob&,const render::BgrImage&,const render::BgrImage&){return LiveEstimateOutcome{};}};
     ex::LoadedFixedCompositeConditionV3 condition{MakeCondition(Pose{})};
     Session(){
+        plan=PlanFixedPreviewV3(condition,ex::MountOrientation::normal,kW,kH);
+        NewRuntime();
+    }
+    // A runtime of a new session on the same rig: the machine of the session before is not carried.
+    void NewRuntime(){
         LiveRegistrationRuntime::Config config;
         config.base_pose=Pose{};config.live_enabled=true;config.mount=ex::MountOrientation::normal;
         config.condition_sha256=kSha;
-        config.log=[](const std::string&){};
+        config.log=[this](const std::string& line){
+            if(throw_in_log.load())throw std::runtime_error(R"(the log broke at C:\private\folder\file.txt)");
+            std::lock_guard lock(runtime_mutex);runtime_lines.push_back(line);
+        };
         config.hand_check=[this](const ex::RegisteredMapping& base,const ex::HandCounts& total){
             ++entered;
             while(hold.load() && !open.load())std::this_thread::sleep_for(1ms);
+            if(throw_in_check.load())throw std::runtime_error("the check broke");
             return StubCheck(base,total);
         };
         config.mapping_check=[](const ex::RegisteredMapping&){return std::vector<std::string>{};};
         screen.runtime=std::make_shared<LiveRegistrationRuntime>(config,condition.profile.parameters);
-        plan=PlanFixedPreviewV3(condition,ex::MountOrientation::normal,kW,kH);
         screen.runtime->PublishBase(plan);
         (void)screen.runtime->RunPass(no_frames,never);
         screen.drawn=std::make_shared<const FixedPreviewPlan>(plan);
@@ -154,6 +167,13 @@ struct Session {
     void ReleaseChecks(){open=true;hold=false;}
     bool WaitEntered(int count){for(int i=0;i<2000 && entered.load()<count;++i)std::this_thread::sleep_for(1ms);return entered.load()>=count;}
     void Pass(std::chrono::milliseconds time){screen.time+=time;}
+    // The machine's revision moves while a check runs (a pair capture is asked for and ends): the check comes back overtaken.
+    void MoveMachine(){(void)screen.runtime->BeginCapture(screen.drawn);screen.runtime->EndCapture();}
+    size_t RuntimeLines(const std::string& part){
+        std::lock_guard lock(runtime_mutex);
+        size_t n=0;for(const auto& line:runtime_lines)if(line.find(part)!=std::string::npos)++n;
+        return n;
+    }
 };
 
 LiveHandHost HostOf(Session& session){
@@ -173,6 +193,7 @@ void WaitReady(std::future<LiveHandResult>& future){if(future.valid())future.wai
 struct LaneRun {
     Session session;
     LiveHandLane lane{HostOf(session)};
+    ~LaneRun(){session.ReleaseChecks();}
 };
 
 bool HasLine(const std::vector<std::string>& lines,const std::string& part){for(const auto& line:lines)if(Contains(line,part))return true;return false;}
@@ -238,7 +259,32 @@ struct Pair {
         if(held.lane_held){held.lane_held=false;a.screen.runtime->EndCapture();}
         if(held.old_held){held.old_held=false;b.screen.runtime->EndCapture();}
     }
+    ~Pair(){a.ReleaseChecks();b.ReleaseChecks();}
+    void Hold(){a.HoldChecks();b.HoldChecks();}
+    void Release(){a.ReleaseChecks();b.ReleaseChecks();}
+    bool WaitEntered(int count){const bool first=a.WaitEntered(count);return b.WaitEntered(count) && first;}
+    void Move(){a.MoveMachine();b.MoveMachine();}
+    void PressBoth(LiveHandButton button,bool fine=false){lane.fine=fine;old.hand_fine=fine;(void)lane.Press(button);old.PressLiveHand(button);}
+    void AdvanceBoth(){lane.Advance();old.AdvanceLiveHand();}
+    void BakeDraw(){Settle();a.Bake();b.Bake();a.Draw();b.Draw();}
+    void Stopping(bool value){a.screen.stopping=value;b.screen.stopping=value;}
+    void Same(const std::string& where){const auto d=Differences();Check(d.empty(),where+": "+d);}
 };
+
+// What the runs reached, counted from the lines of the lane's side (the two sides are equal, line by line). The scripts and the fixed situations are
+// both counted: a place that none of them reaches is a place that the comparison does not see.
+struct Totals {size_t queued=0,runs=0,dropped=0,overtaken=0,stale_dropped=0,refused_range=0,envelope=0,cover=0;};
+Totals totals;
+void Tally(Session& s){
+    totals.queued+=CountLines(s.screen.lines,"route=queue");
+    totals.runs+=CountLines(s.screen.lines,"ui_live_hand_queue_run");
+    totals.dropped+=CountLines(s.screen.lines,"ui_live_hand_presses_dropped");
+    totals.overtaken+=CountLines(s.screen.lines,"ui_live_hand_overtaken");
+    totals.stale_dropped+=CountLines(s.screen.lines,"ui_live_hand_presses_dropped reason=stale");
+    totals.refused_range+=CountLines(s.screen.lines,"queued=refused-range");
+    totals.envelope+=s.RuntimeLines("C live_hand_step result=envelope");
+    totals.cover+=s.RuntimeLines("C live_hand_step result=cover");
+}
 
 struct Rng {
     std::uint64_t state;
@@ -248,17 +294,11 @@ struct Rng {
 
 // The actions of a script. A press is checked at once (the check of the stub answers at once), so after every action both sides are let finish what they
 // started: the two runs differ only in the code that takes the presses.
-struct ScriptStats {size_t queued=0,dropped=0,overtaken=0,runs=0,seen_refusals=0;};
-std::string RunScript(unsigned seed,unsigned length,std::string& trace,ScriptStats& stats){
+std::string RunScript(unsigned seed,unsigned length,std::string& trace){
     Pair pair;
     Rng rng(seed);
     const char actions[]{'p','p','p','p','p','a','a','a','a','b','b','b','w','w','w','c','e','o','d','s','u','t','T'};
-    const auto finish=[&]{
-        stats.queued+=CountLines(pair.a.screen.lines,"route=queue");
-        stats.dropped+=CountLines(pair.a.screen.lines,"ui_live_hand_presses_dropped");
-        stats.overtaken+=CountLines(pair.a.screen.lines,"ui_live_hand_overtaken");
-        stats.runs+=CountLines(pair.a.screen.lines,"ui_live_hand_queue_run");
-    };
+    const auto finish=[&]{Tally(pair.a);};
     for(unsigned step=0;step<length;++step){
         const char action=actions[rng.Next(sizeof(actions))];
         trace+=action;
@@ -290,21 +330,166 @@ std::string RunScript(unsigned seed,unsigned length,std::string& trace,ScriptSta
     return pair.Differences();
 }
 
+// ---- Situations that the scripts cannot make, run on both sides ----
+// A check that is held while the test moves the machine's revision comes back overtaken; the others are held and let go the same way on both sides.
+ex::HandCounts SumOf(std::initializer_list<LiveHandButton> buttons){
+    ex::HandCounts sum{};
+    for(const auto button:buttons)sum=ex::AddHandCounts(sum,LiveHandCountsOf(button,false));
+    return sum;
+}
+// (a) A press while a check runs waits; the machine moves; the check comes back overtaken and is run again with what waits.
+void OvertakenOnce(){
+    Pair p;
+    p.Hold();
+    p.PressBoth(LiveHandButton::right);
+    CHECK(p.WaitEntered(1));
+    p.PressBoth(LiveHandButton::up);
+    CHECK(p.lane.queued_presses==1);
+    p.Move();
+    p.Release();
+    p.Settle();
+    p.AdvanceBoth();
+    CHECK(HasLine(p.a.screen.lines,"C ui_live_hand_overtaken result=stale presses=2 retry=1"));
+    CHECK(p.lane.run_waits && p.lane.queued_presses==2 && p.lane.queued==SumOf({LiveHandButton::right,LiveHandButton::up}) && p.lane.stale_retries==1 && !p.lane.future.valid());
+    p.Same("overtaken once");
+    p.BakeDraw();p.AdvanceBoth();
+    CHECK(p.lane.future.valid() && p.lane.last_presses==2 && p.lane.queued_presses==0 && HasLine(p.a.screen.lines,"C ui_live_hand_queue_run presses=2"));
+    p.Settle();p.AdvanceBoth();
+    const auto entered=p.a.screen.runtime->Status().placement.hand_entered;
+    CHECK(entered && *entered==SumOf({LiveHandButton::right,LiveHandButton::up}) && p.a.entered.load()==2 && p.lane.stale_retries==0);
+    p.Same("overtaken once, entered again");
+    Tally(p.a);
+}
+// (b) A check that is overtaken again and again is run again three times and then given up: the sentence says how many presses went, and the count of tries
+// goes back to 0.
+void OvertakenUntilGivingUp(){
+    Pair p;
+    p.Hold();
+    p.PressBoth(LiveHandButton::right);
+    CHECK(p.WaitEntered(1));
+    p.PressBoth(LiveHandButton::up);
+    for(int round=1;round<=4;++round){
+        p.Move();p.Release();p.Settle();p.AdvanceBoth();
+        if(round<4){
+            CHECK(p.lane.stale_retries==static_cast<unsigned>(round) && p.lane.run_waits && p.lane.queued_presses==2);
+            CHECK(HasLine(p.a.screen.lines,"C ui_live_hand_overtaken result=stale presses=2 retry="+std::to_string(round)));
+            p.Same("overtaken, round "+std::to_string(round));
+            p.Hold();p.AdvanceBoth();   // the run of what waits begins and is held again
+            CHECK(p.WaitEntered(round+1));
+        }
+    }
+    LiveHandResult stale;stale.outcome=LiveHandOutcome::refused_stale;
+    CHECK(p.lane.stale_retries==0 && !p.lane.run_waits && p.lane.queued_presses==0 && p.lane.queued.IsZero() && !p.lane.Busy());
+    CHECK(p.lane.notice==LiveHandRefusalWithQueueText(LiveHandRefusalText(stale,false,false),1));
+    CHECK(HasLine(p.a.screen.lines,"C ui_live_hand_presses_dropped reason=stale presses=2"));
+    CHECK(p.a.entered.load()==4 && !p.a.screen.runtime->Status().placement.hand_entered);
+    p.Same("overtaken, given up");
+    Tally(p.a);
+}
+// (c) Live stops while a check runs: what waited is dropped with the sentence of a stop, and the host is told.
+void StopDuringACheck(){
+    Pair p;
+    p.Hold();
+    p.PressBoth(LiveHandButton::right);
+    CHECK(p.WaitEntered(1));
+    p.PressBoth(LiveHandButton::up);
+    p.Stopping(true);
+    p.Release();p.Settle();p.AdvanceBoth();
+    CHECK(p.lane.run_waits && p.lane.queued_presses==1);
+    p.Same("a stop while a check runs, the check back");
+    p.AdvanceBoth();
+    CHECK(!p.lane.run_waits && p.lane.queued_presses==0 && p.lane.notice==LiveHandQueueLostText(1,true) && p.a.screen.stop_lost_total==1);
+    CHECK(HasLine(p.a.screen.lines,"ui_live_hand_presses_dropped reason=live-stopped presses=1"));
+    p.Same("a stop while a check runs, dropped");
+    Tally(p.a);
+}
+// (d) A session begins while a check runs and the check comes back overtaken: what waited and what came back is dropped; the runtime of the next session
+// carries nothing of it.
+void DrainDuringACheck(){
+    Pair p;
+    p.Hold();
+    p.PressBoth(LiveHandButton::right);
+    CHECK(p.WaitEntered(1));
+    p.PressBoth(LiveHandButton::up);
+    p.Move();p.Release();
+    const auto dropped_lane=p.lane.Drain();const auto dropped_old=p.old.DrainLiveHand();
+    CHECK(dropped_lane==2 && dropped_old==2);
+    CHECK(HasLine(p.a.screen.lines,"C ui_live_hand_overtaken result=stale presses=2 retry=1") && HasLine(p.a.screen.lines,"ui_live_hand_presses_dropped reason=session-begin presses=2"));
+    CHECK(!p.lane.Busy() && p.lane.queued_presses==0 && p.lane.queued.IsZero() && !p.lane.run_waits && !p.lane.undrawn);
+    p.Same("a session begins while a check runs");
+    p.a.NewRuntime();p.b.NewRuntime();
+    p.PressBoth(LiveHandButton::left);
+    p.Settle();p.AdvanceBoth();
+    const auto entered=p.a.screen.runtime->Status().placement.hand_entered;
+    CHECK(entered && *entered==SumOf({LiveHandButton::left}) && p.lane.queued_presses==0);
+    p.Same("the next session");
+    Tally(p.a);
+}
+// A refusal by the envelope and one by the cover check, after presses that are each accepted.
+void RefusedByTheChecks(){
+    for(const auto button:{LiveHandButton::right,LiveHandButton::turn_clockwise}){
+        Pair p;
+        for(int i=0;i<9;++i){
+            p.PressBoth(button);p.Settle();p.AdvanceBoth();
+            p.BakeDraw();p.AdvanceBoth();
+            p.Same("press "+std::to_string(i));
+        }
+        CHECK(p.a.screen.runtime->Status().placement.counters.hand_refused>=1 && !p.lane.notice.empty());
+        Tally(p.a);
+    }
+}
+// A sum that waits would leave the range of the counts: the press is refused with its sentence and nothing is added.
+void RefusedByTheRange(){
+    Pair p;
+    p.Hold();
+    p.PressBoth(LiveHandButton::right);
+    CHECK(p.WaitEntered(1));
+    p.lane.queued.seam_dx=std::numeric_limits<std::int32_t>::min()+1;p.old.hand_queued.seam_dx=std::numeric_limits<std::int32_t>::min()+1;
+    CHECK(p.lane.Press(LiveHandButton::right,false)==LiveHandPressResult::refused_range);
+    p.old.hand_fine=false;p.old.PressLiveHand(LiveHandButton::right);
+    CHECK(p.lane.queued_presses==0 && p.lane.queued.seam_dx==std::numeric_limits<std::int32_t>::min()+1);
+    CHECK(p.lane.notice==LiveHandRefusalText([]{LiveHandResult r;r.outcome=LiveHandOutcome::refused_range;return r;}()));
+    p.Same("a sum out of range");
+    p.lane.queued={};p.old.hand_queued={};
+    p.Release();p.Settle();p.AdvanceBoth();
+    p.Same("a sum out of range, let go");
+    Tally(p.a);
+}
+// The refusal of the estimate button is on the screen while a hand step is checked: it stays until the hand has stopped moving.
+void EstimateRefusalDuringAStep(){
+    Pair p;
+    p.PressBoth(LiveHandButton::right);
+    p.lane.SetNotice(LiveEstimateRefusedByHandText());p.old.SetLiveNotice(LiveEstimateRefusedByHandText());
+    p.Settle();p.AdvanceBoth();
+    CHECK(p.lane.notice==LiveEstimateRefusedByHandText());
+    p.Same("the refusal stays while the position is not drawn");
+    p.BakeDraw();p.AdvanceBoth();p.AdvanceBoth();
+    CHECK(p.lane.notice.empty());
+    p.Same("the refusal goes when the hand has stopped");
+    Tally(p.a);
+}
+
 void SameAsTheWindowBefore(){
-    ScriptStats stats;
     unsigned scripts=0;
     for(unsigned seed=1;seed<=160;++seed){
         std::string trace;
-        const auto difference=RunScript(seed,40,trace,stats);
+        const auto difference=RunScript(seed,40,trace);
         ++scripts;
         if(!difference.empty()){Check(false,"script "+std::to_string(seed)+" differs: "+difference);return;}
     }
     Check(scripts==160,"every script ran");
-    // The scripts reach the places that matter.
-    Check(stats.queued>0,"the scripts queue presses");
-    Check(stats.runs>0,"the scripts check a sum of presses that waited");
-    Check(stats.dropped>0,"the scripts drop presses");
-    std::cout<<"scripts: "<<scripts<<", queued presses: "<<stats.queued<<", queue runs: "<<stats.runs<<", dropped lines: "<<stats.dropped<<", overtaken lines: "<<stats.overtaken<<'\n';
+    OvertakenOnce();OvertakenUntilGivingUp();StopDuringACheck();DrainDuringACheck();RefusedByTheChecks();RefusedByTheRange();EstimateRefusalDuringAStep();
+    // The runs reach the places that matter: a place that none of them reaches is a place that the comparison does not see.
+    Check(totals.queued>0,"the runs queue presses");
+    Check(totals.runs>0,"the runs check a sum of presses that waited");
+    Check(totals.dropped>0,"the runs drop presses");
+    Check(totals.overtaken>0,"the runs run an overtaken check again");
+    Check(totals.stale_dropped>0,"the runs give an overtaken check up");
+    Check(totals.refused_range>0,"the runs refuse a sum out of range");
+    Check(totals.envelope>0,"the runs have a check refused by the envelope");
+    Check(totals.cover>0,"the runs have a check refused by the cover");
+    std::cout<<"scripts: "<<scripts<<", queued presses: "<<totals.queued<<", queue runs: "<<totals.runs<<", dropped lines: "<<totals.dropped<<", overtaken: "<<totals.overtaken
+        <<", given up: "<<totals.stale_dropped<<", range: "<<totals.refused_range<<", envelope: "<<totals.envelope<<", cover: "<<totals.cover<<'\n';
 }
 
 // ---- The situations, on the lane alone ----
@@ -479,20 +664,41 @@ void NoSession(){
     CHECK(HasLine(run.session.screen.lines,"C ui_live_hand refused=no-session") && !run.lane.future.valid());
     CHECK(run.lane.Press(LiveHandButton::left,false,7)==LiveHandPressResult::no_session);
 }
-// An exception of the check is a refusal with its detail, and the log has the redacted text.
+// An exception of the check is turned by the machine into a refusal with the exception's text, and the lane says nothing of its own. An exception of the
+// step itself (here the runtime's log, after the check) reaches the lane: its text is redacted, then logged, and the press is refused with the error's sentence.
 void ACheckThatThrows(){
-    LaneRun run;
-    auto& s=run.session;auto& lane=run.lane;
-    LiveRegistrationRuntime::Config config;
-    config.base_pose=Pose{};config.live_enabled=true;config.condition_sha256=kSha;config.log=[](const std::string&){};
-    config.hand_check=[](const ex::RegisteredMapping&,const ex::HandCounts&)->LiveHandCheck{throw std::runtime_error("the check broke");};
-    config.mapping_check=[](const ex::RegisteredMapping&){return std::vector<std::string>{};};
-    s.screen.runtime=std::make_shared<LiveRegistrationRuntime>(config,s.condition.profile.parameters);
-    s.screen.runtime->PublishBase(s.plan);(void)s.screen.runtime->RunPass(s.no_frames,s.never);
-    s.screen.drawn=std::make_shared<const FixedPreviewPlan>(s.plan);
-    CHECK(lane.Press(LiveHandButton::right,false)==LiveHandPressResult::started);
-    WaitReady(lane.future);lane.Advance();
-    CHECK(!lane.Busy() && !lane.notice.empty());
+    {
+        LaneRun run;
+        auto& s=run.session;auto& lane=run.lane;
+        s.throw_in_check=true;
+        CHECK(lane.Press(LiveHandButton::right,false)==LiveHandPressResult::started);
+        WaitReady(lane.future);lane.Advance();
+        LiveHandResult error;error.outcome=LiveHandOutcome::refused_error;
+        CHECK(!lane.Busy() && lane.notice==LiveHandRefusalWithQueueText(LiveHandRefusalText(error,false,false),0));
+        CHECK(!HasLine(s.screen.lines,"C live_hand_step result=error") && s.RuntimeLines("C live_hand_step result=error")==1);
+    }
+    {
+        Session s;
+        std::atomic<int> redacted{0};
+        auto host=HostOf(s);
+        host.redact=[&redacted](std::string_view text){
+            ++redacted;
+            std::string out(text);
+            const auto at=out.find("C:");
+            if(at!=std::string::npos)out.replace(at,out.size()-at,"PATH");
+            return out;
+        };
+        LiveHandLane lane{host};
+        s.throw_in_log=true;
+        CHECK(lane.Press(LiveHandButton::right,false)==LiveHandPressResult::started);
+        WaitReady(lane.future);
+        s.throw_in_log=false;
+        lane.Advance();
+        CHECK(redacted.load()==1);
+        CHECK(HasLine(s.screen.lines,"C live_hand_step result=error detail=the log broke at PATH") && !HasLine(s.screen.lines,"private"));
+        LiveHandResult error;error.outcome=LiveHandOutcome::refused_error;
+        CHECK(!lane.Busy() && !lane.notice.empty() && Contains(lane.notice,LiveHandRefusalText(error,false,false)));
+    }
 }
 
 // ---- The judgement of seen_serial ----
@@ -526,8 +732,21 @@ void SeenSerial(){
     CHECK(lane.notice==LiveHandSeenSerialStaleText() && Contains(s.screen.lines.back(),"refused=seen-serial-ahead"));
     CHECK(!lane.Busy() && s.screen.runtime->Status().placement.serial==serial2);
     // The serial of now, and one that is not older than the last change, is taken (it waits when a check runs, as any press).
+    const int entered_now=s.entered.load();
+    s.HoldChecks();
     CHECK(lane.Press(LiveHandButton::up,false,serial2)==LiveHandPressResult::started);
+    CHECK(s.WaitEntered(entered_now+1));
     CHECK(lane.Press(LiveHandButton::up,false,serial2)==LiveHandPressResult::queued);
+    // While a check runs and a press waits, a picture that is too old and a serial that is too new are refused, and what waits is not changed.
+    {
+        const auto waiting_sum=lane.queued;const auto waiting_presses=lane.queued_presses;const bool waits=lane.run_waits;const bool in_flight=lane.future.valid();
+        const auto lines_then=s.screen.lines.size();
+        CHECK(lane.Press(LiveHandButton::up,false,serial1)==LiveHandPressResult::refused_seen_stale);
+        CHECK(lane.Press(LiveHandButton::up,false,serial2+1)==LiveHandPressResult::refused_seen_ahead);
+        CHECK(lane.queued==waiting_sum && lane.queued_presses==waiting_presses && lane.run_waits==waits && lane.future.valid()==in_flight);
+        CHECK(s.entered.load()==entered_now+1 && s.screen.lines.size()==lines_then+2 && s.screen.runtime->Status().placement.serial==serial2);
+    }
+    s.ReleaseChecks();
     WaitReady(lane.future);lane.Advance();
     CHECK(lane.queued_presses==1);
     // The size of one press can be given: the step switch is not read.

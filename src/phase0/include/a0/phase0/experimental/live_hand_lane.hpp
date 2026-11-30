@@ -185,6 +185,9 @@ public:
     explicit LiveHandLane(LiveHandHost host):host_(std::move(host)){}
     LiveHandLane(const LiveHandLane&)=delete;
     LiveHandLane& operator=(const LiveHandLane&)=delete;
+    // A check that is still running is waited for before the lane (and the host it reads) goes: the check's thread reads nothing of the lane's
+    // members, but a host that is closing must not leave it running.
+    ~LiveHandLane(){if(future.valid())future.wait();}
 
     // ---- State. The window's smokes and the capture's rows read and set these by their own names; nothing here is private. ----
     bool fine=false;   // the step switch of the window: false is the coarse step
@@ -266,17 +269,19 @@ public:
         if(notice==LiveEstimateRefusedByHandText())notice_after_hand=text;
         else SetNotice(text);
     }
-    void Start(const a0::m2::experimental::HandCounts& delta,unsigned presses=1){
-        check_runtime=Runtime();last_delta=delta;last_presses=presses;
+    // Begins a check of `delta` (the sum of `presses` presses) on `runtime`, the one that the caller took this press or run on. The check's thread
+    // reads the log and the redaction by value, never the lane.
+    void Start(const std::shared_ptr<LiveRegistrationRuntime>& runtime,const a0::m2::experimental::HandCounts& delta,unsigned presses=1){
+        check_runtime=runtime;last_delta=delta;last_presses=presses;
         const auto drawn=DrawnPlan();
         began_drawn=check_runtime->DrawnWithPlacement(drawn);began_serial=check_runtime->Status().placement.serial;
         const bool running=!Stopping() && !Closing();
-        future=std::async(std::launch::async,[this,runtime=check_runtime,delta,drawn,running]{
+        future=std::async(std::launch::async,[runtime,delta,drawn,running,log=host_.log,redact=host_.redact]{
             try{return runtime->HandStep(delta,drawn,running);}
             catch(const std::exception& error){
                 LiveHandResult failed;failed.outcome=LiveHandOutcome::refused_error;failed.detail=error.what();
-                const std::string text=host_.redact?host_.redact(error.what()):std::string(error.what());
-                if(host_.log)host_.log(std::string("C live_hand_step result=error detail=")+LiveLogSafeText(text)+" quality_accepted=0");
+                const std::string text=redact?redact(error.what()):std::string(error.what());
+                if(log)log(std::string("C live_hand_step result=error detail=")+LiveLogSafeText(text)+" quality_accepted=0");
                 return failed;
             }
         });
@@ -288,7 +293,7 @@ public:
     LiveHandPressResult Press(LiveHandButton button,std::optional<bool> fine_step=std::nullopt,std::optional<std::uint64_t> seen_serial=std::nullopt){
         namespace m2x=a0::m2::experimental;
         const auto runtime=Runtime();
-        if(!runtime){Log("C ui_live_hand refused=no-session");return LiveHandPressResult::no_session;}
+        if(!runtime){if(host_.log)host_.log("C ui_live_hand refused=no-session");return LiveHandPressResult::no_session;}
         const bool fine_now=fine_step?*fine_step:fine;
         static constexpr const char* names[]{"left","right","up","down","turn-counter-clockwise","turn-clockwise"};
         const auto delta=LiveHandCountsOf(button,fine_now);
@@ -345,7 +350,7 @@ public:
         }
         line<<" queued=0 quality_accepted=0";Log(line.str());
         SetNotice({});
-        Start(delta);
+        Start(runtime,delta);
         return LiveHandPressResult::started;
     }
     // The sum of the presses that waited is checked as one run (or, when it is 0, not checked): one line for both, in the same shape.
@@ -382,7 +387,7 @@ public:
                 const auto next=queued;const unsigned presses=queued_presses;
                 queued={};queued_presses=0;run_waits=false;
                 if(presses)LogQueueRun(presses,next);
-                if(!next.IsZero())Start(next,presses);
+                if(!next.IsZero())Start(runtime,next,presses);
                 else if(presses)SayAfterHandStep({});   // the presses add up to nothing (left and right): no check runs, and what said that they waited goes
             }else if(Now()-run_waits_since>kLiveHandRunWaitLimit){
                 // the position is not drawn in time (a bake that fails): what waited is not checked, and the sentence says what to do
