@@ -58,17 +58,75 @@ public enum LiveHandStepSize
 /// <summary>One line of the band under the joined video. The text is the Agent's, byte for byte.</summary>
 public sealed record LiveCompositeRow(string Kind, string Text);
 
-/// <summary>The position report. <paramref name="Serial"/> is the Agent's counter; the screen only compares it.</summary>
+/// <summary>
+/// The position report. <paramref name="Serial"/> is the Agent's counter, in the range 0 to 2,147,483,647; the screen
+/// only compares it.
+/// </summary>
 public sealed record LiveCompositePlacement(LiveCompositePlacementSource Source, int Serial);
 
-/// <summary>One camera's line of the level indicator. The text is the Agent's, byte for byte.</summary>
-public sealed record LiveCompositeLevel(string Alias, LiveCompositeLevelMark Mark, string Text);
+/// <summary>
+/// One camera's line of the level indicator. <paramref name="Position"/> is the Agent's own words for where the camera is
+/// and is shown as the heading of the line; <paramref name="Text"/> is the sentence under it. Both are the Agent's, byte for byte.
+/// </summary>
+public sealed record LiveCompositeLevel(string Alias, string Position, LiveCompositeLevelMark Mark, string Text);
 
-/// <summary>The Agent's answer to "can this press be taken now". The reason is the Agent's, byte for byte.</summary>
-public sealed record LiveCompositePressPermission(bool Allowed, string Reason);
+/// <summary>
+/// The Agent's answer to "can this press be taken now". A permitted press carries no reason, so the pair cannot say both
+/// at once. The reason of a refusal is the Agent's, byte for byte.
+/// </summary>
+public sealed record LiveCompositePressPermission
+{
+    private LiveCompositePressPermission(bool allowed, string reason)
+    {
+        Allowed = allowed;
+        Reason = reason;
+    }
 
-/// <summary>The joined video picture that is on the screen: the Agent's frame number and the position serial it was drawn at.</summary>
-public sealed record LiveCompositePicture(int FrameNumber, int PlacementSerial);
+    public bool Allowed { get; }
+
+    /// <summary>Empty exactly when the press is allowed. A refusal whose reason is empty is shown with <see cref="LiveCompositeStatus.AgentGaveNoReason"/>.</summary>
+    public string Reason { get; }
+
+    public static LiveCompositePressPermission Allow() => new(true, string.Empty);
+
+    public static LiveCompositePressPermission Deny(string reason)
+    {
+        ArgumentNullException.ThrowIfNull(reason);
+        return new LiveCompositePressPermission(false, reason);
+    }
+}
+
+/// <summary>
+/// The joined video picture that is on the screen: the Agent's frame number and the position serial it was drawn at.
+/// It is made from the Agent's answer to the request for a picture and from nothing else; the position serial of a
+/// status is a different thing (the position the Agent holds now) and is never copied into it.
+/// </summary>
+public sealed record LiveCompositePicture
+{
+    private LiveCompositePicture(int frameNumber, int placementSerial)
+    {
+        FrameNumber = frameNumber;
+        PlacementSerial = placementSerial;
+    }
+
+    public int FrameNumber { get; }
+
+    public int PlacementSerial { get; }
+
+    /// <summary>
+    /// Only the mapping of the Agent's picture answer (the file that maps the codec's types to these types) calls this:
+    /// a picture comes from that answer in one place.
+    /// </summary>
+    internal static LiveCompositePicture Create(int frameNumber, int placementSerial)
+    {
+        if (frameNumber < 0 || placementSerial < 0)
+        {
+            throw new ArgumentException("A picture number and a position serial cannot be negative.");
+        }
+
+        return new LiveCompositePicture(frameNumber, placementSerial);
+    }
+}
 
 /// <summary>One step size the Agent offers, with its own sentence for the amount.</summary>
 public sealed record LiveHandStepOption(LiveHandStepSize Size, string Text);
@@ -78,12 +136,11 @@ public sealed record LiveHandStepCamera(string Alias, string Text);
 
 /// <summary>
 /// A hand step the operator asks for. The screen sends these four values and nothing else: it never says how far
-/// a step moves, and it does not look at the range the position may take. Only <see cref="LiveHandStepTable.CreateRequest"/>
-/// makes one.
+/// a step moves, and it does not look at the range the position may take. Only <see cref="Create"/> makes one.
 /// </summary>
 public sealed record LiveHandStepRequest
 {
-    internal LiveHandStepRequest(string cameraAlias, LiveHandStepDirection direction, LiveHandStepSize size, int seenSerial)
+    private LiveHandStepRequest(string cameraAlias, LiveHandStepDirection direction, LiveHandStepSize size, int seenSerial)
     {
         CameraAlias = cameraAlias;
         Direction = direction;
@@ -99,45 +156,70 @@ public sealed record LiveHandStepRequest
 
     /// <summary>The position serial of the picture that was on the screen when the operator pressed.</summary>
     public int SeenSerial { get; }
+
+    /// <summary>
+    /// Builds the request for one press. The camera is looked up in the movable cameras of <paramref name="status"/>, the
+    /// newest state the screen holds, so a camera the Agent no longer lists cannot be pressed. A camera that is not listed
+    /// (the reference camera, a name in another letter case, an unknown name) and a direction or size that the table does
+    /// not offer are refused here, so a request that the Agent would refuse by its own table is not written. The picture
+    /// that was on the screen is required.
+    /// </summary>
+    public static LiveHandStepRequest Create(
+        LiveHandStepTable table,
+        LiveCompositeStatus status,
+        string cameraAlias,
+        LiveHandStepDirection direction,
+        LiveHandStepSize size,
+        LiveCompositePicture seenPicture)
+    {
+        ArgumentNullException.ThrowIfNull(table);
+        ArgumentNullException.ThrowIfNull(status);
+        ArgumentNullException.ThrowIfNull(cameraAlias);
+        ArgumentNullException.ThrowIfNull(seenPicture);
+        if (!status.MovableCameras.Any(camera => string.Equals(camera.Alias, cameraAlias, StringComparison.Ordinal)))
+        {
+            throw new ArgumentException("The camera is not one the Agent lets the operator move.", nameof(cameraAlias));
+        }
+
+        if (!table.Directions.Contains(direction))
+        {
+            throw new ArgumentException("The direction is not in the Agent's table.", nameof(direction));
+        }
+
+        if (!table.Sizes.Any(option => option.Size == size))
+        {
+            throw new ArgumentException("The step size is not in the Agent's table.", nameof(size));
+        }
+
+        return new LiveHandStepRequest(cameraAlias, direction, size, seenPicture.PlacementSerial);
+    }
 }
 
 /// <summary>
-/// What the Agent offers for hand steps (its answer to the first question): the cameras that may be moved with the
-/// Agent's own words for each, the six directions and the step sizes with the Agent's own sentence for each amount.
+/// What the Agent offers for hand steps and does not change while it runs (its answer to the first question): the six
+/// directions and the step sizes with the Agent's own sentence for each amount. The cameras that may be moved, and the
+/// Agent's words for each, follow the condition and are carried by <see cref="LiveCompositeStatus.MovableCameras"/>.
 /// </summary>
 public sealed class LiveHandStepTable
 {
     private LiveHandStepTable(
-        IReadOnlyList<LiveHandStepCamera> movableCameras,
         IReadOnlyList<LiveHandStepDirection> directions,
         IReadOnlyList<LiveHandStepOption> sizes)
     {
-        MovableCameras = movableCameras;
         Directions = directions;
         Sizes = sizes;
     }
-
-    /// <summary>The cameras that may be moved, in the Agent's order. The reference camera is not among them.</summary>
-    public IReadOnlyList<LiveHandStepCamera> MovableCameras { get; }
 
     public IReadOnlyList<LiveHandStepDirection> Directions { get; }
 
     public IReadOnlyList<LiveHandStepOption> Sizes { get; }
 
     public static LiveHandStepTable Create(
-        IReadOnlyList<LiveHandStepCamera> movableCameras,
         IReadOnlyList<LiveHandStepDirection> directions,
         IReadOnlyList<LiveHandStepOption> sizes)
     {
-        ArgumentNullException.ThrowIfNull(movableCameras);
         ArgumentNullException.ThrowIfNull(directions);
         ArgumentNullException.ThrowIfNull(sizes);
-        if (movableCameras.Any(camera => camera is null || camera.Alias is null || camera.Text is null) ||
-            movableCameras.Select(camera => camera.Alias).Distinct(StringComparer.Ordinal).Count() != movableCameras.Count)
-        {
-            throw new ArgumentException("The movable cameras must carry a name and words, and not be repeated.", nameof(movableCameras));
-        }
-
         if (directions.Any(direction => !Enum.IsDefined(direction)) || directions.Distinct().Count() != directions.Count)
         {
             throw new ArgumentException("The directions must be known and not repeated.", nameof(directions));
@@ -150,52 +232,16 @@ public sealed class LiveHandStepTable
         }
 
         return new LiveHandStepTable(
-            Array.AsReadOnly(movableCameras.ToArray()),
             Array.AsReadOnly(directions.ToArray()),
             Array.AsReadOnly(sizes.ToArray()));
-    }
-
-    /// <summary>
-    /// Builds the request for one press. A camera the table does not list (the reference camera, a name in another
-    /// letter case, an unknown name), a direction or size the table does not offer, and a picture that is not on the
-    /// screen are refused here, so a request that the Agent would refuse by its own table is not written.
-    /// </summary>
-    public LiveHandStepRequest CreateRequest(
-        string cameraAlias,
-        LiveHandStepDirection direction,
-        LiveHandStepSize size,
-        LiveCompositePicture seenPicture)
-    {
-        ArgumentNullException.ThrowIfNull(cameraAlias);
-        ArgumentNullException.ThrowIfNull(seenPicture);
-        if (!MovableCameras.Any(camera => string.Equals(camera.Alias, cameraAlias, StringComparison.Ordinal)))
-        {
-            throw new ArgumentException("The camera is not one the Agent lets the operator move.", nameof(cameraAlias));
-        }
-
-        if (!Directions.Contains(direction))
-        {
-            throw new ArgumentException("The direction is not in the Agent's table.", nameof(direction));
-        }
-
-        if (!Sizes.Any(option => option.Size == size))
-        {
-            throw new ArgumentException("The step size is not in the Agent's table.", nameof(size));
-        }
-
-        if (seenPicture.PlacementSerial < 0)
-        {
-            throw new ArgumentException("The picture's position serial cannot be negative.", nameof(seenPicture));
-        }
-
-        return new LiveHandStepRequest(cameraAlias, direction, size, seenPicture.PlacementSerial);
     }
 }
 
 /// <summary>
 /// What the Camera Agent says about the joined video, kept as the Agent said it. Every sentence (the band rows, the
-/// level lines, the reason a press is not allowed) is held without being rewritten, shortened or trimmed, and no
-/// number is worked out here: this type only holds and compares. The "not verified" row cannot be dropped.
+/// level lines, the words for the movable cameras, the reason a press is not allowed) is held without being rewritten,
+/// shortened or trimmed, and no number is worked out here: this type only holds and compares. The "not verified" row
+/// cannot be dropped.
 /// </summary>
 /// <remarks>
 /// Nothing in the operator screen or the Agent client builds this type yet; it is the shape the screen will read once
@@ -216,6 +262,11 @@ public sealed class LiveCompositeStatus
     /// </summary>
     public const string AgentGaveNoReason = "カメラ用のプログラムが今は受け付けません";
 
+    /// <summary>
+    /// Shown when the Agent allows a hand step but no joined video picture is on the screen to say which position was seen.
+    /// </summary>
+    public const string NoPictureOnScreen = "つないだ映像がまだ画面に出ていないため、位置は動かせません";
+
     private LiveCompositeStatus(
         int agentStage,
         LiveCompositeDrawState drawState,
@@ -223,6 +274,7 @@ public sealed class LiveCompositeStatus
         IReadOnlyList<LiveCompositeRow> rows,
         LiveCompositePlacement placement,
         IReadOnlyList<LiveCompositeLevel> levels,
+        IReadOnlyList<LiveHandStepCamera> movableCameras,
         LiveCompositePressPermission stepPosition)
     {
         AgentStage = agentStage;
@@ -231,6 +283,7 @@ public sealed class LiveCompositeStatus
         Rows = rows;
         Placement = placement;
         Levels = levels;
+        MovableCameras = movableCameras;
         StepPosition = stepPosition;
     }
 
@@ -250,6 +303,12 @@ public sealed class LiveCompositeStatus
     /// <summary>One line per camera, in the Agent's camera order.</summary>
     public IReadOnlyList<LiveCompositeLevel> Levels { get; }
 
+    /// <summary>
+    /// The cameras that may be moved, in the Agent's order, with the Agent's own words for each. The reference camera is not
+    /// among them. These follow the condition, so they come with each state and are the list a hand step is checked against.
+    /// </summary>
+    public IReadOnlyList<LiveHandStepCamera> MovableCameras { get; }
+
     /// <summary>Whether the Agent takes a hand step now, and the Agent's reason when it does not.</summary>
     public LiveCompositePressPermission StepPosition { get; }
 
@@ -260,11 +319,13 @@ public sealed class LiveCompositeStatus
         IReadOnlyList<LiveCompositeRow> rows,
         LiveCompositePlacement placement,
         IReadOnlyList<LiveCompositeLevel> levels,
+        IReadOnlyList<LiveHandStepCamera> movableCameras,
         LiveCompositePressPermission stepPosition)
     {
         ArgumentNullException.ThrowIfNull(rows);
         ArgumentNullException.ThrowIfNull(placement);
         ArgumentNullException.ThrowIfNull(levels);
+        ArgumentNullException.ThrowIfNull(movableCameras);
         ArgumentNullException.ThrowIfNull(stepPosition);
         if (!Enum.IsDefined(drawState))
         {
@@ -286,19 +347,20 @@ public sealed class LiveCompositeStatus
             throw new ArgumentException("The band needs rows, and each row needs a kind and a sentence.", nameof(rows));
         }
 
-        if (!string.Equals(rows[0].Kind, UnconfirmedRowKind, StringComparison.Ordinal))
+        if (!string.Equals(rows[0].Kind, UnconfirmedRowKind, StringComparison.Ordinal) || rows[0].Text.Length == 0)
         {
-            throw new ArgumentException("The first band row must be the \"not verified\" row.", nameof(rows));
+            throw new ArgumentException("The first band row must be the \"not verified\" row, with its sentence.", nameof(rows));
         }
 
-        if (levels.Any(level => level is null || level.Alias is null || level.Text is null || !Enum.IsDefined(level.Mark)))
+        if (levels.Any(level => level is null || level.Alias is null || level.Position is null || level.Text is null || !Enum.IsDefined(level.Mark)))
         {
-            throw new ArgumentException("Each level line needs a camera, a known mark and a sentence.", nameof(levels));
+            throw new ArgumentException("Each level line needs a camera, its position words, a known mark and a sentence.", nameof(levels));
         }
 
-        if (stepPosition.Reason is null)
+        if (movableCameras.Any(camera => camera is null || camera.Alias is null || camera.Text is null) ||
+            movableCameras.Select(camera => camera.Alias).Distinct(StringComparer.Ordinal).Count() != movableCameras.Count)
         {
-            throw new ArgumentException("The permission needs a reason text (empty when there is none).", nameof(stepPosition));
+            throw new ArgumentException("The movable cameras must carry a name and words, and not be repeated.", nameof(movableCameras));
         }
 
         return new LiveCompositeStatus(
@@ -308,6 +370,7 @@ public sealed class LiveCompositeStatus
             Array.AsReadOnly(rows.ToArray()),
             placement,
             Array.AsReadOnly(levels.ToArray()),
+            Array.AsReadOnly(movableCameras.ToArray()),
             stepPosition);
     }
 
