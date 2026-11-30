@@ -816,7 +816,11 @@ static class WpdCameraAgentClientV2Tests
     }
 
     // An Agent of stage 2 whose state follows a script.
-    private sealed class StopScript(Func<int, string> stateSample, bool answerStops = true)
+    private sealed class StopScript(
+        Func<int, string> stateSample,
+        bool answerStops = true,
+        bool refuseStops = false,
+        Action<JsonObject>? editState = null)
     {
         public int Stops { get; private set; }
 
@@ -831,7 +835,11 @@ static class WpdCameraAgentClientV2Tests
                 {
                     var sample = stateSample(States++);
                     var requestId = request["requestId"]!.GetValue<string>();
-                    return Mutate(sample, root => root["requestId"] = requestId);
+                    return Mutate(sample, root =>
+                    {
+                        root["requestId"] = requestId;
+                        editState?.Invoke(root);
+                    });
                 }
 
                 case "press":
@@ -839,6 +847,12 @@ static class WpdCameraAgentClientV2Tests
                     if (!answerStops)
                     {
                         throw new IOException("The pipe closed early.");
+                    }
+
+                    if (refuseStops)
+                    {
+                        var refusedId = request["requestId"]!.GetValue<string>();
+                        return Mutate("refuse-step-not-allowed.response.json", root => root["requestId"] = refusedId);
                     }
 
                     return AnswerLikeAnAgent(requestJson);
@@ -900,6 +914,103 @@ static class WpdCameraAgentClientV2Tests
         await Check.ThrowsAsync<HardwareProtocolViolationException>(() => v1Client.HelloAsync());
         Check.False(await WpdCameraAgentLifetimeV2.StopAndWaitAsync(v1Client, () => false, 5, TimeSpan.Zero, 3, NoDelay), "Nothing was started.");
         Check.Equal(1, v1.Requests.Count);
+    }
+
+
+    public static async Task AStopIsSentAgainOnlyAfterAnAcceptedStopAndAtMostThreeTimesAsync()
+    {
+        static Task NoDelay(TimeSpan span, CancellationToken token) => Task.CompletedTask;
+        Check.Equal(3, WpdCameraAgentLifetimeV2.MaximumStopPressesPerShutdown);
+
+        // (a) The first stop is refused, and the state still shows the live view and allows a stop: the refusal is the
+        // answer of the Agent, so nothing more is sent. The state is read and waited on.
+        var refusedScript = new StopScript(_ => "state-live.response.json", refuseStops: true);
+        var refusedClient = await AcceptedClientAsync(new ScriptedTransport(refusedScript.Answer));
+        Check.False(
+            await WpdCameraAgentLifetimeV2.StopAndWaitAsync(refusedClient, () => false, 6, TimeSpan.Zero, 3, NoDelay),
+            "A refused stop does not end the live view.");
+        Check.Equal(1, refusedScript.Stops);
+        Check.Equal(5, refusedScript.States);
+
+        // (b) The stop is accepted, and the next state does not allow a stop: nothing more is sent.
+        var notAllowedScript = new StopScript(
+            _ => "state-live.response.json",
+            editState: root =>
+            {
+                var stop = root["payload"]!["presses"]!.AsArray()[1]!.AsObject();
+                stop["allowed"] = false;
+                stop["reason"] = "ライブを止めています";
+            });
+        var notAllowedClient = await AcceptedClientAsync(new ScriptedTransport(notAllowedScript.Answer));
+        Check.False(
+            await WpdCameraAgentLifetimeV2.StopAndWaitAsync(notAllowedClient, () => false, 6, TimeSpan.Zero, 3, NoDelay),
+            "The live view was not seen to end.");
+        Check.Equal(1, notAllowedScript.Stops);
+
+        // (c) Accepted stops, a live view that goes on and a stop that is allowed: exactly the limit.
+        var goingOnScript = new StopScript(_ => "state-live.response.json");
+        var goingOnClient = await AcceptedClientAsync(new ScriptedTransport(goingOnScript.Answer));
+        Check.False(
+            await WpdCameraAgentLifetimeV2.StopAndWaitAsync(goingOnClient, () => false, 12, TimeSpan.Zero, 3, NoDelay),
+            "The live view never ended.");
+        Check.Equal(WpdCameraAgentLifetimeV2.MaximumStopPressesPerShutdown, goingOnScript.Stops);
+
+        // (d) A number of stops outside 1 to the limit is refused before anything is sent.
+        var untouched = new ScriptedTransport(AnswerLikeAnAgent);
+        var untouchedClient = await AcceptedClientAsync(untouched);
+        var sentBefore = untouched.Requests.Count;
+        await Check.ThrowsAsync<ArgumentOutOfRangeException>(
+            () => WpdCameraAgentLifetimeV2.StopAndWaitAsync(untouchedClient, () => false, 5, TimeSpan.Zero, 4, NoDelay));
+        await Check.ThrowsAsync<ArgumentOutOfRangeException>(
+            () => WpdCameraAgentLifetimeV2.StopAndWaitAsync(untouchedClient, () => false, 5, TimeSpan.Zero, 0, NoDelay));
+        Check.Equal(sentBefore, untouched.Requests.Count);
+    }
+
+    public static Task V1AndV2ClientsHoldTheSameTimeoutsAsync()
+    {
+        // The two clients talk to the same pipe server and the same camera bodies. Both values are still not measured;
+        // until they are, a change to one without the other is a mistake that this test shows.
+        Check.Equal(WpdCameraAgentClient.DefaultRequestTimeout, WpdCameraAgentClientV2.DefaultRequestTimeout);
+        Check.Equal(WpdCameraAgentClient.DefaultPressTimeout, WpdCameraAgentClientV2.DefaultPressTimeout);
+        return Task.CompletedTask;
+    }
+
+    public static async Task AStepThatIsNotSentDoesNotUseAPressIdAsync()
+    {
+        // Every fault of the arguments is found before a press ID is made and before anything is written, and the
+        // fault is the one the codec names for it.
+        var ids = new CountingPressIds();
+        var transport = new ScriptedTransport(AnswerLikeAnAgent);
+        var client = await AcceptedClientAsync(transport, pressIdFactory: ids.Next);
+        var sent = transport.Requests.Count;
+
+        async Task Refused(string code, Func<Task> action)
+        {
+            try
+            {
+                await action().ConfigureAwait(false);
+                throw new InvalidOperationException($"A step that must be refused with {code} was sent.");
+            }
+            catch (HardwareProtocolViolationException exception)
+            {
+                Check.Equal(code, exception.ErrorCode);
+            }
+
+            Check.Equal(0, ids.Count);
+            Check.Equal(sent, transport.Requests.Count);
+        }
+
+        await Refused("UnknownCameraAlias", () => client.StepPositionAsync("CAM-Z", WpdV2StepDirection.Left, WpdV2StepSize.Fine, 0));
+        await Refused("UnknownCameraAlias", () => client.StepPositionAsync("cam-b", WpdV2StepDirection.Left, WpdV2StepSize.Fine, 0));
+        await Refused("CameraNotMovable", () => client.StepPositionAsync("CAM-A", WpdV2StepDirection.Left, WpdV2StepSize.Fine, 0));
+        await Refused("UnknownDirection", () => client.StepPositionAsync("CAM-B", (WpdV2StepDirection)99, WpdV2StepSize.Fine, 0));
+        await Refused("UnknownStepSize", () => client.StepPositionAsync("CAM-B", WpdV2StepDirection.Left, (WpdV2StepSize)99, 0));
+        await Refused("InvalidFieldType", () => client.StepPositionAsync("CAM-B", WpdV2StepDirection.Left, WpdV2StepSize.Fine, -1));
+
+        // A good step makes exactly one ID and writes exactly one request.
+        Check.True((await client.StepPositionAsync("CAM-B", WpdV2StepDirection.Left, WpdV2StepSize.Fine, 0)).Succeeded, "A good step is sent.");
+        Check.Equal(1, ids.Count);
+        Check.Equal(sent + 1, transport.Requests.Count);
     }
 
     // ---- a real pipe ------------------------------------------------------------------------------

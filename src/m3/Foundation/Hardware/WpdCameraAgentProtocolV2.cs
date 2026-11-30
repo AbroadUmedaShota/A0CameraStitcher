@@ -451,8 +451,36 @@ public static partial class WpdCameraAgentProtocolV2Codec
         int seenSerial,
         WpdV2HelloResult hello)
     {
-        ArgumentNullException.ThrowIfNull(hello);
+        ValidateStepPosition(cameraAlias, direction, size, seenSerial, hello);
         RequirePressId(pressId);
+        var directionName = DirectionName(direction);
+        var sizeName = SizeName(size);
+        return Serialize(requestId, WpdCameraAgentProtocolV2.Operations.Press, writer =>
+        {
+            writer.WriteString("press", WpdCameraAgentProtocolV2.PressNames.StepPosition);
+            writer.WriteString("pressId", pressId);
+            writer.WriteString("cameraAlias", cameraAlias);
+            writer.WriteString("direction", directionName);
+            writer.WriteString("size", sizeName);
+            writer.WriteNumber("seenSerial", seenSerial);
+        });
+    }
+
+    /// <summary>
+    /// The checks of a hand step before anything is written: the alias is one the Agent registered and lists as
+    /// movable, the direction and the size are in the tables, and the serial is not negative. A violation is thrown
+    /// with the code the Agent would refuse with. The client calls this before it makes a press ID, so that a step
+    /// that is not sent does not use one; <see cref="CreateStepPositionRequest"/> calls it first too, so the two
+    /// cannot hold different rules.
+    /// </summary>
+    public static void ValidateStepPosition(
+        string cameraAlias,
+        WpdV2StepDirection direction,
+        WpdV2StepSize size,
+        int seenSerial,
+        WpdV2HelloResult hello)
+    {
+        ArgumentNullException.ThrowIfNull(hello);
         if (!IsValidAlias(cameraAlias) || !hello.Cameras.Contains(cameraAlias, StringComparer.Ordinal))
         {
             throw Violation(WpdCameraAgentProtocolV2.RefusalCodes.UnknownCameraAlias, "The camera alias is not one the Agent registered.");
@@ -463,22 +491,12 @@ public static partial class WpdCameraAgentProtocolV2Codec
             throw Violation(WpdCameraAgentProtocolV2.RefusalCodes.CameraNotMovable, "The camera is not one the Agent lists as movable.");
         }
 
-        var directionName = DirectionName(direction);
-        var sizeName = SizeName(size);
+        _ = DirectionName(direction);
+        _ = SizeName(size);
         if (seenSerial < 0)
         {
             throw Violation(WpdCameraAgentProtocolV2.RefusalCodes.InvalidFieldType, "The serial of the picture on the screen is not negative.");
         }
-
-        return Serialize(requestId, WpdCameraAgentProtocolV2.Operations.Press, writer =>
-        {
-            writer.WriteString("press", WpdCameraAgentProtocolV2.PressNames.StepPosition);
-            writer.WriteString("pressId", pressId);
-            writer.WriteString("cameraAlias", cameraAlias);
-            writer.WriteString("direction", directionName);
-            writer.WriteString("size", sizeName);
-            writer.WriteNumber("seenSerial", seenSerial);
-        });
     }
 
     public static string CreateFrameRequest(
@@ -528,7 +546,10 @@ public static partial class WpdCameraAgentProtocolV2Codec
         var stage = ReadInt(fields["stage"], "stage");
         if (stage != WpdCameraAgentProtocolV2.Stage)
         {
-            throw Violation("InvalidPayload", "The Agent reports a stage this client does not speak.");
+            // The envelope is v2 but the stage is not: not an Agent of this agreement, like an answer with another schema.
+            throw Violation(
+                WpdCameraAgentProtocolV2.RefusalCodes.ProtocolRequired,
+                "The Agent reports a stage this client does not speak.");
         }
 
         var cameras = ReadStringArray(fields["cameras"], "cameras");

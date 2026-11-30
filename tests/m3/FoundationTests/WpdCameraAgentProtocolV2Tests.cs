@@ -873,8 +873,10 @@ static class WpdCameraAgentProtocolV2Tests
         Violates("UnexpectedField", () => Hello(Mutate("hello.response.json", root => Payload(root)["extra"] = 1)));
         Violates("UnexpectedField", () => Hello(Mutate("hello.response.json", root => Payload(root).Remove("stage"))));
         Violates("UnexpectedField", () => Hello(Mutate("hello.response.json", root => Payload(root).Remove("stepPosition"))));
-        Violates("InvalidPayload", () => Hello(Mutate("hello.response.json", root => Payload(root)["stage"] = 1)));
-        Violates("InvalidPayload", () => Hello(Mutate("hello.response.json", root => Payload(root)["stage"] = 3)));
+        // A v2 envelope that says another stage is not an Agent of this agreement: the same code as another schema.
+        Violates("WpdDualProtocolRequired", () => Hello(Mutate("hello.response.json", root => Payload(root)["stage"] = 1)));
+        Violates("WpdDualProtocolRequired", () => Hello(Mutate("hello.response.json", root => Payload(root)["stage"] = 3)));
+        Violates("InvalidFieldType", () => Hello(Mutate("hello.response.json", root => Payload(root)["stage"] = JsonNode.Parse("3.0"))));
         Violates("InvalidFieldType", () => Hello(Mutate("hello.response.json", root => Payload(root)["stage"] = "2")));
         Violates("InvalidPayload", () => Hello(Mutate("hello.response.json", root => Payload(root)["cameras"] = new JsonArray())));
         Violates("InvalidPayload", () => Hello(Mutate("hello.response.json", root => Payload(root)["cameras"] = new JsonArray("CAM-A", "CAM-A"))));
@@ -1238,6 +1240,25 @@ static class WpdCameraAgentProtocolV2Tests
         Check.True(File.Exists(Path.Combine(source, "m3", "Foundation", "Hardware", "WpdCameraAgentClient.cs")), "The v1 client is in the scanned folder.");
         Check.True(File.Exists(Path.Combine(source, "m3", "OperatorShell", "Hardware", "WpdCameraAgentLifecycle.cs")), "The operator app's lifecycle is in the scanned folder.");
         Check.True(Directory.Exists(Path.Combine(source, "m3", "OperatorShell")), "The operator shell is in the scanned folder.");
+        return Task.CompletedTask;
+    }
+
+    // The part of the Agent's life that talks to it only stops the live view. It never makes a press that a person
+    // did not make, other than the stops of the closing, so it names neither StartLive nor a hand step.
+    public static Task LifetimeSourceSendsNoStartAndNoHandStepAsync()
+    {
+        var path = Path.Combine(
+            FindRepositoryRoot(), "src", "m3", "Foundation", "Hardware", "WpdCameraAgentLifetimeV2.cs");
+        Check.True(File.Exists(path), "The stage 2 lifetime source was not found.");
+        var text = File.ReadAllText(path);
+        Check.True(text.Contains("StopLive", StringComparison.Ordinal), "The lifetime sends the stop.");
+        foreach (var word in new[] { "StartLive", "StepPosition" })
+        {
+            Check.False(
+                text.Contains(word, StringComparison.Ordinal),
+                $"The lifetime source names '{word}'; the closing sends stops only.");
+        }
+
         return Task.CompletedTask;
     }
 

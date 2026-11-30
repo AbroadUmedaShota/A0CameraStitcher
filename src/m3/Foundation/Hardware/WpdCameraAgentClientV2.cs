@@ -1,6 +1,3 @@
-using System.Text;
-using System.Text.Json;
-
 namespace A0CameraStitcher.M3.Foundation.Hardware;
 
 /// <summary>
@@ -23,7 +20,8 @@ public interface IWpdCameraAgentClientV2
 
     /// <summary>
     /// True when the first <c>hello</c> showed that the Agent does not speak this agreement (an Agent of stage 1
-    /// answers with a v1 envelope, or an Agent reports a stage other than 2). From then on nothing at all is sent
+    /// answers with a v1 envelope, or an Agent reports a stage other than 2; the codec refuses both with
+    /// <c>WpdDualProtocolRequired</c>). From then on nothing at all is sent
     /// to it, and nothing falls back to the stage 1 agreement. The versions are fixed by the build; a mismatch is
     /// a mistake of the build and stopping is the safe answer.
     /// </summary>
@@ -62,7 +60,7 @@ public interface IWpdCameraAgentClientV2
 /// <para>
 /// The first request is always <c>hello</c>, and nothing else is written until the Agent's answer was accepted:
 /// the stage is read from that answer only. If the answer is a v1 envelope (an Agent of stage 1 refusing a v2
-/// request) or reports a stage other than 2, the client stops: it sends nothing more to that Agent and does not
+/// request) or reports a stage other than 2 (the codec refuses both with <c>WpdDualProtocolRequired</c>), the client stops: it sends nothing more to that Agent and does not
 /// speak v1 to it. The one v2 request a stage 1 Agent ever sees is the <c>hello</c>.
 /// </para>
 /// <para>
@@ -161,7 +159,6 @@ public sealed class WpdCameraAgentClientV2 : IWpdCameraAgentClientV2
         var reply = await ExchangeAsync(
             request,
             _requestTimeout,
-            isHello: true,
             json => WpdCameraAgentProtocolV2Codec.DeserializeHelloResponse(json, requestId),
             cancellationToken).ConfigureAwait(false);
 
@@ -194,7 +191,6 @@ public sealed class WpdCameraAgentClientV2 : IWpdCameraAgentClientV2
         return await ExchangeAsync(
             request,
             _requestTimeout,
-            isHello: false,
             json => WpdCameraAgentProtocolV2Codec.DeserializeStateResponse(json, requestId, aliases),
             cancellationToken).ConfigureAwait(false);
     }
@@ -225,7 +221,6 @@ public sealed class WpdCameraAgentClientV2 : IWpdCameraAgentClientV2
         return await ExchangeAsync(
             request,
             _pressTimeout,
-            isHello: false,
             json => WpdCameraAgentProtocolV2Codec.DeserializePressResponse(json, requestId, sent),
             cancellationToken).ConfigureAwait(false);
     }
@@ -248,6 +243,8 @@ public sealed class WpdCameraAgentClientV2 : IWpdCameraAgentClientV2
             throw DistrustedException();
         }
 
+        // Checked before a press ID is made: a step that is not sent does not use an ID.
+        WpdCameraAgentProtocolV2Codec.ValidateStepPosition(cameraAlias, direction, size, seenSerial, hello);
         var requestId = _requestIdFactory();
         var pressId = NewUnusedPressId();
         var request = WpdCameraAgentProtocolV2Codec.CreateStepPositionRequest(
@@ -264,7 +261,6 @@ public sealed class WpdCameraAgentClientV2 : IWpdCameraAgentClientV2
         return await ExchangeAsync(
             request,
             _requestTimeout,
-            isHello: false,
             json => WpdCameraAgentProtocolV2Codec.DeserializePressResponse(json, requestId, sent),
             cancellationToken).ConfigureAwait(false);
     }
@@ -284,7 +280,6 @@ public sealed class WpdCameraAgentClientV2 : IWpdCameraAgentClientV2
         return await ExchangeAsync(
             request,
             _requestTimeout,
-            isHello: false,
             json => WpdCameraAgentProtocolV2Codec.DeserializeFrameResponse(json, requestId, cameraAlias),
             cancellationToken).ConfigureAwait(false);
     }
@@ -303,7 +298,6 @@ public sealed class WpdCameraAgentClientV2 : IWpdCameraAgentClientV2
         return await ExchangeAsync(
             request,
             _requestTimeout,
-            isHello: false,
             json => WpdCameraAgentProtocolV2Codec.DeserializeCompositeFrameResponse(json, requestId),
             cancellationToken).ConfigureAwait(false);
     }
@@ -311,7 +305,6 @@ public sealed class WpdCameraAgentClientV2 : IWpdCameraAgentClientV2
     private async Task<WpdCameraAgentReply<T>> ExchangeAsync<T>(
         string requestJson,
         TimeSpan timeout,
-        bool isHello,
         Func<string, WpdCameraAgentReply<T>> deserialize,
         CancellationToken cancellationToken)
         where T : class
@@ -345,49 +338,13 @@ public sealed class WpdCameraAgentClientV2 : IWpdCameraAgentClientV2
                 // Agent of another stage. After an accepted hello an Agent that answers in another form has
                 // broken the agreement, and a stop must still be possible.
                 if (_acceptedHello is null &&
-                    (string.Equals(exception.ErrorCode, WpdCameraAgentProtocolV2.RefusalCodes.ProtocolRequired, StringComparison.Ordinal) ||
-                        (isHello && ReportsAStageOtherThanTwo(responseJson))))
+                    string.Equals(exception.ErrorCode, WpdCameraAgentProtocolV2.RefusalCodes.ProtocolRequired, StringComparison.Ordinal))
                 {
                     _versionMismatch = true;
                 }
             }
 
             throw;
-        }
-    }
-
-    // The codec has already refused this answer. This only tells a stage mismatch (an Agent that speaks the v2
-    // envelope and says it is another stage) from other violations, so that the person is told the right thing.
-    // It reads one number and widens nothing: the answer is not accepted whatever it says.
-    private static bool ReportsAStageOtherThanTwo(string json)
-    {
-        if (string.IsNullOrEmpty(json) ||
-            Encoding.UTF8.GetByteCount(json) > WpdCameraAgentProtocolV2.MaximumResponseBytes)
-        {
-            return false;
-        }
-
-        try
-        {
-            using var document = JsonDocument.Parse(json, new JsonDocumentOptions
-            {
-                MaxDepth = WpdCameraAgentProtocolV2.MaximumJsonDepth,
-            });
-            var root = document.RootElement;
-            return root.ValueKind == JsonValueKind.Object &&
-                root.TryGetProperty("schemaVersion", out var schema) &&
-                schema.ValueKind == JsonValueKind.String &&
-                string.Equals(schema.GetString(), WpdCameraAgentProtocolV2.SchemaVersion, StringComparison.Ordinal) &&
-                root.TryGetProperty("payload", out var payload) &&
-                payload.ValueKind == JsonValueKind.Object &&
-                payload.TryGetProperty("stage", out var stage) &&
-                stage.ValueKind == JsonValueKind.Number &&
-                stage.TryGetInt32(out var value) &&
-                value != WpdCameraAgentProtocolV2.Stage;
-        }
-        catch (JsonException)
-        {
-            return false;
         }
     }
 

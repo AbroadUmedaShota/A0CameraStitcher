@@ -37,6 +37,12 @@ public enum WpdAgentHandshakeResultV2
 public static class WpdCameraAgentLifetimeV2
 {
     /// <summary>
+    /// The most stops one closing sends. The press IDs of these stops are the only ones this class makes: they are
+    /// not a person's presses, so their number is held here and not left to the caller.
+    /// </summary>
+    public const int MaximumStopPressesPerShutdown = 3;
+
+    /// <summary>
     /// The first <c>hello</c>. It is a read that opens nothing, so it is tried again while the Agent is still
     /// building its pipe. A wrong server, an answer that breaks the agreement, a version that does not match and a
     /// refusal end it at once. Nothing is sent to an Agent whose version does not match, except that one hello.
@@ -92,10 +98,12 @@ public static class WpdCameraAgentLifetimeV2
     }
 
     /// <summary>
-    /// Asks for a stop and reads <c>state</c> until the live view is over. A stop that got an answer may be sent
-    /// again (new press ID, at most <paramref name="maxStopPresses"/> in all) if the Agent still shows a camera
-    /// starting or live and says a stop is allowed. A stop that got no answer is never sent again: it is read from
-    /// <c>state</c>. Returns true when no camera is starting, live or stopping, or the Agent process has ended.
+    /// Asks for a stop and reads <c>state</c> until the live view is over. A stop that the Agent accepted may be
+    /// sent again (new press ID, at most <paramref name="maxStopPresses"/> in all, never more than
+    /// <see cref="MaximumStopPressesPerShutdown"/>) if the next <c>state</c> still shows a camera starting, live or
+    /// stopping and says a stop is allowed. A stop that was refused or got no answer is never sent again: the
+    /// <c>state</c> is read and waited on. Returns true when no camera is starting, live or stopping, or the Agent
+    /// process has ended.
     /// </summary>
     /// <remarks>
     /// A client that has no accepted hello, or that met an Agent of another version, has sent no press, so no
@@ -115,6 +123,7 @@ public static class WpdCameraAgentLifetimeV2
         ArgumentNullException.ThrowIfNull(delay);
         ArgumentOutOfRangeException.ThrowIfLessThan(pollAttempts, 1);
         ArgumentOutOfRangeException.ThrowIfLessThan(maxStopPresses, 1);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(maxStopPresses, MaximumStopPressesPerShutdown);
 
         if (client.IsVersionMismatch || client.AcceptedHello is null)
         {
@@ -122,7 +131,7 @@ public static class WpdCameraAgentLifetimeV2
         }
 
         var stopsSent = 0;
-        var lastStopAnswered = true;
+        var lastStopAccepted = true;
         for (var attempt = 0; attempt < pollAttempts; attempt++)
         {
             if (processHasExited())
@@ -143,7 +152,7 @@ public static class WpdCameraAgentLifetimeV2
                             return true;
                         }
 
-                        stopAllowed = lastStopAnswered && snapshot.Presses.Any(
+                        stopAllowed = lastStopAccepted && snapshot.Presses.Any(
                             press => press.Press == WpdV2Press.StopLive && press.Allowed);
                     }
                 }
@@ -156,7 +165,7 @@ public static class WpdCameraAgentLifetimeV2
             if (stopAllowed && stopsSent < maxStopPresses)
             {
                 stopsSent++;
-                lastStopAnswered = await SendStopAsync(client, cancellationToken).ConfigureAwait(false);
+                lastStopAccepted = await SendStopAsync(client, cancellationToken).ConfigureAwait(false);
             }
 
             await delay(pollDelay, cancellationToken).ConfigureAwait(false);
@@ -169,9 +178,10 @@ public static class WpdCameraAgentLifetimeV2
     {
         try
         {
-            // A refusal ("not allowed", because it is already stopped) is an answer too.
-            _ = await client.PressAsync(WpdV2Press.StopLive, cancellationToken).ConfigureAwait(false);
-            return true;
+            // Only an accepted stop counts. A refusal ("not allowed", because it is already stopped) is the Agent's
+            // answer: the same request would get the same answer, so it is not sent again.
+            var reply = await client.PressAsync(WpdV2Press.StopLive, cancellationToken).ConfigureAwait(false);
+            return reply.Succeeded;
         }
         catch (Exception exception) when (IsTransportOrAgreementFailure(exception))
         {
