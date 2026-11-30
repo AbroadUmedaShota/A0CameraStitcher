@@ -2,6 +2,7 @@
 // the calls are made by the test, in an order that it chooses, and every answer is read back from the machine.
 #include "a0/phase0/experimental/live_placement.hpp"
 #include <cmath>
+#include <cstring>
 #include <iostream>
 #include <optional>
 #include <limits>
@@ -1180,6 +1181,365 @@ void HandStepWinsOverAnEstimateThatComesDuringItsCheck(){
         CHECK(result.outcome==LiveHandOutcome::refused_stale && !machine.HasPending() && machine.View().hand_entered==Counts(3));
     }
 }
+
+// ---- A position corrected from the photos (#437) ----
+// The mapping a capture's JPEG was remade with (pose and paper surface; never layer 2).
+const ex::RegisteredMapping kCorrected{Pose{0.32,-0.13,0.47,2.5,-1.25,0.25},ex::SurfacePlane{3.0,0.0005,-0.001},std::nullopt};
+const std::string kCorrectedLevel(kLiveCapturePhotoCorrectedLevel);
+// The nine numbers of two mappings are the same bits (not only equal: -0 and +0 differ here).
+bool Bits(const ex::RegisteredMapping& a,const ex::RegisteredMapping& b){
+    const double x[]={a.pose.rx_deg,a.pose.ry_deg,a.pose.rz_deg,a.pose.tx_mm,a.pose.ty_mm,a.pose.tz_percent,a.surface.h0_mm,a.surface.slope_x,a.surface.slope_y};
+    const double y[]={b.pose.rx_deg,b.pose.ry_deg,b.pose.rz_deg,b.pose.tx_mm,b.pose.ty_mm,b.pose.tz_percent,b.surface.h0_mm,b.surface.slope_x,b.surface.slope_y};
+    return std::memcmp(x,y,sizeof(x))==0;
+}
+// A pair capture is given P, and its JPEG was remade with `corrected`: the record's level photo-corrected, with the serial it was given.
+bool TakeCorrection(LivePlacementMachine& machine,const ex::RegisteredMapping& corrected=kCorrected){
+    const auto begin=machine.BeginCapture(true);
+    if(begin.admission!=LiveCaptureAdmission::accepted || !begin.grant)return false;
+    return machine.ApplyCapture(corrected,kCorrectedLevel,kSha,std::nullopt,begin.grant->serial,1.5);
+}
+
+// A capture whose JPEG was remade with a position corrected from the photos: the position waits to be drawn, and P becomes it (bit for bit,
+// after-capture, serial +1) only when it has been drawn. The next pair capture is given it.
+void PhotoCorrectionIsTakenAndDrawn(){
+    auto machine=Placed(Pose{0.3,-0.1,0.5,2.0,-1.0,0.2});
+    const auto before=machine.View();
+    CHECK(machine.CheckPhotoCorrection(kCorrected,kSha,before.serial)==LivePhotoCorrectionAnswer::accepted);
+    const auto begin=machine.BeginCapture(true);
+    CHECK(begin.admission==LiveCaptureAdmission::accepted && begin.grant && begin.grant->serial==before.serial);
+    const auto wanted=machine.WantedSerial();
+    CHECK(machine.ApplyCapture(kCorrected,kCorrectedLevel,kSha,std::nullopt,begin.grant->serial,1.5) && !machine.Capturing());
+    // It waits: what is drawn next is the corrected mapping, and P, its source and its serial are what they were.
+    CHECK(machine.HasPending() && machine.PendingIsPhotoCorrection() && !machine.PendingIsEstimate() && Bits(machine.Wanted(),kCorrected) && machine.WantedSerial()==wanted+1);
+    CHECK(Bits(machine.Placement(),before.mapping) && machine.Serial()==before.serial && machine.Source()==LivePlacementSource::auto_start);
+    auto view=machine.View();
+    CHECK(view.photo_corrected_wanted && Bits(*view.photo_corrected_wanted,kCorrected) && !view.photo_corrected_wanted->parallax && !view.photo_corrected_not_drawn);
+    CHECK(!view.hand_wanted && !view.hand_entered && view.activity==LivePlacementActivity::idle && !view.ask);
+    CHECK(view.capture && view.capture->level==kCorrectedLevel && !view.capture->made_with_placement && Bits(view.capture->before,before.mapping) &&
+        view.capture->before_source==LivePlacementSource::auto_start && view.capture->difference_px==1.5);
+    CHECK(view.counters.photo_corrections_taken==1 && view.counters.photo_corrections_drawn==0);
+    // The machine is a value: a copy carries the position that waits, and drawing it in the copy leaves the original waiting.
+    {
+        auto copy=machine;
+        copy.Committed();
+        CHECK(Bits(copy.Placement(),kCorrected) && machine.PendingIsPhotoCorrection() && Bits(machine.Placement(),before.mapping));
+    }
+    // Drawn.
+    machine.Committed();
+    view=machine.View();
+    CHECK(Bits(view.mapping,kCorrected) && !view.mapping.parallax && view.source==LivePlacementSource::after_capture && view.serial==before.serial+1);
+    CHECK(!machine.HasPending() && machine.WantedSerial()==wanted+1 && !view.photo_corrected_wanted && !view.photo_corrected_not_drawn);
+    CHECK(!view.hand_entered && !view.hand_base && !view.base_source && !view.hand_returned && !view.beyond_envelope && view.exceeded_components.empty());
+    CHECK(view.outcome==LivePlacementOutcomeKind::none && !view.capture && view.counters.photo_corrections_drawn==1);
+    // The next pair capture is given the corrected position, bit for bit, with the serial that moved, and its JPEG made with it keeps it.
+    const auto next=machine.BeginCapture(true);
+    CHECK(next.admission==LiveCaptureAdmission::accepted && next.grant && Bits(next.grant->mapping,kCorrected) && next.grant->serial==before.serial+1 &&
+        next.grant->source==LivePlacementSource::after_capture && !next.grant->base_source && !next.grant->hand_entered && next.grant->condition_sha256==kSha);
+    CHECK(machine.ApplyCapture(next.grant->mapping,"confirmed",kSha,std::nullopt,next.grant->serial) && machine.Serial()==before.serial+1 &&
+        machine.Source()==LivePlacementSource::after_capture);
+    // From the condition's own position on a condition with no live estimate, and from an estimate applied beyond a range: the same, and
+    // nothing is said of a range any more.
+    {
+        auto own=Started(false);
+        const auto serial=own.Serial();
+        CHECK(TakeCorrection(own));
+        own.Committed();
+        CHECK(Bits(own.Placement(),kCorrected) && own.Source()==LivePlacementSource::after_capture && own.Serial()==serial+1);
+    }
+    {
+        auto beyond=Started();
+        const auto job=beyond.BeginJob();
+        auto outcome=Usable(Pose{0.3,-0.1,0.5,2.0,-1.0,0.2});outcome.beyond_envelope=true;outcome.exceeded={"position"};
+        beyond.Accept(*job,outcome);beyond.Committed();
+        CHECK(beyond.View().beyond_envelope);
+        CHECK(TakeCorrection(beyond));
+        beyond.Committed();
+        CHECK(!beyond.View().beyond_envelope && beyond.View().exceeded_components.empty() && beyond.Source()==LivePlacementSource::after_capture);
+    }
+    // A corrected mapping that carries a layer 2 that moves nothing is a position: it is kept without layer 2.
+    {
+        auto still=Placed(Pose{0.3,-0.1,0.5,2.0,-1.0,0.2});
+        ex::ParallaxProfile zero;zero.q_px={0.0,0.0};
+        auto with_zero=kCorrected;with_zero.parallax=zero;
+        CHECK(TakeCorrection(still,with_zero) && !still.Wanted().parallax);
+        still.Committed();
+        CHECK(Bits(still.Placement(),kCorrected) && !still.Placement().parallax);
+    }
+}
+
+// A position corrected from the photos that is refused changes nothing: P, its source, its serial, what waits and what is asked for stay, and
+// the capture is over all the same. The check says why.
+void PhotoCorrectionIsRefused(){
+    Toy toy;
+    const auto refused=[](LivePlacementMachine& machine,const ex::RegisteredMapping& mapping,const std::string& sha,std::optional<std::uint64_t> serial,
+        LivePhotoCorrectionAnswer why){
+        const auto before=machine.View();
+        const auto wanted=machine.WantedSerial();
+        const bool pending=machine.HasPending();
+        CHECK(machine.CheckPhotoCorrection(mapping,sha,serial)==why);
+        CHECK(!machine.ApplyCapture(mapping,kCorrectedLevel,sha,std::nullopt,serial));
+        CHECK(Unchanged(machine,before,wanted) && Bits(machine.Placement(),before.mapping) && machine.HasPending()==pending && !machine.Capturing());
+        CHECK(machine.View().hand_wanted==before.hand_wanted && machine.View().photo_corrected_wanted.has_value()==before.photo_corrected_wanted.has_value());
+        CHECK(machine.Counters().photo_corrections_taken==before.counters.photo_corrections_taken);
+    };
+    // Not configured.
+    {
+        LivePlacementMachine machine;
+        CHECK(machine.CheckPhotoCorrection(kCorrected,kSha,0)==LivePhotoCorrectionAnswer::not_configured);
+        CHECK(!machine.ApplyCapture(kCorrected,kCorrectedLevel,kSha,std::nullopt,0) && !machine.HasPending());
+    }
+    // P by hand: never replaced from the photos (the press wins until the person returns to the automatic position).
+    {
+        auto machine=ByHand(toy,Pose{0.3,-0.1,0.5,2.0,-1.0,0.2},Counts(3,1,4));
+        const auto grant=machine.BeginCapture(true).grant;
+        refused(machine,kCorrected,kSha,grant->serial,LivePhotoCorrectionAnswer::manual);
+        CHECK(machine.Source()==LivePlacementSource::manual && machine.View().hand_entered==Counts(3,1,4));
+    }
+    // Another serial, no serial, another condition.
+    {
+        auto machine=Placed(Pose{0.3,-0.1,0.5,2.0,-1.0,0.2});
+        const auto serial=machine.Serial();
+        (void)machine.BeginCapture(true);
+        refused(machine,kCorrected,kSha,serial+1,LivePhotoCorrectionAnswer::other_serial);
+        (void)machine.BeginCapture(true);
+        refused(machine,kCorrected,kSha,std::nullopt,LivePhotoCorrectionAnswer::no_serial);
+        (void)machine.BeginCapture(true);
+        refused(machine,kCorrected,kOtherSha,serial,LivePhotoCorrectionAnswer::other_condition);
+    }
+    // A mapping with a layer 2 that moves something, and mappings that are not finite.
+    {
+        auto machine=Placed(Pose{0.3,-0.1,0.5,2.0,-1.0,0.2});
+        auto layered=kCorrected;
+        ex::ParallaxProfile profile;profile.q_px={0.0,0.5,0.0};profile.row_spacing_px=10;profile.a_px=4;profile.l_px=8;
+        layered.parallax=profile;
+        (void)machine.BeginCapture(true);
+        refused(machine,layered,kSha,machine.Serial(),LivePhotoCorrectionAnswer::layer_two);
+        auto nan=kCorrected;nan.pose.ty_mm=std::numeric_limits<double>::quiet_NaN();
+        auto inf=kCorrected;inf.surface.slope_x=std::numeric_limits<double>::infinity();
+        for(const auto& bad:{nan,inf}){
+            (void)machine.BeginCapture(true);
+            refused(machine,bad,kSha,machine.Serial(),LivePhotoCorrectionAnswer::not_finite);
+        }
+    }
+    // A hand step's position waits to be drawn (a result applied with no capture held): the press is not overridden.
+    {
+        auto machine=Placed(Pose{0.3,-0.1,0.5,2.0,-1.0,0.2});
+        CHECK(machine.HandStep(Counts(3),kReady,toy.Fn()).outcome==LiveHandOutcome::accepted);
+        refused(machine,kCorrected,kSha,machine.Serial(),LivePhotoCorrectionAnswer::hand_waiting);
+        CHECK(machine.View().hand_wanted==Counts(3));
+    }
+    // A second record while one waits (of any level), and the same record again after it was drawn.
+    {
+        auto machine=Placed(Pose{0.3,-0.1,0.5,2.0,-1.0,0.2});
+        const auto serial=machine.Serial();
+        const auto placed=machine.Placement();
+        CHECK(TakeCorrection(machine));
+        auto other=kCorrected;other.pose.tx_mm+=0.25;
+        refused(machine,other,kSha,serial,LivePhotoCorrectionAnswer::already_waiting);
+        refused(machine,kCorrected,kSha,serial,LivePhotoCorrectionAnswer::already_waiting);
+        CHECK(!machine.ApplyCapture(placed,"confirmed",kSha,std::nullopt,serial) && !machine.ApplyCapture(ex::RegisteredMapping{kBase,{},std::nullopt},"G4",kSha,std::nullopt,serial));
+        CHECK(Bits(machine.Wanted(),kCorrected) && machine.PendingIsPhotoCorrection() && machine.Capture()->level==kCorrectedLevel);
+        machine.Committed();
+        refused(machine,kCorrected,kSha,serial,LivePhotoCorrectionAnswer::other_serial);
+        CHECK(machine.Serial()==serial+1 && Bits(machine.Placement(),kCorrected));
+    }
+    CHECK(LivePhotoCorrectionAnswerCode(LivePhotoCorrectionAnswer::manual)=="manual" && LivePhotoCorrectionAnswerCode(LivePhotoCorrectionAnswer::other_serial)=="other-serial" &&
+        LivePhotoCorrectionAnswerCode(LivePhotoCorrectionAnswer::already_waiting)=="already-waiting" && LivePhotoCorrectionAnswerCode(LivePhotoCorrectionAnswer::accepted)=="accepted");
+}
+
+// While a position corrected from the photos waits to be drawn: no pair capture is admitted and the position keeps waiting; a hand press is
+// refused as not drawn, and the position that waits is never read as a hand position (no hand field is opened); an estimate does not replace it.
+void WhileTheCorrectionWaits(){
+    Toy toy;
+    auto machine=Placed(Pose{0.3,-0.1,0.5,2.0,-1.0,0.2});
+    CHECK(machine.RequestEstimate(LiveEstimateAsk::button)==LiveAskResult::accepted);
+    const auto job=machine.BeginJob();
+    CHECK(job.has_value());
+    const auto press=machine.PrepareHandStep(Counts(3),kReady);   // made before the capture
+    CHECK(press.outcome==LiveHandOutcome::accepted);
+    const auto placed=machine.View();
+    CHECK(TakeCorrection(machine));
+    const auto wanted=machine.WantedSerial();
+    const auto waits=[&]{
+        return machine.PendingIsPhotoCorrection() && Bits(machine.Wanted(),kCorrected) && machine.WantedSerial()==wanted && Bits(machine.Placement(),placed.mapping) &&
+            machine.Serial()==placed.serial && machine.Source()==placed.source && !machine.Capturing();
+    };
+    // The estimate that ran is dropped when its result comes; the button is busy and no job begins.
+    if(job)CHECK(machine.Accept(*job,Usable(Pose{0.29,-0.1,0.5,1.75,-1.0,0.2}))==LivePlacementMachine::AcceptKind::discarded_stale);
+    CHECK(waits());
+    CHECK(machine.RequestEstimate(LiveEstimateAsk::button)==LiveAskResult::busy && !machine.BeginJob() && machine.Activity()==LivePlacementActivity::idle);
+    CHECK(waits());
+    // A pair capture: not drawn, nothing is given, and the position keeps waiting.
+    const auto begun=machine.Counters().captures_begun;
+    for(const bool drawn:{true,false}){
+        const auto begin=machine.BeginCapture(drawn);
+        CHECK(begin.admission==LiveCaptureAdmission::not_drawn && !begin.grant && !begin.dropped_pending && !begin.dropped_estimate);
+        CHECK(waits() && machine.Counters().captures_begun==begun);
+    }
+    // A hand press: refused as not drawn, and checked by nothing. No hand field is opened for a position that is not a hand step's.
+    const auto calls=toy.calls;
+    const auto prepared=machine.PrepareHandStep(Counts(3),kReady);
+    CHECK(prepared.outcome==LiveHandOutcome::refused_not_drawn);
+    CHECK(machine.HandStep(Counts(0,1,4),kReady,toy.Fn()).outcome==LiveHandOutcome::refused_not_drawn && toy.calls==calls);
+    CHECK(machine.ReturnToAutomatic(kReady).outcome==LiveHandOutcome::refused_not_drawn);
+    // A press that was prepared before the capture cannot be committed now.
+    CHECK(machine.CommitHandStep(press.proposal,EvaluateLiveHandCheck(toy.Fn(),press.proposal)).outcome==LiveHandOutcome::refused_not_drawn);
+    const auto view=machine.View();
+    CHECK(!view.hand_wanted && !view.hand_entered && !view.hand_base && !view.base_source && view.photo_corrected_wanted);
+    CHECK(waits() && view.counters.hand_accepted==0);
+    // Drawn: the hand press works again and builds on the corrected position, which is not by hand.
+    machine.Committed();
+    CHECK(machine.HandStep(Counts(3),kReady,toy.Fn()).outcome==LiveHandOutcome::accepted && Bits(toy.seen.back().first,kCorrected) && toy.seen.back().second==Counts(3));
+    machine.Committed();
+    CHECK(machine.Source()==LivePlacementSource::manual && machine.View().base_source==LivePlacementSource::after_capture && Bits(*machine.View().hand_base,kCorrected));
+    // The window starts Live again right after it applies the capture's result: the machine is copied into the new session, which begins
+    // with the same condition. The position that waits is carried into that one session; it is dropped as not drawn when another begins.
+    // Another condition drops everything.
+    {
+        auto taken=Placed(Pose{0.3,-0.1,0.5,2.0,-1.0,0.2});
+        const auto before=taken.View();
+        CHECK(TakeCorrection(taken));
+        // The first session after the shot, on a copy (as the window carries the machine into the new runtime): it still waits.
+        auto carried=taken;
+        const auto wanted=carried.WantedSerial();
+        carried.BeginSession(kSha,kBase,true);
+        const auto still=[&](const LivePlacementMachine& machine){
+            const auto view=machine.View();
+            return machine.PendingIsPhotoCorrection() && Bits(machine.Wanted(),kCorrected) && machine.WantedSerial()==wanted && Bits(view.mapping,before.mapping) &&
+                view.serial==before.serial && view.source==before.source && view.photo_corrected_wanted && Bits(*view.photo_corrected_wanted,kCorrected) &&
+                !view.photo_corrected_not_drawn && view.counters.photo_corrections_not_drawn==0;
+        };
+        CHECK(still(carried));
+        for(const bool drawn:{true,false}){
+            CHECK(carried.BeginCapture(drawn).admission==LiveCaptureAdmission::not_drawn);
+            CHECK(still(carried) && !carried.Capturing());
+        }
+        CHECK(still(taken));   // the machine it was copied from is not touched
+        // Drawn in that session: P becomes it, and the next pair capture is given it.
+        {
+            auto drawn=carried;
+            drawn.Committed();
+            const auto view=drawn.View();
+            CHECK(Bits(view.mapping,kCorrected) && view.source==LivePlacementSource::after_capture && view.serial==before.serial+1 && !drawn.HasPending());
+            CHECK(!view.photo_corrected_wanted && !view.photo_corrected_not_drawn && view.counters.photo_corrections_drawn==1);
+            const auto begin=drawn.BeginCapture(true);
+            CHECK(begin.admission==LiveCaptureAdmission::accepted && begin.grant && Bits(begin.grant->mapping,kCorrected) && begin.grant->serial==before.serial+1);
+        }
+        // Not drawn, and a session of the same condition begins again: dropped as not drawn. P stays and the next pair capture is given it.
+        {
+            auto again=carried;
+            again.BeginSession(kSha,kBase,true);
+            const auto view=again.View();
+            CHECK(!again.HasPending() && Bits(view.mapping,before.mapping) && view.serial==before.serial && view.source==before.source);
+            CHECK(view.photo_corrected_not_drawn && !view.photo_corrected_wanted && view.counters.photo_corrections_not_drawn==1);
+            const auto begin=again.BeginCapture(true);
+            CHECK(begin.admission==LiveCaptureAdmission::accepted && begin.grant && Bits(begin.grant->mapping,before.mapping) && begin.grant->serial==before.serial);
+        }
+    }
+    {
+        auto other=Placed(Pose{0.3,-0.1,0.5,2.0,-1.0,0.2});
+        CHECK(TakeCorrection(other));
+        other.BeginSession(kOtherSha,kBase,true);
+        CHECK(!other.HasPending() && other.Source()==LivePlacementSource::fixed_condition && Bits(other.Placement(),ex::RegisteredMapping{kBase,{},std::nullopt}));
+        CHECK(!other.View().photo_corrected_not_drawn && !other.View().capture && other.Activity()==LivePlacementActivity::requested);
+    }
+}
+
+// A position corrected from the photos that cannot be drawn: P, its source and its serial stay, the view says the JPEG of that capture was made
+// with a position the live C does not draw, and the next pair capture is admitted with P.
+void PhotoCorrectionNotDrawn(){
+    auto machine=Placed(Pose{0.3,-0.1,0.5,2.0,-1.0,0.2});
+    const auto before=machine.View();
+    CHECK(TakeCorrection(machine));
+    const auto wanted=machine.WantedSerial();
+    machine.DrawFailed("bake-failed");
+    auto view=machine.View();
+    CHECK(!machine.HasPending() && machine.WantedSerial()==wanted+1 && Bits(machine.Wanted(),before.mapping));
+    CHECK(Bits(view.mapping,before.mapping) && view.serial==before.serial && view.source==before.source && view.outcome==before.outcome && view.last_failure.empty());
+    CHECK(view.photo_corrected_not_drawn && !view.photo_corrected_wanted && view.capture && view.capture->level==kCorrectedLevel);
+    CHECK(view.counters.photo_corrections_not_drawn==1 && view.counters.photo_corrections_drawn==0 && view.counters.hand_draw_failed==0 && view.counters.not_decided==before.counters.not_decided);
+    const auto begin=machine.BeginCapture(true);
+    CHECK(begin.admission==LiveCaptureAdmission::accepted && Bits(begin.grant->mapping,before.mapping) && begin.grant->serial==before.serial &&
+        begin.grant->source==before.source);
+    // The next capture's result: what was said of the one before is gone.
+    CHECK(machine.ApplyCapture(before.mapping,"confirmed",kSha,std::nullopt,begin.grant->serial) && !machine.View().photo_corrected_not_drawn);
+    // And the photos may correct it again at the next capture.
+    CHECK(TakeCorrection(machine));
+    machine.Committed();
+    CHECK(Bits(machine.Placement(),kCorrected) && machine.Serial()==before.serial+1 && !machine.View().photo_corrected_not_drawn);
+}
+
+// "Back to automatic": the whole hand sum is taken off, the same answer as the presses that bring the sum back to 0 (P goes back to the position
+// before the first hand press, bit for bit, with its source and no hand mark). When nothing was entered by hand it is refused as zero and
+// changes nothing; it is refused as a hand press is while a capture holds P, Live is stopped or the screen is not drawn with P.
+void BackToAutomatic(){
+    Toy toy;
+    const Pose estimate{0.3,-0.1,0.5,2.0,-1.0,0.2};
+    // Two hand steps that were drawn, then back to automatic; against the presses that bring the sum to 0 by hand.
+    {
+        auto back=Placed(estimate);
+        auto by_hand=Placed(estimate);
+        const auto placed=back.View();
+        for(auto* machine:{&back,&by_hand}){
+            CHECK(machine->HandStep(Counts(3),kReady,toy.Fn()).outcome==LiveHandOutcome::accepted);machine->Committed();
+            CHECK(machine->HandStep(Counts(0,1,4),kReady,toy.Fn()).outcome==LiveHandOutcome::accepted);machine->Committed();
+            CHECK(machine->Source()==LivePlacementSource::manual && machine->View().hand_entered==Counts(3,1,4));
+        }
+        const auto calls=toy.calls;
+        const auto result=back.ReturnToAutomatic(kReady);
+        CHECK(result.outcome==LiveHandOutcome::accepted && result.returned_to_base && result.total==Counts(0,0,0) && toy.calls==calls);   // not checked
+        CHECK(Bits(back.Wanted(),placed.mapping) && back.Source()==LivePlacementSource::manual);   // it waits to be drawn
+        back.Committed();
+        const auto zero=by_hand.HandStep(Counts(-3,-1,-4),kReady,toy.Fn());
+        CHECK(zero.outcome==LiveHandOutcome::accepted && zero.returned_to_base);
+        by_hand.Committed();
+        const auto a=back.View(),b=by_hand.View();
+        CHECK(Bits(a.mapping,placed.mapping) && Bits(a.mapping,b.mapping) && a.source==LivePlacementSource::auto_start && a.source==b.source);
+        CHECK(a.serial==placed.serial+3 && a.serial==b.serial && back.WantedSerial()==by_hand.WantedSerial());
+        CHECK(!a.hand_entered && !a.hand_base && !a.base_source && !a.hand_wanted && a.hand_returned && a.hand_returned==b.hand_returned);
+        CHECK(a.beyond_envelope==b.beyond_envelope && a.outcome==b.outcome && a.counters.hand_accepted==b.counters.hand_accepted);
+        // Not by hand any more: the next capture may be corrected from the photos.
+        CHECK(TakeCorrection(back));
+        back.Committed();
+        CHECK(Bits(back.Placement(),kCorrected) && back.Source()==LivePlacementSource::after_capture);
+    }
+    // A hand position that waits and was never drawn: nothing is left waiting and P is what it was.
+    {
+        auto machine=Placed(estimate);
+        const auto placed=machine.View();
+        CHECK(machine.HandStep(Counts(3),kReady,toy.Fn()).outcome==LiveHandOutcome::accepted);
+        const auto result=machine.ReturnToAutomatic(kReady);
+        CHECK(result.outcome==LiveHandOutcome::accepted && result.returned_to_base && !machine.HasPending());
+        CHECK(Bits(machine.Placement(),placed.mapping) && machine.Serial()==placed.serial && machine.Source()==LivePlacementSource::auto_start && !machine.View().hand_wanted);
+    }
+    // P by hand with another hand position waiting: both sums are taken off; back to the position before the first press.
+    {
+        auto machine=ByHand(toy,estimate,Counts(3));
+        CHECK(machine.HandStep(Counts(1),kReady,toy.Fn()).outcome==LiveHandOutcome::accepted);
+        CHECK(machine.ReturnToAutomatic(kReady).outcome==LiveHandOutcome::accepted);
+        machine.Committed();
+        CHECK(machine.Source()==LivePlacementSource::auto_start && !machine.View().hand_entered && Bits(machine.Placement(),Placed(estimate).Placement()));
+    }
+    // Nothing entered by hand: refused as zero, nothing changes.
+    for(auto machine:{Placed(estimate),Started()}){
+        const auto before=machine.View();
+        const auto wanted=machine.WantedSerial();
+        CHECK(machine.ReturnToAutomatic(kReady).outcome==LiveHandOutcome::refused_zero);
+        CHECK(Unchanged(machine,before,wanted) && !machine.HasPending());
+    }
+    // Refused as a hand press is: Live stopped, the screen not drawn with P, a capture holding P. Nothing changes.
+    {
+        auto machine=ByHand(toy,estimate,Counts(3,1,4));
+        const auto before=machine.View();
+        const auto wanted=machine.WantedSerial();
+        CHECK(machine.ReturnToAutomatic(LiveHandContext{false,true}).outcome==LiveHandOutcome::refused_stopped);
+        CHECK(machine.ReturnToAutomatic(LiveHandContext{true,false}).outcome==LiveHandOutcome::refused_not_drawn);
+        CHECK(Unchanged(machine,before,wanted) && machine.Source()==LivePlacementSource::manual);
+        (void)machine.BeginCapture(true);
+        CHECK(machine.ReturnToAutomatic(kReady).outcome==LiveHandOutcome::refused_capturing && machine.View().hand_entered==Counts(3,1,4));
+        CHECK(LivePlacementMachine().ReturnToAutomatic(kReady).outcome==LiveHandOutcome::refused_not_configured);
+    }
+}
 }
 
 int main(){
@@ -1212,6 +1572,11 @@ int main(){
         ConditionChangeDropsTheHandPosition();
         HandPositionDoesNotDrift();
         HandStepWinsOverAnEstimateThatComesDuringItsCheck();
+        PhotoCorrectionIsTakenAndDrawn();
+        PhotoCorrectionIsRefused();
+        WhileTheCorrectionWaits();
+        PhotoCorrectionNotDrawn();
+        BackToAutomatic();
     }catch(const std::exception& e){++failures;std::cerr<<"unexpected exception: "<<e.what()<<'\n';}
     std::cout<<checks<<" checks, "<<failures<<" failures\n";
     return failures?1:0;
