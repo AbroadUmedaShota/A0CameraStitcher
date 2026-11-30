@@ -2593,6 +2593,10 @@ if(BUILD_TESTING)
         "${CMAKE_SOURCE_DIR}/tests/fixtures/rig-profile-v2")
     target_include_directories(m2_confirmed_position_contracts PRIVATE src/phase0/include src/common/include)
     target_link_libraries(m2_confirmed_position_contracts PRIVATE a0_m2_confirmed_position a0_m2_fixed_composite_v2)
+    # The decision of the photo correction (#437): the table of rows that says whether a position found from the photographs replaces the confirmed
+    # one, with its edges, its order and its codes. Header only and linked to no library of the project.
+    a0_add_registration_lane_test(m2_photo_correction_contracts tests/photo_correction_tests.cpp)
+    target_include_directories(m2_photo_correction_contracts PRIVATE src/m2/include)
     a0_add_registration_lane_test(m2_fixed_composite_registration_text_contracts tests/fixed_composite_registration_text_tests.cpp)
     target_include_directories(m2_fixed_composite_registration_text_contracts PRIVATE src/phase0/include)
     target_link_libraries(m2_fixed_composite_registration_text_contracts PRIVATE a0_m2_capture_registration)
