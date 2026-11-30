@@ -32,15 +32,23 @@ struct WpdAgentV2Response {
         payload;
 };
 
-// What the reader knows about the request it is answering. Every member is
-// optional; a member that is empty is not checked.
+// What the reader knows about the request it is answering. The operation and the
+// request id cannot be left out: an answer is never read without knowing what it
+// answers, so there is no default expectation. The other members are checked
+// when they are set, except `registered_aliases` for a `state`, which cannot be
+// empty.
 struct WpdAgentV2ResponseExpectation {
+    WpdAgentV2ResponseExpectation(WpdAgentV2Operation operation_in, std::string request_id_in)
+        : operation(operation_in), request_id(std::move(request_id_in)) {}
+
     // A success must carry this operation's success code.
-    std::optional<WpdAgentV2Operation> operation;
-    // A success must echo this id. A refusal may echo it or carry "rejected".
+    WpdAgentV2Operation operation;
+    // A success must echo this id. A refusal may echo it or carry "rejected". It
+    // has the shape of a request id.
     std::string request_id;
-    // What `hello` returned. `state` must list exactly these cameras in this
-    // order, and `hello` itself must not list anything else.
+    // What `hello` returned. A `state` must list exactly these cameras in this
+    // order, and is refused when this is empty; `hello` itself must not list
+    // anything else when this is not empty.
     std::vector<std::string> registered_aliases;
     // For `frame`.
     std::string camera_alias;
@@ -416,7 +424,7 @@ namespace wpd_agent_v2_detail {
 // must carry exactly the fixed sentence of its code, so a sentence that repeats
 // something of the request is a violation too.
 [[nodiscard]] inline WpdAgentV2ResponseParse ParseWpdAgentV2Response(
-    std::string_view json, const WpdAgentV2ResponseExpectation& expectation = {}) {
+    std::string_view json, const WpdAgentV2ResponseExpectation& expectation) {
     using namespace wpd_agent_v2_detail;
     WpdAgentV2ResponseParse result;
     const auto violation = [&result](const char* reason) -> WpdAgentV2ResponseParse {
@@ -426,6 +434,9 @@ namespace wpd_agent_v2_detail {
         return result;
     };
 
+    if (!IsWpdAgentRequestId(expectation.request_id)) {
+        return violation("the expectation does not hold the id of the request");
+    }
     if (json.size() > kWpdAgentMaxResponseBytes) return violation("the response is too large");
     JsonValue root;
     try {
@@ -459,7 +470,7 @@ namespace wpd_agent_v2_detail {
     if (!IsWpdAgentRequestId(request_id->string)) {
         return violation("the request id has the wrong shape");
     }
-    if (!expectation.request_id.empty() && request_id->string != expectation.request_id &&
+    if (request_id->string != expectation.request_id &&
         (success->boolean || request_id->string != kWpdAgentRejectedRequestId)) {
         return violation("the request id is not the id of the request");
     }
@@ -499,7 +510,7 @@ namespace wpd_agent_v2_detail {
         return std::nullopt;
     }();
     if (!operation.has_value()) return violation("the success code is not a known code");
-    if (expectation.operation.has_value() && *expectation.operation != *operation) {
+    if (expectation.operation != *operation) {
         return violation("the success code is not the code of the requested operation");
     }
 
@@ -517,9 +528,12 @@ namespace wpd_agent_v2_detail {
     case WpdAgentV2Operation::State: {
         WpdAgentV2StatePayload state;
         if (const char* reason = ReadStatePayload(*payload, state)) return violation(reason);
-        const std::vector<std::string>* aliases =
-            expectation.registered_aliases.empty() ? nullptr : &expectation.registered_aliases;
-        if (const char* reason = CheckWpdAgentV2State(state, aliases)) return violation(reason);
+        if (expectation.registered_aliases.empty()) {
+            return violation("the expectation does not hold the registered cameras");
+        }
+        if (const char* reason = CheckWpdAgentV2State(state, &expectation.registered_aliases)) {
+            return violation(reason);
+        }
         response.payload = std::move(state);
         break;
     }

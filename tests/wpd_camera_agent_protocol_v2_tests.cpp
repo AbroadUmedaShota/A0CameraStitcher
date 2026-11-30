@@ -356,6 +356,39 @@ const FixtureCase* CaseById(const Fixtures& fixtures, std::string_view id) {
 }
 
 // ---------------------------------------------------------------------------
+// What the reader is told about the request it answers
+// ---------------------------------------------------------------------------
+
+// The reader has no default expectation: the operation and the request id are always given. These build the
+// expectation that fits an answer text (its own request id, and the operation its success code names; a refusal
+// is read as an answer to a hello).
+WpdAgentV2Operation OperationOfResultCode(std::string_view result_code) {
+    for (const WpdAgentV2Operation candidate :
+         {WpdAgentV2Operation::Hello, WpdAgentV2Operation::State, WpdAgentV2Operation::Press,
+          WpdAgentV2Operation::Frame, WpdAgentV2Operation::CompositeFrame}) {
+        if (WpdAgentV2SuccessCode(candidate) == result_code) return candidate;
+    }
+    return WpdAgentV2Operation::Hello;
+}
+
+WpdAgentV2ResponseExpectation ExpectationOfRoot(const JsonValue& root, const std::vector<std::string>& aliases) {
+    WpdAgentV2ResponseExpectation expectation(OperationOfResultCode(StringOf(root, "resultCode")), StringOf(root, "requestId"));
+    expectation.registered_aliases = aliases;
+    return expectation;
+}
+
+WpdAgentV2ResponseExpectation ExpectationOfAnswer(const std::string& answer, const std::vector<std::string>& aliases) {
+    return ExpectationOfRoot(ParseJson(answer), aliases);
+}
+
+// The expectation for an answer that the builders wrote with the request id "r-1" (or another) for this operation.
+WpdAgentV2ResponseExpectation ExpectationOf(WpdAgentV2Operation operation, std::string request_id = "r-1") {
+    WpdAgentV2ResponseExpectation expectation(operation, std::move(request_id));
+    expectation.registered_aliases = {"CAM-A", "CAM-B"};
+    return expectation;
+}
+
+// ---------------------------------------------------------------------------
 // A reference for what the session decides (the codec does not decide these)
 // ---------------------------------------------------------------------------
 
@@ -497,10 +530,9 @@ void CheckFixtureCase(const Fixtures& fixtures, const FixtureCase& item) {
     // The response file: read strictly, same facts as the judgement, and written
     // again by the builders to the same bytes.
     const std::string response_text = ReadFixture(fixtures, item.response_file);
-    WpdAgentV2ResponseExpectation expectation;
-    expectation.request_id = outcome.request_id;
+    WpdAgentV2ResponseExpectation expectation(
+        WpdAgentV2OperationFromName(item.operation).value_or(WpdAgentV2Operation::Hello), outcome.request_id);
     expectation.registered_aliases = fixtures.aliases;
-    if (outcome.success) expectation.operation = WpdAgentV2OperationFromName(item.operation);
     const WpdAgentV2ResponseParse read = ParseWpdAgentV2Response(response_text, expectation);
     CheckNamed(read.ok, group, "response file is accepted by the strict reader");
     if (!read.ok) {
@@ -548,8 +580,9 @@ void CheckSampleStructure(const Fixtures& fixtures) {
             item.result_code != "LiveViewFrameUnavailable") {
             continue;
         }
+        const std::string answer = ReadFixture(fixtures, item.response_file);
         const WpdAgentV2ResponseParse read =
-            ParseWpdAgentV2Response(ReadFixture(fixtures, item.response_file));
+            ParseWpdAgentV2Response(answer, ExpectationOfAnswer(answer, fixtures.aliases));
         if (!read.ok) continue;
         if (const auto* hello = std::get_if<WpdAgentV2HelloPayload>(&read.response.payload)) {
             CheckNamed(hello->cameras == fixtures.aliases, item.id, "hello lists the registered aliases");
@@ -803,9 +836,12 @@ void TestV1CodecRefusesV2(const Fixtures& fixtures) {
           "the v1 answer to a v2 hello is a v1 refusal");
     // ... and the v2 reader does not take the v1 refusal as a v2 answer: this is
     // how a v2 client learns that it talks to a stage 1 Agent.
-    const WpdAgentV2ResponseParse v2_reading = ParseWpdAgentV2Response(
-        ReadFixture(fixtures, "v1-codec-refuses-v2-hello.response.json"));
+    const std::string v1_refusal = ReadFixture(fixtures, "v1-codec-refuses-v2-hello.response.json");
+    const WpdAgentV2ResponseParse v2_reading =
+        ParseWpdAgentV2Response(v1_refusal, ExpectationOfAnswer(v1_refusal, fixtures.aliases));
     Check(!v2_reading.ok, "the v2 reader does not take the v1 refusal as a v2 answer");
+    Check(v2_reading.violation == "the envelope is not the WPD dual v2 envelope",
+          "the v1 refusal is refused as another agreement, not for the expectation");
 
     // The v1 envelope with a stage 2 press or operation: the v1 codec refuses it by its own rules.
     {
@@ -867,7 +903,8 @@ void TestV2CodecRefusesV1Samples(const std::filesystem::path& v1_directory) {
         const auto response = ReadFile(v1_directory / StringOf(entry, "response"));
         Check(response.has_value(), "a v1 response sample can be read");
         if (!response.has_value()) continue;
-        CheckNamed(!ParseWpdAgentV2Response(*response).ok, "v2 reader / v1 response", id);
+        CheckNamed(!ParseWpdAgentV2Response(*response, ExpectationOfAnswer(*response, {"CAM-A", "CAM-B"})).ok,
+                   "v2 reader / v1 response", id);
         ++responses;
     }
     Check(requests >= 10 && responses >= 15, "the v1 samples were read");
@@ -1560,15 +1597,26 @@ void TestBuilders() {
     // The state and hello that are good.
     {
         const std::string good = BuildWpdAgentV2StateResponse("r-1", GoodState(), kAliases);
-        const WpdAgentV2ResponseParse read = ParseWpdAgentV2Response(good);
+        const WpdAgentV2ResponseParse read = ParseWpdAgentV2Response(good, ExpectationOf(WpdAgentV2Operation::State));
         Check(read.ok, "a good state is written and read");
-        WpdAgentV2ResponseExpectation expectation;
-        expectation.registered_aliases = kAliases;
-        expectation.request_id = "r-1";
-        expectation.operation = WpdAgentV2Operation::State;
+        const WpdAgentV2ResponseExpectation expectation = ExpectationOf(WpdAgentV2Operation::State);
         Check(ParseWpdAgentV2Response(good, expectation).ok, "a good state meets the expectation");
         const std::string hello = BuildWpdAgentV2HelloResponse("r-1", GoodHello());
-        Check(ParseWpdAgentV2Response(hello).ok, "a good hello is written and read");
+        Check(ParseWpdAgentV2Response(hello, ExpectationOf(WpdAgentV2Operation::Hello)).ok, "a good hello is written and read");
+        // The expectation is never left out: no operation or request id of the answer is checked against nothing.
+        Check(!ParseWpdAgentV2Response(good, ExpectationOf(WpdAgentV2Operation::State, "")).ok,
+              "an expectation without a request id is refused");
+        Check(!ParseWpdAgentV2Response(good, ExpectationOf(WpdAgentV2Operation::State, "bad id")).ok,
+              "an expectation with a request id of the wrong shape is refused");
+        Check(!ParseWpdAgentV2Response(good, ExpectationOf(WpdAgentV2Operation::Hello)).ok,
+              "a state answer to a hello request is refused");
+        Check(!ParseWpdAgentV2Response(good, ExpectationOf(WpdAgentV2Operation::State, "r-2")).ok,
+              "an answer with the id of another request is refused");
+        WpdAgentV2ResponseExpectation no_cameras = ExpectationOf(WpdAgentV2Operation::State);
+        no_cameras.registered_aliases.clear();
+        Check(!ParseWpdAgentV2Response(good, no_cameras).ok,
+              "a state is not read against an empty list of cameras");
+
     }
 
     // Texts: every text field refuses every text that discloses or is malformed, in the builder and
@@ -1600,7 +1648,7 @@ void TestBuilders() {
             JsonValue* node = Find(root, path);
             if (node == nullptr) return false;
             *node = Str(text);
-            return !ParseWpdAgentV2Response(Serialize(root)).ok;
+            return !ParseWpdAgentV2Response(Serialize(root), ExpectationOf(WpdAgentV2Operation::State)).ok;
         };
         CheckNamed(reader_refuses({"payload", "composite", "rows", "1", "text"}), "reader row text", text);
         CheckNamed(reader_refuses({"payload", "level", "0", "text"}), "reader level text", text);
@@ -1610,7 +1658,8 @@ void TestBuilders() {
         const std::string hello_text = BuildWpdAgentV2HelloResponse("r-1", GoodHello());
         JsonValue hello_root = ParseJson(hello_text);
         *Find(hello_root, {"payload", "stepPosition", "sizes", "1", "text"}) = Str(text);
-        CheckNamed(!ParseWpdAgentV2Response(Serialize(hello_root)).ok, "reader amount text", text);
+        CheckNamed(!ParseWpdAgentV2Response(Serialize(hello_root), ExpectationOf(WpdAgentV2Operation::Hello)).ok,
+                   "reader amount text", text);
     }
     // The sentences of the composite display do not name a camera alias, in any case. The failure text of a
     // camera (shown with the camera's own tab) may.
@@ -1631,10 +1680,12 @@ void TestBuilders() {
         const std::string good = BuildWpdAgentV2StateResponse("r-1", GoodState(), kAliases);
         JsonValue root = ParseJson(good);
         *Find(root, {"payload", "composite", "rows", "1", "text"}) = Str(text);
-        CheckNamed(!ParseWpdAgentV2Response(Serialize(root)).ok, "reader: row text names an alias", text);
+        CheckNamed(!ParseWpdAgentV2Response(Serialize(root), ExpectationOf(WpdAgentV2Operation::State)).ok,
+                   "reader: row text names an alias", text);
         JsonValue step_root = ParseJson(good);
         *Find(step_root, {"payload", "stepPosition", "cameras", "0", "text"}) = Str(text);
-        CheckNamed(!ParseWpdAgentV2Response(Serialize(step_root)).ok, "reader: position word names an alias", text);
+        CheckNamed(!ParseWpdAgentV2Response(Serialize(step_root), ExpectationOf(WpdAgentV2Operation::State)).ok,
+                   "reader: position word names an alias", text);
     }
     {
         WpdAgentV2StatePayload state = GoodState();
@@ -1757,9 +1808,7 @@ void TestBuilders() {
         press.size = WpdAgentV2StepSize::Fine;
         press.seen_serial = 9;
         const std::string step = BuildWpdAgentV2PressResponse("r-2", press);
-        WpdAgentV2ResponseExpectation expectation;
-        expectation.request_id = "r-2";
-        expectation.operation = WpdAgentV2Operation::Press;
+        WpdAgentV2ResponseExpectation expectation = ExpectationOf(WpdAgentV2Operation::Press, "r-2");
         expectation.press = press;
         Check(ParseWpdAgentV2Response(step, expectation).ok, "the step answer repeats the step request");
         for (const auto& edit : std::vector<std::function<void(WpdAgentV2PressPayload&)>>{
@@ -1786,9 +1835,10 @@ void TestBuilders() {
     {
         const std::vector<std::uint8_t> jpeg = FakeJpeg(100);
         const std::string frame = BuildWpdAgentV2FrameResponse("r-1", "CAM-A", 3, 640, 424, jpeg);
-        Check(ParseWpdAgentV2Response(frame).ok, "a frame is written and read");
+        Check(ParseWpdAgentV2Response(frame, ExpectationOf(WpdAgentV2Operation::Frame)).ok, "a frame is written and read");
         const std::string composite = BuildWpdAgentV2CompositeFrameResponse("r-1", 3, 0, 640, 424, jpeg);
-        const WpdAgentV2ResponseParse read = ParseWpdAgentV2Response(composite);
+        const WpdAgentV2ResponseParse read =
+            ParseWpdAgentV2Response(composite, ExpectationOf(WpdAgentV2Operation::CompositeFrame));
         Check(read.ok, "a composite frame is written and read");
         const auto* payload = std::get_if<WpdAgentV2CompositeFramePayload>(&read.response.payload);
         Check(payload != nullptr && payload->jpeg == jpeg && payload->placement_serial == 0U &&
@@ -1817,7 +1867,7 @@ void TestBuilders() {
     // Refusals: always written, with the fixed sentence, and with "rejected" for a bad id.
     for (const auto& entry : kWpdAgentV2Rejections) {
         const std::string good = BuildWpdAgentV2Rejection(entry.rejection, "r-1");
-        const WpdAgentV2ResponseParse read = ParseWpdAgentV2Response(good);
+        const WpdAgentV2ResponseParse read = ParseWpdAgentV2Response(good, ExpectationOf(WpdAgentV2Operation::Hello));
         CheckNamed(read.ok && !read.response.success && read.response.result_code == entry.code,
                    "refusal", std::string(entry.code));
         const std::string rejected = BuildWpdAgentV2Rejection(entry.rejection, "bad id");
@@ -1834,15 +1884,28 @@ void TestBuilders() {
 
 void TestResponseReaderRefusals(const Fixtures& fixtures) {
     const auto load = [&fixtures](const char* name) { return ParseJson(ReadFixture(fixtures, name)); };
+    using Adjust = std::function<void(WpdAgentV2ResponseExpectation&)>;
+    // The expectation of a mutation is the one that fits the sample before it was changed, so that a violation is
+    // there because of the change. The sample itself is read without a violation unless the expectation is adjusted.
+    const auto expectation_of = [&fixtures](const JsonValue& original, std::string_view name, const Adjust& adjust) {
+        WpdAgentV2ResponseExpectation expectation = ExpectationOfRoot(original, fixtures.aliases);
+        if (adjust) {
+            adjust(expectation);
+        } else {
+            CheckNamed(ParseWpdAgentV2Response(Serialize(original), expectation).ok, "mutation base", name);
+        }
+        return expectation;
+    };
     const auto violates = [](std::string_view name, const JsonValue& root,
-                             const WpdAgentV2ResponseExpectation& expectation = {}) {
+                             const WpdAgentV2ResponseExpectation& expectation) {
         const WpdAgentV2ResponseParse read = ParseWpdAgentV2Response(Serialize(root), expectation);
         CheckNamed(!read.ok, "mutation", name);
     };
     const auto mutate = [&](const char* file, std::string_view name,
                             std::initializer_list<std::string_view> path, JsonValue replacement,
-                            const WpdAgentV2ResponseExpectation& expectation = {}) {
+                            const Adjust& adjust = nullptr) {
         JsonValue root = load(file);
+        const WpdAgentV2ResponseExpectation expectation = expectation_of(root, name, adjust);
         JsonValue* node = Find(root, path);
         CheckNamed(node != nullptr, "mutation path", name);
         if (node == nullptr) return;
@@ -1852,20 +1915,22 @@ void TestResponseReaderRefusals(const Fixtures& fixtures) {
     const auto remove = [&](const char* file, std::string_view name,
                             std::initializer_list<std::string_view> parent, const char* key) {
         JsonValue root = load(file);
+        const WpdAgentV2ResponseExpectation expectation = expectation_of(root, name, nullptr);
         JsonValue* node = Find(root, parent);
         CheckNamed(node != nullptr, "mutation path", name);
         if (node == nullptr) return;
         node->object.erase(key);
-        violates(name, root);
+        violates(name, root, expectation);
     };
     const auto add = [&](const char* file, std::string_view name,
                          std::initializer_list<std::string_view> parent, const char* key) {
         JsonValue root = load(file);
+        const WpdAgentV2ResponseExpectation expectation = expectation_of(root, name, nullptr);
         JsonValue* node = Find(root, parent);
         CheckNamed(node != nullptr, "mutation path", name);
         if (node == nullptr) return;
         node->object[key] = Num("1");
-        violates(name, root);
+        violates(name, root, expectation);
     };
 
     // Envelope.
@@ -1879,12 +1944,12 @@ void TestResponseReaderRefusals(const Fixtures& fixtures) {
     add("hello.response.json", "envelope extra", {}, "extra");
     remove("hello.response.json", "envelope without success", {}, "success");
     {
-        WpdAgentV2ResponseExpectation expectation;
-        expectation.request_id = "wd-0001";
-        mutate("hello.response.json", "request id of another request", {"requestId"}, Str("wd-9999"), expectation);
+        // The sample answers the request "wd-0001".
+        mutate("hello.response.json", "request id of another request", {"requestId"}, Str("wd-9999"));
         // "rejected" is allowed only on a refusal.
-        mutate("hello.response.json", "rejected on a success", {"requestId"}, Str("rejected"), expectation);
-        expectation.operation = WpdAgentV2Operation::State;
+        mutate("hello.response.json", "rejected on a success", {"requestId"}, Str("rejected"));
+        WpdAgentV2ResponseExpectation expectation(WpdAgentV2Operation::State, "wd-0001");
+        expectation.registered_aliases = fixtures.aliases;
         const WpdAgentV2ResponseParse wrong = ParseWpdAgentV2Response(
             ReadFixture(fixtures, "hello.response.json"), expectation);
         Check(!wrong.ok, "a hello answer to a state request is a violation");
@@ -1921,11 +1986,8 @@ void TestResponseReaderRefusals(const Fixtures& fixtures) {
     mutate("hello.response.json", "an empty amount text", {"payload", "stepPosition", "sizes", "0", "text"}, Str(""));
     add("hello.response.json", "step position extra", {"payload", "stepPosition"}, "extra");
     add("hello.response.json", "size entry extra", {"payload", "stepPosition", "sizes", "0"}, "extra");
-    {
-        WpdAgentV2ResponseExpectation expectation;
-        expectation.registered_aliases = {"CAM-A", "CAM-B", "CAM-C"};
-        mutate("hello.response.json", "hello cameras that are not the expected list", {"payload", "stage"}, Num("2"), expectation);
-    }
+    mutate("hello.response.json", "hello cameras that are not the expected list", {"payload", "stage"}, Num("2"),
+           [](WpdAgentV2ResponseExpectation& expectation) { expectation.registered_aliases = {"CAM-A", "CAM-B", "CAM-C"}; });
 
     // state: fields.
     add("state-live.response.json", "state extra", {"payload"}, "extra");
@@ -1997,9 +2059,11 @@ void TestResponseReaderRefusals(const Fixtures& fixtures) {
     mutate("state-live.response.json", "frame age null with frames", {"payload", "cameras", "0", "frameAgeMs"}, Null());
     {
         // The registered aliases the expectation holds are the order of the cameras and of the level entries.
-        WpdAgentV2ResponseExpectation expectation;
-        expectation.registered_aliases = {"CAM-B", "CAM-A"};
-        mutate("state-live.response.json", "state in another camera order", {"payload", "placement", "serial"}, Num("0"), expectation);
+        mutate("state-live.response.json", "state in another camera order", {"payload", "placement", "serial"}, Num("0"),
+               [](WpdAgentV2ResponseExpectation& expectation) { expectation.registered_aliases = {"CAM-B", "CAM-A"}; });
+        // A state is not read against an empty list of cameras.
+        mutate("state-live.response.json", "state read against no cameras", {"payload", "placement", "serial"}, Num("0"),
+               [](WpdAgentV2ResponseExpectation& expectation) { expectation.registered_aliases.clear(); });
     }
 
     // Refusals: the fixed sentence only.
@@ -2059,7 +2123,8 @@ void TestResponseReaderRefusals(const Fixtures& fixtures) {
         // A composite frame of exactly 256 KiB is read; one byte more is not.
         const std::vector<std::uint8_t> big = FakeJpeg(kWpdAgentV2MaxCompositeFrameBytes);
         const std::string answer = BuildWpdAgentV2CompositeFrameResponse("r-1", 1, 0, 1024, 1024, big);
-        const WpdAgentV2ResponseParse read = ParseWpdAgentV2Response(answer);
+        const WpdAgentV2ResponseParse read =
+            ParseWpdAgentV2Response(answer, ExpectationOf(WpdAgentV2Operation::CompositeFrame));
         Check(read.ok, "a composite frame of 256 KiB is read");
         Check(answer.size() <= kWpdAgentMaxResponseBytes, "a composite frame of 256 KiB is within the response limit");
         // A frame keeps its own (equal) limits and its own alias.
@@ -2070,9 +2135,8 @@ void TestResponseReaderRefusals(const Fixtures& fixtures) {
             root.object["payload"].object["placementSerial"] = Num("1");
             violates("frame with a placement serial", root);
         }
-        WpdAgentV2ResponseExpectation expectation;
-        expectation.camera_alias = "CAM-B";
-        mutate("frame.response.json", "frame from another camera", {"payload", "width"}, Num("32"), expectation);
+        mutate("frame.response.json", "frame from another camera", {"payload", "width"}, Num("32"),
+               [](WpdAgentV2ResponseExpectation& expectation) { expectation.camera_alias = "CAM-B"; });
     }
 
     // Press answers.

@@ -343,6 +343,8 @@ v1 と同じ。応答の中身は、alias・状態の符号・数・パスを含
 
 ## client の検証
 
+C++ の答えの読み手（試験が使う client の模型）は、どの答えを読む時も、頼みの操作と要求 ID を渡される。渡し忘れた時の既定値は無く、要求 ID が要求 ID の形でない・`state` を読むのに登録済みの alias の一覧が空、の時は答えを読まずに断る。
+
 client は応答を受けたら、封筒と `payload` の項目の過不足に加えて、次を確かめ、1 つでも合わなければ不正な応答として扱う。
 
 - `hello`: `stepPosition.cameras` が `cameras` の先頭を除いた物と同じ順。向きと刻みの表が固定の順。`stage` が 2 でない `hello` は `WpdDualProtocolRequired` として扱う（この取り決めの Agent ではない）
