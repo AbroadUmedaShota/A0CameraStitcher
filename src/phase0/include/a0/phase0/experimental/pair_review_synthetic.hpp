@@ -30,10 +30,12 @@
 // before it is flushed and renamed. Development smoke and tests only (the same declaration as in tests/offline_stitcher_tests.cpp).
 // Two more: after the composite JPEG is saved and verified (before the gate and the report), and after the report is saved (before the
 // writer returns). The smoke closes the deadline there.
+// And one that makes the n-th deadline check of the writer (counting from 1) and every later one find the deadline passed; 0 switches it off.
 namespace a0::m2::detail {
 void SetBeforePartialFlushTestHook(void (*hook)()) noexcept;
 void SetAfterReviewJpegTestHook(void (*hook)()) noexcept;
 void SetBeforeReviewReturnTestHook(void (*hook)()) noexcept;
+void SetReviewDeadlineExpiresAtCheckTestHook(unsigned check_number) noexcept;
 }
 
 namespace a0::phase0::experimental::pair_synthetic {

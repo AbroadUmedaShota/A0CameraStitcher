@@ -378,6 +378,11 @@ struct StillReviewRequest {
         // null). Given, it is recorded as it was given; it is used for the composite as ADR-0046 says, and only when its condition_sha256 is
         // this condition's. It is never an input of the estimate on the originals.
         std::optional<ConfirmedPosition> confirmed_position;
+        // The pair capture sets this: a window that closes after the originals were saved does not take the composite away. From the first check that
+        // finds the deadline passed, the writer drops every stage it still can, draws with the position it was given or else the condition's own, and
+        // writes its JPEG and its report. False (a calibration's sample, whose window is its own): a check that finds the deadline passed stops the
+        // writer with an exception, as for every other review.
+        bool survives_deadline{false};
     };
     std::optional<FixedCompositeRegistration> fixed_composite_registration;
 };
@@ -427,9 +432,11 @@ struct StillReviewResult {
     // and registration_milliseconds each stage (for the log only: never in the report, addendum 11.25.4).
     std::optional<SavedFixedCompositeRegistration> fixed_composite_registration;
     std::optional<CaptureStageMilliseconds> registration_milliseconds;
-    // True when the request's deadline had passed by the time the writer returned. The writer stops with an exception while the
-    // composite JPEG is not yet saved and verified; after that point it finishes the report and keeps both files (the deadline does
-    // not undo a finished composite), and the caller shows that the deadline was passed. Never written into a report.
+    // True when the request's deadline had passed by the time the writer returned. A registered fixed composite (condition v3) whose
+    // request sets survives_deadline (only the pair capture does) is not stopped by the deadline: it drops the stages it still can,
+    // draws, writes its JPEG and its report, and sets this. Every other review (a calibration's sample included) stops with an
+    // exception while the composite JPEG is not yet saved and verified, and after that point finishes the report and keeps both files
+    // (the deadline does not undo a finished composite). The caller shows that the deadline was passed. Never written into a report.
     bool deadline_passed{false};
 };
 // Exists only in the explicitly enabled development preview build. A separate

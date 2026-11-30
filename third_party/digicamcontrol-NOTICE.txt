@@ -20,6 +20,13 @@ GetObjectInfo/GetObject identifiers and ObjectInfo fields in BaseMTPCamera.cs
 at the same fixed commit. No upstream capture/retry loop or settings writer
 is copied. The single-use shutter, strict attribution, partial retention and
 verified PC persistence workflow are implemented for this repository.
+The product still-capture sources (ADR-0039 conditions 7 and 8; the product gate
+is not implemented yet, see PTP_PROTOCOL_REFERENCES.md) also reference the
+RecordingMedia identifier 0xD10B and its one-byte values (1 for SDRAM, 0 otherwise)
+in NikonBase.cs, and read the D810 class chain (NikonD810.cs, NikonD600.cs,
+NikonD600Base.cs, NikonD800.cs) only to confirm that the CompressionSetting 0x5004
+table is not replaced there, all at the same fixed commit. No upstream
+implementation is copied.
 The upstream copyright and MIT license follow.
 The development level display uses only the public numeric facts for the roll,
 pitch and yaw positions 52/56/60 in NikonD600Base.cs (read there as big-endian

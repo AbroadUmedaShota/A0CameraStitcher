@@ -6,7 +6,7 @@
 // Pixels, Decode and LiveCameraCore), the shared state (the stop flags, the output lock, the WPD I/O lock, the shutdown stages,
 // live_pair_shared, cleanup_only, recovery_workflow_mutex), Log, Check, ComScope and Values, and after the headers that file includes at its top.
 std::array<std::wstring,2> Discover(){
-    auto path=DefaultIdentityMapPath();path.replace_filename("camera-map-wpd.json");IdentityMap map(path);
+    auto path=AgentIdentityMapPath();IdentityMap map(path);
     if(!map.FindIdentity("CAM-A") || !map.FindIdentity("CAM-B"))throw std::runtime_error("registered A/B map required");
     ComPtr<IPortableDeviceManager> manager;Check(CoCreateInstance(CLSID_PortableDeviceManager,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&manager)),"manager");
     Check(manager->RefreshDeviceList(),"refresh");DWORD count{};Check(manager->GetDevices(nullptr,&count),"device count");
@@ -39,7 +39,7 @@ public:
     StillLane(std::wstring id,std::string alias,Clock::time_point outer_deadline,bool preflight_only):
         id_(std::move(id)),alias_(std::move(alias)),preflight_only_(preflight_only),
         deadline_(std::min(outer_deadline,Clock::now()+std::chrono::seconds(180))),
-        evidence_(std::in_place,DefaultIdentityMapPath().parent_path().parent_path()/(preflight_only?"wpd-preflights":"wpd-captures"),NewRunId(),"wpd-public-ptp-sdram-development"){
+        evidence_(std::in_place,WpdAppDataFolder()/(preflight_only?"wpd-preflights":"wpd-captures"),NewRunId(),"wpd-public-ptp-sdram-development"){
         partial_path_=evidence_->RunRoot()/(alias_+"-transport.jpg.partial");
     }
     StillLane(const StillLane&)=delete;
@@ -49,7 +49,7 @@ public:
         bool identity_mismatch=false;
         try{
             device_=Open(id_,GENERIC_READ|GENERIC_WRITE);opened_=true;
-            auto map_path=DefaultIdentityMapPath();map_path.replace_filename("camera-map-wpd.json");IdentityMap map(map_path);
+            auto map_path=AgentIdentityMapPath();IdentityMap map(map_path);
             if(map.FindAlias(Identity(device_.Get()))!=std::optional<std::string>(alias_)){identity_mismatch=true;throw std::runtime_error("still camera alias mismatch");}
             if(!preflight_only_){
                 partial_=CreateFileW(partial_path_.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL|FILE_FLAG_OPEN_REPARSE_POINT|FILE_FLAG_WRITE_THROUGH,nullptr);
@@ -293,7 +293,7 @@ SettingsCameraResult ReadCameraSettings(const std::wstring& id,const std::string
     std::atomic<bool> busy{},cancelled{};std::atomic<ULONGLONG> tick{};std::jthread watchdog;
     try{
         device=Open(id,GENERIC_READ|GENERIC_WRITE);opened=true;
-        auto map_path=DefaultIdentityMapPath();map_path.replace_filename("camera-map-wpd.json");IdentityMap map(map_path);
+        auto map_path=AgentIdentityMapPath();IdentityMap map(map_path);
         if(map.FindAlias(Identity(device.Get()))!=std::optional<std::string>(alias))MarkSettingsUnread(result,"identity_mismatch");
         else{
             watchdog=std::jthread([&](std::stop_token token){
@@ -437,8 +437,7 @@ struct DevPreviewCamera final:LiveCameraCore<DevPreviewCamera> {
     }
     // What the common core asks of the development camera. Each one stands where the same lines stood in the worker.
     std::filesystem::path IdentityMapPath() const {
-        auto path=DefaultIdentityMapPath();path.replace_filename("camera-map-wpd.json");
-        return path;
+        return AgentIdentityMapPath();
     }
     // The explicit cleanup run (no start, no focus): true when it ran, false when the ordinary worker follows.
     bool RunCleanupOnly(){

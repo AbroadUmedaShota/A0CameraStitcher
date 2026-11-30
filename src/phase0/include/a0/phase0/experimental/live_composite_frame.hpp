@@ -1,0 +1,188 @@
+#pragma once
+// The picture of C for one pair of live frames, without a window: reduce the two frames, turn them like the rig is mounted, choose how C is
+// drawn for that size, take the plan that is in force, draw, and hand back the pixels or the reason that nothing was drawn. The development
+// preview calls these functions from its merge loop and keeps the locks, the timing and the published state to itself; any other host that
+// draws C calls the same functions, so that a picture of C is made in one place of C++.
+//
+// What this header does not hold: a window, a device context, a message, a timer, a lock, a clock, a log, a camera, a file or an environment
+// variable. Text is returned as UTF-8 (a window widens it). Nothing here changes how C is drawn: the reduction is the one that the preview
+// had (the longer side to 640 pixels at most, by whole-pixel steps), and the drawing is RenderFixedPreview of the plan that was chosen.
+#include "a0/m2/experimental/mount_orientation.hpp"
+#include "a0/m2/render.hpp"
+#include "a0/phase0/experimental/fixed_composite_preview.hpp"
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <exception>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace a0::phase0::experimental {
+
+// The longest side of a reduced live frame. The same bound as the plan of C accepts (kFixedPreviewMaximumDimension).
+inline constexpr unsigned kLiveFrameReducedDimension=640;
+static_assert(kLiveFrameReducedDimension==kFixedPreviewMaximumDimension,"a reduced live frame must be a size that the plan of C accepts");
+
+// A frame as it is held for display: four bytes per pixel in the order blue, green, red and one byte that is not read (it is written as 0).
+struct LiveFramePixels {
+    std::uint32_t width{},height{};
+    std::vector<std::uint8_t> bytes;
+};
+
+// The frame with every divisor-th pixel in each direction, so that its longer side is at most kLiveFrameReducedDimension. `Frame` is any
+// type with width, height and bytes in the layout of LiveFramePixels. Bounds the CPU work of C independently of how the frames are acquired
+// and displayed. A frame whose bytes are fewer than its size says is refused.
+template<class Frame>
+a0::m2::render::BgrImage ReduceLiveFrame(const Frame& frame){
+    const unsigned width=static_cast<unsigned>(frame.width),height=static_cast<unsigned>(frame.height);
+    if(frame.bytes.size()<static_cast<std::size_t>(width)*height*4)throw std::invalid_argument("live frame is smaller than its size says");
+    const unsigned divisor=std::max(1u,(std::max(width,height)+kLiveFrameReducedDimension-1)/kLiveFrameReducedDimension);
+    a0::m2::render::BgrImage result{width/divisor,height/divisor,{}};
+    result.bgr.resize(static_cast<std::size_t>(result.width)*result.height*3);
+    for(unsigned y=0;y<result.height;++y)for(unsigned x=0;x<result.width;++x){
+        const auto source=(static_cast<std::size_t>(y*divisor)*width+x*divisor)*4;
+        const auto target=(static_cast<std::size_t>(y)*result.width+x)*3;
+        std::copy_n(frame.bytes.data()+source,3,result.bgr.data()+target);
+    }
+    return result;
+}
+
+// The display form of a picture of C (or of any BGR image): the fourth byte of every pixel is 0.
+inline LiveFramePixels LiveFramePixelsOf(const a0::m2::render::BgrImage& image){
+    LiveFramePixels next{image.width,image.height,{}};
+    next.bytes.resize(static_cast<std::size_t>(next.width)*next.height*4);
+    for(std::size_t i=0,j=0;i<image.bgr.size();i+=3,j+=4)std::copy_n(image.bgr.data()+i,3,next.bytes.data()+j);
+    return next;
+}
+
+// The two frames of a pair as C and the estimate of the live registration both read them: reduced, then turned by the mount orientation
+// (proposal, manual shifts and render all share the oriented frame).
+struct LiveReducedPair {
+    a0::m2::render::BgrImage a,b;
+};
+template<class Frame>
+LiveReducedPair ReduceLivePair(const Frame& a,const Frame& b,a0::m2::experimental::MountOrientation orientation){
+    LiveReducedPair pair{ReduceLiveFrame(a),ReduceLiveFrame(b)};
+    a0::m2::experimental::OrientRenderInput(pair.a,orientation);
+    a0::m2::experimental::OrientRenderInput(pair.b,orientation);
+    return pair;
+}
+
+// ChoosePreviewC, with S (the correspondence of the live frame and the photograph) given by the caller when it is not the one that the build
+// has. Without `maps` it is ChoosePreviewC itself, which takes S from LiveViewMapsFor, the one place that says where S comes from; this header
+// holds no value of S and no condition on where S comes from. Only a condition v2 or v3 is drawn through S; every other case is
+// ChoosePreviewC's.
+inline FixedPreviewChoice ChooseLiveComposite(const FixedPreviewSource& source,a0::m2::experimental::MountOrientation orientation,
+    unsigned view_width,unsigned view_height,const LiveViewMaps* maps=nullptr){
+    if(!maps || (!source.loaded_v2 && !source.loaded_v3))return ChoosePreviewC(source,orientation,view_width,view_height);
+    FixedPreviewChoice choice;
+    choice.plan.view_width=view_width;choice.plan.view_height=view_height;
+    choice.plan=source.loaded_v2?PlanFixedPreviewV2(*source.loaded_v2,orientation,view_width,view_height,maps)
+        :PlanFixedPreviewV3(*source.loaded_v3,orientation,view_width,view_height,maps);
+    choice.mode=choice.plan.skip?PreviewCMode::unavailable:PreviewCMode::fixed_composite;
+    return choice;
+}
+
+// How C is drawn depends on the condition and on the size of the reduced frames, not on what the frames show, so it is chosen when the size
+// is first seen or changes and kept while it stays. `maps` (see ChooseLiveComposite) must be the same for every call of one object.
+struct LiveCompositeChoice {
+    std::optional<FixedPreviewChoice> choice;
+    unsigned width{},height{};
+    // Chooses again when nothing was chosen or the size differs. True when a choice was made now (the caller logs it and tells whoever bakes
+    // plans). When ChoosePreviewC throws, the earlier choice and size are kept.
+    bool Refresh(const FixedPreviewSource& source,a0::m2::experimental::MountOrientation orientation,unsigned view_width,unsigned view_height,
+        const LiveViewMaps* maps=nullptr){
+        if(choice && width==view_width && height==view_height)return false;
+        choice=ChooseLiveComposite(source,orientation,view_width,view_height,maps);
+        width=view_width;height=view_height;
+        return true;
+    }
+};
+
+// The choice that a picture is drawn with when a live registration has baked the plan for the position in force: the plan that it holds, in
+// a choice of the same mode. Empty when the base choice is the one in force (no runtime, a mode other than the registered fixed
+// composite, a plan that is not a registered one, or no plan baked yet). `Runtime` is a pointer to anything with CurrentPlan() that
+// returns a pointer to the baked plan or a null one (the preview's live registration runtime).
+template<class Runtime>
+std::optional<FixedPreviewChoice> BakedChoiceInForce(const FixedPreviewChoice& base,const Runtime& runtime){
+    if(runtime && base.mode==PreviewCMode::fixed_composite && base.plan.live){
+        if(const auto current=runtime->CurrentPlan()){
+            FixedPreviewChoice baked;
+            baked.mode=base.mode;baked.plan=*current;
+            return baked;
+        }
+    }
+    return std::nullopt;
+}
+
+// UTF-8 of a wide text (the sentences of FixedPreviewUnavailableText are wide). Pairs of surrogates are one code point; a lone surrogate is
+// the replacement character.
+inline std::string LiveCompositeUtf8Of(std::wstring_view text){
+    std::string utf8;
+    const auto append=[&](std::uint32_t code){
+        if(code<0x80)utf8+=static_cast<char>(code);
+        else if(code<0x800){utf8+=static_cast<char>(0xC0|(code>>6));utf8+=static_cast<char>(0x80|(code&0x3F));}
+        else if(code<0x10000){utf8+=static_cast<char>(0xE0|(code>>12));utf8+=static_cast<char>(0x80|((code>>6)&0x3F));utf8+=static_cast<char>(0x80|(code&0x3F));}
+        else{utf8+=static_cast<char>(0xF0|(code>>18));utf8+=static_cast<char>(0x80|((code>>12)&0x3F));utf8+=static_cast<char>(0x80|((code>>6)&0x3F));utf8+=static_cast<char>(0x80|(code&0x3F));}
+    };
+    for(std::size_t i=0;i<text.size();++i){
+        std::uint32_t code=static_cast<std::uint32_t>(text[i]);
+        if(code>=0xD800 && code<=0xDBFF && i+1<text.size() && static_cast<std::uint32_t>(text[i+1])>=0xDC00 && static_cast<std::uint32_t>(text[i+1])<=0xDFFF){
+            code=0x10000+((code-0xD800)<<10)+(static_cast<std::uint32_t>(text[i+1])-0xDC00);++i;
+        }else if(code>=0xD800 && code<=0xDFFF)code=0xFFFD;
+        append(code);
+    }
+    return utf8;
+}
+
+// The sentence for a picture that could not be drawn although the plan said it could (the frames did not fit the plan, or memory ran out).
+inline std::string LiveCompositeDrawFailedText(){
+    return LiveCompositeUtf8Of(L"固定の合成条件でCを描けませんでした。A/Bのフレームの大きさを確認してください");
+}
+
+enum class LiveCompositeOutcome {
+    drawn,        // pixels, the brightness ratios and the seam column are set
+    unavailable,  // a condition exists but C is not drawn with it: skip says why, text is the sentence
+    failed,       // the plan could not draw these frames: text is the sentence
+    not_fixed     // no condition (the uncalibrated C): this function draws nothing
+};
+struct LiveCompositeFrame {
+    LiveCompositeOutcome outcome{LiveCompositeOutcome::not_fixed};
+    LiveFramePixels pixels;
+    // Measured from the two frames of this call (the range of the brightness ratio along the seam) and the seam column in the pixels of `pixels`.
+    double ratio_minimum{1},ratio_maximum{1};
+    std::uint32_t seam_column{};
+    std::optional<a0::m2::experimental::FixedCompositeSkip> skip;
+    std::string text;   // UTF-8; empty when drawn or not_fixed
+};
+
+// One picture of C with the choice in force. `a` and `b` are the reduced, oriented frames of the size that the plan was made for. A
+// refusal of the condition is an outcome, not an exception; so is a frame that does not fit the plan.
+inline LiveCompositeFrame DrawLiveComposite(const FixedPreviewChoice& choice,const a0::m2::render::BgrImage& a,const a0::m2::render::BgrImage& b){
+    LiveCompositeFrame frame;
+    if(choice.mode==PreviewCMode::uncalibrated)return frame;
+    if(choice.mode==PreviewCMode::unavailable){
+        if(!choice.plan.skip){frame.outcome=LiveCompositeOutcome::failed;frame.text=LiveCompositeDrawFailedText();return frame;}
+        frame.outcome=LiveCompositeOutcome::unavailable;
+        frame.skip=choice.plan.skip;
+        frame.text=LiveCompositeUtf8Of(FixedPreviewUnavailableText(*choice.plan.skip));
+        return frame;
+    }
+    try{
+        auto drawn=RenderFixedPreview(choice.plan,a,b);
+        frame.pixels=LiveFramePixelsOf(drawn.image);
+        frame.ratio_minimum=drawn.record.ratio_minimum;frame.ratio_maximum=drawn.record.ratio_maximum;
+        frame.seam_column=choice.plan.view.seam_column;
+        frame.outcome=LiveCompositeOutcome::drawn;
+    }catch(const std::exception&){
+        frame=LiveCompositeFrame{};
+        frame.outcome=LiveCompositeOutcome::failed;
+        frame.text=LiveCompositeDrawFailedText();
+    }
+    return frame;
+}
+}
