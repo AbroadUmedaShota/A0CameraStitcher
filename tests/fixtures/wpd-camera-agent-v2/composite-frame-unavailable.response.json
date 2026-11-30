@@ -1,0 +1,11 @@
+{
+  "schemaVersion": "a0.camera-agent.wpd-dual.v2",
+  "simulation": false,
+  "marker": "WpdDual",
+  "requestId": "wd-0007",
+  "success": false,
+  "resultCode": "CompositeFrameUnavailable",
+  "payload": {
+    "detail": "no composite frame is available"
+  }
+}

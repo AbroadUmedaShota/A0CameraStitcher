@@ -1,0 +1,11 @@
+{
+  "schemaVersion": "a0.camera-agent.wpd-dual.v2",
+  "simulation": false,
+  "marker": "WpdDual",
+  "requestId": "wd-0114",
+  "success": false,
+  "resultCode": "UnknownDirection",
+  "payload": {
+    "detail": "the direction is not in the direction table"
+  }
+}

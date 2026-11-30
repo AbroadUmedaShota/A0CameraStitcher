@@ -1,0 +1,11 @@
+{
+  "schemaVersion": "a0.camera-agent.wpd-dual.v2",
+  "simulation": false,
+  "marker": "WpdDual",
+  "requestId": "wd-0112",
+  "success": false,
+  "resultCode": "CameraNotMovable",
+  "payload": {
+    "detail": "the camera is the reference camera and is not moved"
+  }
+}

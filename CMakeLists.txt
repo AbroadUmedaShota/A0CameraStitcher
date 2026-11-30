@@ -2028,6 +2028,21 @@ if(BUILD_TESTING)
         COMMAND a0_wpd_camera_agent_protocol_tests "${CMAKE_SOURCE_DIR}/tests/fixtures/wpd-camera-agent-v1")
     set_tests_properties(wpd_camera_agent_protocol_contracts PROPERTIES TIMEOUT 60)
 
+    # Codec for the WPD dual Camera Agent protocol v2 (#351, stage 2). Header only, on top of the v1 header (which it does not
+    # change). It reads the v2 samples that the C# tests read too, and the v1 samples (which it must refuse). Nothing links it to the
+    # Agent: the Agent's source test holds that the v2 schema and the v2 header are not in the Agent's translation units yet.
+    add_executable(a0_wpd_camera_agent_protocol_v2_tests tests/wpd_camera_agent_protocol_v2_tests.cpp)
+    target_include_directories(a0_wpd_camera_agent_protocol_v2_tests PRIVATE src/phase0/include src/common/include)
+    if(MSVC)
+        target_compile_options(a0_wpd_camera_agent_protocol_v2_tests PRIVATE /W4 /permissive- /EHsc /utf-8)
+    else()
+        target_compile_options(a0_wpd_camera_agent_protocol_v2_tests PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    add_test(NAME wpd_camera_agent_protocol_v2_contracts
+        COMMAND a0_wpd_camera_agent_protocol_v2_tests "${CMAKE_SOURCE_DIR}/tests/fixtures/wpd-camera-agent-v2"
+            "${CMAKE_SOURCE_DIR}/tests/fixtures/wpd-camera-agent-v1")
+    set_tests_properties(wpd_camera_agent_protocol_v2_contracts PROPERTIES TIMEOUT 60)
+
     # Dispatcher and pipe host entry of the WPD Camera Agent (#351). Header only plus the shared pipe loop header: it does not link
     # a0_phase0_core. A fake session and a real in-process named pipe; no camera, no lease, no identity map.
     add_executable(a0_wpd_camera_agent_dispatcher_tests tests/wpd_camera_agent_dispatcher_tests.cpp)
