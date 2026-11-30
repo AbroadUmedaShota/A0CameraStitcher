@@ -396,8 +396,7 @@ void ConfirmedThroughTheWriter(const Settings& s,const Frames& textured,const Ou
 //  (4) the same capture with a remake that throws, an ordinary failure and memory that runs out alike: one JPEG and one report, row 10, the JPEG of (1)
 //      byte for byte.
 void PhotoCorrectionThroughTheWriter(const Settings& s,const Frames& textured){
-    std::cout<<"the photo correction through the writer
-";
+    std::cout<<"the photo correction through the writer\n";
     constexpr double kLowerLimit=0.05;   // a made-up number of this test
     auto limited=s;
     limited.loaded.condition.registration.photo_correction=FixedCompositeConditionV3::Registration::PhotoCorrection{kLowerLimit};
@@ -425,15 +424,13 @@ void PhotoCorrectionThroughTheWriter(const Settings& s,const Frames& textured){
     CHECK(decided(not_declared.first).outcome=="kept-not-enabled" && !decided(not_declared.first).minimum_difference_px && level(not_declared.first)==GeometryLevel::confirmed);
     CHECK(not_declared.first.saved.jpeg_sha256==without_limit.first.saved.jpeg_sha256);
     const auto taken=run_with(limited,true);
-    std::cout<<"  caller that takes it: "<<decided(taken.first).outcome<<'
-';
+    std::cout<<"  caller that takes it: "<<decided(taken.first).outcome<<'\n';
     CHECK(decided(taken.first).minimum_difference_px==std::optional<double>(kLowerLimit));
     CHECK(decided(taken.first).seam_difference_px && *decided(taken.first).seam_difference_px>kLowerLimit);
     CHECK(decided(taken.first).outcome=="corrected" && level(taken.first)==GeometryLevel::photo_corrected && taken.first.saved.jpeg_sha256!=without_limit.first.saved.jpeg_sha256);
     struct Failure {const char* what;RemakeFailureForTest kind;};
     for(const auto& f:{Failure{"an ordinary failure",RemakeFailureForTest::runtime_error},Failure{"memory that runs out",RemakeFailureForTest::out_of_memory}}){
-        std::cout<<"  remake with "<<f.what<<'
-';
+        std::cout<<"  remake with "<<f.what<<'\n';
         SetRemakeFailureForTest(f.kind);
         std::optional<std::pair<Outcome,fs::path>> failed;
         try{failed=run_with(limited,true);}catch(...){SetRemakeFailureForTest(RemakeFailureForTest::none);throw;}

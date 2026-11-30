@@ -3274,7 +3274,7 @@ A0_TEST_OWN_FRAME void PhotoCorrectionCapture(){
     // (d) A blank sheet: no trusted estimate, the position stays.
     {
         const auto wa=rig::Raw(g.a,true),wb=rig::Raw(g.b,true);
-        auto blank=Request(g,wa,wb,4);blank.condition_sha256=sha;blank.photo_correction_minimum_difference_px=kMadeUpLowerLimit;
+        auto blank=Request(g,wa,wb,4);blank.condition_sha256=sha;blank.photo_correction_minimum_difference_px=kMadeUpLowerLimit;blank.live_takes_photo_correction=true;
         blank.confirmed_position=Position(ex::ConfirmedPositionSource::after_capture,far.pose,far.surface);
         const auto x=run(blank);
         CHECK(outcome(x)=="kept-estimate-not-verified" && x.prepared.capture.level.level==ex::GeometryLevel::confirmed);
@@ -3342,8 +3342,7 @@ A0_TEST_OWN_FRAME void PhotoCorrectionCapture(){
         const auto kept=run(without);
         struct Failure {const char* what;ex::RemakeFailureForTest kind;};
         for(const auto& f:{Failure{"an ordinary failure",ex::RemakeFailureForTest::runtime_error},Failure{"memory that runs out",ex::RemakeFailureForTest::out_of_memory}}){
-            std::cout<<"  remake with "<<f.what<<'
-';
+            std::cout<<"  remake with "<<f.what<<'\n';
             ex::SetRemakeFailureForTest(f.kind);
             std::optional<Run> failed;
             try{failed=run(r);}catch(...){ex::SetRemakeFailureForTest(ex::RemakeFailureForTest::none);throw;}
