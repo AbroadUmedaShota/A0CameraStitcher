@@ -160,7 +160,7 @@ public enum WpdV2Press
 }
 
 /// <summary>The direction table of <c>hello</c>, in its order.</summary>
-public enum WpdStepDirection
+public enum WpdV2StepDirection
 {
     Left,
     Right,
@@ -171,13 +171,13 @@ public enum WpdStepDirection
 }
 
 /// <summary>The size table of <c>hello</c>, in its order. The client never sends an amount.</summary>
-public enum WpdStepSize
+public enum WpdV2StepSize
 {
     Fine,
     Coarse,
 }
 
-public enum WpdCompositeStatus
+public enum WpdV2CompositeStatus
 {
     /// <summary>No composite picture can be shown.</summary>
     Unavailable,
@@ -189,21 +189,24 @@ public enum WpdCompositeStatus
     NotBuilt,
 }
 
-public enum WpdPlacementSource
+public enum WpdV2PlacementSource
 {
     None,
     FixedCondition,
     Manual,
 }
 
-public enum WpdLevelMark
+public enum WpdV2LevelMark
 {
     None,
     Collecting,
     BodyUnverified,
 }
 
-/// <summary>A camera that may be moved: its alias (what is sent) and the position word the screen shows.</summary>
+/// <summary>
+/// A camera that may be moved: its alias (what is sent) and the position word the screen shows. It is carried by
+/// <c>state</c>, not by <c>hello</c>, because the word follows the condition.
+/// </summary>
 public sealed record WpdV2StepCamera
 {
     public required string Alias { get; init; }
@@ -214,7 +217,7 @@ public sealed record WpdV2StepCamera
 
 public sealed record WpdV2StepSizeText
 {
-    public required WpdStepSize Size { get; init; }
+    public required WpdV2StepSize Size { get; init; }
 
     /// <summary>The amount of the step as a sentence. The client never sends an amount.</summary>
     public required string Text { get; init; }
@@ -229,8 +232,8 @@ public sealed record WpdV2HelloResult
 
     public required IReadOnlyList<string> Presses { get; init; }
 
-    /// <summary>The cameras that may be moved: <see cref="Cameras"/> without its first alias, in the same order.</summary>
-    public required IReadOnlyList<WpdV2StepCamera> StepCameras { get; init; }
+    /// <summary>The aliases of the cameras that may be moved: <see cref="Cameras"/> without its first alias, in the same order.</summary>
+    public required IReadOnlyList<string> MovableCameras { get; init; }
 
     public required IReadOnlyList<WpdV2StepSizeText> Sizes { get; init; }
 }
@@ -254,7 +257,7 @@ public sealed record WpdV2CompositeRow
 
 public sealed record WpdV2Composite
 {
-    public required WpdCompositeStatus Status { get; init; }
+    public required WpdV2CompositeStatus Status { get; init; }
 
     /// <summary>Always true. There is no way to take the "unconfirmed" mark off in v2.</summary>
     public required bool Unconfirmed { get; init; }
@@ -268,7 +271,7 @@ public sealed record WpdV2Composite
 
 public sealed record WpdV2Placement
 {
-    public required WpdPlacementSource Source { get; init; }
+    public required WpdV2PlacementSource Source { get; init; }
 
     /// <summary>0 while the source is None.</summary>
     public required int Serial { get; init; }
@@ -277,7 +280,14 @@ public sealed record WpdV2Placement
 public sealed record WpdV2LevelEntry
 {
     public required string Alias { get; init; }
-    public required WpdLevelMark Mark { get; init; }
+
+    /// <summary>
+    /// The Agent's own words for where the camera is ("the camera on the left"), made from the condition's camera
+    /// order. Never empty, never names an alias, and not part of <see cref="Text"/>. Shown as the heading of the row.
+    /// </summary>
+    public required string Position { get; init; }
+
+    public required WpdV2LevelMark Mark { get; init; }
     public required string Text { get; init; }
 }
 
@@ -288,6 +298,12 @@ public sealed record WpdV2StateResult
     public required WpdV2Composite Composite { get; init; }
     public required WpdV2Placement Placement { get; init; }
     public required IReadOnlyList<WpdV2LevelEntry> Level { get; init; }
+
+    /// <summary>
+    /// The movable cameras with the words for them: the cameras of the accepted <c>hello</c> without the first, in
+    /// the same order.
+    /// </summary>
+    public required IReadOnlyList<WpdV2StepCamera> StepCameras { get; init; }
 }
 
 /// <summary>
@@ -303,10 +319,10 @@ public sealed record WpdV2PressResult
     public string? CameraAlias { get; init; }
 
     /// <summary>StepPosition only.</summary>
-    public WpdStepDirection? Direction { get; init; }
+    public WpdV2StepDirection? Direction { get; init; }
 
     /// <summary>StepPosition only.</summary>
-    public WpdStepSize? Size { get; init; }
+    public WpdV2StepSize? Size { get; init; }
 
     /// <summary>StepPosition only: the serial of the composite that was on the screen.</summary>
     public int? SeenSerial { get; init; }
@@ -430,8 +446,8 @@ public static partial class WpdCameraAgentProtocolV2Codec
         string requestId,
         string pressId,
         string cameraAlias,
-        WpdStepDirection direction,
-        WpdStepSize size,
+        WpdV2StepDirection direction,
+        WpdV2StepSize size,
         int seenSerial,
         WpdV2HelloResult hello)
     {
@@ -442,7 +458,7 @@ public static partial class WpdCameraAgentProtocolV2Codec
             throw Violation(WpdCameraAgentProtocolV2.RefusalCodes.UnknownCameraAlias, "The camera alias is not one the Agent registered.");
         }
 
-        if (!hello.StepCameras.Any(camera => string.Equals(camera.Alias, cameraAlias, StringComparison.Ordinal)))
+        if (!hello.MovableCameras.Contains(cameraAlias, StringComparer.Ordinal))
         {
             throw Violation(WpdCameraAgentProtocolV2.RefusalCodes.CameraNotMovable, "The camera is not one the Agent lists as movable.");
         }
@@ -530,18 +546,8 @@ public static partial class WpdCameraAgentProtocolV2Codec
         }
 
         var step = ReadExactObject(fields["stepPosition"], "cameras", "directions", "sizes");
-        var stepCameras = new List<WpdV2StepCamera>();
-        foreach (var element in ReadArray(step["cameras"], "cameras"))
-        {
-            var entry = ReadExactObject(element, "alias", "text");
-            stepCameras.Add(new WpdV2StepCamera
-            {
-                Alias = ReadString(entry["alias"], "alias"),
-                Text = ReadDisplayText(entry["text"], "text", allowEmpty: false),
-            });
-        }
-
-        if (!stepCameras.Select(camera => camera.Alias).SequenceEqual(cameras.Skip(1), StringComparer.Ordinal))
+        var movableCameras = ReadStringArray(step["cameras"], "cameras");
+        if (!movableCameras.SequenceEqual(cameras.Skip(1), StringComparer.Ordinal))
         {
             throw Violation("InvalidPayload", "The movable cameras are not the cameras without the first one.");
         }
@@ -568,7 +574,7 @@ public static partial class WpdCameraAgentProtocolV2Codec
 
             sizes.Add(new WpdV2StepSizeText
             {
-                Size = (WpdStepSize)index,
+                Size = (WpdV2StepSize)index,
                 Text = ReadDisplayText(entry["text"], "text", allowEmpty: false),
             });
         }
@@ -578,7 +584,7 @@ public static partial class WpdCameraAgentProtocolV2Codec
             Stage = stage,
             Cameras = cameras,
             Presses = presses,
-            StepCameras = stepCameras,
+            MovableCameras = movableCameras,
             Sizes = sizes,
         });
     }
@@ -612,7 +618,7 @@ public static partial class WpdCameraAgentProtocolV2Codec
         }
 
         RequireResultCode(envelope, WpdCameraAgentProtocolV2.ResultCodes.State);
-        var fields = ReadExactObject(envelope.Payload, "cameras", "presses", "composite", "placement", "level");
+        var fields = ReadExactObject(envelope.Payload, "cameras", "presses", "composite", "placement", "level", "stepPosition");
 
         var cameraElements = ReadArray(fields["cameras"], "cameras");
         if (cameraElements.Count != registeredAliases.Count)
@@ -653,6 +659,29 @@ public static partial class WpdCameraAgentProtocolV2Codec
             level.Add(ReadLevelEntry(levelElements[index], registeredAliases[index]));
         }
 
+        var stepFields = ReadExactObject(fields["stepPosition"], "cameras");
+        var stepElements = ReadArray(stepFields["cameras"], "cameras");
+        if (stepElements.Count != registeredAliases.Count - 1)
+        {
+            throw Violation("InvalidPayload", "The movable cameras are not the cameras without the first one.");
+        }
+
+        var stepCameras = new List<WpdV2StepCamera>(stepElements.Count);
+        for (var index = 0; index < stepElements.Count; index++)
+        {
+            var entry = ReadExactObject(stepElements[index], "alias", "text");
+            if (!string.Equals(ReadString(entry["alias"], "alias"), registeredAliases[index + 1], StringComparison.Ordinal))
+            {
+                throw Violation("InvalidPayload", "The movable cameras are not the cameras without the first one.");
+            }
+
+            stepCameras.Add(new WpdV2StepCamera
+            {
+                Alias = registeredAliases[index + 1],
+                Text = ReadDisplayText(entry["text"], "text", allowEmpty: false),
+            });
+        }
+
         return WpdCameraAgentReply<WpdV2StateResult>.Accepted(new WpdV2StateResult
         {
             Cameras = cameras,
@@ -660,6 +689,7 @@ public static partial class WpdCameraAgentProtocolV2Codec
             Composite = composite,
             Placement = placement,
             Level = level,
+            StepCameras = stepCameras,
         });
     }
 
@@ -1033,9 +1063,9 @@ public static partial class WpdCameraAgentProtocolV2Codec
         var fields = ReadExactObject(element, "status", "unconfirmed", "frameNumber", "rows");
         var status = ReadString(fields["status"], "status") switch
         {
-            "unavailable" => WpdCompositeStatus.Unavailable,
-            "drawn" => WpdCompositeStatus.Drawn,
-            "notBuilt" => WpdCompositeStatus.NotBuilt,
+            "unavailable" => WpdV2CompositeStatus.Unavailable,
+            "drawn" => WpdV2CompositeStatus.Drawn,
+            "notBuilt" => WpdV2CompositeStatus.NotBuilt,
             _ => throw Violation("InvalidPayload", "The composite status is not one of the agreed codes."),
         };
 
@@ -1050,7 +1080,7 @@ public static partial class WpdCameraAgentProtocolV2Codec
         }
 
         var frameNumber = ReadInt(fields["frameNumber"], "frameNumber");
-        if (frameNumber < 0 || (frameNumber == 0) != (status == WpdCompositeStatus.Unavailable))
+        if (frameNumber < 0 || (frameNumber == 0) != (status == WpdV2CompositeStatus.Unavailable))
         {
             throw Violation("InvalidPayload", "The composite frame number and the composite status disagree.");
         }
@@ -1103,14 +1133,14 @@ public static partial class WpdCameraAgentProtocolV2Codec
         var fields = ReadExactObject(element, "source", "serial");
         var source = ReadString(fields["source"], "source") switch
         {
-            "none" => WpdPlacementSource.None,
-            "fixed-condition" => WpdPlacementSource.FixedCondition,
-            "manual" => WpdPlacementSource.Manual,
+            "none" => WpdV2PlacementSource.None,
+            "fixed-condition" => WpdV2PlacementSource.FixedCondition,
+            "manual" => WpdV2PlacementSource.Manual,
             _ => throw Violation("InvalidPayload", "The placement source is not one of the agreed codes."),
         };
 
         var serial = ReadInt(fields["serial"], "serial");
-        if (serial < 0 || (source == WpdPlacementSource.None && serial != 0))
+        if (serial < 0 || (source == WpdV2PlacementSource.None && serial != 0))
         {
             throw Violation("InvalidPayload", "The placement serial is negative, or not 0 while the source is none.");
         }
@@ -1120,7 +1150,7 @@ public static partial class WpdCameraAgentProtocolV2Codec
 
     private static WpdV2LevelEntry ReadLevelEntry(JsonElement element, string expectedAlias)
     {
-        var fields = ReadExactObject(element, "alias", "mark", "text");
+        var fields = ReadExactObject(element, "alias", "position", "mark", "text");
         if (!string.Equals(ReadString(fields["alias"], "alias"), expectedAlias, StringComparison.Ordinal))
         {
             throw Violation("InvalidPayload", "The level entries are not in the order of the cameras.");
@@ -1128,15 +1158,16 @@ public static partial class WpdCameraAgentProtocolV2Codec
 
         var mark = ReadString(fields["mark"], "mark") switch
         {
-            "none" => WpdLevelMark.None,
-            "collecting" => WpdLevelMark.Collecting,
-            "bodyUnverified" => WpdLevelMark.BodyUnverified,
+            "none" => WpdV2LevelMark.None,
+            "collecting" => WpdV2LevelMark.Collecting,
+            "bodyUnverified" => WpdV2LevelMark.BodyUnverified,
             _ => throw Violation("InvalidPayload", "The level mark is not one of the agreed codes."),
         };
 
         return new WpdV2LevelEntry
         {
             Alias = expectedAlias,
+            Position = ReadDisplayText(fields["position"], "position", allowEmpty: false),
             Mark = mark,
             Text = ReadDisplayText(fields["text"], "text", allowEmpty: false),
         };
@@ -1264,12 +1295,12 @@ public static partial class WpdCameraAgentProtocolV2Codec
         _ => throw Violation(WpdCameraAgentProtocolV2.RefusalCodes.UnknownPress, "The press is not in the stage 2 table."),
     };
 
-    private static string DirectionName(WpdStepDirection direction) =>
+    private static string DirectionName(WpdV2StepDirection direction) =>
         Enum.IsDefined(direction)
             ? WpdCameraAgentProtocolV2.DirectionNames[(int)direction]
             : throw Violation(WpdCameraAgentProtocolV2.RefusalCodes.UnknownDirection, "The direction is not in the direction table.");
 
-    private static string SizeName(WpdStepSize size) =>
+    private static string SizeName(WpdV2StepSize size) =>
         Enum.IsDefined(size)
             ? WpdCameraAgentProtocolV2.StepSizeNames[(int)size]
             : throw Violation(WpdCameraAgentProtocolV2.RefusalCodes.UnknownStepSize, "The step size is not in the size table.");

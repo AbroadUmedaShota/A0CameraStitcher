@@ -42,8 +42,8 @@ public interface IWpdCameraAgentClientV2
     /// </summary>
     Task<WpdCameraAgentReply<WpdV2PressResult>> StepPositionAsync(
         string cameraAlias,
-        WpdStepDirection direction,
-        WpdStepSize size,
+        WpdV2StepDirection direction,
+        WpdV2StepSize size,
         int seenSerial,
         CancellationToken cancellationToken = default);
 
@@ -237,8 +237,8 @@ public sealed class WpdCameraAgentClientV2 : IWpdCameraAgentClientV2
     /// </summary>
     public async Task<WpdCameraAgentReply<WpdV2PressResult>> StepPositionAsync(
         string cameraAlias,
-        WpdStepDirection direction,
-        WpdStepSize size,
+        WpdV2StepDirection direction,
+        WpdV2StepSize size,
         int seenSerial,
         CancellationToken cancellationToken = default)
     {
@@ -430,7 +430,7 @@ public sealed class WpdCameraAgentClientV2 : IWpdCameraAgentClientV2
         first.Stage == second.Stage &&
         first.Cameras.SequenceEqual(second.Cameras, StringComparer.Ordinal) &&
         first.Presses.SequenceEqual(second.Presses, StringComparer.Ordinal) &&
-        first.StepCameras.SequenceEqual(second.StepCameras) &&
+        first.MovableCameras.SequenceEqual(second.MovableCameras, StringComparer.Ordinal) &&
         first.Sizes.SequenceEqual(second.Sizes);
 
     private static InvalidOperationException DistrustedException() =>

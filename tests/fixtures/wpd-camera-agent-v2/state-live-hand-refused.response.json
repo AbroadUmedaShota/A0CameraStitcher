@@ -73,14 +73,24 @@
     "level": [
       {
         "alias": "CAM-A",
+        "position": "左側のカメラ",
         "mark": "bodyUnverified",
         "text": "水準器: 左右 1.0° / 前後 -2.0°　本体の値の1秒の平均です。精度は未検証。"
       },
       {
         "alias": "CAM-B",
+        "position": "右側のカメラ",
         "mark": "collecting",
         "text": "水準器: 値を集めています（1秒の平均）"
       }
-    ]
+    ],
+    "stepPosition": {
+      "cameras": [
+        {
+          "alias": "CAM-B",
+          "text": "右側の映像"
+        }
+      ]
+    }
   }
 }

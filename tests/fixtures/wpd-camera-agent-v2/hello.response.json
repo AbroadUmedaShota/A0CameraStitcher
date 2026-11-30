@@ -18,10 +18,7 @@
     ],
     "stepPosition": {
       "cameras": [
-        {
-          "alias": "CAM-B",
-          "text": "右側の映像"
-        }
+        "CAM-B"
       ],
       "directions": [
         "left",

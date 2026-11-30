@@ -69,14 +69,24 @@
     "level": [
       {
         "alias": "CAM-A",
+        "position": "左側のカメラ",
         "mark": "none",
         "text": "本体の水準器: 値は出ていません（本体の値は、カメラが水平に近い時だけ出します）"
       },
       {
         "alias": "CAM-B",
+        "position": "右側のカメラ",
         "mark": "none",
         "text": "本体の水準器: 値は出ていません（本体の値は、カメラが水平に近い時だけ出します）"
       }
-    ]
+    ],
+    "stepPosition": {
+      "cameras": [
+        {
+          "alias": "CAM-B",
+          "text": "右側の映像"
+        }
+      ]
+    }
   }
 }

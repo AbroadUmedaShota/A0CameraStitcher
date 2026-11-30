@@ -250,7 +250,7 @@ static class WpdCameraAgentClientV2Tests
             Check.Equal(Compact(Read("hello.request.json")), transport.Requests[0]);
             Check.Equal(WpdCameraAgentProtocolV2.Stage, client.AcceptedHello!.Stage);
             Check.SequenceEqual(new[] { "CAM-A", "CAM-B" }, client.RegisteredAliases);
-            Check.SequenceEqual(new[] { "CAM-B" }, client.AcceptedHello.StepCameras.Select(camera => camera.Alias));
+            Check.SequenceEqual(new[] { "CAM-B" }, client.AcceptedHello.MovableCameras);
             if (sample.Operation == "hello")
             {
                 continue;
@@ -275,8 +275,8 @@ static class WpdCameraAgentClientV2Tests
                     var name = payload["press"]!.GetValue<string>();
                     if (name == "StepPosition")
                     {
-                        var direction = (WpdStepDirection)WpdCameraAgentProtocolV2.DirectionNames.ToList().IndexOf(payload["direction"]!.GetValue<string>());
-                        var size = (WpdStepSize)WpdCameraAgentProtocolV2.StepSizeNames.ToList().IndexOf(payload["size"]!.GetValue<string>());
+                        var direction = (WpdV2StepDirection)WpdCameraAgentProtocolV2.DirectionNames.ToList().IndexOf(payload["direction"]!.GetValue<string>());
+                        var size = (WpdV2StepSize)WpdCameraAgentProtocolV2.StepSizeNames.ToList().IndexOf(payload["size"]!.GetValue<string>());
                         reply = await client.StepPositionAsync(
                             payload["cameraAlias"]!.GetValue<string>(), direction, size, payload["seenSerial"]!.GetValue<int>());
                         Check.Equal(payload["seenSerial"]!.GetValue<int>(), reply.Value!.SeenSerial!.Value);
@@ -373,9 +373,9 @@ static class WpdCameraAgentClientV2Tests
                         ? payload["cameraAlias"]!.GetValue<string>()
                         : "CAM-B";
                     var direction = sample.Id is "refuse-step-unknown-direction" or "refuse-step-direction-case"
-                        ? (WpdStepDirection)99
-                        : WpdStepDirection.Right;
-                    var size = sample.Id == "refuse-step-unknown-size" ? (WpdStepSize)99 : WpdStepSize.Fine;
+                        ? (WpdV2StepDirection)99
+                        : WpdV2StepDirection.Right;
+                    var size = sample.Id == "refuse-step-unknown-size" ? (WpdV2StepSize)99 : WpdV2StepSize.Fine;
                     try
                     {
                         await client.StepPositionAsync(alias, direction, size, 0);
@@ -402,8 +402,8 @@ static class WpdCameraAgentClientV2Tests
                         case "press" when payload["press"]?.GetValue<string>() == "StepPosition" && writtenAsSampled.Contains(sample.Id):
                         {
                             currentPressId = payload["pressId"]!.GetValue<string>();
-                            var direction = (WpdStepDirection)WpdCameraAgentProtocolV2.DirectionNames.ToList().IndexOf(payload["direction"]!.GetValue<string>());
-                            var size = (WpdStepSize)WpdCameraAgentProtocolV2.StepSizeNames.ToList().IndexOf(payload["size"]!.GetValue<string>());
+                            var direction = (WpdV2StepDirection)WpdCameraAgentProtocolV2.DirectionNames.ToList().IndexOf(payload["direction"]!.GetValue<string>());
+                            var size = (WpdV2StepSize)WpdCameraAgentProtocolV2.StepSizeNames.ToList().IndexOf(payload["size"]!.GetValue<string>());
                             refusal = (await client.StepPositionAsync(
                                 payload["cameraAlias"]!.GetValue<string>(), direction, size, payload["seenSerial"]!.GetValue<int>())).Refusal;
                             break;
@@ -455,7 +455,7 @@ static class WpdCameraAgentClientV2Tests
         await Check.ThrowsAsync<InvalidOperationException>(() => client.GetStateAsync());
         await Check.ThrowsAsync<InvalidOperationException>(() => client.PressAsync(WpdV2Press.StartLive));
         await Check.ThrowsAsync<InvalidOperationException>(() => client.PressAsync(WpdV2Press.StopLive));
-        await Check.ThrowsAsync<InvalidOperationException>(() => client.StepPositionAsync("CAM-B", WpdStepDirection.Left, WpdStepSize.Fine, 0));
+        await Check.ThrowsAsync<InvalidOperationException>(() => client.StepPositionAsync("CAM-B", WpdV2StepDirection.Left, WpdV2StepSize.Fine, 0));
         await Check.ThrowsAsync<InvalidOperationException>(() => client.GetFrameAsync("CAM-A"));
         await Check.ThrowsAsync<InvalidOperationException>(() => client.GetCompositeFrameAsync());
         Check.Equal(0, transport.Requests.Count);
@@ -491,9 +491,7 @@ static class WpdCameraAgentClientV2Tests
                 {
                     root["payload"]!.AsObject()["stage"] = 2;
                     root["payload"]!["cameras"] = new JsonArray("CAM-A", "CAM-B", "CAM-C");
-                    root["payload"]!["stepPosition"]!["cameras"] = new JsonArray(
-                        new JsonObject { ["alias"] = "CAM-B", ["text"] = "右側の映像" },
-                        new JsonObject { ["alias"] = "CAM-C", ["text"] = "下側の映像" });
+                    root["payload"]!["stepPosition"]!["cameras"] = new JsonArray("CAM-B", "CAM-C");
                 }
             });
         });
@@ -535,7 +533,7 @@ static class WpdCameraAgentClientV2Tests
         await Check.ThrowsAsync<InvalidOperationException>(() => client.GetStateAsync());
         await Check.ThrowsAsync<InvalidOperationException>(() => client.PressAsync(WpdV2Press.StartLive));
         await Check.ThrowsAsync<InvalidOperationException>(() => client.PressAsync(WpdV2Press.StopLive));
-        await Check.ThrowsAsync<InvalidOperationException>(() => client.StepPositionAsync("CAM-B", WpdStepDirection.Left, WpdStepSize.Fine, 0));
+        await Check.ThrowsAsync<InvalidOperationException>(() => client.StepPositionAsync("CAM-B", WpdV2StepDirection.Left, WpdV2StepSize.Fine, 0));
         await Check.ThrowsAsync<InvalidOperationException>(() => client.GetFrameAsync("CAM-A"));
         await Check.ThrowsAsync<InvalidOperationException>(() => client.GetCompositeFrameAsync());
         Check.Equal(1, transport.Requests.Count);
@@ -606,7 +604,7 @@ static class WpdCameraAgentClientV2Tests
         Check.Equal("PressNotAllowed", first.Refusal!.ResultCode);
         Check.Equal(2, refusing.Requests.Count);
         Check.Equal(1, refusingIds.Count);
-        var step = await refusingClient.StepPositionAsync("CAM-B", WpdStepDirection.Right, WpdStepSize.Coarse, 4);
+        var step = await refusingClient.StepPositionAsync("CAM-B", WpdV2StepDirection.Right, WpdV2StepSize.Coarse, 4);
         Check.Equal("PressNotAllowed", step.Refusal!.ResultCode);
         Check.Equal(3, refusing.Requests.Count);
         Check.Equal(2, refusingIds.Count);
@@ -630,7 +628,7 @@ static class WpdCameraAgentClientV2Tests
         await Check.ThrowsAsync<IOException>(() => halfClient.PressAsync(WpdV2Press.StartLive));
         Check.Equal(2, half.Requests.Count);
         Check.Equal(1, halfIds.Count);
-        await Check.ThrowsAsync<IOException>(() => halfClient.StepPositionAsync("CAM-B", WpdStepDirection.Up, WpdStepSize.Fine, 0));
+        await Check.ThrowsAsync<IOException>(() => halfClient.StepPositionAsync("CAM-B", WpdV2StepDirection.Up, WpdV2StepSize.Fine, 0));
         Check.Equal(3, half.Requests.Count);
         Check.Equal(2, halfIds.Count);
         Check.False(halfClient.IsDistrusted, "A pipe failure is not a broken agreement.");
@@ -645,7 +643,7 @@ static class WpdCameraAgentClientV2Tests
             pressTimeout: TimeSpan.FromMilliseconds(100));
         hanging.Hang = true;
         await Check.ThrowsAsync<TimeoutException>(() => hangingClient.PressAsync(WpdV2Press.StartLive));
-        await Check.ThrowsAsync<TimeoutException>(() => hangingClient.StepPositionAsync("CAM-B", WpdStepDirection.Down, WpdStepSize.Fine, 1));
+        await Check.ThrowsAsync<TimeoutException>(() => hangingClient.StepPositionAsync("CAM-B", WpdV2StepDirection.Down, WpdV2StepSize.Fine, 1));
         Check.Equal(3, hanging.Count);
         Check.Equal(2, hangingIds.Count);
         await Task.Delay(300);
@@ -736,7 +734,7 @@ static class WpdCameraAgentClientV2Tests
 
         var before = transport.Requests.Count;
         await Check.ThrowsAsync<InvalidOperationException>(() => client.PressAsync(WpdV2Press.StartLive));
-        await Check.ThrowsAsync<InvalidOperationException>(() => client.StepPositionAsync("CAM-B", WpdStepDirection.Left, WpdStepSize.Fine, 0));
+        await Check.ThrowsAsync<InvalidOperationException>(() => client.StepPositionAsync("CAM-B", WpdV2StepDirection.Left, WpdV2StepSize.Fine, 0));
         await Check.ThrowsAsync<InvalidOperationException>(() => client.GetFrameAsync("CAM-A"));
         await Check.ThrowsAsync<InvalidOperationException>(() => client.GetCompositeFrameAsync());
         Check.Equal(before, transport.Requests.Count);
