@@ -157,12 +157,17 @@ struct World {
     std::optional<D810LevelSample> level_a, level_b;
     // How long the backend takes to find the bodies (the starter thread of a StartLive waits this long).
     std::atomic<int> discover_ms{0};
+    // What the fake world counts: the bodies looked for, the cameras made, the frames read from memory. And a switch that holds the frames
+    // where they are (the cameras keep running but publish nothing new).
+    std::atomic<int> discover_calls{0}, cameras_made{0}, jpeg_reads{0};
+    std::atomic<bool> frames_held{false};
 };
 World world;
 
 struct FakeBackend {
     std::vector<std::string> ReadRegisteredAliases() { return {"CAM-A", "CAM-B"}; }
     std::vector<RegisteredCamera> Discover() {
+        ++world.discover_calls;
         std::this_thread::sleep_for(std::chrono::milliseconds(world.discover_ms.load()));
         return {{"CAM-A", L"body-a"}, {"CAM-B", L"body-b"}};
     }
@@ -175,7 +180,9 @@ struct FakeCamera {
         UINT width{}, height{};
     };
     FakeCamera(LivePairShared& shared, std::string camera_alias, std::wstring camera_id)
-        : stopping(shared.stopping), alias(std::move(camera_alias)), id(std::move(camera_id)) {}
+        : stopping(shared.stopping), alias(std::move(camera_alias)), id(std::move(camera_id)) {
+        ++world.cameras_made;
+    }
     std::atomic<bool>& stopping;
     std::string alias;
     std::wstring id;
@@ -191,6 +198,7 @@ struct FakeCamera {
     std::optional<DecodedJpeg> jpeg;
 
     std::optional<DecodedJpeg> LatestJpeg() {
+        ++world.jpeg_reads;
         std::lock_guard lock(mutex);
         return jpeg;
     }
@@ -199,6 +207,10 @@ struct FakeCamera {
         opened = true;
         start_attempted = true;
         while (!stopping) {
+            if (world.frames_held && frames > 0) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                continue;
+            }
             {
                 std::lock_guard lock(mutex);
                 std::lock_guard world_lock(world.mutex);
@@ -210,7 +222,9 @@ struct FakeCamera {
                 level = alias == "CAM-A" ? world.level_a : world.level_b;
                 if (level) level_history.Add(now, *level);
                 else level_history.Clear();
-                jpeg = DecodedJpeg{{0xff, 0xd8, 0x01, 0xff, 0xd9}, frames, kFrameWidth, kFrameHeight};
+                jpeg = DecodedJpeg{{0xff, 0xd8, static_cast<unsigned char>(alias == "CAM-A" ? 0xA1 : 0xB2), static_cast<unsigned char>(frames & 0xFF),
+                                       0xff, 0xd9},
+                    frames, kFrameWidth, kFrameHeight};
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
         }
@@ -878,6 +892,66 @@ void LevelRows(const fs::path& folder) {
     world.level_b.reset();
 }
 
+
+// The frame of one camera in stage 2 (the screen's per-camera display): the stage 1 session's answer, byte for byte, through the v2 codec;
+// refused while Live does not run; and asked for in turn with compositeFrame it changes no serial and sends nothing to a camera (no body is
+// looked for and no camera is made: the frame is read from memory).
+std::optional<WpdAgentFramePayload> FrameOf(Agent& agent, const std::string& alias, std::string* code = nullptr, std::string* raw_out = nullptr) {
+    WpdAgentV2Request request;
+    request.request_id = NextId();
+    request.operation = WpdAgentV2Operation::Frame;
+    request.camera_alias = alias;
+    const auto raw = agent.dispatcher.Handle(BuildWpdAgentV2Request(request));
+    if (raw_out) *raw_out = raw;
+    auto parse = ParseWpdAgentV2Response(raw, WpdAgentV2ResponseExpectation::ForFrame(request.request_id, alias, kAliases));
+    if (!parse.ok) parse = ParseWpdAgentV2Response(raw, WpdAgentV2ResponseExpectation::ForRefusal(request.request_id));
+    Expect(parse.ok, "a frame answer is read by the client's reader");
+    if (code) *code = parse.response.result_code;
+    if (const auto* frame = std::get_if<WpdAgentFramePayload>(&parse.response.payload)) return *frame;
+    return std::nullopt;
+}
+void FramesInStageTwo(const fs::path& folder) {
+    Agent agent(Boundaries(folder));
+    std::string code;
+    for (const auto& alias : kAliases) {
+        Expect(!FrameOf(agent, alias, &code) && code == "LiveViewFrameUnavailable", "no frame before Live: " + alias);
+    }
+    CHECK(StartAndDraw(agent).has_value());
+    world.frames_held = true;
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    for (const auto& alias : kAliases) {
+        std::string raw;
+        const auto v2 = FrameOf(agent, alias, &code, &raw);
+        const auto v1 = agent.session.StageOneFrame(alias);
+        const auto* first = std::get_if<WpdAgentFramePayload>(&v1);
+        Expect(v2.has_value() && first != nullptr, "a frame from both stages: " + alias);
+        if (!v2 || !first) continue;
+        Expect(v2->camera_alias == first->camera_alias && v2->frame_number == first->frame_number && v2->width == first->width &&
+            v2->height == first->height && v2->jpeg == first->jpeg, "the stage 1 session's frame, unchanged: " + alias);
+        Expect(raw.find("\"frameBase64\":\"" + EncodeWpdAgentBase64(first->jpeg) + "\"") != std::string::npos, "the same bytes on the pipe: " + alias);
+        Expect(first->jpeg.size() == 6 && first->jpeg[2] == (alias == "CAM-A" ? 0xA1 : 0xB2), "the camera's own frame: " + alias);
+    }
+    // In turn with compositeFrame: nothing moves P, nothing is looked for, no camera is made; every frame is one read from memory.
+    const auto serial = State(agent).placement.serial;
+    const int discovered = world.discover_calls, made = world.cameras_made, reads = world.jpeg_reads;
+    int frames = 0;
+    for (int round = 0; round < 10; ++round) {
+        for (const auto& alias : kAliases) {
+            if (FrameOf(agent, alias)) ++frames;
+            CHECK(CompositeFrame(agent).has_value());
+        }
+    }
+    CHECK(frames == 20);
+    CHECK(State(agent).placement.serial == serial);
+    CHECK(world.discover_calls == discovered && world.cameras_made == made);
+    CHECK(world.jpeg_reads - reads == 20);
+    world.frames_held = false;
+    StopAndWait(agent);
+    for (const auto& alias : kAliases) {
+        Expect(!FrameOf(agent, alias, &code) && code == "LiveViewFrameUnavailable", "no frame after Live: " + alias);
+    }
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // The sources.
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1023,6 +1097,8 @@ int main(int argc, char* argv[]) {
         StepLedger(normal);
         step("lane waits for its check");
         LaneWaitsForItsCheck(normal);
+        step("frames in stage 2");
+        FramesInStageTwo(normal);
         step("level");
         LevelMarks();
         LevelRows(normal);

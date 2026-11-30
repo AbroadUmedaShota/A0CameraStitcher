@@ -184,6 +184,8 @@ public:
 
     // ---- read by a camera-free test ----
     [[nodiscard]] std::shared_ptr<LiveRegistrationRuntime> PositionRuntime() const {return runtime_;}
+    // The stage 1 session's own answer for a frame (what Frame passes on).
+    [[nodiscard]] WpdAgentAnswer<WpdAgentFramePayload> StageOneFrame(const std::string& alias){return base_.Frame(alias);}
     // A check runs, presses wait, or a position that a check accepted is not drawn yet.
     [[nodiscard]] bool HandBusy() const {return hand_->Busy() || hand_->queued_presses>0 || hand_->undrawn;}
     [[nodiscard]] std::optional<AgentCompositePicture> LastPicture() const {return lane_?lane_->Picture():std::nullopt;}
