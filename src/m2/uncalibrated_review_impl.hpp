@@ -58,15 +58,16 @@ MappingCoverCheck RegisteredMappingCoverOfCapturedFrames(const render::DocumentR
 }
 #include "still_review_report_impl.hpp"
 StillReviewResult WriteUncalibratedStillReview(const StillReviewRequest& r){
-    // The registered fixed composite (condition v3) runs after both originals are saved, and a window that closes meanwhile does not
-    // take the composite away (#437): from the first check that finds the deadline passed it drops every stage it still can (the
-    // remaining time it gives the stages is 0), draws with the position it was given or else the condition's own, and writes its
-    // JPEG and its report. `deadline_passed` is set and stays set. Every other review keeps the rule it had: a check that finds the
-    // deadline passed stops the writer with an exception while the JPEG is not yet saved.
+    // The registered fixed composite (condition v3) of a pair capture runs after both originals are saved, and a window that closes
+    // meanwhile does not take the composite away (#437): from the first check that finds the deadline passed it drops every stage it
+    // still can (the remaining time it gives the stages is 0), draws with the position it was given or else the condition's own, and
+    // writes its JPEG and its report. `deadline_passed` is set and stays set. Every other review keeps the rule it had (a calibration's
+    // sample included: its request does not set survives_deadline): a check that finds the deadline passed stops the writer with an
+    // exception while the JPEG is not yet saved.
     // Tests can make the n-th check (and every later one) find the deadline passed (SetReviewDeadlineExpiresAtCheckTestHook).
     bool deadline_passed=false;
     unsigned deadline_checks=0;
-    const bool survives_deadline=r.fixed_composite_registration.has_value();
+    const bool survives_deadline=r.fixed_composite_registration && r.fixed_composite_registration->survives_deadline;
     const auto active=[&]{
         const auto forced=review_deadline_expires_at_check.load(std::memory_order_acquire);
         ++deadline_checks;

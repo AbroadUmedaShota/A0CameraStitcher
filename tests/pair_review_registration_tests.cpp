@@ -641,7 +641,7 @@ int main(int argc, char** argv) {
         for (unsigned site = 1; site <= 7; ++site) {
             const std::string name = "review-late-" + std::to_string(site);
             a0::m2::detail::SetReviewDeadlineExpiresAtCheckTestHook(site);
-            auto outcome = ComposePairWithSelection(selection, RequestFor(frames, name.c_str(), m2e::MountOrientation::normal, std::chrono::seconds(45)), std::nullopt);
+            auto outcome = ComposePairWithSelection(selection, RequestFor(frames, name.c_str(), m2e::MountOrientation::normal, std::chrono::seconds(45)), std::nullopt, std::nullopt, true);
             a0::m2::detail::SetReviewDeadlineExpiresAtCheckTestHook(0);
             std::cout << "deadline found passed at check " << site << ": " << (outcome.review ? "composite made" : "no composite") << '\n';
             CHECK(outcome.review.has_value() && !outcome.skip);
@@ -669,6 +669,47 @@ int main(int argc, char** argv) {
             // Nothing says the composite passed.
             CHECK(saved.fixed_composite_registration->assessment.state != m2e::AssessmentState::within_criteria);
             Sentences(review, name.c_str());
+        }
+
+        // 2c. A capture that was given a position finds the window over (the first check): the composite is drawn with that position (the level
+        // confirmed, used), with its JPEG and its report, and the report reads back with the gate not run.
+        {
+            m2e::ConfirmedPosition given;
+            given.mapping = m2e::RegisteredMapping{m2e::content_registration::PoseParameters{0.125, -0.0625, 0.1875, 0.75, -0.375, 0.25}, m2e::SurfacePlane{1.5, 0.0, -0.001953125}, std::nullopt};
+            given.source = m2e::ConfirmedPositionSource::manual;
+            given.base_source = m2e::ConfirmedPositionSource::auto_button;
+            given.manual_entered = m2e::HandCounts{3, 0, -1};
+            given.serial = 12;
+            given.condition_sha256 = settings.loaded.file_sha256;
+            a0::m2::detail::SetReviewDeadlineExpiresAtCheckTestHook(1);
+            auto outcome = ComposePairWithSelection(selection, RequestFor(frames, "review-late-given", m2e::MountOrientation::normal, std::chrono::seconds(45)), std::nullopt, given, true);
+            a0::m2::detail::SetReviewDeadlineExpiresAtCheckTestHook(0);
+            CHECK(outcome.review.has_value() && !outcome.skip);
+            if (outcome.review) {
+                CHECK(outcome.review->deadline_passed);
+                const auto saved = m2e::LoadSavedStillReview(outcome.review->report);
+                CHECK(saved.fixed_composite_registration.has_value());
+                if (saved.fixed_composite_registration) {
+                    const auto& read = saved.fixed_composite_registration->registration;
+                    CHECK(read.level.level == m2e::GeometryLevel::confirmed && read.confirmed_position && read.confirmed_check && read.confirmed_check->used);
+                    CHECK(read.confirmed_position && read.level.mapping.pose.tx_mm == given.mapping.pose.tx_mm);
+                    CHECK(read.gate.state == m2e::registration_gate::GateState::not_run);
+                    CHECK(saved.fixed_composite_registration->assessment.state != m2e::AssessmentState::within_criteria);
+                }
+            }
+        }
+        // 2d. A caller that does not ask for it (a calibration's sample, whose window is its own) keeps the rule every other review has: a check
+        // that finds the window over stops the writer with an exception, and no composite is made.
+        {
+            a0::m2::detail::SetReviewDeadlineExpiresAtCheckTestHook(1);
+            bool stopped = false;
+            try {
+                (void)ComposePairWithSelection(selection, RequestFor(frames, "review-sample-late", m2e::MountOrientation::normal, std::chrono::seconds(45)), std::nullopt);
+            } catch (const std::runtime_error& error) {
+                stopped = Contains(error.what(), "review transaction deadline");
+            }
+            a0::m2::detail::SetReviewDeadlineExpiresAtCheckTestHook(0);
+            CHECK(stopped);
         }
 
         // 3. A condition that cannot be applied is a skip with its reason, never an error; the writer is not reached.

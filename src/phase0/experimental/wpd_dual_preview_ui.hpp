@@ -1963,6 +1963,9 @@ CaptureUiOutcome SavePairReview(const std::array<std::wstring,2>& ids,ReviewGeom
     const auto review_directory=evidence.RunRoot()/"review";
     // True from the moment both originals are on disk. A throw after that is a composite that was not made, never a lost capture.
     bool originals_saved=false;
+    // True when the condition in force is a registered one (v3): its composite is not stopped by the deadline once the originals are saved, so the
+    // deadline is never the reason of a failure of that composite.
+    bool composite_survives_deadline=false;
     try{
         evidence.RecordState("pair","BothLiveViewsClosed");
         // Read first and on every capture, so a condition made between captures is used. The v1 (similarity) and
@@ -1972,6 +1975,7 @@ CaptureUiOutcome SavePairReview(const std::array<std::wstring,2>& ids,ReviewGeom
         if(pair_settings_folder_override)condition_file=*pair_settings_folder_override/a0::m2::experimental::kFixedCompositeConditionName;
         const auto selection=a0::m2::experimental::SelectFixedComposite(condition_file,[](const std::vector<unsigned char>& bytes){return a0::phase0::Sha256Hex(bytes);});
         if(!selection.loaded && selection.reason!=a0::m2::experimental::FixedCompositeSkip::condition_absent)Log("pair_fixed_composite_condition_unusable reason="+std::string(a0::m2::experimental::FixedCompositeSkipCode(selection.reason))+" detail="+RedactPaths(selection.detail));
+        composite_survives_deadline=selection.loaded && std::get_if<a0::m2::experimental::LoadedFixedCompositeConditionV3>(&*selection.loaded)!=nullptr;
         // #389: both shutters precede either import, all under this one deadline.
         auto pair=pair_capture_backend(ids,deadline);
         if(!pair.complete){RecordIncompletePair(result,pair);throw std::runtime_error(pair.error);}
@@ -1991,7 +1995,7 @@ CaptureUiOutcome SavePairReview(const std::array<std::wstring,2>& ids,ReviewGeom
         // v1, v2 or v3 by the selected record (pair_review_registration.hpp). The v3 composite takes the deadline of this capture as
         // the time left for its stages: the 180-second window is the one RequestCapture set and is not extended here.
         namespace m2e=a0::m2::experimental;
-        auto composed=ComposePairWithSelection(selection,request,merge_policy,std::move(confirmed_position));
+        auto composed=ComposePairWithSelection(selection,request,merge_policy,std::move(confirmed_position),composite_survives_deadline);
         result.review=std::move(composed.review);result.composite_detail=composed.detail;
         const auto skip=composed.skip;
         if(!result.review){
@@ -2047,10 +2051,11 @@ CaptureUiOutcome SavePairReview(const std::array<std::wstring,2>& ids,ReviewGeom
         // The screen and the log get a summary with no path in it (a filesystem_error carries full paths); the evidence record keeps the text.
         const auto summary=ErrorSummary(error);
         if(originals_saved){
-            // Both originals were written before the composite began. Whatever threw (the 180-second window, memory, a size mismatch,
-            // the gate), the capture is complete: no composite, originals kept, the next shot allowed as after a skip. A composite JPEG
-            // that has no report is removed so that it cannot pass for a finished one. No retry, and no session is touched here.
-            const auto reason=ClassifyCompositeFailure(error,Clock::now()>=deadline);
+            // Both originals were written before the composite began. Whatever threw (the 180-second window of a composite that it stops,
+            // memory, a size mismatch, the gate), the capture is complete: no composite, originals kept, the next shot allowed as after a skip. A
+            // composite JPEG that has no report is removed so that it cannot pass for a finished one. No retry, and no session is touched here.
+            // The registered composite is not stopped by the deadline, so for it the clock says nothing about why it failed.
+            const auto reason=ClassifyCompositeFailure(error,Clock::now()>=deadline && !composite_survives_deadline);
             result.review.reset();result.composite_skip.reset();
             result.composite_failure=reason;result.composite_cleanup=RemoveReportlessComposite(review_directory);
             result.capture.success=true;result.capture.closed=true;
@@ -2069,6 +2074,11 @@ CaptureUiOutcome SavePairReview(const std::array<std::wstring,2>& ids,ReviewGeom
 // A review made with a fixed composite condition (v1, v2 or v3) is a calibrated composite (the heading over it says so, #432).
 bool ReviewIsCalibrated(const a0::m2::experimental::StillReviewResult& review){
     return review.fixed_composite || review.fixed_composite_lens || review.fixed_composite_registration;
+}
+// Whether the composite that the capture left is a calibrated one, for the heading over it. A composite whose report could not be read back
+// has no record to say so (it was made with condition v3 and is not confirmed), so the outcome says it.
+bool CompositeIsCalibrated(const CaptureUiOutcome& result){
+    return result.review && (ReviewIsCalibrated(*result.review) || result.report_unverified);
 }
 // The status row of a saved capture. A v8 review adds one sentence per line under the path (#417): the level, the pose of B and
 // the paper surface, the gate, the warnings, the stages the time budget dropped. Every other review has the one line it always had.
@@ -2203,7 +2213,7 @@ void AdvanceCapture(HWND hwnd){
                     const auto divisor=std::max(1u,(std::max(result.review->width,result.review->height)+1199)/1200);const auto column=*seam_column/divisor;
                     if(column<thumbnail.width)for(unsigned y=0;y<thumbnail.height;++y){auto* pixel=review_pixels.bytes.data()+(static_cast<size_t>(y)*thumbnail.width+column)*4;pixel[0]=255;pixel[1]=0;pixel[2]=255;}
                 }
-                review_visible=true;review_calibrated=ReviewIsCalibrated(*result.review);
+                review_visible=true;review_calibrated=CompositeIsCalibrated(result);
             }
             // #437: the live C is drawn from now on with the position that this JPEG was made with; no estimate is asked for.
             ApplyOrEndCapture(result);
@@ -2716,6 +2726,9 @@ int RunPairV3UiSmoke(const std::filesystem::path& fixtures){
                         !unread.review->fixed_composite_registration && std::filesystem::exists(unread.review->jpeg) && std::filesystem::exists(unread.review->report),
                         "unread report: the composite is kept and marked as not confirmed, its record is not used");
                     if(unread.review){const auto files=files_of_review(unread.review->jpeg.parent_path());check(files.jpegs==1 && files.reports==1 && files.others==0,"unread report: one JPEG and one report");}
+                    // The record is not used, but the composite was made with a calibration: the heading over it does not call it uncalibrated.
+                    check(CompositeIsCalibrated(unread) && std::wstring(PreviewReviewHeading(CompositeIsCalibrated(unread))).find(L"未校正")==std::wstring::npos,
+                        "unread report: the heading does not call a composite made with a calibration uncalibrated");
                     const auto unread_status=SavedCaptureStatus(unread);
                     check(unread_status.find(L"保存済み: ")==0 && unread_status.find(L"合成画像は作りましたが")!=std::wstring::npos && unread_status.find(L"確かめられませんでした")!=std::wstring::npos &&
                         unread_status.find(L"位置はライブに渡していません")!=std::wstring::npos && unread_status.find(L"合成は作れませんでした")==std::wstring::npos && unread_status.find(L"G4")==std::wstring::npos,
@@ -2943,6 +2956,22 @@ int RunPairV3UiSmoke(const std::filesystem::path& fixtures){
             check(status.find(L"合成は作れませんでした")!=std::wstring::npos && status.find(L"原画像2枚は保存済みです")!=std::wstring::npos && status.find(L"詳細はログ")!=std::wstring::npos,"report blocked: the row says why in a few words");
             const auto log=captured.str().substr(before);
             check(log.find("pair_composite_failed=1 reason=error originals_saved=2 calibrated=0 report_less_jpeg=removed")!=std::string::npos && log.find(work.string())==std::string::npos,"report blocked: logged, no path in the log");
+        }
+        {   // 7b'. The window is over and another failure follows (the report cannot be written): the deadline is not the reason, because the
+            // registered composite is not stopped by it. The reason is the error, and the row does not say that the 180 seconds were not enough.
+            static std::filesystem::path reviews_root;reviews_root=work/"reviews";
+            a0::m2::detail::SetBeforePartialFlushTestHook([]{
+                std::error_code ec;
+                for(const auto& entry:std::filesystem::recursive_directory_iterator(reviews_root,ec))
+                    if(entry.path().filename()==L"uncalibrated-review.jpg.partial"){std::ofstream blocker(entry.path().parent_path()/L"uncalibrated-review.json.partial",std::ios::binary);blocker<<"x";}
+            });
+            const auto before=captured.str().size();
+            const auto r=capture(v3.folder,m2e::MountOrientation::normal,Clock::now()+std::chrono::milliseconds(1));
+            a0::m2::detail::SetBeforePartialFlushTestHook(nullptr);
+            check(failed_but_kept(r) && *r.composite_failure==CompositeFailureReason::other,"expired window and a report that cannot be written: the reason is the error, not the time");
+            const auto status=SavedCaptureStatus(r);
+            check(status.find(L"合成は作れませんでした")!=std::wstring::npos && status.find(L"180")==std::wstring::npos,"expired window and a report that cannot be written: the row does not blame the 180 seconds");
+            check(captured.str().substr(before).find("reason=error")!=std::string::npos && captured.str().substr(before).find("reason=time_limit")==std::string::npos,"expired window and a report that cannot be written: logged as an error");
         }
         {   // 7c. The shot after a failed composite is an ordinary one.
             const auto composites=composites_under_reviews();

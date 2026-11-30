@@ -378,6 +378,11 @@ struct StillReviewRequest {
         // null). Given, it is recorded as it was given; it is used for the composite as ADR-0046 says, and only when its condition_sha256 is
         // this condition's. It is never an input of the estimate on the originals.
         std::optional<ConfirmedPosition> confirmed_position;
+        // The pair capture sets this: a window that closes after the originals were saved does not take the composite away. From the first check that
+        // finds the deadline passed, the writer drops every stage it still can, draws with the position it was given or else the condition's own, and
+        // writes its JPEG and its report. False (a calibration's sample, whose window is its own): a check that finds the deadline passed stops the
+        // writer with an exception, as for every other review.
+        bool survives_deadline{false};
     };
     std::optional<FixedCompositeRegistration> fixed_composite_registration;
 };
