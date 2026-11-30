@@ -1103,9 +1103,12 @@ const char* PhotoCorrectionFault(const SavedFixedCompositeRegistration& r){
     if(row>=8 && (!p.given_gate.maximum_px || !lines_usable))return "photo correction row 8 gate";
     // Row 8 keeps the position only when the first composite's gate does not call for a remake: its maximum is within the line and its
     // placement was not contradicted (ADR-0046, the placement contradiction revision of its second amendment).
-    const bool calls_for_remake=photo_correction::GateCallsForRemake(*p.given_gate.maximum_px,guard,limit,p.given_gate.placement_mismatch);
-    if(row==8 && calls_for_remake)return "photo correction row 8 line";
-    if(row>=9 && !calls_for_remake)return "photo correction row 9 line";
+    // Read from row 8 on only: there the maximum is known to be present (the check above), and rows 1 to 7 may have none.
+    if(row>=8){
+        const bool calls_for_remake=photo_correction::GateCallsForRemake(*p.given_gate.maximum_px,guard,limit,p.given_gate.placement_mismatch);
+        if(row==8 && calls_for_remake)return "photo correction row 8 line";
+        if(row>=9 && !calls_for_remake)return "photo correction row 9 line";
+    }
     // The gate on the composite remade with the estimate's mapping (rows 10 to 12 only).
     if((row>=10)!=p.remade_gate.has_value())return "photo correction remade gate";
     if(p.remade_gate){
