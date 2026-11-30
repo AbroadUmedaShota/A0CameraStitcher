@@ -33,7 +33,6 @@
 namespace {
 
 using namespace a0::phase0::record_store;
-namespace caller = a0::phase0::record_store::caller;
 namespace seam = a0::phase0::record_store::test_seam;
 namespace fs = std::filesystem;
 using Clock = std::chrono::steady_clock;
@@ -957,14 +956,14 @@ void TestDeadlineAtEveryCheck() {
         const fs::path run_root = box.Child("run");
         const fs::path directory = run_root / "capture" / "CAM-A";
         const fs::path quarantine = run_root / "quarantine" / "capture" / "CAM-A";
-        SteppedClock clock{Clock::now(), expire_at};
-        const auto deadline = clock.start + std::chrono::seconds(10);
+        SteppedClock stepped{Clock::now(), expire_at};
+        const auto deadline = stepped.start + std::chrono::seconds(10);
         int renames_asked = 0;
         std::vector<std::string> states;
         const std::vector<Candidate> candidates{Candidate{"camera-original.jpg", jpeg, true}};
         const PersistOutcome outcome = caller::PersistOriginalExactlyOne(
             run_root, "capture", "CAM-A", candidates, deadline,
-            [&] { ++renames_asked; }, [&] { return clock(); },
+            [&] { ++renames_asked; }, [&] { return stepped(); },
             [&](std::string_view state, std::string_view) { states.emplace_back(state); });
         const std::string label = "deadline question " + std::to_string(expire_at) + ": ";
         const bool partial = Exists(directory / "original.jpg.partial");
