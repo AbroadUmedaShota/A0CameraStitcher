@@ -20,6 +20,7 @@
 #include "a0/m2/experimental/fixed_composite_condition_v2.hpp"
 #include "a0/phase0/experimental/agent_stage2_composite.hpp"
 #include "a0/phase0/experimental/agent_stage2_condition.hpp"
+#include "a0/phase0/experimental/agent_stage2_hand.hpp"
 #include "a0/phase0/experimental/d810_level_average.hpp"
 #include "a0/phase0/experimental/d810_level_text.hpp"
 #include "a0/phase0/experimental/d810_live_frame.hpp"
@@ -612,6 +613,189 @@ void ControlLedger(const fs::path& folder) {
     CHECK(LogHas("agent_shutdown=closed"));
 }
 
+std::string HandNotice(const WpdAgentV2StatePayload& state) { return RowText(state, "handNotice"); }
+// Waits until P's serial is `serial` and the picture on the pipe was drawn with it.
+bool SettledAt(Agent& agent, std::uint32_t serial) {
+    return PumpUntil(agent, [&] {
+        const auto state = State(agent);
+        const auto picture = CompositeFrame(agent);
+        return state.placement.serial == serial && picture && picture->placement_serial == serial;
+    });
+}
+std::string Step(Agent& agent, WpdAgentV2Direction direction, std::uint32_t seen, WpdAgentV2StepSize size = WpdAgentV2StepSize::Coarse) {
+    return Press(agent, WpdAgentV2Press::StepPosition, "CAM-B", direction, size, seen);
+}
+
+void HandSteps(const fs::path& folder) {
+    ClearLog();
+    const auto root = NewFolder("hand");
+    for (const auto& entry : fs::directory_iterator(folder)) fs::copy(entry.path(), root / entry.path().filename(), fs::copy_options::recursive);
+    Agent agent(Boundaries(root));
+    // Before Live: not allowed (the press is judged by the session's rule, after the ledger and the reference camera).
+    CHECK(Step(agent, WpdAgentV2Direction::Right, 0) == "PressNotAllowed");
+    CHECK(Press(agent, WpdAgentV2Press::StepPosition, "CAM-A", WpdAgentV2Direction::Right, WpdAgentV2StepSize::Coarse, 0) == "CameraNotMovable");
+    CHECK(StartAndDraw(agent).has_value());
+    auto state = State(agent);
+    CHECK(StepAllowed(state) && state.placement.serial == 1);
+    // One press, against the picture on the screen: P moves by hand, the picture follows, and the row says the amounts.
+    CHECK(Step(agent, WpdAgentV2Direction::Right, 1) == "PressAccepted");
+    CHECK(SettledAt(agent, 2));
+    state = State(agent);
+    CHECK(state.placement.source == WpdAgentV2PlacementSource::Manual);
+    const auto one = LiveHandCountsOf(LiveHandButton::right, false);
+    CHECK(RowText(state, "position") == "位置: 手で直した位置（" + LiveHandMovesText(one) + "。手で直す前の位置から）");
+    // The picture is drawn with the plan baked for the new P (the runtime's), not with the condition's.
+    const auto runtime = agent.session.PositionRuntime();
+    CHECK(runtime && runtime->Status().placement.hand_entered && runtime->Status().placement.hand_entered->seam_dx == one.seam_dx);
+    // A picture older than the last change that no hand step made: accepted on the pipe, nothing added, and the band says it.
+    CHECK(Step(agent, WpdAgentV2Direction::Right, 0) == "PressAccepted");
+    state = State(agent);
+    CHECK(state.placement.serial == 2 && HandNotice(state) == LiveHandSeenSerialStaleText());
+    CHECK(LogHas("refused=seen-serial-stale"));
+    // A serial that P has not reached: the same sentence, another code in the log.
+    CHECK(Step(agent, WpdAgentV2Direction::Right, 99) == "PressAccepted");
+    CHECK(State(agent).placement.serial == 2 && LogHas("refused=seen-serial-ahead"));
+    // A burst against the same picture: the presses wait and are added up (as in the window), P ends at the sum.
+    for (int i = 0; i < 3; ++i) CHECK(Step(agent, WpdAgentV2Direction::Up, 2, WpdAgentV2StepSize::Fine) == "PressAccepted");
+    CHECK(PumpUntil(agent, [&] {
+        const auto r = agent.session.PositionRuntime();
+        const auto entered = r ? r->Status().placement.hand_entered : std::nullopt;
+        const auto picture = CompositeFrame(agent);
+        return entered && entered->seam_dy == 3 * LiveHandCountsOf(LiveHandButton::up, true).seam_dy && picture &&
+            picture->placement_serial == State(agent).placement.serial;
+    }));
+    const auto after_burst = State(agent).placement.serial;
+    CHECK(after_burst > 2);
+    // The edge: pressing on to one side ends at the edge of the range (or where the seam would leave the overlap), which is said in the
+    // development preview's words and does not move P.
+    const auto refused = [](const std::string& text) { return text.rfind("範囲の端です", 0) == 0 || text.rfind("この位置では", 0) == 0; };
+    std::string notice;
+    std::uint32_t before_refusal = 0;
+    for (int i = 0; i < 60 && !refused(notice); ++i) {
+        before_refusal = State(agent).placement.serial;
+        CHECK(Step(agent, WpdAgentV2Direction::Left, before_refusal) == "PressAccepted");
+        PumpUntil(agent, [&] {
+            const auto picture = CompositeFrame(agent);
+            return !agent.session.HandBusy() && picture && picture->placement_serial == State(agent).placement.serial;
+        }, 30000);
+        notice = HandNotice(State(agent));
+    }
+    Check(refused(notice), "the edge is said: " + notice);
+    CHECK(State(agent).placement.serial == before_refusal);
+    // Live stopped and started again with the same condition: the hand-set P stays, with its serial.
+    const auto manual_serial = State(agent).placement.serial;
+    StopAndWait(agent);
+    CHECK(Step(agent, WpdAgentV2Direction::Left, manual_serial) == "PressNotAllowed");
+    const auto again = StartAndDraw(agent);
+    CHECK(again && again->placement_serial == manual_serial && State(agent).placement.source == WpdAgentV2PlacementSource::Manual);
+    StopAndWait(agent);
+    // Another condition: P is the condition's again (serial + 1), and a press made against a picture from before is refused as stale.
+    const auto other = MakeSettings("hand-other", false, kOtherRegion);
+    std::error_code ignored;
+    fs::remove_all(root, ignored);
+    fs::create_directories(root);
+    for (const auto& entry : fs::directory_iterator(other)) fs::copy(entry.path(), root / entry.path().filename(), fs::copy_options::recursive);
+    const auto changed = StartAndDraw(agent);
+    CHECK(changed && changed->placement_serial == manual_serial + 1);
+    CHECK(State(agent).placement.source == WpdAgentV2PlacementSource::FixedCondition);
+    ClearLog();
+    CHECK(Step(agent, WpdAgentV2Direction::Right, manual_serial) == "PressAccepted");
+    state = State(agent);
+    CHECK(state.placement.serial == manual_serial + 1 && HandNotice(state) == LiveHandSeenSerialStaleText() && LogHas("refused=seen-serial-stale"));
+    // A press, then the ending at once: the lanes stop before the workers and nothing is left running.
+    CHECK(Step(agent, WpdAgentV2Direction::Right, manual_serial + 1) == "PressAccepted");
+    CHECK(agent.dispatcher.Shutdown());
+    CHECK(LogHas("agent_shutdown=closed"));
+    fs::remove_all(other, ignored);
+    fs::remove_all(root, ignored);
+}
+
+// The table of StepPosition ids is full after 65,536 of them: a StepPosition is refused, a StopLive is still taken.
+void StepLedger(const fs::path& folder) {
+    ClearLog();
+    Agent agent(Boundaries(folder));
+    CHECK(StartAndDraw(agent).has_value());
+    int not_movable = 0;
+    for (std::size_t index = 0; index < kWpdAgentV2StepLedgerCapacity; ++index) {
+        WpdAgentV2Request request;
+        request.request_id = NextId();
+        request.operation = WpdAgentV2Operation::Press;
+        request.press = WpdAgentV2Press::StepPosition;
+        request.press_id = NextPressId();
+        request.camera_alias = "CAM-A";
+        const auto answer = agent.dispatcher.Handle(BuildWpdAgentV2Request(request));
+        if (answer.find("\"resultCode\":\"CameraNotMovable\"") != std::string::npos) ++not_movable;
+    }
+    CHECK(not_movable == static_cast<int>(kWpdAgentV2StepLedgerCapacity));
+    CHECK(Step(agent, WpdAgentV2Direction::Right, State(agent).placement.serial) == "PressIdTableFull");
+    CHECK(Press(agent, WpdAgentV2Press::StopLive) == "PressAccepted");
+    CHECK(PumpUntil(agent, [&] { return State(agent).presses[0].allowed; }));
+    CHECK(Press(agent, WpdAgentV2Press::StartLive) == "PressAccepted");
+}
+
+// The hand lane waits for a check that runs when it goes (the Agent destroys a session's lane while a check may run). The check is held; the
+// lane is destroyed on another thread, which must wait; when the check is let go, the line that the check's thread writes through the host's
+// log (which lives outside the lane) is there.
+void LaneWaitsForItsCheck(const fs::path& folder) {
+    const auto source = LoadFixedPreviewSource(AgentConditionFile(folder), kHash);
+    CHECK(source.loaded_v3.has_value());
+    if (!source.loaded_v3) return;
+    const auto& loaded = *source.loaded_v3;
+    std::atomic<bool> hold{true};
+    std::atomic<int> entered{0};
+    auto outside = std::make_shared<std::vector<std::string>>();
+    auto outside_mutex = std::make_shared<std::mutex>();
+    LiveRegistrationRuntime::Config config;
+    config.base_pose = loaded.condition.base_pose;
+    config.live_enabled = false;
+    config.condition_sha256 = loaded.file_sha256;
+    config.hand_check = [&](const m2::RegisteredMapping& base, const m2::HandCounts&) {
+        ++entered;
+        while (hold) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        LiveHandCheck check;
+        check.status = LiveHandCheck::Status::accepted;
+        check.mapping = base;
+        return check;
+    };
+    // The runtime's own line of the step throws: the step's exception reaches the check's thread, which writes through the host's log.
+    config.log = [](const std::string& line) {
+        if (line.find("C live_hand_step") != std::string::npos) throw std::runtime_error("the log could not be written");
+    };
+    auto runtime = std::make_shared<LiveRegistrationRuntime>(std::move(config), loaded.profile.parameters);
+    const auto choice = ChoosePreviewC(source, m2::MountOrientation::normal, kFrameWidth, kFrameHeight);
+    CHECK(choice.mode == PreviewCMode::fixed_composite);
+    runtime->PublishBase(choice.plan);
+    LiveHandHost host;
+    host.runtime = [runtime] { return runtime; };
+    host.drawn_plan = [runtime] { return runtime->BasePlan(); };
+    host.stopping = [] { return false; };
+    host.closing = [] { return false; };
+    host.log = [outside, outside_mutex](const std::string& line) {
+        std::lock_guard lock(*outside_mutex);
+        outside->push_back(line);
+    };
+    host.redact = [](std::string_view) { return std::string("redacted"); };
+    auto lane = std::make_unique<LiveHandLane>(std::move(host));
+    CHECK(AgentHandPress(*lane, LiveHandButton::right, false, runtime->Status().placement.serial) == LiveHandPressResult::started);
+    const auto limit = Clock::now() + std::chrono::seconds(10);
+    while (entered == 0 && Clock::now() < limit) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    CHECK(entered == 1);
+    std::atomic<bool> gone{false};
+    std::thread destroyer([&] {
+        lane.reset();
+        gone = true;
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    CHECK(!gone);   // the lane waits for the check that runs
+    hold = false;
+    destroyer.join();
+    CHECK(gone);
+    std::lock_guard lock(*outside_mutex);
+    bool line = false;
+    for (const auto& text : *outside) line = line || text == "C live_hand_step result=error detail=redacted quality_accepted=0";
+    CHECK(line);
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // The sources.
 // ---------------------------------------------------------------------------------------------------------------------
@@ -646,7 +830,7 @@ std::string Source(const fs::path& root, const std::string& relative) {
 void Sources(const fs::path& root) {
     const std::string inc = "src/phase0/include/a0/phase0/experimental/";
     const std::vector<std::string> lanes{inc + "agent_stage2_condition.hpp", inc + "agent_stage2_composite.hpp",
-        inc + "wpd_camera_agent_v2_dispatcher.hpp", inc + "wpd_camera_agent_v2_session.hpp"};
+        inc + "wpd_camera_agent_v2_dispatcher.hpp", inc + "wpd_camera_agent_v2_session.hpp", inc + "agent_stage2_hand.hpp"};
     // The settings folder and the condition file are named once each, in the condition header, by the same expressions as the window's.
     const auto condition = Source(root, lanes[0]);
     CHECK(Count(condition, "return WpdPhase0Folder();") == 1 && Count(condition, "WpdPhase0Folder()") == 1);
@@ -679,6 +863,13 @@ void Sources(const fs::path& root) {
     const auto judge_at = dispatcher.find("WpdAgentV2JudgePress(");
     const auto press_at = dispatcher.find("session_.Press(");
     CHECK(judge_at != std::string::npos && press_at != std::string::npos && press_at > judge_at && press_at - judge_at < 200);
+    // The Agent's one entrance into the hand lane carries the serial of the picture, always.
+    const auto hand = Source(root, inc + "agent_stage2_hand.hpp");
+    CHECK(Count(hand, "lane.Press(") == 1 && Count(hand, "std::uint64_t seen_serial)") == 1 && Count(hand, "std::optional<std::uint64_t> seen_serial") == 0);
+    const auto session_source = Source(root, inc + "wpd_camera_agent_v2_session.hpp");
+    CHECK(Count(session_source, "AgentHandPress(") == 1 && Count(session_source, "->Press(") == 0 && Count(session_source, ".Press(") == 2);
+    CHECK(Count(session_source, "AgentHandSessionBegins(") == 1 && Count(session_source, "NoteNonHandPlacementChange") == 0);
+    CHECK(Count(session_source, "config.placement=runtime_->PlacementMachine();") == 1);
     // The words the Agent must not carry, and no #if, in the lanes.
     for (const auto& lane : lanes) {
         const auto text = Source(root, lane);
@@ -720,6 +911,12 @@ int main(int argc, char* argv[]) {
         ConditionRefused();
         step("control ledger");
         ControlLedger(normal);
+        step("hand steps");
+        HandSteps(normal);
+        step("step ledger");
+        StepLedger(normal);
+        step("lane waits for its check");
+        LaneWaitsForItsCheck(normal);
         LogLines();
         std::error_code ignored;
         for (const auto& folder : {normal, rotated}) fs::remove_all(folder, ignored);

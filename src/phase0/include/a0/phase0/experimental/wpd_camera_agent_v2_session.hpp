@@ -4,16 +4,22 @@
 //   - the position lane: one LiveRegistrationRuntime per Live session, made with the machine of the session before, so that P, its source
 //     and its serial go on across sessions. No estimate runs;
 //   - the composite lane: C every 80 ms, drawn only with the plan baked for P, kept as a JPEG for the pipe (agent_stage2_composite.hpp);
+//   - the hand lane (live_hand_lane.hpp, through agent_stage2_hand.hpp): a StepPosition is taken in with the serial of the picture the
+//     person saw, waits and is added up as in the development preview, is checked by CheckHandStep on the condition's profile, and what it
+//     came to is said in the band's handNotice row;
 //   - the rows of the band and the answer of compositeFrame.
 // It is not read by the Agent's main yet: the change that turns stage 2 on includes it. Until then a camera-free host test drives it with the
 // stage 2 dispatcher (wpd_camera_agent_v2_dispatcher.hpp).
 //
 // Included inside the anonymous namespace of the host's main file, after wpd_camera_agent_session.hpp, with the host having included at file
-// scope: agent_stage2_condition.hpp, agent_stage2_composite.hpp, d810_level_text.hpp and wpd_camera_agent_v2_dispatcher.hpp.
+// scope: agent_stage2_condition.hpp, agent_stage2_composite.hpp, agent_stage2_hand.hpp, d810_level_text.hpp and
+// wpd_camera_agent_v2_dispatcher.hpp.
 //
 // Threads. The dispatcher calls every member except StopAndClose with its host lock held (the pipe thread and the tick). The composite lane
 // has two threads of its own (the loop of C and the runtime's worker); they read the cameras through the stage 1 session's mutex, the runtime
-// through its own, and nothing of this class besides the lane's configuration. The ending stops the lanes before the workers of the cameras.
+// through its own, and nothing of this class besides the lane's configuration. The check of a hand step runs on a thread of its own and reads
+// only what it took by value; its result is taken by the tick. The ending stops the lanes (C, the bake and the check of a hand step) before
+// the workers of the cameras, and presses that waited are dropped with the development preview's sentence.
 
 // The places where the stage 2 session meets the outside. The product passes AgentSettingsFolder() and the JPEG encoder of the Agent; a
 // camera-free test passes a folder of its own, an encoder of its own and, to draw with an S that the build does not have, a synthetic S.
@@ -45,10 +51,25 @@ class WpdCameraAgentV2Session final {
 public:
     explicit WpdCameraAgentV2Session(WpdAgentStage2Boundaries boundaries,Backend backend=Backend{},
         std::chrono::milliseconds close_budget=kAgentCloseBudget):
-        boundaries_(std::move(boundaries)),base_(std::move(backend),close_budget){}
+        boundaries_(std::move(boundaries)),base_(std::move(backend),close_budget){
+        LiveHandHost host;
+        // The lane calls these from the host lock only (its check's thread takes copies of `log` and `redact`, which point at nothing of this
+        // object).
+        host.runtime=[this]{return runtime_;};
+        host.drawn_plan=[this]{return lane_?lane_->DrawnPlan():nullptr;};
+        host.stopping=[this]{return !lane_ || !lane_->Running() || !base_.LiveRunning();};
+        host.closing=[this]{return closing_;};
+        host.log=&WpdCameraAgentV2Session::LaneLog;
+        host.redact=[](std::string_view text){return LiveLogSafeText(text);};
+        host.live_stop_lost=[](unsigned presses){LaneLog("C agent_hand_lost_by_stop presses="+std::to_string(presses)+" quality_accepted=0");};
+        hand_=std::make_unique<LiveHandLane>(std::move(host));
+    }
     WpdCameraAgentV2Session(const WpdCameraAgentV2Session&)=delete;
     WpdCameraAgentV2Session& operator=(const WpdCameraAgentV2Session&)=delete;
-    ~WpdCameraAgentV2Session(){if(lane_)lane_->Join();}
+    ~WpdCameraAgentV2Session(){
+        if(lane_)lane_->Join();
+        hand_.reset();   // waits for a check that runs
+    }
 
     // ---- what the dispatcher calls ----
 
@@ -100,7 +121,10 @@ public:
             if(lane_)lane_->RequestStop();
             return true;
         case WpdAgentV2Press::StepPosition:
-            return false;
+            if(StepRefusal()!=nullptr)return false;
+            // What the lane does with it (waits, adds up, checks, refuses with a sentence) is said in the band; the press is taken in.
+            (void)AgentHandPress(*hand_,HandButtonOf(request.direction),request.size==WpdAgentV2StepSize::Fine,request.seen_serial);
+            return true;
         }
         return false;
     }
@@ -132,20 +156,28 @@ public:
     void Tick(){
         base_.Tick();
         if(lane_ && lane_->Running() && !base_.LiveRunning())lane_->RequestStop();
+        hand_->Advance();
     }
 
     // The ending: the lanes are asked to stop before the workers of the cameras.
     void RequestStop(){
+        closing_=true;
         if(lane_)lane_->RequestStop();
         base_.RequestStop();
     }
+    // Outside the host lock, once: no other call reaches the session any more. The loop of C and the bake end, the check of a hand step that
+    // runs is waited for and what waited is dropped with its sentence, then the workers of the cameras stop.
     void StopAndClose(){
         if(lane_)lane_->Join();
+        if(hand_->future.valid())hand_->future.wait();
+        hand_->Advance();
+        hand_->Advance();
         base_.StopAndClose();
     }
 
     // ---- read by a camera-free test ----
     [[nodiscard]] std::shared_ptr<LiveRegistrationRuntime> PositionRuntime() const {return runtime_;}
+    [[nodiscard]] bool HandBusy() const {return hand_->Busy() || hand_->queued_presses>0;}
     [[nodiscard]] std::optional<AgentCompositePicture> LastPicture() const {return lane_?lane_->Picture():std::nullopt;}
 
 private:
@@ -166,8 +198,14 @@ private:
         config.live_enabled=false;
         config.mount=condition_->mount;
         config.condition_sha256=loaded.file_sha256;
-        if(runtime_)config.placement=runtime_->PlacementMachine();
+        std::optional<std::uint64_t> serial_before;
+        if(runtime_){
+            config.placement=runtime_->PlacementMachine();
+            serial_before=config.placement->Serial();
+        }
         config.log=&WpdCameraAgentV2Session::LaneLog;
+        // The check of a hand step: the checks of a capture on the condition's profile (CheckHandStep), one at a time through the gate.
+        config.hand_check=MakeLiveHandChecker(loaded,gate_);
         try{
             runtime_=std::make_shared<LiveRegistrationRuntime>(std::move(config),loaded.profile.parameters);
         }catch(...){
@@ -175,6 +213,8 @@ private:
             LaneLog("C agent_condition result=unreadable stage=runtime quality_accepted=0");
             return;
         }
+        // Whatever waited of the session before is dropped; a P that the new session put back to the condition was not a hand step.
+        (void)AgentHandSessionBegins(*hand_,serial_before,runtime_->Status().placement.serial);
         AgentCompositeLane::Config lane;
         lane.source=condition_->source;
         lane.mount=condition_->mount;
@@ -210,8 +250,20 @@ private:
     const char* StepRefusal(){
         if(!base_.LiveRunning())return kAgentStepReasonNotLive;
         if(!condition_ || !condition_->Read() || !runtime_ || !lane_)return kAgentStepReasonNoCondition;
-        // The hand lane comes with the position lane's presses.
-        return kAgentStepReasonNoCondition;
+        return nullptr;
+    }
+
+    // The button of the hand lane for a direction of the pipe: what the picture of the moved camera does on the composite.
+    static LiveHandButton HandButtonOf(WpdAgentV2Direction direction){
+        switch(direction){
+        case WpdAgentV2Direction::Left:return LiveHandButton::left;
+        case WpdAgentV2Direction::Right:return LiveHandButton::right;
+        case WpdAgentV2Direction::Up:return LiveHandButton::up;
+        case WpdAgentV2Direction::Down:return LiveHandButton::down;
+        case WpdAgentV2Direction::RotateCcw:return LiveHandButton::turn_counter_clockwise;
+        case WpdAgentV2Direction::RotateCw:return LiveHandButton::turn_clockwise;
+        }
+        throw std::invalid_argument("unknown direction");
     }
 
     // The aliases from left to right when a condition was read: the profile of a condition v3 has camera A on the left and B on the right.
@@ -255,6 +307,11 @@ private:
         else if(!live)status=kAgentCompositeLiveStoppedText;
         else status=view.status_text;
         if(!status.empty())composite.rows.push_back({"status",status});
+        // What the last hand press came to, in the development preview's words (a sentence the pipe cannot carry is left out and logged).
+        if(!hand_->notice.empty()){
+            if(IsWpdAgentV2NonEmptyText(hand_->notice))composite.rows.push_back({"handNotice",hand_->notice});
+            else LaneLog("C agent_hand_notice_withheld=1 quality_accepted=0");
+        }
         if(live && view.view_maps && (view.view_maps_given || view.view_maps->source!=LiveViewMapSource::measured)){
             composite.rows.push_back({"viewMap",AgentViewMapRowText(view.view_maps_given)});
         }
@@ -262,8 +319,12 @@ private:
     }
 
     WpdAgentStage2Boundaries boundaries_;
+    // First: the checks of every runtime refer to it, and a check that runs is waited for before it goes.
+    LiveCoverGate gate_;
     WpdCameraAgentSession<Camera,Backend> base_;
     std::optional<AgentCondition> condition_;
     std::shared_ptr<LiveRegistrationRuntime> runtime_;
     std::unique_ptr<AgentCompositeLane> lane_;
+    std::unique_ptr<LiveHandLane> hand_;
+    bool closing_{false};
 };
