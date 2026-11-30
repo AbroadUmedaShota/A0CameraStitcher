@@ -2046,8 +2046,9 @@ if(BUILD_TESTING)
         "${CMAKE_SOURCE_DIR}/src/phase0/include/a0/phase0/experimental/wpd_live_camera_core.hpp")
     set_tests_properties(wpd_camera_agent_fixes_contracts PROPERTIES TIMEOUT 120)
 
-    # The Agent and the development preview read the same identity map file. Links the core: it calls DefaultIdentityMapPath, which the
-    # Agent itself may not link. Only paths are worked out.
+    # The Agent and the development preview work the identity map and the settings folder out from the same known folder, through the same
+    # functions. Links the core: it compares them with DefaultIdentityMapPath of the Phase 0 command line, which the Agent itself may not link.
+    # Only paths are worked out.
     add_executable(a0_wpd_agent_identity_map_path_tests tests/wpd_agent_identity_map_path_tests.cpp)
     target_include_directories(a0_wpd_agent_identity_map_path_tests PRIVATE src/phase0/include src/common/include)
     target_compile_definitions(a0_wpd_agent_identity_map_path_tests PRIVATE UNICODE _UNICODE NOMINMAX)
@@ -2059,6 +2060,11 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME wpd_agent_identity_map_path_contracts COMMAND a0_wpd_agent_identity_map_path_tests)
     set_tests_properties(wpd_agent_identity_map_path_contracts PROPERTIES TIMEOUT 60)
+
+    # The development preview's sources call those functions and read no environment variable to place its settings and records. Reads the source.
+    add_test(NAME wpd_preview_settings_folder_source_contracts
+        COMMAND "${CMAKE_COMMAND}" "-DSOURCE_ROOT=${CMAKE_SOURCE_DIR}" -P "${CMAKE_SOURCE_DIR}/tests/wpd_preview_settings_folder_source_tests.cmake")
+    set_tests_properties(wpd_preview_settings_folder_source_contracts PROPERTIES TIMEOUT 60)
 
     # Source order of the Agent's end: a session that is not confirmed closed ends the process with the lease still held. Reads the source.
     add_test(NAME wpd_camera_agent_exit_order_contracts
