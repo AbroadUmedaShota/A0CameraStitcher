@@ -877,12 +877,8 @@ bool DrawMatTiltFigure(HDC dc,int x,int y,const mtd::MatTiltFigure& f){
 // The two lines of the lens-down level area as drawn: the words of MatTiltTextOf, widened.
 struct MatTiltLevelTexts {std::wstring first,second;};
 MatTiltLevelTexts MatTiltLevelTextsOf(const mtd::MatTiltText& t){return {WidenUtf8(t.first),WidenUtf8(t.second)};}
-// An angle with one decimal, rounded half away from zero; never "-0.0".
-std::wstring LevelTenths(double degrees){
-    const long long tenths=std::llround(degrees*10.);
-    std::wstring text=tenths<0?L"-":L"";const auto magnitude=tenths<0?-tenths:tenths;
-    return text+std::to_wstring(magnitude/10)+L"."+std::to_wstring(magnitude%10);
-}
+// An angle with one decimal, rounded half away from zero; never "-0.0" (LevelTenthsText of d810_level_text.hpp, widened).
+std::wstring LevelTenths(double degrees){return WidenUtf8(LevelTenthsText(degrees));}
 // The level area of one camera (#440): the first line (one line), up to two lines under it, and the
 // dial's line in signed degrees (empty: no dial). Only when the body says near horizontal are the values the one-second circular
 // means of the body's values. In every other state of the body (the lens down, no value, the video stopped or late, no data yet)
@@ -892,38 +888,31 @@ std::wstring LevelTenths(double degrees){
 // Nothing here says the camera is level, straight down or aligned, and no pass colour is used. The shown text is renewed once per
 // kLevelRefresh (LevelHoldStep), so a number does not change at every frame.
 inline constexpr const wchar_t* kLevelCheckHint=L"図面に対する傾きは映像で確認を。";
-inline constexpr const wchar_t* kLevelAverageNote=L"本体の値の1秒の平均です。精度は未検証。";
 inline constexpr int kLevelDialRoom=100; // the right end of the area the dial or the rings take when they are drawn
 using LevelPresentation=D810LevelPresentation;
 // Replaced only by --level-ui-smoke: the clock Paint reads for the level text of a camera.
 std::function<Clock::time_point()> level_paint_clock;
 std::array<std::uint64_t,6> Paint(HDC dc,RECT client);
-std::wstring LevelNoteText(){return std::wstring(kLevelAverageNote)+kLevelCheckHint;}
 // The width of the text rows: the dial takes the right end of the area only when it is drawn.
 constexpr int LevelTextWidthOf(int width,bool dial){return dial?width-kLevelDialRoom:width;}
+// The words of the area are made by D810LevelTextOf (d810_level_text.hpp, no window), the same function that any other host that shows the
+// body's level calls. Here they are widened, and the window's own hint is put under the note. A row whose mark is `none` (the body's values
+// are not shown: lens down, no value, video stopped or late, no data yet) has no words of the body: the area shows the mat's words as it
+// does lens down (DrawMatTiltLevel), and `lens_down` says so.
+LevelPresentation LevelPresentationFrom(const D810LevelText& row){
+    LevelPresentation p;
+    p.lens_down=row.mark==LevelTextMark::none;
+    p.line_degrees=row.line_degrees;p.reading_shown=row.reading_shown;p.kind=row.kind;
+    if(!p.lens_down){p.label=WidenUtf8(row.label);p.note=WidenUtf8(row.note)+kLevelCheckHint;}
+    return p;
+}
 // `visible`: the body's values are there and fresh (D810LevelVisible); when they are not (video stopped or late, no data yet), or
 // the body gives no pose, the area shows the mat's words as it does lens down. The body's words stay for near horizontal only.
-LevelPresentation LevelPresentationOf(bool visible,const D810LevelReading& reading){
-    LevelPresentation p;p.label=L"水準器: ";p.note=kLevelCheckHint;
-    if(!visible || reading.pose==D810LevelPose::none || reading.pose==D810LevelPose::downward){
-        // The words are the mat's (DrawMatTiltLevel); none of them is made from the values, which only stand behind reading_shown.
-        p.lens_down=true;p.label.clear();p.note.clear();
-        if(visible && reading.pose==D810LevelPose::downward && reading.ready && reading.roll){p.reading_shown=true;p.kind=LevelHoldKind::downward;}
-        return p;
-    }
-    p.note=LevelNoteText();
-    if(!reading.ready || !reading.pitch || !reading.pitch->mean_degrees || reading.roll_collecting){p.label+=L"値を集めています（1秒の平均）";return p;}
-    const bool roll=reading.roll && reading.roll->mean_degrees;
-    p.label+=std::wstring(L"左右 ")+(roll?LevelTenths(D810SignedDegrees(*reading.roll->mean_degrees))+L"°":std::wstring(L"測れません"))+
-        L" / 前後 "+LevelTenths(D810SignedDegrees(*reading.pitch->mean_degrees))+L"°";
-    if(roll)p.line_degrees=D810SignedDegrees(*reading.roll->mean_degrees);
-    p.reading_shown=true;p.kind=LevelHoldKind::horizontal;return p;
-}
+LevelPresentation LevelPresentationOf(bool visible,const D810LevelReading& reading){return LevelPresentationFrom(D810LevelTextOf(visible,reading));}
 // The text of the camera as its values are now, before the once-per-second hold.
 LevelPresentation LevelFreshPresentationOf(const Camera& c,Clock::time_point now){
     const bool active=!stopping && !c.done && !c.failed;
-    const bool visible=D810LevelVisible(c.level,active,c.last,now);
-    return LevelPresentationOf(visible,visible?D810LevelReadingOf(c.level_history.Records(),now):D810LevelReading{});
+    return LevelPresentationFrom(D810LevelTextAt(c.level,active,c.last,now,c.level_history));
 }
 // The text to show at `now`: the fresh text, held for kLevelRefresh while it keeps showing the same kind of value.
 const LevelPresentation& LevelPresentationOf(Camera& c,Clock::time_point now){

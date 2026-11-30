@@ -1266,6 +1266,18 @@ if(BUILD_TESTING)
     target_link_libraries(a0_d810_level_average_tests PRIVATE a0_wpd_live_view_codec ole32 PortableDeviceGuids)
     add_test(NAME d810_level_average_contracts COMMAND a0_d810_level_average_tests)
     set_tests_properties(d810_level_average_contracts PROPERTIES TIMEOUT 15)
+    # The sentence of the level row without a window (d810_level_text.hpp): the words compared with the window's code as it was before the move, the
+    # table of the marks and sentences, the one sentence of `none`, no word of where a camera is, and the header read as a file (no word of an
+    # Agent's check, no #if, no window). No device, no camera, no window.
+    add_executable(a0_d810_level_text_tests tests/d810_level_text_tests.cpp)
+    target_include_directories(a0_d810_level_text_tests PRIVATE src/phase0/include src/common/include)
+    target_compile_definitions(a0_d810_level_text_tests PRIVATE NOMINMAX)
+    target_link_libraries(a0_d810_level_text_tests PRIVATE a0_wpd_live_view_codec ole32 PortableDeviceGuids)
+    if(MSVC)
+        target_compile_options(a0_d810_level_text_tests PRIVATE /W4 /permissive- /EHsc /utf-8)
+    endif()
+    add_test(NAME d810_level_text_contracts COMMAND a0_d810_level_text_tests "${CMAKE_SOURCE_DIR}")
+    set_tests_properties(d810_level_text_contracts PROPERTIES TIMEOUT 60)
     # Product Live View send gate (ADR-0036 decision 2, 1-a). A header-only part used by this test alone: no
     # device, no camera, not linked into any product or agent binary, independent of A0_BUILD_WPD_DUAL_PREVIEW.
     add_executable(a0_wpd_product_live_gate_tests tests/wpd_product_live_gate_tests.cpp)
