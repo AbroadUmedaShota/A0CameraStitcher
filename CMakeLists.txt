@@ -1540,7 +1540,7 @@ if(BUILD_TESTING)
     add_executable(a0_agent_stage2_link_closure_tests tests/agent_stage2_link_closure_tests.cpp)
     target_include_directories(a0_agent_stage2_link_closure_tests PRIVATE src/phase0/include src/common/include)
     target_link_libraries(a0_agent_stage2_link_closure_tests PRIVATE a0_m2_confirmed_position a0_m2_fixed_composite_v2 a0_m2_fixed_composite a0_m2_seam_blend
-        a0_m2_seam_gate a0_m2_fixed_composite_maps a0_m2_registration_pose a0_m2_registration_components a0_m2_render)
+        a0_m2_seam_gate a0_m2_fixed_composite_maps a0_m2_registration_pose a0_m2_registration_components a0_m2_render a0_live_view_map_nominal)
     a0_defer_to_end_of_configure(a0_assert_no_link_dependency a0_agent_stage2_link_closure_tests
         FORBIDDEN_LIBRARIES a0_m2_content_registration a0_m2_capture_registration)
     if(MSVC)
