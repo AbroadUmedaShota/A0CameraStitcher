@@ -396,6 +396,7 @@ void SourceOfS(){
         CHECK(maps.camera_a.offset_x==0 && maps.camera_a.offset_y==0);
     }
     CHECK(LiveViewMapLogFields(LiveViewMapsFor(640,424))=="live_view_map=nominal");
+    CHECK(std::string(kLiveViewMapProvenance)=="nominal" && std::string(kLiveViewMapBuildLabel)=="none");
     LiveViewMaps unset;
     CHECK(unset.source==LiveViewMapSource::nominal);
 }

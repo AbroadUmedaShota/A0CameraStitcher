@@ -15,6 +15,7 @@
 // follow-up, of the steady scene and of the fall back to the fixed mapping that tested the old policy are gone; the estimator's own follow
 // job is still tested here, on the estimator itself.
 #include "a0/phase0/experimental/live_registration_runtime.hpp"
+#include "a0/phase0/experimental/live_registration_estimate.hpp"
 #include "synthetic_live_view_maps.hpp"
 #include "parallax_scene.hpp"
 

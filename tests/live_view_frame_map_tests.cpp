@@ -1,6 +1,6 @@
 // Where S of the live view comes from, in a build that is given values (#309; src/phase0/include/a0/phase0/experimental/live_view_frame_map.hpp).
-// This binary defines the eight A0_WPD_LIVE_VIEW_MAP_* values itself (see CMakeLists.txt); they are made up for the test and are not
-// measurements. A build without values is held by tests/fixed_composite_preview_v2_tests.cpp. Camera-free, no file.
+// This binary reads the synthetic generated header (a0_live_view_map_synthetic, cmake/a0_live_view_map.cmake); its eight values are made up for the
+// test and are not measurements. A build without values is held by tests/fixed_composite_preview_v2_tests.cpp. Camera-free, no file.
 //
 //  - the Live View frame (640x424) gets the build's values, CAM-A's for A and CAM-B's for B, field by field, and the source says measured;
 //  - every other size gets the nominal S of that size for both cameras, and the source says nominal;
@@ -30,7 +30,7 @@ bool SameMap(const m2e::StillToLiveMapping& a,const m2e::StillToLiveMapping& b){
         SameBits(a.scale_x,b.scale_x) && SameBits(a.scale_y,b.scale_y) && SameBits(a.offset_x,b.offset_x) && SameBits(a.offset_y,b.offset_y);
 }
 
-// The values this binary was given (CMakeLists.txt), written out again so that a swapped field shows. They are made up, not measured: the nominal
+// The values of the generated header, written out again so that a swapped field shows. They are made up, not measured: the nominal
 // scale (640/7360 across, 424/4912 down) times a made-up factor (A: 1.0035 and 1.0020, B: 1.0050 and 1.0010), rounded to 10 digits, and an offset
 // chosen by hand. TheValuesAreMadeUp holds how they are made.
 constexpr double kAScaleX=0.0872608696,kAScaleY=0.0864918567,kAOffsetX=0.3,kAOffsetY=-0.2;
@@ -50,6 +50,7 @@ void TheLiveViewFrameGetsTheBuildValues(){
     static_assert(kLiveViewMapMeasuredBuild,"this binary is given values");
     const auto maps=LiveViewMapsFor(640,424);
     CHECK(maps.source==LiveViewMapSource::measured);
+    CHECK(std::string(kLiveViewMapProvenance)=="synthetic" && std::string(kLiveViewMapBuildLabel)=="synthetic");
     for(const auto* map:{&maps.camera_a,&maps.camera_b}){
         CHECK(map->still.width==7360 && map->still.height==4912 && map->live.width==640 && map->live.height==424);
     }
