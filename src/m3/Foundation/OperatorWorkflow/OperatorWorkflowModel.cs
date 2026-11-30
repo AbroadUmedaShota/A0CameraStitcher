@@ -269,6 +269,46 @@ public static class OperatorReadinessEvaluator
             Recalibrate = OperatorIntegrationSlots.Recalibrate(),
         };
     }
+
+    /// <summary>
+    /// Whether the hand position steps can be pressed. They can only when the Agent has said it carries them (its stage is
+    /// the joined video stage), the screen allows a live view change (not busy, the exclusive-use consent given, no camera
+    /// check pending), the Agent allows the press now and a joined video picture is on the screen (a step says which picture
+    /// the person saw, so with none there is nothing to press against). The Agent's own reason is returned as it was sent.
+    /// Until an Agent of that stage has spoken (<paramref name="agent"/> is null, or its stage is another one) the answer is
+    /// the placeholder block, the same one <see cref="Evaluate"/> puts in <see cref="OperatorActionAvailability.PositionStep"/>,
+    /// which this method does not change. When more than one thing blocks, the reason is the first of: the screen, the Agent,
+    /// the missing picture.
+    /// </summary>
+    public static OperatorActionDecision EvaluatePositionStep(
+        OperatorActionAvailability screen,
+        LiveCompositeStatus? agent,
+        LiveCompositePicture? picture)
+    {
+        ArgumentNullException.ThrowIfNull(screen);
+        if (agent is null || agent.AgentStage != LiveCompositeStatus.CompositeStage)
+        {
+            return OperatorIntegrationSlots.PositionStep();
+        }
+
+        if (!screen.LiveView.Allowed)
+        {
+            return OperatorActionDecision.Block(screen.LiveView.DisabledReason);
+        }
+
+        if (!agent.StepPosition.Allowed)
+        {
+            return OperatorActionDecision.Block(
+                agent.StepPosition.Reason.Length > 0 ? agent.StepPosition.Reason : LiveCompositeStatus.AgentGaveNoReason);
+        }
+
+        if (picture is null)
+        {
+            return OperatorActionDecision.Block(LiveCompositeStatus.NoPictureOnScreen);
+        }
+
+        return OperatorActionDecision.Permit();
+    }
 }
 
 public sealed record CaptureOutcome(

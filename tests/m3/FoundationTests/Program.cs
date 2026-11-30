@@ -94,6 +94,20 @@ var tests = new (string Name, Func<Task> Run)[]
     ("WPD dual v2 lifetime source sends no start and no hand step (#351)", WpdCameraAgentProtocolV2Tests.LifetimeSourceSendsNoStartAndNoHandStepAsync),
     ("WPD dual v2 answer is not read against an empty or malformed expectation (#351)", WpdCameraAgentProtocolV2Tests.AnAnswerIsNotReadAgainstAnEmptyExpectationAsync),
     ("WPD dual v2 codec is not referenced by the app's source yet (#351)", WpdCameraAgentProtocolV2Tests.V2CodecIsNotReferencedByTheAppAsync),
+    ("WPD dual v2 hello and stop wait are sent from one place each (#351)", WpdCameraAgentProtocolV2Tests.V2HelloAndStopWaitHaveOneCallerEachAsync),
+    ("joined video status keeps the Agent's words byte for byte and never drops the not-verified row (#351)", LiveCompositeStatusTests.AgentWordsReachTheScreenUnchangedAsync),
+    ("joined video status refuses an answer that would hide the not-verified row and owns its lists (#351)", LiveCompositeStatusTests.StatusRefusesWhatWouldHideTheUnverifiedRowAsync),
+    ("joined video display types cannot be made around their own checks (#351)", LiveCompositeStatusTests.TypesCannotBeMadeAroundTheirChecksAsync),
+    ("hand steps are pressable only when the Agent's stage, the Agent and the screen all allow them (#351)", LiveCompositeStatusTests.StepPositionNeedsEveryPermissionAsync),
+    ("hand step requests follow the Agent's table and carry the serial of the picture on screen (#351)", LiveCompositeStatusTests.HandStepRequestsFollowTheAgentTableAsync),
+    ("joined video status is not in effect: nothing in the shipped path builds or reads it yet (#351)", LiveCompositeStatusTests.NothingInTheShippedPathUsesTheStatusYetAsync),
+    ("stage 2 codec enums map to the display enums one to one, and a value that is not known is refused (#351)", LiveCompositeStatusFromWpdV2Tests.EveryEnumValueIsMappedOneToOneAsync),
+    ("stage 2 codec values that are not known are refused by the mapping (#351)", LiveCompositeStatusFromWpdV2Tests.AValueThatIsNotKnownIsRefusedAsync),
+    ("stage 2 samples read by the codec are mapped to the values they stand for (#351)", LiveCompositeStatusFromWpdV2Tests.TheSamplesAreMappedToTheValuesTheyStandForAsync),
+    ("stage 2 state that does not belong to the hello is refused by the mapping (#351)", LiveCompositeStatusFromWpdV2Tests.AStateThatDoesNotBelongToTheHelloIsRefusedAsync),
+    ("stage 2 hand step request of the screen is written as the sample request is (#351)", LiveCompositeStatusFromWpdV2Tests.ARequestOfTheScreenIsWrittenAsTheSampleRequestIsAsync),
+    ("stage 2 picture is made from the picture answer only (#351)", LiveCompositeStatusFromWpdV2Tests.APictureIsMadeFromThePictureAnswerOnlyAsync),
+    ("stage 2 mapping is the only place that knows both the display types and the codec types (#351)", LiveCompositeStatusFromWpdV2Tests.TheDependencyRunsOneWayAsync),
 };
 
 var failures = new List<string>();

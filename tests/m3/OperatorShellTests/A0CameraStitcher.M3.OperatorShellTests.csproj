@@ -46,9 +46,12 @@
 
   <ItemGroup>
     <!-- Read as text by WpdCameraAgentLifecycleContracts: the lifecycle never presses a start, never asks for a frame,
-         kills only through one gate guarded by the press count, and the launcher adds only the given arguments (issue #351). -->
+         kills only through one gate guarded by the press count, and the launcher adds only the given arguments; the stage 2 lifecycle gives the host its agreement and starts nothing itself (issue #351). -->
     <None Include="$(MSBuildThisFileDirectory)..\..\..\src\m3\OperatorShell\Hardware\WpdCameraAgentLifecycle.cs"
           Link="sources\WpdCameraAgentLifecycle.cs"
+          CopyToOutputDirectory="PreserveNewest" />
+    <None Include="$(MSBuildThisFileDirectory)..\..\..\src\m3\OperatorShell\Hardware\WpdCameraAgentLifecycleV2.cs"
+          Link="sources\WpdCameraAgentLifecycleV2.cs"
           CopyToOutputDirectory="PreserveNewest" />
     <None Include="$(MSBuildThisFileDirectory)..\..\..\src\m3\OperatorShell\Hardware\SystemWpdAgentProcessLauncher.cs"
           Link="sources\SystemWpdAgentProcessLauncher.cs"
