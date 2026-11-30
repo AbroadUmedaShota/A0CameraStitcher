@@ -2,11 +2,11 @@
   "schemaVersion": "a0.camera-agent.wpd-dual.v3",
   "simulation": false,
   "marker": "WpdDual",
-  "requestId": "wd-0105",
+  "requestId": "wd-0108",
   "operation": "press",
   "payload": {
     "press": "ReleaseCameraHold",
     "pressId": "cccccccccccccccccccccccccccccccc",
-    "holdSerial": 8
+    "seenHoldSerial": 70001
   }
 }

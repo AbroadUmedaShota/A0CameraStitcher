@@ -2,11 +2,11 @@
   "schemaVersion": "a0.camera-agent.wpd-dual.v3",
   "simulation": false,
   "marker": "WpdDual",
-  "requestId": "wd-0103",
+  "requestId": "wd-0101",
   "operation": "press",
   "payload": {
     "press": "CapturePair",
-    "pressId": "cacacacacacacacacacacacacacacaca",
+    "pressId": "fafafafafafafafafafafafafafafafa",
     "seenSerial": 0
   }
 }

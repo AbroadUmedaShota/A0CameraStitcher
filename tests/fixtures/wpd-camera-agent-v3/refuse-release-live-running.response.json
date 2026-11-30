@@ -7,6 +7,6 @@
   "resultCode": "PressNotAllowed",
   "payload": {
     "detail": "the press is not allowed in the current state",
-    "reason": "liveRunning"
+    "code": "liveRunning"
   }
 }

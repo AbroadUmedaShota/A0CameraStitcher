@@ -7,6 +7,6 @@
   "payload": {
     "press": "ReleaseCameraHold",
     "pressId": "edededededededededededededededed",
-    "holdSerial": 0
+    "seenHoldSerial": 0
   }
 }

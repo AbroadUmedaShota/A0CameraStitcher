@@ -14,8 +14,9 @@
     "maxTextBytes": 512,
     "maxCompositeRows": 16,
     "maxCameras": 8,
-    "maxHolds": 8,
-    "maxImages": 8,
+    "maxHolds": 17,
+    "maxImages": 9,
+    "maxWarnings": 16,
     "holdSerialBits": 31
   },
   "registeredAliases": [
@@ -44,7 +45,6 @@
     "CapturePair",
     "ReturnToAutomatic",
     "ReleaseCameraHold",
-    "SetUnknownRecordsAside",
     "ApproveCaptureSettings"
   ],
   "holdKinds": [
@@ -54,15 +54,25 @@
     "registrationChanged",
     "unknownRecord"
   ],
-  "holdReasons": [
+  "groupHoldKinds": [
+    "recordsMissing",
+    "registrationChanged",
+    "unknownRecord"
+  ],
+  "holdCauses": [
     "inFlight",
     "importIncomplete",
     "shutterUncertain",
     "objectAfterFailure",
     "objectAtPreflight",
     "cardImage",
-    "recordUnreadable",
-    "registrationChanged"
+    "recordUnreadable"
+  ],
+  "placementSources": [
+    "none",
+    "fixed-condition",
+    "manual",
+    "after-capture"
   ],
   "captureStatuses": [
     "none",
@@ -88,6 +98,24 @@
     "output",
     "calibrate"
   ],
+  "warningCodes": [
+    "seam-displacement",
+    "seam-dx-unmeasured",
+    "seam-unmeasurable",
+    "placement-unverified",
+    "placement-mismatch",
+    "gate-configuration",
+    "gate-not-run",
+    "geometry-level",
+    "time-budget",
+    "capture-deadline"
+  ],
+  "photoCorrectionCodes": [
+    "none",
+    "applied",
+    "not-applied",
+    "position-by-hand"
+  ],
   "settingsStatuses": [
     "unread",
     "notApproved",
@@ -101,34 +129,82 @@
     "none",
     "refused"
   ],
-  "pressNotAllowedReasons": [
+  "readerVerdicts": [
+    "versionMismatch"
+  ],
+  "pressNotAllowedCodes": [
     "liveNotRunning",
     "liveRunning",
     "captureRunning",
     "seenSerialChanged",
+    "compositeNotReady",
     "cameraHold",
     "holdRecordUnreadable",
-    "settingsNotApproved",
+    "settingsWriteHold",
     "settingsMismatch",
     "settingsSerialChanged",
+    "noSettingsToApprove",
     "holdChanged",
     "holdNotFound",
     "holdMoveFailed",
-    "noManualPosition",
-    "noUnknownRecords"
+    "noManualPosition"
   ],
+  "pressCodes": {
+    "StartLive": [
+      "liveRunning",
+      "captureRunning"
+    ],
+    "StopLive": [
+      "liveNotRunning"
+    ],
+    "StepPosition": [
+      "liveNotRunning",
+      "captureRunning"
+    ],
+    "CapturePair": [
+      "liveNotRunning",
+      "captureRunning",
+      "seenSerialChanged",
+      "compositeNotReady",
+      "cameraHold",
+      "holdRecordUnreadable",
+      "settingsWriteHold"
+    ],
+    "ReturnToAutomatic": [
+      "liveNotRunning",
+      "captureRunning",
+      "noManualPosition"
+    ],
+    "ReleaseCameraHold": [
+      "liveRunning",
+      "captureRunning",
+      "holdRecordUnreadable",
+      "holdChanged",
+      "holdNotFound",
+      "holdMoveFailed"
+    ],
+    "ApproveCaptureSettings": [
+      "captureRunning",
+      "settingsMismatch",
+      "settingsSerialChanged",
+      "noSettingsToApprove"
+    ]
+  },
   "preconditions": {
     "initial": "Agent just started; stage 3; the records of the holds were read and no hold is up; no camera live; settings not read; nothing captured",
     "idle": "stopped; no hold; StartLive allowed",
-    "live": "both cameras live; composite frame 12 drawn from the condition position (source fixed-condition, serial 0); the settings were read and are not approved",
-    "liveReady": "as live, with the settings approved (settingsSerial 4); CapturePair allowed",
-    "liveManual": "as liveReady, with a hand-moved position (source manual); ReturnToAutomatic allowed",
-    "liveMismatch": "as live, with the settings of the two bodies different (settingsSerial 5)",
-    "liveSettingsPending": "as live (settings read, settingsSerial 4, not approved)",
-    "capturing": "a capture is running (stoppingLive, capturing or composing); every press is refused with captureRunning",
-    "ended": "a capture ended; the live is stopped and is not started again by the Agent; the result is in state.capture.result",
-    "held": "stopped after a capture whose end is not known: a hold per body (powerCycle or cardCheck) is up; ReleaseCameraHold allowed",
-    "heldAtStart": "stopped; the place of the holds is missing, was made again for another registration, has a name the app does not know, or cannot be read"
+    "live": "both cameras live; composite frame 12 drawn from the condition position (source fixed-condition, serial 0); the settings were not read yet (settingsSerial 0)",
+    "liveSettingsPending": "as live, with the settings read in a preflight and not approved (settingsSerial 73519)",
+    "liveReady": "as live, with the settings approved (settingsSerial 73519); CapturePair allowed",
+    "liveManual": "as liveReady, with a hand-moved position (source manual, serial 2); ReturnToAutomatic allowed",
+    "liveRebaking": "as liveReady, right after a photo correction: the new position is set and the composite is not drawn at it yet; CapturePair is refused with compositeNotReady",
+    "liveSettingsWriteHold": "as liveReady, with a hold of the settings write of the development window in effect; CapturePair is refused with settingsWriteHold",
+    "capturing": "a capture is running (stoppingLive, capturing or composing); every press but StopLive is refused with captureRunning",
+    "ended": "a capture ended and the live stays stopped (cameraSide is not complete, or a hold is up, or the preflight stopped it); the result is in state.capture.result",
+    "endedLiveBack": "a capture ended with cameraSide complete and no hold: the Agent started the live once; the result is in state.capture.result",
+    "endedSettingsMismatch": "as ended, after a preflight that read different settings on the two bodies (settingsSerial 90246)",
+    "held": "stopped after a capture: a hold per body (powerCycle or cardCheck) is up; ReleaseCameraHold allowed",
+    "heldAtStart": "stopped; the Agent found holds when it started (or the place of the holds is missing, was made again for another registration, has a name the app does not know, or cannot be read)"
   },
   "v2Codec": {
     "note": "what the v2 codec answers to a v3 request: the protocol identity check of the v2 codec refuses it with WpdDualProtocolRequired in the v2 envelope, with the requestId of the request",
@@ -151,18 +227,31 @@
       "request": "hello.request.json",
       "response": "hello.response.json",
       "resultCode": "AgentHello",
-      "note": "stage 3; the press table of the process, nothing that changes while it runs"
+      "note": "stage 3; the press table, the table of refusal sentences (pressRefusals), nothing that changes while the process runs"
     },
     {
       "id": "hello-stage-2-in-v3-envelope",
       "operation": "hello",
-      "kind": "refuse",
+      "kind": "reader",
       "precondition": "initial",
       "request": "hello.request.json",
       "response": "hello-stage-2-in-v3-envelope.response.json",
       "resultCode": "AgentHello",
       "answerReader": true,
-      "note": "an answer in the v3 envelope whose stage is not 3: the reader of the answers refuses it with WpdDualProtocolRequired; the Agent never writes it"
+      "readerVerdict": "versionMismatch",
+      "note": "an answer in the v3 envelope whose stage is not 3: the reader of the answers treats it as a version mismatch; the Agent never writes it"
+    },
+    {
+      "id": "v2-envelope-refusal-read-as-version-mismatch",
+      "operation": "hello",
+      "kind": "reader",
+      "precondition": "initial",
+      "request": "hello.request.json",
+      "response": "v2-codec-refuses-v3-hello.response.json",
+      "resultCode": "WpdDualProtocolRequired",
+      "answerReader": true,
+      "readerVerdict": "versionMismatch",
+      "note": "WpdDualProtocolRequired in the v2 envelope (what the v2 codec answers to this hello): the reader of the v3 answers treats it as a version mismatch, not as an untrusted Agent"
     },
     {
       "id": "state-initial",
@@ -182,7 +271,17 @@
       "request": "state.request.json",
       "response": "state-live.response.json",
       "resultCode": "AgentState",
-      "note": "settings read and not approved; CapturePair refused with settingsNotApproved; one photo tilt mark, new"
+      "note": "settings not read yet (settingsSerial 0); CapturePair allowed (the settings are checked in its preflight, not when it is pressed); CAM-A photo tilt mark is old because the body now says it is near horizontal; CAM-B is beyond the range"
+    },
+    {
+      "id": "state-live-settings-pending",
+      "operation": "state",
+      "kind": "accept",
+      "precondition": "liveSettingsPending",
+      "request": "state.request.json",
+      "response": "state-live-settings-pending.response.json",
+      "resultCode": "AgentState",
+      "note": "the settings were read and not approved; ApproveCaptureSettings and CapturePair allowed"
     },
     {
       "id": "state-live-ready",
@@ -192,17 +291,17 @@
       "request": "state.request.json",
       "response": "state-live-ready.response.json",
       "resultCode": "AgentState",
-      "note": "settings approved; CapturePair allowed; the photo tilt mark is old (75 minutes, one capture after)"
+      "note": "settings approved; ApproveCaptureSettings refused with noSettingsToApprove; the photo tilt mark is 75 minutes old with one capture after it and is not old (only the body marks old)"
     },
     {
-      "id": "state-live-settings-mismatch",
+      "id": "state-live-manual",
       "operation": "state",
       "kind": "accept",
-      "precondition": "liveMismatch",
+      "precondition": "liveManual",
       "request": "state.request.json",
-      "response": "state-live-settings-mismatch.response.json",
+      "response": "state-live-manual.response.json",
       "resultCode": "AgentState",
-      "note": "the two bodies differ; ApproveCaptureSettings and CapturePair refused with settingsMismatch"
+      "note": "placement source manual (serial 2); ReturnToAutomatic allowed"
     },
     {
       "id": "state-capture-stopping-live",
@@ -212,7 +311,7 @@
       "request": "state.request.json",
       "response": "state-capture-stopping-live.response.json",
       "resultCode": "AgentState",
-      "note": "status stoppingLive; every press is refused with captureRunning"
+      "note": "status stoppingLive; every press but StopLive is refused with captureRunning"
     },
     {
       "id": "state-capture-capturing",
@@ -238,21 +337,51 @@
       "id": "state-capture-composite",
       "operation": "state",
       "kind": "accept",
-      "precondition": "ended",
+      "precondition": "endedLiveBack",
       "request": "state.request.json",
       "response": "state-capture-composite.response.json",
       "resultCode": "AgentState",
-      "note": "status ended, kind composite, cameraSide complete, no warning"
+      "note": "ended, kind composite, cameraSide complete, no warning; the Agent started the live once (cameras live, composite drawn)"
     },
     {
       "id": "state-capture-composite-warning",
       "operation": "state",
       "kind": "accept",
-      "precondition": "ended",
+      "precondition": "endedLiveBack",
       "request": "state.request.json",
       "response": "state-capture-composite-warning.response.json",
       "resultCode": "AgentState",
-      "note": "seam over the line: the picture is made, with a warning; output stays a choice"
+      "note": "seam over the line and a row that could not be measured: two warnings; the picture is made and output stays a choice"
+    },
+    {
+      "id": "state-capture-corrected",
+      "operation": "state",
+      "kind": "accept",
+      "precondition": "endedLiveBack",
+      "request": "state.request.json",
+      "response": "state-capture-corrected.response.json",
+      "resultCode": "AgentState",
+      "note": "the photo correction applied: placement source after-capture, serial 1; a warning that the placement could not be confirmed"
+    },
+    {
+      "id": "state-capture-kept-by-hand",
+      "operation": "state",
+      "kind": "accept",
+      "precondition": "endedLiveBack",
+      "request": "state.request.json",
+      "response": "state-capture-kept-by-hand.response.json",
+      "resultCode": "AgentState",
+      "note": "the position was set by hand and stays: photoCorrection position-by-hand, source manual, serial unchanged; ReturnToAutomatic allowed"
+    },
+    {
+      "id": "state-capture-composite-held",
+      "operation": "state",
+      "kind": "accept",
+      "precondition": "ended",
+      "request": "state.request.json",
+      "response": "state-capture-composite-held.response.json",
+      "resultCode": "AgentState",
+      "note": "the picture is made and a hold is up: output stays a choice, the next capture is refused with cameraHold, the live stays stopped"
     },
     {
       "id": "state-capture-deadline",
@@ -262,17 +391,27 @@
       "request": "state.request.json",
       "response": "state-capture-deadline.response.json",
       "resultCode": "AgentState",
-      "note": "cameraSide deadline: the picture is made, the camera side is not told as a success"
+      "note": "cameraSide deadline: the picture is made, the camera side is not told as a success; the live stays stopped"
     },
     {
       "id": "state-capture-originals-only",
       "operation": "state",
       "kind": "accept",
-      "precondition": "ended",
+      "precondition": "endedLiveBack",
       "request": "state.request.json",
       "response": "state-capture-originals-only.response.json",
       "resultCode": "AgentState",
-      "note": "kind originalsOnly: the composite could not be built"
+      "note": "kind originalsOnly: the composite could not be built (the reason is in the result rows, not a warning); gate, tolerance and seamColumn are null"
+    },
+    {
+      "id": "state-capture-no-condition",
+      "operation": "state",
+      "kind": "accept",
+      "precondition": "endedLiveBack",
+      "request": "state.request.json",
+      "response": "state-capture-no-condition.response.json",
+      "resultCode": "AgentState",
+      "note": "no composite condition: originals only and the choice calibrate"
     },
     {
       "id": "state-capture-failed",
@@ -285,6 +424,26 @@
       "note": "kind none, cameraSide failed"
     },
     {
+      "id": "state-capture-stopped-settings",
+      "operation": "state",
+      "kind": "accept",
+      "precondition": "ended",
+      "request": "state.request.json",
+      "response": "state-capture-stopped-settings.response.json",
+      "resultCode": "AgentState",
+      "note": "the preflight stopped on settings that are not approved: no shutter sent (cameraSide notSent), the live is stopped; ApproveCaptureSettings allowed"
+    },
+    {
+      "id": "state-capture-stopped-settings-mismatch",
+      "operation": "state",
+      "kind": "accept",
+      "precondition": "ended",
+      "request": "state.request.json",
+      "response": "state-capture-stopped-settings-mismatch.response.json",
+      "resultCode": "AgentState",
+      "note": "the preflight read different settings on the two bodies: ApproveCaptureSettings refused with settingsMismatch"
+    },
+    {
       "id": "state-hold-power-cycle",
       "operation": "state",
       "kind": "accept",
@@ -292,7 +451,7 @@
       "request": "state.request.json",
       "response": "state-hold-power-cycle.response.json",
       "resultCode": "AgentState",
-      "note": "a hold of CAM-B (inFlight) after a capture whose end is not known; rows for the setup screen, resultRows for the result screen"
+      "note": "a hold of CAM-B (cause shutterUncertain, seen by this Agent) after a capture whose end is not known; rows for the setup screen, resultRows for the result screen"
     },
     {
       "id": "state-hold-card-check",
@@ -315,6 +474,26 @@
       "note": "two holds, one per body, each with its own holdSerial"
     },
     {
+      "id": "state-hold-same-camera",
+      "operation": "state",
+      "kind": "accept",
+      "precondition": "heldAtStart",
+      "request": "state.request.json",
+      "response": "state-hold-same-camera.response.json",
+      "resultCode": "AgentState",
+      "note": "one body with both kinds (powerCycle and cardCheck): two rows, two buttons, two holdSerials"
+    },
+    {
+      "id": "state-hold-record-unreadable",
+      "operation": "state",
+      "kind": "accept",
+      "precondition": "heldAtStart",
+      "request": "state.request.json",
+      "response": "state-hold-record-unreadable.response.json",
+      "resultCode": "AgentState",
+      "note": "the content of a hold of CAM-B could not be read: cause recordUnreadable, and it can be released"
+    },
+    {
       "id": "state-hold-records-missing",
       "operation": "state",
       "kind": "accept",
@@ -322,7 +501,7 @@
       "request": "state.request.json",
       "response": "state-hold-records-missing.response.json",
       "resultCode": "AgentState",
-      "note": "the place of the records is missing: one hold per alias, one holdSerial for the group"
+      "note": "the place of the records is missing: one hold for the group (alias null); no hold per body is listed"
     },
     {
       "id": "state-hold-registration-changed",
@@ -332,7 +511,7 @@
       "request": "state.request.json",
       "response": "state-hold-registration-changed.response.json",
       "resultCode": "AgentState",
-      "note": "the cameras were registered again after a hold: the hold of every alias"
+      "note": "the cameras were registered again after a hold: one hold for the group (alias null)"
     },
     {
       "id": "state-hold-unknown-record",
@@ -342,7 +521,7 @@
       "request": "state.request.json",
       "response": "state-hold-unknown-record.response.json",
       "resultCode": "AgentState",
-      "note": "a name the app does not know is in the place of the holds: SetUnknownRecordsAside is allowed"
+      "note": "a name the app does not know is in the place of the holds: one hold for the group, and the hold of CAM-B too; releasing the group moves the unknown things aside and keeps the hold of CAM-B"
     },
     {
       "id": "state-holds-unreadable",
@@ -352,7 +531,7 @@
       "request": "state.request.json",
       "response": "state-holds-unreadable.response.json",
       "resultCode": "AgentState",
-      "note": "holdsReadable false: the holds could not be read and are treated as holding"
+      "note": "holdsReadable false: no hold is listed, CapturePair is refused with holdRecordUnreadable and ReleaseCameraHold is not allowed"
     },
     {
       "id": "state-at-limit",
@@ -386,6 +565,16 @@
       "resultCode": "PressAccepted"
     },
     {
+      "id": "press-stop-during-capture",
+      "operation": "press",
+      "kind": "accept",
+      "precondition": "capturing",
+      "request": "press-stop-during-capture.request.json",
+      "response": "press-stop-during-capture.response.json",
+      "resultCode": "PressAccepted",
+      "note": "StopLive is taken while a capture runs: it asks to stop the shutters that were not sent yet"
+    },
+    {
       "id": "press-step",
       "operation": "press",
       "kind": "accept",
@@ -413,7 +602,7 @@
       "request": "press-return-to-automatic.request.json",
       "response": "press-return-to-automatic.response.json",
       "resultCode": "PressAccepted",
-      "note": "the shape of the payload follows StepPosition (assumption)"
+      "note": "seenSerial of the picture on the screen (state-live-manual); the rule is the one of StepPosition"
     },
     {
       "id": "press-release-hold",
@@ -423,7 +612,7 @@
       "request": "press-release-hold.request.json",
       "response": "press-release-hold.response.json",
       "resultCode": "PressAccepted",
-      "note": "holdSerial is the one of the hold in state-hold-power-cycle"
+      "note": "seenHoldSerial is the one of the hold of CAM-B in state-hold-power-cycle"
     },
     {
       "id": "press-release-records-missing",
@@ -433,17 +622,17 @@
       "request": "press-release-records-missing.request.json",
       "response": "press-release-records-missing.response.json",
       "resultCode": "PressAccepted",
-      "note": "one press for the group of the holds of one serial"
+      "note": "the hold of the group (alias null) of state-hold-records-missing"
     },
     {
-      "id": "press-set-unknown-aside",
+      "id": "press-release-unknown-record",
       "operation": "press",
       "kind": "accept",
       "precondition": "heldAtStart",
-      "request": "press-set-unknown-aside.request.json",
-      "response": "press-set-unknown-aside.response.json",
+      "request": "press-release-unknown-record.request.json",
+      "response": "press-release-unknown-record.response.json",
       "resultCode": "PressAccepted",
-      "note": "the name of this press is a proposal"
+      "note": "the hold of the group of state-hold-unknown-record: the Agent moves the unknown things aside"
     },
     {
       "id": "press-approve-settings",
@@ -456,6 +645,26 @@
       "note": "seenSettingsSerial is settings.settingsSerial of the state"
     },
     {
+      "id": "refuse-capture-live-not-running",
+      "operation": "press",
+      "kind": "refuse",
+      "precondition": "initial",
+      "request": "refuse-capture-live-not-running.request.json",
+      "response": "refuse-capture-live-not-running.response.json",
+      "resultCode": "PressNotAllowed",
+      "note": "code liveNotRunning"
+    },
+    {
+      "id": "refuse-capture-composite-not-ready",
+      "operation": "press",
+      "kind": "refuse",
+      "precondition": "liveRebaking",
+      "request": "refuse-capture-composite-not-ready.request.json",
+      "response": "refuse-capture-composite-not-ready.response.json",
+      "resultCode": "PressNotAllowed",
+      "note": "code compositeNotReady; the composite is not drawn at the new position yet"
+    },
+    {
       "id": "refuse-capture-not-allowed-hold",
       "operation": "press",
       "kind": "refuse",
@@ -463,7 +672,7 @@
       "request": "refuse-capture-not-allowed-hold.request.json",
       "response": "refuse-capture-not-allowed-hold.response.json",
       "resultCode": "PressNotAllowed",
-      "note": "reason cameraHold"
+      "note": "code cameraHold"
     },
     {
       "id": "refuse-capture-record-unreadable",
@@ -473,37 +682,27 @@
       "request": "refuse-capture-record-unreadable.request.json",
       "response": "refuse-capture-record-unreadable.response.json",
       "resultCode": "PressNotAllowed",
-      "note": "reason holdRecordUnreadable"
+      "note": "code holdRecordUnreadable"
     },
     {
-      "id": "refuse-capture-settings-not-approved",
+      "id": "refuse-capture-settings-write-hold",
       "operation": "press",
       "kind": "refuse",
-      "precondition": "live",
-      "request": "refuse-capture-settings-not-approved.request.json",
-      "response": "refuse-capture-settings-not-approved.response.json",
+      "precondition": "liveSettingsWriteHold",
+      "request": "refuse-capture-settings-write-hold.request.json",
+      "response": "refuse-capture-settings-write-hold.response.json",
       "resultCode": "PressNotAllowed",
-      "note": "reason settingsNotApproved"
+      "note": "code settingsWriteHold; a hold of the settings write of the development window is in effect"
     },
     {
       "id": "refuse-capture-seen-serial-changed",
       "operation": "press",
       "kind": "refuse",
-      "precondition": "liveReady",
+      "precondition": "liveManual",
       "request": "refuse-capture-seen-serial-changed.request.json",
       "response": "refuse-capture-seen-serial-changed.response.json",
       "resultCode": "PressNotAllowed",
-      "note": "reason seenSerialChanged; the picture on the screen is older than the position"
-    },
-    {
-      "id": "refuse-release-hold-changed",
-      "operation": "press",
-      "kind": "refuse",
-      "precondition": "held",
-      "request": "refuse-release-hold-changed.request.json",
-      "response": "refuse-release-hold-changed.response.json",
-      "resultCode": "PressNotAllowed",
-      "note": "reason holdChanged; holdSerial is not the one of the hold now"
+      "note": "code seenSerialChanged; the picture on the screen is older than the position"
     },
     {
       "id": "refuse-release-live-running",
@@ -513,7 +712,7 @@
       "request": "refuse-release-live-running.request.json",
       "response": "refuse-release-live-running.response.json",
       "resultCode": "PressNotAllowed",
-      "note": "reason liveRunning"
+      "note": "code liveRunning"
     },
     {
       "id": "refuse-release-capture-running",
@@ -523,7 +722,17 @@
       "request": "refuse-release-capture-running.request.json",
       "response": "refuse-release-capture-running.response.json",
       "resultCode": "PressNotAllowed",
-      "note": "reason captureRunning"
+      "note": "code captureRunning"
+    },
+    {
+      "id": "refuse-release-hold-changed",
+      "operation": "press",
+      "kind": "refuse",
+      "precondition": "held",
+      "request": "refuse-release-hold-changed.request.json",
+      "response": "refuse-release-hold-changed.response.json",
+      "resultCode": "PressNotAllowed",
+      "note": "code holdChanged; seenHoldSerial is not the one of the hold now"
     },
     {
       "id": "refuse-release-hold-not-found",
@@ -533,7 +742,7 @@
       "request": "refuse-release-hold-not-found.request.json",
       "response": "refuse-release-hold-not-found.response.json",
       "resultCode": "PressNotAllowed",
-      "note": "reason holdNotFound"
+      "note": "code holdNotFound"
     },
     {
       "id": "refuse-release-move-failed",
@@ -543,17 +752,17 @@
       "request": "refuse-release-move-failed.request.json",
       "response": "refuse-release-move-failed.response.json",
       "resultCode": "PressNotAllowed",
-      "note": "reason holdMoveFailed; the Agent could not move the record of the hold; the hold stays"
+      "note": "code holdMoveFailed; the Agent could not move the record of the hold; the hold stays"
     },
     {
       "id": "refuse-approve-settings-mismatch",
       "operation": "press",
       "kind": "refuse",
-      "precondition": "liveMismatch",
+      "precondition": "endedSettingsMismatch",
       "request": "refuse-approve-settings-mismatch.request.json",
       "response": "refuse-approve-settings-mismatch.response.json",
       "resultCode": "PressNotAllowed",
-      "note": "reason settingsMismatch"
+      "note": "code settingsMismatch"
     },
     {
       "id": "refuse-approve-serial-changed",
@@ -563,7 +772,17 @@
       "request": "refuse-approve-serial-changed.request.json",
       "response": "refuse-approve-serial-changed.response.json",
       "resultCode": "PressNotAllowed",
-      "note": "reason settingsSerialChanged"
+      "note": "code settingsSerialChanged; the settings were read again after the screen showed them"
+    },
+    {
+      "id": "refuse-approve-no-settings",
+      "operation": "press",
+      "kind": "refuse",
+      "precondition": "liveReady",
+      "request": "refuse-approve-no-settings.request.json",
+      "response": "refuse-approve-no-settings.response.json",
+      "resultCode": "PressNotAllowed",
+      "note": "code noSettingsToApprove; the settings are approved already"
     },
     {
       "id": "refuse-return-no-manual-position",
@@ -573,17 +792,7 @@
       "request": "refuse-return-no-manual-position.request.json",
       "response": "refuse-return-no-manual-position.response.json",
       "resultCode": "PressNotAllowed",
-      "note": "reason noManualPosition"
-    },
-    {
-      "id": "refuse-set-aside-no-unknown",
-      "operation": "press",
-      "kind": "refuse",
-      "precondition": "held",
-      "request": "refuse-set-aside-no-unknown.request.json",
-      "response": "refuse-set-aside-no-unknown.response.json",
-      "resultCode": "PressNotAllowed",
-      "note": "reason noUnknownRecords"
+      "note": "code noManualPosition"
     },
     {
       "id": "refuse-capture-missing-seen-serial",
@@ -613,7 +822,7 @@
       "request": "refuse-release-missing-hold-serial.request.json",
       "response": "refuse-release-missing-hold-serial.response.json",
       "resultCode": "UnexpectedField",
-      "note": "ReleaseCameraHold without holdSerial"
+      "note": "ReleaseCameraHold without seenHoldSerial"
     },
     {
       "id": "refuse-release-hold-serial-type",
@@ -623,7 +832,7 @@
       "request": "refuse-release-hold-serial-type.request.json",
       "response": "refuse-release-hold-serial-type.response.json",
       "resultCode": "InvalidFieldType",
-      "note": "holdSerial is a string"
+      "note": "seenHoldSerial is a string"
     },
     {
       "id": "refuse-release-hold-serial-range",
@@ -633,7 +842,7 @@
       "request": "refuse-release-hold-serial-range.request.json",
       "response": "refuse-release-hold-serial-range.response.json",
       "resultCode": "InvalidFieldType",
-      "note": "holdSerial 0: a serial is a number from 1 to 2 to the power 31 minus 1"
+      "note": "seenHoldSerial 0: a serial is a number from 1 to 2 to the power 31 minus 1"
     },
     {
       "id": "refuse-approve-missing-settings-serial",
@@ -644,6 +853,16 @@
       "response": "refuse-approve-missing-settings-serial.response.json",
       "resultCode": "UnexpectedField",
       "note": "ApproveCaptureSettings without seenSettingsSerial"
+    },
+    {
+      "id": "refuse-approve-settings-serial-range",
+      "operation": "press",
+      "kind": "refuse",
+      "precondition": "liveSettingsPending",
+      "request": "refuse-approve-settings-serial-range.request.json",
+      "response": "refuse-approve-settings-serial-range.response.json",
+      "resultCode": "InvalidFieldType",
+      "note": "seenSettingsSerial 0: 0 is the serial of settings that were not read"
     },
     {
       "id": "refuse-press-reuse",

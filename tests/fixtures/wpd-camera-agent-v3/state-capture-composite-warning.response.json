@@ -9,39 +9,39 @@
     "cameras": [
       {
         "alias": "CAM-A",
-        "state": "stopped",
-        "frameCount": 0,
-        "frameAgeMs": null,
+        "state": "live",
+        "frameCount": 30,
+        "frameAgeMs": 45,
         "failureText": ""
       },
       {
         "alias": "CAM-B",
-        "state": "stopped",
-        "frameCount": 0,
-        "frameAgeMs": null,
+        "state": "live",
+        "frameCount": 29,
+        "frameAgeMs": 60,
         "failureText": ""
       }
     ],
     "presses": [
       {
         "press": "StartLive",
+        "allowed": false,
+        "reason": "ライブは動いています"
+      },
+      {
+        "press": "StopLive",
         "allowed": true,
         "reason": ""
       },
       {
-        "press": "StopLive",
-        "allowed": false,
-        "reason": "ライブは動いていません"
-      },
-      {
         "press": "StepPosition",
-        "allowed": false,
-        "reason": "映像を止めている間は動かせません"
+        "allowed": true,
+        "reason": ""
       },
       {
         "press": "CapturePair",
-        "allowed": false,
-        "reason": "ライブを始めてから撮影できます"
+        "allowed": true,
+        "reason": ""
       },
       {
         "press": "ReturnToAutomatic",
@@ -51,31 +51,34 @@
       {
         "press": "ReleaseCameraHold",
         "allowed": false,
-        "reason": "止めはありません"
-      },
-      {
-        "press": "SetUnknownRecordsAside",
-        "allowed": false,
-        "reason": "知らない記録はありません"
+        "reason": "ライブは動いています"
       },
       {
         "press": "ApproveCaptureSettings",
         "allowed": false,
-        "reason": "ライブは動いていません"
+        "reason": "撮影の設定は承認済みです"
       }
     ],
     "composite": {
-      "status": "unavailable",
+      "status": "drawn",
       "unconfirmed": true,
-      "frameNumber": 0,
+      "frameNumber": 13,
       "rows": [
         {
           "kind": "unconfirmed",
           "text": "未確認　この合成はまだ確かめていません（校正が正式ではありません）"
         },
         {
-          "kind": "status",
-          "text": "つないだ映像は、ライブを始めると出ます"
+          "kind": "position",
+          "text": "位置: 校正の時のまま"
+        },
+        {
+          "kind": "seamVideo",
+          "text": "継ぎ目のずれ（映像）: この画面では測りません"
+        },
+        {
+          "kind": "seamStill",
+          "text": "継ぎ目の線 約 0.11 mm（1 px）: 最後の撮影のずれ 約 1.6 px"
         }
       ]
     },
@@ -121,12 +124,12 @@
       "status": "ended",
       "rows": [],
       "allowed": {
-        "allowed": false,
-        "code": "liveNotRunning",
-        "reason": "ライブを始めてから撮影できます"
+        "allowed": true,
+        "code": "",
+        "reason": ""
       },
       "result": {
-        "runId": "run-231001-1",
+        "runId": "run-111-1",
         "kind": "composite",
         "cameraSide": "complete",
         "rows": [
@@ -141,17 +144,22 @@
         ],
         "choices": [
           "retake",
-          "output",
-          "calibrate"
+          "output"
         ],
-        "warning": {
-          "code": "seamOverLine",
-          "text": "継ぎ目のずれが線を超えています。このまま出力するか、撮り直すか選んでください"
-        },
+        "warnings": [
+          {
+            "code": "seam-displacement",
+            "text": "ずれているかもしれません。継ぎ目のずれが最大 1.6 px（上から約 20 mm の所）で、基準の 1 px を超えています。このまま出力するか、撮り直すか選んでください"
+          },
+          {
+            "code": "seam-dx-unmeasured",
+            "text": "継ぎ目の上から約 30〜40 mm で、左右のずれを測れていません（横の線しかありません）"
+          }
+        ],
         "record": {
           "decision": "acceptedWithWarnings",
           "gate": {
-            "maxPx": 0.8,
+            "maxPx": 1.6,
             "linePx": 1.0
           },
           "tolerance": {
@@ -190,7 +198,7 @@
     "holdsReadable": true,
     "settings": {
       "status": "approved",
-      "settingsSerial": 4,
+      "settingsSerial": 73519,
       "rows": [
         {
           "kind": "settingsRead",
@@ -200,7 +208,13 @@
           "kind": "settingsNotice",
           "text": "この設定で承認済みです。"
         }
-      ]
+      ],
+      "action": "この設定で承認",
+      "confirm": {
+        "text": "読んだ撮影の設定を承認しますか。承認すると、次の撮影からこの設定で撮ります。設定が変わった時は、もう一度承認が要ります。",
+        "accept": "承認する",
+        "cancel": "やめる"
+      }
     }
   }
 }

@@ -18,7 +18,6 @@
       "CapturePair",
       "ReturnToAutomatic",
       "ReleaseCameraHold",
-      "SetUnknownRecordsAside",
       "ApproveCaptureSettings"
     ],
     "stepPosition": {
@@ -43,6 +42,68 @@
           "text": "12 px・0.2°"
         }
       ]
-    }
+    },
+    "pressRefusals": [
+      {
+        "code": "liveNotRunning",
+        "text": "ライブは動いていません"
+      },
+      {
+        "code": "liveRunning",
+        "text": "ライブを止めてから押してください"
+      },
+      {
+        "code": "captureRunning",
+        "text": "撮影中は押せません"
+      },
+      {
+        "code": "seenSerialChanged",
+        "text": "画面の絵が今の位置より古くなりました。画面を見直してから撮影してください"
+      },
+      {
+        "code": "compositeNotReady",
+        "text": "つないだ映像がまだ今の位置で描けていません。描けてから撮影してください"
+      },
+      {
+        "code": "cameraHold",
+        "text": "撮影を止めているカメラがあります"
+      },
+      {
+        "code": "holdRecordUnreadable",
+        "text": "撮影を止める記録が読めません"
+      },
+      {
+        "code": "settingsWriteHold",
+        "text": "設定の書き込みの確かめが済んでいません。済むまで撮影できません"
+      },
+      {
+        "code": "settingsMismatch",
+        "text": "2 台の撮影の設定が違います。同じ設定にしてから撮影してください"
+      },
+      {
+        "code": "settingsSerialChanged",
+        "text": "撮影の設定が読み直されました。画面を見直してから承認してください"
+      },
+      {
+        "code": "noSettingsToApprove",
+        "text": "承認する撮影の設定はありません"
+      },
+      {
+        "code": "holdChanged",
+        "text": "止めの記録が変わりました。もう一度画面を見てから押してください"
+      },
+      {
+        "code": "holdNotFound",
+        "text": "解く止めがありません"
+      },
+      {
+        "code": "holdMoveFailed",
+        "text": "記録を動かせませんでした。止めたままにします"
+      },
+      {
+        "code": "noManualPosition",
+        "text": "手で直した位置はありません"
+      }
+    ]
   }
 }

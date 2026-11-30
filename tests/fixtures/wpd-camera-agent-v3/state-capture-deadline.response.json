@@ -54,14 +54,9 @@
         "reason": "止めはありません"
       },
       {
-        "press": "SetUnknownRecordsAside",
-        "allowed": false,
-        "reason": "知らない記録はありません"
-      },
-      {
         "press": "ApproveCaptureSettings",
         "allowed": false,
-        "reason": "ライブは動いていません"
+        "reason": "撮影の設定は承認済みです"
       }
     ],
     "composite": {
@@ -126,7 +121,7 @@
         "reason": "ライブを始めてから撮影できます"
       },
       "result": {
-        "runId": "run-231001-1",
+        "runId": "run-111-1",
         "kind": "composite",
         "cameraSide": "deadline",
         "rows": [
@@ -143,14 +138,16 @@
           "retake",
           "output"
         ],
-        "warning": {
-          "code": "captureDeadline",
-          "text": "撮影の時間の枠を過ぎました。カメラの後片付けが間に合いませんでした"
-        },
+        "warnings": [
+          {
+            "code": "capture-deadline",
+            "text": "撮影の時間の枠を過ぎました。カメラの後片付けが間に合いませんでした"
+          }
+        ],
         "record": {
           "decision": "acceptedWithWarnings",
           "gate": {
-            "maxPx": 0.8,
+            "maxPx": 0.4,
             "linePx": 1.0
           },
           "tolerance": {
@@ -189,7 +186,7 @@
     "holdsReadable": true,
     "settings": {
       "status": "approved",
-      "settingsSerial": 4,
+      "settingsSerial": 73519,
       "rows": [
         {
           "kind": "settingsRead",
@@ -199,7 +196,13 @@
           "kind": "settingsNotice",
           "text": "この設定で承認済みです。"
         }
-      ]
+      ],
+      "action": "この設定で承認",
+      "confirm": {
+        "text": "読んだ撮影の設定を承認しますか。承認すると、次の撮影からこの設定で撮ります。設定が変わった時は、もう一度承認が要ります。",
+        "accept": "承認する",
+        "cancel": "やめる"
+      }
     }
   }
 }

@@ -50,18 +50,13 @@
       },
       {
         "press": "ReleaseCameraHold",
-        "allowed": true,
-        "reason": ""
-      },
-      {
-        "press": "SetUnknownRecordsAside",
         "allowed": false,
-        "reason": "知らない記録はありません"
+        "reason": "撮影を止める記録が読めません"
       },
       {
         "press": "ApproveCaptureSettings",
         "allowed": false,
-        "reason": "撮影を止める記録が読めません"
+        "reason": "撮影の設定をまだ読んでいません"
       }
     ],
     "composite": {
@@ -119,7 +114,12 @@
     },
     "capture": {
       "status": "none",
-      "rows": [],
+      "rows": [
+        {
+          "kind": "holdUnreadable",
+          "text": "撮影を止める記録が読めません。このアプリでは止めを解けません"
+        }
+      ],
       "allowed": {
         "allowed": false,
         "code": "holdRecordUnreadable",
@@ -127,64 +127,7 @@
       },
       "result": null
     },
-    "holds": [
-      {
-        "alias": "CAM-A",
-        "kind": "recordsMissing",
-        "reason": "recordUnreadable",
-        "holdSerial": 34,
-        "rows": [
-          {
-            "kind": "holdReason",
-            "text": "撮影を止める記録の置き場が見つかりません。"
-          },
-          {
-            "kind": "holdAction",
-            "text": "両方のカメラの電源を入れ直してから、下のボタンを押してください。"
-          }
-        ],
-        "resultRows": [
-          {
-            "kind": "holdReason",
-            "text": "撮影を止める記録の置き場が見つかりません。"
-          },
-          {
-            "kind": "holdAction",
-            "text": "両方のカメラの電源を入れ直してから、準備の画面の『両方の電源を入れ直しました』を押してください。"
-          }
-        ],
-        "action": "両方の電源を入れ直しました",
-        "confirm": "両方のカメラの電源を切って入れ直しましたか。押すと、撮影を止める記録を作り直します。"
-      },
-      {
-        "alias": "CAM-B",
-        "kind": "recordsMissing",
-        "reason": "recordUnreadable",
-        "holdSerial": 34,
-        "rows": [
-          {
-            "kind": "holdReason",
-            "text": "撮影を止める記録の置き場が見つかりません。"
-          },
-          {
-            "kind": "holdAction",
-            "text": "両方のカメラの電源を入れ直してから、下のボタンを押してください。"
-          }
-        ],
-        "resultRows": [
-          {
-            "kind": "holdReason",
-            "text": "撮影を止める記録の置き場が見つかりません。"
-          },
-          {
-            "kind": "holdAction",
-            "text": "両方のカメラの電源を入れ直してから、準備の画面の『両方の電源を入れ直しました』を押してください。"
-          }
-        ],
-        "action": "両方の電源を入れ直しました",
-        "confirm": "両方のカメラの電源を切って入れ直しましたか。押すと、撮影を止める記録を作り直します。"
-      }
-    ],
+    "holds": [],
     "holdsReadable": false,
     "settings": {
       "status": "unread",
@@ -192,9 +135,15 @@
       "rows": [
         {
           "kind": "settingsUnread",
-          "text": "撮影の設定は、撮影を始める時に読みます"
+          "text": "撮影の設定は、撮影を押した時に読みます"
         }
-      ]
+      ],
+      "action": "この設定で承認",
+      "confirm": {
+        "text": "読んだ撮影の設定を承認しますか。承認すると、次の撮影からこの設定で撮ります。設定が変わった時は、もう一度承認が要ります。",
+        "accept": "承認する",
+        "cancel": "やめる"
+      }
     }
   }
 }

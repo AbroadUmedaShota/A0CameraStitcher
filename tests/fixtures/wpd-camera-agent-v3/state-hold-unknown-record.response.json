@@ -41,7 +41,7 @@
       {
         "press": "CapturePair",
         "allowed": false,
-        "reason": "撮影を止める記録が読めません"
+        "reason": "撮影を止めているカメラがあります"
       },
       {
         "press": "ReturnToAutomatic",
@@ -50,18 +50,13 @@
       },
       {
         "press": "ReleaseCameraHold",
-        "allowed": false,
-        "reason": "止めはありません"
-      },
-      {
-        "press": "SetUnknownRecordsAside",
         "allowed": true,
         "reason": ""
       },
       {
         "press": "ApproveCaptureSettings",
         "allowed": false,
-        "reason": "撮影を止める記録が読めません"
+        "reason": "撮影の設定をまだ読んでいません"
       }
     ],
     "composite": {
@@ -122,17 +117,17 @@
       "rows": [],
       "allowed": {
         "allowed": false,
-        "code": "holdRecordUnreadable",
-        "reason": "撮影を止める記録が読めません"
+        "code": "cameraHold",
+        "reason": "撮影を止めているカメラがあります"
       },
       "result": null
     },
     "holds": [
       {
-        "alias": "CAM-A",
+        "alias": null,
         "kind": "unknownRecord",
-        "reason": "recordUnreadable",
-        "holdSerial": 33,
+        "cause": null,
+        "holdSerial": 40658,
         "rows": [
           {
             "kind": "holdReason",
@@ -140,7 +135,7 @@
           },
           {
             "kind": "holdAction",
-            "text": "知らない物を脇へ移して、両方のカメラの電源を入れ直してから、下のボタンを押してください。"
+            "text": "両方のカメラの電源を入れ直してから、下のボタンを押してください。押すと、知らない物を脇へ移します（消しません）。"
           }
         ],
         "resultRows": [
@@ -150,39 +145,47 @@
           },
           {
             "kind": "holdAction",
-            "text": "知らない物を脇へ移して、両方のカメラの電源を入れ直してから、準備の画面の『知らない記録を脇へ移して、両方の電源を入れ直しました』を押してください。"
+            "text": "両方のカメラの電源を入れ直してから、準備の画面の『両方の電源を入れ直しました』を押してください。押すと、知らない物を脇へ移します（消しません）。"
           }
         ],
-        "action": "知らない記録を脇へ移して、両方の電源を入れ直しました",
-        "confirm": "知らない記録を脇へ移して、両方のカメラの電源を切って入れ直しましたか。移した記録は消しません。"
+        "action": "両方の電源を入れ直しました",
+        "confirm": {
+          "text": "両方のカメラの電源を切って入れ直しましたか。押すと、知らない記録を脇へ移します。消しません。",
+          "accept": "入れ直した",
+          "cancel": "まだ"
+        }
       },
       {
         "alias": "CAM-B",
-        "kind": "unknownRecord",
-        "reason": "recordUnreadable",
-        "holdSerial": 33,
+        "kind": "powerCycle",
+        "cause": "inFlight",
+        "holdSerial": 29517,
         "rows": [
           {
             "kind": "holdReason",
-            "text": "撮影を止める記録の置き場に、このアプリが知らない物があります。"
+            "text": "CAM-B: 前の撮影が終わったか確かめられません。カメラの中に写真が残っているかもしれません。"
           },
           {
             "kind": "holdAction",
-            "text": "知らない物を脇へ移して、両方のカメラの電源を入れ直してから、下のボタンを押してください。"
+            "text": "CAM-B の電源を切って入れ直してから、下のボタンを押してください。押すまで撮影はできません。"
           }
         ],
         "resultRows": [
           {
             "kind": "holdReason",
-            "text": "撮影を止める記録の置き場に、このアプリが知らない物があります。"
+            "text": "CAM-B: 前の撮影が終わったか確かめられません。カメラの中に写真が残っているかもしれません。"
           },
           {
             "kind": "holdAction",
-            "text": "知らない物を脇へ移して、両方のカメラの電源を入れ直してから、準備の画面の『知らない記録を脇へ移して、両方の電源を入れ直しました』を押してください。"
+            "text": "CAM-B の電源を切って入れ直してから、準備の画面の『CAM-B の電源を入れ直しました』を押してください。押すまで撮影はできません。"
           }
         ],
-        "action": "知らない記録を脇へ移して、両方の電源を入れ直しました",
-        "confirm": "知らない記録を脇へ移して、両方のカメラの電源を切って入れ直しましたか。移した記録は消しません。"
+        "action": "CAM-B の電源を入れ直しました",
+        "confirm": {
+          "text": "CAM-B の電源を切って入れ直しましたか。押すと、この止めを解いて撮影できるようにします。",
+          "accept": "入れ直した",
+          "cancel": "まだ"
+        }
       }
     ],
     "holdsReadable": true,
@@ -192,9 +195,15 @@
       "rows": [
         {
           "kind": "settingsUnread",
-          "text": "撮影の設定は、撮影を始める時に読みます"
+          "text": "撮影の設定は、撮影を押した時に読みます"
         }
-      ]
+      ],
+      "action": "この設定で承認",
+      "confirm": {
+        "text": "読んだ撮影の設定を承認しますか。承認すると、次の撮影からこの設定で撮ります。設定が変わった時は、もう一度承認が要ります。",
+        "accept": "承認する",
+        "cancel": "やめる"
+      }
     }
   }
 }

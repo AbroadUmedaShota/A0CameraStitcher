@@ -54,14 +54,9 @@
         "reason": "ライブは動いています"
       },
       {
-        "press": "SetUnknownRecordsAside",
-        "allowed": false,
-        "reason": "知らない記録はありません"
-      },
-      {
         "press": "ApproveCaptureSettings",
         "allowed": false,
-        "reason": "ライブは動いています"
+        "reason": "撮影の設定は承認済みです"
       }
     ],
     "composite": {
@@ -95,12 +90,12 @@
       {
         "alias": "CAM-A",
         "position": "左側のカメラ",
-        "mark": "bodyUnverified",
-        "text": "水準器: 左右 1.0° / 前後 -2.0°　本体の値の1秒の平均です。精度は未検証。",
+        "mark": "none",
+        "text": "本体の水準器: 値は出ていません（本体の値は、カメラが水平に近い時だけ出します）",
         "photoTilt": {
           "state": "tilted",
           "figure": "arrowUpRight",
-          "old": true,
+          "old": false,
           "text": [
             "写真で測った傾き: 左右 0.4° / 前後 -1.0°　精度は未検証。",
             "1 時間より前の写真で測りました（その後 1 回撮影しました）"
@@ -142,7 +137,7 @@
     "holdsReadable": true,
     "settings": {
       "status": "approved",
-      "settingsSerial": 4,
+      "settingsSerial": 73519,
       "rows": [
         {
           "kind": "settingsRead",
@@ -152,7 +147,13 @@
           "kind": "settingsNotice",
           "text": "この設定で承認済みです。"
         }
-      ]
+      ],
+      "action": "この設定で承認",
+      "confirm": {
+        "text": "読んだ撮影の設定を承認しますか。承認すると、次の撮影からこの設定で撮ります。設定が変わった時は、もう一度承認が要ります。",
+        "accept": "承認する",
+        "cancel": "やめる"
+      }
     }
   }
 }

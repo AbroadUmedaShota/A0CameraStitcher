@@ -41,7 +41,7 @@
       {
         "press": "CapturePair",
         "allowed": false,
-        "reason": "撮影を止める記録が読めません"
+        "reason": "撮影を止めているカメラがあります"
       },
       {
         "press": "ReturnToAutomatic",
@@ -54,14 +54,9 @@
         "reason": ""
       },
       {
-        "press": "SetUnknownRecordsAside",
-        "allowed": false,
-        "reason": "知らない記録はありません"
-      },
-      {
         "press": "ApproveCaptureSettings",
         "allowed": false,
-        "reason": "撮影を止める記録が読めません"
+        "reason": "撮影の設定をまだ読んでいません"
       }
     ],
     "composite": {
@@ -122,17 +117,17 @@
       "rows": [],
       "allowed": {
         "allowed": false,
-        "code": "holdRecordUnreadable",
-        "reason": "撮影を止める記録が読めません"
+        "code": "cameraHold",
+        "reason": "撮影を止めているカメラがあります"
       },
       "result": null
     },
     "holds": [
       {
-        "alias": "CAM-A",
+        "alias": null,
         "kind": "registrationChanged",
-        "reason": "registrationChanged",
-        "holdSerial": 32,
+        "cause": null,
+        "holdSerial": 17783,
         "rows": [
           {
             "kind": "holdReason",
@@ -154,35 +149,11 @@
           }
         ],
         "action": "両方の電源を入れ直しました",
-        "confirm": "両方のカメラの電源を切って入れ直しましたか。押すと、止めを解いて今の登録で新しく作ります。"
-      },
-      {
-        "alias": "CAM-B",
-        "kind": "registrationChanged",
-        "reason": "registrationChanged",
-        "holdSerial": 32,
-        "rows": [
-          {
-            "kind": "holdReason",
-            "text": "カメラを登録し直した後に、前の撮影の止めが残っています。"
-          },
-          {
-            "kind": "holdAction",
-            "text": "両方のカメラの電源を入れ直してから、下のボタンを押してください。押すまで撮影はできません。"
-          }
-        ],
-        "resultRows": [
-          {
-            "kind": "holdReason",
-            "text": "カメラを登録し直した後に、前の撮影の止めが残っています。"
-          },
-          {
-            "kind": "holdAction",
-            "text": "両方のカメラの電源を入れ直してから、準備の画面の『両方の電源を入れ直しました』を押してください。"
-          }
-        ],
-        "action": "両方の電源を入れ直しました",
-        "confirm": "両方のカメラの電源を切って入れ直しましたか。押すと、止めを解いて今の登録で新しく作ります。"
+        "confirm": {
+          "text": "両方のカメラの電源を切って入れ直しましたか。押すと、止めを解いて今の登録で新しく作ります。",
+          "accept": "入れ直した",
+          "cancel": "まだ"
+        }
       }
     ],
     "holdsReadable": true,
@@ -192,9 +163,15 @@
       "rows": [
         {
           "kind": "settingsUnread",
-          "text": "撮影の設定は、撮影を始める時に読みます"
+          "text": "撮影の設定は、撮影を押した時に読みます"
         }
-      ]
+      ],
+      "action": "この設定で承認",
+      "confirm": {
+        "text": "読んだ撮影の設定を承認しますか。承認すると、次の撮影からこの設定で撮ります。設定が変わった時は、もう一度承認が要ります。",
+        "accept": "承認する",
+        "cancel": "やめる"
+      }
     }
   }
 }

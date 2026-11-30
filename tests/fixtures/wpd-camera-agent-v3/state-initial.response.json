@@ -54,11 +54,6 @@
         "reason": "止めはありません"
       },
       {
-        "press": "SetUnknownRecordsAside",
-        "allowed": false,
-        "reason": "知らない記録はありません"
-      },
-      {
         "press": "ApproveCaptureSettings",
         "allowed": false,
         "reason": "撮影の設定をまだ読んでいません"
@@ -135,9 +130,15 @@
       "rows": [
         {
           "kind": "settingsUnread",
-          "text": "撮影の設定は、撮影を始める時に読みます"
+          "text": "撮影の設定は、撮影を押した時に読みます"
         }
-      ]
+      ],
+      "action": "この設定で承認",
+      "confirm": {
+        "text": "読んだ撮影の設定を承認しますか。承認すると、次の撮影からこの設定で撮ります。設定が変わった時は、もう一度承認が要ります。",
+        "accept": "承認する",
+        "cancel": "やめる"
+      }
     }
   }
 }

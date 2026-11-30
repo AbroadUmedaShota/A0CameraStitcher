@@ -2,11 +2,10 @@
   "schemaVersion": "a0.camera-agent.wpd-dual.v3",
   "simulation": false,
   "marker": "WpdDual",
-  "requestId": "wd-0014",
+  "requestId": "wd-0008",
   "operation": "press",
   "payload": {
-    "press": "SetUnknownRecordsAside",
-    "pressId": "bcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbc",
-    "holdSerial": 33
+    "press": "StopLive",
+    "pressId": "bcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbc"
   }
 }

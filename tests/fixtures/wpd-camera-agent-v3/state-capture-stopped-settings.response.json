@@ -9,39 +9,39 @@
     "cameras": [
       {
         "alias": "CAM-A",
-        "state": "live",
-        "frameCount": 30,
-        "frameAgeMs": 45,
+        "state": "stopped",
+        "frameCount": 0,
+        "frameAgeMs": null,
         "failureText": ""
       },
       {
         "alias": "CAM-B",
-        "state": "live",
-        "frameCount": 29,
-        "frameAgeMs": 60,
+        "state": "stopped",
+        "frameCount": 0,
+        "frameAgeMs": null,
         "failureText": ""
       }
     ],
     "presses": [
       {
         "press": "StartLive",
-        "allowed": false,
-        "reason": "ライブは動いています"
+        "allowed": true,
+        "reason": ""
       },
       {
         "press": "StopLive",
-        "allowed": true,
-        "reason": ""
+        "allowed": false,
+        "reason": "ライブは動いていません"
       },
       {
         "press": "StepPosition",
-        "allowed": true,
-        "reason": ""
+        "allowed": false,
+        "reason": "映像を止めている間は動かせません"
       },
       {
         "press": "CapturePair",
         "allowed": false,
-        "reason": "2 台の撮影の設定が違います"
+        "reason": "ライブを始めてから撮影できます"
       },
       {
         "press": "ReturnToAutomatic",
@@ -51,39 +51,26 @@
       {
         "press": "ReleaseCameraHold",
         "allowed": false,
-        "reason": "ライブは動いています"
-      },
-      {
-        "press": "SetUnknownRecordsAside",
-        "allowed": false,
-        "reason": "知らない記録はありません"
+        "reason": "止めはありません"
       },
       {
         "press": "ApproveCaptureSettings",
-        "allowed": false,
-        "reason": "2 台の撮影の設定が違います"
+        "allowed": true,
+        "reason": ""
       }
     ],
     "composite": {
-      "status": "drawn",
+      "status": "unavailable",
       "unconfirmed": true,
-      "frameNumber": 12,
+      "frameNumber": 0,
       "rows": [
         {
           "kind": "unconfirmed",
           "text": "未確認　この合成はまだ確かめていません（校正が正式ではありません）"
         },
         {
-          "kind": "position",
-          "text": "位置: 校正の時のまま"
-        },
-        {
-          "kind": "seamVideo",
-          "text": "継ぎ目のずれ（映像）: この画面では測りません"
-        },
-        {
-          "kind": "seamStill",
-          "text": "継ぎ目の線 約 0.11 mm（1 px）: まだ撮影していません"
+          "kind": "status",
+          "text": "つないだ映像は、ライブを始めると出ます"
         }
       ]
     },
@@ -126,30 +113,65 @@
       ]
     },
     "capture": {
-      "status": "none",
+      "status": "ended",
       "rows": [],
       "allowed": {
         "allowed": false,
-        "code": "settingsMismatch",
-        "reason": "2 台の撮影の設定が違います"
+        "code": "liveNotRunning",
+        "reason": "ライブを始めてから撮影できます"
       },
-      "result": null
+      "result": {
+        "runId": "run-111-1",
+        "kind": "none",
+        "cameraSide": "notSent",
+        "rows": [
+          {
+            "kind": "result",
+            "text": "撮影の設定を確かめるところで止めました。シャッターは送っていません"
+          },
+          {
+            "kind": "settings",
+            "text": "撮影の設定がまだ承認されていません。設置・校正の画面で『この設定で承認』を押してください"
+          }
+        ],
+        "choices": [
+          "retake"
+        ],
+        "warnings": [],
+        "record": {
+          "decision": "none",
+          "gate": null,
+          "tolerance": null,
+          "lastResort": "",
+          "photoCorrection": "none",
+          "pastDeadline": false,
+          "overLine": false
+        },
+        "images": [],
+        "seamColumn": null
+      }
     },
     "holds": [],
     "holdsReadable": true,
     "settings": {
-      "status": "mismatch",
-      "settingsSerial": 5,
+      "status": "notApproved",
+      "settingsSerial": 73519,
       "rows": [
         {
           "kind": "settingsRead",
-          "text": "撮影の設定: 2 台で違います（ISO が違います）"
+          "text": "撮影の設定: 両方のカメラで同じです（ISO 100・シャッター 1/125・絞り f/8）"
         },
         {
           "kind": "settingsNotice",
-          "text": "2 台を同じ設定にしてから、もう一度撮影してください。"
+          "text": "この設定での撮影はまだ承認されていません。設置・校正の画面で『この設定で承認』を押してください。"
         }
-      ]
+      ],
+      "action": "この設定で承認",
+      "confirm": {
+        "text": "読んだ撮影の設定を承認しますか。承認すると、次の撮影からこの設定で撮ります。設定が変わった時は、もう一度承認が要ります。",
+        "accept": "承認する",
+        "cancel": "やめる"
+      }
     }
   }
 }

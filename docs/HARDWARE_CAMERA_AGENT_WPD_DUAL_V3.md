@@ -1,59 +1,106 @@
 # WPD Dual Camera Agent v3 — 撮影用アプリの両台撮影・撮影を止める記録・撮影の設定の承認の取り決め（案）
 
-Status: 案。取り決めと見本だけ（`tests/fixtures/wpd-camera-agent-v3/`）。C++ と C# の codec も、Agent の撮影の係も、WPF の画面も、まだ無い（※未検証）。この文書と見本は、それらを書く前に形を決めるために置く。
+Status: 案。取り決めと見本だけ（`tests/fixtures/wpd-camera-agent-v3/`）。C++ と C# の codec も、Agent の撮影の係も、WPF の画面も、まだ無い（※未検証）。この文書と見本は、それらを書く前に形を決めるために置く。`AGENTS.md` と `docs/DECISIONS.md` は変えていない
 Schema: `a0.camera-agent.wpd-dual.v3`（※案名。名前と marker は実装の変更で変えてよい。変えたら見本も同時に直す）
 Issue: #351（ADR-0050 の段 3）· 土台: `docs/HARDWARE_CAMERA_AGENT_WPD_DUAL_V2.md`
 
-名前付きパイプに流す JSON の取り決めで、v2 に、撮影（`CapturePair`）とその結果、撮影を止める記録（止め）の表示と解き方、撮影の設定の承認、水準器の写真の傾きの印を足す。封筒・値の形・要求の検査・拒否の符号の扱いは、断りのない所は v2 と同じ。
+名前付きパイプに流す JSON の取り決めで、v2 に、撮影（`CapturePair`）とその結果、撮影を止める記録（止め）の表示と解き方、撮影の設定の承認、水準器の写真の傾きの印を足す。封筒・値の形・要求の検査・拒否の符号の扱いは、断りのない所は v2 と同じ。読者は Agent と WPF の client を実装する開発者で、v2 の文書を読んである前提で、差だけを書く。
 
 ## v2 との関係
 
 - v1・v2 の文書・見本・codec・Agent は変えない。v3 は新しい schema で、見本は `tests/fixtures/wpd-camera-agent-v3/` に置く
-- v3 の Agent は v2 の封筒を拒む（`WpdDualProtocolRequired`。見本 `refuse-v2-schema-hello`・`refuse-v2-schema-capture`）。v2 の codec は v3 の頼みを拒む（見本 `v2-codec-refuses-v3-hello.response.json`）
-- v3 の client は、最初に v3 の `hello` を送る。答えが `WpdDualProtocolRequired` の時と、答えの `stage` が 3 でない時（v3 の封筒でも。見本 `hello-stage-2-in-v3-envelope.response.json`）は、v3 の Agent ではないと見て使わない
-- `hello` には、プロセスが動いている間に変わらない物だけを入れる（`stage`・カメラの alias・押下の表・手の刻みの表）。止めや撮影の設定のように変わる物は `state` に置く
+- v3 の Agent は v2 の封筒を拒む（`WpdDualProtocolRequired`。見本 `refuse-v2-schema-hello`・`refuse-v2-schema-capture`）。v2 の codec は v3 の頼みを v2 の封筒の `WpdDualProtocolRequired` で拒む（見本 `v2-codec-refuses-v3-hello.response.json`）
+- v3 の client は、最初に v3 の `hello` を送る。次のどちらの答えも「版が合わない」と読み、v3 の Agent ではないとして使わない（Agent を信用しない扱いにはしない。見本は `index.json` の `answerReader` の事例）
+  - v2 の封筒の `WpdDualProtocolRequired`（`v2-envelope-refusal-read-as-version-mismatch`）
+  - 答えの `stage` が 3 でない `hello`（v3 の封筒でも。`hello-stage-2-in-v3-envelope`）
+- `hello` には、プロセスが動いている間に変わらない物だけを入れる（`stage`・カメラの alias・押下の表・手の刻みの表・断りの文の表）。止めや撮影の設定のように変わる物は `state` に置く。2 回目の `hello` が 1 つでも違えば、client は Agent を信用しない（v2 と同じ）
 - 段 3 の Agent が `hello` で `stage` に `3` を返すのは、段 3 を開く変更が main に入った後だけ（それまでは v3 を知らない）
 
 ## 操作
 
 | 操作 | v2 からの差 |
 | --- | --- |
-| `hello` | `stage` が 3。押下の表が 8 つになる（下） |
-| `state` | `capture`・`holds`・`holdsReadable`・`settings` が増える。`level[]` の各要素に `photoTilt` が増える |
-| `press` | `CapturePair`・`ReturnToAutomatic`・`ReleaseCameraHold`・`SetUnknownRecordsAside`・`ApproveCaptureSettings` が増える |
+| `hello` | `stage` が 3。押下の表が 7 つになり、断りの文の表（`pressRefusals`）が付く |
+| `state` | `capture`・`holds`・`holdsReadable`・`settings` が増える。`placement.source` に `after-capture` が増える。`level[]` の各要素に `photoTilt` が増える |
+| `press` | `CapturePair`・`ReturnToAutomatic`・`ReleaseCameraHold`・`ApproveCaptureSettings` が増える |
 | `frame`・`compositeFrame` | 変更なし（封筒の版だけ v3） |
 
 画像はパイプで運ばない。結果の画像（合成と原画像）は Agent が決まりの置き場に書き、`state` はその `runId` と、画像ごとの SHA-256 と大きさだけを渡す。パスは載せない。WPF は `runId` から置き場のパスを自分の決まりで作り、SHA-256 と大きさで確かめてから開く。
 
+## `hello`
+
+```json
+{
+  "stage": 3,
+  "cameras": ["CAM-A", "CAM-B"],
+  "presses": ["StartLive", "StopLive", "StepPosition", "CapturePair", "ReturnToAutomatic", "ReleaseCameraHold", "ApproveCaptureSettings"],
+  "stepPosition": { "cameras": ["CAM-B"], "directions": ["left", "right", "up", "down", "rotateCcw", "rotateCw"], "sizes": [{ "size": "fine", "text": "4 px・0.05°" }, { "size": "coarse", "text": "12 px・0.2°" }] },
+  "pressRefusals": [{ "code": "liveNotRunning", "text": "ライブは動いていません" }, "…"]
+}
+```
+
+`pressRefusals` は、`PressNotAllowed` の `code`（下）の全部に、C++ の文を 1 つずつ、`index.json` の `pressNotAllowedCodes` と同じ順で持つ。WPF は断りの `code` でこの表を引き、見つけた文をそのまま出す。符号から文を作らない。断りの理由は直前に変わる事があり（止めの札が変わった・記録を動かせなかった、など）`state` の `presses[].reason` では言えないので、プロセスの間に変わらない文を符号ごとに `hello` に置く。
+
 ## 押下
 
-押下の表は `hello` が持つ（順も固定）: `StartLive`・`StopLive`・`StepPosition`・`CapturePair`・`ReturnToAutomatic`・`ReleaseCameraHold`・`SetUnknownRecordsAside`・`ApproveCaptureSettings`。押下ごとに `payload` の項目の組が決まり、足りない・余分な項目は `UnexpectedField`、型が違えば `InvalidFieldType`。
+押下の表は `hello` が持つ（順も固定）: `StartLive`・`StopLive`・`StepPosition`・`CapturePair`・`ReturnToAutomatic`・`ReleaseCameraHold`・`ApproveCaptureSettings`。押下ごとに `payload` の項目の組が決まり、足りない・余分な項目は `UnexpectedField`、型が違えば `InvalidFieldType`。
 
 | 押下 | 項目（この順） | 意味 |
 | --- | --- | --- |
-| `StartLive`・`StopLive` | `press`・`pressId` | v2 のまま |
+| `StartLive`・`StopLive` | `press`・`pressId` | v2 のまま。`StopLive` は撮影の途中でも受ける（下） |
 | `StepPosition` | `press`・`pressId`・`cameraAlias`・`direction`・`size`・`seenSerial` | v2 のまま |
-| `CapturePair` | `press`・`pressId`・`seenSerial` | 両台を撮る。`seenSerial` は押した時に画面に出ていた C の `placementSerial`。今の serial と**等しい時だけ**受ける（見た位置で撮る）。撮る前にライブは Agent が止め、撮った後に自動では戻さない |
-| `ReturnToAutomatic` | `press`・`pressId`・`seenSerial` | 手で直した位置をやめて、条件の位置に戻す（※仮定: 項目は `StepPosition` の `seenSerial` と同じ形） |
-| `ReleaseCameraHold` | `press`・`pressId`・`holdSerial` | 止めを解く。`holdSerial` は `state.holds[]` のその止めの札。人がボタンを押した時だけ送る |
-| `SetUnknownRecordsAside` | `press`・`pressId`・`holdSerial` | 知らない記録を脇へ移して止めを解く（※案名）。`kind` が `unknownRecord` の止めだけ |
-| `ApproveCaptureSettings` | `press`・`pressId`・`seenSettingsSerial` | 読んだ撮影の設定を承認する。`seenSettingsSerial` は `state.settings.settingsSerial`。承認は人が押した時だけで、画面を自動操作する担当は押さない |
+| `CapturePair` | `press`・`pressId`・`seenSerial` | 両台を撮る。`seenSerial` は押した時に画面に出ていた C の `placementSerial`。今の serial と**等しい時だけ**受ける（見た位置で撮る）。撮る前にライブは Agent が止める。撮った後にライブを戻す条件は「`capture`」の節 |
+| `ReturnToAutomatic` | `press`・`pressId`・`seenSerial` | 手で直した位置をやめ、最初の手の刻みの前の位置に、ビットまで同じに戻す（その位置の出どころは `fixed-condition` か `after-capture`）。`seenSerial` の扱いは `StepPosition` と同じ（v2 の手の係の規則。古い絵に対する押下は断らずに受け、`handNotice` の行で言う）。`CapturePair` の「等しい時だけ」にはしない |
+| `ReleaseCameraHold` | `press`・`pressId`・`seenHoldSerial` | 止めを解く。`seenHoldSerial` は `state.holds[]` のその止めの `holdSerial`。人がボタンを押した時だけ送る。止めの種類で押下を分けない（下の「止め」） |
+| `ApproveCaptureSettings` | `press`・`pressId`・`seenSettingsSerial` | 読んだ撮影の設定を承認する。`seenSettingsSerial` は `state.settings.settingsSerial`（1 以上）。承認は人が押した時だけで、画面を自動操作する担当は押さない |
 
 受けた押下の答えは `PressAccepted` で、頼みの項目をそのまま返す。受けなかった時は `PressNotAllowed`。
 
-### `PressNotAllowed` の理由
+`StopLive` は撮影の途中（`stoppingLive`・`capturing`・`composing`）でも受ける。この時の `StopLive` は「まだ送っていないシャッターを止める頼み」で、送ったシャッターと取り込みは止めない（見本 `press-stop-during-capture`）。ほかの押下は、撮影の途中は全部 `captureRunning` で断る。
 
-`PressNotAllowed` の答えだけは、固定の文 `detail` のほかに `reason`（符号）を持つ（※要確認: v2 は拒否の答えに `detail` しか持たせなかった。理由を `state` から引く形にすると、解く押下のように直前に変わる理由が言えない）。符号の一覧は `index.json` の `pressNotAllowedReasons`。
+### `PressNotAllowed` の `code`
 
-| `reason` | いつ |
+`PressNotAllowed` の答えだけは、固定の文 `detail` のほかに `code`（符号）を持つ。ほかの拒否は `detail` だけ。`reason` は v3 でも文の欄の名前で、符号を入れない（`presses[].reason`・`capture.allowed.reason`）。符号の欄は `code`（`capture.allowed.code` と同じ名）と、止めの `cause`。
+
+符号は押下ごとに決まる。送った押下の表にない `code` を持つ答えは、読み手が不正な答えにする。
+
+| 押下 | 断る `code` |
 | --- | --- |
-| `liveNotRunning`・`liveRunning` | ライブの状態が合わない。`capture.allowed.code` にも出る |
-| `captureRunning` | 撮影の途中（`stoppingLive`・`capturing`・`composing`）。全部の押下がこれで断られる |
+| `StartLive` | `liveRunning`・`captureRunning` |
+| `StopLive` | `liveNotRunning` |
+| `StepPosition` | `liveNotRunning`・`captureRunning` |
+| `CapturePair` | `liveNotRunning`・`captureRunning`・`seenSerialChanged`・`compositeNotReady`・`cameraHold`・`holdRecordUnreadable`・`settingsWriteHold` |
+| `ReturnToAutomatic` | `liveNotRunning`・`captureRunning`・`noManualPosition` |
+| `ReleaseCameraHold` | `liveRunning`・`captureRunning`・`holdRecordUnreadable`・`holdChanged`・`holdNotFound`・`holdMoveFailed` |
+| `ApproveCaptureSettings` | `captureRunning`・`settingsMismatch`・`settingsSerialChanged`・`noSettingsToApprove` |
+
+| `code` | いつ |
+| --- | --- |
+| `liveNotRunning`・`liveRunning` | ライブの状態が合わない。`CapturePair` では `capture.allowed.code` にも出る |
+| `captureRunning` | 撮影の途中 |
 | `seenSerialChanged` | `CapturePair` の `seenSerial` が今の serial と違う |
-| `cameraHold`・`holdRecordUnreadable` | 止めが立っている台がある・止めの記録が読めない。`CapturePair` の断り |
-| `settingsNotApproved`・`settingsMismatch`・`settingsSerialChanged` | 撮影の設定が承認されていない・2 台で違う・`seenSettingsSerial` が今の札と違う |
+| `compositeNotReady` | 両台の新しい frame がそろっていない、または今の位置で C を描けていない（写真からの直しの後の焼き直しが済む前を含む） |
+| `cameraHold` | 止めが 1 つでも立っている |
+| `holdRecordUnreadable` | 止めの記録が読めない（`holdsReadable` が偽）。`CapturePair` と `ReleaseCameraHold` の断り |
+| `settingsWriteHold` | 開発用の窓の設定の書き込みの止めが効いている |
+| `settingsMismatch`・`settingsSerialChanged`・`noSettingsToApprove` | `ApproveCaptureSettings` の断り（2 台で違う・札が今と違う・承認する物が無い）。`noSettingsToApprove` は設定が `unread` か `approved` の時 |
 | `holdChanged`・`holdNotFound`・`holdMoveFailed` | `ReleaseCameraHold` の断り（札が今の止めと違う・その止めが無い・止めの記録を動かせなかった） |
-| `noManualPosition`・`noUnknownRecords` | `ReturnToAutomatic`・`SetUnknownRecordsAside` の対象が無い |
+| `noManualPosition` | `ReturnToAutomatic` の対象が無い |
+
+- 撮影の設定が承認されていない・2 台で違う事は、`CapturePair` の押下では断らない。撮影の前の確かめ（`capture` の節）で止める
+- `CapturePair` が複数の理由に当たる時の順（※仮）: `captureRunning`、`holdRecordUnreadable`、`cameraHold`、`liveNotRunning`、`compositeNotReady`、`settingsWriteHold`、`seenSerialChanged`
+- 押下の理由を `state` から引く形では、解く押下のように直前に変わる理由が言えない。そのため `PressNotAllowed` だけは、v1・v2 の「拒否は `detail` だけ」の例外として、符号を持つ
+
+## 押下の印の表
+
+Agent が受けた `pressId` を覚える表は v2 のとおり 2 つに分ける。どの `pressId` も、どちらの表でも、どの押下でも、2 度は使えない（`PressAlreadySeen`）。
+
+| 表 | 入れる押下 | 満杯の時 |
+| --- | --- | --- |
+| 制御の表（1,024 件。※仮の値） | `StartLive`・`StopLive`・`CapturePair`・`ReturnToAutomatic`・`ReleaseCameraHold`・`ApproveCaptureSettings` | 新しい押下は `PressIdTableFull` で断る（fail closed）。`StopLive` は v2 のとおり、印を覚えずに断らず次の判断へ進む |
+| 手の刻みの表（65,536 件。※仮の値） | `StepPosition` | `StepPosition` だけを `PressIdTableFull` で断る |
+
+断った押下の `pressId` も、形が正しく新しい物は覚える（同じ要求を 2 回送って違う答えを返さないため。v2 と同じ）。
 
 ## `state` に足す欄
 
@@ -61,66 +108,155 @@ Issue: #351（ADR-0050 の段 3）· 土台: `docs/HARDWARE_CAMERA_AGENT_WPD_DUA
 
 | 欄 | 中身 |
 | --- | --- |
-| `status` | `none`・`stoppingLive`・`capturing`・`composing`・`ended`（成功に見える語を持たない） |
+| `status` | `none`・`stoppingLive`・`capturing`・`composing`・`ended`（成功に見える語を持たない）。`ended` は、次の `CapturePair` を受けるまで続く（その間にライブを始め直しても変わらない） |
 | `rows` | 進みの行 `[{kind, text}]`（C++ の文） |
-| `allowed` | `{allowed, code, reason}`。`CapturePair` の可否で、`presses[]` の `CapturePair` の行と同じ。断る時の `code` は上の理由の符号、`reason` はその文 |
+| `allowed` | `{allowed, code, reason}`。`CapturePair` の可否で、`presses[]` の `CapturePair` の行と同じ。断る時の `code` は上の符号、`reason` はその時の文 |
 | `result` | `status` が `ended` の時だけ（それ以外は `null`） |
 
-`result`: `runId`・`kind`（`composite`・`originalsOnly`・`none`）・`cameraSide`（`notSent`・`complete`・`deadline`・`failed`・`uncertain`。合成の結果とは別の欄）・`rows`・`choices`（`retake`・`output`・`calibrate` の部分集合。`retake` は必ず入る。`output` は `kind` が `composite` の時だけ）・`warning`（`null` か `{code, text}`）・`record`・`images`・`seamColumn`。
-
-- 期限を過ぎた時は `kind` が `composite` のまま（両台の原画像が期限の前に公開・確かめ済みの組は、合成を作る）で、`cameraSide` が `deadline`、`record.pastDeadline` が真。カメラ側を成功とは言わない
-- `record`（確認記録の元。符号と数だけ。※案: 欄の名前は Agent の撮影の係を書く時に確定）: `decision`（`none`・`accepted`・`acceptedWithWarnings`）・`gate`（`maxPx`・`linePx`）・`tolerance`（`px`・`source`）・`lastResort`（符号か空）・`photoCorrection`（符号）・`pastDeadline`・`overLine`
-- `images`: `[{role, cameraAlias, sha256, bytes}]`。`role` は `composite`・`original`。合成の `cameraAlias` は `null`
-
-### `holds`・`holdsReadable`
-
-`holds[]` は撮影を止めている記録。Agent が台ごとに持ち、WPF は写すだけで、止めを立てる事も解く事もしない。
+`result`: `runId`・`kind`・`cameraSide`・`rows`・`choices`・`warnings`・`record`・`images`・`seamColumn`。
 
 | 欄 | 中身 |
 | --- | --- |
-| `alias` | 止めの台 |
-| `kind` | `powerCycle`（電源の入れ直し待ち）・`cardCheck`（カードの確かめ待ち）・`recordsMissing`（止めの記録の置き場が無い）・`registrationChanged`（カメラを登録し直した後に前の止めが残っている）・`unknownRecord`（知らない記録がある。※案名） |
-| `reason` | `inFlight`・`importIncomplete`・`shutterUncertain`・`objectAfterFailure`・`objectAtPreflight`・`cardImage`・`recordUnreadable`・`registrationChanged`（最後は※案名）。細かい理由を出せるのは、その撮影を見ていた Agent だけ。開き直した後は `inFlight` のまま出し、文は「前の撮影が終わったか確かめられません」の形にする |
-| `holdSerial` | 1〜2 の 31 乗 − 1 の整数。Agent がその起動の中で乱数で付ける。止めが読めない・ファイルが無い時にも付く。押下は必ずこの札を持つ |
-| `rows`・`resultRows` | 準備の画面の行と結果の画面の行。結果の画面の行は、押すボタンを「準備の画面の『…』」と名指す |
-| `action`・`confirm` | ボタンの文と、確かめの小窓の文 |
+| `kind` | `composite`・`originalsOnly`・`none` |
+| `cameraSide` | `notSent`（シャッターを送らなかった）・`complete`・`deadline`・`failed`・`uncertain`（結果が分からない）。合成の結果とは別の欄。成功に見える語は持たない |
+| `rows` | 結果の行 `[{kind, text}]`。合成が作れなかった理由もここに書く（警告にしない） |
+| `choices` | `retake`・`output`・`calibrate` の部分集合 |
+| `warnings` | `[{code, text}]`。0 個以上。`kind` が `composite` の時だけ空でなくなる |
+| `record` | 確認記録の元（下） |
+| `images` | `[{role, cameraAlias, sha256, bytes}]`。`role` は `composite`・`original`。合成の `cameraAlias` は `null` |
+| `seamColumn` | 継ぎ目の列。`kind` が `composite` の時だけ数、ほかは `null`。※2 台の継ぎ目 1 つに固定した欄。4 台（2×2）になる時は版を改め、継ぎ目の配列に替える |
 
-- `recordsMissing`・`registrationChanged`・`unknownRecord` は台ごとに 1 つ出る（全部の台）が、`holdSerial` は 1 つで、押下 1 回で全部を解く（※仮定）
-- 止めが 1 つでもあれば `CapturePair` は断られる（`cameraHold`）。止めの記録が読めない時は、止まっている扱いで `holdsReadable` が偽になり、`holdRecordUnreadable` で断る
+結果の約束:
+
+- **ライブの戻し**: 撮影が終わった時、Agent がライブを 1 回始めるのは、`cameraSide` が `complete` で、止めが 1 つも立っていない時だけ（始める前にログに 1 行書く。始めた後のライブの失敗は繰り返さない）。期限（`deadline`）・失敗（`failed`）・結果が分からない（`uncertain`）・シャッターを送らなかった（`notSent`）時と、止めが立った組では始めない。始めなかった時は、人が `StartLive` を押す。見本は、始めた形（`state-capture-composite`・`-composite-warning`・`-corrected`・`-kept-by-hand`・`-originals-only`・`-no-condition`）と、始めない形（`-deadline`・`-composite-held`・`-failed`・`-stopped-settings`）
+- **出力を止めない**: `kind` が `composite` なら `choices` に `output` が必ず入る。警告・期限・線の超え・止めのどれでも外れない。`composite` でない結果に `output` は入らない
+- 期限を過ぎた時は `kind` が `composite` のまま（両台の原画像が期限の前に公開・確かめ済みの組は、合成を作る）で、`cameraSide` が `deadline`、`record.pastDeadline` が真、`warnings` に `capture-deadline`。カメラ側を成功とは言わない
+- `retake` は必ず入る（準備の画面へ戻るだけで、撮影を始めない）。`calibrate` は、合成の条件が無い・読めない時（`kind` が `originalsOnly`）だけで、合成の結果には入れない
+- 撮影の前の確かめ（設定・止め・ライブを止められたか）で止まった時は、シャッターを 1 つも送らず、`kind` が `none`・`cameraSide` が `notSent`・`choices` が `retake` だけ
+
+#### `warnings`
+
+`code` の綴りは、確認記録・報告（v11）の警告の符号と同じ（`docs/design/fixed-composite-registration-formats.md` の警告の表）。各 `text` は C++ の文で、継ぎ目のずれの警告は「ずれているかもしれません」と言う。
+
+| `code` | 意味 |
+| --- | --- |
+| `seam-displacement` | 継ぎ目のずれの最大が線を超えた |
+| `seam-dx-unmeasured`・`seam-unmeasurable` | 左右のずれを測れなかった行がある・継ぎ目の中身から測れなかった |
+| `placement-unverified` | 図面の配置を確かめられなかった |
+| `placement-mismatch` | 図面の配置が食い違っている（食い違いは線の超えと別の警告で、最大の数が小さくても出る） |
+| `gate-configuration`・`gate-not-run` | 継ぎ目のゲートの設定の問題・ゲートが動かなかった |
+| `geometry-level`・`time-budget` | 位置合わせの段を省いた・時間の予算で段を省いた |
+| `capture-deadline` | 撮影の時間の枠を過ぎた（※報告に無い符号。この取り決めで 1 つ決めた名。要確認） |
+
+警告は重なる。同じ `code` は 1 つの結果に 2 度出さない。合成が作れなかった事は警告にしない（`kind` と `rows` で言う）。
+
+#### `record`
+
+確認記録の元。符号と数だけで、欄の名前は Agent の撮影の係を書く時に確定する（※案）。
+
+`decision`（`none`・`accepted`・`acceptedWithWarnings`）・`gate`・`tolerance`・`lastResort`（符号か空）・`photoCorrection`・`pastDeadline`・`overLine`。
+
+- `gate`（`{maxPx, linePx}`）と `tolerance`（`{px, source}`）は、合成を作った時だけ数があり、合成の無い結果では `null`（無い合成の数に読めないようにする）。`overLine` は `maxPx` が `linePx` を超えた時に真で、`seam-displacement` が `warnings` に入る
+- `photoCorrection`: `none`（直しの対象でない）・`applied`（写真から位置を直した）・`not-applied`（条件が合わず直さなかった）・`position-by-hand`（手で直した位置なので直さなかった）。※案名
+
+### `placement`
+
+`{source, serial}`。`source` は `none`（条件をまだ読んでいない）・`fixed-condition`（条件に書いてある位置）・`manual`（手の刻みを使った位置）・`after-capture`（撮影の写真から直した位置）。`serial` は v2 と同じ数え方。
+
+- 写真から位置を直す（撮影の中で、直す条件がそろった時だけ）と、`source` は `after-capture` になり、`serial` は焼き直しが通ってから 1 進む。直す前は `CapturePair` を `compositeNotReady` で断る
+- 手で直した位置（`manual`）は、撮影が変えない。写真からの直しもしない（`record.photoCorrection` は `position-by-hand`）
+- `ReturnToAutomatic` が許されるのは、`source` が `manual` で、ライブが動いていて、撮影の途中でない時だけ。戻った後の位置の出どころは、最初の手の刻みの前の位置（`fixed-condition` か `after-capture`）
+
+### `holds`・`holdsReadable`
+
+`holds[]` は撮影を止めている記録。Agent が持ち、WPF は写すだけで、止めを立てる事も解く事もしない。
+
+| 欄 | 中身 |
+| --- | --- |
+| `alias` | 止めの台。台に結ばない止め（下の「全部の台の止め」）は `null` |
+| `kind` | `powerCycle`（電源の入れ直し待ち）・`cardCheck`（カードの確かめ待ち）・`recordsMissing`（止めの記録の置き場が無い）・`registrationChanged`（カメラを登録し直した後に前の止めが残っている）・`unknownRecord`（知らない記録がある。※案名） |
+| `cause` | 台の止めの細かい理由: `inFlight`・`importIncomplete`・`shutterUncertain`・`objectAfterFailure`・`objectAtPreflight`・`cardImage`・`recordUnreadable`。全部の台の止め（`alias` が `null`）は `null`（`kind` が理由を言う）。細かい理由を出せるのは、その撮影を見ていた Agent だけ。開き直した後は `inFlight` のまま出し、文は「前の撮影が終わったか確かめられません」の形にする。止めの記録の中身が読めない時は `recordUnreadable`（その止めは解ける） |
+| `holdSerial` | 1〜2 の 31 乗 − 1 の整数。Agent がその起動の中で乱数で付ける意味を持たない札。読めない止め・ファイルが無い止めにも付く。同じ `holds[]` の中で重ならない |
+| `rows`・`resultRows` | 準備の画面の行と、結果の画面の行。結果の画面の行は、押すボタンを「準備の画面の『…』」と名指す |
+| `action` | ボタンの文 |
+| `confirm` | 確かめの小窓 `{text, accept, cancel}`。`accept`・`cancel` は小窓のボタンの文（例: 「入れ直した」「まだ」） |
+
+- 並び: 全部の台の止め（`alias` が `null`）を先に、続けて台の止めを `cameras` の順・同じ台の中では `powerCycle`、`cardCheck` の順。同じ台に両方が立つ事がある（見本 `state-hold-same-camera`）。ボタンは 1 行に 1 つで、押すとその行の止めだけを解く
+- **全部の台の止め**: `recordsMissing`・`registrationChanged`・`unknownRecord` は、台ごとに並べず `alias` が `null` の 1 件で出す。同時に 1 件まで（優先は `recordsMissing`、`registrationChanged`、`unknownRecord` の順。※仮）。`recordsMissing`・`registrationChanged` の時は台の止めを並べない（押下 1 回で全部が動く）。`unknownRecord` の時は台の止めも並べる（この押下は台の止めを動かさない）
+- **解く押下は 1 つ**: 止めの種類で押下を分けない。`ReleaseCameraHold` を、止めの行の `holdSerial` で押す。`unknownRecord` の行で押した時、Agent は知らない物を脇へ移す（消さない）。WPF は止めの種類で押下を選ぶ判断を持たない
+- **読めない時**: 止めの置き場が読めない・列挙できない・reparse がある時は `holdsReadable` が偽で、`holds` は空、`CapturePair` は `holdRecordUnreadable` で断り、`ReleaseCameraHold` は許さない（アプリでは解けない）。ほかの時に `holds` が 1 つでもあれば、`CapturePair` は `cameraHold` で断る
 - 解けるのはライブが動いていず、撮影の途中でない時だけ。準備へ戻る道では解けない
-- 文は、見本のとおり C++ が作る。WPF は書き換えない（文の禁止の型を全部の欄に当てる）
+- 文は、見本のとおり C++ が作る。WPF は書き換えない
 
 ### `settings`
 
-`{status, settingsSerial, rows}`。`status` は `unread`（まだ読んでいない。札 0）・`notApproved`・`approved`・`mismatch`（2 台で違う）。撮影の設定は、人が撮影を押した時の、撮らない確かめの中で Agent が自分で読む。承認が無い時は、その押下を止めて、読んだ値を行に出す。`ApproveCaptureSettings` は、ライブが動いていて `notApproved` の時だけ受ける。承認は登録の印に結ぶ。登録し直すと、承認は使えなくなる。
+`{status, settingsSerial, rows, action, confirm}`。
+
+- `status`: `unread`（まだ読んでいない。`settingsSerial` は 0）・`notApproved`・`approved`・`mismatch`（2 台で違う）
+- `settingsSerial`: 読むたびに Agent が付ける 1〜2 の 31 乗 − 1 の乱数の札（意味を持たない。数え上げにしない）。Agent を起動し直した後の読みと重ならないようにするためで、画面で見ていない値を承認しないための札になる。`unread` の時だけ 0
+- `action`・`confirm`: 承認のボタンの文（「この設定で承認」）と確かめの小窓 `{text, accept, cancel}`。`status` に関わらず固定の文
+- 設定は、人が撮影を押した時の、撮らない前の確かめの中で、Agent が自分で読む。ここだけで読み、`CapturePair` の押下では断らない。承認が無い時・2 台で違う時は、その撮影を前の確かめで止め（シャッター 0）、結果は `cameraSide` が `notSent`・`choices` が `retake`、読んだ値は `settings.rows` に出す（見本 `state-capture-stopped-settings`・`-stopped-settings-mismatch`）。止めた後、ライブは止まっている
+- `ApproveCaptureSettings` を受けるのは、撮影の途中でなく、`status` が `notApproved` の時（ライブが動いているかは問わない）。承認は登録の印に結ぶ。登録し直すと、承認は使えなくなる
+- 承認の期限は決めていない。欄も足さない。期限が切れたら `notApproved` に戻し、文で言う（版を改めずに済む）
 
 ### `level[].photoTilt`
 
 水準器の各行に、写真から測った傾きの印を足す: `{state, figure, old, text}`。`state` は `parallel`・`tilted`・`beyond`・`none`・`refused`、`figure` は `dot`・`none`・矢印 8 方向（`arrowUp`・`arrowUpRight`…）、`old` は古くなったか、`text` は C++ の 2 行（`none` の時は空）。
 
-2 行目は、時刻を文にも欄にも入れず、経過で言う。形は `<N> 分前の写真で測りました`（N は 1〜59）、`1 分以内の写真で測りました`、`1 時間より前の写真で測りました`。測った後に撮影があれば `（その後 <M> 回撮影しました）` を続ける。経過は state を作るたびに C++ が作り直す。文の禁止の型（時刻 `\d{1,2}:\d{2}` を拒む）に例外は足さない。
+- `figure` の矢印は、レンズが傾いている側を画面の上下左右で指す（`arrowUp` は画面の上）。向きは C++ が決め、WPF は角度を計算せず、形を描くだけ
+- `old` は、写真を撮った後に、本体が水平に近いと言った時だけ真（`AGENTS.md` の水準器の項）。経過の長さでは付けない。本体が値を出していない（`mark` が `none`）行で `old` は真にならない
+- 2 行目は、時刻を文にも欄にも入れず、経過で言う。形は `<N> 分前の写真で測りました`（N は 1〜59）、`1 分以内の写真で測りました`、`1 時間より前の写真で測りました`。測った後に撮影があれば `（その後 <M> 回撮影しました）` を続ける。経過は state を作るたびに C++ が作り直す。文の禁止の型（時刻 `\d{1,2}:\d{2}` を拒む）に例外は足さない
+- `photoTilt` に値を出すのは、`AGENTS.md` の水準器の項（#342・#440）を、写真から測った傾きを撮影用アプリに出す形に改める変更が入った後だけ。それまで Agent は、どの行も `state` を `none` で出す（見本には値のある行がある）
 
 ## 文の決まり
 
-v1 の文の禁止の型を、v3 の全部の文の欄（`rows`・`resultRows`・`action`・`confirm`・`warning.text`・`photoTilt.text` など）に当てる。時刻・パス・識別子・16 進の連なりを文に入れない。止めの文は、台の名前（`CAM-B`）を入れてよい（ボタンの名前と同じ字にするため）。合成の位置の言葉には、v2 のとおり alias を書かない。
+v1・v2 の文の禁止の型を、v3 の全部の文の欄に当てる。文の欄は、`rows`・`resultRows`・`action`・`confirm` の 3 つの文・`warnings[].text`・`photoTilt.text`・`presses[].reason`・`capture.allowed.reason`・`pressRefusals[].text`・`level[].position`・`level[].text`・`stepPosition` の文・`settings.rows`・`settings.action`・`settings.confirm`。時刻・日付・パス・識別子・`serial` の字・32 桁以上の 16 進の連なりを文に入れない。止めの文は、台の名前（`CAM-B`）を入れてよい（ボタンの名前と同じ字にするため）。合成の位置の言葉には、v2 のとおり alias を書かない。
+
+構造の欄の例外は 2 つだけ。
+
+- `result.runId`: 形は `run-<数字>-<数字>`。本物の数字は時刻を含む（作った時刻の数）ので、v2 の「時刻を含めない」の例外として構造の欄だけに置く。見本は時刻に見えない作り物（`run-111-1`）
+- `result.images[].sha256`: 64 桁の 16 進。構造の欄だけで、文の欄に入れない
+
+`runId` と `sha256` は、WPF がログにも技術情報の窓にも出さない。`holdSerial`・`settingsSerial` は意味を持たない乱数の札で、機器の識別子ではない。
 
 ## 要求の検査と拒否
 
-v2 のとおり。拒否の符号は 21 個で、固定の文は `refusal-details.json`。`WpdDualProtocolRequired` の文だけが v3 の文になる。`PressNotAllowed` の `reason`（上）が唯一の例外。
+v2 のとおり。拒否の符号は 21 個で、固定の文は `refusal-details.json`。`WpdDualProtocolRequired` の文だけが v3 の文になる。`PressNotAllowed` の `code`（上）が唯一の例外。
+
+## client の検証
+
+client は応答を受けたら、封筒と `payload` の項目の過不足に加えて、次を確かめ、1 つでも合わなければ不正な応答として扱う。v2 の確かめ（`hello`・`state`・拒否の文）は、v3 の欄に読み替えて、そのまま行う。
+
+1. `PressNotAllowed` は `code` を必ず持ち、その押下の `code` の表にある値。ほかの拒否は `detail` だけで、`code` を持たない。`detail` はその符号の決まった 1 文
+2. `hello` の `pressRefusals` は、`code` の一覧の全部に 1 文ずつ、一覧と同じ順。文は文の決まりに従う
+3. `capture.allowed` は `presses[]` の `CapturePair` の行と `allowed`・`reason` が同じ。`code` は許可の時だけ空で、断りの時は `CapturePair` の `code` の表にある値
+4. `holds` が 1 つでもあれば `CapturePair` は不可で `capture.allowed.code` は `cameraHold`。`holdsReadable` が偽なら `holds` は空、`code` は `holdRecordUnreadable`、`ReleaseCameraHold` は不可
+5. `holdSerial` は 1〜2,147,483,647 で、`holds[]` の中で重ならない。`alias` が `null` の行は全部の台の `kind` で `cause` が `null`、同時に 1 件まで。同じ `alias` と `kind` の行は 1 件まで。`recordsMissing`・`registrationChanged` の行がある時は、ほかの行が無い
+6. `kind` が `composite` ⇔ `choices` に `output`。`warnings` が空でない ⇒ `kind` が `composite`。`warnings` の `code` は一覧にあり、同じ `code` が 2 度出ない。`calibrate` は `kind` が `composite` でない時だけ。`retake` は必ず入る
+7. `images`: 合成の画像は `kind` が `composite` の時だけ 1 つ。原画像の `cameraAlias` は `cameras` にあり、重ならない
+8. `cameraSide` が `deadline` ⇔ `record.pastDeadline` が真。`kind` が `composite` でない結果では `gate`・`tolerance`・`seamColumn` が `null`、`composite` ではこの 3 つに値がある
+9. `status` が `ended` ⇔ `result` が `null` でない
+10. `placement.source` が `none` なら `serial` は 0。`ReturnToAutomatic` が許されるのは `source` が `manual` で、ライブが動いていて、撮影の途中でない時だけ
+11. `settings.status` が `unread` ⇔ `settingsSerial` が 0。それ以外は 1〜2,147,483,647。`seenSettingsSerial` の 0 は `InvalidFieldType`
+12. `photoTilt.state` が `none` ⇒ `figure` も `none`、`text` は空。`old` が真 ⇒ その行の `mark` は `none` でない
+13. 撮影の結果の `cameraSide` が `complete` で止めが無ければ、ライブは動いている。それ以外の結果では、ライブは動いていない（撮影の直後の `state` として）
+14. 撮影の途中は、`StopLive` 以外の押下は全部不可
+15. `runId` は `run-<数字>-<数字>`。`sha256` は 64 桁の 16 進で、文の欄に現れない
 
 ## 見本
 
-`tests/fixtures/wpd-camera-agent-v3/`（JSON 97 ファイルと README）。README と `index.json` が一覧。`state` は、起動直後・ライブ（設定が未承認・承認済み・2 台で違う）・撮影の 3 段階・結果 5 種（合成・警告つき・期限・原画像だけ・失敗）・止め 7 種（電源・カード・2 台・記録の置き場が無い・登録し直し・知らない記録・読めない）。
+`tests/fixtures/wpd-camera-agent-v3/`（JSON と README）。README と `index.json` が一覧。`state` は、起動直後・ライブ（設定を読む前・未承認・承認済み・手で直した位置）・撮影の 3 段階・結果（合成・警告つき・写真から直した撮影・手の位置のまま直さなかった撮影・合成ができた組に止めが立つ形・期限・原画像だけ・条件が無い・失敗・設定で止まった 2 種）・止め（電源・カード・2 台・同じ台の 2 種・記録の中身が読めない・記録の置き場が無い・登録し直し・知らない記録・読めない）。
 
 ## 決めていない所・※要確認
 
-- `PressNotAllowed` に `reason` を持たせる形（上）。v2 の「拒否の答えは `detail` だけ」から外れる
-- `ReturnToAutomatic` の項目（`seenSerial`）、`SetUnknownRecordsAside`・`registrationChanged`・`unknownRecord` の名前と、止めの `reason` の `registrationChanged`
-- `record`・`warning` の欄の名前と中身（確認記録 v2 の欄との突き合わせは、Agent の撮影の係を書く時）
-- `capture.allowed` と `presses[]` の `CapturePair` の行の関係（見本は同じ値）、止めを解ける条件の細部（ライブが動いていない・撮影の途中でない）
-- 写真の傾きの `figure` の名前、`refused` の時の文
-- 承認の期限（日数）は決めていない。`settings` に期限の欄は無い
+- `PressNotAllowed` に符号 `code` を持たせる形と、押下ごとの `code` の表（上）。v2 の「拒否の答えは `detail` だけ」から外れる
+- `capture-deadline` の綴り、`record` の欄の名前と中身（`decision` の `accepted` は合格に読めるので、確認記録 v2 の欄と突き合わせる時に、出力した時に記録する種別と分かる名にする）、`photoCorrection` の値の名前
+- `CapturePair` の断りの順、全部の台の止めの優先、全部の台の止めの `cause` を `null` にする事
+- `StopLive` を撮影の途中で受ける形（まだ送っていないシャッターだけを止める頼み）
+- `warnings` の上限（`maxWarnings` 16）
+- 写真の傾きの `figure` の名前と、矢印の向きの定義、`refused` の時の文
+- 承認の期限は決めていない。`settings` に期限の欄は無い
 
 ## この schema に無い物
 
-C の合成の位置の推定、自動調整、校正の実行、AF・設定の書き込み、画像そのものの受け渡し、撮影用アプリの設定ファイルの書き込み。
+ライブの映像からの位置の推定、校正の実行、AF・設定の書き込み、画像そのものの受け渡し、撮影用アプリの設定ファイルの書き込み。写真から位置を直す事（撮影の中で、条件がそろった時だけ）は、ここにある（`placement.source` の `after-capture`）。

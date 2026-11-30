@@ -1,6 +1,6 @@
 {
   "fixtureSet": "wpd-camera-agent-v3",
-  "note": "the one fixed sentence of each refusal code; both codecs compare their own table with this list, in this order. PressNotAllowed adds a reason from pressNotAllowedReasons of index.json; no other refusal has a field besides the sentence",
+  "note": "the one fixed sentence of each refusal code; both codecs compare their own table with this list, in this order. PressNotAllowed adds a code from pressNotAllowedCodes of index.json; no other refusal has a field besides the sentence",
   "refusals": [
     {
       "code": "RequestTooLarge",

@@ -6,8 +6,8 @@
   "success": true,
   "resultCode": "PressAccepted",
   "payload": {
-    "press": "SetUnknownRecordsAside",
-    "pressId": "bcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbc",
-    "holdSerial": 33
+    "press": "ReleaseCameraHold",
+    "pressId": "cacacacacacacacacacacacacacacaca",
+    "seenHoldSerial": 40658
   }
 }
