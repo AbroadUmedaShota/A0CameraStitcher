@@ -32,9 +32,9 @@ set(A0_WPD_LIVE_VIEW_MAP_B "" CACHE STRING "S of CAM-B for the 640x424 Live View
 set(A0_LIVE_VIEW_MAP_SYNTHETIC_A "0.0872608696,0.0864918567,0.3,-0.2")
 set(A0_LIVE_VIEW_MAP_SYNTHETIC_B "0.0873913043,0.0864055375,1.0,0.4")
 
-# The targets that may link a0_live_view_map_measured (privately): the development window and the two targets of the Agent that are to read S
-# when it is enabled for the Agent. Nothing else, test binaries included.
-set(A0_LIVE_VIEW_MAP_MEASURED_USERS A0CameraStitcher.WpdDualPreview A0CameraStitcher.WpdCameraAgent A0CameraStitcher.WpdCameraAgent.Preprocess)
+# The targets that may link a0_live_view_map_measured (privately): the development window. Nothing else, test binaries and the Agent included
+# (the Agent's build folder takes no values: cmake/a0_wpd_camera_agent_isolation.cmake).
+set(A0_LIVE_VIEW_MAP_MEASURED_USERS A0CameraStitcher.WpdDualPreview)
 
 set(a0_live_view_map_dir "${CMAKE_BINARY_DIR}/generated/live-view-map")
 
@@ -84,11 +84,12 @@ if(NOT "${A0_WPD_LIVE_VIEW_MAP_A}" STREQUAL "" OR NOT "${A0_WPD_LIVE_VIEW_MAP_B}
     if("${A0_WPD_LIVE_VIEW_MAP_A}" STREQUAL "" OR "${A0_WPD_LIVE_VIEW_MAP_B}" STREQUAL "")
         message(FATAL_ERROR "A0_WPD_LIVE_VIEW_MAP_A and A0_WPD_LIVE_VIEW_MAP_B must both be set or both be empty.")
     endif()
-    set(a0_live_view_map_number "[-+]?[0-9]+(\\.[0-9]+)?([eE][-+]?[0-9]+)?")
+    # The integer part has no leading zero: C++ reads 010 as an octal number, which is not the number that the label was made from.
+    set(a0_live_view_map_number "[-+]?(0|[1-9][0-9]*)(\\.[0-9]+)?([eE][-+]?[0-9]+)?")
     foreach(a0_live_view_map_side A B)
         # The value is not echoed: a malformed one is still a measured value.
         if(NOT "${A0_WPD_LIVE_VIEW_MAP_${a0_live_view_map_side}}" MATCHES "^${a0_live_view_map_number},${a0_live_view_map_number},${a0_live_view_map_number},${a0_live_view_map_number}$")
-            message(FATAL_ERROR "A0_WPD_LIVE_VIEW_MAP_${a0_live_view_map_side} must be four numbers scale_x,scale_y,offset_x,offset_y separated by commas (no spaces).")
+            message(FATAL_ERROR "A0_WPD_LIVE_VIEW_MAP_${a0_live_view_map_side} must be four numbers scale_x,scale_y,offset_x,offset_y separated by commas (no spaces, no leading zero in the integer part).")
         endif()
     endforeach()
     file(TO_CMAKE_PATH "${CMAKE_BINARY_DIR}" a0_live_view_map_binary_dir)

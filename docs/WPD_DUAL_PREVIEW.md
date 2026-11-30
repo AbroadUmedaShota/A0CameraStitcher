@@ -431,7 +431,7 @@ CAM-Aの露出の5項目（露出モード・ISO感度自動制御・ISO・シ�
 **値の入れ方**: 開発用プレビューの build の CMake の cache 値 2 つ。それぞれ `scale_x,scale_y,offset_x,offset_y`（カンマ区切り、空白なし）。2 つとも空（既定）か、2 つとも入っているか。
 - 数の形（符号・整数部・小数部・指数）は configure が確かめ、違えば止まる。止まる時も値は表示しない。
 - 数 8 つは、configure が組み立ての置き場（`build/` の下）に書く生成ヘッダ `a0_live_view_map_values.hpp` で受ける（`cmake/a0_live_view_map.cmake`）。リポジトリのヘッダ `live_view_frame_map.hpp` はこの名前を include するだけで、`#if` を持たない。生成ヘッダは中身の違う 3 つのフォルダ（`generated/live-view-map/` の `measured`・`nominal`・`synthetic`）に書かれ、target はフォルダごとの INTERFACE target（`a0_live_view_map_measured`・`a0_live_view_map_nominal`・`a0_live_view_map_synthetic`）を link して読む。
-  - `measured`: cache の値があればその数と、2 つの文字列の SHA-256 の頭 8 桁の札。無ければ名目の数と札 `none`。読んでよいのは `A0CameraStitcher.WpdDualPreview`（と、有効化の時の撮影用アプリの 2 つの target）だけで、private で link する。configure の終わりに全 target を調べ、ほかが読んでいたら止める。
+  - `measured`: cache の値があればその数と、2 つの文字列の SHA-256 の頭 8 桁の札。無ければ名目の数と札 `none`。読んでよいのは `A0CameraStitcher.WpdDualPreview` だけで、private で link する。configure の終わりに全 target を調べ、許した名前のほかが読んでいたら止める。撮影用アプリの置き場には値を入れられない（`cmake/a0_wpd_camera_agent_isolation.cmake` の 3 番）。
   - `nominal`: いつも名目の数と札 `none`。S のヘッダを読むそのほかの target（試験の binary を含む）が link する。
   - `synthetic`: 試験の作り物の値と札 `synthetic`。S の出どころを調べる小さな試験（`preview_live_view_frame_map_contracts`）だけが link する。
   - cache の値が試験の作り物と同じ文字列の時は、`measured` のフォルダの札も `synthetic` になる。

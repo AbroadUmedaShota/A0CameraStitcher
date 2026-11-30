@@ -39,6 +39,9 @@ artifacts/
 
 # Written by the configure step of a build folder (S of the Live View; see cmake/a0_live_view_map.cmake); never commit
 a0_live_view_map_values.hpp
+# Places where the values could be put by mistake (they are passed on the command line of the configure only)
+CMakeUserPresets.json
+.vscode/settings.json
 
 # Local state and secrets
 .env

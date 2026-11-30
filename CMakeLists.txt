@@ -178,7 +178,7 @@ endif()
 
 # S, the Live View-to-capture correspondence of each body: the cache values A0_WPD_LIVE_VIEW_MAP_A and A0_WPD_LIVE_VIEW_MAP_B are written to a generated header
 # of this build folder (three folders, three targets: a0_live_view_map_measured, a0_live_view_map_nominal, a0_live_view_map_synthetic). A target that
-# includes live_view_frame_map.hpp links one of them; only the development window may link the measured one (cmake/a0_live_view_map.cmake).
+# includes live_view_frame_map.hpp links one of them; only the targets of A0_LIVE_VIEW_MAP_MEASURED_USERS may link the measured one, and today only the development window does (cmake/a0_live_view_map.cmake).
 include(cmake/a0_live_view_map.cmake)
 
 # WPD Camera Agent (production, SDK-free; #351 stage 1). OFF by default. Build it in its own folder (planned: build/wpf-wpd-agent).
