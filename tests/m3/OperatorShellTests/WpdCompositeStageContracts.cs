@@ -35,6 +35,7 @@ internal static class WpdCompositeStageContracts
         await AnAnswerThatDidNotComeHidesTheLevelUntilTheNextStateAsync();
         await ReadingAgainShowsOnlyTheNewStatesWordsAsync();
         await ContactLostAfterRepeatedSilenceOffersOnlyAReadingAgainAsync();
+        await ASentenceTellsWhenAHandStepWasNotSentAsync();
         await ANewAgentStartsWithAnEmptyScreenAsync();
         await TheAgentsNoticeForAnOldPictureIsShownAsItWasSentAsync();
         await AHandStepIsForThePictureSeenWhenTheButtonWasPressedAsync();
@@ -770,6 +771,19 @@ internal static class WpdCompositeStageContracts
         Check.Equal(1, rig.Client.Presses.Count);
     }
 
+    // A hand step that the checks before the request is written refuse is not sent, and the screen says so in its own words;
+    // the Agent is not distrusted for it.
+    private static async Task ASentenceTellsWhenAHandStepWasNotSentAsync()
+    {
+        using var rig = new ScriptedRig();
+        await StartScriptedLiveAsync(rig);
+        rig.Client.StepFailure = new HardwareProtocolViolationException("InvalidPayload", "A test refusal before the request is written.");
+        await rig.Stage.StepAsync(nameof(LiveHandStepDirection.Left));
+        Check.True(rig.Stage.StatusText.StartsWith(WpdCompositeStageText.StepNotSent, StringComparison.Ordinal), "the screen says the step was not sent: " + rig.Stage.StatusText);
+        Check.True(rig.Stage.Status is not null && rig.Stage.AlertText.Length == 0, "the Agent is still trusted");
+        Check.Equal(0, rig.Client.Presses.Count(press => press == "StopLive"));
+    }
+
     private static async Task ContactLostAfterRepeatedSilenceOffersOnlyAReadingAgainAsync()
     {
         // The pipe's own fake: the transport throws, so the real client and codec are on the path.
@@ -827,6 +841,7 @@ internal static class WpdCompositeStageContracts
         Check.False(rig.Stage.HasPicture, "no picture of an Agent that ended");
         Check.True(rig.Stage.Status is null, "no status of an Agent that ended");
         Check.False(rig.Stage.PositionStep.Allowed, "no hand step");
+        Check.Equal(WpdCompositeStageText.StepOffAgentEnded, rig.Stage.PositionStep.DisabledReason);
         Check.Equal(WpdLiveStageText.RestartAgentButton, rig.Stage.PrimaryActionText);
 
         // A new Agent is started only by the person's press, and it starts closed with a clean screen.
@@ -1833,6 +1848,9 @@ internal static class WpdCompositeStageContracts
 
         public int CompositeFrameCalls { get; private set; }
 
+        /// <summary>When set, a hand step fails with it instead of waiting for an answer that does not come.</summary>
+        public Exception? StepFailure { get; set; }
+
         public int StateCalls { get; private set; }
 
         public IReadOnlyList<string> RegisteredAliases => _hello.Cameras;
@@ -1869,7 +1887,7 @@ internal static class WpdCompositeStageContracts
             CancellationToken cancellationToken = default)
         {
             Steps.Add($"{cameraAlias}/{direction}/{size}/{seenSerial}");
-            return Task.FromException<WpdCameraAgentReply<WpdV2PressResult>>(new IOException("The answer to a step did not come (a test)."));
+            return Task.FromException<WpdCameraAgentReply<WpdV2PressResult>>(StepFailure ?? new IOException("The answer to a step did not come (a test)."));
         }
 
         public Task<WpdCameraAgentReply<WpdFrameResult>> GetFrameAsync(string cameraAlias, CancellationToken cancellationToken = default) =>

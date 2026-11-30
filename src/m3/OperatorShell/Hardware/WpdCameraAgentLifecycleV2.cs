@@ -16,8 +16,9 @@ namespace A0CameraStitcher.M3.OperatorShell.Hardware;
 /// is sent, a shutdown neither kills nor throws) are kept by <see cref="WpdAgentProcessHost{TClient}"/>, not here.
 /// </para>
 /// <para>
-/// The app does not use this class yet. It starts nothing by itself, presses nothing for the person and sends only
-/// what <see cref="WpdCameraAgentLifetimeV2"/> sends: the first <c>hello</c> and the stops of the closing.
+/// The product does not make this class: the window that shows the joined video stage is built only by the test assembly.
+/// It starts nothing by itself, presses nothing for the person and sends only what <see cref="WpdCameraAgentLifetimeV2"/>
+/// sends: the first <c>hello</c> and the stops of the closing.
 /// </para>
 /// <para>
 /// A client is made for one Agent process and used for that process only. A new Agent gets a new client, a new
