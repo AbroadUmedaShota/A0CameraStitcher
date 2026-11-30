@@ -10,14 +10,18 @@
 #include <vector>
 
 // The JPEG of the live C of the camera program (stage 2): the pixels of the drawn C (BGRA, as LiveFramePixels holds them) become the bytes of
-// a baseline JPEG. A header of its own, with the Windows imaging component and nothing else: no file, no registry, no environment, no library
-// of the window or of the offline stitcher (the encoder of those is not borrowed), no loading of a library by name.
+// a baseline JPEG. A header of its own, with the Windows imaging component and nothing else: no file, no registry key read by this code, no
+// environment variable, no library of the window or of the offline stitcher (the encoder of those is not borrowed), no library loaded by name.
+// The imaging component itself is started through the COM class registration of the system (CoCreateInstance of CLSID_WICImagingFactory in the
+// process), and it loads its own codecs; this code does not choose them.
 //
 //  - Only the JFIF application segment (APP0) is written. No Exif, no comment, no other application segment: the picture says nothing about
 //    where it came from.
 //  - The size of the picture is the size of C. A C that is larger than the limit of the pipe (kAgentCompositeJpegMaxDimension on a side)
 //    is not encoded.
-//  - The bytes are the same for the same pixels (the quality is one constant and the encoder keeps no clock or counter in the stream).
+//  - The bytes are the same for the same pixels within one machine, one version of the imaging component and one run of the program (the quality
+//    is one constant; the chroma subsampling and the metadata are the component's defaults, and another version of Windows may round or code
+//    otherwise). They are not a hash of a picture to keep or to compare across machines.
 //  - A JPEG of more than kAgentCompositeJpegMaxBytes is not returned: the answer says bytes_over_limit and how large it came out to be. No
 //    smaller version is tried and the quality is not lowered.
 //  - Every way to fail is a status of the result with a fixed code; no HRESULT, no message of the system and no exception leaves the function.

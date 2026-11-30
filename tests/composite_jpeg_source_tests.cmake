@@ -1,11 +1,21 @@
 # Reads the header of the JPEG of the live C of the camera program (-DHEADER=<path of agent_stage2_jpeg.hpp>) and holds what it must not hold.
-# The header goes into the camera program, so the words that the camera program's source test forbids (tests/wpd_camera_agent_source_tests.cmake) are
-# forbidden here as well, the loading of a library by name above all, and so are the preprocessor conditionals, the files and the headers of the window,
-# the offline stitcher and the pipe agreement. Every check is tried first on a text that has the fault, so that a check that cannot find anything is seen.
+# The header goes into the camera program, so a subset of the words that the camera program's source test forbids
+# (tests/wpd_camera_agent_source_tests.cmake: the loading of a library by name, the reads of the environment and of the registry, the settings and the
+# probe) is forbidden here as well, and so are the preprocessor conditionals and definitions, the files and the headers of the window, the offline
+# stitcher and the pipe agreement. The list here is not the list of that test (its opcodes and a few more words are not in it). This test reads the raw
+# text of the header, with the lines that continue joined; the camera program's test reads the preprocessed source and is the one that decides once the
+# header is taken into the camera program. Every check is tried first on a text that has the fault, so that a check that cannot find anything is seen.
 if(NOT EXISTS "${HEADER}")
     message(FATAL_ERROR "the header is missing: ${HEADER}")
 endif()
 file(READ "${HEADER}" header_text)
+
+# A line that ends with a backslash continues on the next one: C++ reads Get\ + newline + ProcAddress as one name. Joined before every check.
+function(a0_prepare text out)
+    string(REGEX REPLACE "\\\\\r?\n" "" joined "${text}")
+    set(${out} "${joined}" PARENT_SCOPE)
+endfunction()
+a0_prepare("${header_text}" header_text)
 
 set(forbidden_label "")
 set(forbidden_regex "")
@@ -48,12 +58,21 @@ foreach(index RANGE 0 ${last})
     list(GET forbidden_label ${index} label)
     list(GET forbidden_sample ${index} sample)
     string(REPLACE "@SC@" ";" sample "${sample}")
-    a0_hits("int clean;\n${sample}\n" sample_hits)
+    a0_prepare("int clean;\n${sample}\n" prepared_sample)
+    a0_hits("${prepared_sample}" sample_hits)
     list(FIND sample_hits "${label}" found)
     if(found EQUAL -1)
         message(FATAL_ERROR "the check '${label}' does not find its own fault in a sample")
     endif()
 endforeach()
+# A name written over two lines is found after the lines are joined.
+a0_prepare("void injected(){Get\\\nProcAddress(0)@SC@}\n" continued)
+string(REPLACE "@SC@" ";" continued "${continued}")
+a0_hits("${continued}" continued_hits)
+list(FIND continued_hits "GetProcAddress" continued_found)
+if(continued_found EQUAL -1)
+    message(FATAL_ERROR "a name that continues over two lines is not found")
+endif()
 a0_hits("#include <vector>\nint clean() { return 0; }\n" clean_hits)
 if(NOT "${clean_hits}" STREQUAL "")
     message(FATAL_ERROR "a clean sample is reported: ${clean_hits}")
@@ -64,16 +83,42 @@ if(NOT "${header_hits}" STREQUAL "")
     message(FATAL_ERROR "the header holds what the camera program must not hold: ${header_hits}")
 endif()
 
-# What the header is: it includes the imaging component and the system headers it needs, and no header of the repository.
-string(REGEX MATCHALL "#include [<\"][^>\"]+[>\"]" includes "${header_text}")
-foreach(include IN LISTS includes)
-    if(include MATCHES "#include \"")
-        message(FATAL_ERROR "the header includes a header of the repository: ${include}")
+# What the header is: it includes the imaging component and the system headers it needs, and no header of the repository. An include is found
+# whatever the spaces between the hash, the word and the name are, and the checks are tried on samples of the spellings.
+function(a0_repo_includes text out)
+    string(REGEX MATCHALL "#[ \t]*include[ \t]*\"[^\"\n]+\"" found "${text}")
+    set(${out} "${found}" PARENT_SCOPE)
+endfunction()
+function(a0_has_system_include text name out)
+    if("${text}" MATCHES "#[ \t]*include[ \t]*<${name}>")
+        set(${out} TRUE PARENT_SCOPE)
+    else()
+        set(${out} FALSE PARENT_SCOPE)
+    endif()
+endfunction()
+foreach(spelling "#include \"a0/x.hpp\"" "#include\"a0/x.hpp\"" "#  include \"a0/x.hpp\"" "# include \"a0/x.hpp\"" "#\tinclude\t\"a0/x.hpp\"")
+    a0_repo_includes("int a\n${spelling}\n" sample_includes)
+    if("${sample_includes}" STREQUAL "")
+        message(FATAL_ERROR "the include check does not find a spelling of an include of the repository")
     endif()
 endforeach()
-foreach(needed "wincodec.h" "windows.h" "objbase.h")
-    string(FIND "${header_text}" "#include <${needed}>" position)
-    if(position EQUAL -1)
+foreach(spelling "#include <windows.h>" "#  include <windows.h>" "# include<windows.h>" "#\tinclude\t<windows.h>")
+    a0_has_system_include("${spelling}\n" "windows[.]h" sample_found)
+    if(NOT sample_found)
+        message(FATAL_ERROR "the system include check does not find a spelling of a system include")
+    endif()
+endforeach()
+a0_repo_includes("#include <vector>\n" clean_includes)
+if(NOT "${clean_includes}" STREQUAL "")
+    message(FATAL_ERROR "a system include is reported as an include of the repository")
+endif()
+a0_repo_includes("${header_text}" includes)
+if(NOT "${includes}" STREQUAL "")
+    message(FATAL_ERROR "the header includes a header of the repository: ${includes}")
+endif()
+foreach(needed "wincodec[.]h" "windows[.]h" "objbase[.]h")
+    a0_has_system_include("${header_text}" "${needed}" found_needed)
+    if(NOT found_needed)
         message(FATAL_ERROR "the header does not include ${needed}")
     endif()
 endforeach()

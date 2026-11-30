@@ -2,7 +2,11 @@
 //
 //  - the size of the JPEG is the size of C, and the picture decodes back to nearly the pixels that were given;
 //  - the only segment of the application kind in it is the JFIF one (APP0): no Exif, no other APPn, no comment;
-//  - the same pixels give the same bytes, in one thread after another and in threads that have COM of either threading model;
+//  - the JFIF segment is the one of a plain JFIF 1.x file (length 16, no thumbnail), and the stream has no Exif, ICC profile or XMP text anywhere;
+//  - the same pixels give the same bytes, in one thread after another and in threads that have COM of either threading model (on this machine, in this
+//    run: the bytes are not a value to keep, and nothing here says they are the same on another version of Windows);
+//  - a call leaves COM of its thread as it found it: after it, the count of COM of the thread is the count before (a thread without COM, a thread of
+//    the multithreaded model and a thread of the single-threaded model);
 //  - a picture that comes out larger than the limit is not returned, and it is told in the status, with the size it came out to be;
 //  - a size of 0, a side over the limit, and too few bytes are told in their own status, with no bytes;
 //  - the function that has the form of the lane's boundary gives the bytes for a picture and nothing for a refusal.
@@ -152,8 +156,75 @@ void OnlyTheJfifSegmentIsThere() {
     }
 }
 
+bool Contains(const std::vector<std::uint8_t>& bytes, const std::string& needle) {
+    return std::search(bytes.begin(), bytes.end(), needle.begin(), needle.end()) != bytes.end();
+}
+
+void TheJfifSegmentIsPlain() {
+    std::cout << "the JFIF segment is a plain one, and no Exif, profile or XMP text is in the stream\n";
+    for (const Frame& f : {DrawnLike(640, 424), DrawnLike(17, 9), Noise(64, 64), Noise(1024, 1024), DrawnLike(1024, 1024)}) {
+        const auto r = EncodeAgentCompositeJpeg(f);
+        // The largest noise is over the limit and has no JPEG to read; its size is told, which is the other test's.
+        if (r.status == AgentCompositeJpegStatus::bytes_over_limit) continue;
+        CHECK(r.status == AgentCompositeJpegStatus::ok && r.jpeg.size() > 20);
+        if (r.jpeg.size() <= 20) continue;
+        const auto& j = r.jpeg;
+        // SOI, APP0 marker, length 16, "JFIF" and its terminating NUL, version, density unit, density, thumbnail width and height.
+        CHECK(j[2] == 0xFF && j[3] == 0xE0);
+        CHECK(((j[4] << 8) | j[5]) == 16);
+        CHECK(std::string(reinterpret_cast<const char*>(&j[6]), 5) == std::string("JFIF\0", 5));
+        CHECK(j[11] == 1);          // the major version of JFIF
+        CHECK(j[13] <= 2);          // no unit, dots per inch or per centimetre
+        CHECK(j[18] == 0 && j[19] == 0);   // no thumbnail
+        // The next marker is not an application segment or a comment.
+        CHECK(j[20] == 0xFF && (j[21] < 0xE0 || j[21] > 0xEF) && j[21] != 0xFE);
+        for (const char* text : {"Exif", "ICC_PROFILE", "http://ns.adobe.com", "XMP", "Photoshop", "Adobe"})
+            CHECK(!Contains(j, text));
+    }
+}
+
+// How many times a thread has to be uninitialised to have no COM (the result of the first CoInitializeEx says whether it had one).
+void CallLeavesComAsItFoundIt() {
+    std::cout << "a call leaves COM of its thread as it found it\n";
+    const Frame c = DrawnLike(64, 64);
+    bool no_com_ok = false, mta_ok = false, sta_ok = false;
+    // A thread without COM: after the call it has none (a first start of either model is S_OK, which an unbalanced count would not give back).
+    std::thread([&] {
+        const auto r = EncodeAgentCompositeJpeg(c);
+        const HRESULT again = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        no_com_ok = r.status == AgentCompositeJpegStatus::ok && again == S_OK;
+        if (SUCCEEDED(again)) CoUninitialize();
+    }).join();
+    // A thread of the multithreaded model: after the call its count is the count it had (one), so one more start gives S_FALSE and two ends leave it
+    // with none, which a start of the other model then shows (S_OK).
+    std::thread([&] {
+        const HRESULT first = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        const auto r = EncodeAgentCompositeJpeg(c);
+        const HRESULT second = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        CoUninitialize();
+        CoUninitialize();
+        const HRESULT other = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        mta_ok = first == S_OK && r.status == AgentCompositeJpegStatus::ok && second == S_FALSE && other == S_OK;
+        if (SUCCEEDED(other)) CoUninitialize();
+    }).join();
+    // A thread of the single-threaded model: the call uses it and starts nothing (the multithreaded start is refused), so the count is still one.
+    std::thread([&] {
+        const HRESULT first = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        const auto r = EncodeAgentCompositeJpeg(c);
+        const HRESULT second = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        CoUninitialize();
+        CoUninitialize();
+        const HRESULT other = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        sta_ok = first == S_OK && r.status == AgentCompositeJpegStatus::ok && second == S_FALSE && other == S_OK;
+        if (SUCCEEDED(other)) CoUninitialize();
+    }).join();
+    CHECK(no_com_ok);
+    CHECK(mta_ok);
+    CHECK(sta_ok);
+}
+
 void TheSamePixelsGiveTheSameBytes() {
-    std::cout << "the same pixels give the same bytes\n";
+    std::cout << "the same pixels give the same bytes (on this machine, in this run)\n";
     const Frame c = DrawnLike(640, 424);
     const auto first = EncodeAgentCompositeJpeg(c), second = EncodeAgentCompositeJpeg(c);
     CHECK(first.status == AgentCompositeJpegStatus::ok && first.jpeg == second.jpeg);
@@ -229,6 +300,8 @@ void TheLimitsAreTheAgreement() {
 int main() {
     ASizedPictureComesBack();
     OnlyTheJfifSegmentIsThere();
+    TheJfifSegmentIsPlain();
+    CallLeavesComAsItFoundIt();
     TheSamePixelsGiveTheSameBytes();
     ALargePictureIsNotReturned();
     RefusalsHaveTheirOwnStatus();
