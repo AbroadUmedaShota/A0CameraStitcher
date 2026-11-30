@@ -395,7 +395,9 @@ void TheRemakeFunctions(){
                 const double edge=limit-guard;
                 CHECK(!pc::GateCallsForRemake(edge,guard,limit,false));
                 CHECK(pc::GateCallsForRemake(edge,guard,limit,true));
-                CHECK(pc::GateCallsForRemake(std::nextafter(edge,kInf),guard,limit,false));
+                // One step above the edge may round back onto the line when the guard band is added: compare with the expression.
+                CHECK(pc::GateCallsForRemake(std::nextafter(edge,kInf),guard,limit,false)==(std::nextafter(edge,kInf)+guard>limit));
+                CHECK(pc::GateCallsForRemake(edge+1e-9,guard,limit,false));
                 CHECK(!pc::RemadeIsTaken(edge,false,limit,false,guard));
                 CHECK(pc::RemadeIsTaken(edge,false,limit,true,guard));
                 CHECK(pc::RemadeIsTaken(std::nextafter(edge,-kInf),false,limit,false,guard)==(std::nextafter(edge,-kInf)+guard<limit));
