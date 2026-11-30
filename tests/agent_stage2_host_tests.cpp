@@ -948,6 +948,22 @@ void Sources(const fs::path& root) {
     }
 }
 
+
+// The map of this executable (the lanes, the dispatcher and the session as the Agent will hold them): the entrance of the live estimate is not
+// linked. Until the registration components are split out of the content registration library, the library's object is linked whole for the
+// orientation of the cameras; whether its estimate is kept is written out for the report, not checked here.
+void MapOfThisExecutable(const char* argv0) {
+    fs::path map = fs::path(argv0);
+    map.replace_extension(".map");
+    const auto text = ReadAll(map);
+    Check(!text.empty(), "the map of the test executable is read");
+    if (text.empty()) return;
+    for (const char* name : {"EstimateLiveRegistration", "ConnectedLiveEstimatorEntrance", "LiveEstimateDetail"}) {
+        Check(text.find(name) == std::string::npos, std::string("the map has no ") + name);
+    }
+    std::cerr << "  map: EstimateRegistrationOnGrid " << (text.find("EstimateRegistrationOnGrid") == std::string::npos ? "absent" : "present")
+              << std::endl;
+}
 }  // namespace
 
 int main(int argc, char* argv[]) {
@@ -959,6 +975,7 @@ int main(int argc, char* argv[]) {
         const auto step = [](const char* name) { std::cerr << "[" << name << "]" << std::endl; };
         step("sources");
         Sources(root);
+        MapOfThisExecutable(argv[0]);
         const auto normal = MakeSettings("normal", false, kRegion);
         const auto rotated = MakeSettings("rotated", true, kRegion);
         step("before live");

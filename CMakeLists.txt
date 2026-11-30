@@ -1679,6 +1679,8 @@ if(BUILD_TESTING)
         target_link_libraries(a0_agent_stage2_host_tests PRIVATE a0_wpd_live_view_transfer a0_m2_offline_stitcher a0_m2_fixed_composite a0_m2_fixed_composite_v2 a0_m2_capture_registration a0_m2_confirmed_position a0_m2_rig_profile_v2 a0_m2_seam_blend a0_m2_content_registration a0_m2_registration_pose a0_m2_render advapi32 ole32 shell32 windowscodecs PortableDeviceGuids)
         if(MSVC)
             target_compile_options(a0_agent_stage2_host_tests PRIVATE /W4 /permissive- /EHsc /fp:precise /utf-8)
+            # The test reads its own map: the entrance of the live estimate is not in the lanes.
+            target_link_options(a0_agent_stage2_host_tests PRIVATE /MAP)
         endif()
         add_test(NAME agent_stage2_host_contracts COMMAND a0_agent_stage2_host_tests "${CMAKE_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/tests/fixtures/rig-profile-v2")
         set_tests_properties(agent_stage2_host_contracts PROPERTIES TIMEOUT 1800)
