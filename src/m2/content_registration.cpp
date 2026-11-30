@@ -1,5 +1,6 @@
 #include "a0/m2/experimental/content_registration.hpp"
 #include "a0/m2/experimental/fixed_composite_maps.hpp"
+#include "registration_orientation_math.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -21,7 +22,7 @@ using render::Point;
 namespace gate = seam_gate;
 constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
 constexpr double kInfinity = std::numeric_limits<double>::infinity();
-constexpr double kDegrees = std::numbers::pi/180.0;
+using detail::kDegrees;
 
 void Require(bool condition, const char* message) {
     if (!condition) throw std::invalid_argument(message);
@@ -171,11 +172,10 @@ void ForEachIndex(unsigned threads, std::size_t count, std::size_t scratch_size,
 // ---- The paper surface (design 11.3) -----------------------------------------------------------------------------------
 // Pi(pi), G(p) Pi(pi) and the camera centres are registration_pose's (S1). A centre here is its CameraCentre with the
 // table point as a Point.
-struct Centre { Point xy{}; double height{}; };
-Centre CentreOf(const CameraCentre& c) { return {{c.x_mm, c.y_mm}, c.height_mm}; }
+using detail::Centre;
+using detail::CentreOf;
 CameraCentre CameraCentreOf(const Centre& c) { return {c.xy.x, c.xy.y, c.height}; }
-// The calibrated centre of a camera (the zero pose of its own plane matrix).
-Centre CalibratedCentreOf(const render::CameraProjection& camera) { return CentreOf(PoseModel(camera).Centre({})); }
+using detail::CalibratedCentreOf;
 
 // B's state: the pose and the paper plane.
 struct State {
@@ -1574,17 +1574,6 @@ EvidenceShortage AssessEvidenceShortage(const RegistrationResult& result, const 
     return AssessEvidenceShortage(result.reasons, EvidenceCountsOf(result.diagnostics), limits);
 }
 
-std::string_view EnvelopeComponentCode(EnvelopeComponent component) {
-    switch (component) {
-    case EnvelopeComponent::position: return "position";
-    case EnvelopeComponent::rotation: return "rotation";
-    case EnvelopeComponent::tilt: return "tilt";
-    case EnvelopeComponent::height: return "height";
-    case EnvelopeComponent::surface_height: return "surface-height";
-    case EnvelopeComponent::surface_tilt: return "surface-tilt";
-    }
-    throw std::invalid_argument("unknown envelope component");
-}
 std::string_view CoarseBlockStatusCode(CoarseBlockStatus status) {
     switch (status) {
     case CoarseBlockStatus::too_few_cells: return "too-few-cells";
@@ -1645,16 +1634,8 @@ Point MovementMm(const Matrix3& g, Point doc) {
     const double w = g[6]*doc.x+g[7]*doc.y+g[8];
     return {(g[0]*doc.x+g[1]*doc.y+g[2])/w-doc.x, (g[3]*doc.x+g[4]*doc.y+g[5])/w-doc.y};
 }
-Point Unit(Point v) {
-    const double n = std::hypot(v.x, v.y);
-    return n > 1e-12 ? Point{v.x/n, v.y/n} : Point{0, 0};
-}
-double Wrap(double degrees) {
-    double v = std::fmod(degrees, 360.0);
-    if (v <= -180.0) v += 360.0;
-    if (v > 180.0) v -= 360.0;
-    return v;
-}
+using detail::Unit;
+using detail::Wrap;
 }
 
 OutputFrameDisplay OutputFrameOf(const render::CameraProjection& camera_a, const render::CameraProjection& camera_b, const render::OutputRaster& raster,
@@ -1693,44 +1674,6 @@ OutputFrameDisplay OutputFrameOf(const render::CameraProjection& camera_a, const
         out.baseline_equivalent_motion_mm = {-shift.x, -shift.y};
     }
     return out;
-}
-
-CameraOrientation OrientationOf(const render::CameraProjection& camera) {
-    CameraOrientation o;
-    const Centre c = CalibratedCentreOf(camera);
-    o.centre_mm = c.xy; o.height_mm = c.height;
-    const Matrix3 inverse = render::Invert(camera.document_to_image);
-    const auto document_of = [&](double u, double v) {
-        const double w = inverse[6]*u+inverse[7]*v+inverse[8];
-        return Point{(inverse[0]*u+inverse[1]*v+inverse[2])/w, (inverse[3]*u+inverse[4]*v+inverse[5])/w};
-    };
-    // The optical axis meets the table where the principal point looks (the lens leaves the principal point in place).
-    const auto& i = camera.intrinsics;
-    const Point axis = document_of(i.cx_pixels, i.cy_pixels);
-    const Point lean{axis.x-c.xy.x, axis.y-c.xy.y};
-    o.tilt_deg = std::atan2(std::hypot(lean.x, lean.y), c.height)/kDegrees;
-    o.lens_direction = Unit(lean);
-    // The image x axis over the drawing, a small step from the principal point.
-    const Point step = document_of(i.cx_pixels+0.01*i.fx_pixels, i.cy_pixels);
-    o.rotation_clockwise_deg = Wrap(std::atan2(step.y-axis.y, step.x-axis.x)/kDegrees);
-    return o;
-}
-
-RelativeOrientation RelativeOrientationOf(const CameraOrientation& a, const CameraOrientation& b) {
-    RelativeOrientation r;
-    r.rotation_clockwise_deg = Wrap(b.rotation_clockwise_deg-a.rotation_clockwise_deg);
-    // Unit optical axes toward the table: (tan(tilt) direction, -1), normalized.
-    const auto axis = [](const CameraOrientation& o) {
-        const double t = std::tan(o.tilt_deg*kDegrees);
-        const double n = std::sqrt(1+t*t);
-        return std::array<double,3>{t*o.lens_direction.x/n, t*o.lens_direction.y/n, -1/n};
-    };
-    const auto ua = axis(a), ub = axis(b);
-    const double dot = ua[0]*ub[0]+ua[1]*ub[1]+ua[2]*ub[2];
-    const double cx = ua[1]*ub[2]-ua[2]*ub[1], cy = ua[2]*ub[0]-ua[0]*ub[2], cz = ua[0]*ub[1]-ua[1]*ub[0];
-    r.tilt_deg = std::atan2(std::sqrt(cx*cx+cy*cy+cz*cz), dot)/kDegrees;
-    r.tilt_direction = Unit({ub[0]-ua[0], ub[1]-ua[1]});
-    return r;
 }
 
 void ValidateRegistrationSettings(const RegistrationSettings& s) {

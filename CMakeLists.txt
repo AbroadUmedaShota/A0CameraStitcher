@@ -434,12 +434,27 @@ else()
     target_compile_options(a0_m2_fixed_composite_v2 PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 
+# Four small pure functions of the registration that a program without the estimator and without the capture's decision still needs: the
+# distance of a pose from the condition's pose against the envelope (RegistrationComponentsFromBase), the code of an envelope component
+# (EnvelopeComponentCode) and the direction of a camera and one camera's against the other's (OrientationOf, RelativeOrientationOf). Their
+# declarations stay in capture_registration.hpp and content_registration.hpp. The two libraries that held them link this one (PUBLIC), so
+# everything that linked them still gets these functions. Pure computation: no camera, file or clock, no estimator, no seam gate.
+add_library(a0_m2_registration_components src/m2/registration_components.cpp)
+target_include_directories(a0_m2_registration_components PUBLIC src/m2/include)
+target_link_libraries(a0_m2_registration_components PUBLIC a0_m2_registration_pose)
+a0_defer_to_end_of_configure(a0_assert_no_link_dependency a0_m2_registration_components)
+if(MSVC)
+    target_compile_options(a0_m2_registration_components PRIVATE /W4 /permissive- /EHsc /fp:precise)
+else()
+    target_compile_options(a0_m2_registration_components PRIVATE -Wall -Wextra -Wpedantic -ffp-contract=off)
+endif()
+
 # Per-capture registration of camera B by the content of the overlap (#417 P2, docs/design/fixed-composite-registration.md):
 # coarse search, the seam gate's point measurer on a sparse lattice, a robust pose fit and the checks. Pure
 # computation: no camera, file or clock.
 add_library(a0_m2_content_registration src/m2/content_registration.cpp)
 target_include_directories(a0_m2_content_registration PUBLIC src/m2/include)
-target_link_libraries(a0_m2_content_registration PUBLIC a0_m2_seam_gate a0_m2_registration_pose a0_m2_fixed_composite_maps a0_m2_render)
+target_link_libraries(a0_m2_content_registration PUBLIC a0_m2_seam_gate a0_m2_registration_pose a0_m2_registration_components a0_m2_fixed_composite_maps a0_m2_render)
 a0_defer_to_end_of_configure(a0_assert_no_link_dependency a0_m2_content_registration)
 if(MSVC)
     target_compile_options(a0_m2_content_registration PRIVATE /W4 /permissive- /EHsc /fp:precise)
@@ -486,8 +501,8 @@ endif()
 # plan, the geometry hash. Pure computation; the SHA-256 provider is a parameter, so this links no BCrypt.
 add_library(a0_m2_capture_registration src/m2/capture_registration.cpp)
 target_include_directories(a0_m2_capture_registration PUBLIC src/m2/include PRIVATE src/common/include)
-target_link_libraries(a0_m2_capture_registration PUBLIC a0_m2_content_registration a0_m2_parallax_correction a0_m2_fast_seam_measurer a0_m2_registration_gate
-    a0_m2_fixed_composite_maps a0_m2_render)
+target_link_libraries(a0_m2_capture_registration PUBLIC a0_m2_content_registration a0_m2_registration_components a0_m2_parallax_correction a0_m2_fast_seam_measurer
+    a0_m2_registration_gate a0_m2_fixed_composite_maps a0_m2_render)
 a0_defer_to_end_of_configure(a0_assert_no_link_dependency a0_m2_capture_registration)
 if(MSVC)
     target_compile_options(a0_m2_capture_registration PRIVATE /W4 /permissive- /EHsc /fp:precise)
@@ -521,12 +536,12 @@ endif()
 a0_defer_to_end_of_configure(a0_assert_no_link_dependency a0_m2_recalibration_mat)
 
 # The checks that a hand step of the confirmed position passes (#437 stage 2, ADR-0046): the pose envelope and the cheap cover check on the position a
-# hand step gives. Pure computation: no camera, window, clock or file. It needs the condition library (the cover check) and the estimator's range check, so
-# it is a library of its own; the arithmetic of confirmed_position.hpp (how a number is written, the entered amounts, the expression that turns them into a
+# hand step gives. Pure computation: no camera, window, clock or file. It needs the condition library (the cover check) and the envelope check of a pose
+# (a0_m2_registration_components, not the capture's decision), so it is a library of its own; the arithmetic of confirmed_position.hpp (how a number is written, the entered amounts, the expression that turns them into a
 # position, the difference at the seam) is header only. No link isolation is asserted: the condition library links BCrypt.
 add_library(a0_m2_confirmed_position src/m2/confirmed_position_check.cpp)
 target_include_directories(a0_m2_confirmed_position PUBLIC src/m2/include)
-target_link_libraries(a0_m2_confirmed_position PUBLIC a0_m2_fixed_composite_v2 a0_m2_capture_registration a0_m2_fixed_composite_maps a0_m2_seam_blend
+target_link_libraries(a0_m2_confirmed_position PUBLIC a0_m2_fixed_composite_v2 a0_m2_registration_components a0_m2_fixed_composite_maps a0_m2_seam_blend
     a0_m2_registration_pose a0_m2_render)
 if(MSVC)
     target_compile_options(a0_m2_confirmed_position PRIVATE /W4 /permissive- /EHsc /fp:precise /utf-8)
@@ -1518,6 +1533,25 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME preview_live_registration_estimator_contracts COMMAND a0_live_registration_estimator_tests)
     set_tests_properties(preview_live_registration_estimator_contracts PROPERTIES TIMEOUT 900)
+    # The link closure of the camera program's second stage: the runtime of the live C (with the entrance that is not connected), the hand step's checks
+    # and the cover check, all used by one small program, linked with the libraries of the confirmed position and without a0_m2_content_registration
+    # and a0_m2_capture_registration (the estimator and the capture's decision). The map of the link has no object of those two libraries. Camera and
+    # window free.
+    add_executable(a0_agent_stage2_link_closure_tests tests/agent_stage2_link_closure_tests.cpp)
+    target_include_directories(a0_agent_stage2_link_closure_tests PRIVATE src/phase0/include src/common/include)
+    target_link_libraries(a0_agent_stage2_link_closure_tests PRIVATE a0_m2_confirmed_position a0_m2_fixed_composite_v2 a0_m2_fixed_composite a0_m2_seam_blend
+        a0_m2_seam_gate a0_m2_fixed_composite_maps a0_m2_registration_pose a0_m2_registration_components a0_m2_render a0_live_view_map_nominal)
+    a0_defer_to_end_of_configure(a0_assert_no_link_dependency a0_agent_stage2_link_closure_tests
+        FORBIDDEN_LIBRARIES a0_m2_content_registration a0_m2_capture_registration)
+    if(MSVC)
+        target_compile_options(a0_agent_stage2_link_closure_tests PRIVATE /W4 /permissive- /EHsc /fp:precise /utf-8)
+        target_link_options(a0_agent_stage2_link_closure_tests PRIVATE "/MAP:$<TARGET_FILE_DIR:a0_agent_stage2_link_closure_tests>/a0_agent_stage2_link_closure_tests.map")
+    endif()
+    add_test(NAME agent_stage2_link_closure
+        COMMAND "${CMAKE_COMMAND}" "-DEXE=$<TARGET_FILE:a0_agent_stage2_link_closure_tests>"
+            "-DMAP=$<TARGET_FILE_DIR:a0_agent_stage2_link_closure_tests>/a0_agent_stage2_link_closure_tests.map"
+            -P "${CMAKE_SOURCE_DIR}/tests/agent_stage2_link_closure_tests.cmake")
+    set_tests_properties(agent_stage2_link_closure PROPERTIES TIMEOUT 60)
     # The picture of C without a window (live_composite_frame.hpp): the reduction, the choice, the plan in force and the drawing compared with the
     # code as the preview had it, the pixels of a condition v3 made by the tool and read by the preview's reader, what is not drawn, and the header
     # read as a file (no word of an Agent's check, no #if, no window). Camera free, window free.
