@@ -870,24 +870,33 @@ void TheTwoStagesRefuseEachOther(const fs::path& folder) {
 // A camera that stopped: the preview draws C only from a fresh pair and does not draw a pair of the same frame numbers again. The Agent must
 // not go on drawing, and must not count frames, from frames that are old.
 // ---------------------------------------------------------------------------------------------------------------------
-// Waits, within `limit` rounds, until the picture (whether there is one, its number) and the count of the encoder's calls have not changed for five
-// rounds in a row. Returns false when they did not settle in time.
-bool Steady(Agent& agent, int limit = 250) {
+// Waits until the picture (whether there is one, its number) and the count of the encoder's calls have not changed for four periods of the loop
+// of C, timed on the steady clock from the look that last saw them change. `period` is the period that the session was given; the loop takes no
+// less than kAgentCompositeMinimumPeriod. A pair that the loop has not drawn yet when the frames are held is drawn within about one period, later
+// when its thread is kept waiting; four periods leave room for that. The count of the encoder's calls only goes up, so a picture drawn between
+// two looks is seen however long a round takes. `limit` rounds (a tick, a look and a sleep of 20 ms each, so at least five seconds) is the
+// deadline. Returns false when they did not settle in time.
+bool Steady(Agent& agent, std::chrono::milliseconds period, int limit = 250) {
     struct Signature {
         bool has{};
         std::uint32_t number{};
         int encoded{};
         bool operator==(const Signature&) const = default;
     };
-    Signature last;
-    int same = 0;
+    const auto quiet = 4 * (std::max)(period, kAgentCompositeMinimumPeriod);
+    std::optional<Signature> last;
+    Clock::time_point changed{};
     for (int round = 0; round < limit; ++round) {
         agent.dispatcher.Tick();
         const auto picture = CompositeFrame(agent);
         const Signature now{picture.has_value(), picture ? picture->frame_number : 0U, encoder_calls.load()};
-        same = round > 0 && now == last ? same + 1 : 0;
-        last = now;
-        if (same >= 5) return true;
+        const auto seen = Clock::now();
+        if (!last || !(now == *last)) {
+            last = now;
+            changed = seen;
+        } else if (seen - changed >= quiet) {
+            return true;
+        }
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }
     return false;
@@ -900,7 +909,10 @@ void Rounds(Agent& agent, int count) {
 }
 void ACameraThatStoppedStopsC(const fs::path& folder) {
     ClearLog();
-    Agent agent(Boundaries(folder));
+    const auto boundaries = Boundaries(folder);
+    // The period of the loop of C is the one that the session is given with its boundaries.
+    const auto period = boundaries.composite_period;
+    Agent agent(boundaries);
     CHECK(StartAndDraw(agent).has_value());
     // Both cameras alive: the pictures keep coming (the numbers go up).
     const auto first = CompositeFrame(agent);
@@ -917,7 +929,7 @@ void ACameraThatStoppedStopsC(const fs::path& folder) {
     // change) or be refused once the frames are old; it never counts on.
     const auto number = [](const std::optional<WpdAgentV2CompositeFramePayload>& picture) { return picture ? picture->frame_number : 0U; };
     world.frames_held = true;
-    Expect(Steady(agent), "the picture and the encoder settle once the frames are held");
+    Expect(Steady(agent, period), "the picture and the encoder settle once the frames are held");
     const auto held = CompositeFrame(agent);
     const int encoded = encoder_calls.load();
     Rounds(agent, 60);
@@ -937,7 +949,7 @@ void ACameraThatStoppedStopsC(const fs::path& folder) {
         if (!stopped.has_value()) break;
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }
-    Expect(Steady(agent), "the picture and the encoder settle while one camera is stopped");
+    Expect(Steady(agent, period), "the picture and the encoder settle while one camera is stopped");
     stopped = CompositeFrame(agent, &code);
     const int encoded_b = encoder_calls.load();
     Expect(!stopped.has_value() && code == "CompositeFrameUnavailable", "the composite is refused while one camera is stopped: " + code);
