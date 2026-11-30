@@ -765,6 +765,15 @@ struct WpdAgentV2LevelEntry {
     std::string text;
 };
 
+// A camera that may be moved: its alias (what the client sends) and the position
+// word that the screen shows ("the video on the right"), made by the Agent from
+// the condition. It is carried by `state`, not by `hello`, because it changes
+// with the condition.
+struct WpdAgentV2StepCamera {
+    std::string alias;
+    std::string text;
+};
+
 struct WpdAgentV2StatePayload {
     // Reuses the v1 camera entry (alias, state, frame count and age, failure text).
     std::vector<WpdAgentCameraStatus> cameras;
@@ -780,15 +789,6 @@ struct WpdAgentV2StatePayload {
 struct WpdAgentV2StepSizeText {
     WpdAgentV2StepSize size{WpdAgentV2StepSize::Fine};
     // The amount of the step as a sentence, never empty. The client sends no amount.
-    std::string text;
-};
-
-// A camera that may be moved: its alias (what the client sends) and the position
-// word that the screen shows ("the video on the right"), made by the Agent from
-// the condition. It is carried by `state`, not by `hello`, because it changes
-// with the condition.
-struct WpdAgentV2StepCamera {
-    std::string alias;
     std::string text;
 };
 
