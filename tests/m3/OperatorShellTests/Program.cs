@@ -407,12 +407,13 @@ try
     RunOnStaRenderThread(OverlayReach.RunSdkRouteAsync);
     RunOnStaRenderThread(WpdLiveStageContracts.RunWindowGuardsAsync);
     RunOnStaRenderThread(WpdLiveStageContracts.RunWindowTextAsync);
-    Console.WriteLine("PASS what a press reaches in the real window (by hit testing): the window controls are above every overlay on both routes, the WPD route shows no assignment overlay and its live button is reachable after the agreement, and no capture button can be pressed (#351)");
+    await HardwareDualSingleModeContracts.RunAsync();
+    Console.WriteLine("PASS what a press reaches in the real window (by hit testing): the window controls are above every overlay on both routes, the WPD route shows no assignment overlay and its live button is reachable after the agreement, and no capture button can be pressed; and on the camera assignment route the single-camera mode cannot be chosen, selected by an earlier record or captured on in the hardware dual environment, while the simulated shell keeps it (#351)");
 }
 catch (Exception exception)
 {
-    failures.Add("what a press reaches in the real window (by hit testing): the window controls are above every overlay on both routes, the WPD route shows no assignment overlay and its live button is reachable after the agreement, and no capture button can be pressed (#351)");
-    Console.Error.WriteLine($"FAIL what a press reaches in the real window (by hit testing): the window controls are above every overlay on both routes, the WPD route shows no assignment overlay and its live button is reachable after the agreement, and no capture button can be pressed (#351): {exception}");
+    failures.Add("what a press reaches in the real window (by hit testing): the window controls are above every overlay on both routes, the WPD route shows no assignment overlay and its live button is reachable after the agreement, and no capture button can be pressed; and on the camera assignment route the single-camera mode cannot be chosen, selected by an earlier record or captured on in the hardware dual environment, while the simulated shell keeps it (#351)");
+    Console.Error.WriteLine($"FAIL what a press reaches in the real window (by hit testing): the window controls are above every overlay on both routes, the WPD route shows no assignment overlay and its live button is reachable after the agreement, and no capture button can be pressed; and on the camera assignment route the single-camera mode cannot be chosen, selected by an earlier record or captured on in the hardware dual environment, while the simulated shell keeps it (#351): {exception}");
 }
 try
 {
@@ -8025,17 +8026,18 @@ static async Task DualBindingBlocksTheSingleCameraFallbackAsync()
 
         // Switching the operating mode is the one route that could look like a way around an
         // unfinished binding: one camera needs no CAM-A/CAM-B decision. It must not become one.
-        // A HardwareDual rig with an unconfirmed binding stays blocked whatever mode is selected,
+        // A HardwareDual rig has no single-camera mode to switch to: the simulated single-camera flow takes
+        // no picture there. The choice is refused, and capture stays blocked by the unconfirmed binding,
         // because the bodies attached to it are still indistinguishable.
-        Check.True(shell.CanChangeOperatingMode, "The operating mode must still be selectable.");
+        Check.False(shell.CanChangeOperatingMode, "The operating mode must not be selectable on HardwareDual.");
         shell.IsSingleCameraModeChecked = true;
-        Check.True(shell.IsSingleCameraMode, "The shell must have switched to SingleCamera.");
+        Check.False(shell.IsSingleCameraMode, "The shell must not have switched to SingleCamera.");
         Check.False(
             shell.CanCapture,
-            "SingleCamera mode must not become a way to capture around an unconfirmed binding.");
+            "The mode choice must not become a way to capture around an unconfirmed binding.");
         Check.True(
             shell.CaptureDisabledReason.Contains("機体照合", StringComparison.Ordinal),
-            "The blocker must still name the binding after the mode switch.");
+            "The blocker must still name the binding after the mode choice.");
 
         // And it stays blocked at the command level, not only on the property the button binds to.
         var startsBefore = shell.TransactionStartCount;
