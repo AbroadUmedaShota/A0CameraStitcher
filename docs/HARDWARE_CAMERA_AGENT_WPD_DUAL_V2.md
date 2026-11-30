@@ -173,7 +173,7 @@ v1 の alias・`pressId`・数の形はそのまま使う。増える物:
 { "cameras": [ { "alias": "CAM-B", "text": "右側の映像" } ] }
 ```
 
-動かせるカメラに付ける位置の言葉。`cameras` は `hello` の `stepPosition.cameras` と同じ alias を同じ順に並べ、1 件は `{alias, text}` の 2 項目。`text` は画面に出す位置の言葉（空にできない・alias を書かない・512 バイトまで）で、Agent が条件のカメラの並びから作る。条件が読めていない間（`placement.source` が `none`）は左右を言わず、登録の順で言う固定の言葉（「2 台目の映像」）にする。client は alias から言葉を作らない。`level[].position` と同じ約束の言葉で、同じ関数から作る。
+動かせるカメラに付ける位置の言葉。`cameras` は `hello` の `stepPosition.cameras` と同じ alias を同じ順に並べ、1 件は `{alias, text}` の 2 項目。`text` は画面に出す位置の言葉（空にできない・alias を書かない・512 バイトまで）で、Agent が条件のカメラの並びから作る。条件が読めていない間（`placement.source` が `none`）は左右を言わず、登録の順で言う固定の言葉（「2 台目の映像」）にする。client は alias から言葉を作らない。`level[].position` と同じ約束の言葉で、同じ関数（`WpdAgentV2PositionWord`。文の規則のヘッダ）から作る。`hello` は条件を引数に取らず、登録済みの alias と刻みの文だけから作る（`MakeWpdAgentV2Hello`）ので、条件を読む前と別の条件を読んだ後で `hello` のバイトは変わらない。言い回しは仮で、仕上げは位置の言葉の部品の票で行う。
 
 #### `level`
 

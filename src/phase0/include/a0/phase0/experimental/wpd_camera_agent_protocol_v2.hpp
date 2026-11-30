@@ -786,6 +786,22 @@ struct WpdAgentV2CompositeFramePayload {
     std::vector<std::uint8_t> jpeg;
 };
 
+// The hello of an Agent, made from what is fixed while the Agent runs: the
+// registered aliases (the first is the reference camera) and the sentences for
+// the sizes of a step. It takes no condition, so what a later condition says
+// cannot change it.
+[[nodiscard]] inline WpdAgentV2HelloPayload MakeWpdAgentV2Hello(
+    const std::vector<std::string>& registered_aliases,
+    const std::vector<WpdAgentV2StepSizeText>& sizes) {
+    WpdAgentV2HelloPayload hello;
+    hello.cameras = registered_aliases;
+    if (!registered_aliases.empty()) {
+        hello.movable_cameras.assign(registered_aliases.begin() + 1, registered_aliases.end());
+    }
+    hello.sizes = sizes;
+    return hello;
+}
+
 [[nodiscard]] inline const char* CheckWpdAgentV2Hello(const WpdAgentV2HelloPayload& hello) {
     if (hello.stage != kWpdAgentV2Stage) return "the stage is not the supported stage";
     if (!IsValidWpdAgentAliasList(hello.cameras)) return "the camera alias list is not allowed";

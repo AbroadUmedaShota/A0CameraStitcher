@@ -1528,6 +1528,96 @@ void TestJudgePress() {
 }
 
 // ---------------------------------------------------------------------------
+// The words for where a camera is, and a hello that has none
+// ---------------------------------------------------------------------------
+
+void TestPositionWords(const Fixtures& fixtures) {
+    const std::vector<std::string>& aliases = fixtures.aliases;
+    const std::vector<std::string> left_to_right{"CAM-A", "CAM-B"};
+    const std::vector<std::string> swapped{"CAM-B", "CAM-A"};
+    using Kind = WpdAgentV2PositionWordKind;
+
+    // The words of every state sample are what the one function makes: the level rows and the movable cameras.
+    // Before a condition is read (source none) they say the place in the registered order.
+    std::size_t states = 0;
+    for (const FixtureCase& item : fixtures.cases) {
+        if (item.operation != "state") continue;
+        const std::string text = ReadFixture(fixtures, item.response_file);
+        WpdAgentV2ResponseExpectation expectation(WpdAgentV2Operation::State, StringOf(ParseJson(text), "requestId"));
+        expectation.registered_aliases = aliases;
+        const WpdAgentV2ResponseParse read = ParseWpdAgentV2Response(text, expectation);
+        CheckNamed(read.ok, item.id, "the state sample is read for its words");
+        const auto* state = read.ok ? std::get_if<WpdAgentV2StatePayload>(&read.response.payload) : nullptr;
+        if (state == nullptr) continue;
+        ++states;
+        const std::vector<std::string>* order =
+            state->placement.source == WpdAgentV2PlacementSource::None ? nullptr : &left_to_right;
+        for (const auto& entry : state->level) {
+            CheckNamed(entry.position == WpdAgentV2PositionWord(entry.alias, aliases, order, Kind::Camera), item.id,
+                       "a level position is the word of the function");
+        }
+        for (const auto& camera : state->step_cameras) {
+            CheckNamed(camera.text == WpdAgentV2PositionWord(camera.alias, aliases, order, Kind::Video), item.id,
+                       "a movable camera word is the word of the function");
+        }
+    }
+    Check(states >= 7U, "the state samples were read for their words");
+
+    // The same condition gives the same side to the camera row and to the video of the same camera.
+    for (const std::string& alias : aliases) {
+        for (const auto* order : {&left_to_right, &swapped}) {
+            const std::string camera = WpdAgentV2PositionWord(alias, aliases, order, Kind::Camera);
+            const std::string video = WpdAgentV2PositionWord(alias, aliases, order, Kind::Video);
+            CheckNamed(camera.substr(0, camera.find("\xE3\x81\xAE")) == video.substr(0, video.find("\xE3\x81\xAE")),
+                       alias, "the camera word and the video word name the same place");
+            CheckNamed(IsWpdAgentV2NonEmptyText(camera) && IsWpdAgentV2NonEmptyText(video), alias,
+                       "the words follow the text rules and name no alias");
+        }
+    }
+    // Another condition moves the sides; a condition that does not name the two cameras says nothing about sides.
+    Check(WpdAgentV2PositionWord("CAM-A", aliases, &left_to_right, Kind::Camera) !=
+              WpdAgentV2PositionWord("CAM-A", aliases, &swapped, Kind::Camera),
+          "the words follow the condition");
+    const std::vector<std::string> not_the_cameras{"CAM-A", "CAM-C"};
+    Check(WpdAgentV2PositionWord("CAM-B", aliases, &not_the_cameras, Kind::Video) ==
+              WpdAgentV2PositionWord("CAM-B", aliases, nullptr, Kind::Video),
+          "a condition that does not name the cameras gives the words of the registered order");
+    const std::vector<std::string> three{"CAM-A", "CAM-B", "CAM-C"};
+    Check(WpdAgentV2PositionWord("CAM-C", three, &three, Kind::Camera) ==
+              WpdAgentV2PositionWord("CAM-C", three, nullptr, Kind::Camera),
+          "three cameras are named by their place in the registered order");
+    Check(WpdAgentV2PositionWord("CAM-Z", aliases, nullptr, Kind::Camera).empty(), "an alias that is not registered has no word");
+
+    // The hello is made from the registered aliases and the amount sentences only. It is the sample byte for byte, and
+    // building the words of a state under one condition and then another does not change it.
+    const FixtureCase* hello_case = CaseById(fixtures, "hello");
+    Check(hello_case != nullptr, "the hello case is in the index");
+    if (hello_case == nullptr) return;
+    const std::string hello_text = ReadFixture(fixtures, hello_case->response_file);
+    WpdAgentV2ResponseExpectation hello_expectation(WpdAgentV2Operation::Hello, StringOf(ParseJson(hello_text), "requestId"));
+    const WpdAgentV2ResponseParse hello_read = ParseWpdAgentV2Response(hello_text, hello_expectation);
+    const auto* sample_hello = hello_read.ok ? std::get_if<WpdAgentV2HelloPayload>(&hello_read.response.payload) : nullptr;
+    Check(sample_hello != nullptr, "the hello sample is read");
+    if (sample_hello == nullptr) return;
+    const auto build_hello = [&]() {
+        return BuildWpdAgentV2HelloResponse(
+            hello_expectation.request_id, MakeWpdAgentV2Hello(aliases, sample_hello->sizes));
+    };
+    const std::string before = build_hello();
+    CheckNamed(before == Compact(hello_text), "hello", "the hello made from the registry is the sample byte for byte");
+    for (const auto* order : {&left_to_right, &swapped}) {
+        WpdAgentV2StatePayload state;
+        for (const std::string& alias : aliases) {
+            state.level.push_back({alias, WpdAgentV2PositionWord(alias, aliases, order, Kind::Camera),
+                                   WpdAgentV2LevelMark::None, "no value"});
+        }
+        CheckNamed(!state.level[0].position.empty() && !state.level[1].position.empty(), "words",
+                   "the words of a condition are made");
+        CheckNamed(build_hello() == before, "hello", "the hello does not change after the words of a condition are made");
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Text rules in every text field
 // ---------------------------------------------------------------------------
 
@@ -2258,6 +2348,7 @@ int main(int argc, char** argv) {
         TestRequestBuilder();
         TestPressLedger();
         TestJudgePress();
+        TestPositionWords(*fixtures);
         TestBuilders();
         TestResponseReaderRefusals(*fixtures);
     } catch (const std::exception& error) {

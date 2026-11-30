@@ -8,7 +8,9 @@
 #include "a0/phase0/experimental/wpd_camera_agent_protocol.hpp"
 
 #include <cstddef>
+#include <string>
 #include <string_view>
+#include <vector>
 
 namespace a0::phase0::experimental {
 
@@ -39,6 +41,51 @@ namespace a0::phase0::experimental {
 // A sentence that must not be empty.
 [[nodiscard]] inline bool IsWpdAgentV2NonEmptyText(std::string_view text) {
     return !text.empty() && IsWpdAgentV2DisplayText(text);
+}
+
+// ---------------------------------------------------------------------------
+// Words for where a camera is
+// ---------------------------------------------------------------------------
+
+// What a word names: the camera (a row of the level list) or the video of the
+// camera (the hand step of a movable camera).
+enum class WpdAgentV2PositionWordKind { Camera, Video };
+
+// The words for where one camera is, in the language of the screen, never naming
+// an alias. `condition_order` is the registered aliases in the order the
+// condition puts them from left to right, or null while no condition has been
+// read. With a condition for two cameras the words say the side. Otherwise they
+// say the place in the registered order and nothing about sides.
+//
+// The words of the level rows and the words of the movable cameras of a `state`
+// are both made by this function, so that the two always agree. `hello` has no
+// words: they change with the condition. Returns an empty string for an alias
+// that is not registered; the builders refuse an empty word.
+//
+// The wording is provisional.
+[[nodiscard]] inline std::string WpdAgentV2PositionWord(
+    std::string_view alias, const std::vector<std::string>& registered_aliases,
+    const std::vector<std::string>* condition_order, WpdAgentV2PositionWordKind kind) {
+    const auto found = std::find(registered_aliases.begin(), registered_aliases.end(), alias);
+    if (found == registered_aliases.end()) return {};
+    const std::string noun =
+        kind == WpdAgentV2PositionWordKind::Camera ? "\xE3\x81\xAE\xE3\x82\xAB\xE3\x83\xA1\xE3\x83\xA9"
+                                                   : "\xE3\x81\xAE\xE6\x98\xA0\xE5\x83\x8F";
+    const auto names_both = [&registered_aliases](const std::vector<std::string>& order) {
+        return registered_aliases.size() == 2U && order.size() == 2U && order[0] != order[1] &&
+               std::find(registered_aliases.begin(), registered_aliases.end(), order[0]) !=
+                   registered_aliases.end() &&
+               std::find(registered_aliases.begin(), registered_aliases.end(), order[1]) !=
+                   registered_aliases.end();
+    };
+    if (condition_order != nullptr && names_both(*condition_order)) {
+        // "left side" and "right side".
+        return alias == (*condition_order)[0] ? "\xE5\xB7\xA6\xE5\x81\xB4" + noun
+                                              : "\xE5\x8F\xB3\xE5\x81\xB4" + noun;
+    }
+    // "<n>th camera": the place in the registered order, nothing about sides.
+    return std::to_string(static_cast<std::size_t>(found - registered_aliases.begin()) + 1U) +
+           " \xE5\x8F\xB0\xE7\x9B\xAE" + noun;
 }
 
 } // namespace a0::phase0::experimental
