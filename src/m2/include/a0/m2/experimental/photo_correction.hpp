@@ -17,9 +17,14 @@ namespace a0::m2::experimental::photo_correction {
 // (SeamLineExceeded) that the decision shares with the warning of a pair capture.
 //
 // The table is read from the top and the first row that holds decides. A position changes in one row only (`corrected`), and that row is
-// reached only when every row above it has been passed, so a hand-set position, an estimate that is not verified, a mapping beyond the
-// range, a difference not above the lower limit, a seam gate that does not call for a correction and a remade composite that is not
-// better never change the position, whatever the other inputs are.
+// reached only when every row above it has been passed, so a hand-set position, an estimate that is not trusted, an estimate beyond the
+// range, a missing mapping, a difference not above the lower limit, a seam gate that does not call for a correction and a remade composite
+// that is not better never change the position, whatever the other inputs are.
+//
+// Row 4 is read in two places. An estimate that is missing or not trusted stops at row 4 before the range is looked at; a trusted estimate
+// beyond the range stops at row 5 whether or not it gave a mapping and a difference (the estimator's out-of-envelope is a matter of range,
+// not of trust, and a condition that does not apply beyond its range makes no mapping there); a trusted estimate within the range without a
+// mapping or a usable difference stops at row 4 again.
 //
 // Every line is an argument of the decision, never a constant of this file: the lower limit of the seam difference, the seam gate's
 // limit and its guard band are read from the condition by the caller.
@@ -32,7 +37,7 @@ enum class Outcome {
     not_given,                    // row 1: the capture was not given a position of the same condition
     kept_not_enabled,             // row 2: the condition carries no usable lower limit of the seam difference
     kept_by_hand,                 // row 3: the position was set by hand
-    kept_estimate_not_verified,   // row 4: no verified estimate, no mapping of it, or a difference that could not be measured
+    kept_estimate_not_verified,   // row 4: no trusted estimate, or (within the range) no mapping of it or a difference that could not be measured
     kept_beyond_range,            // row 5: the estimate or its mapping is beyond the condition's range
     kept_difference_within_band,  // row 6: the seam difference is not above the lower limit
     kept_gate_unmeasured,         // row 7: the seam gate on the given position has no maximum (or the lines are not usable)
@@ -88,14 +93,15 @@ struct Input {
     std::optional<double> minimum_difference_px;
     // Row 3: the given position was set by hand (its source is manual).
     bool position_set_by_hand=false;
-    // Row 4: the estimate on the originals ran, it is verified, and it gave a candidate mapping (G1 or G2, without layer 2) that passed the cheap
-    // cover check.
+    // Row 4, read first: the estimate on the originals ran and it is trusted (verified or out-of-envelope: it passed the estimator's checks).
     bool estimate_present=false;
-    bool estimate_verified=false;
+    bool estimate_trusted=false;
+    // Row 4, read after row 5: the estimate gave a candidate mapping (G1 or G2, without layer 2) that passed the cheap cover check.
     bool candidate_present=false;
     // Row 5: every component of the estimate, its paper surface and the candidate are within the condition's range.
     bool within_range=false;
-    // Rows 4 and 6: the seam difference D between the candidate and the given position (output px). Not finite or below 0 means it could not be measured.
+    // Rows 4 (after row 5) and 6: the seam difference D between the candidate and the given position (output px). Not finite or below 0 means
+    // it could not be measured.
     double difference_px=std::numeric_limits<double>::quiet_NaN();
     // Rows 7 and 8: the maximum of the seam gate on the composite made with the given position (output px), when the gate measured one.
     std::optional<double> gate_given_maximum_px;
@@ -132,6 +138,14 @@ using BeforeRemake=std::variant<Verdict,NeedsRemake>;
     return std::isfinite(limit_px) && limit_px>0 && std::isfinite(guard_band_px) && guard_band_px>=0 && guard_band_px<limit_px;
 }
 
+// ---- Row 11 ----
+// Whether the composite remade with the candidate is better than the one made with the given position: its maximum plus the guard band is
+// below the given maximum. The one expression of row 11, which the decision and a reader of a recorded outcome both call. A comparison with a
+// number that is not a number is false, so such a remake is not better.
+[[nodiscard]] constexpr bool RemadeIsBetter(double remade_maximum_px,double guard_band_px,double given_maximum_px){
+    return remade_maximum_px+guard_band_px<given_maximum_px;
+}
+
 namespace detail {
 [[nodiscard]] inline bool Measured(const std::optional<double>& value){return value.has_value() && IsUsableMaximum(*value);}
 }
@@ -144,9 +158,9 @@ namespace detail {
     if(!in.position_given)return Verdict{Outcome::not_given};                                                                // row 1
     if(!in.minimum_difference_px || !IsUsableMinimumDifference(*in.minimum_difference_px))return Verdict{Outcome::kept_not_enabled};   // row 2
     if(in.position_set_by_hand)return Verdict{Outcome::kept_by_hand};                                                        // row 3
-    if(!in.estimate_present || !in.estimate_verified || !in.candidate_present || !IsUsableMaximum(in.difference_px))          // row 4
-        return Verdict{Outcome::kept_estimate_not_verified};
+    if(!in.estimate_present || !in.estimate_trusted)return Verdict{Outcome::kept_estimate_not_verified};                      // row 4
     if(!in.within_range)return Verdict{Outcome::kept_beyond_range};                                                          // row 5
+    if(!in.candidate_present || !IsUsableMaximum(in.difference_px))return Verdict{Outcome::kept_estimate_not_verified};       // row 4
     if(in.difference_px<=*in.minimum_difference_px)return Verdict{Outcome::kept_difference_within_band};                      // row 6
     if(!detail::Measured(in.gate_given_maximum_px) || !AreUsableLines(in.gate_limit_px,in.gate_guard_band_px))                // row 7
         return Verdict{Outcome::kept_gate_unmeasured};
@@ -160,8 +174,8 @@ namespace detail {
     const auto early=DecideBeforeRemake(in);
     if(const auto* decided=std::get_if<Verdict>(&early))return *decided;
     if(!detail::Measured(in.gate_remade_maximum_px))return Verdict{Outcome::kept_remade_unmeasured};                          // row 10
-    // Row 11: the remade composite is better only when its maximum plus the guard band is below the given position's maximum.
-    if(!(*in.gate_remade_maximum_px+in.gate_guard_band_px<*in.gate_given_maximum_px))return Verdict{Outcome::kept_no_improvement};
+    if(!RemadeIsBetter(*in.gate_remade_maximum_px,in.gate_guard_band_px,*in.gate_given_maximum_px))                          // row 11
+        return Verdict{Outcome::kept_no_improvement};
     return Verdict{Outcome::corrected};                                                                                      // row 12
 }
 }

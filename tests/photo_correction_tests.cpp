@@ -37,6 +37,8 @@ static_assert(!HasChangesPosition<pc::NeedsRemake>::value);
 static_assert(!HasChangesPosition<pc::BeforeRemake>::value);
 // The seam gate's line is a constant expression and reads its operands in the order maximum, guard band, limit.
 static_assert(!ex::SeamLineExceeded(1.5,0.5,2.0) && ex::SeamLineExceeded(1.75,0.5,2.0) && !ex::SeamLineExceeded(0.5,1.5,2.0));
+// Row 11 is a constant expression too and reads its operands in the order remade maximum, guard band, given maximum.
+static_assert(pc::RemadeIsBetter(1.0,0.5,2.0) && !pc::RemadeIsBetter(1.5,0.5,2.0) && !pc::RemadeIsBetter(0.5,1.0,1.25));
 
 namespace {
 long long checks=0;int failures=0;
@@ -58,7 +60,7 @@ pc::Input Passing(){
     in.position_given=true;
     in.minimum_difference_px=kMinimumDifference;
     in.position_set_by_hand=false;
-    in.estimate_present=true;in.estimate_verified=true;in.candidate_present=true;
+    in.estimate_present=true;in.estimate_trusted=true;in.candidate_present=true;
     in.within_range=true;
     in.difference_px=kDifference;
     in.gate_given_maximum_px=kGivenMaximum;
@@ -72,14 +74,15 @@ bool Is(const pc::Input& in,pc::Outcome expected){return OutcomeOf(in)==expected
 bool NeedsRemakeOf(const pc::Input& in){return std::holds_alternative<pc::NeedsRemake>(pc::DecideBeforeRemake(in));}
 
 // ---- Each row on its own ----
-// `row` is the row (1 to 11) that the input is made to stop at, `variant` picks one of the several ways row 4 can hold. The input is the
-// passing one with the one thing changed that stops it at that row.
+// `row` is the row (1 to 11) that the input is made to stop at, `variant` picks one of the several ways row 4 can hold: 0 and 1 are read before
+// row 5 (an estimate that is not trusted, or none), 2 is read after it (no candidate mapping). The input is the passing one with the one thing
+// changed that stops it at that row.
 void BreakRow(pc::Input& in,int row,int variant=0){
     switch(row){
     case 1:in.position_given=false;break;
     case 2:in.minimum_difference_px.reset();break;
     case 3:in.position_set_by_hand=true;break;
-    case 4:if(variant==0)in.estimate_verified=false;else if(variant==1)in.estimate_present=false;else in.candidate_present=false;break;
+    case 4:if(variant==0)in.estimate_trusted=false;else if(variant==1)in.estimate_present=false;else in.candidate_present=false;break;
     case 5:in.within_range=false;break;
     case 6:in.difference_px=*in.minimum_difference_px;break;
     case 7:in.gate_given_maximum_px.reset();break;
@@ -145,14 +148,16 @@ void TheTwoStages(){
 // ---- The order of the rows ----
 // Every set of rows that hold at once: the topmost of them decides. The changes are applied from row 11 up to row 1, because some of them touch
 // the same field or read another one (rows 7 and 8 both change the maximum on the given position, rows 10 and 11 both change the remade one,
-// and row 6 reads the lower limit that row 2 removes): applied in this order the higher row is the one that is seen.
+// and row 6 reads the lower limit that row 2 removes): applied in this order the higher row is the one that is seen. The rows are read in the
+// order of the table, except that the part of row 4 that variant 2 breaks (no candidate mapping) is read after row 5.
 void TheTopRowDecides(){
     for(int variant=0;variant<3;++variant){
+        const std::array<int,11> order=variant==2 ? std::array<int,11>{1,2,3,5,4,6,7,8,9,10,11} : std::array<int,11>{1,2,3,4,5,6,7,8,9,10,11};
         for(unsigned mask=0;mask<(1u<<11);++mask){
             auto in=Passing();
             for(int row=11;row>=1;--row)if(mask&(1u<<(row-1)))BreakRow(in,row,variant);
             int top=12;
-            for(int row=1;row<=11;++row)if(mask&(1u<<(row-1))){top=row;break;}
+            for(const int row:order)if(mask&(1u<<(row-1))){top=row;break;}
             const auto outcome=OutcomeOf(in);
             if(pc::OutcomeRow(outcome)!=top)std::cerr<<"mask "<<mask<<" variant "<<variant<<": row "<<pc::OutcomeRow(outcome)<<" expected "<<top<<'\n';
             CHECK(pc::OutcomeRow(outcome)==top);
@@ -165,6 +170,7 @@ void TheTopRowDecides(){
     {auto in=Passing();BreakRow(in,2);BreakRow(in,3);CHECK(Is(in,pc::Outcome::kept_not_enabled));}
     {auto in=Passing();BreakRow(in,1);BreakRow(in,3);CHECK(Is(in,pc::Outcome::not_given));}
     {auto in=Passing();BreakRow(in,4);BreakRow(in,5);CHECK(Is(in,pc::Outcome::kept_estimate_not_verified));}
+    {auto in=Passing();BreakRow(in,4,2);BreakRow(in,5);CHECK(Is(in,pc::Outcome::kept_beyond_range));}
     {auto in=Passing();BreakRow(in,5);BreakRow(in,6);CHECK(Is(in,pc::Outcome::kept_beyond_range));}
     {auto in=Passing();BreakRow(in,6);BreakRow(in,9);CHECK(Is(in,pc::Outcome::kept_difference_within_band));}
 }
@@ -230,6 +236,66 @@ void TheEdges(){
     }
 }
 
+// ---- The border of rows 4 and 5 ----
+// A trusted estimate beyond the range stops at row 5 even when it gave no mapping (a condition that does not apply beyond its range makes
+// none, so the difference is not a number); an estimate that is not trusted stops at row 4 even beyond the range; a trusted estimate within the
+// range that gave no mapping stops at row 4.
+void TheBorderOfRowsFourAndFive(){
+    {   // trusted, beyond the range, no candidate: row 5
+        auto in=Passing();in.within_range=false;in.candidate_present=false;in.difference_px=kNaN;
+        CHECK(Is(in,pc::Outcome::kept_beyond_range));
+        const auto early=pc::DecideBeforeRemake(in);
+        const auto* decided=std::get_if<pc::Verdict>(&early);
+        CHECK(decided!=nullptr && decided->outcome==pc::Outcome::kept_beyond_range);
+    }
+    {   // not trusted, beyond the range: row 4
+        auto in=Passing();in.estimate_trusted=false;in.within_range=false;
+        CHECK(Is(in,pc::Outcome::kept_estimate_not_verified));
+        in.candidate_present=false;in.difference_px=kNaN;
+        CHECK(Is(in,pc::Outcome::kept_estimate_not_verified));
+    }
+    {   // trusted, within the range, no candidate: row 4
+        auto in=Passing();in.candidate_present=false;in.difference_px=kNaN;
+        CHECK(Is(in,pc::Outcome::kept_estimate_not_verified));
+        auto with_difference=Passing();with_difference.candidate_present=false;
+        CHECK(Is(with_difference,pc::Outcome::kept_estimate_not_verified));
+    }
+    // A trusted estimate beyond the range that did give a mapping and a difference: row 5 as well.
+    {auto in=Passing();in.within_range=false;CHECK(Is(in,pc::Outcome::kept_beyond_range));}
+    // No estimate at all, beyond the range: row 4.
+    {auto in=Passing();in.estimate_present=false;in.within_range=false;CHECK(Is(in,pc::Outcome::kept_estimate_not_verified));}
+}
+
+// ---- Row 11 ----
+// The one expression: the remade maximum plus the guard band is below the given maximum. It is compared with the expression written out here, on
+// a grid, at its edges and with numbers that are not usable, so that a change of the operands or of the comparison is seen.
+void TheRemadeComparison(){
+    for(const double given:{0.75,2.0,3.25})
+        for(const double guard:{0.0,0.25,0.5})
+            for(int i=-8;i<=60;++i){
+                const double remade=0.125*i;
+                CHECK(pc::RemadeIsBetter(remade,guard,given)==(remade+guard<given));
+            }
+    {
+        const std::array<double,7> specials{kNaN,kInf,-kInf,-1.0,0.0,0.5,2.0};
+        for(const double given:specials)for(const double guard:specials)for(const double remade:specials)
+            CHECK(pc::RemadeIsBetter(remade,guard,given)==(remade+guard<given));
+        for(const double given:{0.75,2.0,3.25})
+            for(const double guard:{0.0,0.25,0.5}){
+                const double edge=given-guard;
+                CHECK(!pc::RemadeIsBetter(edge,guard,given));
+                for(const double remade:{edge,std::nextafter(edge,kInf),std::nextafter(edge,-kInf),edge+1e-9,edge-1e-9})
+                    CHECK(pc::RemadeIsBetter(remade,guard,given)==(remade+guard<given));
+            }
+        CHECK(!pc::RemadeIsBetter(kNaN,0.5,2.0));
+        CHECK(!pc::RemadeIsBetter(1.0,kNaN,2.0));
+        CHECK(!pc::RemadeIsBetter(1.0,0.5,kNaN));
+    }
+    // The decision uses it: on either side of the edge it gives the two outcomes.
+    {auto in=Passing();in.gate_remade_maximum_px=kGivenMaximum-kGuard;CHECK(Is(in,pc::Outcome::kept_no_improvement));}
+    {auto in=Passing();in.gate_remade_maximum_px=kGivenMaximum-kGuard-0.25;CHECK(Is(in,pc::Outcome::corrected));}
+}
+
 // ---- Inputs that are not usable ----
 // None of them reads as a number. Each one is read as "not measured" at the row that needs it (or as "not enabled" for the lower limit), and
 // none of them ever corrects.
@@ -237,9 +303,9 @@ void UnusableInputs(){
     const std::array<double,4> bad{kNaN,-1.0,-kInf,kInf};
     // The lower limit: not a usable number is the same as no field.
     for(const double value:bad){auto in=Passing();in.minimum_difference_px=value;CHECK(Is(in,pc::Outcome::kept_not_enabled));}
-    // The seam difference: it could not be measured, so there is no trusted estimate to correct with.
+    // The seam difference: it could not be measured, so there is no difference to correct with (row 4 within the range, row 5 beyond it).
     for(const double value:bad){auto in=Passing();in.difference_px=value;CHECK(Is(in,pc::Outcome::kept_estimate_not_verified));}
-    {auto in=Passing();in.difference_px=kNaN;in.within_range=false;CHECK(Is(in,pc::Outcome::kept_estimate_not_verified));}
+    for(const double value:bad){auto in=Passing();in.difference_px=value;in.within_range=false;CHECK(Is(in,pc::Outcome::kept_beyond_range));}
     // The maximum on the given position: not measured.
     for(const double value:bad){auto in=Passing();in.gate_given_maximum_px=value;CHECK(Is(in,pc::Outcome::kept_gate_unmeasured));}
     // The remade maximum: not measured.
@@ -332,7 +398,7 @@ void NeverChangesUnlessEveryConditionHolds(){
         for(const auto& f:lower)for(const double d:difference)for(const auto& g:given)for(const auto& r:remade)for(const auto& l:lines){
             pc::Input in;
             in.position_given=(flags&1u)!=0;in.position_set_by_hand=(flags&2u)!=0;
-            in.estimate_present=(flags&4u)!=0;in.estimate_verified=(flags&8u)!=0;in.candidate_present=(flags&16u)!=0;
+            in.estimate_present=(flags&4u)!=0;in.estimate_trusted=(flags&8u)!=0;in.candidate_present=(flags&16u)!=0;
             in.within_range=(flags&32u)!=0;in.time_budget_allows_remake=(flags&64u)!=0;
             in.minimum_difference_px=f;in.difference_px=d;in.gate_given_maximum_px=g;in.gate_remade_maximum_px=r;
             in.gate_limit_px=l[0];in.gate_guard_band_px=l[1];
@@ -340,8 +406,9 @@ void NeverChangesUnlessEveryConditionHolds(){
             const bool given_ok=in.position_given;
             const bool enabled=f.has_value() && std::isfinite(*f) && *f>=0;
             const bool by_hand=in.position_set_by_hand;
-            const bool trusted=in.estimate_present && in.estimate_verified && in.candidate_present && Usable(d);
+            const bool trusted=in.estimate_present && in.estimate_trusted;
             const bool inside=in.within_range;
+            const bool mapped=in.candidate_present && Usable(d);
             const bool above_band=enabled && d>*f;
             const bool lines_ok=std::isfinite(l[0]) && l[0]>0 && std::isfinite(l[1]) && l[1]>=0 && l[1]<l[0];
             const bool given_measured=g.has_value() && Usable(*g) && lines_ok;
@@ -349,7 +416,7 @@ void NeverChangesUnlessEveryConditionHolds(){
             const bool time_ok=in.time_budget_allows_remake;
             const bool remade_measured=r.has_value() && Usable(*r);
             const bool better=given_measured && remade_measured && *r+l[1]<*g;
-            const bool all=given_ok && enabled && !by_hand && trusted && inside && above_band && given_measured && beyond_line && time_ok && remade_measured && better;
+            const bool all=given_ok && enabled && !by_hand && trusted && inside && mapped && above_band && given_measured && beyond_line && time_ok && remade_measured && better;
 
             const auto verdict=pc::Decide(in);
             ++total;if(verdict.ChangesPosition())++corrected;
@@ -358,9 +425,10 @@ void NeverChangesUnlessEveryConditionHolds(){
             const int row=pc::OutcomeRow(verdict.outcome);
             // The decision stops at the first row, from the top, whose condition fails, and at the last row when none fails. That row is found
             // here from the conditions alone and has to be the row of the outcome itself, so that the order of the rows and the row of every
-            // outcome are fixed over the whole sweep.
-            const std::array<std::pair<bool,int>,11> conditions{{{given_ok,1},{enabled,2},{!by_hand,3},{trusted,4},{inside,5},{above_band,6},
-                {given_measured,7},{beyond_line,8},{time_ok,9},{remade_measured,10},{better,11}}};
+            // outcome are fixed over the whole sweep. Row 4 has two conditions: the estimate is trusted (before row 5), and it gave a mapping
+            // and a usable difference (after row 5).
+            const std::array<std::pair<bool,int>,12> conditions{{{given_ok,1},{enabled,2},{!by_hand,3},{trusted,4},{inside,5},{mapped,4},
+                {above_band,6},{given_measured,7},{beyond_line,8},{time_ok,9},{remade_measured,10},{better,11}}};
             int first_failing=12;
             for(const auto& condition:conditions)if(!condition.first){first_failing=condition.second;break;}
             if(row!=first_failing){
@@ -369,8 +437,9 @@ void NeverChangesUnlessEveryConditionHolds(){
             }
             // The named cases of the invariant, one by one.
             if(by_hand)CHECK(row<=3);
-            if(in.estimate_present && !in.estimate_verified)CHECK(row<=4);
+            if(in.estimate_present && !in.estimate_trusted)CHECK(row<=4);
             if(!inside)CHECK(row<=5);
+            if(trusted && !inside)CHECK(row<=3 || row==5);   // a trusted estimate beyond the range is never row 4
             if(enabled && !(d>*f))CHECK(row<=6);
             if(given_measured && remade_measured && !better)CHECK(row<=11);
             // The first stage agrees with the whole table on rows 1 to 9.
@@ -431,6 +500,8 @@ int main(){
         step("the two stages");TheTwoStages();
         step("the top row decides");TheTopRowDecides();
         step("the edges");TheEdges();
+        step("the border of rows 4 and 5");TheBorderOfRowsFourAndFive();
+        step("row 11");TheRemadeComparison();
         step("unusable inputs");UnusableInputs();
         step("the seam line");TheSeamLine();
         step("never changes unless every condition holds");NeverChangesUnlessEveryConditionHolds();
