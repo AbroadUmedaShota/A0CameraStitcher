@@ -3149,7 +3149,7 @@ std::optional<bool> LevelSaysBeyond(const ex::CaptureRegistration& c,const ex::C
     return d.beyond_envelope_applied;
 }
 
-// T2: the synthetic rig through the capture path (PrepareCaptureRegistration, MeasureCaptureRegistrationGate, ApplyPhotoCorrection), then the
+// The photo correction on the capture path: the synthetic rig through the capture path (PrepareCaptureRegistration, MeasureCaptureRegistrationGate, ApplyPhotoCorrection), then the
 // record (RecordOfCapture) through the v11 writer and reader. The cameras are the profile's own, so the true position of B is the base pose
 // with a flat sheet. The lower limit of the seam difference is a made-up number (kMadeUpLowerLimit).
 A0_TEST_OWN_FRAME void PhotoCorrectionCapture(){
