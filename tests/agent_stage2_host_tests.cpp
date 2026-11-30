@@ -89,14 +89,15 @@ void Log(const std::string& value) {
 #include "a0/phase0/experimental/wpd_camera_agent_v2_session.hpp"
 
 int failures = 0, checks = 0;
-void Check(bool value, const std::string& what) {
+// Not "Check": the common core of the camera has a Check of its own (HRESULT, step) in the same namespace.
+void Expect(bool value, const std::string& what) {
     ++checks;
     if (!value) {
         ++failures;
         std::cerr << "FAILED: " << what << "\n";
     }
 }
-#define CHECK(expr) Check((expr), #expr)
+#define CHECK(expr) Expect((expr), #expr)
 
 std::vector<std::string> LogCopy() {
     std::lock_guard lock(log_mutex);
@@ -154,12 +155,17 @@ struct World {
     std::mutex mutex;
     Pixels a = TexturedPixels(1), b = TexturedPixels(2);
     std::optional<D810LevelSample> level_a, level_b;
+    // How long the backend takes to find the bodies (the starter thread of a StartLive waits this long).
+    std::atomic<int> discover_ms{0};
 };
 World world;
 
 struct FakeBackend {
     std::vector<std::string> ReadRegisteredAliases() { return {"CAM-A", "CAM-B"}; }
-    std::vector<RegisteredCamera> Discover() { return {{"CAM-A", L"body-a"}, {"CAM-B", L"body-b"}}; }
+    std::vector<RegisteredCamera> Discover() {
+        std::this_thread::sleep_for(std::chrono::milliseconds(world.discover_ms.load()));
+        return {{"CAM-A", L"body-a"}, {"CAM-B", L"body-b"}};
+    }
 };
 
 struct FakeCamera {
@@ -272,7 +278,7 @@ fs::path MakeSettings(const std::string& name, bool rotated, std::array<long lon
     request.dpi = 1016;
     request.layer_two = m2::LayerTwoStrainDesignV3{64.0, 0.5};
     const auto made = MakeFixedCompositeConditionV3File(request, kHash, kNow);
-    Check(made.made, "the tool made the condition v3: " + made.message);
+    Expect(made.made, "the tool made the condition v3: " + made.message);
     return root;
 }
 const std::array<long long, 4> kRegion{580000, 100000, 598000, 108000};
@@ -339,7 +345,7 @@ Exchange Send(Agent& agent, const WpdAgentV2Request& request, const WpdAgentV2Re
     exchange.raw = agent.dispatcher.Handle(BuildWpdAgentV2Request(request));
     answers_seen.push_back(exchange.raw);
     exchange.parse = ParseWpdAgentV2Response(exchange.raw, expectation);
-    if (!exchange.parse.ok) Check(false, "the answer is read by the client's reader: " + exchange.parse.violation);
+    if (!exchange.parse.ok) Expect(false, "the answer is read by the client's reader: " + exchange.parse.violation);
     return exchange;
 }
 std::optional<WpdAgentV2HelloPayload> Hello(Agent& agent) {
@@ -356,7 +362,7 @@ WpdAgentV2StatePayload State(Agent& agent) {
     request.operation = WpdAgentV2Operation::State;
     const auto exchange = Send(agent, request, WpdAgentV2ResponseExpectation::ForState(request.request_id, kAliases));
     if (const auto* state = std::get_if<WpdAgentV2StatePayload>(&exchange.parse.response.payload)) return *state;
-    Check(false, "a state answer");
+    Expect(false, "a state answer");
     return {};
 }
 // The result code of a press.
@@ -383,7 +389,7 @@ std::string Press(Agent& agent, WpdAgentV2Press press, std::string alias = {},
     answers_seen.push_back(raw);
     auto parse = ParseWpdAgentV2Response(raw, WpdAgentV2ResponseExpectation::ForPress(request.request_id, sent));
     if (!parse.ok) parse = ParseWpdAgentV2Response(raw, WpdAgentV2ResponseExpectation::ForRefusal(request.request_id));
-    Check(parse.ok, "a press answer is read by the client's reader");
+    Expect(parse.ok, "a press answer is read by the client's reader");
     return parse.response.result_code;
 }
 std::optional<WpdAgentV2CompositeFramePayload> CompositeFrame(Agent& agent, std::string* code = nullptr) {
@@ -393,7 +399,7 @@ std::optional<WpdAgentV2CompositeFramePayload> CompositeFrame(Agent& agent, std:
     const auto raw = agent.dispatcher.Handle(BuildWpdAgentV2Request(request));
     auto parse = ParseWpdAgentV2Response(raw, WpdAgentV2ResponseExpectation::ForCompositeFrame(request.request_id));
     if (!parse.ok) parse = ParseWpdAgentV2Response(raw, WpdAgentV2ResponseExpectation::ForRefusal(request.request_id));
-    Check(parse.ok, "a compositeFrame answer is read by the client's reader");
+    Expect(parse.ok, "a compositeFrame answer is read by the client's reader");
     if (code) *code = parse.response.result_code;
     if (const auto* picture = std::get_if<WpdAgentV2CompositeFramePayload>(&parse.response.payload)) return *picture;
     return std::nullopt;
@@ -422,18 +428,24 @@ std::string StepReason(const WpdAgentV2StatePayload& state) { return state.press
 
 // Starts Live and waits until a picture of P is out. Returns it.
 std::optional<WpdAgentV2CompositeFramePayload> StartAndDraw(Agent& agent) {
-    Check(Press(agent, WpdAgentV2Press::StartLive) == "PressAccepted", "StartLive is accepted");
+    Expect(Press(agent, WpdAgentV2Press::StartLive) == "PressAccepted", "StartLive is accepted");
     std::optional<WpdAgentV2CompositeFramePayload> picture;
     const bool drawn = PumpUntil(agent, [&] {
         picture = CompositeFrame(agent);
         return picture && picture->placement_serial == State(agent).placement.serial;
     });
-    Check(drawn, "a picture of P is drawn after StartLive");
+    if (!drawn) {
+        const auto state = State(agent);
+        std::string rows;
+        for (const auto& row : state.composite.rows) rows += " [" + row.kind + "] " + row.text;
+        Expect(false, "a picture of P is drawn after StartLive: status=" + std::string(WpdAgentV2CompositeStatusName(state.composite.status)) +
+            " serial=" + std::to_string(state.placement.serial) + " picture=" + (picture ? std::to_string(picture->placement_serial) : std::string("none")) + rows);
+    }
     return picture;
 }
 void StopAndWait(Agent& agent) {
-    Check(Press(agent, WpdAgentV2Press::StopLive) == "PressAccepted", "StopLive is accepted");
-    Check(PumpUntil(agent, [&] { return State(agent).presses[0].allowed; }), "Live stops and StartLive is allowed again");
+    Expect(Press(agent, WpdAgentV2Press::StopLive) == "PressAccepted", "StopLive is accepted");
+    Expect(PumpUntil(agent, [&] { return State(agent).presses[0].allowed; }), "Live stops and StartLive is allowed again");
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -461,6 +473,17 @@ void BeforeLive(const fs::path& folder) {
     CHECK(!CompositeFrame(agent, &code) && code == "CompositeFrameUnavailable");
 }
 
+
+// The bodies take a while to be found: the ticks that come meanwhile do not stop the lanes of the session that is starting.
+void StartWhileTheBodiesAreLookedFor(const fs::path& folder) {
+    world.discover_ms = 600;
+    {
+        Agent agent(Boundaries(folder));
+        CHECK(StartAndDraw(agent).has_value());
+    }
+    world.discover_ms = 0;
+}
+
 void DrawsWithP(const fs::path& folder, const fs::path& rotated_folder) {
     for (const bool rotated : {false, true}) {
         for (const bool synthetic : {false, true}) {
@@ -472,27 +495,27 @@ void DrawsWithP(const fs::path& folder, const fs::path& rotated_folder) {
             const std::string label = std::string(rotated ? "rotated" : "normal") + (synthetic ? " synthetic S" : " nominal S");
             Agent agent(Boundaries(root, maps));
             const auto picture = StartAndDraw(agent);
-            Check(picture.has_value(), "picture: " + label);
+            Expect(picture.has_value(), "picture: " + label);
             if (!picture) continue;
             const auto state = State(agent);
-            Check(state.composite.status == WpdAgentV2CompositeStatus::Drawn && state.composite.frame_number >= picture->frame_number, "drawn: " + label);
-            Check(state.placement.source == WpdAgentV2PlacementSource::FixedCondition && state.placement.serial == 1, "the condition's P, serial 1: " + label);
-            Check(picture->placement_serial == 1, "the picture says the P it was drawn with: " + label);
+            Expect(state.composite.status == WpdAgentV2CompositeStatus::Drawn && state.composite.frame_number >= picture->frame_number, "drawn: " + label);
+            Expect(state.placement.source == WpdAgentV2PlacementSource::FixedCondition && state.placement.serial == 1, "the condition's P, serial 1: " + label);
+            Expect(picture->placement_serial == 1, "the picture says the P it was drawn with: " + label);
             // The picture is the development preview's picture of the same frames.
             const auto reference = ReferenceSha(root, mount, maps ? &*maps : nullptr);
-            Check(ShaOfFakeJpeg(picture->jpeg) == reference, "the pixels are the preview's: " + label);
+            Expect(ShaOfFakeJpeg(picture->jpeg) == reference, "the pixels are the preview's: " + label);
             const auto last = agent.session.LastPicture();
-            Check(last && last->width == picture->width && last->height == picture->height && last->pixels.width == picture->width, "the JPEG has C's size: " + label);
-            Check(RowText(state, "position") == "位置: 校正の時のまま", "position row: " + label);
-            Check(RowText(state, "seamVideo") == AgentSeamVideoRowText(), "seamVideo row: " + label);
+            Expect(last && last->width == picture->width && last->height == picture->height && last->pixels.width == picture->width, "the JPEG has C's size: " + label);
+            Expect(RowText(state, "position") == "位置: 校正の時のまま", "position row: " + label);
+            Expect(RowText(state, "seamVideo") == AgentSeamVideoRowText(), "seamVideo row: " + label);
             const auto still = RowText(state, "seamStill");
-            Check(still == AgentSeamStillRowText(1.0, 1016) && still.find(" mm（1 px）: まだ撮影していません") != std::string::npos, "seamStill row: " + still);
-            Check(RowText(state, "viewMap") == AgentViewMapRowText(synthetic), "viewMap row: " + label);
-            Check(Row(state, "status") == nullptr, "no status row while a picture of P is out: " + label);
-            Check(state.level[0].position == "左側のカメラ" && state.level[1].position == "右側のカメラ" && state.step_cameras[0].text == "右側の映像",
+            Expect(still == AgentSeamStillRowText(1.0, 1016) && still.find(" mm（1 px）: まだ撮影していません") != std::string::npos, "seamStill row: " + still);
+            Expect(RowText(state, "viewMap") == AgentViewMapRowText(synthetic), "viewMap row: " + label);
+            Expect(Row(state, "status") == nullptr, "no status row while a picture of P is out: " + label);
+            Expect(state.level[0].position == "左側のカメラ" && state.level[1].position == "右側のカメラ" && state.step_cameras[0].text == "右側の映像",
                 "position words from the condition: " + label);
-            Check(LogHas(synthetic ? "live_view_map_given=1" : "live_view_map=nominal"), "the log line of S: " + label);
-            Check(LogHas("C agent_condition result=read condition_tag="), "the condition read line: " + label);
+            Expect(LogHas(synthetic ? "live_view_map_given=1" : "live_view_map=nominal"), "the log line of S: " + label);
+            Expect(LogHas("C agent_condition result=read condition_tag="), "the condition read line: " + label);
         }
     }
 }
@@ -547,21 +570,21 @@ void ConditionRefused() {
         const auto root = NewFolder(needle + "-" + c.name);
         c.write(root);
         const auto read = ReadAgentCondition(root, kHash);
-        Check(read.code == c.code, "the code of the reading: " + c.name);
+        Expect(read.code == c.code, "the code of the reading: " + c.name);
         Agent agent(Boundaries(root));
-        Check(Press(agent, WpdAgentV2Press::StartLive) == "PressAccepted", "StartLive is accepted without a condition: " + c.name);
-        Check(PumpUntil(agent, [&] { const auto s = State(agent); return s.cameras.size() == 2 && s.cameras[0].state == WpdAgentCameraState::Live; }, 5000),
+        Expect(Press(agent, WpdAgentV2Press::StartLive) == "PressAccepted", "StartLive is accepted without a condition: " + c.name);
+        Expect(PumpUntil(agent, [&] { const auto s = State(agent); return s.cameras.size() == 2 && s.cameras[0].state == WpdAgentCameraState::Live; }, 5000),
             "the session runs: " + c.name);
         const auto state = State(agent);
-        Check(state.composite.status == WpdAgentV2CompositeStatus::Unavailable, "no picture: " + c.name);
-        Check(RowText(state, "status") == AgentConditionText(c.code), "the fixed sentence: " + c.name);
-        Check(Row(state, "seamStill") == nullptr && Row(state, "position") == nullptr, "no row of a condition: " + c.name);
-        Check(!StepAllowed(state) && StepReason(state) == kAgentStepReasonNoCondition, "no step without a condition: " + c.name);
-        Check(state.placement.source == WpdAgentV2PlacementSource::None, "no position: " + c.name);
-        Check(LogHas("C agent_condition result=" + std::string(AgentConditionLogCode(c.code))), "the log code: " + c.name);
+        Expect(state.composite.status == WpdAgentV2CompositeStatus::Unavailable, "no picture: " + c.name);
+        Expect(RowText(state, "status") == AgentConditionText(c.code), "the fixed sentence: " + c.name);
+        Expect(Row(state, "seamStill") == nullptr && Row(state, "position") == nullptr, "no row of a condition: " + c.name);
+        Expect(!StepAllowed(state) && StepReason(state) == kAgentStepReasonNoCondition, "no step without a condition: " + c.name);
+        Expect(state.placement.source == WpdAgentV2PlacementSource::None, "no position: " + c.name);
+        Expect(LogHas("C agent_condition result=" + std::string(AgentConditionLogCode(c.code))), "the log code: " + c.name);
         StopAndWait(agent);
-        for (const auto& answer : answers_seen) Check(answer.find(needle) == std::string::npos, "the folder is not in an answer: " + c.name);
-        for (const auto& line : LogCopy()) Check(line.find(needle) == std::string::npos, "the folder is not in the log: " + c.name);
+        for (const auto& answer : answers_seen) Expect(answer.find(needle) == std::string::npos, "the folder is not in an answer: " + c.name);
+        for (const auto& line : LogCopy()) Expect(line.find(needle) == std::string::npos, "the folder is not in the log: " + c.name);
         std::error_code ignored;
         fs::remove_all(root, ignored);
     }
@@ -570,7 +593,7 @@ void ConditionRefused() {
     // Every sentence of the table is allowed text of the pipe and is fixed (not empty except for `read`).
     for (const auto& entry : kAgentConditionCodes) {
         const auto text = AgentConditionText(entry.code);
-        Check(entry.code == AgentConditionCode::read ? text.empty() : IsWpdAgentV2NonEmptyText(text), "allowed sentence: " + std::string(entry.log_code));
+        Expect(entry.code == AgentConditionCode::read ? text.empty() : IsWpdAgentV2NonEmptyText(text), "allowed sentence: " + std::string(entry.log_code));
     }
 }
 
@@ -586,7 +609,7 @@ void LogLines() {
             run = std::isxdigit(static_cast<unsigned char>(c)) ? run + 1 : 0;
             longest = std::max(longest, run);
         }
-        Check(longest < 64, "no whole SHA-256 in a log line");
+        Expect(longest < 64, "no whole SHA-256 in a log line");
     }
 }
 
@@ -681,8 +704,9 @@ void HandSteps(const fs::path& folder) {
         }, 30000);
         notice = HandNotice(State(agent));
     }
-    Check(refused(notice), "the edge is said: " + notice);
-    CHECK(State(agent).placement.serial == before_refusal);
+    Expect(refused(notice), "the edge is said: " + notice);
+    const auto after_refusal = State(agent).placement.serial;
+    Expect(after_refusal == before_refusal, "a refused step does not move P: " + std::to_string(before_refusal) + " -> " + std::to_string(after_refusal));
     // Live stopped and started again with the same condition: the hand-set P stays, with its serial.
     const auto manual_serial = State(agent).placement.serial;
     StopAndWait(agent);
@@ -804,8 +828,8 @@ void LevelMarks() {
     const std::array<std::pair<LevelTextMark, std::string>, 3> marks{{{LevelTextMark::none, "none"}, {LevelTextMark::collecting, "collecting"},
         {LevelTextMark::body_unverified, "bodyUnverified"}}};
     for (const auto& [mark, spelling] : marks) {
-        Check(std::string(WpdAgentV2LevelMarkName(WpdAgentV2LevelMarkOf(mark))) == spelling, "the spelling of " + spelling);
-        Check(WpdAgentV2LevelMarkFromName(spelling) == WpdAgentV2LevelMarkOf(mark), "back from " + spelling);
+        Expect(std::string(WpdAgentV2LevelMarkName(WpdAgentV2LevelMarkOf(mark))) == spelling, "the spelling of " + spelling);
+        Expect(WpdAgentV2LevelMarkFromName(spelling) == WpdAgentV2LevelMarkOf(mark), "back from " + spelling);
     }
     CHECK(WpdAgentV2LevelMarkOf(LevelTextMark::none) != WpdAgentV2LevelMarkOf(LevelTextMark::collecting) &&
         WpdAgentV2LevelMarkOf(LevelTextMark::collecting) != WpdAgentV2LevelMarkOf(LevelTextMark::body_unverified) &&
@@ -829,7 +853,7 @@ void LevelRows(const fs::path& folder) {
         state = State(agent);
         if (state.level[0].mark == WpdAgentV2LevelMark::Collecting) {
             collecting_seen = true;
-            Check(state.level[0].text == kLevelCollectingText, "the collecting sentence");
+            Expect(state.level[0].text == kLevelCollectingText, "the collecting sentence");
         }
         return state.level[0].mark == WpdAgentV2LevelMark::BodyUnverified;
     }, 10000);
@@ -881,7 +905,7 @@ std::size_t Count(const std::string& text, const std::string& part) {
 }
 std::string Source(const fs::path& root, const std::string& relative) {
     const auto text = ReadAll(root / relative);
-    Check(!text.empty(), "the source is read: " + relative);
+    Expect(!text.empty(), "the source is read: " + relative);
     return StripComments(text);
 }
 
@@ -898,7 +922,7 @@ void Sources(const fs::path& root) {
     CHECK(Count(condition, "WpdAppDataFolder") == 0 && Count(condition, "AgentIdentityMapPath") == 0);
     for (std::size_t index = 1; index < lanes.size(); ++index) {
         const auto text = Source(root, lanes[index]);
-        Check(Count(text, "WpdPhase0Folder") == 0 && Count(text, "WpdAppDataFolder") == 0 && Count(text, "kFixedCompositeConditionName") == 0,
+        Expect(Count(text, "WpdPhase0Folder") == 0 && Count(text, "WpdAppDataFolder") == 0 && Count(text, "kFixedCompositeConditionName") == 0,
             "no other place names a folder: " + lanes[index]);
     }
     // The places of the window, by their own expressions, counted per file (a change to one of them changes a count).
@@ -938,13 +962,13 @@ void Sources(const fs::path& root) {
         for (const char* word : {"#if", "GetEnvironmentVariable", "getenv", "dupenv", "LoadLibrary", "GetProcAddress", "WpdSettings",
                  "DefaultIdentityMapPath", "wpd_dual_preview_", "live_placement_controls_ui", "live_registration_estimate", "EstimateLiveRegistration",
                  "ConnectedLiveEstimatorEntrance", "RegOpenKey", "SendCommand"}) {
-            Check(text.find(word) == std::string::npos, lane + " does not hold " + word);
+            Expect(text.find(word) == std::string::npos, lane + " does not hold " + word);
         }
     }
     // Not on yet: the Agent's main reads none of the stage 2 headers and no word of v2.
     const auto agent_main = Source(root, "src/phase0/wpd_camera_agent_main.cpp");
     for (const char* word : {"agent_stage2_", "wpd_camera_agent_v2", "WpdAgentV2", "WpdCameraAgentV2", "wpd-dual.v2", "live_hand_lane", "d810_level_text"}) {
-        Check(agent_main.find(word) == std::string::npos, std::string("the Agent's main does not read ") + word);
+        Expect(agent_main.find(word) == std::string::npos, std::string("the Agent's main does not read ") + word);
     }
 }
 
@@ -956,10 +980,11 @@ void MapOfThisExecutable(const char* argv0) {
     fs::path map = fs::path(argv0);
     map.replace_extension(".map");
     const auto text = ReadAll(map);
-    Check(!text.empty(), "the map of the test executable is read");
+    Expect(!text.empty(), "the map of the test executable is read");
     if (text.empty()) return;
     for (const char* name : {"EstimateLiveRegistration", "ConnectedLiveEstimatorEntrance", "LiveEstimateDetail"}) {
-        Check(text.find(name) == std::string::npos, std::string("the map has no ") + name);
+        // A function's decorated name begins "?<name>@"; a string literal that holds the name (the word lists of this test) does not.
+        Expect(text.find(std::string("?") + name + "@") == std::string::npos, std::string("the map has no ") + name);
     }
     std::cerr << "  map: EstimateRegistrationOnGrid " << (text.find("EstimateRegistrationOnGrid") == std::string::npos ? "absent" : "present")
               << std::endl;
@@ -980,6 +1005,8 @@ int main(int argc, char* argv[]) {
         const auto rotated = MakeSettings("rotated", true, kRegion);
         step("before live");
         BeforeLive(normal);
+        step("start while the bodies are looked for");
+        StartWhileTheBodiesAreLookedFor(normal);
         step("draws with P");
         DrawsWithP(normal, rotated);
         step("log lines");

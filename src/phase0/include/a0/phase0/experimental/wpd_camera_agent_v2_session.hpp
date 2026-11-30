@@ -161,7 +161,8 @@ public:
 
     void Tick(){
         base_.Tick();
-        if(lane_ && lane_->Running() && !base_.LiveRunning())lane_->RequestStop();
+        // The lanes stop when the session stops (a press, a failure, the end of the workers), not while the bodies are still being looked for.
+        if(lane_ && lane_->Running() && !base_.LiveRunning() && !BodiesBeingLookedFor())lane_->RequestStop();
         hand_->Advance();
     }
 
@@ -183,7 +184,8 @@ public:
 
     // ---- read by a camera-free test ----
     [[nodiscard]] std::shared_ptr<LiveRegistrationRuntime> PositionRuntime() const {return runtime_;}
-    [[nodiscard]] bool HandBusy() const {return hand_->Busy() || hand_->queued_presses>0;}
+    // A check runs, presses wait, or a position that a check accepted is not drawn yet.
+    [[nodiscard]] bool HandBusy() const {return hand_->Busy() || hand_->queued_presses>0 || hand_->undrawn;}
     [[nodiscard]] std::optional<AgentCompositePicture> LastPicture() const {return lane_?lane_->Picture():std::nullopt;}
 
 private:
@@ -266,6 +268,16 @@ private:
             input.history=camera.level_history;
         });
         return inputs;
+    }
+
+    // An allowed StartLive was taken and its starter is still looking for the bodies: the stage 1 state says every camera is starting and no
+    // session runs yet.
+    bool BodiesBeingLookedFor(){
+        auto first=base_.State();
+        const auto* live=std::get_if<WpdAgentStatePayload>(&first);
+        if(!live || live->cameras.empty())return false;
+        for(const auto& camera:live->cameras)if(camera.state!=WpdAgentCameraState::Starting || camera.frame_count!=0)return false;
+        return true;
     }
 
     // The reason a StepPosition is not allowed now, or nullptr.
