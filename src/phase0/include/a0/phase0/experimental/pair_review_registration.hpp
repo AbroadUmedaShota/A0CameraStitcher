@@ -46,13 +46,14 @@ struct PairCompositeOutcome {
 // `request` has everything except the condition. `selection` is the result of SelectFixedComposite for the setup, which the caller
 // has already logged when it was not usable. The condition and its profile are owned by `selection`, which must outlive the call.
 // v1: the similarity composite (report v6); v2: the lens-aware one (v7, with the scale limit compared with the policy's); v3: the
-// registered one (v9; v8 before #437). Only FixedCompositeUnavailable is turned into a skip; every other failure is the caller's (the deadline).
+// registered one (v9; v8 before #437; `survives_deadline` is the pair capture's: the window closing after the originals does not stop it).
+// Only FixedCompositeUnavailable is turned into a skip; every other failure is the caller's (the deadline).
 // `confirmed_position` (#437) is the window's confirmed position at the moment of the shot; it reaches only the registered composite, which
 // records it and uses it as ADR-0046 says. Empty (the default): a calibration's sample, or a caller without a window; the report then says
 // confirmedPosition null.
 [[nodiscard]] inline PairCompositeOutcome ComposePairWithSelection(const a0::m2::experimental::FixedCompositeSelection& selection,
     a0::m2::experimental::StillReviewRequest request,const std::optional<a0::m2::experimental::StillMergePolicy>& merge_policy,
-    std::optional<a0::m2::experimental::ConfirmedPosition> confirmed_position=std::nullopt){
+    std::optional<a0::m2::experimental::ConfirmedPosition> confirmed_position=std::nullopt,bool survives_deadline=false){
     namespace m2e=a0::m2::experimental;
     PairCompositeOutcome outcome;
     const m2e::LoadedFixedCompositeCondition* condition=selection.loaded?std::get_if<m2e::LoadedFixedCompositeCondition>(&*selection.loaded):nullptr;
@@ -70,7 +71,8 @@ struct PairCompositeOutcome {
         // The registered composite takes the deadline of the request as the time left for its stages (PlanReviewStages decides
         // which stages the remaining time holds; the 180-second window of the pair capture is not extended). 0 threads: the
         // hardware's count; the composite does not depend on it.
-        request.fixed_composite_registration=m2e::StillReviewRequest::FixedCompositeRegistration{&condition_v3->condition,&condition_v3->profile,condition_v3->file_sha256,0,std::move(confirmed_position)};
+        request.fixed_composite_registration=m2e::StillReviewRequest::FixedCompositeRegistration{&condition_v3->condition,&condition_v3->profile,condition_v3->file_sha256,0,std::move(confirmed_position),
+            survives_deadline};
     }else{
         outcome.skip=selection.reason;
         return outcome;
@@ -81,8 +83,8 @@ struct PairCompositeOutcome {
 }
 
 // ---- A composite that threw after both originals were saved ----
-// Every failure other than FixedCompositeUnavailable (the 180-second window, a size mismatch, the gate, memory) leaves the originals
-// on disk. The window turns this into "originals saved, no composite" the way a skip does, with the reason in a few words.
+// Every failure other than FixedCompositeUnavailable (the 180-second window of a composite that it stops, a size mismatch, the gate, memory)
+// leaves the originals on disk. The window turns this into "originals saved, no composite" the way a skip does, with the reason in a few words.
 
 // The exception's own text can hold a path (std::filesystem::filesystem_error does): the screen and the log get this instead.
 // Anything that starts like an absolute path (drive letter or UNC) is replaced; the length is capped and control characters are spaces.
@@ -110,7 +112,8 @@ struct PairCompositeOutcome {
         return "filesystem error: "+RedactPaths(file->code().message())+" (code "+std::to_string(file->code().value())+")";
     return RedactPaths(error.what());
 }
-// `deadline_passed`: the caller's own clock against the deadline it gave the composite, read when the exception is caught. The
+// `deadline_passed`: the caller's own clock against the deadline it gave the composite, read when the exception is caught; false for a
+// composite that the deadline does not stop (the registered one of a pair capture), whatever the clock says. The
 // exceptions of the 180-second window are plain runtime_errors, so the clock says it, not the text.
 [[nodiscard]] inline CompositeFailureReason ClassifyCompositeFailure(const std::exception& error,bool deadline_passed){
     if(dynamic_cast<const std::bad_alloc*>(&error))return CompositeFailureReason::out_of_memory;

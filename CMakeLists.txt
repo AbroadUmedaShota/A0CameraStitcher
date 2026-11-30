@@ -1271,6 +1271,18 @@ if(BUILD_TESTING)
     target_link_libraries(a0_d810_level_average_tests PRIVATE a0_wpd_live_view_codec ole32 PortableDeviceGuids)
     add_test(NAME d810_level_average_contracts COMMAND a0_d810_level_average_tests)
     set_tests_properties(d810_level_average_contracts PROPERTIES TIMEOUT 15)
+    # The sentence of the level row without a window (d810_level_text.hpp): the words compared with the window's code as it was before the move, the
+    # table of the marks and sentences, the one sentence of `none`, no word of where a camera is, and the header read as a file (no word of an
+    # Agent's check, no #if, no window). No device, no camera, no window.
+    add_executable(a0_d810_level_text_tests tests/d810_level_text_tests.cpp)
+    target_include_directories(a0_d810_level_text_tests PRIVATE src/phase0/include src/common/include)
+    target_compile_definitions(a0_d810_level_text_tests PRIVATE NOMINMAX)
+    target_link_libraries(a0_d810_level_text_tests PRIVATE a0_wpd_live_view_codec ole32 PortableDeviceGuids)
+    if(MSVC)
+        target_compile_options(a0_d810_level_text_tests PRIVATE /W4 /permissive- /EHsc /utf-8)
+    endif()
+    add_test(NAME d810_level_text_contracts COMMAND a0_d810_level_text_tests "${CMAKE_SOURCE_DIR}")
+    set_tests_properties(d810_level_text_contracts PROPERTIES TIMEOUT 60)
     # Product Live View send gate (ADR-0036 decision 2, 1-a). A header-only part used by this test alone: no
     # device, no camera, not linked into any product or agent binary, independent of A0_BUILD_WPD_DUAL_PREVIEW.
     add_executable(a0_wpd_product_live_gate_tests tests/wpd_product_live_gate_tests.cpp)
@@ -1506,6 +1518,19 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME preview_live_registration_estimator_contracts COMMAND a0_live_registration_estimator_tests)
     set_tests_properties(preview_live_registration_estimator_contracts PROPERTIES TIMEOUT 900)
+    # The picture of C without a window (live_composite_frame.hpp): the reduction, the choice, the plan in force and the drawing compared with the
+    # code as the preview had it, the pixels of a condition v3 made by the tool and read by the preview's reader, what is not drawn, and the header
+    # read as a file (no word of an Agent's check, no #if, no window). Camera free, window free.
+    add_executable(a0_live_composite_frame_tests tests/live_composite_frame_tests.cpp)
+    target_include_directories(a0_live_composite_frame_tests PRIVATE src/phase0/include src/common/include)
+    target_compile_definitions(a0_live_composite_frame_tests PRIVATE NOMINMAX)
+    target_link_libraries(a0_live_composite_frame_tests PRIVATE a0_m2_fixed_composite_v2 a0_m2_fixed_composite a0_m2_seam_blend a0_m2_content_registration a0_m2_registration_pose a0_m2_render)
+    if(MSVC)
+        target_compile_options(a0_live_composite_frame_tests PRIVATE /W4 /permissive- /EHsc /fp:precise /utf-8)
+    endif()
+    add_test(NAME preview_live_composite_frame_contracts COMMAND a0_live_composite_frame_tests
+        "${CMAKE_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/tests/fixtures/rig-profile-v2")
+    set_tests_properties(preview_live_composite_frame_contracts PROPERTIES TIMEOUT 900)
     add_executable(a0_seam_blend_tests tests/seam_blend_tests.cpp)
     target_link_libraries(a0_seam_blend_tests PRIVATE a0_m2_render a0_m2_seam_blend)
     add_test(NAME m2_seam_blend_contracts COMMAND a0_seam_blend_tests)
@@ -1630,6 +1655,19 @@ if(BUILD_TESTING)
         endif()
         add_test(NAME pair_review_cover_check_contracts COMMAND a0_confirmed_position_cover_tests "${CMAKE_SOURCE_DIR}/tests/fixtures/rig-profile-v2")
         set_tests_properties(pair_review_cover_check_contracts PROPERTIES TIMEOUT 1800)
+        # The hand steps of the live C without a window (live_hand_lane.hpp): the window's code as it was before the move, written out again and run beside the lane
+        # through scripts of presses, ticks, bakes, draws, captures, drains, stops and passes of time; the situations of the design one by one; the judgement of the
+        # serial of the picture that a press was made on; the checks the runtime is given; and the header read as a file (no word of an Agent's check, no #if, no
+        # window word). No camera, no window.
+        add_executable(a0_live_hand_lane_tests tests/live_hand_lane_tests.cpp)
+        target_include_directories(a0_live_hand_lane_tests PRIVATE src/phase0/include src/common/include)
+        target_link_libraries(a0_live_hand_lane_tests PRIVATE a0_m2_offline_stitcher a0_m2_fixed_composite a0_m2_fixed_composite_v2 a0_m2_capture_registration a0_m2_confirmed_position a0_m2_rig_profile_v2 a0_m2_seam_blend a0_m2_content_registration a0_m2_registration_pose a0_m2_render ole32 windowscodecs)
+        target_compile_definitions(a0_live_hand_lane_tests PRIVATE NOMINMAX)
+        if(MSVC)
+            target_compile_options(a0_live_hand_lane_tests PRIVATE /W4 /permissive- /EHsc /utf-8)
+        endif()
+        add_test(NAME live_hand_lane_contracts COMMAND a0_live_hand_lane_tests "${CMAKE_SOURCE_DIR}")
+        set_tests_properties(live_hand_lane_contracts PROPERTIES TIMEOUT 1800)
         # The seam's top, middle and bottom at native size (#418 stage 0): the row and column decisions, the crops against
         # the composite's pixels, the PNG record, and the inspector (--export-seam-crops, --seam-crops-smoke). No camera.
         add_executable(a0_seam_crops_tests tests/seam_crops_tests.cpp)
@@ -1963,6 +2001,21 @@ if(BUILD_TESTING)
         COMMAND a0_wpd_camera_agent_protocol_tests "${CMAKE_SOURCE_DIR}/tests/fixtures/wpd-camera-agent-v1")
     set_tests_properties(wpd_camera_agent_protocol_contracts PROPERTIES TIMEOUT 60)
 
+    # Codec for the WPD dual Camera Agent protocol v2 (#351, stage 2). Header only, on top of the v1 header (which it does not
+    # change). It reads the v2 samples that the C# tests read too, and the v1 samples (which it must refuse). Nothing links it to the
+    # Agent: the Agent's source test holds that the v2 schema and the v2 header are not in the Agent's translation units yet.
+    add_executable(a0_wpd_camera_agent_protocol_v2_tests tests/wpd_camera_agent_protocol_v2_tests.cpp)
+    target_include_directories(a0_wpd_camera_agent_protocol_v2_tests PRIVATE src/phase0/include src/common/include)
+    if(MSVC)
+        target_compile_options(a0_wpd_camera_agent_protocol_v2_tests PRIVATE /W4 /permissive- /EHsc /utf-8)
+    else()
+        target_compile_options(a0_wpd_camera_agent_protocol_v2_tests PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    add_test(NAME wpd_camera_agent_protocol_v2_contracts
+        COMMAND a0_wpd_camera_agent_protocol_v2_tests "${CMAKE_SOURCE_DIR}/tests/fixtures/wpd-camera-agent-v2"
+            "${CMAKE_SOURCE_DIR}/tests/fixtures/wpd-camera-agent-v1")
+    set_tests_properties(wpd_camera_agent_protocol_v2_contracts PROPERTIES TIMEOUT 60)
+
     # Dispatcher and pipe host entry of the WPD Camera Agent (#351). Header only plus the shared pipe loop header: it does not link
     # a0_phase0_core. A fake session and a real in-process named pipe; no camera, no lease, no identity map.
     add_executable(a0_wpd_camera_agent_dispatcher_tests tests/wpd_camera_agent_dispatcher_tests.cpp)
@@ -2006,8 +2059,9 @@ if(BUILD_TESTING)
         "${CMAKE_SOURCE_DIR}/src/phase0/include/a0/phase0/experimental/wpd_live_camera_core.hpp")
     set_tests_properties(wpd_camera_agent_fixes_contracts PROPERTIES TIMEOUT 120)
 
-    # The Agent and the development preview read the same identity map file. Links the core: it calls DefaultIdentityMapPath, which the
-    # Agent itself may not link. Only paths are worked out.
+    # The Agent and the development preview work the identity map and the settings folder out from the same known folder, through the same
+    # functions. Links the core: it compares them with DefaultIdentityMapPath of the Phase 0 command line, which the Agent itself may not link.
+    # Only paths are worked out.
     add_executable(a0_wpd_agent_identity_map_path_tests tests/wpd_agent_identity_map_path_tests.cpp)
     target_include_directories(a0_wpd_agent_identity_map_path_tests PRIVATE src/phase0/include src/common/include)
     target_compile_definitions(a0_wpd_agent_identity_map_path_tests PRIVATE UNICODE _UNICODE NOMINMAX)
@@ -2019,6 +2073,11 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME wpd_agent_identity_map_path_contracts COMMAND a0_wpd_agent_identity_map_path_tests)
     set_tests_properties(wpd_agent_identity_map_path_contracts PROPERTIES TIMEOUT 60)
+
+    # The development preview's sources call those functions and read no environment variable to place its settings and records. Reads the source.
+    add_test(NAME wpd_preview_settings_folder_source_contracts
+        COMMAND "${CMAKE_COMMAND}" "-DSOURCE_ROOT=${CMAKE_SOURCE_DIR}" -P "${CMAKE_SOURCE_DIR}/tests/wpd_preview_settings_folder_source_tests.cmake")
+    set_tests_properties(wpd_preview_settings_folder_source_contracts PROPERTIES TIMEOUT 60)
 
     # Source order of the Agent's end: a session that is not confirmed closed ends the process with the lease still held. Reads the source.
     add_test(NAME wpd_camera_agent_exit_order_contracts
@@ -2667,4 +2726,11 @@ if(BUILD_TESTING AND A0_BUILD_WPD_CAMERA_AGENT AND MSVC)
             "-DWORK_DIR=${a0_agent_check_dir}/session_copies"
             -P "${CMAKE_SOURCE_DIR}/tests/wpd_camera_agent_session_source_tests.cmake")
     set_tests_properties(wpd_camera_agent_session_contracts PROPERTIES TIMEOUT 120)
+    # The picture of C without a window is not in the Agent yet (the change of the stage that draws C removes this test).
+    add_test(NAME wpd_camera_agent_live_composite_not_enabled
+        COMMAND "${CMAKE_COMMAND}"
+            "-DAGENT_PP=${a0_agent_check_dir}/agent_main.i"
+            "-DUNIT_PP_LIST=${a0_agent_unit_list}"
+            -P "${CMAKE_SOURCE_DIR}/tests/live_composite_frame_not_enabled.cmake")
+    set_tests_properties(wpd_camera_agent_live_composite_not_enabled PROPERTIES TIMEOUT 300)
 endif()

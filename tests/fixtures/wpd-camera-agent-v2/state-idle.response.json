@@ -1,0 +1,92 @@
+{
+  "schemaVersion": "a0.camera-agent.wpd-dual.v2",
+  "simulation": false,
+  "marker": "WpdDual",
+  "requestId": "wd-0002",
+  "success": true,
+  "resultCode": "AgentState",
+  "payload": {
+    "cameras": [
+      {
+        "alias": "CAM-A",
+        "state": "stopped",
+        "frameCount": 0,
+        "frameAgeMs": null,
+        "failureText": ""
+      },
+      {
+        "alias": "CAM-B",
+        "state": "stopped",
+        "frameCount": 0,
+        "frameAgeMs": null,
+        "failureText": ""
+      }
+    ],
+    "presses": [
+      {
+        "press": "StartLive",
+        "allowed": true,
+        "reason": ""
+      },
+      {
+        "press": "StopLive",
+        "allowed": false,
+        "reason": "ライブは動いていません"
+      },
+      {
+        "press": "StepPosition",
+        "allowed": false,
+        "reason": "映像を止めている間は動かせません"
+      }
+    ],
+    "composite": {
+      "status": "unavailable",
+      "unconfirmed": true,
+      "frameNumber": 0,
+      "rows": [
+        {
+          "kind": "unconfirmed",
+          "text": "未確認　この合成はまだ確かめていません（校正が正式ではありません）"
+        },
+        {
+          "kind": "position",
+          "text": "位置: 手で直した位置（継ぎ目に沿って +16 px・横切って 0 px・回り +0.05°。手で直す前の位置から）"
+        },
+        {
+          "kind": "seamStill",
+          "text": "継ぎ目の線 約 0.11 mm（1 px）: まだ撮影していません"
+        },
+        {
+          "kind": "status",
+          "text": "つないだ映像は、ライブを始めると出ます"
+        }
+      ]
+    },
+    "placement": {
+      "source": "manual",
+      "serial": 5
+    },
+    "level": [
+      {
+        "alias": "CAM-A",
+        "position": "左側のカメラ",
+        "mark": "none",
+        "text": "本体の水準器: 値は出ていません（本体の値は、カメラが水平に近い時だけ出します）"
+      },
+      {
+        "alias": "CAM-B",
+        "position": "右側のカメラ",
+        "mark": "none",
+        "text": "本体の水準器: 値は出ていません（本体の値は、カメラが水平に近い時だけ出します）"
+      }
+    ],
+    "stepPosition": {
+      "cameras": [
+        {
+          "alias": "CAM-B",
+          "text": "右側の映像"
+        }
+      ]
+    }
+  }
+}

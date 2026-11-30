@@ -497,9 +497,14 @@ int main(int argc, char** argv) {
         // 1. The best level: the registered composite and the report v8, read back, with the sentences made from it.
         {
             const auto t = Clock::now();
+            // The writer asks whether the deadline has passed seven times; a deadline that is found passed at an eighth check never is, so the capture is an
+            // ordinary one: the window is not said to be passed.
+            a0::m2::detail::SetReviewDeadlineExpiresAtCheckTestHook(8);
             auto outcome = ComposePairWithSelection(selection, RequestFor(frames, "review-g1", m2e::MountOrientation::normal, std::chrono::seconds(900)), std::nullopt);
+            a0::m2::detail::SetReviewDeadlineExpiresAtCheckTestHook(0);
             std::cout << "full time: " << Since(t) << " s\n";
             CHECK(outcome.review.has_value() && !outcome.skip);
+            CHECK(outcome.review && !outcome.review->deadline_passed);
             if (outcome.review && outcome.review->fixed_composite_registration) {
                 const auto& review = *outcome.review;
                 const auto& record = *review.fixed_composite_registration;
@@ -627,6 +632,84 @@ int main(int argc, char** argv) {
                 for (const auto& s : lines.status) named = named || Contains(s, "時間が足りなかったため");
                 CHECK(named);
             }
+        }
+
+        // 2b. The window is over at each of the seven places where the writer asks whether it is (the n-th check and every later one find the deadline passed).
+        // The composite is made every time, with its JPEG and its report, one of each and nothing else in the folder; the outcome says the window was passed; the
+        // gate was not run and nothing is said to have passed. With the first two checks nothing has run yet: every stage is dropped for the time. The window
+        // is 45 s so that the stages the time still holds are few; what is checked does not depend on which ones.
+        for (unsigned site = 1; site <= 7; ++site) {
+            const std::string name = "review-late-" + std::to_string(site);
+            a0::m2::detail::SetReviewDeadlineExpiresAtCheckTestHook(site);
+            auto outcome = ComposePairWithSelection(selection, RequestFor(frames, name.c_str(), m2e::MountOrientation::normal, std::chrono::seconds(45)), std::nullopt, std::nullopt, true);
+            a0::m2::detail::SetReviewDeadlineExpiresAtCheckTestHook(0);
+            std::cout << "deadline found passed at check " << site << ": " << (outcome.review ? "composite made" : "no composite") << '\n';
+            CHECK(outcome.review.has_value() && !outcome.skip);
+            if (!outcome.review) continue;
+            const auto& review = *outcome.review;
+            CHECK(review.deadline_passed);
+            unsigned jpegs = 0, reports = 0, others = 0;
+            for (const auto& entry : fs::directory_iterator(frames.root / name)) {
+                const auto file = entry.path().filename();
+                if (file == L"uncalibrated-review.jpg") ++jpegs; else if (file == L"uncalibrated-review.json") ++reports; else ++others;
+            }
+            CHECK(jpegs == 1 && reports == 1 && others == 0);
+            const auto saved = m2e::LoadSavedStillReview(review.report);
+            CHECK(saved.fixed_composite_registration.has_value() && review.fixed_composite_registration.has_value());
+            if (!saved.fixed_composite_registration) continue;
+            const auto& read = saved.fixed_composite_registration->registration;
+            CHECK(read.gate.state == m2e::registration_gate::GateState::not_run);
+            bool gate_dropped = false;
+            for (const auto& s : read.time_budget.skipped) gate_dropped = gate_dropped || (s.stage == m2e::ReviewStage::gate && s.reason == "time-budget");
+            CHECK(gate_dropped);
+            if (site <= 2) {
+                CHECK(read.time_budget.planned.empty() && read.time_budget.skipped.size() == read.time_budget.cost_model.stage_ms.size());
+                CHECK(read.level.level == m2e::GeometryLevel::g4);   // no position was given and no estimate was made: the condition's own
+            }
+            // Nothing says the composite passed.
+            CHECK(saved.fixed_composite_registration->assessment.state != m2e::AssessmentState::within_criteria);
+            Sentences(review, name.c_str());
+        }
+
+        // 2c. A capture that was given a position finds the window over (the first check): the composite is drawn with that position (the level
+        // confirmed, used), with its JPEG and its report, and the report reads back with the gate not run.
+        {
+            m2e::ConfirmedPosition given;
+            given.mapping = m2e::RegisteredMapping{m2e::content_registration::PoseParameters{0.125, -0.0625, 0.1875, 0.75, -0.375, 0.25}, m2e::SurfacePlane{1.5, 0.0, -0.001953125}, std::nullopt};
+            given.source = m2e::ConfirmedPositionSource::manual;
+            given.base_source = m2e::ConfirmedPositionSource::auto_button;
+            given.manual_entered = m2e::HandCounts{3, 0, -1};
+            given.serial = 12;
+            given.condition_sha256 = settings.loaded.file_sha256;
+            a0::m2::detail::SetReviewDeadlineExpiresAtCheckTestHook(1);
+            auto outcome = ComposePairWithSelection(selection, RequestFor(frames, "review-late-given", m2e::MountOrientation::normal, std::chrono::seconds(45)), std::nullopt, given, true);
+            a0::m2::detail::SetReviewDeadlineExpiresAtCheckTestHook(0);
+            CHECK(outcome.review.has_value() && !outcome.skip);
+            if (outcome.review) {
+                CHECK(outcome.review->deadline_passed);
+                const auto saved = m2e::LoadSavedStillReview(outcome.review->report);
+                CHECK(saved.fixed_composite_registration.has_value());
+                if (saved.fixed_composite_registration) {
+                    const auto& read = saved.fixed_composite_registration->registration;
+                    CHECK(read.level.level == m2e::GeometryLevel::confirmed && read.confirmed_position && read.confirmed_check && read.confirmed_check->used);
+                    CHECK(read.confirmed_position && read.level.mapping.pose.tx_mm == given.mapping.pose.tx_mm);
+                    CHECK(read.gate.state == m2e::registration_gate::GateState::not_run);
+                    CHECK(saved.fixed_composite_registration->assessment.state != m2e::AssessmentState::within_criteria);
+                }
+            }
+        }
+        // 2d. A caller that does not ask for it (a calibration's sample, whose window is its own) keeps the rule every other review has: a check
+        // that finds the window over stops the writer with an exception, and no composite is made.
+        {
+            a0::m2::detail::SetReviewDeadlineExpiresAtCheckTestHook(1);
+            bool stopped = false;
+            try {
+                (void)ComposePairWithSelection(selection, RequestFor(frames, "review-sample-late", m2e::MountOrientation::normal, std::chrono::seconds(45)), std::nullopt);
+            } catch (const std::runtime_error& error) {
+                stopped = Contains(error.what(), "review transaction deadline");
+            }
+            a0::m2::detail::SetReviewDeadlineExpiresAtCheckTestHook(0);
+            CHECK(stopped);
         }
 
         // 3. A condition that cannot be applied is a skip with its reason, never an error; the writer is not reached.

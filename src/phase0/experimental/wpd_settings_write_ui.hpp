@@ -60,7 +60,7 @@ public:
         catch(const std::exception&){Log(session->alias+" settings_write_open_failed=1 setting_writes=0");return {};}
         std::pair<std::string,std::string> version;bool matched=false;
         try{
-            auto map_path=DefaultIdentityMapPath();map_path.replace_filename("camera-map-wpd.json");IdentityMap map(map_path);
+            auto map_path=AgentIdentityMapPath();IdentityMap map(map_path);
             matched=map.FindAlias(Identity(session->device.Get()))==std::optional<std::string>(session->alias);
             if(matched)version=SettingsWriteBodyVersion(session->device.Get());
         }catch(const std::exception&){matched=false;}
