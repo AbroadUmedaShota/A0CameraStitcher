@@ -1031,14 +1031,9 @@ const char* SurfaceRuleFault(const CaptureRegistration& c){
     if(failed>1 || (failed==1 && (applied || !Trusted(c.registration) || LevelAppliesEstimate(c.level.level))))return "surface rule reason";
     return "";
 }
-// Whether a seam gate maximum reaches the seam gate's line: the maximum plus the guard band is above the limit (the expression of the warning
-// seam-displacement, DeriveRegistrationWarnings).
-bool SeamMaximumBeyondLine(double maximum,double guard_band,double limit){return maximum+guard_band>limit;}
 bool SameOptionalNumber(const std::optional<double>& a,const std::optional<double>& b){return a.has_value()==b.has_value() && (!a || *a==*b);}
-// A seam gate maximum or a seam difference: finite and not below 0.
-bool UsableQuantity(double v){return std::isfinite(v) && v>=0;}
 const char* PhotoCorrectionGateFault(const PhotoCorrectionGate& g){
-    if(g.maximum_px && (!UsableQuantity(*g.maximum_px) || g.state==rg::GateState::not_run))return "photo correction gate maximum";
+    if(g.maximum_px && (!photo_correction::IsUsableMaximum(*g.maximum_px) || g.state==rg::GateState::not_run))return "photo correction gate maximum";
     // A gate that did not run found nothing, so it found no contradicted placement either.
     if(g.placement_mismatch && g.state==rg::GateState::not_run)return "photo correction gate placement";
     return "";
@@ -1056,7 +1051,7 @@ bool PhotoCorrectionBeyondRange(const CaptureRegistration& c){
     return c.surface.state==SurfaceState::estimated && (c.surface.exceeded.height || c.surface.exceeded.tilt);
 }
 // What the four v11 members must satisfy against the rest of the record (the v11 writer and reader check the same; empty: consistent;
-// formats document 4.15). The rows are the decision's table (kPhotoCorrectionOutcomeCodes): a row's rule holds for the rows after it as well
+// formats document 4.15). The rows are the decision's table (photo_correction.hpp): a row's rule holds for the rows after it as well
 // when the row before it did not decide. What the record cannot tell (the time plan of row 9, whether a candidate was made in rows 4 and 5) is
 // not checked.
 const char* PhotoCorrectionFault(const SavedFixedCompositeRegistration& r){
@@ -1080,9 +1075,9 @@ const char* PhotoCorrectionFault(const SavedFixedCompositeRegistration& r){
         }
     }
     // The lower limit (row 2: the condition has none; row 3 on: it has one) and the seam difference (the check's own).
-    if(p.minimum_difference_px && !UsableQuantity(*p.minimum_difference_px))return "photo correction lower limit";
+    if(p.minimum_difference_px && !photo_correction::IsUsableMinimumDifference(*p.minimum_difference_px))return "photo correction lower limit";
     if((row==2 && p.minimum_difference_px) || (row>=3 && !p.minimum_difference_px))return "photo correction lower limit";
-    if(p.seam_difference_px && !UsableQuantity(*p.seam_difference_px))return "photo correction seam difference";
+    if(p.seam_difference_px && !photo_correction::IsUsableMaximum(*p.seam_difference_px))return "photo correction seam difference";
     if(!SameOptionalNumber(p.seam_difference_px,c.confirmed_check?c.confirmed_check->seam_difference_px:std::nullopt))return "photo correction seam difference against the check";
     // Row 1 is the capture that was not given a position of its own condition; every other row was.
     const bool given=c.confirmed_position && c.confirmed_position->condition_sha256==r.condition_sha256;
@@ -1103,18 +1098,18 @@ const char* PhotoCorrectionFault(const SavedFixedCompositeRegistration& r){
     // The gate on the composite made first.
     if(const char* fault=PhotoCorrectionGateFault(p.given_gate);*fault)return fault;
     const double limit=r.limits.seam_limit_px,guard=r.limits.seam_guard_band_px;
-    const bool lines_usable=std::isfinite(limit) && limit>0 && std::isfinite(guard) && guard>=0 && guard<limit;
+    const bool lines_usable=photo_correction::AreUsableLines(limit,guard);
     if(row==7 && p.given_gate.maximum_px && lines_usable)return "photo correction row 7 gate";
     if(row>=8 && (!p.given_gate.maximum_px || !lines_usable))return "photo correction row 8 gate";
-    if(row==8 && SeamMaximumBeyondLine(*p.given_gate.maximum_px,guard,limit))return "photo correction row 8 line";
-    if(row>=9 && !SeamMaximumBeyondLine(*p.given_gate.maximum_px,guard,limit))return "photo correction row 9 line";
+    if(row==8 && SeamLineExceeded(*p.given_gate.maximum_px,guard,limit))return "photo correction row 8 line";
+    if(row>=9 && !SeamLineExceeded(*p.given_gate.maximum_px,guard,limit))return "photo correction row 9 line";
     // The gate on the composite remade with the estimate's mapping (rows 10 to 12 only).
     if((row>=10)!=p.remade_gate.has_value())return "photo correction remade gate";
     if(p.remade_gate){
         if(const char* fault=PhotoCorrectionGateFault(*p.remade_gate);*fault)return fault;
         if((row==10)==p.remade_gate->maximum_px.has_value())return "photo correction remade maximum";
         if(row>=11){
-            const bool better=*p.remade_gate->maximum_px+guard<*p.given_gate.maximum_px;
+            const bool better=photo_correction::RemadeIsBetter(*p.remade_gate->maximum_px,guard,*p.given_gate.maximum_px);
             if((row==12)!=better)return "photo correction remade against the first";
         }
     }

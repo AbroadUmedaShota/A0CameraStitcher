@@ -1005,7 +1005,7 @@ struct ConfirmedSeamDifference {
                   remade_maximum + "、基準 " + px(limits.seam_limit_px) + "）"
             : "写真に合わせて位置を直しました。この JPEG は直した位置で作りました（継ぎ目のずれ " + maximum(p.given_gate.maximum_px) + " → " + remade_maximum +
                   "、基準 " + px(limits.seam_limit_px) + "）";
-        if (p.remade_gate && p.remade_gate->maximum_px && *p.remade_gate->maximum_px + limits.seam_guard_band_px > limits.seam_limit_px)
+        if (p.remade_gate && p.remade_gate->maximum_px && a0::m2::experimental::SeamLineExceeded(*p.remade_gate->maximum_px, limits.seam_guard_band_px, limits.seam_limit_px))
             text += "。直した後も継ぎ目のずれが基準を超えています";
         if (remade_contradicted) text += "。直した後の合成も、" + contradicted;
         return text;

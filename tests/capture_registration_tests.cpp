@@ -2557,10 +2557,11 @@ ex::SavedFixedCompositeRegistration SurfaceBeyondRow5(const fx::PhotoCorrectionS
 void ReportV11Codes(){
     std::cout<<"report v11: the codes\n";
     // The twelve outcomes in the order of the decision's table, spelled as it spells them; no other text is one (exact match).
-    CHECK(ex::kPhotoCorrectionOutcomeCodes.size()==12);
+    namespace phc=a0::m2::experimental::photo_correction;
+    CHECK(phc::kAllOutcomes.size()==12);
     for(std::size_t i=0;i<12;++i){
-        CHECK(ex::kPhotoCorrectionOutcomeCodes[i]==kOutcomeCodes[i] && ex::PhotoCorrectionOutcomeRow(kOutcomeCodes[i])==static_cast<int>(i)+1);
-        for(std::size_t j=0;j<i;++j)CHECK(ex::kPhotoCorrectionOutcomeCodes[i]!=ex::kPhotoCorrectionOutcomeCodes[j]);
+        CHECK(phc::OutcomeCode(phc::kAllOutcomes[i])==kOutcomeCodes[i] && ex::PhotoCorrectionOutcomeRow(kOutcomeCodes[i])==static_cast<int>(i)+1);
+        for(std::size_t j=0;j<i;++j)CHECK(phc::OutcomeCode(phc::kAllOutcomes[i])!=phc::OutcomeCode(phc::kAllOutcomes[j]));
         const std::string code=kOutcomeCodes[i];
         CHECK(code.find_first_not_of("abcdefghijklmnopqrstuvwxyz-")==std::string::npos && code.front()!='-' && code.back()!='-');
     }

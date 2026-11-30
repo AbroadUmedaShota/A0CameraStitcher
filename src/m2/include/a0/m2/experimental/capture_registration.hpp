@@ -5,6 +5,7 @@
 #include "a0/m2/experimental/fast_seam_measurer.hpp"
 #include "a0/m2/experimental/fixed_composite_profile_common.hpp"
 #include "a0/m2/experimental/parallax_correction.hpp"
+#include "a0/m2/experimental/photo_correction.hpp"
 #include "a0/m2/experimental/registration_gate.hpp"
 #include "a0/m2/experimental/registration_mapping.hpp"
 #include "a0/m2/experimental/seam_blend.hpp"
@@ -399,16 +400,13 @@ struct LayerTwoPointSource {
 // screen warns with. Nothing here decides anything: a capture decides, and the record keeps what it decided so that a reader can check the
 // numbers against the rules of the formats document 4.15. Written and read only by the report v11.
 //
-// The outcome codes of the photo correction, in the order of the decision's table (row 1 first). The position changes in `corrected` only.
-inline constexpr std::array<std::string_view,12> kPhotoCorrectionOutcomeCodes{
-    "not-given","kept-not-enabled","kept-by-hand","kept-estimate-not-verified","kept-beyond-range","kept-difference-within-band",
-    "kept-gate-unmeasured","kept-gate-within-line","kept-time-budget","kept-remade-unmeasured","kept-no-improvement","corrected"};
-// The row (1 to 12) of an outcome code, 0 for any other text (exact match: no case folding, no trimming).
+// The outcome codes and their rows are the decision's (photo_correction.hpp: OutcomeCode, ParseOutcome, OutcomeRow, kAllOutcomes). The row of a
+// recorded code (1 to 12), 0 for any other text (exact match: no case folding, no trimming).
 [[nodiscard]] constexpr int PhotoCorrectionOutcomeRow(std::string_view code){
-    for(std::size_t i=0;i<kPhotoCorrectionOutcomeCodes.size();++i)if(kPhotoCorrectionOutcomeCodes[i]==code)return static_cast<int>(i)+1;
-    return 0;
+    const auto outcome=photo_correction::ParseOutcome(code);
+    return outcome?photo_correction::OutcomeRow(*outcome):0;
 }
-inline constexpr int kPhotoCorrectionRowCorrected=12;
+inline constexpr int kPhotoCorrectionRowCorrected=photo_correction::OutcomeRow(photo_correction::Outcome::corrected);
 // Why a composite was made by a last resort (the capture's usual way could not draw it), when it was.
 inline constexpr std::array<std::string_view,5> kCompositeFallbackCodes{
     "position-refused","condition-mapping-uncovered","base-pose-beyond-range","record-rederived","redrawn"};
@@ -437,7 +435,7 @@ struct PhotoCorrectionGate {
     return g;
 }
 struct PhotoCorrectionRecord {
-    std::string outcome;                              // one of kPhotoCorrectionOutcomeCodes
+    std::string outcome;                              // one of the decision's codes (photo_correction::OutcomeCode)
     std::optional<double> minimum_difference_px;      // the condition's lower limit of the seam difference, when it has one
     std::optional<double> seam_difference_px;         // the seam difference of the estimate's mapping and the given position, when measured
     PhotoCorrectionGate given_gate;                   // the gate on the composite made first (with the given position, or the level the capture chose)

@@ -154,7 +154,8 @@ void PhotoCorrectionTexts() {
     CheckText(WarningToleranceText(ex::SavedFixedCompositeRegistration{}), "", "no tolerance in the record");
     // The twelve outcomes: one says nothing (the capture was not given a position of its own), eleven say what was done, each with its own words.
     std::vector<std::string> said;
-    for (const auto code : ex::kPhotoCorrectionOutcomeCodes) {
+    for (const auto each : ex::photo_correction::kAllOutcomes) {
+        const auto code = ex::photo_correction::OutcomeCode(each);
         const auto text = PhotoCorrectionText(outcome(std::string(code), 2.25, 1.75, 2.5, 2.4));
         if (code == "not-given") {
             CheckText(text, "", std::string("nothing to say: ") + std::string(code));
