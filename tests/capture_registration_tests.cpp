@@ -2772,10 +2772,15 @@ void ReportV11PlacementMismatch(double lambda){
         CHECK(!Reads(ReplacedOnce(plain,"\"placementMismatch\":false}","\"placementMismatch\":null}",__LINE__)));
     }
     // The member against the report's gate: a record that does not say what the report's gate found is refused by the writer and the reader.
-    {
-        auto silent=r;silent.registration.photo_correction->given_gate.placement_mismatch=false;
+    {   // (a maximum past the line, so that the row's rule holds with the member either way and the comparison with the report's gate decides)
+        ex::PhotoCorrectionGate past=GateWith(2.0);past.placement_mismatch=true;
+        auto at9=SpecOfRow(9,lambda);at9.given_gate=GateSpecOf(past);
+        auto loud=RecordOfRow(9,at9,lambda);
+        SetReportGate(loud,past);ex::DeriveSavedFixedCompositeRegistration(loud,kHash);
+        CHECK(WriterRefusal(loud).empty());
+        auto silent=loud;silent.registration.photo_correction->given_gate.placement_mismatch=false;
         CHECK(WriterRefusal(silent)=="report v11 record is not consistent: photo correction gate against the report's");
-        CHECK(ReadRefusal(ReplacedOnce(text,"\"placementMismatch\":true","\"placementMismatch\":false",__LINE__))=="report v11: photo correction gate against the report's");
+        CHECK(ReadRefusal(ReplacedOnce(ReportTextV11(loud),"\"placementMismatch\":true","\"placementMismatch\":false",__LINE__))=="report v11: photo correction gate against the report's");
     }
     // A remade composite whose placement was contradicted is recorded at row 11 (the report's gate is the first composite's, so it is not compared).
     {
