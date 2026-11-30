@@ -744,6 +744,11 @@ inline std::string OwnGateFindingText(const std::string& reason) {
     if (reason == "transition-outside-band") return "継ぎ目の確認の設定に問題があります";
     return {};
 }
+// The three findings of the gate for the registered composite that turn a pass into "could not decide" (registration_gate.cpp: the baseline
+// component not measured in any row, a placement that nothing verified, a composite that mixes outside the measured Omega).
+inline bool TurnsPassUndecided(const std::string& reason) {
+    return reason == "dx-unmeasured" || reason == "placement-unverified" || reason == "transition-outside-band";
+}
 inline bool DxUnmeasured(const ex::registration_gate::RegistrationGateResult& gate) {
     using S = ex::registration_gate::GateState;
     if (gate.state == S::not_run) return false;
@@ -776,6 +781,10 @@ inline bool DxUnmeasured(const ex::registration_gate::RegistrationGateResult& ga
                     text += "（最大 " + shown.first + "、基準 " + shown.second + "）";
                 } else if (std::isfinite(gate.seam_gate->limits.guard_band_px) && *maximum + gate.seam_gate->limits.guard_band_px > *line) {
                     text += "（最大 " + Q(*maximum, Unit::px) + "。測定の不確かさを含めると基準 " + Q(*line, Unit::px) + " を超えます）";
+                } else if (ex::registration_gate::PlacementContradicted(gate)) {
+                    // Inside the line, and the wide search contradicted the placement: the maximum was measured where the placement may be
+                    // wrong, so it is the measured places' maximum and the finding says why the gate failed.
+                    text += "（測れた所の最大 " + Q(*maximum, Unit::px) + "。" + GateFindingText("global-placement-mismatch") + "）";
                 } else {
                     text += "（最大 " + Q(*maximum, Unit::px) + "）";
                 }
@@ -966,18 +975,34 @@ struct ConfirmedSeamDifference {
     }
     if (code == "kept-not-enabled") return "この条件には写真で位置を直す設定が無いため、写真に合わせた直しはしていません";
     if (code == "kept-gate-within-line") {
-        // The row is decided by the maximum alone (the maximum plus the guard band is within the line), and a gate that did not pass may have
-        // failed for another reason. Its state is said in the gate's own words: places it could not measure only for the cause unmeasurable; a
-        // failure for any other cause is said not to be about the size of the displacement (the maximum is within the line); a gate that could not
-        // decide says so and gives no line. None of them is said to be within the criteria.
+        // The row is decided by the maximum alone (the maximum plus the guard band is within the line). "Within the line" is said only when the
+        // range the gate checked can be said to be within it: a pass, or a failure for places not measured without any of the three findings
+        // that turn a pass into "could not decide" (registration_gate.cpp). For those, and when the record has a last resort (the report's gate
+        // is then another composite's, so its findings are not read), the line is not said. The phrases for places not measured and for a gate
+        // that could not decide are the gate's own. On row 8 the measured and the predicted displacement are both within the line, so a failure
+        // for another cause is a contradicted placement or a reason the gate does not know: it is said to be outside the criteria, with no line.
         using S = ex::registration_gate::GateState;
         const auto& gate = p.given_gate;
         const std::string measured = maximum(gate.maximum_px), line = px(limits.seam_limit_px);
         if (gate.state == S::pass) return "位置はそのままです（継ぎ目のずれ " + measured + "、基準 " + line + " 以内）";
-        if (gate.state == S::fail && gate.cause == ex::registration_gate::GateCause::unmeasurable)
-            return "位置はそのままです（測れた所の継ぎ目のずれ " + measured + "、基準 " + line + " 以内）。" + std::string(kGateUnmeasurablePhrase);
-        if (gate.state == S::fail)
-            return "位置はそのままです（測れた所の継ぎ目のずれ " + measured + "、基準 " + line + " 以内）。継ぎ目の確かめは、ずれの大きさとは別の理由で基準を外れています";
+        if (gate.state == S::fail && gate.cause == ex::registration_gate::GateCause::unmeasurable) {
+            bool undecided = capture.composite_fallback.has_value();
+            std::string finding;
+            if (!undecided) {
+                for (const auto& f : capture.gate.gate_findings) {
+                    if (!TurnsPassUndecided(f.reason)) continue;
+                    undecided = true;
+                    finding = OwnGateFindingText(f.reason);
+                    break;
+                }
+            }
+            if (!undecided)
+                return "位置はそのままです（測れた所の継ぎ目のずれ " + measured + "、基準 " + line + " 以内）。" + std::string(kGateUnmeasurablePhrase);
+            std::string text = "位置はそのままです（測れた所の継ぎ目のずれ " + measured + "）。" + std::string(kGateUnmeasurablePhrase);
+            if (!finding.empty()) text += "。" + finding;
+            return text;
+        }
+        if (gate.state == S::fail) return "位置はそのままです（測れた所の継ぎ目のずれ " + measured + "）。継ぎ目の確かめは基準を外れています";
         return "位置はそのままです（測れた所の継ぎ目のずれ " + measured + "）。" + std::string(kGateUndeterminedPhrase);
     }
     if (code == "kept-difference-within-band") {

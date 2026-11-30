@@ -182,30 +182,59 @@ void PhotoCorrectionTexts() {
     CheckText(PhotoCorrectionText(outcome("kept-gate-within-line", 2.25, 2.75, 0.5, std::nullopt)), "位置はそのままです（継ぎ目のずれ 0.5 px、基準 1 px 以内）",
               "kept, inside the line");
     {   // A gate that did not pass, with the maximum inside the line: the gate's own words for its state and cause, with the pairs the gate makes
-        // (registration_gate.cpp). Places not measured are said only for the cause unmeasurable; another cause is not said to be a displacement past
-        // the line; a gate that could not decide gives no line. None says passed.
+        // (registration_gate.cpp). "Within the line" only for a pass and for places not measured without any of the three findings that turn a
+        // pass into "could not decide" (and without a last resort, whose report gate is another composite's). Another cause is said to be
+        // outside the criteria, with no line and no other reason. A gate that could not decide gives no line. None says passed.
         using GS = ex::registration_gate::GateState;
         using GC = ex::registration_gate::GateCause;
-        const auto kept = [&](GS state, GC cause) {
+        const auto kept = [&](GS state, GC cause, std::vector<std::string> findings, std::optional<std::string> fallback) {
             auto record = outcome("kept-gate-within-line", 2.25, 2.75, 0.5, std::nullopt);
             record.registration.photo_correction->given_gate.state = state;
             record.registration.photo_correction->given_gate.cause = cause;
+            for (const auto& reason : findings) record.registration.gate.gate_findings.push_back({reason, "review-visually"});
+            record.registration.composite_fallback = fallback;
             const auto text = PhotoCorrectionText(record);
-            for (const char* word : {"基準内", "通りました", "合格"}) Check(!Contains(text, word), std::string("no '") + word + "': " + text);
+            for (const char* word : {"基準内", "通りました", "合格", "別の理由", "超えています"}) Check(!Contains(text, word), std::string("no '") + word + "': " + text);
             return text;
         };
-        const auto unmeasurable = kept(GS::fail, GC::unmeasurable);
-        CheckText(unmeasurable, "位置はそのままです（測れた所の継ぎ目のずれ 0.5 px、基準 1 px 以内）。継ぎ目のズレを測れない所があります",
+        const auto no_line = [&](const std::string& text) {
+            for (const char* word : {"以内", "基準 "}) Check(!Contains(text, word), std::string("no '") + word + "': " + text);
+        };
+        // Places not measured, none of the three findings: within the line (as before). A finding that is not one of the three changes nothing.
+        CheckText(kept(GS::fail, GC::unmeasurable, {}, std::nullopt), "位置はそのままです（測れた所の継ぎ目のずれ 0.5 px、基準 1 px 以内）。継ぎ目のズレを測れない所があります",
                   "kept, inside the line, the gate could not measure places");
-        for (const auto cause : {GC::displacement, GC::lift}) {
-            const auto text = kept(GS::fail, cause);
-            CheckText(text, "位置はそのままです（測れた所の継ぎ目のずれ 0.5 px、基準 1 px 以内）。継ぎ目の確かめは、ずれの大きさとは別の理由で基準を外れています",
-                      "kept, inside the line, the gate failed for another reason");
-            for (const char* word : {"測れない", "超えています"}) Check(!Contains(text, word), std::string("no '") + word + "': " + text);
+        CheckText(kept(GS::fail, GC::unmeasurable, {"unconfirmed-content"}, std::nullopt),
+                  "位置はそのままです（測れた所の継ぎ目のずれ 0.5 px、基準 1 px 以内）。継ぎ目のズレを測れない所があります", "kept, places not measured, another finding");
+        // Places not measured with one of the three findings: no line, and the first of them is said.
+        {
+            const auto unverified = kept(GS::fail, GC::unmeasurable, {"unconfirmed-content", "placement-unverified"}, std::nullopt);
+            CheckText(unverified, "位置はそのままです（測れた所の継ぎ目のずれ 0.5 px）。継ぎ目のズレを測れない所があります。図面の配置を確かめられませんでした",
+                      "kept, places not measured, placement unverified");
+            no_line(unverified);
+            const auto dx = kept(GS::fail, GC::unmeasurable, {"dx-unmeasured", "placement-unverified"}, std::nullopt);
+            CheckText(dx, "位置はそのままです（測れた所の継ぎ目のずれ 0.5 px）。継ぎ目のズレを測れない所があります。左右のずれを測れた行がありません（横の線しかありません）",
+                      "kept, places not measured, the baseline component not measured");
+            no_line(dx);
+            const auto transition = kept(GS::fail, GC::unmeasurable, {"transition-outside-band"}, std::nullopt);
+            CheckText(transition, "位置はそのままです（測れた所の継ぎ目のずれ 0.5 px）。継ぎ目のズレを測れない所があります。継ぎ目の確認の設定に問題があります",
+                      "kept, places not measured, mixing outside the measured band");
+            no_line(transition);
         }
-        const auto undetermined = kept(GS::undetermined, GC::none);
+        // A last resort: the report's gate is another composite's, so its findings are not read and the line is not said.
+        for (const std::vector<std::string> findings : {std::vector<std::string>{}, std::vector<std::string>{"placement-unverified"}}) {
+            const auto text = kept(GS::fail, GC::unmeasurable, findings, std::string("redrawn"));
+            CheckText(text, "位置はそのままです（測れた所の継ぎ目のずれ 0.5 px）。継ぎ目のズレを測れない所があります", "kept, places not measured, a last resort");
+            no_line(text);
+        }
+        // Another cause: outside the criteria, with no line.
+        for (const auto cause : {GC::displacement, GC::lift}) {
+            const auto text = kept(GS::fail, cause, {}, std::nullopt);
+            CheckText(text, "位置はそのままです（測れた所の継ぎ目のずれ 0.5 px）。継ぎ目の確かめは基準を外れています", "kept, inside the line, the gate failed for another cause");
+            Check(!Contains(text, "測れない") && !Contains(text, "以内"), "no 'measure' and no 'within': " + text);
+        }
+        const auto undetermined = kept(GS::undetermined, GC::none, {}, std::nullopt);
         CheckText(undetermined, "位置はそのままです（測れた所の継ぎ目のずれ 0.5 px）。継ぎ目のズレを判定できませんでした", "kept, inside the line, the gate could not decide");
-        for (const char* word : {"測れない", "超えています", "以内", "基準"}) Check(!Contains(undetermined, word), std::string("no '") + word + "': " + undetermined);
+        for (const char* word : {"測れない", "以内", "基準"}) Check(!Contains(undetermined, word), std::string("no '") + word + "': " + undetermined);
     }
     CheckText(PhotoCorrectionText(outcome("kept-difference-within-band", 2.25, 1.75, 2.5, std::nullopt)),
               "位置はそのままです。撮った写真から測った位置との差は、継ぎ目で最大 1.75 px で、直す下限（2.25 px）以下です（継ぎ目のずれ 2.5 px）", "kept, the difference within the band");
@@ -623,6 +652,22 @@ int main() {
         CheckText(RegistrationGateStateText(g), "継ぎ目のズレが基準を超えています（最大 2.5 px、基準 1 px）", "fail, displacement");
         g.after.maximum_px = 0.9;
         CheckText(RegistrationGateStateText(g), "継ぎ目のズレが基準を超えています（最大 0.9 px。測定の不確かさを含めると基準 1 px を超えます）", "fail by the uncertainty");
+        {   // Inside the line: with a contradicted placement the maximum is the measured places' and the finding is said; without it, as before.
+            const auto kept_findings = g.findings;
+            g.after.maximum_px = 0.5;
+            g.findings.clear();
+            CheckText(RegistrationGateStateText(g), "継ぎ目のズレが基準を超えています（最大 0.5 px）", "fail inside the line, no contradicted placement");
+            g.findings = {{"global-placement-mismatch", "retake"}};
+            CheckText(RegistrationGateStateText(g), "継ぎ目のズレが基準を超えています（測れた所の最大 0.5 px。図面の配置が、周りの模様から見た位置と食い違っています）",
+                      "fail inside the line, the placement contradicted");
+            Check(ex::registration_gate::PlacementContradicted(g), "the finding is read as a contradicted placement");
+            g.after.maximum_px = 2.5;   // past the line: as before, whatever the findings
+            CheckText(RegistrationGateStateText(g), "継ぎ目のズレが基準を超えています（最大 2.5 px、基準 1 px）", "fail past the line, the placement contradicted");
+            g.findings = {{"global-placement-unverified", "review-visually"}};
+            Check(!ex::registration_gate::PlacementContradicted(g), "another finding is not a contradicted placement");
+            g.findings = kept_findings;
+            g.after.maximum_px = 0.9;
+        }
 
         // The guidance by the cause: a paper that stands up never sends the person to calibrate again.
         g.state = rg::GateState::fail;
