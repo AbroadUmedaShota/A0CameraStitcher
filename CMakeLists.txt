@@ -1656,6 +1656,19 @@ if(BUILD_TESTING)
         endif()
         add_test(NAME pair_review_cover_check_contracts COMMAND a0_confirmed_position_cover_tests "${CMAKE_SOURCE_DIR}/tests/fixtures/rig-profile-v2")
         set_tests_properties(pair_review_cover_check_contracts PROPERTIES TIMEOUT 1800)
+        # The hand steps of the live C without a window (live_hand_lane.hpp): the window's code as it was before the move, written out again and run beside the lane
+        # through scripts of presses, ticks, bakes, draws, captures, drains, stops and passes of time; the situations of the design one by one; the judgement of the
+        # serial of the picture that a press was made on; the checks the runtime is given; and the header read as a file (no word of an Agent's check, no #if, no
+        # window word). No camera, no window.
+        add_executable(a0_live_hand_lane_tests tests/live_hand_lane_tests.cpp)
+        target_include_directories(a0_live_hand_lane_tests PRIVATE src/phase0/include src/common/include)
+        target_link_libraries(a0_live_hand_lane_tests PRIVATE a0_m2_offline_stitcher a0_m2_fixed_composite a0_m2_fixed_composite_v2 a0_m2_capture_registration a0_m2_confirmed_position a0_m2_rig_profile_v2 a0_m2_seam_blend a0_m2_content_registration a0_m2_registration_pose a0_m2_render ole32 windowscodecs)
+        target_compile_definitions(a0_live_hand_lane_tests PRIVATE NOMINMAX)
+        if(MSVC)
+            target_compile_options(a0_live_hand_lane_tests PRIVATE /W4 /permissive- /EHsc /utf-8)
+        endif()
+        add_test(NAME live_hand_lane_contracts COMMAND a0_live_hand_lane_tests "${CMAKE_SOURCE_DIR}")
+        set_tests_properties(live_hand_lane_contracts PROPERTIES TIMEOUT 1800)
         # The seam's top, middle and bottom at native size (#418 stage 0): the row and column decisions, the crops against
         # the composite's pixels, the PNG record, and the inspector (--export-seam-crops, --seam-crops-smoke). No camera.
         add_executable(a0_seam_crops_tests tests/seam_crops_tests.cpp)
