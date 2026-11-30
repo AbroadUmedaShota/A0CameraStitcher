@@ -970,18 +970,6 @@ void ValidateConfirmedPosition(const ConfirmedPosition& p){
 const char* ConfirmedPositionV10Fault(const ConfirmedPosition& p){
     return p.mapping.surface.slope_x!=0?"position slope across the width":"";
 }
-std::vector<cr::ComponentCheck> RegistrationComponentsFromBase(const cr::PoseParameters& pose,const cr::PoseParameters& base,const cr::RegistrationEnvelope& envelope){
-    const auto check=[](cr::EnvelopeComponent component,double value,double limit){
-        if(!std::isfinite(value) || !(limit>0))throw std::invalid_argument("components need a finite pose and a set envelope");
-        return cr::ComponentCheck{component,value,limit,value>limit};
-    };
-    return {
-        check(cr::EnvelopeComponent::position,std::hypot(pose.tx_mm-base.tx_mm,pose.ty_mm-base.ty_mm),envelope.position_mm),
-        check(cr::EnvelopeComponent::rotation,std::abs(pose.rz_deg-base.rz_deg),envelope.rotation_deg),
-        check(cr::EnvelopeComponent::tilt,std::hypot(pose.rx_deg-base.rx_deg,pose.ry_deg-base.ry_deg),envelope.tilt_deg),
-        check(cr::EnvelopeComponent::height,std::abs(pose.tz_percent-base.tz_percent),envelope.height_percent),
-    };
-}
 GeometryLevelDecision::Applied AppliedOfLevel(GeometryLevel level,const RegisteredMapping& mapping){
     return {level!=GeometryLevel::g4,!mapping.surface.IsZero(),mapping.parallax.has_value()};
 }

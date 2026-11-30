@@ -1,0 +1,26 @@
+# Runs the program of agent_stage2_link_closure and reads the map of its link (-DEXE=<exe> -DMAP=<map file>).
+# The program is linked without a0_m2_content_registration and a0_m2_capture_registration (the estimator and the capture's decision); the map must
+# hold no object of those two libraries. The objects that must be in it are the control: they show that the map was read and that the libraries
+# the closure is made of were linked.
+if(NOT EXISTS "${EXE}")
+    message(FATAL_ERROR "the program is missing: ${EXE}")
+endif()
+if(NOT EXISTS "${MAP}")
+    message(FATAL_ERROR "the map of the link is missing: ${MAP}")
+endif()
+execute_process(COMMAND "${EXE}" RESULT_VARIABLE a0_run_result OUTPUT_QUIET ERROR_QUIET)
+if(NOT a0_run_result EQUAL 0)
+    message(FATAL_ERROR "the program returned ${a0_run_result}")
+endif()
+file(READ "${MAP}" a0_map)
+foreach(a0_object registration_components confirmed_position_check fixed_composite_creation_v3 registration_pose)
+    if(NOT a0_map MATCHES "[ :\\/]${a0_object}\.obj")
+        message(FATAL_ERROR "the map has no object ${a0_object}.obj: the closure is not what this test expects")
+    endif()
+endforeach()
+foreach(a0_object content_registration capture_registration)
+    if(a0_map MATCHES "[ :\\/]${a0_object}\.obj")
+        message(FATAL_ERROR "the map has an object of ${a0_object}: the closure reaches the estimator or the capture's decision")
+    endif()
+endforeach()
+message(STATUS "link closure: no object of content_registration or capture_registration in the map")
