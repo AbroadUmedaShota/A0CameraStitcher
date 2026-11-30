@@ -388,10 +388,10 @@ StillReviewResult WriteUncalibratedStillReview(const StillReviewRequest& r){
         }
         ValidateSnapshotHash(decoded,saved,"saved review");
     }
-    // The composite JPEG is saved and verified. The deadline does not undo it (for the registered composite it never did, once the
-    // originals were saved): a window that closes meanwhile is noted (StillReviewResult::deadline_passed) and the report is still
-    // written, so that the JPEG never stays without one. The gate takes the time that is left (none: it is not run and the report
-    // says so); a gate that has begun is finished and kept.
+    // The composite JPEG is saved and verified. The deadline does not undo it, for any review: no check after this point stops the
+    // writer. A window that closes meanwhile is noted (StillReviewResult::deadline_passed) and the report is still written, so that
+    // the JPEG never stays without one. The gate takes the time that is left (none: it is not run and the report says so); a gate
+    // that has begun is finished and kept.
     InvokeTestHook(after_review_jpeg_hook);note_deadline();
     // #417: the gate on Omega with the pair the composite was drawn from, now that the JPEG is safe; then the report's record.
     std::optional<SavedFixedCompositeRegistration> reg_record;

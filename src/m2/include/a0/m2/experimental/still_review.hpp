@@ -432,11 +432,11 @@ struct StillReviewResult {
     // and registration_milliseconds each stage (for the log only: never in the report, addendum 11.25.4).
     std::optional<SavedFixedCompositeRegistration> fixed_composite_registration;
     std::optional<CaptureStageMilliseconds> registration_milliseconds;
-    // True when the request's deadline had passed by the time the writer returned. A registered fixed composite (condition v3) is never
-    // stopped by the deadline: it drops the stages it still can, draws, writes its JPEG and its report, and sets this. Any other
-    // review stops with an exception while the composite JPEG is not yet saved and verified, and after that point finishes the report
-    // and keeps both files (the deadline does not undo a finished composite). The caller shows that the deadline was passed. Never
-    // written into a report.
+    // True when the request's deadline had passed by the time the writer returned. A registered fixed composite (condition v3) whose
+    // request sets survives_deadline (only the pair capture does) is not stopped by the deadline: it drops the stages it still can,
+    // draws, writes its JPEG and its report, and sets this. Every other review (a calibration's sample included) stops with an
+    // exception while the composite JPEG is not yet saved and verified, and after that point finishes the report and keeps both files
+    // (the deadline does not undo a finished composite). The caller shows that the deadline was passed. Never written into a report.
     bool deadline_passed{false};
 };
 // Exists only in the explicitly enabled development preview build. A separate
