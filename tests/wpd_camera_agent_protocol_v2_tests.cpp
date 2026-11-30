@@ -2193,7 +2193,7 @@ void TestResponseReaderRefusals(const Fixtures& fixtures) {
             // The camera alias of a frame is not a field of the composite frame.
             JsonValue root = load(file);
             root.object["payload"].object["cameraAlias"] = Str("CAM-A");
-            violates("composite frame with an alias", root);
+            violates("composite frame with an alias", root, ExpectationOfRoot(root, fixtures.aliases));
         }
         // SOI and EOI.
         const JsonValue sample = load(file);
@@ -2207,7 +2207,7 @@ void TestResponseReaderRefusals(const Fixtures& fixtures) {
                 bytes[position] ^= 0x01U;
                 JsonValue root = sample;
                 root.object["payload"].object["frameBase64"] = Str(EncodeWpdAgentBase64(bytes));
-                violates("composite picture marker " + std::to_string(position), root);
+                violates("composite picture marker " + std::to_string(position), root, ExpectationOfRoot(root, fixtures.aliases));
             }
         }
         // A composite frame of exactly 256 KiB is read; one byte more is not.
@@ -2223,7 +2223,7 @@ void TestResponseReaderRefusals(const Fixtures& fixtures) {
         {
             JsonValue root = load("frame.response.json");
             root.object["payload"].object["placementSerial"] = Num("1");
-            violates("frame with a placement serial", root);
+            violates("frame with a placement serial", root, ExpectationOfRoot(root, fixtures.aliases));
         }
         mutate("frame.response.json", "frame from another camera", {"payload", "width"}, Num("32"),
                [](WpdAgentV2ResponseExpectation& expectation) { expectation.camera_alias = "CAM-B"; });
