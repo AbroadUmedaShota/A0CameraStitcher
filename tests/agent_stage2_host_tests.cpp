@@ -161,6 +161,13 @@ struct World {
     // where they are (the cameras keep running but publish nothing new).
     std::atomic<int> discover_calls{0}, cameras_made{0}, jpeg_reads{0};
     std::atomic<bool> frames_held{false};
+    // The check of a hand step can be held inside the gate (the session's test boundary): while `check_held`, a check that entered waits.
+    std::atomic<bool> check_held{false};
+    std::atomic<int> checks_entered{0};
+    // A camera was destroyed (its worker ended and the session let it go), and what ran after that: the encoder of C (an encoder may be made
+    // slow, so that a picture is being made when the ending begins) and the checks of a hand step.
+    std::atomic<bool> cameras_gone{false};
+    std::atomic<int> encoder_delay_ms{0}, encoder_after_gone{0}, checks_after_gone{0};
 };
 World world;
 
@@ -183,6 +190,9 @@ struct FakeCamera {
         : stopping(shared.stopping), alias(std::move(camera_alias)), id(std::move(camera_id)) {
         ++world.cameras_made;
     }
+    ~FakeCamera() { world.cameras_gone = true; }
+    FakeCamera(const FakeCamera&) = delete;
+    FakeCamera& operator=(const FakeCamera&) = delete;
     std::atomic<bool>& stopping;
     std::string alias;
     std::wstring id;
@@ -245,6 +255,9 @@ std::string PixelsSha(const LiveFramePixels& p) {
 }
 std::vector<std::uint8_t> FakeEncoder(const LiveFramePixels& p) {
     ++encoder_calls;
+    if (world.cameras_gone) ++world.encoder_after_gone;
+    if (const int delay = world.encoder_delay_ms.load(); delay > 0) std::this_thread::sleep_for(std::chrono::milliseconds(delay));
+    if (world.cameras_gone) ++world.encoder_after_gone;
     std::vector<std::uint8_t> out{0xFF, 0xD8};
     const auto sha = PixelsSha(p);
     out.insert(out.end(), sha.begin(), sha.end());
@@ -335,6 +348,11 @@ WpdAgentStage2Boundaries Boundaries(const fs::path& folder, std::optional<LiveVi
     boundaries.encoder = FakeEncoder;
     boundaries.view_maps = std::move(maps);
     boundaries.hash = kHash;
+    boundaries.check_hold = [] {
+        ++world.checks_entered;
+        if (world.cameras_gone) ++world.checks_after_gone;
+        while (world.check_held) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    };
     return boundaries;
 }
 
@@ -752,6 +770,100 @@ void HandSteps(const fs::path& folder) {
     fs::remove_all(root, ignored);
 }
 
+// ---- Presses that wait while a check is held (the session's test boundary holds the check inside the gate) ----
+// With P drawn: one press starts a check, which is held; two more wait behind it. Returns P's serial.
+std::uint32_t HoldACheckWithTwoWaiting(Agent& agent) {
+    const auto serial = State(agent).placement.serial;
+    const int entered = world.checks_entered;
+    world.check_held = true;
+    CHECK(Step(agent, WpdAgentV2Direction::Right, serial) == "PressAccepted");
+    const auto limit = Clock::now() + std::chrono::seconds(10);
+    while (world.checks_entered == entered && Clock::now() < limit) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    CHECK(world.checks_entered == entered + 1);
+    for (int i = 0; i < 2; ++i) CHECK(Step(agent, WpdAgentV2Direction::Up, serial) == "PressAccepted");
+    CHECK(LogHas("route=") && LogHas(" queued=2 "));
+    CHECK(agent.session.HandBusy());
+    return serial;
+}
+
+// StopLive while a check runs and two presses wait: the two are dropped with the development preview's sentence of a stop, in the lane's
+// log line and in the Agent's own; P does not move. The next session begins with no sentence.
+void PressesDroppedByTheStop(const fs::path& folder) {
+    ClearLog();
+    Agent agent(Boundaries(folder));
+    CHECK(StartAndDraw(agent).has_value());
+    const auto serial = HoldACheckWithTwoWaiting(agent);
+    CHECK(Press(agent, WpdAgentV2Press::StopLive) == "PressAccepted");
+    world.check_held = false;
+    const auto lost = LiveHandQueueLostText(2, true);
+    CHECK(PumpUntil(agent, [&] { return HandNotice(State(agent)) == lost; }, 30000));
+    CHECK(LogHas("C ui_live_hand_presses_dropped reason=live-stopped presses=2 "));
+    CHECK(LogHas("C agent_hand_lost_by_stop presses=2 "));
+    CHECK(!LogHas("reason=session-begin"));
+    CHECK(State(agent).placement.serial == serial);
+    CHECK(PumpUntil(agent, [&] { return State(agent).presses[0].allowed; }));
+    // The step that the check accepted before the stop goes with P into the next session (it is drawn there); the sentence goes.
+    CHECK(Press(agent, WpdAgentV2Press::StartLive) == "PressAccepted");
+    CHECK(HandNotice(State(agent)) == "<none>");
+    CHECK(SettledAt(agent, serial + 1));
+    CHECK(State(agent).placement.source == WpdAgentV2PlacementSource::Manual);
+}
+
+// StartLive comes while the check of the session before still runs and two presses wait (a tick has not taken its result yet): the session
+// start waits for the check, takes the position that it accepted into the machine that the new session carries over, and drops the two with the
+// development preview's sentence of a session start.
+void PressesDroppedWhenASessionBegins(const fs::path& folder) {
+    ClearLog();
+    Agent agent(Boundaries(folder));
+    CHECK(StartAndDraw(agent).has_value());
+    const auto serial = HoldACheckWithTwoWaiting(agent);
+    CHECK(Press(agent, WpdAgentV2Press::StopLive) == "PressAccepted");
+    CHECK(PumpUntil(agent, [&] { return State(agent).presses[0].allowed; }));
+    CHECK(agent.session.HandBusy());
+    std::thread release([] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        world.check_held = false;
+    });
+    CHECK(Press(agent, WpdAgentV2Press::StartLive) == "PressAccepted");
+    release.join();
+    CHECK(HandNotice(State(agent)) == LiveHandQueueLostText(2));
+    CHECK(LogHas("C ui_live_hand_presses_dropped reason=session-begin presses=2 "));
+    CHECK(!LogHas("agent_hand_lost_by_stop"));
+    CHECK(SettledAt(agent, serial + 1));
+    CHECK(State(agent).placement.source == WpdAgentV2PlacementSource::Manual);
+}
+
+// The ending while a check is held and a picture of C is being made: the ending waits for the check; the loop of C and the check end before
+// the workers of the cameras are joined and the cameras go (nothing of the lanes runs after a camera went), and the ending closes.
+void EndingWaitsForTheLanes(const fs::path& folder) {
+    ClearLog();
+    world.encoder_delay_ms = 60;
+    {
+        Agent agent(Boundaries(folder));
+        CHECK(StartAndDraw(agent).has_value());
+        world.cameras_gone = false;
+        world.encoder_after_gone = 0;
+        world.checks_after_gone = 0;
+        (void)HoldACheckWithTwoWaiting(agent);
+        std::atomic<bool> returned{false}, closed{false};
+        std::thread ending([&] {
+            closed = agent.dispatcher.Shutdown();
+            returned = true;
+        });
+        std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        CHECK(!returned);   // the ending waits for the check that runs
+        CHECK(!world.cameras_gone);
+        world.check_held = false;
+        ending.join();
+        CHECK(returned && closed);
+        CHECK(LogHas("agent_shutdown=closed"));
+        CHECK(world.cameras_gone);
+        CHECK(world.encoder_after_gone == 0 && world.checks_after_gone == 0);
+    }
+    world.encoder_delay_ms = 0;
+    world.check_held = false;
+}
+
 // A session whose condition cannot be read, after one that could: no position and no sentence of the hand lane are carried into it, and P
 // with its serial is there again for the next session that reads the same condition.
 void UnreadableAfterRead(const fs::path& folder) {
@@ -1074,6 +1186,8 @@ void Sources(const fs::path& root) {
         const auto begins = session_source.find("AgentHandSessionBegins(");
         CHECK(ends != std::string::npos && ends < copy && copy < read && read < made && made < begins && begins != std::string::npos);
     }
+    // The test boundary that holds a check reaches the gate in one place, from the boundaries only.
+    CHECK(Count(session_source, ".hold") == 1 && Count(session_source, "gate_.hold=boundaries_.check_hold;") == 1);
     CHECK(Count(hand, "lane.Drain()") == 1 && Count(hand, "lane.SetNotice(dropped ? LiveHandQueueLostText(dropped) : std::string());") == 1);
     // The spelling of a level mark is written in the pipe agreement only, not in the part.
     CHECK(Count(Source(root, inc + "d810_level_text.hpp"), "\"bodyUnverified\"") == 0);
@@ -1089,7 +1203,7 @@ void Sources(const fs::path& root) {
     }
     // Not on yet: the Agent's main reads none of the stage 2 headers and no word of v2.
     const auto agent_main = Source(root, "src/phase0/wpd_camera_agent_main.cpp");
-    for (const char* word : {"agent_stage2_", "wpd_camera_agent_v2", "WpdAgentV2", "WpdCameraAgentV2", "wpd-dual.v2", "live_hand_lane", "d810_level_text"}) {
+    for (const char* word : {"agent_stage2_", "wpd_camera_agent_v2", "WpdAgentV2", "WpdCameraAgentV2", "wpd-dual.v2", "live_hand_lane", "d810_level_text", "check_hold"}) {
         Expect(agent_main.find(word) == std::string::npos, std::string("the Agent's main does not read ") + word);
     }
 }
@@ -1143,6 +1257,12 @@ int main(int argc, char* argv[]) {
         HandSteps(normal);
         step("unreadable after read");
         UnreadableAfterRead(normal);
+        step("presses dropped by the stop");
+        PressesDroppedByTheStop(normal);
+        step("presses dropped when a session begins");
+        PressesDroppedWhenASessionBegins(normal);
+        step("the ending waits for the lanes");
+        EndingWaitsForTheLanes(normal);
         step("step ledger");
         StepLedger(normal);
         step("lane waits for its check");

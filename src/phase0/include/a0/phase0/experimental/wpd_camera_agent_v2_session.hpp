@@ -31,6 +31,9 @@ struct WpdAgentStage2Boundaries {
     std::optional<LiveViewMaps> view_maps;
     a0::m2::experimental::FixedCompositeSha256 hash{a0::m2::experimental::FixedCompositeBytesSha256};
     std::chrono::milliseconds composite_period{kAgentCompositePeriod};
+    // A camera-free test only: called by each check of a hand step inside the gate, before the check runs (it may hold the check there). The
+    // product leaves it empty.
+    std::function<void()> check_hold;
 };
 
 // What the stage 2 session reads of a camera besides stage 1: the newest decoded pixels and the level of the newest frame with its history.
@@ -54,6 +57,7 @@ public:
     explicit WpdCameraAgentV2Session(WpdAgentStage2Boundaries boundaries,Backend backend=Backend{},
         std::chrono::milliseconds close_budget=kAgentCloseBudget):
         boundaries_(std::move(boundaries)),base_(std::move(backend),close_budget){
+        gate_.hold=boundaries_.check_hold;
         LiveHandHost host;
         // The lane calls these from the host lock only (its check's thread takes copies of `log` and `redact`, which point at nothing of this
         // object).
