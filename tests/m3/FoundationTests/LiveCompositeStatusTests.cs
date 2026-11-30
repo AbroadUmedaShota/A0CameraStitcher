@@ -3,13 +3,14 @@ using System.Text;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using A0CameraStitcher.M3.Foundation;
+using A0CameraStitcher.M3.Foundation.Hardware;
 
 /// <summary>
 /// Tests for the display types of the joined video stage (Issue #351, stage 2) and for the rule that decides whether the
 /// hand step buttons can be pressed. Every input is read from the samples under <c>tests/fixtures/wpd-camera-agent-v2</c>
-/// (the answers an Agent of that stage gives), and the screen side comes from the real
-/// <see cref="OperatorReadinessEvaluator.Evaluate"/>, not from a hand-made decision. The last test checks that nothing
-/// in the shipped path builds or reads these types yet.
+/// (the answers an Agent of that stage gives) by the real codec and mapped to the display types by the real mapping, and
+/// the screen side comes from the real <see cref="OperatorReadinessEvaluator.Evaluate"/>, not from a hand-made decision.
+/// The last test checks that nothing in the shipped path builds or reads these types yet.
 /// </summary>
 static class LiveCompositeStatusTests
 {
@@ -34,79 +35,72 @@ static class LiveCompositeStatusTests
         nameof(LiveCompositeLevel), nameof(LiveCompositePressPermission), nameof(LiveCompositePicture),
         nameof(LiveHandStepDirection), nameof(LiveHandStepSize), nameof(LiveHandStepOption),
         nameof(LiveHandStepRequest), nameof(LiveHandStepTable), nameof(LiveHandStepCamera),
+        nameof(LiveCompositeStatusFromWpdV2),
     ];
 
     // ---- Reading the samples -------------------------------------------------------------------
 
-    private static byte[] ReadBytes(string name)
+    internal static byte[] ReadBytes(string name)
     {
         var path = Path.Combine(FixtureDirectory, name);
         Check.True(File.Exists(path), $"The sample '{name}' was not copied next to the test binary.");
         return File.ReadAllBytes(path);
     }
 
-    private static JsonNode Payload(string name) => JsonNode.Parse(ReadBytes(name))!["payload"]!;
+    internal static string ReadSample(string name) => new UTF8Encoding(false, true).GetString(ReadBytes(name));
+
+    internal static JsonNode Payload(string name) => JsonNode.Parse(ReadBytes(name))!["payload"]!;
 
     private static JsonNode StepPositionPress(JsonNode payload) =>
         payload["presses"]!.AsArray().Single(press => press!["press"]!.GetValue<string>() == "StepPosition")!;
 
-    private static LiveCompositeStatus BuildStatus(JsonNode payload, int stage)
+    internal static string RequestIdOf(string requestFile) => JsonNode.Parse(ReadBytes(requestFile))!["requestId"]!.GetValue<string>();
+
+    /// <summary>What the real codec reads from the hello sample.</summary>
+    internal static WpdV2HelloResult Hello()
     {
-        var composite = payload["composite"]!;
-        var draw = composite["status"]!.GetValue<string>() switch
-        {
-            "unavailable" => LiveCompositeDrawState.Unavailable,
-            "drawn" => LiveCompositeDrawState.Drawn,
-            "notBuilt" => LiveCompositeDrawState.NotBuilt,
-            var other => throw new InvalidOperationException($"The sample has an unknown draw state '{other}'."),
-        };
-        var source = payload["placement"]!["source"]!.GetValue<string>() switch
-        {
-            "none" => LiveCompositePlacementSource.None,
-            "fixed-condition" => LiveCompositePlacementSource.FixedCondition,
-            "manual" => LiveCompositePlacementSource.Manual,
-            var other => throw new InvalidOperationException($"The sample has an unknown position source '{other}'."),
-        };
-        var rows = composite["rows"]!.AsArray()
-            .Select(row => new LiveCompositeRow(row!["kind"]!.GetValue<string>(), row["text"]!.GetValue<string>()))
-            .ToArray();
-        var levels = payload["level"]!.AsArray()
-            .Select(level => new LiveCompositeLevel(
-                level!["alias"]!.GetValue<string>(),
-                level["mark"]!.GetValue<string>() switch
-                {
-                    "none" => LiveCompositeLevelMark.None,
-                    "collecting" => LiveCompositeLevelMark.Collecting,
-                    "bodyUnverified" => LiveCompositeLevelMark.BodyUnverified,
-                    var other => throw new InvalidOperationException($"The sample has an unknown level mark '{other}'."),
-                },
-                level["text"]!.GetValue<string>()))
-            .ToArray();
-        var press = StepPositionPress(payload);
-        return LiveCompositeStatus.Create(
-            stage,
-            draw,
-            composite["frameNumber"]!.GetValue<int>(),
-            rows,
-            new LiveCompositePlacement(source, payload["placement"]!["serial"]!.GetValue<int>()),
-            levels,
-            new LiveCompositePressPermission(press["allowed"]!.GetValue<bool>(), press["reason"]!.GetValue<string>()));
+        var reply = WpdCameraAgentProtocolV2Codec.DeserializeHelloResponse(
+            ReadSample("hello.response.json"), RequestIdOf("hello.request.json"));
+        Check.True(reply.Succeeded, "The hello sample must be accepted by the codec.");
+        return reply.Value!;
     }
 
-    private static LiveHandStepTable BuildTable()
+    /// <summary>What the real codec reads from one state sample, against the aliases the hello sample lists.</summary>
+    internal static WpdV2StateResult State(string sample)
     {
-        var table = Payload("hello.response.json")["stepPosition"]!;
-        return LiveHandStepTable.Create(
-            table["cameras"]!.AsArray()
-                .Select(camera => new LiveHandStepCamera(camera!["alias"]!.GetValue<string>(), camera["text"]!.GetValue<string>()))
-                .ToArray(),
-            table["directions"]!.AsArray().Select(name => DirectionOf(name!.GetValue<string>())).ToArray(),
-            table["sizes"]!.AsArray()
-                .Select(size => new LiveHandStepOption(SizeOf(size!["size"]!.GetValue<string>()), size["text"]!.GetValue<string>()))
-                .ToArray());
+        var reply = WpdCameraAgentProtocolV2Codec.DeserializeStateResponse(
+            ReadSample($"state-{sample}.response.json"), RequestIdOf("state.request.json"), Hello().Cameras);
+        Check.True(reply.Succeeded, $"The state sample '{sample}' must be accepted by the codec.");
+        return reply.Value!;
     }
 
-    private static LiveHandStepDirection DirectionOf(string name) => name switch
+    /// <summary>The status the screen gets from the hello sample (its stage replaced by <paramref name="stage"/>) and one state sample.</summary>
+    internal static LiveCompositeStatus BuildStatus(string sample, int stage = LiveCompositeStatus.CompositeStage) =>
+        LiveCompositeStatusFromWpdV2.ToStatus(Hello() with { Stage = stage }, State(sample));
+
+    internal static LiveHandStepTable BuildTable() => LiveCompositeStatusFromWpdV2.ToHandStepTable(Hello());
+
+    /// <summary>The picture of the picture sample (frame 12, drawn at position serial 2), as the screen makes it.</summary>
+    internal static LiveCompositePicture SamplePicture()
+    {
+        var reply = WpdCameraAgentProtocolV2Codec.DeserializeCompositeFrameResponse(
+            ReadSample("composite-frame.response.json"), RequestIdOf("composite-frame.request.json"));
+        Check.True(reply.Succeeded, "The picture sample must be accepted by the codec.");
+        return LiveCompositeStatusFromWpdV2.ToPicture(reply.Value!);
+    }
+
+    /// <summary>A picture at a chosen number and position serial, made the only way a picture is made: from the Agent's picture answer.</summary>
+    internal static LiveCompositePicture PictureAt(int frameNumber, int placementSerial) =>
+        LiveCompositeStatusFromWpdV2.ToPicture(new WpdV2CompositeFrameResult
+        {
+            FrameNumber = frameNumber,
+            PlacementSerial = placementSerial,
+            Width = 32,
+            Height = 16,
+            Jpeg = [0xFF, 0xD8, 0xFF, 0xD9],
+        });
+
+    internal static LiveHandStepDirection DirectionOf(string name) => name switch
     {
         "left" => LiveHandStepDirection.Left,
         "right" => LiveHandStepDirection.Right,
@@ -117,7 +111,7 @@ static class LiveCompositeStatusTests
         _ => throw new InvalidOperationException($"The sample has an unknown direction '{name}'."),
     };
 
-    private static LiveHandStepSize SizeOf(string name) => name switch
+    internal static LiveHandStepSize SizeOf(string name) => name switch
     {
         "fine" => LiveHandStepSize.Fine,
         "coarse" => LiveHandStepSize.Coarse,
@@ -204,7 +198,7 @@ static class LiveCompositeStatusTests
         {
             var file = ReadBytes($"state-{sample}.response.json");
             var payload = JsonNode.Parse(file)!["payload"]!;
-            var status = BuildStatus(payload, LiveCompositeStatus.CompositeStage);
+            var status = BuildStatus(sample);
 
             var rows = payload["composite"]!["rows"]!.AsArray();
             Check.Equal(rows.Count, status.Rows.Count);
@@ -224,8 +218,19 @@ static class LiveCompositeStatusTests
             for (var index = 0; index < levels.Count; index++)
             {
                 Check.Equal(levels[index]!["alias"]!.GetValue<string>(), status.Levels[index].Alias);
+                SameBytes(levels[index]!["position"]!.GetValue<string>(), status.Levels[index].Position, $"The position words {index} of '{sample}'");
+                FoundInFile(file, status.Levels[index].Position, $"The position words {index} of '{sample}'");
                 SameBytes(levels[index]!["text"]!.GetValue<string>(), status.Levels[index].Text, $"The level line {index} of '{sample}'");
                 FoundInFile(file, status.Levels[index].Text, $"The level line {index} of '{sample}'");
+            }
+
+            var cameras = payload["stepPosition"]!["cameras"]!.AsArray();
+            Check.Equal(cameras.Count, status.MovableCameras.Count);
+            for (var index = 0; index < cameras.Count; index++)
+            {
+                Check.Equal(cameras[index]!["alias"]!.GetValue<string>(), status.MovableCameras[index].Alias);
+                SameBytes(cameras[index]!["text"]!.GetValue<string>(), status.MovableCameras[index].Text, $"The words for a movable camera {index} of '{sample}'");
+                FoundInFile(file, status.MovableCameras[index].Text, $"The words for a movable camera {index} of '{sample}'");
             }
 
             var press = StepPositionPress(payload);
@@ -241,36 +246,47 @@ static class LiveCompositeStatusTests
         }
 
         // The samples are one kind of text. Words with a space at either end, a full-width space, a no-break space,
-        // a tab, doubled spaces and the longest sentence the agreement allows must come through the same way.
+        // a tab, doubled spaces and the longest sentence the agreement allows must come through the same way. They are
+        // put into what the codec read (the codec's own checks on text are the codec's tests), so the mapping and the
+        // display types are what is held to the bytes.
         var awkward = new[]
         {
             "  space at both ends  ",
             "　full-width space first and last　",
-            " no-break space ",
+            " no-break space ",
             "tab\tinside  and  doubled spaces",
             "trailing newline\n",
             new string('あ', 170) + "ab",
         };
         Check.Equal(512, Encoding.UTF8.GetByteCount(awkward[^1]));
+        var hello = Hello();
+        var live = State("live");
+        var idle = State("idle");
+        Check.True(idle.Presses[2].Press == WpdV2Press.StepPosition, "The third press of a state is the hand step.");
         var today = FixedToday;
         foreach (var words in awkward)
         {
-            var payload = Payload("state-live.response.json");
-            payload["composite"]!["rows"]![1]!["text"] = words;
-            payload["level"]![0]!["text"] = words;
-            payload = ReparsedWith(payload);
-            var status = BuildStatus(payload, LiveCompositeStatus.CompositeStage);
+            var state = live with
+            {
+                Composite = live.Composite with
+                {
+                    Rows = [live.Composite.Rows[0], live.Composite.Rows[1] with { Text = words }, .. live.Composite.Rows.Skip(2)],
+                },
+                Level = [live.Level[0] with { Text = words, Position = words }, .. live.Level.Skip(1)],
+                StepCameras = [live.StepCameras[0] with { Text = words }],
+            };
+            var status = LiveCompositeStatusFromWpdV2.ToStatus(hello, state);
             SameBytes(words, status.Rows[1].Text, "An awkward band row");
             SameBytes(words, status.Levels[0].Text, "An awkward level line");
+            SameBytes(words, status.Levels[0].Position, "An awkward position word");
+            SameBytes(words, status.MovableCameras[0].Text, "An awkward word for a movable camera");
 
-            var idle = Payload("state-idle.response.json");
-            StepPositionPress(idle)["reason"] = words;
-            idle = ReparsedWith(idle);
-            var refused = BuildStatus(idle, LiveCompositeStatus.CompositeStage);
+            var refusedState = idle with { Presses = [idle.Presses[0], idle.Presses[1], idle.Presses[2] with { Reason = words }] };
+            var refused = LiveCompositeStatusFromWpdV2.ToStatus(hello, refusedState);
             SameBytes(words, refused.StepPosition.Reason, "An awkward reason");
             var screen = OperatorReadinessEvaluator.Evaluate(
                 Snapshot(true, false), OperatorUiState.Ready, today, hasExportableResult: false, canRestitch: false);
-            var decision = OperatorReadinessEvaluator.EvaluatePositionStep(screen, refused);
+            var decision = OperatorReadinessEvaluator.EvaluatePositionStep(screen, refused, SamplePicture());
             Check.False(decision.Allowed, "The Agent's refusal must keep the press off.");
             SameBytes(words, decision.DisabledReason, "The reason the screen shows");
         }
@@ -278,9 +294,7 @@ static class LiveCompositeStatusTests
         return Task.CompletedTask;
     }
 
-    private static JsonNode ReparsedWith(JsonNode payload) => JsonNode.Parse(payload.ToJsonString())!;
-
-    // ---- 2. Agent's permission AND the screen's permission AND the Agent's stage -----------------------
+    // ---- 2. Agent's permission AND the screen's permission AND the Agent's stage AND a picture ------
 
     public static Task StepPositionNeedsEveryPermissionAsync()
     {
@@ -293,19 +307,24 @@ static class LiveCompositeStatusTests
             Check.Equal(screen.ExpectedPermit, screen.Availability.LiveView.Allowed);
         }
 
+        var picture = SamplePicture();
         var permitted = 0;
         var blockedByScreen = 0;
         var blockedByAgent = 0;
         var blockedByStage = 0;
+        var blockedByPicture = 0;
         var walked = 0;
         foreach (var screen in screens)
         {
             // No Agent word yet (a stage 1 Agent never sends one, and the client has nothing to build from).
-            var none = OperatorReadinessEvaluator.EvaluatePositionStep(screen.Availability, null);
-            Check.False(none.Allowed, $"Without an Agent answer the press must stay off ({screen.Name}).");
-            Check.Equal(OperatorIntegrationSlots.PositionStepDisabledReason, none.DisabledReason);
-            blockedByStage++;
-            walked++;
+            foreach (var shown in new[] { picture, null })
+            {
+                var none = OperatorReadinessEvaluator.EvaluatePositionStep(screen.Availability, null, shown);
+                Check.False(none.Allowed, $"Without an Agent answer the press must stay off ({screen.Name}).");
+                Check.Equal(OperatorIntegrationSlots.PositionStepDisabledReason, none.DisabledReason);
+                blockedByStage++;
+                walked++;
+            }
 
             foreach (var sample in StateSamples)
             {
@@ -315,7 +334,7 @@ static class LiveCompositeStatusTests
 
                 // Stage 1: every sample, every screen: the press never turns on, and the words are the placeholder's.
                 var stageOne = OperatorReadinessEvaluator.EvaluatePositionStep(
-                    screen.Availability, BuildStatus(payload, stage: 1));
+                    screen.Availability, BuildStatus(sample, stage: 1), picture);
                 Check.False(stageOne.Allowed, $"A stage 1 Agent must never turn the press on ({screen.Name}, {sample}).");
                 Check.Equal(OperatorIntegrationSlots.PositionStepDisabledReason, stageOne.DisabledReason);
                 blockedByStage++;
@@ -325,14 +344,14 @@ static class LiveCompositeStatusTests
                 foreach (var otherStage in new[] { 0, 3, int.MaxValue })
                 {
                     var other = OperatorReadinessEvaluator.EvaluatePositionStep(
-                        screen.Availability, BuildStatus(payload, otherStage));
+                        screen.Availability, BuildStatus(sample, otherStage), picture);
                     Check.False(other.Allowed, $"Only a stage 2 Agent can turn the press on ({screen.Name}, {sample}, stage {otherStage}).");
                     blockedByStage++;
                     walked++;
                 }
 
                 var stageTwo = OperatorReadinessEvaluator.EvaluatePositionStep(
-                    screen.Availability, BuildStatus(payload, stage: 2));
+                    screen.Availability, BuildStatus(sample), picture);
                 walked++;
                 Check.Equal(screen.ExpectedPermit && agentAllows, stageTwo.Allowed);
                 if (stageTwo.Allowed)
@@ -353,10 +372,30 @@ static class LiveCompositeStatusTests
                     blockedByAgent++;
                 }
 
+                // No picture on the screen: whatever allowed the press before no longer does, and the screen says so.
+                // When the screen or the Agent already blocks, their reason is the one shown.
+                var noPicture = OperatorReadinessEvaluator.EvaluatePositionStep(
+                    screen.Availability, BuildStatus(sample), null);
+                walked++;
+                Check.False(noPicture.Allowed, $"A press with no picture on the screen must stay off ({screen.Name}, {sample}).");
+                if (!screen.ExpectedPermit)
+                {
+                    SameBytes(screen.Availability.LiveView.DisabledReason, noPicture.DisabledReason, "The screen's own reason");
+                }
+                else if (!agentAllows)
+                {
+                    SameBytes(agentReason, noPicture.DisabledReason, "The Agent's reason");
+                }
+                else
+                {
+                    SameBytes(LiveCompositeStatus.NoPictureOnScreen, noPicture.DisabledReason, "The words for a missing picture");
+                    blockedByPicture++;
+                }
+
                 // The Agent refuses and gives no reason: the screen still says something, and says it is the Agent.
                 if (!agentAllows)
                 {
-                    var spoken = BuildStatus(payload, 2);
+                    var spoken = BuildStatus(sample);
                     var silent = LiveCompositeStatus.Create(
                         2,
                         spoken.DrawState,
@@ -364,8 +403,9 @@ static class LiveCompositeStatusTests
                         spoken.Rows,
                         spoken.Placement,
                         spoken.Levels,
-                        new LiveCompositePressPermission(false, string.Empty));
-                    var silentDecision = OperatorReadinessEvaluator.EvaluatePositionStep(screen.Availability, silent);
+                        spoken.MovableCameras,
+                        LiveCompositePressPermission.Deny(string.Empty));
+                    var silentDecision = OperatorReadinessEvaluator.EvaluatePositionStep(screen.Availability, silent, picture);
                     Check.False(silentDecision.Allowed, "A refusal without a reason is still a refusal.");
                     Check.True(silentDecision.DisabledReason.Length > 0, "A refusal without a reason still needs words on the screen.");
                     walked++;
@@ -374,10 +414,13 @@ static class LiveCompositeStatusTests
         }
 
         Check.True(permitted > 0, "The walk must reach a permitted press, or it proves nothing.");
-        Check.True(blockedByScreen > 0 && blockedByAgent > 0 && blockedByStage > 0, "The walk must reach every kind of block.");
-        // 30 screens x (1 without an answer + 7 samples x (stage 1 + 3 other stages + stage 2) + 3 samples where the Agent refuses (silent)):
-        // the three refusing samples are initial, idle and failed.
-        Check.Equal(30 * (1 + (7 * 5) + 3), walked);
+        Check.True(
+            blockedByScreen > 0 && blockedByAgent > 0 && blockedByStage > 0 && blockedByPicture > 0,
+            "The walk must reach every kind of block.");
+        // 30 screens x (2 without an answer (with and without a picture)
+        //   + 7 samples x (stage 1 + 3 other stages + stage 2 + stage 2 without a picture)
+        //   + 3 samples where the Agent refuses (silent)): the three refusing samples are initial, idle and failed.
+        Check.Equal(30 * (2 + (7 * 6) + 3), walked);
         return Task.CompletedTask;
     }
 
@@ -385,14 +428,15 @@ static class LiveCompositeStatusTests
 
     public static Task HandStepRequestsFollowTheAgentTableAsync()
     {
-        var hello = Payload("hello.response.json");
         var index = JsonNode.Parse(ReadBytes("index.json"))!;
-        Check.Equal(LiveCompositeStatus.CompositeStage, hello["stage"]!.GetValue<int>());
+        var helloPayload = Payload("hello.response.json");
+        Check.Equal(LiveCompositeStatus.CompositeStage, helloPayload["stage"]!.GetValue<int>());
 
         var table = BuildTable();
+        var status = BuildStatus("live");
         Check.SequenceEqual(
             index["movableAliases"]!.AsArray().Select(alias => alias!.GetValue<string>()),
-            table.MovableCameras.Select(camera => camera.Alias));
+            status.MovableCameras.Select(camera => camera.Alias));
         Check.SequenceEqual(
             index["directions"]!.AsArray().Select(name => DirectionOf(name!.GetValue<string>())),
             table.Directions);
@@ -400,7 +444,7 @@ static class LiveCompositeStatusTests
             index["sizes"]!.AsArray().Select(name => SizeOf(name!.GetValue<string>())),
             table.Sizes.Select(option => option.Size));
         Check.False(
-            table.MovableCameras.Any(camera => camera.Alias == hello["cameras"]![0]!.GetValue<string>()),
+            status.MovableCameras.Any(camera => camera.Alias == helloPayload["cameras"]![0]!.GetValue<string>()),
             "The reference camera must not be movable.");
         var file = ReadBytes("hello.response.json");
         foreach (var option in table.Sizes)
@@ -408,36 +452,34 @@ static class LiveCompositeStatusTests
             FoundInFile(file, option.Text, "A step size sentence");
         }
 
-        // The words for a movable camera are the Agent's, held as sent, and they do not carry the camera's name.
-        var cameraNodes = hello["stepPosition"]!["cameras"]!.AsArray();
-        Check.Equal(cameraNodes.Count, table.MovableCameras.Count);
-        for (var position = 0; position < cameraNodes.Count; position++)
+        // The words for a movable camera come with each state and do not carry the camera's name.
+        foreach (var sample in StateSamples)
         {
-            SameBytes(cameraNodes[position]!["text"]!.GetValue<string>(), table.MovableCameras[position].Text, "The words for a movable camera");
-            FoundInFile(file, table.MovableCameras[position].Text, "The words for a movable camera");
+            var words = BuildStatus(sample).MovableCameras;
+            Check.Equal(1, words.Count);
             foreach (var registered in index["registeredAliases"]!.AsArray())
             {
                 Check.False(
-                    table.MovableCameras[position].Text.Contains(registered!.GetValue<string>(), StringComparison.Ordinal),
+                    words[0].Text.Contains(registered!.GetValue<string>(), StringComparison.Ordinal),
                     "The Agent's words for a camera do not carry a camera name.");
             }
         }
 
-        var seen = new LiveCompositePicture(12, 2);
-        var request = table.CreateRequest("CAM-B", LiveHandStepDirection.Right, LiveHandStepSize.Fine, seen);
+        var seen = SamplePicture();
+        var request = LiveHandStepRequest.Create(table, status, "CAM-B", LiveHandStepDirection.Right, LiveHandStepSize.Fine, seen);
         Check.Equal("CAM-B", request.CameraAlias);
         Check.Equal(LiveHandStepDirection.Right, request.Direction);
         Check.Equal(LiveHandStepSize.Fine, request.Size);
         Check.Equal(2, request.SeenSerial);
 
         var made = 0;
-        foreach (var camera in table.MovableCameras)
+        foreach (var camera in status.MovableCameras)
         {
             foreach (var direction in table.Directions)
             {
                 foreach (var option in table.Sizes)
                 {
-                    var each = table.CreateRequest(camera.Alias, direction, option.Size, new LiveCompositePicture(1, 7));
+                    var each = LiveHandStepRequest.Create(table, status, camera.Alias, direction, option.Size, PictureAt(1, 7));
                     Check.Equal(7, each.SeenSerial);
                     made++;
                 }
@@ -449,51 +491,56 @@ static class LiveCompositeStatusTests
         foreach (var wrong in new[] { "CAM-A", "cam-b", "Cam-B", "CAM-C", "CAM-B ", string.Empty })
         {
             Check.Throws<ArgumentException>(() =>
-                table.CreateRequest(wrong, LiveHandStepDirection.Left, LiveHandStepSize.Coarse, seen));
+                LiveHandStepRequest.Create(table, status, wrong, LiveHandStepDirection.Left, LiveHandStepSize.Coarse, seen));
         }
 
         Check.Throws<ArgumentNullException>(() =>
-            table.CreateRequest(null!, LiveHandStepDirection.Left, LiveHandStepSize.Coarse, seen));
+            LiveHandStepRequest.Create(null!, status, "CAM-B", LiveHandStepDirection.Left, LiveHandStepSize.Coarse, seen));
         Check.Throws<ArgumentNullException>(() =>
-            table.CreateRequest("CAM-B", LiveHandStepDirection.Left, LiveHandStepSize.Coarse, null!));
+            LiveHandStepRequest.Create(table, null!, "CAM-B", LiveHandStepDirection.Left, LiveHandStepSize.Coarse, seen));
+        Check.Throws<ArgumentNullException>(() =>
+            LiveHandStepRequest.Create(table, status, null!, LiveHandStepDirection.Left, LiveHandStepSize.Coarse, seen));
+        Check.Throws<ArgumentNullException>(() =>
+            LiveHandStepRequest.Create(table, status, "CAM-B", LiveHandStepDirection.Left, LiveHandStepSize.Coarse, null!));
         Check.Throws<ArgumentException>(() =>
-            table.CreateRequest("CAM-B", (LiveHandStepDirection)99, LiveHandStepSize.Coarse, seen));
+            LiveHandStepRequest.Create(table, status, "CAM-B", (LiveHandStepDirection)99, LiveHandStepSize.Coarse, seen));
         Check.Throws<ArgumentException>(() =>
-            table.CreateRequest("CAM-B", LiveHandStepDirection.Left, (LiveHandStepSize)99, seen));
-        Check.Throws<ArgumentException>(() =>
-            table.CreateRequest("CAM-B", LiveHandStepDirection.Left, LiveHandStepSize.Coarse, new LiveCompositePicture(1, -1)));
+            LiveHandStepRequest.Create(table, status, "CAM-B", LiveHandStepDirection.Left, (LiveHandStepSize)99, seen));
 
         // A table that offers less than the sample table: what it does not list is refused.
         var narrow = LiveHandStepTable.Create(
-            [new LiveHandStepCamera("CAM-B", "words")],
             [LiveHandStepDirection.Left],
             [new LiveHandStepOption(LiveHandStepSize.Coarse, "coarse sentence")]);
         Check.Throws<ArgumentException>(() =>
-            narrow.CreateRequest("CAM-B", LiveHandStepDirection.Right, LiveHandStepSize.Coarse, seen));
+            LiveHandStepRequest.Create(narrow, status, "CAM-B", LiveHandStepDirection.Right, LiveHandStepSize.Coarse, seen));
         Check.Throws<ArgumentException>(() =>
-            narrow.CreateRequest("CAM-B", LiveHandStepDirection.Left, LiveHandStepSize.Fine, seen));
+            LiveHandStepRequest.Create(narrow, status, "CAM-B", LiveHandStepDirection.Left, LiveHandStepSize.Fine, seen));
+
+        // The cameras are looked up in the status that is current when the person presses, not in a list kept from before:
+        // a later state that no longer lists a camera as movable makes that camera refused.
+        var later = LiveCompositeStatus.Create(
+            2, status.DrawState, status.FrameNumber, status.Rows, status.Placement, status.Levels, [], status.StepPosition);
+        Check.Throws<ArgumentException>(() =>
+            LiveHandStepRequest.Create(table, later, "CAM-B", LiveHandStepDirection.Left, LiveHandStepSize.Coarse, seen));
 
         // The table itself refuses repeated or unknown entries.
+        Check.Throws<ArgumentException>(() => LiveHandStepTable.Create([LiveHandStepDirection.Left, LiveHandStepDirection.Left], []));
+        Check.Throws<ArgumentException>(() => LiveHandStepTable.Create([(LiveHandStepDirection)99], []));
         Check.Throws<ArgumentException>(() => LiveHandStepTable.Create(
-            [new LiveHandStepCamera("CAM-B", "words"), new LiveHandStepCamera("CAM-B", "other words")], [], []));
-        Check.Throws<ArgumentException>(() => LiveHandStepTable.Create([new LiveHandStepCamera("CAM-B", null!)], [], []));
-        Check.Throws<ArgumentException>(() => LiveHandStepTable.Create([new LiveHandStepCamera(null!, "words")], [], []));
-        Check.Throws<ArgumentException>(() => LiveHandStepTable.Create([null!], [], []));
-        Check.Throws<ArgumentException>(() => LiveHandStepTable.Create([], [LiveHandStepDirection.Left, LiveHandStepDirection.Left], []));
-        Check.Throws<ArgumentException>(() => LiveHandStepTable.Create([], [(LiveHandStepDirection)99], []));
-        Check.Throws<ArgumentException>(() => LiveHandStepTable.Create(
-            [],
             [],
             [new LiveHandStepOption(LiveHandStepSize.Fine, "a"), new LiveHandStepOption(LiveHandStepSize.Fine, "b")]));
+        Check.Throws<ArgumentException>(() => LiveHandStepTable.Create([], [new LiveHandStepOption(LiveHandStepSize.Fine, null!)]));
+        Check.Throws<ArgumentException>(() => LiveHandStepTable.Create([], [new LiveHandStepOption((LiveHandStepSize)99, "a")]));
+        Check.Throws<ArgumentException>(() => LiveHandStepTable.Create([], [null!]));
 
         // The picture counters are only compared.
-        var notBuilt = BuildStatus(Payload("state-live-not-built.response.json"), 2);
+        var notBuilt = BuildStatus("live-not-built");
         Check.Equal(3, notBuilt.Placement.Serial);
-        Check.True(notBuilt.PictureIsBehind(new LiveCompositePicture(12, 2)), "A picture drawn at serial 2 is behind serial 3.");
-        Check.False(notBuilt.PictureIsBehind(new LiveCompositePicture(12, 3)), "A picture drawn at serial 3 is current.");
-        Check.False(notBuilt.PictureIsBehind(new LiveCompositePicture(13, 4)), "A picture ahead of the position is not behind.");
-        var stepped = BuildStatus(Payload("state-live-stepped.response.json"), 2);
-        Check.False(stepped.PictureIsBehind(new LiveCompositePicture(12, stepped.Placement.Serial)), "The picture of the same serial is current.");
+        Check.True(notBuilt.PictureIsBehind(PictureAt(12, 2)), "A picture drawn at serial 2 is behind serial 3.");
+        Check.False(notBuilt.PictureIsBehind(PictureAt(12, 3)), "A picture drawn at serial 3 is current.");
+        Check.False(notBuilt.PictureIsBehind(PictureAt(13, 4)), "A picture ahead of the position is not behind.");
+        var stepped = BuildStatus("live-stepped");
+        Check.False(stepped.PictureIsBehind(PictureAt(12, stepped.Placement.Serial)), "The picture of the same serial is current.");
         return Task.CompletedTask;
     }
 
@@ -501,24 +548,25 @@ static class LiveCompositeStatusTests
 
     public static Task StatusRefusesWhatWouldHideTheUnverifiedRowAsync()
     {
-        var payload = Payload("state-live.response.json");
-        var good = BuildStatus(payload, 2);
+        var good = BuildStatus("live");
         LiveCompositeStatus Make(
             IReadOnlyList<LiveCompositeRow>? rows = null,
             LiveCompositeDrawState draw = LiveCompositeDrawState.Drawn,
             int frameNumber = 7,
             LiveCompositePlacement? placement = null,
             IReadOnlyList<LiveCompositeLevel>? levels = null,
+            IReadOnlyList<LiveHandStepCamera>? movable = null,
             LiveCompositePressPermission? permission = null) =>
             LiveCompositeStatus.Create(
                 2, draw, frameNumber, rows ?? good.Rows, placement ?? good.Placement, levels ?? good.Levels,
-                permission ?? good.StepPosition);
+                movable ?? good.MovableCameras, permission ?? good.StepPosition);
 
         Check.Equal(7, Make().FrameNumber);
         Check.Throws<ArgumentException>(() => Make(rows: []));
         Check.Throws<ArgumentException>(() => Make(rows: good.Rows.Skip(1).ToArray()));
         Check.Throws<ArgumentException>(() => Make(rows: [good.Rows[1], good.Rows[0], .. good.Rows.Skip(2)]));
         Check.Throws<ArgumentException>(() => Make(rows: [new LiveCompositeRow("Unconfirmed", good.Rows[0].Text), .. good.Rows.Skip(1)]));
+        Check.Throws<ArgumentException>(() => Make(rows: [new LiveCompositeRow(LiveCompositeStatus.UnconfirmedRowKind, string.Empty), .. good.Rows.Skip(1)]));
         Check.Throws<ArgumentException>(() => Make(rows: [good.Rows[0], new LiveCompositeRow("position", null!)]));
         Check.Throws<ArgumentException>(() => Make(rows: [good.Rows[0], new LiveCompositeRow(null!, "text")]));
         Check.Throws<ArgumentException>(() => Make(rows: [good.Rows[0], null!]));
@@ -526,10 +574,16 @@ static class LiveCompositeStatusTests
         Check.Throws<ArgumentException>(() => Make(frameNumber: -1));
         Check.Throws<ArgumentException>(() => Make(placement: new LiveCompositePlacement(LiveCompositePlacementSource.Manual, -1)));
         Check.Throws<ArgumentException>(() => Make(placement: new LiveCompositePlacement((LiveCompositePlacementSource)9, 0)));
-        Check.Throws<ArgumentException>(() => Make(levels: [new LiveCompositeLevel("CAM-A", (LiveCompositeLevelMark)9, "text")]));
-        Check.Throws<ArgumentException>(() => Make(levels: [new LiveCompositeLevel("CAM-A", LiveCompositeLevelMark.None, null!)]));
-        Check.Throws<ArgumentException>(() => Make(permission: new LiveCompositePressPermission(false, null!)));
-        Check.Throws<ArgumentNullException>(() => LiveCompositeStatus.Create(2, LiveCompositeDrawState.Drawn, 0, null!, good.Placement, good.Levels, good.StepPosition));
+        Check.Throws<ArgumentException>(() => Make(levels: [new LiveCompositeLevel("CAM-A", "words", (LiveCompositeLevelMark)9, "text")]));
+        Check.Throws<ArgumentException>(() => Make(levels: [new LiveCompositeLevel("CAM-A", "words", LiveCompositeLevelMark.None, null!)]));
+        Check.Throws<ArgumentException>(() => Make(levels: [new LiveCompositeLevel("CAM-A", null!, LiveCompositeLevelMark.None, "text")]));
+        Check.Throws<ArgumentException>(() => Make(levels: [new LiveCompositeLevel(null!, "words", LiveCompositeLevelMark.None, "text")]));
+        Check.Throws<ArgumentException>(() => Make(movable: [new LiveHandStepCamera("CAM-B", "words"), new LiveHandStepCamera("CAM-B", "other words")]));
+        Check.Throws<ArgumentException>(() => Make(movable: [new LiveHandStepCamera("CAM-B", null!)]));
+        Check.Throws<ArgumentException>(() => Make(movable: [new LiveHandStepCamera(null!, "words")]));
+        Check.Throws<ArgumentException>(() => Make(movable: [null!]));
+        Check.Throws<ArgumentNullException>(() => LiveCompositeStatus.Create(2, LiveCompositeDrawState.Drawn, 0, null!, good.Placement, good.Levels, good.MovableCameras, good.StepPosition));
+        Check.Throws<ArgumentNullException>(() => LiveCompositeStatus.Create(2, LiveCompositeDrawState.Drawn, 0, good.Rows, good.Placement, good.Levels, null!, good.StepPosition));
 
         // The status owns its own copy of the lists it was given.
         var editable = good.Rows.ToList();
@@ -539,6 +593,58 @@ static class LiveCompositeStatusTests
         Check.Equal(good.Rows.Count, copy.Rows.Count);
         Check.Equal(LiveCompositeStatus.UnconfirmedRowKind, copy.Rows[0].Kind);
         Check.True(copy.Rows is not List<LiveCompositeRow>, "The rows must not be a list the caller can still edit.");
+        var editableCameras = good.MovableCameras.ToList();
+        var copiedCameras = Make(movable: editableCameras);
+        editableCameras.Clear();
+        Check.Equal(good.MovableCameras.Count, copiedCameras.MovableCameras.Count);
+        Check.True(copiedCameras.MovableCameras is not List<LiveHandStepCamera>, "The movable cameras must not be a list the caller can still edit.");
+        return Task.CompletedTask;
+    }
+
+    // ---- 4b. The types cannot be made around their own checks --------------------------------------
+
+    public static Task TypesCannotBeMadeAroundTheirChecksAsync()
+    {
+        // A hand step request, a permission and a picture are made by one call each, which checks what it is given. Nothing
+        // that code outside the type can reach (public, or internal and so visible to the screen's project and the tests)
+        // makes one in another way.
+        const BindingFlags AnyConstructor = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+        foreach (var type in new[]
+        {
+            typeof(LiveHandStepRequest), typeof(LiveCompositePressPermission), typeof(LiveCompositePicture),
+            typeof(LiveHandStepTable), typeof(LiveCompositeStatus),
+        })
+        {
+            foreach (var constructor in type.GetConstructors(AnyConstructor))
+            {
+                Check.True(
+                    constructor.IsPrivate || constructor.IsFamily,
+                    $"'{type.Name}' has a constructor that code outside it can call.");
+            }
+
+            // No setter, no init accessor: a copy with a changed value (the "with" form) cannot skip the call that checks.
+            foreach (var property in type.GetProperties(BindingFlags.Instance | BindingFlags.Public))
+            {
+                Check.True(property.SetMethod is null, $"'{type.Name}.{property.Name}' can be set after the object was made.");
+            }
+        }
+
+        var pictureFactory = typeof(LiveCompositePicture).GetMethod("Create", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.DeclaredOnly);
+        Check.True(pictureFactory is { IsAssembly: true }, "The picture is made by one internal call, which is not public.");
+
+        // A permitted press says no reason; a refusal says one, and an empty one is shown with the screen's fixed words.
+        var allow = LiveCompositePressPermission.Allow();
+        Check.True(allow.Allowed, "Allow() allows.");
+        Check.Equal(string.Empty, allow.Reason);
+        var deny = LiveCompositePressPermission.Deny("reason words");
+        Check.False(deny.Allowed, "Deny() refuses.");
+        Check.Equal("reason words", deny.Reason);
+        Check.False(LiveCompositePressPermission.Deny(string.Empty).Allowed, "A refusal without a reason is still a refusal.");
+        Check.Throws<ArgumentNullException>(() => LiveCompositePressPermission.Deny(null!));
+
+        // A picture is not made from a counter that is not a count.
+        Check.Throws<ArgumentException>(() => PictureAt(-1, 0));
+        Check.Throws<ArgumentException>(() => PictureAt(0, -1));
         return Task.CompletedTask;
     }
 
@@ -548,7 +654,7 @@ static class LiveCompositeStatusTests
     {
         // (a) The availability the shell reads is unchanged: every screen walked, the placeholder block and its words,
         //     whether or not a stage 2 status exists.
-        var live = BuildStatus(Payload("state-live.response.json"), 2);
+        var live = BuildStatus("live");
         Check.True(live.StepPosition.Allowed, "The sample used as the 'would permit' case must permit.");
         foreach (var screen in Screens())
         {
@@ -558,9 +664,9 @@ static class LiveCompositeStatusTests
             Check.Equal(OperatorIntegrationSlots.PositionStepDisabledReason, screen.Availability.PositionStep.DisabledReason);
         }
 
-        // (b) In the built assembly, no method, field, property or signature outside the new types refers to them,
-        //     except the one rule that combines the two permissions. The scan is checked against itself first: with no
-        //     exception allowed it must find that rule.
+        // (b) In the built assembly, no method, field, property or signature outside the new types (the mapping is one of
+        //     them) refers to them, except the one rule that combines the permissions. The scan is checked against itself
+        //     first: with no exception allowed it must find that rule.
         var assembly = typeof(OperatorReadinessEvaluator).Assembly;
         var everything = FindReferencesToNewTypes(assembly, allowed: static _ => false);
         Check.True(
@@ -576,11 +682,12 @@ static class LiveCompositeStatusTests
         Check.True(outside.Count == 0, "Nothing else in the Foundation assembly may build or read the status: " + string.Join(", ", outside));
 
         // (c) In the source of the whole operator app and its Foundation (the executable's side), the new names and the rule
-        //     appear only in the two files that define them.
+        //     appear only in the three files that define them (the display types, the rule, the mapping).
         var root = FindRepositoryRoot();
         var definingFiles = new[]
         {
             Path.Combine(root, "src", "m3", "Foundation", "OperatorWorkflow", "LiveCompositeStatus.cs"),
+            Path.Combine(root, "src", "m3", "Foundation", "OperatorWorkflow", "LiveCompositeStatusFromWpdV2.cs"),
             Path.Combine(root, "src", "m3", "Foundation", "OperatorWorkflow", "OperatorWorkflowModel.cs"),
         };
         var names = new Regex(
@@ -609,21 +716,24 @@ static class LiveCompositeStatusTests
 
         Check.True(scanned > 50, "The source scan must see the operator app and the Foundation sources.");
 
-        // (d) The new file has no way to reach outside the program: no external run, file, registry, environment or native call.
-        var source = File.ReadAllText(definingFiles[0]);
-        foreach (var word in new[]
+        // (d) The new files have no way to reach outside the program: no external run, file, registry, environment or native call.
+        foreach (var definingFile in definingFiles.Take(2))
         {
-            "Process", "File.", "Registry", "Environment", "DllImport", "LibraryImport", "System.IO", "System.Net",
-            "System.Diagnostics", "Microsoft.Win32", "Marshal", "Assembly.", "Activator",
-        })
-        {
-            Check.False(source.Contains(word, StringComparison.Ordinal), $"The status source must not contain '{word}'.");
+            var source = File.ReadAllText(definingFile);
+            foreach (var word in new[]
+            {
+                "Process", "File.", "Registry", "Environment", "DllImport", "LibraryImport", "System.IO", "System.Net",
+                "System.Diagnostics", "Microsoft.Win32", "Marshal", "Assembly.", "Activator",
+            })
+            {
+                Check.False(source.Contains(word, StringComparison.Ordinal), $"'{Path.GetFileName(definingFile)}' must not contain '{word}'.");
+            }
         }
 
         return Task.CompletedTask;
     }
 
-    private static string FindRepositoryRoot()
+    internal static string FindRepositoryRoot()
     {
         for (var directory = new DirectoryInfo(AppContext.BaseDirectory); directory is not null; directory = directory.Parent)
         {

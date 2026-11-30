@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using A0CameraStitcher.M3.Foundation.Hardware;
 
 /// <summary>
@@ -1172,15 +1173,21 @@ static class WpdCameraAgentProtocolV2Tests
     // The stage 2 client and the stage 2 parts of the Agent's life are written, but the app does not use them yet:
     // the operator app still speaks stage 1 only. This test is what holds that, and it holds it by the names of
     // the stage 2 types. Every source file under src, whatever its kind (the operator app, the review tool, the
-    // projects, the project files), may not name a stage 2 type, except the three files that define them. The v1
+    // projects, the project files), may not name a stage 2 type, except the three files that define them and the one
+    // file that maps what the codec reads to the screen's display types (LiveCompositeStatusFromWpdV2.cs). The v1
     // client is among the files that are scanned, so it cannot name one either.
+    //
+    // The mapping file is held by a check of its own instead of by the list: it may name the nine stage 2 types of
+    // what the codec reads (the hello, the state, the picture answer, the press names and the five enums) and no other
+    // one, so it can name neither the client, nor the lifetime, nor the codec's static classes.
     //
     // The change that connects the client to the app removes this test and puts in its place a check of the
     // screen's own use of the client (which type the view model is given, and that the screen reads the stage from
     // the hello only). Until then this is the check that the screen is not connected.
-    // A change that names a stage 2 type in a file other than the three (the connecting change, or the code that
-    // maps the stage 2 types to the screen's display types) removes the names it uses from the list below, in the
-    // same commit, and adds a check of its own for the files that may name them.
+    // A change that names a stage 2 type in a file other than these four (the connecting change, or another part of
+    // the code that maps the stage 2 types to the screen's display types) removes the names it uses from the list
+    // below, in the same commit, and adds a check of its own for the files that may name them, as the mapping file
+    // has.
     public static Task V2CodecIsNotReferencedByTheAppAsync()
     {
         var root = FindRepositoryRoot();
@@ -1197,6 +1204,14 @@ static class WpdCameraAgentProtocolV2Tests
         {
             Check.True(File.Exists(file), $"The stage 2 file '{Path.GetFileName(file)}' was not found.");
         }
+
+        var mappingFile = Path.Combine(source, "m3", "Foundation", "OperatorWorkflow", "LiveCompositeStatusFromWpdV2.cs");
+        Check.True(File.Exists(mappingFile), "The file that maps the stage 2 types to the display types was not found.");
+        string[] mappingMayName =
+        [
+            "WpdV2HelloResult", "WpdV2StateResult", "WpdV2CompositeFrameResult", "WpdV2Press", "WpdV2StepDirection",
+            "WpdV2StepSize", "WpdV2CompositeStatus", "WpdV2PlacementSource", "WpdV2LevelMark",
+        ];
 
         string[] names =
         [
@@ -1227,6 +1242,21 @@ static class WpdCameraAgentProtocolV2Tests
             }
 
             var text = File.ReadAllText(file);
+            if (string.Equals(Path.GetFullPath(file), Path.GetFullPath(mappingFile), StringComparison.OrdinalIgnoreCase))
+            {
+                foreach (Match named in Regex.Matches(text, @"(?<![A-Za-z0-9_])Wpd\w*V2\w*"))
+                {
+                    Check.True(
+                        mappingMayName.Contains(named.Value, StringComparer.Ordinal),
+                        $"The mapping file mentions '{named.Value}', which it may not name.");
+                }
+
+                Check.True(
+                    mappingMayName.Any(allowed => text.Contains(allowed, StringComparison.Ordinal)),
+                    "The mapping file was read but names none of the stage 2 types, so the scan of it proves nothing.");
+                continue;
+            }
+
             foreach (var name in names)
             {
                 Check.False(
