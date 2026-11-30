@@ -516,7 +516,7 @@ int main(int argc, char** argv) {
                 CHECK(record.registration.level.level == m2e::GeometryLevel::g1);
                 CHECK(record.registration.time_budget.skipped.empty());
                 CHECK(record.registration.gate.state != m2e::registration_gate::GateState::not_run);
-                CHECK(m2e::FixedCompositeRegistrationJson(*review.fixed_composite_registration) == m2e::FixedCompositeRegistrationJson(*saved.fixed_composite_registration));
+                CHECK(m2e::FixedCompositeRegistrationJson(*review.fixed_composite_registration, m2e::RegistrationReportFormat::v11) == m2e::FixedCompositeRegistrationJson(*saved.fixed_composite_registration, m2e::RegistrationReportFormat::v11));
                 Sentences(review, "G1");
                 const auto lines = DescribeRegistrationReview(review);
                 CHECK(Contains(lines.status.back(), "警告") || Contains(lines.status[3], "警告"));
@@ -635,9 +635,11 @@ int main(int argc, char** argv) {
         }
 
         // 2b. The window is over at each of the seven places where the writer asks whether it is (the n-th check and every later one find the deadline passed).
-        // The composite is made every time, with its JPEG and its report, one of each and nothing else in the folder; the outcome says the window was passed; the
-        // gate was not run and nothing is said to have passed. With the first two checks nothing has run yet: every stage is dropped for the time. The window
-        // is 45 s so that the stages the time still holds are few; what is checked does not depend on which ones.
+        // The composite is made every time, with its JPEG and its report, one of each and nothing else in the folder; the outcome says the window was passed.
+        // The gate is measured before the JPEG is written (with the photo correction, #437): when the window is found over at the first three checks (before
+        // the gate), the gate was not run and nothing is said to have passed; at the four checks after it (the JPEG and its file), the gate had been measured
+        // in time and its result stays. With the first two checks nothing has run yet: every stage is dropped for the time. The window is 45 s so that the
+        // stages the time still holds are few; what is checked does not depend on which ones.
         for (unsigned site = 1; site <= 7; ++site) {
             const std::string name = "review-late-" + std::to_string(site);
             a0::m2::detail::SetReviewDeadlineExpiresAtCheckTestHook(site);
@@ -658,16 +660,18 @@ int main(int argc, char** argv) {
             CHECK(saved.fixed_composite_registration.has_value() && review.fixed_composite_registration.has_value());
             if (!saved.fixed_composite_registration) continue;
             const auto& read = saved.fixed_composite_registration->registration;
-            CHECK(read.gate.state == m2e::registration_gate::GateState::not_run);
             bool gate_dropped = false;
             for (const auto& s : read.time_budget.skipped) gate_dropped = gate_dropped || (s.stage == m2e::ReviewStage::gate && s.reason == "time-budget");
-            CHECK(gate_dropped);
+            const bool before_gate = site <= 3;
+            if (before_gate) CHECK(read.gate.state == m2e::registration_gate::GateState::not_run && gate_dropped);
+            // The photo correction is recorded either way (no position was given: not-given).
+            CHECK(read.photo_correction && read.photo_correction->outcome == "not-given");
             if (site <= 2) {
                 CHECK(read.time_budget.planned.empty() && read.time_budget.skipped.size() == read.time_budget.cost_model.stage_ms.size());
                 CHECK(read.level.level == m2e::GeometryLevel::g4);   // no position was given and no estimate was made: the condition's own
             }
-            // Nothing says the composite passed.
-            CHECK(saved.fixed_composite_registration->assessment.state != m2e::AssessmentState::within_criteria);
+            // Nothing says that a composite whose gate did not run passed.
+            if (before_gate) CHECK(saved.fixed_composite_registration->assessment.state != m2e::AssessmentState::within_criteria);
             Sentences(review, name.c_str());
         }
 
