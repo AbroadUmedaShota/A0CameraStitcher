@@ -2113,6 +2113,26 @@ if(BUILD_TESTING)
             "${CMAKE_SOURCE_DIR}/tests/fixtures/wpd-camera-agent-v1")
     set_tests_properties(wpd_camera_agent_protocol_v2_contracts PROPERTIES TIMEOUT 60)
 
+    # The JPEG of the live C of the camera program (#351, stage 2): a header of its own with the imaging component (encoder) and nothing of the
+    # window, the offline stitcher or the pipe agreement. Camera free, window free, no file: the size, the one JFIF segment, the same bytes for the
+    # same pixels, the limit of 256 KiB, and each refusal. The second test reads the header and holds the words and conditionals that the camera
+    # program's source test also forbids. Nothing links the header to the Agent yet.
+    add_executable(a0_composite_jpeg_tests tests/composite_jpeg_tests.cpp)
+    target_include_directories(a0_composite_jpeg_tests PRIVATE src/phase0/include)
+    target_compile_definitions(a0_composite_jpeg_tests PRIVATE UNICODE _UNICODE NOMINMAX)
+    target_link_libraries(a0_composite_jpeg_tests PRIVATE ole32 windowscodecs)
+    if(MSVC)
+        target_compile_options(a0_composite_jpeg_tests PRIVATE /W4 /permissive- /EHsc /utf-8)
+    else()
+        target_compile_options(a0_composite_jpeg_tests PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    add_test(NAME composite_jpeg_contracts COMMAND a0_composite_jpeg_tests)
+    set_tests_properties(composite_jpeg_contracts PROPERTIES TIMEOUT 120)
+    add_test(NAME composite_jpeg_source_contracts
+        COMMAND "${CMAKE_COMMAND}" "-DHEADER=${CMAKE_SOURCE_DIR}/src/phase0/include/a0/phase0/experimental/agent_stage2_jpeg.hpp"
+            -P "${CMAKE_SOURCE_DIR}/tests/composite_jpeg_source_tests.cmake")
+    set_tests_properties(composite_jpeg_source_contracts PROPERTIES TIMEOUT 60)
+
     # Dispatcher and pipe host entry of the WPD Camera Agent (#351). Header only plus the shared pipe loop header: it does not link
     # a0_phase0_core. A fake session and a real in-process named pipe; no camera, no lease, no identity map.
     add_executable(a0_wpd_camera_agent_dispatcher_tests tests/wpd_camera_agent_dispatcher_tests.cpp)
