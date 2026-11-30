@@ -43,12 +43,18 @@ public static class LiveCompositeStatusFromWpdV2
     /// <summary>
     /// What <c>state</c> says now. The stage is the one <c>hello</c> reported, and the aliases of the movable cameras are
     /// the ones <c>hello</c> listed; the Agent's words for them come from the state, because they follow the condition.
-    /// A state that does not carry the same movable cameras as the hello it is read with is refused.
+    /// A state that does not belong to the hello it is read with is refused: its level lines must be the hello's cameras
+    /// in the same order, and its movable cameras the hello's movable ones.
     /// </summary>
     public static LiveCompositeStatus ToStatus(WpdV2HelloResult hello, WpdV2StateResult state)
     {
         ArgumentNullException.ThrowIfNull(hello);
         ArgumentNullException.ThrowIfNull(state);
+        if (!state.Level.Select(entry => entry.Alias).SequenceEqual(hello.Cameras, StringComparer.Ordinal))
+        {
+            throw new ArgumentException("The state's level lines are not for the cameras hello listed.", nameof(state));
+        }
+
         if (!state.StepCameras.Select(camera => camera.Alias).SequenceEqual(hello.MovableCameras, StringComparer.Ordinal))
         {
             throw new ArgumentException("The state's movable cameras are not the ones hello listed.", nameof(state));
@@ -77,6 +83,30 @@ public static class LiveCompositeStatusFromWpdV2
             state.StepCameras.Select(camera => new LiveHandStepCamera(camera.Alias, camera.Text)).ToArray(),
             stepPress[0].Allowed ? LiveCompositePressPermission.Allow() : LiveCompositePressPermission.Deny(stepPress[0].Reason));
     }
+
+    /// <summary>
+    /// <see cref="ToStatus"/> for a screen that must not stop on a state it cannot read: false when the state breaks the
+    /// agreement (it is then not read at all, so there is no status and no hand step is pressable; the screen shows
+    /// <see cref="NotTrustedDecision"/>). Nothing else is caught.
+    /// </summary>
+    public static bool TryToStatus(WpdV2HelloResult hello, WpdV2StateResult state, out LiveCompositeStatus? status)
+    {
+        ArgumentNullException.ThrowIfNull(hello);
+        ArgumentNullException.ThrowIfNull(state);
+        try
+        {
+            status = ToStatus(hello, state);
+            return true;
+        }
+        catch (ArgumentException)
+        {
+            status = null;
+            return false;
+        }
+    }
+
+    /// <summary>The decision for the hand steps when <see cref="TryToStatus"/> said no: not pressable, with the fixed words.</summary>
+    public static OperatorActionDecision NotTrustedDecision() => OperatorActionDecision.Block(LiveCompositeStatus.AgentNotTrusted);
 
     /// <summary>
     /// The picture that is on the screen, from the Agent's answer to the request for a picture. This is the only place
