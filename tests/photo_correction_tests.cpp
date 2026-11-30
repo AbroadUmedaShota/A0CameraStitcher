@@ -67,6 +67,7 @@ pc::Input Passing(){
     in.gate_limit_px=kLimit;in.gate_guard_band_px=kGuard;
     in.time_budget_allows_remake=true;
     in.gate_remade_maximum_px=kRemadeMaximum;
+    in.gate_remade_placement_mismatch=false;
     return in;
 }
 pc::Outcome OutcomeOf(const pc::Input& in){return pc::Decide(in).outcome;}
@@ -127,14 +128,19 @@ void TheTwoStages(){
     auto in=Passing();in.gate_remade_maximum_px.reset();
     CHECK(NeedsRemakeOf(in));
     CHECK(Is(in,pc::Outcome::kept_remade_unmeasured));
-    // The first stage does not read the remade composite: any value there gives the same answer for rows 1 to 9.
+    // The first stage does not read the remade composite: any value there, and either value of its placement mismatch, gives the same answer for
+    // rows 1 to 9.
     for(int row=1;row<=9;++row){
         for(const std::optional<double> remade:{std::optional<double>{}, std::optional<double>{0.0}, std::optional<double>{kRemadeMaximum},
             std::optional<double>{kNaN}, std::optional<double>{kInf}}){
-            auto a=Passing();BreakRow(a,row);
-            auto b=a;b.gate_remade_maximum_px=remade;
-            CHECK(OutcomeOf(a)==OutcomeOf(b));
-            CHECK(!NeedsRemakeOf(a) && !NeedsRemakeOf(b));
+            for(const bool remade_mismatch:{false,true}){
+                auto a=Passing();BreakRow(a,row);
+                auto b=a;b.gate_remade_maximum_px=remade;b.gate_remade_placement_mismatch=remade_mismatch;
+                CHECK(OutcomeOf(a)==OutcomeOf(b));
+                CHECK(!NeedsRemakeOf(a) && !NeedsRemakeOf(b));
+                const auto ea=pc::DecideBeforeRemake(a),eb=pc::DecideBeforeRemake(b);
+                CHECK(std::get_if<pc::Verdict>(&ea) && std::get_if<pc::Verdict>(&eb) && *std::get_if<pc::Verdict>(&ea)==*std::get_if<pc::Verdict>(&eb));
+            }
         }
     }
     // The outcomes that need the remade composite are exactly rows 10 to 12.
@@ -149,20 +155,30 @@ void TheTwoStages(){
 // Every set of rows that hold at once: the topmost of them decides. The changes are applied from row 11 up to row 1, because some of them touch
 // the same field or read another one (rows 7 and 8 both change the maximum on the given position, rows 10 and 11 both change the remade one,
 // and row 6 reads the lower limit that row 2 removes): applied in this order the higher row is the one that is seen. The rows are read in the
-// order of the table, except that the part of row 4 that variant 2 breaks (no candidate mapping) is read after row 5.
+// order of the table, except that the part of row 4 that variant 2 breaks (no candidate mapping) is read after row 5. The grid runs for the
+// four values of the two placement mismatches: when the first composite's placement was contradicted, the breaks of rows 8 and 11 stop nothing
+// (its maximum is not read against the line or compared); when the remade composite's was, row 11 holds whenever rows 1 to 10 do not.
 void TheTopRowDecides(){
-    for(int variant=0;variant<3;++variant){
-        const std::array<int,11> order=variant==2 ? std::array<int,11>{1,2,3,5,4,6,7,8,9,10,11} : std::array<int,11>{1,2,3,4,5,6,7,8,9,10,11};
-        for(unsigned mask=0;mask<(1u<<11);++mask){
-            auto in=Passing();
-            for(int row=11;row>=1;--row)if(mask&(1u<<(row-1)))BreakRow(in,row,variant);
-            int top=12;
-            for(const int row:order)if(mask&(1u<<(row-1))){top=row;break;}
-            const auto outcome=OutcomeOf(in);
-            if(pc::OutcomeRow(outcome)!=top)std::cerr<<"mask "<<mask<<" variant "<<variant<<": row "<<pc::OutcomeRow(outcome)<<" expected "<<top<<'\n';
-            CHECK(pc::OutcomeRow(outcome)==top);
-            CHECK(pc::Decide(in).ChangesPosition()==(top==12));
-            CHECK(NeedsRemakeOf(in)==(top>=10));
+    for(int mismatches=0;mismatches<4;++mismatches){
+        const bool given_mismatch=(mismatches&1)!=0,remade_mismatch=(mismatches&2)!=0;
+        for(int variant=0;variant<3;++variant){
+            const std::array<int,11> order=variant==2 ? std::array<int,11>{1,2,3,5,4,6,7,8,9,10,11} : std::array<int,11>{1,2,3,4,5,6,7,8,9,10,11};
+            for(unsigned mask=0;mask<(1u<<11);++mask){
+                auto in=Passing();
+                in.gate_given_placement_mismatch=given_mismatch;in.gate_remade_placement_mismatch=remade_mismatch;
+                for(int row=11;row>=1;--row)if(mask&(1u<<(row-1)))BreakRow(in,row,variant);
+                int top=12;
+                for(const int row:order){
+                    if(given_mismatch && (row==8 || row==11))continue;
+                    if(mask&(1u<<(row-1))){top=row;break;}
+                }
+                if(remade_mismatch && top>11)top=11;
+                const auto outcome=OutcomeOf(in);
+                if(pc::OutcomeRow(outcome)!=top)std::cerr<<"mask "<<mask<<" variant "<<variant<<" mismatches "<<mismatches<<": row "<<pc::OutcomeRow(outcome)<<" expected "<<top<<'\n';
+                CHECK(pc::OutcomeRow(outcome)==top);
+                CHECK(pc::Decide(in).ChangesPosition()==(top==12));
+                CHECK(NeedsRemakeOf(in)==(top>=10));
+            }
         }
     }
     // Named pairs (a hand-set position that is also not verified, and so on): the upper row wins.
@@ -296,6 +312,108 @@ void TheRemadeComparison(){
     {auto in=Passing();in.gate_remade_maximum_px=kGivenMaximum-kGuard-0.25;CHECK(Is(in,pc::Outcome::corrected));}
 }
 
+// ---- A contradicted placement ----
+// The seam gate found the placement contradicted by its wide search. On the first composite its maximum says nothing, so row 8 does not keep
+// the position and row 11 does not compare; on the remade composite the remake is never taken.
+void TheContradictedPlacement(){
+    const double inside=kLimit-kGuard;   // a maximum inside the line
+    {   // first inside the line and contradicted: a remake is needed; a remake that is not contradicted is taken even with a larger maximum
+        auto in=Passing();in.gate_given_maximum_px=inside;in.gate_given_placement_mismatch=true;
+        CHECK(NeedsRemakeOf(in));
+        CHECK(kRemadeMaximum>inside);
+        CHECK(Is(in,pc::Outcome::corrected));
+        CHECK(pc::Decide(in).ChangesPosition());
+        in.gate_remade_placement_mismatch=true;   // the remake is contradicted as well: not taken
+        CHECK(Is(in,pc::Outcome::kept_no_improvement));
+        CHECK(!pc::Decide(in).ChangesPosition());
+    }
+    {   // first beyond the line and not contradicted; the remake contradicted with a maximum of 0: not taken
+        auto in=Passing();in.gate_remade_maximum_px=0.0;in.gate_remade_placement_mismatch=true;
+        CHECK(Is(in,pc::Outcome::kept_no_improvement));
+    }
+    {   // first contradicted: no time plan for the remake, or a remake that was not measured
+        auto in=Passing();in.gate_given_maximum_px=inside;in.gate_given_placement_mismatch=true;
+        auto no_time=in;no_time.time_budget_allows_remake=false;CHECK(Is(no_time,pc::Outcome::kept_time_budget));
+        auto unmeasured=in;unmeasured.gate_remade_maximum_px.reset();CHECK(Is(unmeasured,pc::Outcome::kept_remade_unmeasured));
+        for(const double value:{kNaN,-1.0,kInf}){auto bad=in;bad.gate_remade_maximum_px=value;CHECK(Is(bad,pc::Outcome::kept_remade_unmeasured));}
+    }
+    // First contradicted and one of the rows 1 to 7 holds: that row (the mismatch does not skip a row above row 8).
+    for(int row=1;row<=7;++row){
+        for(int variant=0;variant<(row==4?3:1);++variant){
+            auto in=Passing();in.gate_given_placement_mismatch=true;BreakRow(in,row,variant);
+            CHECK(pc::OutcomeRow(OutcomeOf(in))==row);
+        }
+    }
+    {   // first beyond the line and contradicted; the remake not contradicted with a larger maximum than the first: taken
+        auto in=Passing();in.gate_given_placement_mismatch=true;in.gate_remade_maximum_px=kGivenMaximum+2.0;
+        CHECK(Is(in,pc::Outcome::corrected));
+        in.gate_remade_maximum_px=kGivenMaximum;CHECK(Is(in,pc::Outcome::corrected));
+    }
+    {   // an input that passes every row but leaves the remade composite's mismatch as the default: never corrects
+        CHECK(pc::Input{}.gate_remade_placement_mismatch);
+        CHECK(!pc::Input{}.gate_given_placement_mismatch);
+        auto in=Passing();in.gate_remade_placement_mismatch=pc::Input{}.gate_remade_placement_mismatch;
+        CHECK(Is(in,pc::Outcome::kept_no_improvement));
+        CHECK(!pc::Decide(in).ChangesPosition());
+    }
+    // Without any mismatch the rows are as before: the first inside the line keeps the position.
+    {auto in=Passing();in.gate_given_maximum_px=inside;CHECK(Is(in,pc::Outcome::kept_gate_within_line));}
+}
+
+// ---- Rows 8, 9, 11 and 12 ----
+// The two functions against expressions written out here, on a grid, at their edges and with numbers that are not usable.
+void TheRemakeFunctions(){
+    const auto calls=[](double maximum,double guard,double limit,bool mismatch){return mismatch || maximum+guard>limit;};
+    const auto taken=[](double remade,bool remade_mismatch,double given,bool given_mismatch,double guard){
+        if(remade_mismatch)return false;
+        if(!(std::isfinite(remade) && remade>=0))return false;
+        return given_mismatch || remade+guard<given;
+    };
+    for(const bool mismatch:{false,true})
+        for(const double limit:{0.75,2.0,3.25})
+            for(const double guard:{0.0,0.25,0.5})
+                for(int i=-8;i<=60;++i){
+                    const double maximum=0.125*i;
+                    CHECK(pc::GateCallsForRemake(maximum,guard,limit,mismatch)==calls(maximum,guard,limit,mismatch));
+                }
+    for(const bool rm:{false,true})for(const bool gm:{false,true})
+        for(const double given:{0.75,2.0,3.25})
+            for(const double guard:{0.0,0.25,0.5})
+                for(int i=-8;i<=60;++i){
+                    const double remade=0.125*i;
+                    CHECK(pc::RemadeIsTaken(remade,rm,given,gm,guard)==taken(remade,rm,given,gm,guard));
+                }
+    {
+        const std::array<double,7> specials{kNaN,kInf,-kInf,-1.0,0.0,0.5,2.0};
+        for(const bool m:{false,true})
+            for(const double a:specials)for(const double b:specials)for(const double c:specials){
+                CHECK(pc::GateCallsForRemake(a,b,c,m)==calls(a,b,c,m));
+                for(const bool m2:{false,true})CHECK(pc::RemadeIsTaken(a,m,b,m2,c)==taken(a,m,b,m2,c));
+            }
+        for(const double limit:{0.75,2.0,3.25})
+            for(const double guard:{0.0,0.25,0.5}){
+                const double edge=limit-guard;
+                CHECK(!pc::GateCallsForRemake(edge,guard,limit,false));
+                CHECK(pc::GateCallsForRemake(edge,guard,limit,true));
+                CHECK(pc::GateCallsForRemake(std::nextafter(edge,kInf),guard,limit,false));
+                CHECK(!pc::RemadeIsTaken(edge,false,limit,false,guard));
+                CHECK(pc::RemadeIsTaken(edge,false,limit,true,guard));
+                CHECK(pc::RemadeIsTaken(std::nextafter(edge,-kInf),false,limit,false,guard)==(std::nextafter(edge,-kInf)+guard<limit));
+                CHECK(!pc::RemadeIsTaken(0.0,true,limit,true,guard));
+            }
+        // A placement mismatch calls for a remake whatever the numbers, and a contradicted remake is never taken.
+        CHECK(pc::GateCallsForRemake(kNaN,kNaN,kNaN,true));
+        CHECK(!pc::GateCallsForRemake(kNaN,0.5,2.0,false));
+        CHECK(pc::GateCallsForRemake(kInf,0.5,2.0,false));
+        CHECK(!pc::RemadeIsTaken(0.0,true,kInf,false,0.0));
+        CHECK(!pc::RemadeIsTaken(kNaN,false,2.0,true,0.5));
+        CHECK(!pc::RemadeIsTaken(kInf,false,2.0,true,0.5));
+        CHECK(!pc::RemadeIsTaken(-1.0,false,2.0,true,0.5));
+        CHECK(pc::RemadeIsTaken(0.0,false,kNaN,true,0.5));
+        CHECK(!pc::RemadeIsTaken(0.0,false,kNaN,false,0.5));
+    }
+}
+
 // ---- Inputs that are not usable ----
 // None of them reads as a number. Each one is read as "not measured" at the row that needs it (or as "not enabled" for the lower limit), and
 // none of them ever corrects.
@@ -394,12 +512,13 @@ void NeverChangesUnlessEveryConditionHolds(){
     const std::array<std::optional<double>,9> remade{std::nullopt,kNaN,-1.0,0.0,4.0,10.4999,10.5,11.0,kInf};
     const std::array<std::array<double,2>,8> lines{{{2.0,0.5},{kNaN,0.5},{2.0,kNaN},{0.0,0.5},{2.0,-1.0},{2.0,2.0},{kInf,0.5},{2.0,kInf}}};
     long long total=0,corrected=0;
-    for(unsigned flags=0;flags<128;++flags){
+    for(unsigned flags=0;flags<512;++flags){
         for(const auto& f:lower)for(const double d:difference)for(const auto& g:given)for(const auto& r:remade)for(const auto& l:lines){
             pc::Input in;
             in.position_given=(flags&1u)!=0;in.position_set_by_hand=(flags&2u)!=0;
             in.estimate_present=(flags&4u)!=0;in.estimate_trusted=(flags&8u)!=0;in.candidate_present=(flags&16u)!=0;
             in.within_range=(flags&32u)!=0;in.time_budget_allows_remake=(flags&64u)!=0;
+            in.gate_given_placement_mismatch=(flags&128u)!=0;in.gate_remade_placement_mismatch=(flags&256u)!=0;
             in.minimum_difference_px=f;in.difference_px=d;in.gate_given_maximum_px=g;in.gate_remade_maximum_px=r;
             in.gate_limit_px=l[0];in.gate_guard_band_px=l[1];
 
@@ -412,10 +531,13 @@ void NeverChangesUnlessEveryConditionHolds(){
             const bool above_band=enabled && d>*f;
             const bool lines_ok=std::isfinite(l[0]) && l[0]>0 && std::isfinite(l[1]) && l[1]>=0 && l[1]<l[0];
             const bool given_measured=g.has_value() && Usable(*g) && lines_ok;
-            const bool beyond_line=given_measured && *g+l[1]>l[0];
+            const bool given_mismatch=in.gate_given_placement_mismatch,remade_mismatch=in.gate_remade_placement_mismatch;
+            // Row 8 passes when the maximum is past the line or the first composite's placement was contradicted.
+            const bool beyond_line=given_measured && (given_mismatch || *g+l[1]>l[0]);
             const bool time_ok=in.time_budget_allows_remake;
             const bool remade_measured=r.has_value() && Usable(*r);
-            const bool better=given_measured && remade_measured && *r+l[1]<*g;
+            // Row 11 passes when the remake's placement was not contradicted and, unless the first one's was, its maximum is better.
+            const bool better=given_measured && remade_measured && !remade_mismatch && (given_mismatch || *r+l[1]<*g);
             const bool all=given_ok && enabled && !by_hand && trusted && inside && mapped && above_band && given_measured && beyond_line && time_ok && remade_measured && better;
 
             const auto verdict=pc::Decide(in);
@@ -442,13 +564,15 @@ void NeverChangesUnlessEveryConditionHolds(){
             if(trusted && !inside)CHECK(row<=3 || row==5);   // a trusted estimate beyond the range is never row 4
             if(enabled && !(d>*f))CHECK(row<=6);
             if(given_measured && remade_measured && !better)CHECK(row<=11);
+            if(remade_mismatch)CHECK(!verdict.ChangesPosition());   // a contradicted remake is never taken
+            if(given_measured && given_mismatch)CHECK(row!=8);       // a contradicted first composite is never kept at row 8
             // The first stage agrees with the whole table on rows 1 to 9.
             const auto early=pc::DecideBeforeRemake(in);
             if(const auto* decided=std::get_if<pc::Verdict>(&early)){CHECK(decided->outcome==verdict.outcome);CHECK(row<=9);}
             else{CHECK(std::holds_alternative<pc::NeedsRemake>(early));CHECK(row>=10);}
         }
     }
-    CHECK(total==128LL*6*8*8*9*8);
+    CHECK(total==512LL*6*8*8*9*8);
     CHECK(corrected>0);             // the sweep reaches the correcting row
     CHECK(corrected<total);
 }
@@ -502,6 +626,8 @@ int main(){
         step("the edges");TheEdges();
         step("the border of rows 4 and 5");TheBorderOfRowsFourAndFive();
         step("row 11");TheRemadeComparison();
+        step("a contradicted placement");TheContradictedPlacement();
+        step("rows 8, 9, 11 and 12");TheRemakeFunctions();
         step("unusable inputs");UnusableInputs();
         step("the seam line");TheSeamLine();
         step("never changes unless every condition holds");NeverChangesUnlessEveryConditionHolds();

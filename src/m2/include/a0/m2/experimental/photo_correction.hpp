@@ -18,8 +18,9 @@ namespace a0::m2::experimental::photo_correction {
 //
 // The table is read from the top and the first row that holds decides. A position changes in one row only (`corrected`), and that row is
 // reached only when every row above it has been passed, so a hand-set position, an estimate that is not trusted, an estimate beyond the
-// range, a missing mapping, a difference not above the lower limit, a seam gate that does not call for a correction and a remade composite
-// that is not better never change the position, whatever the other inputs are.
+// range, a missing mapping, a difference not above the lower limit, a seam gate that does not call for a correction (its maximum within the
+// line and its placement not contradicted) and a remade composite that is not better never change the position, whatever the other inputs
+// are.
 //
 // Row 4 is read in two places. An estimate that is missing or not trusted stops at row 4 before the range is looked at; a trusted estimate
 // beyond the range stops at row 5 whether or not it gave a mapping and a difference (the estimator's out-of-envelope is a matter of range,
@@ -41,10 +42,11 @@ enum class Outcome {
     kept_beyond_range,            // row 5: the estimate or its mapping is beyond the condition's range
     kept_difference_within_band,  // row 6: the seam difference is not above the lower limit
     kept_gate_unmeasured,         // row 7: the seam gate on the given position has no maximum (or the lines are not usable)
-    kept_gate_within_line,        // row 8: that maximum does not reach the seam gate's line
+    kept_gate_within_line,        // row 8: that maximum does not reach the seam gate's line and the gate did not find its placement contradicted
     kept_time_budget,             // row 9: the time plan has no stage for a remake
     kept_remade_unmeasured,       // row 10: the seam gate on the remade composite has no maximum
-    kept_no_improvement,          // row 11: the remade composite is not better by more than the guard band
+    kept_no_improvement,          // row 11: the remade composite's placement was contradicted, or (when the first composite's was not) it is
+                                  // not better by more than the guard band
     corrected,                    // row 12: the position becomes the estimate's mapping
 };
 inline constexpr std::size_t kOutcomeCount=12;
@@ -103,8 +105,13 @@ struct Input {
     // Rows 4 (after row 5) and 6: the seam difference D between the candidate and the given position (output px). Not finite or below 0 means
     // it could not be measured.
     double difference_px=std::numeric_limits<double>::quiet_NaN();
-    // Rows 7 and 8: the maximum of the seam gate on the composite made with the given position (output px), when the gate measured one.
+    // Rows 7, 8 and 11: the maximum of the seam gate on the composite made with the given position (output px), when the gate measured one.
+    // Row 11 compares with it only when that composite's placement was not contradicted.
     std::optional<double> gate_given_maximum_px;
+    // Rows 8 and 11: the seam gate on the composite made with the given position found its placement contradicted (the seam gate's
+    // finding global-placement-mismatch, which the warning placement-mismatch reads). Its maximum was then measured at a placement the
+    // wide search contradicts and does not say how far that composite is off.
+    bool gate_given_placement_mismatch=false;
     // Rows 7, 8 and 11: the seam gate's line and guard band (output px), read from the condition.
     double gate_limit_px=std::numeric_limits<double>::quiet_NaN();
     double gate_guard_band_px=std::numeric_limits<double>::quiet_NaN();
@@ -112,6 +119,9 @@ struct Input {
     bool time_budget_allows_remake=false;
     // Rows 10 and 11: the maximum of the seam gate on the composite remade with the candidate (output px), when it was measured.
     std::optional<double> gate_remade_maximum_px;
+    // Row 11: the same for the composite remade with the candidate. True until the caller has read the remade gate, so that an input
+    // that does not say so can never correct.
+    bool gate_remade_placement_mismatch=true;
 };
 
 // The result: the code, and whether the position becomes the candidate mapping. The position changes in `corrected` only.
@@ -145,6 +155,20 @@ using BeforeRemake=std::variant<Verdict,NeedsRemake>;
 [[nodiscard]] constexpr bool RemadeIsBetter(double remade_maximum_px,double guard_band_px,double given_maximum_px){
     return remade_maximum_px+guard_band_px<given_maximum_px;
 }
+// Rows 8 and 9: whether the seam gate on a composite calls for a remake: its maximum reaches the line (the warning seam-displacement)
+// or its placement was contradicted (the warning placement-mismatch). Row 8 is its negation.
+[[nodiscard]] constexpr bool GateCallsForRemake(double maximum_px,double guard_band_px,double limit_px,bool placement_mismatch){
+    return placement_mismatch || SeamLineExceeded(maximum_px,guard_band_px,limit_px);
+}
+// Rows 11 and 12: whether the composite remade with the candidate is taken. Never when its own placement was contradicted or its
+// maximum is not usable. When the first composite's placement was contradicted its maximum says nothing and is not compared; otherwise
+// row 11's comparison.
+[[nodiscard]] inline bool RemadeIsTaken(double remade_maximum_px,bool remade_placement_mismatch,double given_maximum_px,
+    bool given_placement_mismatch,double guard_band_px){
+    if(remade_placement_mismatch || !IsUsableMaximum(remade_maximum_px))return false;
+    if(given_placement_mismatch)return true;
+    return RemadeIsBetter(remade_maximum_px,guard_band_px,given_maximum_px);
+}
 
 namespace detail {
 [[nodiscard]] inline bool Measured(const std::optional<double>& value){return value.has_value() && IsUsableMaximum(*value);}
@@ -164,7 +188,7 @@ namespace detail {
     if(in.difference_px<=*in.minimum_difference_px)return Verdict{Outcome::kept_difference_within_band};                      // row 6
     if(!detail::Measured(in.gate_given_maximum_px) || !AreUsableLines(in.gate_limit_px,in.gate_guard_band_px))                // row 7
         return Verdict{Outcome::kept_gate_unmeasured};
-    if(!SeamLineExceeded(*in.gate_given_maximum_px,in.gate_guard_band_px,in.gate_limit_px))return Verdict{Outcome::kept_gate_within_line};   // row 8
+    if(!GateCallsForRemake(*in.gate_given_maximum_px,in.gate_guard_band_px,in.gate_limit_px,in.gate_given_placement_mismatch))return Verdict{Outcome::kept_gate_within_line};   // row 8
     if(!in.time_budget_allows_remake)return Verdict{Outcome::kept_time_budget};                                              // row 9
     return NeedsRemake{};
 }
@@ -174,7 +198,7 @@ namespace detail {
     const auto early=DecideBeforeRemake(in);
     if(const auto* decided=std::get_if<Verdict>(&early))return *decided;
     if(!detail::Measured(in.gate_remade_maximum_px))return Verdict{Outcome::kept_remade_unmeasured};                          // row 10
-    if(!RemadeIsBetter(*in.gate_remade_maximum_px,in.gate_guard_band_px,*in.gate_given_maximum_px))                          // row 11
+    if(!RemadeIsTaken(*in.gate_remade_maximum_px,in.gate_remade_placement_mismatch,*in.gate_given_maximum_px,in.gate_given_placement_mismatch,in.gate_guard_band_px))   // row 11
         return Verdict{Outcome::kept_no_improvement};
     return Verdict{Outcome::corrected};                                                                                      // row 12
 }
