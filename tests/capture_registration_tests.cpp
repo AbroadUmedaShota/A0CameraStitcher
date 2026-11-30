@@ -3112,14 +3112,19 @@ void PhotoCorrectionPlan(){
 }
 
 // What the gate is asked to do at each level. The composite remade with the estimate's mapping (photo-corrected) is asked as the composite of a
-// given position (confirmed) is, member for member; G1 to G4 as before.
+// given position (confirmed) is, member for member: the band measured before layer 2 is not kept (the gate measures its own), the wide-search
+// diagnostic runs, and no estimate confirms the placement (the gate is given no placement_by_estimate). G1 to G4 as before.
 void PhotoCorrectionGateSettings(){
     std::cout<<"the gate's settings of each level\n";
     using L=ex::GeometryLevel;
-    const auto same=[](const ex::GateSettings& a,const ex::GateSettings& b){return a.wide_search==b.wide_search && a.estimate_may_confirm_placement==b.estimate_may_confirm_placement;};
+    const auto same=[](const ex::GateSettings& a,const ex::GateSettings& b){
+        return a.keep_band_before_layer_two==b.keep_band_before_layer_two && a.wide_search==b.wide_search && a.estimate_may_confirm_placement==b.estimate_may_confirm_placement;
+    };
     CHECK(same(ex::GateSettingsOfLevel(L::photo_corrected),ex::GateSettingsOfLevel(L::confirmed)));
-    for(const auto l:{L::g1,L::g2})CHECK(!ex::GateSettingsOfLevel(l).wide_search && ex::GateSettingsOfLevel(l).estimate_may_confirm_placement);
-    for(const auto l:{L::g3,L::g4,L::confirmed})CHECK(ex::GateSettingsOfLevel(l).wide_search && !ex::GateSettingsOfLevel(l).estimate_may_confirm_placement);
+    for(const auto l:{L::g1,L::g2}){const auto s=ex::GateSettingsOfLevel(l);CHECK(s.keep_band_before_layer_two && !s.wide_search && s.estimate_may_confirm_placement);}
+    for(const auto l:{L::g3,L::g4,L::confirmed,L::photo_corrected}){
+        const auto s=ex::GateSettingsOfLevel(l);CHECK(!s.keep_band_before_layer_two && s.wide_search && !s.estimate_may_confirm_placement);
+    }
 }
 
 // The level's answer of "beyond the range" for a trusted estimate (SelectGeometryLevel's G2 candidate, which records it), from the capture's
@@ -3236,10 +3241,10 @@ void PhotoCorrectionCapture(){
             CHECK(x.prepared.composite.image.bgr==ex::RenderMappedFixedSeam(a,b,ex::RegisteredDocumentMappedFixedSeamInput(g.parameters,hit,seam),seam,ex::kSeamBlendDesign,ex::kColorMatchFeathered,4).image.bgr);
             CHECK(c.confirmed_position && SameBits(c.confirmed_position->mapping.pose,position.pose) && c.confirmed_position->source==ex::ConfirmedPositionSource::after_capture &&
                 c.confirmed_check && !c.confirmed_check->used);
-            // The remade composite is asked as a given position's is (GateSettingsOfLevel): its placement is never the estimate's, and the
-            // wide-search diagnostic runs for it as it ran for the first.
+            // The remade composite is asked as a given position's is (GateSettingsOfLevel): its placement is verified by the anchors or not at all
+            // (never by the estimate), the wide-search diagnostic runs for it as it ran for the first, and no band of the first is carried to it.
             CHECK(c.gate.placement!=rg::PlacementBasis::estimate && x.given_gate.placement!=rg::PlacementBasis::estimate);
-            CHECK(c.gate.wide_search.has_value()==x.given_gate.wide_search.has_value());
+            CHECK(c.gate.wide_search.has_value()==x.given_gate.wide_search.has_value() && !x.prepared.band && !x.prepared.layout_before_layer_two);
         }
     }
     // (c) Moved by less than the lower limit (but moved): kept, within the band.

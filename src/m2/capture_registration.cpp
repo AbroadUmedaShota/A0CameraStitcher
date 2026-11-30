@@ -1940,8 +1940,8 @@ PreparedCaptureRegistration PrepareCaptureRegistration(const CaptureRegistration
         }
         c.confirmed_check=check;
     }
-    // The band measured with M0 is the band of the chosen mapping only when the level placed B by the estimate.
-    if(c.level.level!=GeometryLevel::g1 && c.level.level!=GeometryLevel::g2){out.band.reset();out.layout_before_layer_two.reset();}
+    // The band measured with M0 is the band of the chosen mapping only when the level placed B by the estimate (GateSettingsOfLevel).
+    if(!GateSettingsOfLevel(c.level.level).keep_band_before_layer_two){out.band.reset();out.layout_before_layer_two.reset();}
     // 5 The composite, with the pair the gate will measure.
     const auto before=plan.Now();
     out.mapped=RegisteredDocumentMappedFixedSeamInput(*r.parameters,c.level.mapping,r.estimator.geometry.seam_column);
@@ -2138,10 +2138,12 @@ SavedFixedCompositeRegistration ReadFixedCompositeRegistrationReport(std::string
 namespace a0::m2::experimental {
 GateSettings GateSettingsOfLevel(GeometryLevel level){
     GateSettings s;
-    // photo-corrected is asked as confirmed is (a remade composite is measured as a given position is): the wide-search diagnostic runs and no
-    // estimate confirms the placement. LevelAppliesEstimate keeps photo-corrected for what the record means (the mapping is the estimate's).
-    s.wide_search=level==GeometryLevel::g3 || level==GeometryLevel::g4 || level==GeometryLevel::confirmed || level==GeometryLevel::photo_corrected;
-    s.estimate_may_confirm_placement=level==GeometryLevel::g1 || level==GeometryLevel::g2;
+    // photo-corrected is asked as confirmed is (a remade composite is measured as a given position's is): its band is the gate's own, the
+    // wide-search diagnostic runs and no estimate confirms the placement. LevelAppliesEstimate keeps photo-corrected for what the record means.
+    const bool placed_by_estimate=level==GeometryLevel::g1 || level==GeometryLevel::g2;
+    s.keep_band_before_layer_two=placed_by_estimate;
+    s.wide_search=!placed_by_estimate;
+    s.estimate_may_confirm_placement=placed_by_estimate;
     return s;
 }
 
@@ -2182,6 +2184,8 @@ PreparedCaptureRegistration RemadeWithEstimate(const CaptureRegistrationRequest&
     out.baseline=first.baseline;out.baseline_px_per_mm=first.baseline_px_per_mm;
     out.milliseconds=first.milliseconds;
     out.photo_correction_planned=first.photo_correction_planned;
+    // The first composite's band is never carried to the remake: at the level photo-corrected the gate measures its own (GateSettingsOfLevel).
+    if(!GateSettingsOfLevel(c.level.level).keep_band_before_layer_two){out.band.reset();out.layout_before_layer_two.reset();}
     const auto now=[&r]()->std::optional<double>{if(!r.remaining_ms)return std::nullopt;const double v=r.remaining_ms();return std::isfinite(v) && v>0?v:0.0;};
     const auto before=now();
     out.mapped=RegisteredDocumentMappedFixedSeamInput(*r.parameters,c.level.mapping,r.estimator.geometry.seam_column);

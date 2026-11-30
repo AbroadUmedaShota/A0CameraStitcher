@@ -706,12 +706,15 @@ struct PreparedCaptureRegistration {
 // with the reason stage-failed (the wide search, and a band not measured before layer 2, with it); std::bad_alloc is passed on.
 void MeasureCaptureRegistrationGate(const CaptureRegistrationRequest& request,PreparedCaptureRegistration& prepared);
 
-// What the seam gate is asked to do at a level: run the wide-search diagnostic (G3, G4, confirmed and photo-corrected), and let a trusted
-// estimate confirm the placement when the anchors do not (G1 and G2, design 11.30; given to the gate only when the estimate is trusted and
-// its own wide check contradicted nothing). photo-corrected is asked as confirmed is: the composite remade with the estimate's mapping is
-// measured as the composite of a given position, and the band measured before layer 2 is not kept for it (the gate measures its own).
-// The one function MeasureCaptureRegistrationGate asks the gate with; LevelAppliesEstimate, which says what the record means, is another.
+// How the seam gate is asked at a level, all in one answer: keep the band measured before layer 2 for the gate (G1 and G2: B was placed by
+// that estimate; at any other level the gate measures its own band), run the wide-search diagnostic (design 11.6 item 4: G3, G4, confirmed
+// and photo-corrected), and let a trusted estimate confirm the placement when the anchors do not (G1 and G2, design 11.30; given to the gate
+// only when the estimate is trusted and its own wide check contradicted nothing). photo-corrected is asked as confirmed is: a capture given a
+// position compares the composite made with it and the one remade with the estimate's mapping, so both are measured alike, and the remade
+// one's placement is verified by the anchors or not at all. PrepareCaptureRegistration (the band it keeps) and MeasureCaptureRegistrationGate
+// read this answer only; LevelAppliesEstimate, which says what the record means (the mapping applies the estimate), is another function.
 struct GateSettings {
+    bool keep_band_before_layer_two{};
     bool wide_search{};
     bool estimate_may_confirm_placement{};
 };

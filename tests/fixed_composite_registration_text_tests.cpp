@@ -128,6 +128,42 @@ void SurfaceRuleFailedText() {
 // The photo correction of report v11: one sentence for every outcome that has something to say, the numbers of the record, the words of the other
 // sentences (nothing that says passed, nothing about a choice or a button that the screen does not have), the sentences of the composite's last
 // resorts and of the warning tolerance, and the name of the level photo-corrected.
+// The placement contradiction revision of ADR-0046 (its 4), the scene where the remade composite's ruling could not confirm its placement: the first
+// composite's placement was contradicted, the remade one's gate found no contradiction and could not decide (the finding placement-unverified). The
+// position was corrected; the sentence says so with the contradiction of the first, never that it passed or is within the line, and the gate's
+// sentence says that the placement could not be confirmed. (The record, its warning placement-unverified and its assessment are held by
+// ReportV11RemadeUnverified of m2_capture_registration_contracts.)
+void RemadePlacementUnverifiedTexts() {
+    namespace rg = a0::m2::experimental::registration_gate;
+    ex::SavedFixedCompositeRegistration record;
+    record.limits.seam_limit_px = 1;
+    record.limits.seam_guard_band_px = 0.25;
+    ex::PhotoCorrectionRecord p;
+    p.outcome = "corrected";
+    p.minimum_difference_px = 2.25;
+    p.seam_difference_px = 2.75;
+    p.given_gate.state = rg::GateState::fail;
+    p.given_gate.cause = rg::GateCause::displacement;
+    p.given_gate.maximum_px = 0.5;
+    p.given_gate.placement_mismatch = true;
+    ex::PhotoCorrectionGate remade;
+    remade.state = rg::GateState::undetermined;
+    remade.cause = rg::GateCause::none;
+    remade.maximum_px = 0.5;
+    p.remade_gate = remade;
+    record.registration.photo_correction = p;
+    auto& gate = record.registration.gate;
+    gate.state = rg::GateState::undetermined;
+    gate.cause = rg::GateCause::none;
+    gate.after.maximum_px = 0.5;
+    gate.gate_findings = {{"placement-unverified", "review-visually"}};
+    const auto text = PhotoCorrectionText(record);
+    Check(text.rfind("写真に合わせて位置を直しました", 0) == 0 && Contains(text, "直す前の合成は、図面の配置が、周りの模様から見た位置と食い違っていました"),
+        "remade placement unverified: the correction and the first composite's contradiction are said");
+    for (const char* never : {"以内", "合格", "通りました", "基準内"}) Check(!Contains(text, never), std::string("remade placement unverified: never ") + never);
+    Check(Contains(RegistrationGateStateText(gate), "図面の配置を確かめられませんでした"), "remade placement unverified: the gate says the placement could not be confirmed");
+}
+
 void PhotoCorrectionTexts() {
     const auto outcome = [](const std::string& code, std::optional<double> lower, std::optional<double> difference, std::optional<double> given,
                             std::optional<double> remade) {
@@ -1198,6 +1234,7 @@ int main() {
     }
     SurfaceRuleFailedText();
     PhotoCorrectionTexts();
+    RemadePlacementUnverifiedTexts();
 
     std::cout << checks << " checks, " << failures << " failures\n";
     return failures == 0 ? 0 : 1;
