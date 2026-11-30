@@ -59,7 +59,7 @@ public enum LiveHandStepSize
 public sealed record LiveCompositeRow(string Kind, string Text);
 
 /// <summary>The position report. <paramref name="Serial"/> is the Agent's counter; the screen only compares it.</summary>
-public sealed record LiveCompositePlacement(LiveCompositePlacementSource Source, long Serial);
+public sealed record LiveCompositePlacement(LiveCompositePlacementSource Source, int Serial);
 
 /// <summary>One camera's line of the level indicator. The text is the Agent's, byte for byte.</summary>
 public sealed record LiveCompositeLevel(string Alias, LiveCompositeLevelMark Mark, string Text);
@@ -68,7 +68,7 @@ public sealed record LiveCompositeLevel(string Alias, LiveCompositeLevelMark Mar
 public sealed record LiveCompositePressPermission(bool Allowed, string Reason);
 
 /// <summary>The joined video picture that is on the screen: the Agent's frame number and the position serial it was drawn at.</summary>
-public sealed record LiveCompositePicture(long FrameNumber, long PlacementSerial);
+public sealed record LiveCompositePicture(int FrameNumber, int PlacementSerial);
 
 /// <summary>One step size the Agent offers, with its own sentence for the amount.</summary>
 public sealed record LiveHandStepOption(LiveHandStepSize Size, string Text);
@@ -83,7 +83,7 @@ public sealed record LiveHandStepCamera(string Alias, string Text);
 /// </summary>
 public sealed record LiveHandStepRequest
 {
-    internal LiveHandStepRequest(string cameraAlias, LiveHandStepDirection direction, LiveHandStepSize size, long seenSerial)
+    internal LiveHandStepRequest(string cameraAlias, LiveHandStepDirection direction, LiveHandStepSize size, int seenSerial)
     {
         CameraAlias = cameraAlias;
         Direction = direction;
@@ -98,7 +98,7 @@ public sealed record LiveHandStepRequest
     public LiveHandStepSize Size { get; }
 
     /// <summary>The position serial of the picture that was on the screen when the operator pressed.</summary>
-    public long SeenSerial { get; }
+    public int SeenSerial { get; }
 }
 
 /// <summary>
@@ -219,7 +219,7 @@ public sealed class LiveCompositeStatus
     private LiveCompositeStatus(
         int agentStage,
         LiveCompositeDrawState drawState,
-        long frameNumber,
+        int frameNumber,
         IReadOnlyList<LiveCompositeRow> rows,
         LiveCompositePlacement placement,
         IReadOnlyList<LiveCompositeLevel> levels,
@@ -240,7 +240,7 @@ public sealed class LiveCompositeStatus
     public LiveCompositeDrawState DrawState { get; }
 
     /// <summary>The Agent's number of the newest picture; 0 when there is none.</summary>
-    public long FrameNumber { get; }
+    public int FrameNumber { get; }
 
     /// <summary>The band rows in the order the Agent sent them. The first row is the "not verified" row.</summary>
     public IReadOnlyList<LiveCompositeRow> Rows { get; }
@@ -256,7 +256,7 @@ public sealed class LiveCompositeStatus
     public static LiveCompositeStatus Create(
         int agentStage,
         LiveCompositeDrawState drawState,
-        long frameNumber,
+        int frameNumber,
         IReadOnlyList<LiveCompositeRow> rows,
         LiveCompositePlacement placement,
         IReadOnlyList<LiveCompositeLevel> levels,

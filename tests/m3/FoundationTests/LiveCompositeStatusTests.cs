@@ -86,9 +86,9 @@ static class LiveCompositeStatusTests
         return LiveCompositeStatus.Create(
             stage,
             draw,
-            composite["frameNumber"]!.GetValue<long>(),
+            composite["frameNumber"]!.GetValue<int>(),
             rows,
-            new LiveCompositePlacement(source, payload["placement"]!["serial"]!.GetValue<long>()),
+            new LiveCompositePlacement(source, payload["placement"]!["serial"]!.GetValue<int>()),
             levels,
             new LiveCompositePressPermission(press["allowed"]!.GetValue<bool>(), press["reason"]!.GetValue<string>()));
     }
@@ -236,8 +236,8 @@ static class LiveCompositeStatusTests
                 FoundInFile(file, status.StepPosition.Reason, $"The reason of '{sample}'");
             }
 
-            Check.Equal(payload["composite"]!["frameNumber"]!.GetValue<long>(), status.FrameNumber);
-            Check.Equal(payload["placement"]!["serial"]!.GetValue<long>(), status.Placement.Serial);
+            Check.Equal(payload["composite"]!["frameNumber"]!.GetValue<int>(), status.FrameNumber);
+            Check.Equal(payload["placement"]!["serial"]!.GetValue<int>(), status.Placement.Serial);
         }
 
         // The samples are one kind of text. Words with a space at either end, a full-width space, a no-break space,
@@ -428,7 +428,7 @@ static class LiveCompositeStatusTests
         Check.Equal("CAM-B", request.CameraAlias);
         Check.Equal(LiveHandStepDirection.Right, request.Direction);
         Check.Equal(LiveHandStepSize.Fine, request.Size);
-        Check.Equal(2L, request.SeenSerial);
+        Check.Equal(2, request.SeenSerial);
 
         var made = 0;
         foreach (var camera in table.MovableCameras)
@@ -438,7 +438,7 @@ static class LiveCompositeStatusTests
                 foreach (var option in table.Sizes)
                 {
                     var each = table.CreateRequest(camera.Alias, direction, option.Size, new LiveCompositePicture(1, 7));
-                    Check.Equal(7L, each.SeenSerial);
+                    Check.Equal(7, each.SeenSerial);
                     made++;
                 }
             }
@@ -488,7 +488,7 @@ static class LiveCompositeStatusTests
 
         // The picture counters are only compared.
         var notBuilt = BuildStatus(Payload("state-live-not-built.response.json"), 2);
-        Check.Equal(3L, notBuilt.Placement.Serial);
+        Check.Equal(3, notBuilt.Placement.Serial);
         Check.True(notBuilt.PictureIsBehind(new LiveCompositePicture(12, 2)), "A picture drawn at serial 2 is behind serial 3.");
         Check.False(notBuilt.PictureIsBehind(new LiveCompositePicture(12, 3)), "A picture drawn at serial 3 is current.");
         Check.False(notBuilt.PictureIsBehind(new LiveCompositePicture(13, 4)), "A picture ahead of the position is not behind.");
@@ -506,7 +506,7 @@ static class LiveCompositeStatusTests
         LiveCompositeStatus Make(
             IReadOnlyList<LiveCompositeRow>? rows = null,
             LiveCompositeDrawState draw = LiveCompositeDrawState.Drawn,
-            long frameNumber = 7,
+            int frameNumber = 7,
             LiveCompositePlacement? placement = null,
             IReadOnlyList<LiveCompositeLevel>? levels = null,
             LiveCompositePressPermission? permission = null) =>
@@ -514,7 +514,7 @@ static class LiveCompositeStatusTests
                 2, draw, frameNumber, rows ?? good.Rows, placement ?? good.Placement, levels ?? good.Levels,
                 permission ?? good.StepPosition);
 
-        Check.Equal(7L, Make().FrameNumber);
+        Check.Equal(7, Make().FrameNumber);
         Check.Throws<ArgumentException>(() => Make(rows: []));
         Check.Throws<ArgumentException>(() => Make(rows: good.Rows.Skip(1).ToArray()));
         Check.Throws<ArgumentException>(() => Make(rows: [good.Rows[1], good.Rows[0], .. good.Rows.Skip(2)]));
