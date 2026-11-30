@@ -12,7 +12,9 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <stdexcept>
 #include <string_view>
+#include <system_error>
 #include <vector>
 
 namespace a0::phase0::record_store::detail {
@@ -41,6 +43,22 @@ inline constexpr std::size_t kLongestRelativeChars =
 inline constexpr std::size_t kMaxRootChars = kMaxPathChars - kLongestRelativeChars;
 static_assert(kLongestRelativeChars == 93);
 static_assert(kMaxRootChars == 166);
+
+// Runs `action` and reports a failure of it as a RecordStoreError with a fixed text. A runtime error of any kind (the guards of the
+// store, the file system, the operating system) becomes one; the text never holds a path, because the text of a file system error
+// does. The operating system's error code, when there is one, is kept as a number. Other kinds of exception pass through.
+template <typename Action>
+auto Guarded(Action&& action) -> decltype(action()) {
+    try {
+        return action();
+    } catch (const RecordStoreError&) {
+        throw;
+    } catch (const std::system_error& error) {
+        throw RecordStoreError("capture record operation failed, error code " + std::to_string(error.code().value()));
+    } catch (const std::runtime_error&) {
+        throw RecordStoreError("capture record place is not safe to write");
+    }
+}
 
 // Throws RecordStoreError when the path (as an absolute path) has more than kMaxPathChars characters.
 void CheckPathLength(const std::filesystem::path& path);

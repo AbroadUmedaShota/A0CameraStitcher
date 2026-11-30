@@ -85,10 +85,12 @@ void CheckRootPlace(const fs::path& root) {
 } // namespace
 
 TrustedRecordRoot TrustedRecordRoot::ForKnownFolder() {
-    const fs::path root = detail::KnownFolderBase() / kRootFolderName;
-    CheckRootText(root);
-    CheckRootPlace(root);
-    return TrustedRecordRoot(root);
+    return detail::Guarded([] {
+        const fs::path root = detail::KnownFolderBase() / kRootFolderName;
+        CheckRootText(root);
+        CheckRootPlace(root);
+        return TrustedRecordRoot(root);
+    });
 }
 
 } // namespace a0::phase0::record_store

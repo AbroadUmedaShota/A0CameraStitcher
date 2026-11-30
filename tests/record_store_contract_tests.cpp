@@ -11,7 +11,10 @@
 #include "a0/phase0/transport_error.hpp"
 #include "record_root_test_seam.hpp"
 
+#include "detail/path_ops.hpp"
+
 #include <Windows.h>
+#include <cwctype>
 
 #include <algorithm>
 #include <atomic>
@@ -303,6 +306,12 @@ void TestNameShapes() {
     static_assert(!std::is_constructible_v<TrustedRecordRoot, fs::path>);
     static_assert(!std::is_constructible_v<TrustedRecordRoot, std::string>);
     static_assert(!std::is_convertible_v<fs::path, TrustedRecordRoot>);
+    // A candidate holds its bytes by reference: bytes that are alive are accepted, a temporary byte string is refused.
+    static_assert(std::is_constructible_v<Candidate, std::string_view, std::vector<unsigned char>&, bool>);
+    static_assert(std::is_constructible_v<Candidate, std::string_view, const std::vector<unsigned char>&, bool>);
+    static_assert(!std::is_constructible_v<Candidate, std::string_view, std::vector<unsigned char>, bool>);
+    static_assert(!std::is_constructible_v<Candidate, std::string_view, std::vector<unsigned char>&&, bool>);
+    static_assert(!std::is_constructible_v<Candidate, std::string_view, const std::vector<unsigned char>&&, bool>);
 
     for (const char* good : {"CAM-A", "CAM-D", "a", "A_b-9", "original"}) {
         Check(SafeName::Check(good).has_value(), std::string("a safe name is accepted: ") + good);
@@ -377,8 +386,8 @@ void TestRunIsExclusive() {
     Check(fs::is_directory(run.Path()), "the run folder exists");
 
     PlaceFile(run.Path() / "marker.txt", "keep");
-    Check(ThrowsAs<std::system_error>([&] { (void)RecordRun::CreateExclusive(root, id); }),
-        "a run that exists is refused");
+    Check(ThrowsAs<RecordStoreError>([&] { (void)RecordRun::CreateExclusive(root, id); }),
+        "a run that exists is refused, as a RecordStoreError");
     Check(ReadAll(run.Path() / "marker.txt") == Bytes("keep"), "the run that exists is left untouched");
 
     const RunId other = Id("run-1700000000000-8");
@@ -725,14 +734,22 @@ void RunJunctionStage(const std::string& stage_name, const std::function<fs::pat
     for (const Probe& probe : probes) {
         const bool under = probe.target == stage || IsUnder(stage, probe.target);
         bool threw = false;
+        bool right_type = true;
+        bool path_in_text = false;
         try {
             probe.action();
+        } catch (const RecordStoreError& error) {
+            threw = true;
+            path_in_text = std::string_view(error.what()).find(box.Root().string()) != std::string_view::npos;
         } catch (...) {
             threw = true;
+            right_type = false;
         }
         if (under) {
             ++expected_refusals;
             Check(threw, "junction at " + stage_name + ": refused: " + probe.what);
+            Check(right_type, "junction at " + stage_name + ": refused as a RecordStoreError: " + probe.what);
+            Check(!path_in_text, "junction at " + stage_name + ": the text holds no path: " + probe.what);
         }
     }
     Check(expected_refusals > 0, "junction at " + stage_name + ": at least one operation goes through the stage");
@@ -1090,6 +1107,179 @@ void TestOriginalSurvivesCallerAndAgentPath() {
         "both entrances use the same layout below the run folder");
 }
 
+// ---------------------------------------------------------------------------------------------------------------------------
+// (a) A path that leaves the root is refused by the functions themselves, with no caller in between
+
+struct Outcome {
+    bool threw{false};
+    bool record_store_error{false};
+    std::string text;
+};
+
+Outcome Try(const std::function<void()>& action) {
+    Outcome outcome;
+    try {
+        action();
+    } catch (const RecordStoreError& error) {
+        outcome.threw = true;
+        outcome.record_store_error = true;
+        outcome.text = error.what();
+    } catch (const std::exception& error) {
+        outcome.threw = true;
+        outcome.text = error.what();
+    } catch (...) {
+        outcome.threw = true;
+    }
+    return outcome;
+}
+
+bool Contains(const std::string& text, std::string_view part) {
+    return text.find(part) != std::string::npos;
+}
+
+void TestEscapeIsRefused() {
+    RecordFixture fixture;
+    const TrustedRecordRoot root = fixture.Root();
+    (void)EnsureRootFolders(root);
+    const RecordRun run = RecordRun::CreateExclusive(root, Id("run-1700000000000-1"));
+    MakeAllParts(run);
+    const fs::path box = fixture.Box().Root();
+    const fs::path r = root.Path();
+    const auto before = Snapshot(box);
+    const std::vector<unsigned char> jpeg = FakeJpeg(40, 0x77);
+    const std::vector<unsigned char> garbage = Bytes("zz");
+
+    // A drive that is not the one of the test folder.
+    const wchar_t test_drive = static_cast<wchar_t>(::towupper(r.native()[0]));
+    const wchar_t other_drive = test_drive == L'Q' ? L'R' : L'Q';
+    const fs::path other_volume(std::wstring(1, other_drive) + L":\\record-store-escape-probe");
+
+    const std::vector<std::pair<std::string, fs::path>> escapes{
+        {"one level above the root", r / ".." / "x"},
+        {"two levels above the root", r / "pairs" / ".." / ".." / "y"},
+        {"a folder next to the root", r / ".." / "operator-wpd-copy"},
+        {"the folder above the root", r / ".."},
+        {"another volume", other_volume},
+    };
+    for (const auto& [name, target] : escapes) {
+        const Outcome prepared = Try([&] { caller::PrepareReparseFreeDirectory(r, target); });
+        Check(prepared.threw, "PrepareReparseFreeDirectory refuses " + name);
+        Check(Contains(prepared.text, "escaped its trusted run root"), "PrepareReparseFreeDirectory says it escaped: " + name);
+
+        const Outcome exclusive = Try([&] { detail::CreateDirectoryExclusive(r, target); });
+        Check(exclusive.record_store_error, "CreateDirectoryExclusive refuses " + name + " as a RecordStoreError");
+        const Outcome required = Try([&] { detail::RequireReparseFreeDirectory(r, target); });
+        Check(required.record_store_error, "RequireReparseFreeDirectory refuses " + name + " as a RecordStoreError");
+        Check(Snapshot(box) == before, "nothing is made anywhere after the refusals: " + name);
+    }
+
+    // A transaction or an alias that climbs out of the run folder, by the function that keeps an original.
+    struct Names {
+        const char* label;
+        const char* transaction;
+        const char* alias;
+        bool valid_candidate;
+        bool expired;
+    };
+    const std::vector<Names> names{
+        {"transaction ..", "..", "CAM-A", true, false},
+        {"alias climbing out of capture", "capture", "..\\..\\x", true, false},
+        {"transaction climbing out", "..\\..", "x", true, false},
+        {"quarantine alias climbing out", "capture", "..\\..\\..\\x", false, false},
+        {"quarantine transaction climbing out", "..\\..", "x", false, false},
+        {"expired deadline, alias climbing out of quarantine", "capture", "..\\..\\..\\x", true, true},
+    };
+    for (const Names& entry : names) {
+        const std::vector<Candidate> candidates{Candidate{"camera-original.jpg", entry.valid_candidate ? jpeg : garbage, true}};
+        const std::optional<Clock::time_point> deadline = entry.expired
+            ? std::optional<Clock::time_point>(Clock::now() - std::chrono::seconds(1))
+            : std::nullopt;
+        const Outcome outcome = Try([&] {
+            (void)caller::PersistOriginalExactlyOne(run.Path(), entry.transaction, entry.alias, candidates, deadline, {}, {}, {});
+        });
+        Check(outcome.threw, std::string("PersistOriginalExactlyOne refuses ") + entry.label);
+        Check(Contains(outcome.text, "escaped its trusted run root"), std::string("PersistOriginalExactlyOne says it escaped: ") + entry.label);
+        Check(Snapshot(box) == before, std::string("nothing is made anywhere after the refusal: ") + entry.label);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// The text of a failure holds no path and does not change from one folder to the next
+
+std::string FailureText(const std::function<void(const TrustedRecordRoot&, const RecordRun&, const fs::path& box)>& make_failure,
+    bool& threw_record_store_error, bool& path_found) {
+    RecordFixture fixture;
+    const TrustedRecordRoot root = fixture.Root();
+    (void)EnsureRootFolders(root);
+    const RecordRun run = RecordRun::CreateExclusive(root, Id("run-1700000000000-1"));
+    std::string text;
+    threw_record_store_error = false;
+    try {
+        make_failure(root, run, fixture.Box().Root());
+    } catch (const RecordStoreError& error) {
+        threw_record_store_error = true;
+        text = error.what();
+    } catch (...) {
+    }
+    path_found = Contains(text, fixture.Box().Root().string()) || Contains(text, "Users") || Contains(text, ":\\");
+    return text;
+}
+
+void TestFailureTextHasNoPath() {
+    const std::optional<SafeName> none;
+    const std::vector<unsigned char> jpeg = FakeJpeg(40, 0x88);
+    struct Failure {
+        const char* label;
+        std::function<void(const TrustedRecordRoot&, const RecordRun&, const fs::path&)> make;
+    };
+    const std::vector<Failure> failures_to_make{
+        {"a file where the capture folder should be (CreateRunPart)", [&](const TrustedRecordRoot&, const RecordRun& run, const fs::path&) {
+            PlaceFile(run.Path() / "capture", "x");
+            CreateRunPart(run, RunPart::capture, Name("CAM-A"));
+        }},
+        {"a file where the capture folder should be (PersistOriginalExactlyOne)", [&](const TrustedRecordRoot&, const RecordRun& run, const fs::path&) {
+            PlaceFile(run.Path() / "capture", "x");
+            const std::vector<Candidate> candidates{Candidate{"camera-original.jpg", jpeg, true}};
+            (void)PersistOriginalExactlyOne(run, Name("CAM-A"), candidates, std::nullopt, {});
+        }},
+        {"a file where the state folder should be (WriteRunFileExclusive)", [&](const TrustedRecordRoot&, const RecordRun& run, const fs::path&) {
+            PlaceFile(run.Path() / "state", "x");
+            WriteRunFileExclusive(run, RunPart::state, none, Name("0001-x"), FileSuffix::json, Bytes("a"));
+        }},
+        {"a file where the transport folder should be (OpenExclusiveStream)", [&](const TrustedRecordRoot&, const RecordRun& run, const fs::path&) {
+            PlaceFile(run.Path() / "transport", "x");
+            (void)OpenExclusiveStream(run, RunPart::transport, none, Name("CAM-A"), FileSuffix::jpg_partial);
+        }},
+        {"a run that exists (CreateExclusive)", [&](const TrustedRecordRoot& root, const RecordRun&, const fs::path&) {
+            (void)RecordRun::CreateExclusive(root, Id("run-1700000000000-1"));
+        }},
+        {"a root that is a file (EnsureRootFolders)", [&](const TrustedRecordRoot& root, const RecordRun&, const fs::path&) {
+            fs::remove_all(root.Path());
+            PlaceFile(root.Path(), "x");
+            (void)EnsureRootFolders(root);
+        }},
+    };
+    for (const Failure& failure : failures_to_make) {
+        bool first_is_record_store_error = false;
+        bool first_has_path = true;
+        const std::string first = FailureText(failure.make, first_is_record_store_error, first_has_path);
+        bool second_is_record_store_error = false;
+        bool second_has_path = true;
+        const std::string second = FailureText(failure.make, second_is_record_store_error, second_has_path);
+        const std::string label = failure.label;
+        Check(first_is_record_store_error && second_is_record_store_error, "a RecordStoreError: " + label);
+        Check(!first_has_path && !second_has_path, "the text holds no path: " + label);
+        Check(!first.empty() && first == second, "the text is the same in another folder: " + label);
+    }
+    // The operating system's code is kept as a number.
+    bool is_error = false;
+    bool has_path = true;
+    const std::string exists_text = FailureText([](const TrustedRecordRoot& root, const RecordRun&, const fs::path&) {
+        (void)RecordRun::CreateExclusive(root, Id("run-1700000000000-1"));
+    }, is_error, has_path);
+    Check(Contains(exists_text, "183"), "the error code of the system is in the text as a number");
+}
+
 void RunTest(const char* name, void (*test)()) {
     try {
         test();
@@ -1108,6 +1298,8 @@ int main() {
     RunTest("TestNameShapes", TestNameShapes);
     RunTest("TestRootAndRunBasics", TestRootAndRunBasics);
     RunTest("TestRunIsExclusive", TestRunIsExclusive);
+    RunTest("TestEscapeIsRefused", TestEscapeIsRefused);
+    RunTest("TestFailureTextHasNoPath", TestFailureTextHasNoPath);
     RunTest("TestPartsAndFiles", TestPartsAndFiles);
     RunTest("TestPersistOutcomes", TestPersistOutcomes);
     RunTest("TestTakenNames", TestTakenNames);

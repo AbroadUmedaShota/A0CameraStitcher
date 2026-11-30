@@ -44,10 +44,10 @@ PersistOutcome PersistOriginalExactlyOne(
         record_state("PcOriginalPersistWatchdogExpired", frame.error_detail);
         return frame;
     };
-    if (candidates.size() != 1 || !candidates.front().attributable || !IsValidJpeg(candidates.front().bytes)) {
+    if (candidates.size() != 1 || !candidates.front().Attributable() || !IsValidJpeg(candidates.front().Bytes())) {
         frame.error_category = candidates.empty() ? "no_candidate" :
             (candidates.size() > 1 ? "ambiguous_candidates" :
-                (!candidates.front().attributable ? "late_candidate" : "invalid_jpeg"));
+                (!candidates.front().Attributable() ? "late_candidate" : "invalid_jpeg"));
         const fs::path quarantine = run_root / "quarantine" /
             std::string(transaction_id) / std::string(camera_alias);
         if (!candidates.empty()) {
@@ -55,7 +55,7 @@ PersistOutcome PersistOriginalExactlyOne(
         }
         for (std::size_t index = 0; index < candidates.size(); ++index) {
             const auto& candidate = candidates[index];
-            WriteBytesExclusive(quarantine / (std::to_string(index) + "_" + SanitizeFileName(candidate.source_name) + ".bin"), candidate.bytes);
+            WriteBytesExclusive(quarantine / (std::to_string(index) + "_" + SanitizeFileName(candidate.SourceName()) + ".bin"), candidate.Bytes());
         }
         record_state("Quarantined", {});
         return frame;
@@ -64,17 +64,17 @@ PersistOutcome PersistOriginalExactlyOne(
         const fs::path quarantine = run_root / "quarantine" /
             std::string(transaction_id) / std::string(camera_alias);
         PrepareReparseFreeDirectory(run_root, quarantine);
-        WriteBytesExclusive(quarantine / ("watchdog_" + SanitizeFileName(candidates.front().source_name) + ".bin"),
-            candidates.front().bytes);
+        WriteBytesExclusive(quarantine / ("watchdog_" + SanitizeFileName(candidates.front().SourceName()) + ".bin"),
+            candidates.front().Bytes());
         return watchdog_failure(quarantine);
     }
     const fs::path directory = run_root / std::string(transaction_id) / std::string(camera_alias);
     const fs::path partial = directory / "original.jpg.partial";
     const fs::path final = directory / "original.jpg";
-    frame.bytes = candidates.front().bytes.size();
-    frame.sha256 = Sha256Hex(candidates.front().bytes);
+    frame.bytes = candidates.front().Bytes().size();
+    frame.sha256 = Sha256Hex(candidates.front().Bytes());
     PrepareReparseFreeDirectory(run_root, directory);
-    WriteBytesExclusive(partial, candidates.front().bytes);
+    WriteBytesExclusive(partial, candidates.front().Bytes());
     if (deadline_expired()) return watchdog_failure(partial);
     if (fs::exists(final)) throw std::runtime_error("refusing to overwrite an original JPEG");
     if (before_atomic_rename) before_atomic_rename();
@@ -116,7 +116,7 @@ std::size_t LongestPersistPathChars(
         std::string(transaction_id) / std::string(camera_alias);
     std::size_t longest = fs::absolute(directory / "original.jpg.partial").native().size();
     for (std::size_t index = 0; index < candidates.size(); ++index) {
-        const std::string sanitized = SanitizeFileName(candidates[index].source_name);
+        const std::string sanitized = SanitizeFileName(candidates[index].SourceName());
         longest = std::max(longest, fs::absolute(
             quarantine / (std::to_string(index) + "_" + sanitized + ".bin")).native().size());
         longest = std::max(longest, fs::absolute(

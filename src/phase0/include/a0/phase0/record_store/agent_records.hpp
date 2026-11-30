@@ -26,7 +26,10 @@
 
 namespace a0::phase0::record_store {
 
-// Raised by the checks of this store when a place cannot be written safely (root, length, reparse point, name shape).
+// Raised when a place cannot be written safely or a write fails (root, length, reparse point, name shape, the operating system
+// refusing). Every function of this header that writes or makes a folder reports such a failure as this type, with a fixed text
+// that holds no path; when the operating system gave an error code, the code is in the text as a number. An exception of another
+// kind (running out of memory) passes through as it is. The JPEG functions throw TransportError.
 class RecordStoreError final : public std::runtime_error {
 public:
     explicit RecordStoreError(const std::string& message);
@@ -126,11 +129,11 @@ private:
 };
 
 // Places inside a run folder.
-//   transport           transport\
-//   capture             capture\<alias>\
-//   quarantine_capture  quarantine\capture\<alias>\
-//   state               state\
-//   review              review\
+//   transport           the folder transport under the run
+//   capture             the folder capture/<alias> under the run
+//   quarantine_capture  the folder quarantine/capture/<alias> under the run
+//   state               the folder state under the run
+//   review              the folder review under the run
 // capture and quarantine_capture need an alias; the others take none.
 enum class RunPart {
     transport,
@@ -180,11 +183,21 @@ public:
 // ---------------------------------------------------------------------------------------------------------------------------
 // The original image.
 
-// One image found after a capture. The bytes are not copied: they must outlive the call.
-struct Candidate {
-    std::string_view source_name;
-    const std::vector<unsigned char>& bytes;
-    bool attributable{true};
+// One image found after a capture. The bytes are not copied: they must outlive the call. A temporary byte string is refused at
+// compile time, so a candidate cannot be left pointing at bytes that are already gone.
+class Candidate {
+public:
+    Candidate(std::string_view source_name, const std::vector<unsigned char>& bytes, bool attributable = true) noexcept;
+    Candidate(std::string_view source_name, const std::vector<unsigned char>&& bytes, bool attributable = true) = delete;
+
+    [[nodiscard]] std::string_view SourceName() const noexcept;
+    [[nodiscard]] const std::vector<unsigned char>& Bytes() const noexcept;
+    [[nodiscard]] bool Attributable() const noexcept;
+
+private:
+    std::string_view source_name_;
+    const std::vector<unsigned char>* bytes_;
+    bool attributable_;
 };
 
 struct PersistOutcome {

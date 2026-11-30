@@ -64,44 +64,62 @@ const fs::path& RecordRun::Path() const noexcept { return run_path_; }
 
 const fs::path& RecordRun::RootPath() const noexcept { return root_path_; }
 
+Candidate::Candidate(std::string_view source_name, const std::vector<unsigned char>& bytes, bool attributable) noexcept
+    : source_name_(source_name), bytes_(&bytes), attributable_(attributable) {}
+
+std::string_view Candidate::SourceName() const noexcept { return source_name_; }
+
+const std::vector<unsigned char>& Candidate::Bytes() const noexcept { return *bytes_; }
+
+bool Candidate::Attributable() const noexcept { return attributable_; }
+
+// Every function below that writes or makes a folder runs inside detail::Guarded: a failure comes out as a RecordStoreError with a
+// fixed text. The text of a file system error holds the path (and so the name of the user), so it is never passed on.
+
 RecordRun RecordRun::CreateExclusive(const TrustedRecordRoot& root, const RunId& id) {
-    const fs::path run_path = root.Path() / "pairs" / id.Str();
-    detail::CheckPathLength(run_path);
-    detail::CreateDirectoryExclusive(root.Path(), run_path);
-    return RecordRun(root.Path(), run_path);
+    return detail::Guarded([&] {
+        const fs::path run_path = root.Path() / "pairs" / id.Str();
+        detail::CheckPathLength(run_path);
+        detail::CreateDirectoryExclusive(root.Path(), run_path);
+        return RecordRun(root.Path(), run_path);
+    });
 }
 
 RootFoldersState EnsureRootFolders(const TrustedRecordRoot& root) {
-    const fs::path& path = root.Path();
-    detail::CheckPathLength(path / "approved-settings");
-    detail::RequireReparseFreeChain(path);
-    std::error_code exists_error;
-    const bool existed = fs::exists(path, exists_error);
-    if (exists_error) throw RecordStoreError("capture record root cannot be inspected");
-    RootFoldersState state;
-    if (!existed) {
-        detail::PrepareReparseFreeDirectory(path, path);
-        detail::PrepareReparseFreeDirectory(path, path / "pairs");
-        detail::PrepareReparseFreeDirectory(path, path / "approved-settings");
-        state.root_created = true;
-        state.pairs_present = true;
-        state.approved_settings_present = true;
+    return detail::Guarded([&] {
+        const fs::path& path = root.Path();
+        detail::CheckPathLength(path / "approved-settings");
+        detail::RequireReparseFreeChain(path);
+        std::error_code exists_error;
+        const bool existed = fs::exists(path, exists_error);
+        if (exists_error) throw RecordStoreError("capture record root cannot be inspected");
+        RootFoldersState state;
+        if (!existed) {
+            detail::PrepareReparseFreeDirectory(path, path);
+            detail::PrepareReparseFreeDirectory(path, path / "pairs");
+            detail::PrepareReparseFreeDirectory(path, path / "approved-settings");
+            state.root_created = true;
+            state.pairs_present = true;
+            state.approved_settings_present = true;
+            return state;
+        }
+        if (!IsPlainDirectory(path)) throw RecordStoreError("capture record root is not a local directory");
+        state.pairs_present = IsPlainDirectory(path / "pairs");
+        state.approved_settings_present = IsPlainDirectory(path / "approved-settings");
         return state;
-    }
-    if (!IsPlainDirectory(path)) throw RecordStoreError("capture record root is not a local directory");
-    state.pairs_present = IsPlainDirectory(path / "pairs");
-    state.approved_settings_present = IsPlainDirectory(path / "approved-settings");
-    return state;
+    });
 }
 
 void CreateRunPart(
     const RecordRun& run,
     RunPart part,
     const std::optional<SafeName>& alias) {
-    const fs::path directory = PartDirectory(run, part, alias);
-    detail::CheckPathLength(directory);
-    detail::RequireReparseFreeDirectory(run.RootPath(), run.Path());
-    detail::PrepareReparseFreeDirectory(run.Path(), directory);
+    detail::Guarded([&] {
+        const fs::path directory = PartDirectory(run, part, alias);
+        detail::CheckPathLength(directory);
+        detail::RequireReparseFreeDirectory(run.RootPath(), run.Path());
+        detail::PrepareReparseFreeDirectory(run.Path(), directory);
+    });
 }
 
 void WriteRunFileExclusive(
@@ -111,11 +129,13 @@ void WriteRunFileExclusive(
     const SafeName& name,
     FileSuffix suffix,
     const std::vector<unsigned char>& bytes) {
-    const fs::path directory = PartDirectory(run, part, alias);
-    const fs::path file = directory / (name.Str() + SuffixText(suffix));
-    detail::CheckPathLength(file);
-    detail::RequireReparseFreeDirectory(run.Path(), directory);
-    detail::WriteBytesExclusive(file, bytes);
+    detail::Guarded([&] {
+        const fs::path directory = PartDirectory(run, part, alias);
+        const fs::path file = directory / (name.Str() + SuffixText(suffix));
+        detail::CheckPathLength(file);
+        detail::RequireReparseFreeDirectory(run.Path(), directory);
+        detail::WriteBytesExclusive(file, bytes);
+    });
 }
 
 std::unique_ptr<ExclusiveStream> OpenExclusiveStream(
@@ -124,11 +144,13 @@ std::unique_ptr<ExclusiveStream> OpenExclusiveStream(
     const std::optional<SafeName>& alias,
     const SafeName& name,
     FileSuffix suffix) {
-    const fs::path directory = PartDirectory(run, part, alias);
-    const fs::path file = directory / (name.Str() + SuffixText(suffix));
-    detail::CheckPathLength(file);
-    detail::RequireReparseFreeDirectory(run.Path(), directory);
-    return detail::OpenExclusiveFile(file);
+    return detail::Guarded([&] {
+        const fs::path directory = PartDirectory(run, part, alias);
+        const fs::path file = directory / (name.Str() + SuffixText(suffix));
+        detail::CheckPathLength(file);
+        detail::RequireReparseFreeDirectory(run.Path(), directory);
+        return detail::OpenExclusiveFile(file);
+    });
 }
 
 PersistOutcome PersistOriginalExactlyOne(
@@ -137,13 +159,15 @@ PersistOutcome PersistOriginalExactlyOne(
     const std::vector<Candidate>& candidates,
     std::optional<std::chrono::steady_clock::time_point> deadline,
     const StateCallback& on_state) {
-    constexpr std::string_view transaction = "capture";
-    if (detail::LongestPersistPathChars(run.Path(), transaction, alias.Str(), candidates) > detail::kMaxPathChars) {
-        throw RecordStoreError("capture record path is too long to be written safely");
-    }
-    detail::RequireReparseFreeChain(run.Path());
-    return detail::PersistOriginalExactlyOne(
-        run.Path(), transaction, alias.Str(), candidates, deadline, {}, {}, on_state);
+    return detail::Guarded([&] {
+        constexpr std::string_view transaction = "capture";
+        if (detail::LongestPersistPathChars(run.Path(), transaction, alias.Str(), candidates) > detail::kMaxPathChars) {
+            throw RecordStoreError("capture record path is too long to be written safely");
+        }
+        detail::RequireReparseFreeChain(run.Path());
+        return detail::PersistOriginalExactlyOne(
+            run.Path(), transaction, alias.Str(), candidates, deadline, {}, {}, on_state);
+    });
 }
 
 } // namespace a0::phase0::record_store
