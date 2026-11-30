@@ -205,7 +205,11 @@ void PhotoCorrectionTexts() {
     }
     Check(said.size() == 11, "eleven outcomes have a sentence");
     CheckText(PhotoCorrectionText(outcome("kept-not-enabled", std::nullopt, std::nullopt, 2.5, std::nullopt)),
-              "この条件には写真で位置を直す設定が無いため、写真に合わせた直しはしていません", "kept, the condition has no setting to correct by the photo");
+              "写真で位置を直す設定が条件に無いか、この画面ではまだ使えないため、写真に合わせた直しはしていません", "kept, the condition has no setting or the caller cannot take the correction yet");
+    // The earlier sentence said the condition had no setting; a capture kept for the other reason (the caller does not take a corrected position)
+    // had a setting, so it must not be said.
+    Check(!Contains(PhotoCorrectionText(outcome("kept-not-enabled", std::nullopt, std::nullopt, 2.5, std::nullopt)), "この条件には写真で位置を直す設定が無い"),
+          "kept-not-enabled does not say the condition has no setting");
     CheckText(PhotoCorrectionText(outcome("not-a-code", 2.25, 1.75, 2.5, 2.4)), "", "a code that is not known is not printed");
     // The sentences with numbers: the record's, in px with the digits the other sentences give.
     CheckText(PhotoCorrectionText(outcome("corrected", 2.25, 2.75, 2.5, 1.25)),

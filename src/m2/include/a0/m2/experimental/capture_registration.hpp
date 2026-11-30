@@ -664,6 +664,9 @@ struct CaptureRegistrationRequest {
     // #437: the condition's lower limit of the seam difference of the photo correction (registration.photoCorrection.minimumSeamDifferencePx),
     // when the condition carries it. Empty: the photo correction does not move the position (row 2 for a capture given a position).
     std::optional<double> photo_correction_minimum_difference_px;
+    // #437: the caller's live view takes a position corrected from the photos (StillReviewRequest::FixedCompositeRegistration has the rule for
+    // setting it). False: the lower limit above is not handed to the decision (row 2) and the record carries none (PhotoCorrectionLowerLimitOf).
+    bool live_takes_photo_correction{false};
 };
 // How long the stages took, from remaining_ms (empty without it). For the log only: never in the report.
 struct CaptureStageMilliseconds {
@@ -728,6 +731,10 @@ struct GateSettings {
 // "beyond" (the estimator's out-of-envelope aside).
 [[nodiscard]] bool PhotoCorrectionBeyondRange(const CaptureRegistration& capture,const content_registration::PoseParameters& base_pose,
     const RegistrationLines& lines);
+// The lower limit the photo correction is given: the request's own when its caller's live view takes a corrected position, otherwise none (the
+// capture is then made as one whose condition carries no limit: row 2, no limit in the record). The only place that reads
+// live_takes_photo_correction: the decision's input and the record both take the limit from here.
+[[nodiscard]] std::optional<double> PhotoCorrectionLowerLimitOf(const CaptureRegistrationRequest& request);
 // The decision's input of a capture whose seam gate on the composite made first was measured: the position given for the request's own
 // condition, the condition's lower limit, the estimate, its candidate (level.estimate_hit), the range, the seam difference of the check, the
 // gate's maximum and its placement mismatch (PhotoCorrectionGateOf) and the lines. `time_budget_allows_remake` is the time plan's answer for

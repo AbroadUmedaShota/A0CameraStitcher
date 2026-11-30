@@ -605,6 +605,40 @@ int main(int argc, char** argv) {
             std::cerr << "FAILED: exception in LivePositionThroughTheWriter: " << error.what() << '\n';
         }
 
+        // 1d. The window does not declare that its live view takes a corrected position: a condition that carries the photo correction's lower limit
+        // and a position of this condition moved past it still makes the JPEG with the given position (kept-not-enabled, no limit recorded). The call
+        // is the one the window's SavePairReview makes (ComposePairWithSelection with the position and no declaration).
+        {
+            constexpr double kLowerLimit = 0.5;   // a made-up number of this test
+            auto with_limit = selection;
+            auto* loaded_v3 = with_limit.loaded ? std::get_if<m2e::LoadedFixedCompositeConditionV3>(&*with_limit.loaded) : nullptr;
+            CHECK(loaded_v3 != nullptr);
+            if (loaded_v3) {
+                loaded_v3->condition.registration.photo_correction = m2e::FixedCompositeConditionV3::Registration::PhotoCorrection{kLowerLimit};
+                m2e::ConfirmedPosition given;
+                given.mapping = m2e::RegisteredMapping{m2e::content_registration::PoseParameters{0.125, -0.0625, 0.1875, 0.75, -0.375, 0.25}, m2e::SurfacePlane{1.5, 0.0, -0.001953125}, std::nullopt};
+                given.source = m2e::ConfirmedPositionSource::after_capture;
+                given.serial = 5;
+                given.condition_sha256 = settings.loaded.file_sha256;
+                auto outcome = ComposePairWithSelection(with_limit, RequestFor(frames, "review-limit-not-declared", m2e::MountOrientation::normal, std::chrono::seconds(900)), std::nullopt, given);
+                CHECK(outcome.review.has_value() && !outcome.skip);
+                if (outcome.review && outcome.review->fixed_composite_registration) {
+                    const auto saved = m2e::LoadSavedStillReview(outcome.review->report);
+                    CHECK(saved.fixed_composite_registration.has_value());
+                    if (saved.fixed_composite_registration) {
+                        const auto& read = saved.fixed_composite_registration->registration;
+                        const auto& decided = read.photo_correction;
+                        std::cout << "limit not declared: outcome " << (decided ? decided->outcome : std::string("none")) << ", level " << m2e::GeometryLevelCode(read.level.level) << '
+';
+                        CHECK(read.confirmed_check && read.confirmed_check->seam_difference_px && *read.confirmed_check->seam_difference_px > kLowerLimit);   // it would have been corrected
+                        CHECK(decided && decided->outcome == "kept-not-enabled" && !decided->minimum_difference_px && !decided->corrected_mapping && !decided->remade_gate);
+                        CHECK(read.level.level == m2e::GeometryLevel::confirmed && read.confirmed_check && read.confirmed_check->used);
+                        CHECK(live_position::SameBits(read.level.mapping.pose.tx_mm, given.mapping.pose.tx_mm) && live_position::SameBits(read.level.mapping.surface.h0_mm, given.mapping.surface.h0_mm));
+                    }
+                }
+            }
+        }
+
         // 2. The same pair with less time: the stages the time holds are run and the others are named. The deadline is the only
         // difference; the composite and the report are still made, and the dropped stages are on the row and in the log.
         // 70 s: with the draft costs the first plan then keeps the coarse stage and the gate at most, and drops the fine stage whatever the
