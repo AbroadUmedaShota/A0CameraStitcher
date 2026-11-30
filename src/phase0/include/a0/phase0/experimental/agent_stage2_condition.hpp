@@ -121,9 +121,10 @@ inline constexpr std::array<AgentConditionCodeName, 12> kAgentConditionCodes{{
     return std::string(sha256.substr(0, 8));
 }
 
-// A log line as the Agent writes it: every run of 64 or more hex digits (a SHA-256, which the shared parts of the live C write whole) is cut
-// to its first eight digits. Nothing else is changed.
-[[nodiscard]] inline std::string AgentLogLine(std::string_view line) {
+// The first step of a log line of the stage 2 lanes: every run of 64 or more hex digits (a SHA-256, which the shared parts of the live C write
+// whole) is cut to its first eight digits. Nothing else is changed. The line then goes to the host's Log, which is the Agent's own filter of a
+// log line (wpd_agent_log_line.hpp); this function has a name of its own so that the two never stand for each other.
+[[nodiscard]] inline std::string AgentShortHashes(std::string_view line) {
     const auto hex = [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'); };
     std::string out;
     out.reserve(line.size());
@@ -154,9 +155,19 @@ struct AgentCondition {
     a0::m2::experimental::MountOrientation mount{a0::m2::experimental::MountOrientation::normal};
     // The SHA-256 of the condition file, for comparison only (empty unless read).
     std::string sha256;
+    // The aliases of the profile's cameras from left to right, from the profile's camera order (empty unless read, and empty when the profile
+    // does not put the cameras side by side).
+    std::optional<std::vector<std::string>> camera_order;
 
     [[nodiscard]] bool Read() const noexcept { return code == AgentConditionCode::read && source.loaded_v3.has_value(); }
 };
+
+// The aliases of a profile's cameras from left to right, for the profile's camera order (its documentPlane.cameraOrder, which names the
+// profile's cameras CAM-A and CAM-B): A on the left for "CAM-A-left-CAM-B-right"; none for "CAM-A-top-CAM-B-bottom", which has no sides.
+[[nodiscard]] inline std::optional<std::vector<std::string>> AgentCameraOrderOf(a0::m2::StitchLayout layout) {
+    if (layout == a0::m2::StitchLayout::camera_a_left_camera_b_right) return std::vector<std::string>{"CAM-A", "CAM-B"};
+    return std::nullopt;
+}
 
 // The settings folder of the product Agent: the same function the development preview uses (wpd_agent_paths.hpp). The one place in the
 // stage 2 lanes that names it.
@@ -170,6 +181,11 @@ struct AgentCondition {
 [[nodiscard]] inline AgentCondition ReadAgentCondition(const std::filesystem::path& folder,
     const a0::m2::experimental::FixedCompositeSha256& hash = a0::m2::experimental::FixedCompositeBytesSha256) noexcept {
     AgentCondition result;
+    // A folder that is not given, or not absolute, would be read from the current folder: it is not read, and nothing is opened.
+    if (folder.empty() || !folder.is_absolute()) {
+        result.code = AgentConditionCode::unreadable;
+        return result;
+    }
     try {
         try {
             const auto mount = LoadMountOrientationSettings(folder / kMountOrientationSettingsName);
@@ -182,6 +198,7 @@ struct AgentCondition {
         if (result.source.loaded_v3) {
             result.code = AgentConditionCode::read;
             result.sha256 = result.source.loaded_v3->file_sha256;
+            result.camera_order = AgentCameraOrderOf(result.source.loaded_v3->profile.parameters.layout);
         } else if (result.source.loaded || result.source.loaded_v2) {
             result.code = AgentConditionCode::not_v3;
         } else {

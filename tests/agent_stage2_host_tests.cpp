@@ -79,9 +79,12 @@ namespace fs=std::filesystem;
 namespace {
 std::mutex log_mutex;
 std::vector<std::string> log_lines;
+// Every line of the whole run (never cleared), for the sweep of what a log line must not carry.
+std::vector<std::string> all_log_lines;
 void Log(const std::string& value) {
     std::lock_guard lock(log_mutex);
     log_lines.push_back(value);
+    all_log_lines.push_back(value);
 }
 #include "a0/phase0/experimental/wpd_live_camera_core.hpp"
 #include "a0/phase0/experimental/wpd_product_live_camera.hpp"
@@ -161,6 +164,15 @@ struct World {
     // where they are (the cameras keep running but publish nothing new).
     std::atomic<int> discover_calls{0}, cameras_made{0}, jpeg_reads{0};
     std::atomic<bool> frames_held{false};
+    // Camera B alone holds its frame (A goes on); the backend finds one body only.
+    std::atomic<bool> frames_held_b{false}, discover_one{false};
+    // The check of a hand step can be held inside the gate (the session's test boundary): while `check_held`, a check that entered waits.
+    std::atomic<bool> check_held{false};
+    std::atomic<int> checks_entered{0};
+    // A camera was destroyed (its worker ended and the session let it go), and what ran after that: the encoder of C (an encoder may be made
+    // slow, so that a picture is being made when the ending begins) and the checks of a hand step.
+    std::atomic<bool> cameras_gone{false};
+    std::atomic<int> encoder_delay_ms{0}, encoder_after_gone{0}, checks_after_gone{0};
 };
 World world;
 
@@ -169,6 +181,7 @@ struct FakeBackend {
     std::vector<RegisteredCamera> Discover() {
         ++world.discover_calls;
         std::this_thread::sleep_for(std::chrono::milliseconds(world.discover_ms.load()));
+        if (world.discover_one) return {{"CAM-A", L"body-a"}};
         return {{"CAM-A", L"body-a"}, {"CAM-B", L"body-b"}};
     }
 };
@@ -183,6 +196,9 @@ struct FakeCamera {
         : stopping(shared.stopping), alias(std::move(camera_alias)), id(std::move(camera_id)) {
         ++world.cameras_made;
     }
+    ~FakeCamera() { world.cameras_gone = true; }
+    FakeCamera(const FakeCamera&) = delete;
+    FakeCamera& operator=(const FakeCamera&) = delete;
     std::atomic<bool>& stopping;
     std::string alias;
     std::wstring id;
@@ -207,7 +223,7 @@ struct FakeCamera {
         opened = true;
         start_attempted = true;
         while (!stopping) {
-            if (world.frames_held && frames > 0) {
+            if ((world.frames_held || (world.frames_held_b && alias == "CAM-B")) && frames > 0) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(5));
                 continue;
             }
@@ -245,6 +261,9 @@ std::string PixelsSha(const LiveFramePixels& p) {
 }
 std::vector<std::uint8_t> FakeEncoder(const LiveFramePixels& p) {
     ++encoder_calls;
+    if (world.cameras_gone) ++world.encoder_after_gone;
+    if (const int delay = world.encoder_delay_ms.load(); delay > 0) std::this_thread::sleep_for(std::chrono::milliseconds(delay));
+    if (world.cameras_gone) ++world.encoder_after_gone;
     std::vector<std::uint8_t> out{0xFF, 0xD8};
     const auto sha = PixelsSha(p);
     out.insert(out.end(), sha.begin(), sha.end());
@@ -280,8 +299,7 @@ fs::path NewFolder(const std::string& name) {
     fs::create_directories(root);
     return root;
 }
-fs::path MakeSettings(const std::string& name, bool rotated, std::array<long long, 4> region) {
-    const auto root = NewFolder(name);
+void MakeConditionV3In(const fs::path& root, bool rotated, std::array<long long, 4> region) {
     WriteAll(root / "wpd-registration-policy.json", Policy());
     if (rotated) WriteAll(root / kMountOrientationSettingsName, kRotated);
     FixedConditionV3Request request;
@@ -293,7 +311,21 @@ fs::path MakeSettings(const std::string& name, bool rotated, std::array<long lon
     request.layer_two = m2::LayerTwoStrainDesignV3{64.0, 0.5};
     const auto made = MakeFixedCompositeConditionV3File(request, kHash, kNow);
     Expect(made.made, "the tool made the condition v3: " + made.message);
+    Expect(!made.profile_file.empty() && made.profile_file.parent_path() == root, "the profile copy is in the settings folder");
+}
+fs::path MakeSettings(const std::string& name, bool rotated, std::array<long long, 4> region) {
+    const auto root = NewFolder(name);
+    MakeConditionV3In(root, rotated, region);
     return root;
+}
+// The profile copy of a settings folder made by MakeSettings (the one file whose name the condition holds; found by trying each file).
+fs::path ProfileCopyOf(const fs::path& root) {
+    for (const auto& entry : fs::directory_iterator(root)) {
+        if (!entry.is_regular_file()) continue;
+        const auto text = ReadAll(entry.path());
+        if (text == ReadAll(profile_path)) return entry.path();
+    }
+    return {};
 }
 const std::array<long long, 4> kRegion{580000, 100000, 598000, 108000};
 const std::array<long long, 4> kOtherRegion{581000, 100000, 597000, 108000};
@@ -335,6 +367,11 @@ WpdAgentStage2Boundaries Boundaries(const fs::path& folder, std::optional<LiveVi
     boundaries.encoder = FakeEncoder;
     boundaries.view_maps = std::move(maps);
     boundaries.hash = kHash;
+    boundaries.check_hold = [] {
+        ++world.checks_entered;
+        if (world.cameras_gone) ++world.checks_after_gone;
+        while (world.check_held) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    };
     return boundaries;
 }
 
@@ -493,8 +530,38 @@ void StartWhileTheBodiesAreLookedFor(const fs::path& folder) {
     world.discover_ms = 600;
     {
         Agent agent(Boundaries(folder));
-        CHECK(StartAndDraw(agent).has_value());
+        CHECK(Press(agent, WpdAgentV2Press::StartLive) == "PressAccepted");
+        // While the bodies are looked for, the band says that C is waited for, not that Live is stopped.
+        const auto state = State(agent);
+        CHECK(state.cameras.size() == 2 && state.cameras[0].state == WpdAgentCameraState::Starting && state.cameras[0].frame_count == 0);
+        CHECK(RowText(state, "status") == AgentCompositeWaitingText());
+        CHECK(agent.session.LanesRunning());
+        std::optional<WpdAgentV2CompositeFramePayload> picture;
+        CHECK(PumpUntil(agent, [&] {
+            picture = CompositeFrame(agent);
+            return picture && picture->placement_serial == State(agent).placement.serial;
+        }));
     }
+    world.discover_ms = 0;
+}
+
+// The other way: the lanes stop when the start ends without a session (one body found), and when StopLive comes while the bodies are looked
+// for.
+void LanesStopWhenTheStartEnds(const fs::path& folder) {
+    Agent agent(Boundaries(folder));
+    world.discover_one = true;
+    CHECK(Press(agent, WpdAgentV2Press::StartLive) == "PressAccepted");
+    CHECK(PumpUntil(agent, [&] { return State(agent).cameras[0].state == WpdAgentCameraState::Failed; }, 10000));
+    CHECK(PumpUntil(agent, [&] { return !agent.session.LanesRunning(); }, 5000));
+    world.discover_one = false;
+    CHECK(Press(agent, WpdAgentV2Press::StopLive) == "PressAccepted");   // the acknowledgement of the failure
+    CHECK(PumpUntil(agent, [&] { return State(agent).presses[0].allowed; }, 5000));
+    world.discover_ms = 600;
+    CHECK(Press(agent, WpdAgentV2Press::StartLive) == "PressAccepted");
+    CHECK(agent.session.LanesRunning());
+    CHECK(Press(agent, WpdAgentV2Press::StopLive) == "PressAccepted");
+    CHECK(PumpUntil(agent, [&] { return !agent.session.LanesRunning(); }, 5000));
+    CHECK(PumpUntil(agent, [&] { return State(agent).presses[0].allowed; }, 10000));
     world.discover_ms = 0;
 }
 
@@ -577,6 +644,36 @@ void ConditionRefused() {
         {"damaged", [](const fs::path& root) { WriteAll(AgentConditionFile(root), "{\"schema\":\"a0.wpd-fixed-composite-condition.v3\",\"x\":"); },
             AgentConditionCode::invalid},
         {"mount", [](const fs::path& root) { WriteAll(root / kMountOrientationSettingsName, "{\"schema\":1}"); }, AgentConditionCode::mount_unreadable},
+        {"v2",
+            [](const fs::path& root) {
+                WriteAll(root / kMergePolicySettingsName,
+                    "{\"schema\":\"a0.wpd-merge-policy.v1\",\"rotationAutoCorrectionMaxDegrees\":2,\"scaleAutoCorrectionMaxPercent\":1}");
+                FixedConditionV2Request request;
+                request.profile = profile_path;
+                request.settings_folder = root;
+                request.region_um = kRegion;
+                request.dpi = 1016;
+                const auto made = MakeFixedCompositeConditionV2File(request, kHash, kNow);
+                Expect(made.made, "the tool made a condition v2: " + made.message);
+            },
+            AgentConditionCode::not_v3},
+        {"profile-absent",
+            [](const fs::path& root) {
+                MakeConditionV3In(root, false, kRegion);
+                const auto copy = ProfileCopyOf(root);
+                Expect(!copy.empty(), "the profile copy is found");
+                std::error_code ignored;
+                fs::remove(copy, ignored);
+            },
+            AgentConditionCode::profile_absent},
+        {"profile-differs",
+            [](const fs::path& root) {
+                MakeConditionV3In(root, false, kRegion);
+                const auto copy = ProfileCopyOf(root);
+                Expect(!copy.empty(), "the profile copy is found");
+                WriteAll(copy, ReadAll(copy) + " ");
+            },
+            AgentConditionCode::profile_differs},
     };
     for (const auto& c : cases) {
         ClearLog();
@@ -614,17 +711,29 @@ void ConditionRefused() {
 // The log line form: no SHA-256 in full, the tag of eight digits.
 void LogLines() {
     const std::string sha(64, 'a');
-    CHECK(AgentLogLine("C live_placement condition_sha256=" + sha + " x=1") == "C live_placement condition_sha256=aaaaaaaa x=1");
-    CHECK(AgentLogLine("short=" + std::string(63, 'b')) == "short=" + std::string(63, 'b'));
+    CHECK(AgentShortHashes("C live_placement condition_sha256=" + sha + " x=1") == "C live_placement condition_sha256=aaaaaaaa x=1");
+    CHECK(AgentShortHashes("short=" + std::string(63, 'b')) == "short=" + std::string(63, 'b'));
     CHECK(AgentConditionTag(sha) == "aaaaaaaa" && AgentConditionTag("xyz") == "none");
-    for (const auto& line : LogCopy()) {
+    std::vector<std::string> every;
+    {
+        std::lock_guard lock(log_mutex);
+        every = all_log_lines;
+    }
+    std::size_t whole = 0;
+    std::string first;
+    for (const auto& line : every) {
         std::size_t run = 0, longest = 0;
         for (const char c : line) {
             run = std::isxdigit(static_cast<unsigned char>(c)) ? run + 1 : 0;
             longest = std::max(longest, run);
         }
-        Expect(longest < 64, "no whole SHA-256 in a log line");
+        if (longest >= 64 && whole++ == 0) first = line.substr(0, 80);
     }
+    Expect(whole == 0, "no whole SHA-256 in any log line of the run (" + std::to_string(every.size()) + " lines): " + first);
+    // The sweep is not empty: the lines of the condition's reading, which carry the tag of the hash, are among them.
+    bool tagged = false;
+    for (const auto& line : every) tagged = tagged || line.find("C agent_condition result=read condition_tag=") != std::string::npos;
+    Expect(every.empty() || tagged, "the sweep holds the lines of the sessions");
 }
 
 // The press id ledger behind the real session: a full table of the control presses refuses a StartLive and still judges a StopLive.
@@ -727,6 +836,8 @@ void HandSteps(const fs::path& folder) {
     CHECK(Step(agent, WpdAgentV2Direction::Left, manual_serial) == "PressNotAllowed");
     const auto again = StartAndDraw(agent);
     CHECK(again && again->placement_serial == manual_serial && State(agent).placement.source == WpdAgentV2PlacementSource::Manual);
+    // What the hand lane said in the session before is not said in this one (nothing was dropped when it began).
+    CHECK(HandNotice(State(agent)) == "<none>");
     StopAndWait(agent);
     // Another condition: P is the condition's again (serial + 1), and a press made against a picture from before is refused as stale.
     const auto other = MakeSettings("hand-other", false, kOtherRegion);
@@ -737,6 +848,7 @@ void HandSteps(const fs::path& folder) {
     const auto changed = StartAndDraw(agent);
     CHECK(changed && changed->placement_serial == manual_serial + 1);
     CHECK(State(agent).placement.source == WpdAgentV2PlacementSource::FixedCondition);
+    CHECK(HandNotice(State(agent)) == "<none>");
     ClearLog();
     CHECK(Step(agent, WpdAgentV2Direction::Right, manual_serial) == "PressAccepted");
     state = State(agent);
@@ -746,6 +858,136 @@ void HandSteps(const fs::path& folder) {
     CHECK(agent.dispatcher.Shutdown());
     CHECK(LogHas("agent_shutdown=closed"));
     fs::remove_all(other, ignored);
+    fs::remove_all(root, ignored);
+}
+
+// ---- Presses that wait while a check is held (the session's test boundary holds the check inside the gate) ----
+// With P drawn: one press starts a check, which is held; two more wait behind it. Returns P's serial.
+std::uint32_t HoldACheckWithTwoWaiting(Agent& agent) {
+    const auto serial = State(agent).placement.serial;
+    const int entered = world.checks_entered;
+    world.check_held = true;
+    CHECK(Step(agent, WpdAgentV2Direction::Right, serial) == "PressAccepted");
+    const auto limit = Clock::now() + std::chrono::seconds(10);
+    while (world.checks_entered == entered && Clock::now() < limit) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    CHECK(world.checks_entered == entered + 1);
+    for (int i = 0; i < 2; ++i) CHECK(Step(agent, WpdAgentV2Direction::Up, serial) == "PressAccepted");
+    CHECK(LogHas("route=") && LogHas(" queued=2 "));
+    CHECK(agent.session.HandBusy());
+    return serial;
+}
+
+// StopLive while a check runs and two presses wait: the two are dropped with the development preview's sentence of a stop, in the lane's
+// log line and in the Agent's own; P does not move. The next session begins with no sentence.
+void PressesDroppedByTheStop(const fs::path& folder) {
+    ClearLog();
+    Agent agent(Boundaries(folder));
+    CHECK(StartAndDraw(agent).has_value());
+    const auto serial = HoldACheckWithTwoWaiting(agent);
+    CHECK(Press(agent, WpdAgentV2Press::StopLive) == "PressAccepted");
+    world.check_held = false;
+    const auto lost = LiveHandQueueLostText(2, true);
+    CHECK(PumpUntil(agent, [&] { return HandNotice(State(agent)) == lost; }, 30000));
+    CHECK(LogHas("C ui_live_hand_presses_dropped reason=live-stopped presses=2 "));
+    CHECK(LogHas("C agent_hand_lost_by_stop presses=2 "));
+    CHECK(!LogHas("reason=session-begin"));
+    CHECK(State(agent).placement.serial == serial);
+    CHECK(PumpUntil(agent, [&] { return State(agent).presses[0].allowed; }));
+    // The step that the check accepted before the stop goes with P into the next session (it is drawn there); the sentence goes.
+    CHECK(Press(agent, WpdAgentV2Press::StartLive) == "PressAccepted");
+    CHECK(HandNotice(State(agent)) == "<none>");
+    CHECK(SettledAt(agent, serial + 1));
+    CHECK(State(agent).placement.source == WpdAgentV2PlacementSource::Manual);
+}
+
+// StartLive comes while the check of the session before still runs and two presses wait (a tick has not taken its result yet): the session
+// start waits for the check, takes the position that it accepted into the machine that the new session carries over, and drops the two with the
+// development preview's sentence of a session start.
+void PressesDroppedWhenASessionBegins(const fs::path& folder) {
+    ClearLog();
+    Agent agent(Boundaries(folder));
+    CHECK(StartAndDraw(agent).has_value());
+    const auto serial = HoldACheckWithTwoWaiting(agent);
+    CHECK(Press(agent, WpdAgentV2Press::StopLive) == "PressAccepted");
+    CHECK(PumpUntil(agent, [&] { return State(agent).presses[0].allowed; }));
+    CHECK(agent.session.HandBusy());
+    std::thread release([] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        world.check_held = false;
+    });
+    CHECK(Press(agent, WpdAgentV2Press::StartLive) == "PressAccepted");
+    release.join();
+    CHECK(HandNotice(State(agent)) == LiveHandQueueLostText(2));
+    CHECK(LogHas("C ui_live_hand_presses_dropped reason=session-begin presses=2 "));
+    CHECK(!LogHas("agent_hand_lost_by_stop"));
+    CHECK(SettledAt(agent, serial + 1));
+    CHECK(State(agent).placement.source == WpdAgentV2PlacementSource::Manual);
+}
+
+// The ending while a check is held and a picture of C is being made: the ending waits for the check; the loop of C and the check end before
+// the workers of the cameras are joined and the cameras go (nothing of the lanes runs after a camera went), and the ending closes.
+void EndingWaitsForTheLanes(const fs::path& folder) {
+    ClearLog();
+    world.encoder_delay_ms = 60;
+    {
+        Agent agent(Boundaries(folder));
+        CHECK(StartAndDraw(agent).has_value());
+        world.cameras_gone = false;
+        world.encoder_after_gone = 0;
+        world.checks_after_gone = 0;
+        (void)HoldACheckWithTwoWaiting(agent);
+        std::atomic<bool> returned{false}, closed{false};
+        std::thread ending([&] {
+            closed = agent.dispatcher.Shutdown();
+            returned = true;
+        });
+        std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        CHECK(!returned);   // the ending waits for the check that runs
+        CHECK(!world.cameras_gone);
+        world.check_held = false;
+        ending.join();
+        CHECK(returned && closed);
+        CHECK(LogHas("agent_shutdown=closed"));
+        CHECK(world.cameras_gone);
+        CHECK(world.encoder_after_gone == 0 && world.checks_after_gone == 0);
+    }
+    world.encoder_delay_ms = 0;
+    world.check_held = false;
+}
+
+// A session whose condition cannot be read, after one that could: no position and no sentence of the hand lane are carried into it, and P
+// with its serial is there again for the next session that reads the same condition.
+void UnreadableAfterRead(const fs::path& folder) {
+    ClearLog();
+    const auto root = NewFolder("unreadable-after");
+    for (const auto& entry : fs::directory_iterator(folder)) fs::copy(entry.path(), root / entry.path().filename(), fs::copy_options::recursive);
+    Agent agent(Boundaries(root));
+    CHECK(StartAndDraw(agent).has_value());
+    // A sentence of the hand lane (a picture older than P's last change that no hand step made).
+    CHECK(Step(agent, WpdAgentV2Direction::Right, 0) == "PressAccepted");
+    CHECK(HandNotice(State(agent)) == LiveHandSeenSerialStaleText());
+    StopAndWait(agent);
+    // A damaged file where the reader looks first (a folder of the v3 tool may have none there: it is removed again afterwards).
+    const bool had_file = fs::exists(AgentConditionFile(root));
+    const auto bytes = ReadAll(AgentConditionFile(root));
+    WriteAll(AgentConditionFile(root), "{\"schema\":\"a0.wpd-fixed-composite-condition.v3\",\"x\":");
+    CHECK(Press(agent, WpdAgentV2Press::StartLive) == "PressAccepted");
+    CHECK(PumpUntil(agent, [&] { const auto s = State(agent); return s.cameras.size() == 2 && s.cameras[0].state == WpdAgentCameraState::Live; }, 5000));
+    auto state = State(agent);
+    CHECK(state.placement.source == WpdAgentV2PlacementSource::None && state.placement.serial == 0);
+    CHECK(HandNotice(state) == "<none>");
+    CHECK(RowText(state, "status") == AgentConditionText(AgentConditionCode::invalid) && Row(state, "position") == nullptr);
+    CHECK(!StepAllowed(state) && StepReason(state) == kAgentStepReasonNoCondition);
+    StopAndWait(agent);
+    if (had_file) WriteAll(AgentConditionFile(root), bytes);
+    else fs::remove(AgentConditionFile(root));
+    CHECK(ReadAgentCondition(root, kHash).Read());
+    const auto back = StartAndDraw(agent);
+    CHECK(back && back->placement_serial == 1);
+    state = State(agent);
+    CHECK(state.placement.source == WpdAgentV2PlacementSource::FixedCondition && state.placement.serial == 1);
+    StopAndWait(agent);
+    std::error_code ignored;
     fs::remove_all(root, ignored);
 }
 
@@ -918,7 +1160,25 @@ void FramesInStageTwo(const fs::path& folder) {
     }
     CHECK(StartAndDraw(agent).has_value());
     world.frames_held = true;
-    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    // The frames are held once both cameras' numbers stay the same over six reads in a row (each read is a tick and 20 ms apart: longer than
+    // one period of the loop of C, which has drawn the last pair by then).
+    {
+        std::array<std::uint32_t, 2> before{}, now{};
+        int same = 0;
+        CHECK(PumpUntil(agent, [&] {
+            for (std::size_t index = 0; index < kAliases.size(); ++index) {
+                const auto frame = agent.session.StageOneFrame(kAliases[index]);
+                const auto* payload = std::get_if<WpdAgentFramePayload>(&frame);
+                now[index] = payload ? payload->frame_number : 0;
+            }
+            same = (now == before && now[0] != 0 && now[1] != 0) ? same + 1 : 0;
+            before = now;
+            return same >= 6;
+        }, 5000));
+    }
+    // The pair does not change: C is not drawn again (its number stays) while it is still shown.
+    const auto held_picture = CompositeFrame(agent);
+    CHECK(held_picture.has_value());
     for (const auto& alias : kAliases) {
         std::string raw;
         const auto v2 = FrameOf(agent, alias, &code, &raw);
@@ -938,7 +1198,8 @@ void FramesInStageTwo(const fs::path& folder) {
     for (int round = 0; round < 10; ++round) {
         for (const auto& alias : kAliases) {
             if (FrameOf(agent, alias)) ++frames;
-            CHECK(CompositeFrame(agent).has_value());
+            const auto picture = CompositeFrame(agent);
+            CHECK(picture.has_value() && held_picture && picture->frame_number == held_picture->frame_number);
         }
     }
     CHECK(frames == 20);
@@ -950,6 +1211,101 @@ void FramesInStageTwo(const fs::path& folder) {
     for (const auto& alias : kAliases) {
         Expect(!FrameOf(agent, alias, &code) && code == "LiveViewFrameUnavailable", "no frame after Live: " + alias);
     }
+}
+
+// The words of where a camera is come from the profile's camera order: A on the left for a profile that puts A on the left; for a profile
+// that puts the cameras one above the other, no sides (the place in the registered order). Every condition v3 that the tool makes has the
+// left/right order (the fixed composite needs it), so the other order is checked on the function that reads it.
+void PositionWordsFromTheProfile(const fs::path& folder) {
+    const auto read = ReadAgentCondition(folder, kHash);
+    CHECK(read.Read() && read.source.loaded_v3->profile.parameters.layout == a0::m2::StitchLayout::camera_a_left_camera_b_right);
+    CHECK(read.camera_order && *read.camera_order == kAliases);
+    CHECK(AgentCameraOrderOf(a0::m2::StitchLayout::camera_a_left_camera_b_right) == std::optional<std::vector<std::string>>(kAliases));
+    const auto top_bottom = AgentCameraOrderOf(a0::m2::StitchLayout::camera_a_top_camera_b_bottom);
+    CHECK(!top_bottom.has_value());
+    CHECK(WpdAgentV2PositionWord("CAM-A", kAliases, top_bottom ? &*top_bottom : nullptr, WpdAgentV2PositionWordKind::Camera) == "1 台目のカメラ");
+    CHECK(WpdAgentV2PositionWord("CAM-B", kAliases, top_bottom ? &*top_bottom : nullptr, WpdAgentV2PositionWordKind::Video) == "2 台目の映像");
+    // A condition that is not read has no order.
+    const auto empty = NewFolder("no-order");
+    CHECK(!ReadAgentCondition(empty, kHash).camera_order.has_value());
+    std::error_code ignored;
+    fs::remove_all(empty, ignored);
+}
+
+// The settings folder must be given and absolute: an empty or relative one is not read (it would be read from the current folder), even when
+// the current folder holds a condition that could be read.
+void FolderMustBeAbsolute(const fs::path& folder) {
+    CHECK(ReadAgentCondition(fs::path{}, kHash).code == AgentConditionCode::unreadable);
+    CHECK(ReadAgentCondition(fs::path("relative"), kHash).code == AgentConditionCode::unreadable);
+    const auto before = fs::current_path();
+    fs::current_path(folder);
+    CHECK(ReadAgentCondition(folder, kHash).Read());   // the folder itself is read
+    CHECK(ReadAgentCondition(fs::path{}, kHash).code == AgentConditionCode::unreadable);
+    CHECK(ReadAgentCondition(fs::path("."), kHash).code == AgentConditionCode::unreadable);
+    {
+        Agent agent(Boundaries(fs::path{}));
+        CHECK(Press(agent, WpdAgentV2Press::StartLive) == "PressAccepted");
+        CHECK(PumpUntil(agent, [&] { const auto s = State(agent); return s.cameras.size() == 2 && s.cameras[0].state == WpdAgentCameraState::Live; }, 5000));
+        const auto state = State(agent);
+        CHECK(RowText(state, "status") == AgentConditionText(AgentConditionCode::unreadable));
+        CHECK(state.placement.source == WpdAgentV2PlacementSource::None && !CompositeFrame(agent).has_value());
+        StopAndWait(agent);
+    }
+    fs::current_path(before);
+}
+
+// The loop of C never takes a period below its floor (a host that gives 0 would make it spin).
+void CompositePeriodFloor(const fs::path& folder) {
+    const auto read = ReadAgentCondition(folder, kHash);
+    CHECK(read.Read());
+    if (!read.Read()) return;
+    const auto& loaded = *read.source.loaded_v3;
+    LiveRegistrationRuntime::Config config;
+    config.base_pose = loaded.condition.base_pose;
+    config.condition_sha256 = loaded.file_sha256;
+    AgentCompositeLane::Config lane;
+    lane.source = read.source;
+    lane.runtime = std::make_shared<LiveRegistrationRuntime>(std::move(config), loaded.profile.parameters);
+    for (const auto period : {std::chrono::milliseconds(0), std::chrono::milliseconds(-5), std::chrono::milliseconds(19)}) {
+        lane.period = period;
+        const AgentCompositeLane made(lane);
+        CHECK(made.Period() == kAgentCompositeMinimumPeriod);
+    }
+    lane.period = std::chrono::milliseconds(20);
+    CHECK(AgentCompositeLane(lane).Period() == std::chrono::milliseconds(20));
+    lane.period = kAgentCompositePeriod;
+    CHECK(AgentCompositeLane(lane).Period() == kAgentCompositePeriod);
+}
+
+// The v2 dispatcher talks with its parent only: the parent's process id is allowed, another is not, and a dispatcher with no parent id allows
+// none.
+void PeerOfTheDispatcher(const fs::path& folder) {
+    Agent agent(Boundaries(folder));
+    CHECK(agent.dispatcher.PeerAllowed(4242));
+    CHECK(!agent.dispatcher.PeerAllowed(4243));
+    const Dispatcher orphan(agent.session, 0, [] { return true; }, [](std::string_view) {});
+    CHECK(!orphan.PeerAllowed(0) && !orphan.PeerAllowed(4242));
+}
+
+// One camera stops sending (B holds its frame, A goes on): as in the development preview, C is drawn only while both frames are new
+// (PreviewPairFresh, two seconds), so C stops, compositeFrame is refused and the band says that C waits; it comes back when B sends again.
+void OneCameraStops(const fs::path& folder) {
+    Agent agent(Boundaries(folder));
+    CHECK(StartAndDraw(agent).has_value());
+    world.frames_held_b = true;
+    CHECK(PumpUntil(agent, [&] { return !CompositeFrame(agent).has_value(); }, 10000));
+    auto state = State(agent);
+    CHECK(state.composite.status != WpdAgentV2CompositeStatus::Drawn);
+    CHECK(RowText(state, "status") == AgentCompositeWaitingText());
+    const auto encoded = encoder_calls.load();
+    PumpUntil(agent, [] { return false; }, 300);
+    CHECK(encoder_calls == encoded);   // nothing is drawn from the old frame of B
+    CHECK(!CompositeFrame(agent).has_value());
+    world.frames_held_b = false;
+    CHECK(PumpUntil(agent, [&] { return CompositeFrame(agent).has_value(); }, 10000));
+    state = State(agent);
+    CHECK(state.composite.status == WpdAgentV2CompositeStatus::Drawn && Row(state, "status") == nullptr);
+    StopAndWait(agent);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1026,7 +1382,29 @@ void Sources(const fs::path& root) {
     const auto session_source = Source(root, inc + "wpd_camera_agent_v2_session.hpp");
     CHECK(Count(session_source, "AgentHandPress(") == 1 && Count(session_source, "->Press(") == 0 && Count(session_source, ".Press(") == 2);
     CHECK(Count(session_source, "AgentHandSessionBegins(") == 1 && Count(session_source, "NoteNonHandPlacementChange") == 0);
-    CHECK(Count(session_source, "config.placement=runtime_->PlacementMachine();") == 1);
+    CHECK(Count(session_source, "AgentHandSessionEnds(") == 1 && Count(session_source, ".Drain(") == 0 && Count(session_source, "SetNotice(") == 0);
+    // The order of the development preview's session start: the hand lane ends the session before (the check that runs is waited for, what
+    // waited is dropped and the sentence is said again) before the machine is copied, and both before the condition is read; the new
+    // session is noted after its runtime is made. The machine is kept apart from the runtime.
+    CHECK(Count(session_source, "placement_carry_=runtime_->PlacementMachine();") == 2 && Count(session_source, "config.placement=placement_carry_;") == 1);
+    {
+        const auto ends = session_source.find("AgentHandSessionEnds(");
+        const auto copy = session_source.find("placement_carry_=runtime_->PlacementMachine();");
+        const auto read = session_source.find("ReadAgentCondition(");
+        const auto made = session_source.find("std::make_shared<LiveRegistrationRuntime>(");
+        const auto begins = session_source.find("AgentHandSessionBegins(");
+        CHECK(ends != std::string::npos && ends < copy && copy < read && read < made && made < begins && begins != std::string::npos);
+    }
+    // An allowed StartLive is answered as taken whatever the lanes do: the beginning of the lanes is called inside one try, once.
+    CHECK(Count(session_source, "BeginLanesOrThrow();") == 1 && Count(session_source, "BeginLanes();") == 1);
+    {
+        const auto call = session_source.find("BeginLanesOrThrow();");
+        const auto opened = session_source.rfind("try{", call);
+        CHECK(call != std::string::npos && opened != std::string::npos && call - opened < 40);
+    }
+    // The test boundary that holds a check reaches the gate in one place, from the boundaries only.
+    CHECK(Count(session_source, ".hold") == 1 && Count(session_source, "gate_.hold=boundaries_.check_hold;") == 1);
+    CHECK(Count(hand, "lane.Drain()") == 1 && Count(hand, "lane.SetNotice(dropped ? LiveHandQueueLostText(dropped) : std::string());") == 1);
     // The spelling of a level mark is written in the pipe agreement only, not in the part.
     CHECK(Count(Source(root, inc + "d810_level_text.hpp"), "\"bodyUnverified\"") == 0);
     CHECK(Count(Source(root, inc + "agent_stage2_level.hpp"), "\"bodyUnverified\"") == 0);
@@ -1035,13 +1413,29 @@ void Sources(const fs::path& root) {
         const auto text = Source(root, lane);
         for (const char* word : {"#if", "GetEnvironmentVariable", "getenv", "dupenv", "LoadLibrary", "GetProcAddress", "WpdSettings",
                  "DefaultIdentityMapPath", "wpd_dual_preview_", "live_placement_controls_ui", "live_registration_estimate", "EstimateLiveRegistration",
-                 "ConnectedLiveEstimatorEntrance", "RegOpenKey", "SendCommand"}) {
+                 "ConnectedLiveEstimatorEntrance", "RegOpenKey", "SendCommand", "ProductLiveCamera", "WpdProductLiveGate", "IPortableDevice",
+                 "CoInitialize"}) {
             Expect(text.find(word) == std::string::npos, lane + " does not hold " + word);
         }
     }
+    // The Agent's filter of a log line is defined once under src/ (the stage 2 lanes shorten their hashes with a function of another name),
+    // and a line of the lanes is shortened first and then given to the host's Log.
+    {
+        std::size_t filters = 0, shorteners = 0;
+        for (const auto& entry : fs::recursive_directory_iterator(root / "src")) {
+            if (!entry.is_regular_file()) continue;
+            const auto extension = entry.path().extension().string();
+            if (extension != ".hpp" && extension != ".h" && extension != ".cpp") continue;
+            const auto text = ReadAll(entry.path());
+            filters += Count(text, "inline std::string AgentLogLine(");
+            shorteners += Count(text, "inline std::string AgentShortHashes(");
+        }
+        CHECK(filters == 1 && shorteners == 1);
+        CHECK(Count(session_source, "Log(AgentShortHashes(line));") == 1 && Count(session_source, "AgentLogLine(") == 0);
+    }
     // Not on yet: the Agent's main reads none of the stage 2 headers and no word of v2.
     const auto agent_main = Source(root, "src/phase0/wpd_camera_agent_main.cpp");
-    for (const char* word : {"agent_stage2_", "wpd_camera_agent_v2", "WpdAgentV2", "WpdCameraAgentV2", "wpd-dual.v2", "live_hand_lane", "d810_level_text"}) {
+    for (const char* word : {"agent_stage2_", "wpd_camera_agent_v2", "WpdAgentV2", "WpdCameraAgentV2", "wpd-dual.v2", "live_hand_lane", "d810_level_text", "check_hold"}) {
         Expect(agent_main.find(word) == std::string::npos, std::string("the Agent's main does not read ") + word);
     }
 }
@@ -1056,6 +1450,9 @@ void MapOfThisExecutable(const char* argv0) {
     const auto text = ReadAll(map);
     Expect(!text.empty(), "the map of the test executable is read");
     if (text.empty()) return;
+    // The control: the same search finds a function that the lanes do link (the check of a hand step, which the Agent always needs), so that
+    // an absent name below is absent from the map and not missed by the search.
+    Expect(text.find("?CheckHandStep@") != std::string::npos, "the search finds a function that is linked: CheckHandStep");
     for (const char* name : {"EstimateLiveRegistration", "ConnectedLiveEstimatorEntrance", "LiveEstimateDetail"}) {
         // A function's decorated name begins "?<name>@"; a string literal that holds the name (the word lists of this test) does not.
         Expect(text.find(std::string("?") + name + "@") == std::string::npos, std::string("the map has no ") + name);
@@ -1081,6 +1478,8 @@ int main(int argc, char* argv[]) {
         BeforeLive(normal);
         step("start while the bodies are looked for");
         StartWhileTheBodiesAreLookedFor(normal);
+        step("lanes stop when the start ends");
+        LanesStopWhenTheStartEnds(normal);
         step("draws with P");
         DrawsWithP(normal, rotated);
         step("log lines");
@@ -1093,12 +1492,30 @@ int main(int argc, char* argv[]) {
         ControlLedger(normal);
         step("hand steps");
         HandSteps(normal);
+        step("unreadable after read");
+        UnreadableAfterRead(normal);
+        step("presses dropped by the stop");
+        PressesDroppedByTheStop(normal);
+        step("presses dropped when a session begins");
+        PressesDroppedWhenASessionBegins(normal);
+        step("the ending waits for the lanes");
+        EndingWaitsForTheLanes(normal);
         step("step ledger");
         StepLedger(normal);
         step("lane waits for its check");
         LaneWaitsForItsCheck(normal);
         step("frames in stage 2");
         FramesInStageTwo(normal);
+        step("one camera stops");
+        OneCameraStops(normal);
+        step("position words from the profile");
+        PositionWordsFromTheProfile(normal);
+        step("the folder must be absolute");
+        FolderMustBeAbsolute(normal);
+        step("the period of C has a floor");
+        CompositePeriodFloor(normal);
+        step("the peer of the dispatcher");
+        PeerOfTheDispatcher(normal);
         step("level");
         LevelMarks();
         LevelRows(normal);

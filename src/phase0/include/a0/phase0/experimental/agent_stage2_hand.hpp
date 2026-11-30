@@ -8,7 +8,8 @@
 //    entrance below has no way to leave the serial out.
 //  - A Live session of the Agent has a runtime of its own, made with the machine of the session before, so that P and its serial go on. When
 //    the new runtime's serial is not the one before (the first session, or a condition other than the one P belonged to put P back to the
-//    condition's), that change was not a hand step, and the lane is told so; whatever waited of the session before is dropped first.
+//    condition's), that change was not a hand step, and the lane is told so. Before that (and before the condition is read), whatever waited
+//    of the session before is dropped and the sentence of the lane is said again, as in the development preview.
 //
 // What this header does not hold: a window, a pipe, a camera, a file, a thread or an environment variable.
 #include "a0/phase0/experimental/live_hand_lane.hpp"
@@ -16,6 +17,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <string>
 
 namespace a0::phase0::experimental {
 
@@ -24,12 +26,21 @@ inline LiveHandPressResult AgentHandPress(LiveHandLane& lane, LiveHandButton but
     return lane.Press(button, fine, std::optional<std::uint64_t>(seen_serial));
 }
 
-// A Live session of the Agent began with a new runtime. `serial_before` is P's serial in the machine that the runtime was made with (none for
-// the first session); `serial_now` is the runtime's. Returns how many presses of the session before were dropped.
-inline unsigned AgentHandSessionBegins(LiveHandLane& lane, std::optional<std::uint64_t> serial_before, std::uint64_t serial_now) {
+// The session before is over and the next one is about to begin (every allowed StartLive, whether or not its condition can be read), as the
+// development preview does it when a session begins: the check that runs is waited for and its result taken (a position that it accepted goes
+// into the machine that the next session carries over, so the host copies that machine only after this call), what waited is dropped, and the
+// sentence is said again: the presses dropped here, or nothing (a sentence of the session before is not about this one). Returns how many
+// presses were dropped.
+inline unsigned AgentHandSessionEnds(LiveHandLane& lane) {
     const unsigned dropped = lane.Drain();
-    if (!serial_before || *serial_before != serial_now) lane.NoteNonHandPlacementChange(serial_now);
+    lane.SetNotice(dropped ? LiveHandQueueLostText(dropped) : std::string());
     return dropped;
+}
+
+// A Live session of the Agent began with a new runtime (after AgentHandSessionEnds). `serial_before` is P's serial in the machine that the
+// runtime was made with (none for the first session); `serial_now` is the runtime's.
+inline void AgentHandSessionBegins(LiveHandLane& lane, std::optional<std::uint64_t> serial_before, std::uint64_t serial_now) {
+    if (!serial_before || *serial_before != serial_now) lane.NoteNonHandPlacementChange(serial_now);
 }
 
 } // namespace a0::phase0::experimental
