@@ -2735,6 +2735,18 @@ void ReportV11PlacementMismatch(double lambda){
         const auto at11=RecordOfRow(11,remade,lambda);
         CHECK(WriterRefusal(at11).empty() && Reads(ReportTextV11(at11)));
     }
+    // The placement mismatch: never on a gate that did not run, and the same as the report's gate for the gate it is compared with. Named in the
+    // writer and in the reader, with the record of the row changed in its members only (as ReportV11 does).
+    const auto refused=[&](int row,const std::function<void(fx::PhotoCorrectionSpec&)>& change,const std::string& name,int line){
+        const auto valid_spec=SpecOfRow(row,lambda);auto changed=valid_spec;change(changed);
+        const auto valid_text=ReportTextV11(RecordOfRow(row,valid_spec,lambda));
+        Check(WriterRefusal(RecordOfRow(row,changed,lambda))=="report v11 record is not consistent: "+name,("writer refuses "+name).c_str(),line);
+        Check(RefusalWithSpec(valid_text,valid_spec,changed,line)=="report v11: "+name,("reader refuses "+name).c_str(),line);
+    };
+    refused(7,[](fx::PhotoCorrectionSpec& c){c.given_gate.placement_mismatch=true;},"photo correction gate placement",__LINE__);
+    refused(10,[](fx::PhotoCorrectionSpec& c){c.remade_gate->placement_mismatch=true;},"photo correction gate placement",__LINE__);
+    refused(8,[](fx::PhotoCorrectionSpec& c){c.given_gate.placement_mismatch=true;},"photo correction gate against the report's",__LINE__);
+    refused(12,[](fx::PhotoCorrectionSpec& c){c.remade_gate->placement_mismatch=true;},"photo correction gate against the report's",__LINE__);
 }
 void ReportV11(){
     std::cout<<"report v11\n";
@@ -2892,11 +2904,6 @@ void ReportV11(){
     REFUSED(8,changed.given_gate=GateSpecOf(GateWith(0.75)),"photo correction gate against the report's");
     REFUSED(8,changed.given_gate.state="undetermined","photo correction gate against the report's");
     REFUSED(12,changed.remade_gate=GateSpecOf(GateWith(0.4)),"photo correction gate against the report's");
-    // The placement mismatch: never on a gate that did not run, and the same as the report's gate for the gate it is compared with.
-    REFUSED(7,changed.given_gate.placement_mismatch=true,"photo correction gate placement");
-    REFUSED(10,changed.remade_gate->placement_mismatch=true,"photo correction gate placement");
-    REFUSED(8,changed.given_gate.placement_mismatch=true,"photo correction gate against the report's");
-    REFUSED(12,changed.remade_gate->placement_mismatch=true,"photo correction gate against the report's");
     // The composite made by a last resort has its own gate; it is never a correction; a position that was refused was given.
     REFUSED(8,changed.fallback="mystery","composite fallback");
     REFUSED(12,changed.fallback="redrawn","composite fallback with a correction");
