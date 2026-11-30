@@ -77,7 +77,8 @@ endforeach()
 # The stage 2 pipe agreement (a0.camera-agent.wpd-dual.v2) is not on yet: its schema text and its codec names are in none of the Agent's
 # translation units, and its header is read by none of them. The Agent speaks v1 until the change that turns stage 2 on; that change
 # takes these two words and the includes below out and adds its own checks. The words cover the names of the headers that were split
-# out of the codec header too (they all keep the WpdAgentV2 prefix); the includes below name every one of the four headers.
+# out of the codec header too (they all keep the WpdAgentV2 prefix); the includes below name every one of the four headers. The include of
+# the reader of the answers is not taken out by that change: the Agent writes answers and never reads them.
 a0_forbid("the v2 pipe schema text" "wpd-dual[.]v2" "const char* injected_schema = \"a0.camera-agent.wpd-dual.v2\"@SC@")
 a0_forbid("a v2 pipe codec name" "WpdAgentV2" "struct injected_WpdAgentV2Request{}@SC@")
 # Includes that must not be read by the Agent's translation unit (their contents declare the card deletion and the development map; and

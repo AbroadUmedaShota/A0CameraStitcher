@@ -13,6 +13,7 @@
 
 #include "a0/phase0/experimental/wpd_camera_agent_protocol_v2.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <optional>
 #include <string>
@@ -124,6 +125,10 @@ struct WpdAgentV2PressJudgment {
 
 // Judges one press whose request has been read without a refusal. The checks are
 // made in this order, and the first that fails gives the refusal:
+// Before these, a hand step must name a camera of `registered_aliases`: when
+// the list is empty or does not hold the camera, the press is refused with
+// UnknownCameraAlias and nothing is remembered, so that a list that is not the
+// one `hello` returned cannot make the reference-camera rule be skipped.
 //   1. the press id ledger: PressAlreadySeen, PressIdTableFull, InvalidPressId.
 //      The id is remembered here, so it stays remembered when a later check
 //      refuses the press.
@@ -131,7 +136,8 @@ struct WpdAgentV2PressJudgment {
 //   3. `press_allowed_now()`: whether the session allows this press now, asked
 //      only when 1 and 2 have passed. PressNotAllowed when it returns false.
 // `press_allowed_now` is the session's own rule; it is called at most once and
-// its answer is not stored. A request that is not a press is refused with
+// its answer is not stored. If it throws, the press is refused with AgentFailure
+// (the id stays remembered). A request that is not a press is refused with
 // AgentFailure (the other operations are judged by the caller) and nothing is
 // remembered.
 template <typename PressAllowedNow>
@@ -142,6 +148,12 @@ template <typename PressAllowedNow>
     WpdAgentV2PressJudgment judgment;
     if (request.operation != WpdAgentV2Operation::Press) {
         judgment.rejection = WpdAgentV2Rejection::AgentFailure;
+        return judgment;
+    }
+    if (request.press == WpdAgentV2Press::StepPosition &&
+        std::find(registered_aliases.begin(), registered_aliases.end(), request.camera_alias) ==
+            registered_aliases.end()) {
+        judgment.rejection = WpdAgentV2Rejection::UnknownCameraAlias;
         return judgment;
     }
     judgment.ledger_outcome = ledger.Remember(request.press, request.press_id);
@@ -164,7 +176,14 @@ template <typename PressAllowedNow>
         judgment.rejection = *target;
         return judgment;
     }
-    if (!press_allowed_now()) {
+    bool allowed = false;
+    try {
+        allowed = press_allowed_now();
+    } catch (...) {
+        judgment.rejection = WpdAgentV2Rejection::AgentFailure;
+        return judgment;
+    }
+    if (!allowed) {
         judgment.rejection = WpdAgentV2Rejection::PressNotAllowed;
     }
     return judgment;

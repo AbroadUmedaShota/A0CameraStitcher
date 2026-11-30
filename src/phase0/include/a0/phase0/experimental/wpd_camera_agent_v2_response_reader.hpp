@@ -32,28 +32,83 @@ struct WpdAgentV2Response {
         payload;
 };
 
-// What the reader knows about the request it is answering. The operation and the
-// request id cannot be left out: an answer is never read without knowing what it
-// answers, so there is no default expectation. The other members are checked
-// when they are set, except `registered_aliases` for a `state`, which cannot be
-// empty.
+// What the reader knows about the request it is answering. An answer is never
+// read without knowing what it answers, so there is no default expectation and
+// no public constructor: each operation has its own function below, and each
+// takes everything the answer to that operation must match. What a function is
+// not given (an empty request id, no cameras, no alias, no press) is not left
+// unchecked; the reader refuses the expectation.
 struct WpdAgentV2ResponseExpectation {
-    WpdAgentV2ResponseExpectation(WpdAgentV2Operation operation_in, std::string request_id_in)
-        : operation(operation_in), request_id(std::move(request_id_in)) {}
+    // The first hello of an Agent: there is no list of registered cameras yet.
+    [[nodiscard]] static WpdAgentV2ResponseExpectation ForFirstHello(std::string request_id) {
+        return WpdAgentV2ResponseExpectation(WpdAgentV2Operation::Hello, std::move(request_id));
+    }
+
+    // A later hello: the cameras it lists are the registered ones.
+    [[nodiscard]] static WpdAgentV2ResponseExpectation ForHello(
+        std::string request_id, std::vector<std::string> registered_aliases) {
+        WpdAgentV2ResponseExpectation expectation(WpdAgentV2Operation::Hello, std::move(request_id));
+        expectation.registered_aliases = std::move(registered_aliases);
+        return expectation;
+    }
+
+    // A state lists exactly the registered cameras, in the order of `hello`.
+    [[nodiscard]] static WpdAgentV2ResponseExpectation ForState(
+        std::string request_id, std::vector<std::string> registered_aliases) {
+        WpdAgentV2ResponseExpectation expectation(WpdAgentV2Operation::State, std::move(request_id));
+        expectation.registered_aliases = std::move(registered_aliases);
+        return expectation;
+    }
+
+    // The answer to a press repeats the press that was sent.
+    [[nodiscard]] static WpdAgentV2ResponseExpectation ForPress(
+        std::string request_id, WpdAgentV2PressPayload sent) {
+        WpdAgentV2ResponseExpectation expectation(WpdAgentV2Operation::Press, std::move(request_id));
+        expectation.press = std::move(sent);
+        return expectation;
+    }
+
+    // The frame is from the camera that was asked for, which is a registered one.
+    [[nodiscard]] static WpdAgentV2ResponseExpectation ForFrame(
+        std::string request_id, std::string camera_alias, std::vector<std::string> registered_aliases) {
+        WpdAgentV2ResponseExpectation expectation(WpdAgentV2Operation::Frame, std::move(request_id));
+        expectation.camera_alias = std::move(camera_alias);
+        expectation.registered_aliases = std::move(registered_aliases);
+        return expectation;
+    }
+
+    [[nodiscard]] static WpdAgentV2ResponseExpectation ForCompositeFrame(std::string request_id) {
+        return WpdAgentV2ResponseExpectation(WpdAgentV2Operation::CompositeFrame, std::move(request_id));
+    }
+
+    // Only a refusal is read: a success is a violation. A refusal says nothing
+    // about the operation, so this fits the answer to any request.
+    [[nodiscard]] static WpdAgentV2ResponseExpectation ForRefusal(std::string request_id) {
+        WpdAgentV2ResponseExpectation expectation(WpdAgentV2Operation::Hello, std::move(request_id));
+        expectation.refusal_only = true;
+        return expectation;
+    }
 
     // A success must carry this operation's success code.
     WpdAgentV2Operation operation;
     // A success must echo this id. A refusal may echo it or carry "rejected". It
     // has the shape of a request id.
     std::string request_id;
-    // What `hello` returned. A `state` must list exactly these cameras in this
-    // order, and is refused when this is empty; `hello` itself must not list
-    // anything else when this is not empty.
+    // The registered cameras. A `state` must list exactly these in this order, and
+    // a `frame` must come from one of them; both are refused when this is empty.
+    // A `hello` must not list anything else when this is not empty.
     std::vector<std::string> registered_aliases;
-    // For `frame`.
+    // For `frame`: the camera that was asked for. Must not be empty.
     std::string camera_alias;
-    // For `press`: the payload that was sent. The answer must repeat it.
+    // For `press`: the payload that was sent. The answer must repeat it. It must be
+    // there for a press.
     std::optional<WpdAgentV2PressPayload> press;
+    // Only a refusal is expected.
+    bool refusal_only{false};
+
+private:
+    WpdAgentV2ResponseExpectation(WpdAgentV2Operation operation_in, std::string request_id_in)
+        : operation(operation_in), request_id(std::move(request_id_in)) {}
 };
 
 struct WpdAgentV2ResponseParse {
@@ -500,6 +555,7 @@ namespace wpd_agent_v2_detail {
         result.response = std::move(response);
         return result;
     }
+    if (expectation.refusal_only) return violation("the expectation is for a refusal and this is a success");
 
     const std::optional<WpdAgentV2Operation> operation = [&]() -> std::optional<WpdAgentV2Operation> {
         for (const WpdAgentV2Operation candidate :
@@ -540,7 +596,10 @@ namespace wpd_agent_v2_detail {
     case WpdAgentV2Operation::Press: {
         WpdAgentV2PressPayload press;
         if (const char* reason = ReadPressPayload(*payload, press)) return violation(reason);
-        if (expectation.press.has_value() && !SamePressPayload(press, *expectation.press)) {
+        if (!expectation.press.has_value()) {
+            return violation("the expectation does not hold the press that was sent");
+        }
+        if (!SamePressPayload(press, *expectation.press)) {
             return violation("the press is not the press that was sent");
         }
         response.payload = std::move(press);
@@ -549,12 +608,13 @@ namespace wpd_agent_v2_detail {
     case WpdAgentV2Operation::Frame: {
         WpdAgentFramePayload frame;
         if (const char* reason = ReadFramePayload(*payload, frame)) return violation(reason);
-        if (!expectation.camera_alias.empty() && frame.camera_alias != expectation.camera_alias) {
+        if (expectation.camera_alias.empty() || expectation.registered_aliases.empty()) {
+            return violation("the expectation does not hold the camera that was asked for");
+        }
+        if (frame.camera_alias != expectation.camera_alias) {
             return violation("the frame is not from the requested camera");
         }
-        if (!expectation.registered_aliases.empty() &&
-            std::find(expectation.registered_aliases.begin(),
-                      expectation.registered_aliases.end(),
+        if (std::find(expectation.registered_aliases.begin(), expectation.registered_aliases.end(),
                       frame.camera_alias) == expectation.registered_aliases.end()) {
             return violation("the frame is from a camera that is not registered");
         }

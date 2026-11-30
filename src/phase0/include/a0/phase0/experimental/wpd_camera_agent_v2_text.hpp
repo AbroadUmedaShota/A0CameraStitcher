@@ -7,6 +7,7 @@
 
 #include "a0/phase0/experimental/wpd_camera_agent_protocol.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <string>
 #include <string_view>
