@@ -37,6 +37,9 @@ artifacts/
 !docs/assets/*.png
 !samples/public/README.md
 
+# Written by the configure step of a build folder (S of the Live View; see cmake/a0_live_view_map.cmake); never commit
+a0_live_view_map_values.hpp
+
 # Local state and secrets
 .env
 .env.*

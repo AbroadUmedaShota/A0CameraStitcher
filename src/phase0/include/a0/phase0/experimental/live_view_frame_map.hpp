@@ -1,4 +1,5 @@
 #pragma once
+#include "a0_live_view_map_values.hpp"   // written by cmake/a0_live_view_map.cmake into the build folder; not in the source tree
 #include "a0/m2/experimental/still_to_live_mapping.hpp"
 #include "a0/m2/optical_planner.hpp"
 
@@ -14,27 +15,21 @@
 //  - nominal: the live frame shows the whole capture, scale = live size / capture size, offset 0. This is the assumption that was used
 //    before S was measured. It is what any size other than the Live View frame of the D810 (640x424) gets, and what a build without
 //    values gets.
-//  - measured: eight numbers (scale_x, scale_y, offset_x, offset_y of CAM-A and of CAM-B) that a development preview build receives as
-//    compile definitions from the CMake cache values A0_WPD_LIVE_VIEW_MAP_A and A0_WPD_LIVE_VIEW_MAP_B. The numbers are never written
-//    to the repository: not in code, tests, documents, commit messages or Issues. Tests use synthetic values only.
+//  - measured: eight numbers (scale_x, scale_y, offset_x, offset_y of CAM-A and of CAM-B) that a development preview build receives in a header
+//    that CMake writes into the build folder (a0_live_view_map_values.hpp) from the cache values A0_WPD_LIVE_VIEW_MAP_A and A0_WPD_LIVE_VIEW_MAP_B
+//    (cmake/a0_live_view_map.cmake). The numbers are never written to the repository: not in code, tests, documents, commit messages or
+//    Issues. Tests use synthetic values only, and get them from a header of their own (the synthetic folder of the build folder).
 //
-// A build that gets values must get all eight (a half set stops the build), and each value is checked at compile time: finite, the
-// scale within one percent of the nominal one and the offset within three live pixels. A malformed value stops the build; it is never
-// replaced by the nominal one quietly.
+// There is no preprocessor choice in this header: a target that includes it must be able to find a0_live_view_map_values.hpp, and a build
+// that cannot does not compile. Which of the three headers a target finds is decided by the INTERFACE target it links (see the comment of
+// cmake/a0_live_view_map.cmake). The header says where its numbers come from (kProvenance), a label of them (kLabel) and whether they are values
+// at all (kHasValues). Without values the eight numbers are the nominal S, and this file checks that they are.
+//
+// A header that has values must have all eight, and each value is checked at compile time: finite, the scale within one percent of the
+// nominal one and the offset within three live pixels. A malformed value stops the build; it is never replaced by the nominal one quietly.
 //
 // Not covered: the grid pitch of C, the seam column and the blend width stay at the nominal scale (they set how finely the page is
 // sampled, not where a point lies), and the JPEG path does not use S.
-
-#if defined(A0_WPD_LIVE_VIEW_MAP_A_SCALE_X) || defined(A0_WPD_LIVE_VIEW_MAP_A_SCALE_Y) || defined(A0_WPD_LIVE_VIEW_MAP_A_OFFSET_X) || \
-    defined(A0_WPD_LIVE_VIEW_MAP_A_OFFSET_Y) || defined(A0_WPD_LIVE_VIEW_MAP_B_SCALE_X) || defined(A0_WPD_LIVE_VIEW_MAP_B_SCALE_Y) || \
-    defined(A0_WPD_LIVE_VIEW_MAP_B_OFFSET_X) || defined(A0_WPD_LIVE_VIEW_MAP_B_OFFSET_Y)
-#if !defined(A0_WPD_LIVE_VIEW_MAP_A_SCALE_X) || !defined(A0_WPD_LIVE_VIEW_MAP_A_SCALE_Y) || !defined(A0_WPD_LIVE_VIEW_MAP_A_OFFSET_X) || \
-    !defined(A0_WPD_LIVE_VIEW_MAP_A_OFFSET_Y) || !defined(A0_WPD_LIVE_VIEW_MAP_B_SCALE_X) || !defined(A0_WPD_LIVE_VIEW_MAP_B_SCALE_Y) || \
-    !defined(A0_WPD_LIVE_VIEW_MAP_B_OFFSET_X) || !defined(A0_WPD_LIVE_VIEW_MAP_B_OFFSET_Y)
-#error "A0_WPD_LIVE_VIEW_MAP_*: all eight values (scale and offset, x and y, of CAM-A and CAM-B) are needed, or none"
-#endif
-#define A0_LIVE_VIEW_MAP_MEASURED_BUILD 1
-#endif
 
 namespace a0::phase0::experimental {
 
@@ -78,38 +73,41 @@ constexpr bool LiveViewMapIsPlausible(const a0::m2::experimental::StillToLiveMap
     return Abs(map.scale_x/nominal_x-1.0)<=0.01 && Abs(map.scale_y/nominal_y-1.0)<=0.01 && Abs(map.offset_x)<=3.0 && Abs(map.offset_y)<=3.0;
 }
 
-#if defined(A0_LIVE_VIEW_MAP_MEASURED_BUILD)
-inline constexpr bool kLiveViewMapMeasuredBuild=true;
+// The header of the build folder: whether it has values, and the eight numbers of the two cameras (the nominal S when it has none).
+inline constexpr bool kLiveViewMapMeasuredBuild=live_view_map_values::kHasValues;
 inline constexpr a0::m2::experimental::StillToLiveMapping kLiveViewMapBuildA{
     {static_cast<std::uint32_t>(a0::m2::kD810SensorWidthPixels),static_cast<std::uint32_t>(a0::m2::kD810SensorHeightPixels)},{kLiveViewMapWidth,kLiveViewMapHeight},
-    A0_WPD_LIVE_VIEW_MAP_A_SCALE_X,A0_WPD_LIVE_VIEW_MAP_A_SCALE_Y,A0_WPD_LIVE_VIEW_MAP_A_OFFSET_X,A0_WPD_LIVE_VIEW_MAP_A_OFFSET_Y};
+    live_view_map_values::kAScaleX,live_view_map_values::kAScaleY,live_view_map_values::kAOffsetX,live_view_map_values::kAOffsetY};
 inline constexpr a0::m2::experimental::StillToLiveMapping kLiveViewMapBuildB{
     {static_cast<std::uint32_t>(a0::m2::kD810SensorWidthPixels),static_cast<std::uint32_t>(a0::m2::kD810SensorHeightPixels)},{kLiveViewMapWidth,kLiveViewMapHeight},
-    A0_WPD_LIVE_VIEW_MAP_B_SCALE_X,A0_WPD_LIVE_VIEW_MAP_B_SCALE_Y,A0_WPD_LIVE_VIEW_MAP_B_OFFSET_X,A0_WPD_LIVE_VIEW_MAP_B_OFFSET_Y};
-static_assert(LiveViewMapIsPlausible(kLiveViewMapBuildA),"A0_WPD_LIVE_VIEW_MAP_A: a value is not finite, or the scale is more than 1 percent from the nominal one, or the offset is over 3 live pixels");
-static_assert(LiveViewMapIsPlausible(kLiveViewMapBuildB),"A0_WPD_LIVE_VIEW_MAP_B: a value is not finite, or the scale is more than 1 percent from the nominal one, or the offset is over 3 live pixels");
-#else
-inline constexpr bool kLiveViewMapMeasuredBuild=false;
-#endif
+    live_view_map_values::kBScaleX,live_view_map_values::kBScaleY,live_view_map_values::kBOffsetX,live_view_map_values::kBOffsetY};
+static_assert(LiveViewMapIsPlausible(kLiveViewMapBuildA),"a0_live_view_map_values.hpp, CAM-A: a value is not finite, or the scale is more than 1 percent from the nominal one, or the offset is over 3 live pixels");
+static_assert(LiveViewMapIsPlausible(kLiveViewMapBuildB),"a0_live_view_map_values.hpp, CAM-B: a value is not finite, or the scale is more than 1 percent from the nominal one, or the offset is over 3 live pixels");
+// A header without values carries the nominal S of the 640x424 frame: the same numbers that D810NominalLiveViewMap gives.
+constexpr bool SameLiveViewMap(const a0::m2::experimental::StillToLiveMapping& a,const a0::m2::experimental::StillToLiveMapping& b){
+    return a.still.width==b.still.width && a.still.height==b.still.height && a.live.width==b.live.width && a.live.height==b.live.height &&
+        a.scale_x==b.scale_x && a.scale_y==b.scale_y && a.offset_x==b.offset_x && a.offset_y==b.offset_y;
+}
+static_assert(kLiveViewMapMeasuredBuild || (SameLiveViewMap(kLiveViewMapBuildA,D810NominalLiveViewMap(kLiveViewMapWidth,kLiveViewMapHeight)) &&
+    SameLiveViewMap(kLiveViewMapBuildB,D810NominalLiveViewMap(kLiveViewMapWidth,kLiveViewMapHeight))),
+    "a0_live_view_map_values.hpp has no values, but its numbers are not the nominal S");
 
 // The first eight hex digits of the SHA-256 of the two cache strings, made by CMake (a label for the log, not a way back to the values).
-// "none" in a build without values or without a label.
-#if defined(A0_WPD_LIVE_VIEW_MAP_DIGEST)
-inline constexpr const char* kLiveViewMapBuildLabel=A0_WPD_LIVE_VIEW_MAP_DIGEST;
-#else
-inline constexpr const char* kLiveViewMapBuildLabel="none";
-#endif
+// "none" in a build without values, "synthetic" for the made-up values of the tests.
+inline constexpr const char* kLiveViewMapBuildLabel=live_view_map_values::kLabel;
+// Where the numbers of the header come from: "measured", "nominal" or "synthetic".
+inline constexpr const char* kLiveViewMapProvenance=live_view_map_values::kProvenance;
 
 // The one place where S of a live view size comes from. The measured values are used only for a build that has them and for the
 // 640x424 frame; every other size (and every build without values) gets the nominal S of that size, for both cameras.
 inline LiveViewMaps LiveViewMapsFor(std::uint32_t view_width,std::uint32_t view_height){
     LiveViewMaps maps;
-#if defined(A0_LIVE_VIEW_MAP_MEASURED_BUILD)
-    if(view_width==kLiveViewMapWidth && view_height==kLiveViewMapHeight){
-        maps.camera_a=kLiveViewMapBuildA;maps.camera_b=kLiveViewMapBuildB;maps.source=LiveViewMapSource::measured;
-        return maps;
+    if constexpr(kLiveViewMapMeasuredBuild){
+        if(view_width==kLiveViewMapWidth && view_height==kLiveViewMapHeight){
+            maps.camera_a=kLiveViewMapBuildA;maps.camera_b=kLiveViewMapBuildB;maps.source=LiveViewMapSource::measured;
+            return maps;
+        }
     }
-#endif
     maps.camera_a=maps.camera_b=D810NominalLiveViewMap(view_width,view_height);
     maps.source=LiveViewMapSource::nominal;
     return maps;
