@@ -2589,15 +2589,15 @@ void ReportV11LevelRule(double lambda){
         by_level.registration.level=g2.registration.level;by_level.registration.confirmed_check->used=false;
         CHECK(by_level.registration.level.level==ex::GeometryLevel::g2);
         // The same record as a composite made by a last resort has no such rule, so its text can be written; the text without the code is the
-        // record the reader must refuse.
-        auto by_fallback=by_level;by_fallback.registration.composite_fallback="redrawn";
+        // record the reader must refuse. The code is one that the table of the formats document puts at G2.
+        auto by_fallback=by_level;by_fallback.registration.composite_fallback="condition-mapping-uncovered";
         ex::DeriveSavedFixedCompositeRegistration(by_fallback,kHash);
         CHECK(WriterRefusal(by_fallback).empty());
         ex::DeriveSavedFixedCompositeRegistration(by_level,kHash);
         CHECK(WriterRefusal(by_level)=="report v11 record is not consistent: photo correction level");
         const auto text=ReportTextV11(by_fallback);
         CHECK(Reads(text));
-        CHECK(ReadRefusal(ReplacedOnce(text,"\"compositeFallback\":\"redrawn\"","\"compositeFallback\":null",__LINE__))=="report v11: photo correction level");
+        CHECK(ReadRefusal(ReplacedOnce(text,"\"compositeFallback\":\"condition-mapping-uncovered\"","\"compositeFallback\":null",__LINE__))=="report v11: photo correction level");
         // The record at the confirmed level (the row's own) and the one at G4 are read.
         auto at_g4=RecordOfRow(8,lambda);at_g4.registration.level=Record(ex::GeometryLevel::g4).registration.level;at_g4.registration.confirmed_check->used=false;
         ex::DeriveSavedFixedCompositeRegistration(at_g4,kHash);

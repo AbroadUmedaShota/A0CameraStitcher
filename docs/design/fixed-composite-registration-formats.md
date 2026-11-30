@@ -413,8 +413,8 @@ v10 は、`confirmedPosition.surface.slopeX` が 0 でない位置を書かず�
 | `fixedCompositeRegistration.photoCorrection`（`confirmedPositionCheck` の後） | `registration.photo_correction` | オブジェクト（4.15.1） | 必須（null は書かず、読まない） | J8 |
 | `fixedCompositeRegistration.compositeFallback`（上の直後） | `registration.composite_fallback` | 符号（4.15.3）か null | 必須（null 可） | J8 |
 | `fixedCompositeRegistration.warningTolerance`（上の直後） | `registration.warning_tolerance` | `{px, source}`（4.15.4） | 必須（null は書かず、読まない） | J8 |
-| `fixedCompositeRegistration.refusedPosition`（上の直後、`geometryLevel` の前） | `registration.refused_position` | `{position}`（4.15.7）か null | 必須（null 可） | J8 |
-| `geometryLevel.level` | `registration.level.level` | 符号 `photo-corrected`（v11 だけ。4.15.5） | 条件つき | J8 |
+| `fixedCompositeRegistration.refusedPosition`（上の直後、`geometryLevel` の前） | `registration.refused_position` | `{position}`（4.15.5）か null | 必須（null 可） | J8 |
+| `geometryLevel.level` | `registration.level.level` | 符号 `photo-corrected`（v11 だけ。4.15.6） | 条件つき | J8 |
 
 - `fixedCompositeRegistration` の並び: ..., `pointSource`, `confirmedPosition`, `confirmedPositionCheck`, `photoCorrection`, `compositeFallback`, `warningTolerance`, `refusedPosition`, `geometryLevel`, `gate`, `timeBudget`, `geometryHash`
 - `confirmedPosition` と `confirmedPositionCheck` の意味は変えない。`confirmedPosition` は渡されたままの位置で、写真の直しで位置が替わっても書き換えない。直した写像は `photoCorrection.correctedMapping` に別に持つ。`confirmedPositionCheck.used` は「合成を渡された位置で作ったか」で、`geometryLevel.level` が `confirmed` である事と同値のまま（`photo-corrected` の合成では false）
@@ -472,7 +472,7 @@ v10 は、`confirmedPosition.surface.slopeX` が 0 でない位置を書かず�
 - `photo correction row 7 gate`・`photo correction row 8 gate`・`photo correction row 8 line`・`photo correction row 9 line`: 行 7 は最大が無いか線が使えない（線 > 0、0 ≤ 余裕 < 線 を満たさない）時だけ。行 8 以降は最大が有り、線が使える。行 8 は最大 + 余裕 ≤ 線、行 9 以降は >
 - `photo correction remade gate`・`photo correction remade maximum`・`photo correction remade against the first`: `remadeGate` は行 10 以降だけ。最大は行 10 で無く、行 11・12 で有る。行 12 は 作り直した最大 + 余裕 < 最初の最大 で、行 11 はそうでない
 - `photo correction mapping`・`photo correction level`・`photo correction mapping against the level`: `correctedMapping` は行 12 だけ。段 `photo-corrected` も行 12 だけ。位置を渡された撮影で、位置を変えなかった行（2〜11。最後の手で作った合成を除く）の段は `confirmed` か G4 だけ（G1〜G3 は v11 では書かず、読まない）。直した写像は、推定の姿勢と、段の写像の紙面（推定した紙面を継ぎ目の線のまわりに回した物。4.14）にビットで同じで、層 2 が無く、段の `reasons` は空
-- `refused position with a position`・`refused position outcome`・`refused position without a fallback`・`refused position condition`・`refused position not refused`: 4.15.7（位置の欄の確かめより前に見る）
+- `refused position with a position`・`refused position outcome`・`refused position without a fallback`・`refused position condition`・`refused position not refused`: 4.15.5（位置の欄の確かめより前に見る）
 - `composite fallback`・`composite fallback with a correction`・`composite fallback without the refused position`: 4.15.3
 - `photo correction gate against the report's`: 報告の `gate` は、直した時は `remadeGate`、そうでない時は `givenGate` と、`state`・`cause`・`after.maximumPx` が同じ（最後の手で作った合成は、自分の `gate` を持つので比べない）
 - `warning tolerance`・`warning tolerance source`・`warning tolerance against the seam gate's line`: 4.15.4
@@ -493,7 +493,7 @@ v10 は、`confirmedPosition.surface.slopeX` が 0 でない位置を書かず�
 
 - 読み手と書き手が確かめる事: 5 つ以外の符号は `composite fallback`、行 12（位置を直した）と組む記録は `composite fallback with a correction`、`position-refused` で `refusedPosition` が無い記録は `composite fallback without the refused position`
 - 最後の手で描いた合成は、自分の継ぎ目の判定を持つので、報告の `gate` と `givenGate` が違ってよい
-- 符号ごとの段・渡された位置の欄・`used`・推定・判定・`outcome` の行の組み合わせは下の表。表の全列は、この符号を書く書き手と読み手（撮影の道が書き始める時）が守る。この版の読み手は、符号と欄（4.15.7）の決まりだけを見る
+- 符号ごとの段・渡された位置の欄・`used`・推定・判定・`outcome` の行の組み合わせは下の表。表の全列は、この符号を書く書き手と読み手（撮影の道が書き始める時）が守る。この版の読み手は、符号と欄（4.15.5）の決まりだけを見る
 
 | 符号 | 段 | 渡された位置の欄 | `used` | 推定 | 報告の `gate` と `givenGate` | `outcome` の行 |
 |---|---|---|---|---|---|---|
@@ -515,7 +515,7 @@ v10 は、`confirmedPosition.surface.slopeX` が 0 でない位置を書かず�
 - 許容が使う人の選んだ値になる前は、いつも `seam-line` で線と同じ値を書く
 - `condition` の許容は 0 より大きい有限の数で、線より小さくてもよい。警告と、撮り直すか出力するかの選びだけに効き、判定・書き出し・写真の直しの線は動かさない
 
-#### 4.15.7 `refusedPosition`
+#### 4.15.5 `refusedPosition`
 
 `null`、または `{position}`。窓が渡した、自分の条件の位置を、撮影の入口が断った時だけ有る。断った位置は `confirmedPosition` に入れず、この欄に運ぶ（`confirmedPosition` は「使える位置」の欄で、位置の確かめと面の決まりはその上に立つ）。
 
@@ -523,7 +523,7 @@ v10 は、`confirmedPosition.surface.slopeX` が 0 でない位置を書かず�
 - 有る時の決まり（名前は 4.15.2 の順に見る）: `confirmedPosition` と `confirmedPositionCheck` が無い（`refused position with a position`）、`photoCorrection.outcome` が `not-given`（`refused position outcome`）、`compositeFallback` が有る（`refused position without a fallback`）。`position` が有る時は、`conditionSha256` が記録の条件と同じ（`refused position condition`）で、入口が断る位置（範囲の確かめが空でない、または継ぎ目をまたぐ傾きが 0 でない）である事。入口が通す位置なら断る（`refused position not refused`）
 - `compositeFallback` が `position-refused` なら、この欄が有る（`composite fallback without the refused position`）
 
-#### 4.15.5 段 `photo-corrected`
+#### 4.15.6 段 `photo-corrected`
 
 写真の直しで位置を直した合成の段（`corrected` の時だけ）。写像は、`registration.pose` と、推定した紙面を継ぎ目の線のまわりに回した紙面（4.14。`slopeX` は +0）で、層 2 は無い（G2 と同じ形）。
 
@@ -533,14 +533,18 @@ v10 は、`confirmedPosition.surface.slopeX` が 0 でない位置を書かず�
 - `geometryHash` は段の符号が入る（G2 とは別の値）
 - 警告の導き方は G2 と同じ（推定の成分の警告は `applied` が true）。`position-from-live`・`position-by-hand`・`estimate-beyond-envelope` は段 `confirmed` の時だけで、この段では出ない。段が G1 でないので `geometry-level`（notice）が出る
 
-#### 4.15.6 文（画面と記録に出る日本語）
+#### 4.15.7 文（画面と記録に出る日本語）
 
 `fixed_composite_registration_text.hpp` が、記録から作る。符号だけが記録に有り、文は記録に入らない。所有者向けの語（「合格」ほか）は使わない。確かめていない事は言わない。画面の選び（撮り直す・出力する）と、まだ無いボタンは文に書かない。基準を超えている時は、直した後も「基準を超えています」と言う。
 
 - `PhotoCorrectionText(record)`: 行 1 は空（今までの撮影と同じ）。ほかは 1 行。数は記録の物（出力 px、`Q` の桁）
   - `kept-not-enabled`: 「この条件には写真で位置を直す設定が無いため、写真に合わせた直しはしていません」
   - `corrected`: 「写真に合わせて位置を直しました。この JPEG は直した位置で作りました（継ぎ目のずれ A → B、基準 L）」。直した後の最大 + 余裕 > 線なら「。直した後も継ぎ目のずれが基準を超えています」を足す
-  - `kept-gate-within-line`: 継ぎ目の判定が `pass` の時は「位置はそのままです（継ぎ目のずれ A、基準 L 以内）」。`pass` でない時（測れない所がある）は「位置はそのままです（測れた所の継ぎ目のずれ A、基準 L 以内。測れない所があります）」
+  - `kept-gate-within-line`: 行は最大だけで決まる（最大 + 余裕 ≤ 線）。継ぎ目の判定が `pass` でない時の文は、判定の状態と原因を `RegistrationGateStateText` と同じ言い方で言う。最大は線の内なので、「基準を超えています」とは言わない。どの場合も「基準内」「通りました」「合格」とは言わない
+    - `pass`: 「位置はそのままです（継ぎ目のずれ A、基準 L 以内）」
+    - `fail` で原因が `unmeasurable`: 「位置はそのままです（測れた所の継ぎ目のずれ A、基準 L 以内）。継ぎ目のズレを測れない所があります」
+    - `fail` でほかの原因（配置の食い違い、ずれの見込みなど）: 「位置はそのままです（測れた所の継ぎ目のずれ A、基準 L 以内）。継ぎ目の確かめは、ずれの大きさとは別の理由で基準を外れています」。「測れない所があります」とは言わない
+    - `undetermined`: 「位置はそのままです（測れた所の継ぎ目のずれ A）。継ぎ目のズレを判定できませんでした」。線は言わない
   - `kept-difference-within-band`: 「位置はそのままです。撮った写真から測った位置との差は、継ぎ目で最大 D で、直す下限（F）以下です」。最初の最大が有れば「（継ぎ目のずれ A）」を足す
   - `kept-by-hand`: 「手で直した位置のままです（自動では直しません）」。差が有れば「。撮った写真から測った位置とは、継ぎ目で最大 D 違います」を足す
   - `kept-no-improvement`: 「撮った写真から測った位置で作り直しても継ぎ目のずれが小さくならないため、位置はそのままです（A → B）。小さくならない状態が続く時は、ワンボタン校正をやり直してください」
@@ -554,7 +558,7 @@ v10 は、`confirmedPosition.surface.slopeX` が 0 でない位置を書かず�
 - `WarningToleranceText(record)`: 「ずれの警告を出す許容: 継ぎ目の基準と同じ（P）」（`seam-line`）、「ずれの警告を出す許容: 条件で選んだ値（P）」（`condition`）
 - 段の名前（`GeometryLevelName`）: 「写真に合わせて直した位置（紙の浮きは補正しない）」。段の文（`GeometryLevelText`）は、この段に「理由: 上の段に必要な推定が確かでないか、使えなかったため」を付けない
 
-#### 4.15.7 試験
+#### 4.15.8 試験
 
 `m2_capture_registration_contracts`（`ReportV11`）: 12 個の行のそれぞれの往復（書き手の文が、試験の組み立て関数 `ReportV11MembersJson` の独立した文と同じ位置に同じ字で入る、読み戻してビットで同じ）、v8・v9・v10 の文が今までどおり読める、v11 と v10 の schema の取り違えを断る、v8・v9・v10 の書き手が v11 の記録を断る、上の確かめの名前ごとの拒否（書き手と読み手の両方）。`m2_fixed_composite_registration_text_contracts`: 文。`still_review_registration_contracts`: 保存した報告を開く側が v11 を開く。
 

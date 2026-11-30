@@ -181,14 +181,31 @@ void PhotoCorrectionTexts() {
     Check(Contains(PhotoCorrectionText(outcome("corrected", 2.25, 2.75, 2.5, 0.76)), "超えています"), "the maximum plus the guard band past the line is past it");
     CheckText(PhotoCorrectionText(outcome("kept-gate-within-line", 2.25, 2.75, 0.5, std::nullopt)), "位置はそのままです（継ぎ目のずれ 0.5 px、基準 1 px 以内）",
               "kept, inside the line");
-    {   // a gate that did not pass has places it could not measure: the sentence says the measured ones
-        auto record = outcome("kept-gate-within-line", 2.25, 2.75, 0.5, std::nullopt);
-        for (const auto state : {ex::registration_gate::GateState::not_run, ex::registration_gate::GateState::fail}) {
+    {   // A gate that did not pass, with the maximum inside the line: the gate's own words for its state and cause, with the pairs the gate makes
+        // (registration_gate.cpp). Places not measured are said only for the cause unmeasurable; another cause is not said to be a displacement past
+        // the line; a gate that could not decide gives no line. None says passed.
+        using GS = ex::registration_gate::GateState;
+        using GC = ex::registration_gate::GateCause;
+        const auto kept = [&](GS state, GC cause) {
+            auto record = outcome("kept-gate-within-line", 2.25, 2.75, 0.5, std::nullopt);
             record.registration.photo_correction->given_gate.state = state;
+            record.registration.photo_correction->given_gate.cause = cause;
             const auto text = PhotoCorrectionText(record);
-            CheckText(text, "位置はそのままです（測れた所の継ぎ目のずれ 0.5 px、基準 1 px 以内。測れない所があります）", "kept, inside the line, with places not measured");
-            Check(!Contains(text, "基準内") && !Contains(text, "通りました") && !Contains(text, "合格"), "no word for passed: " + text);
+            for (const char* word : {"基準内", "通りました", "合格"}) Check(!Contains(text, word), std::string("no '") + word + "': " + text);
+            return text;
+        };
+        const auto unmeasurable = kept(GS::fail, GC::unmeasurable);
+        CheckText(unmeasurable, "位置はそのままです（測れた所の継ぎ目のずれ 0.5 px、基準 1 px 以内）。継ぎ目のズレを測れない所があります",
+                  "kept, inside the line, the gate could not measure places");
+        for (const auto cause : {GC::displacement, GC::lift}) {
+            const auto text = kept(GS::fail, cause);
+            CheckText(text, "位置はそのままです（測れた所の継ぎ目のずれ 0.5 px、基準 1 px 以内）。継ぎ目の確かめは、ずれの大きさとは別の理由で基準を外れています",
+                      "kept, inside the line, the gate failed for another reason");
+            for (const char* word : {"測れない", "超えています"}) Check(!Contains(text, word), std::string("no '") + word + "': " + text);
         }
+        const auto undetermined = kept(GS::undetermined, GC::none);
+        CheckText(undetermined, "位置はそのままです（測れた所の継ぎ目のずれ 0.5 px）。継ぎ目のズレを判定できませんでした", "kept, inside the line, the gate could not decide");
+        for (const char* word : {"測れない", "超えています", "以内", "基準"}) Check(!Contains(undetermined, word), std::string("no '") + word + "': " + undetermined);
     }
     CheckText(PhotoCorrectionText(outcome("kept-difference-within-band", 2.25, 1.75, 2.5, std::nullopt)),
               "位置はそのままです。撮った写真から測った位置との差は、継ぎ目で最大 1.75 px で、直す下限（2.25 px）以下です（継ぎ目のずれ 2.5 px）", "kept, the difference within the band");

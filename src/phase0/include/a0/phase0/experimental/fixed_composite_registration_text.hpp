@@ -713,6 +713,10 @@ enum class OrientationSubject {camera_a_at_calibration, camera_b_against_a};
 
 // ---- The gate (11.6, 11.22) ----
 namespace registration_text_detail {
+// The gate's own words for a gate that could not measure places (fail, cause unmeasurable) and for a gate that could not decide. The gate's
+// sentence and the photo correction's sentence use them, so the two say the same.
+inline constexpr std::string_view kGateUnmeasurablePhrase = "継ぎ目のズレを測れない所があります";
+inline constexpr std::string_view kGateUndeterminedPhrase = "継ぎ目のズレを判定できませんでした";
 inline std::optional<double> GateMaximum(const ex::registration_gate::RegistrationGateResult& gate) {
     if (gate.after.maximum_px && std::isfinite(*gate.after.maximum_px)) return gate.after.maximum_px;
     if (gate.seam_gate && gate.seam_gate->maximum_px && std::isfinite(*gate.seam_gate->maximum_px)) return gate.seam_gate->maximum_px;
@@ -762,7 +766,7 @@ inline bool DxUnmeasured(const ex::registration_gate::RegistrationGateResult& ga
         break;
     case S::fail:
         if (gate.cause == Cause::unmeasurable) {
-            text = "継ぎ目のズレを測れない所があります";
+            text = kGateUnmeasurablePhrase;
         } else {
             const std::optional<double> line = gate.seam_gate && std::isfinite(gate.seam_gate->limits.limit_px) ? std::optional<double>(gate.seam_gate->limits.limit_px) : std::nullopt;
             text = "継ぎ目のズレが基準を超えています";
@@ -781,14 +785,14 @@ inline bool DxUnmeasured(const ex::registration_gate::RegistrationGateResult& ga
         }
         break;
     case S::undetermined: {
-        text = "継ぎ目のズレを判定できませんでした";
+        text = kGateUndeterminedPhrase;
         std::string why;
         for (const auto& finding : gate.gate_findings) if (why.empty()) why = OwnGateFindingText(finding.reason);
         for (const auto& finding : gate.findings) if (why.empty() && gate.gate_findings.empty()) why = GateFindingText(finding.reason);
         if (!why.empty()) text += "。" + why;
         break;
     }
-    case S::not_run: text = "継ぎ目のズレを判定できませんでした（測定を行っていません）"; break;
+    case S::not_run: text = std::string(kGateUndeterminedPhrase) + "（測定を行っていません）"; break;
     }
     if (gate.state != S::not_run) {
         const auto& m = gate.maxima;
@@ -962,10 +966,19 @@ struct ConfirmedSeamDifference {
     }
     if (code == "kept-not-enabled") return "この条件には写真で位置を直す設定が無いため、写真に合わせた直しはしていません";
     if (code == "kept-gate-within-line") {
-        // The row is decided by the maximum alone: a gate that did not pass has places it could not measure, which the sentence says.
-        if (p.given_gate.state != ex::registration_gate::GateState::pass)
-            return "位置はそのままです（測れた所の継ぎ目のずれ " + maximum(p.given_gate.maximum_px) + "、基準 " + px(limits.seam_limit_px) + " 以内。測れない所があります）";
-        return "位置はそのままです（継ぎ目のずれ " + maximum(p.given_gate.maximum_px) + "、基準 " + px(limits.seam_limit_px) + " 以内）";
+        // The row is decided by the maximum alone (the maximum plus the guard band is within the line), and a gate that did not pass may have
+        // failed for another reason. Its state is said in the gate's own words: places it could not measure only for the cause unmeasurable; a
+        // failure for any other cause is said not to be about the size of the displacement (the maximum is within the line); a gate that could not
+        // decide says so and gives no line. None of them is said to be within the criteria.
+        using S = ex::registration_gate::GateState;
+        const auto& gate = p.given_gate;
+        const std::string measured = maximum(gate.maximum_px), line = px(limits.seam_limit_px);
+        if (gate.state == S::pass) return "位置はそのままです（継ぎ目のずれ " + measured + "、基準 " + line + " 以内）";
+        if (gate.state == S::fail && gate.cause == ex::registration_gate::GateCause::unmeasurable)
+            return "位置はそのままです（測れた所の継ぎ目のずれ " + measured + "、基準 " + line + " 以内）。" + std::string(kGateUnmeasurablePhrase);
+        if (gate.state == S::fail)
+            return "位置はそのままです（測れた所の継ぎ目のずれ " + measured + "、基準 " + line + " 以内）。継ぎ目の確かめは、ずれの大きさとは別の理由で基準を外れています";
+        return "位置はそのままです（測れた所の継ぎ目のずれ " + measured + "）。" + std::string(kGateUndeterminedPhrase);
     }
     if (code == "kept-difference-within-band") {
         std::string text = "位置はそのままです。撮った写真から測った位置との差は、継ぎ目で最大 " + difference() + " で、直す下限（" +
