@@ -192,9 +192,12 @@ internal sealed class WpdAgentTalkV2 : IWpdAgentTalk<IWpdCameraAgentClientV2>
 
     /// <summary>
     /// Counts a press and a hand step before it is sent, so one whose answer never came still counts. The count is
-    /// what decides that the Agent is not killed. A hand step that the checks refuse is not sent, so it is not
-    /// counted. The answer to a press is timed (a number of milliseconds, kept in memory for the technical
-    /// information dialog).
+    /// what decides that the Agent is not killed. A hand step that its own checks refuse (the camera, the direction, the
+    /// size, the serial) is not sent, so it is not counted. A press that reaches a client that is distrusted is counted
+    /// even when it is not sent: the Agent is then not killed. The answer to a press is timed (a number of milliseconds,
+    /// kept in memory for the technical information dialog).
+    /// The check of a hand step throws where the call is made, and the press is counted in the same place: a caller awaits
+    /// every call to this client inside a try.
     /// </summary>
     private sealed class PressTrackingClientV2(
         WpdAgentRun<IWpdCameraAgentClientV2> run,

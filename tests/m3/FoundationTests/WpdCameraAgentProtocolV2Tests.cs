@@ -1170,9 +1170,10 @@ static class WpdCameraAgentProtocolV2Tests
         return Task.CompletedTask;
     }
 
-    // The stage 2 client and the stage 2 parts of the Agent's life are written, but the app does not use them yet:
-    // the operator app still speaks stage 1 only. This test is what holds that, and it holds it by the names of
-    // the stage 2 types. Every source file under src, whatever its kind (the operator app, the review tool, the
+    // The stage 2 client, the stage 2 parts of the Agent's life and the joined video stage are written, but the product does
+    // not use them yet: the gate for stage 2 is closed, so a product build speaks stage 1 only and only the test assembly
+    // builds a window with the joined video stage. This test is what holds that, and it holds it by the names of the stage 2
+    // types and by the two places that make them (nothing under src makes the stage 2 lifecycle or the stage). Every source file under src, whatever its kind (the operator app, the review tool, the
     // projects, the project files), may not name a stage 2 type, except the three files that define them and the two
     // files that are held by a check of their own: the one that maps what the codec reads to the screen's display
     // types (LiveCompositeStatusFromWpdV2.cs) and the one that gives the Agent's life the stage 2 agreement to speak
@@ -1187,10 +1188,14 @@ static class WpdCameraAgentProtocolV2Tests
     // the codec's static class (only for the check of a hand step, which it makes before it counts the step as a
     // press), and no other one.
     //
-    // The change that connects the client to the app removes this test and puts in its place a check of the
-    // screen's own use of the client (which type the view model is given, and that the screen reads the stage from
-    // the hello only). Until then this is the check that the screen is not connected.
-    // A change that names a stage 2 type in a file other than these five (the connecting change, or another part of
+    // The joined video stage (WpdCompositeStageViewModel.cs) is held the same way, by a check of its own: it may name the
+    // client's interface, the stage 2 lifecycle it is given, the state, the press and the picture types it reads, and no
+    // other one, so it names neither the codec, nor the lifetime, nor the concrete client; and it never says "hello" to
+    // the client (the first hello is the lifecycle's). The screen reaches the stage 2 Agent only through that file.
+    //
+    // The change that opens the gate for stage 2 replaces the two lines "nothing under src makes the stage or the stage 2
+    // lifecycle" by the one place that does, and keeps the rest.
+    // A change that names a stage 2 type in a file other than these six (the connecting change, or another part of
     // the code that maps the stage 2 types to the screen's display types) removes the names it uses from the list
     // below, in the same commit, and adds a check of its own for the files that may name them, as the two files
     // above have. A file that is held this way is left out of the scan of the list, so the check of its own is the
@@ -1228,6 +1233,14 @@ static class WpdCameraAgentProtocolV2Tests
             "WpdCameraAgentLifetimeV2", "WpdAgentHandshakeResultV2", "WpdV2HelloResult", "WpdV2StateResult",
             "WpdV2PressResult", "WpdV2CompositeFrameResult", "WpdV2Press", "WpdV2StepDirection", "WpdV2StepSize",
             "WpdCameraAgentProtocolV2Codec",
+        ];
+
+        var stageFile = Path.Combine(source, "m3", "OperatorShell", "ViewModels", "WpdCompositeStageViewModel.cs");
+        Check.True(File.Exists(stageFile), "The file of the joined video stage was not found.");
+        string[] stageMayName =
+        [
+            "IWpdCameraAgentClientV2", "WpdCameraAgentLifecycleV2", "WpdV2StateResult", "WpdV2Press", "WpdV2PressStatus",
+            "WpdV2CompositeFrameResult", "WpdV2CompositeStatus",
         ];
 
         string[] names =
@@ -1289,12 +1302,33 @@ static class WpdCameraAgentProtocolV2Tests
                 continue;
             }
 
+            if (string.Equals(Path.GetFullPath(file), Path.GetFullPath(stageFile), StringComparison.OrdinalIgnoreCase))
+            {
+                foreach (Match named in Regex.Matches(text, @"(?<![A-Za-z0-9_])I?Wpd\w*V2\w*"))
+                {
+                    Check.True(
+                        stageMayName.Contains(named.Value, StringComparer.Ordinal),
+                        $"The joined video stage mentions '{named.Value}', which it may not name.");
+                }
+
+                Check.True(
+                    stageMayName.Any(allowed => text.Contains(allowed, StringComparison.Ordinal)),
+                    "The joined video stage was read but names none of the stage 2 types, so the scan of it proves nothing.");
+                Check.False(text.Contains("HelloAsync", StringComparison.Ordinal), "The joined video stage never says hello: the first hello is the lifecycle's.");
+                continue;
+            }
+
             foreach (var name in names)
             {
                 Check.False(
                     text.Contains(name, StringComparison.Ordinal),
                     $"The source file '{relative}' mentions '{name}'. The stage 2 client is not connected to the app yet.");
             }
+
+            // The gate for stage 2 is closed: nothing in the product makes the stage 2 lifecycle or the stage that shows it.
+            Check.False(
+                Regex.IsMatch(text, @"new\s+(WpdCameraAgentLifecycleV2|WpdCompositeStageViewModel)\s*\("),
+                $"The source file '{relative}' makes the stage 2 lifecycle or the joined video stage; the gate for stage 2 is closed.");
         }
 
         // The operator app and the other projects of the solution are among the files that were scanned.

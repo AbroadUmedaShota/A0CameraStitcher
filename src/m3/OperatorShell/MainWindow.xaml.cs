@@ -62,14 +62,14 @@ public partial class MainWindow : Window
             wpdCameraAgentExecutablePath is null
                 ? null
                 : new WpdCameraAgentLifecycle(AppContext.BaseDirectory, wpdCameraAgentExecutablePath),
-            null)
+            null, null)
     {
     }
 
     // Isolated software-only product root for the OperatorShell test assembly.
     internal MainWindow(string syntheticTestRoot)
         : this(DualCameraExecutionEnvironment.TestSynthetic, null, null, false, null, null, 1,
-            Path.GetFullPath(syntheticTestRoot), null, null)
+            Path.GetFullPath(syntheticTestRoot), null, null, null)
     {
     }
 
@@ -80,14 +80,25 @@ public partial class MainWindow : Window
     internal MainWindow(string syntheticTestRoot, IWpdAgentHost wpdAgentHost, WpdLiveStageOptions? wpdLiveStageOptions)
         : this(DualCameraExecutionEnvironment.HardwareDual, null, null, false, null, null, 1,
             Path.GetFullPath(syntheticTestRoot), wpdAgentHost ?? throw new ArgumentNullException(nameof(wpdAgentHost)),
-            wpdLiveStageOptions)
+            wpdLiveStageOptions, null)
+    {
+    }
+
+    // The same window with the joined video stage (the stage 2 agreement) on a fake Agent life. For the test assembly only:
+    // the gate for stage 2 is closed, so no product build reaches this constructor and the window of a product build
+    // shows the stage 1 stage alone.
+    internal MainWindow(string syntheticTestRoot, WpdCompositeStageViewModel compositeStage)
+        : this(DualCameraExecutionEnvironment.HardwareDual, null, null, false, null, null, 1,
+            Path.GetFullPath(syntheticTestRoot), null, null,
+            compositeStage ?? throw new ArgumentNullException(nameof(compositeStage)))
     {
     }
 
     private MainWindow(DualCameraExecutionEnvironment environment, string? dualCameraAgentExecutablePath,
         string? dualWpdCameraMapPath, bool captureRecoveryOnly, string? approvedCaptureProfilePath,
         string? dualIdentityProofPath, int captureRecoveryRunCount, string? syntheticTestRoot,
-        IWpdAgentHost? wpdAgentHost, WpdLiveStageOptions? wpdLiveStageOptions)
+        IWpdAgentHost? wpdAgentHost, WpdLiveStageOptions? wpdLiveStageOptions,
+        WpdCompositeStageViewModel? compositeStage)
     {
         if (captureRecoveryOnly && environment != DualCameraExecutionEnvironment.HardwareDual)
         {
@@ -113,13 +124,17 @@ public partial class MainWindow : Window
 
         // A test root may stand in for the hardware environment only together with a fake WPD Agent life.
         if (syntheticTestRoot is not null && environment != DualCameraExecutionEnvironment.TestSynthetic &&
-            wpdAgentHost is null)
+            wpdAgentHost is null && compositeStage is null)
             throw new ArgumentException("Synthetic test root cannot be used with hardware.", nameof(syntheticTestRoot));
         if (wpdAgentHost is not null && environment != DualCameraExecutionEnvironment.HardwareDual)
             throw new ArgumentException("The WPD route runs only in the hardware environment.", nameof(wpdAgentHost));
         // A test root never starts a real Agent: the host that does is refused there.
         if (syntheticTestRoot is not null && wpdAgentHost is WpdCameraAgentLifecycle)
             throw new ArgumentException("A test root cannot be combined with the real Agent life.", nameof(wpdAgentHost));
+        if (compositeStage is not null &&
+            (environment != DualCameraExecutionEnvironment.HardwareDual || syntheticTestRoot is null || wpdAgentHost is not null ||
+             captureRecoveryOnly || dualWpdCameraMapPath is not null || dualCameraAgentExecutablePath is not null))
+            throw new ArgumentException("The joined video stage runs only in a window on a test root.", nameof(compositeStage));
         if (wpdAgentHost is not null && (captureRecoveryOnly || dualWpdCameraMapPath is not null || dualCameraAgentExecutablePath is not null))
             throw new ArgumentException("The WPD route takes none of the dual Camera Agent options.", nameof(wpdAgentHost));
 
@@ -205,7 +220,8 @@ public partial class MainWindow : Window
                 captureRecoveryOnlyWorkflow: captureRecoveryOnlyWorkflow,
                 captureRecoveryOnlyFiveRunCoordinator: captureRecoveryOnlyFiveRunCoordinator,
                 operatorReviewStore: new FileOperatorReviewStore(Path.Combine(dualProductRoot, "operator-review")),
-                wpdLiveStage: _wpdAgentHost is null ? null : new WpdLiveStageViewModel(_wpdAgentHost, wpdLiveStageOptions));
+                wpdLiveStage: _wpdAgentHost is null ? null : new WpdLiveStageViewModel(_wpdAgentHost, wpdLiveStageOptions),
+                wpdCompositeStage: compositeStage);
             DataContext = _viewModel;
             if (_dualAgentLifecycle is not null)
             {
@@ -458,7 +474,7 @@ public partial class MainWindow : Window
     // stopped keeps the window open and says why; closing again is a new attempt.
     private async Task<bool> ShutdownWpdLiveStageAsync()
     {
-        if (_viewModel.WpdLiveStage is not { } wpdStage)
+        if (_viewModel.WpdLiveStage is null && _viewModel.WpdCompositeStage is null)
         {
             return true;
         }
@@ -466,7 +482,9 @@ public partial class MainWindow : Window
         WpdAgentShutdownResult result;
         try
         {
-            result = await wpdStage.ShutdownAsync();
+            result = _viewModel.WpdLiveStage is { } wpdStage
+                ? await wpdStage.ShutdownAsync()
+                : await _viewModel.WpdCompositeStage!.ShutdownAsync();
         }
         catch (OperationCanceledException)
         {

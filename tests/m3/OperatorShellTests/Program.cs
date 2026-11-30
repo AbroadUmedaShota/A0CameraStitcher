@@ -79,6 +79,35 @@ if (args is ["--wpd-live-stage-shot", _])
         return 1;
     }
 }
+if (args is ["--wpd-composite-screen"])
+{
+    try
+    {
+        await WpdCompositeStageContracts.RunAsync();
+        RunOnStaRenderThread(WpdCompositeStageContracts.RunWindowAsync);
+        Console.WriteLine("PASS the joined video stage of the WPD route shows the Agent's words, presses only when a person presses, and keeps every hand step off for a state it cannot read; hardwareOperations=0");
+        return 0;
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine($"FAIL the joined video stage of the WPD route: {error}");
+        return 1;
+    }
+}
+if (args is ["--wpd-composite-screen-shot", _])
+{
+    try
+    {
+        RunOnStaRenderThread(() => WpdCompositeStageContracts.RenderShotAsync(args[1]));
+        Console.WriteLine("PASS joined video stage pictures written (-1, -2, -3); hardwareOperations=0");
+        return 0;
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine($"FAIL joined video stage picture: {error}");
+        return 1;
+    }
+}
 if (args is ["--wpd-agent-lifecycle"])
 {
     try
@@ -410,6 +439,8 @@ try
 {
     await WpdLiveStageContracts.RunAsync();
     RunOnStaRenderThread(WpdLiveStageContracts.RunWindowAsync);
+    await WpdCompositeStageContracts.RunAsync();
+    RunOnStaRenderThread(WpdCompositeStageContracts.RunWindowAsync);
     Console.WriteLine("PASS the WPD live stage builds a pane for each camera the Agent listed, starts nothing by itself, goes live, stops and resumes only when a person presses the one button, checks a frame before decoding it, and stops and closes for an Agent that breaks the agreement (#351)");
 }
 catch (Exception exception)

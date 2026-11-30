@@ -613,7 +613,6 @@ try {
     $bindingOverlayVisibility = $bindingOverlayRoot[0].GetAttribute('Visibility')
     Assert-Condition ($bindingOverlayVisibility.StartsWith('{Binding IsDualBindingOverlayVisible,') -and -not $bindingOverlayVisibility.Contains('DualBinding.IsOverlayVisible')) 'The camera assignment overlay must be shown through IsDualBindingOverlayVisible, not straight from DualBinding.IsOverlayVisible (issue #351).'
     Assert-Condition ($viewModelText -match 'public bool IsDualBindingOverlayVisible\s*=>\s*DualBinding\.IsOverlayVisible\s*&&\s*!IsWpdRoute;') 'IsDualBindingOverlayVisible must be DualBinding.IsOverlayVisible && !IsWpdRoute (issue #351).'
-    Assert-Condition ($viewModelText -match 'internal bool IsWpdRoute\s*=>\s*WpdLiveStage is not null;') 'IsWpdRoute must be decided by the WPD stage alone (issue #351).'
     Assert-Condition ($viewModelText -match 'isRequired:\s*isHardwareDual') 'The camera assignment must stay required in the hardware dual environment, on the WPD route too (issue #351).'
     Assert-Condition ($viewModelText -match 'public bool CanCapture\s*=>\s*!IsWpdRoute\s*&&') 'CanCapture must be closed on the WPD route before any other term (issue #351).'
     Assert-Condition ($viewModelText -match 'public bool CanChangeOperatingMode\s*=>\s*!IsWpdRoute\s*&&') 'The operating mode must not change on the WPD route (issue #351).'
@@ -673,6 +672,53 @@ try {
     }
     $windowCreations = @(Get-ChildItem -LiteralPath $shellRoot -Recurse -Filter '*.cs' | Where-Object { $_.FullName -notmatch '[\\/](obj|bin)[\\/]' } | Select-String -Pattern 'new MainWindow\(' | ForEach-Object { $_.Path } | Sort-Object -Unique)
     Assert-Condition (@($windowCreations | Where-Object { -not ($_.EndsWith('App.xaml.cs') -or $_.EndsWith('LaunchWindow.xaml.cs')) }).Count -eq 0) 'Only App and the launch window may create the operator window (issue #351).'
+    # Issue #351, stage 2: the joined video stage of the WPD route. The gate for stage 2 is closed: nothing in the product builds
+    # the stage or the stage 2 lifecycle, the window that shows it is built only by the test assembly (an internal constructor
+    # that needs a test root), and nothing reaches it from a file, an environment value, an argument or the registry.
+    $compositeStagePath = Join-Path $shellRoot 'ViewModels/WpdCompositeStageViewModel.cs'
+    $compositeStageText = Get-Content -Raw -LiteralPath $compositeStagePath
+    Assert-Condition ($mainWindowCodeText.Contains('internal MainWindow(string syntheticTestRoot, WpdCompositeStageViewModel compositeStage)')) 'The window with the joined video stage must stay internal (issue #351).'
+    Assert-Condition ($mainWindowCodeText -match 'compositeStage is not null\s*&&\s*\(environment != DualCameraExecutionEnvironment\.HardwareDual \|\| syntheticTestRoot is null') 'The joined video stage must run only in a window on a test root (issue #351).'
+    foreach ($closedGateWord in @('WpdCompositeStage', 'WpdCameraAgentLifecycleV2')) {
+        Assert-Condition (-not $appStartupTextEarly.Contains($closedGateWord)) "App.xaml.cs must not reach the joined video stage ('$closedGateWord'): the gate for stage 2 is closed (issue #351)."
+    }
+    $stageMakers = @(Get-ChildItem -LiteralPath $shellRoot -Recurse -Filter '*.cs' | Where-Object { $_.FullName -notmatch '[\\/](obj|bin)[\\/]' } | Select-String -Pattern 'new\s+WpdCompositeStageViewModel\s*\(|new\s+WpdCameraAgentLifecycleV2\s*\(')
+    Assert-Condition ($stageMakers.Count -eq 0) 'Nothing in the product makes the joined video stage or the stage 2 lifecycle (issue #351).'
+    Assert-Condition ($viewModelText -match 'internal bool IsWpdRoute\s*=>\s*WpdLiveStage is not null \|\| WpdCompositeStage is not null;') 'IsWpdRoute must be decided by the stages of the WPD route alone (issue #351).'
+    # The joined video and its frames are shown and never written: nothing that holds the picture or asks for the frame
+    # opens a file, the registry, the environment, a process or a native call, and nothing reads an argument to raise the stage.
+    foreach ($pictureFile in @(Get-ChildItem -LiteralPath $shellRoot -Recurse -Filter '*.cs' | Where-Object { $_.FullName -notmatch '[\\/](obj|bin)[\\/]' })) {
+        $pictureText = Get-Content -Raw -LiteralPath $pictureFile.FullName
+        if ($pictureText -match 'GetCompositeFrameAsync|WpdV2CompositeFrameResult|PictureImage') {
+            foreach ($writePattern in @('DllImport', 'LibraryImport', 'ComImport', 'GetEnvironmentVariable', 'Registry', 'Process\.', 'Environment\.', 'File\.', 'Directory\.', 'FileStream', 'StreamWriter', 'BinaryWriter', '\.Save\(', 'Marshal\.', 'GetCommandLineArgs')) {
+                Assert-Condition ($pictureText -cnotmatch $writePattern) "$($pictureFile.Name) holds the joined picture and must not contain '$writePattern': the picture is shown, never written (issue #351)."
+            }
+        }
+    }
+    Assert-Condition (([regex]::Matches($compositeStageText, 'GetCompositeFrameAsync\(')).Count -eq 1) 'The joined picture is asked for in one place (issue #351).'
+    # What can be pressed in the joined video stage: one button command and one hand step command, and no handler of any other kind.
+    $compositeNodes = @($windowXml.SelectNodes('//*[@*[local-name()="Name" and starts-with(., "WpdCompositeStage_")]]'))
+    Assert-Condition ($compositeNodes.Count -ge 12) "MainWindow.xaml must keep the joined video stage; found only $($compositeNodes.Count) elements named WpdCompositeStage_* (issue #351)."
+    $compositeRoot = @($compositeNodes | Where-Object { $_.GetAttribute('Name', 'http://schemas.microsoft.com/winfx/2006/xaml') -eq 'WpdCompositeStage_Root' })
+    Assert-Condition ($compositeRoot.Count -eq 1 -and $compositeRoot[0].GetAttribute('Visibility').StartsWith('{Binding IsWpdCompositeStageVisible')) 'The joined video stage must be shown only through IsWpdCompositeStageVisible (issue #351).'
+    $stepDirections = @()
+    foreach ($compositeElement in @($compositeRoot[0].SelectNodes('descendant-or-self::*'))) {
+        Assert-Condition ($compositeElement.LocalName -notmatch '(^|\.)(InputBindings|KeyBinding|MouseBinding|EventSetter|EventTrigger|Behaviors)$') "The joined video stage element <$($compositeElement.LocalName)> must not carry an input binding, event setter or behavior (issue #351)."
+        foreach ($compositeAttribute in @($compositeElement.Attributes)) {
+            Assert-Condition (@('Click', 'MouseDown', 'PreviewMouseDown', 'MouseLeftButtonDown', 'MouseLeftButtonUp', 'Checked', 'Unchecked') -notcontains $compositeAttribute.LocalName) "The joined video stage element <$($compositeElement.LocalName)> must not set $($compositeAttribute.LocalName): a press has one way out, a command (issue #351)."
+        }
+        if ($compositeElement.HasAttribute('Command')) {
+            $commandBinding = $compositeElement.GetAttribute('Command')
+            Assert-Condition ($compositeElement.LocalName -eq 'Button') 'Only a button of the joined video stage may bind a command (issue #351).'
+            if ($commandBinding -eq '{Binding WpdCompositeStage.StepCommand}') {
+                $stepDirections += $compositeElement.GetAttribute('CommandParameter')
+            } else {
+                Assert-Condition ($commandBinding -eq '{Binding WpdCompositeStage.PrimaryActionCommand}' -and -not $compositeElement.HasAttribute('CommandParameter')) "The joined video stage may bind only its one button command and its hand step command; found '$commandBinding' (issue #351)."
+            }
+        }
+    }
+    Assert-Condition ((($stepDirections | Sort-Object) -join ',') -eq 'Down,Left,RotateCcw,RotateCw,Right,Up') "The joined video stage must have one button for each of the six directions of a hand step; found: $($stepDirections -join ',') (issue #351)."
+    Assert-Condition ((@($compositeRoot[0].SelectNodes('descendant-or-self::*[@Command]')).Count) -eq 7) 'The joined video stage must bind exactly seven commands: the live button and the six hand steps (issue #351).'
     # Contracts build the WPD shell in one place only, so no contract builds a composition the product never builds.
     $wpdContractsText = Get-Content -Raw -LiteralPath (Join-Path $RepositoryRoot 'tests/m3/OperatorShellTests/WpdLiveStageContracts.cs')
     Assert-Condition (([regex]::Matches($wpdContractsText, 'wpdLiveStage:')).Count -eq 1 -and $wpdContractsText.Contains('private static class WpdRouteShell')) 'WpdLiveStageContracts must pass a WPD stage to a shell in one helper only (issue #351).'

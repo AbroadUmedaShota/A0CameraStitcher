@@ -309,10 +309,25 @@ public sealed class OperatorShellViewModel : ObservableObject
         CaptureRecoveryOnlyFiveRunCoordinator? captureRecoveryOnlyFiveRunCoordinator = null,
         IOperatorReviewStore? operatorReviewStore = null,
         DualLiveStageOptions? dualLiveStageOptions = null,
-        WpdLiveStageViewModel? wpdLiveStage = null)
+        WpdLiveStageViewModel? wpdLiveStage = null,
+        WpdCompositeStageViewModel? wpdCompositeStage = null)
     {
         _transactionService = transactionService ?? throw new ArgumentNullException(nameof(transactionService));
+        if (wpdLiveStage is not null && wpdCompositeStage is not null)
+        {
+            throw new ArgumentException("The WPD route has one stage: the stage 1 one or the joined video one.", nameof(wpdCompositeStage));
+        }
+
         WpdLiveStage = wpdLiveStage;
+        WpdCompositeStage = wpdCompositeStage;
+        if (wpdCompositeStage is not null)
+        {
+            // What the joined video says is shown in the places of the integration slots, and the one decision for the
+            // hand steps (made where a press is made) replaces the placeholder's.
+            wpdCompositeStage.JoinedViewChanged += (_, _) =>
+                LiveCompositeControls.ApplyJoined(wpdCompositeStage.Status, wpdCompositeStage.Table, wpdCompositeStage.PositionStep);
+        }
+
         _dualCameraFlow = dualCameraFlow;
         _hardwareDualRequestProvider = hardwareDualRequestProvider;
         _captureRecoveryOnlyWorkflow = captureRecoveryOnlyWorkflow;
@@ -427,7 +442,7 @@ public sealed class OperatorShellViewModel : ObservableObject
 
     /// <summary>True on the WPD route (live display only). The route is chosen once when the window is built and
     /// never changes. Every branch keyed on it only narrows what can be pressed or shown, never widens it.</summary>
-    internal bool IsWpdRoute => WpdLiveStage is not null;
+    internal bool IsWpdRoute => WpdLiveStage is not null || WpdCompositeStage is not null;
 
     /// <summary>The camera assignment overlay belongs to the SDK route. The WPD route has no assignment step: the
     /// camera agent checks the registered cameras each time the live view starts. The gate itself
@@ -553,6 +568,19 @@ public sealed class OperatorShellViewModel : ObservableObject
     /// </summary>
     public WpdLiveStageViewModel? WpdLiveStage { get; }
 
+    /// <summary>
+    /// The stage of the new route for an Agent that speaks the stage 2 agreement (the joined video, the hand steps, the
+    /// level lines). Nothing in a product build makes one: the gate for stage 2 is closed, so this is null there, and only a
+    /// window built by the test assembly has one.
+    /// </summary>
+    public WpdCompositeStageViewModel? WpdCompositeStage { get; }
+
+    /// <summary>The joined video stage is shown instead of the stage 1 one. The two never show together.</summary>
+    public bool IsWpdCompositeStageVisible => WpdCompositeStage is not null;
+
+    /// <summary>Either stage of the new route is shown (the one-line note at the bottom of the window follows it).</summary>
+    public bool IsWpdStageVisible => IsWpdRoute;
+
     /// <summary>新しい経路のステージを出す。<see cref="IsDualLiveStageVisible"/> とは同時に出ない。</summary>
     public bool IsWpdLiveStageVisible => WpdLiveStage is not null;
 
@@ -560,7 +588,7 @@ public sealed class OperatorShellViewModel : ObservableObject
     /// 実機の二台構成でだけ、主画面のステージに二台のライブ表示を出す。模擬動作の標準ステージ
     /// （<see cref="IsStandardStageVisible"/>）とは同時に出ない。新しい経路のステージがある時は、そちらが出る。
     /// </summary>
-    public bool IsDualLiveStageVisible => IsHardwareDualEnvironment && WpdLiveStage is null;
+    public bool IsDualLiveStageVisible => IsHardwareDualEnvironment && WpdLiveStage is null && WpdCompositeStage is null;
 
     /// <summary>
     /// ライブ表示の操作を止める撮影側の状態。撮影の準備から結果確認までの間は、切り替えも
@@ -1136,7 +1164,7 @@ public sealed class OperatorShellViewModel : ObservableObject
     }
     public bool IsStageProcessingPlaceholder => UiState is OperatorUiState.Capturing or OperatorUiState.Stitching;
     public bool IsStageReviewMode => UiState == OperatorUiState.Review;
-    public bool IsStandardStageVisible => !IsHardwareDualEnvironment && !IsCaptureRecoveryOnlyMode && WpdLiveStage is null;
+    public bool IsStandardStageVisible => !IsHardwareDualEnvironment && !IsCaptureRecoveryOnlyMode && WpdLiveStage is null && WpdCompositeStage is null;
     /// <summary>GitHub Issue #226: the generic 合成結果/単体原画像 export button
     /// (<see cref="ExportCommand"/>) is meaningless for CaptureRecoveryOnly, which never
     /// stitches. It is hidden there in favor of the dedicated
@@ -2966,7 +2994,9 @@ public sealed class OperatorShellViewModel : ObservableObject
     /// 新しい経路でない時は何もしない。
     /// </summary>
     public Task InitializeWpdLiveStageAsync(CancellationToken cancellationToken) =>
-        WpdLiveStage is { } stage ? stage.InitializeAsync(cancellationToken) : Task.CompletedTask;
+        WpdLiveStage is { } stage
+            ? stage.InitializeAsync(cancellationToken)
+            : WpdCompositeStage is { } compositeStage ? compositeStage.InitializeAsync(cancellationToken) : Task.CompletedTask;
 
     private void AcceptSafety()
     {
@@ -4590,6 +4620,7 @@ public sealed class OperatorShellViewModel : ObservableObject
         LiveCompositeControls.Apply(_availability);
         // The WPD stage starts the live view only when this decision and the Agent's own both allow it.
         WpdLiveStage?.ApplyAvailability(_availability.LiveView);
+        WpdCompositeStage?.ApplyAvailability(_availability);
         OnPropertyChanged(nameof(CanCapture));
         OnPropertyChanged(nameof(CaptureButtonText));
         OnPropertyChanged(nameof(CaptureButtonAutomationName));

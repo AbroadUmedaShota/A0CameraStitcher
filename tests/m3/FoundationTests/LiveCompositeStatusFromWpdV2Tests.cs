@@ -235,6 +235,8 @@ static class LiveCompositeStatusFromWpdV2Tests
         Check.Throws<ArgumentException>(() => LiveCompositeStatusFromWpdV2.ToStatus(
             hello, live with { Level = [live.Level[0]] }));
         Check.Throws<ArgumentException>(() => LiveCompositeStatusFromWpdV2.ToStatus(
+            hello, live with { Level = [.. live.Level, live.Level[0] with { Alias = "CAM-C" }] }));
+        Check.Throws<ArgumentException>(() => LiveCompositeStatusFromWpdV2.ToStatus(
             hello, live with { Level = [live.Level[1], live.Level[0]] }));
         Check.Throws<ArgumentException>(() => LiveCompositeStatusFromWpdV2.ToStatus(
             hello, live with { Level = [live.Level[0], live.Level[1] with { Alias = "CAM-Z" }] }));
