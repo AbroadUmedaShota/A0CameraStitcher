@@ -1,0 +1,689 @@
+// The picture of C without a window (live_composite_frame.hpp). The development preview used to reduce, turn, choose and draw inside its
+// merge loop; the same functions are now called by the loop and by any other host. This test fixes that the move changed no pixel:
+//  - every function is compared with the code as it was in the preview before the move, written out again below (the reference), on frames of
+//    the preview's own smoke (flat, 400 x 267), textured frames of that size and frames that are reduced (1280 x 854, 1281 x 855 ...);
+//  - the picture of C drawn with a condition v3 made by the development tool and read by the preview's own reader is fixed by the SHA-256 of
+//    its pixels, in both mount orientations. The reference and the new functions must both give that value;
+//  - what is not drawn (a condition of the other orientation, a damaged one, frames of another size) is an outcome with a code and a sentence,
+//    and the sentence is the one that the preview shows;
+//  - the header is read as a file: none of the words that a product Agent must not carry, no #if, no window words (so that the Agent can include it
+//    later), and the scan is shown to see what it is meant to see.
+// Camera free and window free; files only in a temporary folder. Argument 1 is the repository root, argument 2 the shared rig profile v2 fixture
+// folder.
+#include "a0/m2/experimental/fixed_composite_selection.hpp"
+#include "a0/phase0/experimental/fixed_composite_tool_v2.hpp"
+#include "a0/phase0/experimental/fixed_composite_tool_v3.hpp"
+#include "a0/phase0/experimental/live_composite_frame.hpp"
+#include "a0/phase0/experimental/preview_merge_policy.hpp"
+#include "a0/phase0/experimental/preview_mount_settings.hpp"
+#include "synthetic_live_view_maps.hpp"
+#include <Windows.h>
+#include <algorithm>
+#include <array>
+#include <cctype>
+#include <chrono>
+#include <cstdint>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <iterator>
+#include <map>
+#include <memory>
+#include <set>
+#include <string>
+#include <vector>
+
+namespace px=a0::phase0::experimental;
+namespace m2=a0::m2::experimental;
+namespace render=a0::m2::render;
+namespace fs=std::filesystem;
+
+namespace {
+int checks=0,failures=0;
+void Check(bool value,const char* what){++checks;if(!value){++failures;std::cerr<<"FAILED: "<<what<<'\n';}}
+void Check(bool value,const std::string& what){Check(value,what.c_str());}
+#define CHECK(expr) Check((expr),#expr)
+template<class Call> bool Throws(Call call){
+    try{call();}catch(const std::invalid_argument&){return true;}catch(const std::runtime_error&){return true;}
+    return false;
+}
+#define REJECT(expr) Check(Throws([&]{(void)(expr);}),"rejects: " #expr)
+
+const auto kNow=std::chrono::system_clock::time_point{std::chrono::seconds{1800000000}};
+const m2::FixedCompositeSha256 kHash=[](const std::vector<unsigned char>& bytes){return m2::FixedCompositeBytesSha256(bytes);};
+std::string ReadAll(const fs::path& path){std::ifstream in(path,std::ios::binary);return {std::istreambuf_iterator<char>(in),{}};}
+void WriteAll(const fs::path& path,const std::string& text){std::ofstream out(path,std::ios::binary|std::ios::trunc);out<<text;}
+fs::path TempParent(){
+#ifdef _MSC_VER
+    char* value=nullptr;size_t length=0;
+    if(_dupenv_s(&value,&length,"A0_TEST_TMPDIR")==0 && value!=nullptr){
+        const std::string text(value);std::free(value);
+        if(!text.empty())return fs::path(text);
+    }
+#endif
+    return fs::temp_directory_path();
+}
+std::wstring WidenUtf8Strict(const std::string& text){
+    if(text.empty())return {};
+    const int size=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,text.data(),static_cast<int>(text.size()),nullptr,0);
+    if(size<=0)return L"<not UTF-8>";
+    std::wstring wide(static_cast<size_t>(size),L'\0');
+    MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,text.data(),static_cast<int>(text.size()),wide.data(),size);
+    return wide;
+}
+
+// ---- The preview as it was before the move (the reference). Verbatim in what it computes; the window's Pixels type is named OldPixels. ----
+struct OldPixels {unsigned width{},height{};std::vector<unsigned char> bytes;};
+OldPixels OldToPixels(const render::BgrImage& image){
+    OldPixels next{image.width,image.height,{}};next.bytes.resize(static_cast<size_t>(next.width)*next.height*4);
+    for(size_t i=0,j=0;i<image.bgr.size();i+=3,j+=4)std::copy_n(image.bgr.data()+i,3,next.bytes.data()+j);
+    return next;
+}
+render::BgrImage OldSmallBgr(const OldPixels& p){
+    const auto divisor=std::max(1u,(std::max(p.width,p.height)+639)/640);
+    render::BgrImage result{p.width/divisor,p.height/divisor,{}};
+    result.bgr.resize(static_cast<size_t>(result.width)*result.height*3);
+    for(unsigned y=0;y<result.height;++y)for(unsigned x=0;x<result.width;++x){
+        const auto source=(static_cast<size_t>(y*divisor)*p.width+x*divisor)*4;
+        const auto target=(static_cast<size_t>(y)*result.width+x)*3;
+        std::copy_n(p.bytes.data()+source,3,result.bgr.data()+target);
+    }
+    return result;
+}
+
+// ---- Frames: the preview's smoke makes flat frames of 400 x 267; the textured ones carry a gradient and bars, and a fourth byte that is not 0 ----
+px::LiveFramePixels FlatFrame(unsigned w,unsigned h,std::uint8_t value){
+    px::LiveFramePixels f{w,h,std::vector<std::uint8_t>(static_cast<size_t>(w)*h*4,0)};
+    for(size_t i=0;i<f.bytes.size();i+=4){f.bytes[i]=value;f.bytes[i+1]=value;f.bytes[i+2]=value;}
+    return f;
+}
+px::LiveFramePixels TexturedFrame(unsigned w,unsigned h,unsigned seed){
+    px::LiveFramePixels f{w,h,std::vector<std::uint8_t>(static_cast<size_t>(w)*h*4)};
+    for(unsigned y=0;y<h;++y)for(unsigned x=0;x<w;++x){
+        const unsigned base=60+(x*3+y*2+seed*17)%90;
+        const bool bar=(x/9+y/13+seed)%5==0;
+        auto* p=&f.bytes[(static_cast<size_t>(y)*w+x)*4];
+        for(unsigned c=0;c<3;++c)p[c]=static_cast<std::uint8_t>(std::min(255u,base+(bar?70u:0u)+c*5));
+        p[3]=0xA5;
+    }
+    return f;
+}
+OldPixels OldOf(const px::LiveFramePixels& f){return OldPixels{f.width,f.height,f.bytes};}
+bool SameImage(const render::BgrImage& a,const render::BgrImage& b){return a.width==b.width && a.height==b.height && a.bgr==b.bgr;}
+bool SameBytes(const px::LiveFramePixels& a,const OldPixels& b){return a.width==b.width && a.height==b.height && a.bytes==b.bytes;}
+std::string PixelsSha(unsigned width,unsigned height,const std::vector<std::uint8_t>& bytes){
+    std::vector<unsigned char> all;
+    for(const auto v:{width,height})for(int s=0;s<32;s+=8)all.push_back(static_cast<unsigned char>((v>>s)&0xFF));
+    all.insert(all.end(),bytes.begin(),bytes.end());
+    return m2::FixedCompositeBytesSha256(all);
+}
+
+// ---- The reduction, the form of a picture and the pair ----
+void Reduction(){
+    const std::vector<std::pair<unsigned,unsigned>> sizes{{400,267},{640,427},{640,640},{641,300},{1280,854},{1281,855},{1920,1280},{7,5},{1,1},{300,2000}};
+    for(const auto& size:sizes){
+        const auto frame=TexturedFrame(size.first,size.second,3);
+        const auto old=OldSmallBgr(OldOf(frame));
+        const auto now=px::ReduceLiveFrame(frame);
+        Check(SameImage(old,now),"reduction of "+std::to_string(size.first)+"x"+std::to_string(size.second));
+        Check(std::max(now.width,now.height)<=px::kLiveFrameReducedDimension,"reduced side of "+std::to_string(size.first)+"x"+std::to_string(size.second));
+        // Any type with width, height and bytes: the preview's own pixel type is such a type.
+        const auto from_old_type=px::ReduceLiveFrame(OldOf(frame));
+        CHECK(SameImage(old,from_old_type));
+        // The picture goes back to the display form with the fourth byte at 0, as it did.
+        const auto display=px::LiveFramePixelsOf(now);
+        Check(SameBytes(display,OldToPixels(old)),"display form of "+std::to_string(size.first)+"x"+std::to_string(size.second));
+        bool fourth_zero=true;
+        for(size_t i=3;i<display.bytes.size();i+=4)fourth_zero=fourth_zero && display.bytes[i]==0;
+        CHECK(fourth_zero);
+    }
+    // 1280 x 854 reduces by 2 to the 640 x 427 that the plan of C accepts.
+    const auto reduced=px::ReduceLiveFrame(TexturedFrame(1280,854,1));
+    CHECK(reduced.width==640 && reduced.height==427);
+    // A frame with fewer bytes than its size says is refused, not read past its end.
+    px::LiveFramePixels short_frame{400,267,std::vector<std::uint8_t>(400*267*4-1)};
+    REJECT(px::ReduceLiveFrame(short_frame));
+    // The pair: reduced, then turned like the rig is mounted.
+    for(const auto orientation:{m2::MountOrientation::normal,m2::MountOrientation::rotated_180}){
+        const auto a=TexturedFrame(1281,855,1),b=TexturedFrame(1281,855,2);
+        auto old_a=OldSmallBgr(OldOf(a)),old_b=OldSmallBgr(OldOf(b));
+        m2::OrientRenderInput(old_a,orientation);m2::OrientRenderInput(old_b,orientation);
+        const auto pair=px::ReduceLivePair(a,b,orientation);
+        CHECK(SameImage(old_a,pair.a) && SameImage(old_b,pair.b));
+    }
+}
+
+// ---- The condition v3, made by the development tool and read by the preview's reader ----
+fs::path profile_path;
+std::string Policy(){
+    return std::string("{\"schema\":\"a0.wpd-registration-policy.v1\",\"registration\":{\"envelope\":{\"positionMm\":5,"
+        "\"rotationDeg\":1.5,\"tiltDeg\":2.5,\"heightPercent\":3},"
+        "\"limits\":{\"brownLoweAlpha\":8,\"brownLoweBeta\":0.3,\"minimumUniqueBlocks\":3,\"maximumPredictionSigmaPx\":0.5,\"maximumResidualRmsPx\":0.75,"
+        "\"maximumResidualP95Px\":1.5,\"maximumBinBiasPx\":0.4,\"convergencePx\":0.05,\"startAgreementPx\":0.25},"
+        "\"geometry\":{\"omegaMarginPx\":2,\"guardPx\":72,\"bandHalfWidthPx\":96},\"surfaceEnvelope\":{\"heightMm\":10,\"tiltDeg\":4},"
+        "\"applyBeyondEnvelope\":true,\"surfaceScaleWarnPercent\":null,\"parallax\":{\"maxLiftMm\":1},\"live\":null},"
+        "\"seamGate\":{\"limitPx\":1,\"guardBandPx\":8},\"revisionRules\":{\"manualAdjustmentMaxSeamPx\":null}}");
+}
+constexpr const char* kRotated="{\"schema\":\"a0.wpd-mount-orientation.v1\",\"mountOrientation\":\"rotated-180\"}";
+int folder_serial=0;
+// The settings folder of a setup: the policy, the mount orientation when it is turned, and the first revision made by the tool.
+fs::path MakeSettings(const std::string& name,bool rotated,std::array<long long,4> region,std::uint32_t dpi){
+    const auto root=TempParent()/("a0-live-composite-"+name+"-"+std::to_string(++folder_serial)+"-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    fs::create_directories(root);
+    WriteAll(root/"wpd-registration-policy.json",Policy());
+    if(rotated)WriteAll(root/px::kMountOrientationSettingsName,kRotated);
+    px::FixedConditionV3Request request;
+    request.settings_folder=root;request.kind=m2::FixedCompositeRevisionKind::created;request.profile=profile_path;
+    request.region_um=region;request.dpi=dpi;request.layer_two=m2::LayerTwoStrainDesignV3{64.0,0.5};
+    const auto made=px::MakeFixedCompositeConditionV3File(request,kHash,kNow);
+    Check(made.made,"the tool made the condition v3: "+made.message);
+    return root;
+}
+px::FixedPreviewSource LoadSource(const fs::path& root){return px::LoadFixedPreviewSource(root/m2::kFixedCompositeConditionName,kHash);}
+// The condition v2 of the same rig, made by the development tool of v2 (it reads the merge policy and the mount orientation of the folder).
+fs::path MakeSettingsV2(const std::string& name,bool rotated){
+    const auto root=TempParent()/("a0-live-composite-"+name+"-"+std::to_string(++folder_serial)+"-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    fs::create_directories(root);
+    WriteAll(root/px::kMergePolicySettingsName,"{\"schema\":\"a0.wpd-merge-policy.v1\",\"rotationAutoCorrectionMaxDegrees\":2,\"scaleAutoCorrectionMaxPercent\":1}");
+    if(rotated)WriteAll(root/px::kMountOrientationSettingsName,kRotated);
+    px::FixedConditionV2Request request;
+    request.profile=profile_path;request.settings_folder=root;request.region_um={540000,100000,620000,140000};request.dpi=1016;
+    const auto made=px::MakeFixedCompositeConditionV2File(request,kHash,kNow);
+    Check(made.made,"the tool made the condition v2: "+made.message);
+    return root;
+}
+// The condition v1 that the preview's smoke builds in memory: a similarity of a saved review, for frames of 400 x 267 and larger.
+m2::LoadedFixedCompositeCondition ConditionV1(m2::MountOrientation orientation){
+    m2::FixedCompositeCondition c;
+    c.created_utc="2000-01-01T00:00:00Z";c.source.review_report_sha256=std::string(64,'a');c.source.pair_id="pair-1";
+    c.source.method=m2::FixedCompositeMethod::manual_still_pixels;c.orientation=orientation;
+    c.source_width=1840;c.source_height=1228;c.mapping.translation_x=930;c.mapping.translation_y=9;c.mapping.rotation_degrees=0;c.mapping.scale=1;
+    const auto p=m2::SimilarityReviewGeometry(930,9,0,1,1840,1228);
+    c.mapping.crop=p.crop;
+    const auto plan=render::PlanPairCanvas(1840,1228,1840,1228,p);
+    c.output_width=plan.output_width;c.output_height=plan.output_height;c.scale_auto_correction_max_percent=1;
+    c.seam={m2::ProvisionalSeamColumn(p,1840,1228),m2::FixedSeamOrigin::band_center_provisional};
+    m2::ValidateFixedCompositeCondition(c);
+    return m2::LoadedFixedCompositeCondition{c,std::string(64,'b')};
+}
+
+// What the preview showed for these two frames before the move: reduce, turn, choose, draw, to the display form.
+struct Reference {
+    px::FixedPreviewChoice choice;
+    render::BgrImage small_a,small_b;
+    OldPixels picture;
+    double ratio_minimum{},ratio_maximum{};
+    std::uint32_t seam_column{};
+};
+// `maps`: S given to the plan; null is the preview's own way, S from LiveViewMapsFor.
+Reference ReferenceDraw(const px::FixedPreviewSource& source,m2::MountOrientation orientation,const px::LiveFramePixels& a,const px::LiveFramePixels& b,
+    const px::LiveViewMaps* maps=nullptr){
+    Reference r;
+    r.small_a=OldSmallBgr(OldOf(a));r.small_b=OldSmallBgr(OldOf(b));
+    m2::OrientRenderInput(r.small_a,orientation);m2::OrientRenderInput(r.small_b,orientation);
+    if(!maps)r.choice=px::ChoosePreviewC(source,orientation,r.small_a.width,r.small_a.height);
+    else{
+        // The plan of the condition's own version with S given. A condition that is drawn without S has no such plan.
+        r.choice.plan.view_width=r.small_a.width;r.choice.plan.view_height=r.small_a.height;
+        if(source.loaded_v2)r.choice.plan=px::PlanFixedPreviewV2(*source.loaded_v2,orientation,r.small_a.width,r.small_a.height,maps);
+        else if(source.loaded_v3)r.choice.plan=px::PlanFixedPreviewV3(*source.loaded_v3,orientation,r.small_a.width,r.small_a.height,maps);
+        else r.choice=px::ChoosePreviewC(source,orientation,r.small_a.width,r.small_a.height);
+        if(source.loaded_v2 || source.loaded_v3)r.choice.mode=r.choice.plan.skip?px::PreviewCMode::unavailable:px::PreviewCMode::fixed_composite;
+    }
+    if(r.choice.mode!=px::PreviewCMode::fixed_composite)return r;
+    const auto drawn=px::RenderFixedPreview(r.choice.plan,r.small_a,r.small_b);
+    r.picture=OldToPixels(drawn.image);
+    r.ratio_minimum=drawn.record.ratio_minimum;r.ratio_maximum=drawn.record.ratio_maximum;r.seam_column=r.choice.plan.view.seam_column;
+    return r;
+}
+
+struct Scene {
+    const char* name;
+    unsigned width,height;
+    bool flat;
+};
+// S acts on a live frame of 640 x 424 only (live_view_frame_map.hpp), so the frames are that size, or twice it (reduced to it). The 400 x 267 frame is
+// the size of the preview's own smoke: it never meets S.
+const std::vector<Scene> kScenes{{"flat-640x424",640,424,true},{"textured-640x424",640,424,false},{"textured-1280x848",1280,848,false},
+    {"textured-400x267",400,267,false}};
+std::pair<px::LiveFramePixels,px::LiveFramePixels> FramesOf(const Scene& scene){
+    if(scene.flat)return {FlatFrame(scene.width,scene.height,100),FlatFrame(scene.width,scene.height,200)};
+    return {TexturedFrame(scene.width,scene.height,1),TexturedFrame(scene.width,scene.height,2)};
+}
+// The fixed value of each picture: the SHA-256 of width, height and pixels of the display form, taken from the reference (the code as it was
+// before the move). Empty: not yet fixed (the test prints the value that it found).
+const std::map<std::string,std::string> kGolden{
+    {"v3-normal flat-640x424 S=build","96a766772199fc6f3701328ed53b98ced1014a8f6b4899f459e23c1693e21576"},   // 62x27
+    {"v3-normal flat-640x424 S=nominal","96a766772199fc6f3701328ed53b98ced1014a8f6b4899f459e23c1693e21576"},   // 62x27
+    {"v3-normal flat-640x424 S=synthetic","96a766772199fc6f3701328ed53b98ced1014a8f6b4899f459e23c1693e21576"},   // 62x27
+    {"v3-normal textured-640x424 S=build","ef96070d7048aa43d384ec90535ca044b3c204c26809e21b5542b31b64226e60"},   // 62x27
+    {"v3-normal textured-640x424 S=nominal","ef96070d7048aa43d384ec90535ca044b3c204c26809e21b5542b31b64226e60"},   // 62x27
+    {"v3-normal textured-640x424 S=synthetic","bd4f195d22bed0748d6aca264d006cd4fbdd35bdee4d7eae111512260ed8e4e1"},   // 62x27
+    {"v3-normal textured-1280x848 S=build","d439e77d333d5a28d2ee907dd2fa672cc0b31424b2b44e589830fea730a9b56e"},   // 62x27
+    {"v3-normal textured-1280x848 S=nominal","d439e77d333d5a28d2ee907dd2fa672cc0b31424b2b44e589830fea730a9b56e"},   // 62x27
+    {"v3-normal textured-1280x848 S=synthetic","afaf1473849c66720ecbd95e25ac2f3d89be9939c35bdcee8c82aec2c2e45ab5"},   // 62x27
+    {"v3-normal textured-400x267 S=build","e790abdc298e8b561c33c62acc8cc776a3a49fe7c14c1b5b91a65b390797b83f"},   // 39x17
+    {"v3-normal textured-400x267 S=nominal","e790abdc298e8b561c33c62acc8cc776a3a49fe7c14c1b5b91a65b390797b83f"},   // 39x17
+    {"v3-normal textured-400x267 S=synthetic","f5287036457ad4ec76edde768b7305e73a29832284caf09d0fc4c2655f1a8bc9"},   // 39x17
+    {"v3-rotated flat-640x424 S=build","96a766772199fc6f3701328ed53b98ced1014a8f6b4899f459e23c1693e21576"},   // 62x27
+    {"v3-rotated flat-640x424 S=nominal","96a766772199fc6f3701328ed53b98ced1014a8f6b4899f459e23c1693e21576"},   // 62x27
+    {"v3-rotated flat-640x424 S=synthetic","96a766772199fc6f3701328ed53b98ced1014a8f6b4899f459e23c1693e21576"},   // 62x27
+    {"v3-rotated textured-640x424 S=build","ef96070d7048aa43d384ec90535ca044b3c204c26809e21b5542b31b64226e60"},   // 62x27
+    {"v3-rotated textured-640x424 S=nominal","ef96070d7048aa43d384ec90535ca044b3c204c26809e21b5542b31b64226e60"},   // 62x27
+    {"v3-rotated textured-640x424 S=synthetic","bd4f195d22bed0748d6aca264d006cd4fbdd35bdee4d7eae111512260ed8e4e1"},   // 62x27
+    {"v3-rotated textured-1280x848 S=build","d439e77d333d5a28d2ee907dd2fa672cc0b31424b2b44e589830fea730a9b56e"},   // 62x27
+    {"v3-rotated textured-1280x848 S=nominal","d439e77d333d5a28d2ee907dd2fa672cc0b31424b2b44e589830fea730a9b56e"},   // 62x27
+    {"v3-rotated textured-1280x848 S=synthetic","afaf1473849c66720ecbd95e25ac2f3d89be9939c35bdcee8c82aec2c2e45ab5"},   // 62x27
+    {"v3-rotated textured-400x267 S=build","e790abdc298e8b561c33c62acc8cc776a3a49fe7c14c1b5b91a65b390797b83f"},   // 39x17
+    {"v3-rotated textured-400x267 S=nominal","e790abdc298e8b561c33c62acc8cc776a3a49fe7c14c1b5b91a65b390797b83f"},   // 39x17
+    {"v3-rotated textured-400x267 S=synthetic","f5287036457ad4ec76edde768b7305e73a29832284caf09d0fc4c2655f1a8bc9"},   // 39x17
+    {"v2-normal flat-640x424 S=build","2d76426b5cedf7ec299d676dc0086437ea68deb94b9b6cccb2a8fe06b016dd57"},   // 278x139
+    {"v2-normal flat-640x424 S=nominal","2d76426b5cedf7ec299d676dc0086437ea68deb94b9b6cccb2a8fe06b016dd57"},   // 278x139
+    {"v2-normal flat-640x424 S=synthetic","2d76426b5cedf7ec299d676dc0086437ea68deb94b9b6cccb2a8fe06b016dd57"},   // 278x139
+    {"v2-normal textured-640x424 S=build","5cad67c4841940d091207d0102a77cfb574f4a7dcd217ad97bba339f441d8044"},   // 278x139
+    {"v2-normal textured-640x424 S=nominal","5cad67c4841940d091207d0102a77cfb574f4a7dcd217ad97bba339f441d8044"},   // 278x139
+    {"v2-normal textured-640x424 S=synthetic","7be5010dcbdb7ab973674c1835288f734c52cf24ebb78dda7cc10ccaf44b82bf"},   // 278x139
+    {"v2-normal textured-1280x848 S=build","f1eb3ecd3165c9ff9cafd1167756afe4ebd886296672c15d46ef43ba3454b00c"},   // 278x139
+    {"v2-normal textured-1280x848 S=nominal","f1eb3ecd3165c9ff9cafd1167756afe4ebd886296672c15d46ef43ba3454b00c"},   // 278x139
+    {"v2-normal textured-1280x848 S=synthetic","d5083324c5e34a9c1afeb282de4c684fa528dd26ae2a3773045705777ccdc17b"},   // 278x139
+    {"v2-normal textured-400x267 S=build","1507cb2e9b121530cf32e8e93389f2b8c4c80e7273b675dff94fbf678f582ab8"},   // 173x86
+    {"v2-normal textured-400x267 S=nominal","1507cb2e9b121530cf32e8e93389f2b8c4c80e7273b675dff94fbf678f582ab8"},   // 173x86
+    {"v2-normal textured-400x267 S=synthetic","d8e927553ddafa27df6f8659cc0becc33cbddb6e1df9e40c9866540ac98eeae1"},   // 173x86
+    {"v2-rotated flat-640x424 S=build","2d76426b5cedf7ec299d676dc0086437ea68deb94b9b6cccb2a8fe06b016dd57"},   // 278x139
+    {"v2-rotated flat-640x424 S=nominal","2d76426b5cedf7ec299d676dc0086437ea68deb94b9b6cccb2a8fe06b016dd57"},   // 278x139
+    {"v2-rotated flat-640x424 S=synthetic","2d76426b5cedf7ec299d676dc0086437ea68deb94b9b6cccb2a8fe06b016dd57"},   // 278x139
+    {"v2-rotated textured-640x424 S=build","0f21828241de63833fca696e1ffffab80402aa0a10492aa64bf71d79649296f4"},   // 278x139
+    {"v2-rotated textured-640x424 S=nominal","0f21828241de63833fca696e1ffffab80402aa0a10492aa64bf71d79649296f4"},   // 278x139
+    {"v2-rotated textured-640x424 S=synthetic","0c3c5568daf1e44b6ee9d490a7b10d776a33c6daec8329407c57fa7c77c461bf"},   // 278x139
+    {"v2-rotated textured-1280x848 S=build","c837de8209e38ec5ec111b91f1fdff4eb6ec5067e4f79bac07a567857e523094"},   // 278x139
+    {"v2-rotated textured-1280x848 S=nominal","c837de8209e38ec5ec111b91f1fdff4eb6ec5067e4f79bac07a567857e523094"},   // 278x139
+    {"v2-rotated textured-1280x848 S=synthetic","bd239569a19932f1d05d3fa9420dc82d626d3a5291b8eddf1920aa7a51b44e75"},   // 278x139
+    {"v2-rotated textured-400x267 S=build","f80f762d0c9d1632054384813141bc3f9b2fcee9edbeb6e029f89a2f1cb937ba"},   // 173x86
+    {"v2-rotated textured-400x267 S=nominal","f80f762d0c9d1632054384813141bc3f9b2fcee9edbeb6e029f89a2f1cb937ba"},   // 173x86
+    {"v2-rotated textured-400x267 S=synthetic","3107383946c2086fa0517a14d097706805c5407b869925c69eb8e2f72f283145"},   // 173x86
+    {"v1-normal flat-640x424 S=build","03ab9d656693b298f5fb4667730ad11635afe391db58b63346c33141622133e7"},   // 963x420
+    {"v1-normal flat-640x424 S=nominal","03ab9d656693b298f5fb4667730ad11635afe391db58b63346c33141622133e7"},   // 963x420
+    {"v1-normal flat-640x424 S=synthetic","03ab9d656693b298f5fb4667730ad11635afe391db58b63346c33141622133e7"},   // 963x420
+    {"v1-normal textured-640x424 S=build","fc03d31345312fe7afba4f4bbdc3607fc76988bfb069c406899de1922c03b6c6"},   // 963x420
+    {"v1-normal textured-640x424 S=nominal","fc03d31345312fe7afba4f4bbdc3607fc76988bfb069c406899de1922c03b6c6"},   // 963x420
+    {"v1-normal textured-640x424 S=synthetic","fc03d31345312fe7afba4f4bbdc3607fc76988bfb069c406899de1922c03b6c6"},   // 963x420
+    {"v1-normal textured-1280x848 S=build","30958cd65f0e3a9ea99cddaa9915de49e152a3c8950c93bc0d7c3c49ccd9cbfc"},   // 963x420
+    {"v1-normal textured-1280x848 S=nominal","30958cd65f0e3a9ea99cddaa9915de49e152a3c8950c93bc0d7c3c49ccd9cbfc"},   // 963x420
+    {"v1-normal textured-1280x848 S=synthetic","30958cd65f0e3a9ea99cddaa9915de49e152a3c8950c93bc0d7c3c49ccd9cbfc"},   // 963x420
+    {"v1-normal textured-400x267 S=build","69560d3bfe4782db070e79896357b54822f1569950ff7d5a8d141fba07f62698"},   // 602x265
+    {"v1-normal textured-400x267 S=nominal","69560d3bfe4782db070e79896357b54822f1569950ff7d5a8d141fba07f62698"},   // 602x265
+    {"v1-normal textured-400x267 S=synthetic","69560d3bfe4782db070e79896357b54822f1569950ff7d5a8d141fba07f62698"},   // 602x265
+    {"v1-rotated flat-640x424 S=build","03ab9d656693b298f5fb4667730ad11635afe391db58b63346c33141622133e7"},   // 963x420
+    {"v1-rotated flat-640x424 S=nominal","03ab9d656693b298f5fb4667730ad11635afe391db58b63346c33141622133e7"},   // 963x420
+    {"v1-rotated flat-640x424 S=synthetic","03ab9d656693b298f5fb4667730ad11635afe391db58b63346c33141622133e7"},   // 963x420
+    {"v1-rotated textured-640x424 S=build","b6071f9e7f47a2de9f1b9450dfb710d24b97baa4ca7be1d148d685320768083a"},   // 963x420
+    {"v1-rotated textured-640x424 S=nominal","b6071f9e7f47a2de9f1b9450dfb710d24b97baa4ca7be1d148d685320768083a"},   // 963x420
+    {"v1-rotated textured-640x424 S=synthetic","b6071f9e7f47a2de9f1b9450dfb710d24b97baa4ca7be1d148d685320768083a"},   // 963x420
+    {"v1-rotated textured-1280x848 S=build","d120bb6e1a39c56362d3d653641647d454bc03fab2ca0844f00cf442d3628a1a"},   // 963x420
+    {"v1-rotated textured-1280x848 S=nominal","d120bb6e1a39c56362d3d653641647d454bc03fab2ca0844f00cf442d3628a1a"},   // 963x420
+    {"v1-rotated textured-1280x848 S=synthetic","d120bb6e1a39c56362d3d653641647d454bc03fab2ca0844f00cf442d3628a1a"},   // 963x420
+    {"v1-rotated textured-400x267 S=build","22d21cce4aad1cdf7228895e4595a6ff0ba61b49bbc4b5cc3bc263b60eea7c76"},   // 602x265
+    {"v1-rotated textured-400x267 S=nominal","22d21cce4aad1cdf7228895e4595a6ff0ba61b49bbc4b5cc3bc263b60eea7c76"},   // 602x265
+    {"v1-rotated textured-400x267 S=synthetic","22d21cce4aad1cdf7228895e4595a6ff0ba61b49bbc4b5cc3bc263b60eea7c76"},   // 602x265
+};
+
+// What the runtime of the live registration gives the loop: the plan that was baked for the position in force, or none yet.
+struct StandInRuntime {
+    std::shared_ptr<const px::FixedPreviewPlan> plan;
+    std::shared_ptr<const px::FixedPreviewPlan> CurrentPlan() const {return plan;}
+};
+// How the condition got into the preview: the version, and the source as the preview holds it.
+struct Setup {
+    const char* label;
+    m2::MountOrientation orientation;
+    px::FixedPreviewSource source;
+    bool registered;   // plan.live is set (condition v3)
+};
+void DrawnPictures(const std::vector<Setup>& setups){
+    std::map<std::string,std::string> pictures;   // label -> SHA-256 of the picture, to compare the S's with each other
+    for(const auto& c:setups){
+        const auto& source=c.source;
+        Check(source.Present(),std::string("the preview holds a condition (")+c.label+")");
+        for(const auto& scene:kScenes)for(const char* which:{"build","nominal","synthetic"}){
+            const std::string s_name=which;
+            const std::string label=std::string(c.label)+" "+scene.name+" S="+which;
+            const auto [a,b]=FramesOf(scene);
+            // S: the build's own (LiveViewMapsFor; no value in this build), the nominal one given by name, and a made-up one. The made-up one is given to
+            // both ways alike.
+            const unsigned reduced_width=scene.width>640?scene.width/2:scene.width,reduced_height=scene.width>640?scene.height/2:scene.height;
+            px::LiveViewMaps given;
+            if(s_name=="nominal")given=synthetic_live_view_maps::NominalD810Maps(reduced_width,reduced_height);
+            if(s_name=="synthetic")given=synthetic_live_view_maps::SyntheticD810Maps(reduced_width,reduced_height);
+            const px::LiveViewMaps* maps=s_name=="build"?nullptr:&given;
+            const auto reference=ReferenceDraw(source,c.orientation,a,b,maps);
+            Check(reference.choice.mode==px::PreviewCMode::fixed_composite,label+": the reference draws with the condition");
+            if(reference.choice.mode!=px::PreviewCMode::fixed_composite)continue;
+            Check((reference.choice.plan.live!=nullptr)==c.registered,label+": the plan is the registered one exactly for the condition v3");
+
+            // The new functions, in the order the loop calls them.
+            const auto pair=px::ReduceLivePair(a,b,c.orientation);
+            CHECK(SameImage(reference.small_a,pair.a) && SameImage(reference.small_b,pair.b));
+            px::LiveCompositeChoice selection;
+            CHECK(selection.Refresh(source,c.orientation,pair.a.width,pair.a.height,maps));
+            CHECK(!selection.Refresh(source,c.orientation,pair.a.width,pair.a.height,maps));       // the same size: kept
+            CHECK(selection.choice && selection.choice->mode==px::PreviewCMode::fixed_composite);
+            if(!selection.choice)continue;
+            CHECK(!px::BakedChoiceInForce(*selection.choice,std::shared_ptr<StandInRuntime>{}));   // no runtime
+            const auto frame=px::DrawLiveComposite(*selection.choice,pair.a,pair.b);
+            Check(frame.outcome==px::LiveCompositeOutcome::drawn,label+": drawn");
+            Check(SameBytes(frame.pixels,reference.picture),label+": the pixels are the pixels of the code before the move");
+            Check(frame.ratio_minimum==reference.ratio_minimum && frame.ratio_maximum==reference.ratio_maximum && frame.seam_column==reference.seam_column,
+                label+": the brightness ratios and the seam column");
+            CHECK(frame.text.empty() && !frame.skip);
+            // Twice from the same input: the same pixels.
+            const auto again=px::DrawLiveComposite(*selection.choice,pair.a,pair.b);
+            Check(again.pixels.bytes==frame.pixels.bytes && again.pixels.width==frame.pixels.width,label+": drawn twice gives the same pixels");
+            // The picture is not blank and not the frames' own: it holds the seam of C.
+            const auto& bytes=frame.pixels.bytes;
+            bool varies=false;
+            for(size_t i=4;i<bytes.size() && !varies;i+=4)varies=bytes[i]!=bytes[0];
+            Check(!bytes.empty() && (scene.flat || varies),label+": the picture of textured frames is not flat");
+            // The fixed value.
+            const auto sha=PixelsSha(frame.pixels.width,frame.pixels.height,frame.pixels.bytes);
+            const auto reference_sha=PixelsSha(reference.picture.width,reference.picture.height,reference.picture.bytes);
+            Check(sha==reference_sha,label+": the SHA-256 of the pixels is the reference's");
+            pictures[label]=sha;
+            const auto golden=kGolden.find(label);
+            if(golden==kGolden.end()){std::cout<<"golden \""<<label<<"\" "<<sha<<" ("<<frame.pixels.width<<"x"<<frame.pixels.height<<")\n";Check(false,label+": no fixed value yet");}
+            else Check(golden->second==sha,label+": the SHA-256 of the pixels is the fixed value");
+        }
+        // S reaches the picture where it should: the build here has no value of S, so its own S is the nominal one; a made-up S that is given changes the picture of a
+        // condition v2 or v3 and never that of a v1.
+        for(const auto& scene:kScenes){
+            const std::string base=std::string(c.label)+" "+scene.name+" S=";
+            if(!pictures.count(base+"build") || !pictures.count(base+"nominal") || !pictures.count(base+"synthetic"))continue;
+            Check(pictures[base+"build"]==pictures[base+"nominal"],base+": the build's S is the nominal one");
+            const bool acts=std::string(c.label).rfind("v1",0)!=0;
+            if(scene.flat)continue;   // flat frames give a flat C: S moves nothing that can be seen
+            Check((pictures[base+"synthetic"]!=pictures[base+"nominal"])==acts,base+": a made-up S changes the picture of a condition v2 or v3 and not of a v1");
+        }
+    }
+}
+
+void BakedPlan(const fs::path& root){
+    const auto source=LoadSource(root);
+    if(!source.loaded_v3){Check(false,"baked plan: the condition is read");return;}
+    const auto [a,b]=FramesOf(kScenes[1]);
+    const auto pair=px::ReduceLivePair(a,b,m2::MountOrientation::normal);
+    px::LiveCompositeChoice selection;
+    (void)selection.Refresh(source,m2::MountOrientation::normal,pair.a.width,pair.a.height);
+    const auto& base=*selection.choice;
+    if(base.mode!=px::PreviewCMode::fixed_composite || !base.plan.live){Check(false,"baked plan: the base plan is the registered one");return;}
+    const auto rebaked=px::RebakePreviewB(base.plan,m2::RegisteredMapping{m2::content_registration::PoseParameters{0.2,-0.1,0.1,0.5,0.3,0.1},{},std::nullopt});
+    Check(rebaked.ok,"baked plan: B's table is baked for a position: "+rebaked.detail);
+    if(!rebaked.ok)return;
+    const auto runtime=std::make_shared<StandInRuntime>();
+    // Nothing baked yet: the base choice is in force.
+    CHECK(!px::BakedChoiceInForce(base,runtime));
+    // No runtime at all.
+    CHECK(!px::BakedChoiceInForce(base,std::shared_ptr<StandInRuntime>{}));
+    runtime->plan=std::make_shared<const px::FixedPreviewPlan>(rebaked.plan);
+    const auto in_force=px::BakedChoiceInForce(base,runtime);
+    CHECK(in_force && in_force->mode==base.mode);
+    if(!in_force)return;
+    const auto base_frame=px::DrawLiveComposite(base,pair.a,pair.b);
+    const auto baked_frame=px::DrawLiveComposite(*in_force,pair.a,pair.b);
+    CHECK(base_frame.outcome==px::LiveCompositeOutcome::drawn && baked_frame.outcome==px::LiveCompositeOutcome::drawn);
+    // The picture drawn with the baked plan is what the old loop drew with it: RenderFixedPreview of that plan.
+    const auto old_baked=OldToPixels(px::RenderFixedPreview(rebaked.plan,pair.a,pair.b).image);
+    CHECK(SameBytes(baked_frame.pixels,old_baked));
+    // ... and it is not the base picture (the position moved B).
+    CHECK(baked_frame.pixels.bytes!=base_frame.pixels.bytes);
+    // A choice that is not a registered fixed composite is never replaced.
+    px::FixedPreviewChoice unavailable;unavailable.mode=px::PreviewCMode::unavailable;unavailable.plan.skip=m2::FixedCompositeSkip::size_differs;
+    CHECK(!px::BakedChoiceInForce(unavailable,runtime));
+    px::FixedPreviewChoice uncalibrated;
+    CHECK(!px::BakedChoiceInForce(uncalibrated,runtime));
+    auto not_registered=base;not_registered.plan.live.reset();
+    CHECK(!px::BakedChoiceInForce(not_registered,runtime));
+}
+
+// A new size is chosen again; a choice that throws keeps the earlier one.
+void ChoiceKeepsItsSize(const fs::path& root){
+    const auto source=LoadSource(root);
+    px::LiveCompositeChoice selection;
+    CHECK(!selection.choice);
+    CHECK(selection.Refresh(source,m2::MountOrientation::normal,400,267));
+    CHECK(selection.width==400 && selection.height==267);
+    CHECK(!selection.Refresh(source,m2::MountOrientation::normal,400,267));
+    CHECK(selection.Refresh(source,m2::MountOrientation::normal,640,427));
+    CHECK(selection.width==640 && selection.height==427 && selection.choice && selection.choice->plan.view_width==640);
+    CHECK(selection.Refresh(source,m2::MountOrientation::normal,400,267));
+    CHECK(selection.choice && selection.choice->plan.view_width==400 && selection.choice->plan.view_height==267);
+}
+
+// ---- What is not drawn ----
+const std::wstring kOldFailedText=L"固定の合成条件でCを描けませんでした。A/Bのフレームの大きさを確認してください";
+void NotDrawn(const fs::path& normal_root,const fs::path& rotated_root){
+    const auto [a,b]=FramesOf(kScenes[1]);
+    const auto pair=px::ReduceLivePair(a,b,m2::MountOrientation::normal);
+    const auto expect_unavailable=[&](const char* label,const px::FixedPreviewSource& source,m2::MountOrientation orientation,m2::FixedCompositeSkip skip){
+        px::LiveCompositeChoice selection;
+        (void)selection.Refresh(source,orientation,pair.a.width,pair.a.height);
+        Check(selection.choice && selection.choice->mode==px::PreviewCMode::unavailable,std::string(label)+": the choice is unavailable");
+        if(!selection.choice)return;
+        const auto frame=px::DrawLiveComposite(*selection.choice,pair.a,pair.b);
+        Check(frame.outcome==px::LiveCompositeOutcome::unavailable,std::string(label)+": unavailable");
+        Check(frame.skip==skip,std::string(label)+": the code of the refusal");
+        Check(frame.pixels.bytes.empty() && frame.pixels.width==0 && frame.pixels.height==0,std::string(label)+": no pixels");
+        Check(WidenUtf8Strict(frame.text)==px::FixedPreviewUnavailableText(skip) && !frame.text.empty(),std::string(label)+": the sentence is the preview's");
+    };
+    // A condition made for the other orientation.
+    expect_unavailable("rotated condition on a normal mount",LoadSource(rotated_root),m2::MountOrientation::normal,m2::FixedCompositeSkip::orientation_differs);
+    expect_unavailable("normal condition on a rotated mount",LoadSource(normal_root),m2::MountOrientation::rotated_180,m2::FixedCompositeSkip::orientation_differs);
+    CHECK(px::FixedPreviewUnavailableText(m2::FixedCompositeSkip::orientation_differs)==L"固定の合成条件の取り付けの向きが、この画面の向きと合いません。Cを描きません");
+    // A damaged condition file: the reader says it is invalid and C says why.
+    {
+        const auto folder=TempParent()/("a0-live-composite-damaged-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        fs::create_directories(folder);
+        WriteAll(folder/m2::kFixedCompositeConditionName,"{\"schema\":\"a0.fixed-composite-condition.v3\",\"broken\":");
+        const auto damaged=LoadSource(folder);
+        CHECK(damaged.Present() && !damaged.loaded && !damaged.loaded_v2 && !damaged.loaded_v3);
+        expect_unavailable("damaged condition",damaged,m2::MountOrientation::normal,damaged.reason);
+        std::error_code ignored;fs::remove_all(folder,ignored);
+    }
+    // No condition at all: the uncalibrated C is not drawn by this function.
+    {
+        px::LiveCompositeChoice selection;
+        (void)selection.Refresh(px::FixedPreviewSource{},m2::MountOrientation::normal,pair.a.width,pair.a.height);
+        CHECK(selection.choice && selection.choice->mode==px::PreviewCMode::uncalibrated);
+        const auto frame=px::DrawLiveComposite(*selection.choice,pair.a,pair.b);
+        CHECK(frame.outcome==px::LiveCompositeOutcome::not_fixed && frame.pixels.bytes.empty() && frame.text.empty() && !frame.skip);
+    }
+    // A size that the plan cannot be made for (nothing was seen yet).
+    {
+        px::LiveCompositeChoice selection;
+        (void)selection.Refresh(LoadSource(normal_root),m2::MountOrientation::normal,0,0);
+        CHECK(selection.choice && selection.choice->mode==px::PreviewCMode::unavailable);
+        const auto frame=px::DrawLiveComposite(*selection.choice,pair.a,pair.b);
+        CHECK(frame.outcome==px::LiveCompositeOutcome::unavailable && frame.pixels.bytes.empty());
+    }
+    // Every refusal the plan has, with the sentence of the preview.
+    for(const auto skip:{m2::FixedCompositeSkip::condition_absent,m2::FixedCompositeSkip::condition_invalid,m2::FixedCompositeSkip::orientation_differs,
+            m2::FixedCompositeSkip::size_differs,m2::FixedCompositeSkip::seam_outside_overlap,m2::FixedCompositeSkip::profile_absent,
+            m2::FixedCompositeSkip::profile_differs,m2::FixedCompositeSkip::pose_outside_envelope}){
+        px::FixedPreviewChoice choice;choice.mode=px::PreviewCMode::unavailable;choice.plan.skip=skip;
+        const auto frame=px::DrawLiveComposite(choice,pair.a,pair.b);
+        const std::string label=std::string("refusal ")+std::string(m2::FixedCompositeSkipCode(skip));
+        Check(frame.outcome==px::LiveCompositeOutcome::unavailable && frame.skip==skip,label);
+        Check(WidenUtf8Strict(frame.text)==px::FixedPreviewUnavailableText(skip),label+": sentence");
+    }
+    // An unavailable choice that names no refusal is a failure to draw, not a crash.
+    {
+        px::FixedPreviewChoice choice;choice.mode=px::PreviewCMode::unavailable;
+        const auto frame=px::DrawLiveComposite(choice,pair.a,pair.b);
+        CHECK(frame.outcome==px::LiveCompositeOutcome::failed && WidenUtf8Strict(frame.text)==kOldFailedText);
+    }
+    // Frames that do not fit the plan (the plan was made for 400 x 267; these are 300 x 200): the preview said this sentence and drew nothing.
+    {
+        const auto source=LoadSource(normal_root);
+        px::LiveCompositeChoice selection;
+        (void)selection.Refresh(source,m2::MountOrientation::normal,pair.a.width,pair.a.height);
+        const auto fitted=px::ReduceLivePair(TexturedFrame(300,200,1),TexturedFrame(300,200,2),m2::MountOrientation::normal);
+        const auto frame=px::DrawLiveComposite(*selection.choice,fitted.a,fitted.b);
+        Check(frame.outcome==px::LiveCompositeOutcome::failed,"frames of another size are a failure to draw");
+        CHECK(frame.pixels.bytes.empty() && !frame.skip);
+        CHECK(WidenUtf8Strict(frame.text)==kOldFailedText && frame.text==px::LiveCompositeDrawFailedText());
+        // The reference throws on the same input (what the old code caught).
+        REJECT(px::RenderFixedPreview(selection.choice->plan,fitted.a,fitted.b));
+    }
+}
+
+void Utf8(){
+    const std::vector<std::wstring> texts{L"",L"abc",L"固定の合成条件",L"A/B のフレーム ※",L"é€",L"\U0001F600 x"};
+    for(const auto& text:texts){
+        const auto utf8=px::LiveCompositeUtf8Of(text);
+        CHECK(WidenUtf8Strict(utf8)==text);
+    }
+    // A lone surrogate is the replacement character, never an invalid sequence.
+    const std::wstring lone{L'a',static_cast<wchar_t>(0xD800),L'b'};
+    CHECK(px::LiveCompositeUtf8Of(lone)==std::string("a\xEF\xBF\xBD""b"));
+    const std::wstring low_first{static_cast<wchar_t>(0xDC00),static_cast<wchar_t>(0xD800)};
+    CHECK(px::LiveCompositeUtf8Of(low_first)==std::string("\xEF\xBF\xBD\xEF\xBF\xBD"));
+}
+
+// ---- The header as a file: what a product Agent must not carry, and the words of a window ----
+std::string StripComments(const std::string& text){
+    std::string out;
+    for(size_t i=0;i<text.size();){
+        if(text.compare(i,2,"//")==0){while(i<text.size() && text[i]!='\n')++i;}
+        else if(text.compare(i,2,"/*")==0){const auto end=text.find("*/",i+2);i=end==std::string::npos?text.size():end+2;}
+        else if(text[i]=='"'){out+=text[i++];while(i<text.size() && text[i]!='"'){if(text[i]=='\\' && i+1<text.size())out+=text[i++];out+=text[i++];}if(i<text.size())out+=text[i++];}
+        else out+=text[i++];
+    }
+    return out;
+}
+std::string Lower(std::string text){std::transform(text.begin(),text.end(),text.begin(),[](unsigned char c){return static_cast<char>(std::tolower(c));});return text;}
+// The words that the Agent's source check forbids (tests/wpd_camera_agent_source_tests.cmake: the foreach of words, the identifiers ending in _override, the
+// calls ->Delete( SetValues( Resources(, and the opcodes, matched on the lower case text), then the words of a window, then any #if.
+const std::vector<std::string> kAgentWords{"AllowedD810PreviewRequest","AdmitD810PreviewDispatch","DispatchAfPoint","ApplyAfPoint","PreviewFocusMailbox",
+    "BuildPreviewFocusRequest","AllowedWpdStillRequest","PreviewSessionOwner","LiveCaptureProbe","WpdSettings","DeleteRecoveredObject","DefaultIdentityMapPath",
+    "GetEnvironmentVariable","getenv","_wgetenv","dupenv","EnvironmentValue","RealEnvironmentVariable","ApplyTimeoutEnvironmentOverrides","ExpandEnvironmentStrings",
+    "EnumObjects","CreateObjectWithPropertiesAndData","GetEnvironmentStrings","_wenviron","_environ","RegOpenKey","RegGetValue","RegQueryValue","GetProcAddress","LoadLibrary"};
+const std::vector<std::string> kAgentOpcodes{"9205","9204","90c1","90c0","1016","9207","90c2","90cb"};
+const std::vector<std::string> kWindowWords{"HWND","HDC","SendMessage","InvalidateRect","CreateWindow"};
+std::vector<std::string> Hits(const std::string& raw){
+    const auto text=StripComments(raw);
+    const auto lower=Lower(text);
+    std::vector<std::string> hits;
+    for(const auto& word:kAgentWords)if(text.find(word)!=std::string::npos)hits.push_back(word);
+    for(const auto& opcode:kAgentOpcodes)if(lower.find("0x"+opcode)!=std::string::npos)hits.push_back("0x"+opcode);
+    for(size_t at=text.find("_override");at!=std::string::npos;at=text.find("_override",at+1))
+        if(at>0 && std::isalnum(static_cast<unsigned char>(text[at-1])))hits.push_back("_override");
+    for(const auto* call:{"->Delete(","SetValues(","Resources("})
+        if(text.find(call)!=std::string::npos)hits.push_back(call);
+    for(const auto& word:kWindowWords)if(text.find(word)!=std::string::npos)hits.push_back(word);
+    // Any #if, #ifdef, #ifndef, #elif.
+    for(size_t at=0;(at=text.find('#',at))!=std::string::npos;++at){
+        size_t i=at+1;while(i<text.size() && (text[i]==' ' || text[i]=='\t'))++i;
+        const auto word=text.substr(i,5);
+        if(word.compare(0,2,"if")==0 || word.compare(0,4,"elif")==0)hits.push_back("#if");
+    }
+    // An include of the Windows header: the functions here need none.
+    if(lower.find("<windows.h>")!=std::string::npos || lower.find("\"windows.h\"")!=std::string::npos)hits.push_back("windows.h");
+    return hits;
+}
+
+void SourceOfTheHeader(const fs::path& root){
+    const auto path=root/"src"/"phase0"/"include"/"a0"/"phase0"/"experimental"/"live_composite_frame.hpp";
+    const auto text=ReadAll(path);
+    Check(!text.empty(),"the header is read");
+    // The scan sees what it is meant to see: the header's own functions are in what it reads.
+    CHECK(StripComments(text).find("DrawLiveComposite")!=std::string::npos && StripComments(text).find("ReduceLiveFrame")!=std::string::npos);
+    const auto hits=Hits(text);
+    for(const auto& hit:hits)std::cerr<<"the header holds: "<<hit<<'\n';
+    Check(hits.empty(),"the header holds none of the words of a product Agent's check, no #if and no window");
+    // Blindness: the scan finds each word when it is put in (and ignores it in a comment).
+    for(const auto& word:kAgentWords)Check(!Hits(text+"\nvoid injected(){"+word+"(0);}\n").empty(),"the scan finds "+word);
+    for(const auto& opcode:kAgentOpcodes)Check(!Hits(text+"\nconst unsigned injected=0X"+opcode+";\n").empty(),"the scan finds opcode "+opcode);
+    for(const auto& word:kWindowWords)Check(!Hits(text+"\nvoid injected(){"+word+"(0);}\n").empty(),"the scan finds "+word);
+    CHECK(!Hits(text+"\nint injected_override;\n").empty());
+    CHECK(!Hits(text+"\nvoid injected(Object* object){object->Delete(0);}\n").empty());
+    CHECK(!Hits(text+"\nvoid injected(Object* object){object->SetValues(0);}\n").empty());
+    CHECK(!Hits(text+"\nvoid injected(Object* object){object->Resources(0);}\n").empty());
+    CHECK(!Hits(text+"\n#if defined(X)\n#endif\n").empty());
+    CHECK(!Hits(text+"\n#ifdef X\n#endif\n").empty());
+    CHECK(!Hits(text+"\n#include <Windows.h>\n").empty());
+    CHECK(Hits(text+"\n// getenv HWND #if\n/* SendMessage */\n").empty());
+}
+
+// The files that the header reads from this repository, and what each of them holds of the same words. Printed, not judged: what the Agent's
+// own source check reads is the preprocessed text, and it is the one that decides when a later change includes this header.
+std::set<std::string> IncludeClosure(const fs::path& root,const fs::path& start){
+    const std::vector<fs::path> roots{root/"src"/"phase0"/"include",root/"src"/"m2"/"include",root/"src"/"common"/"include"};
+    std::set<std::string> seen;
+    std::vector<fs::path> todo{start};
+    while(!todo.empty()){
+        const auto file=todo.back();todo.pop_back();
+        if(!seen.insert(file.generic_string()).second)continue;
+        const auto text=ReadAll(file);
+        for(size_t at=0;(at=text.find("#include \"",at))!=std::string::npos;){
+            at+=10;const auto end=text.find('"',at);if(end==std::string::npos)break;
+            const auto name=text.substr(at,end-at);
+            for(const auto& base:roots){
+                const auto candidate=base/name;
+                if(fs::exists(candidate)){todo.push_back(candidate);break;}
+            }
+            at=end;
+        }
+    }
+    return seen;
+}
+void IncludesOfTheHeader(const fs::path& root){
+    const auto path=root/"src"/"phase0"/"include"/"a0"/"phase0"/"experimental"/"live_composite_frame.hpp";
+    const auto closure=IncludeClosure(root,path);
+    Check(closure.size()>5,"the include closure of the header is found");
+    size_t dirty=0;
+    for(const auto& file:closure){
+        const auto hits=Hits(ReadAll(file));
+        if(hits.empty())continue;
+        ++dirty;
+        std::cout<<"include closure: "<<fs::path(file).filename().string()<<" holds";
+        for(const auto& hit:hits)std::cout<<' '<<hit;
+        std::cout<<'\n';
+    }
+    std::cout<<"include closure: "<<closure.size()<<" repository files, "<<dirty<<" with a word of the Agent's check, a #if or a window word\n";
+}
+}
+
+int main(int argc,char* argv[]){
+    try{
+        if(argc!=3)throw std::invalid_argument("expected the repository root and the shared rig profile v2 fixture folder");
+        const fs::path root=argv[1],fixtures=argv[2];
+        profile_path=fixtures/"calibrated-draft.json";
+        if(ReadAll(profile_path).empty())throw std::runtime_error("fixture profile is missing");
+        const auto step=[](const char* name){std::cerr<<"["<<name<<"]"<<std::endl;};
+        step("reduction");Reduction();
+        step("utf-8");Utf8();
+        step("header source");SourceOfTheHeader(root);IncludesOfTheHeader(root);
+        step("conditions");
+        const std::array<long long,4> region{580000,100000,598000,108000};
+        const auto normal_root=MakeSettings("normal",false,region,1016);
+        const auto rotated_root=MakeSettings("rotated",true,region,1016);
+        const auto v2_normal_root=MakeSettingsV2("v2-normal",false),v2_rotated_root=MakeSettingsV2("v2-rotated",true);
+        std::vector<Setup> setups;
+        setups.push_back({"v3-normal",m2::MountOrientation::normal,LoadSource(normal_root),true});
+        setups.push_back({"v3-rotated",m2::MountOrientation::rotated_180,LoadSource(rotated_root),true});
+        setups.push_back({"v2-normal",m2::MountOrientation::normal,LoadSource(v2_normal_root),false});
+        setups.push_back({"v2-rotated",m2::MountOrientation::rotated_180,LoadSource(v2_rotated_root),false});
+        for(auto orientation:{m2::MountOrientation::normal,m2::MountOrientation::rotated_180}){
+            px::FixedPreviewSource v1;v1.loaded=ConditionV1(orientation);
+            setups.push_back({orientation==m2::MountOrientation::normal?"v1-normal":"v1-rotated",orientation,std::move(v1),false});
+        }
+        CHECK(setups[0].source.loaded_v3 && setups[1].source.loaded_v3 && setups[2].source.loaded_v2 && setups[3].source.loaded_v2);
+        step("drawn pictures");DrawnPictures(setups);
+        step("baked plan");BakedPlan(normal_root);
+        step("choice");ChoiceKeepsItsSize(normal_root);
+        step("not drawn");NotDrawn(normal_root,rotated_root);
+        std::error_code ignored;
+        for(const auto& folder:{normal_root,rotated_root,v2_normal_root,v2_rotated_root})fs::remove_all(folder,ignored);
+    }catch(const std::exception& e){++failures;std::cerr<<"unexpected exception: "<<e.what()<<'\n';}
+    std::cout<<checks<<" checks, "<<failures<<" failures\n";
+    return failures?1:0;
+}

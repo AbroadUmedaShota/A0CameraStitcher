@@ -391,6 +391,7 @@ struct CaptureScene {
     Pose b_pose;
     bool surface;       // the settings carry a surface envelope
     Pose base_pose{};   // p_b of the condition; B's pose is given against the calibrated pose, so it is p_b plus the move from p_b
+    bool beyond_from_base{false};   // seen from p_b the pose is outside the range (rotation), and seen from zero it is inside
 };
 
 void CapturePath() {
@@ -407,9 +408,10 @@ void CapturePath() {
 
     // Five scenes with a base pose of zero: a pose that is found (six components), a pose and a paper that are found (eight), a sheet
     // with nothing to register on (undetermined), a pattern that repeats (undetermined, in the paper mode), and a pose beyond the range.
-    // Three scenes with a base pose that is not zero: the first two are the first two above with the base pose added to B's pose, and
-    // in the third B's rotation is 2.5 degrees against a range of 2, which is outside the range seen from zero and inside it seen
-    // from p_b (a rotation of 1.5 degrees).
+    // Four scenes with a base pose that is not zero: the first two are the first two above with the base pose added to B's pose, in
+    // the third B's rotation is 2.5 degrees against a range of 2, which is outside the range seen from zero and inside it seen from
+    // p_b (a rotation of 1.5 degrees), and in the fourth it is the other way round: B's rotation is -1.0 degrees, inside the range
+    // seen from zero and outside it seen from p_b (-2.5 degrees), so the estimate is refused for the rotation.
     const Pose base_small{0.1, -0.1, 0.3, 1.0, -0.5, 0.2};
     const Pose base_turned{0.1, -0.1, 1.5, 1.0, -0.5, 0.2};
     const CaptureScene scenes[]{
@@ -421,6 +423,7 @@ void CapturePath() {
         {"capture-base-pose-verified", waves, false, Pose{0.4, -0.3, 1.1, 4.0, -2.5, 0.7}, false, base_small},
         {"capture-base-surface-verified", waves, true, Pose{0.4, -0.3, 1.1, 4.0, -2.5, 0.7}, true, base_small},
         {"capture-base-range-from-base", waves, false, Pose{0.3, -0.2, 2.5, 3.0, -2.0, 0.5}, false, base_turned},
+        {"capture-base-range-beyond-base", waves, false, Pose{0.3, -0.2, -1.0, 3.0, -2.0, 0.5}, false, base_turned, true},
     };
     for (const auto& c : scenes) {
         const auto begin = std::chrono::steady_clock::now();
@@ -445,7 +448,12 @@ void CapturePath() {
         if (based) {
             // The scene is meant to take the way of a base pose that is not zero, and to be found.
             Check(!settings.base_pose.IsZero(), std::string(c.name) + ": the base pose is not zero");
-            Check(result.state == cr::RegistrationState::verified, std::string(c.name) + ": the estimate is verified");
+            if (c.beyond_from_base) {
+                Check(result.state == cr::RegistrationState::out_of_envelope, std::string(c.name) + ": the estimate is out of the range seen from p_b");
+                Check(result.exceeded == std::vector<cr::EnvelopeComponent>{cr::EnvelopeComponent::rotation}, std::string(c.name) + ": only the rotation is out of the range");
+            } else {
+                Check(result.state == cr::RegistrationState::verified, std::string(c.name) + ": the estimate is verified");
+            }
             // The pin sees a small change of the estimator's own constants on this way too.
             auto moved = settings;
             moved.design.tukey_constant += 0.001;
@@ -460,9 +468,18 @@ void CapturePath() {
             auto from_zero = settings;
             from_zero.base_pose = Pose{};
             const auto zero_result = cr::EstimateRegistration(image_a, image_b, parameters, from_zero, 4);
-            Check(zero_result.state != cr::RegistrationState::verified, std::string(c.name) + ": seen from a base pose of zero the estimate is not verified");
+            Check(zero_result.state == cr::RegistrationState::out_of_envelope, std::string(c.name) + ": seen from a base pose of zero the estimate is out of the range");
+            Check(zero_result.exceeded == std::vector<cr::EnvelopeComponent>{cr::EnvelopeComponent::rotation}, std::string(c.name) + ": seen from a base pose of zero only the rotation is out of the range");
             Check(zero_result.state != result.state || zero_result.reasons != result.reasons || zero_result.exceeded != result.exceeded,
                 std::string(c.name) + ": the range is read from p_b, not from zero");
+        }
+        if (c.beyond_from_base) {
+            // The same frames with a base pose of zero: B's rotation is inside the range seen from zero, so the estimate is verified.
+            auto from_zero = settings;
+            from_zero.base_pose = Pose{};
+            const auto zero_result = cr::EstimateRegistration(image_a, image_b, parameters, from_zero, 4);
+            Check(zero_result.state == cr::RegistrationState::verified, std::string(c.name) + ": seen from a base pose of zero the estimate is verified");
+            Check(zero_result.exceeded.empty(), std::string(c.name) + ": seen from a base pose of zero nothing is out of the range");
         }
         // One thread gives the same bytes as four.
         if (std::string(c.name) == "capture-pose-verified") {

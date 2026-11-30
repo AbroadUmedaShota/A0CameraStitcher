@@ -746,7 +746,9 @@ public sealed class OperatorShellViewModel : ObservableObject
 
     public string ActivityText => IsBusy ? "操作をロック中" : "操作受付中";
     public bool IsSingleCameraMode => SelectedOperatingMode == SingleModeLabel;
-    public bool CanChangeOperatingMode => !IsWpdRoute && !IsCaptureRecoveryOnlyMode && !IsBusy && !IsLiveViewActive && !_isPreCaptureAutoFocusRunning && !_isCaptureStarting &&
+    // The single-camera operating mode is the simulated flow. A hardware dual environment has no such flow: the
+    // mode cannot be chosen there, so it can never be the way a capture is started without a camera.
+    public bool CanChangeOperatingMode => !IsWpdRoute && !IsHardwareDualEnvironment && !IsCaptureRecoveryOnlyMode && !IsBusy && !IsLiveViewActive && !_isPreCaptureAutoFocusRunning && !_isCaptureStarting &&
         UiState is OperatorUiState.AwaitingSafetyAck or OperatorUiState.CheckingReadiness or OperatorUiState.NotReady or OperatorUiState.Ready or OperatorUiState.ReadyWithCorrection;
     public bool CanSelectCamera => !IsWpdRoute && !IsCaptureRecoveryOnlyMode && !IsBusy && !IsLiveViewActive && !_isPreCaptureAutoFocusRunning && !_isCaptureStarting &&
         UiState is not (OperatorUiState.Capturing or OperatorUiState.Stitching or OperatorUiState.Review or OperatorUiState.FailedPartial or OperatorUiState.Degraded);
@@ -2505,7 +2507,7 @@ public sealed class OperatorShellViewModel : ObservableObject
     // The WPD start-up branch of InitializeAsync does not take the earlier records into the screen state, and so
     // skips the check made when they are taken in. When this term is lifted for the WPD route, take the records in
     // at start-up and run that check again first.
-    public bool CanCapture => !IsWpdRoute && !_historicalReviewOpen && !_isPreCaptureAutoFocusRunning && !_isCaptureStarting &&
+    public bool CanCapture => !IsWpdRoute && !IsSingleCameraModeBarredByEnvironment && !_historicalReviewOpen && !_isPreCaptureAutoFocusRunning && !_isCaptureStarting &&
         (HasRecoverableHardwareDualTransaction ||
         (HasRecoverableCaptureRecoveryOnlyTransaction &&
          (!DualBinding.IsRequired || DualBinding.IsReady) &&
@@ -2518,6 +2520,17 @@ public sealed class OperatorShellViewModel : ObservableObject
             (_dualCameraFlow.IdentitySnapshot.IsReady &&
              (_dualCameraFlow.ExecutionEnvironment != DualCameraExecutionEnvironment.HardwareDual ||
               _hardwareDualRequestProvider is not null)))));
+
+    /// <summary>True when the single-camera mode is in effect in a hardware dual environment other than
+    /// CaptureRecoveryOnly. That mode only runs the simulated transaction, which takes no picture, so no capture may
+    /// start on it. The mode is not selectable there (<see cref="CanChangeOperatingMode"/>); this term keeps capture
+    /// closed even if a value got in some other way. CaptureRecoveryOnly has its own gates and is left as it was.</summary>
+    private bool IsSingleCameraModeBarredByEnvironment =>
+        IsHardwareDualEnvironment && !IsCaptureRecoveryOnlyMode && IsSingleCameraMode;
+
+    internal const string SingleCameraNotAvailableOnHardwareText =
+        "実機を使う構成では、1台構成の撮影はできません。撮影は開始していません。";
+
     // GitHub Issue #254: 新規撮影に進むために CaptureRecoveryOnly が満たすべき条件。CanCapture と、
     // Agent 応答待ちの後の再確認（AbortCaptureStartIfConditionsChanged）が、この同じ式を共有する。
     // 再確認は文言を選ぶために条件を個別にも確かめ、最後にこの式で取りこぼしを拾う。
@@ -2532,6 +2545,8 @@ public sealed class OperatorShellViewModel : ObservableObject
 
     public string CaptureDisabledReason => IsWpdRoute
         ? WpdCaptureNotYetReason
+        : IsSingleCameraModeBarredByEnvironment
+        ? SingleCameraNotAvailableOnHardwareText
         : _isPreCaptureAutoFocusRunning
         ? "撮影+AF: 各カメラの撮影直前AFを実行中です。完了までお待ちください。"
         : _isCaptureStarting && !IsBusy
@@ -3009,6 +3024,16 @@ public sealed class OperatorShellViewModel : ObservableObject
         var routeIsSingleCamera = IsSingleCameraMode;
         var recoverPending = routeIsCaptureRecoveryOnly && HasRecoverableCaptureRecoveryOnlyTransaction;
         var recoverOrdinaryTransaction = HasRecoverableHardwareDualTransaction;
+
+        // The route fixed above is refused here, before anything is sent to an Agent, as well as by CanCapture.
+        if (IsHardwareDualEnvironment && !routeIsCaptureRecoveryOnly && routeIsSingleCamera)
+        {
+            StatusMessage = SingleCameraNotAvailableOnHardwareText;
+            Notify(StatusMessage, false);
+            OnPropertyChanged(nameof(CanCapture));
+            OnPropertyChanged(nameof(CaptureDisabledReason));
+            return;
+        }
 
         // Issue #291: ライブ表示を開いたことがあるなら、撮影の transaction ID を作る前に、Agent が
         // Live View と SDK の source を閉じたことを確かめる。確かめられなければ試行に数えずに止まる
@@ -4375,12 +4400,17 @@ public sealed class OperatorShellViewModel : ObservableObject
             RequiredCameraAliases = result.RequiredCameraAliases,
         };
         resultPlan.Validate();
-        _selectedOperatingMode = resultPlan.OperatingMode == CameraOperatingMode.SingleCamera
-            ? SingleModeLabel
-            : DualModeLabel;
-        if (resultPlan.OperatingMode == CameraOperatingMode.SingleCamera)
+        // A record of the simulated single-camera flow does not move the operating mode of a hardware dual
+        // environment (outside CaptureRecoveryOnly): that mode has no capture there.
+        if (!(IsHardwareDualEnvironment && !IsCaptureRecoveryOnlyMode))
         {
-            _selectedCamera = resultPlan.RequiredCameraAliases[0];
+            _selectedOperatingMode = resultPlan.OperatingMode == CameraOperatingMode.SingleCamera
+                ? SingleModeLabel
+                : DualModeLabel;
+            if (resultPlan.OperatingMode == CameraOperatingMode.SingleCamera)
+            {
+                _selectedCamera = resultPlan.RequiredCameraAliases[0];
+            }
         }
         OnPropertyChanged(nameof(SelectedOperatingMode));
         OnPropertyChanged(nameof(SelectedCamera));

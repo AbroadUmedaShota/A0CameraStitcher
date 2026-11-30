@@ -1,0 +1,8 @@
+{
+  "schemaVersion": "a0.camera-agent.wpd-dual.v2",
+  "simulation": false,
+  "marker": "HardwareBinding",
+  "requestId": "wd-0118",
+  "operation": "state",
+  "payload": {}
+}

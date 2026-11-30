@@ -86,6 +86,8 @@ std::atomic<TestHook> before_publish_rename_hook{};
 // and read back (before the writer returns). Tests close the deadline there.
 std::atomic<TestHook> after_review_jpeg_hook{};
 std::atomic<TestHook> before_review_return_hook{};
+// The review writer's deadline checks: the n-th check (counting from 1) and every later one find the deadline passed. 0: off.
+std::atomic<unsigned> review_deadline_expires_at_check{};
 std::atomic<detail::OfflineStitchFaultPoint> offline_stitch_fault{};
 std::atomic<std::uint32_t> offline_stitch_fault_trigger_count{};
 
@@ -1089,6 +1091,10 @@ void SetAfterReviewJpegTestHook(void (*hook)()) noexcept {
 
 void SetBeforeReviewReturnTestHook(void (*hook)()) noexcept {
     before_review_return_hook.store(hook, std::memory_order_release);
+}
+
+void SetReviewDeadlineExpiresAtCheckTestHook(const unsigned check_number) noexcept {
+    review_deadline_expires_at_check.store(check_number, std::memory_order_release);
 }
 
 void SetOfflineStitchFaultForTest(const OfflineStitchFaultPoint point) noexcept {
