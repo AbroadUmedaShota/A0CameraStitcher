@@ -1173,21 +1173,27 @@ static class WpdCameraAgentProtocolV2Tests
     // The stage 2 client and the stage 2 parts of the Agent's life are written, but the app does not use them yet:
     // the operator app still speaks stage 1 only. This test is what holds that, and it holds it by the names of
     // the stage 2 types. Every source file under src, whatever its kind (the operator app, the review tool, the
-    // projects, the project files), may not name a stage 2 type, except the three files that define them and the one
-    // file that maps what the codec reads to the screen's display types (LiveCompositeStatusFromWpdV2.cs). The v1
-    // client is among the files that are scanned, so it cannot name one either.
+    // projects, the project files), may not name a stage 2 type, except the three files that define them and the two
+    // files that are held by a check of their own: the one that maps what the codec reads to the screen's display
+    // types (LiveCompositeStatusFromWpdV2.cs) and the one that gives the Agent's life the stage 2 agreement to speak
+    // (WpdCameraAgentLifecycleV2.cs). The v1 client is among the files that are scanned, so it cannot name one
+    // either, and neither can the process host that the two versions of the Agent's life share.
     //
-    // The mapping file is held by a check of its own instead of by the list: it may name the nine stage 2 types of
-    // what the codec reads (the hello, the state, the picture answer, the press names and the five enums) and no other
-    // one, so it can name neither the client, nor the lifetime, nor the codec's static classes.
+    // The mapping file may name the nine stage 2 types of what the codec reads (the hello, the state, the picture
+    // answer, the press names and the five enums) and no other one, so it can name neither the client, nor the
+    // lifetime, nor the codec's static classes. The Agent's life may name the client and its interface, the lifetime
+    // and its hello result, its own two classes, and the types the client's members are written in (the hello, the
+    // state, the press and the picture answers, the press names, the direction and the size of a hand step), and
+    // no other one, so it cannot name the codec.
     //
     // The change that connects the client to the app removes this test and puts in its place a check of the
     // screen's own use of the client (which type the view model is given, and that the screen reads the stage from
     // the hello only). Until then this is the check that the screen is not connected.
-    // A change that names a stage 2 type in a file other than these four (the connecting change, or another part of
+    // A change that names a stage 2 type in a file other than these five (the connecting change, or another part of
     // the code that maps the stage 2 types to the screen's display types) removes the names it uses from the list
-    // below, in the same commit, and adds a check of its own for the files that may name them, as the mapping file
-    // has.
+    // below, in the same commit, and adds a check of its own for the files that may name them, as the two files
+    // above have. A file that is held this way is left out of the scan of the list, so the check of its own is the
+    // only thing that holds it, and the other files stay held by the whole list.
     public static Task V2CodecIsNotReferencedByTheAppAsync()
     {
         var root = FindRepositoryRoot();
@@ -1213,11 +1219,20 @@ static class WpdCameraAgentProtocolV2Tests
             "WpdV2StepSize", "WpdV2CompositeStatus", "WpdV2PlacementSource", "WpdV2LevelMark",
         ];
 
+        var houseFile = Path.Combine(source, "m3", "OperatorShell", "Hardware", "WpdCameraAgentLifecycleV2.cs");
+        Check.True(File.Exists(houseFile), "The file that gives the Agent's life the stage 2 agreement was not found.");
+        string[] houseMayName =
+        [
+            "WpdCameraAgentLifecycleV2", "WpdAgentTalkV2", "WpdCameraAgentClientV2", "IWpdCameraAgentClientV2",
+            "WpdCameraAgentLifetimeV2", "WpdAgentHandshakeResultV2", "WpdV2HelloResult", "WpdV2StateResult",
+            "WpdV2PressResult", "WpdV2CompositeFrameResult", "WpdV2Press", "WpdV2StepDirection", "WpdV2StepSize",
+        ];
+
         string[] names =
         [
             "WpdCameraAgentProtocolV2", "WpdCameraAgentClientV2", "IWpdCameraAgentClientV2", "WpdCameraAgentLifetimeV2",
-            "WpdAgentHandshakeResultV2", "WpdV2", "WpdV2StepDirection", "WpdV2StepSize", "WpdV2CompositeStatus",
-            "WpdV2PlacementSource", "WpdV2LevelMark",
+            "WpdCameraAgentLifecycleV2", "WpdAgentTalkV2", "WpdAgentHandshakeResultV2", "WpdV2", "WpdV2StepDirection",
+            "WpdV2StepSize", "WpdV2CompositeStatus", "WpdV2PlacementSource", "WpdV2LevelMark",
         ];
         var scanned = 0;
         foreach (var file in Directory.EnumerateFiles(source, "*", SearchOption.AllDirectories))
@@ -1257,6 +1272,21 @@ static class WpdCameraAgentProtocolV2Tests
                 continue;
             }
 
+            if (string.Equals(Path.GetFullPath(file), Path.GetFullPath(houseFile), StringComparison.OrdinalIgnoreCase))
+            {
+                foreach (Match named in Regex.Matches(text, @"(?<![A-Za-z0-9_])I?Wpd\w*V2\w*"))
+                {
+                    Check.True(
+                        houseMayName.Contains(named.Value, StringComparer.Ordinal),
+                        $"The file of the Agent's life for stage 2 mentions '{named.Value}', which it may not name.");
+                }
+
+                Check.True(
+                    houseMayName.Any(allowed => text.Contains(allowed, StringComparison.Ordinal)),
+                    "The file of the Agent's life for stage 2 was read but names none of the stage 2 types, so the scan of it proves nothing.");
+                continue;
+            }
+
             foreach (var name in names)
             {
                 Check.False(
@@ -1270,6 +1300,59 @@ static class WpdCameraAgentProtocolV2Tests
         Check.True(File.Exists(Path.Combine(source, "m3", "Foundation", "Hardware", "WpdCameraAgentClient.cs")), "The v1 client is in the scanned folder.");
         Check.True(File.Exists(Path.Combine(source, "m3", "OperatorShell", "Hardware", "WpdCameraAgentLifecycle.cs")), "The operator app's lifecycle is in the scanned folder.");
         Check.True(Directory.Exists(Path.Combine(source, "m3", "OperatorShell")), "The operator shell is in the scanned folder.");
+        return Task.CompletedTask;
+    }
+
+    // The first hello and the wait for the stop are each sent from one place. The lifetime calls the client's hello
+    // and nothing else does, apart from the client of the Agent's life for stage 2 that counts the presses (it passes
+    // a hello through and decides nothing); the lifetime's wait is called from the Agent's life for stage 2 and from
+    // nowhere else; and the process host asks its version's talk for the hello and for the wait from one place each.
+    public static Task V2HelloAndStopWaitHaveOneCallerEachAsync()
+    {
+        var root = FindRepositoryRoot();
+        var source = Path.Combine(root, "src");
+        var lifetimeFile = Path.Combine(source, "m3", "Foundation", "Hardware", "WpdCameraAgentLifetimeV2.cs");
+        var houseFile = Path.Combine(source, "m3", "OperatorShell", "Hardware", "WpdCameraAgentLifecycleV2.cs");
+        var hostFile = Path.Combine(source, "m3", "OperatorShell", "Hardware", "WpdCameraAgentLifecycle.cs");
+        foreach (var file in new[] { lifetimeFile, houseFile, hostFile })
+        {
+            Check.True(File.Exists(file), $"The source '{Path.GetFileName(file)}' was not found.");
+        }
+
+        var helloCallers = new List<string>();
+        var waitCallers = new List<string>();
+        foreach (var file in Directory.EnumerateFiles(source, "*.cs", SearchOption.AllDirectories))
+        {
+            var parts = Path.GetRelativePath(source, file).Split(Path.DirectorySeparatorChar);
+            if (parts.Contains("bin") || parts.Contains("obj"))
+            {
+                continue;
+            }
+
+            var text = File.ReadAllText(file);
+            var name = Path.GetFileName(file);
+            if (!text.Contains("IWpdCameraAgentClientV2", StringComparison.Ordinal) &&
+                !text.Contains("WpdCameraAgentLifetimeV2", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            helloCallers.AddRange(Enumerable.Repeat(name, Regex.Matches(text, @"\.HelloAsync\(").Count));
+            waitCallers.AddRange(Enumerable.Repeat(name, Regex.Matches(text, @"WpdCameraAgentLifetimeV2\.StopAndWaitAsync\(").Count));
+        }
+
+        Check.SequenceEqual(
+            ["WpdCameraAgentLifecycleV2.cs", "WpdCameraAgentLifetimeV2.cs"],
+            helloCallers.Order(StringComparer.Ordinal));
+        Check.SequenceEqual(["WpdCameraAgentLifecycleV2.cs"], waitCallers);
+
+        var host = File.ReadAllText(hostFile);
+        Check.Equal(1, Regex.Matches(host, Regex.Escape("_talk.HandshakeAsync(")).Count);
+        Check.Equal(1, Regex.Matches(host, Regex.Escape("_talk.StopAndWaitAsync(")).Count);
+        var shutdown = host.IndexOf("public async Task<WpdAgentShutdownResult> ShutdownAsync(", StringComparison.Ordinal);
+        var dispose = host.IndexOf("public async ValueTask DisposeAsync()", StringComparison.Ordinal);
+        var stopAt = host.IndexOf("_talk.StopAndWaitAsync(", StringComparison.Ordinal);
+        Check.True(shutdown > 0 && dispose > shutdown && stopAt > shutdown && stopAt < dispose, "The wait for the stop is asked for from the shutdown only.");
         return Task.CompletedTask;
     }
 

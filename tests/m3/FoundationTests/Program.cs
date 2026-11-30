@@ -93,6 +93,7 @@ var tests = new (string Name, Func<Task> Run)[]
     ("WPD dual v2 hand step that is not sent does not use a press ID (#351)", WpdCameraAgentClientV2Tests.AStepThatIsNotSentDoesNotUseAPressIdAsync),
     ("WPD dual v2 lifetime source sends no start and no hand step (#351)", WpdCameraAgentProtocolV2Tests.LifetimeSourceSendsNoStartAndNoHandStepAsync),
     ("WPD dual v2 codec is not referenced by the app's source yet (#351)", WpdCameraAgentProtocolV2Tests.V2CodecIsNotReferencedByTheAppAsync),
+    ("WPD dual v2 hello and stop wait are sent from one place each (#351)", WpdCameraAgentProtocolV2Tests.V2HelloAndStopWaitHaveOneCallerEachAsync),
     ("joined video status keeps the Agent's words byte for byte and never drops the not-verified row (#351)", LiveCompositeStatusTests.AgentWordsReachTheScreenUnchangedAsync),
     ("joined video status refuses an answer that would hide the not-verified row and owns its lists (#351)", LiveCompositeStatusTests.StatusRefusesWhatWouldHideTheUnverifiedRowAsync),
     ("joined video display types cannot be made around their own checks (#351)", LiveCompositeStatusTests.TypesCannotBeMadeAroundTheirChecksAsync),
