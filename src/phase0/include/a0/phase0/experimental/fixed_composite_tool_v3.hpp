@@ -255,6 +255,11 @@ inline double MaximumSeamDisplacement(const cr::PoseModel& model,const cr::Plane
         make.base_pose=current.base_pose;
         if(request.kind==Kind::values){
             if(policy_sha256==current.source.policy_sha256)return refuse("方針ファイルは有効な改訂が写したものと同じです。書く改訂がありません");
+            // The member registration.photoCorrection exists only when it has a value, so a policy file without it would drop it from the
+            // revision without any other sign. Refuse here; a revision without the member is made by rolling back to one that has none.
+            if(current.registration.photo_correction && !policy->registration.photo_correction)
+                return refuse("有効な改訂には registration.photoCorrection（写真で位置を直す設定）がありますが、方針ファイルにはありません。"
+                    "欄が消えて写真での直しが止まるため、作りません。方針ファイルに registration.photoCorrection を書くか、欄の無い改訂へ戻す場合は rollback を使ってください");
             make.policy_sha256=policy_sha256;
             make.registration=policy->registration;make.seam_gate=policy->seam_gate;make.revision_rules=policy->revision_rules;
         }else if(request.kind==Kind::manual_adjustment){
