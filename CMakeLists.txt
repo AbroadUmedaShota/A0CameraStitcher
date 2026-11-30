@@ -176,6 +176,11 @@ else()
     target_compile_options(A0CameraStitcher.DualCameraAgent PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 
+# S, the Live View-to-capture correspondence of each body: the cache values A0_WPD_LIVE_VIEW_MAP_A and A0_WPD_LIVE_VIEW_MAP_B are written to a generated header
+# of this build folder (three folders, three targets: a0_live_view_map_measured, a0_live_view_map_nominal, a0_live_view_map_synthetic). A target that
+# includes live_view_frame_map.hpp links one of them; only the targets of A0_LIVE_VIEW_MAP_MEASURED_USERS may link the measured one, and today only the development window does (cmake/a0_live_view_map.cmake).
+include(cmake/a0_live_view_map.cmake)
+
 # WPD Camera Agent (production, SDK-free; #351 stage 1). OFF by default. Build it in its own folder (planned: build/wpf-wpd-agent).
 # It is not linked against a0_phase0_core: it compiles the lease, TransportError and the identity map, and links the Live View
 # codec and transfer libraries, so no SDK transport, WPD transport or development part can reach it. The stops (SDK, development options, S, build/reference, development definitions, development
@@ -1421,7 +1426,7 @@ if(BUILD_TESTING)
     # blend settings at view scale, seam fit, choice of C. Camera free.
     add_executable(a0_fixed_composite_preview_tests tests/fixed_composite_preview_tests.cpp)
     target_include_directories(a0_fixed_composite_preview_tests PRIVATE src/phase0/include src/common/include)
-    target_link_libraries(a0_fixed_composite_preview_tests PRIVATE a0_m2_fixed_composite_v2 a0_m2_fixed_composite a0_m2_seam_blend a0_m2_render)
+    target_link_libraries(a0_fixed_composite_preview_tests PRIVATE a0_m2_fixed_composite_v2 a0_m2_fixed_composite a0_m2_seam_blend a0_m2_render a0_live_view_map_nominal)
     if(MSVC)
         target_compile_options(a0_fixed_composite_preview_tests PRIVATE /W4 /permissive- /EHsc /utf-8)
     endif()
@@ -1431,7 +1436,7 @@ if(BUILD_TESTING)
     # grid and seam against the full-size mapping, the choice of C, the texts, and the v1 pin.
     add_executable(a0_fixed_composite_preview_v2_tests tests/fixed_composite_preview_v2_tests.cpp)
     target_include_directories(a0_fixed_composite_preview_v2_tests PRIVATE src/phase0/include src/common/include)
-    target_link_libraries(a0_fixed_composite_preview_v2_tests PRIVATE a0_m2_fixed_composite_v2 a0_m2_fixed_composite a0_m2_seam_blend a0_m2_render)
+    target_link_libraries(a0_fixed_composite_preview_v2_tests PRIVATE a0_m2_fixed_composite_v2 a0_m2_fixed_composite a0_m2_seam_blend a0_m2_render a0_live_view_map_nominal)
     if(MSVC)
         target_compile_options(a0_fixed_composite_preview_v2_tests PRIVATE /W4 /permissive- /EHsc /utf-8)
     endif()
@@ -1443,7 +1448,7 @@ if(BUILD_TESTING)
     # fixed mapping and a zero base pose it is the v2 C byte for byte.
     add_executable(a0_fixed_composite_preview_v3_tests tests/fixed_composite_preview_v3_tests.cpp)
     target_include_directories(a0_fixed_composite_preview_v3_tests PRIVATE src/phase0/include src/common/include)
-    target_link_libraries(a0_fixed_composite_preview_v3_tests PRIVATE a0_m2_fixed_composite_v2 a0_m2_fixed_composite a0_m2_seam_blend a0_m2_render)
+    target_link_libraries(a0_fixed_composite_preview_v3_tests PRIVATE a0_m2_fixed_composite_v2 a0_m2_fixed_composite a0_m2_seam_blend a0_m2_render a0_live_view_map_nominal)
     if(MSVC)
         target_compile_options(a0_fixed_composite_preview_v3_tests PRIVATE /W4 /permissive- /EHsc /fp:precise /utf-8)
     endif()
@@ -1451,18 +1456,12 @@ if(BUILD_TESTING)
         "${CMAKE_SOURCE_DIR}/tests/fixtures/rig-profile-v2")
     set_tests_properties(preview_fixed_composite_v3_contracts PROPERTIES TIMEOUT 900)
     # Where S of the live view comes from, in a build that is given values (#309): LiveViewMapsFor with the synthetic values that this
-    # binary defines for itself (made up for the test; a build without values is held by preview_fixed_composite_v2_contracts).
+    # binary gets from its own header (made up for the test; a build without values is held by preview_fixed_composite_v2_contracts).
     add_executable(a0_live_view_frame_map_tests tests/live_view_frame_map_tests.cpp)
     target_include_directories(a0_live_view_frame_map_tests PRIVATE src/phase0/include src/common/include)
-    target_link_libraries(a0_live_view_frame_map_tests PRIVATE a0_m2_render)
-    # The values are made up, not measured: the nominal scale (640/7360 across, 424/4912 down) times a made-up factor (A: 1.0035 across and
-    # 1.0020 down; B: 1.0050 across and 1.0010 down), rounded to 10 digits, and an offset chosen by hand. They stand for no camera;
-    # tests/live_view_frame_map_tests.cpp checks how they are made.
-    target_compile_definitions(a0_live_view_frame_map_tests PRIVATE
-        A0_WPD_LIVE_VIEW_MAP_A_SCALE_X=0.0872608696 A0_WPD_LIVE_VIEW_MAP_A_SCALE_Y=0.0864918567
-        A0_WPD_LIVE_VIEW_MAP_A_OFFSET_X=0.3 A0_WPD_LIVE_VIEW_MAP_A_OFFSET_Y=-0.2
-        A0_WPD_LIVE_VIEW_MAP_B_SCALE_X=0.0873913043 A0_WPD_LIVE_VIEW_MAP_B_SCALE_Y=0.0864055375
-        A0_WPD_LIVE_VIEW_MAP_B_OFFSET_X=1.0 A0_WPD_LIVE_VIEW_MAP_B_OFFSET_Y=0.4)
+    target_link_libraries(a0_live_view_frame_map_tests PRIVATE a0_m2_render a0_live_view_map_synthetic)
+    # The values come from the synthetic folder of the build folder (a0_live_view_map_synthetic). They are made up, not measured; see
+    # cmake/a0_live_view_map.cmake, and tests/live_view_frame_map_tests.cpp checks how they are made.
     if(MSVC)
         target_compile_options(a0_live_view_frame_map_tests PRIVATE /W4 /permissive- /EHsc /utf-8)
     endif()
@@ -1504,7 +1503,7 @@ if(BUILD_TESTING)
     # One test runs the worker thread itself. No camera, file or window.
     add_executable(a0_live_registration_runtime_tests tests/live_registration_runtime_tests.cpp)
     target_include_directories(a0_live_registration_runtime_tests PRIVATE src/phase0/include src/common/include)
-    target_link_libraries(a0_live_registration_runtime_tests PRIVATE a0_m2_fixed_composite_v2 a0_m2_fixed_composite a0_m2_seam_blend a0_m2_content_registration a0_m2_registration_pose a0_m2_render)
+    target_link_libraries(a0_live_registration_runtime_tests PRIVATE a0_m2_fixed_composite_v2 a0_m2_fixed_composite a0_m2_seam_blend a0_m2_content_registration a0_m2_registration_pose a0_m2_render a0_live_view_map_nominal)
     if(MSVC)
         target_compile_options(a0_live_registration_runtime_tests PRIVATE /W4 /permissive- /EHsc /fp:precise /utf-8)
     endif()
@@ -1513,7 +1512,7 @@ if(BUILD_TESTING)
     # The estimate of the live C on synthetic scenes of the live view's coarseness (camera free; #417 LC).
     add_executable(a0_live_registration_estimator_tests tests/live_registration_estimator_tests.cpp)
     target_include_directories(a0_live_registration_estimator_tests PRIVATE src/phase0/include src/common/include tests)
-    target_link_libraries(a0_live_registration_estimator_tests PRIVATE a0_m2_fixed_composite_v2 a0_m2_fixed_composite a0_m2_seam_blend a0_m2_content_registration a0_m2_registration_pose a0_m2_render)
+    target_link_libraries(a0_live_registration_estimator_tests PRIVATE a0_m2_fixed_composite_v2 a0_m2_fixed_composite a0_m2_seam_blend a0_m2_content_registration a0_m2_registration_pose a0_m2_render a0_live_view_map_nominal)
     if(MSVC)
         target_compile_options(a0_live_registration_estimator_tests PRIVATE /W4 /permissive- /EHsc /fp:precise /utf-8)
     endif()
@@ -1525,7 +1524,7 @@ if(BUILD_TESTING)
     add_executable(a0_live_composite_frame_tests tests/live_composite_frame_tests.cpp)
     target_include_directories(a0_live_composite_frame_tests PRIVATE src/phase0/include src/common/include)
     target_compile_definitions(a0_live_composite_frame_tests PRIVATE NOMINMAX)
-    target_link_libraries(a0_live_composite_frame_tests PRIVATE a0_m2_fixed_composite_v2 a0_m2_fixed_composite a0_m2_seam_blend a0_m2_content_registration a0_m2_registration_pose a0_m2_render)
+    target_link_libraries(a0_live_composite_frame_tests PRIVATE a0_m2_fixed_composite_v2 a0_m2_fixed_composite a0_m2_seam_blend a0_m2_content_registration a0_m2_registration_pose a0_m2_render a0_live_view_map_nominal)
     if(MSVC)
         target_compile_options(a0_live_composite_frame_tests PRIVATE /W4 /permissive- /EHsc /fp:precise /utf-8)
     endif()
@@ -1613,7 +1612,7 @@ if(BUILD_TESTING)
         # the v7 report. Full-size synthetic frames, no camera.
         add_executable(a0_still_review_lens_tests tests/still_review_lens_tests.cpp)
         target_include_directories(a0_still_review_lens_tests PRIVATE src/phase0/include)
-        target_link_libraries(a0_still_review_lens_tests PRIVATE a0_m2_offline_stitcher a0_m2_fixed_composite a0_m2_fixed_composite_v2 ole32 windowscodecs)
+        target_link_libraries(a0_still_review_lens_tests PRIVATE a0_m2_offline_stitcher a0_m2_fixed_composite a0_m2_fixed_composite_v2 ole32 windowscodecs a0_live_view_map_nominal)
         target_compile_definitions(a0_still_review_lens_tests PRIVATE NOMINMAX)
         if(MSVC)
             target_compile_options(a0_still_review_lens_tests PRIVATE /W4 /permissive- /EHsc /utf-8)
@@ -1637,7 +1636,7 @@ if(BUILD_TESTING)
         # lines made from a real report. Full-size synthetic frames, no camera, no window.
         add_executable(a0_pair_review_registration_tests tests/pair_review_registration_tests.cpp)
         target_include_directories(a0_pair_review_registration_tests PRIVATE src/phase0/include)
-        target_link_libraries(a0_pair_review_registration_tests PRIVATE a0_m2_offline_stitcher a0_m2_fixed_composite a0_m2_fixed_composite_v2 a0_m2_capture_registration a0_m2_rig_profile_v2 ole32 windowscodecs)
+        target_link_libraries(a0_pair_review_registration_tests PRIVATE a0_m2_offline_stitcher a0_m2_fixed_composite a0_m2_fixed_composite_v2 a0_m2_capture_registration a0_m2_rig_profile_v2 ole32 windowscodecs a0_live_view_map_nominal)
         target_compile_definitions(a0_pair_review_registration_tests PRIVATE NOMINMAX)
         if(MSVC)
             target_compile_options(a0_pair_review_registration_tests PRIVATE /W4 /permissive- /EHsc /utf-8)
@@ -1662,7 +1661,7 @@ if(BUILD_TESTING)
         # window word). No camera, no window.
         add_executable(a0_live_hand_lane_tests tests/live_hand_lane_tests.cpp)
         target_include_directories(a0_live_hand_lane_tests PRIVATE src/phase0/include src/common/include)
-        target_link_libraries(a0_live_hand_lane_tests PRIVATE a0_m2_offline_stitcher a0_m2_fixed_composite a0_m2_fixed_composite_v2 a0_m2_capture_registration a0_m2_confirmed_position a0_m2_rig_profile_v2 a0_m2_seam_blend a0_m2_content_registration a0_m2_registration_pose a0_m2_render ole32 windowscodecs)
+        target_link_libraries(a0_live_hand_lane_tests PRIVATE a0_m2_offline_stitcher a0_m2_fixed_composite a0_m2_fixed_composite_v2 a0_m2_capture_registration a0_m2_confirmed_position a0_m2_rig_profile_v2 a0_m2_seam_blend a0_m2_content_registration a0_m2_registration_pose a0_m2_render ole32 windowscodecs a0_live_view_map_nominal)
         target_compile_definitions(a0_live_hand_lane_tests PRIVATE NOMINMAX)
         if(MSVC)
             target_compile_options(a0_live_hand_lane_tests PRIVATE /W4 /permissive- /EHsc /utf-8)
@@ -1676,7 +1675,7 @@ if(BUILD_TESTING)
         add_executable(a0_agent_stage2_host_tests tests/agent_stage2_host_tests.cpp)
         target_include_directories(a0_agent_stage2_host_tests PRIVATE src/phase0/include src/common/include tests)
         target_compile_definitions(a0_agent_stage2_host_tests PRIVATE UNICODE _UNICODE NOMINMAX)
-        target_link_libraries(a0_agent_stage2_host_tests PRIVATE a0_wpd_live_view_transfer a0_m2_offline_stitcher a0_m2_fixed_composite a0_m2_fixed_composite_v2 a0_m2_capture_registration a0_m2_confirmed_position a0_m2_rig_profile_v2 a0_m2_seam_blend a0_m2_content_registration a0_m2_registration_pose a0_m2_render advapi32 ole32 shell32 windowscodecs PortableDeviceGuids)
+        target_link_libraries(a0_agent_stage2_host_tests PRIVATE a0_wpd_live_view_transfer a0_m2_offline_stitcher a0_m2_fixed_composite a0_m2_fixed_composite_v2 a0_m2_capture_registration a0_m2_confirmed_position a0_m2_rig_profile_v2 a0_m2_seam_blend a0_m2_content_registration a0_m2_registration_pose a0_m2_render advapi32 ole32 shell32 windowscodecs PortableDeviceGuids a0_live_view_map_nominal)
         if(MSVC)
             target_compile_options(a0_agent_stage2_host_tests PRIVATE /W4 /permissive- /EHsc /fp:precise /utf-8)
             # The test reads its own map: the entrance of the live estimate is not in the lanes.
@@ -1781,6 +1780,8 @@ if(BUILD_TESTING)
         # added to the preview is added to both here.
         set(a0_wpd_dual_preview_link_libraries a0_phase0_core a0_wpd_live_view_transfer a0_m2_render a0_m2_overlap_estimation a0_m2_offline_stitcher a0_m2_fixed_composite a0_m2_fixed_composite_v2 a0_m2_content_registration a0_m2_confirmed_position a0_m2_grid_sheet_tilt user32 gdi32 windowscodecs ole32 PortableDeviceGuids)
         target_link_libraries(A0CameraStitcher.WpdDualPreview PRIVATE ${a0_wpd_dual_preview_link_libraries})
+        # The window is the one program that reads the values of a body (S): the generated header of the measured folder.
+        target_link_libraries(A0CameraStitcher.WpdDualPreview PRIVATE a0_live_view_map_measured)
         target_compile_definitions(A0CameraStitcher.WpdDualPreview PRIVATE UNICODE _UNICODE NOMINMAX)
         add_test(NAME preview_level_ui_contracts COMMAND A0CameraStitcher.WpdDualPreview --level-ui-smoke)
         set_tests_properties(preview_level_ui_contracts PROPERTIES TIMEOUT 15)
@@ -1828,7 +1829,7 @@ if(BUILD_TESTING)
             # controller). A test binary only: its main runs --settings-write-confirm-smoke and nothing else (it opens no
             # camera, no lease), it is not installed, and it exists only in a build with the option ON.
             add_executable(a0_preview_settings_write_confirm_tests src/phase0/experimental/wpd_dual_preview_main.cpp)
-            target_link_libraries(a0_preview_settings_write_confirm_tests PRIVATE ${a0_wpd_dual_preview_link_libraries} shell32)
+            target_link_libraries(a0_preview_settings_write_confirm_tests PRIVATE ${a0_wpd_dual_preview_link_libraries} shell32 a0_live_view_map_nominal)
             target_compile_definitions(a0_preview_settings_write_confirm_tests PRIVATE UNICODE _UNICODE NOMINMAX A0_ENABLE_WPD_SETTINGS_WRITE=1 A0_SETTINGS_WRITE_TEST_TABLES=1)
             if(MSVC)
                 target_compile_options(a0_preview_settings_write_confirm_tests PRIVATE /W4 /permissive- /EHsc /utf-8)
@@ -1926,50 +1927,9 @@ if(BUILD_TESTING)
         add_test(NAME preview_live_capture_probe_source_contracts
             COMMAND "${CMAKE_COMMAND}" "-DSOURCE_ROOT=${CMAKE_SOURCE_DIR}" -P "${CMAKE_SOURCE_DIR}/tests/live_capture_probe_source_tests.cmake")
         set_tests_properties(preview_live_capture_probe_source_contracts PROPERTIES TIMEOUT 30)
-        # S, the Live View-to-capture correspondence of each body (#309, ADR-0036 decision 1 item 2). Two cache values, one per body,
-        # each "scale_x,scale_y,offset_x,offset_y" (live = scale * raw + offset, stored order, for the 640x424 Live View frame). Both empty
-        # (the default): the nominal S is used and the log says live_view_map=nominal. Both set: they reach only A0CameraStitcher.WpdDualPreview,
-        # as compile definitions, and nothing else (no test binary, no file). The values are never written to this repository (AGENTS.md):
-        # pass them on the command line of the operator PC's configure, never in a file under version control, and never in build/reference.
-        # The configure output says only that values are set; the log of the window carries a label of eight hex digits, not the values.
-        set(A0_WPD_LIVE_VIEW_MAP_A "" CACHE STRING "S of CAM-A for the 640x424 Live View frame: scale_x,scale_y,offset_x,offset_y (development preview only; never commit the values)")
-        set(A0_WPD_LIVE_VIEW_MAP_B "" CACHE STRING "S of CAM-B for the 640x424 Live View frame: scale_x,scale_y,offset_x,offset_y (development preview only; never commit the values)")
-        if(NOT "${A0_WPD_LIVE_VIEW_MAP_A}" STREQUAL "" OR NOT "${A0_WPD_LIVE_VIEW_MAP_B}" STREQUAL "")
-            if("${A0_WPD_LIVE_VIEW_MAP_A}" STREQUAL "" OR "${A0_WPD_LIVE_VIEW_MAP_B}" STREQUAL "")
-                message(FATAL_ERROR "A0_WPD_LIVE_VIEW_MAP_A and A0_WPD_LIVE_VIEW_MAP_B must both be set or both be empty.")
-            endif()
-            set(a0_live_view_map_number "[-+]?[0-9]+(\\.[0-9]+)?([eE][-+]?[0-9]+)?")
-            foreach(a0_live_view_map_side A B)
-                # The value is not echoed: a malformed one is still a measured value.
-                if(NOT "${A0_WPD_LIVE_VIEW_MAP_${a0_live_view_map_side}}" MATCHES "^${a0_live_view_map_number},${a0_live_view_map_number},${a0_live_view_map_number},${a0_live_view_map_number}$")
-                    message(FATAL_ERROR "A0_WPD_LIVE_VIEW_MAP_${a0_live_view_map_side} must be four numbers scale_x,scale_y,offset_x,offset_y separated by commas (no spaces).")
-                endif()
-            endforeach()
-            file(TO_CMAKE_PATH "${CMAKE_BINARY_DIR}" a0_live_view_map_binary_dir)
-            string(TOLOWER "${a0_live_view_map_binary_dir}" a0_live_view_map_binary_dir)
-            if(a0_live_view_map_binary_dir MATCHES "(^|/)build/reference(/|$)")
-                message(FATAL_ERROR "A0_WPD_LIVE_VIEW_MAP_A and A0_WPD_LIVE_VIEW_MAP_B must not be set in a build folder named build/reference "
-                    "(${CMAKE_BINARY_DIR}). Configure a development preview with measured values in its own folder.")
-            endif()
-            foreach(a0_live_view_map_side A B)
-                string(REPLACE "," ";" a0_live_view_map_list "${A0_WPD_LIVE_VIEW_MAP_${a0_live_view_map_side}}")
-                list(GET a0_live_view_map_list 0 a0_live_view_map_scale_x)
-                list(GET a0_live_view_map_list 1 a0_live_view_map_scale_y)
-                list(GET a0_live_view_map_list 2 a0_live_view_map_offset_x)
-                list(GET a0_live_view_map_list 3 a0_live_view_map_offset_y)
-                target_compile_definitions(A0CameraStitcher.WpdDualPreview PRIVATE
-                    "A0_WPD_LIVE_VIEW_MAP_${a0_live_view_map_side}_SCALE_X=${a0_live_view_map_scale_x}"
-                    "A0_WPD_LIVE_VIEW_MAP_${a0_live_view_map_side}_SCALE_Y=${a0_live_view_map_scale_y}"
-                    "A0_WPD_LIVE_VIEW_MAP_${a0_live_view_map_side}_OFFSET_X=${a0_live_view_map_offset_x}"
-                    "A0_WPD_LIVE_VIEW_MAP_${a0_live_view_map_side}_OFFSET_Y=${a0_live_view_map_offset_y}")
-            endforeach()
-            string(SHA256 a0_live_view_map_digest "${A0_WPD_LIVE_VIEW_MAP_A}|${A0_WPD_LIVE_VIEW_MAP_B}")
-            string(SUBSTRING "${a0_live_view_map_digest}" 0 8 a0_live_view_map_digest)
-            target_compile_definitions(A0CameraStitcher.WpdDualPreview PRIVATE "A0_WPD_LIVE_VIEW_MAP_DIGEST=\"${a0_live_view_map_digest}\"")
-            message(STATUS "A0_WPD_LIVE_VIEW_MAP_A and A0_WPD_LIVE_VIEW_MAP_B: values set (not shown), label ${a0_live_view_map_digest}")
-        else()
-            message(STATUS "A0_WPD_LIVE_VIEW_MAP_A and A0_WPD_LIVE_VIEW_MAP_B: empty, the nominal S is used")
-        endif()
+        # S, the Live View-to-capture correspondence of each body (#309): the cache values and the generated header are in
+        # cmake/a0_live_view_map.cmake (included above). This window links a0_live_view_map_measured; the log of the window carries a label of
+        # eight hex digits (none without values, synthetic for the made-up values of the tests), never the values.
         # A tilt against the mat is marked old when the body says near horizontal (#440): the Live worker must call the one function
         # that does it, after the frame's level is stored (reads the source; runs nothing).
         add_test(NAME preview_mat_tilt_body_level_source_contracts
@@ -2514,7 +2474,7 @@ if(BUILD_TESTING)
     if(MSVC)
         add_executable(m2_estimator_pinning_contracts tests/estimator_pinning_tests.cpp)
         target_include_directories(m2_estimator_pinning_contracts PRIVATE src/phase0/include src/common/include tests)
-        target_link_libraries(m2_estimator_pinning_contracts PRIVATE a0_m2_fixed_composite_v2 a0_m2_fixed_composite a0_m2_seam_blend a0_m2_content_registration a0_m2_registration_pose a0_m2_render)
+        target_link_libraries(m2_estimator_pinning_contracts PRIVATE a0_m2_fixed_composite_v2 a0_m2_fixed_composite a0_m2_seam_blend a0_m2_content_registration a0_m2_registration_pose a0_m2_render a0_live_view_map_nominal)
         target_compile_options(m2_estimator_pinning_contracts PRIVATE /W4 /permissive- /EHsc /fp:precise /utf-8)
         add_test(NAME m2_estimator_pinning_contracts COMMAND m2_estimator_pinning_contracts)
         set_tests_properties(m2_estimator_pinning_contracts PROPERTIES TIMEOUT 600)
@@ -2599,7 +2559,7 @@ if(BUILD_TESTING)
     a0_add_registration_lane_test(m2_fixed_composite_recalibration_contracts tests/fixed_composite_recalibration_tests.cpp
         "${CMAKE_SOURCE_DIR}/tests/fixtures/rig-profile-v2")
     target_include_directories(m2_fixed_composite_recalibration_contracts PRIVATE src/phase0/include src/common/include)
-    target_link_libraries(m2_fixed_composite_recalibration_contracts PRIVATE a0_m2_fixed_composite_recalibration ole32 windowscodecs)
+    target_link_libraries(m2_fixed_composite_recalibration_contracts PRIVATE a0_m2_fixed_composite_recalibration ole32 windowscodecs a0_live_view_map_nominal)
     a0_add_registration_lane_test(m2_capture_registration_contracts tests/capture_registration_tests.cpp)
     target_link_libraries(m2_capture_registration_contracts PRIVATE a0_m2_capture_registration a0_m2_fixed_composite_v2)
     # The pure parts of the confirmed position (#437 stage 2): the one written form of a number, the entered amounts and the expression that turns them
@@ -2615,7 +2575,7 @@ if(BUILD_TESTING)
     # and the rule against the synthetic values of an independent implementation (the fixture's folder is the argument).
     a0_add_registration_lane_test(m2_live_capture_agreement_contracts tests/live_capture_agreement_tests.cpp "${CMAKE_SOURCE_DIR}/tests/fixtures/surface-applied")
     target_include_directories(m2_live_capture_agreement_contracts PRIVATE src/phase0/include src/common/include)
-    target_link_libraries(m2_live_capture_agreement_contracts PRIVATE a0_m2_capture_registration a0_m2_fixed_composite_v2 a0_m2_fixed_composite a0_m2_seam_blend a0_m2_content_registration a0_m2_registration_pose a0_m2_render)
+    target_link_libraries(m2_live_capture_agreement_contracts PRIVATE a0_m2_capture_registration a0_m2_fixed_composite_v2 a0_m2_fixed_composite a0_m2_seam_blend a0_m2_content_registration a0_m2_registration_pose a0_m2_render a0_live_view_map_nominal)
 
     # Parallax scene generator (#417 S3, docs/design/fixed-composite-registration.md, parallax correction 11.10): paper-height
     # fields to the raw images of A and B and their truth, and the checks of the generator itself. Test-only (tests/parallax_scene.hpp

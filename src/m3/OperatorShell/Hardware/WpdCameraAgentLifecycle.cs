@@ -712,6 +712,10 @@ internal static class WpdAgentLifecycleText
 /// checked on every connection, and no kill once a press may have reached the Agent. The process is kept by
 /// <see cref="WpdAgentProcessHost{TClient}"/>; this class gives it the stage 1 agreement to speak.
 /// </summary>
+/// <remarks>
+/// The rules (no kill once a press may have reached the Agent, the three arguments, a press counted before it is
+/// sent, a shutdown that neither kills nor throws) are kept by <see cref="WpdAgentProcessHost{TClient}"/>.
+/// </remarks>
 public sealed class WpdCameraAgentLifecycle : IWpdAgentHost, IAsyncDisposable
 {
     private readonly WpdAgentProcessHost<IWpdCameraAgentClient> _host;

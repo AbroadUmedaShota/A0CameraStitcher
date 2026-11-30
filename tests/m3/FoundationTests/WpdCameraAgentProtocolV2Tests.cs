@@ -1184,7 +1184,8 @@ static class WpdCameraAgentProtocolV2Tests
     // lifetime, nor the codec's static classes. The Agent's life may name the client and its interface, the lifetime
     // and its hello result, its own two classes, and the types the client's members are written in (the hello, the
     // state, the press and the picture answers, the press names, the direction and the size of a hand step), and
-    // no other one, so it cannot name the codec.
+    // the codec's static class (only for the check of a hand step, which it makes before it counts the step as a
+    // press), and no other one.
     //
     // The change that connects the client to the app removes this test and puts in its place a check of the
     // screen's own use of the client (which type the view model is given, and that the screen reads the stage from
@@ -1226,6 +1227,7 @@ static class WpdCameraAgentProtocolV2Tests
             "WpdCameraAgentLifecycleV2", "WpdAgentTalkV2", "WpdCameraAgentClientV2", "IWpdCameraAgentClientV2",
             "WpdCameraAgentLifetimeV2", "WpdAgentHandshakeResultV2", "WpdV2HelloResult", "WpdV2StateResult",
             "WpdV2PressResult", "WpdV2CompositeFrameResult", "WpdV2Press", "WpdV2StepDirection", "WpdV2StepSize",
+            "WpdCameraAgentProtocolV2Codec",
         ];
 
         string[] names =
