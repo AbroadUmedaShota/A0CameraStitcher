@@ -248,6 +248,9 @@ if(A0_BUILD_WPD_CAMERA_AGENT)
         target_compile_options(A0CameraStitcher.WpdCameraAgent PRIVATE -Wall -Wextra -Wpedantic)
     endif()
     a0_defer_to_end_of_configure(a0_wpd_camera_agent_assert_isolated A0CameraStitcher.WpdCameraAgent)
+    # The agent reaches the capture record store through agent_records.hpp only: not the path-taking part, not the test answers, not the core.
+    a0_defer_to_end_of_configure(a0_assert_no_link_dependency A0CameraStitcher.WpdCameraAgent
+        FORBIDDEN_LIBRARIES a0_phase0_record_store_caller a0_phase0_record_store_test_root a0_phase0_core)
 endif()
 
 add_library(a0_m2_optical
