@@ -193,9 +193,32 @@ public:
 private:
     static void LaneLog(const std::string& line){Log(AgentLogLine(line));}
 
-    // An allowed StartLive: the lanes of the session before are joined, the condition is read, and the lanes of this session begin.
+    // An allowed StartLive (stage 1 has taken it): the lanes of the session before are ended and the lanes of this session begin. Whatever
+    // goes wrong here leaves stage 1's session running with no lanes and the condition said as unreadable: the press was taken, and the answer
+    // says so.
     void BeginLanes(){
+        try{
+            BeginLanesOrThrow();
+        }catch(...){
+            lane_.reset();
+            runtime_.reset();
+            try{
+                if(!condition_)condition_.emplace();
+                condition_->code=AgentConditionCode::unreadable;
+                LaneLog("C agent_condition result=unreadable stage=lanes quality_accepted=0");
+            }catch(...){
+                condition_.reset();
+            }
+        }
+    }
+    // In the order of the development preview's session start: the check that runs is waited for and what waited is dropped, the sentence is
+    // said again, then the machine is copied (a position that the check accepted goes with it), and the runtime of the session before goes.
+    // Only then is the condition read: a session whose condition cannot be read has no runtime and no position of the session before.
+    void BeginLanesOrThrow(){
         if(lane_){lane_->Join();lane_.reset();}
+        (void)AgentHandSessionEnds(*hand_);
+        if(runtime_)placement_carry_=runtime_->PlacementMachine();
+        runtime_.reset();
         condition_=ReadAgentCondition(boundaries_.settings_folder,boundaries_.hash);
         std::string line="C agent_condition result="+std::string(AgentConditionLogCode(condition_->code));
         if(condition_->Read())line+=" condition_tag="+AgentConditionTag(condition_->sha256);
@@ -209,9 +232,9 @@ private:
         config.mount=condition_->mount;
         config.condition_sha256=loaded.file_sha256;
         std::optional<std::uint64_t> serial_before;
-        if(runtime_){
-            config.placement=runtime_->PlacementMachine();
-            serial_before=config.placement->Serial();
+        if(placement_carry_){
+            config.placement=placement_carry_;
+            serial_before=placement_carry_->Serial();
         }
         config.log=&WpdCameraAgentV2Session::LaneLog;
         // The check of a hand step: the checks of a capture on the condition's profile (CheckHandStep), one at a time through the gate.
@@ -223,8 +246,9 @@ private:
             LaneLog("C agent_condition result=unreadable stage=runtime quality_accepted=0");
             return;
         }
-        // Whatever waited of the session before is dropped; a P that the new session put back to the condition was not a hand step.
-        (void)AgentHandSessionBegins(*hand_,serial_before,runtime_->Status().placement.serial);
+        placement_carry_=runtime_->PlacementMachine();
+        // A P that the new session put back to the condition was not a hand step.
+        AgentHandSessionBegins(*hand_,serial_before,runtime_->Status().placement.serial);
         AgentCompositeLane::Config lane;
         lane.source=condition_->source;
         lane.mount=condition_->mount;
@@ -362,6 +386,9 @@ private:
     std::shared_ptr<LiveRegistrationRuntime> runtime_;
     std::unique_ptr<AgentCompositeLane> lane_;
     std::unique_ptr<LiveHandLane> hand_;
+    // The machine that the next session's runtime starts from (P, its source and its serial), kept apart from the runtime as the development
+    // preview keeps it: a session whose condition cannot be read has no runtime, and P waits here for the next session that has one.
+    std::optional<LivePlacementMachine> placement_carry_;
     std::vector<AgentLevelRow> level_rows_;
     bool closing_{false};
 };

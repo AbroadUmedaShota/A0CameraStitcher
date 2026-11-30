@@ -727,6 +727,8 @@ void HandSteps(const fs::path& folder) {
     CHECK(Step(agent, WpdAgentV2Direction::Left, manual_serial) == "PressNotAllowed");
     const auto again = StartAndDraw(agent);
     CHECK(again && again->placement_serial == manual_serial && State(agent).placement.source == WpdAgentV2PlacementSource::Manual);
+    // What the hand lane said in the session before is not said in this one (nothing was dropped when it began).
+    CHECK(HandNotice(State(agent)) == "<none>");
     StopAndWait(agent);
     // Another condition: P is the condition's again (serial + 1), and a press made against a picture from before is refused as stale.
     const auto other = MakeSettings("hand-other", false, kOtherRegion);
@@ -737,6 +739,7 @@ void HandSteps(const fs::path& folder) {
     const auto changed = StartAndDraw(agent);
     CHECK(changed && changed->placement_serial == manual_serial + 1);
     CHECK(State(agent).placement.source == WpdAgentV2PlacementSource::FixedCondition);
+    CHECK(HandNotice(State(agent)) == "<none>");
     ClearLog();
     CHECK(Step(agent, WpdAgentV2Direction::Right, manual_serial) == "PressAccepted");
     state = State(agent);
@@ -746,6 +749,38 @@ void HandSteps(const fs::path& folder) {
     CHECK(agent.dispatcher.Shutdown());
     CHECK(LogHas("agent_shutdown=closed"));
     fs::remove_all(other, ignored);
+    fs::remove_all(root, ignored);
+}
+
+// A session whose condition cannot be read, after one that could: no position and no sentence of the hand lane are carried into it, and P
+// with its serial is there again for the next session that reads the same condition.
+void UnreadableAfterRead(const fs::path& folder) {
+    ClearLog();
+    const auto root = NewFolder("unreadable-after");
+    for (const auto& entry : fs::directory_iterator(folder)) fs::copy(entry.path(), root / entry.path().filename(), fs::copy_options::recursive);
+    Agent agent(Boundaries(root));
+    CHECK(StartAndDraw(agent).has_value());
+    // A sentence of the hand lane (a picture older than P's last change that no hand step made).
+    CHECK(Step(agent, WpdAgentV2Direction::Right, 0) == "PressAccepted");
+    CHECK(HandNotice(State(agent)) == LiveHandSeenSerialStaleText());
+    StopAndWait(agent);
+    const auto bytes = ReadAll(AgentConditionFile(root));
+    WriteAll(AgentConditionFile(root), "{\"schema\":\"a0.wpd-fixed-composite-condition.v3\",\"x\":");
+    CHECK(Press(agent, WpdAgentV2Press::StartLive) == "PressAccepted");
+    CHECK(PumpUntil(agent, [&] { const auto s = State(agent); return s.cameras.size() == 2 && s.cameras[0].state == WpdAgentCameraState::Live; }, 5000));
+    auto state = State(agent);
+    CHECK(state.placement.source == WpdAgentV2PlacementSource::None && state.placement.serial == 0);
+    CHECK(HandNotice(state) == "<none>");
+    CHECK(RowText(state, "status") == AgentConditionText(AgentConditionCode::invalid) && Row(state, "position") == nullptr);
+    CHECK(!StepAllowed(state) && StepReason(state) == kAgentStepReasonNoCondition);
+    StopAndWait(agent);
+    WriteAll(AgentConditionFile(root), bytes);
+    const auto back = StartAndDraw(agent);
+    CHECK(back && back->placement_serial == 1);
+    state = State(agent);
+    CHECK(state.placement.source == WpdAgentV2PlacementSource::FixedCondition && state.placement.serial == 1);
+    StopAndWait(agent);
+    std::error_code ignored;
     fs::remove_all(root, ignored);
 }
 
@@ -1026,7 +1061,20 @@ void Sources(const fs::path& root) {
     const auto session_source = Source(root, inc + "wpd_camera_agent_v2_session.hpp");
     CHECK(Count(session_source, "AgentHandPress(") == 1 && Count(session_source, "->Press(") == 0 && Count(session_source, ".Press(") == 2);
     CHECK(Count(session_source, "AgentHandSessionBegins(") == 1 && Count(session_source, "NoteNonHandPlacementChange") == 0);
-    CHECK(Count(session_source, "config.placement=runtime_->PlacementMachine();") == 1);
+    CHECK(Count(session_source, "AgentHandSessionEnds(") == 1 && Count(session_source, ".Drain(") == 0 && Count(session_source, "SetNotice(") == 0);
+    // The order of the development preview's session start: the hand lane ends the session before (the check that runs is waited for, what
+    // waited is dropped and the sentence is said again) before the machine is copied, and both before the condition is read; the new
+    // session is noted after its runtime is made. The machine is kept apart from the runtime.
+    CHECK(Count(session_source, "placement_carry_=runtime_->PlacementMachine();") == 2 && Count(session_source, "config.placement=placement_carry_;") == 1);
+    {
+        const auto ends = session_source.find("AgentHandSessionEnds(");
+        const auto copy = session_source.find("placement_carry_=runtime_->PlacementMachine();");
+        const auto read = session_source.find("ReadAgentCondition(");
+        const auto made = session_source.find("std::make_shared<LiveRegistrationRuntime>(");
+        const auto begins = session_source.find("AgentHandSessionBegins(");
+        CHECK(ends != std::string::npos && ends < copy && copy < read && read < made && made < begins && begins != std::string::npos);
+    }
+    CHECK(Count(hand, "lane.Drain()") == 1 && Count(hand, "lane.SetNotice(dropped ? LiveHandQueueLostText(dropped) : std::string());") == 1);
     // The spelling of a level mark is written in the pipe agreement only, not in the part.
     CHECK(Count(Source(root, inc + "d810_level_text.hpp"), "\"bodyUnverified\"") == 0);
     CHECK(Count(Source(root, inc + "agent_stage2_level.hpp"), "\"bodyUnverified\"") == 0);
@@ -1093,6 +1141,8 @@ int main(int argc, char* argv[]) {
         ControlLedger(normal);
         step("hand steps");
         HandSteps(normal);
+        step("unreadable after read");
+        UnreadableAfterRead(normal);
         step("step ledger");
         StepLedger(normal);
         step("lane waits for its check");
