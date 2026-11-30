@@ -1,0 +1,732 @@
+// The lanes of the stage 2 Camera Agent, driven without a camera through the real stage 2 dispatcher (wpd_camera_agent_v2_dispatcher.hpp) and
+// the real stage 2 session (wpd_camera_agent_v2_session.hpp), which keeps the real stage 1 session underneath it. Only the outside is replaced:
+// the cameras (fake workers that publish 640 x 424 frames), the backend of the registered bodies, the settings folder (a temporary folder with a
+// condition v3 made by the development tool from the shared rig profile fixture), the JPEG encoder (a stand-in that writes the SHA-256 of the
+// pixels between SOI and EOI) and, for the synthetic S, the maps of the live view. Every answer is read back with the strict reader of the
+// client (wpd_camera_agent_v2_response_reader.hpp).
+//
+// Fixed here:
+//  - hello and state before Live: stage 2, the size table, the composite unavailable with its rows, no position, no step allowed;
+//  - an accepted StartLive reads the condition and draws C only with the plan baked for P; the picture is the one the development preview's
+//    functions draw from the same frames, with the nominal S and with a synthetic S, in both mount orientations; the JPEG has C's size;
+//  - P and its serial go on across sessions (the same condition keeps them; another condition puts P back to the condition and adds one);
+//  - a condition that is absent, damaged or of another kind is said with a fixed sentence; the text of an exception and the folder never reach
+//    the pipe or the log, and a log line carries no whole SHA-256;
+//  - the press id ledger: a full table of control presses refuses a StartLive and still judges a StopLive;
+//  - where the settings folder and the condition file are named (the expressions, counted per file, in the Agent's lanes and in the window);
+//    the dispatcher judges a press through WpdAgentV2JudgePress only; the Agent's main reads none of the stage 2 headers yet.
+// Argument 1 is the repository root, argument 2 the shared rig profile v2 fixture folder.
+#include "a0/m2/experimental/fixed_composite_condition.hpp"
+#include "a0/m2/experimental/fixed_composite_condition_v2.hpp"
+#include "a0/phase0/experimental/agent_stage2_composite.hpp"
+#include "a0/phase0/experimental/agent_stage2_condition.hpp"
+#include "a0/phase0/experimental/d810_level_average.hpp"
+#include "a0/phase0/experimental/d810_level_text.hpp"
+#include "a0/phase0/experimental/d810_live_frame.hpp"
+#include "a0/phase0/experimental/fixed_composite_tool_v3.hpp"
+#include "a0/phase0/experimental/preview_lifecycle.hpp"
+#include "a0/phase0/experimental/preview_mount_settings.hpp"
+#include "a0/phase0/experimental/preview_shutdown.hpp"
+#include "a0/phase0/experimental/wpd_agent_paths.hpp"
+#include "a0/phase0/experimental/wpd_camera_agent_dispatcher.hpp"
+#include "a0/phase0/experimental/wpd_camera_agent_v2_dispatcher.hpp"
+#include "a0/phase0/experimental/wpd_camera_agent_v2_response_reader.hpp"
+#include "a0/phase0/experimental/wpd_live_pair.hpp"
+#include "a0/phase0/experimental/wpd_live_view_transfer.hpp"
+#include "a0/phase0/experimental/wpd_product_live_gate.hpp"
+#include "a0/phase0/hardware_process_lease.hpp"
+#include "a0/phase0/wpd_identity.hpp"
+#include "synthetic_live_view_maps.hpp"
+
+#include <Windows.h>
+#include <objbase.h>
+#include <wincodec.h>
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cctype>
+#include <chrono>
+#include <concepts>
+#include <condition_variable>
+#include <cstdint>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <iostream>
+#include <iterator>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <regex>
+#include <span>
+#include <sstream>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <utility>
+#include <vector>
+
+using namespace a0::phase0;
+using namespace a0::phase0::experimental;
+using Microsoft::WRL::ComPtr;
+namespace m2=a0::m2::experimental;
+namespace fs=std::filesystem;
+#pragma warning(disable : 4505)
+namespace {
+std::mutex log_mutex;
+std::vector<std::string> log_lines;
+void Log(const std::string& value) {
+    std::lock_guard lock(log_mutex);
+    log_lines.push_back(value);
+}
+#include "a0/phase0/experimental/wpd_live_camera_core.hpp"
+#include "a0/phase0/experimental/wpd_product_live_camera.hpp"
+#include "a0/phase0/experimental/wpd_camera_agent_session.hpp"
+#include "a0/phase0/experimental/wpd_camera_agent_v2_session.hpp"
+
+int failures = 0, checks = 0;
+void Check(bool value, const std::string& what) {
+    ++checks;
+    if (!value) {
+        ++failures;
+        std::cerr << "FAILED: " << what << "\n";
+    }
+}
+#define CHECK(expr) Check((expr), #expr)
+
+std::vector<std::string> LogCopy() {
+    std::lock_guard lock(log_mutex);
+    return log_lines;
+}
+void ClearLog() {
+    std::lock_guard lock(log_mutex);
+    log_lines.clear();
+}
+bool LogHas(const std::string& part) {
+    for (const auto& line : LogCopy()) if (line.find(part) != std::string::npos) return true;
+    return false;
+}
+std::string ReadAll(const fs::path& path) {
+    std::ifstream in(path, std::ios::binary);
+    return {std::istreambuf_iterator<char>(in), {}};
+}
+void WriteAll(const fs::path& path, const std::string& text) {
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    out << text;
+}
+fs::path TempParent() {
+    char* value = nullptr;
+    size_t length = 0;
+    if (_dupenv_s(&value, &length, "A0_TEST_TMPDIR") == 0 && value != nullptr) {
+        const std::string text(value);
+        std::free(value);
+        if (!text.empty()) return fs::path(text);
+    }
+    return fs::temp_directory_path();
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The fake world: the frames the cameras publish, the level they carry, and the bodies the backend finds.
+// ---------------------------------------------------------------------------------------------------------------------
+constexpr UINT kFrameWidth = 640, kFrameHeight = 424;
+
+Pixels TexturedPixels(unsigned seed) {
+    Pixels p;
+    p.width = kFrameWidth;
+    p.height = kFrameHeight;
+    p.bytes.resize(static_cast<size_t>(p.width) * p.height * 4);
+    for (UINT y = 0; y < p.height; ++y)
+        for (UINT x = 0; x < p.width; ++x) {
+            const unsigned base = 50 + (x * 3 + y * 2 + seed * 17) % 120;
+            const bool bar = (x / 11 + y / 7 + seed) % 6 == 0;
+            auto* px = &p.bytes[(static_cast<size_t>(y) * p.width + x) * 4];
+            for (unsigned c = 0; c < 3; ++c) px[c] = static_cast<BYTE>(std::min(255u, base + (bar ? 60u : 0u) + c * 7));
+            px[3] = 0;
+        }
+    return p;
+}
+
+struct World {
+    std::mutex mutex;
+    Pixels a = TexturedPixels(1), b = TexturedPixels(2);
+    std::optional<D810LevelSample> level_a, level_b;
+};
+World world;
+
+struct FakeBackend {
+    std::vector<std::string> ReadRegisteredAliases() { return {"CAM-A", "CAM-B"}; }
+    std::vector<RegisteredCamera> Discover() { return {{"CAM-A", L"body-a"}, {"CAM-B", L"body-b"}}; }
+};
+
+struct FakeCamera {
+    struct DecodedJpeg {
+        std::vector<unsigned char> bytes;
+        std::uint64_t number{};
+        UINT width{}, height{};
+    };
+    FakeCamera(LivePairShared& shared, std::string camera_alias, std::wstring camera_id)
+        : stopping(shared.stopping), alias(std::move(camera_alias)), id(std::move(camera_id)) {}
+    std::atomic<bool>& stopping;
+    std::string alias;
+    std::wstring id;
+    std::wstring failure_status{L"映像取得・制御に失敗しました"};
+    std::mutex mutex;
+    std::uint64_t frames{};
+    Clock::time_point first{}, last{};
+    bool opened{}, start_attempted{}, stopped{}, closed{};
+    std::atomic<bool> done{}, failed{};
+    Pixels pixels;
+    std::optional<D810LevelSample> level;
+    D810LevelHistory level_history;
+    std::optional<DecodedJpeg> jpeg;
+
+    std::optional<DecodedJpeg> LatestJpeg() {
+        std::lock_guard lock(mutex);
+        return jpeg;
+    }
+    void CancelStalled() {}
+    void Run() {
+        opened = true;
+        start_attempted = true;
+        while (!stopping) {
+            {
+                std::lock_guard lock(mutex);
+                std::lock_guard world_lock(world.mutex);
+                const auto now = Clock::now();
+                if (!frames) first = now;
+                last = now;
+                ++frames;
+                pixels = alias == "CAM-A" ? world.a : world.b;
+                level = alias == "CAM-A" ? world.level_a : world.level_b;
+                if (level) level_history.Add(now, *level);
+                else level_history.Clear();
+                jpeg = DecodedJpeg{{0xff, 0xd8, 0x01, 0xff, 0xd9}, frames, kFrameWidth, kFrameHeight};
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        stopped = true;
+        closed = true;
+        done = true;
+    }
+};
+
+// The stand-in of the JPEG encoder: SOI, the size, the SHA-256 of the pixels (as text), EOI. Counts its calls.
+std::atomic<int> encoder_calls{0};
+std::string PixelsSha(const LiveFramePixels& p) {
+    std::vector<unsigned char> all;
+    for (const auto v : {p.width, p.height})
+        for (int s = 0; s < 32; s += 8) all.push_back(static_cast<unsigned char>((v >> s) & 0xFF));
+    all.insert(all.end(), p.bytes.begin(), p.bytes.end());
+    return m2::FixedCompositeBytesSha256(all);
+}
+std::vector<std::uint8_t> FakeEncoder(const LiveFramePixels& p) {
+    ++encoder_calls;
+    std::vector<std::uint8_t> out{0xFF, 0xD8};
+    const auto sha = PixelsSha(p);
+    out.insert(out.end(), sha.begin(), sha.end());
+    out.push_back(0xFF);
+    out.push_back(0xD9);
+    return out;
+}
+std::string ShaOfFakeJpeg(const std::vector<std::uint8_t>& jpeg) {
+    if (jpeg.size() != 68) return {};
+    return std::string(jpeg.begin() + 2, jpeg.begin() + 66);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The settings folders: a condition v3 made by the development tool (as in the live composite test).
+// ---------------------------------------------------------------------------------------------------------------------
+fs::path profile_path;
+const auto kNow = std::chrono::system_clock::time_point{std::chrono::seconds{1800000000}};
+const m2::FixedCompositeSha256 kHash = [](const std::vector<unsigned char>& bytes) { return m2::FixedCompositeBytesSha256(bytes); };
+std::string Policy() {
+    return std::string("{\"schema\":\"a0.wpd-registration-policy.v1\",\"registration\":{\"envelope\":{\"positionMm\":5,"
+        "\"rotationDeg\":1.5,\"tiltDeg\":2.5,\"heightPercent\":3},"
+        "\"limits\":{\"brownLoweAlpha\":8,\"brownLoweBeta\":0.3,\"minimumUniqueBlocks\":3,\"maximumPredictionSigmaPx\":0.5,\"maximumResidualRmsPx\":0.75,"
+        "\"maximumResidualP95Px\":1.5,\"maximumBinBiasPx\":0.4,\"convergencePx\":0.05,\"startAgreementPx\":0.25},"
+        "\"geometry\":{\"omegaMarginPx\":2,\"guardPx\":72,\"bandHalfWidthPx\":96},\"surfaceEnvelope\":{\"heightMm\":10,\"tiltDeg\":4},"
+        "\"applyBeyondEnvelope\":true,\"surfaceScaleWarnPercent\":null,\"parallax\":{\"maxLiftMm\":1},\"live\":null},"
+        "\"seamGate\":{\"limitPx\":1,\"guardBandPx\":8},\"revisionRules\":{\"manualAdjustmentMaxSeamPx\":null}}");
+}
+constexpr const char* kRotated = "{\"schema\":\"a0.wpd-mount-orientation.v1\",\"mountOrientation\":\"rotated-180\"}";
+int folder_serial = 0;
+fs::path NewFolder(const std::string& name) {
+    const auto root = TempParent() / ("a0-agent-stage2-" + name + "-" + std::to_string(++folder_serial) + "-" +
+        std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    fs::create_directories(root);
+    return root;
+}
+fs::path MakeSettings(const std::string& name, bool rotated, std::array<long long, 4> region) {
+    const auto root = NewFolder(name);
+    WriteAll(root / "wpd-registration-policy.json", Policy());
+    if (rotated) WriteAll(root / kMountOrientationSettingsName, kRotated);
+    FixedConditionV3Request request;
+    request.settings_folder = root;
+    request.kind = m2::FixedCompositeRevisionKind::created;
+    request.profile = profile_path;
+    request.region_um = region;
+    request.dpi = 1016;
+    request.layer_two = m2::LayerTwoStrainDesignV3{64.0, 0.5};
+    const auto made = MakeFixedCompositeConditionV3File(request, kHash, kNow);
+    Check(made.made, "the tool made the condition v3: " + made.message);
+    return root;
+}
+const std::array<long long, 4> kRegion{580000, 100000, 598000, 108000};
+const std::array<long long, 4> kOtherRegion{581000, 100000, 597000, 108000};
+
+// The picture that the development preview's functions draw from the same frames with the condition's own plan (the reference).
+std::string ReferenceSha(const fs::path& folder, m2::MountOrientation mount, const LiveViewMaps* maps) {
+    const auto source = LoadFixedPreviewSource(AgentConditionFile(folder), kHash);
+    LiveFramePixels a{kFrameWidth, kFrameHeight, {}}, b{kFrameWidth, kFrameHeight, {}};
+    {
+        std::lock_guard lock(world.mutex);
+        a.bytes.assign(world.a.bytes.begin(), world.a.bytes.end());
+        b.bytes.assign(world.b.bytes.begin(), world.b.bytes.end());
+    }
+    const auto reduced = ReduceLivePair(a, b, mount);
+    const auto choice = ChooseLiveComposite(source, mount, reduced.a.width, reduced.a.height, maps);
+    if (choice.mode != PreviewCMode::fixed_composite) return "not-drawn";
+    const auto frame = DrawLiveComposite(choice, reduced.a, reduced.b);
+    if (frame.outcome != LiveCompositeOutcome::drawn) return "not-drawn";
+    return PixelsSha(frame.pixels);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The host: the real stage 2 session behind the real stage 2 dispatcher.
+// ---------------------------------------------------------------------------------------------------------------------
+using Session = WpdCameraAgentV2Session<FakeCamera, FakeBackend>;
+using Dispatcher = WpdCameraAgentV2Dispatcher<Session>;
+const std::vector<std::string> kAliases{"CAM-A", "CAM-B"};
+
+struct Agent {
+    Session session;
+    Dispatcher dispatcher;
+    explicit Agent(WpdAgentStage2Boundaries boundaries)
+        : session(std::move(boundaries)), dispatcher(session, 4242, [] { return true; }, [](std::string_view line) { Log(std::string(line)); }) {}
+    ~Agent() { (void)dispatcher.Shutdown(); }
+};
+WpdAgentStage2Boundaries Boundaries(const fs::path& folder, std::optional<LiveViewMaps> maps = std::nullopt) {
+    WpdAgentStage2Boundaries boundaries;
+    boundaries.settings_folder = folder;
+    boundaries.encoder = FakeEncoder;
+    boundaries.view_maps = std::move(maps);
+    boundaries.hash = kHash;
+    return boundaries;
+}
+
+int request_serial = 0, press_serial = 0;
+std::string NextId() { return "req-" + std::to_string(++request_serial); }
+std::string NextPressId() {
+    std::ostringstream s;
+    s << std::hex;
+    s.width(32);
+    s.fill('0');
+    s << ++press_serial;
+    return s.str();
+}
+std::vector<std::string> answers_seen;   // every answer, for the search of what must not leave the Agent
+
+struct Exchange {
+    std::string raw;
+    WpdAgentV2ResponseParse parse;
+};
+Exchange Send(Agent& agent, const WpdAgentV2Request& request, const WpdAgentV2ResponseExpectation& expectation) {
+    Exchange exchange;
+    exchange.raw = agent.dispatcher.Handle(BuildWpdAgentV2Request(request));
+    answers_seen.push_back(exchange.raw);
+    exchange.parse = ParseWpdAgentV2Response(exchange.raw, expectation);
+    if (!exchange.parse.ok) Check(false, "the answer is read by the client's reader: " + exchange.parse.violation);
+    return exchange;
+}
+std::optional<WpdAgentV2HelloPayload> Hello(Agent& agent) {
+    WpdAgentV2Request request;
+    request.request_id = NextId();
+    request.operation = WpdAgentV2Operation::Hello;
+    const auto exchange = Send(agent, request, WpdAgentV2ResponseExpectation::ForHello(request.request_id, kAliases));
+    if (const auto* hello = std::get_if<WpdAgentV2HelloPayload>(&exchange.parse.response.payload)) return *hello;
+    return std::nullopt;
+}
+WpdAgentV2StatePayload State(Agent& agent) {
+    WpdAgentV2Request request;
+    request.request_id = NextId();
+    request.operation = WpdAgentV2Operation::State;
+    const auto exchange = Send(agent, request, WpdAgentV2ResponseExpectation::ForState(request.request_id, kAliases));
+    if (const auto* state = std::get_if<WpdAgentV2StatePayload>(&exchange.parse.response.payload)) return *state;
+    Check(false, "a state answer");
+    return {};
+}
+// The result code of a press.
+std::string Press(Agent& agent, WpdAgentV2Press press, std::string alias = {},
+    WpdAgentV2Direction direction = WpdAgentV2Direction::Left, WpdAgentV2StepSize size = WpdAgentV2StepSize::Coarse,
+    std::uint32_t seen_serial = 0, std::string press_id = {}) {
+    WpdAgentV2Request request;
+    request.request_id = NextId();
+    request.operation = WpdAgentV2Operation::Press;
+    request.press = press;
+    request.press_id = press_id.empty() ? NextPressId() : press_id;
+    request.camera_alias = std::move(alias);
+    request.direction = direction;
+    request.size = size;
+    request.seen_serial = seen_serial;
+    WpdAgentV2PressPayload sent;
+    sent.press = press;
+    sent.press_id = request.press_id;
+    sent.camera_alias = request.camera_alias;
+    sent.direction = direction;
+    sent.size = size;
+    sent.seen_serial = seen_serial;
+    const auto raw = agent.dispatcher.Handle(BuildWpdAgentV2Request(request));
+    answers_seen.push_back(raw);
+    auto parse = ParseWpdAgentV2Response(raw, WpdAgentV2ResponseExpectation::ForPress(request.request_id, sent));
+    if (!parse.ok) parse = ParseWpdAgentV2Response(raw, WpdAgentV2ResponseExpectation::ForRefusal(request.request_id));
+    Check(parse.ok, "a press answer is read by the client's reader");
+    return parse.response.result_code;
+}
+std::optional<WpdAgentV2CompositeFramePayload> CompositeFrame(Agent& agent, std::string* code = nullptr) {
+    WpdAgentV2Request request;
+    request.request_id = NextId();
+    request.operation = WpdAgentV2Operation::CompositeFrame;
+    const auto raw = agent.dispatcher.Handle(BuildWpdAgentV2Request(request));
+    auto parse = ParseWpdAgentV2Response(raw, WpdAgentV2ResponseExpectation::ForCompositeFrame(request.request_id));
+    if (!parse.ok) parse = ParseWpdAgentV2Response(raw, WpdAgentV2ResponseExpectation::ForRefusal(request.request_id));
+    Check(parse.ok, "a compositeFrame answer is read by the client's reader");
+    if (code) *code = parse.response.result_code;
+    if (const auto* picture = std::get_if<WpdAgentV2CompositeFramePayload>(&parse.response.payload)) return *picture;
+    return std::nullopt;
+}
+
+template <class Predicate>
+bool PumpUntil(Agent& agent, Predicate&& predicate, int timeout_ms = 60000) {
+    const auto limit = Clock::now() + std::chrono::milliseconds(timeout_ms);
+    while (Clock::now() < limit) {
+        agent.dispatcher.Tick();
+        if (predicate()) return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    return false;
+}
+const WpdAgentV2CompositeRow* Row(const WpdAgentV2StatePayload& state, const std::string& kind) {
+    for (const auto& row : state.composite.rows) if (row.kind == kind) return &row;
+    return nullptr;
+}
+std::string RowText(const WpdAgentV2StatePayload& state, const std::string& kind) {
+    const auto* row = Row(state, kind);
+    return row ? row->text : std::string("<none>");
+}
+bool StepAllowed(const WpdAgentV2StatePayload& state) { return state.presses.size() == 3 && state.presses[2].allowed; }
+std::string StepReason(const WpdAgentV2StatePayload& state) { return state.presses.size() == 3 ? state.presses[2].reason : std::string(); }
+
+// Starts Live and waits until a picture of P is out. Returns it.
+std::optional<WpdAgentV2CompositeFramePayload> StartAndDraw(Agent& agent) {
+    Check(Press(agent, WpdAgentV2Press::StartLive) == "PressAccepted", "StartLive is accepted");
+    std::optional<WpdAgentV2CompositeFramePayload> picture;
+    const bool drawn = PumpUntil(agent, [&] {
+        picture = CompositeFrame(agent);
+        return picture && picture->placement_serial == State(agent).placement.serial;
+    });
+    Check(drawn, "a picture of P is drawn after StartLive");
+    return picture;
+}
+void StopAndWait(Agent& agent) {
+    Check(Press(agent, WpdAgentV2Press::StopLive) == "PressAccepted", "StopLive is accepted");
+    Check(PumpUntil(agent, [&] { return State(agent).presses[0].allowed; }), "Live stops and StartLive is allowed again");
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The scenes.
+// ---------------------------------------------------------------------------------------------------------------------
+void BeforeLive(const fs::path& folder) {
+    Agent agent(Boundaries(folder));
+    const auto hello = Hello(agent);
+    CHECK(hello.has_value());
+    if (hello) {
+        CHECK(hello->stage == 2);
+        CHECK(hello->cameras == kAliases);
+        CHECK(hello->movable_cameras == std::vector<std::string>{"CAM-B"});
+        CHECK(hello->sizes.size() == 2 && hello->sizes[0].text == "細かい（4 px・0.05°）" && hello->sizes[1].text == "粗い（12 px・0.20°）");
+    }
+    const auto state = State(agent);
+    CHECK(state.composite.status == WpdAgentV2CompositeStatus::Unavailable && state.composite.frame_number == 0);
+    CHECK(state.composite.rows.size() == 2 && state.composite.rows[0].kind == "unconfirmed" && RowText(state, "status") == kAgentCompositeLiveStoppedText);
+    CHECK(state.placement.source == WpdAgentV2PlacementSource::None && state.placement.serial == 0);
+    CHECK(!StepAllowed(state) && StepReason(state) == kAgentStepReasonNotLive);
+    CHECK(state.level.size() == 2 && state.level[0].mark == WpdAgentV2LevelMark::None && state.level[0].text == kLevelNoneText);
+    // Before a condition is read the words say the place, not the side.
+    CHECK(state.level[0].position == "1 台目のカメラ" && state.step_cameras.size() == 1 && state.step_cameras[0].text == "2 台目の映像");
+    std::string code;
+    CHECK(!CompositeFrame(agent, &code) && code == "CompositeFrameUnavailable");
+}
+
+void DrawsWithP(const fs::path& folder, const fs::path& rotated_folder) {
+    for (const bool rotated : {false, true}) {
+        for (const bool synthetic : {false, true}) {
+            ClearLog();
+            const auto& root = rotated ? rotated_folder : folder;
+            const auto mount = rotated ? m2::MountOrientation::rotated_180 : m2::MountOrientation::normal;
+            const std::optional<LiveViewMaps> maps = synthetic ? std::optional<LiveViewMaps>(synthetic_live_view_maps::SyntheticD810Maps(kFrameWidth, kFrameHeight))
+                                                               : std::nullopt;
+            const std::string label = std::string(rotated ? "rotated" : "normal") + (synthetic ? " synthetic S" : " nominal S");
+            Agent agent(Boundaries(root, maps));
+            const auto picture = StartAndDraw(agent);
+            Check(picture.has_value(), "picture: " + label);
+            if (!picture) continue;
+            const auto state = State(agent);
+            Check(state.composite.status == WpdAgentV2CompositeStatus::Drawn && state.composite.frame_number >= picture->frame_number, "drawn: " + label);
+            Check(state.placement.source == WpdAgentV2PlacementSource::FixedCondition && state.placement.serial == 1, "the condition's P, serial 1: " + label);
+            Check(picture->placement_serial == 1, "the picture says the P it was drawn with: " + label);
+            // The picture is the development preview's picture of the same frames.
+            const auto reference = ReferenceSha(root, mount, maps ? &*maps : nullptr);
+            Check(ShaOfFakeJpeg(picture->jpeg) == reference, "the pixels are the preview's: " + label);
+            const auto last = agent.session.LastPicture();
+            Check(last && last->width == picture->width && last->height == picture->height && last->pixels.width == picture->width, "the JPEG has C's size: " + label);
+            Check(RowText(state, "position") == "位置: 校正の時のまま", "position row: " + label);
+            Check(RowText(state, "seamVideo") == AgentSeamVideoRowText(), "seamVideo row: " + label);
+            const auto still = RowText(state, "seamStill");
+            Check(still == AgentSeamStillRowText(1.0, 1016) && still.find(" mm（1 px）: まだ撮影していません") != std::string::npos, "seamStill row: " + still);
+            Check(RowText(state, "viewMap") == AgentViewMapRowText(synthetic), "viewMap row: " + label);
+            Check(Row(state, "status") == nullptr, "no status row while a picture of P is out: " + label);
+            Check(state.level[0].position == "左側のカメラ" && state.level[1].position == "右側のカメラ" && state.step_cameras[0].text == "右側の映像",
+                "position words from the condition: " + label);
+            Check(LogHas(synthetic ? "live_view_map_given=1" : "live_view_map=nominal"), "the log line of S: " + label);
+            Check(LogHas("C agent_condition result=read condition_tag="), "the condition read line: " + label);
+        }
+    }
+}
+
+void PlacementGoesOn(const fs::path& folder) {
+    // A folder of its own, whose condition is replaced below.
+    const auto root = NewFolder("carry");
+    for (const auto& entry : fs::directory_iterator(folder)) fs::copy(entry.path(), root / entry.path().filename(), fs::copy_options::recursive);
+    Agent agent(Boundaries(root));
+    CHECK(StartAndDraw(agent).has_value());
+    CHECK(State(agent).placement.serial == 1);
+    StopAndWait(agent);
+    auto state = State(agent);
+    CHECK(state.composite.status == WpdAgentV2CompositeStatus::Unavailable && RowText(state, "status") == kAgentCompositeLiveStoppedText);
+    CHECK(state.placement.source == WpdAgentV2PlacementSource::FixedCondition && state.placement.serial == 1);
+    std::string code;
+    CHECK(!CompositeFrame(agent, &code) && code == "CompositeFrameUnavailable");
+    // The same condition: P and its serial stay.
+    const auto again = StartAndDraw(agent);
+    CHECK(again && again->placement_serial == 1 && State(agent).placement.serial == 1);
+    StopAndWait(agent);
+    // Another condition: P is the new condition's, and the serial goes on from where it was.
+    const auto other = MakeSettings("other", false, kOtherRegion);
+    std::error_code ignored;
+    fs::remove_all(root, ignored);
+    fs::create_directories(root);
+    for (const auto& entry : fs::directory_iterator(other)) fs::copy(entry.path(), root / entry.path().filename(), fs::copy_options::recursive);
+    const auto changed = StartAndDraw(agent);
+    CHECK(changed && changed->placement_serial == 2 && State(agent).placement.serial == 2);
+    CHECK(changed && ShaOfFakeJpeg(changed->jpeg) == ReferenceSha(root, m2::MountOrientation::normal, nullptr));
+    fs::remove_all(other, ignored);
+    fs::remove_all(root, ignored);
+}
+
+// A condition that the Agent cannot use is said with a fixed sentence; nothing of the folder or of an exception leaves the Agent.
+void ConditionRefused() {
+    const std::string needle = "zq7needleuser";
+    struct Case {
+        std::string name;
+        std::function<void(const fs::path&)> write;
+        AgentConditionCode code;
+    };
+    const std::vector<Case> cases{
+        {"absent", [](const fs::path&) {}, AgentConditionCode::absent},
+        {"damaged", [](const fs::path& root) { WriteAll(AgentConditionFile(root), "{\"schema\":\"a0.wpd-fixed-composite-condition.v3\",\"x\":"); },
+            AgentConditionCode::invalid},
+        {"mount", [](const fs::path& root) { WriteAll(root / kMountOrientationSettingsName, "{\"schema\":1}"); }, AgentConditionCode::mount_unreadable},
+    };
+    for (const auto& c : cases) {
+        ClearLog();
+        answers_seen.clear();
+        const auto root = NewFolder(needle + "-" + c.name);
+        c.write(root);
+        const auto read = ReadAgentCondition(root, kHash);
+        Check(read.code == c.code, "the code of the reading: " + c.name);
+        Agent agent(Boundaries(root));
+        Check(Press(agent, WpdAgentV2Press::StartLive) == "PressAccepted", "StartLive is accepted without a condition: " + c.name);
+        Check(PumpUntil(agent, [&] { const auto s = State(agent); return s.cameras.size() == 2 && s.cameras[0].state == WpdAgentCameraState::Live; }, 5000),
+            "the session runs: " + c.name);
+        const auto state = State(agent);
+        Check(state.composite.status == WpdAgentV2CompositeStatus::Unavailable, "no picture: " + c.name);
+        Check(RowText(state, "status") == AgentConditionText(c.code), "the fixed sentence: " + c.name);
+        Check(Row(state, "seamStill") == nullptr && Row(state, "position") == nullptr, "no row of a condition: " + c.name);
+        Check(!StepAllowed(state) && StepReason(state) == kAgentStepReasonNoCondition, "no step without a condition: " + c.name);
+        Check(state.placement.source == WpdAgentV2PlacementSource::None, "no position: " + c.name);
+        Check(LogHas("C agent_condition result=" + std::string(AgentConditionLogCode(c.code))), "the log code: " + c.name);
+        StopAndWait(agent);
+        for (const auto& answer : answers_seen) Check(answer.find(needle) == std::string::npos, "the folder is not in an answer: " + c.name);
+        for (const auto& line : LogCopy()) Check(line.find(needle) == std::string::npos, "the folder is not in the log: " + c.name);
+        std::error_code ignored;
+        fs::remove_all(root, ignored);
+    }
+    // A condition of the right file but not v3 is its own code (a record of v1 is refused before it is used).
+    CHECK(AgentConditionText(AgentConditionCode::not_v3).find("v3") != std::string::npos);
+    // Every sentence of the table is allowed text of the pipe and is fixed (not empty except for `read`).
+    for (const auto& entry : kAgentConditionCodes) {
+        const auto text = AgentConditionText(entry.code);
+        Check(entry.code == AgentConditionCode::read ? text.empty() : IsWpdAgentV2NonEmptyText(text), "allowed sentence: " + std::string(entry.log_code));
+    }
+}
+
+// The log line form: no SHA-256 in full, the tag of eight digits.
+void LogLines() {
+    const std::string sha(64, 'a');
+    CHECK(AgentLogLine("C live_placement condition_sha256=" + sha + " x=1") == "C live_placement condition_sha256=aaaaaaaa x=1");
+    CHECK(AgentLogLine("short=" + std::string(63, 'b')) == "short=" + std::string(63, 'b'));
+    CHECK(AgentConditionTag(sha) == "aaaaaaaa" && AgentConditionTag("xyz") == "none");
+    for (const auto& line : LogCopy()) {
+        std::size_t run = 0, longest = 0;
+        for (const char c : line) {
+            run = std::isxdigit(static_cast<unsigned char>(c)) ? run + 1 : 0;
+            longest = std::max(longest, run);
+        }
+        Check(longest < 64, "no whole SHA-256 in a log line");
+    }
+}
+
+// The press id ledger behind the real session: a full table of the control presses refuses a StartLive and still judges a StopLive.
+void ControlLedger(const fs::path& folder) {
+    ClearLog();
+    Agent agent(Boundaries(folder));
+    CHECK(StartAndDraw(agent).has_value());
+    // 1,023 more control presses: StartLive while Live runs is not allowed, and its id is remembered.
+    int refused = 0;
+    for (std::size_t index = 1; index < kWpdAgentV2ControlLedgerCapacity; ++index) {
+        if (Press(agent, WpdAgentV2Press::StartLive) == "PressNotAllowed") ++refused;
+    }
+    CHECK(refused == static_cast<int>(kWpdAgentV2ControlLedgerCapacity) - 1);
+    CHECK(Press(agent, WpdAgentV2Press::StartLive) == "PressIdTableFull");
+    CHECK(Press(agent, WpdAgentV2Press::StopLive) == "PressAccepted");
+    CHECK(LogHas("agent_press_ledger=control-full press=StopLive remembered=0"));
+    CHECK(PumpUntil(agent, [&] { return State(agent).composite.status == WpdAgentV2CompositeStatus::Unavailable; }, 10000));
+    // A repeated id is refused whatever it carried.
+    const auto id = NextPressId();
+    CHECK(Press(agent, WpdAgentV2Press::StepPosition, "CAM-A", WpdAgentV2Direction::Left, WpdAgentV2StepSize::Fine, 0, id) == "CameraNotMovable");
+    CHECK(Press(agent, WpdAgentV2Press::StepPosition, "CAM-B", WpdAgentV2Direction::Left, WpdAgentV2StepSize::Fine, 0, id) == "PressAlreadySeen");
+    // The ending stops the lanes and the workers.
+    CHECK(agent.dispatcher.Shutdown());
+    CHECK(LogHas("agent_shutdown=closed"));
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The sources.
+// ---------------------------------------------------------------------------------------------------------------------
+std::string StripComments(const std::string& text) {
+    std::string out;
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        if (text.compare(i, 2, "//") == 0) {
+            while (i < text.size() && text[i] != '\n') ++i;
+            if (i < text.size()) out += '\n';
+            continue;
+        }
+        if (text.compare(i, 2, "/*") == 0) {
+            const auto end = text.find("*/", i + 2);
+            i = end == std::string::npos ? text.size() : end + 1;
+            continue;
+        }
+        out += text[i];
+    }
+    return out;
+}
+std::size_t Count(const std::string& text, const std::string& part) {
+    std::size_t n = 0;
+    for (auto at = text.find(part); at != std::string::npos; at = text.find(part, at + 1)) ++n;
+    return n;
+}
+std::string Source(const fs::path& root, const std::string& relative) {
+    const auto text = ReadAll(root / relative);
+    Check(!text.empty(), "the source is read: " + relative);
+    return StripComments(text);
+}
+
+void Sources(const fs::path& root) {
+    const std::string inc = "src/phase0/include/a0/phase0/experimental/";
+    const std::vector<std::string> lanes{inc + "agent_stage2_condition.hpp", inc + "agent_stage2_composite.hpp",
+        inc + "wpd_camera_agent_v2_dispatcher.hpp", inc + "wpd_camera_agent_v2_session.hpp"};
+    // The settings folder and the condition file are named once each, in the condition header, by the same expressions as the window's.
+    const auto condition = Source(root, lanes[0]);
+    CHECK(Count(condition, "return WpdPhase0Folder();") == 1 && Count(condition, "WpdPhase0Folder()") == 1);
+    CHECK(Count(condition, "return folder / a0::m2::experimental::kFixedCompositeConditionName;") == 1 &&
+        Count(condition, "kFixedCompositeConditionName") == 1);
+    CHECK(Count(condition, "WpdAppDataFolder") == 0 && Count(condition, "AgentIdentityMapPath") == 0);
+    for (std::size_t index = 1; index < lanes.size(); ++index) {
+        const auto text = Source(root, lanes[index]);
+        Check(Count(text, "WpdPhase0Folder") == 0 && Count(text, "WpdAppDataFolder") == 0 && Count(text, "kFixedCompositeConditionName") == 0,
+            "no other place names a folder: " + lanes[index]);
+    }
+    // The places of the window, by their own expressions, counted per file (a change to one of them changes a count).
+    const auto window_ui = Source(root, "src/phase0/experimental/wpd_dual_preview_ui.hpp");
+    CHECK(Count(window_ui, "WpdPhase0Folder()/a0::m2::experimental::kFixedCompositeConditionName") == 2);
+    CHECK(Count(window_ui, "WpdPhase0Folder()") == 2);
+    CHECK(Count(window_ui, "WpdAppDataFolder()/\"wpd-pair-reviews\"") == 1 && Count(window_ui, "WpdAppDataFolder()") == 1);
+    const auto recalibration = Source(root, "src/phase0/experimental/wpd_recalibration_ui.hpp");
+    CHECK(Count(recalibration, ":WpdPhase0Folder();") == 1 && Count(recalibration, "WpdPhase0Folder()") == 1);
+    CHECK(Count(recalibration, "WpdAppDataFolder()/\"wpd-pair-reviews\"") == 1 && Count(recalibration, "WpdAppDataFolder()") == 1);
+    const auto window_main = Source(root, "src/phase0/experimental/wpd_dual_preview_main.cpp");
+    CHECK(Count(window_main, "WpdPhase0Folder()/kMountOrientationSettingsName") == 1);
+    // The same folders as paths (nothing is opened).
+    CHECK(AgentSettingsFolder() == WpdPhase0Folder());
+    CHECK(AgentConditionFile(AgentSettingsFolder()) == WpdPhase0Folder() / m2::kFixedCompositeConditionName);
+    // The dispatcher judges a press by WpdAgentV2JudgePress only, and the session's rule is asked from inside it.
+    const auto dispatcher = Source(root, lanes[2]);
+    CHECK(Count(dispatcher, "WpdAgentV2JudgePress(") == 1);
+    CHECK(Count(dispatcher, ".Remember(") == 0 && Count(dispatcher, "WpdAgentV2StepTargetRejection") == 0);
+    CHECK(Count(dispatcher, "session_.Press(") == 1);
+    const auto judge_at = dispatcher.find("WpdAgentV2JudgePress(");
+    const auto press_at = dispatcher.find("session_.Press(");
+    CHECK(judge_at != std::string::npos && press_at != std::string::npos && press_at > judge_at && press_at - judge_at < 200);
+    // The words the Agent must not carry, and no #if, in the lanes.
+    for (const auto& lane : lanes) {
+        const auto text = Source(root, lane);
+        for (const char* word : {"#if", "GetEnvironmentVariable", "getenv", "dupenv", "LoadLibrary", "GetProcAddress", "WpdSettings",
+                 "DefaultIdentityMapPath", "wpd_dual_preview_", "live_placement_controls_ui", "live_registration_estimate", "EstimateLiveRegistration",
+                 "ConnectedLiveEstimatorEntrance", "RegOpenKey", "SendCommand"}) {
+            Check(text.find(word) == std::string::npos, lane + " does not hold " + word);
+        }
+    }
+    // Not on yet: the Agent's main reads none of the stage 2 headers and no word of v2.
+    const auto agent_main = Source(root, "src/phase0/wpd_camera_agent_main.cpp");
+    for (const char* word : {"agent_stage2_", "wpd_camera_agent_v2", "WpdAgentV2", "WpdCameraAgentV2", "wpd-dual.v2", "live_hand_lane", "d810_level_text"}) {
+        Check(agent_main.find(word) == std::string::npos, std::string("the Agent's main does not read ") + word);
+    }
+}
+
+}  // namespace
+
+int main(int argc, char* argv[]) {
+    try {
+        if (argc != 3) throw std::invalid_argument("expected the repository root and the shared rig profile v2 fixture folder");
+        const fs::path root = argv[1], fixtures = argv[2];
+        profile_path = fixtures / "calibrated-draft.json";
+        if (ReadAll(profile_path).empty()) throw std::runtime_error("fixture profile is missing");
+        const auto step = [](const char* name) { std::cerr << "[" << name << "]" << std::endl; };
+        step("sources");
+        Sources(root);
+        const auto normal = MakeSettings("normal", false, kRegion);
+        const auto rotated = MakeSettings("rotated", true, kRegion);
+        step("before live");
+        BeforeLive(normal);
+        step("draws with P");
+        DrawsWithP(normal, rotated);
+        step("log lines");
+        LogLines();
+        step("placement goes on");
+        PlacementGoesOn(normal);
+        step("condition refused");
+        ConditionRefused();
+        step("control ledger");
+        ControlLedger(normal);
+        LogLines();
+        std::error_code ignored;
+        for (const auto& folder : {normal, rotated}) fs::remove_all(folder, ignored);
+    } catch (const std::exception& e) {
+        ++failures;
+        std::cerr << "unexpected exception: " << e.what() << '\n';
+    }
+    std::cout << checks << " checks, " << failures << " failures\n";
+    return failures ? 1 : 0;
+}

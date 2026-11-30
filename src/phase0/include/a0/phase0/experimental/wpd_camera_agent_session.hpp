@@ -234,7 +234,31 @@ public:
         if(s.block)throw std::runtime_error("the Live session was not confirmed closed");
     }
 
+    // ---- what a host that draws from the frames reads ----
+
+    // A session runs and was not asked to stop (by a press, a failure or the ending).
+    bool LiveRunning(){
+        std::lock_guard lock(shared_->mutex);
+        return RunningLocked();
+    }
+    // Calls `visit(index, camera)` for each camera of a session that runs and was not asked to stop, with the session's mutex held (the
+    // camera's members are read under the camera's own mutex by the visitor). Opens nothing and sends nothing. False when no session runs.
+    template<class Visit>
+    bool VisitRunningCameras(Visit&& visit){
+        std::lock_guard lock(shared_->mutex);
+        if(!RunningLocked())return false;
+        for(std::size_t index=0;index<shared_->run->cameras.size();++index){
+            if(shared_->run->cameras[index])visit(index,*shared_->run->cameras[index]);
+        }
+        return true;
+    }
+
 private:
+    // Called with the mutex held.
+    bool RunningLocked() const {
+        const auto& s=*shared_;
+        return s.run && !s.finished && !s.block && !s.start_failure && !s.closing && !s.run->stopping;
+    }
     // One Live session: the state that both workers share, the cameras and the workers. Heap allocated and never moved, because the
     // cameras hold references into it.
     struct Run {

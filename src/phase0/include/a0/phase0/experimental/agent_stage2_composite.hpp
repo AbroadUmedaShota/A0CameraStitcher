@@ -1,0 +1,334 @@
+#pragma once
+// The composite lane of the stage 2 Camera Agent: every 80 ms it takes the newest pair of decoded live frames, draws the composite C with the
+// functions the development preview draws it with (live_composite_frame.hpp), turns the picture into a JPEG through one function given by the
+// host, and keeps the newest picture for the pipe. A second thread is the runtime's own worker (LiveRegistrationRuntime::Work), which bakes
+// camera B's table again whenever the confirmed position P is to change. No estimate runs: the runtime is given LiveEstimatorNotConnected and a
+// frame source that never has frames for it, and the machine is told that the condition has no live estimate (the operator app estimates
+// nothing when Live View starts and has no estimate button).
+//
+// What is drawn: C is drawn only with a plan whose table was baked for P (the plan the machine committed). While a new position waits to be
+// baked, the picture drawn before stays and the view says that the picture is being drawn again. Every picture carries the serial of the P it
+// was drawn with (placementSerial).
+//
+// What this header does not hold: a window, a camera, a pipe, a file, an environment variable or the encoder of the JPEG. The frames come from
+// the host's function (the cameras of the session); the JPEG from the host's encoder; the log from the host's function.
+#include "a0/m2/experimental/mount_orientation.hpp"
+#include "a0/phase0/experimental/fixed_composite_preview.hpp"
+#include "a0/phase0/experimental/live_composite_frame.hpp"
+#include "a0/phase0/experimental/live_registration_runtime.hpp"
+#include "a0/phase0/experimental/live_view_frame_map.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <condition_variable>
+#include <cstdint>
+#include <exception>
+#include <functional>
+#include <iomanip>
+#include <locale>
+#include <sstream>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <stop_token>
+#include <string>
+#include <thread>
+#include <utility>
+#include <vector>
+
+namespace a0::phase0::experimental {
+
+inline constexpr std::chrono::milliseconds kAgentCompositePeriod{80};
+// The period of the runtime's worker (the bake of B's table).
+inline constexpr std::chrono::milliseconds kAgentBakePeriod{20};
+
+// The newest decoded frames of the two cameras, as the host reads them from its cameras (BGRA, the layout of LiveFramePixels).
+struct AgentFramePair {
+    LiveFramePixels a, b;
+    std::uint64_t number_a{}, number_b{};
+};
+using AgentFrameSource = std::function<std::optional<AgentFramePair>()>;
+// The one place where a picture of C becomes a JPEG. The host gives it; an empty answer or an exception means that no JPEG was made.
+using AgentCompositeJpegEncoder = std::function<std::vector<std::uint8_t>(const LiveFramePixels&)>;
+using AgentLogFunction = std::function<void(const std::string&)>;
+
+// The sentences of the lane (UTF-8, fixed).
+[[nodiscard]] inline std::string AgentCompositeWaitingText() { return "つないだ映像を待っています"; }
+[[nodiscard]] inline std::string AgentCompositeRebakingText() { return "位置を変えたつないだ映像を描いています。少しお待ちください"; }
+[[nodiscard]] inline std::string AgentCompositeNotBuiltText() {
+    return "この位置ではつないだ映像を作れませんでした。直前の映像のまま表示しています";
+}
+[[nodiscard]] inline std::string AgentCompositeNoJpegText() {
+    return "つないだ映像を画像にできませんでした。直前の映像のまま表示しています";
+}
+
+// ---- The rows of the band (UTF-8; the client shows them as they are). Provisional wording; the numbers are made here. ----
+[[nodiscard]] inline std::string AgentUnconfirmedRowText() {
+    return "未確認　この合成はまだ確かめていません（校正が正式ではありません）";
+}
+// Where P came from, and for a position set by hand the amounts entered (LiveHandMovesText, the development preview's words of the amounts).
+[[nodiscard]] inline std::string AgentPositionRowText(const LivePlacementView& view) {
+    if (view.source == LivePlacementSource::manual && view.hand_entered) {
+        return "位置: 手で直した位置（" + LiveHandMovesText(*view.hand_entered) + "。手で直す前の位置から）";
+    }
+    if (view.source == LivePlacementSource::fixed_condition) return "位置: 校正の時のまま";
+    return "位置: " + LivePlacementSourceText(view.source);
+}
+[[nodiscard]] inline std::string AgentSeamVideoRowText() { return "継ぎ目のずれ（映像）: この画面では測りません"; }
+// The seam line of the condition (#385) in millimetres of the output and in its pixels; stage 2 never captures, so the line is not reached.
+[[nodiscard]] inline std::string AgentSeamStillRowText(double limit_px, std::uint32_t dpi) {
+    if (!std::isfinite(limit_px) || !(limit_px > 0) || dpi == 0) return "継ぎ目の線: まだ撮影していません";
+    std::ostringstream mm, px;
+    mm.imbue(std::locale::classic());
+    px.imbue(std::locale::classic());
+    mm << std::fixed << std::setprecision(2) << limit_px * 25.4 / static_cast<double>(dpi);
+    px << std::setprecision(4) << limit_px;
+    return "継ぎ目の線 約 " + mm.str() + " mm（" + px.str() + " px）: まだ撮影していません";
+}
+// S of the picture is not the measured one: the nominal S, or (a test's build only) a synthetic one given by the host.
+[[nodiscard]] inline std::string AgentViewMapRowText(bool given) {
+    return given ? std::string("映像と写真の位置の対応: 試験の値で描いています")
+                 : std::string("映像と写真の位置の対応: 名目の値で描いています。開発用の画面と少し違って見える事があります");
+}
+// The amount of one step of a size, from the same counts as the buttons of the development preview (the client sends no amount).
+[[nodiscard]] inline std::string AgentStepSizeText(bool fine) {
+    const auto move = LiveHandScreenMoveOf(LiveHandCountsOf(LiveHandButton::right, fine));
+    const auto turn = LiveHandScreenMoveOf(LiveHandCountsOf(LiveHandButton::turn_clockwise, fine));
+    return std::string(fine ? "細かい" : "粗い") + "（" + live_hand_detail::Fixed(std::abs(move.right_px), 0) + " px・" +
+        live_hand_detail::Fixed(std::abs(turn.clockwise_deg), 2) + "°）";
+}
+
+enum class AgentCompositeState {
+    waiting,      // no picture yet (no frames, or the first plan not baked yet)
+    drawn,        // a picture of the plan in force exists
+    not_built,    // the last draw failed: the picture drawn before is kept
+    unavailable,  // the condition does not draw C at this size (the plan refused it): no picture
+};
+
+// The newest picture: the JPEG, its size, its number, the serial of the P it was drawn with, the plan it was drawn with and its pixels.
+struct AgentCompositePicture {
+    std::uint32_t frame_number{}, placement_serial{}, width{}, height{};
+    std::vector<std::uint8_t> jpeg;
+    std::shared_ptr<const FixedPreviewPlan> plan;
+    LiveFramePixels pixels;
+};
+
+// What the state of the pipe reads of the lane.
+struct AgentCompositeView {
+    AgentCompositeState state{AgentCompositeState::waiting};
+    bool has_picture{false};
+    std::uint32_t frame_number{}, placement_serial{};
+    // A position waits to be baked: the picture is the one before it.
+    bool rebaking{false};
+    // The sentence of the state (empty when a picture of P is out and nothing waits).
+    std::string status_text;
+    // S of the plan in force, when a plan was chosen; and whether it was given by the host (a test's synthetic S).
+    std::optional<LiveViewMaps> view_maps;
+    bool view_maps_given{false};
+};
+
+class AgentCompositeLane {
+public:
+    struct Config {
+        FixedPreviewSource source;   // the condition (v3) that was read
+        a0::m2::experimental::MountOrientation mount{a0::m2::experimental::MountOrientation::normal};
+        std::shared_ptr<LiveRegistrationRuntime> runtime;
+        AgentFrameSource frames;
+        AgentCompositeJpegEncoder encoder;
+        // S given by the host instead of the build's (a test's synthetic S). Empty: LiveViewMapsFor, as the development preview.
+        std::optional<LiveViewMaps> view_maps;
+        AgentLogFunction log;
+        std::chrono::milliseconds period{kAgentCompositePeriod};
+        std::chrono::milliseconds bake_period{kAgentBakePeriod};
+    };
+
+    explicit AgentCompositeLane(Config config) : config_(std::move(config)) {
+        if (!config_.runtime) throw std::invalid_argument("composite lane: no runtime");
+    }
+    AgentCompositeLane(const AgentCompositeLane&) = delete;
+    AgentCompositeLane& operator=(const AgentCompositeLane&) = delete;
+    ~AgentCompositeLane() { Join(); }
+
+    // Starts the loop of C and the runtime's worker. Once.
+    void Start() {
+        if (started_) return;
+        started_ = true;
+        estimator_ = MakeLiveEstimator([runtime = config_.runtime] { return runtime->CurrentPlan() ? runtime->CurrentPlan() : runtime->BasePlan(); },
+            config_.runtime->Design(), LiveEstimatorNotConnected);
+        bake_ = std::jthread([this](std::stop_token stop) {
+            // No frames for an estimate: the worker bakes and never estimates.
+            const LiveFrameSource none{[] { return false; }, {}};
+            config_.runtime->Work(stop, {}, none, estimator_, config_.bake_period);
+        });
+        loop_ = std::jthread([this](std::stop_token stop) {
+            std::mutex mutex;
+            std::condition_variable_any wake;
+            std::unique_lock lock(mutex);
+            while (!stop.stop_requested()) {
+                try {
+                    DrawOnce();
+                } catch (...) {
+                    Log("C agent_composite pass_failure=1");
+                }
+                (void)wake.wait_for(lock, stop, config_.period, [] { return false; });
+            }
+        });
+    }
+    // Asks both threads to stop. Does not wait. The picture drawn last stays readable.
+    void RequestStop() noexcept {
+        loop_.request_stop();
+        bake_.request_stop();
+    }
+    // Stops both threads and waits for them.
+    void Join() noexcept {
+        RequestStop();
+        if (loop_.joinable()) loop_.join();
+        if (bake_.joinable()) bake_.join();
+    }
+    [[nodiscard]] bool Running() const noexcept { return loop_.joinable() && !loop_.get_stop_token().stop_requested(); }
+
+    [[nodiscard]] AgentCompositeView View() const {
+        std::lock_guard lock(mutex_);
+        return view_;
+    }
+    // The newest picture (empty: none yet).
+    [[nodiscard]] std::optional<AgentCompositePicture> Picture() const {
+        std::lock_guard lock(mutex_);
+        return picture_;
+    }
+    // The plan that the newest picture was drawn with (the plan "on the screen").
+    [[nodiscard]] std::shared_ptr<const FixedPreviewPlan> DrawnPlan() const {
+        std::lock_guard lock(mutex_);
+        return picture_ ? picture_->plan : nullptr;
+    }
+    [[nodiscard]] const std::shared_ptr<LiveRegistrationRuntime>& Runtime() const noexcept { return config_.runtime; }
+
+    // One pass of the loop of C. Public so that the loop is the only thread that draws but a host can see what one pass does.
+    void DrawOnce() {
+        if (!config_.frames) return;
+        std::optional<AgentFramePair> pair;
+        try {
+            pair = config_.frames();
+        } catch (...) {
+            pair.reset();
+        }
+        if (!pair) return;
+        const auto reduced = ReduceLivePair(pair->a, pair->b, config_.mount);
+        const LiveViewMaps* maps = config_.view_maps ? &*config_.view_maps : nullptr;
+        if (choice_.Refresh(config_.source, config_.mount, reduced.a.width, reduced.a.height, maps)) {
+            const auto& chosen = *choice_.choice;
+            if (chosen.mode == PreviewCMode::fixed_composite && chosen.plan.live) config_.runtime->PublishBase(chosen.plan);
+            else config_.runtime->ClearBase();
+            std::string line = "C agent_composite_plan width=" + std::to_string(reduced.a.width) + " height=" + std::to_string(reduced.a.height) +
+                " mode=" + (chosen.mode == PreviewCMode::fixed_composite ? "fixed-composite" : "unavailable");
+            if (chosen.mode == PreviewCMode::fixed_composite) {
+                line += " " + LiveViewMapLogFields(chosen.plan.view_maps);
+                if (config_.view_maps) line += " live_view_map_given=1";
+            }
+            line += " quality_accepted=0";
+            Log(line);
+            std::lock_guard lock(mutex_);
+            if (chosen.mode == PreviewCMode::fixed_composite) view_.view_maps = chosen.plan.view_maps;
+            else view_.view_maps.reset();
+            view_.view_maps_given = config_.view_maps.has_value();
+        }
+        const auto& chosen = *choice_.choice;
+        if (chosen.mode != PreviewCMode::fixed_composite) {
+            const auto frame = DrawLiveComposite(chosen, reduced.a, reduced.b);
+            std::lock_guard lock(mutex_);
+            picture_.reset();
+            view_.state = AgentCompositeState::unavailable;
+            view_.has_picture = false;
+            view_.frame_number = 0;
+            view_.placement_serial = 0;
+            view_.rebaking = false;
+            view_.status_text = frame.text.empty() ? AgentCompositeNotBuiltText() : frame.text;
+            return;
+        }
+        // C is drawn only with a table baked for P: the plan in force (or the base plan before the first bake), and only when it is drawn with P
+        // and P did not change while it was looked at.
+        const auto& runtime = config_.runtime;
+        const auto serial_before = runtime->Status().placement.serial;
+        auto plan = runtime->CurrentPlan();
+        if (!plan) plan = runtime->BasePlan();
+        const bool drawable = plan && runtime->DrawnWithPlacement(plan);
+        const auto serial_after = runtime->Status().placement.serial;
+        if (!drawable || serial_before != serial_after) {
+            std::lock_guard lock(mutex_);
+            view_.rebaking = true;
+            view_.status_text = picture_ ? AgentCompositeRebakingText() : AgentCompositeWaitingText();
+            return;
+        }
+        FixedPreviewChoice draw;
+        draw.mode = chosen.mode;
+        draw.plan = *plan;
+        const auto frame = DrawLiveComposite(draw, reduced.a, reduced.b);
+        if (frame.outcome != LiveCompositeOutcome::drawn) {
+            Fail(AgentCompositeNotBuiltText(), "draw");
+            return;
+        }
+        std::vector<std::uint8_t> jpeg;
+        try {
+            if (config_.encoder) jpeg = config_.encoder(frame.pixels);
+        } catch (...) {
+            jpeg.clear();
+        }
+        if (jpeg.empty()) {
+            Fail(AgentCompositeNoJpegText(), "jpeg");
+            return;
+        }
+        std::lock_guard lock(mutex_);
+        last_failure_.clear();
+        AgentCompositePicture next;
+        if (frame_counter_ < 2'147'483'647U) ++frame_counter_;
+        next.frame_number = frame_counter_;
+        next.placement_serial = static_cast<std::uint32_t>((std::min<std::uint64_t>)(serial_before, 2'147'483'647ULL));
+        next.width = frame.pixels.width;
+        next.height = frame.pixels.height;
+        next.jpeg = std::move(jpeg);
+        next.plan = plan;
+        next.pixels = frame.pixels;
+        picture_ = std::move(next);
+        view_.state = AgentCompositeState::drawn;
+        view_.has_picture = true;
+        view_.frame_number = picture_->frame_number;
+        view_.placement_serial = picture_->placement_serial;
+        view_.rebaking = false;
+        view_.status_text.clear();
+    }
+
+private:
+    void Log(const std::string& line) const {
+        try {
+            if (config_.log) config_.log(line);
+        } catch (...) {
+        }
+    }
+    // The picture of P could not be made: the one before stays (not built), or, with none, the lane still waits.
+    void Fail(const std::string& text, const char* code) {
+        bool first = false;
+        {
+            std::lock_guard lock(mutex_);
+            first = last_failure_ != code;
+            last_failure_ = code;
+            view_.rebaking = false;
+            view_.status_text = text;
+            view_.state = picture_ ? AgentCompositeState::not_built : AgentCompositeState::waiting;
+        }
+        if (first) Log(std::string("C agent_composite_not_built reason=") + code + " quality_accepted=0");
+    }
+
+    Config config_;
+    LiveCompositeChoice choice_;   // the loop's thread only
+    LiveEstimator estimator_;
+    bool started_{false};
+    std::uint32_t frame_counter_{0};
+    std::string last_failure_;
+    mutable std::mutex mutex_;
+    std::optional<AgentCompositePicture> picture_;
+    AgentCompositeView view_;
+    std::jthread loop_, bake_;   // last: stopped and joined first
+};
+
+} // namespace a0::phase0::experimental
