@@ -726,6 +726,10 @@ static class LiveCompositeStatusTests
         // types and nothing else.
         var stageFile = Path.Combine(root, "src", "m3", "OperatorShell", "ViewModels", "WpdCompositeStageViewModel.cs");
         var controlsFile = Path.Combine(root, "src", "m3", "OperatorShell", "ViewModels", "LiveCompositeControlsViewModel.cs");
+
+        // The stage 1 text of the shell holds the one definition of the words for "not trusted" by reference to the display types'
+        // constant, and nothing else of them.
+        var stageOneTextFile = Path.Combine(root, "src", "m3", "OperatorShell", "ViewModels", "WpdLiveStageViewModel.cs");
         var names = new Regex(
             @"\b(" + string.Join("|", NewTypeNames.Select(Regex.Escape)) + @"|EvaluatePositionStep)\b",
             RegexOptions.CultureInvariant);
@@ -744,6 +748,15 @@ static class LiveCompositeStatusTests
             if (definingFiles.Contains(file, StringComparer.OrdinalIgnoreCase) ||
                 string.Equals(file, stageFile, StringComparison.OrdinalIgnoreCase))
             {
+                continue;
+            }
+
+            if (string.Equals(file, stageOneTextFile, StringComparison.OrdinalIgnoreCase))
+            {
+                var stageOneText = File.ReadAllText(file);
+                var uses = names.Matches(stageOneText).Select(use => use.Value).ToList();
+                Check.True(uses.Count > 0 && uses.All(use => use == nameof(LiveCompositeStatus)), "The stage 1 text may name only the display types' constant.");
+                Check.Equal(uses.Count, Regex.Matches(stageOneText, @"LiveCompositeStatus\.AgentNotTrusted").Count);
                 continue;
             }
 

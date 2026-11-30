@@ -1277,6 +1277,9 @@ public sealed class WpdCompositeStageViewModel : ObservableObject
 
     private void RaiseAll()
     {
+        // The controls of the screen take what the stage holds first, so that the lists they feed (the movable cameras, the
+        // step sizes) are in place before the selections that point into them are announced.
+        JoinedViewChanged?.Invoke(this, EventArgs.Empty);
         OnPropertyChanged(nameof(PictureImage));
         OnPropertyChanged(nameof(HasPicture));
         OnPropertyChanged(nameof(IsPicturePlaceholderVisible));
@@ -1297,7 +1300,6 @@ public sealed class WpdCompositeStageViewModel : ObservableObject
         OnPropertyChanged(nameof(AlertKind));
         _primaryCommand.NotifyCanExecuteChanged();
         _stepCommand.NotifyCanExecuteChanged();
-        JoinedViewChanged?.Invoke(this, EventArgs.Empty);
     }
 
     private static ImageSource? DecodeWithWpf(byte[] bytes)

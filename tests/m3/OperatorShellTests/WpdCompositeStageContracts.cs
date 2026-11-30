@@ -101,7 +101,7 @@ internal static class WpdCompositeStageContracts
             Check.Equal(WpdLiveStageText.StopLiveButton, (string)primary.Content);
             Check.True(picture.IsVisible && picture.Source is not null, "the picture is shown");
             Check.True(band.IsVisible && level.IsVisible, "the band and the level lines are shown");
-            var bandTexts = OverlayReach.LogicalDescendants<TextBlock>(band).Select(text => text.Text).ToArray();
+            var bandTexts = VisualDescendants<TextBlock>(band).Select(text => text.Text).ToArray();
             var sampleRows = Sample("state-live.response.json")["payload"]!["composite"]!["rows"]!.AsArray()
                 .Select(row => row!["text"]!.GetValue<string>()).ToArray();
             Check.True(sampleRows.All(row => bandTexts.Contains(row)), "every row of the band is on the screen, as it was sent");
@@ -627,6 +627,25 @@ internal static class WpdCompositeStageContracts
             ShowActivated = false,
             ShowInTaskbar = false,
         };
+
+    // The lines of a list are made by its template, so they are in the visual tree and not in the logical one.
+    private static IEnumerable<T> VisualDescendants<T>(DependencyObject root)
+        where T : DependencyObject
+    {
+        for (var index = 0; index < VisualTreeHelper.GetChildrenCount(root); index++)
+        {
+            var child = VisualTreeHelper.GetChild(root, index);
+            if (child is T match)
+            {
+                yield return match;
+            }
+
+            foreach (var inner in VisualDescendants<T>(child))
+            {
+                yield return inner;
+            }
+        }
+    }
 
     private static void RenderCanvas(MainWindow window, string path)
     {

@@ -1102,12 +1102,13 @@
                                                         <DockPanel LastChildFill="False" Margin="0,8,0,0">
                                                             <TextBlock DockPanel.Dock="Left" Text="動かす映像" VerticalAlignment="Center"
                                                                        Style="{StaticResource MutedTextStyle}" />
-                                                            <ComboBox x:Name="WpdCompositeStage_MovableImage" DockPanel.Dock="Right" MinWidth="140"
-                                                                      ItemsSource="{Binding LiveCompositeControls.JoinedMovableCameras}"
-                                                                      DisplayMemberPath="Text" SelectedValuePath="Alias"
-                                                                      SelectedValue="{Binding WpdCompositeStage.SelectedMovableAlias, Mode=TwoWay}"
-                                                                      IsEnabled="{Binding LiveCompositeControls.CanStepPosition}"
-                                                                      AutomationProperties.Name="動かす映像の選択" />
+                                                            <ListBox x:Name="WpdCompositeStage_MovableImage" DockPanel.Dock="Right"
+                                                                     Style="{StaticResource MonoSegmentListStyle}"
+                                                                     ItemsSource="{Binding LiveCompositeControls.JoinedMovableCameras}"
+                                                                     DisplayMemberPath="Text" SelectedValuePath="Alias"
+                                                                     SelectedValue="{Binding WpdCompositeStage.SelectedMovableAlias, Mode=TwoWay}"
+                                                                     IsEnabled="{Binding LiveCompositeControls.CanStepPosition}"
+                                                                     AutomationProperties.Name="動かす映像の選択" />
                                                         </DockPanel>
                                                         <UniformGrid Columns="2" Margin="0,8,0,0">
                                                             <Button x:Name="WpdCompositeStage_StepLeft" Content="← 左へ" Margin="0,0,4,4" Padding="8,4"
@@ -1757,7 +1758,8 @@
                                                            Margin="0,6,0,0" Style="{StaticResource MutedTextStyle}"
                                                            FontSize="{StaticResource FontSizeCompact}" />
                                             </StackPanel>
-                                            <Expander x:Name="IntegrationSlot_PositionStep" Header="手で直す" IsExpanded="False" Margin="0,10,0,0">
+                                            <Expander x:Name="IntegrationSlot_PositionStep" Header="手で直す" IsExpanded="False" Margin="0,10,0,0"
+                                                      Visibility="{Binding IsPositionStepSlotVisible, Converter={StaticResource BoolToVisibilityConverter}}">
                                                 <StackPanel>
                                                     <DockPanel LastChildFill="False">
                                                         <TextBlock DockPanel.Dock="Left" Text="動かす映像" VerticalAlignment="Center"
