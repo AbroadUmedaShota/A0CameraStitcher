@@ -1021,9 +1021,12 @@ struct ConfirmedSeamDifference {
         using S = ex::registration_gate::GateState;
         const auto& gate = p.given_gate;
         const std::string measured = maximum(gate.maximum_px), line = px(limits.seam_limit_px);
+        // A record whose first composite's placement was contradicted never says "within the line", even where a capture does not make it (a
+        // pass, or places not measured without the three findings): the maximum was measured at a placement the wide search contradicts.
+        if (gate.state == S::pass && given_contradicted) return "位置はそのままです（測れた所の継ぎ目のずれ " + measured + "）。" + contradicted;
         if (gate.state == S::pass) return "位置はそのままです（継ぎ目のずれ " + measured + "、基準 " + line + " 以内）";
         if (gate.state == S::fail && gate.cause == ex::registration_gate::GateCause::unmeasurable) {
-            bool undecided = capture.composite_fallback.has_value();
+            bool undecided = capture.composite_fallback.has_value() || given_contradicted;
             std::string finding;
             if (!undecided) {
                 for (const auto& f : capture.gate.gate_findings) {
@@ -1037,6 +1040,7 @@ struct ConfirmedSeamDifference {
                 return "位置はそのままです（測れた所の継ぎ目のずれ " + measured + "、基準 " + line + " 以内）。" + std::string(kGateUnmeasurablePhrase);
             std::string text = "位置はそのままです（測れた所の継ぎ目のずれ " + measured + "）。" + std::string(kGateUnmeasurablePhrase);
             if (!finding.empty()) text += "。" + finding;
+            if (given_contradicted) text += "。" + contradicted;
             return text;
         }
         if (gate.state == S::fail)

@@ -255,6 +255,18 @@ void PhotoCorrectionTexts() {
         CheckText(contradicted("kept-difference-within-band", 0.5, std::nullopt, true, false),
                   "位置はそのままです。撮った写真から測った位置との差は、継ぎ目で最大 1.75 px で、直す下限（2.25 px）以下です（測れた所の継ぎ目のずれ 0.5 px。図面の配置が、周りの模様から見た位置と食い違っています）",
                   "row 6, the first composite contradicted");
+        {   // A hand-made record whose first composite was contradicted under a pass, or under places not measured without the three findings,
+            // never says "within the line" (a capture does not make these pairs).
+            auto record = outcome("kept-gate-within-line", 2.25, 2.75, 0.5, std::nullopt);
+            record.registration.photo_correction->given_gate.placement_mismatch = true;
+            CheckText(PhotoCorrectionText(record), "位置はそのままです（測れた所の継ぎ目のずれ 0.5 px）。図面の配置が、周りの模様から見た位置と食い違っています",
+                      "row 8, a pass with a contradicted placement");
+            record.registration.photo_correction->given_gate.state = ex::registration_gate::GateState::fail;
+            record.registration.photo_correction->given_gate.cause = ex::registration_gate::GateCause::unmeasurable;
+            CheckText(PhotoCorrectionText(record),
+                      "位置はそのままです（測れた所の継ぎ目のずれ 0.5 px）。継ぎ目のズレを測れない所があります。図面の配置が、周りの模様から見た位置と食い違っています",
+                      "row 8, places not measured with a contradicted placement");
+        }
         CheckText(contradicted("kept-gate-within-line", 0.5, std::nullopt, true, false),
                   "位置はそのままです（測れた所の継ぎ目のずれ 0.5 px）。継ぎ目の確かめは基準を外れています。図面の配置が、周りの模様から見た位置と食い違っています",
                   "row 8, the first composite contradicted");

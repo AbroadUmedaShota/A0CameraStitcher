@@ -177,7 +177,8 @@ namespace detail {
 // ---- The decision ----
 // Rows 1 to 9: everything that is known before the composite is remade. A Verdict means the decision is already made and no remake is wanted.
 // NeedsRemake means none of the rows 1 to 9 holds: the caller remakes the composite with the candidate mapping, measures the seam gate on it,
-// puts the maximum in `gate_remade_maximum_px` and calls Decide. The remake is needed exactly when this returns NeedsRemake.
+// puts the maximum in `gate_remade_maximum_px` and whether that gate found its placement contradicted in `gate_remade_placement_mismatch`
+// (left at its default, true, the remake is never taken), and calls Decide. The remake is needed exactly when this returns NeedsRemake.
 [[nodiscard]] inline BeforeRemake DecideBeforeRemake(const Input& in){
     if(!in.position_given)return Verdict{Outcome::not_given};                                                                // row 1
     if(!in.minimum_difference_px || !IsUsableMinimumDifference(*in.minimum_difference_px))return Verdict{Outcome::kept_not_enabled};   // row 2
@@ -193,7 +194,8 @@ namespace detail {
     return NeedsRemake{};
 }
 // The whole table. Rows 1 to 9 are decided as in DecideBeforeRemake whatever `gate_remade_maximum_px` holds; rows 10 to 12 read it.
-// A caller that has not measured the remade composite gets `kept_remade_unmeasured` here, and never a correction.
+// A caller that has not measured the remade composite gets `kept_remade_unmeasured` here, and never a correction; one that has measured it
+// but not set `gate_remade_placement_mismatch` from that gate gets `kept_no_improvement`, and never a correction either.
 [[nodiscard]] inline Verdict Decide(const Input& in){
     const auto early=DecideBeforeRemake(in);
     if(const auto* decided=std::get_if<Verdict>(&early))return *decided;

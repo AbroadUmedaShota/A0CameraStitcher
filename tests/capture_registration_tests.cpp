@@ -2752,6 +2752,18 @@ void ReportV11PlacementMismatch(double lambda){
     const auto back=ex::ReadFixedCompositeRegistrationReport(text,kHash);
     CHECK(back.registration.photo_correction && back.registration.photo_correction->given_gate.placement_mismatch);
     CHECK(ReportTextV11(back)==text);
+    // The warning placement-mismatch, the member and the report's gate go together: the record above has one warning of that name, its member
+    // is true and its report's gate has the finding; the record of the same row without the contradiction has none of the three.
+    {
+        const auto count=[](const ex::SavedFixedCompositeRegistration& x){
+            return std::count_if(x.warnings.begin(),x.warnings.end(),[](const ex::RegistrationWarning& w){return w.code==ex::WarningCode::placement_mismatch;});
+        };
+        CHECK(count(r)==1 && r.registration.photo_correction->given_gate.placement_mismatch && rg::PlacementContradicted(r.registration.gate));
+        auto plain=SpecOfRow(9,lambda);auto quiet_gate=first;quiet_gate.placement_mismatch=false;plain.given_gate=GateSpecOf(quiet_gate);
+        auto quiet=RecordOfRow(9,plain,lambda);
+        SetReportGate(quiet,quiet_gate);ex::DeriveSavedFixedCompositeRegistration(quiet,kHash);
+        CHECK(count(quiet)==0 && !quiet.registration.photo_correction->given_gate.placement_mismatch && !rg::PlacementContradicted(quiet.registration.gate));
+    }
     // The member is false when the gate found no contradiction, and it is not optional.
     {
         const auto plain=ReportTextV11(RecordOfRow(8,lambda));
@@ -2814,6 +2826,29 @@ void ReportV11RemadeRulings(){
         in.time_budget_allows_remake=true;in.gate_remade_maximum_px=remade.maximum_px;in.gate_remade_placement_mismatch=remade.placement_mismatch;
         return phc::Decide(in).outcome;
     };
+    // With the first composite contradicted (the placement contradiction revision): the remake is taken when its own placement is not
+    // contradicted, whatever the maxima, both when its ruling could not confirm the placement and when a trusted estimate confirmed it.
+    const auto decide_after_contradiction=[](const ex::PhotoCorrectionGate& remade){
+        phc::Input in;
+        in.position_given=true;in.minimum_difference_px=2.25;in.estimate_present=true;in.estimate_trusted=true;in.candidate_present=true;
+        in.within_range=true;in.difference_px=2.75;in.gate_given_maximum_px=0.5;in.gate_given_placement_mismatch=true;in.gate_limit_px=1;
+        in.gate_guard_band_px=0.25;in.time_budget_allows_remake=true;in.gate_remade_maximum_px=remade.maximum_px;
+        in.gate_remade_placement_mismatch=remade.placement_mismatch;
+        return phc::Decide(in).outcome;
+    };
+    {   // the first composite contradicted, the remade composite's ruling could not confirm its placement: taken (it is not a contradiction)
+        auto ruling=remade_ruling(rg::GateState::undetermined,rg::PlacementBasis::none,true);ruling.after.maximum_px=2.5;
+        CHECK(decide_after_contradiction(ex::PhotoCorrectionGateOf(ruling))==phc::Outcome::corrected);
+    }
+    {   // the first composite contradicted, the remade composite's placement confirmed by a trusted estimate: taken
+        auto ruling=remade_ruling(rg::GateState::fail,rg::PlacementBasis::estimate,false);ruling.cause=rg::GateCause::displacement;ruling.after.maximum_px=2.5;
+        CHECK(decide_after_contradiction(ex::PhotoCorrectionGateOf(ruling))==phc::Outcome::corrected);
+    }
+    {   // the first composite contradicted and the remade one too: kept
+        auto ruling=remade_ruling(rg::GateState::fail,rg::PlacementBasis::none,false);ruling.cause=rg::GateCause::displacement;
+        ruling.findings.push_back({"global-placement-mismatch","retake"});
+        CHECK(decide_after_contradiction(ex::PhotoCorrectionGateOf(ruling))==phc::Outcome::kept_no_improvement);
+    }
     {   // the remade composite's ruling could not confirm its placement
         const auto copy=ex::PhotoCorrectionGateOf(remade_ruling(rg::GateState::undetermined,rg::PlacementBasis::none,true));
         CHECK(!copy.placement_mismatch && copy.state==rg::GateState::undetermined);
