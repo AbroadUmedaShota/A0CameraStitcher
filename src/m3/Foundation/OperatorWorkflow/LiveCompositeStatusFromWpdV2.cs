@@ -85,9 +85,10 @@ public static class LiveCompositeStatusFromWpdV2
     }
 
     /// <summary>
-    /// <see cref="ToStatus"/> for a screen that must not stop on a state it cannot read: false when the state breaks the
-    /// agreement (it is then not read at all, so there is no status and no hand step is pressable; the screen shows
-    /// <see cref="NotTrustedDecision"/>). Nothing else is caught.
+    /// <see cref="ToStatus"/> for a screen that must not stop on a state it cannot read: false when <see cref="ToStatus"/>
+    /// throws an <see cref="ArgumentException"/> or one of its subclasses (such as <see cref="ArgumentOutOfRangeException"/>):
+    /// the state breaks the agreement, so it is not read at all, there is no status and no hand step is pressable, and the
+    /// screen shows <see cref="NotTrustedDecision"/>. An argument that is null is the caller's mistake and is thrown.
     /// </summary>
     public static bool TryToStatus(WpdV2HelloResult hello, WpdV2StateResult state, out LiveCompositeStatus? status)
     {

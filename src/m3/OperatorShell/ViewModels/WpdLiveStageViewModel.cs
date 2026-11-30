@@ -88,7 +88,8 @@ public static class WpdLiveStageText
     public const string ReasonStarting = "カメラ用のプログラムを起動しています";
     public const string ReasonReadingState = "カメラ用のプログラムの状態を読んでいます";
     public const string ReasonClosing = "アプリを閉じる準備をしています";
-    public const string ReasonDistrusted = "カメラ用のプログラムの答えが決められた形と合わなかったため、操作できません";
+    /// <summary>The same words as the joined video types use for a state that cannot be read: one definition, in the display types.</summary>
+    public const string ReasonDistrusted = LiveCompositeStatus.AgentNotTrusted;
     public const string ReasonStopped = "カメラ用のプログラムを閉じました";
     public const string ReasonAwaitingShell = "ライブを始められるか確認しています";
     public const string ReasonNotAllowedByAgent = "カメラ用のプログラムが今は受け付けません";

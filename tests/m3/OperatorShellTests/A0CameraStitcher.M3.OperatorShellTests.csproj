@@ -53,6 +53,9 @@
     <None Include="$(MSBuildThisFileDirectory)..\..\..\src\m3\OperatorShell\Hardware\WpdCameraAgentLifecycleV2.cs"
           Link="sources\WpdCameraAgentLifecycleV2.cs"
           CopyToOutputDirectory="PreserveNewest" />
+    <None Include="$(MSBuildThisFileDirectory)..\..\..\src\m3\OperatorShell\ViewModels\WpdCompositeStageViewModel.cs"
+          Link="sources\WpdCompositeStageViewModel.cs"
+          CopyToOutputDirectory="PreserveNewest" />
     <None Include="$(MSBuildThisFileDirectory)..\..\..\src\m3\OperatorShell\Hardware\SystemWpdAgentProcessLauncher.cs"
           Link="sources\SystemWpdAgentProcessLauncher.cs"
           CopyToOutputDirectory="PreserveNewest" />
@@ -66,6 +69,13 @@
           CopyToOutputDirectory="PreserveNewest" />
     <None Include="$(MSBuildThisFileDirectory)..\..\..\src\m3\OperatorShell\ViewModels\WpdLivePaneViewModel.cs"
           Link="sources\WpdLivePaneViewModel.cs"
+          CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The samples of the stage 2 agreement: the fake Agent of the joined video stage answers with them, so the real codec reads them. -->
+    <None Include="$(MSBuildThisFileDirectory)..\..\fixtures\wpd-camera-agent-v2\**\*"
+          Link="fixtures\wpd-camera-agent-v2\%(RecursiveDir)%(Filename)%(Extension)"
           CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 

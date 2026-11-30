@@ -720,6 +720,16 @@ static class LiveCompositeStatusTests
             Path.Combine(root, "src", "m3", "Foundation", "OperatorWorkflow", "LiveCompositeStatusFromWpdV2.cs"),
             Path.Combine(root, "src", "m3", "Foundation", "OperatorWorkflow", "OperatorWorkflowModel.cs"),
         };
+
+        // The two files of the screen that show the joined video: the stage that reads the Agent and decides the presses, and
+        // the controls that show what it said. Only the stage may use the mapping and the rule; the controls hold the display
+        // types and nothing else.
+        var stageFile = Path.Combine(root, "src", "m3", "OperatorShell", "ViewModels", "WpdCompositeStageViewModel.cs");
+        var controlsFile = Path.Combine(root, "src", "m3", "OperatorShell", "ViewModels", "LiveCompositeControlsViewModel.cs");
+
+        // The stage 1 text of the shell holds the one definition of the words for "not trusted" by reference to the display types'
+        // constant, and nothing else of them.
+        var stageOneTextFile = Path.Combine(root, "src", "m3", "OperatorShell", "ViewModels", "WpdLiveStageViewModel.cs");
         var names = new Regex(
             @"\b(" + string.Join("|", NewTypeNames.Select(Regex.Escape)) + @"|EvaluatePositionStep)\b",
             RegexOptions.CultureInvariant);
@@ -735,8 +745,28 @@ static class LiveCompositeStatusTests
             }
 
             scanned++;
-            if (definingFiles.Contains(file, StringComparer.OrdinalIgnoreCase))
+            if (definingFiles.Contains(file, StringComparer.OrdinalIgnoreCase) ||
+                string.Equals(file, stageFile, StringComparison.OrdinalIgnoreCase))
             {
+                continue;
+            }
+
+            if (string.Equals(file, stageOneTextFile, StringComparison.OrdinalIgnoreCase))
+            {
+                var stageOneText = File.ReadAllText(file);
+                var uses = names.Matches(stageOneText).Select(use => use.Value).ToList();
+                Check.True(uses.Count > 0 && uses.All(use => use == nameof(LiveCompositeStatus)), "The stage 1 text may name only the display types' constant.");
+                Check.Equal(uses.Count, Regex.Matches(stageOneText, @"LiveCompositeStatus\.AgentNotTrusted").Count);
+                continue;
+            }
+
+            if (string.Equals(file, controlsFile, StringComparison.OrdinalIgnoreCase))
+            {
+                var controlsText = File.ReadAllText(file);
+                Check.False(
+                    controlsText.Contains("LiveCompositeStatusFromWpdV2", StringComparison.Ordinal) ||
+                    controlsText.Contains("EvaluatePositionStep", StringComparison.Ordinal),
+                    "The controls of the screen must not use the mapping or the rule: they only show.");
                 continue;
             }
 

@@ -600,8 +600,13 @@ internal static class WpdCameraAgentLifecycleV2Contracts
         // host's options through another way, so the text of the stage 1 talk stays as it was.
         foreach (var source in new[] { host, house })
         {
-            Check.Equal(1, Regex.Matches(source, @"new WpdAgentLifecycleOptions\(\)").Count);
-            Check.Equal(0, Regex.Matches(source, @"new WpdAgentLifecycleOptions\s*\{").Count);
+            // The one place that makes the options is the plain constructor with nothing set, handed on as it is: any other
+            // way to write them (an initializer after the parentheses, a copy with changed values, a target-typed new)
+            // either changes the count of the first line or adds one of the next two.
+            Check.Equal(1, Regex.Matches(source, @"new WpdAgentLifecycleOptions\b").Count);
+            Check.Equal(1, Regex.Matches(source, @"new WpdAgentLifecycleOptions\(\)\s*,").Count);
+            Check.Equal(0, Regex.Matches(source, @"\bwith\s*\{").Count);
+            Check.Equal(0, Regex.Matches(source, @"\bnew\s*\(\s*\)\s*\{").Count);
             Check.Equal(1, CountOccurrences(source, "connectTimeout: WpdCameraAgentLaunch.PipeConnectTimeout"));
         }
 
