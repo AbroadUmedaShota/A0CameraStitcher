@@ -16,6 +16,12 @@ static class LiveCompositeStatusTests
     private static readonly string FixtureDirectory =
         Path.Combine(AppContext.BaseDirectory, "fixtures", "wpd-camera-agent-v2");
 
+    /// <summary>
+    /// The day the screen side is evaluated on. It is made from a day count, so the walk does not depend on the clock
+    /// and no calendar date is written in the test.
+    /// </summary>
+    private static readonly DateOnly FixedToday = DateOnly.FromDayNumber(740_000);
+
     private static readonly string[] StateSamples =
     [
         "initial", "idle", "live", "live-stepped", "live-hand-refused", "live-not-built", "failed",
@@ -27,7 +33,7 @@ static class LiveCompositeStatusTests
         nameof(LiveCompositeLevelMark), nameof(LiveCompositeRow), nameof(LiveCompositePlacement),
         nameof(LiveCompositeLevel), nameof(LiveCompositePressPermission), nameof(LiveCompositePicture),
         nameof(LiveHandStepDirection), nameof(LiveHandStepSize), nameof(LiveHandStepOption),
-        nameof(LiveHandStepRequest), nameof(LiveHandStepTable),
+        nameof(LiveHandStepRequest), nameof(LiveHandStepTable), nameof(LiveHandStepCamera),
     ];
 
     // ---- Reading the samples -------------------------------------------------------------------
@@ -91,7 +97,9 @@ static class LiveCompositeStatusTests
     {
         var table = Payload("hello.response.json")["stepPosition"]!;
         return LiveHandStepTable.Create(
-            table["cameras"]!.AsArray().Select(alias => alias!.GetValue<string>()).ToArray(),
+            table["cameras"]!.AsArray()
+                .Select(camera => new LiveHandStepCamera(camera!["alias"]!.GetValue<string>(), camera["text"]!.GetValue<string>()))
+                .ToArray(),
             table["directions"]!.AsArray().Select(name => DirectionOf(name!.GetValue<string>())).ToArray(),
             table["sizes"]!.AsArray()
                 .Select(size => new LiveHandStepOption(SizeOf(size!["size"]!.GetValue<string>()), size["text"]!.GetValue<string>()))
@@ -141,7 +149,7 @@ static class LiveCompositeStatusTests
             new CameraReadiness("CAM-A", true, true, true, true),
             new CameraReadiness("CAM-B", true, true, true, true),
         ],
-        Profile = new RigProfileReadiness("RIG-TEST", "1", DateOnly.FromDateTime(DateTime.Today).AddYears(1), true, true),
+        Profile = new RigProfileReadiness("RIG-TEST", "1", FixedToday.AddDays(365), true, true),
         Setup = new SetupAssessment(SetupAssessmentStatus.ReadyWithCorrection, "within bounds", ["rotation -0.2"], []),
         OutputDirectory = "simulated-output",
         OutputDirectoryValid = true,
@@ -164,7 +172,7 @@ static class LiveCompositeStatusTests
 
     private static List<Screen> Screens()
     {
-        var today = DateOnly.FromDateTime(DateTime.Today);
+        var today = FixedToday;
         var screens = new List<Screen>();
         foreach (var (label, acknowledged, inspection) in new[]
         {
@@ -244,7 +252,7 @@ static class LiveCompositeStatusTests
             new string('あ', 170) + "ab",
         };
         Check.Equal(512, Encoding.UTF8.GetByteCount(awkward[^1]));
-        var today = DateOnly.FromDateTime(DateTime.Today);
+        var today = FixedToday;
         foreach (var words in awkward)
         {
             var payload = Payload("state-live.response.json");
@@ -382,18 +390,37 @@ static class LiveCompositeStatusTests
         Check.Equal(LiveCompositeStatus.CompositeStage, hello["stage"]!.GetValue<int>());
 
         var table = BuildTable();
-        Check.SequenceEqual(index["movableAliases"]!.AsArray().Select(alias => alias!.GetValue<string>()), table.MovableAliases);
+        Check.SequenceEqual(
+            index["movableAliases"]!.AsArray().Select(alias => alias!.GetValue<string>()),
+            table.MovableCameras.Select(camera => camera.Alias));
         Check.SequenceEqual(
             index["directions"]!.AsArray().Select(name => DirectionOf(name!.GetValue<string>())),
             table.Directions);
         Check.SequenceEqual(
             index["sizes"]!.AsArray().Select(name => SizeOf(name!.GetValue<string>())),
             table.Sizes.Select(option => option.Size));
-        Check.False(table.MovableAliases.Contains(hello["cameras"]![0]!.GetValue<string>()), "The reference camera must not be movable.");
+        Check.False(
+            table.MovableCameras.Any(camera => camera.Alias == hello["cameras"]![0]!.GetValue<string>()),
+            "The reference camera must not be movable.");
         var file = ReadBytes("hello.response.json");
         foreach (var option in table.Sizes)
         {
             FoundInFile(file, option.Text, "A step size sentence");
+        }
+
+        // The words for a movable camera are the Agent's, held as sent, and they do not carry the camera's name.
+        var cameraNodes = hello["stepPosition"]!["cameras"]!.AsArray();
+        Check.Equal(cameraNodes.Count, table.MovableCameras.Count);
+        for (var position = 0; position < cameraNodes.Count; position++)
+        {
+            SameBytes(cameraNodes[position]!["text"]!.GetValue<string>(), table.MovableCameras[position].Text, "The words for a movable camera");
+            FoundInFile(file, table.MovableCameras[position].Text, "The words for a movable camera");
+            foreach (var registered in index["registeredAliases"]!.AsArray())
+            {
+                Check.False(
+                    table.MovableCameras[position].Text.Contains(registered!.GetValue<string>(), StringComparison.Ordinal),
+                    "The Agent's words for a camera do not carry a camera name.");
+            }
         }
 
         var seen = new LiveCompositePicture(12, 2);
@@ -404,13 +431,13 @@ static class LiveCompositeStatusTests
         Check.Equal(2L, request.SeenSerial);
 
         var made = 0;
-        foreach (var alias in table.MovableAliases)
+        foreach (var camera in table.MovableCameras)
         {
             foreach (var direction in table.Directions)
             {
                 foreach (var option in table.Sizes)
                 {
-                    var each = table.CreateRequest(alias, direction, option.Size, new LiveCompositePicture(1, 7));
+                    var each = table.CreateRequest(camera.Alias, direction, option.Size, new LiveCompositePicture(1, 7));
                     Check.Equal(7L, each.SeenSerial);
                     made++;
                 }
@@ -438,7 +465,7 @@ static class LiveCompositeStatusTests
 
         // A table that offers less than the sample table: what it does not list is refused.
         var narrow = LiveHandStepTable.Create(
-            ["CAM-B"],
+            [new LiveHandStepCamera("CAM-B", "words")],
             [LiveHandStepDirection.Left],
             [new LiveHandStepOption(LiveHandStepSize.Coarse, "coarse sentence")]);
         Check.Throws<ArgumentException>(() =>
@@ -447,7 +474,11 @@ static class LiveCompositeStatusTests
             narrow.CreateRequest("CAM-B", LiveHandStepDirection.Left, LiveHandStepSize.Fine, seen));
 
         // The table itself refuses repeated or unknown entries.
-        Check.Throws<ArgumentException>(() => LiveHandStepTable.Create(["CAM-B", "CAM-B"], [], []));
+        Check.Throws<ArgumentException>(() => LiveHandStepTable.Create(
+            [new LiveHandStepCamera("CAM-B", "words"), new LiveHandStepCamera("CAM-B", "other words")], [], []));
+        Check.Throws<ArgumentException>(() => LiveHandStepTable.Create([new LiveHandStepCamera("CAM-B", null!)], [], []));
+        Check.Throws<ArgumentException>(() => LiveHandStepTable.Create([new LiveHandStepCamera(null!, "words")], [], []));
+        Check.Throws<ArgumentException>(() => LiveHandStepTable.Create([null!], [], []));
         Check.Throws<ArgumentException>(() => LiveHandStepTable.Create([], [LiveHandStepDirection.Left, LiveHandStepDirection.Left], []));
         Check.Throws<ArgumentException>(() => LiveHandStepTable.Create([], [(LiveHandStepDirection)99], []));
         Check.Throws<ArgumentException>(() => LiveHandStepTable.Create(

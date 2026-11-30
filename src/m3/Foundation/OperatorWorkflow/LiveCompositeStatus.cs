@@ -73,6 +73,9 @@ public sealed record LiveCompositePicture(long FrameNumber, long PlacementSerial
 /// <summary>One step size the Agent offers, with its own sentence for the amount.</summary>
 public sealed record LiveHandStepOption(LiveHandStepSize Size, string Text);
 
+/// <summary>One camera the Agent lets the operator move, with its own words for naming it on the screen.</summary>
+public sealed record LiveHandStepCamera(string Alias, string Text);
+
 /// <summary>
 /// A hand step the operator asks for. The screen sends these four values and nothing else: it never says how far
 /// a step moves, and it does not look at the range the position may take. Only <see cref="LiveHandStepTable.CreateRequest"/>
@@ -99,39 +102,40 @@ public sealed record LiveHandStepRequest
 }
 
 /// <summary>
-/// What the Agent offers for hand steps (its answer to the first question): the cameras that may be moved, the six
-/// directions and the step sizes with the Agent's own sentence for each amount.
+/// What the Agent offers for hand steps (its answer to the first question): the cameras that may be moved with the
+/// Agent's own words for each, the six directions and the step sizes with the Agent's own sentence for each amount.
 /// </summary>
 public sealed class LiveHandStepTable
 {
     private LiveHandStepTable(
-        IReadOnlyList<string> movableAliases,
+        IReadOnlyList<LiveHandStepCamera> movableCameras,
         IReadOnlyList<LiveHandStepDirection> directions,
         IReadOnlyList<LiveHandStepOption> sizes)
     {
-        MovableAliases = movableAliases;
+        MovableCameras = movableCameras;
         Directions = directions;
         Sizes = sizes;
     }
 
     /// <summary>The cameras that may be moved, in the Agent's order. The reference camera is not among them.</summary>
-    public IReadOnlyList<string> MovableAliases { get; }
+    public IReadOnlyList<LiveHandStepCamera> MovableCameras { get; }
 
     public IReadOnlyList<LiveHandStepDirection> Directions { get; }
 
     public IReadOnlyList<LiveHandStepOption> Sizes { get; }
 
     public static LiveHandStepTable Create(
-        IReadOnlyList<string> movableAliases,
+        IReadOnlyList<LiveHandStepCamera> movableCameras,
         IReadOnlyList<LiveHandStepDirection> directions,
         IReadOnlyList<LiveHandStepOption> sizes)
     {
-        ArgumentNullException.ThrowIfNull(movableAliases);
+        ArgumentNullException.ThrowIfNull(movableCameras);
         ArgumentNullException.ThrowIfNull(directions);
         ArgumentNullException.ThrowIfNull(sizes);
-        if (movableAliases.Any(alias => alias is null) || movableAliases.Distinct(StringComparer.Ordinal).Count() != movableAliases.Count)
+        if (movableCameras.Any(camera => camera is null || camera.Alias is null || camera.Text is null) ||
+            movableCameras.Select(camera => camera.Alias).Distinct(StringComparer.Ordinal).Count() != movableCameras.Count)
         {
-            throw new ArgumentException("The movable cameras must be present and not repeated.", nameof(movableAliases));
+            throw new ArgumentException("The movable cameras must carry a name and words, and not be repeated.", nameof(movableCameras));
         }
 
         if (directions.Any(direction => !Enum.IsDefined(direction)) || directions.Distinct().Count() != directions.Count)
@@ -146,7 +150,7 @@ public sealed class LiveHandStepTable
         }
 
         return new LiveHandStepTable(
-            Array.AsReadOnly(movableAliases.ToArray()),
+            Array.AsReadOnly(movableCameras.ToArray()),
             Array.AsReadOnly(directions.ToArray()),
             Array.AsReadOnly(sizes.ToArray()));
     }
@@ -164,7 +168,7 @@ public sealed class LiveHandStepTable
     {
         ArgumentNullException.ThrowIfNull(cameraAlias);
         ArgumentNullException.ThrowIfNull(seenPicture);
-        if (!MovableAliases.Contains(cameraAlias, StringComparer.Ordinal))
+        if (!MovableCameras.Any(camera => string.Equals(camera.Alias, cameraAlias, StringComparison.Ordinal)))
         {
             throw new ArgumentException("The camera is not one the Agent lets the operator move.", nameof(cameraAlias));
         }
