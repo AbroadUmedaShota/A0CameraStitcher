@@ -783,7 +783,7 @@ try {
     Assert-Condition ((@($compositeRoot[0].SelectNodes('descendant-or-self::*[@Command]')).Count) -eq 7) 'The joined video stage must bind exactly seven commands: the live button and the six hand steps (issue #351).'
     $wpdCaptureStageText = Get-Content -Raw -LiteralPath (Join-Path $RepositoryRoot 'src/m3/OperatorShell/ViewModels/WpdCaptureStageViewModel.cs')
     Assert-Condition ($wpdCaptureStageText -notmatch '_cameraInspectionRequired\s*=' -and $wpdCaptureStageText.Contains('WpdStage3CaptureControls.CaptureBlocker(_state)')) 'Stage 3 camera holds must come from the Agent state (issue #351).'
-    Assert-Condition (([regex]::Matches($wpdCaptureStageText, '_client\.ReleaseCameraHoldAsync\(')).Count -eq 1) 'The Stage 3 screen must send a release from one confirmed action (issue #351).'
+    Assert-Condition (([regex]::Matches($wpdCaptureStageText, 'client\.ReleaseCameraHoldAsync\(')).Count -eq 1) 'The Stage 3 screen must send a release from one confirmed action (issue #351).'
     Assert-Condition ($wpdCaptureStageText -notmatch 'GetEnvironmentVariable|GetCommandLineArgs|Registry|ConfigurationManager|Settings\.Default') 'The Stage 3 screen must obtain the stage from the Agent hello (issue #351).'
     # Contracts build the WPD shell in one place only, so no contract builds a composition the product never builds.
     $wpdContractsText = Get-Content -Raw -LiteralPath (Join-Path $RepositoryRoot 'tests/m3/OperatorShellTests/WpdLiveStageContracts.cs')

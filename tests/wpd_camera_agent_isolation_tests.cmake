@@ -124,7 +124,7 @@ set(a0_map_refused "Live View map|allowlist")
 check_case(as_built ACCEPT "" "")
 # The tilt component the Agent links is accepted as it is built: its three sources and its two links (render, content registration). The
 # body only makes sure that this case does link it.
-check_case(grid_sheet_tilt_linked ACCEPT "" "get_target_property(a0_agent_links A0CameraStitcher.WpdCameraAgent LINK_LIBRARIES)
+check_case(tilt_linked ACCEPT "" "get_target_property(a0_agent_links A0CameraStitcher.WpdCameraAgent LINK_LIBRARIES)
 if(NOT \"a0_m2_grid_sheet_tilt\" IN_LIST a0_agent_links)
     message(FATAL_ERROR \"the case does not link the tilt component\")
 endif()")
@@ -170,20 +170,20 @@ check_case(external_link "unlisted link entry" ""
 check_case(condition_writer "allowlist|must not link" "" "target_link_libraries(A0CameraStitcher.WpdCameraAgent PRIVATE a0_m2_fixed_composite_condition_writer)")
 # The bridge from the grid reading to the calibration stays out: it links the tilt component and the recalibration of the fixed composite, and
 # the Agent may link neither it nor that recalibration.
-check_case(recalibration_bridge "allowlist|must not link" ""
+check_case(recal_bridge "allowlist|must not link" ""
     "add_library(a0_recalibration_grid_reading STATIC src/m2/recalibration_grid_reading.cpp)
 target_link_libraries(a0_recalibration_grid_reading PUBLIC a0_m2_grid_sheet_tilt a0_m2_render)
 target_link_libraries(A0CameraStitcher.WpdCameraAgent PRIVATE a0_recalibration_grid_reading)")
-check_case(recalibration_bridge_under_the_tilt "allowlist|must not link" ""
+check_case(recal_bridge_in_tilt "allowlist|must not link" ""
     "add_library(a0_recalibration_grid_reading STATIC src/m2/recalibration_grid_reading.cpp)
 target_link_libraries(a0_m2_grid_sheet_tilt PRIVATE a0_recalibration_grid_reading)")
 # The tilt component gets no more than its table: a library that is not on the allowlist, a source that is not on it, and an entry that is not a
 # target of this build are each refused when they come in through the tilt component.
-check_case(grid_sheet_tilt_extra_library "allowlist|must not link" ""
+check_case(tilt_extra_library "allowlist|must not link" ""
     "add_library(unlisted_extra STATIC src/phase0/other.cpp)
 target_link_libraries(a0_m2_grid_sheet_tilt PRIVATE unlisted_extra)")
-check_case(grid_sheet_tilt_extra_source "not on the allowlist" "" "target_sources(a0_m2_grid_sheet_tilt PRIVATE src/phase0/other.cpp)")
-check_case(grid_sheet_tilt_external_link "unlisted link entry" "" "target_link_libraries(a0_m2_grid_sheet_tilt PRIVATE outside.lib)")
+check_case(tilt_extra_source "not on the allowlist" "" "target_sources(a0_m2_grid_sheet_tilt PRIVATE src/phase0/other.cpp)")
+check_case(tilt_external_link "unlisted link entry" "" "target_link_libraries(a0_m2_grid_sheet_tilt PRIVATE outside.lib)")
 check_case(other_definition "not UNICODE" "" "target_compile_definitions(A0CameraStitcher.WpdCameraAgent PRIVATE A0_SOMETHING_ELSE=1)")
 check_case(interface_definition "not UNICODE" "" "target_compile_definitions(a0_wpd_live_view_codec INTERFACE A0_SOMETHING_ELSE)")
 check_case(definition_option "definition as a compile option" "" "target_compile_options(A0CameraStitcher.WpdCameraAgent PRIVATE /DA0_SOMETHING_ELSE)")
