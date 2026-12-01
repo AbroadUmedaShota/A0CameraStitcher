@@ -1,6 +1,6 @@
 # WPD Dual Camera Agent v1 — 撮影用アプリの 2 台ライブ表示の取り決め
 
-Status: 取り決めと見本だけ。codec（C++・C#）と Agent は未実装・未ビルド（※未検証）
+Status: 段 1 の取り決めと見本。codec（C++・C#）、Agent の session と dispatcher、撮影用アプリの段 1 の画面はこの取り決めで実装した。製品（撮影用アプリの WPD の道）は、段 2 を開く変更から v2（`HARDWARE_CAMERA_AGENT_WPD_DUAL_V2.md`）で話し、v1 の Agent の係と段 1 の画面は試験のために残る
 Schema: `a0.camera-agent.wpd-dual.v1`（※案名。名前と marker は実装の票で変えてよい。変えたら見本も同時に直す）
 Issue: #351（ADR-0050 の段 1）· 関連: ADR-0036 決定 2、`HARDWARE_CAMERA_AGENT_DUAL_BOUND_LIVE_VIEW_V1.md`
 
@@ -299,7 +299,7 @@ Agent は上から順に評価し、最初に当たった物で答える。
 
 ## 実機で確かめていない点
 
-この文書と見本は、コードにもカメラにも当てていない（※未検証）。codec と Agent の実装、およびライブの実機での動きは、段 1 の実装の票と実機の初回で確かめる。
+見本は codec（C++・C#）の試験で当てている。下の表は、表を書いた時の状態で、実機での確かめの結果はこの文書に記録しない（※要確認）。
 
 | 点 | 状態 |
 | --- | --- |
