@@ -4,11 +4,15 @@
 //
 //  RecalibrationFolderSink  the record of a job kept as a real folder, with the files and the calls that the job always had
 //  RunRecalibrationJob      the job (recalibration_job_core.hpp) with that sink; the name and the arguments are the ones the callers know
-//  ConfirmRecalibration     the only function that writes into the settings folder: the profile copy first, then the revision, with the
-//                           checks of the design (2.8), from the candidate that is in memory
+//  RecalibrationFolderConfirmSink  the settings folder as a real folder: the profile copy, the revision and the mark, with the writers that
+//                           the window always had
+//  ConfirmRecalibration     the confirmation (recalibration_confirm_core.hpp) with that sink; the name and the arguments are the ones the
+//                           callers know. The only function of the window that writes into the settings folder
 //
-// The job itself, its decisions and its types are in recalibration_job_core.hpp, which has no code that makes a file.
+// The job itself, its decisions and its types are in recalibration_job_core.hpp, and the decisions of the confirmation are in
+// recalibration_confirm_core.hpp; neither has code that makes a file.
 #include "a0/phase0/experimental/seam_crops_export.hpp"
+#include "a0/phase0/experimental/recalibration_confirm_core.hpp"
 #include "a0/phase0/experimental/recalibration_job_core.hpp"
 #include <cmath>
 #include <filesystem>
@@ -22,13 +26,6 @@
 #include <vector>
 
 namespace a0::phase0::experimental {
-
-namespace recalibration_job_detail {
-// A new file, written whole and flushed to the disk; nothing is replaced.
-inline void WriteNew(const fs::path& path,const std::string& text){
-    seam_crops_detail::WriteNewFileDurably(path,std::vector<std::uint8_t>(text.begin(),text.end()));
-}
-}
 
 // ---- The job, with the record kept as a folder ----
 // The record is the folder `staging`, made by the sink, with the files named in recalibration_job_core.hpp, the sample composite in `review`,
@@ -73,94 +70,60 @@ private:
     return outcome;
 }
 
-// ---- The confirmation ----
-struct RecalibrationConfirmOptions {
-    // The person saw the warning of an unchecked calibration and decided to use it. Required for `usable_unverified`.
-    bool acknowledge_unverified{false};
-};
-struct RecalibrationConfirmResult {
-    bool written{};
-    bool unverified{};                 // what was written (or would have been) is an unchecked calibration
-    std::string reason;                // ASCII code of what stopped it; empty when written
-    std::string message;               // UTF-8 Japanese, for the screen
-    std::string revision_sha256;
-    std::uint32_t sequence{};
-    std::vector<std::string> log_lines;
+// ---- The confirmation, with the settings kept as a folder ----
+// The settings folder is the one the caller names (the caller works it out from the application's own known folder; a test passes a copy).
+// What each function does is what the window's confirmation always did: the profile copy by CopyFixedCompositeProfile, the revision by
+// WriteFixedCompositeConditionV3 into the revisions folder, the record of the confirmation as a new file beside the job's record. The mark is
+// a new file in its own folder beside the revisions folder.
+class RecalibrationFolderConfirmSink final : public RecalibrationConfirmSink {
+public:
+    // `record_folder`: where the job's record is (the staging folder of the outcome); empty when the confirmation has no record to sit beside.
+    RecalibrationFolderConfirmSink(std::filesystem::path settings,std::filesystem::path record_folder,a0::m2::experimental::FixedCompositeSha256 hash):
+        settings_(std::move(settings)),record_(std::move(record_folder)),hash_(std::move(hash)){}
+    std::optional<a0::m2::experimental::LoadedFixedCompositeConditionV3> ReadActiveRevision() override{
+        return a0::m2::experimental::LoadActiveFixedCompositeRevisionV3(
+            settings_/std::string(a0::m2::experimental::kFixedCompositeRevisionFolderName),hash_);
+    }
+    void PublishMark(std::string_view name,const std::vector<std::uint8_t>& bytes) override{
+        namespace fs=std::filesystem;
+        const auto folder=settings_/std::string(kRecalibrationMarkFolderName);
+        fs::create_directories(folder);
+        const auto file=folder/std::string(name);
+        std::error_code status_ec;
+        const auto status=fs::symlink_status(file,status_ec);
+        if(!status_ec && status.type()!=fs::file_type::not_found){
+            // There is something under the name: the same bytes are done, anything else is refused and left as it is.
+            const auto there=recalibration_job_detail::ReadPlainFile(file,kMaximumRecalibrationMarkBytes);
+            if(there && *there==bytes)return;
+            throw std::runtime_error("a mark with other bytes is already there");
+        }
+        seam_crops_detail::WriteNewFileDurably(file,bytes);
+    }
+    std::string PublishProfile(const std::string& profile_bytes) override{
+        return a0::m2::experimental::CopyFixedCompositeProfile(settings_,profile_bytes,hash_);
+    }
+    void PublishRevision(const a0::m2::experimental::FixedCompositeConditionV3& condition) override{
+        a0::m2::experimental::WriteFixedCompositeConditionV3(settings_/std::string(a0::m2::experimental::kFixedCompositeRevisionFolderName),condition);
+    }
+    bool WriteConfirmationRecord(const std::vector<std::uint8_t>& bytes) override{
+        if(record_.empty())return false;
+        seam_crops_detail::WriteNewFileDurably(record_/"confirmation.json",bytes);
+        return true;
+    }
+private:
+    std::filesystem::path settings_,record_;
+    a0::m2::experimental::FixedCompositeSha256 hash_;
 };
 
-// The only writer of the settings folder, in the order of the design (2.8): (1) the revision in force must be the candidate's parent,
-// (2) the profile copy, (3) the revision, (4) read it back. What is written is the candidate in memory; the staging folder is not read.
-// Nothing is removed on a failure: a profile copy that stays is named by its content and does no harm, a revision that was not made
+// The only writer of the settings folder of the window, in the order of the design (2.8): (1) the revision in force must be the candidate's
+// parent, (2) the profile copy, (3) the revision, (4) read it back. What is written is the candidate in memory; the staging folder is not
+// read. Nothing is removed on a failure: a profile copy that stays is named by its content and does no harm, a revision that was not made
 // leaves the earlier one in force. A second call with the same outcome stops at (1): the revision in force is no longer the parent.
+// The decisions are RunRecalibrationConfirmCore's. This window writes no mark yet (RecalibrationMarkWrite::skip), so what it writes into the
+// settings folder and into the record is what it wrote before the core was split out.
 [[nodiscard]] inline RecalibrationConfirmResult ConfirmRecalibration(const RecalibrationJobOutcome& outcome,const std::filesystem::path& settings_folder,
     const a0::m2::experimental::FixedCompositeSha256& hash,const RecalibrationConfirmOptions& options={}){
-    using namespace recalibration_job_detail;
-    if(!hash)throw std::invalid_argument("no SHA-256 provider");
-    RecalibrationConfirmResult result;
-    result.unverified=outcome.unverified();
-    const auto stopped=[&](const char* reason){
-        result.written=false;result.reason=reason;result.message=RecalibrationNotConfirmedText(reason);
-        result.log_lines.push_back("recalibration_confirmed=0 reason="+std::string(reason));
-        return result;
-    };
-    if(!outcome.ready || !outcome.candidate || outcome.verdict==RecalibrationVerdict::unusable)return stopped("not-usable");
-    if(outcome.unverified() && !options.acknowledge_unverified)return stopped("not-acknowledged");
-    const auto& candidate=*outcome.candidate;
-    const auto& parent=candidate.condition.revision.parent_sha256;
-    if(!parent || *parent!=outcome.parent_sha256)return stopped("not-usable");
-    const auto revisions=settings_folder/std::string(m2e::kFixedCompositeRevisionFolderName);
-
-    // (1) The revision in force is the one the candidate was made from.
-    try{
-        const auto active=m2e::LoadActiveFixedCompositeRevisionV3(revisions,hash);
-        if(!active || active->file_sha256!=*parent || active->condition.revision.sequence+1!=candidate.condition.revision.sequence)return stopped("condition-changed");
-    }catch(const std::exception&){return stopped("condition-changed");}
-
-    // What is written is what was checked: the text and the profile are the ones the candidate's hashes name.
-    try{
-        if(m2e::FormatFixedCompositeConditionV3(candidate.condition)+"\n"!=candidate.text || Sha(hash,candidate.text)!=candidate.sha256 ||
-            Sha(hash,candidate.profile_bytes)!=candidate.condition.source.profile_file_sha256)return stopped("write-failed");
-    }catch(const std::exception&){return stopped("write-failed");}
-
-    // (2) The profile copy (a new file named by its content; the same bytes already there count as done; other bytes are refused).
-    try{
-        const auto name=m2e::CopyFixedCompositeProfile(settings_folder,candidate.profile_bytes,hash);
-        if(name!=candidate.profile_name || name!=candidate.condition.source.profile_file)return stopped("write-failed");
-    }catch(const std::exception&){return stopped("write-failed");}
-
-    // (3) The revision (an exclusive partial, read back, a rename that does not replace).
-    try{m2e::WriteFixedCompositeConditionV3(revisions,candidate.condition);}
-    catch(const std::exception&){return stopped("write-failed");}
-
-    // (4) Read back: the revision in force is the candidate.
-    try{
-        const auto after=m2e::LoadActiveFixedCompositeRevisionV3(revisions,hash);
-        if(!after || after->file_sha256!=candidate.sha256 || after->condition.revision.sequence!=candidate.condition.revision.sequence)return stopped("readback-failed");
-    }catch(const std::exception&){return stopped("readback-failed");}
-
-    result.written=true;result.sequence=candidate.condition.revision.sequence;result.revision_sha256=candidate.sha256;
-    const auto kind=RecalibrationUnverifiedKindOf(outcome.verdict,outcome.findings);
-    result.message=RecalibrationConfirmedText(result.sequence,kind);
-    result.log_lines.push_back("recalibration_confirmed=1 sequence="+std::to_string(result.sequence)+" unverified="+(result.unverified?"1":"0")+
-        " acknowledged="+(options.acknowledge_unverified?"1":"0")+" revision_sha256="+result.revision_sha256);
-    // The mark of an unchecked calibration is kept beside the report, in the staging folder (the condition's format has no place for it).
-    if(!outcome.staging_folder.empty()){
-        try{
-            std::ostringstream s;
-            s<<"{\"schema\":\"a0.pair-recalibration-confirmation.v1\",\"pairId\":"<<Esc(outcome.pair_id)<<",\"referenceCamera\":"<<Esc(rc::kReferenceCamera)<<",\"targetCamera\":"<<Esc(rc::kTargetCamera)
-             <<",\"sequence\":"<<result.sequence
-             <<",\"revisionSha256\":"<<Esc(result.revision_sha256)<<",\"parentSha256\":"<<Esc(*parent)<<",\"verdict\":"<<Esc(RecalibrationVerdictCode(outcome.verdict))
-             <<",\"unverified\":"<<Bool(result.unverified)<<",\"unverifiedKind\":"<<Esc(RecalibrationUnverifiedKindCode(kind));
-            // What the person looked at when deciding on a seam that does not reach its line: the numbers, as they were shown.
-            const auto& gate_facts=outcome.facts.gate;
-            if(kind==RecalibrationUnverifiedKind::line_not_met && gate_facts.maximum_px && std::isfinite(*gate_facts.maximum_px) && std::isfinite(gate_facts.limit_px)){
-                s<<",\"seamMaximumPx\":"<<Num(*gate_facts.maximum_px)<<",\"seamLimitPx\":"<<Num(gate_facts.limit_px);
-                if(std::isfinite(gate_facts.pitch_mm))s<<",\"pitchMm\":"<<Num(gate_facts.pitch_mm);
-            }
-            s<<",\"acknowledged\":"<<Bool(options.acknowledge_unverified)<<"}\n";
-            WriteNew(outcome.staging_folder/"confirmation.json",s.str());
-        }catch(const std::exception&){result.log_lines.push_back("recalibration_confirmation_record_written=0");}
-    }
-    return result;
+    RecalibrationFolderConfirmSink sink(settings_folder,outcome.staging_folder,hash);
+    return RunRecalibrationConfirmCore(outcome,hash,options,RecalibrationMarkWrite::skip,sink);
 }
 }

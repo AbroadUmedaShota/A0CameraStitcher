@@ -12,7 +12,7 @@
 // originals are not named the way the review writer takes them, the sink's answer to SampleOriginals, which may be a refusal. The sample
 // composite is written by the review writer's own guarded code, into the folder that the sink names. The job is written once for every
 // caller; a caller differs only by its sink. The confirmation that writes into the settings folder is not part of the job
-// (recalibration_job.hpp).
+// (recalibration_confirm_core.hpp decides it; recalibration_job.hpp gives it the window's folder).
 //
 // The live view must be stopped while the job runs (it takes the cores and about 217 MB for the two originals): the job asks the caller
 // to say so (`live_view_stopped`) and refuses otherwise. The caller (the preview) owns that; nothing here touches a camera or a session.

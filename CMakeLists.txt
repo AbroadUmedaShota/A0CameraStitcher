@@ -2089,6 +2089,15 @@ if(BUILD_TESTING)
         add_test(NAME recalibration_job_core_source_contracts
             COMMAND "${CMAKE_COMMAND}" "-DSOURCE_ROOT=${CMAKE_SOURCE_DIR}" -P "${CMAKE_SOURCE_DIR}/tests/recalibration_job_core_source_tests.cmake")
         set_tests_properties(recalibration_job_core_source_contracts PROPERTIES TIMEOUT 60)
+        # The confirmation core with a sink of its own (recalibration_confirm_core.hpp), the mark of the calibration (recalibration_mark.hpp) and its one
+        # reader (recalibration_mark_reader.hpp): again the same executable in its own mode. Its source check reads the three headers and runs nothing.
+        add_test(NAME recalibration_confirm_core_contracts COMMAND a0_recalibration_job_tests "${CMAKE_SOURCE_DIR}/tests/fixtures/rig-profile-v2"
+            $<TARGET_FILE:A0CameraStitcher.StillReview> ${a0_recalibration_cli_mode} confirm)
+        set_tests_properties(recalibration_confirm_core_contracts PROPERTIES TIMEOUT 600)
+        add_test(NAME recalibration_confirm_core_source_contracts
+            COMMAND "${CMAKE_COMMAND}" "-DSOURCE_ROOT=${CMAKE_SOURCE_DIR}" -P "${CMAKE_SOURCE_DIR}/tests/recalibration_confirm_core_source_tests.cmake")
+        set_tests_properties(recalibration_confirm_core_source_contracts PROPERTIES TIMEOUT 60)
+
         # The flow of the recalibration (recalibration_flow.hpp), called directly: the stages, the choices, the order of refusals against the index of the v4
         # fixtures, every move with its serials and effects, and a read of the header's text for the words of a window, a camera, a file and a clock.
         # Camera, window and file free (the index and the header are read).
