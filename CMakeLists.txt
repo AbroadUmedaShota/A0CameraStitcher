@@ -2025,6 +2025,14 @@ if(BUILD_TESTING)
         add_test(NAME recalibration_job_contracts COMMAND a0_recalibration_job_tests "${CMAKE_SOURCE_DIR}/tests/fixtures/rig-profile-v2"
             $<TARGET_FILE:A0CameraStitcher.StillReview> ${a0_recalibration_cli_mode})
         set_tests_properties(recalibration_job_contracts PROPERTIES TIMEOUT 900)
+        # The job core with a record sink of its own (recalibration_job_core.hpp): the same executable in its own mode, so that it is listed apart from the
+        # job of the window. Its source check reads the core and the seam crop encoder and runs nothing.
+        add_test(NAME recalibration_job_core_contracts COMMAND a0_recalibration_job_tests "${CMAKE_SOURCE_DIR}/tests/fixtures/rig-profile-v2"
+            $<TARGET_FILE:A0CameraStitcher.StillReview> ${a0_recalibration_cli_mode} core)
+        set_tests_properties(recalibration_job_core_contracts PROPERTIES TIMEOUT 600)
+        add_test(NAME recalibration_job_core_source_contracts
+            COMMAND "${CMAKE_COMMAND}" "-DSOURCE_ROOT=${CMAKE_SOURCE_DIR}" -P "${CMAKE_SOURCE_DIR}/tests/recalibration_job_core_source_tests.cmake")
+        set_tests_properties(recalibration_job_core_source_contracts PROPERTIES TIMEOUT 60)
         add_executable(a0_review_viewport_tests tests/review_viewport_tests.cpp)
         target_include_directories(a0_review_viewport_tests PRIVATE src/m2/include)
         target_link_libraries(a0_review_viewport_tests PRIVATE a0_m2_render)
