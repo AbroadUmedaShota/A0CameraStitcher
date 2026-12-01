@@ -21,7 +21,9 @@ struct CaptureRegistrationSnapshot {
 
 namespace capture_registration_detail {
 inline constexpr DWORD kMaximumMapBytes = 4096;
-struct InvalidMap {};
+struct InvalidMap {
+    [[noreturn]] static void Fail(std::string_view, std::string_view) { throw InvalidMap{}; }
+};
 
 // Parse exactly the bytes that are hashed. Neither result belongs in a log or display.
 [[nodiscard]] inline std::optional<CaptureRegistrationSnapshot> Parse(const std::vector<unsigned char>& bytes) {
