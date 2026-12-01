@@ -1,13 +1,18 @@
 #pragma once
-// The job and the confirmation of the recalibration of camera B from one pair (#434; docs/design/recalibration-from-pair.md 2.2 to 2.8).
-// Header only, no window and no camera: the preview and the development command line run the same code.
+// The job of the recalibration of camera B from one pair (#434; docs/design/recalibration-from-pair.md 2.2 to 2.7). Header only, no window
+// and no camera: the preview, the development command line and the camera program run the same code.
 //
-//  RunRecalibrationJob   reads the condition in force (read only), decodes the two originals, asks the computation of
-//                        fixed_composite_recalibration.hpp for a proposal, composes a sample with the candidate (the same composite
-//                        a capture makes, with the candidate as an in-memory selection), classifies what was found, and writes a
-//                        record into a NEW staging folder. It never writes into the settings folder.
-//  ConfirmRecalibration  the only function that writes into the settings folder: the profile copy first, then the revision, with the
-//                        checks of the design (2.8), from the candidate that is in memory.
+//  RunRecalibrationJobCore  reads the condition in force (read only), decodes the two originals, asks the computation of
+//                           fixed_composite_recalibration.hpp for a proposal, composes a sample with the candidate (the same composite
+//                           a capture makes, with the candidate as an in-memory selection), classifies what was found, and hands a
+//                           record to a RecalibrationRecordSink. It never writes into the settings folder.
+//
+// The core makes, writes, copies and removes no file itself. Everything it keeps goes through the sink: the folder of the record, every
+// record file (by a plain name and its bytes, never by a path), the log, the folder that the sample composite is written into and, when the
+// originals are not named the way the review writer takes them, the sink's answer to SampleOriginals, which may be a refusal. The sample
+// composite is written by the review writer's own guarded code, into the folder that the sink names. The job is written once for every
+// caller; a caller differs only by its sink. The confirmation that writes into the settings folder is not part of the job
+// (recalibration_job.hpp).
 //
 // The live view must be stopped while the job runs (it takes the cores and about 217 MB for the two originals): the job asks the caller
 // to say so (`live_view_stopped`) and refuses otherwise. The caller (the preview) owns that; nothing here touches a camera or a session.
@@ -50,7 +55,7 @@
 #include "a0/m2/optical_planner.hpp"
 #include "a0/phase0/experimental/pair_review_registration.hpp"
 #include "a0/phase0/experimental/recalibration_text.hpp"
-#include "a0/phase0/experimental/seam_crops_export.hpp"
+#include "a0/phase0/experimental/seam_crops_encode.hpp"
 #include <algorithm>
 #include <array>
 #include <charconv>
@@ -65,6 +70,7 @@
 #include <new>
 #include <optional>
 #include <sstream>
+#include <stdexcept>
 #include <stop_token>
 #include <string>
 #include <string_view>
@@ -385,6 +391,8 @@ struct RecalibrationJobOutcome {
     bool ready{};
     [[nodiscard]] bool unverified() const {return verdict==RecalibrationVerdict::usable_unverified;}
     std::vector<RecalibrationFinding> findings;
+    // The screen lines are made by the core. `log_lines` is not: the core gives every log line to the sink, and a caller that wants them in
+    // the outcome (the window's RunRecalibrationJob) puts them here.
     std::vector<std::string> screen_lines,log_lines;
     RecalibrationResultFacts facts;
     // What the wide search found (set when it ran), and the raster that the fine stage ran on (set when that stage was started): for the
@@ -401,6 +409,43 @@ struct RecalibrationJobOutcome {
     std::uint32_t sequence{};
     std::filesystem::path staging_folder;
     double seconds{};
+};
+
+// ---- What the job needs from the place that keeps its record ----
+// The two originals of the sample, under the names that the review writer takes.
+struct RecalibrationSampleOriginals {
+    std::filesystem::path camera_a,camera_b;
+};
+// The names of the record files of a job, written by name through the sink.
+inline constexpr std::string_view kRecalibrationReportName="recalibration-report.json";
+inline constexpr std::string_view kRecalibrationEstimateRecordName="estimate-record.json";
+inline constexpr std::string_view kRecalibrationCandidateProfileName="candidate-profile.json";
+inline constexpr std::string_view kRecalibrationCandidateRevisionName="candidate-revision.json";
+inline constexpr std::string_view kRecalibrationSeamCropsName="seam-crops.png";
+
+// The job gives everything that it keeps to a sink. A sink throws std::exception on a failure; the job turns it into the finding `job-failed`
+// (or, for the sample, `sample-failed`) and ends with an outcome. No function of the interface takes a path to write to: a record is a name
+// and bytes, and where it goes is the sink's own.
+class RecalibrationRecordSink {
+public:
+    RecalibrationRecordSink()=default;
+    RecalibrationRecordSink(const RecalibrationRecordSink&)=delete;
+    RecalibrationRecordSink& operator=(const RecalibrationRecordSink&)=delete;
+    virtual ~RecalibrationRecordSink()=default;
+    // Makes the folder of this job's record, which was not there. Returns false when it is there already (a folder that appeared since the
+    // job looked is not the job's: it is refused and nothing is written into it).
+    virtual bool CreateStaging()=0;
+    // Keeps one record of the job. `name` is one of the names above (a plain file name, no folder part) and `bytes` its content. A record that
+    // is there is never replaced.
+    virtual void WriteRecord(std::string_view name,const std::vector<std::uint8_t>& bytes)=0;
+    // The sample composite takes two originals named original.jpg, in folders named after the two cameras. This is asked only when the originals
+    // of the job are not named so. The sink gives the same two files under those names, or refuses (std::nullopt): the job then makes no sample
+    // and ends as `sample-failed`, which is never usable.
+    virtual std::optional<RecalibrationSampleOriginals> SampleOriginals(const std::filesystem::path& original_a,const std::filesystem::path& original_b)=0;
+    // The folder that the sample composite is written into, by the review writer's own guarded code, and that the seam crops are read from.
+    virtual std::filesystem::path SampleReviewFolder()=0;
+    // One line of the job's log, in the order that the job makes them.
+    virtual void Log(std::string line)=0;
 };
 
 // ---- Small file helpers ----
@@ -432,9 +477,7 @@ inline std::string Sha(const m2e::FixedCompositeSha256& hash,const std::vector<s
 inline std::string Sha(const m2e::FixedCompositeSha256& hash,const std::string& text){
     return hash(std::vector<unsigned char>(text.begin(),text.end()));
 }
-inline void WriteNew(const fs::path& path,const std::string& text){
-    seam_crops_detail::WriteNewFileDurably(path,std::vector<std::uint8_t>(text.begin(),text.end()));
-}
+inline std::vector<std::uint8_t> Bytes(const std::string& text){return std::vector<std::uint8_t>(text.begin(),text.end());}
 
 // The JPEG as BGR in the stored pixel order (the registered composite works on that order; nothing is rotated). One frame, a JPEG
 // container, no more than render::kMaximumDecodedPixels. Returns an empty image on any failure.
@@ -690,8 +733,13 @@ inline bool IsInsideFolder(const fs::path& path,const fs::path& folder){
     return !relative.empty() && *relative.begin()!=fs::path("..");
 }
 
-inline bool IsCanonicalOriginal(const fs::path& file,const wchar_t* alias){
-    return file.filename()==L"original.jpg" && file.parent_path().filename()==alias;
+// The relative place that the review writer takes for an original: a folder named after the camera's alias (ASCII, from the roles), then
+// original.jpg.
+inline fs::path CanonicalOriginalRelative(std::string_view alias){
+    return fs::path(std::wstring(alias.begin(),alias.end()))/L"original.jpg";
+}
+inline bool IsCanonicalOriginal(const fs::path& file,std::string_view alias){
+    return file.filename()==L"original.jpg" && file.parent_path().filename()==std::wstring(alias.begin(),alias.end());
 }
 }
 
@@ -700,10 +748,12 @@ inline bool IsCanonicalOriginal(const fs::path& file,const wchar_t* alias){
 }
 
 // ---- The job ----
-// Never writes into the settings folder. Programming errors (no hash provider, an empty path, a time that is not a UTC time) throw
-// std::invalid_argument; everything else, including every failure inside the computation and the sample (also memory), ends as an
-// outcome whose verdict is `unusable` and whose findings say why, and nothing is changed anywhere but the staging folder.
-[[nodiscard]] inline RecalibrationJobOutcome RunRecalibrationJob(const RecalibrationJobRequest& request){
+// Never writes into the settings folder, and makes no file itself: what it keeps goes to `sink`. `request.staging_folder` names the record's
+// place for the checks that come before anything is made (it is not the settings folder or inside it, and nothing is there); the sink decides
+// what a record is. Programming errors (no hash provider, an empty path, a time that is not a UTC time) throw std::invalid_argument;
+// everything else, including every failure inside the computation, the sample (also memory) and the sink, ends as an outcome whose verdict
+// is `unusable` and whose findings say why, and nothing is changed anywhere but what the sink keeps.
+[[nodiscard]] inline RecalibrationJobOutcome RunRecalibrationJobCore(const RecalibrationJobRequest& request,RecalibrationRecordSink& sink){
     using namespace recalibration_job_detail;
     using Clock=std::chrono::steady_clock;
     RecalibrationJobOutcome out;
@@ -719,12 +769,13 @@ inline bool IsCanonicalOriginal(const fs::path& file,const wchar_t* alias){
             throw std::invalid_argument("the time of the mat pair's shot is not a UTC time");
         if(!mat_pair.pair_id.empty() && !m2e::fixed_composite_detail::IsPairId(mat_pair.pair_id))throw std::invalid_argument("the identity of the mat pair is not a pair identity");
     }
+    const auto log_line=[&](std::string line){sink.Log(std::move(line));};
     const auto began=Clock::now();
     const auto seconds=[&]{return std::chrono::duration<double>(Clock::now()-began).count();};
     const auto stage=[&](RecalibrationStage s){
         const double at=seconds();
         if(request.on_stage)request.on_stage(s,at);
-        out.log_lines.push_back("recalibration_stage name="+std::string(RecalibrationStageCode(s))+" at_s="+Num(at));
+        log_line("recalibration_stage name="+std::string(RecalibrationStageCode(s))+" at_s="+Num(at));
     };
     const auto find=[&](FindingClass klass,const char* code,std::string reason={}){out.findings.push_back({klass,code,std::move(reason)});};
     out.facts.mat_path=request.mat_pair.has_value();   // the sentences on the screen say whether the run took the path of the mat
@@ -737,7 +788,7 @@ inline bool IsCanonicalOriginal(const fs::path& file,const wchar_t* alias){
         return true;
     };
 
-    bool staging_created=false;
+    bool staging_made=false;
     ReportInput report;
     report.outcome=&out;report.policy=std::string(UnverifiedPolicyCode(request.unverified_policy));
     report.estimate_state=std::string(cr::RegistrationStateCode(cr::RegistrationState::undetermined));
@@ -750,30 +801,30 @@ inline bool IsCanonicalOriginal(const fs::path& file,const wchar_t* alias){
         out.ready=out.verdict!=RecalibrationVerdict::unusable;
         out.seconds=seconds();
         out.screen_lines=RecalibrationScreenLines(out.verdict,out.findings,out.facts);
-        out.log_lines.push_back("recalibration_verdict verdict="+std::string(RecalibrationVerdictCode(out.verdict))+" unverified="+(out.unverified()?"1":"0")+
+        log_line("recalibration_verdict verdict="+std::string(RecalibrationVerdictCode(out.verdict))+" unverified="+(out.unverified()?"1":"0")+
             " policy="+report.policy+" candidate="+(out.candidate?"1":"0")+" total_s="+Num(out.seconds)+" camera_operations=0 settings_written=0");
         // The raster that the candidate has, when it is not the one in force: width, height and the top and bottom edges, before and after.
         if(const auto& d=out.facts.display;d.has_new && (d.width_new_px!=d.width_previous_px || d.height_new_px!=d.height_previous_px ||
             d.top_new_mm!=d.top_previous_mm || d.bottom_new_mm!=d.bottom_previous_mm))
-            out.log_lines.push_back("recalibration_raster width_px="+std::to_string(d.width_previous_px)+"->"+std::to_string(d.width_new_px)+
+            log_line("recalibration_raster width_px="+std::to_string(d.width_previous_px)+"->"+std::to_string(d.width_new_px)+
                 " height_px="+std::to_string(d.height_previous_px)+"->"+std::to_string(d.height_new_px)+
                 " top_mm="+Num(d.top_previous_mm)+"->"+Num(d.top_new_mm)+" bottom_mm="+Num(d.bottom_previous_mm)+"->"+Num(d.bottom_new_mm));
         if(verification.performed)
-            out.log_lines.push_back("recalibration_verification state="+std::string(cr::RegistrationStateCode(verification.state))+" passed="+(verification.passed?"1":"0")+
+            log_line("recalibration_verification state="+std::string(cr::RegistrationStateCode(verification.state))+" passed="+(verification.passed?"1":"0")+
                 " seam_displacement_px="+Num(verification.seam_displacement_px)+" limit_px="+Num(verification.limit_px)+
                 " outer_iterations="+(OuterIterationsCarried(verification)?std::to_string(verification.evidence.outer_iterations):std::string("-"))+
                 " converged="+(verification.converged?"1":"0")+" last_change_px="+Num(verification.last_change_px)+" change_history_px="+ChangeHistoryText(verification,";")+
                 " second_start="+std::string(cr::SecondStartCode(verification.second_start))+" second_start_difference_px="+Num(verification.second_start_difference_px)+
                 " fit_window_grown="+(verification.fit_window.grown?"1":"0"));
         for(const auto& f:out.findings)
-            out.log_lines.push_back("recalibration_finding class="+std::string(FindingClassCode(f.klass))+" code="+f.code+(f.reason.empty()?std::string{}:" reason="+f.reason));
-        if(staging_created){
+            log_line("recalibration_finding class="+std::string(FindingClassCode(f.klass))+" code="+f.code+(f.reason.empty()?std::string{}:" reason="+f.reason));
+        if(staging_made){
             report.original_a_sha=shas[0];report.original_b_sha=shas[1];
             report.mat_grid=out.mat_grid?&*out.mat_grid:nullptr;
             report.mat_report=record_mat_report?&*record_mat_report:nullptr;report.display=&out.facts.display;
             report.verification=verification.performed?&verification:nullptr;
-            try{WriteNew(request.staging_folder/"recalibration-report.json",ReportJson(report)+"\n");}
-            catch(const std::exception&){out.log_lines.push_back("recalibration_report_written=0");}
+            try{sink.WriteRecord(kRecalibrationReportName,Bytes(ReportJson(report)+"\n"));}
+            catch(const std::exception&){log_line("recalibration_report_written=0");}
         }
         return std::move(out);
     };
@@ -799,12 +850,12 @@ inline bool IsCanonicalOriginal(const fs::path& file,const wchar_t* alias){
         std::optional<m2e::LoadedFixedCompositeConditionV3> beyond_range;
         if(!selection.loaded && selection.reason==m2e::FixedCompositeSkip::pose_outside_envelope){
             try{beyond_range=m2e::LoadActiveFixedCompositeRevisionV3(request.settings_folder/std::string(m2e::kFixedCompositeRevisionFolderName),request.hash);}
-            catch(const std::exception&){out.log_lines.push_back("recalibration_condition_unreadable_beyond_range=1");}
-            if(beyond_range){active=&*beyond_range;out.log_lines.push_back("recalibration_condition_outside_envelope=1");}
+            catch(const std::exception&){log_line("recalibration_condition_unreadable_beyond_range=1");}
+            if(beyond_range){active=&*beyond_range;log_line("recalibration_condition_outside_envelope=1");}
         }
         if(!active){
             find(FindingClass::no_candidate,"no-v3-condition");
-            out.log_lines.push_back("recalibration_condition_unusable reason="+(selection.loaded?std::string("not-v3"):std::string(m2e::FixedCompositeSkipCode(selection.reason))));
+            log_line("recalibration_condition_unusable reason="+(selection.loaded?std::string("not-v3"):std::string(m2e::FixedCompositeSkipCode(selection.reason))));
             return finish();
         }
         const auto& limits=active->condition.registration.limits;
@@ -815,11 +866,8 @@ inline bool IsCanonicalOriginal(const fs::path& file,const wchar_t* alias){
 
         // The staging folder is made now: from here on there is a record, whatever happens.
         // A folder that appeared since the check above is not ours: it is refused and not written into. Any other failure ends as job-failed.
-        std::error_code made_ec;
-        const bool made=fs::create_directory(request.staging_folder,made_ec);
-        if(made_ec)throw fs::filesystem_error("the staging folder could not be made",request.staging_folder,made_ec);
-        if(!made){find(FindingClass::no_candidate,"staging-exists");return finish();}
-        staging_created=true;
+        if(!sink.CreateStaging()){find(FindingClass::no_candidate,"staging-exists");return finish();}
+        staging_made=true;
 
         std::optional<std::array<rc::MatGridReading,2>> mat_readings;   // set when the mat pair was measured and both cameras' grids were read
         std::int64_t root_bottom_um=0;
@@ -862,7 +910,7 @@ inline bool IsCanonicalOriginal(const fs::path& file,const wchar_t* alias){
             bool refused=false;
             for(std::size_t i=0;i<2;++i){
                 const auto& r=grid.reading[i];
-                out.log_lines.push_back(std::string("recalibration_mat_grid camera=")+(i?"b":"a")+" measured="+(r.measured?"1":"0")+" refusal="+(r.refusal.empty()?std::string("-"):r.refusal)+
+                log_line(std::string("recalibration_mat_grid camera=")+(i?"b":"a")+" measured="+(r.measured?"1":"0")+" refusal="+(r.refusal.empty()?std::string("-"):r.refusal)+
                     " tilt_deg="+Num(r.tilt_deg)+" method_spread_deg="+Num(r.method_spread_deg)+" fit_rms_px="+Num(r.fit.rms_px)+" visible_fraction="+Num(r.visible_fraction)+
                     " nodes="+std::to_string(r.nodes.size()));
                 if(!r.measured){find(FindingClass::rejected,"mat-grid-not-measured",r.refusal);out.facts.mat_grid_refused[i]=true;refused=true;}
@@ -963,31 +1011,36 @@ inline bool IsCanonicalOriginal(const fs::path& file,const wchar_t* alias){
         out.candidate=std::move(candidate);
         out.sequence=out.candidate->condition.revision.sequence;
         out.facts.creation_checked=true;
-        WriteNew(request.staging_folder/"estimate-record.json",proposal.estimate_record_text);
-        WriteNew(request.staging_folder/"candidate-profile.json",out.candidate->profile_bytes);
-        WriteNew(request.staging_folder/"candidate-revision.json",out.candidate->text);
+        sink.WriteRecord(kRecalibrationEstimateRecordName,Bytes(proposal.estimate_record_text));
+        sink.WriteRecord(kRecalibrationCandidateProfileName,Bytes(out.candidate->profile_bytes));
+        sink.WriteRecord(kRecalibrationCandidateRevisionName,Bytes(out.candidate->text));
 
         // 5. The sample: the composite that a capture makes, with the candidate as the selection (nothing is written to the settings).
         stage(RecalibrationStage::sample);
         RecalibrationSampleFacts sample;
         sample.candidate_check_verified=CandidateCheckVerified(proposal);
         PairCompositeOutcome composed;
+        fs::path review_folder;   // set when the sample is made; the seam crops are read from it
         try{
             fs::path a=fs::absolute(request.original_a),b=fs::absolute(request.original_b);
-            if(!IsCanonicalOriginal(a,L"CAM-A") || !IsCanonicalOriginal(b,L"CAM-B")){
-                // The review writer takes originals named original.jpg in folders CAM-A and CAM-B; a copy goes beside the record.
-                const auto copies=request.staging_folder/"sample-originals";
-                fs::create_directories(copies/"CAM-A");fs::create_directories(copies/"CAM-B");
-                fs::copy_file(a,copies/"CAM-A"/"original.jpg");fs::copy_file(b,copies/"CAM-B"/"original.jpg");
-                a=copies/"CAM-A"/"original.jpg";b=copies/"CAM-B"/"original.jpg";
+            bool originals_usable=true;
+            if(!IsCanonicalOriginal(a,rc::kReferenceCamera) || !IsCanonicalOriginal(b,rc::kTargetCamera)){
+                // The review writer takes originals named original.jpg in folders named after the two cameras. The sink gives them under those
+                // names, or refuses: then there is no sample, which ends as `sample-failed` (never usable).
+                const auto named=sink.SampleOriginals(a,b);
+                if(named){a=named->camera_a;b=named->camera_b;}
+                else{originals_usable=false;log_line("recalibration_sample_originals refused=1");}
             }
-            const auto selected=rc::SelectionOfCandidate(*out.candidate);
-            // The registered composite does not use the live view's grid; the values are the ones a pair capture records.
-            m2e::PreviewReviewGeometry geometry{460,307,229,3,11,out.candidate->condition.orientation};
-            m2e::StillReviewRequest review{a,b,request.staging_folder/"review",shas[0],shas[1],out.pair_id,geometry,Clock::now()+request.sample_window};
-            composed=ComposePairWithSelection(selected,std::move(review),std::nullopt);
+            if(originals_usable){
+                review_folder=sink.SampleReviewFolder();
+                const auto selected=rc::SelectionOfCandidate(*out.candidate);
+                // The registered composite does not use the live view's grid; the values are the ones a pair capture records.
+                m2e::PreviewReviewGeometry geometry{460,307,229,3,11,out.candidate->condition.orientation};
+                m2e::StillReviewRequest review{a,b,review_folder,shas[0],shas[1],out.pair_id,geometry,Clock::now()+request.sample_window};
+                composed=ComposePairWithSelection(selected,std::move(review),std::nullopt);
+            }
         }catch(const std::bad_alloc&){sample.out_of_memory=true;}
-        catch(const std::exception& error){sample.threw=true;out.log_lines.push_back("recalibration_sample_failure: "+ErrorSummary(error));}
+        catch(const std::exception& error){sample.threw=true;log_line("recalibration_sample_failure: "+ErrorSummary(error));}
         sample.skip=composed.skip;
         if(composed.review && composed.review->fixed_composite_registration){
             const auto& record=*composed.review->fixed_composite_registration;
@@ -1010,7 +1063,7 @@ inline bool IsCanonicalOriginal(const fs::path& file,const wchar_t* alias){
             report.level=std::string(m2e::GeometryLevelCode(capture.level.level));
             report.sample_beyond_envelope_applied=capture.level.beyond_envelope_applied;
             out.thumbnail=composed.review->thumbnail;
-            for(auto& line:DescribeRegistrationReview(*composed.review).log)out.log_lines.push_back(std::move(line));
+            for(auto& line:DescribeRegistrationReview(*composed.review).log)log_line(std::move(line));
         }
         for(auto& f:ClassifySample(sample,out.candidate->condition.registration.limits,request.suspect_content_policy,request.line_not_met_policy))out.findings.push_back(std::move(f));
 
@@ -1018,15 +1071,19 @@ inline bool IsCanonicalOriginal(const fs::path& file,const wchar_t* alias){
         if(stop_asked())return finish();   // before the crops (the sample is in the staging folder, nothing of it is offered)
         if(composed.review){
             stage(RecalibrationStage::crops);
-            try{out.seam_crops=ExportSeamCrops(request.staging_folder/"review",request.staging_folder/"seam-crops.png");}
-            catch(const std::exception& error){out.log_lines.push_back("recalibration_crops_failure: "+ErrorSummary(error));}
+            try{
+                auto cut=CutSeamCropsSheet(review_folder);
+                sink.WriteRecord(kRecalibrationSeamCropsName,EncodeSeamCropsSheetPng(cut));
+                out.seam_crops=std::move(cut);
+            }
+            catch(const std::exception& error){log_line("recalibration_crops_failure: "+ErrorSummary(error));}
         }
         return finish();
     }catch(const std::bad_alloc&){
         find(FindingClass::rejected,"out-of-memory");
     }catch(const std::exception& error){
         find(FindingClass::rejected,"job-failed");
-        out.log_lines.push_back("recalibration_job_failure: "+ErrorSummary(error));
+        log_line("recalibration_job_failure: "+ErrorSummary(error));
     }
     return finish();
 }

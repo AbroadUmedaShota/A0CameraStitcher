@@ -1,15 +1,77 @@
 #pragma once
-// The confirmation of the recalibration of camera B from one pair (#434; docs/design/recalibration-from-pair.md 2.8): the only function that
-// writes into the settings folder. Header only, no window and no camera. The job itself is recalibration_job_core.hpp.
+// The window's side of the recalibration of camera B from one pair (#434; docs/design/recalibration-from-pair.md 2.2 to 2.8). Header only, no
+// camera: the preview, the development command line and the tests include this file.
+//
+//  RecalibrationFolderSink  the record of a job kept as a real folder, with the files and the calls that the job always had
+//  RunRecalibrationJob      the job (recalibration_job_core.hpp) with that sink; the name and the arguments are the ones the callers know
+//  ConfirmRecalibration     the only function that writes into the settings folder: the profile copy first, then the revision, with the
+//                           checks of the design (2.8), from the candidate that is in memory
+//
+// The job itself, its decisions and its types are in recalibration_job_core.hpp, which has no code that makes a file.
+#include "a0/phase0/experimental/seam_crops_export.hpp"
 #include "a0/phase0/experimental/recalibration_job_core.hpp"
 #include <cmath>
 #include <filesystem>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
+#include <system_error>
+#include <utility>
 #include <vector>
 
 namespace a0::phase0::experimental {
+
+namespace recalibration_job_detail {
+// A new file, written whole and flushed to the disk; nothing is replaced.
+inline void WriteNew(const fs::path& path,const std::string& text){
+    seam_crops_detail::WriteNewFileDurably(path,std::vector<std::uint8_t>(text.begin(),text.end()));
+}
+}
+
+// ---- The job, with the record kept as a folder ----
+// The record is the folder `staging`, made by the sink, with the files named in recalibration_job_core.hpp, the sample composite in `review`,
+// and, when the job's originals are not named the way the review writer takes them, a copy of the two beside the record (`sample-originals`).
+class RecalibrationFolderSink final : public RecalibrationRecordSink {
+public:
+    explicit RecalibrationFolderSink(std::filesystem::path staging):staging_(std::move(staging)){}
+    bool CreateStaging() override{
+        std::error_code made_ec;
+        const bool made=std::filesystem::create_directory(staging_,made_ec);
+        if(made_ec)throw std::filesystem::filesystem_error("the staging folder could not be made",staging_,made_ec);
+        return made;
+    }
+    void WriteRecord(std::string_view name,const std::vector<std::uint8_t>& bytes) override{
+        seam_crops_detail::WriteNewFileDurably(staging_/std::string(name),bytes);
+    }
+    std::optional<RecalibrationSampleOriginals> SampleOriginals(const std::filesystem::path& original_a,const std::filesystem::path& original_b) override{
+        namespace fs=std::filesystem;
+        namespace rc=a0::m2::experimental::recalibration;
+        const auto copies=staging_/"sample-originals";
+        const auto copy_a=copies/recalibration_job_detail::CanonicalOriginalRelative(rc::kReferenceCamera);
+        const auto copy_b=copies/recalibration_job_detail::CanonicalOriginalRelative(rc::kTargetCamera);
+        fs::create_directories(copy_a.parent_path());fs::create_directories(copy_b.parent_path());
+        fs::copy_file(original_a,copy_a);fs::copy_file(original_b,copy_b);
+        return RecalibrationSampleOriginals{copy_a,copy_b};
+    }
+    std::filesystem::path SampleReviewFolder() override{return staging_/"review";}
+    void Log(std::string line) override{lines_.push_back(std::move(line));}
+    // The log lines that the job gave, in order. Taken once, after the job.
+    std::vector<std::string> TakeLog(){return std::move(lines_);}
+private:
+    std::filesystem::path staging_;
+    std::vector<std::string> lines_;
+};
+
+// The job with its record kept as the folder `request.staging_folder`, and its log lines in `log_lines` of the outcome. Programming errors
+// throw std::invalid_argument, as RunRecalibrationJobCore does; nothing else throws.
+[[nodiscard]] inline RecalibrationJobOutcome RunRecalibrationJob(const RecalibrationJobRequest& request){
+    RecalibrationFolderSink sink(request.staging_folder);
+    auto outcome=RunRecalibrationJobCore(request,sink);
+    outcome.log_lines=sink.TakeLog();
+    return outcome;
+}
 
 // ---- The confirmation ----
 struct RecalibrationConfirmOptions {
