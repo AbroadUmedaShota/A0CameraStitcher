@@ -99,6 +99,8 @@ int main(){
     // A condition v3 has the hand buttons (#437 stage 2): after the other buttons, on a row of their own, in one row at every width the window can have; the
     // four position buttons of the uncalibrated C stand aside and the automatic button stays; nothing is outside the window or on another button.
     {
+        // Eight hand buttons: the six directions, the step switch and "back to automatic" (#437), in that order.
+        Check(kPreviewHandButtonCount==8 && kPreviewHandStep==6 && kPreviewHandReturnToAutomatic==7,"eight hand buttons, the return to automatic last");
         Check(LowerButtonItems(true).size()==static_cast<std::size_t>(kLowerButtonCount+kPreviewHandButtonCount),"hand list: the lower buttons and the hand buttons");
         Check(LowerButtonItems(false).size()==static_cast<std::size_t>(kLowerButtonCount),"no hand buttons: the list is the old one");
         for(const int width:{1000,1024,1056,1280,1400,1920,3000}){

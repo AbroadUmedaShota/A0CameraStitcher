@@ -234,6 +234,7 @@ inline RegistrationTextContext ContextOf(const ex::SavedFixedCompositeRegistrati
     // assessment; the stages the time budget dropped.
     lines.status.push_back(GeometryLevelText(capture.level,context.level_situation));
     if(auto position=ConfirmedPositionText(record);!position.empty())lines.status.push_back(std::move(position));
+    if(auto photo=PhotoCorrectionText(record);!photo.empty())lines.status.push_back(std::move(photo));   // what the photos did to the position (#437)
     lines.status.push_back(RegistrationPoseSummaryText(capture.registration,context)+"。"+SurfaceText(capture.surface));
     lines.status.push_back(RegistrationGateStateText(capture.gate));
     unsigned exceeded=0,unverified=0,notices=0;
