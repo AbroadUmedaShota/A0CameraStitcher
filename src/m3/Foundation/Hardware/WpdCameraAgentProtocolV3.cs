@@ -904,14 +904,20 @@ public static partial class WpdCameraAgentProtocolV3Codec
     [GeneratedRegex(@"CAM-[A-Za-z]", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex CamAliasPattern();
 
-    [GeneratedRegex(@"\Arun-[0-9]{1,20}-[0-9]{1,10}\z", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"\Arun-[0-9]{1,13}-[0-9]{1,10}\z", RegexOptions.CultureInvariant)]
     private static partial Regex RunIdPattern();
 
     [GeneratedRegex(@"\A[0-9a-fA-F]{64}\z", RegexOptions.CultureInvariant)]
     private static partial Regex Sha256Pattern();
 
     [GeneratedRegex(@"\A[A-Za-z-]{1,32}\z", RegexOptions.CultureInvariant)]
-    private static partial Regex SourceTokenPattern();
+    private static partial Regex ToleranceSourcePattern();
+
+    [GeneratedRegex(@"\A[a-z0-9-]{0,64}\z", RegexOptions.CultureInvariant)]
+    private static partial Regex LastResortPattern();
+
+    [GeneratedRegex(@"\A(?:0|[1-9][0-9]{0,8})(?:\.[0-9]{1,6})?\z", RegexOptions.CultureInvariant)]
+    private static partial Regex MeasurePattern();
 
     // ---- requests ---------------------------------------------------------------------------------
 
@@ -2090,8 +2096,8 @@ public static partial class WpdCameraAgentProtocolV3Codec
             var gateFields = ReadExactObject(fields["gate"], "maxPx", "linePx");
             gate = new WpdV3Gate
             {
-                MaxPx = gateFields["maxPx"].ValueKind == JsonValueKind.Null ? null : ReadNumber(gateFields["maxPx"], "maxPx"),
-                LinePx = ReadNumber(gateFields["linePx"], "linePx"),
+                MaxPx = gateFields["maxPx"].ValueKind == JsonValueKind.Null ? null : ReadMeasure(gateFields["maxPx"], "maxPx"),
+                LinePx = ReadMeasure(gateFields["linePx"], "linePx"),
             };
         }
 
@@ -2100,16 +2106,16 @@ public static partial class WpdCameraAgentProtocolV3Codec
         {
             var toleranceFields = ReadExactObject(fields["tolerance"], "px", "source");
             var source = ReadString(toleranceFields["source"], "source");
-            if (!SourceTokenPattern().IsMatch(source))
+            if (!ToleranceSourcePattern().IsMatch(source))
             {
                 throw Violation("InvalidPayload", "The tolerance source is not 1 to 32 letters and hyphens.");
             }
 
-            tolerance = new WpdV3Tolerance { Px = ReadNumber(toleranceFields["px"], "px"), Source = source };
+            tolerance = new WpdV3Tolerance { Px = ReadMeasure(toleranceFields["px"], "px"), Source = source };
         }
 
         var lastResort = ReadString(fields["lastResort"], "lastResort");
-        if (lastResort.Length > 0 && !SourceTokenPattern().IsMatch(lastResort))
+        if (!LastResortPattern().IsMatch(lastResort))
         {
             throw Violation("InvalidPayload", "The last resort is not empty and not a code.");
         }
@@ -2312,14 +2318,14 @@ public static partial class WpdCameraAgentProtocolV3Codec
             }
         }
 
-        // Check 10 (second half): the return to the automatic position is for a hand-moved position, with the live
-        // running, outside a capture.
+        // Check 10 (second half): the return to the automatic position is for a hand-moved position, with all
+        // cameras live, outside a capture.
         if (state.Presses[(int)WpdV3Press.ReturnToAutomatic].Allowed &&
             (state.Placement.Source != WpdV3PlacementSource.Manual ||
              captureRunning ||
-             !state.Cameras.Any(camera => camera.State is WpdCameraState.Starting or WpdCameraState.Live or WpdCameraState.Stopping)))
+             !state.Cameras.All(camera => camera.State == WpdCameraState.Live)))
         {
-            throw Violation("InvalidPayload", "ReturnToAutomatic is allowed only for a hand-moved position, with the live running and no capture running.");
+            throw Violation("InvalidPayload", "ReturnToAutomatic is allowed only for a hand-moved position, with all cameras live and no capture running.");
         }
 
         // Check 11: the serial of the settings is 0 exactly when they were not read.
@@ -2475,19 +2481,19 @@ public static partial class WpdCameraAgentProtocolV3Codec
             ? value
             : throw Violation(WpdCameraAgentProtocolV3.RefusalCodes.InvalidFieldType, $"The field '{name}' is not an integer.");
 
-    private static double ReadNumber(JsonElement element, string name)
+    private static double ReadMeasure(JsonElement element, string name)
     {
-        if (element.ValueKind != JsonValueKind.Number || !element.TryGetDouble(out var value) || !double.IsFinite(value))
+        if (element.ValueKind != JsonValueKind.Number)
         {
             throw Violation(WpdCameraAgentProtocolV3.RefusalCodes.InvalidFieldType, $"The field '{name}' is not a number.");
         }
 
-        if (value < 0)
+        if (!MeasurePattern().IsMatch(element.GetRawText()))
         {
-            throw Violation("InvalidPayload", $"The field '{name}' is negative.");
+            throw Violation("InvalidPayload", $"The field '{name}' is not a pixel measure of the allowed form.");
         }
 
-        return value;
+        return element.GetDouble();
     }
 
     private static bool ReadBool(JsonElement element, string name) =>

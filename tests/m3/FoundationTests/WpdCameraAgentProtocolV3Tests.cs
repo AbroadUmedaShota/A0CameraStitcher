@@ -907,6 +907,13 @@ static class WpdCameraAgentProtocolV3Tests
         yield return new(8, "state-capture-composite", "a composite without a seam column", Bad, root => Put(root, "capture.result.seamColumn", null));
         yield return new(8, "state-capture-composite", "a line that is not a number", "InvalidFieldType", root => Put(root, "capture.result.record.gate.linePx", "1.0"));
         yield return new(8, "state-capture-composite", "a tolerance that is not a number", "InvalidFieldType", root => Put(root, "capture.result.record.tolerance.px", null));
+        yield return new(8, "state-capture-composite", "a signed maximum", Bad, root => Put(root, "capture.result.record.gate.maxPx", JsonNode.Parse("-0")));
+        yield return new(8, "state-capture-composite", "a line in exponent notation", Bad, root => Put(root, "capture.result.record.gate.linePx", JsonNode.Parse("1e0")));
+        yield return new(8, "state-capture-composite", "a line with ten whole digits", Bad, root => Put(root, "capture.result.record.gate.linePx", JsonNode.Parse("1000000000")));
+        yield return new(8, "state-capture-composite", "a tolerance with seven fractional digits", Bad, root => Put(root, "capture.result.record.tolerance.px", JsonNode.Parse("1.0000000")));
+        yield return new(8, "state-capture-composite", "a tolerance source with a digit", Bad, root => Put(root, "capture.result.record.tolerance.source", "condition2"));
+        yield return new(8, "state-capture-composite", "an uppercase last-resort code", Bad, root => Put(root, "capture.result.record.lastResort", "Fallback"));
+        yield return new(8, "state-capture-composite", "a last-resort code with 65 characters", Bad, root => Put(root, "capture.result.record.lastResort", new string('a', 65)));
         yield return new(8, "state-capture-composite-unmeasured", "a gate without a largest value and without its warning", Bad, root => Put(root, "capture.result.warnings", new JsonArray()));
         yield return new(8, "state-capture-composite-unmeasured", "a gate without a largest value that is over the line", Bad, root => Put(root, "capture.result.record.overLine", true));
         yield return new(8, "state-capture-composite-unmeasured", "a gate without a largest value and a displacement warning", Bad, root => Put(root, "capture.result.warnings[1]", new JsonObject { ["code"] = "seam-displacement", ["text"] = "x" }));
@@ -943,6 +950,15 @@ static class WpdCameraAgentProtocolV3Tests
                 Put(root, $"cameras[{index}].frameAgeMs", null);
             }
         });
+        foreach (var state in new[] { "starting", "stopping" })
+        {
+            yield return new(10, "state-live-manual", $"the return allowed while one camera is {state}", Bad, root =>
+            {
+                Put(root, "cameras[0].state", state);
+                Put(root, "cameras[0].frameCount", 0);
+                Put(root, "cameras[0].frameAgeMs", null);
+            });
+        }
 
         // check 11: the serial of the settings
         yield return new(11, "state-initial", "settings that were not read have a serial", Bad, root => Put(root, "settings.settingsSerial", 5));
@@ -981,7 +997,11 @@ static class WpdCameraAgentProtocolV3Tests
         });
 
         // check 14: the run ID and the digest are structural and have their forms; they are in no sentence
-        foreach (var runId in new[] { "run-1", "run-1-2-3", "RUN-1-2", "run--1", "run-a-1", "run-1-", "x run-1-2", "run-1-2\n", string.Empty })
+        foreach (var runId in new[]
+                 {
+                     "run-1", "run-1-2-3", "RUN-1-2", "run--1", "run-a-1", "run-1-", "x run-1-2", "run-1-2\n",
+                     "run-12345678901234-1", "run-1-12345678901", "run-\u0661-1", string.Empty,
+                 })
         {
             yield return new(14, "state-capture-composite", $"the run ID '{runId.Replace("\n", "\\n", StringComparison.Ordinal)}'", Bad, root => Put(root, "capture.result.runId", runId));
         }
@@ -1223,6 +1243,20 @@ static class WpdCameraAgentProtocolV3Tests
         Check.True(unmeasured.Record.Gate!.MaxPx is null, "The largest value is not given.");
         Check.True(unmeasured.Choices.Contains(WpdV3Choice.Output) && unmeasured.Choices.Contains(WpdV3Choice.Retake), "The output is a choice.");
         Check.True(unmeasured.Warnings.Any(warning => warning.Code == "seam-unmeasurable"), "The warning says it was not measured.");
+
+        var maximumWidths = Mutate("state-capture-composite.response.json", root =>
+        {
+            Put(root, "capture.result.runId", "run-1234567890123-1234567890");
+            Put(root, "capture.result.images[0].sha256", new string('A', 64));
+            Put(root, "capture.result.record.gate.maxPx", JsonNode.Parse("0.400000"));
+            Put(root, "capture.result.record.gate.linePx", JsonNode.Parse("999999999.999999"));
+            Put(root, "capture.result.record.tolerance.px", JsonNode.Parse("999999999"));
+            Put(root, "capture.result.record.tolerance.source", "seam-line");
+            Put(root, "capture.result.record.lastResort", new string('a', 61) + "-42");
+        });
+        Check.True(ReadState(maximumWidths).Succeeded, "A composite with boundary measures, a record-store run ID, and an uppercase digest is read.");
+        var manual = ReadState(Read("state-live-manual.response.json")).Value!;
+        Check.True(manual.Presses[(int)WpdV3Press.ReturnToAutomatic].Allowed, "Return to automatic is allowed for a manual position with both cameras live.");
 
         // A tilt mark that is old: the body said it is near level after the photo.
         var level = ReadState(Read("state-live.response.json")).Value!.Level;
