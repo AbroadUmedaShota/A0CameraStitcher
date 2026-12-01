@@ -2992,12 +2992,15 @@ if(BUILD_TESTING AND A0_BUILD_WPD_CAMERA_AGENT AND MSVC)
             COMMAND_EXPAND_LISTS VERBATIM)
         list(APPEND a0_agent_unit_list "${a0_agent_check_dir}/unit_${a0_unit_name}.i")
     endforeach()
+    list(LENGTH a0_agent_other_units a0_agent_unit_count)
     string(REPLACE ";" "|" a0_agent_unit_list "${a0_agent_unit_list}")
     add_test(NAME wpd_camera_agent_source_contracts
         COMMAND "${CMAKE_COMMAND}"
             "-DSOURCE_ROOT=${CMAKE_SOURCE_DIR}"
             "-DAGENT_PP=${a0_agent_check_dir}/agent_main.i"
             "-DUNIT_PP_LIST=${a0_agent_unit_list}"
+            "-DUNIT_COUNT=${a0_agent_unit_count}"
+            "-DBINARY_ROOT=${CMAKE_BINARY_DIR}"
             "-DPRODUCT_PP=${a0_agent_check_dir}/product_path.i"
             "-DCAMERA_HEADER=${CMAKE_SOURCE_DIR}/src/phase0/include/a0/phase0/experimental/wpd_product_live_camera.hpp"
             "-DWORK_DIR=${a0_agent_check_dir}/source_copies"

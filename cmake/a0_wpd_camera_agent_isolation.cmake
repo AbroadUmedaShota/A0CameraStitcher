@@ -87,8 +87,13 @@ function(a0_wpd_camera_agent_assert_text_clean text origin)
 endfunction()
 
 # Fails when a source of `target` is not in `allowed` (paths relative to the repository root). Generator expressions and sources outside
-# the repository are refused as well: they cannot be preprocessed by the checks.
+# the repository are refused as well: they cannot be preprocessed by the checks. A source given to what links `target` (INTERFACE_SOURCES)
+# is refused whatever it is: it would be compiled into the Agent without being on a list.
 function(a0_wpd_camera_agent_assert_listed_sources target allowed origin)
+    get_target_property(a0_interface_sources "${target}" INTERFACE_SOURCES)
+    if(NOT "${a0_interface_sources}" STREQUAL "" AND NOT "${a0_interface_sources}" MATCHES "NOTFOUND$")
+        message(FATAL_ERROR "${origin} gives INTERFACE_SOURCES to what links it; the Agent compiles only the sources on the allowlist.")
+    endif()
     get_target_property(a0_sources "${target}" SOURCES)
     if("${a0_sources}" STREQUAL "" OR "${a0_sources}" MATCHES "NOTFOUND$")
         message(FATAL_ERROR "${origin} has no sources: the source checks may be blind.")
@@ -293,9 +298,12 @@ function(a0_wpd_camera_agent_assert_isolated target)
             continue()
         endif()
         if("${a0_current}" STREQUAL "${target}")
-            set(a0_properties INCLUDE_DIRECTORIES INTERFACE_INCLUDE_DIRECTORIES INTERFACE_SYSTEM_INCLUDE_DIRECTORIES COMPILE_OPTIONS INTERFACE_COMPILE_OPTIONS)
+            set(a0_properties INCLUDE_DIRECTORIES INTERFACE_INCLUDE_DIRECTORIES INTERFACE_SYSTEM_INCLUDE_DIRECTORIES COMPILE_OPTIONS INTERFACE_COMPILE_OPTIONS
+                PRECOMPILE_HEADERS INTERFACE_PRECOMPILE_HEADERS)
         else()
-            set(a0_properties INTERFACE_INCLUDE_DIRECTORIES INTERFACE_SYSTEM_INCLUDE_DIRECTORIES INTERFACE_COMPILE_OPTIONS)
+            # A library's own (PRIVATE) include directories and precompiled headers too: its sources are compiled into the Agent.
+            set(a0_properties INCLUDE_DIRECTORIES INTERFACE_INCLUDE_DIRECTORIES INTERFACE_SYSTEM_INCLUDE_DIRECTORIES COMPILE_OPTIONS
+                INTERFACE_COMPILE_OPTIONS PRECOMPILE_HEADERS INTERFACE_PRECOMPILE_HEADERS)
         endif()
         foreach(a0_property IN LISTS a0_properties)
             get_target_property(a0_entries "${a0_current}" ${a0_property})

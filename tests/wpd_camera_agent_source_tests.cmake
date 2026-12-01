@@ -35,8 +35,9 @@
 #   Blindness  each check is run again on copies with one change made on purpose (a word, a second send, a gate by pointer ...) and must
 #        fail on every copy; copies of the preprocessed files and of the header are written to a temporary folder and removed afterwards.
 #
-# -DSOURCE_ROOT=<repo> -DAGENT_PP=<file> -DUNIT_PP_LIST=<files> -DPRODUCT_PP=<file> -DCAMERA_HEADER=<file> -DWORK_DIR=<temporary folder>
-foreach(required SOURCE_ROOT AGENT_PP UNIT_PP_LIST PRODUCT_PP CAMERA_HEADER WORK_DIR)
+# -DSOURCE_ROOT=<repo> -DAGENT_PP=<file> -DUNIT_PP_LIST=<files> -DUNIT_COUNT=<number of the other units on the allowlists>
+# -DBINARY_ROOT=<the build folder> -DPRODUCT_PP=<file> -DCAMERA_HEADER=<file> -DWORK_DIR=<temporary folder>
+foreach(required SOURCE_ROOT AGENT_PP UNIT_PP_LIST UNIT_COUNT BINARY_ROOT PRODUCT_PP CAMERA_HEADER WORK_DIR)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "wpd camera agent source check: ${required} is not given")
     endif()
@@ -754,10 +755,10 @@ foreach(unit_name IN LISTS unit_names)
         list(APPEND failures "[unit ${unit_name}] ${violation}")
     endforeach()
 endforeach()
-# The other units are the sources of the executable and of its libraries but the main: four of the executable, two of the Live View transfer and
-# fifteen of the stage 2 lanes (cmake/a0_wpd_camera_agent_isolation.cmake).
-if(NOT unit_total EQUAL 21)
-    list(APPEND failures "the Agent has ${unit_total} other translation units, not 21: the lists of the isolation and this check disagree")
+# The other units are the sources of the executable and of its libraries but the main, as many as the allowlists of
+# cmake/a0_wpd_camera_agent_isolation.cmake name (UNIT_COUNT, from those lists).
+if(NOT unit_total EQUAL UNIT_COUNT)
+    list(APPEND failures "the Agent has ${unit_total} other translation units, not ${UNIT_COUNT}: the lists of the isolation and this check disagree")
 endif()
 foreach(prefix agent product)
     a0_check_allowed_once(${prefix} once_violations)
@@ -783,11 +784,19 @@ foreach(part IN LISTS stage2_parts)
     endforeach()
 endforeach()
 
-# The repository headers of the main unit against the fixed list.
+# The repository headers of the main unit against the fixed list. A file of the build folder (the generated header of S, when the build folder
+# is inside the source tree) is not a file of the repository and is left out; its name is compared, its content is not read here.
+file(TO_CMAKE_PATH "${BINARY_ROOT}" binary_lower)
+string(TOLOWER "${binary_lower}" binary_lower)
+string(REGEX REPLACE "/+$" "" binary_lower "${binary_lower}")
 set(main_headers "")
 a0_section_files(agent agent_files)
 foreach(file IN LISTS agent_files)
     string(TOLOWER "${file}" lower_file)
+    string(FIND "${lower_file}" "${binary_lower}/" in_build)
+    if(in_build EQUAL 0)
+        continue()
+    endif()
     string(LENGTH "${root_lower}/" root_length)
     string(SUBSTRING "${lower_file}" ${root_length} -1 relative)
     list(APPEND main_headers "${relative}")

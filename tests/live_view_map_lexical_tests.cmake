@@ -22,13 +22,17 @@ string(CONCAT a0_values_namespace "live_view_map_" "values::")
 # Compared after backslashes are turned into slashes.
 set(a0_measured_pattern "${a0_measured_target}([^a-z0-9_]|$)|live-view-map/measure[d]")
 set(a0_values_pattern "live_view_map_value[s]::|kLiveViewMapBuild[AB]")
-# The module that makes the folders, and the Agent's stops, which let that one folder through by name (cmake/a0_wpd_camera_agent_isolation.cmake).
-set(a0_measured_owners "cmake/a0_live_view_map.cmake" "cmake/a0_wpd_camera_agent_isolation.cmake")
+# The module that makes the folders.
+set(a0_measured_owners "cmake/a0_live_view_map.cmake")
 set(a0_values_owner "src/phase0/include/a0/phase0/experimental/live_view_frame_map.hpp")
 # The lines of CMakeLists.txt that may name the measured target: the private link of each program that may read the values of a body.
-set(a0_allowed_link_lines
+set(a0_allowed_lines_CMakeLists.txt
     "^[ ]*target_link_libraries[(]A0CameraStitcher[.]WpdDualPreview PRIVATE ${a0_measured_target}[)][ ]*$"
     "^[ ]*target_link_libraries[(]A0CameraStitcher[.]WpdCameraAgent PRIVATE ${a0_measured_target}[)][ ]*$")
+# The line of the Agent's stops that lets that one folder through by name.
+set(a0_allowed_lines_cmake/a0_wpd_camera_agent_isolation.cmake
+    "^set[(]A0_WPD_CAMERA_AGENT_ALLOWED_INTERFACE_LIBRARIES ${a0_measured_target}[)][ ]*$")
+set(a0_line_limited_files "CMakeLists.txt" "cmake/a0_wpd_camera_agent_isolation.cmake")
 set(a0_text_extensions .c .cpp .h .hpp .inl .ipp .cmake .txt .in .ps1 .psm1 .cs .xaml .csproj .props .targets .json .py .bat .cmd .yml .yaml)
 
 # The violations of one file (`path` relative to the repository, `text` its content).
@@ -37,7 +41,7 @@ function(a0_lexical_check_file path text out_var)
     string(TOLOWER "${text}" a0_lower)
     string(REPLACE "\\" "/" a0_lower "${a0_lower}")
     if(NOT "${path}" IN_LIST a0_measured_owners AND a0_lower MATCHES "${a0_measured_pattern}")
-        if("${path}" STREQUAL "CMakeLists.txt")
+        if("${path}" IN_LIST a0_line_limited_files)
             string(REPLACE "\r\n" "\n" a0_unix "${text}")
             string(REPLACE ";" "@SC@" a0_unix "${a0_unix}")
             string(REPLACE "\n" ";" a0_lines "${a0_unix}")
@@ -50,7 +54,7 @@ function(a0_lexical_check_file path text out_var)
                     continue()
                 endif()
                 set(a0_line_allowed FALSE)
-                foreach(a0_allowed IN LISTS a0_allowed_link_lines)
+                foreach(a0_allowed IN LISTS a0_allowed_lines_${path})
                     if(a0_line MATCHES "${a0_allowed}" AND NOT "${a0_allowed}" IN_LIST a0_used)
                         set(a0_line_allowed TRUE)
                         list(APPEND a0_used "${a0_allowed}")
@@ -62,7 +66,7 @@ function(a0_lexical_check_file path text out_var)
                 endif()
             endforeach()
             if(a0_bad GREATER 0)
-                list(APPEND a0_violations "CMakeLists.txt names the measured Live View map on ${a0_bad} line(s) that are not a private link of a program allowed to read the values")
+                list(APPEND a0_violations "${path} names the measured Live View map on ${a0_bad} line(s) that are not the lines allowed to name it")
             endif()
         else()
             list(APPEND a0_violations "${path} names the measured Live View map")
@@ -101,6 +105,9 @@ foreach(a0_path IN LISTS a0_tracked)
     if("${a0_path}" STREQUAL "CMakeLists.txt")
         set(a0_cmakelists_text "${a0_text}")
     endif()
+    if("${a0_path}" STREQUAL "cmake/a0_wpd_camera_agent_isolation.cmake")
+        set(a0_isolation_text "${a0_text}")
+    endif()
     a0_lexical_check_file("${a0_path}" "${a0_text}" a0_violations)
     list(APPEND a0_failures ${a0_violations})
 endforeach()
@@ -120,6 +127,8 @@ string(CONCAT a0_folder_line "file(COPY \"\${CMAKE_BINARY_DIR}/generated/LIVE-VI
 a0_expect_reported("the folder in another case and slash" "scripts/sample.cmake" "${a0_folder_line}" "names the measured")
 a0_expect_reported("a second link in CMakeLists.txt" "CMakeLists.txt" "${a0_cmakelists_text}\ntarget_link_libraries(a0_other_tests PRIVATE ${a0_measured_target})\n" "CMakeLists.txt names")
 a0_expect_reported("a comment in CMakeLists.txt" "CMakeLists.txt" "${a0_cmakelists_text}\n# links ${a0_measured_target}\n" "CMakeLists.txt names")
+a0_expect_reported("a second line in the Agent's stops" "cmake/a0_wpd_camera_agent_isolation.cmake"
+    "${a0_isolation_text}\n# ${a0_measured_target}\n" "a0_wpd_camera_agent_isolation.cmake names")
 a0_expect_reported("the numbers read in a source" "src/phase0/sample.hpp" "double x = ${a0_values_namespace}kAScaleX;\n" "reads the generated numbers")
 string(CONCAT a0_constant_line "auto m = kLiveViewMapBuild" "B;\n")
 a0_expect_reported("a constant made from the numbers" "tests/sample.cpp" "${a0_constant_line}" "reads the generated numbers")
