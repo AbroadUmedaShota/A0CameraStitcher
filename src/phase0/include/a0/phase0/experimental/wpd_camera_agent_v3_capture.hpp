@@ -47,6 +47,9 @@ struct WpdAgentStillCaptureBoundaries {
     std::function<void(const a0::m2::experimental::SavedFixedCompositeRegistration&)> verified_review;
 };
 
+// #437: the operator app's pair capture declares that its live view takes a position corrected from the photos. A constant of the code.
+inline constexpr bool agent_live_takes_photo_correction = true;
+
 namespace wpd_agent_still_capture_detail {
 
 namespace m2 = a0::m2::experimental;
@@ -306,7 +309,7 @@ inline void Compose(const WpdAgentStillCaptureRequest& request, const records::R
     parameters.deadline = request.deadline;
     try {
         const auto review = ComposePairWithSelection(request.setup.selection, parameters, std::nullopt,
-            request.setup.position, true);
+            request.setup.position, true, agent_live_takes_photo_correction);
         if (!review.review) {
             const auto reason = CompositionRefusal(review.skip);
             AppendRows(result, reason);
