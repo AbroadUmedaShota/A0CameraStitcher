@@ -5,6 +5,7 @@
 // file outside that folder is touched. Directory junctions are made without special rights; when one cannot be made the test
 // fails (it is never skipped).
 
+#include "a0/phase0/experimental/camera_hold.hpp"
 #include "a0/phase0/record_store/agent_records.hpp"
 #include "a0/phase0/record_store/caller_paths.hpp"
 #include "a0/phase0/sha256_hex.hpp"
@@ -294,6 +295,7 @@ void MakeAllParts(const RecordRun& run) {
     CreateRunPart(run, RunPart::quarantine_capture, Name("CAM-A"));
     CreateRunPart(run, RunPart::state);
     CreateRunPart(run, RunPart::review);
+    CreateRunPart(run, RunPart::review_fallback);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------
@@ -681,6 +683,7 @@ std::vector<Probe> AgentProbes(const TrustedRecordRoot& root, const RecordRun& r
         [=] { CreateRunPart(run, RunPart::quarantine_capture, Name("CAM-A")); }});
     probes.push_back({layout.state, "make state", [=] { CreateRunPart(run, RunPart::state); }});
     probes.push_back({layout.review, "make review", [=] { CreateRunPart(run, RunPart::review); }});
+    probes.push_back({layout.run / "review-fallback", "make review fallback", [=] { CreateRunPart(run, RunPart::review_fallback); }});
     probes.push_back({layout.transport, "write into transport", [=] {
         WriteRunFileExclusive(run, RunPart::transport, none, Name("probe"), FileSuffix::jpg_partial, garbage);
     }});
@@ -695,6 +698,9 @@ std::vector<Probe> AgentProbes(const TrustedRecordRoot& root, const RecordRun& r
     }});
     probes.push_back({layout.review, "write into review", [=] {
         WriteRunFileExclusive(run, RunPart::review, none, Name("probe"), FileSuffix::json, garbage);
+    }});
+    probes.push_back({layout.run / "review-fallback", "write into review fallback", [=] {
+        WriteRunFileExclusive(run, RunPart::review_fallback, none, Name("probe"), FileSuffix::json, garbage);
     }});
     probes.push_back({layout.transport, "stream into transport", [=] {
         auto stream = OpenExclusiveStream(run, RunPart::transport, none, Name("probe-stream"), FileSuffix::jpg_partial);
@@ -774,6 +780,7 @@ void TestJunctionAtEveryStep() {
         {"quarantine\\capture\\CAM-A", [](const Layout& l, const fs::path&, const fs::path&) { return l.quarantine_alias; }},
         {"state", [](const Layout& l, const fs::path&, const fs::path&) { return l.state; }},
         {"review", [](const Layout& l, const fs::path&, const fs::path&) { return l.review; }},
+        {"review-fallback", [](const Layout& l, const fs::path&, const fs::path&) { return l.run / "review-fallback"; }},
     };
     for (const auto& [name, pick] : stages) RunJunctionStage(name, pick);
 }
@@ -829,6 +836,113 @@ void TestJunctionAtEveryFolderOfTheOtherPlaces() {
     RunPathStage("holds\\released", [](const fs::path& root) { return root / "holds" / "released"; });
     RunPathStage("holds\\cleared", [](const fs::path& root) { return root / "holds" / "cleared"; });
     RunPathStage("approved-settings", [](const fs::path& root) { return root / "approved-settings"; });
+}
+
+void TestHoldStore() {
+    TempSandbox box;
+    seam::SetKnownFolderBase(box.Child("outer") / "A0CameraStitcher");
+    seam::SetDriveType(3);
+    const auto root = TrustedRecordRoot::ForKnownFolder();
+    (void)EnsureRootFolders(root);
+    const auto holds = HoldsLocation::From(root);
+    const auto folder = root.Path() / "holds";
+    const auto alias = Name("CAM-A");
+    const auto number = Name("37");
+    static_assert(!std::is_constructible_v<HoldsLocation, fs::path>);
+    static_assert(!std::is_constructible_v<HoldEntry, std::wstring>);
+    Check(HoldEntry::ListHolds(holds).records_missing && !Exists(folder), "missing holds is reported without creating it");
+    Check(Throws([&] { CreateHoldExclusive(holds, HoldFileKind::power_cycle, alias, Bytes("a")); }),
+        "a writer cannot make the hold folder");
+    fs::rename(root.Path() / "pairs", root.Path() / "pairs-aside");
+    PlaceFile(folder, "obstruction");
+    Check(Throws([&] { CreateHoldsFolders(holds); }) && !Exists(root.Path() / "pairs"),
+        "repair checks every folder before creating any missing folder");
+    fs::remove(folder);
+    fs::rename(root.Path() / "pairs-aside", root.Path() / "pairs");
+    CreateHoldsFolders(holds);
+    Check(!HoldEntry::ListHolds(holds).records_missing, "explicit repair prepares the full layout");
+    Check(Throws([&] { CreateHoldExclusive(holds, HoldFileKind::power_cycle, Name("CON"), Bytes("a")); }),
+        "hold creation rejects a checked name that is not a registered alias shape");
+    fs::rename(folder / "cleared", folder / "cleared-aside");
+    fs::rename(folder / "cleared-aside", folder / "CLEARED");
+    Check(Throws([&] { (void)HoldEntry::ListHolds(holds); }), "an archive spelling alias cannot be listed as an unknown entry");
+    fs::rename(folder / "CLEARED", folder / "cleared-aside");
+    fs::rename(folder / "cleared-aside", folder / "cleared");
+    {
+        ScopedDirectoryJunction taken(folder / "CAM-A.power-cycle", box.Child("not-present"));
+        Check(Throws([&] { CreateHoldExclusive(holds, HoldFileKind::power_cycle, alias, Bytes("a")); }),
+            "creating an active hold refuses a broken junction");
+        Check(Throws([&] { (void)HoldEntry::ListHolds(holds); }), "listing refuses an active reparse point");
+    }
+    CreateHoldExclusive(holds, HoldFileKind::power_cycle, alias, Bytes("original"));
+    Check(Throws([&] { CreateHoldExclusive(holds, HoldFileKind::power_cycle, alias, Bytes("replacement")); }),
+        "creating an active hold refuses an existing file");
+    const auto listed = HoldEntry::ListHolds(holds);
+    Check(listed.entries.size() == 1, "listing returns the one active file");
+    if (listed.entries.size() != 1) return;
+    const auto& entry = listed.entries.front();
+    Check(entry.ReadHoldFile(holds) == Bytes("original"), "reading the active hold returns the original bytes");
+    const auto archive = folder / "released" / "CAM-A.power-cycle.37.json";
+    {
+        ScopedDirectoryJunction taken(archive, box.Child("not-present"));
+        Check(Throws([&] { entry.MoveHold(holds, HoldDestination::released, HoldArchiveName::record, number); }),
+            "moving an active hold refuses a broken junction at destination");
+    }
+    PlaceFile(archive, "untouched");
+    Check(Throws([&] { entry.MoveHold(holds, HoldDestination::released, HoldArchiveName::record, number); }),
+        "moving an active hold refuses an existing file at destination");
+    Check(entry.ReadHoldFile(holds) == Bytes("original") && ReadAll(archive) == Bytes("untouched"),
+        "failed moves leave both entries unchanged");
+    entry.MoveHold(holds, HoldDestination::cleared, HoldArchiveName::record, number);
+    Check(HoldEntry::ListHolds(holds).entries.empty(), "archive does not remain in the active listing");
+    Check(ReadAll(folder / "cleared" / archive.filename()) == Bytes("original"), "successful move preserves the record bytes");
+}
+
+void TestHoldStoreJunctions() {
+    for (const char* stage_name : {"holds", "holds/cleared", "holds/released", "approved-settings"}) {
+        TempSandbox box;
+        seam::SetKnownFolderBase(box.Child("outer") / "A0CameraStitcher");
+        seam::SetDriveType(3);
+        const auto root = TrustedRecordRoot::ForKnownFolder();
+        (void)EnsureRootFolders(root);
+        const auto holds = HoldsLocation::From(root);
+        CreateHoldsFolders(holds);
+        CreateHoldExclusive(holds, HoldFileKind::power_cycle, Name("CAM-A"), Bytes("keep"));
+        const auto entry = HoldEntry::ListHolds(holds).entries.at(0);
+        const auto stage = root.Path() / stage_name;
+        const auto moved = box.Child("moved");
+        fs::rename(stage, moved);
+        ScopedDirectoryJunction junction(stage, moved);
+        const auto before = Snapshot(moved);
+        try {
+            (void)HoldEntry::ListHolds(holds);
+            Check(false, "hold layout with junction is refused");
+        } catch (const RecordStoreError& error) {
+            Check(std::string_view(error.what()).find(box.Root().string()) == std::string_view::npos,
+                "hold layout error has no private path");
+        }
+        Check(Throws([&] { CreateHoldsFolders(holds); }), "repair refuses a junction in the holds layout");
+        a0::phase0::experimental::CameraHoldSession session;
+        bool core_called = false;
+        const auto run = a0::phase0::experimental::RunHeldPairCapture(session, holds, {"CAM-A", "CAM-B"}, std::string(64, 'a'), [&] {
+            core_called = true;
+            return std::vector<a0::phase0::experimental::CaptureHoldSignals>{};
+        });
+        Check(run == a0::phase0::experimental::HeldPairCaptureResult::hold_record_unreadable && !core_called,
+            "the capture hold policy refuses a junction without calling the core");
+        if (std::string_view(stage_name) == "holds") {
+            Check(Throws([&] { (void)entry.ReadHoldFile(holds); }), "read rechecks the source folder");
+            Check(Throws([&] { CreateHoldExclusive(holds, HoldFileKind::card_check, Name("CAM-A"), Bytes("new")); }),
+                "creation rechecks the source folder");
+        }
+        if (std::string_view(stage_name) != "approved-settings") {
+            const auto destination = std::string_view(stage_name) == "holds/released"
+                ? HoldDestination::released : HoldDestination::cleared;
+            Check(Throws([&] { entry.MoveHold(holds, destination, HoldArchiveName::record, Name("37")); }),
+                "move refuses a junction in the source or destination chain");
+        }
+        Check(Snapshot(moved) == before, "the tree behind the junction is unchanged");
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------
@@ -1384,6 +1498,8 @@ int main() {
     RunTest("TestTakenNames", TestTakenNames);
     RunTest("TestJunctionAtEveryStep", TestJunctionAtEveryStep);
     RunTest("TestJunctionAtEveryFolderOfTheOtherPlaces", TestJunctionAtEveryFolderOfTheOtherPlaces);
+    RunTest("TestHoldStore", TestHoldStore);
+    RunTest("TestHoldStoreJunctions", TestHoldStoreJunctions);
     RunTest("TestRootChecks", TestRootChecks);
     RunTest("TestLengths", TestLengths);
     RunTest("TestDeadlineAtEveryCheck", TestDeadlineAtEveryCheck);
