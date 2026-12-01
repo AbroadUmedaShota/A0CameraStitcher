@@ -3,8 +3,9 @@
 # The check of the measured map at the end of configure (cmake/a0_live_view_map.cmake) sees links, include directories and options. A custom
 # command, a test or a copy step that reads or copies the generated header is outside it, and so is a source that reads the generated numbers
 # without the one reader. This check reads the text instead:
-#   - the name of the measured INTERFACE target and the path of its folder (any case, either slash) appear only in cmake/a0_live_view_map.cmake
-#     and on the lines of CMakeLists.txt that link it to a program of A0_LIVE_VIEW_MAP_MEASURED_USERS (one line per program);
+#   - the name of the measured INTERFACE target and the path of its folder (any case, either slash) appear only in cmake/a0_live_view_map.cmake,
+#     in the Agent's stops (cmake/a0_wpd_camera_agent_isolation.cmake, which let that folder through by name) and on the lines of CMakeLists.txt
+#     that link it to a program of A0_LIVE_VIEW_MAP_MEASURED_USERS (one line per program);
 #   - the namespace of the generated numbers and the two constants made from them appear only in live_view_frame_map.hpp, whose LiveViewMapsFor
 #     is the one reader.
 # The words are spelled here so that this file does not hold them. The check is not blind: it must fail on texts with one such line added.
@@ -19,13 +20,15 @@ string(CONCAT a0_measured_target "a0_live_view_map_" "measured")
 string(CONCAT a0_values_namespace "live_view_map_" "values::")
 # Lower-case patterns of the measured target and folder; patterns of the generated numbers.
 # Compared after backslashes are turned into slashes.
-set(a0_measured_pattern "${a0_measured_target}|live-view-map/measure[d]")
+set(a0_measured_pattern "${a0_measured_target}([^a-z0-9_]|$)|live-view-map/measure[d]")
 set(a0_values_pattern "live_view_map_value[s]::|kLiveViewMapBuild[AB]")
-set(a0_measured_owner "cmake/a0_live_view_map.cmake")
+# The module that makes the folders, and the Agent's stops, which let that one folder through by name (cmake/a0_wpd_camera_agent_isolation.cmake).
+set(a0_measured_owners "cmake/a0_live_view_map.cmake" "cmake/a0_wpd_camera_agent_isolation.cmake")
 set(a0_values_owner "src/phase0/include/a0/phase0/experimental/live_view_frame_map.hpp")
 # The lines of CMakeLists.txt that may name the measured target: the private link of each program that may read the values of a body.
 set(a0_allowed_link_lines
-    "^[ ]*target_link_libraries[(]A0CameraStitcher[.]WpdDualPreview PRIVATE ${a0_measured_target}[)][ ]*$")
+    "^[ ]*target_link_libraries[(]A0CameraStitcher[.]WpdDualPreview PRIVATE ${a0_measured_target}[)][ ]*$"
+    "^[ ]*target_link_libraries[(]A0CameraStitcher[.]WpdCameraAgent PRIVATE ${a0_measured_target}[)][ ]*$")
 set(a0_text_extensions .c .cpp .h .hpp .inl .ipp .cmake .txt .in .ps1 .psm1 .cs .xaml .csproj .props .targets .json .py .bat .cmd .yml .yaml)
 
 # The violations of one file (`path` relative to the repository, `text` its content).
@@ -33,7 +36,7 @@ function(a0_lexical_check_file path text out_var)
     set(a0_violations "")
     string(TOLOWER "${text}" a0_lower)
     string(REPLACE "\\" "/" a0_lower "${a0_lower}")
-    if(NOT "${path}" STREQUAL "${a0_measured_owner}" AND a0_lower MATCHES "${a0_measured_pattern}")
+    if(NOT "${path}" IN_LIST a0_measured_owners AND a0_lower MATCHES "${a0_measured_pattern}")
         if("${path}" STREQUAL "CMakeLists.txt")
             string(REPLACE "\r\n" "\n" a0_unix "${text}")
             string(REPLACE ";" "@SC@" a0_unix "${a0_unix}")
