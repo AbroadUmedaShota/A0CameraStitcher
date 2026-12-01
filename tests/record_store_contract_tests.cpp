@@ -510,6 +510,34 @@ void TestRecalibrationParts() {
         WriteRunFileExclusive(run, RunPart::recalibration, none, Name("seam-crops"), FileSuffix::png, Bytes("other"));
     }), "the second write of a name is refused");
     Check(ReadAll(folder / "seam-crops.png") == png, "the first file stays");
+
+    // .png is for the recalibration part only: every other part of a run, with its folder there, refuses it and makes no file.
+    {
+        const RecordRun other = RecordRun::CreateExclusive(root, Id("run-1700000000000-3"));
+        const SafeName cam_a = Name("CAM-A");
+        CreateRunPart(other, RunPart::transport);
+        CreateRunPart(other, RunPart::state);
+        CreateRunPart(other, RunPart::review);
+        CreateRunPart(other, RunPart::review_fallback);
+        CreateRunPart(other, RunPart::capture, cam_a);
+        CreateRunPart(other, RunPart::quarantine_capture, cam_a);
+        Check(CreateRunPartExclusive(other, RunPart::recalibration), "recalibration is made in the other run");
+        Check(CreateRunPartExclusive(other, RunPart::recalibration_review), "and so is its review folder");
+        const auto png_before = Snapshot(other.Path());
+        for (const RunPart part : {RunPart::transport, RunPart::state, RunPart::review, RunPart::review_fallback, RunPart::recalibration_review}) {
+            Check(Throws([&] { WriteRunFileExclusive(other, part, none, Name("seam-crops"), FileSuffix::png, png); }),
+                "a .png in a part other than recalibration is refused");
+            Check(Throws([&] { (void)OpenExclusiveStream(other, part, none, Name("seam-crops"), FileSuffix::png); }),
+                "a .png stream in a part other than recalibration is refused");
+        }
+        for (const RunPart part : {RunPart::capture, RunPart::quarantine_capture}) {
+            Check(Throws([&] { WriteRunFileExclusive(other, part, cam_a, Name("seam-crops"), FileSuffix::png, png); }),
+                "a .png in a capture part is refused");
+        }
+        Check(Snapshot(other.Path()) == png_before, "and no file or folder is made by those refusals");
+        WriteRunFileExclusive(other, RunPart::recalibration, none, Name("seam-crops"), FileSuffix::png, png);
+        Check(ReadAll(other.Path() / "recalibration" / "seam-crops.png") == png, "while the recalibration part still takes a .png");
+    }
     Check(Throws([&] {
         WriteRunFileExclusive(run, RunPart::recalibration, Name("CAM-A"), Name("x"), FileSuffix::json, report);
     }), "a file in recalibration given an alias is refused");
@@ -1184,6 +1212,17 @@ TrustedSettingsRoot SettingsRootOf(const RecordFixture& fixture) {
     return TrustedSettingsRoot::ForSameKnownFolder(records);
 }
 
+// The text of the RecordStoreError that an action throws; empty when it throws nothing (or something else).
+std::string RefusalText(const std::function<void()>& action) {
+    try {
+        action();
+    } catch (const RecordStoreError& error) {
+        return error.what();
+    } catch (...) {
+    }
+    return {};
+}
+
 std::string Sixteen(const std::vector<unsigned char>& bytes) {
     return a0::phase0::Sha256Hex(bytes).substr(0, 16);
 }
@@ -1254,6 +1293,20 @@ void TestSettingsRoot() {
         seam::SetDriveType(3);
         Check(!Throws([&] { (void)TrustedSettingsRoot::ForSameKnownFolder(records); }), "and accepted again on a fixed drive");
     }
+    // The refusal of the settings root says it is the settings root that cannot be used, and that of the capture records root is as it was.
+    {
+        RecordFixture fixture;
+        (void)MakeSettingsFolder(fixture);
+        const TrustedRecordRoot records = fixture.Root();
+        seam::SetDriveType(4);
+        Check(RefusalText([&] { (void)TrustedSettingsRoot::ForSameKnownFolder(records); }) ==
+                "settings root cannot be used: it is not on a fixed local drive",
+            "the settings root's refusal starts with the settings root");
+        Check(RefusalText([] { (void)TrustedRecordRoot::ForKnownFolder(); }) ==
+                "capture record root cannot be used: it is not on a fixed local drive",
+            "and the capture records root's refusal is unchanged");
+        seam::SetDriveType(3);
+    }
 }
 
 void TestSettingsRevision() {
@@ -1278,6 +1331,15 @@ void TestSettingsRevision() {
     Check(Throws([&] { (void)PublishRevisionExclusive(root, number(4), second); }), "a number is never skipped");
     Check(!Exists(revisions / "r000004.json"), "a skipped number makes no file");
 
+    // The first revision is not made here, whether or not a file is under that name.
+    {
+        const auto before_first = Snapshot(phase0);
+        Check(Throws([&] { (void)PublishRevisionExclusive(root, number(1), second); }), "revision 1 with other bytes under the name is refused");
+        Check(Throws([&] { (void)PublishRevisionExclusive(root, number(1), Bytes("first")); }), "revision 1 with the same bytes is refused too");
+        Check(Snapshot(phase0) == before_first, "and nothing is written for revision 1");
+        Check(ReadAll(revisions / "r000001.json") == Bytes("first"), "and the first revision stays as it was");
+    }
+
     // A partial file that an earlier failure left does not stand in the way, and stays.
     PlaceFile(revisions / "r000003.json.0000000000000000.partial", "left over");
     Check(PublishRevisionExclusive(root, number(3), second) == SettingsPublished::placed, "a left-over partial file does not stop a revision");
@@ -1299,7 +1361,7 @@ void TestSettingsRevision() {
         RecordFixture bare;
         (void)MakeSettingsFolder(bare, false);
         const TrustedSettingsRoot bare_root = SettingsRootOf(bare);
-        Check(Throws([&] { (void)PublishRevisionExclusive(bare_root, number(1), second); }), "the revisions folder is not made");
+        Check(Throws([&] { (void)PublishRevisionExclusive(bare_root, number(2), second); }), "the revisions folder is not made");
         Check(!Exists(bare.Base() / "phase0" / std::string(kRevisions)), "and it is not there");
     }
     // The revisions folder is a junction: nothing is written through it.

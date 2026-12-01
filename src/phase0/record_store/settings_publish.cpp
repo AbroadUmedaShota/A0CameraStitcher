@@ -28,11 +28,6 @@ constexpr std::string_view kProfilePrefix = "wpd-fixed-composite-profile-";
 constexpr std::string_view kJsonSuffix = ".json";
 constexpr std::string_view kPartialSuffix = ".partial";
 
-// What the readers of these files take; a larger file is not one of ours.
-constexpr std::size_t kMaximumRevisionBytes = 16U * 1024U;
-constexpr std::size_t kMaximumProfileBytes = 256U * 1024U;
-constexpr std::size_t kMaximumMarkBytes = 1024U;
-
 static_assert(detail::kSettingsDigestChars == 16 && detail::kSettingsTagChars == 16);
 
 std::string RevisionName(std::uint32_t number) {
@@ -89,24 +84,24 @@ SettingsPublished PlaceNew(const fs::path& root, const fs::path& folder, const s
 SettingsPublished PublishRevisionExclusive(const TrustedSettingsRoot& root, const RevisionNumber& number,
     const std::vector<unsigned char>& bytes) {
     return detail::Guarded([&] {
+        // The first revision is not made here: it is there before the agent writes anything.
+        if (number.Value() < 2) throw RecordStoreError("the first revision is not made here");
         const fs::path folder = root.Path() / std::string(kRevisionFolder);
-        if (number.Value() > 1) {
-            // A revision is written after the one before it, so a number is never skipped.
-            const fs::path before = folder / RevisionName(number.Value() - 1);
-            detail::CheckPathLength(before);
-            std::error_code status_error;
-            const auto status = fs::symlink_status(before, status_error);
-            if (status.type() != fs::file_type::regular) throw RecordStoreError("the revision before this one is not there");
-        }
+        // A revision is written after the one before it, so a number is never skipped.
+        const fs::path before = folder / RevisionName(number.Value() - 1);
+        detail::CheckPathLength(before);
+        std::error_code status_error;
+        const auto status = fs::symlink_status(before, status_error);
+        if (status.type() != fs::file_type::regular) throw RecordStoreError("the revision before this one is not there");
         return PlaceNew(root.Path(), folder, RevisionName(number.Value()), bytes, kMaximumRevisionBytes);
     });
 }
 
 std::string PublishProfileCopyExclusive(const TrustedSettingsRoot& root, const std::vector<unsigned char>& bytes) {
     return detail::Guarded([&] {
-        if (bytes.empty() || bytes.size() > kMaximumProfileBytes) throw RecordStoreError("settings record has an invalid length");
+        if (bytes.empty() || bytes.size() > kMaximumProfileCopyBytes) throw RecordStoreError("settings record has an invalid length");
         const std::string name = std::string(kProfilePrefix) + DigestOf(a0::phase0::Sha256Hex(bytes)) + std::string(kJsonSuffix);
-        (void)PlaceNew(root.Path(), root.Path(), name, bytes, kMaximumProfileBytes);
+        (void)PlaceNew(root.Path(), root.Path(), name, bytes, kMaximumProfileCopyBytes);
         return name;
     });
 }

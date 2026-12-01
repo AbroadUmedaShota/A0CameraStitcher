@@ -14,6 +14,7 @@
 
 #include "a0/phase0/record_store/agent_records.hpp"
 
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <optional>
@@ -23,6 +24,13 @@
 #include <vector>
 
 namespace a0::phase0::record_store {
+
+// The most bytes that each of the three functions below takes. The readers of these files take no more than this, and the sinks of the
+// camera agent (wpd_agent_recalibration_sinks.hpp) hold the readers' own limits against these with a static_assert: a file that can be
+// written here is a file that can be read.
+inline constexpr std::size_t kMaximumRevisionBytes = 16U * 1024U;
+inline constexpr std::size_t kMaximumProfileCopyBytes = 256U * 1024U;
+inline constexpr std::size_t kMaximumMarkBytes = 1024U;
 
 // <local application data>\A0CameraStitcher\phase0. There is one maker, ForSameKnownFolder: it takes the capture records root (which
 // was made from the known folder of the user) and works the place out from the folder above it, so the two roots come from the same
@@ -77,8 +85,8 @@ enum class SettingsPublished { placed, same_bytes };
 // RecordStoreError and write nothing. A partial file that a failure leaves is left as it is; the readers skip it. Nothing is removed.
 // Every failure, of the place, the length, the name or the system, comes out as a RecordStoreError with a fixed text.
 
-// r<6 digits>.json in wpd-fixed-composite-revisions (the folder must be there; a revision after the first needs the one before it, so a
-// number is never skipped). 1 byte to 16 KiB.
+// r<6 digits>.json in wpd-fixed-composite-revisions (the folder must be there). The first revision is not made here: number 1 is refused,
+// and a revision from the second on needs the one before it, so a number is never skipped. 1 byte to 16 KiB.
 SettingsPublished PublishRevisionExclusive(const TrustedSettingsRoot& root, const RevisionNumber& number, const std::vector<unsigned char>& bytes);
 
 // wpd-fixed-composite-profile-<first 16 digits of the SHA-256 of bytes>.json under the settings folder. Returns that name. 1 byte to

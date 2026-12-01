@@ -53,6 +53,7 @@ using a0::phase0::experimental::WpdAgentProductStillHost;
 using a0::phase0::experimental::WpdAgentRecalibrationBoundaries;
 using a0::phase0::experimental::WpdAgentRecalibrationConfirmSink;
 using a0::phase0::experimental::WpdAgentRecalibrationRecordSink;
+using a0::phase0::experimental::wpd_agent_recalibration_sinks_detail::FollowsRevisionInForce;
 
 static_assert(std::is_same_v<decltype(&MakeWpdAgentProductRecalibrationBoundaries),
     WpdAgentRecalibrationBoundaries (*)(const rs::TrustedRecordRoot&, const WpdAgentProductStillHost&)>);
@@ -244,11 +245,19 @@ void TestConfirmSink() {
     const std::vector<std::uint8_t> mark = Octets(FormatRecalibrationMark(profile_sha, RecalibrationUnverifiedKind::unchecked));
     Check(Throws([&] { sink.PublishMark("0123456789abcdef.json", mark); }), "a mark of another profile is refused");
     Check(Throws([&] { sink.PublishMark("../" + mark_name, mark); }), "a name with a folder part is refused");
+    Check(Throws([&] { sink.PublishMark(mark_name, Octets("other")); }), "bytes that are not a mark are refused");
+    Check(Throws([&] { sink.PublishMark(mark_name, std::vector<std::uint8_t>{}); }), "an empty mark is refused");
+    Check(Throws([&] { sink.PublishMark(mark_name, Octets(FormatRecalibrationMark(std::string(64, 'b'), RecalibrationUnverifiedKind::unchecked))); }),
+        "the mark of another profile, under this profile's name, is refused");
+    Check(Throws([&] { sink.PublishMark(mark_name, Octets(FormatRecalibrationMark(profile_sha, RecalibrationUnverifiedKind::unchecked) + "x")); }),
+        "a mark with something after it is refused");
     Check(!Exists(phase0 / std::string(kRecalibrationMarkFolderName)), "a refused mark makes no folder");
     sink.PublishMark(mark_name, mark);
     Check(ReadAll(phase0 / std::string(kRecalibrationMarkFolderName) / mark_name) == mark, "the mark is under wpd-recalibration-marks");
     sink.PublishMark(mark_name, mark);   // the same bytes: done
     Check(Throws([&] { sink.PublishMark(mark_name, Octets("other")); }), "other bytes under the mark's name are refused");
+    Check(Throws([&] { sink.PublishMark(mark_name, Octets(FormatRecalibrationMark(profile_sha, RecalibrationUnverifiedKind::none))); }),
+        "a mark of another kind for the same profile is refused by the store");
     Check(ReadAll(phase0 / std::string(kRecalibrationMarkFolderName) / mark_name) == mark, "and the mark stays");
 
     // The copy of the profile: the name of the condition writer's.
@@ -272,6 +281,19 @@ void TestConfirmSink() {
     Check(sink.WriteConfirmationRecord(Octets("{\"confirmed\":true}\n")), "the confirmation record is kept");
     Check(ReadAll(run.Path() / "recalibration" / "confirmation.json") == Bytes("{\"confirmed\":true}\n"), "as confirmation.json under recalibration");
     Check(Throws([&] { (void)sink.WriteConfirmationRecord(Octets("other")); }), "and not twice");
+}
+
+// The sink asks again, at the write, whether the revision in force is the candidate's parent and the candidate's number the next one.
+void TestFollowsRevisionInForce() {
+    const std::string active(64, 'a');
+    const std::string other(64, 'b');
+    Check(FollowsRevisionInForce(active, 3, active, 2), "the parent in force and the next number: accepted");
+    Check(!FollowsRevisionInForce(std::nullopt, 3, active, 2), "a candidate with no parent is refused");
+    Check(!FollowsRevisionInForce(other, 3, active, 2), "a parent that is not the revision in force is refused");
+    Check(!FollowsRevisionInForce(active, 2, active, 2), "the number of the revision in force again is refused");
+    Check(!FollowsRevisionInForce(active, 4, active, 2), "a number that skips one is refused");
+    Check(!FollowsRevisionInForce(active, 1, active, 2), "an earlier number is refused");
+    Check(!FollowsRevisionInForce(std::string(), 3, active, 2), "an empty parent is refused");
 }
 
 // The entrance makes the names that the condition's and the mark's own functions make.
@@ -311,6 +333,7 @@ int main() {
         {"TestRecordSink", TestRecordSink},
         {"TestRecordSinkOfAnotherRunLeavesTheFirst", TestRecordSinkOfAnotherRunLeavesTheFirst},
         {"TestConfirmSink", TestConfirmSink},
+        {"TestFollowsRevisionInForce", TestFollowsRevisionInForce},
         {"TestNamesAgree", TestNamesAgree},
     };
     for (const auto& [name, test] : tests) {

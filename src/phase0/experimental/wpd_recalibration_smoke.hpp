@@ -135,6 +135,12 @@ int RunRecalibrationUiSmoke(const std::filesystem::path& fixtures,const std::fil
             return outcome;
         };
 
+        {   // Before the mark is read the window's answer is `unknown` (the side of "unchecked"), as the camera program's own is.
+            RecalibrationUi initial;
+            check(initial.mark_state==RecalibrationMarkState::unknown,"mark: before any read the window's answer is unknown");
+            check(!initial.decided_mark,"mark: no decided pair has been begun, so no mark was fixed for one");
+        }
+
         // ---- The window: 1000 pixels of client width ----
         auto instance=GetModuleHandleW(nullptr);WNDCLASSW wc{};wc.lpfnWndProc=WindowProc;wc.hInstance=instance;wc.lpszClassName=L"A0RecalibrationUiSmoke";
         if(!RegisterClassW(&wc))return 2;
@@ -418,8 +424,21 @@ int RunRecalibrationUiSmoke(const std::filesystem::path& fixtures,const std::fil
             check(fixed_source.loaded_v3 && fixed_source.loaded_v3->condition.revision.sequence==2,"confirm: the new session read the new revision");
             check(has(caption(),L"改訂 2") && has(caption(),L"未確認の校正"),"confirm: the caption names the revision and the unchecked mark");
             check(RecalibrationUncheckedInForce(),"confirm: the unchecked mark is on");
+            {   // A pair capture now would be given the unchecked mark; a revision whose mark was not read yet counts as unknown. Both say the shared sentence.
+                const auto given=RecalibrationComposeMarkOfWindow();
+                check(given && given->state_code=="unchecked" && given->row==a0::phase0::experimental::RecalibrationComposedOnUncheckedRow(RecalibrationMarkState::unchecked),
+                    "confirm: a pair capture would be given the unchecked mark and the shared sentence");
+                const auto kept_sha=recal_ui.mark_sha;recal_ui.mark_sha.clear();
+                const auto unread=RecalibrationComposeMarkOfWindow();
+                recal_ui.mark_sha=kept_sha;
+                check(unread && unread->state_code=="unknown" && unread->row==a0::phase0::experimental::RecalibrationComposedOnUncheckedRow(RecalibrationMarkState::unknown),
+                    "confirm: a mark that is not read yet counts as unknown");
+            }
             check(has(capture_status,L"未確認の校正として更新しました"),"confirm: the status line says it");
             check(wait_until([&]{return composer_calls==1 && !recal_ui.composing.valid();},5000),"confirm: the pair of the drawing is composed once, after the decision");
+            check(recal_ui.decided_mark && recal_ui.decided_mark->state_code=="unchecked" &&
+                recal_ui.decided_mark->row==a0::phase0::experimental::RecalibrationComposedOnUncheckedRow(RecalibrationMarkState::unchecked),
+                "confirm: the decided pair was begun with the mark that the confirmation wrote (unchecked) and the shared sentence");
             check(has(capture_status,L"decided-pair.jpg") && has(capture_status,L"未確認の校正として更新しました"),"confirm: the decided pair is shown under the status of the decision");
             const auto staging=canned?canned->staging_folder:fs::path{};
             check(fs::exists(staging/"confirmation.json") && ps::ReadText(staging/"confirmation.json").find("\"unverified\":true")!=std::string::npos,"confirm: the record says it is unchecked");
@@ -491,6 +510,7 @@ int RunRecalibrationUiSmoke(const std::filesystem::path& fixtures,const std::fil
             check(phase()==RecalPhase::idle && restarts==restarts_before+1 && snapshot(settings)==before && recal_ui.confirmations_written==confirmed_before,"quit: nothing is written and Live is started again");
             check(has(capture_status,L"前の校正のまま"),"quit: the status line says the earlier calibration stays");
             check(wait_until([&]{return composer_calls==composed_before+1 && !recal_ui.composing.valid();},5000),"quit: the pair of the drawing is composed with the earlier calibration, once");
+            check(recal_ui.decided_mark && !recal_ui.decided_mark->row,"quit: the earlier calibration carries no unchecked mark, so the decided pair says nothing of one");
             // The same result, used: a checked calibration carries no mark.
             click(kRecalEnterId,recal_enter_button);tick();fresh();press(kRecalStart);finish_workers();
             check(wait_until([&]{return phase()==RecalPhase::result;},60000),"checked 2: the result arrives");
