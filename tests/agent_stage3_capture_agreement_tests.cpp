@@ -660,6 +660,15 @@ void APositionTheCoverCheckRefuses(const fs::path& folder, StillRig& rig) {
     StopAndWait(agent);
 }
 
+// A position that the photo correction moved is not in the product yet: the capture's compose call gives the declaration false and
+// ApplyVerifiedReview refuses the level photo-corrected. This is where the case goes when the change that takes it is in, in the same chain as
+// CaptureHere: a condition with the lower limit of the correction; the report's level photo-corrected with the corrected mapping; the frozen runtime
+// takes that mapping; the picture that the next StartLive draws is baked with it; and the JPEG is the window's assembly with the declaration true.
+// Nothing is checked here until then (no Expect: a case that checks nothing must not count as one).
+void PhotoCorrectedPositionAfterCapture() {
+    std::cerr << "  (not written yet: waits for the change that makes the live view take a position corrected from the photos)" << std::endl;
+}
+
 }  // namespace
 
 int main(int argc, char* argv[]) {
@@ -686,6 +695,8 @@ int main(int argc, char* argv[]) {
         StaleSerialsAndAPressOnItsWay(normal, rig);
         step("a position that the cover check refuses");
         APositionTheCoverCheckRefuses(normal, rig);
+        step("a position corrected from the photos");
+        PhotoCorrectedPositionAfterCapture();
         for (const auto& folder : {normal, rotated}) RemoveAll(folder);
     } catch (const std::exception& e) {
         ++failures;
