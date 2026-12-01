@@ -21,6 +21,9 @@
 // agreement tests.
 #include "agent_stage2_harness.hpp"
 
+#include "a0/phase0/experimental/agent_stage2_jpeg.hpp"
+#include "a0/phase0/experimental/wpd_agent_log_line.hpp"
+
 namespace {
 // ---------------------------------------------------------------------------------------------------------------------
 // The scenes.
@@ -779,6 +782,99 @@ void FolderMustBeAbsolute(const fs::path& folder) {
     }
 }
 
+// The JPEG segments of a stream up to the start of the scan: the markers in order, and the size of the frame header.
+struct JpegLayout {
+    bool well_formed{};
+    std::vector<int> markers;
+    std::uint32_t width{}, height{};
+};
+JpegLayout ReadJpegLayout(const std::vector<std::uint8_t>& j) {
+    JpegLayout layout;
+    if (j.size() < 4 || j[0] != 0xFF || j[1] != 0xD8) return layout;
+    std::size_t at = 2;
+    while (at + 4 <= j.size()) {
+        if (j[at] != 0xFF) return layout;
+        const int marker = j[at + 1];
+        const std::size_t length = (static_cast<std::size_t>(j[at + 2]) << 8) | j[at + 3];
+        if (length < 2 || at + 2 + length > j.size()) return layout;
+        layout.markers.push_back(marker);
+        if (marker >= 0xC0 && marker <= 0xC2 && length >= 7) {
+            layout.height = (static_cast<std::uint32_t>(j[at + 5]) << 8) | j[at + 6];
+            layout.width = (static_cast<std::uint32_t>(j[at + 7]) << 8) | j[at + 8];
+        }
+        if (marker == 0xDA) {
+            layout.well_formed = j[j.size() - 2] == 0xFF && j[j.size() - 1] == 0xD9;
+            return layout;
+        }
+        at += 2 + length;
+    }
+    return layout;
+}
+
+// The Agent's own encoder (the one the main gives the lane of C) on the picture the lane draws: C of two 640 x 424 frames with the condition v3.
+// The JPEG is inside the limit of the pipe, has the size of C, holds no application segment but the JFIF one and no comment; and COM of the lane's
+// thread is started once and kept (one more start of the same model on that thread is S_FALSE).
+void RealEncoder(const fs::path& folder) {
+    std::atomic<int> com_kept{0}, com_not_kept{0};
+    auto boundaries = Boundaries(folder);
+    boundaries.encoder = [&](const LiveFramePixels& pixels) {
+        auto bytes = AgentCompositeJpegOnLaneThread(pixels);
+        const HRESULT again = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        if (again == S_FALSE) ++com_kept;
+        else ++com_not_kept;
+        if (SUCCEEDED(again)) CoUninitialize();
+        return bytes;
+    };
+    Agent agent(std::move(boundaries));
+    const auto picture = StartAndDraw(agent);
+    CHECK(picture.has_value());
+    if (picture) {
+        const auto reference = ReferencePicture(folder, m2::MountOrientation::normal, nullptr);
+        CHECK(!reference.bytes.empty() && picture->width == reference.width && picture->height == reference.height);
+        CHECK(!picture->jpeg.empty() && picture->jpeg.size() <= kAgentCompositeJpegMaxBytes);
+        std::cerr << "  real encoder: " << picture->jpeg.size() << " bytes for " << picture->width << " x " << picture->height << std::endl;
+        const auto layout = ReadJpegLayout(picture->jpeg);
+        CHECK(layout.well_formed);
+        int app0 = 0, other_app = 0, comments = 0;
+        for (const int marker : layout.markers) {
+            if (marker == 0xE0) ++app0;
+            else if (marker > 0xE0 && marker <= 0xEF) ++other_app;
+            else if (marker == 0xFE) ++comments;
+        }
+        CHECK(app0 == 1 && other_app == 0 && comments == 0);
+        CHECK(layout.width == picture->width && layout.height == picture->height);
+    }
+    StopAndWait(agent);
+    CHECK(com_kept.load() > 0 && com_not_kept.load() == 0);
+}
+
+// Pressing on and on sends nothing to a body: the fake cameras are asked for their frames and for nothing else (no cancel of a stalled read),
+// and no line of the log, as the Agent writes it, names a cause of a body's control (the causes of codes 18 to 22).
+void PressesSendNothingToABody(const fs::path& folder) {
+    ClearLog();
+    Agent agent(Boundaries(folder));
+    CHECK(StartAndDraw(agent).has_value());
+    const int cancels_before = world.cancel_calls, reads_before = world.jpeg_reads;
+    for (int round = 0; round < 24; ++round) {
+        const auto serial = State(agent).placement.serial;
+        const auto direction = round % 2 == 0 ? WpdAgentV2Direction::Right : WpdAgentV2Direction::Left;
+        CHECK(Step(agent, direction, serial, round % 3 == 0 ? WpdAgentV2StepSize::Fine : WpdAgentV2StepSize::Coarse) == "PressAccepted");
+        Expect(SettledNow(agent).has_value(), "the hand lane settles after a press");
+    }
+    CHECK(world.cancel_calls == cancels_before);
+    CHECK(world.jpeg_reads > reads_before);
+    StopAndWait(agent);
+    for (const auto& line : LogCopy()) {
+        const auto written = AgentLogLine(line);
+        for (int code = 18; code <= 22; ++code) {
+            const std::string word = "code=" + std::to_string(code);
+            const auto at = written.find(word);
+            const bool hit = at != std::string::npos && (at + word.size() == written.size() || written[at + word.size()] == ' ');
+            Expect(!hit, "no written line names the cause " + std::to_string(code) + ": " + written);
+        }
+    }
+}
+
 // The loop of C never takes a period below its floor (a host that gives 0 would make it spin).
 void CompositePeriodFloor(const fs::path& folder) {
     const auto read = ReadAgentCondition(folder, kHash);
@@ -1026,6 +1122,10 @@ int main(int argc, char* argv[]) {
         CompositePeriodFloor(normal);
         step("the peer of the dispatcher");
         PeerOfTheDispatcher(normal);
+        step("the Agent's own encoder");
+        RealEncoder(normal);
+        step("presses send nothing to a body");
+        PressesSendNothingToABody(normal);
         step("level");
         LevelMarks();
         LevelRows(normal);
