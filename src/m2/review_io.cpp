@@ -564,6 +564,12 @@ void V2PathPins::Pin(const std::filesystem::path& path, const bool leaf_is_direc
     }
 }
 
+void RequireReviewPathLength(const std::filesystem::path& path) {
+    if (path.native().size() >= kReviewPathLengthLimit) {
+        throw std::invalid_argument("review path reaches the Windows path length limit");
+    }
+}
+
 } // namespace a0::m2::review_io
 
 namespace a0::m2::experimental {

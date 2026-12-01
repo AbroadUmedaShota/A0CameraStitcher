@@ -61,6 +61,7 @@ SavedReviewSession WriteReviewSession(const ReviewSessionState& state,const std:
     const auto active=[&]{if(std::chrono::steady_clock::now()>=deadline)throw std::runtime_error("review session deadline; files retained");};active();
     SessionReviewLock locked(state.review_report,state.review_report_sha256);const auto& review=locked.review;ValidateSessionState(state,review);active();
     const auto job=NormalizedAbsolute(directory);if(std::filesystem::exists(job))throw std::invalid_argument("session directory exists; never overwrite");
+    for(const auto& path:{job/L"review-session.json.partial",job/L"review-session.json"})RequireReviewPathLength(path);
     V2PathPins pins;pins.Pin(job,true);
     std::ostringstream document;document.imbue(std::locale::classic());document<<std::setprecision(17);
     document<<"{\"schema\":\"a0.still-review-session.v1\",\"productQualityAccepted\":false,\"physicalScaleVerified\":false,\"liveToStillFieldOfViewVerified\":false,"

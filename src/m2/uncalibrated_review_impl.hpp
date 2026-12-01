@@ -136,6 +136,9 @@ StillReviewResult WriteUncalibratedStillReview(const StillReviewRequest& r){
         std::clamp(std::thread::hardware_concurrency(),1u,kSeamBlendMaxThreads);
     ValidateCanonicalPath(r.camera_a_original,"CAM-A");ValidateCanonicalPath(r.camera_b_original,"CAM-B");
     const auto a_path=NormalizedAbsolute(r.camera_a_original),b_path=NormalizedAbsolute(r.camera_b_original),job=NormalizedAbsolute(r.output_directory);
+    // Every path the writer opens, creates or moves stays below the Windows path limit; refused before anything is read or created.
+    for(const auto& path:{a_path,b_path,job/L"uncalibrated-review.jpg.partial",job/L"uncalibrated-review.jpg",job/L"uncalibrated-review.json.partial",job/L"uncalibrated-review.json"})RequireReviewPathLength(path);
+    if(r.manual_revision)RequireReviewPathLength(NormalizedAbsolute(r.manual_revision->parent_report));
     if(a_path.parent_path().filename()!=L"CAM-A" || b_path.parent_path().filename()!=L"CAM-B")throw std::invalid_argument("review A/B original paths are not alias-bound");
     if(std::filesystem::exists(job))throw std::invalid_argument("review directory already exists; never overwrite");
     V2PathPins pins;pins.Pin(a_path);pins.Pin(b_path);pins.Pin(job,true);
@@ -482,6 +485,7 @@ StillBlendComparison CompareStillReviewBlends(const SavedStillReview& review,con
     if(feather.width!=review.width || feather.height!=review.height)throw std::runtime_error("comparison canvas differs from the saved review");
     c.probes=ProbeSeamDisplacement(sources[0],sources[1],parameters,cut.record.seam_x,128,32,std::max(1u,feather.height/24));
     const auto name=[&](const wchar_t* suffix){auto path=prefix;path+=suffix;return path;};
+    for(const auto* suffix:{L"-feather.jpg",L"-seam.jpg",L"-feather-crop.jpg",L"-seam-crop.jpg"})RequireReviewPathLength(NormalizedAbsolute(name(suffix)));
     ComApartment apartment;auto factory=CreateFactory();
     c.feather_matches_saved=ToLowerHex(EncodeReview(factory.get(),feather,name(L"-feather.jpg")).sha256)==review.jpeg_sha256;
     (void)EncodeReview(factory.get(),cut.image,name(L"-seam.jpg"));

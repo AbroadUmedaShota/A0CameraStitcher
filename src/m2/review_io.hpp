@@ -182,4 +182,9 @@ private:
     std::vector<HANDLE> handles_;
 };
 
+// The review writer's paths stay below the Windows path limit: a path of 260 characters or more is refused before anything is
+// created, opened or moved (the message carries no path). 259 characters pass.
+inline constexpr std::size_t kReviewPathLengthLimit = 260;
+void RequireReviewPathLength(const std::filesystem::path& path);
+
 } // namespace a0::m2::review_io
