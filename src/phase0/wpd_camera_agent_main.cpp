@@ -297,7 +297,8 @@ WpdAgentStage2Boundaries ProductBoundaries() {
 
 // The session could not be confirmed closed: a starter or a Live worker that was given up on may still hold a body. The lease is
 // not released before the process ends, so the process ends here with its exit code and no destructor runs. The operating system
-// ends every thread first and then marks the lease mutex as abandoned, and the next owner of the lease sees that.
+// ends every thread first and then marks the lease mutex as abandoned. The next Agent that takes the lease sees that mark in wmain and ends
+// the same way, without serving and without releasing the lease.
 [[noreturn]] void EndWithoutReleasingLease(int exit_code) noexcept {
     try {
         Log("lease=kept_until_exit");
@@ -376,6 +377,12 @@ int wmain(int argc, wchar_t** argv) {
         } catch (const a0::phase0::TransportError& error) {
             Log("failed=lease category=" + SafeCategory(error.Category()));
             return kExitLeaseFailed;
+        }
+        // The previous owner ended while it held the lease, so the operating system handed the mutex over as abandoned. Its camera session
+        // may not have been closed, so nothing is served: the process ends without releasing the lease, which keeps the mark for the next start.
+        if (lease->RecoveredAbandonedOwner()) {
+            Log("failed=lease category=abandoned");
+            EndWithoutReleasingLease(kExitLeaseFailed);
         }
         Log("lease=acquired");
         return Serve(*arguments, parent->Get(), *lease);
