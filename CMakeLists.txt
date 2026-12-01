@@ -83,12 +83,22 @@ add_library(a0_phase0_record_store_caller STATIC
 target_compile_definitions(a0_phase0_record_store_caller PRIVATE UNICODE _UNICODE NOMINMAX)
 target_link_libraries(a0_phase0_record_store_caller PUBLIC a0_phase0_record_store)
 
+# The entrance into the settings folder (agent_settings.hpp): the root of that folder and the three functions that place a new revision of
+# the condition, the copy of its profile and the mark of the calibration. The camera agent does not link it until the change that
+# enables the calibration in the operator app (the isolation check lists the libraries and sources the agent may use).
+add_library(a0_phase0_record_store_settings STATIC
+    src/phase0/record_store/settings_root.cpp
+    src/phase0/record_store/settings_publish.cpp
+)
+target_compile_definitions(a0_phase0_record_store_settings PRIVATE UNICODE _UNICODE NOMINMAX)
+target_link_libraries(a0_phase0_record_store_settings PUBLIC a0_phase0_record_store)
+
 if(MSVC)
-    foreach(a0_record_store_target a0_phase0_base a0_phase0_record_store a0_phase0_record_store_system_root a0_phase0_record_store_caller)
+    foreach(a0_record_store_target a0_phase0_base a0_phase0_record_store a0_phase0_record_store_system_root a0_phase0_record_store_caller a0_phase0_record_store_settings)
         target_compile_options(${a0_record_store_target} PRIVATE /W4 /permissive- /EHsc /utf-8)
     endforeach()
 else()
-    foreach(a0_record_store_target a0_phase0_base a0_phase0_record_store a0_phase0_record_store_system_root a0_phase0_record_store_caller)
+    foreach(a0_record_store_target a0_phase0_base a0_phase0_record_store a0_phase0_record_store_system_root a0_phase0_record_store_caller a0_phase0_record_store_settings)
         target_compile_options(${a0_record_store_target} PRIVATE -Wall -Wextra -Wpedantic)
     endforeach()
 endif()
@@ -1228,7 +1238,7 @@ if(BUILD_TESTING)
     target_link_libraries(a0_phase0_record_store_test_root PUBLIC a0_phase0_record_store)
 
     add_executable(a0_phase0_record_store_tests tests/record_store_contract_tests.cpp)
-    target_link_libraries(a0_phase0_record_store_tests PRIVATE a0_phase0_record_store_test_root a0_phase0_record_store_caller ole32 windowscodecs)
+    target_link_libraries(a0_phase0_record_store_tests PRIVATE a0_phase0_record_store_test_root a0_phase0_record_store_settings a0_phase0_record_store_caller ole32 windowscodecs)
     # The contract tests call the private path functions directly (detail/path_ops.hpp), to see that they refuse a path that leaves the root.
     target_include_directories(a0_phase0_record_store_tests PRIVATE src/phase0/record_store)
     target_compile_definitions(a0_phase0_record_store_tests PRIVATE UNICODE _UNICODE NOMINMAX)

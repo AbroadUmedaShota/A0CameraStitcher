@@ -257,6 +257,29 @@ void WriteApprovedSettingsExclusive(const TrustedRecordRoot& root, const std::ve
     });
 }
 
+namespace detail {
+
+std::optional<std::vector<unsigned char>> ReadBytesNoFollow(const fs::path& path, std::size_t max_bytes) {
+    const HANDLE handle = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+        FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (handle == INVALID_HANDLE_VALUE) return std::nullopt;
+    std::vector<unsigned char> buffer;
+    BY_HANDLE_FILE_INFORMATION information{};
+    DWORD read = 0;
+    bool success = GetFileType(handle) == FILE_TYPE_DISK && GetFileInformationByHandle(handle, &information) &&
+        (information.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) == 0 &&
+        information.nFileSizeHigh == 0 && information.nFileSizeLow > 0 && information.nFileSizeLow <= max_bytes;
+    if (success) {
+        buffer.resize(information.nFileSizeLow);
+        success = ReadFile(handle, buffer.data(), information.nFileSizeLow, &read, nullptr) != 0;
+    }
+    const bool closed = CloseHandle(handle) != 0;
+    if (!success || !closed || read != information.nFileSizeLow) return std::nullopt;
+    return buffer;
+}
+
+} // namespace detail
+
 std::optional<std::vector<unsigned char>> ReadApprovedSettings(const TrustedRecordRoot& root) {
     return detail::Guarded([&]() -> std::optional<std::vector<unsigned char>> {
         const fs::path folder = root.Path() / "approved-settings";
@@ -266,20 +289,9 @@ std::optional<std::vector<unsigned char>> ReadApprovedSettings(const TrustedReco
         const fs::path file = folder / ApprovalName(latest.number);
         detail::RequireReparseFreeDirectory(root.Path(), folder);
         detail::CheckPathLength(file);
-        const HANDLE handle = CreateFileW(file.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
-            FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
-        if (handle == INVALID_HANDLE_VALUE) throw RecordStoreError("capture settings approval cannot be read");
-        std::array<unsigned char, kMaximumApprovalBytes> buffer{};
-        BY_HANDLE_FILE_INFORMATION information{};
-        DWORD read = 0;
-        const bool success = GetFileType(handle) == FILE_TYPE_DISK && GetFileInformationByHandle(handle, &information) &&
-            (information.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) == 0 &&
-            information.nFileSizeHigh == 0 && information.nFileSizeLow > 0 && information.nFileSizeLow <= buffer.size() &&
-            ReadFile(handle, buffer.data(), static_cast<DWORD>(buffer.size()), &read, nullptr);
-        const bool closed = CloseHandle(handle) != 0;
-        if (!success || !closed || read != information.nFileSizeLow)
-            throw RecordStoreError("capture settings approval cannot be read");
-        return std::vector<unsigned char>(buffer.begin(), buffer.begin() + read);
+        auto bytes = detail::ReadBytesNoFollow(file, kMaximumApprovalBytes);
+        if (!bytes) throw RecordStoreError("capture settings approval cannot be read");
+        return bytes;
     });
 }
 
