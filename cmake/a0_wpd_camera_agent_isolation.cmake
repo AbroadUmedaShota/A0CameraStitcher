@@ -132,7 +132,7 @@ function(a0_wpd_camera_agent_assert_isolated target)
         endif()
     endforeach()
 
-    # 3. The Live View map S of the bodies may be given to the Agent's build folder (the two cache values, on the operator PC only). It reaches
+    # 3. The Live View map S of the bodies may be given to the Agent's build folder (the two cache values, on operator PC-1 only, AGENTS.md). It reaches
     #    the Agent only as the numbers of the generated header of the measured folder (step 6 lets that folder through and no other); no
     #    definition carries it (step 5 refuses A0_WPD_LIVE_VIEW_MAP_), and the configure output and the log carry its label, never the values
     #    (cmake/a0_live_view_map.cmake). The cache entries are read as well as the variables: a variable of the same name set empty must not
