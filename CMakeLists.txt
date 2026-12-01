@@ -2954,8 +2954,10 @@ endif()
 #    options of the Agent target. They run on every build, so the text that the checks read is never older than the headers.
 #  - wpd_camera_agent_source_contracts: forbidden words, #if, environment and registry reads, and the one send port behind the gate, over all
 #    of those translation units.
-#  - wpd_camera_agent_map_contracts: the linker map of the Agent holds no development, SDK, card-deletion or environment-reading symbol.
-#  - wpd_camera_agent_entry_contracts: three options only, arguments checked before the lease; bad invocations exit with 2.
+#  - wpd_camera_agent_map_contracts: the linker map of the Agent holds no development, SDK, card-deletion or environment-reading symbol, no
+#    entrance of an estimate and no writer, and holds the stage 2 dispatcher.
+#  - wpd_camera_agent_entry_contracts: three options only, arguments checked before the lease, the stage 2 dispatcher and session in the
+#    main; bad invocations exit with 2.
 #  - wpd_camera_agent_session_contracts: the session source does not call a function that sends to the camera.
 if(BUILD_TESTING AND A0_BUILD_WPD_CAMERA_AGENT AND MSVC)
     set(a0_agent_check_dir "${CMAKE_BINARY_DIR}/wpd_camera_agent_source_check")
@@ -3018,11 +3020,4 @@ if(BUILD_TESTING AND A0_BUILD_WPD_CAMERA_AGENT AND MSVC)
             "-DWORK_DIR=${a0_agent_check_dir}/session_copies"
             -P "${CMAKE_SOURCE_DIR}/tests/wpd_camera_agent_session_source_tests.cmake")
     set_tests_properties(wpd_camera_agent_session_contracts PROPERTIES TIMEOUT 120)
-    # The picture of C without a window is not in the Agent yet (the change of the stage that draws C removes this test).
-    add_test(NAME wpd_camera_agent_live_composite_not_enabled
-        COMMAND "${CMAKE_COMMAND}"
-            "-DAGENT_PP=${a0_agent_check_dir}/agent_main.i"
-            "-DUNIT_PP_LIST=${a0_agent_unit_list}"
-            -P "${CMAKE_SOURCE_DIR}/tests/live_composite_frame_not_enabled.cmake")
-    set_tests_properties(wpd_camera_agent_live_composite_not_enabled PROPERTIES TIMEOUT 300)
 endif()

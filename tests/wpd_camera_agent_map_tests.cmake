@@ -6,8 +6,13 @@
 #     Nikon SDK, the card deletion, the development identity map location, an environment read) is linked in;
 #   - no object file of a development or SDK source (wpd_transport, nikon_*, wpd_dual_preview_*, wpd_settings_*, wpd_recalibration_*) is linked
 #     in, and no object of phase0.cpp at all (the identity map has its own source);
+#   - no entrance of an estimate (on a grid, of the live C), no writer of a condition and no writing half of the identity map is linked in,
+#     and no object of the estimator, the capture's decision or the writers of a condition;
+#   - the stage 2 dispatcher is in the map (the Agent speaks the stage 2 pipe agreement);
 #   - the check is not blind: the executable's own entry and the process lease are seen, and the check fails on a copy of the map with one
 #     forbidden symbol or object added. Copies are written to a temporary folder and removed afterwards.
+# The names are looked for in the map of either configuration (Debug keeps functions that nothing calls, Release drops them; a name that is
+# not linked is in neither).
 # The Agent holds the product camera, so a symbol of the product gate must be in the map too (a map that shows no product symbol proves
 # nothing about the product path). Whether the Agent holds it is read from the preprocessed main unit, not from the map or the source text:
 # the main unit must show the gate type.
@@ -31,9 +36,16 @@ set(forbidden_symbols
     # Functions that read the environment. The Agent never reads it; a symbol of one of them in the map means the Agent or something it
     # links calls it (the C runtime of the Agent is the dynamic one and brings none of these into the map).
     GetEnvironmentVariableW GetEnvironmentVariableA GetEnvironmentStringsW GetEnvironmentStringsA ExpandEnvironmentStringsW
-    ExpandEnvironmentStringsA getenv _wgetenv _dupenv_s _wdupenv_s)
+    ExpandEnvironmentStringsA getenv _wgetenv _dupenv_s _wdupenv_s
+    # The entrances of an estimate and the writers of a condition: the Agent reads conditions and runs no estimate.
+    EstimateRegistrationOnGrid EstimateLiveRegistration ConnectedLiveEstimatorEntrance LiveEstimateDetail
+    WriteFixedCompositeCondition CopyFixedCompositeProfile
+    # The writing half of the identity map (wpd_identity_write.cpp), by its decorated names.
+    ?Save@IdentityMap@phase0@a0@@ ?Bind@IdentityMap@phase0@a0@@)
 # Object files that must not be linked (lower case; the object column of the map is `library:object` or `object`).
 set(forbidden_object_regex "[ :](wpd_transport|nikon_[a-z0-9_]*|wpd_dual_preview_[a-z0-9_]*|wpd_settings_[a-z0-9_]*|wpd_recalibration_[a-z0-9_]*)([.]cpp)?[.]obj")
+# The estimator, the capture's decision, the writers of a condition and of the identity map.
+set(estimator_object_regex "[ :](content_registration|capture_registration|seam_gate|seam_gate_decision|fixed_composite_condition_write[a-z0-9_]*|wpd_identity_write)([.]cpp)?[.]obj")
 set(phase0_object_regex "[ :]phase0([.]cpp)?[.]obj")
 
 # Returns the violations of one map text.
@@ -59,6 +71,10 @@ function(a0_check_map text engaged out)
     if(development_lines)
         list(APPEND violations "an object of a development or SDK source is linked (wpd_transport, nikon_*, wpd_dual_preview_*, wpd_settings_*, wpd_recalibration_*)")
     endif()
+    string(REGEX MATCHALL "${line_start}${estimator_object_regex}" estimator_lines "${lower}")
+    if(estimator_lines)
+        list(APPEND violations "an object of the estimator, the capture's decision or a writer is linked")
+    endif()
     string(REGEX MATCHALL "${line_start}${phase0_object_regex}" phase0_lines "${lower}")
     if(phase0_lines)
         list(APPEND violations "an object of phase0.cpp is linked")
@@ -74,6 +90,9 @@ function(a0_check_map text engaged out)
     endif()
     if(NOT "${text}" MATCHES "HardwareProcessLease")
         list(APPEND violations "the process lease is not in the map: the check may be blind")
+    endif()
+    if(NOT "${text}" MATCHES "WpdCameraAgentV2Dispatcher")
+        list(APPEND violations "the stage 2 dispatcher is not in the map")
     endif()
     if(engaged)
         if(NOT "${text}" MATCHES "WpdProductLiveGate")
@@ -115,8 +134,15 @@ function(a0_expect_blind name copy_text pattern)
 endfunction()
 string(REPLACE "\r\n" "\n" base "${map_text}")
 foreach(symbol IN LISTS forbidden_symbols)
-    a0_expect_blind("${symbol} added" "${base}\n 0001:00000000       ?${symbol}@@YAXXZ 0000000140000000 f   wpd_camera_agent_main.obj\n" "names ${symbol}")
+    string(REGEX REPLACE "^[?]" "" a0_plain "${symbol}")
+    string(REGEX REPLACE "@+$" "" a0_plain "${a0_plain}")
+    a0_expect_blind("${symbol} added" "${base}\n 0001:00000000       ?${a0_plain}@@YAXXZ 0000000140000000 f   wpd_camera_agent_main.obj\n" "names")
 endforeach()
+foreach(object content_registration capture_registration seam_gate seam_gate_decision fixed_composite_condition_write_v3 wpd_identity_write)
+    a0_expect_blind("an object of ${object} added" "${base}\n 0001:00000000       ?Other@@YAXXZ 0000000140000000 f   a0_lib:${object}.obj\n" "estimator, the capture's decision or a writer")
+endforeach()
+string(REGEX REPLACE "WpdCameraAgentV2Dispatcher" "WpdCameraAgentV2Dispatche" without_v2 "${base}")
+a0_expect_blind("the stage 2 dispatcher removed" "${without_v2}" "stage 2 dispatcher is not in the map")
 a0_expect_blind("a development object added" "${base}\n 0001:00000000       ?Other@@YAXXZ 0000000140000000 f   wpd_dual_preview_main.obj\n" "development or SDK source")
 a0_expect_blind("a transport object added" "${base}\n 0001:00000000       ?Other@@YAXXZ 0000000140000000 f   wpd_transport.obj\n" "development or SDK source")
 a0_expect_blind("an SDK object added" "${base}\n 0001:00000000       ?Other@@YAXXZ 0000000140000000 f   nikon_sdk_transport.obj\n" "development or SDK source")

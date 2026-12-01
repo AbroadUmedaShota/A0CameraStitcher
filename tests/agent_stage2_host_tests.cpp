@@ -14,7 +14,8 @@
 //    the pipe or the log, and a log line carries no whole SHA-256;
 //  - the press id ledger: a full table of control presses refuses a StartLive and still judges a StopLive;
 //  - where the settings folder and the condition file are named (the expressions, counted per file, in the Agent's lanes and in the window);
-//    the dispatcher judges a press through WpdAgentV2JudgePress only; the Agent's main reads none of the stage 2 headers yet.
+//    the dispatcher judges a press through WpdAgentV2JudgePress only; the Agent's main serves the stage 2 session with the folder and the encoder only;
+//  - the Agent's own encoder on the picture of the lane, and presses that send nothing to a body.
 // Argument 1 is the repository root, argument 2 the shared rig profile v2 fixture folder.
 //
 // The host (the fake world, the stand-in encoder, the settings folders, the exchanges) is tests/agent_stage2_harness.hpp, shared with the
@@ -1026,10 +1027,14 @@ void Sources(const fs::path& root) {
         CHECK(filters == 1 && shorteners == 1);
         CHECK(Count(session_source, "Log(AgentShortHashes(line));") == 1 && Count(session_source, "AgentLogLine(") == 0);
     }
-    // Not on yet: the Agent's main reads none of the stage 2 headers and no word of v2.
+    // On: the Agent's main serves the stage 2 session and dispatcher, and gives the session the folder and the encoder only.
     const auto agent_main = Source(root, "src/phase0/wpd_camera_agent_main.cpp");
-    for (const char* word : {"agent_stage2_", "wpd_camera_agent_v2", "WpdAgentV2", "WpdCameraAgentV2", "wpd-dual.v2", "live_hand_lane", "d810_level_text", "check_hold"}) {
-        Expect(agent_main.find(word) == std::string::npos, std::string("the Agent's main does not read ") + word);
+    CHECK(Count(agent_main, "WpdCameraAgentV2Session<ProductLiveCamera, ProductAgentBackend>") == 1);
+    CHECK(Count(agent_main, "WpdCameraAgentV2Dispatcher<ProductSession>") == 1 && Count(agent_main, "WpdCameraAgentDispatcher<") == 0);
+    CHECK(Count(agent_main, "boundaries.settings_folder = AgentSettingsFolder();") == 1);
+    CHECK(Count(agent_main, "AgentCompositeJpegOnLaneThread(") == 1);
+    for (const char* word : {"check_hold", "view_maps", "composite_period", ".hash", "live_hand_lane"}) {
+        Expect(agent_main.find(word) == std::string::npos, std::string("the Agent's main does not name ") + word);
     }
     // The stage 2 tests are built in the Agent's own build folder too: none of them includes a part of the development window.
     {
