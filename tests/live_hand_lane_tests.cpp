@@ -23,6 +23,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <deque>
 #include <filesystem>
 #include <fstream>
@@ -816,6 +817,125 @@ void SeenSerial(){
     CHECK(lane.last_non_hand_serial==serial2);
 }
 
+// ---- The button "back to automatic" (#437) ----
+// The nine numbers of P, compared to the bit.
+bool SameNine(const ex::RegisteredMapping& a,const ex::RegisteredMapping& b){
+    const auto nine=[](const ex::RegisteredMapping& m){return std::array<double,9>{m.pose.rx_deg,m.pose.ry_deg,m.pose.rz_deg,m.pose.tx_mm,m.pose.ty_mm,m.pose.tz_percent,
+        m.surface.h0_mm,m.surface.slope_x,m.surface.slope_y};};
+    const auto x=nine(a),y=nine(b);
+    return std::memcmp(x.data(),y.data(),sizeof(double)*9)==0;
+}
+LiveHandResult OutcomeOf(LiveHandOutcome outcome){LiveHandResult result;result.outcome=outcome;return result;}
+// The lane's press is the window's statements as they were: after every action the notice, the state and the log lines of the two are the same, in each
+// situation of the button. What each situation says is fixed on the lane's side.
+void ReturnToAutomaticSameAsTheWindowBefore(){
+    const auto code=[](LiveHandOutcome outcome){return std::string("C ui_live_return_to_automatic result=")+std::string(LiveHandOutcomeCode(outcome))+" quality_accepted=0";};
+    // No session: nothing is done, and one line says so.
+    {
+        Pair p;
+        p.a.screen.runtime.reset();p.b.screen.runtime.reset();
+        const auto press=p.lane.PressReturnToAutomatic();p.old.PressReturnToAutomatic();
+        CHECK(press.kind==LiveReturnPressResult::no_session);
+        CHECK(p.a.screen.lines==p.b.screen.lines && p.lane.notice==p.old.live_notice && p.lane.notice.empty());
+        CHECK(p.a.screen.lines.size()==1 && p.a.screen.lines[0]=="C ui_live_return_to_automatic result=no-session quality_accepted=0");
+    }
+    // Nothing was entered by hand: refused with its sentence, and P is not changed.
+    {
+        Pair p;
+        const auto serial=p.a.screen.runtime->Status().placement.serial;
+        const auto press=p.lane.PressReturnToAutomatic();p.old.PressReturnToAutomatic();
+        CHECK(press.kind==LiveReturnPressResult::answered && press.result.outcome==LiveHandOutcome::refused_zero);
+        CHECK(p.lane.notice==LiveReturnToAutomaticText(OutcomeOf(LiveHandOutcome::refused_zero)) && !p.lane.notice_until_drawn);
+        CHECK(p.a.screen.lines.size()==1 && p.a.screen.lines[0]==code(LiveHandOutcome::refused_zero) && p.a.screen.runtime->Status().placement.serial==serial);
+        p.Same("nothing entered by hand");
+    }
+    // A check of a hand press runs, or presses wait: the button is not pressed through, and says why. Nothing of the machine is touched.
+    {
+        Pair p;
+        p.Hold();
+        p.PressBoth(LiveHandButton::right);
+        CHECK(p.WaitEntered(1));
+        const auto serial=p.a.screen.runtime->Status().placement.serial;
+        const auto press=p.lane.PressReturnToAutomatic();p.old.PressReturnToAutomatic();
+        CHECK(press.kind==LiveReturnPressResult::hand_busy && p.lane.notice==LiveEstimateRefusedByHandText() && !p.lane.notice_until_drawn);
+        CHECK(HasLine(p.a.screen.lines,"C ui_live_return_to_automatic result=hand-busy presses_waiting=0 quality_accepted=0"));
+        p.PressBoth(LiveHandButton::up);   // a press waits behind the check
+        const auto waiting=p.lane.PressReturnToAutomatic();p.old.PressReturnToAutomatic();
+        CHECK(waiting.kind==LiveReturnPressResult::hand_busy && HasLine(p.a.screen.lines,"result=hand-busy presses_waiting=1 quality_accepted=0"));
+        CHECK(p.a.screen.runtime->Status().placement.serial==serial && !p.a.screen.runtime->Status().placement.hand_wanted);
+        p.Same("a check runs");
+        p.Release();
+        CHECK(p.Settled());
+        p.Same("the checks ended");
+    }
+    // After hand steps: P goes back to the position before them, to the bit, with its source and no hand mark, once drawn. Pressed again before it is drawn,
+    // it says that it is going back; pressed again after, it says that nothing was entered.
+    {
+        Pair p;
+        const auto before_hand=p.a.screen.runtime->Status().placement;
+        p.PressBoth(LiveHandButton::right);
+        CHECK(p.Settled());
+        p.PressBoth(LiveHandButton::turn_clockwise);
+        CHECK(p.Settled());
+        const auto by_hand=p.a.screen.runtime->Status().placement;
+        CHECK(by_hand.source==LivePlacementSource::manual && by_hand.hand_entered && !SameNine(by_hand.mapping,before_hand.mapping));
+        const auto press=p.lane.PressReturnToAutomatic();p.old.PressReturnToAutomatic();
+        CHECK(press.kind==LiveReturnPressResult::answered && press.result.outcome==LiveHandOutcome::accepted);
+        CHECK(p.lane.notice==LiveReturnToAutomaticText(OutcomeOf(LiveHandOutcome::accepted)) && p.lane.notice_until_drawn);
+        CHECK(p.a.screen.lines.back()==code(LiveHandOutcome::accepted));
+        p.Same("pressed");
+        const auto going=p.lane.PressReturnToAutomatic();p.old.PressReturnToAutomatic();
+        CHECK(going.kind==LiveReturnPressResult::answered && going.result.outcome==LiveHandOutcome::refused_zero);
+        CHECK(p.lane.notice==LiveReturnToAutomaticText(going.result,false,true));
+        CHECK(p.lane.notice!=LiveReturnToAutomaticText(going.result,false,false));
+        p.Same("pressed while it goes back");
+        CHECK(p.Settled());
+        const auto back=p.a.screen.runtime->Status().placement;
+        CHECK(SameNine(back.mapping,before_hand.mapping) && back.source==before_hand.source && !back.hand_entered && back.hand_returned && back.serial==by_hand.serial+1);
+        p.Same("drawn");
+        const auto again=p.lane.PressReturnToAutomatic();p.old.PressReturnToAutomatic();
+        CHECK(again.result.outcome==LiveHandOutcome::refused_zero && p.lane.notice==LiveReturnToAutomaticText(again.result) && p.a.screen.runtime->Status().placement.serial==back.serial);
+        p.Same("pressed after it went back");
+    }
+    // Live is stopping, a capture holds P, the screen is not drawn with the position yet: refused with the sentence of each, and P stays as it was.
+    {
+        Pair p;
+        p.PressBoth(LiveHandButton::right);
+        CHECK(p.Settled());
+        const auto by_hand=p.a.screen.runtime->Status().placement;
+        p.Stopping(true);
+        const auto stopped=p.lane.PressReturnToAutomatic();p.old.PressReturnToAutomatic();
+        CHECK(stopped.result.outcome==LiveHandOutcome::refused_stopped && p.lane.notice==LiveReturnToAutomaticText(stopped.result) && !p.lane.notice_until_drawn);
+        p.Stopping(false);
+        p.PairCapture();
+        const auto capturing=p.lane.PressReturnToAutomatic();p.old.PressReturnToAutomatic();
+        CHECK(capturing.result.outcome==LiveHandOutcome::refused_capturing && p.lane.notice==LiveReturnToAutomaticText(capturing.result));
+        p.EndCapture();
+        p.lane.SetNotice({});p.old.SetLiveNotice({});
+        p.a.screen.drawn=std::make_shared<const FixedPreviewPlan>(p.a.plan);p.b.screen.drawn=std::make_shared<const FixedPreviewPlan>(p.b.plan);
+        const auto undrawn=p.lane.PressReturnToAutomatic();p.old.PressReturnToAutomatic();
+        CHECK(undrawn.result.outcome==LiveHandOutcome::refused_not_drawn && p.lane.notice==LiveReturnToAutomaticText(undrawn.result) && p.lane.notice_until_drawn);
+        const auto now=p.a.screen.runtime->Status().placement;
+        CHECK(now.serial==by_hand.serial && SameNine(now.mapping,by_hand.mapping) && now.hand_entered);
+        p.Same("refused");
+        CHECK(p.Settled());
+        CHECK(p.lane.PressReturnToAutomatic().result.outcome==LiveHandOutcome::accepted);
+    }
+}
+// A host without the button "自動調整" is not told to press it; the words are the window's in every other case.
+void ReturnToAutomaticForAHostWithoutTheEstimateButton(){
+    LaneRun run;
+    auto& s=run.session;auto& lane=run.lane;
+    (void)lane.Press(LiveHandButton::right,false);
+    WaitReady(lane.future);lane.Advance();s.Bake();s.Draw();lane.Advance();
+    const auto press=lane.PressReturnToAutomatic(false);
+    CHECK(press.kind==LiveReturnPressResult::answered && press.result.outcome==LiveHandOutcome::accepted);
+    CHECK(lane.notice==LiveReturnToAutomaticText(press.result,false,false,false,false) && lane.notice==LiveReturnToAutomaticText(press.result));
+    CHECK(lane.notice_until_drawn && s.screen.lines.back()=="C ui_live_return_to_automatic result=accepted quality_accepted=0");
+    s.Bake();s.Draw();lane.Advance();
+    CHECK(!s.screen.runtime->Status().placement.hand_entered && s.screen.runtime->Status().placement.source==LivePlacementSource::fixed_condition);
+}
+
 // ---- The checks that the runtime is given ----
 void TheChecks(){
     Session s;
@@ -956,6 +1076,7 @@ int main(int argc,char* argv[]){
         step("a check that throws");ACheckThatThrows();
         step("a position corrected from the photos waits");APositionCorrectedFromThePhotosWaits();
         step("seen serial");SeenSerial();
+        step("back to automatic");ReturnToAutomaticSameAsTheWindowBefore();ReturnToAutomaticForAHostWithoutTheEstimateButton();
         step("the checks");TheChecks();
         step("same as the window before");SameAsTheWindowBefore();
     }catch(const std::exception& e){++failures;std::cerr<<"unexpected exception: "<<e.what()<<'\n';}

@@ -438,9 +438,10 @@ struct LiveHandRetryContext {
 // What the button "back to automatic" says (#437; LivePlacementMachine::ReturnToAutomatic). `photo_corrected_waiting`: a position corrected from
 // the photos waits to be drawn. `returning`: a hand position whose sum is 0 waits to be drawn (P goes back already, so a refusal for nothing
 // entered must not say that nothing was entered). `bake_failed`: the last bake of P failed. The button is not pressed through while a hand check
-// runs or presses wait: LiveEstimateRefusedByHandText says that.
+// runs or presses wait: LiveEstimateRefusedByHandText says that. `estimate_button`: the host has the button "自動調整" (the development preview); a host
+// without it (the operator app) is not told to press it.
 [[nodiscard]] inline std::string LiveReturnToAutomaticText(const LiveHandResult& result, bool photo_corrected_waiting = false, bool returning = false,
-    bool bake_failed = false) {
+    bool bake_failed = false, bool estimate_button = true) {
     switch (result.outcome) {
     case LiveHandOutcome::accepted: return "手で直す前の位置に戻します";
     case LiveHandOutcome::refused_not_configured: return "ライブが始まっていないので、自動に戻せません";
@@ -448,6 +449,7 @@ struct LiveHandRetryContext {
     case LiveHandOutcome::refused_stopped: return "ライブを止めている間は自動に戻せません。「ライブ再開」を押してから押してください";
     case LiveHandOutcome::refused_not_drawn:
         if (photo_corrected_waiting) return LiveEstimateRefusedByPhotoCorrectionText();
+        if (bake_failed && !estimate_button) return "ライブの合成がまだ確定した位置で描けていないので、自動に戻せません。ライブを止めて再開してください";
         return bake_failed ? "ライブの合成がまだ確定した位置で描けていないので、自動に戻せません。「自動調整」を押すか、ライブを止めて再開してください"
                            : "位置を画面に描いている途中です。描き終わるまで少し待ってから押してください";
     case LiveHandOutcome::refused_zero:
@@ -552,6 +554,28 @@ inline std::string Body(const LivePlacementView& view, bool bake_failed) {
     if (view.hand_discarded_by_condition)
         text = std::string("固定の合成条件が変わったので、手で直した位置を捨て、新しい条件の位置に戻しました。") + (view.live_enabled ? "自動調整を 1 回行います。" : "") + text;
     return text;
+}
+// The state sentence only when something happened to P that the person is told (#437): a pair capture holds it, a position corrected from the photos or a
+// hand position waits to be drawn, the bake of P failed, a corrected position could not be drawn, a shot left its note, the hand sum came back to 0 or the
+// condition dropped the hand position. Empty otherwise, so a host that makes no estimate (the operator app) does not say the sentences that the window
+// keeps in its state row at all times ("Cは条件の位置で描いています" and the like). The words are LivePlacementStateText's: the same branch of it is taken, in
+// the same order, and the sentence of a branch that is no event is left out.
+[[nodiscard]] inline std::string LivePlacementEventText(const LivePlacementView& view, bool bake_failed = false) {
+    bool event = false;
+    if (view.capturing) event = true;
+    else if (view.activity != LivePlacementActivity::idle) event = false;
+    else if (view.photo_corrected_wanted) event = true;
+    else if (view.hand_wanted && !bake_failed) event = true;
+    else if (bake_failed) event = true;
+    else if (view.outcome == LivePlacementOutcomeKind::not_decided) event = false;
+    else if (view.source == LivePlacementSource::manual) event = view.capture.has_value();   // the sentence of a hand position holds the shot's note
+    else if (view.photo_corrected_not_drawn) event = true;
+    else if (view.capture) event = true;
+    else if (view.hand_returned) event = true;
+    // What LivePlacementStateText puts in front of the branch's sentence (the dropped hand position) is an event of its own.
+    const std::string body = live_state_detail::Body(view, bake_failed);
+    const std::string full = LivePlacementStateText(view, bake_failed);
+    return full.substr(0, full.size() - body.size()) + (event ? body : std::string());
 }
 
 // The state row when the registration of the live C could not be set up for the session (C is the condition's fixed mapping).

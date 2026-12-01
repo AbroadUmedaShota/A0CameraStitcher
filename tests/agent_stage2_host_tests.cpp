@@ -471,6 +471,119 @@ void PressesDroppedWhenASessionBegins(const fs::path& folder) {
     CHECK(State(agent).placement.source == WpdAgentV2PlacementSource::Manual);
 }
 
+// "自動に戻す" from the pipe (#437). The stage 3 product's boundary hands the press to ReturnToAutomatic of this session, so these are the cases of the
+// button on the real session and the real lanes:
+//  - Live is not running: not allowed, nothing is said or changed;
+//  - the picture the person saw is judged as a hand step's is (older than the last change that no hand step made, or ahead of P): taken, said, nothing changed;
+//  - nothing was entered by hand: taken and said, P is not changed;
+//  - after hand steps: P goes back to the condition's position to the bit, with its source and no hand mark, the picture follows, the frozen view of the
+//    next pair capture is given that position (what the JPEG is made with), and the band says where P went (the placementNote row);
+//  - P is not moved by anything but a press (a hand step, a way back): it stays where a hand put it until the button is pressed.
+void ReturnToAutomaticFromThePipe(const fs::path& folder) {
+    ClearLog();
+    Agent agent(Boundaries(folder));
+    CHECK(!agent.session.ReturnToAutomatic(0));
+    CHECK(StartAndDraw(agent).has_value());
+    const auto runtime = agent.session.PositionRuntime();
+    CHECK(runtime != nullptr);
+    if (!runtime) return;
+    const auto automatic = runtime->Status().placement;
+    CHECK(automatic.source == LivePlacementSource::fixed_condition && automatic.serial == 1 && !automatic.hand_entered);
+    CHECK(Row(State(agent), "placementNote") == nullptr);
+    LiveHandResult zero, accepted;
+    zero.outcome = LiveHandOutcome::refused_zero;
+    accepted.outcome = LiveHandOutcome::accepted;
+    // Nothing was entered by hand: the press is taken, the band says so, P stays.
+    CHECK(agent.session.ReturnToAutomatic(1));
+    CHECK(HandNotice(State(agent)) == LiveReturnToAutomaticText(zero, false, false, false, false) && State(agent).placement.serial == 1);
+    CHECK(LogHas("C ui_live_return_to_automatic result=zero quality_accepted=0"));
+    // A hand step: P is by hand, and the pair capture that begins now would be given that position.
+    CHECK(Step(agent, WpdAgentV2Direction::Right, 1) == "PressAccepted");
+    CHECK(DrawnAt(agent, 2));
+    const auto by_hand = runtime->Status().placement;
+    CHECK(by_hand.source == LivePlacementSource::manual && by_hand.hand_entered && !SameMappingBits(by_hand.mapping, automatic.mapping));
+    CHECK(State(agent).placement.source == WpdAgentV2PlacementSource::Manual);
+    CHECK(Row(State(agent), "placementNote") == nullptr);   // a settled hand position says nothing more than the position row
+    CHECK(PumpUntil(agent, [&] { return agent.session.CanFreezeStillView(); }));
+    {
+        auto view = agent.session.FreezeStillView(2);
+        CHECK(view && view->grant && view->grant->source == LivePlacementSource::manual && SameMappingBits(view->grant->mapping, by_hand.mapping));
+        if (view && view->runtime) view->runtime->EndCapture();
+    }
+    // Nothing moves P by itself: it is where the hand put it until the button is pressed.
+    CHECK(!PumpUntil(agent, [&] {
+        const auto now = runtime->Status().placement;
+        return now.serial != 2 || now.source != LivePlacementSource::manual || !SameMappingBits(now.mapping, by_hand.mapping);
+    }, 800));
+    // The picture the person saw: older than the last change that no hand step made, or ahead of P: taken, said, nothing changed.
+    CHECK(agent.session.ReturnToAutomatic(0));
+    CHECK(HandNotice(State(agent)) == LiveHandSeenSerialStaleText() && LogHas("C ui_live_return_to_automatic refused=seen-serial-stale seen_serial=0 "));
+    CHECK(runtime->Status().placement.serial == 2 && runtime->Status().placement.source == LivePlacementSource::manual);
+    CHECK(agent.session.ReturnToAutomatic(99));
+    CHECK(HandNotice(State(agent)) == LiveHandSeenSerialStaleText() && LogHas("C ui_live_return_to_automatic refused=seen-serial-ahead seen_serial=99 "));
+    CHECK(runtime->Status().placement.serial == 2 && SameMappingBits(runtime->Status().placement.mapping, by_hand.mapping));
+    // The press that is taken: the way back is said at once, P is the condition's position again to the bit once it is drawn, and so is the picture.
+    CHECK(agent.session.ReturnToAutomatic(2));
+    CHECK(HandNotice(State(agent)) == LiveReturnToAutomaticText(accepted, false, false, false, false));
+    CHECK(LogHas("C ui_live_return_to_automatic result=accepted quality_accepted=0"));
+    CHECK(DrawnAt(agent, 3));
+    const auto back = runtime->Status().placement;
+    CHECK(SameMappingBits(back.mapping, automatic.mapping) && back.source == LivePlacementSource::fixed_condition && !back.hand_entered && back.hand_returned &&
+        back.serial == 3);
+    const auto state = State(agent);
+    CHECK(state.placement.source == WpdAgentV2PlacementSource::FixedCondition && state.placement.serial == 3);
+    CHECK(RowText(state, "position") == "位置: 校正の時のまま");
+    const auto picture = CompositeFrame(agent);
+    CHECK(picture && picture->placement_serial == 3 && ShaOfFakeJpeg(picture->jpeg) == ReferenceSha(folder, m2::MountOrientation::normal, nullptr));
+    // The band says where P went, in the development preview's words (the row is the state sentence of the event, and no other sentence).
+    const auto note = RowText(state, "placementNote");
+    const auto status_now = runtime->Status();
+    CHECK(note == LivePlacementEventText(status_now.placement, status_now.bake_failed) && note.find("手で直す前の位置に戻しました") != std::string::npos);
+    CHECK(note.find("自動調整") == std::string::npos);
+    // The next pair capture is given that position, not the hand's (a frozen view is what the capture's JPEG is made with).
+    CHECK(PumpUntil(agent, [&] { return agent.session.CanFreezeStillView(); }));
+    {
+        auto view = agent.session.FreezeStillView(3);
+        CHECK(view && view->grant && view->grant->serial == 3 && view->grant->source == LivePlacementSource::fixed_condition && !view->grant->hand_entered &&
+            SameMappingBits(view->grant->mapping, automatic.mapping) && !SameMappingBits(view->grant->mapping, by_hand.mapping));
+        if (view && view->runtime) view->runtime->EndCapture();
+    }
+    // Pressed again, with nothing entered by hand any more: taken, said, and P stays.
+    CHECK(agent.session.ReturnToAutomatic(3));
+    CHECK(HandNotice(State(agent)) == LiveReturnToAutomaticText(zero, false, false, false, false) && State(agent).placement.serial == 3);
+    // Live stopped: not allowed.
+    StopAndWait(agent);
+    CHECK(!agent.session.ReturnToAutomatic(3));
+}
+
+// While a check of a hand press runs and presses wait, the button is not pressed through: it is taken, says why, and changes nothing; once the presses
+// went in, it takes them off again.
+void ReturnToAutomaticWhileAHandCheckRuns(const fs::path& folder) {
+    ClearLog();
+    Agent agent(Boundaries(folder));
+    CHECK(StartAndDraw(agent).has_value());
+    const auto runtime = agent.session.PositionRuntime();
+    CHECK(runtime != nullptr);
+    if (!runtime) return;
+    const auto automatic = runtime->Status().placement;
+    const auto serial = HoldACheckWithTwoWaiting(agent);
+    CHECK(agent.session.ReturnToAutomatic(serial));
+    CHECK(HandNotice(State(agent)) == LiveEstimateRefusedByHandText());
+    CHECK(LogHas("C ui_live_return_to_automatic result=hand-busy presses_waiting=2 quality_accepted=0"));
+    CHECK(State(agent).placement.serial == serial && runtime->Status().placement.serial == serial);
+    world.check_held = false;
+    CHECK(PumpUntil(agent, [&] {
+        const auto picture = CompositeFrame(agent);
+        return !agent.session.HandBusy() && runtime->Status().placement.source == LivePlacementSource::manual && picture &&
+            picture->placement_serial == State(agent).placement.serial && State(agent).placement.serial > serial;
+    }, 30000));
+    const auto settled = State(agent).placement.serial;
+    CHECK(agent.session.ReturnToAutomatic(settled));
+    CHECK(DrawnAt(agent, settled + 1));
+    const auto back = runtime->Status().placement;
+    CHECK(SameMappingBits(back.mapping, automatic.mapping) && back.source == LivePlacementSource::fixed_condition && !back.hand_entered);
+}
+
 // The ending while a check is held and a picture of C is being made: the ending waits for the check; the loop of C and the check end before
 // the workers of the cameras are joined and the cameras go (nothing of the lanes runs after a camera went), and the ending closes.
 void EndingWaitsForTheLanes(const fs::path& folder) {
@@ -1135,6 +1248,10 @@ int main(int argc, char* argv[]) {
         PressesDroppedByTheStop(normal);
         step("presses dropped when a session begins");
         PressesDroppedWhenASessionBegins(normal);
+        step("back to automatic from the pipe");
+        ReturnToAutomaticFromThePipe(normal);
+        step("back to automatic while a hand check runs");
+        ReturnToAutomaticWhileAHandCheckRuns(normal);
         step("the ending waits for the lanes");
         EndingWaitsForTheLanes(normal);
         step("step ledger");
