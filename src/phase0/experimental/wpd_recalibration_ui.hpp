@@ -71,8 +71,9 @@ struct RecalibrationUi {
     std::wstring note;                    // one line under the buttons: why a button did nothing
     int button_rows{1};
     std::string shown_signature;
-    // What the mark of the calibration in force says (recalibration_mark_reader.hpp), and the revision it was read for.
-    a0::phase0::experimental::RecalibrationMarkState mark_state{a0::phase0::experimental::RecalibrationMarkState::not_calibrated};
+    // What the mark of the calibration in force says (recalibration_mark_reader.hpp), and the revision it was read for. Until it is read the
+    // answer is `unknown` (the side of "unchecked"), as the camera program's own is.
+    a0::phase0::experimental::RecalibrationMarkState mark_state{a0::phase0::experimental::RecalibrationMarkState::unknown};
     std::string mark_sha;
     // The pair of the drawing (or of the single shot) of the result that is on the screen: the pair that a decision composes (compose_pair).
     std::shared_ptr<RecalibrationCaptureRecord> drawing;

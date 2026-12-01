@@ -135,6 +135,11 @@ int RunRecalibrationUiSmoke(const std::filesystem::path& fixtures,const std::fil
             return outcome;
         };
 
+        {   // Before the mark is read the window's answer is `unknown` (the side of "unchecked"), as the camera program's own is.
+            RecalibrationUi initial;
+            check(initial.mark_state==RecalibrationMarkState::unknown,"mark: before any read the window's answer is unknown");
+        }
+
         // ---- The window: 1000 pixels of client width ----
         auto instance=GetModuleHandleW(nullptr);WNDCLASSW wc{};wc.lpfnWndProc=WindowProc;wc.hInstance=instance;wc.lpszClassName=L"A0RecalibrationUiSmoke";
         if(!RegisterClassW(&wc))return 2;
