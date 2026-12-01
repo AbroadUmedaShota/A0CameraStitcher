@@ -1,6 +1,6 @@
 # WPD Dual Camera Agent v2 — 撮影用アプリの合成表示・手の位置調整・本体の水準器の取り決め（案）
 
-Status: 撮影用アプリの WPD の道で使う取り決め（段 2 を開く変更から）。見本、codec（C++・C#）、Agent の段 2 の係（session・dispatcher）、撮影用アプリの段 2 の画面がこの取り決めで話す。Agent の main は v2 の session と dispatcher で答え、`hello` の `stage` は 2。撮影用アプリの製品の窓は、段 2 の画面と v2 の Agent の起動を作る。実機での動きは※未検証。この文書は決まりを定めない（決まりは `AGENTS.md` と `docs/DECISIONS.md` の ADR-0050）
+Status: 撮影用アプリの WPD の道で、段 2 を開く変更から使う取り決め。見本、codec（C++・C#）、Agent の段 2 の係（session・dispatcher）、撮影用アプリの段 2 の画面は、この取り決めで実装した。段 2 を開く変更から、Agent の main は v2 の session と dispatcher で答え（`hello` の `stage` は 2）、撮影用アプリの製品の窓は段 2 の画面と v2 の Agent の起動を作る。それまでの main と窓は v1 のまま。実機での動きは※未検証。この文書は決まりを定めない（決まりは `AGENTS.md` と `docs/DECISIONS.md` の ADR-0050）
 Schema: `a0.camera-agent.wpd-dual.v2`（※案名。名前と marker は実装の変更で変えてよい。変えたら見本も同時に直す）
 Issue: #351（ADR-0050 の段 2）· 土台: `docs/HARDWARE_CAMERA_AGENT_WPD_DUAL_V1.md`
 
