@@ -49,6 +49,10 @@ internal static class WpdCompositeStageContracts
         await ThePerCameraViewNeverSwitchesByItselfAsync();
         await NoWordOfTheAgentStaysInThePanesWhenAnAnswerDoesNotComeAsync();
         await TheTechnicalDetailShowsTheV2AgentLinesAsync();
+        await APressIsNeverSentAgainWithTheSameIdAsync();
+        await AStopThatGotNoAnswerThenNotAllowedReadsTheStateAsync();
+        await AFullPressTableOnStartLiveAsksToReopenTheAppAsync();
+        await ANewAgentDropsThePictureTheSerialAndTheOldPressIdsAsync();
         SourcesKeepToTheirPlaces();
     }
 
@@ -1275,6 +1279,123 @@ internal static class WpdCompositeStageContracts
         Check.Equal(rig.House.DiagnosticText, text);
     }
 
+    // A press ID is used once. A person's press whose answer never came is not sent again by the screen, and every new press
+    // (a start, a stop, a hand step) carries an ID the Agent has not seen.
+    private static async Task APressIsNeverSentAgainWithTheSameIdAsync()
+    {
+        using var rig = new Rig();
+        await rig.Stage.InitializeAsync();
+        rig.Stage.ApplyAvailability(Availability(true));
+
+        rig.Agent.DropNextPressAnswer = true;
+        await PressPrimaryAsync(rig.Stage);
+        Check.True(rig.Stage.StatusText.StartsWith(WpdLiveStageText.PressNotAnswered, StringComparison.Ordinal), "the press had no answer: " + rig.Stage.StatusText);
+        await rig.Stage.PollOnceAsync();
+        await rig.Stage.PollOnceAsync();
+        Check.Equal(1, rig.Agent.PressIds.Count);
+        Check.Equal(1, rig.Agent.Presses.Count);
+
+        // The person presses again, once for each press: every one carries a new ID.
+        await PressStepAsync(rig.Stage, nameof(LiveHandStepDirection.Left));
+        await PressStepAsync(rig.Stage, nameof(LiveHandStepDirection.Left));
+        await PressPrimaryAsync(rig.Stage);
+        Check.Equal(4, rig.Agent.PressIds.Count);
+        Check.Equal(4, rig.Agent.PressIds.Distinct(StringComparer.Ordinal).Count());
+        Check.True(
+            rig.Agent.PressIds.All(id => id.Length == 32 && id.All(character => character is >= '0' and <= '9' or >= 'a' and <= 'f') && id.Any(character => character != '0')),
+            "every ID is 32 lower-case hex digits and not all zero");
+        Check.Equal(0, rig.Agent.UnexpectedOperations.Count);
+    }
+
+    // A stop whose answer never came may have worked. When the next stop is then not allowed, the screen does not say the stop
+    // failed: it says the first may have worked, and reads the state again, which decides.
+    private static async Task AStopThatGotNoAnswerThenNotAllowedReadsTheStateAsync()
+    {
+        using var rig = new Rig();
+        await rig.Stage.InitializeAsync();
+        rig.Stage.ApplyAvailability(Availability(true));
+        await PressPrimaryAsync(rig.Stage);
+        await rig.Stage.PollOnceAsync();
+        Check.Equal(WpdLiveStageText.StopLiveButton, rig.Stage.PrimaryActionText);
+
+        // The stop reaches the Agent, but its answer does not come back.
+        rig.Agent.DropNextPressAnswer = true;
+        await PressPrimaryAsync(rig.Stage);
+        Check.False(rig.Agent.Live, "the stop was carried out");
+        Check.True(rig.Stage.StatusText.StartsWith(WpdLiveStageText.PressNotAnswered, StringComparison.Ordinal), "no answer: " + rig.Stage.StatusText);
+
+        // The screen is shown live again (the Agent says so), the next stop is not allowed: the first may have worked.
+        rig.Agent.Live = true;
+        await rig.Stage.PollOnceAsync();
+        Check.Equal(WpdLiveStageText.StopLiveButton, rig.Stage.PrimaryActionText);
+        var statesBefore = rig.Agent.CountOf("state");
+        rig.Agent.RefuseNextPressWith = WpdCameraAgentProtocolV2.RefusalCodes.PressNotAllowed;
+        await PressPrimaryAsync(rig.Stage);
+        Check.True(rig.Stage.StatusText.StartsWith(WpdCompositeStageText.StopMayHaveWorked, StringComparison.Ordinal), "read as maybe worked: " + rig.Stage.StatusText);
+        Check.False(rig.Stage.StatusText.Contains(WpdLiveStageText.PressRefused, StringComparison.Ordinal), "not read as a plain refusal");
+        Check.True(rig.Agent.CountOf("state") > statesBefore, "the state was read again");
+
+        // The same refusal when no stop went unanswered is a plain refusal.
+        await PressPrimaryAsync(rig.Stage);
+        Check.False(rig.Agent.Live, "a stop that was answered");
+        rig.Agent.Live = true;
+        await rig.Stage.PollOnceAsync();
+        rig.Agent.RefuseNextPressWith = WpdCameraAgentProtocolV2.RefusalCodes.PressNotAllowed;
+        await PressPrimaryAsync(rig.Stage);
+        Check.True(rig.Stage.StatusText.StartsWith(WpdLiveStageText.PressRefused, StringComparison.Ordinal), "a plain refusal: " + rig.Stage.StatusText);
+    }
+
+    // The Agent can take only so many presses. A start the Agent refuses for that reason says to reopen the app, in the screen's
+    // own words; any other refusal keeps the plain words.
+    private static async Task AFullPressTableOnStartLiveAsksToReopenTheAppAsync()
+    {
+        using var rig = new Rig();
+        await rig.Stage.InitializeAsync();
+        rig.Stage.ApplyAvailability(Availability(true));
+
+        rig.Agent.RefuseNextPressWith = WpdCameraAgentProtocolV2.RefusalCodes.PressIdTableFull;
+        await PressPrimaryAsync(rig.Stage);
+        Check.True(rig.Stage.StatusText.StartsWith(WpdCompositeStageText.PressTableFull, StringComparison.Ordinal), "reopen the app: " + rig.Stage.StatusText);
+        Check.False(rig.Agent.Live, "nothing started");
+        Check.Equal(0, rig.Agent.Presses.Count);
+
+        rig.Agent.RefuseNextPressWith = WpdCameraAgentProtocolV2.RefusalCodes.PressNotAllowed;
+        await PressPrimaryAsync(rig.Stage);
+        Check.True(rig.Stage.StatusText.StartsWith(WpdLiveStageText.PressRefused, StringComparison.Ordinal), "another refusal keeps the plain words: " + rig.Stage.StatusText);
+        Check.False(rig.Stage.StatusText.Contains(WpdCompositeStageText.PressTableFull, StringComparison.Ordinal), "the words are not shown for another refusal");
+    }
+
+    // A new Agent is a new client: the picture and the serial of the old one are dropped, and no press ID of the old one is sent again.
+    private static async Task ANewAgentDropsThePictureTheSerialAndTheOldPressIdsAsync()
+    {
+        using var rig = new Rig();
+        await rig.Stage.InitializeAsync();
+        rig.Stage.ApplyAvailability(Availability(true));
+        await PressPrimaryAsync(rig.Stage);
+        await rig.Stage.PollOnceAsync();
+        await PressStepAsync(rig.Stage, nameof(LiveHandStepDirection.Left));
+        await rig.Stage.PollOnceAsync();
+        Check.True(rig.Stage.HasPicture && rig.Stage.CurrentPictureSerial >= 0, "a picture with a serial of the first Agent");
+        var oldIds = rig.Agents[0].PressIds.ToArray();
+        Check.Equal(2, oldIds.Length);
+
+        rig.Launcher.Launches[0].Process.Exit(7);
+        await rig.Stage.PollOnceAsync();
+        Check.False(rig.Stage.HasPicture, "no picture of an Agent that ended");
+        Check.Equal(-1, rig.Stage.CurrentPictureSerial);
+
+        // The new Agent starts with nothing: no picture or serial of the old one, and the one press that is sent has a new ID.
+        await PressPrimaryAsync(rig.Stage);
+        Check.Equal(2, rig.Agents.Count);
+        Check.Equal(-1, rig.Stage.CurrentPictureSerial);
+        Check.Equal(0, rig.Agents[1].PressIds.Count);
+        rig.Stage.ApplyAvailability(Availability(true));
+        await PressPrimaryAsync(rig.Stage);
+        Check.Equal(1, rig.Agents[1].PressIds.Count);
+        Check.False(oldIds.Contains(rig.Agents[1].PressIds[0], StringComparer.Ordinal), "an ID of the old Agent is not sent again");
+        Check.Equal(0, rig.Agents[1].Steps.Count);
+    }
+
     private static void SourcesKeepToTheirPlaces()
     {
         var stage = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "sources", "WpdCompositeStageViewModel.cs"));
@@ -1286,7 +1407,7 @@ internal static class WpdCompositeStageContracts
         Check.Equal(2, Count(stage, "client.AcceptedHello"));
 
         // The screen speaks the stage 2 agreement only: no client of the other one, no codec, no lifetime.
-        Check.False(Regex.IsMatch(stage, @"\bWpdCameraAgentClient\b|\bIWpdCameraAgentClient\b|WpdCameraAgentProtocolCodec|WpdCameraAgentProtocolV2|WpdCameraAgentLifetimeV2|\bWpdCameraAgentClientV2\b"),
+        Check.False(Regex.IsMatch(stage, @"\bWpdCameraAgentClient\b|\bIWpdCameraAgentClient\b|WpdCameraAgentProtocolCodec|WpdCameraAgentProtocolV2(?!\.RefusalCodes\.)|WpdCameraAgentLifetimeV2|\bWpdCameraAgentClientV2\b"),
             "the stage names no other client and no codec");
 
         // It writes nothing: no file, no registry, no environment, no process, no argument.
@@ -1542,6 +1663,15 @@ internal static class WpdCompositeStageContracts
 
         public List<string> Presses { get; } = [];
 
+        /// <summary>The ID of every press and hand step that reached the Agent, in order.</summary>
+        public List<string> PressIds { get; } = [];
+
+        /// <summary>The Agent refuses the next press with this code (the press is not carried out). Cleared after one press.</summary>
+        public string? RefuseNextPressWith { get; set; }
+
+        /// <summary>The next press is carried out but its answer never comes (the pipe breaks). Cleared after one press.</summary>
+        public bool DropNextPressAnswer { get; set; }
+
         public List<JsonNode> Steps { get; } = [];
 
         public List<string> UnexpectedOperations { get; } = [];
@@ -1671,6 +1801,17 @@ internal static class WpdCompositeStageContracts
         {
             var press = payload["press"]!.GetValue<string>();
             var pressId = payload["pressId"]!.GetValue<string>();
+            PressIds.Add(pressId);
+            if (RefuseNextPressWith is { } code)
+            {
+                RefuseNextPressWith = null;
+                var refusal = Sample("refuse-step-not-allowed.response.json");
+                refusal["requestId"] = requestId;
+                refusal["resultCode"] = code;
+                refusal["payload"]!["detail"] = WpdCameraAgentProtocolV2.RefusalDetails[code];
+                return refusal.ToJsonString();
+            }
+
             JsonNode node;
             switch (press)
             {
@@ -1705,6 +1846,12 @@ internal static class WpdCompositeStageContracts
 
             node["requestId"] = requestId;
             node["payload"]!["pressId"] = pressId;
+            if (DropNextPressAnswer)
+            {
+                DropNextPressAnswer = false;
+                throw new IOException("The pipe went away after the press was taken (a test).");
+            }
+
             return node.ToJsonString();
         }
 
