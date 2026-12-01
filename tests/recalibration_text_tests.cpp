@@ -1,6 +1,7 @@
 // The words of the recalibration of camera B from one pair (#434 lane B; src/phase0/include/a0/phase0/experimental/recalibration_text.hpp):
 // the guide, the names of the stages, the sentence for every reason (the fourteen refusals of the computation and the codes of the job), the lines
 // of the result screen with their numbers and directions, the verdict lines (checked, unchecked, not usable) and what is said after the decision.
+// The words of the flow follow (the refusals that the flow adds, the words on the choices, the rows of the screen by kind, the notes and the status lines).
 // No camera, no file, no window. Every number below is a value of this test.
 #include "a0/phase0/experimental/recalibration_text.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_text.hpp"
@@ -9,6 +10,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace a0::phase0::experimental;
@@ -895,6 +897,245 @@ void MarkWords() {
     }
 }
 
+// The words of the flow (recalibration_flow.hpp, the camera program and the development window). The sentences that the window had first are
+// held here as the bytes it had (the flow test reads the window's own file to see that it no longer holds a copy, and that the words on its
+// buttons are these); the sentences that are proposals in the document of the pipe are held as the document's fixtures have them (the flow
+// test reads them from the fixtures).
+bool Short(const std::string& text) { return !text.empty() && text.size() <= 512; }
+
+void FlowRefusals() {
+    // The eleven sentences that the flow adds, in the order of the pipe's table, as one line (reason。remedy).
+    const std::vector<std::pair<std::string, std::string>> expected{
+        {"calibrating", "校正の途中です。校正を終えるか、「やめる」を押してから押してください"},
+        {"busy", "校正はもう始まっています"},
+        {"flowChanged", "校正の画面が変わりました。画面を見直してから押してください"},
+        {"shotNotOffered", "今は、その撮影はできません。画面に出ているボタンを押してください"},
+        {"outcomeChanged", "校正の結果が変わりました。画面を見直してから押してください"},
+        {"decisionNotOffered", "今の結果では、その選び方はできません"},
+        {"notComputing", "止められる計算はありません"},
+        {"noCondition", "校正の元になる条件がありません。技術担当の作業が要ります"},
+        {"conditionChanged", "校正の元の条件が変わりました。マットだけの撮影からやり直してください"},
+        {"registrationChanged", "カメラの登録が変わりました。マットだけの撮影からやり直してください"},
+        {"lifetimeShort", "カメラ用のプログラムを動かせる時間が残り少なくなっています。撮影用のアプリを開き直してから、校正してください"},
+    };
+    CHECK(kRecalibrationPressRefusals.size() == expected.size());
+    std::set<std::string> codes, texts;
+    for (std::size_t i = 0; i < expected.size() && i < kRecalibrationPressRefusals.size(); ++i) {
+        const auto& words = kRecalibrationPressRefusals[i];
+        CHECK(std::string(words.code) == expected[i].first);
+        const auto text = RecalibrationPressRefusalText(words.code);
+        CHECK(text && *text == expected[i].second && Sendable(*text) && Short(*text));
+        const auto sentence = RecalibrationPressRefusalSentence(words.code);
+        CHECK(sentence && !sentence->reason.empty() && sentence->reason.find("。") == std::string::npos && RecalibrationSentenceText(*sentence) == expected[i].second);
+        CHECK(sentence && sentence->remedy.find("。") == std::string::npos);
+        CHECK(codes.insert(std::string(words.code)).second && texts.insert(expected[i].second).second);
+    }
+    // A sentence without a remedy is its reason alone; one with a remedy has the reason, "。" and the remedy.
+    CHECK(RecalibrationSentenceText({"a", ""}) == "a" && RecalibrationSentenceText({"a", "b"}) == "a。b");
+    // Any other code has no sentence here: the earlier fifteen are capture_stage_text.hpp's, and a made-up one is not a refusal.
+    for (const char* code : {"", "captureRunning", "liveNotRunning", "cameraHold", "settingsWriteHold", "unknown", "Calibrating", "lifetimeshort"}) {
+        CHECK(!RecalibrationPressRefusalSentence(code) && !RecalibrationPressRefusalText(code));
+    }
+    // The refusal to start with no condition is told in words that name no code and no version.
+    CHECK(!Has(*RecalibrationPressRefusalText("noCondition"), "v3") && Has(*RecalibrationPressRefusalText("noCondition"), "技術担当"));
+    // A refusal that sends the person away names the choice that is on the screen ("やめる" or the shots), and none names a window or a code.
+    for (const auto& words : kRecalibrationPressRefusals)
+        for (const char* bad : {"キー", "コード", "HWND", "ウィンドウ", "C の欄", "題"}) CHECK(!Has(std::string(words.reason) + std::string(words.remedy), bad));
+}
+
+void FlowChoices() {
+    const std::vector<std::pair<std::string, std::string>> expected{
+        {"open", "校正をやり直す"},
+        {"shootSingle", "撮影して校正する"},
+        {"shootMat", "マットで校正（1/2）"},
+        {"shootDrawing", "図面を置いて撮る（2/2）"},
+        {"abort", "中止"},
+        {"use", "この校正を使う"},
+        {"useUnchecked", "未確認のまま使う"},
+        {"retake", "撮り直す"},
+        {"quit", "やめる（前の校正のまま）"},
+        {"leave", "やめる"},
+    };
+    CHECK(kRecalibrationChoiceLabels.size() == expected.size());
+    std::set<std::string> labels;
+    for (std::size_t i = 0; i < expected.size() && i < kRecalibrationChoiceLabels.size(); ++i) {
+        const auto label = RecalibrationChoiceLabel(expected[i].first);
+        CHECK(std::string(kRecalibrationChoiceLabels[i].action) == expected[i].first);
+        CHECK(label && std::string(*label) == expected[i].second && Sendable(std::string(*label)) && Short(std::string(*label)));
+        CHECK(labels.insert(expected[i].second).second);
+    }
+    for (const char* action : {"", "Open", "shootsingle", "start", "none"}) CHECK(!RecalibrationChoiceLabel(action));
+    // The label of the choice that is safe to take by reflex says that the calibration stays as it was.
+    CHECK(Has(std::string(*RecalibrationChoiceLabel("quit")), "前の校正のまま") && !Has(std::string(*RecalibrationChoiceLabel("leave")), "前の校正のまま"));
+}
+
+void FlowRows() {
+    // The kinds of a row: nine, in the order of the pipe's list, each with a spelling of its own.
+    const std::vector<std::string> kinds{"head", "text", "warning", "refusal", "number", "progress", "handReset", "notice", "mark"};
+    CHECK(kRecalibrationRowKindCount == kinds.size());
+    std::set<std::string> seen;
+    for (std::size_t i = 0; i < kRecalibrationRowKindCount; ++i) {
+        const auto code = std::string(RecalibrationRowKindCode(static_cast<RecalibrationRowKind>(i)));
+        CHECK(!code.empty() && code == kinds[i] && seen.insert(code).second);
+    }
+    CHECK(RecalibrationRowKindCode(static_cast<RecalibrationRowKind>(kRecalibrationRowKindCount)).empty());
+
+    // Every kind that has a fixed sentence has one. `refusal` and `number` rows are made from the findings and the numbers of a result (their sentences are tested above).
+    const auto rows = RecalibrationFixedRows();
+    std::set<RecalibrationRowKind> found;
+    std::set<std::string> texts;
+    for (const auto& row : rows) {
+        found.insert(row.kind);
+        CHECK(Sendable(row.text) && Short(row.text) && texts.insert(row.text).second);
+        CHECK(!Has(row.text, "合格") && !Has(row.text, "保証"));
+    }
+    for (std::size_t i = 0; i < kRecalibrationRowKindCount; ++i) {
+        const auto kind = static_cast<RecalibrationRowKind>(i);
+        const bool made_from_result = kind == RecalibrationRowKind::refusal || kind == RecalibrationRowKind::number;
+        CHECK((found.count(kind) == 1) == !made_from_result);
+    }
+
+    // The entrance: when, what not to touch, what the level says (the level's sentence is the one of the confirmation, with its stop).
+    CHECK(RecalibrationEntryWhenText() == "校正は、カメラを設置した後、カメラを動かした後、アプリが勧めた時に行います。図面を替えるたびには要りません。");
+    CHECK(RecalibrationEntryHandsOffText() == "校正の間は、カメラの高さ・ピントリング・ズームに触らないでください。");
+    CHECK(RecalibrationEntryLevelText() == "校正の直後の水準器は前の値のままです。新しくするには、図面を外してマットだけで 1 回撮ってください。");
+    CHECK(RecalibrationEntryLevelText() == RecalibrationLevelStaleText() + "。");
+    CHECK(RecalibrationHandResetText() == "手で直した位置は、この校正を使うと消え、校正の位置からになります。");
+    CHECK(RecalibrationNoConditionWarningText() == "校正の元になる条件がありません。技術担当の作業が要ります。");
+    CHECK(RecalibrationNoConditionWarningText() == *RecalibrationPressRefusalText("noCondition") + "。");
+
+    // The first two stages and the shots of the operator app.
+    CHECK(RecalibrationMatShotGuideText() == "校正（1/2）図面を外して、マットだけにしてから押してください。カメラには触らないでください。");
+    CHECK(RecalibrationDrawingShotGuideText() == "校正（2/2）マットだけの写真を残しました。図面を真ん中に置いてから押してください。カメラには触らないでください。");
+    CHECK(RecalibrationDrawingLiveStoppedText() == "ライブが止まっています。「ライブを始める」を押してから、図面を撮ってください。");
+    CHECK(RecalibrationMatShotTitle() == "校正（1/2）" && RecalibrationDrawingShotTitle() == "校正（2/2）");
+    CHECK(RecalibrationCommittingText() == "校正を書き込んでいます。" && RecalibrationComposingText() == "図面の写真を合成しています。");
+
+    // The first row of the guide and of a shot says which of the two shots it is, and the head rows of the shots are told apart.
+    CHECK(Has(RecalibrationMatShotGuideText(), "（1/2）") && !Has(RecalibrationMatShotGuideText(), "（2/2）"));
+    CHECK(Has(RecalibrationDrawingShotGuideText(), "（2/2）") && !Has(RecalibrationDrawingShotGuideText(), "（1/2）"));
+    CHECK(RecalibrationMatShotTitle() != RecalibrationDrawingShotTitle());
+
+    // After the flow ended. The notice of a calibration that was not made says whether the picture is still being made.
+    CHECK(RecalibrationNotCalibratedText(false) == "校正はしませんでした。図面の写真は、いまの校正で合成しました。");
+    CHECK(RecalibrationNotCalibratedText(true) == "校正はしませんでした。図面の写真は、いまの校正で合成しています。");
+    CHECK(RecalibrationShotFailedText() == "校正用の撮影ができませんでした。前の校正のままです。");
+    CHECK(RecalibrationUpdatedNotice(4) == "校正を更新しました（改訂 4）。" && Has(RecalibrationUpdatedNotice(12), "改訂 12") && !Has(RecalibrationUpdatedNotice(4), "ライブを開始し直す"));
+    CHECK(RecalibrationInForceSequenceText(3) == "いま有効な校正は改訂 3 です。");
+    CHECK(RecalibrationInForceUnreadableText() == "いま有効な校正を読めませんでした。技術担当へ知らせてください。");
+    CHECK(RecalibrationWriteFailedText() == "校正の更新の途中で失敗しました。技術担当へ知らせてください。");
+    CHECK(RecalibrationInterruptedText(5) == "前の起動で、校正を使う途中で止まりました。校正は改訂 5 として使われています。図面はもう一度撮ってください。");
+    CHECK(RecalibrationAbortedText() == "校正を中止しました。何も書き換えていません。前の校正のままです。");
+    CHECK(RecalibrationQuitText() == "校正をやめました。何も書き換えていません。前の校正のままです。");
+    CHECK(RecalibrationLiveResumedText() == "ライブを再開しました。");
+    CHECK(RecalibrationLeftText(true) == "校正をやめました。マットだけの撮影は使いません。前の校正のままです。");
+    CHECK(RecalibrationLeftText(false) == "校正をやめました。前の校正のままです。");
+    CHECK(RecalibrationInsideSettingsText() == "校正を計算できませんでした。前の校正のままです。");
+    // Everything that was not written or not used says that the earlier calibration stays.
+    for (const auto& text : {RecalibrationAbortedText(), RecalibrationQuitText(), RecalibrationLeftText(true), RecalibrationLeftText(false), RecalibrationInsideSettingsText(),
+             RecalibrationShotFailedText(), RecalibrationUnusableNoteText()})
+        CHECK(Has(text, "前の校正のまま"));
+
+    // The result's notes. The unchecked warning of the operator app names no part of the window.
+    CHECK(RecalibrationUnusableNoteText() == "この校正は保存できません。前の校正のままです。");
+    CHECK(RecalibrationNoUndoText() == "確定すると、前の校正へは今はボタンで戻せません（もう一度校正が要ります）。");
+    CHECK(RecalibrationUncheckedChoiceWarningText() == "「未確認のまま使う」を押すと、画面に「未確認の校正」と出し続けます。");
+    CHECK(!Has(RecalibrationUncheckedChoiceWarningText(), "題") && !Has(RecalibrationUncheckedChoiceWarningText(), "欄") && !Has(RecalibrationUncheckedChoiceWarningText(), "C の"));
+    CHECK(Has(RecalibrationUncheckedChoiceWarningText(), "「" + RecalibrationUncheckedChipText() + "」") && Has(RecalibrationUncheckedChoiceWarningText(), std::string(*RecalibrationChoiceLabel("useUnchecked"))));
+    CHECK(RecalibrationNotStartedText() == "校正を始められませんでした。技術担当へ知らせてください。前の校正のままです。");
+}
+
+void FlowMarkRows() {
+    using S = RecalibrationMarkState;
+    const S all[] = {S::not_calibrated, S::checked, S::unchecked, S::line_not_met, S::unknown};
+    // A chip and a row for the three states that are treated as unchecked, and none for the other two.
+    for (const S state : all) {
+        CHECK(RecalibrationMarkChip(state).has_value() == RecalibrationMarkIsUnchecked(state));
+        CHECK(RecalibrationMarkRow(state).has_value() == RecalibrationMarkIsUnchecked(state));
+    }
+    for (const S state : {S::unchecked, S::line_not_met, S::unknown}) CHECK(RecalibrationMarkChip(state) == std::optional<std::string>("未確認の校正"));
+    CHECK(RecalibrationMarkRow(S::unchecked) == std::optional<std::string>("いまの校正は、確かめられないまま使っています"));
+    CHECK(RecalibrationMarkRow(S::line_not_met) == std::optional<std::string>("いまの校正は、細かいずれの線に届かないまま使っています"));
+    CHECK(RecalibrationMarkRow(S::unknown) == RecalibrationRecordMissingRow(S::unknown));
+    // The chip is the name that the confirmation sentences use for it.
+    CHECK(Has(RecalibrationVerdictLine(RecalibrationVerdict::usable_unverified), RecalibrationUncheckedChipText()) && Has(*RecalibrationComposedOnUncheckedRow(S::unchecked), RecalibrationUncheckedChipText()));
+    CHECK(Has(RecalibrationConfirmedText(4, RecalibrationUnverifiedKind::unchecked), RecalibrationUncheckedChipText()));
+    for (const S state : {S::unchecked, S::line_not_met, S::unknown}) {
+        CHECK(Sendable(*RecalibrationMarkChip(state)) && Sendable(*RecalibrationMarkRow(state)));
+        CHECK(!Has(*RecalibrationMarkRow(state), "合格") && !Has(*RecalibrationMarkRow(state), "保証"));
+    }
+    // The row for the seam that does not reach the line does not say that the seam passed or that a figure is guaranteed.
+    CHECK(!Has(*RecalibrationMarkRow(S::line_not_met), "基準内") && Has(*RecalibrationMarkRow(S::line_not_met), "届かない"));
+}
+
+// The words of the window that the flow carries and the operator app does not: the notes, the status lines and the first guide.
+void FlowWindowWords() {
+    CHECK(RecalibrationGuideTitle() == "校正をやり直す" && RecalibrationGuideTitle() == std::string(*RecalibrationChoiceLabel("open")));
+    CHECK(RecalibrationMatSecondGuideTitle() == "校正をやり直す（マット 2/2）");
+    const auto second = RecalibrationMatSecondGuideLines();
+    CHECK(second.size() == 2);
+    CHECK(second.size() == 2 && second[0] == "マットだけの撮影は保存しました。図面をマットの真ん中に置いて、「図面を置いて撮る（2/2）」を押してください。カメラには触らないでください。");
+    CHECK(second.size() == 2 && second[1] == "撮影の後、計算に数分かかります。その間、ライブは止まります。やめる時は「やめる」を押してください（マットだけの撮影は使いません）。");
+    CHECK(RecalibrationSingleShotGuideLine() == "撮影の後、計算に数分かかります。その間、ライブは止まります。「撮影して校正する」を押すと、両台のシャッターを 1 回ずつ切ります（「両台撮影」と同じ手順です）。");
+    CHECK(RecalibrationMatFirstGuideLine() == "マットの方眼で左右 2 台を校正する時は、図面を外してマットだけにして「マットで校正（1/2）」を押してください。次に、図面を置く案内が出ます。");
+    CHECK(RecalibrationCapturingTitle() == "校正用の撮影中");
+    CHECK(RecalibrationCapturingText() == "両台のシャッターを 1 回ずつ切って、原画像を保存しています（最長 180 秒）。終わるまで、カメラやアプリに触らないでください。");
+    CHECK(RecalibrationComputingTitle() == "校正を計算しています");
+    CHECK(RecalibrationComputingLiveStoppedText() == "ライブは止めています。終わるまで数分かかります。");
+    CHECK(RecalibrationAbortLineText(true) == "中止しています。今の段が終わるまで待ちます（何も書き換えません）。");
+    CHECK(RecalibrationAbortLineText(false) == "途中で止める時は「中止」を押してください。何も書き換えません。");
+    CHECK(RecalibrationNoConditionNote() == "校正の元になる条件（v3）がありません。");
+    CHECK(RecalibrationLiveNotRunningNote() == "いまは撮影できません。両方のライブの映像が出てから、もう一度押してください。");
+    CHECK(RecalibrationOtherCaptureNote() == "いまは撮影できません（ほかの撮影が終わってから、もう一度押してください）。");
+    CHECK(RecalibrationGuideOpenedStatus() == "校正をやり直す: 案内を読んで、紙を置いてから「撮影して校正する」を押してください。");
+    CHECK(RecalibrationCapturePreparingStatus() == "校正用の撮影の準備中：両Liveを停止しています…");
+    CHECK(RecalibrationCaptureRunningStatus() == "校正用に、AとBのシャッターを続けて1回ずつ切り、原画像を保存しています…");
+    CHECK(RecalibrationMatSavedStatus() == "マットだけの撮影を保存しました。図面を真ん中に置いて、「図面を置いて撮る（2/2）」を押してください。カメラには触らないでください。");
+    CHECK(RecalibrationComputingStatus() == "校正を計算しています…（ライブは止めています）");
+    CHECK(RecalibrationResultReadyStatus() == "校正の結果です。内容を見て、使うか、撮り直すか、やめるかを決めてください。");
+    CHECK(RecalibrationRetakeStatus(true) == "校正をやり直す: 図面を外して、「マットで校正（1/2）」を押し、マットだけの撮影からやり直してください。");
+    CHECK(RecalibrationRetakeStatus(false) == "校正をやり直す: もう一度「撮影して校正する」を押してください。");
+    // What the window puts on its status line after a decision is a sentence of this file and the resumed Live, in that order.
+    CHECK(RecalibrationAbortedText() + RecalibrationLiveResumedText() == "校正を中止しました。何も書き換えていません。前の校正のままです。ライブを再開しました。");
+    CHECK(RecalibrationQuitText() + RecalibrationLiveResumedText() == "校正をやめました。何も書き換えていません。前の校正のままです。ライブを再開しました。");
+}
+
+void FlowTime() {
+    CHECK(RecalibrationElapsedText(0) == "0 秒" && RecalibrationElapsedText(12) == "12 秒" && RecalibrationElapsedText(59.9) == "59 秒");
+    CHECK(RecalibrationElapsedText(60) == "1 分 0 秒" && RecalibrationElapsedText(65) == "1 分 5 秒" && RecalibrationElapsedText(3725.4) == "62 分 5 秒");
+    CHECK(RecalibrationElapsedText(-5) == "0 秒" && RecalibrationElapsedText(std::numeric_limits<double>::quiet_NaN()) == "0 秒");
+    CHECK(Sendable(RecalibrationElapsedText(std::numeric_limits<double>::infinity())) && !Has(RecalibrationElapsedText(std::numeric_limits<double>::infinity()), "-"));
+    CHECK(RecalibrationStageNowText(RecalibrationStageName(RecalibrationStage::mat_grid), 12) == "いま: マットの方眼を読んでいます（この段は 12 秒 目）");
+    CHECK(RecalibrationStageNowText("大まかな探索", 65) == "いま: 大まかな探索（この段は 1 分 5 秒 目）");
+    CHECK(RecalibrationTotalTimeText(65) == "ここまでの時間: 1 分 5 秒");
+    for (const auto stage : {RecalibrationStage::read_condition, RecalibrationStage::decode, RecalibrationStage::wide_search, RecalibrationStage::fine_fit, RecalibrationStage::bake,
+             RecalibrationStage::check, RecalibrationStage::verify, RecalibrationStage::sample, RecalibrationStage::crops, RecalibrationStage::mat_grid,
+             RecalibrationStage::mat_stage, RecalibrationStage::paper_shift})
+        CHECK(Sendable(RecalibrationStageNowText(RecalibrationStageName(stage), 61)) && Sendable(RecalibrationTotalTimeText(3600)));
+}
+
+// Every sentence of the flow passes the rule for a sentence of a display, and none says that a calibration passed or is guaranteed.
+void FlowSendable() {
+    std::vector<std::string> all{RecalibrationGuideTitle(), RecalibrationMatSecondGuideTitle(), RecalibrationSingleShotGuideLine(), RecalibrationMatFirstGuideLine(),
+        RecalibrationCapturingTitle(), RecalibrationCapturingText(), RecalibrationComputingTitle(), RecalibrationComputingLiveStoppedText(), RecalibrationAbortLineText(true),
+        RecalibrationAbortLineText(false), RecalibrationCommittingText(), RecalibrationComposingText(), RecalibrationEntryWhenText(), RecalibrationEntryHandsOffText(),
+        RecalibrationEntryLevelText(), RecalibrationHandResetText(), RecalibrationNoConditionWarningText(), RecalibrationMatShotGuideText(), RecalibrationDrawingShotGuideText(),
+        RecalibrationDrawingLiveStoppedText(), RecalibrationMatShotTitle(), RecalibrationDrawingShotTitle(), RecalibrationUnusableNoteText(), RecalibrationNoUndoText(),
+        RecalibrationUncheckedChoiceWarningText(), RecalibrationNotStartedText(), RecalibrationUncheckedChipText(), RecalibrationLiveResumedText(), RecalibrationAbortedText(),
+        RecalibrationQuitText(), RecalibrationLeftText(true), RecalibrationLeftText(false), RecalibrationInsideSettingsText(), RecalibrationShotFailedText(),
+        RecalibrationNotCalibratedText(true), RecalibrationNotCalibratedText(false), RecalibrationUpdatedNotice(1), RecalibrationUpdatedNotice(2147483647u),
+        RecalibrationInForceSequenceText(1), RecalibrationInForceSequenceText(4294967295u), RecalibrationInForceUnreadableText(), RecalibrationWriteFailedText(),
+        RecalibrationInterruptedText(1), RecalibrationNoConditionNote(), RecalibrationLiveNotRunningNote(), RecalibrationOtherCaptureNote(), RecalibrationGuideOpenedStatus(),
+        RecalibrationCapturePreparingStatus(), RecalibrationCaptureRunningStatus(), RecalibrationMatSavedStatus(), RecalibrationComputingStatus(), RecalibrationResultReadyStatus(),
+        RecalibrationRetakeStatus(true), RecalibrationRetakeStatus(false)};
+    for (const auto& line : RecalibrationMatSecondGuideLines()) all.push_back(line);
+    CHECK(all.size() >= 50);
+    for (const auto& text : all) CHECK(Sendable(text) && Short(text));
+    // The sentences of the flow never use the words of a verdict that the screens do not make, nor the words of the code.
+    for (const auto& text : all)
+        for (const char* bad : {"合格", "通った", "成功", "良い", "保証", "CAM-", "HWND", "run-"}) CHECK(!Has(text, bad));
+}
+
 void Nudge() {
     CHECK(Has(RecalibrationNudgeText(), "カメラの間隔を変えた時") && Has(RecalibrationNudgeText(), "校正をやり直す") && !Has(RecalibrationNudgeText(), "B を動かした"));
     CHECK(!RecalibrationNudgeApplies({}));
@@ -916,6 +1157,13 @@ int main() {
         LineUnconfirmed();
         MatPath();
         MarkWords();
+        FlowRefusals();
+        FlowChoices();
+        FlowRows();
+        FlowMarkRows();
+        FlowWindowWords();
+        FlowTime();
+        FlowSendable();
         Nudge();
     } catch (const std::exception& e) {
         std::cerr << "FAILED: an exception: " << e.what() << '\n';

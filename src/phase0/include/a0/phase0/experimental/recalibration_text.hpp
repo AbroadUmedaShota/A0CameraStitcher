@@ -758,4 +758,287 @@ struct RecalibrationNudgeFacts {
 [[nodiscard]] inline std::string RecalibrationNudgeText(){
     return "カメラの位置が大きく変わったようです。カメラの間隔を変えた時は「校正をやり直す」を押してください";
 }
+
+// ============================================================================
+// The words of the flow (recalibration_flow.hpp, the camera program and the development window)
+// ============================================================================
+// Where the development window had a sentence first, the bytes here are the window's and the window reads them from here. A sentence that
+// names a part of the window has a second form for the operator app, and the window keeps its own. Sentences with a number in them are
+// functions of the number. Every sentence follows the rules at the top of this file and the rule for a displayed sentence of the camera
+// program (UTF-8, at most 512 bytes, no path, time, date, run id or camera alias), and none of them says that a calibration passed.
+// The sentences marked "proposal" are not settled by the documents: the document of the pipe (v4) gives them as proposals.
+
+// ---- Why a press is refused ----
+// The sentence of each refusal code that the flow adds to the earlier ones (the other fifteen are capture_stage_text.hpp's), in the order of
+// the pipe's table. The sentence that goes into the table of the pipe is the reason, then "。" and the remedy; a refusal without a remedy is
+// its reason alone. All eleven are proposals.
+struct RecalibrationRefusalWords {
+    std::string_view code;
+    std::string_view reason;
+    std::string_view remedy;   // empty: the sentence is the reason alone
+};
+inline constexpr std::array<RecalibrationRefusalWords,11> kRecalibrationPressRefusals{{
+    {"calibrating","校正の途中です","校正を終えるか、「やめる」を押してから押してください"},
+    {"busy","校正はもう始まっています",""},
+    {"flowChanged","校正の画面が変わりました","画面を見直してから押してください"},
+    {"shotNotOffered","今は、その撮影はできません","画面に出ているボタンを押してください"},
+    {"outcomeChanged","校正の結果が変わりました","画面を見直してから押してください"},
+    {"decisionNotOffered","今の結果では、その選び方はできません",""},
+    {"notComputing","止められる計算はありません",""},
+    {"noCondition","校正の元になる条件がありません","技術担当の作業が要ります"},
+    {"conditionChanged","校正の元の条件が変わりました","マットだけの撮影からやり直してください"},
+    {"registrationChanged","カメラの登録が変わりました","マットだけの撮影からやり直してください"},
+    {"lifetimeShort","カメラ用のプログラムを動かせる時間が残り少なくなっています","撮影用のアプリを開き直してから、校正してください"},
+}};
+// The reason and the remedy of a sentence as one line: "reason。remedy", or the reason alone when there is no remedy.
+[[nodiscard]] inline std::string RecalibrationSentenceText(const RecalibrationSentence& sentence){
+    return sentence.remedy.empty()?sentence.reason:sentence.reason+"。"+sentence.remedy;
+}
+// `code` is the spelling of the pipe (RecalibrationRefusalCode). nullopt for a code that is not one of the eleven.
+[[nodiscard]] inline std::optional<RecalibrationSentence> RecalibrationPressRefusalSentence(std::string_view code){
+    for(const auto& words:kRecalibrationPressRefusals)
+        if(words.code==code)return RecalibrationSentence{std::string(words.reason),std::string(words.remedy)};
+    return std::nullopt;
+}
+[[nodiscard]] inline std::optional<std::string> RecalibrationPressRefusalText(std::string_view code){
+    const auto sentence=RecalibrationPressRefusalSentence(code);
+    if(!sentence)return std::nullopt;
+    return RecalibrationSentenceText(*sentence);
+}
+
+// ---- The words on the choices ----
+// One label for each `action` of the flow (RecalibrationActionCode), as the development window has it on its buttons. `shootSingle` is the
+// shot of one pair that only the window offers.
+struct RecalibrationChoiceWords {
+    std::string_view action;
+    std::string_view label;
+};
+inline constexpr std::array<RecalibrationChoiceWords,10> kRecalibrationChoiceLabels{{
+    {"open","校正をやり直す"},
+    {"shootSingle","撮影して校正する"},
+    {"shootMat","マットで校正（1/2）"},
+    {"shootDrawing","図面を置いて撮る（2/2）"},
+    {"abort","中止"},
+    {"use","この校正を使う"},
+    {"useUnchecked","未確認のまま使う"},
+    {"retake","撮り直す"},
+    {"quit","やめる（前の校正のまま）"},
+    {"leave","やめる"},
+}};
+// nullopt for an action that is not one of the ten.
+[[nodiscard]] inline std::optional<std::string_view> RecalibrationChoiceLabel(std::string_view action_code){
+    for(const auto& words:kRecalibrationChoiceLabels)
+        if(words.action==action_code)return words.label;
+    return std::nullopt;
+}
+
+// ---- The rows of the screen ----
+// The kinds of a row of the pipe (v4: `entryRows`, `rows`, `suggest.rows`, `inForce.rows`). A kind is not an enumeration for the reader of the
+// pipe (it shows an unknown kind as plain text); these are the kinds that are written.
+enum class RecalibrationRowKind {head,text,warning,refusal,number,progress,hand_reset,notice,mark};
+inline constexpr std::size_t kRecalibrationRowKindCount=9;
+[[nodiscard]] inline std::string_view RecalibrationRowKindCode(RecalibrationRowKind kind){
+    switch(kind){
+    case RecalibrationRowKind::head: return "head";
+    case RecalibrationRowKind::text: return "text";
+    case RecalibrationRowKind::warning: return "warning";
+    case RecalibrationRowKind::refusal: return "refusal";
+    case RecalibrationRowKind::number: return "number";
+    case RecalibrationRowKind::progress: return "progress";
+    case RecalibrationRowKind::hand_reset: return "handReset";
+    case RecalibrationRowKind::notice: return "notice";
+    case RecalibrationRowKind::mark: return "mark";
+    }
+    return "";
+}
+struct RecalibrationRow {
+    RecalibrationRowKind kind{RecalibrationRowKind::text};
+    std::string text;
+    bool operator==(const RecalibrationRow&) const=default;
+};
+
+// ---- Time and the stage, while the job runs ----
+// "1 分 5 秒" from 65 seconds, "12 秒" from 12. A negative or not-a-number value is 0.
+[[nodiscard]] inline std::string RecalibrationElapsedText(double seconds){
+    const long total=static_cast<long>(std::min(std::max(0.0,seconds),1.0e9));
+    return total>=60?std::to_string(total/60)+" 分 "+std::to_string(total%60)+" 秒":std::to_string(total)+" 秒";
+}
+[[nodiscard]] inline std::string RecalibrationStageNowText(const std::string& stage_name,double stage_seconds){
+    return "いま: "+stage_name+"（この段は "+RecalibrationElapsedText(stage_seconds)+" 目）";
+}
+[[nodiscard]] inline std::string RecalibrationTotalTimeText(double total_seconds){
+    return "ここまでの時間: "+RecalibrationElapsedText(total_seconds);
+}
+
+// ---- The guide, the shots and the computation ----
+[[nodiscard]] inline std::string RecalibrationGuideTitle(){return "校正をやり直す";}
+[[nodiscard]] inline std::string RecalibrationMatSecondGuideTitle(){return "校正をやり直す（マット 2/2）";}
+[[nodiscard]] inline std::vector<std::string> RecalibrationMatSecondGuideLines(){
+    return {
+        "マットだけの撮影は保存しました。図面をマットの真ん中に置いて、「図面を置いて撮る（2/2）」を押してください。カメラには触らないでください。",
+        "撮影の後、計算に数分かかります。その間、ライブは止まります。やめる時は「やめる」を押してください（マットだけの撮影は使いません）。",
+    };
+}
+// The guide of the first shot, in the window. The one-pair line names a button that only the window has.
+[[nodiscard]] inline std::string RecalibrationSingleShotGuideLine(){
+    return "撮影の後、計算に数分かかります。その間、ライブは止まります。「撮影して校正する」を押すと、両台のシャッターを 1 回ずつ切ります（「両台撮影」と同じ手順です）。";
+}
+[[nodiscard]] inline std::string RecalibrationMatFirstGuideLine(){
+    return "マットの方眼で左右 2 台を校正する時は、図面を外してマットだけにして「マットで校正（1/2）」を押してください。次に、図面を置く案内が出ます。";
+}
+[[nodiscard]] inline std::string RecalibrationCapturingTitle(){return "校正用の撮影中";}
+[[nodiscard]] inline std::string RecalibrationCapturingText(){
+    return "両台のシャッターを 1 回ずつ切って、原画像を保存しています（最長 180 秒）。終わるまで、カメラやアプリに触らないでください。";
+}
+[[nodiscard]] inline std::string RecalibrationComputingTitle(){return "校正を計算しています";}
+[[nodiscard]] inline std::string RecalibrationComputingLiveStoppedText(){return "ライブは止めています。終わるまで数分かかります。";}
+// `requested`: the stop of the computation was asked for.
+[[nodiscard]] inline std::string RecalibrationAbortLineText(bool requested){
+    return requested?"中止しています。今の段が終わるまで待ちます（何も書き換えません）。":"途中で止める時は「中止」を押してください。何も書き換えません。";
+}
+[[nodiscard]] inline std::string RecalibrationCommittingText(){return "校正を書き込んでいます。";}
+[[nodiscard]] inline std::string RecalibrationComposingText(){return "図面の写真を合成しています。";}
+
+// ---- Before the shots: the rows of the entrance and of the first two stages (the operator app) ----
+// The three rows of the entrance, which say when to calibrate, what not to touch and what the level will say. Proposals.
+[[nodiscard]] inline std::string RecalibrationEntryWhenText(){
+    return "校正は、カメラを設置した後、カメラを動かした後、アプリが勧めた時に行います。図面を替えるたびには要りません。";
+}
+[[nodiscard]] inline std::string RecalibrationEntryHandsOffText(){return "校正の間は、カメラの高さ・ピントリング・ズームに触らないでください。";}
+[[nodiscard]] inline std::string RecalibrationEntryLevelText(){return RecalibrationLevelStaleText()+"。";}
+// The position that was set by hand is dropped when the calibration is used. Proposal.
+[[nodiscard]] inline std::string RecalibrationHandResetText(){return "手で直した位置は、この校正を使うと消え、校正の位置からになります。";}
+// The condition that the calibration starts from is missing: the sentence of the refusal `noCondition`, as a warning row.
+[[nodiscard]] inline std::string RecalibrationNoConditionWarningText(){return RecalibrationPressRefusalText("noCondition").value_or(std::string{})+"。";}
+// The head rows of the stages of the two shots. Proposals.
+[[nodiscard]] inline std::string RecalibrationMatShotGuideText(){
+    return "校正（1/2）図面を外して、マットだけにしてから押してください。カメラには触らないでください。";
+}
+[[nodiscard]] inline std::string RecalibrationDrawingShotGuideText(){
+    return "校正（2/2）マットだけの写真を残しました。図面を真ん中に置いてから押してください。カメラには触らないでください。";
+}
+[[nodiscard]] inline std::string RecalibrationDrawingLiveStoppedText(){
+    return "ライブが止まっています。「ライブを始める」を押してから、図面を撮ってください。";
+}
+[[nodiscard]] inline std::string RecalibrationMatShotTitle(){return "校正（1/2）";}
+[[nodiscard]] inline std::string RecalibrationDrawingShotTitle(){return "校正（2/2）";}
+
+// ---- The result ----
+[[nodiscard]] inline std::string RecalibrationUnusableNoteText(){return "この校正は保存できません。前の校正のままです。";}
+[[nodiscard]] inline std::string RecalibrationNoUndoText(){return "確定すると、前の校正へは今はボタンで戻せません（もう一度校正が要ります）。";}
+// The warning above "未確認のまま使う". The window names its own title bar and its C area in this sentence and keeps its own; this is the
+// sentence without them. Proposal.
+[[nodiscard]] inline std::string RecalibrationUncheckedChoiceWarningText(){
+    return "「未確認のまま使う」を押すと、画面に「未確認の校正」と出し続けます。";
+}
+// A run that could not be made at all (the window's own mistake, not the computation's).
+[[nodiscard]] inline std::string RecalibrationNotStartedText(){return "校正を始められませんでした。技術担当へ知らせてください。前の校正のままです。";}
+
+// ---- The mark of the calibration in force, as a chip and a row ----
+[[nodiscard]] inline std::string RecalibrationUncheckedChipText(){return "未確認の校正";}
+// The chip on the title: for the three unchecked states, and nothing for the other two.
+[[nodiscard]] inline std::optional<std::string> RecalibrationMarkChip(RecalibrationMarkState state){
+    if(!RecalibrationMarkIsUnchecked(state))return std::nullopt;
+    return RecalibrationUncheckedChipText();
+}
+// The row under the chip. `unknown` has the sentence of RecalibrationRecordMissingRow. Proposals for the other two.
+[[nodiscard]] inline std::optional<std::string> RecalibrationMarkRow(RecalibrationMarkState state){
+    switch(state){
+    case RecalibrationMarkState::unchecked: return std::string("いまの校正は、確かめられないまま使っています");
+    case RecalibrationMarkState::line_not_met: return std::string("いまの校正は、細かいずれの線に届かないまま使っています");
+    case RecalibrationMarkState::unknown: return RecalibrationRecordMissingRow(state);
+    case RecalibrationMarkState::not_calibrated:
+    case RecalibrationMarkState::checked: break;
+    }
+    return std::nullopt;
+}
+
+// ---- What is said after the flow ended (the status line of the window, the notices of the operator app) ----
+[[nodiscard]] inline std::string RecalibrationLiveResumedText(){return "ライブを再開しました。";}
+// The calibration was stopped by the person while it was computed.
+[[nodiscard]] inline std::string RecalibrationAbortedText(){return "校正を中止しました。何も書き換えていません。前の校正のままです。";}
+// The person left the result with "やめる（前の校正のまま）".
+[[nodiscard]] inline std::string RecalibrationQuitText(){return "校正をやめました。何も書き換えていません。前の校正のままです。";}
+// The person left the guide. `mat_dropped`: the pair on the mat alone had been taken and is not used.
+[[nodiscard]] inline std::string RecalibrationLeftText(bool mat_dropped){
+    return mat_dropped?"校正をやめました。マットだけの撮影は使いません。前の校正のままです。":"校正をやめました。前の校正のままです。";
+}
+[[nodiscard]] inline std::string RecalibrationInsideSettingsText(){return "校正を計算できませんでした。前の校正のままです。";}
+// A shot that could not be made (a capture failed or a stop of the capture stands). Proposal.
+[[nodiscard]] inline std::string RecalibrationShotFailedText(){return "校正用の撮影ができませんでした。前の校正のままです。";}
+// The shot of the drawing ended on a deadline or a stop alone: no calibration was made. `composing`: the picture is still being made. Proposals.
+[[nodiscard]] inline std::string RecalibrationNotCalibratedText(bool composing){
+    return composing?"校正はしませんでした。図面の写真は、いまの校正で合成しています。":"校正はしませんでした。図面の写真は、いまの校正で合成しました。";
+}
+// The notice after the calibration was written (the operator app: the chip and the row of the mark say whether it was checked). Proposal.
+[[nodiscard]] inline std::string RecalibrationUpdatedNotice(std::uint32_t sequence){
+    return "校正を更新しました（改訂 "+std::to_string(sequence)+"）。";
+}
+// The revision that is in force after a writing that did not happen or whose result is not known.
+[[nodiscard]] inline std::string RecalibrationInForceSequenceText(std::uint32_t sequence){
+    return "いま有効な校正は改訂 "+std::to_string(sequence)+" です。";
+}
+[[nodiscard]] inline std::string RecalibrationInForceUnreadableText(){return "いま有効な校正を読めませんでした。技術担当へ知らせてください。";}
+[[nodiscard]] inline std::string RecalibrationWriteFailedText(){return "校正の更新の途中で失敗しました。技術担当へ知らせてください。";}
+// The program stopped while a calibration was being used: the revision was written and the picture of the drawing was not made. Proposal.
+[[nodiscard]] inline std::string RecalibrationInterruptedText(std::uint32_t sequence){
+    return "前の起動で、校正を使う途中で止まりました。校正は改訂 "+std::to_string(sequence)+" として使われています。図面はもう一度撮ってください。";
+}
+
+// ---- The notes under the buttons of the window when a shot is not made (the window only) ----
+// The same three reasons are the refusals `noCondition`, `liveNotRunning` and `captureRunning` of the operator app, which have their own sentences.
+[[nodiscard]] inline std::string RecalibrationNoConditionNote(){return "校正の元になる条件（v3）がありません。";}
+[[nodiscard]] inline std::string RecalibrationLiveNotRunningNote(){return "いまは撮影できません。両方のライブの映像が出てから、もう一度押してください。";}
+[[nodiscard]] inline std::string RecalibrationOtherCaptureNote(){return "いまは撮影できません（ほかの撮影が終わってから、もう一度押してください）。";}
+
+// ---- What the window says on the status line while it shows the flow (the window only) ----
+// These name the buttons of the window ("撮影して校正する") or its own words for Live ("両Live").
+[[nodiscard]] inline std::string RecalibrationGuideOpenedStatus(){return "校正をやり直す: 案内を読んで、紙を置いてから「撮影して校正する」を押してください。";}
+[[nodiscard]] inline std::string RecalibrationCapturePreparingStatus(){return "校正用の撮影の準備中：両Liveを停止しています…";}
+[[nodiscard]] inline std::string RecalibrationCaptureRunningStatus(){return "校正用に、AとBのシャッターを続けて1回ずつ切り、原画像を保存しています…";}
+[[nodiscard]] inline std::string RecalibrationMatSavedStatus(){
+    return "マットだけの撮影を保存しました。図面を真ん中に置いて、「図面を置いて撮る（2/2）」を押してください。カメラには触らないでください。";
+}
+[[nodiscard]] inline std::string RecalibrationComputingStatus(){return "校正を計算しています…（ライブは止めています）";}
+[[nodiscard]] inline std::string RecalibrationResultReadyStatus(){return "校正の結果です。内容を見て、使うか、撮り直すか、やめるかを決めてください。";}
+// `mat_path`: the result was one of the path of the mat.
+[[nodiscard]] inline std::string RecalibrationRetakeStatus(bool mat_path){
+    return mat_path?"校正をやり直す: 図面を外して、「マットで校正（1/2）」を押し、マットだけの撮影からやり直してください。":
+        "校正をやり直す: もう一度「撮影して校正する」を押してください。";
+}
+// The rows of the screen that have no number and no condition in them, with their kinds, in the order of the stages. Every kind that has a
+// fixed sentence is here (the rows of `refusal` and `number` are made from the findings and the numbers of a result, and have none).
+[[nodiscard]] inline std::vector<RecalibrationRow> RecalibrationFixedRows(){
+    using K=RecalibrationRowKind;
+    std::vector<RecalibrationRow> rows;
+    const auto add=[&rows](K kind,std::string text){rows.push_back(RecalibrationRow{kind,std::move(text)});};
+    add(K::text,RecalibrationEntryWhenText());
+    add(K::text,RecalibrationEntryHandsOffText());
+    add(K::text,RecalibrationEntryLevelText());
+    add(K::hand_reset,RecalibrationHandResetText());
+    add(K::warning,RecalibrationNoConditionWarningText());
+    add(K::head,RecalibrationMatShotGuideText());
+    add(K::head,RecalibrationDrawingShotGuideText());
+    add(K::warning,RecalibrationDrawingLiveStoppedText());
+    add(K::head,RecalibrationMatShotTitle());
+    add(K::head,RecalibrationDrawingShotTitle());
+    add(K::progress,RecalibrationCapturingText());
+    add(K::head,RecalibrationComputingTitle());
+    add(K::text,RecalibrationComputingLiveStoppedText());
+    add(K::progress,RecalibrationAbortLineText(false));
+    add(K::progress,RecalibrationAbortLineText(true));
+    add(K::progress,RecalibrationCommittingText());
+    add(K::progress,RecalibrationComposingText());
+    add(K::text,RecalibrationUnusableNoteText());
+    add(K::warning,RecalibrationUncheckedChoiceWarningText());
+    add(K::warning,RecalibrationNoUndoText());
+    add(K::notice,RecalibrationAbortedText());
+    add(K::notice,RecalibrationQuitText());
+    add(K::notice,RecalibrationShotFailedText());
+    add(K::notice,RecalibrationNotCalibratedText(true));
+    add(K::notice,RecalibrationNotCalibratedText(false));
+    for(const auto state:{RecalibrationMarkState::unchecked,RecalibrationMarkState::line_not_met,RecalibrationMarkState::unknown})
+        if(auto row=RecalibrationMarkRow(state))add(K::mark,std::move(*row));
+    return rows;
+}
 }
