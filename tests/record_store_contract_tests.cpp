@@ -1212,6 +1212,17 @@ TrustedSettingsRoot SettingsRootOf(const RecordFixture& fixture) {
     return TrustedSettingsRoot::ForSameKnownFolder(records);
 }
 
+// The text of the RecordStoreError that an action throws; empty when it throws nothing (or something else).
+std::string RefusalText(const std::function<void()>& action) {
+    try {
+        action();
+    } catch (const RecordStoreError& error) {
+        return error.what();
+    } catch (...) {
+    }
+    return {};
+}
+
 std::string Sixteen(const std::vector<unsigned char>& bytes) {
     return a0::phase0::Sha256Hex(bytes).substr(0, 16);
 }
@@ -1281,6 +1292,20 @@ void TestSettingsRoot() {
             "a settings root on a drive that is not fixed is refused");
         seam::SetDriveType(3);
         Check(!Throws([&] { (void)TrustedSettingsRoot::ForSameKnownFolder(records); }), "and accepted again on a fixed drive");
+    }
+    // The refusal of the settings root says it is the settings root that cannot be used, and that of the capture records root is as it was.
+    {
+        RecordFixture fixture;
+        (void)MakeSettingsFolder(fixture);
+        const TrustedRecordRoot records = fixture.Root();
+        seam::SetDriveType(4);
+        Check(RefusalText([&] { (void)TrustedSettingsRoot::ForSameKnownFolder(records); }) ==
+                "settings root cannot be used: it is not on a fixed local drive",
+            "the settings root's refusal starts with the settings root");
+        Check(RefusalText([] { (void)TrustedRecordRoot::ForKnownFolder(); }) ==
+                "capture record root cannot be used: it is not on a fixed local drive",
+            "and the capture records root's refusal is unchanged");
+        seam::SetDriveType(3);
     }
 }
 

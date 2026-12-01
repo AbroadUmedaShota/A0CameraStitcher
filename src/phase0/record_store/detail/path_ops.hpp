@@ -186,8 +186,12 @@ void PublishWithoutReplace(
 // Text only, no file system: an absolute drive-qualified local path in normalized form with no device or stream syntax, no folder name
 // that ends in a dot or a space or is a device name, and at most `max_chars` characters. Throws RecordStoreError.
 void CheckRootText(const std::filesystem::path& root, std::size_t max_chars);
+// The same, with the start of the text of a refusal given (the refusal of the capture records root starts "capture record root cannot be
+// used: "; the root of another kind of place gives its own).
+void CheckRootText(const std::filesystem::path& root, std::size_t max_chars, const char* head);
 // The place: a fixed drive, and no reparse point from the volume down. Makes nothing. Throws RecordStoreError.
 void CheckRootPlace(const std::filesystem::path& root);
+void CheckRootPlace(const std::filesystem::path& root, const char* head);
 
 // Reads a file that is there, is a plain file (not a link, not a folder) on a disk, and holds between 1 and `max_bytes` bytes; the
 // link itself is opened, never what it points to. nullopt for anything else (missing, empty, too large, a link, a folder, unreadable).

@@ -24,8 +24,11 @@ constexpr std::uint32_t kLastRevisionNumber = 999999;
 static_assert(detail::kMaxRootChars - (sizeof("operator-wpd") - 1) + (sizeof(kSettingsFolderName) / sizeof(wchar_t) - 1) <=
     detail::kMaxSettingsRootChars);
 
+// The start of the text of a refusal of the settings root; the checks of the root that it shares with the capture records root are given it.
+constexpr char kRefusedHead[] = "settings root cannot be used: ";
+
 [[noreturn]] void Refuse(const char* reason) {
-    throw RecordStoreError(std::string("settings root cannot be used: ") + reason);
+    throw RecordStoreError(std::string(kRefusedHead) + reason);
 }
 
 std::wstring Lowered(const fs::path& path) {
@@ -64,9 +67,9 @@ TrustedSettingsRoot TrustedSettingsRoot::ForSameKnownFolder(const TrustedRecordR
         // The same text and place checks as the capture records root, with the limit of the places written here. A root that cannot be
         // normalized is refused by these checks, not taken as "not inside".
         detail::CheckRootText(records_path, detail::kMaxRootChars);
-        detail::CheckRootText(root, detail::kMaxSettingsRootChars);
+        detail::CheckRootText(root, detail::kMaxSettingsRootChars, kRefusedHead);
         if (IsSameOrInside(root, records_path) || IsSameOrInside(records_path, root)) Refuse("it overlaps the capture records root");
-        detail::CheckRootPlace(root);
+        detail::CheckRootPlace(root, kRefusedHead);
         // Nothing is made: the folder must be there already, as a plain folder.
         std::error_code type_error;
         if (!fs::is_directory(root, type_error) || type_error) Refuse("the settings folder is not there");
