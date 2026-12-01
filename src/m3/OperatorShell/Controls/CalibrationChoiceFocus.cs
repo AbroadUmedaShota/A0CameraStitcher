@@ -50,11 +50,11 @@ public static class CalibrationChoiceFocus
     }
 
     private static void Focus(FrameworkElement target) =>
-        target.Dispatcher.BeginInvoke(() =>
+        target.Dispatcher.BeginInvoke(new Action(() =>
         {
             if (target.IsLoaded && target.IsEnabled && target.Focusable && GetFocusOnLoad(target))
             {
                 target.Focus();
             }
-        });
+        }));
 }
