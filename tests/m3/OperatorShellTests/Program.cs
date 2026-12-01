@@ -85,6 +85,7 @@ if (args is ["--wpd-composite-screen"])
     {
         await WpdCompositeStageContracts.RunAsync();
         RunOnStaRenderThread(WpdCompositeStageContracts.RunWindowAsync);
+        RunOnStaRenderThread(WpdCompositeStageContracts.RunWindowGatesAsync);
         Console.WriteLine("PASS the joined video stage of the WPD route shows the Agent's words, presses only when a person presses, and keeps every hand step off for a state it cannot read; hardwareOperations=0");
         return 0;
     }
@@ -441,6 +442,7 @@ try
     RunOnStaRenderThread(WpdLiveStageContracts.RunWindowAsync);
     await WpdCompositeStageContracts.RunAsync();
     RunOnStaRenderThread(WpdCompositeStageContracts.RunWindowAsync);
+    RunOnStaRenderThread(WpdCompositeStageContracts.RunWindowGatesAsync);
     Console.WriteLine("PASS the WPD live stage builds a pane for each camera the Agent listed, starts nothing by itself, goes live, stops and resumes only when a person presses the one button, checks a frame before decoding it, and stops and closes for an Agent that breaks the agreement (#351)");
 }
 catch (Exception exception)

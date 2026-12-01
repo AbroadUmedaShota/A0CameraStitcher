@@ -16,9 +16,9 @@ namespace A0CameraStitcher.M3.OperatorShell.Hardware;
 /// is sent, a shutdown neither kills nor throws) are kept by <see cref="WpdAgentProcessHost{TClient}"/>, not here.
 /// </para>
 /// <para>
-/// The product does not make this class: the window that shows the joined video stage is built only by the test assembly.
-/// It starts nothing by itself, presses nothing for the person and sends only what <see cref="WpdCameraAgentLifetimeV2"/>
-/// sends: the first <c>hello</c> and the stops of the closing.
+/// The window of the product makes this class (one place, in the public constructor of the window), and the window of a test
+/// root makes it on a launcher a test supplies. It starts nothing by itself, presses nothing for the person and sends only
+/// what <see cref="WpdCameraAgentLifetimeV2"/> sends: the first <c>hello</c> and the stops of the closing.
 /// </para>
 /// <para>
 /// A client is made for one Agent process and used for that process only. A new Agent gets a new client, a new
@@ -67,6 +67,7 @@ internal sealed class WpdCameraAgentLifecycleV2 : IAsyncDisposable
         WpdAgentLifecycleOptions options,
         WpdAgentDiagnosticLog? diagnostics = null)
     {
+        StartsRealAgent = launcher is SystemWpdAgentProcessLauncher;
         _host = new WpdAgentProcessHost<IWpdCameraAgentClientV2>(
             baseDirectory,
             agentExecutablePath,
@@ -78,6 +79,12 @@ internal sealed class WpdCameraAgentLifecycleV2 : IAsyncDisposable
             options,
             diagnostics);
     }
+
+    /// <summary>
+    /// True when this life starts a real Agent process (it launches through the system launcher); false for a life whose launcher
+    /// a test supplies. The window of the product takes only the first, and a window on a test root takes only the second.
+    /// </summary>
+    public bool StartsRealAgent { get; }
 
     /// <summary>
     /// The Agent's standard error lines, sanitized and bounded, for the technical information dialog; after them,
