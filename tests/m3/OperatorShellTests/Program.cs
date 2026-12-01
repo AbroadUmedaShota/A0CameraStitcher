@@ -129,6 +129,7 @@ if (args is ["--wpd-agent-lifecycle"])
     {
         await WpdCameraAgentLifecycleContracts.RunAsync();
         await WpdCameraAgentLifecycleV2Contracts.RunAsync();
+        await WpdCalibrationContracts.RunAsync();
         Console.WriteLine("PASS the WPD dual Camera Agent lifecycle contracts of both versions; hardwareOperations=0");
         return 0;
     }
@@ -443,6 +444,7 @@ try
 {
     await WpdCameraAgentLifecycleContracts.RunAsync();
     await WpdCameraAgentLifecycleV2Contracts.RunAsync();
+    await WpdCalibrationContracts.RunAsync();
     Console.WriteLine("PASS the WPD dual Camera Agent lifecycle starts with three arguments, asks hello only, never starts a live view, never kills an Agent that was pressed on, and stops and waits at shutdown (#351)");
 }
 catch (Exception exception)
