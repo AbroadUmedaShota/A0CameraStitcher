@@ -1245,7 +1245,7 @@ if(BUILD_TESTING)
     add_test(NAME preview_capture_hold_contracts COMMAND a0_preview_capture_hold_tests "${CMAKE_CURRENT_SOURCE_DIR}")
 
     add_executable(a0_agent_stage3_session_tests tests/agent_stage3_session_tests.cpp)
-    target_include_directories(a0_agent_stage3_session_tests PRIVATE src/common/include)
+    target_include_directories(a0_agent_stage3_session_tests PRIVATE src/common/include src/m2/include)
     target_link_libraries(a0_agent_stage3_session_tests PRIVATE a0_phase0_record_store_test_root shell32 ole32)
     target_compile_definitions(a0_agent_stage3_session_tests PRIVATE UNICODE _UNICODE NOMINMAX)
     add_test(NAME agent_stage3_session_contracts COMMAND a0_agent_stage3_session_tests "${CMAKE_CURRENT_SOURCE_DIR}")

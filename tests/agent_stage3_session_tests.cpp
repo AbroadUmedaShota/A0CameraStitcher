@@ -1,11 +1,14 @@
+#include "a0/phase0/experimental/live_placement.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_dispatcher.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_response_reader.hpp"
 #include "record_root_test_seam.hpp"
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <optional>
 #include <thread>
 
 namespace {
@@ -392,6 +395,133 @@ void TestSourceBoundaries(const fs::path& source) {
     Check(body.find("WpdCameraAgentV2Dispatcher<") == std::string::npos,
         "the product entry has a single active dispatcher");
 }
+
+// A stage 2 with the view of the position machine, as the product's stage 2 session has (PlacementView). Its v2 placement says what the
+// product's says of a position that came after a capture: none, serial 0 (the v2 placement has no word for it).
+class FakeStage2WithView final {
+public:
+    FakeStage2WithView(FakeLive& live, std::optional<LivePlacementView>& view) : base_(live), view_(view) {}
+    std::vector<std::string> RegisteredAliases() { return base_.RegisteredAliases(); }
+    std::vector<WpdAgentV2StepSizeText> StepSizes() { return base_.StepSizes(); }
+    std::variant<WpdAgentV2StatePayload, WpdAgentV2Rejection> State() {
+        auto state = base_.State();
+        if (auto* payload = std::get_if<WpdAgentV2StatePayload>(&state)) {
+            payload->composite.status = WpdAgentV2CompositeStatus::Drawn;
+            payload->composite.frame_number = 1;
+        }
+        return state;
+    }
+    bool Press(const WpdAgentV2Request& request) { return base_.Press(request); }
+    std::variant<WpdAgentFramePayload, WpdAgentV2Rejection> Frame(const std::string& alias) { return base_.Frame(alias); }
+    std::variant<WpdAgentV2CompositeFramePayload, WpdAgentV2Rejection> CompositeFrame() { return base_.CompositeFrame(); }
+    void Tick() { base_.Tick(); }
+    void RequestStop() { base_.RequestStop(); }
+    void StopAndClose() { base_.StopAndClose(); }
+    [[nodiscard]] std::optional<LivePlacementView> PlacementView() const { return view_; }
+
+private:
+    FakeStage2 base_;
+    std::optional<LivePlacementView>& view_;
+};
+
+// The stage 3 state and presses read P from the machine's view: the source after-capture (a position corrected from the photos that was
+// drawn) is said with its serial, a capture is judged against that serial, and "back to automatic" is not offered for it. auto-start and
+// auto-button are said as none; the serial is capped at the pipe's counter.
+void TestAfterCapturePlacement() {
+    using ViewSession = WpdCameraAgentV3Session<FakeStage2WithView>;
+    using ViewDispatcher = WpdCameraAgentV3Dispatcher<ViewSession>;
+    const Sandbox sandbox;
+    const auto root = records::TrustedRecordRoot::ForKnownFolder();
+    FakeLive live;
+    std::optional<LivePlacementView> view;
+    std::optional<std::uint32_t> frozen_serial;
+    unsigned returns = 0;
+    WpdAgentStage3Boundaries<FakeStage2WithView> boundaries{root, [] { return kRegistration; }};
+    boundaries.settings_write_hold = [] { return SettingsWriteHoldsCapture(std::nullopt, true); };
+    boundaries.return_to_automatic = [&](FakeStage2WithView&, std::uint32_t) { ++returns; return true; };
+    boundaries.capture_ready = [](FakeStage2WithView&) { return true; };
+    boundaries.capture_lifetime_permits = [] { return true; };
+    boundaries.freeze_capture = [&](FakeStage2WithView&, const records::RunId&, const std::vector<std::string>&, std::string_view,
+        WpdAgentStillClock::time_point, std::uint32_t serial) -> std::optional<WpdAgentStillCaptureJob> {
+        frozen_serial = serial;
+        return std::nullopt;
+    };
+    ViewSession session(boundaries, live, view);
+    ViewDispatcher dispatcher(session, 1, [] { return true; });
+    WpdAgentV3Request hello;
+    hello.request_id = "first-hello";
+    Check(ParseWpdAgentV3Response(dispatcher.Handle(BuildWpdAgentV3Request(hello)), Expect::ForFirstHello(hello.request_id)).ok,
+        "hello is a valid stage 3 hello");
+    const auto state_of = [&] {
+        WpdAgentV3Request request;
+        request.request_id = "test-state";
+        request.operation = WpdAgentV3Operation::State;
+        const auto response = ParseWpdAgentV3Response(dispatcher.Handle(BuildWpdAgentV3Request(request)),
+            Expect::ForState(request.request_id, kAliases));
+        Check(response.ok && response.response.success, "dispatcher returned a valid state");
+        return std::get<WpdAgentV3StatePayload>(response.response.payload);
+    };
+    unsigned sequence = 0;
+    const auto press = [&](Press kind, std::uint32_t serial) {
+        WpdAgentV3Request request;
+        request.request_id = "test-press";
+        request.operation = WpdAgentV3Operation::Press;
+        request.press = kind;
+        const auto id = std::to_string(++sequence);
+        request.press_id = std::string(32 - id.size(), '0') + id;
+        if (kind == Press::ReleaseCameraHold) request.seen_hold_serial = serial;
+        else request.seen_serial = serial;
+        const auto received = ParseWpdAgentV3Response(dispatcher.Handle(BuildWpdAgentV3Request(request)),
+            Expect::ForPress(request.request_id, WpdAgentV3PressPayloadOf(request)));
+        Check(received.ok, "dispatcher returned a valid press answer");
+        return received.response;
+    };
+
+    // No view (no runtime): none, as before.
+    auto state = state_of();
+    Check(state.placement.source == WpdAgentV3PlacementSource::None && state.placement.serial == 0, "no view says no position");
+    Check(press(Press::ReleaseCameraHold, state.holds.front().hold_serial).success, "the synthetic root is acknowledged");
+    live.camera = WpdAgentCameraState::Live;
+    live.start_allowed = false;
+
+    view.emplace();
+    view->source = LivePlacementSource::after_capture;
+    view->serial = 7;
+    state = state_of();
+    Check(state.placement.source == WpdAgentV3PlacementSource::AfterCapture && state.placement.serial == 7,
+        "a position drawn after a capture is said as after-capture with its serial");
+    Check(state.capture.allowed.allowed, "a capture is allowed against the serial of the position after the capture");
+    const auto return_press = std::ranges::find(state.presses, Press::ReturnToAutomatic, &WpdAgentV3PressStatus::press);
+    Check(return_press != state.presses.end() && !return_press->allowed, "back to automatic is not offered for a position after a capture");
+    Refused(press(Press::CapturePair, 0), Code::SeenSerialChanged);
+    Check(!frozen_serial, "a capture against the v2 placement's serial is refused before anything is frozen");
+    Refused(press(Press::CapturePair, 7), Code::CompositeNotReady);
+    Check(frozen_serial == std::optional<std::uint32_t>(7), "the capture is frozen with the serial of the position after the capture");
+    Refused(press(Press::ReturnToAutomatic, 7), Code::NoManualPosition);
+    Check(returns == 0, "back to automatic is not called for a position after a capture");
+
+    view->source = LivePlacementSource::manual;
+    view->serial = 8;
+    state = state_of();
+    Check(state.placement.source == WpdAgentV3PlacementSource::Manual && state.placement.serial == 8, "a hand position is said as manual");
+    Check(press(Press::ReturnToAutomatic, 8).success && returns == 1, "back to automatic is taken for a hand position of the view");
+
+    for (const auto source : {LivePlacementSource::auto_start, LivePlacementSource::auto_button}) {
+        view->source = source;
+        view->serial = 9;
+        state = state_of();
+        Check(state.placement.source == WpdAgentV3PlacementSource::None && state.placement.serial == 0,
+            "a source that the operator app never makes is said as none");
+    }
+    view->source = LivePlacementSource::after_capture;
+    view->serial = static_cast<std::uint64_t>(kWpdAgentV3MaxCounter) + 5U;
+    state = state_of();
+    Check(state.placement.source == WpdAgentV3PlacementSource::AfterCapture && state.placement.serial == kWpdAgentV3MaxCounter,
+        "the serial is capped at the pipe's counter");
+    view.reset();
+    state = state_of();
+    Check(state.placement.source == WpdAgentV3PlacementSource::None && state.placement.serial == 0, "a view that goes says no position");
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -401,6 +531,7 @@ int main(int argc, char** argv) {
         TestCaptureDispatch();
         TestImmutableRecords();
         TestSourceBoundaries(argv[1]);
+        TestAfterCapturePlacement();
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "Stage 3 session contracts: " << error.what() << '\n';
