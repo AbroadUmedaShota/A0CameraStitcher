@@ -1518,13 +1518,14 @@ internal static class WpdLiveStageContracts
             var rig = Rig.Create("CAM-A", "CAM-B");
             var windowConstructor = typeof(MainWindow)
                 .GetConstructors(BindingFlags.NonPublic | BindingFlags.Instance)
-                .Single(candidate => candidate.GetParameters().Length == 10);
+                .Single(candidate => candidate.GetParameters().Length == 11);
 
             void Rejects(string what, params object?[] arguments)
             {
                 try
                 {
-                    var built = (MainWindow)windowConstructor.Invoke(arguments);
+                    // The last parameter, the joined video stage, is none on the stage 1 route.
+                    var built = (MainWindow)windowConstructor.Invoke([.. arguments, null]);
                     built.Close();
                 }
                 catch (TargetInvocationException error) when (error.InnerException is ArgumentException)
@@ -1536,7 +1537,7 @@ internal static class WpdLiveStageContracts
             }
 
             // Parameters: environment, SDK Agent path, camera map, recovery-only, profile, proof, run count, test root,
-            // WPD Agent life, stage options.
+            // WPD Agent life, stage options (and the joined video stage, which Rejects adds as none).
             var hardware = DualCameraExecutionEnvironment.HardwareDual;
             var synthetic = DualCameraExecutionEnvironment.TestSynthetic;
             Rejects("the hardware environment on a test root without a fake Agent life", hardware, null, null, false, null, null, 1, root, null, null);

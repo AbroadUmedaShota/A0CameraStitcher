@@ -188,6 +188,62 @@ internal static class WpdCompositeStageContracts
             Check.Equal(0, sent["seenSerial"]!.GetValue<int>());
             Check.Equal(0, rig.Agent.UnexpectedOperations.Count);
 
+            // All six directions, each by the press of its own button in the window (the stage is the one the product builds, on a fake
+            // life): each arrives with its own name, for the camera chosen, with the serial of the picture that was on the screen.
+            var wire = new Dictionary<string, string>
+            {
+                ["Left"] = "left", ["Right"] = "right", ["Up"] = "up", ["Down"] = "down", ["RotateCcw"] = "rotateCcw", ["RotateCw"] = "rotateCw",
+            };
+            foreach (var step in stepButtons)
+            {
+                await rig.Stage.PollOnceAsync();
+                window.UpdateLayout();
+                Check.True(
+                    OverlayReach.IsReachable(canvas, step.Button) && step.Button.Command.CanExecute(step.Button.CommandParameter),
+                    $"{step.Button.Name} can be pressed in the window: " + OverlayReach.Describe(canvas, step.Button));
+                var stepsBefore = rig.Agent.Steps.Count;
+                step.Button.Command.Execute(step.Button.CommandParameter);
+                await WaitForAsync(() => rig.Agent.Steps.Count == stepsBefore + 1, $"{step.Button.Name} arrived");
+                Check.Equal(wire[step.Parameter], rig.Agent.Steps[^1]["direction"]!.GetValue<string>());
+                Check.Equal("CAM-B", rig.Agent.Steps[^1]["cameraAlias"]!.GetValue<string>());
+            }
+
+            // The size of a step: both choices can be pressed, and the one picked is the one that is sent.
+            var stepSize = (ListBox)window.FindName("WpdCompositeStage_StepSize");
+            Check.Equal(2, stepSize.Items.Count);
+            for (var index = 0; index < stepSize.Items.Count; index++)
+            {
+                var item = (FrameworkElement)stepSize.ItemContainerGenerator.ContainerFromIndex(index);
+                Check.True(OverlayReach.IsReachable(canvas, item), $"step size {index} can be pressed: " + OverlayReach.Describe(canvas, item));
+            }
+
+            var fineAt = rig.Stage.StepSizes.ToList().FindIndex(option => option.Size == LiveHandStepSize.Fine);
+            var coarseAt = rig.Stage.StepSizes.ToList().FindIndex(option => option.Size == LiveHandStepSize.Coarse);
+            Check.True(fineAt >= 0 && coarseAt >= 0, "the table has both sizes");
+            stepSize.SelectedIndex = fineAt;
+            await rig.Stage.PollOnceAsync();
+            var beforeFine = rig.Agent.Steps.Count;
+            stepButtons[0].Button.Command.Execute(stepButtons[0].Button.CommandParameter);
+            await WaitForAsync(() => rig.Agent.Steps.Count == beforeFine + 1, "the fine step arrived");
+            Check.Equal("fine", rig.Agent.Steps[^1]["size"]!.GetValue<string>());
+            stepSize.SelectedIndex = coarseAt;
+            Check.Equal(0, rig.Agent.UnexpectedOperations.Count);
+
+            // The live button stops the live view by a press in the window, and starts it again.
+            await rig.Stage.PollOnceAsync();
+            window.UpdateLayout();
+            OverlayReach.Require(canvas, primary, "the stop button while live");
+            Check.Equal(WpdLiveStageText.StopLiveButton, (string)primary.Content);
+            primary.Command.Execute(primary.CommandParameter);
+            await WaitForAsync(() => !rig.Agent.Live, "the stop arrived");
+            await rig.Stage.PollOnceAsync();
+            window.UpdateLayout();
+            OverlayReach.Require(canvas, primary, "the start button after the stop");
+            Check.Equal(WpdLiveStageText.StartLiveButton, (string)primary.Content);
+            primary.Command.Execute(primary.CommandParameter);
+            await WaitForAsync(() => rig.Agent.Live, "the start arrived again");
+            Check.Equal(0, rig.Agent.UnexpectedOperations.Count);
+
             // The automatic adjustment is not offered on this route: its place is collapsed, by the one decision the side panel's
             // hand step place follows too, so a button that cannot be pressed is not on the screen.
             var autoAdjust = (FrameworkElement)window.FindName("IntegrationSlot_AutoAdjust");
@@ -214,6 +270,111 @@ internal static class WpdCompositeStageContracts
                     // The close ends the live view and releases the Agent's handle.
                     await WaitForAsync(() => !rig.Agent.Live && rig.Launcher.Launches[0].Process.Disposed, "the close stopped the live view and released the Agent");
                 }
+            }
+
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// The window of the stage 2 route, built as the product builds it (on a fake life): at eight moments (the start with the consent
+    /// overlay, after the agreement, live, after a hand step, the cameras shown one by one, the joined video again, after the stop and
+    /// after the Agent ended) no button or menu entry that captures, captures with auto focus or runs the diagnosis can be pressed, and the
+    /// operating configuration cannot be changed. Reach is decided by hit testing.
+    /// </summary>
+    public static async Task RunWindowGatesAsync()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "A0-WpdCompositeGates-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        using var rig = new Rig(runLoop: false);
+        MainWindow? window = null;
+        try
+        {
+            window = NewWindow(root, rig);
+            window.Show();
+            var shell = (OperatorShellViewModel)window.DataContext;
+            await WaitForAsync(
+                () => rig.Agents.Count == 1 && rig.Stage.Status is not null && shell.UiState == OperatorUiState.AwaitingSafetyAck,
+                "the Agent is started, its state is read and the consent is asked for");
+            window.UpdateLayout();
+
+            var canvas = (Grid)window.FindName("RootCanvas");
+            var guarded = new (string Name, System.Windows.Input.ICommand Command)[]
+            {
+                ("capture", shell.CaptureCommand),
+                ("capture with auto focus", shell.CaptureWithAutoFocusCommand),
+                ("diagnosis", shell.DiagnosticCommand),
+            };
+            var sources = OverlayReach.LogicalDescendants<System.Windows.Controls.Primitives.ButtonBase>(window)
+                .Cast<FrameworkElement>()
+                .Concat(OverlayReach.LogicalDescendants<MenuItem>(window))
+                .Where(element => element is System.Windows.Input.ICommandSource { Command: { } command } && guarded.Any(entry => ReferenceEquals(entry.Command, command)))
+                .ToArray();
+            Check.True(sources.Length >= 2, "the buttons that capture were found in the markup");
+
+            var moments = 0;
+            void RequireOff(string when)
+            {
+                window.UpdateLayout();
+                moments++;
+                foreach (var element in sources)
+                {
+                    var source = (System.Windows.Input.ICommandSource)element;
+                    var pressable = source.Command.CanExecute(source.CommandParameter) &&
+                        (element is MenuItem ? element.Visibility == Visibility.Visible : OverlayReach.IsReachable(canvas, element));
+                    Check.False(pressable, $"{when}: {element.Name} ({element.GetType().Name}) must not be pressable");
+                }
+
+                Check.False(shell.CanChangeOperatingMode, $"{when}: the operating configuration cannot be changed");
+            }
+
+            RequireOff("at the start, with the consent overlay");
+
+            shell.IsPhysicalShutterAckAccepted = true;
+            shell.IsExclusiveUseAckAccepted = true;
+            shell.AcceptSafetyCommand.Execute(null);
+            RequireOff("after the agreement");
+
+            var primary = (Button)window.FindName("WpdCompositeStage_PrimaryButton");
+            primary.Command.Execute(primary.CommandParameter);
+            await WaitForAsync(() => rig.Agent.Live, "the live view was started by the press");
+            await rig.Stage.PollOnceAsync();
+            RequireOff("while live");
+
+            var left = (Button)window.FindName("WpdCompositeStage_StepLeft");
+            var stepsBefore = rig.Agent.Steps.Count;
+            left.Command.Execute(left.CommandParameter);
+            await WaitForAsync(() => rig.Agent.Steps.Count == stepsBefore + 1, "the hand step arrived");
+            await rig.Stage.PollOnceAsync();
+            RequireOff("after a hand step");
+
+            var viewMode = (ListBox)window.FindName("WpdCompositeStage_ViewMode");
+            viewMode.SelectedIndex = 1;
+            await rig.Stage.PollOnceAsync();
+            RequireOff("with the cameras shown one by one");
+
+            viewMode.SelectedIndex = 0;
+            await rig.Stage.PollOnceAsync();
+            RequireOff("with the joined video again");
+
+            primary.Command.Execute(primary.CommandParameter);
+            await WaitForAsync(() => !rig.Agent.Live, "the live view was stopped by the press");
+            await rig.Stage.PollOnceAsync();
+            RequireOff("after the stop");
+
+            rig.Launcher.Launches[0].Process.Exit(3);
+            await rig.Stage.PollOnceAsync();
+            RequireOff("after the Agent ended");
+
+            Check.Equal(8, moments);
+            Check.Equal(0, rig.Agent.UnexpectedOperations.Count);
+        }
+        finally
+        {
+            if (window is not null)
+            {
+                window.Close();
+                await Task.Yield();
             }
 
             Directory.Delete(root, recursive: true);
