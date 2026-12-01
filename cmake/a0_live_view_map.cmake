@@ -3,7 +3,7 @@
 # Two cache values, one per body, each "scale_x,scale_y,offset_x,offset_y" (live = scale * raw + offset, stored order, for the 640x424
 # Live View frame). Both empty (the default): the nominal S is used. Both set: the numbers are written to a generated header of this build
 # folder and reach only the targets named in A0_LIVE_VIEW_MAP_MEASURED_USERS. The values are never written to this repository (AGENTS.md):
-# pass them on the command line of the operator PC's configure, never in a file under version control, and never in build/reference.
+# pass them on the command line of the configure step on operator PC-1 (AGENTS.md), never in a file under version control, and never in build/reference.
 # The configure output says only that values are set; the log of a program carries a label of eight hex digits, not the values.
 #
 # The header live_view_frame_map.hpp includes a0_live_view_map_values.hpp, which is not in the source tree. This file writes it three times,
@@ -23,8 +23,8 @@
 
 include("${CMAKE_CURRENT_LIST_DIR}/a0_link_isolation.cmake")
 
-set(A0_WPD_LIVE_VIEW_MAP_A "" CACHE STRING "S of CAM-A for the 640x424 Live View frame: scale_x,scale_y,offset_x,offset_y (development preview only; never commit the values)")
-set(A0_WPD_LIVE_VIEW_MAP_B "" CACHE STRING "S of CAM-B for the 640x424 Live View frame: scale_x,scale_y,offset_x,offset_y (development preview only; never commit the values)")
+set(A0_WPD_LIVE_VIEW_MAP_A "" CACHE STRING "S of CAM-A for the 640x424 Live View frame: scale_x,scale_y,offset_x,offset_y (read by the development window and the Camera Agent only; set on operator PC-1 only, never commit the values)")
+set(A0_WPD_LIVE_VIEW_MAP_B "" CACHE STRING "S of CAM-B for the 640x424 Live View frame: scale_x,scale_y,offset_x,offset_y (read by the development window and the Camera Agent only; set on operator PC-1 only, never commit the values)")
 
 # The made-up values of the tests of S. They are not measured: the nominal scale (640/7360 across, 424/4912 down) times a made-up factor
 # (A: 1.0035 across and 1.0020 down; B: 1.0050 across and 1.0010 down), rounded to 10 digits, and an offset chosen by hand. They stand for no

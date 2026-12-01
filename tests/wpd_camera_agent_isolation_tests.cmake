@@ -108,6 +108,11 @@ check_case(interface_with_two_folders "measured folder|Live View map" "" "target
 check_case(interface_with_link "must have no" "" "target_link_libraries(@MEASURED@ INTERFACE a0_m2_render)")
 check_case(other_interface "allowlist|no sources" "" "add_library(other_interface INTERFACE)\ntarget_link_libraries(A0CameraStitcher.WpdCameraAgent PRIVATE other_interface)")
 check_case(seam_gate "allowlist|must not link" "" "target_link_libraries(A0CameraStitcher.WpdCameraAgent PRIVATE a0_m2_seam_gate)")
+# A source given through INTERFACE_SOURCES of a library on the allowlist, which is on no list and forbidden by no name.
+check_case(interface_source "INTERFACE_SOURCES" "" "target_sources(a0_m2_render INTERFACE src/phase0/other.cpp)")
+# A library on the allowlist whose own include directory or precompiled header names a folder of the Live View map.
+check_case(library_private_include "Live View map" "" "target_include_directories(a0_m2_render PRIVATE \"\${CMAKE_BINARY_DIR}/generated/live-view-map/nominal\")")
+check_case(agent_precompiled_header "Live View map" "" "set_property(TARGET A0CameraStitcher.WpdCameraAgent PROPERTY PRECOMPILE_HEADERS \"\${CMAKE_BINARY_DIR}/generated/@MEASURED_FOLDER@/a0_live_view_map_values.hpp\")")
 check_case(alias "ALIAS, IMPORTED" "" "add_library(transfer_alias ALIAS a0_wpd_live_view_transfer)\ntarget_link_libraries(A0CameraStitcher.WpdCameraAgent PRIVATE transfer_alias)")
 check_case(imported "ALIAS, IMPORTED" "" "add_library(outside INTERFACE IMPORTED)\ntarget_link_libraries(A0CameraStitcher.WpdCameraAgent PRIVATE outside)")
 check_case(colons "ALIAS, IMPORTED|::" "" "add_library(outside::lib INTERFACE IMPORTED)\ntarget_link_libraries(A0CameraStitcher.WpdCameraAgent PRIVATE outside::lib)")
