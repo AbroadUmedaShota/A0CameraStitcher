@@ -54,6 +54,7 @@
 #include <functional>
 #include <iostream>
 #include <iterator>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -157,7 +158,8 @@ struct World {
     std::optional<D810LevelSample> level_a, level_b;
     // How long the backend takes to find the bodies (the starter thread of a StartLive waits this long).
     std::atomic<int> discover_ms{0};
-    // The bodies looked for, cameras made and frames read from memory, and a switch that holds the frames where they are.
+    // The bodies looked for, cameras made and answers of the stage 1 frame operation read from memory (the one reader of LatestJpeg: the stage 2
+    // lanes read the pixels of the cameras directly), and a switch that holds the frames where they are.
     std::atomic<int> discover_calls{0}, cameras_made{0}, jpeg_reads{0};
     std::atomic<bool> frames_held{false};
     // Camera B alone stops publishing (it keeps running, as a camera that has stopped answering); the backend finds one body only.
@@ -174,7 +176,25 @@ struct World {
     std::wstring body_a{L"body-a"}, body_b{L"body-b"};
 };
 World world;
-thread_local int cancel_calls_on_this_thread = 0;
+
+// The calls of CancelStalled of the fake cameras, by the thread that made them. In the session the one caller is the watchdog of the run: a thread
+// of its own that calls it on a timer for as long as Live runs. That call is a look, not a send (the core of a camera sends a Cancel to the body
+// only for a call that has stalled over its limit, and does nothing otherwise), so a count of the calls says nothing; the thread that made a
+// call does. A call from the thread that presses and ticks, from a lane or from a check is something a press (or what it started) sent.
+std::mutex cancel_mutex;
+std::map<std::thread::id, int> cancel_by_thread;
+void NoteCancelCall() {
+    std::lock_guard lock(cancel_mutex);
+    ++cancel_by_thread[std::this_thread::get_id()];
+}
+std::map<std::thread::id, int> CancelsByThread() {
+    std::lock_guard lock(cancel_mutex);
+    return cancel_by_thread;
+}
+void ClearCancelCalls() {
+    std::lock_guard lock(cancel_mutex);
+    cancel_by_thread.clear();
+}
 
 struct FakeBackend {
     std::vector<std::string> ReadRegisteredAliases() { return {"CAM-A", "CAM-B"}; }
@@ -218,7 +238,7 @@ struct FakeCamera {
         std::lock_guard lock(mutex);
         return jpeg;
     }
-    void CancelStalled() { ++cancel_calls_on_this_thread; }
+    void CancelStalled() { NoteCancelCall(); }
     void Run() {
         opened = true;
         start_attempted = true;
@@ -590,6 +610,59 @@ std::optional<std::uint32_t> SettledNow(Agent& agent) {
 std::string Step(Agent& agent, WpdAgentV2Direction direction, std::uint32_t seen, WpdAgentV2StepSize size = WpdAgentV2StepSize::Coarse) {
     return Press(agent, WpdAgentV2Press::StepPosition, "CAM-B", direction, size, seen);
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// What a press may send to a body: nothing, from any thread.
+// ---------------------------------------------------------------------------------------------------------------------
+// The calls of the fake world that reach a body are Discover of the backend (the starter thread of a StartLive), the making of a camera, and
+// CancelStalled of a camera. The first two are counted in the world; CancelStalled is called by the watchdog of the run on a timer, so it is
+// told apart by the thread (see CancelsByThread): the watchdog's thread is learned while Live runs and nothing is pressed, and a call from any
+// other thread is a send.
+//
+// Made after StartAndDraw and before the presses under test; Verify is called after them.
+class BodyWatch {
+public:
+    explicit BodyWatch(Agent& agent) : discovered_(world.discover_calls), made_(world.cameras_made) {
+        ClearCancelCalls();
+        const bool looked = PumpUntil(agent, [&] { return !CancelsByThread().empty(); }, 10000);
+        Expect(looked, "the watchdog of the run calls CancelStalled while Live runs");
+        const auto seen = CancelsByThread();
+        Expect(seen.size() <= 1, "one thread alone calls CancelStalled before a press: " + std::to_string(seen.size()) + " threads");
+        Expect(seen.find(std::this_thread::get_id()) == seen.end(), "the thread that presses and ticks does not call CancelStalled");
+        if (!seen.empty()) {
+            watchdog_ = seen.begin()->first;
+            calls_ = seen.begin()->second;
+        }
+    }
+    BodyWatch(const BodyWatch&) = delete;
+    BodyWatch& operator=(const BodyWatch&) = delete;
+
+    // The calls of the watchdog's thread so far (0 when it was not learned).
+    int WatchdogCalls() const {
+        if (!watchdog_) return 0;
+        const auto seen = CancelsByThread();
+        const auto found = seen.find(*watchdog_);
+        return found == seen.end() ? 0 : found->second;
+    }
+
+    // After the presses: the watchdog went on looking (so the check is not blind), no other thread called CancelStalled, and no body was looked
+    // for and no camera was made.
+    void Verify(Agent& agent, const std::string& what) {
+        const bool went_on = PumpUntil(agent, [&] { return WatchdogCalls() > calls_; }, 10000);
+        Expect(went_on, what + ": the watchdog went on calling CancelStalled during the presses");
+        for (const auto& [id, count] : CancelsByThread()) {
+            if (watchdog_ && id == *watchdog_) continue;
+            Expect(false, what + ": CancelStalled was called " + std::to_string(count) + " times from a thread other than the watchdog's");
+        }
+        Expect(world.discover_calls == discovered_, what + ": no body was looked for");
+        Expect(world.cameras_made == made_, what + ": no camera was made");
+    }
+
+private:
+    std::optional<std::thread::id> watchdog_;
+    int calls_{0};
+    int discovered_{0}, made_{0};
+};
 
 // ---- Bits of numbers ----
 std::uint64_t BitsOf(double value) {

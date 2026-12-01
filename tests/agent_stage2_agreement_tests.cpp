@@ -762,6 +762,7 @@ void PressesSendNothingToABody(const fs::path& root_of_repository, const fs::pat
     Agent agent(Boundaries(folder));
     CHECK(StartAndDraw(agent).has_value());
     const int made = world.cameras_made, discovered = world.discover_calls;
+    BodyWatch watch(agent);
     // A run of steps, of a camera that cannot be moved, and of presses that are not allowed: none of them reaches a camera.
     for (int index = 0; index < 40; ++index) {
         const auto serial = static_cast<std::uint32_t>(OfAgent(agent).serial);
@@ -770,7 +771,9 @@ void PressesSendNothingToABody(const fs::path& root_of_repository, const fs::pat
     CHECK(Press(agent, WpdAgentV2Press::StepPosition, "CAM-A", WpdAgentV2Direction::Right, WpdAgentV2StepSize::Coarse, 1) == "CameraNotMovable");
     CHECK(Press(agent, WpdAgentV2Press::StartLive) == "PressNotAllowed");
     CHECK(SettledNow(agent).has_value());
-    // (The watchdog of the stage 1 session calls CancelStalled on every tick; that is not a press and sends nothing.)
+    // (The watchdog of the stage 1 session calls CancelStalled on a timer, from a thread of its own; that is not a press and sends nothing. A call
+    // from any other thread is told from it by the thread.)
+    watch.Verify(agent, "the presses");
     Expect(world.cameras_made == made && world.discover_calls == discovered, "no camera was made and no body was looked for by the presses");
     for (const auto& line : LogCopy()) {
         for (int code = 18; code <= 22; ++code) Expect(line.find(" code=" + std::to_string(code)) == std::string::npos, "no refusal of the live gate in the log: " + line);
