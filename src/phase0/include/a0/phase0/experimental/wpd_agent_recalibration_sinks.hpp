@@ -29,6 +29,15 @@
 
 namespace a0::phase0::experimental {
 
+// What the entrance writes is what the readers take: a revision, a copy of a profile or a mark that the entrance places is never larger
+// than the limit of its reader, so the files that the entrance makes can all be read.
+static_assert(record_store::kMaximumRevisionBytes <= a0::m2::experimental::kMaximumFixedCompositeConditionV3Bytes,
+    "the entrance takes revisions that the reader of the condition would refuse");
+static_assert(record_store::kMaximumProfileCopyBytes <= a0::m2::experimental::kMaximumFixedCompositeProfileBytes,
+    "the entrance takes profile copies that the reader of the profile would refuse");
+static_assert(record_store::kMaximumMarkBytes <= kMaximumRecalibrationMarkBytes,
+    "the entrance takes marks that the reader of the mark would refuse");
+
 namespace wpd_agent_recalibration_sinks_detail {
 
 // The name of one of the five records of a job, split into the checked name and the suffix that the record store takes. Anything else is

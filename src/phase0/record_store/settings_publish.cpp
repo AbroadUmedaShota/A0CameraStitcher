@@ -28,11 +28,6 @@ constexpr std::string_view kProfilePrefix = "wpd-fixed-composite-profile-";
 constexpr std::string_view kJsonSuffix = ".json";
 constexpr std::string_view kPartialSuffix = ".partial";
 
-// What the readers of these files take; a larger file is not one of ours.
-constexpr std::size_t kMaximumRevisionBytes = 16U * 1024U;
-constexpr std::size_t kMaximumProfileBytes = 256U * 1024U;
-constexpr std::size_t kMaximumMarkBytes = 1024U;
-
 static_assert(detail::kSettingsDigestChars == 16 && detail::kSettingsTagChars == 16);
 
 std::string RevisionName(std::uint32_t number) {
@@ -104,9 +99,9 @@ SettingsPublished PublishRevisionExclusive(const TrustedSettingsRoot& root, cons
 
 std::string PublishProfileCopyExclusive(const TrustedSettingsRoot& root, const std::vector<unsigned char>& bytes) {
     return detail::Guarded([&] {
-        if (bytes.empty() || bytes.size() > kMaximumProfileBytes) throw RecordStoreError("settings record has an invalid length");
+        if (bytes.empty() || bytes.size() > kMaximumProfileCopyBytes) throw RecordStoreError("settings record has an invalid length");
         const std::string name = std::string(kProfilePrefix) + DigestOf(a0::phase0::Sha256Hex(bytes)) + std::string(kJsonSuffix);
-        (void)PlaceNew(root.Path(), root.Path(), name, bytes, kMaximumProfileBytes);
+        (void)PlaceNew(root.Path(), root.Path(), name, bytes, kMaximumProfileCopyBytes);
         return name;
     });
 }

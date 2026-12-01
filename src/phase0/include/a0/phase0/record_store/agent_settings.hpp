@@ -14,6 +14,7 @@
 
 #include "a0/phase0/record_store/agent_records.hpp"
 
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <optional>
@@ -23,6 +24,13 @@
 #include <vector>
 
 namespace a0::phase0::record_store {
+
+// The most bytes that each of the three functions below takes. The readers of these files take no more than this, and the sinks of the
+// camera agent (wpd_agent_recalibration_sinks.hpp) hold the readers' own limits against these with a static_assert: a file that can be
+// written here is a file that can be read.
+inline constexpr std::size_t kMaximumRevisionBytes = 16U * 1024U;
+inline constexpr std::size_t kMaximumProfileCopyBytes = 256U * 1024U;
+inline constexpr std::size_t kMaximumMarkBytes = 1024U;
 
 // <local application data>\A0CameraStitcher\phase0. There is one maker, ForSameKnownFolder: it takes the capture records root (which
 // was made from the known folder of the user) and works the place out from the folder above it, so the two roots come from the same
