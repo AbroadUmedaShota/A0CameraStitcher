@@ -703,6 +703,46 @@ inline std::string GateLine(const RecalibrationGateFacts& g){
     return "書けませんでした。前の校正のまま使います";
 }
 
+// ---- The mark of the calibration in force, and the words around it ----
+// What the record of the calibration in force says about its check (the sentences below are made here and nowhere else; a screen or an
+// answer that carries them copies the bytes and does not write its own).
+//  not_calibrated  no calibration of this lane is in force (a technician made it): nothing is said
+//  checked         the calibration was checked: nothing is said
+//  unchecked       confirmed although its check could not be made
+//  line_not_met    confirmed while the seam was not reaching the gate's line
+//  unknown         no record of the check was found or could be read: it is treated as unchecked
+enum class RecalibrationMarkState {not_calibrated,checked,unchecked,line_not_met,unknown};
+// True for the three states that are treated as an unchecked calibration (`unknown` is on the side of "unchecked", never of "checked").
+[[nodiscard]] inline bool RecalibrationMarkIsUnchecked(RecalibrationMarkState state){
+    return state==RecalibrationMarkState::unchecked || state==RecalibrationMarkState::line_not_met || state==RecalibrationMarkState::unknown;
+}
+// The row for a calibration whose record of the check is not found. Only `unknown` has it; the other four states say nothing here.
+[[nodiscard]] inline std::optional<std::string> RecalibrationRecordMissingRow(RecalibrationMarkState state){
+    if(state!=RecalibrationMarkState::unknown)return std::nullopt;
+    return std::string("この校正の確かめの記録が見つかりません。未確認として扱います");
+}
+// The row of a result that was composed while the calibration in force was unchecked, with the same sentence for the three states
+// (`unknown` included). A checked calibration and one without a mark say nothing.
+[[nodiscard]] inline std::optional<std::string> RecalibrationComposedOnUncheckedRow(RecalibrationMarkState state){
+    if(!RecalibrationMarkIsUnchecked(state))return std::nullopt;
+    return std::string("未確認の校正で合成しました");
+}
+// The sentence for the shot of the drawing (2/2) that is refused because a stop of the capture stands. "Leave" is named first: it is the
+// one thing that can be done at once; the stop is released on the preparation screen, and the shots start again from the mat (1/2).
+[[nodiscard]] inline RecalibrationSentence RecalibrationDrawingShotHeldSentence(){
+    return {"撮影の止めが残っているため、図面を置いて撮る（2/2）ことはできません",
+        "先に「やめる」を押して、校正を終えてください（前の校正のままです）。そのあと準備の画面で止めを解き、マットだけの撮影（1/2）からやり直してください"};
+}
+// What is said about the level right after a calibration was written: the pair of a calibration does not measure the tilt of the photographs.
+[[nodiscard]] inline std::string RecalibrationLevelStaleText(){
+    return "校正の直後の水準器は前の値のままです。新しくするには、図面を外してマットだけで 1 回撮ってください";
+}
+// What the screen says after the person decided and the calibration was written: the confirmation, then the line about the level. Nothing is
+// said about the level when nothing was written (leave, stop, not usable, not written): the level did not change then and no word is needed.
+[[nodiscard]] inline std::vector<std::string> RecalibrationConfirmedLines(std::uint32_t sequence,RecalibrationUnverifiedKind kind){
+    return {RecalibrationConfirmedText(sequence,kind),RecalibrationLevelStaleText()};
+}
+
 // ---- A hint on the status row (2.9) ----
 // For the screen's status row and the C area when the cameras seem to have moved a lot. The words say "the interval between the cameras"
 // because either camera may have been moved. The condition (the build has the button) is the caller's.
