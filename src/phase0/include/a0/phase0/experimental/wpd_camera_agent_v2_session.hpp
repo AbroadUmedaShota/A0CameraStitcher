@@ -10,11 +10,11 @@
 //   - the level rows: the body's level of each camera from the header of its frames, in the words of d810_level_text.hpp, renewed at most
 //     once a second, with the mark spelled by the pipe agreement (agent_stage2_level.hpp);
 //   - the rows of the band and the answer of compositeFrame.
-// The Agent's main serves it with the stage 2 dispatcher (wpd_camera_agent_v2_dispatcher.hpp); a camera-free host test drives it the same way.
+// The v3 product session uses this live session, and the camera-free stage 2 host test drives it with the v2 dispatcher.
 //
 // Included inside the anonymous namespace of the host's main file, after wpd_camera_agent_session.hpp, with the host having included at file
 // scope: agent_stage2_condition.hpp, agent_stage2_composite.hpp, agent_stage2_hand.hpp, agent_stage2_level.hpp and
-// wpd_camera_agent_v2_dispatcher.hpp.
+// the v2 protocol types.
 //
 // Threads. The dispatcher calls every member except StopAndClose with its host lock held (the pipe thread and the tick). The composite lane
 // has two threads of its own (the loop of C and the runtime's worker); they read the cameras through the stage 1 session's mutex, the runtime

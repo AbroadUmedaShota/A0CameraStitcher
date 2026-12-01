@@ -60,6 +60,7 @@
 #include <string_view>
 #include <unordered_set>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace a0::phase0::experimental {
@@ -122,6 +123,9 @@ enum class WpdAgentV2Rejection {
     UnknownDirection,
     UnknownStepSize,
 };
+
+template<class Value>
+using WpdAgentV2Answer = std::variant<Value, WpdAgentV2Rejection>;
 
 inline constexpr std::string_view kWpdAgentV2ResultHello = "AgentHello";
 inline constexpr std::string_view kWpdAgentV2ResultState = "AgentState";
