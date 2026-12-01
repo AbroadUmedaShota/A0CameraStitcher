@@ -157,8 +157,10 @@ struct World {
     std::optional<D810LevelSample> level_a, level_b;
     // How long the backend takes to find the bodies (the starter thread of a StartLive waits this long).
     std::atomic<int> discover_ms{0};
-    // What the fake world counts: the bodies looked for, the cameras made, the frames read from memory, and the one call of the session that
-    // reaches a camera besides reading its frames. And a switch that holds the frames where they are.
+    // What the fake world counts: the bodies looked for, the cameras made, the JPEGs of the stage 1 frame answer read from memory
+    // (LatestJpeg; the lanes of stage 2 read the pixels and not these), and the calls of the watchdog (CancelStalled). The stage 1 session's
+    // tick calls the watchdog once per camera while a session runs; the product's watchdog reaches a body only for a call that has stalled.
+    // And a switch that holds the frames where they are.
     std::atomic<int> discover_calls{0}, cameras_made{0}, jpeg_reads{0}, cancel_calls{0};
     std::atomic<bool> frames_held{false};
     // Camera B alone stops publishing (it keeps running, as a camera that has stopped answering); the backend finds one body only.
@@ -523,11 +525,14 @@ std::optional<WpdAgentV2CompositeFramePayload> CompositeFrame(Agent& agent, std:
     return std::nullopt;
 }
 
+// The ticks that PumpUntil has given (a test compares the watchdog's calls with them).
+int ticks_given = 0;
 // The wait is by rounds (a tick and a look, and a short sleep between them), never by one fixed sleep.
 template <class Predicate>
 bool PumpUntil(Agent& agent, Predicate&& predicate, int timeout_ms = 60000) {
     const auto limit = Clock::now() + std::chrono::milliseconds(timeout_ms);
     while (Clock::now() < limit) {
+        ++ticks_given;
         agent.dispatcher.Tick();
         if (predicate()) return true;
         std::this_thread::sleep_for(std::chrono::milliseconds(20));

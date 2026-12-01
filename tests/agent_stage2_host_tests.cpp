@@ -849,21 +849,39 @@ void RealEncoder(const fs::path& folder) {
     CHECK(com_kept.load() > 0 && com_not_kept.load() == 0);
 }
 
-// Pressing on and on sends nothing to a body: the fake cameras are asked for their frames and for nothing else (no cancel of a stalled read),
-// and no line of the log, as the Agent writes it, names a cause of a body's control (the causes of codes 18 to 22).
+// Pressing on and on sends nothing to a body: no body is looked for and no camera is made, the watchdog is called by the ticks and by
+// nothing else (once per camera per tick of a running session, the presses add no call), Live goes on (C is drawn again from newer frames
+// of the cameras after the last press), and no line of the log, as the Agent writes it, names a cause of a body's control (the causes of
+// codes 18 to 22).
 void PressesSendNothingToABody(const fs::path& folder) {
     ClearLog();
     Agent agent(Boundaries(folder));
     CHECK(StartAndDraw(agent).has_value());
-    const int cancels_before = world.cancel_calls, reads_before = world.jpeg_reads;
+    const int cancels_before = world.cancel_calls, ticks_before = ticks_given;
+    const int discovered = world.discover_calls, made = world.cameras_made;
     for (int round = 0; round < 24; ++round) {
         const auto serial = State(agent).placement.serial;
         const auto direction = round % 2 == 0 ? WpdAgentV2Direction::Right : WpdAgentV2Direction::Left;
         CHECK(Step(agent, direction, serial, round % 3 == 0 ? WpdAgentV2StepSize::Fine : WpdAgentV2StepSize::Coarse) == "PressAccepted");
         Expect(SettledNow(agent).has_value(), "the hand lane settles after a press");
     }
-    CHECK(world.cancel_calls == cancels_before);
-    CHECK(world.jpeg_reads > reads_before);
+    // A pair that was drawn already is not drawn again with the same plan: a newer picture with P unchanged is drawn from newer frames.
+    const auto last = CompositeFrame(agent);
+    CHECK(last.has_value());
+    if (last) {
+        const auto serial = State(agent).placement.serial;
+        Expect(PumpUntil(agent, [&] {
+            const auto next = CompositeFrame(agent);
+            return next && next->frame_number > last->frame_number && next->placement_serial == serial;
+        }, 10000), "C is drawn from newer frames after the presses");
+    }
+    CHECK(State(agent).presses[1].allowed);
+    CHECK(world.discover_calls == discovered && world.cameras_made == made);
+    const int ticks = ticks_given - ticks_before;
+    CHECK(ticks > 0);
+    Expect(world.cancel_calls - cancels_before == static_cast<int>(kAgentLiveCameraCount) * ticks,
+        "the watchdog is called once per camera per tick and by nothing else: calls=" + std::to_string(world.cancel_calls - cancels_before) +
+            " ticks=" + std::to_string(ticks));
     StopAndWait(agent);
     for (const auto& line : LogCopy()) {
         const auto written = AgentLogLine(line);
