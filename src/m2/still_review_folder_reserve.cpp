@@ -7,6 +7,11 @@
 
 namespace a0::m2::still_review_folder_reserve {
 
+void ValidateReviewDirectoryBeforeRead(const std::filesystem::path& job, review_io::V2PathPins& pins){
+    (void)pins;
+    if(std::filesystem::exists(job))throw std::invalid_argument("review directory already exists; never overwrite");
+}
+
 void ReserveNewReviewDirectory(const std::filesystem::path& job, review_io::V2PathPins& pins){
     std::filesystem::create_directories(job.parent_path());pins.Pin(job.parent_path(),true);
     if(!std::filesystem::create_directory(job))throw std::runtime_error("cannot reserve new review directory");pins.Pin(job,true);

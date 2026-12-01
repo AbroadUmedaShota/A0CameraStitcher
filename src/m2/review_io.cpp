@@ -511,7 +511,7 @@ std::filesystem::path NormalizedAbsolute(const std::filesystem::path& path) {
 }
 
 V2PathPins::~V2PathPins() { for (const auto handle : handles_) CloseHandle(handle); }
-void V2PathPins::Pin(const std::filesystem::path& path, const bool leaf_is_directory) {
+void V2PathPins::Pin(const std::filesystem::path& path, const bool leaf_is_directory, MissingPath missing) {
     const auto text = path.native();
     if (text.size() < 3 || text[1] != L':' || (text[2] != L'\\' && text[2] != L'/')
         || !((text[0] >= L'A' && text[0] <= L'Z') || (text[0] >= L'a' && text[0] <= L'z'))
@@ -550,7 +550,7 @@ void V2PathPins::Pin(const std::filesystem::path& path, const bool leaf_is_direc
             OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
         if (handle == INVALID_HANDLE_VALUE) {
             const auto error = GetLastError();
-            if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) continue;
+            if (missing == MissingPath::Allow && (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND)) continue;
             throw std::invalid_argument("v2 path ancestor cannot be pinned");
         }
         BY_HANDLE_FILE_INFORMATION info{};

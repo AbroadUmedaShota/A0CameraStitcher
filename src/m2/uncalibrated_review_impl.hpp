@@ -140,8 +140,9 @@ StillReviewResult WriteUncalibratedStillReview(const StillReviewRequest& r){
     for(const auto& path:{a_path,b_path,job/L"uncalibrated-review.jpg.partial",job/L"uncalibrated-review.jpg",job/L"uncalibrated-review.json.partial",job/L"uncalibrated-review.json"})RequireReviewPathLength(path);
     if(r.manual_revision)RequireReviewPathLength(NormalizedAbsolute(r.manual_revision->parent_report));
     if(a_path.parent_path().filename()!=L"CAM-A" || b_path.parent_path().filename()!=L"CAM-B")throw std::invalid_argument("review A/B original paths are not alias-bound");
-    if(std::filesystem::exists(job))throw std::invalid_argument("review directory already exists; never overwrite");
-    V2PathPins pins;pins.Pin(a_path);pins.Pin(b_path);pins.Pin(job,true);
+    V2PathPins pins;
+    ValidateReviewDirectoryBeforeRead(job,pins);
+    pins.Pin(a_path);pins.Pin(b_path);pins.Pin(job,true);
     LockedReadFile a_file(a_path,false,true),b_file(b_path,false,true);
     if(a_file.SameFileAs(b_file))throw std::invalid_argument("review originals must be distinct physical files");
     ComApartment apartment;auto factory=CreateFactory();

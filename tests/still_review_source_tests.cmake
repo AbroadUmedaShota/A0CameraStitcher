@@ -3,10 +3,11 @@
 #      only (WriteBytesToNewFile, FlushGeneratedPartial, LockedReadFile::RenameToWithoutReplace, the NewJpegStream constructor and
 #      RemoveReportlessReviewComposite), with at least one there.
 #   2. The writer's unit (still_review.cpp, the three files it includes and its two private headers) has no word that writes a file or
-#      creates a folder: it writes through review_io and reserves its folder through still_review_folder_reserve.hpp, whose three
+#      creates a folder: it writes through review_io and reserves its folder through still_review_folder_reserve.hpp, whose four
 #      functions it calls once each.
 #   3. The words that create a folder are in still_review_folder_reserve.cpp only, 4 of them (the two reservations of the writer as they
-#      were); that unit and its header define and declare the three functions, and no other file of the writer defines them.
+#      were). Both reservation variants define the four functions and the shared header declares them.
+#      The variant for existing directories has no direct write or folder creation.
 #   4. None of review_io, the writer, the reservation or the hook setters has #if, LoadLibrary, GetProcAddress or a BCrypt call.
 #   5. offline_stitcher.cpp has no #if, no A0_ENABLE_UNCALIBRATED_REVIEW and no definition of a tool that moved to review_io.
 #   6. The setters of the writer's own hooks are defined in tests/still_review_test_hooks.cpp, once each, and in no source of src/m2.
@@ -26,6 +27,7 @@ set(a0_files
     writer_hooks=src/m2/still_review_hooks.hpp
     reserve_hpp=src/m2/still_review_folder_reserve.hpp
     reserve_cpp=src/m2/still_review_folder_reserve.cpp
+    existing_cpp=src/m2/still_review_folder_existing.cpp
     setters=tests/still_review_test_hooks.cpp
     offline=src/m2/offline_stitcher.cpp)
 foreach(a0_entry IN LISTS a0_files)
@@ -45,7 +47,7 @@ set(a0_writer_keys writer_cpp writer_impl writer_session writer_report writer_ho
 set(a0_folder_words "create_director|CreateDirectory")
 set(a0_write_words "ofstream|fopen|_wfopen|CreateFileW|CreateFile2|MoveFileEx|MoveFileW|ReplaceFile|CopyFile|CreateDirectory|create_director|fs::rename|filesystem::rename|fs::remove|filesystem::remove|remove_all|DeleteFile|RemoveDirectory|WriteFile|SetFileInformationByHandle")
 set(a0_delete_words "fs::remove|filesystem::remove|remove_all|DeleteFile|RemoveDirectory")
-set(a0_reserve_functions ReserveNewReviewDirectory ReserveSessionParentDirectories ReserveNewSessionDirectory)
+set(a0_reserve_functions ValidateReviewDirectoryBeforeRead ReserveNewReviewDirectory ReserveSessionParentDirectories ReserveNewSessionDirectory)
 set(a0_setters SetAfterReviewJpegTestHook SetBeforeReviewReturnTestHook SetReviewDeadlineExpiresAtCheckTestHook)
 set(a0_moved_definitions "class LockedReadFile" "class V2PathPins" "class NewJpegStream" "class ComApartment" "struct JpegSnapshot"
     "struct EncodedJpegIdentity" "struct JpegDimensions" "void InvokeTestHook(" "bool SameFileIdentity(" "void CheckHresult("
@@ -127,7 +129,7 @@ function(a0_check prefix out)
     if(a0_inside EQUAL 0)
         a0_fail("review_io_cpp: no file deletion inside the named functions (the check would read nothing)")
     endif()
-    # 2. The writer's unit: no word that writes a file or creates a folder; the three reservations are called once each.
+    # 2. The writer's unit: no direct writes or folder creation; every reservation function is called once.
     foreach(a0_key IN LISTS a0_writer_keys)
         a0_count("${${prefix}_${a0_key}}" "${a0_write_words}" a0_n)
         if(NOT a0_n EQUAL 0)
@@ -149,10 +151,14 @@ function(a0_check prefix out)
                 a0_fail("${a0_key}: defines ${a0_function}")
             endif()
         endforeach()
-        # 3. The definitions are in the reservation unit, the declarations in its header.
+        # 3. Each reservation variant defines the linker seam; their common header declares it.
         a0_count_literal("${${prefix}_reserve_cpp}" "void ${a0_function}(const std::filesystem::path& job, review_io::V2PathPins& pins){" a0_n)
         if(NOT a0_n EQUAL 1)
             a0_fail("reserve_cpp: ${a0_function} is defined ${a0_n} time(s), not once")
+        endif()
+        a0_count_literal("${${prefix}_existing_cpp}" "void ${a0_function}(" a0_n)
+        if(NOT a0_n EQUAL 1)
+            a0_fail("existing_cpp: ${a0_function} is defined ${a0_n} time(s), not once")
         endif()
         a0_count_literal("${${prefix}_reserve_hpp}" "void ${a0_function}(const std::filesystem::path& job, review_io::V2PathPins& pins);" a0_n)
         if(NOT a0_n EQUAL 1)
@@ -163,8 +169,12 @@ function(a0_check prefix out)
     if(NOT a0_n EQUAL 4)
         a0_fail("reserve_cpp: ${a0_n} word(s) that create a folder, not 4")
     endif()
+    a0_count("${${prefix}_existing_cpp}" "${a0_write_words}" a0_n)
+    if(NOT a0_n EQUAL 0)
+        a0_fail("existing_cpp: ${a0_n} word(s) that write a file or create a folder")
+    endif()
     # 4. No #if, no provider loading, no SHA-256 of their own.
-    foreach(a0_key review_io_hpp review_io_cpp ${a0_writer_keys} reserve_cpp setters)
+    foreach(a0_key review_io_hpp review_io_cpp ${a0_writer_keys} reserve_cpp existing_cpp setters)
         a0_count("${${prefix}_${a0_key}}" "#[ \t]*if|LoadLibrary|GetProcAddress|BCrypt" a0_n)
         if(NOT a0_n EQUAL 0)
             a0_fail("${a0_key}: ${a0_n} #if, LoadLibrary, GetProcAddress or BCrypt")
@@ -187,7 +197,7 @@ function(a0_check prefix out)
         if(NOT a0_n EQUAL 1)
             a0_fail("setters: ${a0_setter} is defined ${a0_n} time(s), not once")
         endif()
-        foreach(a0_key review_io_cpp ${a0_writer_keys} reserve_cpp offline)
+        foreach(a0_key review_io_cpp ${a0_writer_keys} reserve_cpp existing_cpp offline)
             a0_count_literal("${${prefix}_${a0_key}}" "void ${a0_setter}(" a0_n)
             if(NOT a0_n EQUAL 0)
                 a0_fail("${a0_key}: defines ${a0_setter}")
@@ -211,6 +221,7 @@ set(a0_faults
     "review_io_cpp|CreateDirectoryW(path.c_str(),nullptr)@SC@"
     "review_io_cpp|void Stray(const std::filesystem::path& p){std::error_code e@SC@std::filesystem::remove(p,e)@SC@}"
     "reserve_cpp|void Extra(const std::filesystem::path& job){std::filesystem::create_directory(job)@SC@}"
+    "existing_cpp|void Extra(const std::filesystem::path& job){std::filesystem::create_directory(job)@SC@}"
     "writer_impl|void ReserveNewReviewDirectory(const std::filesystem::path& job, review_io::V2PathPins& pins){}"
     "writer_session|#if defined(A0_ENABLE_UNCALIBRATED_REVIEW)"
     "review_io_cpp|HMODULE m=LoadLibraryExW(L\"bcrypt.dll\",nullptr,0)@SC@"

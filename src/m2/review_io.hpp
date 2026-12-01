@@ -176,8 +176,11 @@ std::filesystem::path NormalizedAbsolute(const std::filesystem::path& path);
 // junction/rename while profile, inputs and the commit pipeline are active.
 class V2PathPins final {
 public:
+    enum class MissingPath { Allow, Reject };
+
     ~V2PathPins();
-    void Pin(const std::filesystem::path& path, bool leaf_is_directory = false);
+    void Pin(const std::filesystem::path& path, bool leaf_is_directory = false,
+        MissingPath missing = MissingPath::Allow);
 private:
     std::vector<HANDLE> handles_;
 };

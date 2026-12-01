@@ -714,6 +714,7 @@ target_link_libraries(a0_m2_offline_stitcher PRIVATE a0_m2_review_io)
 # out of the offline stitcher and without any #if, so that the development window and the camera agent can call the same writer.
 #   a0_m2_still_review                  the writer; it calls the folder reservation of still_review_folder_reserve.hpp but has no body for it
 #   a0_m2_still_review_folder_reserve   the reservation that creates the folders (the window, the StillReview program and their tests)
+#   a0_m2_still_review_folder_existing the reservation for a folder already made by the capture record store
 #   a0_m2_still_review_test_hooks       the setters of the writer's own test hooks (defined with the tests below; tests and the window only)
 # Only the targets of A0_M2_STILL_REVIEW_ALLOWED_USERS may reach the writer; the offline stitcher and the product M2Adapter may not.
 if(A0_BUILD_WPD_DUAL_PREVIEW OR A0_BUILD_WPD_CAMERA_AGENT)
@@ -726,7 +727,10 @@ if(A0_BUILD_WPD_DUAL_PREVIEW OR A0_BUILD_WPD_CAMERA_AGENT)
     target_include_directories(a0_m2_still_review_folder_reserve PRIVATE src/m2)
     target_link_libraries(a0_m2_still_review_folder_reserve PUBLIC a0_m2_still_review)
     target_compile_definitions(a0_m2_still_review_folder_reserve PRIVATE UNICODE _UNICODE NOMINMAX)
-    foreach(a0_still_review_library a0_m2_still_review a0_m2_still_review_folder_reserve)
+    add_library(a0_m2_still_review_folder_existing STATIC src/m2/still_review_folder_existing.cpp)
+    target_link_libraries(a0_m2_still_review_folder_existing PRIVATE a0_m2_review_io)
+    target_compile_definitions(a0_m2_still_review_folder_existing PRIVATE UNICODE _UNICODE NOMINMAX)
+    foreach(a0_still_review_library a0_m2_still_review a0_m2_still_review_folder_reserve a0_m2_still_review_folder_existing)
         if(MSVC)
             target_compile_options(${a0_still_review_library} PRIVATE /W4 /permissive- /EHsc /utf-8)
         else()
@@ -1845,7 +1849,7 @@ if(BUILD_TESTING)
         # source contracts of the split (reads the sources; runs nothing); and the setters' absence from the product libraries' objects.
         add_executable(a0_review_io_tests tests/review_io_tests.cpp)
         target_include_directories(a0_review_io_tests PRIVATE src/m2)
-        target_link_libraries(a0_review_io_tests PRIVATE a0_m2_review_io ole32 windowscodecs)
+        target_link_libraries(a0_review_io_tests PRIVATE a0_m2_review_io a0_m2_still_review_folder_existing ole32 windowscodecs)
         target_compile_definitions(a0_review_io_tests PRIVATE UNICODE _UNICODE NOMINMAX)
         if(MSVC)
             target_compile_options(a0_review_io_tests PRIVATE /W4 /permissive- /EHsc /utf-8)
@@ -1860,7 +1864,7 @@ if(BUILD_TESTING)
             find_program(A0_DUMPBIN_EXECUTABLE dumpbin HINTS "${a0_linker_directory}" REQUIRED)
             add_test(NAME still_review_setter_symbol_contracts
                 COMMAND "${CMAKE_COMMAND}" "-DDUMPBIN=${A0_DUMPBIN_EXECUTABLE}"
-                    "-DPRODUCT_LIBRARIES=$<TARGET_FILE:a0_m2_still_review>|$<TARGET_FILE:a0_m2_review_io>|$<TARGET_FILE:a0_m2_still_review_folder_reserve>"
+                    "-DPRODUCT_LIBRARIES=$<TARGET_FILE:a0_m2_still_review>|$<TARGET_FILE:a0_m2_review_io>|$<TARGET_FILE:a0_m2_still_review_folder_reserve>|$<TARGET_FILE:a0_m2_still_review_folder_existing>"
                     "-DTEST_HOOK_LIBRARY=$<TARGET_FILE:a0_m2_still_review_test_hooks>"
                     -P "${CMAKE_SOURCE_DIR}/tests/still_review_symbol_tests.cmake")
             set_tests_properties(still_review_setter_symbol_contracts PROPERTIES TIMEOUT 120)

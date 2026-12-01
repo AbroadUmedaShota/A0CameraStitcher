@@ -6,6 +6,7 @@
 // the test fails (it is never skipped).
 
 #include "review_io.hpp"
+#include "still_review_folder_reserve.hpp"
 
 #include "a0/m2/experimental/still_review.hpp"
 
@@ -225,6 +226,55 @@ void PinsAndReparseInBothShapes() {
     }
 }
 
+void ReservedCaptureDirectories() {
+    namespace reserve = a0::m2::still_review_folder_reserve;
+    TempSandbox sandbox;
+    const auto run = sandbox.Root() / L"operator-wpd" / L"pairs" / L"run-1000-1";
+    const auto review = run / L"review";
+    const auto fallback = run / L"review-fallback";
+    fs::create_directories(run);
+
+    {
+        io::V2PathPins pins;
+        Check(Throws([&] { reserve::ValidateReviewDirectoryBeforeRead(review, pins); }),
+            "capture reservation refuses a missing directory before reading originals");
+        Check(Throws([&] { reserve::ReserveNewReviewDirectory(review, pins); }) && !fs::exists(review),
+            "capture reservation does not create the missing directory");
+        Check(Throws([&] { reserve::ReserveSessionParentDirectories(review, pins); }) &&
+            Throws([&] { reserve::ReserveNewSessionDirectory(review, pins); }) && !fs::exists(review),
+            "capture reservation refuses both session-only operations");
+    }
+    fs::create_directory(review);
+    fs::create_directory(fallback);
+    for (const auto& directory : {review, fallback}) {
+        io::V2PathPins pins;
+        reserve::ValidateReviewDirectoryBeforeRead(directory, pins);
+        reserve::ReserveNewReviewDirectory(directory, pins);
+        Check(fs::is_empty(directory), "pinning a reserved capture directory does not write it");
+        const auto file = directory / L"already-present";
+        const std::vector<std::uint8_t> bytes{17, 31};
+        WriteFileBytes(file, bytes);
+        Check(Throws([&] { reserve::ReserveNewReviewDirectory(directory, pins); }) && ReadFileBytes(file) == bytes,
+            "capture reservation rechecks emptiness and preserves occupied contents");
+    }
+    const auto target = sandbox.Root() / L"empty-target";
+    fs::create_directory(target);
+    const auto link = run / L"redirected";
+    {
+        ScopedDirectoryJunction junction(link, target);
+        io::V2PathPins pins;
+        Check(Throws([&] { reserve::ValidateReviewDirectoryBeforeRead(link, pins); }) &&
+            Throws([&] { reserve::ReserveNewReviewDirectory(link, pins); }) && fs::is_empty(target),
+            "capture reservation leaves a directory junction and its target alone");
+    }
+    WriteFileBytes(link, {});
+    {
+        io::V2PathPins pins;
+        Check(Throws([&] { reserve::ValidateReviewDirectoryBeforeRead(link, pins); }),
+            "capture reservation refuses an ordinary empty file");
+    }
+}
+
 // 2. A name that is already there (a file, or a broken junction) is refused, and what was there keeps its bytes.
 void ExistingNamesAreRefused() {
     TempSandbox sandbox;
@@ -306,6 +356,7 @@ void ReportlessRemoval() {
 int main() {
     try {
         PinsAndReparseInBothShapes();
+        ReservedCaptureDirectories();
         ExistingNamesAreRefused();
         PathLengthLimit();
         ShaIsTheCallers();
