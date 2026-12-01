@@ -1,0 +1,237 @@
+{
+  "schemaVersion": "a0.camera-agent.wpd-dual.v4",
+  "simulation": false,
+  "marker": "WpdDual",
+  "requestId": "wd-0002",
+  "success": true,
+  "resultCode": "AgentState",
+  "payload": {
+    "cameras": [
+      {
+        "alias": "CAM-A",
+        "state": "live",
+        "frameCount": 30,
+        "frameAgeMs": 45,
+        "failureText": ""
+      },
+      {
+        "alias": "CAM-B",
+        "state": "live",
+        "frameCount": 29,
+        "frameAgeMs": 60,
+        "failureText": ""
+      }
+    ],
+    "presses": [
+      {
+        "press": "StartLive",
+        "allowed": false,
+        "reason": "ライブは動いています"
+      },
+      {
+        "press": "StopLive",
+        "allowed": true,
+        "reason": ""
+      },
+      {
+        "press": "StepPosition",
+        "allowed": false,
+        "reason": "校正の途中です"
+      },
+      {
+        "press": "CapturePair",
+        "allowed": false,
+        "reason": "校正の途中です"
+      },
+      {
+        "press": "ReturnToAutomatic",
+        "allowed": false,
+        "reason": "校正の途中です"
+      },
+      {
+        "press": "ReleaseCameraHold",
+        "allowed": false,
+        "reason": "校正の途中です"
+      },
+      {
+        "press": "ApproveCaptureSettings",
+        "allowed": false,
+        "reason": "校正の途中です"
+      },
+      {
+        "press": "RecalibrationOpen",
+        "allowed": false,
+        "reason": "校正はもう始まっています"
+      },
+      {
+        "press": "RecalibrationShoot",
+        "allowed": true,
+        "reason": ""
+      },
+      {
+        "press": "RecalibrationAbort",
+        "allowed": false,
+        "reason": "止められる計算はありません"
+      },
+      {
+        "press": "RecalibrationDecide",
+        "allowed": false,
+        "reason": "決める結果はありません"
+      },
+      {
+        "press": "RecalibrationLeave",
+        "allowed": true,
+        "reason": ""
+      }
+    ],
+    "composite": {
+      "status": "drawn",
+      "unconfirmed": true,
+      "frameNumber": 12,
+      "rows": [
+        {
+          "kind": "unconfirmed",
+          "text": "未確認　この合成はまだ確かめていません（校正が正式ではありません）"
+        },
+        {
+          "kind": "position",
+          "text": "位置: 校正の時のまま"
+        },
+        {
+          "kind": "seamVideo",
+          "text": "継ぎ目のずれ（映像）: この画面では測りません"
+        },
+        {
+          "kind": "seamStill",
+          "text": "継ぎ目の線 約 0.11 mm（1 px）: まだ撮影していません"
+        }
+      ]
+    },
+    "placement": {
+      "source": "fixed-condition",
+      "serial": 0
+    },
+    "level": [
+      {
+        "alias": "CAM-A",
+        "position": "左側のカメラ",
+        "mark": "none",
+        "text": "本体の水準器: 値は出ていません（本体の値は、カメラが水平に近い時だけ出します）",
+        "photoTilt": {
+          "state": "tilted",
+          "figure": "arrowUpRight",
+          "old": false,
+          "text": [
+            "写真で測った傾き: 左右 0.4° / 前後 -1.0°　精度は未検証。",
+            "1 時間より前の写真で測りました（その後 1 回撮影しました）"
+          ]
+        }
+      },
+      {
+        "alias": "CAM-B",
+        "position": "右側のカメラ",
+        "mark": "none",
+        "text": "本体の水準器: 値は出ていません（本体の値は、カメラが水平に近い時だけ出します）",
+        "photoTilt": {
+          "state": "tilted",
+          "figure": "arrowDown",
+          "old": true,
+          "text": [
+            "写真で測った傾き: 左右 0.4° / 前後 -1.0°　精度は未検証。",
+            "30 分前の写真で測りました"
+          ]
+        }
+      }
+    ],
+    "stepPosition": {
+      "cameras": [
+        {
+          "alias": "CAM-B",
+          "text": "右側の映像"
+        }
+      ]
+    },
+    "capture": {
+      "status": "none",
+      "purpose": "none",
+      "rows": [],
+      "allowed": {
+        "allowed": false,
+        "code": "calibrating",
+        "reason": "校正の途中です"
+      },
+      "result": null
+    },
+    "holds": [],
+    "holdsReadable": true,
+    "settings": {
+      "status": "approved",
+      "settingsSerial": 73519,
+      "rows": [
+        {
+          "kind": "settingsRead",
+          "text": "撮影の設定: 両方のカメラで同じです（ISO 100・シャッター 1/125・絞り f/8）"
+        },
+        {
+          "kind": "settingsNotice",
+          "text": "この設定で承認済みです。"
+        }
+      ],
+      "action": "この設定で承認",
+      "confirm": {
+        "text": "読んだ撮影の設定を承認しますか。承認すると、次の撮影からこの設定で撮ります。設定が変わった時は、もう一度承認が要ります。",
+        "accept": "承認する",
+        "cancel": "やめる"
+      }
+    },
+    "calibration": {
+      "phase": "guide",
+      "flowSerial": 0,
+      "entryRows": [
+        {
+          "kind": "text",
+          "text": "校正は、カメラを設置した後、カメラを動かした後、アプリが勧めた時に行います。図面を替えるたびには要りません。"
+        },
+        {
+          "kind": "text",
+          "text": "校正の間は、カメラの高さ・ピントリング・ズームに触らないでください。"
+        },
+        {
+          "kind": "text",
+          "text": "校正の直後の水準器は前の値のままです。新しくするには、図面を外してマットだけで 1 回撮ってください。"
+        }
+      ],
+      "rows": [
+        {
+          "kind": "head",
+          "text": "校正（1/2）図面を外して、マットだけにしてから押してください。カメラには触らないでください。"
+        }
+      ],
+      "busy": false,
+      "choices": [
+        {
+          "action": "shootMat",
+          "label": "マットで校正（1/2）",
+          "enabled": true,
+          "reason": "",
+          "safe": false
+        },
+        {
+          "action": "leave",
+          "label": "やめる",
+          "enabled": true,
+          "reason": "",
+          "safe": false
+        }
+      ],
+      "outcome": null,
+      "inForce": {
+        "sequence": 3,
+        "mark": "checked",
+        "chip": "",
+        "rows": []
+      },
+      "suggest": null
+    }
+  }
+}
