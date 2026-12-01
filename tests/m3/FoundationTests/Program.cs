@@ -144,6 +144,7 @@ var tests = new (string Name, Func<Task> Run)[]
     ("WPD calibration pictures that do not check out are not handed on (#351, #434)", WpdCalibrationImageFilesTests.APictureThatDoesNotCheckOutIsNotHandedOnAsync),
     ("WPD calibration pictures are under the application folder on a fixed drive (#351, #434)", WpdCalibrationImageFilesTests.TheLocationIsUnderTheApplicationFolderAndOnAFixedDriveAsync),
     ("WPD calibration picture source only reads (#351, #434)", WpdCalibrationImageFilesTests.TheSourceOnlyReadsAsync),
+    ("WPD stage 4 capture uses only the current stage 4 state, and a flow that is open shuts it (#351, #434)", WpdStage4CaptureControlsTests.CaptureUsesOnlyTheCurrentStage4StateAsync),
     ("WPD dual v2 client writes nothing before an accepted hello (#351)", WpdCameraAgentClientV2Tests.NothingIsWrittenBeforeAnAcceptedHelloAsync),
     ("WPD dual v2 client stops at an Agent of stage 1 and never falls back to v1 (#351)", WpdCameraAgentClientV2Tests.AnAgentOfStageOneStopsTheClientAndNothingFallsBackToV1Async),
     ("WPD dual v2 client sends nothing again and makes no press ID for a retry (#351)", WpdCameraAgentClientV2Tests.NothingIsSentAgainAndNoPressIdIsMadeForARetryAsync),
