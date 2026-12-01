@@ -118,7 +118,7 @@ public:
             if(!FlushFileBuffers(partial_))throw std::runtime_error("capture partial flush failed");
             CloseHandle(partial_);partial_=INVALID_HANDLE_VALUE;
             const auto saved=PersistVerifiedWpdStill(*evidence_,alias_,std::move(payload),deadline_);
-            outcome_.success=saved.success;outcome_.path=saved.path;outcome_.bytes=saved.bytes;outcome_.sha256=saved.sha256;
+            outcome_.success=saved.success;outcome_.published=saved.published;outcome_.path=saved.path;outcome_.bytes=saved.bytes;outcome_.sha256=saved.sha256;
             Log(alias_+" original_saved=1 bytes="+std::to_string(saved.bytes)+" sha256="+saved.sha256);
             std::wcout<<L"saved_original="<<saved.path.wstring()<<std::endl;
         }catch(const std::exception& error){Fail(error.what(),dynamic_cast<const WpdStillOutOfFocus*>(&error)!=nullptr);}
@@ -151,6 +151,7 @@ public:
             // reads the notice queue once, bounded, so the completion it is about to emit is not
             // left for the next press. Read-only notices; nothing is imported or resent.
             if(run_ && shutter_dispatched_ && opened_ && !cancelled_)run_->ObserveCompletionBeforeClose();
+            if(run_)outcome_.holds=observed_.holds;
             Log(alias_+" capture_completion "+DescribeWpdStillCaptureObservation(observed_));
             if(observed_.shutter_attempted)Log(alias_+" completion_wait "+DescribeWpdStillCompletionWait(observed_));
             if(observed_.failure.result!=WpdStillFailureObservationResult::NotRun){
@@ -158,6 +159,7 @@ public:
                 outcome_.late_object_event=observed_.failure.late_object_event;
             }
         }
+        if(preflight_only_)outcome_.holds=preflight_record_.holds;
         if(partial_!=INVALID_HANDLE_VALUE){CloseHandle(partial_);partial_=INVALID_HANDLE_VALUE;}
         if(opened_){
             busy_tick_=GetTickCount64();busy_=true;const auto hr=device_->Close();busy_=false;
@@ -242,6 +244,7 @@ VerifiedStillPreflight CheckStillOnce(const std::wstring& id,const std::string& 
     WpdStillRefusal refusal;
     const auto result=RunStillOnce(id,alias,true,deadline,true,&refusal);
     VerifiedStillPreflight status{result.success,result.closed,result.error,result.out_of_focus,StillPreflightKind::None,std::nullopt};
+    status.holds=result.holds;
     if(!result.success){
         // A Close that failed, or a deadline that passed after a clean read, is not the camera's own state.
         status.kind=refusal.kind;status.event_code=refusal.event_code;

@@ -139,6 +139,13 @@ const std::vector<unsigned char>& Candidate::Bytes() const noexcept { return *by
 
 bool Candidate::Attributable() const noexcept { return attributable_; }
 
+CaptureCandidate::CaptureCandidate(const std::vector<unsigned char>& bytes, bool attributable) noexcept
+    : bytes_(&bytes), attributable_(attributable) {}
+
+const std::vector<unsigned char>& CaptureCandidate::Bytes() const noexcept { return *bytes_; }
+
+bool CaptureCandidate::Attributable() const noexcept { return attributable_; }
+
 // Every function below that writes or makes a folder runs inside detail::Guarded: a failure comes out as a RecordStoreError with a
 // fixed text. The text of a file system error holds the path (and so the name of the user), so it is never passed on.
 
@@ -364,8 +371,8 @@ std::unique_ptr<ExclusiveStream> OpenExclusiveStream(
 PersistOutcome PersistOriginalExactlyOne(
     const RecordRun& run,
     const SafeName& alias,
-    const std::vector<Candidate>& candidates,
-    std::optional<std::chrono::steady_clock::time_point> deadline,
+    const std::vector<CaptureCandidate>& candidates,
+    std::chrono::steady_clock::time_point deadline,
     const StateCallback& on_state) {
     // The caller's state callback is not part of the store: what it throws must come out as it was thrown, not as a failure of the
     // place. The callback is called through a wrapper that keeps the exception, stops the work with a marker that Guarded does not
@@ -385,12 +392,17 @@ PersistOutcome PersistOriginalExactlyOne(
     try {
         return detail::Guarded([&] {
             constexpr std::string_view transaction = "capture";
-            if (detail::LongestPersistPathChars(run.Path(), transaction, alias.Str(), candidates) > detail::kMaxPathChars) {
+            std::vector<Candidate> named;
+            named.reserve(candidates.size());
+            for (const auto& candidate : candidates) {
+                named.emplace_back("camera-original.jpg", candidate.Bytes(), candidate.Attributable());
+            }
+            if (detail::LongestPersistPathChars(run.Path(), transaction, alias.Str(), named) > detail::kMaxPathChars) {
                 throw RecordStoreError("capture record path is too long to be written safely");
             }
             detail::RequireReparseFreeChain(run.Path());
             return detail::PersistOriginalExactlyOne(
-                run.Path(), transaction, alias.Str(), candidates, deadline, {}, {}, guarded_callback);
+                run.Path(), transaction, alias.Str(), named, deadline, {}, {}, guarded_callback);
         });
     } catch (const CallbackFailed&) {
         std::rethrow_exception(callback_failure);

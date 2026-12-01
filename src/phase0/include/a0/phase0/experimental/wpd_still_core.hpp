@@ -1,0 +1,511 @@
+#pragma once
+
+// Windowless still preflight, event attribution and acquisition. The caller supplies the channel.
+#include "a0/phase0/experimental/capture_hold_signals.hpp"
+#include "a0/phase0/experimental/wpd_live_view_transfer.hpp"
+#include <algorithm>
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <optional>
+#include <span>
+#include <stdexcept>
+#include <chrono>
+#include <thread>
+#include <exception>
+#include <cstdio>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace a0::phase0::experimental {
+enum class WpdStillOperation { Ready, LiveStatus, ImageQuality, ImageSize, RecordingMedia, Events, CaptureNoAf, ObjectInfo, Object };
+inline bool ValidStillHandle(DWORD handle){return handle!=0 && handle!=0xffffffff;}
+inline std::uint32_t StillLittleEndian(std::span<const unsigned char> data,size_t offset,size_t size){
+    if(size==0 || size>4 || offset>data.size() || size>data.size()-offset)throw std::runtime_error("truncated still metadata");
+    std::uint32_t value{};for(size_t i=0;i<size;++i)value|=static_cast<std::uint32_t>(data[offset+i])<<(8*i);return value;
+}
+struct WpdStillEvent {std::uint16_t code{};DWORD parameter{};};
+inline std::vector<WpdStillEvent> ParseWpdStillEvents(std::span<const unsigned char> data){
+    const auto count=StillLittleEndian(data,0,2);
+    if(count>1024 || data.size()!=2+6*static_cast<size_t>(count))throw std::runtime_error("invalid Nikon event payload");
+    std::vector<WpdStillEvent> result;result.reserve(count);
+    for(size_t i=0;i<count;++i)result.push_back({static_cast<std::uint16_t>(StillLittleEndian(data,2+6*i,2)),StillLittleEndian(data,4+6*i,4)});
+    return result;
+}
+// A rejected event names its code and whether the shutter had been sent, so a
+// completion left over from an earlier capture (read by the next preflight) is
+// distinguishable from a second completion inside one capture (#381).
+inline std::string WpdStillEventCodeText(std::uint16_t code){char text[8]{};std::snprintf(text,sizeof text,"0x%04x",static_cast<unsigned>(code));return text;}
+class WpdStillEventRejected final:public std::runtime_error {
+public:
+    WpdStillEventRejected(const std::string& reason,std::uint16_t code,bool after_shutter):
+        std::runtime_error(reason+" code="+WpdStillEventCodeText(code)+" phase="+(after_shutter?"after_shutter":"before_shutter")),
+        code_(code),after_shutter_(after_shutter){}
+    std::uint16_t Code()const{return code_;}
+    bool AfterShutter()const{return after_shutter_;}
+private:
+    std::uint16_t code_{};bool after_shutter_{};
+};
+// How many notices of each code one session has read (#430). Only the code is kept: the
+// parameter (an object handle or storage ID) is never counted, stored or logged.
+class WpdStillEventCounts final {
+public:
+    void Add(std::span<const WpdStillEvent> events){for(const auto& event:events)++counts_[event.code];}
+    bool Empty()const{return counts_.empty();}
+    // "0x4006:1,0xc102:1" in ascending code order, or "none".
+    std::string Describe()const{
+        if(counts_.empty())return "none";
+        std::string text;
+        for(const auto& [code,count]:counts_)text+=std::string(text.empty()?"":",")+WpdStillEventCodeText(code)+":"+std::to_string(count);
+        return text;
+    }
+private:
+    std::map<std::uint16_t,unsigned> counts_;
+};
+// What a preflight read from the camera, filled as it goes so that a preflight that stops on its
+// first rejected notice still shows every notice of that read and of the reads before it.
+struct WpdStillPreflightRecord {
+    unsigned polls{};WpdStillEventCounts codes;bool refresh{};
+    std::vector<unsigned char> recording_media;
+    CaptureHoldSignals holds{.notification_read_complete=true};
+};
+enum class WpdStillStateRefusal {LiveViewOn,Quality,Size,RecordingMedia,NotSettled,NotReady};
+// A preflight refusal that is the camera's own answer (capture setting, readiness, an unsettled
+// state), as opposed to a transport failure or an expired deadline. The text is the one the
+// untyped exception carried before.
+class WpdStillStateRefused final:public std::runtime_error {
+public:
+    WpdStillStateRefused(WpdStillStateRefusal reason,const char* text):std::runtime_error(text),reason_(reason){}
+    WpdStillStateRefusal Reason()const{return reason_;}
+private:
+    WpdStillStateRefusal reason_;
+};
+class WpdStillEventLedger final {
+public:
+    void Observe(std::span<const WpdStillEvent> events,bool after_shutter){
+        for(const auto& event:events){
+            auto reject=[&](const char* reason){throw WpdStillEventRejected(reason,event.code,after_shutter);};
+            if(event.code==0x4006 || event.code==0xc104)continue; // property/obsolete event, no image ownership.
+            if(event.code==0x4004 || event.code==0x4008 || event.code==0xc10c){
+                // StoreAdded invalidates preflight; its parameter is not an
+                // image handle. After shutter, any such change is terminal.
+                if(after_shutter)reject("camera storage/metadata/live state changed during capture");
+                refresh_required_=true;continue; // Never grants image ownership.
+            }
+            if(event.code==0xc101){
+                if(!after_shutter)reject("pending SDRAM object");
+                if(handle_)reject("ambiguous SDRAM object");
+                if(!ValidStillHandle(event.parameter))reject("invalid SDRAM object handle");
+                handle_=event.parameter;
+            }else if(event.code==0xc102 || event.code==0x400d){
+                // Before shutter it belongs to an earlier capture; after shutter
+                // a second one is a duplicate. Both stay terminal.
+                if(!after_shutter)reject("pending capture completion");
+                if(completed_)reject("duplicate capture completion");
+                completed_=true;completion_code_=event.code;
+            }else if(event.code==0x4002)reject("unexpected card image event");
+            else reject("unclassified capture event");
+        }
+    }
+    std::optional<DWORD> Handle()const{return handle_;}
+    bool Completed()const{return completed_;}
+    std::uint16_t CompletionCode()const{return completion_code_;}
+    bool ProfileRefreshRequired()const{return refresh_required_;}
+private:
+    std::optional<DWORD> handle_;bool completed_{},refresh_required_{};std::uint16_t completion_code_{};
+};
+struct WpdStillObjectInfo {std::uint32_t bytes{},width{},height{};};
+inline WpdStillObjectInfo ParseWpdStillObjectInfo(std::span<const unsigned char> data){
+    if(data.size()<52 || data.size()>4096 || StillLittleEndian(data,4,2)!=0x3801)throw std::runtime_error("still object is not JPEG metadata");
+    WpdStillObjectInfo result{StillLittleEndian(data,8,4),StillLittleEndian(data,26,4),StillLittleEndian(data,30,4)};
+    if(result.bytes==0 || result.bytes>WpdStillImageMaxPayloadBytes || result.width!=7360 || result.height!=4912)throw std::runtime_error("still object violates FX JPEG Fine L profile");
+    return result;
+}
+inline std::wstring ParseWpdStillString(std::span<const unsigned char> data){
+    if(data.empty() || data[0]==0 || data.size()!=1+2*static_cast<size_t>(data[0]) || data[data.size()-1]!=0 || data[data.size()-2]!=0)throw std::runtime_error("invalid PTP string");
+    std::wstring value;for(size_t i=0;i+1<data[0];++i){auto c=StillLittleEndian(data,1+2*i,2);if(!c || c>127)throw std::runtime_error("non-ASCII image dimensions");value.push_back(static_cast<wchar_t>(c));}return value;
+}
+struct WpdStillPayload {std::vector<unsigned char> jpeg;WpdStillObjectInfo info;bool complete_event{};};
+// #381: the completion event (0xC102/0x400D) can reach the camera's queue after
+// the image has been read. A leftover is read by the next capture's preflight
+// and stops it as "pending capture completion". Before closing, the capture
+// therefore keeps polling the same session for it, inside the 180 s transaction
+// deadline. This is observation, not a retry: nothing is resent and a missing
+// completion does not fail an otherwise verified capture.
+// Upper bound per camera. The SDRAM-object wait (15 s) already allows for a slow
+// body; the completion follows the same exposure, so a third of that is ample
+// and costs at most 2 x 5 s of the 180 s budget for a pair. No measured
+// completion delay exists yet (an estimate): review it against `completion_wait_ms`
+// from the field logs rather than treating 5 s as established.
+inline constexpr std::chrono::milliseconds kWpdStillCompletionWaitMax{5000};
+// Same cadence as the other event polls in this file (100 ms).
+inline constexpr std::chrono::milliseconds kWpdStillCompletionPoll{100};
+struct WpdStillCompletionWait {std::chrono::milliseconds max{kWpdStillCompletionWaitMax},poll{kWpdStillCompletionPoll};};
+enum class WpdStillCompletionWaitResult {NotReached,AlreadySeen,Seen,TimedOut,Aborted};
+inline const char* WpdStillCompletionWaitResultText(WpdStillCompletionWaitResult result){
+    switch(result){
+    case WpdStillCompletionWaitResult::AlreadySeen:return "already_seen";
+    case WpdStillCompletionWaitResult::Seen:return "seen";
+    case WpdStillCompletionWaitResult::TimedOut:return "timeout";
+    case WpdStillCompletionWaitResult::Aborted:return "aborted";
+    default:return "not_reached";
+    }
+}
+// Filled on every exit of a capture, failures included, so each capture can log
+// whether its completion event was read before the session closed. Completion is
+// still not required for success (#381 observation).
+// #430: a body whose shutter was dispatched but whose capture did not reach the completion
+// observation (OutOfFocus, an import failure, an unconfirmed shutter) still polls its notices
+// once, up to the same bound, before its session closes, so a completion notice it is about to
+// emit is not left in the camera for the next press to find. Observation only: nothing is
+// resent, no object is read or imported, and a missing completion changes no result.
+// NotRun: the observation did not apply (no shutter dispatched, the completion already read, or
+// the success path's own wait ran). Seen: the completion arrived. TimedOut: the bound passed.
+// Aborted: the deadline, a stop or a cancel ended the wait first, with no further I/O.
+// Rejected: the ledger refused a notice (a second image, a storage or state change, an unknown
+// code). ReadFailed: a read failed while still admitted. ObjectEvent: an image notice (0xC101)
+// was read; it is recorded and the observation stops.
+enum class WpdStillFailureObservationResult {NotRun,Seen,TimedOut,Aborted,Rejected,ReadFailed,ObjectEvent};
+inline const char* WpdStillFailureObservationResultText(WpdStillFailureObservationResult result){
+    switch(result){
+    case WpdStillFailureObservationResult::Seen:return "seen";
+    case WpdStillFailureObservationResult::TimedOut:return "timeout";
+    case WpdStillFailureObservationResult::Aborted:return "aborted";
+    case WpdStillFailureObservationResult::Rejected:return "rejected";
+    case WpdStillFailureObservationResult::ReadFailed:return "read_failed";
+    case WpdStillFailureObservationResult::ObjectEvent:return "object_event";
+    default:return "not_run";
+    }
+}
+struct WpdStillFailureObservation {
+    WpdStillFailureObservationResult result{};long long waited_ms{},max_ms{};
+    // A 0xC101 was read during the observation (the body may hold an image nothing retrieved).
+    bool late_object_event{};
+    // Code of the notice the ledger refused, 0 when none.
+    std::uint16_t rejected_code{};
+    WpdStillEventCounts codes;
+};
+// The line written after `completion_wait` when the observation ran (#430). Codes and counts only.
+inline std::string DescribeWpdStillFailureObservation(const WpdStillFailureObservation& observation){
+    return std::string("result=")+WpdStillFailureObservationResultText(observation.result)+
+        " waited_ms="+std::to_string(observation.waited_ms)+" max_ms="+std::to_string(observation.max_ms)+
+        " late_object_event="+(observation.late_object_event?"1":"0")+
+        " rejected_code="+(observation.rejected_code?WpdStillEventCodeText(observation.rejected_code):std::string("none"))+
+        " codes="+observation.codes.Describe();
+}
+struct WpdStillCaptureObservation {
+    bool shutter_attempted{},complete_event{};std::uint16_t complete_event_code{};
+    WpdStillCompletionWaitResult completion_wait{};long long completion_wait_ms{};
+    WpdStillFailureObservation failure;
+    CaptureHoldSignals holds{.notification_read_complete=true};
+};
+// The line that field counting relies on (#381): keep the three keys and their
+// format exactly. Wait details go to DescribeWpdStillCompletionWait instead.
+inline std::string DescribeWpdStillCaptureObservation(const WpdStillCaptureObservation& observation){
+    return std::string("shutter_attempted=")+(observation.shutter_attempted?"1":"0")+
+        " complete_event="+(observation.complete_event?"1":"0")+
+        " complete_event_code="+(observation.complete_event?WpdStillEventCodeText(observation.complete_event_code):std::string("none"));
+}
+// The log fields for the completion wait (#381), written after the
+// capture_completion line: `result=timeout` is a completion that was not seen
+// before the session closed; `aborted` means the deadline or a stop ended the
+// wait first; `already_seen` means no wait was needed.
+inline std::string DescribeWpdStillCompletionWait(const WpdStillCaptureObservation& observation,const WpdStillCompletionWait& wait={}){
+    return std::string("result=")+WpdStillCompletionWaitResultText(observation.completion_wait)+
+        " waited_ms="+std::to_string(observation.completion_wait_ms)+
+        " max_ms="+std::to_string(wait.max.count());
+}
+class WpdStillOutOfFocus final:public std::runtime_error {
+public:WpdStillOutOfFocus():std::runtime_error("camera reports OutOfFocus; no automatic AF or shutter retry"){}
+};
+template<class Channel>
+inline void RecordGateHoldEvents(const Channel& channel,CaptureHoldSignals& facts){
+    if constexpr(requires{channel.CardImageReported();channel.PreShutterObjectReported();channel.AdditionalObjectReported();}){
+        facts.card_image=facts.card_image || channel.CardImageReported();
+        facts.object_at_preflight=facts.object_at_preflight || channel.PreShutterObjectReported();
+        facts.additional_unattributed_object=facts.additional_unattributed_object || channel.AdditionalObjectReported();
+    }
+}
+template<class Channel>
+inline void WaitWpdStillReady(Channel& channel,const std::function<bool()>& may_continue){
+    if(!may_continue)throw std::invalid_argument("missing still admission");
+        auto until=std::chrono::steady_clock::now()+std::chrono::seconds(10);
+        for(;;){if(!may_continue())throw std::runtime_error("still transaction deadline/stop");const auto r=channel.Ready();if(r.Ok())return;
+            if(r.error==WpdLiveViewResultError::MtpRejected && r.mtp_response==0xa002)throw WpdStillOutOfFocus();
+            const bool busy=r.error==WpdLiveViewResultError::MtpRejected && r.mtp_response==0x2019;
+            if(busy && std::chrono::steady_clock::now()>=until)throw WpdStillStateRefused(WpdStillStateRefusal::NotReady,"still camera not ready");
+            if(!busy)throw std::runtime_error("still camera not ready");
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));}
+}
+// `record` (#430), when given, is filled as the reads happen: every notice code of every batch is
+// counted before the ledger judges that batch, so a batch that stops the preflight is still shown
+// whole. The judgement itself is unchanged and stops at the first rejected notice as before.
+template<class Channel>
+inline WpdStillEventLedger ReadWpdStillPreflight(Channel& channel,const std::function<bool()>& may_continue,WpdStillPreflightRecord* record=nullptr){
+    if(!may_continue)throw std::invalid_argument("missing still preflight admission");
+    auto active=[&]{if(!may_continue())throw std::runtime_error("still transaction deadline/stop");};
+    auto ready=[&]{WaitWpdStillReady(channel,may_continue);};
+    auto validate_profile=[&]{
+    auto live=channel.Read(WpdStillOperation::LiveStatus,16);
+    if(live.size()!=1)throw std::runtime_error("capture requires Live View off");
+    if(live[0]!=0)throw WpdStillStateRefused(WpdStillStateRefusal::LiveViewOn,"capture requires Live View off");
+    auto quality=channel.Read(WpdStillOperation::ImageQuality,16);
+    if(quality.size()!=1 && quality.size()!=2)throw std::runtime_error("capture requires JPEG Fine only; camera settings unchanged");
+    if(StillLittleEndian(quality,0,quality.size())!=2)throw WpdStillStateRefused(WpdStillStateRefusal::Quality,"capture requires JPEG Fine only; camera settings unchanged");
+    if(ParseWpdStillString(channel.Read(WpdStillOperation::ImageSize,128))!=L"7360x4912")throw WpdStillStateRefused(WpdStillStateRefusal::Size,"capture requires FX JPEG L; camera settings unchanged");
+    };
+    active();
+    if(record)record->holds.notification_read_complete=false;
+    ready();validate_profile();
+    auto poll=[&](WpdStillEventLedger& baseline){
+        std::vector<WpdStillEvent> events;
+        try{events=ParseWpdStillEvents(channel.Read(WpdStillOperation::Events,8192));}
+        catch(...){if(record)RecordGateHoldEvents(channel,record->holds);throw;}
+        if(record){
+            ++record->polls;record->codes.Add(events);
+            for(const auto& event:events){
+                if(event.code==0xc101)record->holds.object_at_preflight=true;
+                if(event.code==0x4002)record->holds.card_image=true;
+            }
+        }
+        baseline.Observe(events,false);
+    };
+    auto drain_preflight=[&](WpdStillEventLedger& baseline){
+        active();poll(baseline);
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));active();
+        poll(baseline);
+    };
+    WpdStillEventLedger ledger;drain_preflight(ledger);
+    if(ledger.ProfileRefreshRequired()){
+        if(record)record->refresh=true;
+        active();ready();validate_profile();
+        // One read-only refresh, then a new bounded baseline. Never loop until
+        // a changing camera looks stable or carry an old object into capture.
+        WpdStillEventLedger settled;drain_preflight(settled);
+        if(settled.ProfileRefreshRequired())throw WpdStillStateRefused(WpdStillStateRefusal::NotSettled,"camera state did not settle after capture profile refresh");
+    }
+    active();
+    if(record)record->holds.notification_read_complete=true;
+    auto media=channel.Read(WpdStillOperation::RecordingMedia,1);
+    if(media.size()!=1 || media.front()!=1)
+        throw WpdStillStateRefused(WpdStillStateRefusal::RecordingMedia,"capture requires SDRAM recording; camera settings unchanged");
+    if(record)record->recording_media=std::move(media);
+    active();return ledger;
+}
+// One camera's capture, split into the steps a pair transaction interleaves
+// (#389): Preflight, Shutter, then Collect (or RetainUncertainShutterCandidate
+// when the shutter acknowledgement failed). The ledger, object handle and
+// observation belong to this run and its channel only, so an event read from one
+// body is never credited to the other even if both report the same handle.
+template<class Channel>
+class WpdStillCaptureRunCore {
+public:
+    WpdStillCaptureRunCore(Channel& channel,std::function<bool()> may_continue,
+        std::function<void(std::span<const unsigned char>)> partial_sink,
+        WpdStillCaptureObservation* observation=nullptr,WpdStillCompletionWait wait={}):
+        channel_(channel),may_continue_(std::move(may_continue)),partial_sink_(std::move(partial_sink)),observation_(observation),wait_(wait){
+        if(!may_continue_ || !partial_sink_)throw std::invalid_argument("missing capture admission/partial sink");
+        if(observation_)*observation_={};
+    }
+    WpdStillCaptureRunCore(const WpdStillCaptureRunCore&)=delete;
+    WpdStillCaptureRunCore& operator=(const WpdStillCaptureRunCore&)=delete;
+    // Profile and event baseline. No exposure happens before this passes.
+    void Preflight(WpdStillPreflightRecord* record=nullptr){
+        auto& report=record?*record:local_preflight_;
+        try{ledger_=ReadWpdStillPreflight(channel_,may_continue_,&report);}
+        catch(...){signals_=report.holds;Publish();throw;}
+        signals_=report.holds;preflighted_=true;Publish();
+    }
+    // Hands the single shutter to the transport. Throws if it was refused or
+    // its acknowledgement is unconfirmed; the caller must never resend it.
+    void Shutter(){
+        if(!preflighted_)throw std::logic_error("shutter before preflight");
+        Publisher publisher{*this};
+        channel_.ShutterOnce();
+    }
+    // A failed acknowledgement can still follow a real exposure. Observe once
+    // and retain an attributable candidate only as a private partial; never
+    // resend the shutter or promote it to canonical original.jpg. Best effort:
+    // the original uncertain shutter failure stays the terminal result.
+    void RetainUncertainShutterCandidate()noexcept{
+        if(!preflighted_ || !channel_.CaptureAttempted())return;
+        Publisher publisher{*this};
+        try{
+            const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(15);
+            while(!ledger_.Handle()){
+                Active();ObserveEvents(ReadEvents(),true);
+                if(!ledger_.Handle()){
+                    if(std::chrono::steady_clock::now()>=until)break;
+                    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                }
+            }
+            if(ledger_.Handle()){
+                channel_.AuthorizeObject(ledger_);
+                object_authorized_=true;
+                const auto info=ParseWpdStillObjectInfo(channel_.Read(WpdStillOperation::ObjectInfo,4096));
+                channel_.Read(WpdStillOperation::Object,info.bytes,partial_sink_);
+            }
+        }catch(...){}
+    }
+    // Waits for this body's image, reads it, then observes the completion event
+    // (#381) before the caller closes the session.
+    WpdStillPayload Collect(){
+        if(!preflighted_ || !channel_.CaptureAttempted())throw std::logic_error("collect before shutter");
+        if(!channel_.CaptureConfirmed())throw std::runtime_error("unconfirmed shutter cannot publish an original");
+        Publisher publisher{*this};
+        // A shutter acknowledgement alone does not prove exposure completion.
+        // Observe its final readiness/focus result before waiting for an image.
+        Ready();
+        const auto event_deadline=std::chrono::steady_clock::now()+std::chrono::seconds(15);
+        while(!ledger_.Handle()){
+            Active();ObserveEvents(ReadEvents());
+            if(!ledger_.Handle()){
+                if(std::chrono::steady_clock::now()>=event_deadline)throw std::runtime_error("fresh SDRAM capture event timeout");
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            }
+        }
+        channel_.AuthorizeObject(ledger_);object_authorized_=true;Ready();
+        const auto info=ParseWpdStillObjectInfo(channel_.Read(WpdStillOperation::ObjectInfo,4096));
+        auto bytes=channel_.Read(WpdStillOperation::Object,info.bytes,partial_sink_);
+        if(bytes.size()!=info.bytes)throw std::runtime_error("still image byte count mismatch");
+        for(int i=0;i<2;++i){
+            Active();ObserveEvents(ReadEvents());
+            if(i==0)std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
+        Active();if(!channel_.CaptureConfirmed())throw std::runtime_error("unconfirmed shutter cannot publish an original");
+        AwaitCompletion();
+        RecordGateHoldEvents(channel_,signals_);
+        if(signals_.card_image)throw WpdStillEventRejected("unexpected card image event",0x4002,true);
+        if(signals_.additional_unattributed_object)throw WpdStillEventRejected("ambiguous SDRAM object",0xc101,true);
+        return {std::move(bytes),info,ledger_.Completed()};
+    }
+    // #430: called by the owner just before it closes the session. When this body's shutter was
+    // dispatched and its completion has not been read (a failed capture never reached the wait
+    // that follows a successful import), polls the notice queue, bounded by `wait_` and the
+    // transaction admission, until the completion arrives. Reads 0x90C7 only: no object is read
+    // or authorized, the shutter is not resent, and no result of the capture changes. An image
+    // notice (0xC101) is recorded as `late_object_event` and ends the observation. Never throws.
+    void ObserveCompletionBeforeClose()noexcept{
+        if(!preflighted_ || !channel_.CaptureAttempted() || ledger_.Completed() ||
+            wait_result_!=WpdStillCompletionWaitResult::NotReached || failure_.result!=WpdStillFailureObservationResult::NotRun)return;
+        failure_.max_ms=wait_.max.count();
+        try{ObserveFailureCompletion();}
+        catch(...){failure_.result=WpdStillFailureObservationResult::ReadFailed;}
+        Publish();
+    }
+    bool ShutterAttempted()const{return channel_.CaptureAttempted();}
+    std::optional<std::chrono::steady_clock::time_point> ShutterDispatchedAt()const{return channel_.ShutterDispatchedAt();}
+private:
+    struct Publisher {
+        WpdStillCaptureRunCore& run;
+        ~Publisher(){run.Publish();}
+    };
+    // Copying failure_ allocates (it holds a map); an allocation failure must not terminate.
+    void Publish()noexcept{
+        if(!observation_)return;
+        try{
+            observation_->shutter_attempted=channel_.CaptureAttempted();
+            observation_->complete_event=ledger_.Completed();
+            observation_->complete_event_code=ledger_.CompletionCode();
+            observation_->completion_wait=wait_result_;observation_->completion_wait_ms=wait_ms_;
+            observation_->failure=failure_;
+            observation_->holds=signals_;
+            RecordGateHoldEvents(channel_,observation_->holds);
+            observation_->holds.shutter_not_sent=!channel_.CaptureAttempted();
+            observation_->holds.shutter_uncertain=channel_.CaptureAttempted() && !channel_.CaptureConfirmed();
+            observation_->holds.authorized_import_incomplete=object_authorized_;
+            if(channel_.CaptureAttempted()){
+                const bool fully_observed=
+                    wait_result_==WpdStillCompletionWaitResult::AlreadySeen ||
+                    wait_result_==WpdStillCompletionWaitResult::Seen ||
+                    wait_result_==WpdStillCompletionWaitResult::TimedOut ||
+                    failure_.result==WpdStillFailureObservationResult::Seen ||
+                    failure_.result==WpdStillFailureObservationResult::TimedOut;
+                observation_->holds.notification_read_complete=!notification_failed_ && fully_observed;
+            }
+        }catch(...){}
+    }
+    void Active()const{if(!may_continue_())throw std::runtime_error("still transaction deadline/stop");}
+    void Ready(){WaitWpdStillReady(channel_,may_continue_);}
+    std::vector<WpdStillEvent> ReadEvents(){
+        try{return ParseWpdStillEvents(channel_.Read(WpdStillOperation::Events,8192));}
+        catch(...){notification_failed_=true;throw;}
+    }
+    void ObserveEvents(std::span<const WpdStillEvent> events,bool after_failure=false){
+        for(const auto& event:events){
+            if(event.code==0x4002)signals_.card_image=true;
+            if(event.code!=0xc101)continue;
+            if(after_failure)signals_.object_after_failure=true;
+            if(saw_object_ || !ValidStillHandle(event.parameter))signals_.additional_unattributed_object=true;
+            saw_object_=true;
+        }
+        try{ledger_.Observe(events,true);}
+        catch(...){notification_failed_=true;throw;}
+    }
+    // Polls this session's own event queue until its completion arrives, the
+    // bound passes, or the transaction stops admitting I/O. An event that the
+    // ledger rejects (duplicate completion, storage change) stays terminal. A
+    // read that fails only because admission ended is an abort, not a failure:
+    // the image is already complete and the caller's deadline check decides.
+    void AwaitCompletion(){
+        if(ledger_.Completed()){wait_result_=WpdStillCompletionWaitResult::AlreadySeen;wait_ms_=0;return;}
+        const auto start=std::chrono::steady_clock::now();
+        struct Elapsed {
+            WpdStillCaptureRunCore& run;std::chrono::steady_clock::time_point start;
+            ~Elapsed(){run.wait_ms_=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-start).count();}
+        } elapsed{*this,start};
+        wait_result_=WpdStillCompletionWaitResult::Aborted;
+        for(;;){
+            const auto waited=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-start);
+            if(!may_continue_())return;
+            if(waited>=wait_.max){wait_result_=WpdStillCompletionWaitResult::TimedOut;return;}
+            std::this_thread::sleep_for(std::min(wait_.poll,wait_.max-waited));
+            if(!may_continue_())return;
+            try{ObserveEvents(ReadEvents());}
+            catch(const WpdStillEventRejected&){throw;}
+            catch(...){if(may_continue_())throw;return;}
+            if(ledger_.Completed()){wait_result_=WpdStillCompletionWaitResult::Seen;return;}
+        }
+    }
+    void ObserveFailureCompletion(){
+        const auto start=std::chrono::steady_clock::now();
+        const auto finish=[&](WpdStillFailureObservationResult result){
+            failure_.result=result;
+            failure_.waited_ms=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-start).count();
+        };
+        for(;;){
+            const auto waited=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-start);
+            if(!may_continue_())return finish(WpdStillFailureObservationResult::Aborted);
+            if(waited>=wait_.max)return finish(WpdStillFailureObservationResult::TimedOut);
+            std::this_thread::sleep_for(std::min(wait_.poll,wait_.max-waited));
+            if(!may_continue_())return finish(WpdStillFailureObservationResult::Aborted);
+            std::vector<WpdStillEvent> events;
+            try{events=ReadEvents();}
+            catch(...){return finish(may_continue_()?WpdStillFailureObservationResult::ReadFailed:WpdStillFailureObservationResult::Aborted);}
+            // Counted before the ledger judges the batch, as in the preflight.
+            failure_.codes.Add(events);
+            if(std::any_of(events.begin(),events.end(),[](const WpdStillEvent& e){return e.code==0xc101;}))failure_.late_object_event=true;
+            try{ObserveEvents(events,true);}
+            catch(const WpdStillEventRejected& rejected){
+                failure_.rejected_code=rejected.Code();
+                return finish(WpdStillFailureObservationResult::Rejected);
+            }
+            if(failure_.late_object_event && !ledger_.Completed())return finish(WpdStillFailureObservationResult::ObjectEvent);
+            if(ledger_.Completed())return finish(WpdStillFailureObservationResult::Seen);
+        }
+    }
+    Channel& channel_;
+    std::function<bool()> may_continue_;
+    std::function<void(std::span<const unsigned char>)> partial_sink_;
+    WpdStillCaptureObservation* observation_{};
+    WpdStillCompletionWait wait_;
+    WpdStillEventLedger ledger_;
+    WpdStillPreflightRecord local_preflight_;
+    CaptureHoldSignals signals_{.notification_read_complete=true};
+    bool notification_failed_{},object_authorized_{},saw_object_{};
+    bool preflighted_{};
+    WpdStillCompletionWaitResult wait_result_{};long long wait_ms_{};
+    WpdStillFailureObservation failure_;
+};
+} // namespace a0::phase0::experimental

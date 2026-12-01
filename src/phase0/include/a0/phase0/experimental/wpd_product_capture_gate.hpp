@@ -248,6 +248,9 @@ public:
     [[nodiscard]] bool ShutterAttempted() const noexcept { return shutter_attempted_; }
     [[nodiscard]] bool ShutterConfirmed() const noexcept { return shutter_confirmed_; }
     [[nodiscard]] bool Closed() const noexcept { return state_ == State::Closed; }
+    [[nodiscard]] bool CardImageReported() const noexcept { return card_image_reported_; }
+    [[nodiscard]] bool PreShutterObjectReported() const noexcept { return pre_shutter_object_reported_; }
+    [[nodiscard]] bool AdditionalObjectReported() const noexcept { return additional_object_reported_; }
 
     [[nodiscard]] bool Admit(IPortableDeviceValues* request, bool owner_allows_dispatch) {
         const bool armed = std::exchange(armed_, false);
@@ -377,20 +380,34 @@ private:
         if (evidence_.size() < 2) return false;
         const std::size_t count = evidence_[0] | (static_cast<std::size_t>(evidence_[1]) << 8);
         if (count > product_capture_detail::kMaxEventCount || evidence_.size() != 2 + 6 * count) return false;
+        // Inspect the full, completed batch so the hold still has any later
+        // card/object indication when an earlier event stopped attribution.
+        bool clean = true;
         for (std::size_t offset = 2; offset < evidence_.size(); offset += 6) {
             const auto code = evidence_[offset] | (static_cast<unsigned>(evidence_[offset + 1]) << 8);
-            if (code == 0x4002u) return false;
+            if (code == 0x4002u) {
+                card_image_reported_ = true;
+                clean = false;
+            }
             if (code == 0x4004u || code == 0x4008u || code == 0xc10cu) capture_media_verified_ = false;
             if (code != 0xc101u) continue;
-            if (!shutter_confirmed_ || observed_handle_) return false;
+            if (!shutter_confirmed_) {
+                pre_shutter_object_reported_ = true;
+                clean = false;
+                continue;
+            }
             std::uint32_t handle = 0;
             for (unsigned octet = 0; octet < 4; ++octet) {
                 handle |= static_cast<std::uint32_t>(evidence_[offset + 2 + octet]) << (8 * octet);
             }
-            if (!product_capture_detail::ValidObjectHandle(handle)) return false;
-            observed_handle_ = handle;
+            if (observed_handle_ || !product_capture_detail::ValidObjectHandle(handle)) {
+                additional_object_reported_ = true;
+                clean = false;
+            } else {
+                observed_handle_ = handle;
+            }
         }
-        return true;
+        return clean;
     }
 
     [[nodiscard]] bool AdmitTransferStep(const product_capture_detail::RequestShape& shape) {
@@ -418,6 +435,7 @@ private:
     std::vector<unsigned char> evidence_;
     bool arm_issued_{}, armed_{}, shutter_attempted_{}, shutter_confirmed_{};
     bool capture_media_verified_{}, object_info_started_{}, object_info_finished_{}, object_started_{};
+    bool card_image_reported_{}, pre_shutter_object_reported_{}, additional_object_reported_{};
     std::optional<std::uint32_t> observed_handle_, object_handle_;
     std::wstring context_;
     std::optional<std::uint64_t> expected_;

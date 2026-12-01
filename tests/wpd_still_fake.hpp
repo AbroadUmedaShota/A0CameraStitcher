@@ -31,6 +31,7 @@ public:
     // is queued there and only a later session's preflight 0x90C7 reads it.
     std::vector<WpdStillEvent>* camera_queue{};bool completion_late{},duplicate_completion{},duplicate_sent{};
     int preflight_reads{};
+    std::vector<unsigned char> recording_media{1};
     int shutters{},object_reads{},ends{},profile_reads{};bool event_sent{},metadata_sent{};DWORD current_operation{};size_t offset{};
     std::vector<unsigned char> jpeg{0xff,0xd8,7,8,9,10,0xff,0xd9},data;
     // #389: one trace shared by both synthetic bodies, "<tag>:<opcode>[(<arg>)]"
@@ -44,6 +45,7 @@ public:
     // Scripted batches for the post-shutter 0x90C7 reads, in order; empty after.
     std::vector<std::vector<WpdStillEvent>> post_script;bool use_script{};
     size_t post_reads{}; // Post-shutter event reads so far.
+    WpdLiveViewExchange Emulate(IPortableDeviceValues* request){return Exchange(request);}
 protected:
     WpdLiveViewExchange Exchange(IPortableDeviceValues* request) override {
         DWORD id{},code{};request->GetUnsignedIntegerValue(WPD_PROPERTY_COMMON_COMMAND_ID,&id);
@@ -63,6 +65,7 @@ protected:
             current_operation=code;offset=0;
             if(code==0x1015){if(parameter==0xd1a2){++profile_reads;data={static_cast<unsigned char>((live_on || (live_on_after_refresh && profile_reads>1))?1:0)};}
                 else if(parameter==0x5004)data={static_cast<unsigned char>((bad_quality || (bad_quality_after_refresh && profile_reads>1))?4:2)};
+                else if(parameter==0xd10b)data=recording_media;
                 else{Require(parameter==0x5003);data=Text((wrong_size || (wrong_size_after_refresh && profile_reads>1))?L"5520x3680":L"7360x4912");}}
             else if(code==0x90c7){
                 const int preflight_read=preflight_reads;
