@@ -927,7 +927,7 @@ A0CameraStitcher.StillReview --recalibrate-from-pair --camera-a <JPEG> --camera-
 | `--unverified` | 確かめられなかった時に、警告を見たうえで人が確定できる（`confirm`）か、確定させない（`refuse`） | `confirm`（所有者の決定） |
 | `--pair-id` `--measured-at` | 改訂に書く組の識別子と撮影の時刻（UTC）。無ければ画像のハッシュと現在の時刻から作る | |
 
-三つの既定は `recalibration_job.hpp` の定数（`kRecalibrationSeamPlacement`・`kRecalibrationRasterPlacement`・`kRecalibrationUnverifiedPolicy`）1 か所にある。
+三つの既定は `recalibration_job_core.hpp` の定数（`kRecalibrationSeamPlacement`・`kRecalibrationRasterPlacement`・`kRecalibrationUnverifiedPolicy`）1 か所にある。
 
 ### 結果の読み方
 

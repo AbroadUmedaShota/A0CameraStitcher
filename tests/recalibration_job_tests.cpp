@@ -10,6 +10,8 @@
 // A0_BUILD_WPD_RECALIBRATION and `off` otherwise. Argument 4 `full` (not run by ctest) adds a whole run with the real computation on a rendered
 // pair in which both cameras were moved (A and B by different amounts). The settings folders are temporary copies.
 // Every range, line and tolerance below is a value of this test; the rig and the paper are synthetic.
+// The header of the job core comes first: it must stand on its own (the camera program reads it without the window header).
+#include "a0/phase0/experimental/recalibration_job_core.hpp"
 #include "a0/common/protocol_json.hpp"
 #include "a0/m2/experimental/fixed_composite_condition_v2.hpp"
 #include "a0/m2/experimental/fixed_composite_condition_v3.hpp"
@@ -2391,11 +2393,160 @@ void VerificationDiagnosticsInTheReport(const Pair& pair) {
         CHECK(report.object.count("verification") == 0 && !HasLine(o.log_lines, "recalibration_verification"));
     }
 }
+
+// ---- The job core, with a sink of its own (recalibration_job_core.hpp) ----
+// The record is kept in memory and every question that the job puts to the sink is counted, so the tests see what the core asks and
+// what it never does: it makes no folder and no record file itself.
+struct MemorySink final : RecalibrationRecordSink {
+    fs::path review_folder;                 // the answer to SampleReviewFolder (the review writer writes the sample composite there)
+    fs::path copies_folder;                 // where SampleOriginals puts the two copies when it does not refuse
+    bool refuse_originals = false;
+    bool staging_taken = false;             // CreateStaging says that the folder is there already
+    bool throw_on_create = false;
+    bool throw_on_write = false;
+    int created = 0, originals_asked = 0, review_asked = 0;
+    std::map<std::string, std::string> records;
+    std::vector<std::string> log;
+    bool CreateStaging() override {
+        ++created;
+        if (throw_on_create) throw std::runtime_error("the sink cannot make its folder");
+        return !staging_taken;
+    }
+    void WriteRecord(std::string_view name, const std::vector<std::uint8_t>& bytes) override {
+        if (throw_on_write) throw std::runtime_error("the sink cannot keep a record");
+        const std::string key(name);
+        if (records.count(key)) throw std::runtime_error("a record is not replaced");
+        records[key] = std::string(bytes.begin(), bytes.end());
+    }
+    std::optional<RecalibrationSampleOriginals> SampleOriginals(const fs::path& original_a, const fs::path& original_b) override {
+        ++originals_asked;
+        if (refuse_originals) return std::nullopt;
+        const auto copy_a = copies_folder / recalibration_job_detail::CanonicalOriginalRelative(rc::kReferenceCamera);
+        const auto copy_b = copies_folder / recalibration_job_detail::CanonicalOriginalRelative(rc::kTargetCamera);
+        fs::create_directories(copy_a.parent_path());
+        fs::create_directories(copy_b.parent_path());
+        fs::copy_file(original_a, copy_a);
+        fs::copy_file(original_b, copy_b);
+        return RecalibrationSampleOriginals{copy_a, copy_b};
+    }
+    fs::path SampleReviewFolder() override { ++review_asked; return review_folder; }
+    void Log(std::string line) override { log.push_back(std::move(line)); }
+};
+
+const char* const kCoreRecordNames[] = {"recalibration-report.json", "estimate-record.json", "candidate-profile.json", "candidate-revision.json"};
+
+std::string FirstWord(const std::string& line) { return line.substr(0, line.find(' ')); }
+
+void JobCore(const Pair& pair) {
+    const auto settings = MakeSettings("settings-core");
+    const auto before = Snapshot(settings);
+    {   // The same job through the core with a sink of its own and through the window's RunRecalibrationJob: the same outcome and the same
+        // record bytes. The core made nothing at the place that the request names, and its log lines went to the sink.
+        MemorySink sink;
+        sink.review_folder = root / "core-review-a";
+        auto request = Request(settings, pair, "core-record-a", FakeComputation(Fake::ready));
+        const auto core = RunRecalibrationJobCore(request, sink);
+        CHECK(core.candidate.has_value() && core.log_lines.empty() && !core.screen_lines.empty());
+        CHECK(sink.created == 1 && sink.originals_asked == 0 && sink.review_asked == 1);
+        for (const char* name : kCoreRecordNames) CHECK(sink.records.count(name) == 1);
+        CHECK(!fs::exists(request.staging_folder) && Snapshot(settings) == before);
+        CHECK(fs::exists(sink.review_folder / "uncalibrated-review.json") && fs::exists(sink.review_folder / "uncalibrated-review.jpg"));
+        CHECK(HasLine(sink.log, "recalibration_stage name=sample") && HasLine(sink.log, "recalibration_verdict verdict=") && AllPlain(sink.log));
+        CHECK(sink.records.count("recalibration-report.json") == 1 && PlainRecord(sink.records["recalibration-report.json"]));
+        if (core.candidate) {
+            const auto& c = *core.candidate;
+            CHECK(HashOf(sink.records["estimate-record.json"]) == c.condition.revision.change.report_sha256.value_or("") && sink.records["candidate-profile.json"] == c.profile_bytes &&
+                sink.records["candidate-revision.json"] == c.text);
+        }
+
+        auto window_request = Request(settings, pair, "core-record-window", FakeComputation(Fake::ready));
+        const auto window = RunRecalibrationJob(window_request);
+        CHECK(window.verdict == core.verdict && window.ready == core.ready && window.findings.size() == core.findings.size());
+        for (std::size_t i = 0; i < std::min(window.findings.size(), core.findings.size()); ++i)
+            CHECK(window.findings[i].code == core.findings[i].code && window.findings[i].klass == core.findings[i].klass && window.findings[i].reason == core.findings[i].reason);
+        CHECK(window.screen_lines == core.screen_lines && window.pair_id == core.pair_id && window.sequence == core.sequence);
+        for (const char* name : kCoreRecordNames) CHECK(ReadAll(window_request.staging_folder / name) == sink.records[name]);
+        // The seam crops: both have them or neither, and the bytes agree.
+        const bool window_crops = fs::exists(window_request.staging_folder / "seam-crops.png");
+        CHECK(window_crops == (sink.records.count("seam-crops.png") == 1) && window_crops == window.seam_crops.has_value() && window_crops == core.seam_crops.has_value());
+        if (window_crops && sink.records.count("seam-crops.png")) CHECK(ReadAll(window_request.staging_folder / "seam-crops.png") == sink.records["seam-crops.png"]);
+        // The log lines are the same lines in the same order, with the seconds left out of the comparison.
+        CHECK(window.log_lines.size() == sink.log.size());
+        for (std::size_t i = 0; i < std::min(window.log_lines.size(), sink.log.size()); ++i) CHECK(FirstWord(window.log_lines[i]) == FirstWord(sink.log[i]));
+    }
+    {   // The originals are not named the way the review writer takes them, and the sink refuses: no sample is made, the job ends as a failed
+        // sample (never usable), and nothing is copied. The record that was made before the sample is still kept.
+        MemorySink sink;
+        sink.review_folder = root / "core-review-c";
+        sink.refuse_originals = true;
+        auto request = Request(settings, pair, "core-record-c", FakeComputation(Fake::ready), true);
+        const auto o = RunRecalibrationJobCore(request, sink);
+        CHECK(sink.originals_asked == 1 && sink.review_asked == 0 && !fs::exists(sink.review_folder) && !fs::exists(request.staging_folder));
+        CHECK(o.candidate.has_value() && !o.ready && o.verdict == RecalibrationVerdict::unusable && HasCode(o, "sample-failed") && OnlyClass(o, FindingClass::rejected));
+        CHECK(o.thumbnail.bgr.empty() && !o.seam_crops && sink.records.count("seam-crops.png") == 0);
+        CHECK(HasLine(sink.log, "recalibration_sample_originals refused=1") && AllPlain(sink.log));
+        for (const char* name : kCoreRecordNames) CHECK(sink.records.count(name) == 1);
+        const auto confirmed = ConfirmRecalibration(o, settings, kHash, {true});
+        CHECK(!confirmed.written && confirmed.reason == "not-usable" && Snapshot(settings) == before);
+    }
+    {   // The same originals with a sink that gives the copies: the sample is made from them, and it is the sink that was asked.
+        MemorySink sink;
+        sink.review_folder = root / "core-review-d";
+        sink.copies_folder = root / "core-copies-d";
+        auto request = Request(settings, pair, "core-record-d", FakeComputation(Fake::ready), true);
+        const auto o = RunRecalibrationJobCore(request, sink);
+        CHECK(sink.originals_asked == 1 && sink.review_asked == 1 && !HasCode(o, "sample-failed") && o.candidate.has_value());
+        CHECK(fs::exists(sink.copies_folder / "CAM-A" / "original.jpg") && fs::exists(sink.copies_folder / "CAM-B" / "original.jpg") && !fs::exists(request.staging_folder));
+        CHECK(fs::exists(sink.review_folder / "uncalibrated-review.json"));
+    }
+    {   // A folder that is there already is refused, and nothing is kept. A sink that cannot make its folder, or cannot keep a record, ends the
+        // job as an outcome (job-failed), not as an exception.
+        MemorySink taken;
+        taken.review_folder = root / "core-review-f";
+        taken.staging_taken = true;
+        const auto o = RunRecalibrationJobCore(Request(settings, pair, "core-record-f", FakeComputation(Fake::ready)), taken);
+        CHECK(!o.ready && !o.candidate && HasCode(o, "staging-exists") && taken.created == 1 && taken.records.empty() && taken.review_asked == 0);
+        MemorySink cannot_make;
+        cannot_make.throw_on_create = true;
+        const auto p = RunRecalibrationJobCore(Request(settings, pair, "core-record-g", FakeComputation(Fake::ready)), cannot_make);
+        CHECK(!p.ready && HasCode(p, "job-failed") && cannot_make.records.empty() && HasLine(cannot_make.log, "recalibration_job_failure") && AllPlain(cannot_make.log));
+        MemorySink cannot_write;
+        cannot_write.review_folder = root / "core-review-h";
+        cannot_write.throw_on_write = true;
+        const auto q = RunRecalibrationJobCore(Request(settings, pair, "core-record-h", FakeComputation(Fake::ready)), cannot_write);
+        CHECK(!q.ready && HasCode(q, "job-failed") && cannot_write.records.empty() && HasLine(cannot_write.log, "recalibration_report_written=0") && AllPlain(cannot_write.log));
+    }
+    {   // What is refused before the record is made never reaches the sink: the live view not stopped, a staging folder inside the settings, a
+        // settings folder with no condition in force.
+        MemorySink sink;
+        auto running = Request(settings, pair, "core-record-i", FakeComputation(Fake::ready));
+        running.live_view_stopped = false;
+        const auto a = RunRecalibrationJobCore(running, sink);
+        CHECK(!a.ready && HasCode(a, "live-not-stopped"));
+        auto inside = Request(settings, pair, "core-record-j", FakeComputation(Fake::ready));
+        inside.staging_folder = settings / "core-record-j";
+        const auto b = RunRecalibrationJobCore(inside, sink);
+        CHECK(!b.ready && HasCode(b, "staging-in-settings") && !fs::exists(inside.staging_folder));
+        const auto empty = NewFolder("settings-core-empty");
+        const auto c = RunRecalibrationJobCore(Request(empty, pair, "core-record-k", FakeComputation(Fake::ready)), sink);
+        CHECK(!c.ready && HasCode(c, "no-v3-condition"));
+        CHECK(sink.created == 0 && sink.records.empty() && sink.originals_asked == 0 && sink.review_asked == 0 && HasLine(sink.log, "recalibration_verdict verdict="));
+        CHECK(Snapshot(settings) == before);
+    }
+    {   // A programming error still throws, as the window's RunRecalibrationJob does.
+        MemorySink sink;
+        auto request = Request(settings, pair, "core-record-l", FakeComputation(Fake::ready));
+        request.hash = nullptr;
+        bool threw = false;
+        try { (void)RunRecalibrationJobCore(request, sink); } catch (const std::invalid_argument&) { threw = true; }
+        CHECK(threw && sink.created == 0 && sink.records.empty());
+    }
+}
 }
 
 int main(int argc, char** argv) {
     try {
-        if (argc < 4) throw std::invalid_argument("usage: a0_recalibration_job_tests <rig-profile-v2 fixture folder> <StillReview exe> <on|off> [full]");
+        if (argc < 4) throw std::invalid_argument("usage: a0_recalibration_job_tests <rig-profile-v2 fixture folder> <StillReview exe> <on|off> [full|core]");
         ps::detail::Hr(CoInitializeEx(nullptr, COINIT_MULTITHREADED));
         fixture = ReadAll(fs::path(argv[1]) / "calibrated-draft.json");
         if (fixture.empty()) throw std::invalid_argument("the fixture is missing");
@@ -2412,6 +2563,15 @@ int main(int argc, char** argv) {
         fs::create_directories(root);
         const auto started = std::chrono::steady_clock::now();
         const auto lap = [&](const char* name) { std::cerr << name << " done at " << Since(started) << " s\n"; };
+        if (argc >= 5 && std::string(argv[4]) == "core") {   // the job core with a sink of its own (its own test of ctest)
+            const auto core_pair = MakePair("pair");
+            lap("frames");
+            JobCore(core_pair); lap("the job core");
+            std::error_code ignored_core;
+            fs::remove_all(root, ignored_core);
+            std::cout << "recalibration job (the core with a sink of its own): " << checks << " checks, " << failures << " failures\n";
+            return failures == 0 ? 0 : 1;
+        }
         PlainRecordSelfTest(); lap("check of a record's text");
         Decisions(); lap("decisions");
         if (argc >= 5 && std::string(argv[4]) == "decisions") {   // the decisions alone (not run by ctest)

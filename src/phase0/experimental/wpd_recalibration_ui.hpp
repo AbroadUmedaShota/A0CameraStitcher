@@ -1,7 +1,9 @@
 // Recalibration of camera B from one pair: the entrance, the guide, the progress, the result and the decision of the development preview
 // (#434; docs/design/recalibration-from-pair.md 2.2, 2.3 and 2.9). Included by wpd_dual_preview_ui.hpp, inside the anonymous namespace, only in
 // a build with A0_BUILD_WPD_RECALIBRATION (A0_ENABLE_WPD_RECALIBRATION). The computation, the sample and the writing are
-// recalibration_job.hpp; this file is the window around them.
+// recalibration_job.hpp; this file is the window around them. What is offered in each stage, what a press may do and which stage follows are
+// decided by recalibration_flow.hpp (no window, no camera, shared with the camera program); this file shows the flow what its own fields say,
+// does what the flow's effects say (the pair capture, the job, the writing, the restart of Live) and tells the flow when something ended.
 //
 // The flow (phases):
 //   idle       the entrance button "校正をやり直す" (offered while Live runs and the pair capture is offered).
@@ -27,7 +29,7 @@
 //
 // Threads: every state below is read and written on the UI thread, except the stage (a mutex) and the capture record (written by the capture
 // worker before its future is read).
-// The headers it needs (recalibration_job.hpp, protocol_json.hpp, <ctime>, <stop_token>) are included by wpd_dual_preview_main.cpp.
+// The headers it needs (recalibration_job.hpp, recalibration_flow.hpp, protocol_json.hpp, <ctime>, <stop_token>) are included by wpd_dual_preview_main.cpp.
 
 inline constexpr int kRecalEnterId=460;
 inline constexpr int kRecalFlowFirstId=461;
@@ -102,11 +104,65 @@ bool RecalibrationHoldsLive(){
 // A job that is running (or finished and not yet taken) keeps the window open until it ends.
 bool RecalibrationHoldsWindow(){return recal_ui.job.valid();}
 
-// ---- Words of this window (the sentences of the result are recalibration_text.hpp) ----
-std::wstring RecalibrationMinutesSeconds(double seconds){
-    const long total=static_cast<long>(std::max(0.0,seconds));
-    return total>=60?std::to_wstring(total/60)+L" 分 "+std::to_wstring(total%60)+L" 秒":std::to_wstring(total)+L" 秒";
+// ---- The flow (recalibration_flow.hpp) ----
+// The fields above are this window's own state. The flow is shown what they say (a projection, made again for every question), and its
+// answer is taken back into the fields. The window is the only one that presses, so a press is made under the serials that the projection
+// carries; the window does not keep serials, the capture conditions of the mat pair, or the stages that only the camera program rests in
+// (committing and composing: this window decides and writes in one step).
+a0::phase0::experimental::RecalibrationFlowState RecalibrationFlowStateOfWindow(){
+    namespace rflow=a0::phase0::experimental;
+    const auto& r=recal_ui;
+    rflow::RecalibrationFlowState state;
+    switch(r.phase){
+    case RecalPhase::idle:state.phase=rflow::RecalibrationPhase::idle;break;
+    case RecalPhase::guide:state.phase=r.mat?rflow::RecalibrationPhase::awaiting_drawing:rflow::RecalibrationPhase::guide;break;
+    case RecalPhase::capturing:state.phase=r.capturing_mat?rflow::RecalibrationPhase::capturing_mat:rflow::RecalibrationPhase::capturing_drawing;break;
+    case RecalPhase::computing:state.phase=rflow::RecalibrationPhase::computing;break;
+    case RecalPhase::result:state.phase=rflow::RecalibrationPhase::result;break;
+    }
+    state.mat_held=static_cast<bool>(r.mat);
+    state.abort_requested=r.abort_requested;
+    if(r.outcome){
+        state.has_outcome=true;state.verdict=r.outcome->verdict;
+        state.unverified_kind=rflow::RecalibrationUnverifiedKindOf(r.outcome->verdict,r.outcome->findings);
+    }
+    return state;
 }
+// Live is running: both cameras take a focus press (the test of the window's focus buttons).
+bool RecalibrationLiveRunning(){return CanFocus(*cameras[0]) && CanFocus(*cameras[1]);}
+// What the window tells the flow about the moment. Only the stage that offers a shot reads the cameras; the other stages read no fact of the host.
+// `counts_pending_capture` is true when a shot is pressed (a capture that is pending is then a capture running) and false when the buttons
+// are drawn, which never switched a shot off for it.
+a0::phase0::experimental::RecalibrationHostFacts RecalibrationFlowFacts(bool counts_pending_capture){
+    a0::phase0::experimental::RecalibrationHostFacts facts;
+    if(recal_ui.phase!=RecalPhase::guide)return facts;
+    facts.live_running=RecalibrationLiveRunning();
+    facts.composite_ready=true;
+    facts.condition_available=fixed_source.loaded_v3.has_value();
+    facts.single_shot_offered=true;
+    facts.capture_running=counts_pending_capture && capture_pending.has_value();
+    return facts;
+}
+// The window's fields after a step of the flow: the stage, the stop that was asked for, and the pair on the mat (kept only while the flow holds it).
+void RecalibrationAdoptFlowState(const a0::phase0::experimental::RecalibrationFlowState& next){
+    namespace rflow=a0::phase0::experimental;
+    auto& r=recal_ui;
+    switch(next.phase){
+    case rflow::RecalibrationPhase::idle:r.phase=RecalPhase::idle;r.capturing_mat=false;break;
+    case rflow::RecalibrationPhase::guide:
+    case rflow::RecalibrationPhase::awaiting_drawing:r.phase=RecalPhase::guide;r.capturing_mat=false;break;
+    case rflow::RecalibrationPhase::capturing_mat:r.phase=RecalPhase::capturing;r.capturing_mat=true;break;
+    case rflow::RecalibrationPhase::capturing_drawing:r.phase=RecalPhase::capturing;r.capturing_mat=false;break;
+    case rflow::RecalibrationPhase::computing:r.phase=RecalPhase::computing;r.capturing_mat=false;break;
+    case rflow::RecalibrationPhase::result:r.phase=RecalPhase::result;r.capturing_mat=false;break;
+    case rflow::RecalibrationPhase::committing:
+    case rflow::RecalibrationPhase::composing:break;
+    }
+    r.abort_requested=next.abort_requested;
+    if(!next.mat_held)r.mat.reset();
+}
+
+// ---- Words of this window (every sentence, but the ones that name a part of this window, is recalibration_text.hpp) ----
 std::string RecalibrationUtcNow(){
     const auto now=std::time(nullptr);std::tm parts{};gmtime_s(&parts,&now);
     char text[32]{};std::strftime(text,sizeof text,"%Y-%m-%dT%H:%M:%SZ",&parts);return text;
@@ -206,40 +262,41 @@ void ShowRecalibrationButton(HWND button,bool shown,bool enabled){
     if(RecalibrationButtonShown(button)!=shown)ShowWindow(button,shown?SW_SHOW:SW_HIDE);
     EnableWindow(button,shown && enabled);
 }
-// The entrance is offered under the conditions of the pair capture (Live is up and fresh, nothing is pending, no settings read or write).
-bool RecalibrationCanOpenGuide(){
-    return recal_ui.phase==RecalPhase::idle && !closing && !stopping && !SettingsReadBusy() && !settings_close_failed &&
-        CanFocus(*cameras[0]) && CanFocus(*cameras[1]);
+// The entrance is offered under the conditions of the pair capture (Live is up and fresh, nothing is pending, no settings read or write) and
+// when the flow can be opened. The window's own conditions come first, so that the cameras are not read while it is closing.
+a0::phase0::experimental::RecalibrationFlowStep RecalibrationOpenStep(){
+    namespace rflow=a0::phase0::experimental;
+    if(recal_ui.phase!=RecalPhase::idle || closing || stopping || SettingsReadBusy() || settings_close_failed)return {};
+    rflow::RecalibrationHostFacts facts;
+    facts.live_running=RecalibrationLiveRunning();
+    facts.composite_ready=true;
+    return rflow::RecalibrationFlowApply(RecalibrationFlowStateOfWindow(),rflow::RecalibrationFlowEvent::Open(),facts);
 }
+bool RecalibrationCanOpenGuide(){return RecalibrationOpenStep().accepted;}
 struct RecalibrationFlowButton {int index;bool enabled;};
-// The flow buttons that the phase shows, in the order they stand.
+// The flow buttons that the stage shows, in the order they stand: what the flow offers, as the buttons of this window. The entrance (the flow's
+// `open`) stands apart from these. A decision that was pressed switches every button off until the tick has carried it out; the stop of the
+// computation stays until it was asked for.
 std::vector<RecalibrationFlowButton> RecalibrationFlowButtons(){
-    using a0::phase0::experimental::RecalibrationVerdict;
-    const auto& r=recal_ui;
-    const bool idle_action=r.action==RecalAction::none;
+    namespace rflow=a0::phase0::experimental;
+    const bool idle_action=recal_ui.action==RecalAction::none;
     std::vector<RecalibrationFlowButton> shown;
-    switch(r.phase){
-    case RecalPhase::guide:{
-        const bool can_shoot=idle_action && fixed_source.loaded_v3.has_value() && CanFocus(*cameras[0]) && CanFocus(*cameras[1]);
-        if(r.mat)shown.push_back({kRecalMatSecond,can_shoot});
-        else{shown.push_back({kRecalStart,can_shoot});shown.push_back({kRecalMatFirst,can_shoot});}
-        shown.push_back({kRecalGuideQuit,idle_action});
-        break;
-    }
-    case RecalPhase::computing:
-        shown.push_back({kRecalAbort,!r.abort_requested});
-        break;
-    case RecalPhase::result:
-        if(r.outcome){
-            if(r.outcome->verdict==RecalibrationVerdict::usable)shown.push_back({kRecalUse,idle_action});
-            else if(r.outcome->verdict==RecalibrationVerdict::usable_unverified)shown.push_back({kRecalUseUnchecked,idle_action});
-            shown.push_back({kRecalRetake,idle_action});
-            shown.push_back({kRecalQuit,idle_action});
+    for(const auto& choice:rflow::RecalibrationChoicesOf(RecalibrationFlowStateOfWindow(),RecalibrationFlowFacts(false))){
+        int index=-1;
+        switch(choice.action){
+        case rflow::RecalibrationAction::shoot_single:index=kRecalStart;break;
+        case rflow::RecalibrationAction::shoot_mat:index=kRecalMatFirst;break;
+        case rflow::RecalibrationAction::shoot_drawing:index=kRecalMatSecond;break;
+        case rflow::RecalibrationAction::abort:index=kRecalAbort;break;
+        case rflow::RecalibrationAction::use:index=kRecalUse;break;
+        case rflow::RecalibrationAction::use_unchecked:index=kRecalUseUnchecked;break;
+        case rflow::RecalibrationAction::retake:index=kRecalRetake;break;
+        case rflow::RecalibrationAction::quit:index=kRecalQuit;break;
+        case rflow::RecalibrationAction::leave:index=kRecalGuideQuit;break;
+        case rflow::RecalibrationAction::open:break;
         }
-        break;
-    case RecalPhase::idle:
-    case RecalPhase::capturing:
-        break;
+        if(index<0)continue;
+        shown.push_back({index,choice.enabled && (choice.action==rflow::RecalibrationAction::abort || idle_action)});
     }
     return shown;
 }
@@ -301,7 +358,7 @@ RecalibrationLines RecalibrationDisplayLines(const a0::phase0::experimental::Rec
     RecalibrationLines result;
     for(const auto& finding:outcome.findings)
         if(finding.code=="staging-exists" || finding.code=="live-not-stopped" || finding.code=="staging-in-settings"){
-            result.lines={RecalibrationVerdictLine(RecalibrationVerdict::unusable),"校正を始められませんでした。技術担当へ知らせてください。前の校正のままです。"};
+            result.lines={RecalibrationVerdictLine(RecalibrationVerdict::unusable),RecalibrationNotStartedText()};
             result.reasons_end=2;return result;
         }
     result.lines=outcome.screen_lines;
@@ -414,13 +471,12 @@ bool DrawRecalibrationScreen(HDC dc,const RECT& client){
     switch(r.phase){
     case RecalPhase::guide:{
         if(r.mat){
-            line(L"校正をやり直す（マット 2/2）",kRecalHeadColor);
-            line(L"マットだけの撮影は保存しました。図面をマットの真ん中に置いて、「図面を置いて撮る（2/2）」を押してください。カメラには触らないでください。");
-            line(L"撮影の後、計算に数分かかります。その間、ライブは止まります。やめる時は「やめる」を押してください（マットだけの撮影は使いません）。");
+            line(utf8(RecalibrationMatSecondGuideTitle()),kRecalHeadColor);
+            for(const auto& text:RecalibrationMatSecondGuideLines())line(utf8(text));
             if(!r.note.empty())line(r.note,kRecalNgColor);
             break;
         }
-        line(L"校正をやり直す",kRecalHeadColor);
+        line(utf8(RecalibrationGuideTitle()),kRecalHeadColor);
         for(const auto& text:RecalibrationGuideLines())line(utf8(text));
         if(!fixed_source.loaded_v3){
             // A condition that is there and cannot be used (a hand adjustment beyond the range, a damaged chain) is told in the words C uses
@@ -431,24 +487,24 @@ bool DrawRecalibrationScreen(HDC dc,const RECT& client){
                 line(utf8(sentence.reason+"。"+sentence.remedy),kRecalNgColor);
             }
         }
-        line(L"撮影の後、計算に数分かかります。その間、ライブは止まります。「撮影して校正する」を押すと、両台のシャッターを 1 回ずつ切ります（「両台撮影」と同じ手順です）。");
-        line(L"マットの方眼で左右 2 台を校正する時は、図面を外してマットだけにして「マットで校正（1/2）」を押してください。次に、図面を置く案内が出ます。");
+        line(utf8(RecalibrationSingleShotGuideLine()));
+        line(utf8(RecalibrationMatFirstGuideLine()));
         if(!r.note.empty())line(r.note,kRecalNgColor);
         break;
     }
     case RecalPhase::capturing:
-        line(L"校正用の撮影中",kRecalHeadColor);
-        line(L"両台のシャッターを 1 回ずつ切って、原画像を保存しています（最長 180 秒）。終わるまで、カメラやアプリに触らないでください。");
+        line(utf8(RecalibrationCapturingTitle()),kRecalHeadColor);
+        line(utf8(RecalibrationCapturingText()));
         break;
     case RecalPhase::computing:{
-        line(L"校正を計算しています",kRecalHeadColor);
-        line(L"ライブは止めています。終わるまで数分かかります。");
+        line(utf8(RecalibrationComputingTitle()),kRecalHeadColor);
+        line(utf8(RecalibrationComputingLiveStoppedText()));
         std::optional<RecalibrationStage> stage;double at=0;
         {std::lock_guard lock(recal_ui.stage_mutex);stage=r.stage;at=r.stage_at;}
         const double total=std::chrono::duration<double>(Clock::now()-r.job_began).count();
-        if(stage)line(L"いま: "+utf8(RecalibrationStageName(*stage))+L"（この段は "+RecalibrationMinutesSeconds(total-at)+L" 目）");
-        line(L"ここまでの時間: "+RecalibrationMinutesSeconds(total));
-        line(r.abort_requested?L"中止しています。今の段が終わるまで待ちます（何も書き換えません）。":L"途中で止める時は「中止」を押してください。何も書き換えません。");
+        if(stage)line(utf8(RecalibrationStageNowText(RecalibrationStageName(*stage),total-at)));
+        line(utf8(RecalibrationTotalTimeText(total)));
+        line(utf8(RecalibrationAbortLineText(r.abort_requested)));
         break;
     }
     case RecalPhase::result:{
@@ -461,9 +517,9 @@ bool DrawRecalibrationScreen(HDC dc,const RECT& client){
         const COLORREF verdict_color=outcome.verdict==RecalibrationVerdict::usable?kRecalOkColor:outcome.verdict==RecalibrationVerdict::usable_unverified?kRecalWarnColor:kRecalNgColor;
         if(!lines.empty())line(utf8(lines[0]),verdict_color);
         for(size_t i=1;i<reasons_end;++i)line(utf8(lines[i]),outcome.verdict==RecalibrationVerdict::usable?kRecalTextColor:kRecalWarnColor);
-        if(outcome.verdict==RecalibrationVerdict::unusable)line(L"この校正は保存できません。前の校正のままです。",kRecalNgColor);
+        if(outcome.verdict==RecalibrationVerdict::unusable)line(utf8(RecalibrationUnusableNoteText()),kRecalNgColor);
         else{
-            line(L"確定すると、前の校正へは今はボタンで戻せません（もう一度校正が要ります）。",kRecalHeadColor);
+            line(utf8(RecalibrationNoUndoText()),kRecalHeadColor);
             if(outcome.unverified())line(std::wstring(L"「未確認のまま使う」を押すと、画面の題と C の欄に「")+kRecalUncheckedMark+L"」と出し続けます。",kRecalWarnColor);
         }
         for(size_t i=reasons_end;i<lines.size();++i)line(utf8(lines[i]));
@@ -506,7 +562,7 @@ CaptureUiOutcome SaveRecalibrationPair(const std::array<std::wstring,2>& ids,Clo
 // The capture the next AdvanceCapture starts is a calibration's when the guide's button asked for it.
 std::shared_ptr<RecalibrationCaptureRecord> RecalibrationCaptureFor(int index){
     if(index!=2 || recal_ui.phase!=RecalPhase::capturing || !recal_ui.capture)return nullptr;
-    capture_status=L"校正用に、AとBのシャッターを続けて1回ずつ切り、原画像を保存しています…";
+    capture_status=WidenUtf8(a0::phase0::experimental::RecalibrationCaptureRunningStatus());
     return recal_ui.capture;
 }
 
@@ -551,7 +607,7 @@ void StartRecalibrationJob(const std::shared_ptr<RecalibrationCaptureRecord>& re
     r.abort_requested=false;r.action=RecalAction::none;r.note.clear();r.outcome.reset();
     {std::lock_guard lock(r.stage_mutex);r.stage.reset();r.stage_at=0;}
     r.job_began=Clock::now();++r.jobs_started;r.phase=RecalPhase::computing;
-    capture_status=L"校正を計算しています…（ライブは止めています）";
+    capture_status=WidenUtf8(a0::phase0::experimental::RecalibrationComputingStatus());
     Log(std::string("recalibration_ui job_started=1 mat_pair=")+(request.mat_pair?"1":"0")+" live_stopped="+(request.live_view_stopped?"1":"0")+" camera_operations=0 settings_written=0");
     // Everything that can come out of the job is caught on its own thread: the job reports its failures as outcomes, and what it throws for
     // a caller's mistake (no hash provider, a time that is not a time, an empty path) becomes an outcome that offers nothing.
@@ -574,34 +630,44 @@ void RecalibrationResumeLive();
 // shot of the mat's calibration, kept and the guide is back); false
 // leaves the capture to the code of the pair capture (a failure keeps its handling: no retry, no restart).
 bool RecalibrationTakeCapture(const CaptureUiOutcome& result){
+    namespace rflow=a0::phase0::experimental;
     auto& r=recal_ui;
     if(r.phase!=RecalPhase::capturing || !r.capture)return false;
     const auto record=std::move(r.capture);r.capture.reset();
-    const bool mat_shot=r.capturing_mat;r.capturing_mat=false;
+    const auto state=RecalibrationFlowStateOfWindow();   // before anything changes: the stage says which shot this was
+    const rflow::RecalibrationHostFacts no_facts{};
+    const auto ended=[&](rflow::RecalibrationCaptureEnd end){
+        return rflow::RecalibrationFlowApply(state,rflow::RecalibrationFlowEvent::CaptureFinished(end),no_facts);
+    };
     if(!(result.capture.success && result.capture.closed)){
-        r.phase=RecalPhase::idle;r.note.clear();r.mat.reset();
+        RecalibrationAdoptFlowState(ended(rflow::RecalibrationCaptureEnd::failed).next);r.note.clear();
         Log("recalibration_ui capture_failed=1 job_started=0 settings_written=0");
         return false;
     }
-    if(closing){r.phase=RecalPhase::idle;r.mat.reset();return false;}
+    if(closing){RecalibrationAdoptFlowState(ended(rflow::RecalibrationCaptureEnd::failed).next);return false;}
     review_visible=false;
     if(a0::phase0::experimental::recalibration_job_detail::IsInsideFolder(record->run_root,RecalibrationSettingsFolder())){
         // The record of a run must not stand among the settings (a reader of the revisions would refuse the whole chain). Nothing is run.
+        // This window shows the result screen for it without a job, so it sets the stage itself.
         r.outcome=RecalibrationFailedOutcome("job-failed");r.thumbnail={};r.crops={};r.note.clear();r.action=RecalAction::none;r.mat.reset();
-        r.phase=RecalPhase::result;
-        capture_status=L"校正を計算できませんでした。前の校正のままです。";
+        r.capturing_mat=false;r.phase=RecalPhase::result;
+        capture_status=WidenUtf8(rflow::RecalibrationInsideSettingsText());
         Log("recalibration_ui staging_inside_settings=1 job_started=0 settings_written=0");
         return true;
     }
-    if(mat_shot){
+    const auto step=ended(rflow::RecalibrationCaptureEnd::complete);
+    if(step.effects.keep_mat_pair){
         // The first shot of the mat's calibration: the pair is kept, Live starts again, and the guide asks for the drawing.
-        r.mat=record;r.note.clear();r.action=RecalAction::none;r.phase=RecalPhase::guide;
+        r.mat=record;
+        RecalibrationAdoptFlowState(step.next);r.note.clear();r.action=RecalAction::none;
         Log("recalibration_ui mat_shot_saved=1 originals_saved=2 composite=0 job_started=0 settings_written=0");
-        RecalibrationResumeLive();
-        capture_status=L"マットだけの撮影を保存しました。図面を真ん中に置いて、「図面を置いて撮る（2/2）」を押してください。カメラには触らないでください。";
+        if(step.effects.resume_live)RecalibrationResumeLive();
+        capture_status=WidenUtf8(rflow::RecalibrationMatSavedStatus());
         return true;
     }
-    auto mat=std::move(r.mat);r.mat.reset();
+    std::shared_ptr<RecalibrationCaptureRecord> mat;
+    if(step.effects.job_uses_mat_pair)mat=r.mat;
+    RecalibrationAdoptFlowState(step.next);   // the job takes the pair on the mat: the flow no longer holds it
     StartRecalibrationJob(record,mat);
     return true;
 }
@@ -617,29 +683,40 @@ void RecalibrationResumeLive(){
 // ---- The buttons' commands (each checks its conditions again; the button's state is not trusted) ----
 void RecalibrationOpenGuide(){
     auto& r=recal_ui;
-    if(!RecalibrationCanOpenGuide()){Log("recalibration_ui guide_refused=1");return;}
-    review_visible=false;r.phase=RecalPhase::guide;r.note.clear();r.action=RecalAction::none;r.mat.reset();
-    capture_status=L"校正をやり直す: 案内を読んで、紙を置いてから「撮影して校正する」を押してください。";
+    const auto step=RecalibrationOpenStep();
+    if(!step.accepted){Log("recalibration_ui guide_refused=1");return;}
+    review_visible=false;RecalibrationAdoptFlowState(step.next);r.note.clear();r.action=RecalAction::none;
+    capture_status=WidenUtf8(a0::phase0::experimental::RecalibrationGuideOpenedStatus());
     Log("recalibration_ui guide_opened=1 camera_operations=0 settings_written=0");
 }
 enum class RecalShot {plain,mat_first,mat_second};
 void RecalibrationStartCapture(RecalShot shot=RecalShot::plain){
+    namespace rflow=a0::phase0::experimental;
     auto& r=recal_ui;
     if(r.phase!=RecalPhase::guide || r.action!=RecalAction::none)return;
-    if((shot==RecalShot::mat_second)!=static_cast<bool>(r.mat))return;   // the second shot needs the first, and the others need that there is none
-    if(!fixed_source.loaded_v3){r.note=L"校正の元になる条件（v3）がありません。";return;}
-    if(!(CanFocus(*cameras[0]) && CanFocus(*cameras[1]))){r.note=L"いまは撮影できません。両方のライブの映像が出てから、もう一度押してください。";return;}
+    // The flow judges the shot: the second shot needs the first, the others need that there is none, and the order of what is refused is its own.
+    const auto state=RecalibrationFlowStateOfWindow();
+    const auto wanted=shot==RecalShot::plain?rflow::RecalibrationShot::single:shot==RecalShot::mat_first?rflow::RecalibrationShot::mat:rflow::RecalibrationShot::drawing;
+    const auto step=rflow::RecalibrationFlowApply(state,rflow::RecalibrationFlowEvent::Shoot(wanted,state.flow_serial),RecalibrationFlowFacts(true));
+    if(!step.accepted){
+        switch(step.refusal){
+        case rflow::RecalibrationRefusal::no_condition:r.note=WidenUtf8(rflow::RecalibrationNoConditionNote());break;
+        case rflow::RecalibrationRefusal::live_not_running:r.note=WidenUtf8(rflow::RecalibrationLiveNotRunningNote());break;
+        case rflow::RecalibrationRefusal::capture_running:
+            r.note=WidenUtf8(rflow::RecalibrationOtherCaptureNote());Log("recalibration_ui capture_refused=1");break;
+        default:break;   // a shot that this stage does not offer: nothing happens
+        }
+        return;
+    }
     r.note.clear();
-    if(capture_pending){r.note=L"いまは撮影できません（ほかの撮影が終わってから、もう一度押してください）。";Log("recalibration_ui capture_refused=1");return;}
     RequestCapture(2,&r.note);
     if(!capture_pending){
         if(r.note.empty())r.note=L"いまは撮影できません（Cの映像が新しくなるまで待って、もう一度押してください）。";
         Log("recalibration_ui capture_refused=1");return;
     }
     r.capture=std::make_shared<RecalibrationCaptureRecord>();
-    r.capturing_mat=shot==RecalShot::mat_first;
-    r.phase=RecalPhase::capturing;
-    capture_status=L"校正用の撮影の準備中：両Liveを停止しています…";
+    RecalibrationAdoptFlowState(step.next);
+    capture_status=WidenUtf8(rflow::RecalibrationCapturePreparingStatus());
     Log(std::string("recalibration_ui capture_requested=1 both_live_stop_required=1 mat_shot=")+(shot==RecalShot::plain?"0":shot==RecalShot::mat_first?"1":"2"));
 }
 bool HandleRecalibrationCommand(int id,WORD code,HWND control){
@@ -649,34 +726,43 @@ bool HandleRecalibrationCommand(int id,WORD code,HWND control){
     if(id<kRecalFlowFirstId || id>=kRecalFlowFirstId+kRecalFlowCount)return false;
     const int index=id-kRecalFlowFirstId;
     if(control!=recal_flow_buttons[index])return false;
-    using a0::phase0::experimental::RecalibrationVerdict;
+    namespace rflow=a0::phase0::experimental;
+    // A decision is judged by the flow when it is pressed and carried out by the next tick (RecalibrationDecide); until then every button is off.
+    const auto decide=[&](rflow::RecalibrationDecision decision,RecalAction action){
+        if(r.action!=RecalAction::none)return;
+        const auto state=RecalibrationFlowStateOfWindow();
+        if(rflow::RecalibrationFlowApply(state,rflow::RecalibrationFlowEvent::Decide(decision,state.flow_serial,state.outcome_id),RecalibrationFlowFacts(false)).accepted)
+            r.action=action;
+    };
     switch(index){
     case kRecalStart:RecalibrationStartCapture();break;
     case kRecalMatFirst:RecalibrationStartCapture(RecalShot::mat_first);break;
     case kRecalMatSecond:RecalibrationStartCapture(RecalShot::mat_second);break;
-    case kRecalGuideQuit:
-        if(r.phase==RecalPhase::guide){
-            const bool had_mat=static_cast<bool>(r.mat);
-            r.phase=RecalPhase::idle;r.note.clear();r.mat.reset();
-            capture_status=had_mat?L"校正をやめました。マットだけの撮影は使いません。前の校正のままです。":L"校正をやめました。前の校正のままです。";
+    case kRecalGuideQuit:{
+        const auto state=RecalibrationFlowStateOfWindow();
+        const auto step=rflow::RecalibrationFlowApply(state,rflow::RecalibrationFlowEvent::Leave(state.flow_serial),RecalibrationFlowFacts(false));
+        if(step.accepted){
+            const bool had_mat=state.mat_held;
+            RecalibrationAdoptFlowState(step.next);r.note.clear();
+            capture_status=WidenUtf8(rflow::RecalibrationLeftText(had_mat));
             Log(std::string("recalibration_ui guide_closed=1 mat_dropped=")+(had_mat?"1":"0"));
         }
         break;
-    case kRecalAbort:
-        if(r.phase==RecalPhase::computing && !r.abort_requested){r.abort_requested=true;r.stop.request_stop();Log("recalibration_ui abort_requested=1");}
+    }
+    case kRecalAbort:{
+        const auto state=RecalibrationFlowStateOfWindow();
+        const auto step=rflow::RecalibrationFlowApply(state,rflow::RecalibrationFlowEvent::Abort(state.flow_serial),RecalibrationFlowFacts(false));
+        if(step.accepted){
+            r.abort_requested=step.next.abort_requested;
+            if(step.effects.request_stop)r.stop.request_stop();
+            Log("recalibration_ui abort_requested=1");
+        }
         break;
-    case kRecalUse:
-        if(r.phase==RecalPhase::result && r.outcome && r.outcome->verdict==RecalibrationVerdict::usable && r.action==RecalAction::none)r.action=RecalAction::use;
-        break;
-    case kRecalUseUnchecked:
-        if(r.phase==RecalPhase::result && r.outcome && r.outcome->verdict==RecalibrationVerdict::usable_unverified && r.action==RecalAction::none)r.action=RecalAction::use_unchecked;
-        break;
-    case kRecalRetake:
-        if(r.phase==RecalPhase::result && r.action==RecalAction::none)r.action=RecalAction::retake;
-        break;
-    case kRecalQuit:
-        if(r.phase==RecalPhase::result && r.action==RecalAction::none)r.action=RecalAction::quit;
-        break;
+    }
+    case kRecalUse:decide(rflow::RecalibrationDecision::use,RecalAction::use);break;
+    case kRecalUseUnchecked:decide(rflow::RecalibrationDecision::use_unchecked,RecalAction::use_unchecked);break;
+    case kRecalRetake:decide(rflow::RecalibrationDecision::retake,RecalAction::retake);break;
+    case kRecalQuit:decide(rflow::RecalibrationDecision::quit,RecalAction::quit);break;
     default:return false;
     }
     return true;
@@ -698,34 +784,58 @@ void RecalibrationEndOfJob(){
     }
     for(const auto& text:outcome.log_lines)Log(text);
     if(closing){r.phase=RecalPhase::idle;return;}
-    if(r.abort_requested){
+    // A job that has ended is the end of the computation, whatever stage the field says: the flow is told so.
+    auto computing=RecalibrationFlowStateOfWindow();
+    computing.phase=RecalibrationPhase::computing;
+    const auto step=RecalibrationFlowApply(computing,RecalibrationFlowEvent::JobFinished(outcome.verdict,RecalibrationUnverifiedKindOf(outcome.verdict,outcome.findings)),RecalibrationHostFacts{});
+    if(step.effects.discard_outcome){
         // The person stopped it: whatever the job came to is not shown and nothing is kept.
-        r.phase=RecalPhase::idle;r.abort_requested=false;r.outcome.reset();
+        RecalibrationAdoptFlowState(step.next);r.outcome.reset();
         Log("recalibration_ui aborted=1 settings_written=0");
-        RecalibrationResumeLive();
-        capture_status=L"校正を中止しました。何も書き換えていません。前の校正のままです。ライブを再開しました。";
+        if(step.effects.resume_live)RecalibrationResumeLive();
+        capture_status=WidenUtf8(RecalibrationAbortedText()+RecalibrationLiveResumedText());
         return;
     }
     r.outcome=std::move(outcome);r.note.clear();
     PrepareRecalibrationPictures();
-    r.phase=RecalPhase::result;
+    RecalibrationAdoptFlowState(step.next);
     Log(std::string("recalibration_ui result verdict=")+std::string(RecalibrationVerdictCode(r.outcome->verdict))+" offered="+(r.outcome->ready?"1":"0")+
         " camera_operations=0 settings_written=0");
-    capture_status=L"校正の結果です。内容を見て、使うか、撮り直すか、やめるかを決めてください。";
+    capture_status=WidenUtf8(RecalibrationResultReadyStatus());
+}
+// What the person's press stored, as the flow's decision (none for no decision).
+std::optional<a0::phase0::experimental::RecalibrationDecision> RecalibrationDecisionOf(RecalAction action){
+    namespace rflow=a0::phase0::experimental;
+    switch(action){
+    case RecalAction::use:return rflow::RecalibrationDecision::use;
+    case RecalAction::use_unchecked:return rflow::RecalibrationDecision::use_unchecked;
+    case RecalAction::retake:return rflow::RecalibrationDecision::retake;
+    case RecalAction::quit:return rflow::RecalibrationDecision::quit;
+    case RecalAction::none:
+    case RecalAction::abort:break;
+    }
+    return std::nullopt;
 }
 void RecalibrationDecide(){
     using namespace a0::phase0::experimental;
     auto& r=recal_ui;
     const auto action=r.action;r.action=RecalAction::none;
-    if(action==RecalAction::use || action==RecalAction::use_unchecked){
+    const auto decision=RecalibrationDecisionOf(action);
+    if(!decision)return;
+    // What a decision comes to is the flow's table (RecalibrationPlanOfDecision). This window carries out the writing, the restart of Live and the
+    // words; it does not compose the decided pair (the plan's compose_pair), as it never has. It decides here whatever the stage says: a decision
+    // that was stored is carried out, and the confirmation itself refuses a result that cannot be saved.
+    const auto plan=RecalibrationPlanOfDecision(*decision);
+    const RecalPhase rest=plan.ends_in==RecalibrationPhase::guide?RecalPhase::guide:RecalPhase::idle;
+    if(plan.commit){
         if(!r.outcome){r.phase=RecalPhase::idle;return;}
         // Only the button for an unchecked calibration, pressed after the warning, carries the acknowledgement.
-        RecalibrationConfirmOptions options;options.acknowledge_unverified=action==RecalAction::use_unchecked;
+        RecalibrationConfirmOptions options;options.acknowledge_unverified=plan.acknowledge_unverified;
         RecalibrationConfirmResult confirmed;
         bool state_unknown=false;
         // The unchecked mark is remembered from the press on, not from a confirmation that came back: a write that ends in a failed read-back or
         // an exception may still have put this candidate in force, and the mark must then show. It only shows for a revision with this SHA-256.
-        if(action==RecalAction::use_unchecked && r.outcome->candidate)r.confirmed_unchecked_sha=r.outcome->candidate->sha256;
+        if(plan.acknowledge_unverified && r.outcome->candidate)r.confirmed_unchecked_sha=r.outcome->candidate->sha256;
         try{
             confirmed=ConfirmRecalibration(*r.outcome,RecalibrationSettingsFolder(),
                 [](const std::vector<unsigned char>& bytes){return a0::phase0::Sha256Hex(bytes);},options);
@@ -735,46 +845,47 @@ void RecalibrationDecide(){
             Log("recalibration_ui confirm_exception="+ErrorSummary(error)+" state_read_again=1");
         }
         for(const auto& text:confirmed.log_lines)Log(text);
-        std::wstring message=state_unknown?std::wstring(L"校正の更新の途中で失敗しました。技術担当へ知らせてください。"):WidenUtf8(confirmed.message);
+        std::wstring message=state_unknown?WidenUtf8(RecalibrationWriteFailedText()):WidenUtf8(confirmed.message);
         const bool written=confirmed.written && !state_unknown;
         if(written){
             ++r.confirmations_written;
             r.confirmed_unchecked_sha=confirmed.unverified?confirmed.revision_sha256:std::string{};
         }
-        r.outcome.reset();r.thumbnail={};r.crops={};r.phase=RecalPhase::idle;
-        RecalibrationResumeLive();   // a new session reads the condition again: the screen then shows what is really in force
-        message+=L" ライブを再開しました。";
+        r.outcome.reset();r.thumbnail={};r.crops={};r.phase=rest;
+        if(plan.resume_live)RecalibrationResumeLive();   // a new session reads the condition again: the screen then shows what is really in force
+        message+=L" "+WidenUtf8(RecalibrationLiveResumedText());
         if(!written){
             // Not written, or not known to be: say which revision the session read.
-            message+=fixed_source.loaded_v3?L"いま有効な校正は改訂 "+std::to_wstring(fixed_source.loaded_v3->condition.revision.sequence)+L" です。":
-                std::wstring(L"いま有効な校正を読めませんでした。技術担当へ知らせてください。");
+            message+=fixed_source.loaded_v3?WidenUtf8(RecalibrationInForceSequenceText(fixed_source.loaded_v3->condition.revision.sequence)):
+                WidenUtf8(RecalibrationInForceUnreadableText());
         }
         capture_status=message;
         return;
     }
-    if(action==RecalAction::retake){
+    if(*decision==RecalibrationDecision::retake){
         // A result of the mat path goes back to the first shot of the mat: the drawing comes off and the mat alone is shot again.
         const bool mat_path=r.outcome && r.outcome->facts.mat_path;
-        r.outcome.reset();r.thumbnail={};r.crops={};r.phase=RecalPhase::guide;r.note.clear();
-        RecalibrationResumeLive();
-        capture_status=mat_path?L"校正をやり直す: 図面を外して、「マットで校正（1/2）」を押し、マットだけの撮影からやり直してください。"
-            :L"校正をやり直す: もう一度「撮影して校正する」を押してください。";
+        r.outcome.reset();r.thumbnail={};r.crops={};r.phase=rest;r.note.clear();
+        if(plan.drop_mat_pair)r.mat.reset();
+        if(plan.resume_live)RecalibrationResumeLive();
+        capture_status=WidenUtf8(RecalibrationRetakeStatus(mat_path));
         Log("recalibration_ui retake=1");
         return;
     }
-    if(action==RecalAction::quit){
-        r.outcome.reset();r.thumbnail={};r.crops={};r.phase=RecalPhase::idle;
-        RecalibrationResumeLive();
-        capture_status=L"校正をやめました。何も書き換えていません。前の校正のままです。ライブを再開しました。";
-        Log("recalibration_ui quit=1 settings_written=0");
-    }
+    r.outcome.reset();r.thumbnail={};r.crops={};r.phase=rest;
+    if(plan.resume_live)RecalibrationResumeLive();
+    capture_status=WidenUtf8(RecalibrationQuitText()+RecalibrationLiveResumedText());
+    Log("recalibration_ui quit=1 settings_written=0");
 }
 void AdvanceRecalibration(){
     auto& r=recal_ui;
     if(r.job.valid() && r.job.wait_for(std::chrono::seconds(0))==std::future_status::ready){RecalibrationEndOfJob();return;}
     if(r.phase==RecalPhase::capturing && preview_joined && !capture_pending && !capture_future.valid() && !closing){
         // The capture was not started (a settings write held it, or the window was closing): the calibration did not begin.
-        r.phase=RecalPhase::idle;r.capture.reset();r.mat.reset();r.capturing_mat=false;
+        namespace rflow=a0::phase0::experimental;
+        RecalibrationAdoptFlowState(rflow::RecalibrationFlowApply(RecalibrationFlowStateOfWindow(),
+            rflow::RecalibrationFlowEvent::CaptureFinished(rflow::RecalibrationCaptureEnd::failed),rflow::RecalibrationHostFacts{}).next);
+        r.capture.reset();
         Log("recalibration_ui capture_not_started=1 settings_written=0");
         return;
     }

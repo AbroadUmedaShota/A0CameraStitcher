@@ -1,0 +1,301 @@
+{
+  "schemaVersion": "a0.camera-agent.wpd-dual.v4",
+  "simulation": false,
+  "marker": "WpdDual",
+  "requestId": "wd-0002",
+  "success": true,
+  "resultCode": "AgentState",
+  "payload": {
+    "cameras": [
+      {
+        "alias": "CAM-A",
+        "state": "stopped",
+        "frameCount": 0,
+        "frameAgeMs": null,
+        "failureText": ""
+      },
+      {
+        "alias": "CAM-B",
+        "state": "stopped",
+        "frameCount": 0,
+        "frameAgeMs": null,
+        "failureText": ""
+      }
+    ],
+    "presses": [
+      {
+        "press": "StartLive",
+        "allowed": true,
+        "reason": ""
+      },
+      {
+        "press": "StopLive",
+        "allowed": false,
+        "reason": "ライブは動いていません"
+      },
+      {
+        "press": "StepPosition",
+        "allowed": false,
+        "reason": "映像を止めている間は動かせません"
+      },
+      {
+        "press": "CapturePair",
+        "allowed": false,
+        "reason": "撮影を止めているカメラがあります"
+      },
+      {
+        "press": "ReturnToAutomatic",
+        "allowed": false,
+        "reason": "手で直した位置はありません"
+      },
+      {
+        "press": "ReleaseCameraHold",
+        "allowed": true,
+        "reason": ""
+      },
+      {
+        "press": "ApproveCaptureSettings",
+        "allowed": false,
+        "reason": "撮影の設定は承認済みです"
+      },
+      {
+        "press": "RecalibrationOpen",
+        "allowed": false,
+        "reason": "ライブを始めてから校正できます"
+      },
+      {
+        "press": "RecalibrationShoot",
+        "allowed": false,
+        "reason": "校正は始まっていません"
+      },
+      {
+        "press": "RecalibrationAbort",
+        "allowed": false,
+        "reason": "止められる計算はありません"
+      },
+      {
+        "press": "RecalibrationDecide",
+        "allowed": false,
+        "reason": "決める結果はありません"
+      },
+      {
+        "press": "RecalibrationLeave",
+        "allowed": false,
+        "reason": "校正は始まっていません"
+      }
+    ],
+    "composite": {
+      "status": "unavailable",
+      "unconfirmed": true,
+      "frameNumber": 0,
+      "rows": [
+        {
+          "kind": "unconfirmed",
+          "text": "未確認　この合成はまだ確かめていません（校正が正式ではありません）"
+        },
+        {
+          "kind": "status",
+          "text": "つないだ映像は、ライブを始めると出ます"
+        }
+      ]
+    },
+    "placement": {
+      "source": "fixed-condition",
+      "serial": 0
+    },
+    "level": [
+      {
+        "alias": "CAM-A",
+        "position": "左側のカメラ",
+        "mark": "none",
+        "text": "本体の水準器: 値は出ていません（本体の値は、カメラが水平に近い時だけ出します）",
+        "photoTilt": {
+          "state": "none",
+          "figure": "none",
+          "old": false,
+          "text": []
+        }
+      },
+      {
+        "alias": "CAM-B",
+        "position": "右側のカメラ",
+        "mark": "none",
+        "text": "本体の水準器: 値は出ていません（本体の値は、カメラが水平に近い時だけ出します）",
+        "photoTilt": {
+          "state": "none",
+          "figure": "none",
+          "old": false,
+          "text": []
+        }
+      }
+    ],
+    "stepPosition": {
+      "cameras": [
+        {
+          "alias": "CAM-B",
+          "text": "右側の映像"
+        }
+      ]
+    },
+    "capture": {
+      "status": "ended",
+      "purpose": "pair",
+      "rows": [],
+      "allowed": {
+        "allowed": false,
+        "code": "cameraHold",
+        "reason": "撮影を止めているカメラがあります"
+      },
+      "result": {
+        "runId": "run-111-1",
+        "kind": "none",
+        "cameraSide": "uncertain",
+        "rows": [
+          {
+            "kind": "result",
+            "text": "撮影が終わったか確かめられませんでした"
+          }
+        ],
+        "choices": [
+          "retake"
+        ],
+        "warnings": [],
+        "record": {
+          "decision": "none",
+          "gate": null,
+          "tolerance": null,
+          "lastResort": "",
+          "photoCorrection": "not-given",
+          "pastDeadline": false,
+          "overLine": false
+        },
+        "images": [],
+        "seamColumn": null
+      }
+    },
+    "holds": [
+      {
+        "alias": "CAM-A",
+        "kind": "cardCheck",
+        "cause": "cardImage",
+        "holdSerial": 61204,
+        "rows": [
+          {
+            "kind": "holdReason",
+            "text": "CAM-A: カードに記録したと知らせてきました。カードに写真が残っています。"
+          },
+          {
+            "kind": "holdAction",
+            "text": "本体で記録先の設定とカードの中を確かめてから、下のボタンを押してください。このアプリはカードの写真を消しません。"
+          }
+        ],
+        "resultRows": [
+          {
+            "kind": "holdReason",
+            "text": "CAM-A: カードに記録したと知らせてきました。カードに写真が残っています。"
+          },
+          {
+            "kind": "holdAction",
+            "text": "本体で記録先の設定とカードの中を確かめてから、準備の画面の『CAM-A のカードを確かめました』を押してください。このアプリはカードの写真を消しません。"
+          }
+        ],
+        "action": "CAM-A のカードを確かめました",
+        "confirm": {
+          "text": "本体で記録先の設定とカードの中を確かめましたか。このアプリはカードの写真を消しません。",
+          "accept": "確かめた",
+          "cancel": "まだ"
+        }
+      },
+      {
+        "alias": "CAM-B",
+        "kind": "powerCycle",
+        "cause": "importIncomplete",
+        "holdSerial": 7733,
+        "rows": [
+          {
+            "kind": "holdReason",
+            "text": "CAM-B: 前の撮影で写真を取り込みきれませんでした。カメラの中に写真が残っているかもしれません。"
+          },
+          {
+            "kind": "holdAction",
+            "text": "CAM-B の電源を切って入れ直してから、下のボタンを押してください。押すまで撮影はできません。"
+          }
+        ],
+        "resultRows": [
+          {
+            "kind": "holdReason",
+            "text": "CAM-B: 前の撮影で写真を取り込みきれませんでした。カメラの中に写真が残っているかもしれません。"
+          },
+          {
+            "kind": "holdAction",
+            "text": "CAM-B の電源を切って入れ直してから、準備の画面の『CAM-B の電源を入れ直しました』を押してください。押すまで撮影はできません。"
+          }
+        ],
+        "action": "CAM-B の電源を入れ直しました",
+        "confirm": {
+          "text": "CAM-B の電源を切って入れ直しましたか。押すと、この止めを解いて撮影できるようにします。",
+          "accept": "入れ直した",
+          "cancel": "まだ"
+        }
+      }
+    ],
+    "holdsReadable": true,
+    "settings": {
+      "status": "approved",
+      "settingsSerial": 73519,
+      "rows": [
+        {
+          "kind": "settingsRead",
+          "text": "撮影の設定: 両方のカメラで同じです（ISO 100・シャッター 1/125・絞り f/8）"
+        },
+        {
+          "kind": "settingsNotice",
+          "text": "この設定で承認済みです。"
+        }
+      ],
+      "action": "この設定で承認",
+      "confirm": {
+        "text": "読んだ撮影の設定を承認しますか。承認すると、次の撮影からこの設定で撮ります。設定が変わった時は、もう一度承認が要ります。",
+        "accept": "承認する",
+        "cancel": "やめる"
+      }
+    },
+    "calibration": {
+      "phase": "idle",
+      "flowSerial": 481259,
+      "entryRows": [
+        {
+          "kind": "text",
+          "text": "校正は、カメラを設置した後、カメラを動かした後、アプリが勧めた時に行います。図面を替えるたびには要りません。"
+        },
+        {
+          "kind": "text",
+          "text": "校正の間は、カメラの高さ・ピントリング・ズームに触らないでください。"
+        },
+        {
+          "kind": "text",
+          "text": "校正の直後の水準器は前の値のままです。新しくするには、図面を外してマットだけで 1 回撮ってください。"
+        }
+      ],
+      "rows": [],
+      "busy": false,
+      "choices": [
+        {
+          "action": "open",
+          "label": "校正を始める",
+          "enabled": false,
+          "reason": "ライブを始めてから校正できます",
+          "safe": false
+        }
+      ],
+      "outcome": null,
+      "inForce": {
+        "sequence": 3,
+        "mark": "checked",
+        "chip": "",
+        "rows": []
+      },
+      "suggest": null
+    }
+  }
+}

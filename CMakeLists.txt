@@ -2081,6 +2081,25 @@ if(BUILD_TESTING)
         add_test(NAME recalibration_job_contracts COMMAND a0_recalibration_job_tests "${CMAKE_SOURCE_DIR}/tests/fixtures/rig-profile-v2"
             $<TARGET_FILE:A0CameraStitcher.StillReview> ${a0_recalibration_cli_mode})
         set_tests_properties(recalibration_job_contracts PROPERTIES TIMEOUT 900)
+        # The job core with a record sink of its own (recalibration_job_core.hpp): the same executable in its own mode, so that it is listed apart from the
+        # job of the window. Its source check reads the core and the seam crop encoder and runs nothing.
+        add_test(NAME recalibration_job_core_contracts COMMAND a0_recalibration_job_tests "${CMAKE_SOURCE_DIR}/tests/fixtures/rig-profile-v2"
+            $<TARGET_FILE:A0CameraStitcher.StillReview> ${a0_recalibration_cli_mode} core)
+        set_tests_properties(recalibration_job_core_contracts PROPERTIES TIMEOUT 600)
+        add_test(NAME recalibration_job_core_source_contracts
+            COMMAND "${CMAKE_COMMAND}" "-DSOURCE_ROOT=${CMAKE_SOURCE_DIR}" -P "${CMAKE_SOURCE_DIR}/tests/recalibration_job_core_source_tests.cmake")
+        set_tests_properties(recalibration_job_core_source_contracts PROPERTIES TIMEOUT 60)
+        # The flow of the recalibration (recalibration_flow.hpp), called directly: the stages, the choices, the order of refusals against the index of the v4
+        # fixtures, every move with its serials and effects, and a read of the header's text for the words of a window, a camera, a file and a clock.
+        # Camera, window and file free (the index and the header are read).
+        add_executable(a0_recalibration_flow_tests tests/recalibration_flow_tests.cpp)
+        target_include_directories(a0_recalibration_flow_tests PRIVATE src/phase0/include src/common/include)
+        target_link_libraries(a0_recalibration_flow_tests PRIVATE a0_m2_capture_registration a0_m2_fixed_composite_recalibration)
+        if(MSVC)
+            target_compile_options(a0_recalibration_flow_tests PRIVATE /W4 /permissive- /EHsc /fp:precise /utf-8)
+        endif()
+        add_test(NAME recalibration_flow_contracts COMMAND a0_recalibration_flow_tests "${CMAKE_SOURCE_DIR}/tests/fixtures/wpd-camera-agent-v4" "${CMAKE_SOURCE_DIR}")
+        set_tests_properties(recalibration_flow_contracts PROPERTIES TIMEOUT 60)
         add_executable(a0_review_viewport_tests tests/review_viewport_tests.cpp)
         target_include_directories(a0_review_viewport_tests PRIVATE src/m2/include)
         target_link_libraries(a0_review_viewport_tests PRIVATE a0_m2_render)
