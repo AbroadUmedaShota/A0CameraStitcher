@@ -475,11 +475,11 @@ private:
         }
         const bool read=condition_ && condition_->Read();
         if(read && runtime_){
-            const auto status=runtime_->Status();
-            composite.rows.push_back({"position",AgentPositionRowText(status.placement)});
+            const auto live_status=runtime_->Status();
+            composite.rows.push_back({"position",AgentPositionRowText(live_status.placement)});
             // What happened to P that the person is told, in the development preview's words: a hand or corrected position that waits, a shot that left its
             // note, the way back to the position before the hand steps. Nothing is said while P is simply the condition's or a settled hand position.
-            const auto note=LivePlacementEventText(status.placement,status.bake_failed);
+            const auto note=LivePlacementEventText(live_status.placement,live_status.bake_failed);
             if(!note.empty()){
                 if(IsWpdAgentV2NonEmptyText(note))composite.rows.push_back({"placementNote",note});
                 else LaneLog("C agent_placement_note_withheld=1 quality_accepted=0");

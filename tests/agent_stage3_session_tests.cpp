@@ -255,7 +255,8 @@ void TestSession() {
     // When the button can be pressed: a hand-set position and every camera live. Otherwise the state refuses it with a reason that the screen shows, and a
     // press that comes anyway is refused with the matching code.
     const auto return_row = [&] {
-        for (const auto& press : State(dispatcher).presses) if (press.press == Press::ReturnToAutomatic) return press;
+        const auto shown = State(dispatcher);
+        for (const auto& press : shown.presses) if (press.press == Press::ReturnToAutomatic) return press;
         throw std::runtime_error("the state has no row for the return press");
     };
     live.placement = {WpdAgentV2PlacementSource::Manual, 43};
