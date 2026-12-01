@@ -75,8 +75,8 @@ SavedReviewSession WriteReviewSession(const ReviewSessionState& state,const std:
     }
     document<<"]}";const auto text=document.str();if(text.size()>256*1024)throw std::invalid_argument("session exceeds byte limit");
     const std::vector<std::uint8_t> bytes(text.begin(),text.end());active();
-    std::filesystem::create_directories(job.parent_path());pins.Pin(job.parent_path(),true);active();
-    if(!std::filesystem::create_directory(job))throw std::runtime_error("cannot reserve session directory");pins.Pin(job,true);
+    ReserveSessionParentDirectories(job,pins);active();
+    ReserveNewSessionDirectory(job,pins);
     const auto partial=job/L"review-session.json.partial",final=job/L"review-session.json";
     active();WriteBytesToNewFile(partial,bytes);InvokeTestHook(before_partial_flush_hook);active();
     {LockedReadFile saved(partial,true,true);if(saved.ReadAll(256*1024)!=bytes)throw std::runtime_error("session partial changed");active();saved.RenameToWithoutReplace(final);}

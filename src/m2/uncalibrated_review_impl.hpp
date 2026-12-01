@@ -369,8 +369,7 @@ StillReviewResult WriteUncalibratedStillReview(const StillReviewRequest& r){
     // The registered composite's gate and photo correction have run on the originals: nothing reads their pixels from here on.
     a.image={};b.image={};
     active();
-    std::filesystem::create_directories(job.parent_path());pins.Pin(job.parent_path(),true);
-    if(!std::filesystem::create_directory(job))throw std::runtime_error("cannot reserve new review directory");pins.Pin(job,true);
+    ReserveNewReviewDirectory(job,pins);
     const auto partial=job/L"uncalibrated-review.jpg.partial",final=job/L"uncalibrated-review.jpg";
     const auto encoded=EncodeReview(factory.get(),rendered.image,partial);
     const auto output_width=rendered.image.width,output_height=rendered.image.height;rendered.image={};

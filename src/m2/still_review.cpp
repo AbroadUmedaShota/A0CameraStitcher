@@ -2,10 +2,12 @@
 // session. It was compiled into the offline stitcher only in the development build; it is its own library now, linked by the
 // development window and its tests, and by nothing of the product's offline stitcher (M2Adapter).
 //
-// It writes files only through the shared tools of review_io.hpp. SHA-256 is the condition library's
+// It writes files only through the shared tools of review_io.hpp and creates no folder itself: the review folder is reserved by the
+// functions of still_review_folder_reserve.hpp, whose bodies are in a separate library. SHA-256 is the condition library's
 // (FixedCompositeBytesSha256Digest); no cryptography provider is loaded here.
 
 #include "review_io.hpp"
+#include "still_review_folder_reserve.hpp"
 #include "still_review_hooks.hpp"
 
 #include "a0/m2/render.hpp"
@@ -61,6 +63,7 @@ namespace {
 
 using namespace review_io;
 using namespace still_review_hooks;
+using namespace still_review_folder_reserve;
 
 // The writer's SHA-256: the static one of the condition library (one implementation in m2 for the review).
 std::array<std::uint8_t, 32> ReviewSha256(const std::vector<std::uint8_t>& bytes) {
