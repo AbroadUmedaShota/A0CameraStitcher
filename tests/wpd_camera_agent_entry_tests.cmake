@@ -2,7 +2,10 @@
 # and opens a camera only after the arguments are accepted.
 #
 #   Source: the option names written in the Agent's main source are exactly --pipe-name, --parent-process-id and --parent-creation-time; in
-#           wmain the arguments are checked, and the check can end the process, before HardwareProcessLease or DiscoverRegistered appear.
+#           wmain the arguments are checked, and the check can end the process, before HardwareProcessLease or DiscoverRegistered appear. The
+#           main holds the stage 2 dispatcher and the stage 2 session, one each, and no stage 1 dispatcher: the stage the Agent speaks is fixed
+#           by its source. (That the built Agent answers a hello with stage 2 is seen on the operator PC: the Agent answers only the operator
+#           application that is its parent, which a test cannot be.)
 #   Run:    the executable is started with arguments that are wrong in one way each (none, unknown name, repeated, value missing, value that
 #           starts with "--", extra, wrong order, bad pipe name, bad process id). Each must end with exit code 2 and the one line
 #           "refused=arguments" on standard error, with nothing on standard output. These runs end in the argument check, before the parent,
@@ -75,6 +78,16 @@ function(a0_check_entry_source file out)
     list(SORT expected)
     if(NOT "${options}" STREQUAL "${expected}")
         list(APPEND violations "the option names are not exactly the three of the Agent (found: ${options})")
+    endif()
+    # The stage: the stage 2 dispatcher and session, one each; no stage 1 dispatcher.
+    string(REGEX MATCHALL "WpdCameraAgentV2Dispatcher[ \t\n]*<" v2_dispatchers "${text}")
+    string(REGEX MATCHALL "WpdCameraAgentV2Session[ \t\n]*<" v2_sessions "${text}")
+    string(REGEX MATCHALL "WpdCameraAgentDispatcher[ \t\n]*<" v1_dispatchers "${text}")
+    list(LENGTH v2_dispatchers v2_dispatcher_count)
+    list(LENGTH v2_sessions v2_session_count)
+    list(LENGTH v1_dispatchers v1_dispatcher_count)
+    if(NOT v2_dispatcher_count EQUAL 1 OR NOT v2_session_count EQUAL 1 OR NOT v1_dispatcher_count EQUAL 0)
+        list(APPEND violations "the main does not hold exactly one stage 2 dispatcher and one stage 2 session, without a stage 1 dispatcher")
     endif()
     # wmain: the arguments are checked before the lease and before a camera is looked for.
     string(REGEX MATCH "wmain[ \t]*[(][^)]*[)][ \t\n]*[{]" signature "${text}")
@@ -187,7 +200,7 @@ endif()
 file(REMOVE_RECURSE "${WORK_DIR}")
 file(MAKE_DIRECTORY "${WORK_DIR}")
 file(READ "${AGENT_MAIN}" original)
-set(mutations "extra_option" "lease_first" "discover_first" "no_parse" "no_return")
+set(mutations "extra_option" "lease_first" "discover_first" "no_parse" "no_return" "stage_1_dispatcher")
 foreach(name IN LISTS mutations)
     set(changed "${original}")
     if(name STREQUAL "extra_option")
@@ -205,6 +218,9 @@ foreach(name IN LISTS mutations)
     elseif(name STREQUAL "no_return")
         string(REPLACE "return kExitRefusedArguments;" "(void)0;" changed "${original}")
         set(expected "no return lies")
+    elseif(name STREQUAL "stage_1_dispatcher")
+        string(REPLACE "WpdCameraAgentV2Dispatcher<ProductSession>" "WpdCameraAgentDispatcher<ProductSession>" changed "${original}")
+        set(expected "stage 2 dispatcher")
     endif()
     if(changed STREQUAL original)
         list(APPEND failures "the change '${name}' did not apply to the main source: its check is not exercised")

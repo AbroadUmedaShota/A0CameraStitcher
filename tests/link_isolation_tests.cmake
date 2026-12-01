@@ -85,3 +85,7 @@ check_case(color_job_interface_source TRUE "set_property(TARGET bridge PROPERTY 
 
 # Preserve the original pure-render rule, including flags and late additions.
 check_case(system_default TRUE "a0_defer_to_end_of_configure(a0_assert_no_link_dependency bridge)\ntarget_link_options(bridge INTERFACE /DEFAULTLIB:bcrypt.lib)")
+
+# An ALIAS target is followed to the target it names.
+check_case(alias_direct TRUE "add_library(stitcher_alias ALIAS a0_m2_offline_stitcher)\ntarget_link_libraries(subject INTERFACE stitcher_alias)")
+check_case(alias_transitive TRUE "add_library(bridge_alias ALIAS bridge)\ntarget_link_libraries(subject INTERFACE bridge_alias)\ntarget_link_libraries(bridge INTERFACE a0_m2_render)")

@@ -1,8 +1,8 @@
 #pragma once
 // Request dispatcher of the stage 2 Camera Agent (`a0.camera-agent.wpd-dual.v2`). It does for v2 what WpdCameraAgentDispatcher does for v1:
 // reads one request with the codec, asks the session, words the answer, and runs the tick and the ending sequence in the same order and under
-// the same host lock. It is not read by the Agent's main yet (the change that turns stage 2 on is the one that includes it); until then a
-// camera-free host test drives it with the stage 2 session.
+// the same host lock. The Agent's main serves it (RunWpdCameraAgentNamedPipeServer below); a camera-free host test drives it with the stage 2
+// session.
 //
 // A press is judged by WpdAgentV2JudgePress and by nothing else: the press id ledger, the rule for the reference camera and the session's own
 // rule, in that order. The session's rule is the session's Press, which is called only from inside that judgement, once, after the ledger and
@@ -18,6 +18,8 @@
 #include "a0/phase0/experimental/wpd_camera_agent_v2_press_judge.hpp"
 
 #include <atomic>
+#include <chrono>
+#include <exception>
 #include <concepts>
 #include <cstdint>
 #include <functional>
@@ -284,5 +286,39 @@ private:
     bool shutdown_done_{false};
     bool session_closed_{false};
 };
+
+// Serves the pipe for the stage 2 dispatcher exactly as RunWpdCameraAgentNamedPipeServer of wpd_camera_agent_dispatcher.hpp serves it for
+// stage 1: the same pipe loop (RunNamedPipeServerLoop, which asks PeerAllowed of every client, so only the parent's process is answered), the
+// same tick thread and period, the same lifetime, and the session stopped and closed before this returns. Throws only when the loop itself failed,
+// and then also after the session was stopped and closed.
+template <class Session>
+[[nodiscard]] WpdAgentServeResult RunWpdCameraAgentNamedPipeServer(
+    std::string_view pipe_name, WpdCameraAgentV2Dispatcher<Session>& dispatcher) {
+    wpd_agent_serve_detail::TickThread<WpdCameraAgentV2Dispatcher<Session>> ticker(dispatcher);
+    int loop_code = 0;
+    std::exception_ptr loop_failure;
+    try {
+        loop_code = ::a0::phase0::agent_pipe_server::RunNamedPipeServerLoop(
+            pipe_name, dispatcher, false, wpd_agent_serve_detail::NoFailureInjection{},
+            std::chrono::duration_cast<std::chrono::milliseconds>(kWpdAgentServeLifetime));
+    } catch (...) {
+        loop_failure = std::current_exception();
+    }
+    const bool closed = dispatcher.Shutdown();
+    if (loop_failure) std::rethrow_exception(loop_failure);
+
+    WpdAgentServeResult result;
+    result.session_closed = closed;
+    if (dispatcher.SessionFaulted()) {
+        result.end = WpdAgentServeEnd::SessionFaulted;
+    } else if (loop_code == ::a0::phase0::agent_pipe_server::kDispatchedDeliveryFailureExitCode) {
+        result.end = WpdAgentServeEnd::PipeCut;
+    } else if (dispatcher.ParentEnded()) {
+        result.end = WpdAgentServeEnd::ParentEnded;
+    } else {
+        result.end = WpdAgentServeEnd::LifetimeEnded;
+    }
+    return result;
+}
 
 } // namespace a0::phase0::experimental

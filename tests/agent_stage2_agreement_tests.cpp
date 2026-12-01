@@ -721,7 +721,7 @@ void NamesAreThePreviewsNames(const fs::path& root_of_repository, const fs::path
     const auto controls = Source(root_of_repository, "src/phase0/experimental/live_placement_controls_ui.hpp");
     CHECK(Count(controls, "return MakeLiveHandChecker(loaded,cover_gate,scan_threads);") == 1);
     const auto session = Source(root_of_repository, "src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v2_session.hpp");
-    CHECK(Count(session, "config.hand_check=MakeLiveHandChecker(loaded,gate_);") == 1);
+    CHECK(Count(session, "config.hand_check=MakeLiveHandChecker(loaded,cover_gate_);") == 1);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -994,7 +994,7 @@ void PositionWordsFollowTheProfileOrder() {
     request.region_um = kRegion;
     request.dpi = 1016;
     request.layer_two = m2::LayerTwoStrainDesignV3{64.0, 0.5};
-    const auto made = MakeFixedCompositeConditionV3File(request, kHash, kNow);
+    const auto made = MakeToolCondition(request);
     Expect(!made.made, "the tool does not make a condition for cameras one above the other (the words of such a rig are not reachable yet)");
     Expect(!fs::exists(AgentConditionFile(root)), "no condition file was written for it");
     RemoveAll(root);

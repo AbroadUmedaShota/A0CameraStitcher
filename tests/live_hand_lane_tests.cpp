@@ -715,6 +715,47 @@ void ACheckThatThrows(){
     }
 }
 
+// A position corrected from the photos waits to be drawn (#437): a press that comes meanwhile waits with the others (it is not refused, and no check
+// runs), and the notice of a capture that was refused as not drawn stays although the screen is drawn with P. Once the position is drawn (P is it, and
+// the picture was drawn with it), the notice goes and the sum is checked once; when the position is dropped instead, the same happens with P as it was.
+void APositionCorrectedFromThePhotosWaits(){
+    const ex::RegisteredMapping corrected{Pose{0,0,0.4,2.0,0.0,0.0},{},std::nullopt};
+    for(const bool drawn:{true,false}){
+        LaneRun run;
+        auto& s=run.session;auto& lane=run.lane;
+        const auto begin=s.screen.runtime->BeginCapture(s.screen.drawn);
+        CHECK(begin.admission==LiveCaptureAdmission::accepted && begin.grant);
+        if(!begin.grant)return;
+        CHECK(s.screen.runtime->ApplyCapture(corrected,std::string(kLiveCapturePhotoCorrectedLevel),kSha,std::nullopt,begin.grant->serial));
+        CHECK(s.screen.runtime->Status().placement.photo_corrected_wanted.has_value() && s.screen.runtime->DrawnWithPlacement(s.screen.drawn));
+        // The capture button while it waits: refused as not drawn, and the window's notice goes once the screen is drawn.
+        CHECK(s.screen.runtime->BeginCapture(s.screen.drawn).admission==LiveCaptureAdmission::not_drawn);
+        const auto refusal=LiveCaptureRefusalText(LiveCaptureAdmission::not_drawn);
+        lane.SetNotice(refusal,true);
+        const auto refused_before=s.screen.runtime->Status().placement.counters.hand_refused;
+        CHECK(lane.Press(LiveHandButton::right,false)==LiveHandPressResult::queued && lane.run_waits && lane.queued_presses==1);
+        CHECK(HasLine(s.screen.lines,"awaiting_draw=1 route=queue"));
+        lane.Advance();
+        CHECK(lane.notice==refusal && lane.run_waits && lane.queued_presses==1 && !lane.future.valid() && s.entered.load()==0);
+        if(drawn){
+            s.Bake();   // P becomes the corrected position; the picture is not drawn with it yet
+            CHECK(!s.screen.runtime->Status().placement.photo_corrected_wanted && LivePlacementSameMapping(s.screen.runtime->Status().placement.mapping,corrected));
+            lane.Advance();
+            CHECK(lane.notice==refusal && lane.run_waits && !lane.future.valid());
+            s.Draw();
+        }else{
+            s.screen.runtime->DropWaitingCorrection("worker-start-failed");
+            CHECK(s.screen.runtime->Status().placement.photo_corrected_not_drawn);
+        }
+        lane.Advance();   // drawn with P, nothing waits: the notice goes and the sum is checked once
+        CHECK(lane.notice.empty() && !lane.run_waits && lane.queued_presses==0 && lane.future.valid() && lane.last_presses==1);
+        CHECK(HasLine(s.screen.lines,"C ui_live_hand_queue_run presses=1"));
+        WaitReady(lane.future);lane.Advance();
+        CHECK(s.entered.load()==1 && s.screen.runtime->Status().placement.hand_wanted==LiveHandCountsOf(LiveHandButton::right,false));
+        CHECK(s.screen.runtime->Status().placement.counters.hand_refused==refused_before);
+    }
+}
+
 // ---- The judgement of seen_serial ----
 void SeenSerial(){
     LaneRun run;
@@ -913,6 +954,7 @@ int main(int argc,char* argv[]){
         step("a session begins");ASessionBegins();
         step("no session");NoSession();
         step("a check that throws");ACheckThatThrows();
+        step("a position corrected from the photos waits");APositionCorrectedFromThePhotosWaits();
         step("seen serial");SeenSerial();
         step("the checks");TheChecks();
         step("same as the window before");SameAsTheWindowBefore();

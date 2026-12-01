@@ -12,10 +12,14 @@
 //    other text could hold) finds none of the eight numbers, in any notation, in anything that leaves the Agent;
 //  - with the nominal S (a0_agent_stage2_live_capture_agreement_control_tests): the same comparison against the same made-up S is outside the line.
 //    Agreement of two nominal paths with each other is not agreement with a made-up S, so this one must fail the comparison.
+// The agreement with the JPEG is checked on the baked tables, not on picture contents: the operator app runs no estimate, so the table that C is
+// drawn from (plan.mapped) is compared with the JPEG maker's mapping with S applied, within 1e-6 live pixels, and the picture is compared per
+// (frame, plan) with the shared drawing function. What remains is that function, which the window shares.
 // Argument 1 is the repository root, argument 2 the shared rig profile v2 fixture folder.
 #include "agent_stage2_harness.hpp"
 
 #include "a0/m2/experimental/fixed_composite_maps.hpp"
+#include "a0/phase0/experimental/wpd_agent_log_line.hpp"
 
 #include <charconv>
 #include <cmath>
@@ -222,8 +226,8 @@ void WhereSComesFrom(const fs::path& folder) {
         "the first row of the band is unconfirmed with a made-up S");
     const auto picture = agent.session.LastPicture();
     Expect(picture && picture->plan && picture->plan->view_maps.source == LiveViewMapSource::measured, "the plan holds the measured-kind S of the header");
-    // Written out for the report, not asserted: the band's line about S (provisional wording) with a made-up S that the build holds.
-    std::cerr << "  band line about S in a build with the made-up S: " << (Row(state, "viewMap") ? Row(state, "viewMap")->text : std::string("<none>")) << std::endl;
+    // The band says that the numbers are the made-up values of a test (the build's own S, not a given one).
+    Expect(RowText(state, "viewMap") == AgentViewMapRowText(true), "a build with the made-up S says so in the band: " + RowText(state, "viewMap"));
     StopAndWait(agent);
 }
 
@@ -267,6 +271,28 @@ void FindNone(const std::string& where, const std::vector<double>& numbers, cons
         for (const auto& needle : other_needles) Expect(lower.find(Lower(needle)) == std::string::npos, where + ": a needle is in a text: " + needle);
     }
 }
+// True when `text` holds a run of `length` or more hexadecimal digits.
+bool HasHexRun(const std::string& text, std::size_t length) {
+    std::size_t run = 0;
+    for (const char c : text) {
+        run = std::isxdigit(static_cast<unsigned char>(c)) != 0 ? run + 1 : 0;
+        if (run >= length) return true;
+    }
+    return false;
+}
+std::string where_now(bool given) { return given ? "canary with a given S" : "canary with the build's S"; }
+
+// The net of a log line, as the Agent's main has it: a line of the stage 2 lanes is shortened (AgentShortHashes) and given to the host's Log,
+// which writes AgentLogLine of it. A line with a whole SHA-256 comes out with its first eight digits; a line with a path is withheld.
+void LogNet() {
+    const std::string sha(64, 'a');
+    const auto shortened = AgentLogLine(AgentShortHashes("C agent_condition=read condition_sha256=" + sha));
+    Expect(shortened.find(sha.substr(0, 9)) == std::string::npos && shortened.find("condition_sha256=aaaaaaaa") != std::string::npos,
+        "a hash of a lane line is written as eight digits");
+    Expect(AgentLogLine("C settings_folder=C:\\Users\\zq7needleuser\\x") == kAgentLogWithheldLine, "a line with a path is withheld");
+    Expect(AgentLogLine("C settings_folder=/home/zq7needleuser/x") == kAgentLogWithheldLine, "a line with a slash is withheld");
+}
+
 void Canary(const fs::path& folder_without_needle) {
     // The numbers: nothing like the made-up S of the tests, and far from the nominal one (inside the 1 percent and 3 pixel bounds).
     const double nominal_x = 640.0 / 7360.0, nominal_y = 424.0 / 4912.0;
@@ -278,8 +304,9 @@ void Canary(const fs::path& folder_without_needle) {
     std::vector<double> numbers;
     for (const auto* map : {&canary.camera_a, &canary.camera_b}) numbers.insert(numbers.end(), {map->scale_x, map->scale_y, map->offset_x, map->offset_y});
     // The numbers of the build's own made-up S too (the Agent without a given S draws with them).
-    numbers.insert(numbers.end(), {live_view_map_values::kAScaleX, live_view_map_values::kAScaleY, live_view_map_values::kAOffsetX, live_view_map_values::kAOffsetY,
-        live_view_map_values::kBScaleX, live_view_map_values::kBScaleY, live_view_map_values::kBOffsetX, live_view_map_values::kBOffsetY});
+    // They are read through LiveViewMapsFor, the one reader of the generated numbers.
+    const LiveViewMaps build_maps = LiveViewMapsFor(kFrameWidth, kFrameHeight);
+    for (const auto* map : {&build_maps.camera_a, &build_maps.camera_b}) numbers.insert(numbers.end(), {map->scale_x, map->scale_y, map->offset_x, map->offset_y});
     // A body identifier, and the folder the settings are read from, of the same kind: both must stay inside.
     const std::string body_a = "ZQ7CANARYBODYAAA", body_b = "ZQ7CANARYBODYBBB", needle = "zq7needleuser";
     world.body_a = std::wstring(body_a.begin(), body_a.end());
@@ -312,10 +339,10 @@ void Canary(const fs::path& folder_without_needle) {
         CHECK(Step(agent, WpdAgentV2Direction::Right, serial) == "PressAccepted");   // stale now
         CHECK(Press(agent, WpdAgentV2Press::StartLive) == "PressNotAllowed");
         CHECK(Press(agent, WpdAgentV2Press::StepPosition, "CAM-A", WpdAgentV2Direction::Right, WpdAgentV2StepSize::Coarse, 1) == "CameraNotMovable");
-        PumpUntil(agent, [&] {
+        Expect(PumpUntil(agent, [&] {
             const auto state = State(agent);
             return state.level[0].mark == WpdAgentV2LevelMark::BodyUnverified;
-        }, 10000);
+        }, 10000), where_now(given) + ": the level row of CAM-A is shown");
         std::string raw_after;
         const auto state = State(agent, &raw_after);
         texts.push_back(raw_after);
@@ -337,8 +364,16 @@ void Canary(const fs::path& folder_without_needle) {
         StopAndWait(agent);
         (void)agent.dispatcher.Shutdown();
         for (const auto& answer : answers_seen) texts.push_back(answer);
-        for (const auto& line : LogCopy()) texts.push_back(line);
-        const std::string where = given ? "canary with a given S" : "canary with the build's S";
+        // The lines as the Agent writes them: through its own filter (AgentLogLine), as the main's Log does. The lines before the filter are
+        // searched too (stricter).
+        for (const auto& line : LogCopy()) {
+            texts.push_back(line);
+            const auto written = AgentLogLine(line);
+            texts.push_back(written);
+            Expect(!HasHexRun(written, 64), where_now(given) + ": a written line holds no whole SHA-256");
+            Expect(written.find('/') == std::string::npos && written.find('\\') == std::string::npos, where_now(given) + ": a written line holds no path");
+        }
+        const std::string where = where_now(given);
         Expect(texts.size() > 20, where + ": there is something to search: " + std::to_string(texts.size()));
         FindNone(where, numbers, texts, {needle, body_a, body_b, digest_a, digest_b});
         // The label of S in a line is eight hexadecimal digits, "none" or "synthetic": nothing else (and never a number).
@@ -368,12 +403,17 @@ void Canary(const fs::path& folder_without_needle) {
 
 int main(int argc, char* argv[]) {
     try {
-        if (argc != 3) throw std::invalid_argument("expected the repository root and the shared rig profile v2 fixture folder");
+        if (argc != 4) throw std::invalid_argument("expected the repository root, the shared rig profile v2 fixture folder and the kind of S of this program");
         const fs::path fixtures = argv[2];
         profile_path = fixtures / "calibrated-draft.json";
         if (ReadAll(profile_path).empty()) throw std::runtime_error("fixture profile is missing");
         const auto step = [](const char* name) { std::cerr << "[" << name << "]" << std::endl; };
         const bool made_up = BuildHasMadeUpS();
+        // The third argument is the kind of S the test registration gave this program (synthetic or nominal): the branch that runs is the one
+        // the registration meant, not only the one the build happens to have.
+        const std::string kind = argv[3];
+        Expect(kind == "synthetic" || kind == "nominal", "the kind of S is synthetic or nominal");
+        Expect(made_up == (kind == "synthetic"), "this program's S is the kind its registration names");
         std::cerr << "this build's S is " << kLiveViewMapProvenance << " (label " << kLiveViewMapBuildLabel << ")" << std::endl;
         const LiveViewMaps s = synthetic_live_view_maps::SyntheticD810Maps(kFrameWidth, kFrameHeight);
         const auto normal = MakeSettings("normal", false, kRegion);
@@ -384,6 +424,8 @@ int main(int argc, char* argv[]) {
         if (made_up) {
             step("where S comes from");
             WhereSComesFrom(normal);
+            step("the net of a log line");
+            LogNet();
             step("canary");
             Canary(normal);
         } else {

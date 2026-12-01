@@ -9,8 +9,12 @@
 //    the multithreaded model and a thread of the single-threaded model);
 //  - a picture that comes out larger than the limit is not returned, and it is told in the status, with the size it came out to be;
 //  - a size of 0, a side over the limit, and too few bytes are told in their own status, with no bytes;
-//  - the function that has the form of the lane's boundary gives the bytes for a picture and nothing for a refusal.
+//  - the function that has the form of the lane's boundary gives the bytes for a picture and nothing for a refusal;
+//  - the encoder of the lane's thread starts COM of its thread once and keeps it: after two pictures, one more start of the same model is S_FALSE;
+//  - many pictures in a row on one thread leave the count of handles and the committed memory of the process where they were (with room).
 #include "a0/phase0/experimental/agent_stage2_jpeg.hpp"
+
+#include <psapi.h>
 
 #include <algorithm>
 #include <cmath>
@@ -290,6 +294,55 @@ void RefusalsHaveTheirOwnStatus() {
     CHECK(std::find(codes.begin(), codes.end(), "unknown") == codes.end());
 }
 
+void TheLaneEncoderStartsComOnce() {
+    std::cout << "the encoder of the lane's thread starts COM once and keeps it\n";
+    const Frame c = DrawnLike(640, 424);
+    bool kept = false, pictures = false;
+    std::thread([&] {
+        const auto first = AgentCompositeJpegOnLaneThread(c);
+        const auto second = AgentCompositeJpegOnLaneThread(c);
+        pictures = !first.empty() && first == second;
+        // COM of this thread is still started (by the lane's scope, once): one more start of the same model is S_FALSE, and it is ended again.
+        const HRESULT again = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        kept = again == S_FALSE;
+        if (SUCCEEDED(again)) CoUninitialize();
+    }).join();
+    CHECK(pictures);
+    CHECK(kept);
+}
+
+struct ProcessUse {
+    DWORD handles{};
+    SIZE_T committed{};
+};
+ProcessUse UseNow() {
+    ProcessUse use;
+    GetProcessHandleCount(GetCurrentProcess(), &use.handles);
+    PROCESS_MEMORY_COUNTERS_EX counters{};
+    counters.cb = sizeof(counters);
+    if (GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&counters), sizeof(counters))) use.committed = counters.PrivateUsage;
+    return use;
+}
+
+void ALongRunLeaksNothing() {
+    std::cout << "many pictures in a row leave handles and memory where they were\n";
+    const Frame c = DrawnLike(640, 424);
+    ProcessUse before{}, after{};
+    bool all = true;
+    std::thread([&] {
+        // The first pictures load the imaging component and its codec; the count starts after them.
+        for (int i = 0; i < 20; ++i) all = all && !AgentCompositeJpegOnLaneThread(c).empty();
+        before = UseNow();
+        for (int i = 0; i < 400; ++i) all = all && !AgentCompositeJpegOnLaneThread(c).empty();
+        after = UseNow();
+    }).join();
+    std::cout << "  handles " << before.handles << " -> " << after.handles << ", committed " << before.committed << " -> " << after.committed << '\n';
+    CHECK(all);
+    CHECK(before.handles > 0 && before.committed > 0);
+    CHECK(after.handles <= before.handles + 16);
+    CHECK(after.committed <= before.committed + 8u * 1024u * 1024u);
+}
+
 void TheLimitsAreTheAgreement() {
     std::cout << "the limits of the agreement\n";
     CHECK(kAgentCompositeJpegMaxBytes == 256u * 1024u && kAgentCompositeJpegMaxDimension == 1024u);
@@ -306,6 +359,8 @@ int main() {
     ALargePictureIsNotReturned();
     RefusalsHaveTheirOwnStatus();
     TheLimitsAreTheAgreement();
+    TheLaneEncoderStartsComOnce();
+    ALongRunLeaksNothing();
     std::cout << checks << " checks, " << failures << " failures\n";
     return failures ? 1 : 0;
 }

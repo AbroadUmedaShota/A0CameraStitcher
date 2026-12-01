@@ -243,12 +243,15 @@ public:
         if(!presses)return;
         Log(std::string("C ui_live_hand_presses_dropped reason=")+reason+" presses="+std::to_string(presses)+" quality_accepted=0");
     }
+    // A position waits to be drawn: a hand step's, or one corrected from the photos (#437; while it waits the machine refuses a press, and P is about
+    // to change, so a press waits for it as for a hand step's position).
+    static bool WaitsToBeDrawn(const LiveStatus& status){return status.placement.hand_wanted.has_value() || status.placement.photo_corrected_wanted.has_value();}
     // The mark of a position that a check was given comes down once the screen is drawn with P and nothing waits to be drawn.
     void UpdateUndrawnMark(){
         if(!undrawn)return;
         const auto runtime=Runtime();
         if(!runtime){undrawn=false;return;}
-        if(!runtime->Status().placement.hand_wanted && runtime->DrawnWithPlacement(DrawnPlan()))undrawn=false;
+        if(!WaitsToBeDrawn(runtime->Status()) && runtime->DrawnWithPlacement(DrawnPlan()))undrawn=false;
     }
     // The hand has stopped moving: no check runs, nothing waits, no accepted position waits to be drawn, and the screen is drawn with P (or the bake of P
     // failed, and the screen will not be).
@@ -258,7 +261,7 @@ public:
         if(!runtime)return true;
         const auto status=runtime->Status();
         if(status.bake_failed)return true;
-        return !status.placement.hand_wanted && runtime->DrawnWithPlacement(DrawnPlan());
+        return !WaitsToBeDrawn(status) && runtime->DrawnWithPlacement(DrawnPlan());
     }
     // The refusal of the estimate button is said until the hand has stopped moving; then what the checks meanwhile would have said is said (often nothing).
     void EstimateRefusalEndsWhenStill(){
@@ -317,7 +320,7 @@ public:
         const auto status=runtime->Status();
         LiveHandPressContext context;
         context.busy=Busy();
-        context.hand_wanted=status.placement.hand_wanted.has_value();
+        context.hand_wanted=WaitsToBeDrawn(status);
         context.drawn=runtime->DrawnWithPlacement(DrawnPlan());
         context.hand_undrawn=undrawn;
         context.bake_failed=status.bake_failed;
@@ -366,7 +369,8 @@ public:
     // check; a refused one takes the waiting sum with it.
     void Advance(){
         // A notice that the screen was not drawn with the position goes once it is.
-        if(notice_until_drawn){const auto runtime=Runtime();if(runtime && runtime->DrawnWithPlacement(DrawnPlan()))SetNotice({});}
+        // Not while a position corrected from the photos waits: the screen is drawn with P, and P is about to change.
+        if(notice_until_drawn){const auto runtime=Runtime();if(runtime && !runtime->Status().placement.photo_corrected_wanted && runtime->DrawnWithPlacement(DrawnPlan()))SetNotice({});}
         UpdateUndrawnMark();
         EstimateRefusalEndsWhenStill();
         // A run that waits starts when the position that the run before it accepted has been drawn (nothing waits to be drawn any more).
@@ -385,7 +389,7 @@ public:
             // Drawn: the machine has taken the position (nothing waits) and the picture on the screen was drawn with its table (the check of the next run is
             // made against that picture).
             const auto status=runtime->Status();
-            if(!status.placement.hand_wanted && runtime->DrawnWithPlacement(DrawnPlan())){
+            if(!WaitsToBeDrawn(status) && runtime->DrawnWithPlacement(DrawnPlan())){
                 const auto next=queued;const unsigned presses=queued_presses;
                 queued={};queued_presses=0;run_waits=false;
                 if(presses)LogQueueRun(presses,next);

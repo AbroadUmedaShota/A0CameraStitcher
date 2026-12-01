@@ -1858,7 +1858,8 @@
                                                        AutomationProperties.Name="必要な物理調整" />
                                             <!-- 自動で合わせる・手で直す: 押せる判定は OperatorActionAvailability の 1 か所。押せない間は理由を出す。 -->
                                             <Border Height="1" Margin="0,10" Background="{StaticResource BorderBrush}" />
-                                            <StackPanel x:Name="IntegrationSlot_AutoAdjust">
+                                            <StackPanel x:Name="IntegrationSlot_AutoAdjust"
+                                                        Visibility="{Binding IsAutoAdjustSlotVisible, Converter={StaticResource BoolToVisibilityConverter}}">
                                                 <Button x:Name="IntegrationSlot_AutoAdjustButton" Content="自動で合わせる"
                                                         HorizontalAlignment="Left" Padding="12,4"
                                                         IsEnabled="{Binding LiveCompositeControls.CanAutoAdjust}"

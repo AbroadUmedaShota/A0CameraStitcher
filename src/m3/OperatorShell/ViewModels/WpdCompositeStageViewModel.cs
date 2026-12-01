@@ -24,6 +24,12 @@ public static class WpdCompositeStageText
     public const string StepAccepted = "位置を動かす操作を受け付けました";
     public const string StepNotSent = "この操作は送りませんでした。画面の状態を確かめてください";
 
+    /// <summary>Shown when the start of the live view is refused because the camera program can take no more presses.</summary>
+    public const string PressTableFull = "アプリを開き直してください";
+
+    /// <summary>Shown when a stop whose answer never came is followed by a stop that is not accepted: the first one may have worked.</summary>
+    public const string StopMayHaveWorked = "止める操作は、前の操作で効いたかもしれません。状態を読み直して確かめます";
+
     /// <summary>Shown in the place of the level lines while there is no state of the camera program that could be read.</summary>
     public const string LevelNotShown = "いまは出していません（カメラ用のプログラムの状態を読めた時に出します）";
 
@@ -125,6 +131,7 @@ public sealed class WpdCompositeStageViewModel : ObservableObject
     private string _distrustAlert = string.Empty;
     private bool _distrustStopSent;
     private bool _lostContact;
+    private bool _stopAnswerMissing;
     private bool _closing;
     private int _consecutiveFailures;
     private string _actionText = string.Empty;
@@ -150,6 +157,15 @@ public sealed class WpdCompositeStageViewModel : ObservableObject
         _stepCommand = new AsyncRelayCommand<string>(
             ExecuteStepAsync, parameter => ParseDirection(parameter) is not null && ComputePositionStep().Allowed, OnUnexpectedFailure);
     }
+
+    /// <summary>
+    /// The Agent's standard error lines (sanitized, bounded, memory only) and the app's own answer-time lines, for the
+    /// technical information dialog. Never shown on the stage itself.
+    /// </summary>
+    internal string DiagnosticText => _host.DiagnosticText;
+
+    /// <summary>True when this stage's Agent life starts a real process; false for a life whose launcher a test supplies.</summary>
+    internal bool StartsRealAgent => _host.StartsRealAgent;
 
     /// <summary>Raised when what the joined video controls show changed (the status, the table, the decision for the hand steps).</summary>
     public event EventHandler? JoinedViewChanged;
@@ -446,6 +462,7 @@ public sealed class WpdCompositeStageViewModel : ObservableObject
         _distrustAlert = string.Empty;
         _distrustStopSent = false;
         _lostContact = false;
+        _stopAnswerMissing = false;
         _consecutiveFailures = 0;
         _pressInFlight = false;
         _unexpectedText = string.Empty;
@@ -823,8 +840,7 @@ public sealed class WpdCompositeStageViewModel : ObservableObject
 
             if (reply.Value is not { } frame)
             {
-                // The refusal for "no frame yet" has the same text in both agreements.
-                if (reply.Refusal?.ResultCode != WpdCameraAgentProtocol.RefusalCodes.FrameUnavailable)
+                if (reply.Refusal?.ResultCode != WpdCameraAgentProtocolV2.RefusalCodes.FrameUnavailable)
                 {
                     RecordFailure();
                     return false;
@@ -873,6 +889,10 @@ public sealed class WpdCompositeStageViewModel : ObservableObject
         }
     }
 
+    // The longest time the screen goes without an answer before it says contact is lost: the failure limit times the wait for
+    // one request and the pause between readings. By the defaults in the code, 5 x (5 s + 100 ms) = 25.5 s
+    // (WpdLiveStageOptions.MaxConsecutiveFailures, the client's default request timeout, WpdLiveStageOptions.ActivePollInterval).
+    // These are the defaults as written, not measured values.
     private void RecordFailure()
     {
         _consecutiveFailures++;
@@ -1007,7 +1027,8 @@ public sealed class WpdCompositeStageViewModel : ObservableObject
                 var reply = await client.PressAsync(press, token).ConfigureAwait(true);
                 _actionText = reply.Value is not null
                     ? (press == WpdV2Press.StartLive ? WpdLiveStageText.StartAccepted : WpdLiveStageText.StopAccepted)
-                    : WpdLiveStageText.PressRefused;
+                    : RefusalText(press, reply.Refusal?.ResultCode);
+                _stopAnswerMissing = false;
             }
             catch (Exception exception) when (
                 exception is HardwareProtocolViolationException || IsDistrustedTransportFailure(client, exception, token))
@@ -1020,6 +1041,7 @@ public sealed class WpdCompositeStageViewModel : ObservableObject
             {
                 // The press may or may not have arrived. It is not sent again; the state tells.
                 _actionText = WpdLiveStageText.PressNotAnswered;
+                _stopAnswerMissing = press == WpdV2Press.StopLive;
             }
             finally
             {
@@ -1033,6 +1055,25 @@ public sealed class WpdCompositeStageViewModel : ObservableObject
             _io.Release();
             RaiseAll();
         }
+    }
+
+    // The words for a press the Agent did not accept. A stop whose answer never came may have worked, so a later stop that
+    // is not allowed is read that way and not as a plain refusal; the state read that follows every press tells which it was.
+    private string RefusalText(WpdV2Press press, string? resultCode)
+    {
+        if (press == WpdV2Press.StartLive &&
+            string.Equals(resultCode, WpdCameraAgentProtocolV2.RefusalCodes.PressIdTableFull, StringComparison.Ordinal))
+        {
+            return WpdCompositeStageText.PressTableFull;
+        }
+
+        if (press == WpdV2Press.StopLive && _stopAnswerMissing &&
+            string.Equals(resultCode, WpdCameraAgentProtocolV2.RefusalCodes.PressNotAllowed, StringComparison.Ordinal))
+        {
+            return WpdCompositeStageText.StopMayHaveWorked;
+        }
+
+        return WpdLiveStageText.PressRefused;
     }
 
     // A person asks to read the state again after contact was lost. Nothing is started.
@@ -1264,8 +1305,18 @@ public sealed class WpdCompositeStageViewModel : ObservableObject
             return new(WpdPrimaryActionKind.StopLive, stopText, allowed.Allowed && !_pressInFlight, reason);
         }
 
-        var startText = _hasBeenLive ? WpdLiveStageText.ResumeLiveButton : WpdLiveStageText.StartLiveButton;
         var start = PressStatus(state, WpdV2Press.StartLive);
+
+        // After a failure the camera program keeps the failed camera on the screen until a stop is pressed (the stop is the
+        // acknowledgement), and it starts nothing before that. No camera runs then, but the program allows a stop and not a start:
+        // the one button offers the stop, with the program's own sentence beside it (it tells the person to press stop). Without
+        // this the button would read "resume", could not be pressed, and no other button could clear the failure.
+        if (!start.Allowed && PressStatus(state, WpdV2Press.StopLive).Allowed)
+        {
+            return new(WpdPrimaryActionKind.StopLive, stopText, !_pressInFlight, _pressInFlight ? WpdLiveStageText.ReasonBusy : start.Reason);
+        }
+
+        var startText = _hasBeenLive ? WpdLiveStageText.ResumeLiveButton : WpdLiveStageText.StartLiveButton;
         string startReason;
         if (_pressInFlight)
         {

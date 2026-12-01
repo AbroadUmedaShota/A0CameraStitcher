@@ -40,7 +40,10 @@ namespace a0::phase0::experimental {
 //  - the worker (Work / RunPass): the only caller of the machine's BeginJob / Accept, of the estimator and of RebakePreviewB. A new plan
 //    is swapped in under the mutex when the bake is done, so a frame being drawn keeps the plan it started with (the two faces of B's
 //    table). P is replaced only after the bake that draws it has passed;
-//  - the window (UI thread): Status once per paint, RequestEstimate when the button is pressed, ApplyCapture when a shot ended with a JPEG.
+//  - the window (UI thread): Status once per paint, RequestEstimate when the button is pressed, ApplyCapture when a shot ended with a JPEG,
+//    ReturnToAutomatic when the button that goes back to the position before the hand steps is pressed;
+//  - the loop of C again: DropWaitingCorrection when the worker of its session could not be started (nothing would draw a position corrected
+//    from the photos in this session).
 // Every member is safe to call from any of those threads. The estimator and the bake run with no lock held.
 
 // ---- Design constants of the live view: a DRAFT -------------------------------------------------------------------------------
@@ -270,14 +273,25 @@ public:
         std::function<void(const std::string&)> log;                            // one line per event; may be empty
     };
     // `profile` is the condition's verified profile: A's calibrated direction and B's moved direction come from it.
+    // A position corrected from the photos that the session before left waiting is carried into a session of the same condition once; when
+    // the machine drops it instead (a second session of the same condition, or another condition), one line says so.
     LiveRegistrationRuntime(Config config,a0::m2::render::DocumentRenderParameters profile)
         :config_(std::move(config)),profile_(std::move(profile)){
         if(config_.placement)machine_=*config_.placement;
         config_.placement.reset();
+        const bool correction_waited=machine_.PendingIsPhotoCorrection();
+        const std::uint64_t waited_serial=machine_.WantedSerial();
+        const bool same_condition=machine_.Configured() && machine_.ConditionSha256()==config_.condition_sha256;
         machine_.BeginSession(config_.condition_sha256,config_.base_pose,config_.live_enabled);
         orientation_a_=CameraOrientationOfCalibratedA(profile_.camera_a,config_.mount);
-        std::lock_guard lock(mutex_);
-        PublishStatusLocked();
+        std::optional<std::string> dropped;
+        {
+            std::lock_guard lock(mutex_);
+            if(correction_waited && !machine_.PendingIsPhotoCorrection())
+                dropped=CorrectionDroppedLineLocked(same_condition?"session-again":"condition-changed",waited_serial);
+            PublishStatusLocked();
+        }
+        if(dropped)Log(*dropped);
     }
     LiveRegistrationRuntime(const LiveRegistrationRuntime&)=delete;
     LiveRegistrationRuntime& operator=(const LiveRegistrationRuntime&)=delete;
@@ -293,8 +307,13 @@ public:
         return result;
     }
     // A capture ended with a JPEG made with `mapping` (the mapping of the geometry level it chose) from the condition of `condition_sha256`.
-    // The capture does not move P (#437): P, its source and its serial stay, whatever the level (LivePlacementMachine::ApplyCapture has the
-    // levels it takes). False (nothing changed) when the condition is not the session's or the level is not one a capture with P has.
+    // The capture does not move P at once (#437): P, its source and its serial stay (LivePlacementMachine::ApplyCapture has the levels it takes).
+    // At the level photo-corrected the JPEG was remade with a position corrected from the photos: when the machine takes it, it waits to be
+    // drawn, the worker bakes it (in this session, or in the one of the same condition that the window starts right after the shot), and P
+    // becomes it with the source after-capture and the next serial once it is drawn; when it cannot be drawn, P stays. One line says whether
+    // it was taken and why not (LivePhotoCorrectionAnswer), with the corrected position in the one form of LivePlacementFields; the line of P
+    // (C live_placement) says when it is drawn, and C live_photo_correction_dropped when it is dropped. False (nothing changed) when the
+    // condition is not the session's or the level is not one that the machine takes.
     // `layer_two_max_px`: the largest shift of a layer 2 in `mapping` (LivePlacementLayerTwoMaxPx), for the sentence and the log.
     // The capture is over whatever the answer: a hold of P by BeginCapture ends. `given_serial`: the serial of the position that the capture
     // recorded it was given; it must be P's. `seam_difference_px`: the record's difference at the seam between the estimate on the
@@ -303,19 +322,42 @@ public:
     bool ApplyCapture(const a0::m2::experimental::RegisteredMapping& mapping,const std::string& level,const std::string& condition_sha256,
         std::optional<double> layer_two_max_px=std::nullopt,std::optional<std::uint64_t> given_serial=std::nullopt,
         std::optional<double> seam_difference_px=std::nullopt,double difference_pitch_mm=0,bool difference_beyond_range=false){
-        std::optional<std::string> line;
+        std::optional<std::string> line,correction;
         bool applied=false;
         {
             std::lock_guard lock(mutex_);
+            const bool corrected=level==kLiveCapturePhotoCorrectedLevel;
+            // What the machine says of the corrected position, asked before it is given (afterwards it waits, and the answer would be "already waiting").
+            const auto answer=corrected?machine_.CheckPhotoCorrection(mapping,condition_sha256,given_serial):LivePhotoCorrectionAnswer::accepted;
             applied=machine_.ApplyCapture(mapping,level,condition_sha256,layer_two_max_px,given_serial,seam_difference_px,difference_pitch_mm,difference_beyond_range);
             if(applied){
                 bake_failed_=false;failed_wanted_serial_.reset();
                 line=CaptureLineLocked();
             }
+            if(corrected)correction=CorrectionTakenLine(applied,answer,mapping,condition_sha256,given_serial);
             PublishStatusLocked();
         }
         if(line)Log(*line);
+        if(correction)Log(*correction);
         return applied;
+    }
+    // The worker of this session could not be started (the window's loop of C says so): a position corrected from the photos that waits to be
+    // drawn would wait for nothing, so it is dropped as when it could not be drawn (LivePlacementMachine::DrawFailed: P, its source and its
+    // serial stay, and the view says that the JPEG of that capture was made with a position the live C does not draw), with one line that
+    // gives `reason`. A position of an estimate, of a hand step or of a return to the position before the hand steps that waits is left as it
+    // is, and nothing happens when nothing waits.
+    void DropWaitingCorrection(const char* reason){
+        const std::string why=reason?reason:"";
+        std::optional<std::string> line;
+        {
+            std::lock_guard lock(mutex_);
+            if(!machine_.PendingIsPhotoCorrection())return;
+            const auto wanted_serial=machine_.WantedSerial();
+            machine_.DrawFailed(why);
+            line=CorrectionDroppedLineLocked(why,wanted_serial);
+            PublishStatusLocked();
+        }
+        Log(*line);
     }
 
     // ---- Hand steps and the freeze of a pair capture (#437 stage 2) ----
@@ -351,6 +393,23 @@ public:
             PublishStatusLocked();
         }
         Log(HandStepLine(delta,result));
+        return result;
+    }
+    // "Back to automatic" (LivePlacementMachine::ReturnToAutomatic): the press that takes off the whole sum entered by hand, so that P goes
+    // back to the position before the first hand press, bit for bit, once it is drawn. Nothing is checked, so it runs with the lock held.
+    // `drawn` and `live_running` are what a hand press is given. One line in the shape of a hand press's, whose delta is the step that takes
+    // the sum off.
+    LiveHandResult ReturnToAutomatic(const std::shared_ptr<const FixedPreviewPlan>& drawn,bool live_running){
+        LiveHandResult result;
+        a0::m2::experimental::HandCounts back;
+        {
+            std::lock_guard lock(mutex_);
+            const auto view=machine_.View();
+            back=NegatedForLog(view.hand_wanted?*view.hand_wanted:view.hand_entered?*view.hand_entered:a0::m2::experimental::HandCounts{});
+            result=machine_.ReturnToAutomatic(LiveHandContext{live_running,DrawnWithPlacementLocked(drawn)});
+            PublishStatusLocked();
+        }
+        Log(HandStepLine(back,result,"live_return_to_automatic"));
         return result;
     }
     // The request of a pair capture: P is frozen (nothing changes it, and no estimate begins) until ApplyCapture or EndCapture. What it is given
@@ -535,10 +594,11 @@ private:
         outcome.detail+=(outcome.detail.empty()?"":" ")+std::string("position_check=")+joined+(thrown.empty()?"":" position_check_detail="+thrown);
         outcome.reasons.insert(outcome.reasons.begin(),failed.begin(),failed.end());
     }
-    // The line of a hand press: what it was, what it came to and, when it was refused, why (numbers and codes only).
-    [[nodiscard]] static std::string HandStepLine(const a0::m2::experimental::HandCounts& delta,const LiveHandResult& result){
+    // The line of a hand press: what it was, what it came to and, when it was refused, why (numbers and codes only). `event`: the name of the
+    // line (a return to automatic writes the same fields under its own name).
+    [[nodiscard]] static std::string HandStepLine(const a0::m2::experimental::HandCounts& delta,const LiveHandResult& result,std::string_view event="live_hand_step"){
         std::ostringstream line;line.imbue(std::locale::classic());
-        line<<"C live_hand_step result="<<LiveHandOutcomeCode(result.outcome)<<" delta_seam_dx_counts="<<delta.seam_dx<<" delta_seam_dy_counts="<<delta.seam_dy
+        line<<"C "<<event<<" result="<<LiveHandOutcomeCode(result.outcome)<<" delta_seam_dx_counts="<<delta.seam_dx<<" delta_seam_dy_counts="<<delta.seam_dy
             <<" delta_rotation_counts="<<delta.rotation<<" total_seam_dx_counts="<<result.total.seam_dx<<" total_seam_dy_counts="<<result.total.seam_dy
             <<" total_rotation_counts="<<result.total.rotation;
         if(result.outcome==LiveHandOutcome::accepted)
@@ -551,6 +611,31 @@ private:
         if(result.outcome==LiveHandOutcome::refused_cover)line<<" seam_covered="<<(result.seam_covered?1:0)<<" output_covered="<<(result.output_covered?1:0);
         if(result.outcome==LiveHandOutcome::refused_error)line<<" detail="<<LiveLogSafeText(result.detail);
         line<<" quality_accepted=0";
+        return line.str();
+    }
+    // The counts that take `entered` off, for the line of a return to automatic only (the machine refuses a sum it cannot negate; the line then
+    // carries 0 for that count).
+    [[nodiscard]] static a0::m2::experimental::HandCounts NegatedForLog(const a0::m2::experimental::HandCounts& entered){
+        const auto negate=[](std::int32_t v){return v==std::numeric_limits<std::int32_t>::min()?std::int32_t{0}:static_cast<std::int32_t>(-v);};
+        return a0::m2::experimental::HandCounts{negate(entered.seam_dx),negate(entered.seam_dy),negate(entered.rotation)};
+    }
+    // Whether a position corrected from the photos was taken (`answer`: the machine's word for it, asked before it was given), the serial of the
+    // position the capture recorded it was given, the corrected position in the one form of LivePlacementFields (layer 2 is never in it) and the
+    // condition the JPEG was made from.
+    [[nodiscard]] static std::string CorrectionTakenLine(bool taken,LivePhotoCorrectionAnswer answer,const a0::m2::experimental::RegisteredMapping& mapping,
+        const std::string& condition_sha256,const std::optional<std::uint64_t>& given_serial){
+        std::ostringstream line;line.imbue(std::locale::classic());
+        line<<"C live_photo_correction taken="<<(taken?1:0)<<" answer="<<LivePhotoCorrectionAnswerCode(answer)<<" given_serial=";
+        if(given_serial)line<<*given_serial;else line<<"none";
+        line<<' '<<LivePlacementFields(mapping)<<" condition_sha256="<<LiveLogSafeText(condition_sha256)<<" quality_accepted=0";
+        return line.str();
+    }
+    // A position corrected from the photos that waited was dropped without being drawn: why (bake-failed, session-again, worker-start-failed,
+    // condition-changed), the serial of what was wanted when it waited, and P's serial now (it stayed, unless the condition changed).
+    [[nodiscard]] std::string CorrectionDroppedLineLocked(std::string_view reason,std::uint64_t wanted_serial) const {
+        std::ostringstream line;line.imbue(std::locale::classic());
+        line<<"C live_photo_correction_dropped reason="<<LiveLogSafeText(reason)<<" wanted_serial="<<wanted_serial<<" serial="<<machine_.Serial()
+            <<" source="<<LivePlacementSourceCode(machine_.Source())<<" quality_accepted=0";
         return line.str();
     }
     [[nodiscard]] static std::string_view LiveCaptureAdmissionCode(LiveCaptureAdmission admission){
@@ -594,7 +679,7 @@ private:
         auto baked=RebakePreviewB(*from,wanted);
         const auto milliseconds=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count();
         std::ostringstream text;text.imbue(std::locale::classic());
-        std::optional<std::string> placement_line;
+        std::optional<std::string> placement_line,dropped_line;
         {
             std::lock_guard lock(mutex_);
             // A table that was baked and is not taken is counted (rebakes_dropped).
@@ -611,13 +696,18 @@ private:
                 placement_line=PlacementLineLocked(*current_);
             }else{
                 ++rebake_failures_;result.rebake_failed=true;
-                if(machine_.HasPending())machine_.DrawFailed("bake-failed");
+                if(machine_.HasPending()){
+                    const bool correction=machine_.PendingIsPhotoCorrection();
+                    machine_.DrawFailed("bake-failed");
+                    if(correction)dropped_line=CorrectionDroppedLineLocked("bake-failed",wanted_serial);
+                }
                 else{bake_failed_=true;failed_wanted_serial_=wanted_serial;}
                 text<<" ok=0 detail="<<LiveLogSafeText(baked.detail);
             }
         }
         Log(text.str());
         if(placement_line)Log(*placement_line);
+        if(dropped_line)Log(*dropped_line);
     }
 
     // The line of a job: what asked for it, what it came to, what the estimator measured (outcome.detail). Written for every job (there are
