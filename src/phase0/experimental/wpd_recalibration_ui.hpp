@@ -71,9 +71,15 @@ struct RecalibrationUi {
     std::wstring note;                    // one line under the buttons: why a button did nothing
     int button_rows{1};
     std::string shown_signature;
-    // The calibration that was confirmed as unchecked, in this run of the program; and the answer for the revision in force.
-    std::string confirmed_unchecked_sha,scanned_sha;
-    bool scanned_unchecked{};
+    // What the mark of the calibration in force says (recalibration_mark_reader.hpp), and the revision it was read for.
+    a0::phase0::experimental::RecalibrationMarkState mark_state{a0::phase0::experimental::RecalibrationMarkState::not_calibrated};
+    std::string mark_sha;
+    // The pair of the drawing (or of the single shot) of the result that is on the screen: the pair that a decision composes (compose_pair).
+    std::shared_ptr<RecalibrationCaptureRecord> drawing;
+    // The decided pair being composed (no camera). Replaced only by --recalibration-ui-smoke: a composer that returns at once.
+    std::function<CaptureUiOutcome(const RecalibrationCaptureRecord&)> decided_composer;
+    std::future<CaptureUiOutcome> composing;
+    unsigned decided_composites{};
     // The real computation, with the grid reading as the mat grid measurement. Replaced only by --recalibration-ui-smoke: a computation that returns at once,
     // and a runner of the job.
     a0::phase0::experimental::RecalibrationComputation computation=[]{
@@ -102,7 +108,7 @@ bool RecalibrationHoldsLive(){
     return recal_ui.phase==RecalPhase::capturing || recal_ui.phase==RecalPhase::computing || recal_ui.phase==RecalPhase::result;
 }
 // A job that is running (or finished and not yet taken) keeps the window open until it ends.
-bool RecalibrationHoldsWindow(){return recal_ui.job.valid();}
+bool RecalibrationHoldsWindow(){return recal_ui.job.valid() || recal_ui.composing.valid();}
 
 // ---- The flow (recalibration_flow.hpp) ----
 // The fields above are this window's own state. The flow is shown what they say (a projection, made again for every question), and its
@@ -168,72 +174,39 @@ std::string RecalibrationUtcNow(){
     char text[32]{};std::strftime(text,sizeof text,"%Y-%m-%dT%H:%M:%SZ",&parts);return text;
 }
 
-// ---- The mark of an unchecked calibration ----
-// The condition's format has no place for it (it was not changed). Within the run that confirmed it, the program knows. After a restart the
-// record of the confirmation in the run folder (confirmation.json, written by ConfirmRecalibration) is read, when it is there and names the
-// revision in force by its SHA-256; when it is not (or cannot be read) nothing is shown and the log says so. A later revision made on top
-// of an unchecked one (a hand adjustment) has another SHA-256 and is not marked: the screen cannot know.
-struct RecalibrationJsonFailure {[[noreturn]] static void Fail(std::string_view code,std::string_view){throw std::invalid_argument("recalibration record "+std::string(code));}};
-// The newest runs first, at most 200 of them; a file larger than 4 KiB is not read.
-std::optional<bool> RecalibrationRecordedAsUnchecked(const std::filesystem::path& review_root,const std::string& revision_sha256){
-    namespace fs=std::filesystem;
-    namespace json=a0::common::protocol_json;
-    std::error_code ec;
-    if(revision_sha256.size()!=64 || !fs::is_directory(review_root,ec))return std::nullopt;
-    std::vector<fs::path> runs;
-    for(fs::directory_iterator it(review_root,ec),end;!ec && it!=end;it.increment(ec)){
-        std::error_code entry_ec;
-        if(it->is_directory(entry_ec) && !entry_ec)runs.push_back(it->path());
-    }
-    std::sort(runs.begin(),runs.end(),[](const fs::path& a,const fs::path& b){return a.filename().native()>b.filename().native();});
-    if(runs.size()>200)runs.resize(200);
-    for(const auto& run:runs){
-        const auto file=run/"recalibration"/"confirmation.json";
-        std::error_code status_ec;
-        const auto status=fs::symlink_status(file,status_ec);
-        if(status_ec || status.type()!=fs::file_type::regular)continue;
-        const auto size=fs::file_size(file,status_ec);
-        if(status_ec || size==0 || size>4096)continue;
-        std::string text(static_cast<size_t>(size),'\0');
-        {std::ifstream in(file,std::ios::binary);if(!in.read(text.data(),static_cast<std::streamsize>(text.size())))continue;}
-        try{
-            const auto tree=json::BasicJsonParser<RecalibrationJsonFailure>(text).Parse();
-            if(tree.kind!=json::JsonKind::object)continue;
-            const auto schema=tree.object.find("schema"),revision=tree.object.find("revisionSha256"),unverified=tree.object.find("unverified");
-            if(schema==tree.object.end() || revision==tree.object.end() || unverified==tree.object.end())continue;
-            if(schema->second.kind!=json::JsonKind::string || schema->second.string!="a0.pair-recalibration-confirmation.v1")continue;
-            if(revision->second.kind!=json::JsonKind::string || revision->second.string!=revision_sha256)continue;
-            if(unverified->second.kind!=json::JsonKind::boolean)continue;
-            return unverified->second.boolean;
-        }catch(const std::exception&){continue;}
-    }
-    return std::nullopt;
-}
-// The one place that says whether the revision with this SHA-256 is an unchecked calibration: the run that confirmed it knows; after a
-// restart the record of the run folder is read. Nothing else on the screen asks anyone else. A later version reads a small record in the
-// settings folder instead (named by the first 16 hex digits of the revision's SHA-256); only this function changes then.
-// Empty: not known (nothing is shown).
-std::optional<bool> RecalibrationUncheckedMarkOf(const std::string& revision_sha256){
-    if(revision_sha256==recal_ui.confirmed_unchecked_sha){Log("recalibration_unchecked_mark source=this-run unchecked=1");return true;}
-    const auto found=RecalibrationRecordedAsUnchecked(RecalibrationReviewRoot(),revision_sha256);
-    if(found)Log(std::string("recalibration_unchecked_mark source=record unchecked=")+(*found?"1":"0"));
-    else Log("recalibration_unchecked_mark source=none reason=no-record-found");
-    return found;
-}
-// Called where the condition is read (every session start): asks once per revision.
+// ---- The mark of the calibration in force ----
+// The condition's format has no place for it. What it says is read by the reader that the camera program reads with
+// (ReadRecalibrationMarkFromFolders, recalibration_mark_reader.hpp): the mark record beside the revisions (written by the confirmation, for the
+// profile of the calibration), and, for a calibration that was confirmed before marks were kept, the earlier records of this window (the newest
+// 200 runs, files of up to 4 KiB, links not followed). An answer that cannot be found or read is `unknown`, which is shown as an unchecked
+// calibration: it is never taken for a checked one. This window decides nothing about it and remembers nothing from a press.
+// Called where the condition is read (every session start): asks once per revision in force.
 void RecalibrationRefreshUncheckedMark(){
+    using namespace a0::phase0::experimental;
     auto& r=recal_ui;
-    if(!fixed_source.loaded_v3){r.scanned_sha.clear();r.scanned_unchecked=false;return;}
+    if(!fixed_source.loaded_v3){r.mark_sha.clear();r.mark_state=RecalibrationMarkState::not_calibrated;return;}
     const auto& sha=fixed_source.loaded_v3->file_sha256;
-    if(sha==r.scanned_sha)return;
-    r.scanned_sha=sha;
-    r.scanned_unchecked=RecalibrationUncheckedMarkOf(sha).value_or(false);
+    if(sha==r.mark_sha)return;
+    r.mark_sha=sha;
+    r.mark_state=ReadRecalibrationMarkFromFolders(RecalibrationSettingsFolder(),RecalibrationReviewRoot(),
+        [](const std::vector<unsigned char>& bytes){return a0::phase0::Sha256Hex(bytes);});
+    Log(std::string("recalibration_unchecked_mark state=")+std::string(RecalibrationMarkStateCode(r.mark_state))+" unchecked="+(RecalibrationMarkIsUnchecked(r.mark_state)?"1":"0"));
 }
 bool RecalibrationUncheckedInForce(){
-    return fixed_source.loaded_v3 && recal_ui.scanned_unchecked && recal_ui.scanned_sha==fixed_source.loaded_v3->file_sha256;
+    return fixed_source.loaded_v3 && recal_ui.mark_sha==fixed_source.loaded_v3->file_sha256 && a0::phase0::experimental::RecalibrationMarkIsUnchecked(recal_ui.mark_state);
 }
+// The title's words and the state row's words are the shared ones (recalibration_text.hpp): the chip, and the sentence of the state.
 std::wstring RecalibrationTitleNote(){
-    return RecalibrationUncheckedInForce()?std::wstring(L"・")+kRecalUncheckedMark:std::wstring{};
+    if(!RecalibrationUncheckedInForce())return {};
+    const auto chip=a0::phase0::experimental::RecalibrationMarkChip(recal_ui.mark_state);
+    return chip?std::wstring(L"・")+WidenUtf8(*chip):std::wstring{};
+}
+std::wstring RecalibrationMarkStatusPrefix(){
+    if(!RecalibrationUncheckedInForce())return {};
+    const auto chip=a0::phase0::experimental::RecalibrationMarkChip(recal_ui.mark_state);
+    const auto row=a0::phase0::experimental::RecalibrationMarkRow(recal_ui.mark_state);
+    if(!chip)return {};
+    return WidenUtf8(*chip)+(row?L"。"+WidenUtf8(*row):std::wstring{})+L" / ";
 }
 
 // ---- A hint on the status row when the cameras seem to have moved a lot (2.9) ----
@@ -520,7 +493,7 @@ bool DrawRecalibrationScreen(HDC dc,const RECT& client){
         if(outcome.verdict==RecalibrationVerdict::unusable)line(utf8(RecalibrationUnusableNoteText()),kRecalNgColor);
         else{
             line(utf8(RecalibrationNoUndoText()),kRecalHeadColor);
-            if(outcome.unverified())line(std::wstring(L"「未確認のまま使う」を押すと、画面の題と C の欄に「")+kRecalUncheckedMark+L"」と出し続けます。",kRecalWarnColor);
+            if(outcome.unverified())line(std::wstring(L"「未確認のまま使う」を押すと、画面の題と C の欄に「")+WidenUtf8(a0::phase0::experimental::RecalibrationUncheckedChipText())+L"」と出し続けます。",kRecalWarnColor);
         }
         for(size_t i=reasons_end;i<lines.size();++i)line(utf8(lines[i]));
         if(!r.note.empty())line(r.note,kRecalNgColor);
@@ -668,6 +641,7 @@ bool RecalibrationTakeCapture(const CaptureUiOutcome& result){
     std::shared_ptr<RecalibrationCaptureRecord> mat;
     if(step.effects.job_uses_mat_pair)mat=r.mat;
     RecalibrationAdoptFlowState(step.next);   // the job takes the pair on the mat: the flow no longer holds it
+    r.drawing=record;                          // the pair that a decision composes
     StartRecalibrationJob(record,mat);
     return true;
 }
@@ -816,15 +790,81 @@ std::optional<a0::phase0::experimental::RecalibrationDecision> RecalibrationDeci
     }
     return std::nullopt;
 }
+// ---- The decided pair (the flow's compose_pair, ADR-0050 (d)) ----
+// After a decision to use the calibration, and after "quit", the pair of the drawing is composed with the condition in force, the way a pair
+// capture composes its pair (ComposeWindowPair), and shown as a capture's result. The condition is the one the settings folder holds when the
+// composing starts: the new revision after a confirmation that was written, the earlier one otherwise. No camera is asked and nothing is written
+// but the composite and its report under the run of the pair.
+CaptureUiOutcome ComposeDecidedRecalibrationPair(const RecalibrationCaptureRecord& record,const std::filesystem::path& condition_file){
+    namespace m2e=a0::m2::experimental;
+    CaptureUiOutcome result;
+    result.originals=record.originals;
+    const auto review_directory=record.run_root/"review";
+    try{
+        const auto selection=m2e::SelectFixedComposite(condition_file,[](const std::vector<unsigned char>& bytes){return a0::phase0::Sha256Hex(bytes);});
+        const bool survives_deadline=selection.loaded && std::get_if<m2e::LoadedFixedCompositeConditionV3>(&*selection.loaded)!=nullptr;
+        // The values that the job's sample is composed with (a pair capture records them as well).
+        ReviewGeometry geometry{460,307,229,3,11,mount_orientation};
+        m2e::StillReviewRequest request{record.originals[0],record.originals[1],review_directory,record.sha[0],record.sha[1],record.pair_id,geometry,
+            Clock::now()+a0::phase0::experimental::kRecalibrationSampleWindow};
+        auto composed=ComposeWindowPair(selection,request,std::nullopt,survives_deadline);
+        result.review=std::move(composed.review);result.composite_detail=composed.detail;
+        if(!result.review){
+            result.composite_skip=composed.skip;
+            Log(std::string("recalibration_decided_composite skipped=1 reason=")+(composed.skip?std::string(m2e::FixedCompositeSkipCode(*composed.skip)):std::string("none"))+" camera_operations=0");
+            return result;
+        }
+        result.pair_originals_published=true;
+        result.capture={true,true,result.review->jpeg,std::filesystem::file_size(result.review->jpeg),result.review->sha256,{}};
+        Log("recalibration_decided_composite saved=1 camera_operations=0");
+    }catch(const std::exception& error){
+        const auto reason=ClassifyCompositeFailure(error,false);
+        result.review.reset();result.composite_skip.reset();
+        result.composite_failure=reason;result.composite_cleanup=RemoveReportlessComposite(review_directory);
+        Log("recalibration_decided_composite failed=1 reason="+std::string(CompositeFailureCode(reason))+" camera_operations=0");
+        Log("recalibration_decided_composite_failure: "+ErrorSummary(error));
+    }
+    return result;
+}
+void RecalibrationStartDecidedComposite(){
+    auto& r=recal_ui;
+    if(!r.drawing)return;
+    const auto record=r.drawing;r.drawing.reset();
+    const auto condition_file=RecalibrationSettingsFolder()/a0::m2::experimental::kFixedCompositeConditionName;   // read on this thread: the folder may change
+    ++r.decided_composites;
+    r.composing=std::async(std::launch::async,[record,condition_file,composer=r.decided_composer]{
+        try{
+            ComScope com;
+            return composer?composer(*record):ComposeDecidedRecalibrationPair(*record,condition_file);
+        }catch(const std::exception& error){CaptureUiOutcome result;result.capture.error=ErrorSummary(error);return result;}
+    });
+}
+// The decided pair is ready: its words go under the status of the decision, and its picture is the one that the window shows.
+void RecalibrationShowDecidedPair(const CaptureUiOutcome& result){
+    capture_status+=L"\n"+SavedCaptureStatus(result);
+    if(!result.review)return;
+    review_path=result.review->jpeg;
+    const auto& thumbnail=result.review->thumbnail;
+    review_pixels={thumbnail.width,thumbnail.height,{}};review_pixels.bytes.resize(static_cast<size_t>(thumbnail.width)*thumbnail.height*4);
+    for(size_t i=0,j=0;i<thumbnail.bgr.size();i+=3,j+=4)std::copy_n(thumbnail.bgr.data()+i,3,review_pixels.bytes.data()+j);
+    const auto seam_column=result.review->fixed_composite?std::optional<std::uint32_t>(result.review->fixed_composite->seam_column):
+        result.review->fixed_composite_lens?std::optional<std::uint32_t>(result.review->fixed_composite_lens->seam_column):
+        result.review->fixed_composite_registration?std::optional<std::uint32_t>(result.review->fixed_composite_registration->seam_column):std::nullopt;
+    if(seam_column){
+        const auto divisor=std::max(1u,(std::max(result.review->width,result.review->height)+1199)/1200);const auto column=*seam_column/divisor;
+        if(column<thumbnail.width)for(unsigned y=0;y<thumbnail.height;++y){auto* pixel=review_pixels.bytes.data()+(static_cast<size_t>(y)*thumbnail.width+column)*4;pixel[0]=255;pixel[1]=0;pixel[2]=255;}
+    }
+    review_visible=true;review_calibrated=CompositeIsCalibrated(result);
+}
 void RecalibrationDecide(){
     using namespace a0::phase0::experimental;
     auto& r=recal_ui;
     const auto action=r.action;r.action=RecalAction::none;
     const auto decision=RecalibrationDecisionOf(action);
     if(!decision)return;
-    // What a decision comes to is the flow's table (RecalibrationPlanOfDecision). This window carries out the writing, the restart of Live and the
-    // words; it does not compose the decided pair (the plan's compose_pair), as it never has. It decides here whatever the stage says: a decision
-    // that was stored is carried out, and the confirmation itself refuses a result that cannot be saved.
+    // What a decision comes to is the flow's table (RecalibrationPlanOfDecision). This window carries out the writing, the composing of the decided
+    // pair (the plan's compose_pair), the restart of Live and the words. It decides here whatever the stage says: a decision that was stored is
+    // carried out, and the confirmation itself refuses a result that cannot be saved.
     const auto plan=RecalibrationPlanOfDecision(*decision);
     const RecalPhase rest=plan.ends_in==RecalibrationPhase::guide?RecalPhase::guide:RecalPhase::idle;
     if(plan.commit){
@@ -833,9 +873,9 @@ void RecalibrationDecide(){
         RecalibrationConfirmOptions options;options.acknowledge_unverified=plan.acknowledge_unverified;
         RecalibrationConfirmResult confirmed;
         bool state_unknown=false;
-        // The unchecked mark is remembered from the press on, not from a confirmation that came back: a write that ends in a failed read-back or
-        // an exception may still have put this candidate in force, and the mark must then show. It only shows for a revision with this SHA-256.
-        if(plan.acknowledge_unverified && r.outcome->candidate)r.confirmed_unchecked_sha=r.outcome->candidate->sha256;
+        // The mark is placed by the confirmation, before the revision, and read back by the same reader as the camera program's: nothing is
+        // remembered from the press. A write that ends in a failed read-back or an exception may still have put this candidate in force; the
+        // session that starts below reads the condition and the mark again.
         try{
             confirmed=ConfirmRecalibration(*r.outcome,RecalibrationSettingsFolder(),
                 [](const std::vector<unsigned char>& bytes){return a0::phase0::Sha256Hex(bytes);},options);
@@ -847,11 +887,9 @@ void RecalibrationDecide(){
         for(const auto& text:confirmed.log_lines)Log(text);
         std::wstring message=state_unknown?WidenUtf8(RecalibrationWriteFailedText()):WidenUtf8(confirmed.message);
         const bool written=confirmed.written && !state_unknown;
-        if(written){
-            ++r.confirmations_written;
-            r.confirmed_unchecked_sha=confirmed.unverified?confirmed.revision_sha256:std::string{};
-        }
+        if(written)++r.confirmations_written;
         r.outcome.reset();r.thumbnail={};r.crops={};r.phase=rest;
+        if(plan.compose_pair)RecalibrationStartDecidedComposite();   // the pair of the drawing, with the condition in force now
         if(plan.resume_live)RecalibrationResumeLive();   // a new session reads the condition again: the screen then shows what is really in force
         message+=L" "+WidenUtf8(RecalibrationLiveResumedText());
         if(!written){
@@ -867,18 +905,24 @@ void RecalibrationDecide(){
         const bool mat_path=r.outcome && r.outcome->facts.mat_path;
         r.outcome.reset();r.thumbnail={};r.crops={};r.phase=rest;r.note.clear();
         if(plan.drop_mat_pair)r.mat.reset();
+        r.drawing.reset();
         if(plan.resume_live)RecalibrationResumeLive();
         capture_status=WidenUtf8(RecalibrationRetakeStatus(mat_path));
         Log("recalibration_ui retake=1");
         return;
     }
     r.outcome.reset();r.thumbnail={};r.crops={};r.phase=rest;
+    if(plan.compose_pair)RecalibrationStartDecidedComposite();   // the earlier calibration stays: the pair is composed with it
     if(plan.resume_live)RecalibrationResumeLive();
     capture_status=WidenUtf8(RecalibrationQuitText()+RecalibrationLiveResumedText());
     Log("recalibration_ui quit=1 settings_written=0");
 }
 void AdvanceRecalibration(){
     auto& r=recal_ui;
+    if(r.composing.valid() && r.composing.wait_for(std::chrono::seconds(0))==std::future_status::ready){
+        const auto decided=r.composing.get();
+        if(!closing)RecalibrationShowDecidedPair(decided);
+    }
     if(r.job.valid() && r.job.wait_for(std::chrono::seconds(0))==std::future_status::ready){RecalibrationEndOfJob();return;}
     if(r.phase==RecalPhase::capturing && preview_joined && !capture_pending && !capture_future.valid() && !closing){
         // The capture was not started (a settings write held it, or the window was closing): the calibration did not begin.

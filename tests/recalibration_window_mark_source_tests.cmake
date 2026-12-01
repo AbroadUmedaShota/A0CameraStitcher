@@ -1,0 +1,120 @@
+# Source checks of the window's side of the mark of the calibration in force and of the decided pair. Reads files only; runs nothing.
+#
+#   1. The window's own reader of the mark and the memory of a press are gone: the sources of the window carry none of the old names.
+#   2. The window decides the mark in one place: wpd_recalibration_ui.hpp calls the shared reader (ReadRecalibrationMarkFromFolders) once, and
+#      takes its words from the shared functions (RecalibrationMarkChip, RecalibrationMarkRow, RecalibrationUncheckedChipText); the window reads
+#      no file stream of its own there.
+#   3. The decided pair is composed through the window's one function (ComposeWindowPair): wpd_recalibration_ui.hpp does not call
+#      ComposePairWithSelection itself, and the window's source holds exactly one call that gives the declaration of the photo correction.
+#   4. The confirmation of the window keeps the mark: RunRecalibrationConfirmCore is called with RecalibrationMarkWrite::keep (the other source
+#      check, recalibration_confirm_core_source_tests.cmake, holds the same from the other side).
+#   Blindness: each check is run on a text with one change made on purpose and must see it.
+#
+# -DSOURCE_ROOT=<repo>
+if(NOT DEFINED SOURCE_ROOT OR NOT IS_DIRECTORY "${SOURCE_ROOT}/src")
+    message(FATAL_ERROR "recalibration window mark source check: SOURCE_ROOT is not given")
+endif()
+file(TO_CMAKE_PATH "${SOURCE_ROOT}" root_path)
+
+function(a0_strip_comments text out)
+    string(REGEX REPLACE "/[*]([^*]|[*]+[^*/])*[*]+/" "" text "${text}")
+    string(REGEX REPLACE "//[^\n]*" "" text "${text}")
+    set(${out} "${text}" PARENT_SCOPE)
+endfunction()
+function(a0_read relative out)
+    file(READ "${root_path}/${relative}" raw)
+    string(REPLACE "\r\n" "\n" raw "${raw}")
+    a0_strip_comments("${raw}" stripped)
+    set(${out} "${stripped}" PARENT_SCOPE)
+endfunction()
+function(a0_count text regex out)
+    string(REGEX MATCHALL "${regex}" found "${text}")
+    list(LENGTH found count)
+    set(${out} ${count} PARENT_SCOPE)
+endfunction()
+
+set(window_ui "src/phase0/experimental/wpd_recalibration_ui.hpp")
+set(window_main "src/phase0/experimental/wpd_dual_preview_ui.hpp")
+set(window_smoke "src/phase0/experimental/wpd_recalibration_smoke.hpp")
+set(window_job "src/phase0/include/a0/phase0/experimental/recalibration_job.hpp")
+
+set(old_names "RecalibrationRecordedAsUnchecked|confirmed_unchecked_sha|scanned_unchecked|scanned_sha|kRecalUncheckedMark|RecalibrationUncheckedMarkOf")
+
+function(a0_window_problems ui main smoke job out)
+    set(problems "")
+    if("${ui}" MATCHES "${old_names}")
+        list(APPEND problems "the window's recalibration source carries a name of its own reader of the mark or of the memory of a press")
+    endif()
+    if("${main}" MATCHES "${old_names}")
+        list(APPEND problems "the development window's source carries a name of its own reader of the mark or of the memory of a press")
+    endif()
+    if("${smoke}" MATCHES "${old_names}")
+        list(APPEND problems "the window's smoke carries a name of the old reader of the mark or of the memory of a press")
+    endif()
+    a0_count("${ui}" "ReadRecalibrationMarkFromFolders[ \t\n]*[(]" reads)
+    if(NOT reads EQUAL 1)
+        list(APPEND problems "the window calls the shared reader of the mark ${reads} times, not once")
+    endif()
+    if(NOT "${ui}" MATCHES "RecalibrationMarkChip[ \t\n]*[(]" OR NOT "${ui}" MATCHES "RecalibrationMarkRow[ \t\n]*[(]" OR NOT "${ui}" MATCHES "RecalibrationUncheckedChipText[ \t\n]*[(]")
+        list(APPEND problems "the window does not take the words of the mark from the shared functions")
+    endif()
+    if("${ui}" MATCHES "ifstream")
+        list(APPEND problems "the window's recalibration source reads a file stream of its own")
+    endif()
+    if("${ui}" MATCHES "ComposePairWithSelection")
+        list(APPEND problems "the window's recalibration source composes by itself, not through ComposeWindowPair")
+    endif()
+    a0_count("${ui}" "ComposeWindowPair[ \t\n]*[(]" composes)
+    if(NOT composes EQUAL 1)
+        list(APPEND problems "the decided pair is composed through ComposeWindowPair ${composes} times, not once")
+    endif()
+    a0_count("${main}" "ComposePairWithSelection[ \t\n]*[(][^;]*window_live_takes_photo_correction" declared)
+    if(NOT declared EQUAL 1)
+        list(APPEND problems "the window gives the declaration of the photo correction ${declared} times, not once")
+    endif()
+    if(NOT "${job}" MATCHES "RunRecalibrationConfirmCore[(]outcome,hash,options,RecalibrationMarkWrite::keep,sink[)]")
+        list(APPEND problems "the confirmation of the window does not keep the mark")
+    endif()
+    set(${out} "${problems}" PARENT_SCOPE)
+endfunction()
+
+a0_read("${window_ui}" ui_text)
+a0_read("${window_main}" main_text)
+a0_read("${window_smoke}" smoke_text)
+# The job's header is read without spaces in the call, as the other check reads it.
+file(READ "${root_path}/${window_job}" job_raw)
+string(REPLACE "\r\n" "\n" job_raw "${job_raw}")
+a0_strip_comments("${job_raw}" job_stripped)
+string(REGEX REPLACE "[ \t\n]+" "" job_text "${job_stripped}")
+
+a0_window_problems("${ui_text}" "${main_text}" "${smoke_text}" "${job_text}" problems)
+set(failures "${problems}")
+
+# Blindness.
+a0_window_problems("${ui_text}\nbool injected(){return RecalibrationRecordedAsUnchecked(a,b);}" "${main_text}" "${smoke_text}" "${job_text}" blind_old)
+if("${blind_old}" STREQUAL "")
+    list(APPEND failures "blindness: the check does not see an old name")
+endif()
+a0_window_problems("${ui_text}\nauto injected=ReadRecalibrationMarkFromFolders(a,b,c);" "${main_text}" "${smoke_text}" "${job_text}" blind_second_read)
+if("${blind_second_read}" STREQUAL "")
+    list(APPEND failures "blindness: the check does not see a second reader of the mark")
+endif()
+a0_window_problems("${ui_text}\nauto injected=ComposePairWithSelection(a,b,c);" "${main_text}" "${smoke_text}" "${job_text}" blind_compose)
+if("${blind_compose}" STREQUAL "")
+    list(APPEND failures "blindness: the check does not see a composite made outside ComposeWindowPair")
+endif()
+a0_window_problems("${ui_text}\nstd::ifstream injected(x);" "${main_text}" "${smoke_text}" "${job_text}" blind_stream)
+if("${blind_stream}" STREQUAL "")
+    list(APPEND failures "blindness: the check does not see a file stream")
+endif()
+string(REPLACE "RecalibrationMarkWrite::keep" "RecalibrationMarkWrite::skip" job_skip "${job_text}")
+a0_window_problems("${ui_text}" "${main_text}" "${smoke_text}" "${job_skip}" blind_skip)
+if("${blind_skip}" STREQUAL "")
+    list(APPEND failures "blindness: the check does not see a confirmation that skips the mark")
+endif()
+
+if(failures)
+    string(REPLACE ";" "\n  " failure_text "${failures}")
+    message(FATAL_ERROR "recalibration window mark source check failed:\n  ${failure_text}")
+endif()
+message(STATUS "recalibration window mark source check: ok")

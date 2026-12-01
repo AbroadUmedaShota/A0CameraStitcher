@@ -101,10 +101,10 @@ bool FixedConditionPresent(){return fixed_source.Present();}
 // The recalibration button (#434, wpd_recalibration_ui.hpp, included below). Only --recalibration-ui-smoke replaces the settings folder
 // (a temporary one); every other run reads the folder beside the identity map.
 std::optional<std::filesystem::path> recalibration_settings_override;
-inline constexpr const wchar_t* kRecalUncheckedMark=L"未確認の校正"; // what the screen calls a calibration that was used without its seam checked
 bool RecalibrationHoldsLive();                 // a calibration holds the place of Live: CanFocus, CanRestartPreview, CanReadSettings
-void RecalibrationRefreshUncheckedMark();        // looked up where the condition is read
-std::wstring RecalibrationTitleNote();
+void RecalibrationRefreshUncheckedMark();        // the mark of the calibration in force, read where the condition is read (recalibration_mark_reader.hpp)
+std::wstring RecalibrationTitleNote();           // the words of the mark for the title (the shared chip), or none
+std::wstring RecalibrationMarkStatusPrefix();    // the words of the mark for the state row (the shared chip and row), or none
 bool RecalibrationUncheckedInForce();
 bool DrawRecalibrationScreen(HDC dc,const RECT& client);
 void LayoutRecalibrationButtons(const RECT& rect);
@@ -1730,8 +1730,9 @@ std::array<std::uint64_t,6> Paint(HDC dc,RECT client){
         title=FixedPreviewTitle(mount_orientation,merged.fixed_plan);
         status=merged.position_refusal.empty()?FixedPreviewNote(merged.fixed_plan):merged.position_refusal;
 #if defined(A0_ENABLE_WPD_RECALIBRATION)
-        // A calibration that was used although its seam could not be checked says so for as long as it is in force (#434).
-        if(RecalibrationUncheckedInForce())status=std::wstring(kRecalUncheckedMark)+L"。継ぎ目のずれを確かめられないまま使っています / "+status;
+        // A calibration that was used although its seam could not be checked, or that was not recorded, says so for as long as it is in force
+        // (#434). The words are the shared ones of recalibration_text.hpp, the camera program's as well.
+        status=RecalibrationMarkStatusPrefix()+status;
 #endif
         live_rows=merged.fixed_plan.live!=nullptr;
     }else if(FixedConditionPresent()){
@@ -1948,6 +1949,14 @@ void RecordLiveFrames(const std::optional<LiveFramePairSnapshot>& frames,const s
 // drawn (or dropped and said). The agreement of the live table and the next capture for such a position is m2_live_capture_agreement_contracts.
 // A constant of the code: never read from a file, an environment variable or the screen. No other caller declares it (the calibration does not).
 inline constexpr bool window_live_takes_photo_correction=true;
+// The composite of a pair of this window, from the selected condition and a request: the one call that gives the window's declaration of the
+// photo correction (above). The pair capture (SavePairReview) and the decided pair of a calibration (wpd_recalibration_ui.hpp) both make their
+// composite here, so that both are made the same way.
+PairCompositeOutcome ComposeWindowPair(const a0::m2::experimental::FixedCompositeSelection& selection,const a0::m2::experimental::StillReviewRequest& request,
+    std::optional<a0::m2::experimental::ConfirmedPosition> confirmed_position,bool composite_survives_deadline){
+    auto composed=ComposePairWithSelection(selection,request,merge_policy,std::move(confirmed_position),composite_survives_deadline,window_live_takes_photo_correction);
+    return composed;
+}
 CaptureUiOutcome SavePairReview(const std::array<std::wstring,2>& ids,ReviewGeometry geometry,Clock::time_point deadline,
     std::optional<a0::m2::experimental::ConfirmedPosition> confirmed_position=std::nullopt
 #if defined(A0_ENABLE_WPD_LIVE_FRAME_RECORD)
@@ -2001,7 +2010,7 @@ CaptureUiOutcome SavePairReview(const std::array<std::wstring,2>& ids,ReviewGeom
         // v1, v2 or v3 by the selected record (pair_review_registration.hpp). The v3 composite takes the deadline of this capture as
         // the time left for its stages: the 180-second window is the one RequestCapture set and is not extended here.
         namespace m2e=a0::m2::experimental;
-        auto composed=ComposePairWithSelection(selection,request,merge_policy,std::move(confirmed_position),composite_survives_deadline,window_live_takes_photo_correction);
+        auto composed=ComposeWindowPair(selection,request,std::move(confirmed_position),composite_survives_deadline);
         result.review=std::move(composed.review);result.composite_detail=composed.detail;
         const auto skip=composed.skip;
         if(!result.review){
