@@ -220,7 +220,7 @@ v3 の規則のうち、次の 3 つを v4 では直す。
 
 - 結果の `warnings` の符号は v3 と同じ 25 個（記録の 24 個と `capture-deadline`）。並びと上限は `index.json` の `warningCodes` と `limits.maxWarnings`（25）が決める。同じ符号は 1 つの結果に 2 度出さない
 - `seam-displacement`・`seam-unmeasurable`・`gate-not-run` が `warnings` に置けない時は、同じ文を結果の行 `warningNote`（最大 3 行）に置く（v3 の「結果の行」と同じ。見本 `state-capture-composite-warning-note`）
-- 帯（`composite.rows`）には、v2 の行の表の `placementNote` が入りうる（`position` の次。位置に出来事があった間だけ。見本 `state-capture-kept-by-hand`・`state-capture-corrected`）。行の `kind` は列挙ではなく、同じ `kind` は 1 つだけ（v2・v3 のとおり）
+- 帯（`composite.rows`）には、v2 の行の表の `placementNote` と、押下の結果を言う `handNotice`（「自動に戻す」を受けた後の文ほか。v3 の文書の「位置」の節）が入りうる（`position` の次。位置に出来事があった間だけ。見本 `state-capture-kept-by-hand`・`state-capture-corrected`）。行の `kind` は列挙ではなく、同じ `kind` は 1 つだけ（v2・v3 のとおり）
 - 位置の出どころ `after-capture`（`placement.source`）は v3 のとおり `state` に出る
 
 ### 校正の撮影が終わる時
@@ -336,6 +336,14 @@ v3 の規則のうち、次の 3 つを v4 では直す。
 | `seamColumns` | `{newPx, previousPx}`。見本の画素の列（0 以上の整数）。`previousPx` は前の校正の列で、無ければ `null`。`images` に `sample` がある時だけ値があり、無ければ `seamColumns` が `null`。WPF は線を引くだけ |
 
 - `verdict` が `usable`・`usableUnverified` なら `images` に `sample` がある（`seamColumns` に値がある）。`unusable` では `sample` が無くてもよい
+- 校正の画像の置き場（Agent が書き、撮影用アプリが `runId` と画像の `part` から組み立てて開く。パスはパイプに載せない）: 撮影した組（2/2）の run の中の、次の 2 つ。拡張子は書いたとおりで、読む側は `part` で選ぶ
+
+  | `part` | 置き場（run の下） | 内容 |
+  | --- | --- | --- |
+  | `sample` | `recalibration\review\uncalibrated-review.jpg` | 見本の合成（JPEG） |
+  | `seamCrops` | `recalibration\seam-crops.png` | 継ぎ目の切り出し（PNG） |
+
+  run の置き場は `operator-wpd\pairs\<runId>\`（撮影用アプリの記録の置き場の下）。2 つの名前は校正の job が書く名前（見本の合成の書き手の `uncalibrated-review.jpg` と job の芯の `seam-crops.png`）と同じで、置き場が変わる時は、この表と、Agent の書き手・撮影用アプリの読み手を同時に直す。`images[]` の `sha256` と `bytes` は、この 2 つのファイルのバイトのもの
 - 結果の行（判定・理由と直し方・数・「確定すると、前の校正へはボタンで戻せません」）は `calibration.rows` に出す。数だけを別の欄で運ばない（文は C++ が作る）。`runId`・`sha256` は WPF がログにも技術情報の窓にも出さない
 
 ### `inForce`
