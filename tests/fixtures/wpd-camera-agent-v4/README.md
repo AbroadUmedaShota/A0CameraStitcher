@@ -12,6 +12,10 @@
   - `v3-codec-refuses-v4-hello.response.json`: v4 の `hello` を v3 の codec に渡した時の答え（v3 の封筒）
   - `hello-stage-3-in-v4-envelope`・`v3-envelope-refusal-read-as-version-mismatch`: 答えの読み手が `versionMismatch` と読む 2 つ
 
+## 校正の文
+
+校正の文（`calibration` の行・選びの `label` と `reason`・`inForce` の札と行・`pressRefusals` の新しい 11 個）は、C++ の共有の文の部品が作る文とバイトで同じ。開発用の画面に同じ役の文がある物（「校正をやり直す」・計算中の 2 行と段の名・中止を頼んだ後の文・「確定すると、前の校正へは今はボタンで戻せません（もう一度校正が要ります）。」・使えない結果とやめた後の文・書けなかった時の 2 文・結果の 1 行目と数の行と理由の行）は、画面の文。数を含む行（段の名と秒・結果の数・改訂の番号）は、見本の値で作った形。選べない理由 `choices[].reason` は、押せない理由の符号の断りの文と同じ（中止を頼んだ後の `abort` だけは、画面の文）。
+
 ## `index.json`
 
 事例ごとに頼み・答え・`resultCode`・Agent の前提を持つ。v3 の `index.json` の項目に、次を足した（`v2Codec` は `v3Codec` に替わった）。

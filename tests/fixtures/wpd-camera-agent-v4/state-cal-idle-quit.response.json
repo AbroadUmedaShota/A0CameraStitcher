@@ -265,14 +265,14 @@
       "rows": [
         {
           "kind": "notice",
-          "text": "前の校正のままです。"
+          "text": "校正をやめました。何も書き換えていません。前の校正のままです。"
         }
       ],
       "busy": false,
       "choices": [
         {
           "action": "open",
-          "label": "校正を始める",
+          "label": "校正をやり直す",
           "enabled": true,
           "reason": "",
           "safe": false

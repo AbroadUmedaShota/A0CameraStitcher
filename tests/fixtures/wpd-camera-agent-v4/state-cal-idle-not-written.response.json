@@ -265,14 +265,18 @@
       "rows": [
         {
           "kind": "notice",
-          "text": "条件が変わっていたので、校正は書き込めませんでした。いまの校正は改訂 3 のままです。"
+          "text": "条件が変わっています。撮り直してください（前の校正のままです）"
+        },
+        {
+          "kind": "notice",
+          "text": "いま有効な校正は改訂 3 です。"
         }
       ],
       "busy": false,
       "choices": [
         {
           "action": "open",
-          "label": "校正を始める",
+          "label": "校正をやり直す",
           "enabled": true,
           "reason": "",
           "safe": false

@@ -66,7 +66,7 @@
       {
         "press": "RecalibrationShoot",
         "allowed": false,
-        "reason": "撮影を止めているカメラがあります。「やめる」を押して、準備の画面で止めを解いてください"
+        "reason": "撮影を止めているカメラがあります"
       },
       {
         "press": "RecalibrationAbort",
@@ -246,7 +246,7 @@
           "action": "shootMat",
           "label": "マットで校正（1/2）",
           "enabled": false,
-          "reason": "撮影を止めているカメラがあります。「やめる」を押して、準備の画面で止めを解いてください",
+          "reason": "撮影を止めているカメラがあります",
           "safe": false
         },
         {

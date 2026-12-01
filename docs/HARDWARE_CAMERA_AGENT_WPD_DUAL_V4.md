@@ -246,7 +246,7 @@ v3 の規則のうち、次の 3 つを v4 では直す。
   "entryRows": [{ "kind": "text", "text": "…" }],
   "rows": [],
   "busy": false,
-  "choices": [{ "action": "open", "label": "校正を始める", "enabled": true, "reason": "", "safe": false }],
+  "choices": [{ "action": "open", "label": "校正をやり直す", "enabled": true, "reason": "", "safe": false }],
   "outcome": null,
   "inForce": { "sequence": 3, "mark": "checked", "chip": "", "rows": [] },
   "suggest": null
@@ -365,7 +365,7 @@ v3 の文の禁止の型（制御文字・パス・識別子・時刻 `\d{1,2}:\
 - alias の字句: `CAM-`（C・A・M は大文字小文字を区別しない）の直後に ASCII の英字 1 文字。語の境目は見ない。文のどこにあっても当てる
 - 文の欄: v3 の一覧（`rows`・`resultRows`・`action`・`confirm`・`warnings[].text`・`photoTilt.text`・`presses[].reason`・`capture.allowed.reason`・`pressRefusals[].text`・`level[].position`・`level[].text`・`stepPosition` の文・`settings.rows`・`settings.action`・`settings.confirm`）に、`calibration.entryRows[].text`・`calibration.rows[].text`・`calibration.choices[].label`・`calibration.choices[].reason`・`calibration.inForce.chip`・`calibration.inForce.rows[].text`・`calibration.suggest.rows[].text` を足す
 - 構造の欄の例外は v3 のとおり 2 つ（`runId`・`sha256`）。`calibration.outcome.runId`・`calibration.outcome.images[].sha256` も同じ構造の欄で、文の欄に入れない。`flowSerial`・`outcomeId` は意味を持たない札で、機器の識別子ではない
-- 画面に出す文は C++ が作り、WPF は受けた文をそのまま出して、作り直さない（ADR-0050 決定 2）。文の言い回しはこの文書では決めない（見本の文は案）
+- 画面に出す文は C++ が作り、WPF は受けた文をそのまま出して、作り直さない（ADR-0050 決定 2）。文の言い回しはこの文書では決めない。校正の文は C++ の共有の文の部品（`recalibration_text.hpp`）が作り、見本の文はその部品の文とバイトで同じにそろえてある（開発用の画面に同じ役の文がある物は、画面の文）。数や改訂の番号を含む文は、見本の値で部品の関数が作る形
 
 ### null になりうる欄（閉じた一覧）
 
