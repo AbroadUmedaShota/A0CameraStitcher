@@ -1596,6 +1596,13 @@ if(BUILD_TESTING)
     target_link_libraries(a0_wpd_still_capture_tests PRIVATE a0_wpd_live_view_transfer ole32 PortableDeviceGuids)
     add_test(NAME wpd_still_capture_contracts COMMAND a0_wpd_still_capture_tests)
     set_tests_properties(wpd_still_capture_contracts PROPERTIES TIMEOUT 60)
+    add_executable(a0_wpd_still_core_tests tests/wpd_still_core_tests.cpp)
+    target_link_libraries(a0_wpd_still_core_tests PRIVATE a0_wpd_live_view_transfer a0_phase0_record_store ole32 PortableDeviceGuids)
+    if(MSVC)
+        target_compile_options(a0_wpd_still_core_tests PRIVATE /W4 /permissive- /EHsc)
+    endif()
+    add_test(NAME wpd_still_core_contracts COMMAND a0_wpd_still_core_tests)
+    set_tests_properties(wpd_still_core_contracts PROPERTIES TIMEOUT 60)
     # Pair transaction (#389): both shutters before either import, original
     # handling on every stop point, completion events per body (#381). Synthetic
     # channels only.

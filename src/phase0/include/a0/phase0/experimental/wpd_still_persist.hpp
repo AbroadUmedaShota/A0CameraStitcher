@@ -2,10 +2,8 @@
 // PC original persistence for one WPD still payload (#408): the step the
 // development pair window runs after a body's import. No camera, device,
 // window or log is touched here, so the refusals can be tested directly.
-#include "a0/phase0/phase0.hpp"
-#include "a0/phase0/pc_direct_capture.hpp"
-#include "a0/phase0/experimental/still_pair.hpp"
-#include "a0/phase0/experimental/wpd_still_capture.hpp"
+#include "a0/phase0/experimental/wpd_still_pair.hpp"
+#include "a0/phase0/record_store/agent_records.hpp"
 #include <chrono>
 #include <functional>
 #include <stdexcept>
@@ -13,22 +11,97 @@
 #include <utility>
 
 namespace a0::phase0::experimental {
+inline void VerifyWpdStillJpeg(const WpdStillPayload& payload){
+    if(!record_store::IsValidJpeg(payload.jpeg))throw std::runtime_error("captured bytes are not a valid JPEG");
+    (void)record_store::FullyDecodeJpeg(payload.jpeg,payload.info.width,payload.info.height);
+}
+
+template<class Outcome>
+inline VerifiedStillOriginal VerifiedWpdStillOriginal(const Outcome& frame){
+    VerifiedStillOriginal original;
+    original.success=frame.success;original.published=frame.success;
+    original.path=frame.path;original.bytes=frame.bytes;original.sha256=frame.sha256;
+    if(!frame.success)original.error="PC original persistence failed: "+frame.error_category;
+    return original;
+}
+
 // JPEG markers, full pixel decode at the reported size, then PersistExactlyOne
 // (.partial, atomic rename without replace, reread and SHA-256) under the
 // transaction deadline. Throws on any refusal; on success returns the saved
 // original's path, size and hash. `steady_now` overrides the deadline clock
 // for tests only; production leaves it empty.
-inline VerifiedStillOriginal PersistVerifiedWpdStill(EvidenceWriter& evidence,const std::string& alias,WpdStillPayload payload,
+template<class Evidence>
+inline VerifiedStillOriginal PersistVerifiedWpdStill(Evidence& evidence,const std::string& alias,WpdStillPayload payload,
     std::chrono::steady_clock::time_point deadline,
     const std::function<std::chrono::steady_clock::time_point()>& steady_now={}){
-    if(!IsValidJpeg(payload.jpeg))throw std::runtime_error("captured bytes are not a valid JPEG");
-    (void)FullyDecodeJpeg(payload.jpeg,payload.info.width,payload.info.height);
+    VerifyWpdStillJpeg(payload);
     const auto frame=evidence.PersistExactlyOne("capture",alias,{{"camera-original.jpg",std::move(payload.jpeg),true,{}}},deadline,{},steady_now);
     if(!frame.success)throw std::runtime_error("PC original persistence failed: "+frame.error_category);
-    VerifiedStillOriginal original;
-    original.success=true;original.path=frame.path;original.bytes=frame.bytes;original.sha256=frame.sha256;
-    return original;
+    return VerifiedWpdStillOriginal(frame);
 }
+
+inline std::unique_ptr<record_store::ExclusiveStream> OpenWpdStillPartial(
+    const record_store::RecordRun& run,const record_store::SafeName& alias){
+    record_store::CreateRunPart(run,record_store::RunPart::transport);
+    return record_store::OpenExclusiveStream(run,record_store::RunPart::transport,std::nullopt,alias,
+        record_store::FileSuffix::jpg_partial);
+}
+
+inline VerifiedStillOriginal PersistVerifiedWpdStill(const record_store::RecordRun& run,
+    const record_store::SafeName& alias,const WpdStillPayload& payload,
+    std::chrono::steady_clock::time_point deadline,const record_store::StateCallback& on_state={}){
+    VerifyWpdStillJpeg(payload);
+    const auto frame=record_store::PersistOriginalExactlyOne(run,alias,
+        {record_store::CaptureCandidate{payload.jpeg}},deadline,on_state);
+    return VerifiedWpdStillOriginal(frame);
+}
+
+// The caller binds and owns the camera session. This acquisition owns only
+// the camera's event ledger and the private stream under the reserved run.
+class WpdProductStillAcquisition final {
+public:
+    WpdProductStillAcquisition(WpdProductStillChannel& channel,const record_store::RecordRun& record,
+        record_store::SafeName alias,std::chrono::steady_clock::time_point deadline,
+        std::function<bool()> may_continue)
+        : record_(record),alias_(std::move(alias)),deadline_(deadline),may_continue_(std::move(may_continue)),
+          core_(channel,may_continue_,
+              [this](std::span<const unsigned char> bytes){partial_->Write(bytes);},&observation_) {}
+
+    StillPairPrepared Prepare(WpdStillPreflightRecord* report=nullptr,WpdStillRefusal* refusal=nullptr){
+        partial_=OpenWpdStillPartial(record_,alias_);
+        return PrepareWpdStillRun(core_,report,refusal);
+    }
+
+    StillShutterOutcome Shutter(){return SendWpdStillShutter(core_);}
+
+    VerifiedStillOriginal Collect(const record_store::StateCallback& on_state={}){
+        const auto payload=core_.Collect();
+        partial_->Finish();
+        partial_.reset();
+        if(!may_continue_())throw std::runtime_error("capture admission ended before original persistence");
+        return PersistVerifiedWpdStill(record_,alias_,payload,deadline_,on_state);
+    }
+
+    // Run before the owner's Close and copy the resulting facts to the pair.
+    // Only the record entrance's verified publication clears an incomplete import.
+    void Finish(VerifiedStillOriginal& original){
+        core_.ObserveCompletionBeforeClose();
+        partial_.reset();
+        original.holds=observation_.holds;
+        original.holds.authorized_import_incomplete=
+            original.holds.authorized_import_incomplete && !original.published;
+        original.late_object_event=observation_.failure.late_object_event;
+    }
+
+private:
+    const record_store::RecordRun& record_;
+    record_store::SafeName alias_;
+    std::chrono::steady_clock::time_point deadline_;
+    std::function<bool()> may_continue_;
+    WpdStillCaptureObservation observation_;
+    std::unique_ptr<record_store::ExclusiveStream> partial_;
+    WpdStillCaptureRunCore<WpdProductStillChannel> core_;
+};
 // After the session closed: a transaction that reached its deadline is not a
 // success, whatever was saved before it. The PC bytes are kept for diagnosis.
 inline void ApplyStillDeadline(VerifiedStillOriginal& outcome,std::chrono::steady_clock::time_point now,std::chrono::steady_clock::time_point deadline){

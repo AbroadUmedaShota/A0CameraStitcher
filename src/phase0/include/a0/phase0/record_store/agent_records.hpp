@@ -258,6 +258,21 @@ private:
     bool attributable_;
 };
 
+// The capture entrance names its own diagnostic files. Only the legacy
+// caller-owned entrance accepts candidate names supplied by callers.
+class CaptureCandidate final {
+public:
+    explicit CaptureCandidate(const std::vector<unsigned char>& bytes, bool attributable = true) noexcept;
+    CaptureCandidate(const std::vector<unsigned char>&& bytes, bool attributable = true) = delete;
+
+    [[nodiscard]] const std::vector<unsigned char>& Bytes() const noexcept;
+    [[nodiscard]] bool Attributable() const noexcept;
+
+private:
+    const std::vector<unsigned char>* bytes_;
+    bool attributable_;
+};
+
 struct PersistOutcome {
     bool success{false};
     std::filesystem::path path;
@@ -277,8 +292,8 @@ using StateCallback = std::function<void(std::string_view state, std::string_vie
 [[nodiscard]] PersistOutcome PersistOriginalExactlyOne(
     const RecordRun& run,
     const SafeName& alias,
-    const std::vector<Candidate>& candidates,
-    std::optional<std::chrono::steady_clock::time_point> deadline,
+    const std::vector<CaptureCandidate>& candidates,
+    std::chrono::steady_clock::time_point deadline,
     const StateCallback& on_state);
 
 } // namespace a0::phase0::record_store
