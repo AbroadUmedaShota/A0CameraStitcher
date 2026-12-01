@@ -950,7 +950,10 @@ struct ConfirmedSeamDifference {
 // the condition's hash and base pose), so the window and a saved report say the same. Empty when there is nothing to say: no position was
 // given, or (a report made before the capture kept the position) the estimate on the originals was used and the position was not.
 // "合わせ直してください" is added only on the two existing lines: the gate failed, or the estimate is beyond the condition's ranges.
-[[nodiscard]] inline std::string ConfirmedPositionText(const a0::m2::experimental::SavedFixedCompositeRegistration& record) {
+// `estimate_button`: the host has the button "自動調整" (the development preview and its review tools); a host without it (the operator app) is told
+// only what it can press: to correct the position by hand, to go back to the automatic position (only a hand position has one), or to take again.
+// The sentence that says an estimate is made once more is not written for it either: the operator app makes no estimate.
+[[nodiscard]] inline std::string ConfirmedPositionText(const a0::m2::experimental::SavedFixedCompositeRegistration& record, bool estimate_button = true) {
     using namespace registration_text_detail;
     namespace ex2 = a0::m2::experimental;
     const auto& capture = record.registration;
@@ -960,14 +963,19 @@ struct ConfirmedSeamDifference {
     const bool by_hand = position.source == ex2::ConfirmedPositionSource::manual;
     if (position.condition_sha256 != record.condition_sha256) {
         return std::string("撮影の前に固定の合成条件が変わったので、ライブの位置を使わずに、新しい条件で JPEG を作りました。") +
-            (by_hand ? "手で直した位置を捨て、ライブは新しい条件の位置に戻し、自動調整を 1 回行います" : "ライブは新しい条件の位置に戻し、自動調整を 1 回行います");
+            (estimate_button ? (by_hand ? "手で直した位置を捨て、ライブは新しい条件の位置に戻し、自動調整を 1 回行います" : "ライブは新しい条件の位置に戻し、自動調整を 1 回行います")
+                             : (by_hand ? "手で直した位置を捨て、ライブは新しい条件の位置に戻します" : "ライブは新しい条件の位置に戻します"));
     }
     const bool condition_position = ex2::IsConditionPosition(position, record.base_pose);
     const auto seam = ConfirmedSeamDifferenceOf(record);
     const bool beyond = seam.beyond_range;
     const auto say = [&](SeamDifferenceSubject subject) { return SeamDifferencePhrase(seam.px, seam.pitch_mm, beyond, subject); };
     const std::string difference = say(SeamDifferenceSubject::used);
-    const std::string again = capture.gate.state == ex2::registration_gate::GateState::fail || beyond ? "。合わせ直してください（「自動調整」を押す）" : "";
+    const bool asks_again = capture.gate.state == ex2::registration_gate::GateState::fail || beyond;
+    const std::string again = !asks_again ? std::string()
+        : estimate_button ? std::string("。合わせ直してください（「自動調整」を押す）")
+        : by_hand ? std::string("。合わせ直してください（位置を手で直すか、「自動に戻す」を押すか、撮り直す）")
+                  : std::string("。合わせ直してください（位置を手で直すか、撮り直す）");
     // The JPEG was made with the position the live view drew: the level confirmed, or G4 for the condition's own position.
     if (check.used) {
         if (by_hand) return "手で直した位置で JPEG を作りました（" + difference + "）" + again;

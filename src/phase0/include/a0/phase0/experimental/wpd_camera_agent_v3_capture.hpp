@@ -338,7 +338,8 @@ inline void AddComposite(WpdAgentV3Result& result, const m2::SavedStillReview& s
         static_cast<std::uint32_t>(saved.jpeg_bytes)});
     result.seam_column = record.seam_column;
     AppendRows(result, *photo == WpdAgentV3PhotoCorrection::Corrected ? ResultReason::CorrectedComposite : ResultReason::Composite);
-    for (auto& line : RegistrationStatusLines(record)) AddRow(result, "registration", std::move(line));
+    // The operator app has no button "自動調整": its sentences name only what it can press.
+    for (auto& line : RegistrationStatusLines(record, false)) AddRow(result, "registration", std::move(line));
     AddRow(result, "tolerance", WarningToleranceText(record));
     for (auto& [code, sentence] : notes) AddRow(result, "warningNote", FitPipeText(std::move(sentence)));
 }

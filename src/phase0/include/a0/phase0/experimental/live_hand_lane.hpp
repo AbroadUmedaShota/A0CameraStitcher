@@ -168,6 +168,8 @@ struct LiveHandHost {
     std::function<void(unsigned)> live_stop_lost;
     // The time. Empty: the steady clock.
     std::function<std::chrono::steady_clock::time_point()> now;
+    // The host has the button "自動調整" (the development preview). A host without it (the operator app) gets refusals that do not name it.
+    bool estimate_button{true};
 };
 
 enum class LiveHandPressResult {
@@ -409,7 +411,7 @@ public:
             }else if(Now()-run_waits_since>kLiveHandRunWaitLimit){
                 // the position is not drawn in time (a bake that fails): what waited is not checked, and the sentence says what to do
                 LiveHandResult not_drawn;not_drawn.outcome=LiveHandOutcome::refused_not_drawn;
-                auto text=LiveHandRefusalText(not_drawn,false,status.bake_failed);
+                auto text=LiveHandRefusalText(not_drawn,false,status.bake_failed,host_.estimate_button);
                 if(queued_presses)text+="。"+LiveHandQueueLostText(queued_presses);
                 SetNotice(text,!status.bake_failed);
                 LogPressesDropped("not-drawn-in-time",queued_presses);
@@ -457,7 +459,7 @@ public:
         // The presses that this check held beyond the first, and the ones that waited behind it, go with it.
         const unsigned run_extra=last_presses>1?last_presses-1:0;
         if(!dropped_by_capture){
-            const auto text=LiveHandRefusalWithQueueText(LiveHandRefusalText(result,beyond,bake_failed),waiting+run_extra);
+            const auto text=LiveHandRefusalWithQueueText(LiveHandRefusalText(result,beyond,bake_failed,host_.estimate_button),waiting+run_extra);
             SetNotice(text,result.outcome==LiveHandOutcome::refused_not_drawn && !bake_failed);
             if(run_extra || waiting)LogPressesDropped(std::string(LiveHandOutcomeCode(result.outcome)).c_str(),last_presses+waiting);
         }

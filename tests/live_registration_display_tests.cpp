@@ -464,6 +464,13 @@ void HandTexts(){
     result.outcome=LiveHandOutcome::refused_not_drawn;
     CHECK(Contains(LiveHandRefusalText(result),"描き終わるまで少し待ってから押してください") && !Contains(LiveHandRefusalText(result),"ライブを止めて再開"));
     CHECK(Contains(LiveHandRefusalText(result,false,true),"「自動調整」を押すか、ライブを止めて再開してください"));
+    // A host without the button "自動調整" (the operator app) is not told to press it; only the part that names it changes.
+    CHECK(LiveHandRefusalText(result,false,true,false)=="ライブの合成がまだ確定した位置で描けていないので、位置を動かせません。ライブを止めて再開してください");
+    CHECK(LiveHandRefusalText(result,false,false,false)==LiveHandRefusalText(result,false,false,true) && LiveHandRefusalText(result,true,false,false)==LiveHandRefusalText(result));
+    result.outcome=LiveHandOutcome::refused_envelope;result.exceeded={"position"};
+    CHECK(LiveHandRefusalText(result,true,false,false)=="今の位置は範囲の外で、この押し方では範囲の内に入りません。範囲の外の位置を直すのは校正の取り直しです。位置は変えていません");
+    CHECK(LiveHandRefusalText(result,false,false,false)==LiveHandRefusalText(result));
+    CHECK(!Contains(LiveHandRefusalText(result,true,true,false),"自動調整") && Contains(LiveHandRefusalText(result,true,true,true),"「自動調整」か校正の取り直し"));
     result.outcome=LiveHandOutcome::refused_stopped;
     CHECK(Contains(LiveHandRefusalText(result),"ライブを止めている間は位置を動かせません") && Contains(LiveHandRefusalText(result),"「ライブ再開」"));
     result.outcome=LiveHandOutcome::refused_capturing;
