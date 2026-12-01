@@ -2135,6 +2135,11 @@ if(BUILD_TESTING)
         add_test(NAME recalibration_confirm_core_source_contracts
             COMMAND "${CMAKE_COMMAND}" "-DSOURCE_ROOT=${CMAKE_SOURCE_DIR}" -P "${CMAKE_SOURCE_DIR}/tests/recalibration_confirm_core_source_tests.cmake")
         set_tests_properties(recalibration_confirm_core_source_contracts PROPERTIES TIMEOUT 60)
+        # The window's side of the mark of the calibration in force (the shared reader, the shared words, no memory of a press) and of the decided pair
+        # (composed through the window's one function). Reads the sources and runs nothing.
+        add_test(NAME recalibration_window_mark_source_contracts
+            COMMAND "${CMAKE_COMMAND}" "-DSOURCE_ROOT=${CMAKE_SOURCE_DIR}" -P "${CMAKE_SOURCE_DIR}/tests/recalibration_window_mark_source_tests.cmake")
+        set_tests_properties(recalibration_window_mark_source_contracts PROPERTIES TIMEOUT 60)
 
         # The flow of the recalibration (recalibration_flow.hpp), called directly: the stages, the choices, the order of refusals against the index of the v4
         # fixtures, every move with its serials and effects, and a read of the header's text for the words of a window, a camera, a file and a clock.
