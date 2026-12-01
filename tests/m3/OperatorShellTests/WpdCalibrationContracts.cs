@@ -138,6 +138,8 @@ internal static class WpdCalibrationContracts
             var flow = state.Calibration;
             Check.Equal(flow.Choices.Any(choice => choice.Action == WpdV4CalibrationAction.Open), view.IsOffered);
             Check.Equal(flow.Phase != WpdV4CalibrationPhase.Idle, view.IsActive);
+            Check.Equal(flow.Choices.Any(choice => choice.Action == WpdV4CalibrationAction.Open), view.OpenChoice is not null);
+            Check.Equal((flow.Suggest?.Rows.Count ?? 0) > 0, view.HasSuggest);
             Check.Equal(flow.Busy, view.Busy);
             Check.True(view.EntryRows.SequenceEqual(flow.EntryRows), $"{name}: the entry rows are the Agent's.");
             Check.True(view.Rows.SequenceEqual(flow.Rows), $"{name}: the rows are the Agent's.");

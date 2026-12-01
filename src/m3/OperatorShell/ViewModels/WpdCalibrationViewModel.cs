@@ -143,6 +143,13 @@ public sealed class WpdCalibrationViewModel : ObservableObject
 
     public IReadOnlyList<WpdCalibrationChoiceViewModel> Choices => _choices;
 
+    /// <summary>The entrance of the flow (the <c>open</c> choice), for the page and the recommendation that show only it.</summary>
+    public WpdCalibrationChoiceViewModel? OpenChoice =>
+        _choices.FirstOrDefault(choice => choice.Action == WpdV4CalibrationAction.Open);
+
+    /// <summary>True when the Agent carries a recommendation to calibrate.</summary>
+    public bool HasSuggest => SuggestRows.Count > 0;
+
     public ICommand OpenCommand => _open;
 
     public ICommand ShootCommand => _shoot;
@@ -157,6 +164,15 @@ public sealed class WpdCalibrationViewModel : ObservableObject
     public ImageSource? SampleImage => _sample?.Image;
 
     public ImageSource? SeamCropsImage => _seamCrops?.Image;
+
+    public bool HasSampleImage => _sample is not null;
+
+    public bool HasSeamCropsImage => _seamCrops is not null;
+
+    /// <summary>True when there is a column to draw a line at and a picture to draw it over.</summary>
+    public bool HasNewSeam => NewSeamFraction is not null;
+
+    public bool HasPreviousSeam => PreviousSeamFraction is not null;
 
     /// <summary>The columns of the sample where the Agent says the seam lies, in the pixels of the file. The screen draws a line there.</summary>
     public double? NewSeamX => Flow?.Outcome?.SeamColumns is { } columns ? columns.NewPx : null;
