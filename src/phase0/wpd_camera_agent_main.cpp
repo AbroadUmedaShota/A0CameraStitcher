@@ -321,7 +321,8 @@ int Serve(const AgentArguments& arguments, HANDLE parent, const HardwareProcessL
         {lease, start + budget, parent_alive, [](IPortableDevice* device) { return Identity(device); },
             [](std::string_view line) { Log(line); }},
         ReadCaptureRegistrationSnapshot), ProductBoundaries());
-    WpdCameraAgentV3Dispatcher<ProductSession> dispatcher(session, arguments.parent_process_id, parent_alive);
+    WpdCameraAgentV3Dispatcher<ProductSession> dispatcher(
+        session, arguments.parent_process_id, parent_alive, [](std::string_view line) { Log(line); });
     WpdAgentServeResult result;
     try {
         result = RunWpdCameraAgentNamedPipeServer(arguments.pipe_name, dispatcher, lifetime);
