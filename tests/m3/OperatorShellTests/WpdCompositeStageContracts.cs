@@ -241,8 +241,9 @@ internal static class WpdCompositeStageContracts
             await WaitForAsync(() => !rig.Agent.Live, "the stop arrived");
             await rig.Stage.PollOnceAsync();
             window.UpdateLayout();
-            OverlayReach.Require(canvas, primary, "the start button after the stop");
-            Check.Equal(WpdLiveStageText.StartLiveButton, (string)primary.Content);
+            OverlayReach.Require(canvas, primary, "the resume button after the stop");
+            // The screen has been live, so the button that starts the live view again reads "resume", not "start" (the start is the first one).
+            Check.Equal(WpdLiveStageText.ResumeLiveButton, (string)primary.Content);
             primary.Command.Execute(primary.CommandParameter);
             await WaitForAsync(() => rig.Agent.Live, "the start arrived again");
             Check.Equal(0, rig.Agent.UnexpectedOperations.Count);
