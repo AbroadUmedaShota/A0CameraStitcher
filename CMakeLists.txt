@@ -2491,6 +2491,49 @@ if(BUILD_TESTING)
             a0_defer_to_end_of_configure(a0_assert_no_link_dependency ${a0_agent_stage2_test}
                 FORBIDDEN_LIBRARIES a0_m2_content_registration a0_m2_capture_registration a0_m2_offline_stitcher)
         endforeach()
+
+        # The one-button recalibration of the camera agent, without a camera (#434): the agent's tables against the flow, the text and the samples;
+        # the job and the confirmation through the window's sink and the agent's sink; the mark that the shared reader answers; the desk through its
+        # whole way on the agent's sinks; and the place of the settings (the agent writes where both screens read). The program reads the temporary
+        # folder of its own and the samples of the pipe; it never calls the product's boundaries (they read the real settings folder). It calls the
+        # still review writer, so the target has to be named in A0_M2_STILL_REVIEW_ALLOWED_USERS (the allow-list is not changed here; until the name is
+        # in it the target is not made, and the configure step says so). The source check reads files only.
+        if(A0_BUILD_WPD_CAMERA_AGENT)
+            set(a0_agent_stage4_test_libraries ${a0_agent_stage2_libraries} a0_m2_still_review a0_m2_still_review_folder_existing
+                a0_m2_fixed_composite_condition_writer a0_m2_fixed_composite_recalibration a0_m2_recalibration_mat a0_phase0_record_store_test_root
+                a0_phase0_record_store_settings a0_wpd_live_view_transfer a0_live_view_map_nominal advapi32 ole32 shell32 windowscodecs PortableDeviceGuids)
+            if("a0_agent_stage4_recalibration_tests" IN_LIST A0_M2_STILL_REVIEW_ALLOWED_USERS)
+                add_executable(a0_agent_stage4_recalibration_tests tests/agent_stage4_recalibration_tests.cpp)
+                target_include_directories(a0_agent_stage4_recalibration_tests PRIVATE src/phase0/include src/m2/include src/common/include tests)
+                target_compile_definitions(a0_agent_stage4_recalibration_tests PRIVATE UNICODE _UNICODE NOMINMAX)
+                target_link_libraries(a0_agent_stage4_recalibration_tests PRIVATE ${a0_agent_stage4_test_libraries})
+                if(MSVC)
+                    target_compile_options(a0_agent_stage4_recalibration_tests PRIVATE /W4 /permissive- /EHsc /fp:precise /utf-8)
+                endif()
+                add_test(NAME agent_stage4_recalibration_contracts COMMAND a0_agent_stage4_recalibration_tests "${CMAKE_SOURCE_DIR}"
+                    "${CMAKE_SOURCE_DIR}/tests/fixtures/rig-profile-v2")
+                set_tests_properties(agent_stage4_recalibration_contracts PROPERTIES TIMEOUT 3600)
+            else()
+                message(STATUS "a0_agent_stage4_recalibration_tests is not made: it calls the still review writer and is not named in A0_M2_STILL_REVIEW_ALLOWED_USERS")
+            endif()
+            if("a0_agent_stage4_live_agreement_tests" IN_LIST A0_M2_STILL_REVIEW_ALLOWED_USERS)
+                add_executable(a0_agent_stage4_live_agreement_tests tests/agent_stage4_live_agreement_tests.cpp)
+                target_include_directories(a0_agent_stage4_live_agreement_tests PRIVATE src/phase0/include src/m2/include src/common/include tests)
+                target_compile_definitions(a0_agent_stage4_live_agreement_tests PRIVATE UNICODE _UNICODE NOMINMAX)
+                target_link_libraries(a0_agent_stage4_live_agreement_tests PRIVATE ${a0_agent_stage4_test_libraries})
+                if(MSVC)
+                    target_compile_options(a0_agent_stage4_live_agreement_tests PRIVATE /W4 /permissive- /EHsc /fp:precise /utf-8)
+                endif()
+                add_test(NAME agent_stage4_live_agreement_contracts COMMAND a0_agent_stage4_live_agreement_tests "${CMAKE_SOURCE_DIR}"
+                    "${CMAKE_SOURCE_DIR}/tests/fixtures/rig-profile-v2")
+                set_tests_properties(agent_stage4_live_agreement_contracts PROPERTIES TIMEOUT 3600)
+            else()
+                message(STATUS "a0_agent_stage4_live_agreement_tests is not made: it calls the still review writer and is not named in A0_M2_STILL_REVIEW_ALLOWED_USERS")
+            endif()
+        endif()
+        add_test(NAME settings_root_source_contracts
+            COMMAND "${CMAKE_COMMAND}" "-DSOURCE_ROOT=${CMAKE_SOURCE_DIR}" -P "${CMAKE_SOURCE_DIR}/tests/settings_root_source_tests.cmake")
+        set_tests_properties(settings_root_source_contracts PROPERTIES TIMEOUT 120)
     endif()
 
     add_executable(a0_dual_bound_live_view_tests

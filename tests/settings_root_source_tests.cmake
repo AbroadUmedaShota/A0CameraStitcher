@@ -200,7 +200,58 @@ if(NOT constructible_asserts EQUAL 1)
 endif()
 
 # ---------------------------------------------------------------------------------------------------------------------------
+# 5. The names that make the places: the records root is <known folder>\operator-wpd, the settings root is the sibling phase0 (made from
+# the parent of the records root), and phase0 is the name WpdPhase0Folder() gives. So the root that the agent writes is the folder that the two
+# screens read, by the paths alone (the test of the same name in the program holds the paths).
+a0_read_source("src/phase0/record_store/record_root_known_folder.cpp" known_root)
+a0_count("${known_root}" "kRootFolderName@LB@@RB@[ \t\n]*=[ \t\n]*L\"operator-wpd\"" root_name)
+a0_count("${known_root}" "detail::KnownFolderBase[ \t\n]*[(][ \t\n]*[)][ \t\n]*/[ \t\n]*kRootFolderName" root_made)
+if(NOT root_name EQUAL 1 OR NOT root_made EQUAL 1)
+    list(APPEND violations "record_root_known_folder.cpp: the records root is not KnownFolderBase() / L\"operator-wpd\"")
+endif()
+a0_read_source("src/phase0/record_store/settings_root.cpp" settings_root_source)
+a0_count("${settings_root_source}" "kSettingsFolderName@LB@@RB@[ \t\n]*=[ \t\n]*L\"phase0\"" settings_name)
+a0_count("${settings_root_source}" "records_path[.]parent_path[ \t\n]*[(][ \t\n]*[)]" parent_of_records)
+a0_count("${settings_root_source}" "parent[ \t\n]*/[ \t\n]*kSettingsFolderName" settings_made)
+if(NOT settings_name EQUAL 1 OR NOT parent_of_records EQUAL 1 OR NOT settings_made EQUAL 1)
+    list(APPEND violations "settings_root.cpp: the settings root is not the phase0 sibling of the records root")
+endif()
+# The test override of the window's settings folder is set in the window's smoke only; any other assignment would move the folder that the
+# window reads and writes away from WpdPhase0Folder().
+foreach(relative IN LISTS place_files)
+    if(relative MATCHES "[.](hpp|cpp|h)$")
+        a0_read_source("${relative}" source)
+        a0_count("${source}" "recalibration_settings_override[ \t\n]*=[^=]" assigned)
+        if(assigned GREATER 0 AND NOT relative STREQUAL "src/phase0/experimental/wpd_recalibration_smoke.hpp")
+            list(APPEND violations "${relative}: recalibration_settings_override is assigned outside the window's smoke")
+        endif()
+    endif()
+endforeach()
+# The tests of the one-button recalibration do not call the product's boundaries of the desk: they work out the known folder and so read the
+# real settings folder. They may name the function (the sinks test checks its type).
+foreach(relative tests/agent_stage4_recalibration_tests.cpp tests/agent_stage4_live_agreement_tests.cpp tests/agent_stage4_session_tests.cpp
+        tests/agent_recalibration_sinks_tests.cpp)
+    if(EXISTS "${root_path}/${relative}")
+        a0_read_source("${relative}" source)
+        a0_count("${source}" "MakeWpdAgentProductRecalibrationBoundaries[ \t\n]*[(]" product_calls)
+        if(NOT product_calls EQUAL 0)
+            list(APPEND violations "${relative}: the product's boundaries of the desk are called (they read the real settings folder)")
+        endif()
+    endif()
+endforeach()
+
+# ---------------------------------------------------------------------------------------------------------------------------
 # Blindness: the same checks, on a text changed on purpose, must see the change.
+a0_count("auto b = MakeWpdAgentProductRecalibrationBoundaries(root, host)@SC@" "MakeWpdAgentProductRecalibrationBoundaries[ \t\n]*[(]" blind_product)
+a0_count("static_assert(std::is_same_v<decltype(&MakeWpdAgentProductRecalibrationBoundaries), X>)@SC@" "MakeWpdAgentProductRecalibrationBoundaries[ \t\n]*[(]" blind_product_named)
+if(NOT blind_product EQUAL 1 OR NOT blind_product_named EQUAL 0)
+    list(APPEND violations "blindness: the check of a call of the product's boundaries does not tell a call from a name")
+endif()
+a0_count("recalibration_settings_override=folder@SC@" "recalibration_settings_override[ \t\n]*=[^=]" blind_assigned)
+a0_count("return recalibration_settings_override?*recalibration_settings_override:x@SC@" "recalibration_settings_override[ \t\n]*=[^=]" blind_not_assigned)
+if(NOT blind_assigned EQUAL 1 OR NOT blind_not_assigned EQUAL 0)
+    list(APPEND violations "blindness: the check of an assignment of the override does not tell it from a read")
+endif()
 set(blind_known "std::filesystem::path KnownFolderBase() { return experimental::WpdAppDataFolder(); }")
 a0_body_after("${blind_known}" "std::filesystem::path[ \t\n]+KnownFolderBase[ \t\n]*[(][ \t\n]*[)][ \t\n]*{" blind_body)
 string(REGEX REPLACE "WpdAppDataFolder[ \t\n]*[(][ \t\n]*[)]" "" blind_without "${blind_body}")
