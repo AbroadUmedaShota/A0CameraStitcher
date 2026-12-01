@@ -53,6 +53,11 @@ struct RecalibrationCaptureRecord {
     std::array<std::string,2> sha;
     std::string measured_at_utc;
     std::string pair_id;                  // the run id of the capture, as the pair review records it
+    // What the pair capture was asked for with, kept for the composite that a decision makes of this pair (StartCaptureWorker fills them on the
+    // UI thread, before the worker starts): the geometry that every pair capture is given (pending_geometry) and the position that C was drawn
+    // with when the shot was asked for (pending_confirmed; none when no position is drawn).
+    std::optional<ReviewGeometry> geometry;
+    std::optional<a0::m2::experimental::ConfirmedPosition> position;
 };
 
 struct RecalibrationUi {
@@ -818,10 +823,23 @@ std::optional<a0::phase0::experimental::RecalibrationDecision> RecalibrationDeci
     return std::nullopt;
 }
 // ---- The decided pair (the flow's compose_pair, ADR-0050 (d)) ----
+// The position that the decided pair is given, by the rule of a pair capture: the position that C was drawn with when the pair of the drawing was
+// asked for, as long as the condition in force is the one that position belongs to (the writer of the composite takes a position of another
+// condition as not given). A condition that was replaced meanwhile, which is a calibration that was used, drops the position, a position set by
+// hand with it, and the pair is made with the condition's own position, as the camera program makes it. "Quit", a result that cannot be used and
+// a confirmation that wrote nothing leave the condition as it was: the position is given as it was.
+std::optional<a0::m2::experimental::ConfirmedPosition> RecalibrationDecidedPosition(const RecalibrationCaptureRecord& record,
+    const a0::m2::experimental::FixedCompositeSelection& selection){
+    namespace m2e=a0::m2::experimental;
+    const auto* condition=selection.loaded?std::get_if<m2e::LoadedFixedCompositeConditionV3>(&*selection.loaded):nullptr;
+    if(!record.position || !condition || record.position->condition_sha256!=condition->file_sha256)return std::nullopt;
+    return record.position;
+}
 // After a decision to use the calibration, and after "quit", the pair of the drawing is composed with the condition in force, the way a pair
 // capture composes its pair (ComposeWindowPair), and shown as a capture's result. The condition is the one the settings folder holds when the
-// composing starts: the new revision after a confirmation that was written, the earlier one otherwise. No camera is asked and nothing is written
-// but the composite and its report under the run of the pair.
+// composing starts: the new revision after a confirmation that was written, the earlier one otherwise. The geometry is the one the pair was
+// asked for with and the position is RecalibrationDecidedPosition's. No camera is asked and nothing is written but the composite and its report
+// under the run of the pair.
 CaptureUiOutcome ComposeDecidedRecalibrationPair(const RecalibrationCaptureRecord& record,const std::filesystem::path& condition_file,
     const std::optional<ComposeMark>& compose_mark=std::nullopt){
     namespace m2e=a0::m2::experimental;
@@ -831,11 +849,13 @@ CaptureUiOutcome ComposeDecidedRecalibrationPair(const RecalibrationCaptureRecor
     try{
         const auto selection=m2e::SelectFixedComposite(condition_file,[](const std::vector<unsigned char>& bytes){return a0::phase0::Sha256Hex(bytes);});
         const bool survives_deadline=selection.loaded && std::get_if<m2e::LoadedFixedCompositeConditionV3>(&*selection.loaded)!=nullptr;
-        // The values that the job's sample is composed with (a pair capture records them as well).
-        ReviewGeometry geometry{460,307,229,3,11,mount_orientation};
-        m2e::StillReviewRequest request{record.originals[0],record.originals[1],review_directory,record.sha[0],record.sha[1],record.pair_id,geometry,
+        // The geometry that the pair was asked for with: a pair capture gets it from the same place, and no pair of a calibration is without one.
+        if(!record.geometry)throw std::logic_error("a calibration pair without the geometry of its shot");
+        // The deadline of this composite is the sample's window (the camera program's decided composite uses the same), and the registered
+        // composite is not stopped by it: survives_deadline is the pair capture's own value for a condition v3.
+        m2e::StillReviewRequest request{record.originals[0],record.originals[1],review_directory,record.sha[0],record.sha[1],record.pair_id,*record.geometry,
             Clock::now()+a0::phase0::experimental::kRecalibrationSampleWindow};
-        auto composed=ComposeWindowPair(selection,request,std::nullopt,survives_deadline);
+        auto composed=ComposeWindowPair(selection,request,RecalibrationDecidedPosition(record,selection),survives_deadline);
         result.review=std::move(composed.review);result.composite_detail=composed.detail;
         if(!result.review){
             result.composite_skip=composed.skip;

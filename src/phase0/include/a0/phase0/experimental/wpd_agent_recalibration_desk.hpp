@@ -40,6 +40,9 @@ struct WpdAgentRecalibrationFacts {
     RecalibrationHostFacts flow;                       // filled by wpd_agent_v4_session_detail::CalibrationFactsOf only
     bool sessions_closed{};
     std::optional<std::uint32_t> sequence_in_force;    // the revision of the condition the live session read; empty: none
+    // The position that the live view is drawn with was set by hand (placement.source is manual). Only the rows of the way in read it: a
+    // position by hand is dropped when a calibration is used, and the rows say so.
+    bool position_set_by_hand{};
 };
 
 // What the desk needs from the outside. The product's are made by MakeWpdAgentProductRecalibrationBoundaries; a test gives its own.
@@ -756,14 +759,20 @@ private:
         return false;
     }
 
+    // The rows of the way in (v4 document, `calibration.entryRows`; the samples state-cal-guide, -guide-manual and -guide-no-condition):
+    // with a condition, when to calibrate, what not to touch and what the level will say, and the row of the hand position only while the
+    // position was set by hand; without a condition, when to calibrate and the warning, and nothing that needs a condition.
     std::vector<WpdAgentV3Row> EntryRows(const WpdAgentRecalibrationFacts& facts) const {
         using wpd_agent_recalibration_desk_detail::AddRow;
         std::vector<WpdAgentV3Row> rows;
         AddRow(rows, RecalibrationRowKind::text, RecalibrationEntryWhenText());
+        if (!facts.flow.condition_available) {
+            AddRow(rows, RecalibrationRowKind::warning, RecalibrationNoConditionWarningText());
+            return rows;
+        }
         AddRow(rows, RecalibrationRowKind::text, RecalibrationEntryHandsOffText());
         AddRow(rows, RecalibrationRowKind::text, RecalibrationEntryLevelText());
-        AddRow(rows, RecalibrationRowKind::hand_reset, RecalibrationHandResetText());
-        if (!facts.flow.condition_available) AddRow(rows, RecalibrationRowKind::warning, RecalibrationNoConditionWarningText());
+        if (facts.position_set_by_hand) AddRow(rows, RecalibrationRowKind::hand_reset, RecalibrationHandResetText());
         return rows;
     }
 

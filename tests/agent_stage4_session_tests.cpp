@@ -76,6 +76,9 @@ struct FakeLive {
     bool start_allowed{true};
     std::optional<AgentCondition> condition;
     unsigned stop_count{}, start_count{};
+    // The position the made-up live view says it is drawn with (none: no condition is drawn).
+    WpdAgentV2PlacementSource placement{WpdAgentV2PlacementSource::None};
+    std::uint32_t placement_serial{};
 };
 
 AgentCondition ConditionOf(const std::string& sha256, std::uint32_t sequence) {
@@ -111,6 +114,12 @@ public:
             {WpdAgentV2Press::StepPosition, running, running ? "" : "ライブは止まっています"}};
         state.composite.rows = {{"unconfirmed", "未確認"}};
         state.step_cameras = {{"CAM-B", "右の映像"}};
+        state.placement = {live_.placement, live_.placement_serial};
+        // A condition that is drawn has a composite that is drawn (the capture's readiness reads it); none has none.
+        if (live_.placement != WpdAgentV2PlacementSource::None) {
+            state.composite.status = WpdAgentV2CompositeStatus::Drawn;
+            state.composite.frame_number = 1;
+        }
         return state;
     }
     bool Press(const WpdAgentV2Request& request) {
@@ -738,6 +747,63 @@ void TestFlowThroughTheSession() {
         "leaving goes to idle and does not touch Live");
 }
 
+// ---- the rows of the way in against the position and the condition ----
+
+using EntryRowList = std::vector<std::pair<std::string, std::string>>;
+
+EntryRowList EntryRowsOf(const WpdAgentV4StatePayload& state) {
+    EntryRowList rows;
+    for (const auto& row : state.calibration.entry_rows) rows.emplace_back(row.kind, row.text);
+    return rows;
+}
+
+// A fixed-condition position (and a condition that is read) has the three rows of the way in; a position set by hand has the row of the hand
+// position as a fourth; no condition has the first row and the warning only. Each sentence is the shared one, and the rows are the same in every
+// step of the flow (the v4 document: entryRows is given in every step). The samples of the v4 folder say the same of the pipe.
+void TestEntryRowsByPosition() {
+    using K = RecalibrationRowKind;
+    const auto kind = [](K row_kind) { return std::string(RecalibrationRowKindCode(row_kind)); };
+    const EntryRowList with_condition{{kind(K::text), RecalibrationEntryWhenText()}, {kind(K::text), RecalibrationEntryHandsOffText()},
+        {kind(K::text), RecalibrationEntryLevelText()}};
+    auto by_hand = with_condition;
+    by_hand.emplace_back(kind(K::hand_reset), RecalibrationHandResetText());
+    const EntryRowList no_condition{{kind(K::text), RecalibrationEntryWhenText()}, {kind(K::warning), RecalibrationNoConditionWarningText()}};
+
+    FlowRig rig;
+    // A fixed-condition position: no row of the hand position.
+    rig.live.placement = WpdAgentV2PlacementSource::FixedCondition;
+    rig.live.placement_serial = 1;
+    Check(EntryRowsOf(rig.Now()) == with_condition, "a fixed-condition position has the three rows of the way in");
+    // A position set by hand: the fourth row, whose kind is the hand reset's.
+    rig.live.placement = WpdAgentV2PlacementSource::Manual;
+    rig.live.placement_serial = 2;
+    Check(EntryRowsOf(rig.Now()) == by_hand, "a position set by hand has the row of the hand position as a fourth");
+    // Back to the condition's own position: the fourth row goes with the hand position.
+    rig.live.placement = WpdAgentV2PlacementSource::FixedCondition;
+    rig.live.placement_serial = 3;
+    Check(EntryRowsOf(rig.Now()) == with_condition, "the row of the hand position goes when the position is not set by hand any more");
+    // No condition: the first row and the warning, whatever the position says.
+    rig.live.condition.reset();
+    rig.live.placement = WpdAgentV2PlacementSource::None;
+    rig.live.placement_serial = 0;
+    Check(EntryRowsOf(rig.Now()) == no_condition, "no condition has the first row and the warning only");
+    rig.live.placement = WpdAgentV2PlacementSource::Manual;
+    rig.live.placement_serial = 4;
+    Check(EntryRowsOf(rig.Now()) == no_condition, "no condition has no row of the hand position either");
+    rig.live.condition = ConditionOf(kCondition, 3);
+
+    // The same rows in the guide: opened under a fixed-condition position, then the position is set by hand.
+    rig.live.placement = WpdAgentV2PlacementSource::FixedCondition;
+    rig.live.placement_serial = 5;
+    Check(!rig.Do(PressOf(Press::RecalibrationOpen)), "the opening is accepted under a fixed-condition position");
+    auto state = rig.Now();
+    Check(state.calibration.phase == Phase::Guide && EntryRowsOf(state) == with_condition, "the guide has the three rows");
+    rig.live.placement = WpdAgentV2PlacementSource::Manual;
+    rig.live.placement_serial = 6;
+    state = rig.Now();
+    Check(state.calibration.phase == Phase::Guide && EntryRowsOf(state) == by_hand, "the guide has the fourth row under a hand position");
+}
+
 } // namespace
 
 int main() {
@@ -746,6 +812,7 @@ int main() {
         TestEmptyBoundariesRefuseEveryPress();
         TestPairMatchesStage3();
         TestFlowThroughTheSession();
+        TestEntryRowsByPosition();
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;
