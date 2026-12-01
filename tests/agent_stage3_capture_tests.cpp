@@ -141,6 +141,7 @@ void PreflightApprovalAndVerifiedCapture() {
         result.result.camera_side == WpdAgentV3CameraSide::NotSent && !result.may_restart,
         "unapproved settings close both cameras and send no shutter");
     Check(ReadCameraHolds(holds, location, aliases, digest).holds.empty(), "fully observed nonshooting preflight clears its marks");
+    Check(result.mat_tilt_sources.empty(), "a capture that sent no shutter hands no originals to the tilt against the mat");
 
     const auto approval = WpdAgentCaptureApprovalRecord(digest, result.settings->bodies[0]);
     records::WriteApprovedSettingsExclusive(root, std::vector<unsigned char>(approval.begin(), approval.end()),
@@ -186,6 +187,7 @@ void PreflightApprovalAndVerifiedCapture() {
     WpdAgentStillCaptureControl capture_control;
     unsigned verified_reviews = 0;
     io.verified_review = [&](const m2::SavedFixedCompositeRegistration&) { ++verified_reviews; };
+    const auto capture_started = MatTiltBoard::Clock::now();
     const auto completed = RunWpdAgentStillCapture(capture, io, root, holds, capture_control);
     Check(shutter_order == std::vector<std::size_t>{0, 1} && body[0].shutters == 1 && body[1].shutters == 1,
         "approved capture sent one shutter to each camera in A/B order");
@@ -215,6 +217,55 @@ void PreflightApprovalAndVerifiedCapture() {
             original_sizes[i] == body[i].jpeg.size() && original_hashes[i] == synthetic::Sha(original) &&
             image.role == WpdAgentV3ImageRole::Original && image.camera_alias == aliases[i] &&
             image.bytes == original_sizes[i] && image.sha256 == original_hashes[i], "original file, receipt and image identity agree");
+    }
+    // The two verified originals of the complete pair go to the tilt against the mat (display only), each with the profile of its own camera
+    // and the size and digest the capture recorded; the moment is one of the capture.
+    {
+        const auto& sources = completed.mat_tilt_sources;
+        const auto* loaded = setup.selection.loaded ? std::get_if<m2::LoadedFixedCompositeConditionV3>(&*setup.selection.loaded) : nullptr;
+        Check(sources.size() == 2 && loaded != nullptr, "a complete pair hands two originals to the tilt against the mat");
+        for (std::size_t i = 0; i < sources.size(); ++i) {
+            Check(sources[i].camera == aliases[i] && sources[i].original == original_paths[i] && sources[i].sha256 == original_hashes[i] &&
+                sources[i].bytes == original_sizes[i] && sources[i].profile && sources[i].profile->picture_width == 7360 &&
+                sources[i].profile->picture_height == 4912 && sources[i].taken >= capture_started &&
+                sources[i].taken <= MatTiltBoard::Clock::now(), "each source is one verified original with its own camera's profile");
+        }
+        Check(sources[0].profile->projection.document_to_image == loaded->profile.parameters.camera_a.document_to_image &&
+            sources[1].profile->projection.document_to_image == loaded->profile.parameters.camera_b.document_to_image &&
+            sources[0].profile->projection.document_to_image != sources[1].profile->projection.document_to_image,
+            "camera A is measured with A's profile and camera B with B's");
+
+        // The product's measuring reads each verified original again as stored and measures it with the component; the synthetic originals
+        // are not the size of the profile's pictures, so the component refuses them as such. A file that does not match its record is not read.
+        WpdAgentStage3Boundaries<FactoryStage> tilt_boundaries{root};
+        std::vector<std::string> logged;
+        wpd_agent_product_still_detail::AddMatTiltBoundaries(tilt_boundaries, [&](std::string_view line) { logged.emplace_back(line); });
+        Check(tilt_boundaries.measure_mat_tilt && tilt_boundaries.mat_tilt_low_priority && tilt_boundaries.mat_tilt_log,
+            "the product gives the three boundaries of the tilt against the mat");
+        for (const auto& source : sources) {
+            const auto measurement = tilt_boundaries.measure_mat_tilt(source);
+            Check(measurement.result.state == a0::m2::experimental::grid_sheet_tilt_display::MatTiltState::not_measured &&
+                measurement.result.reason == a0::m2::experimental::grid_sheet_tilt_display::MatTiltReason::picture_settings_mismatch,
+                "a verified original of another size than the profile's is refused as not matching the settings");
+        }
+        const auto refused = [&](MatTiltSource source) {
+            try { (void)tilt_boundaries.measure_mat_tilt(source); }
+            catch (const std::exception&) { return true; }
+            return false;
+        };
+        auto other_digest = sources[0];
+        other_digest.sha256 = sources[1].sha256;
+        auto other_size = sources[0];
+        other_size.bytes += 1;
+        auto missing = sources[0];
+        missing.original = original_paths[0].parent_path() / "missing.jpg";
+        Check(refused(other_digest) && refused(other_size) && refused(missing), "an original that does not match its record, or is gone, is not read");
+        const int before = GetThreadPriority(GetCurrentThread());
+        int inside = before;
+        tilt_boundaries.mat_tilt_low_priority([&] { inside = GetThreadPriority(GetCurrentThread()); });
+        Check(inside == THREAD_PRIORITY_LOWEST && GetThreadPriority(GetCurrentThread()) == before, "the measuring runs at the lowest priority and gives it back");
+        tilt_boundaries.mat_tilt_log("mat_tilt camera=CAM-A");
+        Check(logged == std::vector<std::string>{"mat_tilt camera=CAM-A"}, "the line of the log is the host's");
     }
     const auto& composite = completed.result.images.back();
     Check(receipt.jpeg == folder / "review" / "uncalibrated-review.jpg" && receipt.jpeg_bytes > 0 &&

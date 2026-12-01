@@ -5,6 +5,7 @@
 #include "a0/phase0/experimental/wpd_camera_agent_v3_capture.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_session.hpp"
 #include "a0/phase0/hardware_process_lease.hpp"
+#include "a0/phase0/sha256_hex.hpp"
 
 #include <PortableDevice.h>
 #include <WpdMtpExtensions.h>
@@ -218,6 +219,27 @@ inline void ApplyVerifiedReview(LiveRegistrationRuntime& runtime,
         seam.px, seam.pitch_mm, seam.beyond_range);
 }
 
+// The three boundaries of the tilt against the mat (display only; the session never lets the value decide anything). The measuring reads the
+// verified original again as it is stored, checked against the size and the SHA-256 the capture recorded, and measures it with the profile of
+// its camera by the component the development preview uses; a file that cannot be read or does not match its record throws, and the board says
+// the picture could not be read. It runs at the lowest priority of the thread it gets. The log is the host's.
+template<class Stage2Session>
+inline void AddMatTiltBoundaries(WpdAgentStage3Boundaries<Stage2Session>& boundaries, std::function<void(std::string_view)> log) {
+    boundaries.measure_mat_tilt = [](const MatTiltSource& source) {
+        const auto picture = a0::m2::experimental::LoadVerifiedOriginalAsStored(source.original, source.bytes, source.sha256,
+            [](const std::vector<std::uint8_t>& bytes) { return a0::phase0::Sha256Hex(bytes); });
+        return a0::m2::experimental::grid_sheet_tilt_display::MeasureMatTilt(source.camera,
+            a0::m2::experimental::grid_sheet_tilt::ViewOf(picture), source.profile);
+    };
+    boundaries.mat_tilt_low_priority = [](const std::function<void()>& run) {
+        const ScopedThreadPriority low(THREAD_PRIORITY_LOWEST);
+        run();
+    };
+    boundaries.mat_tilt_log = [log = std::move(log)](const std::string& line) {
+        if (log) log(line);
+    };
+}
+
 } // namespace wpd_agent_product_still_detail
 
 // Registration reads return the same pinned byte snapshot used by the hold
@@ -313,6 +335,7 @@ WpdAgentStage3Boundaries<Stage2Session> MakeWpdAgentProductStillBoundaries(
             throw std::runtime_error("capture restart unavailable");
         host.log("capture_live_restart=1");
     };
+    AddMatTiltBoundaries(boundaries, host.log);
     return boundaries;
 }
 

@@ -1272,6 +1272,8 @@ if(BUILD_TESTING)
         target_link_libraries(a0_agent_stage3_capture_tests PRIVATE a0_phase0_record_store_test_root
             a0_wpd_live_view_transfer a0_m2_still_review a0_m2_still_review_folder_existing
             a0_m2_fixed_composite_condition_writer a0_live_view_map_nominal ole32 PortableDeviceGuids)
+        # The product's measuring of the tilt against the mat calls the component (a0_m2_grid_sheet_tilt, which this target may link).
+        target_link_libraries(a0_agent_stage3_capture_tests PRIVATE a0_m2_grid_sheet_tilt)
         target_compile_definitions(a0_agent_stage3_capture_tests PRIVATE UNICODE _UNICODE NOMINMAX)
         if(MSVC)
             target_compile_options(a0_agent_stage3_capture_tests PRIVATE /W4 /permissive- /EHsc /utf-8)

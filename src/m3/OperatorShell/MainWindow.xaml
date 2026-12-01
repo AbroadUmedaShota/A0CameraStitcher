@@ -1341,11 +1341,41 @@
                                                                         <StackPanel Margin="0,4,0,0">
                                                                             <TextBlock Text="{Binding Position}" FontWeight="Bold" />
                                                                             <TextBlock Text="{Binding Text}" TextWrapping="Wrap" />
-                                                                            <ItemsControl ItemsSource="{Binding PhotoTilt.Text}">
-                                                                                <ItemsControl.ItemTemplate>
-                                                                                    <DataTemplate><TextBlock Text="{Binding}" TextWrapping="Wrap" /></DataTemplate>
-                                                                                </ItemsControl.ItemTemplate>
-                                                                            </ItemsControl>
+                                                                            <!-- 写真から測った傾き: 文はカメラ用プログラムの2行をそのまま写し、図は形（点・矢印の8方向・古い・状態）をそのまま描く。表示だけ。 -->
+                                                                            <Grid Margin="0,2,0,0">
+                                                                                <Grid.ColumnDefinitions>
+                                                                                    <ColumnDefinition Width="*" />
+                                                                                    <ColumnDefinition Width="Auto" />
+                                                                                </Grid.ColumnDefinitions>
+                                                                                <StackPanel>
+                                                                                    <ItemsControl ItemsSource="{Binding PhotoTilt.Text}">
+                                                                                        <ItemsControl.ItemTemplate>
+                                                                                            <DataTemplate><TextBlock Text="{Binding}" TextWrapping="Wrap" /></DataTemplate>
+                                                                                        </ItemsControl.ItemTemplate>
+                                                                                    </ItemsControl>
+                                                                                    <!-- 状態 none の時は取り決めで文が空なので、画面の固定の文で行を空のまま残さない。 -->
+                                                                                    <StackPanel>
+                                                                                        <StackPanel.Style>
+                                                                                            <Style TargetType="StackPanel">
+                                                                                                <Setter Property="Visibility" Value="Collapsed" />
+                                                                                                <Style.Triggers>
+                                                                                                    <DataTrigger Binding="{Binding PhotoTilt.State}" Value="None">
+                                                                                                        <Setter Property="Visibility" Value="Visible" />
+                                                                                                    </DataTrigger>
+                                                                                                </Style.Triggers>
+                                                                                            </Style>
+                                                                                        </StackPanel.Style>
+                                                                                        <TextBlock Text="傾き: まだ出していません" TextWrapping="Wrap" Style="{StaticResource MutedTextStyle}" />
+                                                                                        <TextBlock Text="撮影の後に、写真から測ってここに出します。" TextWrapping="Wrap" Style="{StaticResource MutedTextStyle}" />
+                                                                                    </StackPanel>
+                                                                                </StackPanel>
+                                                                                <controls:PhotoTiltFigureView Grid.Column="1" Width="64" Height="64" Margin="8,0,0,0"
+                                                                                                              Tilt="{Binding PhotoTilt}"
+                                                                                                              MarkBrush="{StaticResource TextPrimaryBrush}"
+                                                                                                              MutedBrush="{StaticResource TextMutedBrush}"
+                                                                                                              RingBrush="{StaticResource TextDisabledBrush}"
+                                                                                                              CautionBrush="{StaticResource CautionBrush}" />
+                                                                            </Grid>
                                                                         </StackPanel>
                                                                     </DataTemplate>
                                                                 </ItemsControl.ItemTemplate>
