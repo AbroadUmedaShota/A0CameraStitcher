@@ -278,8 +278,9 @@ void Canary(const fs::path& folder_without_needle) {
     std::vector<double> numbers;
     for (const auto* map : {&canary.camera_a, &canary.camera_b}) numbers.insert(numbers.end(), {map->scale_x, map->scale_y, map->offset_x, map->offset_y});
     // The numbers of the build's own made-up S too (the Agent without a given S draws with them).
-    numbers.insert(numbers.end(), {live_view_map_values::kAScaleX, live_view_map_values::kAScaleY, live_view_map_values::kAOffsetX, live_view_map_values::kAOffsetY,
-        live_view_map_values::kBScaleX, live_view_map_values::kBScaleY, live_view_map_values::kBOffsetX, live_view_map_values::kBOffsetY});
+    // They are read through LiveViewMapsFor, the one reader of the generated numbers.
+    const LiveViewMaps build_maps = LiveViewMapsFor(kFrameWidth, kFrameHeight);
+    for (const auto* map : {&build_maps.camera_a, &build_maps.camera_b}) numbers.insert(numbers.end(), {map->scale_x, map->scale_y, map->offset_x, map->offset_y});
     // A body identifier, and the folder the settings are read from, of the same kind: both must stay inside.
     const std::string body_a = "ZQ7CANARYBODYAAA", body_b = "ZQ7CANARYBODYBBB", needle = "zq7needleuser";
     world.body_a = std::wstring(body_a.begin(), body_a.end());

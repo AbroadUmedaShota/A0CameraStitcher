@@ -16,6 +16,7 @@
 #   the forbidden list, so "$<$<CONFIG:Release>:bcrypt>", "/DEFAULTLIB:bcrypt.lib"
 #   and "-lbcrypt" are all caught. A word that names a target is followed.
 #   A false positive is preferred over a missed dependency.
+#   An ALIAS target is followed to the target it names, whose name is compared too.
 #
 # a0_defer_to_end_of_configure(<function> [<args>...])
 #   Runs <function> with <args> at the end of the top-level directory, once every
@@ -48,6 +49,13 @@ function(a0_assert_no_link_dependency target)
             continue()
         endif()
         list(APPEND seen "${current}")
+        # An ALIAS target carries the properties of the target it names but not its name: that name is compared as well.
+        if(TARGET "${current}")
+            get_target_property(aliased "${current}" ALIASED_TARGET)
+            if(aliased)
+                list(APPEND pending "${aliased}")
+            endif()
+        endif()
         string(TOLOWER "${current}" current_lower)
         if("${current_lower}" IN_LIST forbidden)
             message(FATAL_ERROR "${target} must not link ${current}")

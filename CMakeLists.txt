@@ -225,7 +225,7 @@ else()
 endif()
 
 # S, the Live View-to-capture correspondence of each body: the cache values A0_WPD_LIVE_VIEW_MAP_A and A0_WPD_LIVE_VIEW_MAP_B are written to a generated header
-# of this build folder (three folders, three targets: a0_live_view_map_measured, a0_live_view_map_nominal, a0_live_view_map_synthetic). A target that
+# of this build folder (three folders, measured, nominal and synthetic, each with an INTERFACE target a0_live_view_map_<folder>). A target that
 # includes live_view_frame_map.hpp links one of them; only the targets of A0_LIVE_VIEW_MAP_MEASURED_USERS may link the measured one, and today only the development window does (cmake/a0_live_view_map.cmake).
 include(cmake/a0_live_view_map.cmake)
 
@@ -1654,7 +1654,8 @@ if(BUILD_TESTING)
     target_link_libraries(a0_agent_stage2_link_closure_tests PRIVATE a0_m2_confirmed_position a0_m2_fixed_composite_v2 a0_m2_fixed_composite a0_m2_seam_blend
         a0_m2_seam_gate a0_m2_fixed_composite_maps a0_m2_registration_pose a0_m2_registration_components a0_m2_render a0_live_view_map_nominal)
     a0_defer_to_end_of_configure(a0_assert_no_link_dependency a0_agent_stage2_link_closure_tests
-        FORBIDDEN_LIBRARIES a0_m2_content_registration a0_m2_capture_registration)
+        FORBIDDEN_LIBRARIES a0_m2_content_registration a0_m2_capture_registration a0_m2_fixed_composite_condition_writer
+        FORBIDDEN_SOURCES "/fixed_composite_condition_write[a-z0-9_]*\\.cpp$")
     if(MSVC)
         target_compile_options(a0_agent_stage2_link_closure_tests PRIVATE /W4 /permissive- /EHsc /fp:precise /utf-8)
         target_link_options(a0_agent_stage2_link_closure_tests PRIVATE "/MAP:$<TARGET_FILE_DIR:a0_agent_stage2_link_closure_tests>/a0_agent_stage2_link_closure_tests.map")
@@ -2108,7 +2109,7 @@ if(BUILD_TESTING)
             COMMAND "${CMAKE_COMMAND}" "-DSOURCE_ROOT=${CMAKE_SOURCE_DIR}" -P "${CMAKE_SOURCE_DIR}/tests/live_capture_probe_source_tests.cmake")
         set_tests_properties(preview_live_capture_probe_source_contracts PROPERTIES TIMEOUT 30)
         # S, the Live View-to-capture correspondence of each body (#309): the cache values and the generated header are in
-        # cmake/a0_live_view_map.cmake (included above). This window links a0_live_view_map_measured; the log of the window carries a label of
+        # cmake/a0_live_view_map.cmake (included above). This window links the measured folder's target; the log of the window carries a label of
         # eight hex digits (none without values, synthetic for the made-up values of the tests), never the values.
         # A tilt against the mat is marked old when the body says near horizontal (#440): the Live worker must call the one function
         # that does it, after the frame's level is stored (reads the source; runs nothing).
@@ -2566,10 +2567,12 @@ if(BUILD_TESTING)
     add_executable(a0_condition_reader_closure_tests tests/condition_reader_closure_tests.cpp)
     target_link_libraries(a0_condition_reader_closure_tests PRIVATE a0_m2_fixed_composite_v2)
     a0_defer_to_end_of_configure(a0_assert_no_link_dependency a0_condition_reader_closure_tests
-        FORBIDDEN_LIBRARIES a0_m2_fixed_composite_condition_writer)
+        FORBIDDEN_LIBRARIES a0_m2_fixed_composite_condition_writer
+        FORBIDDEN_SOURCES "/fixed_composite_condition_write[a-z0-9_]*\\.cpp$")
     if(MSVC)
         target_compile_options(a0_condition_reader_closure_tests PRIVATE /W4 /permissive- /EHsc /utf-8)
-        target_link_options(a0_condition_reader_closure_tests PRIVATE "/MAP:$<TARGET_FILE_DIR:a0_condition_reader_closure_tests>/a0_condition_reader_closure_tests.map")
+        # /OPT:NOREF keeps every function of a linked object in the map, so a writer's name is seen in Release as it is in Debug.
+        target_link_options(a0_condition_reader_closure_tests PRIVATE "/MAP:$<TARGET_FILE_DIR:a0_condition_reader_closure_tests>/a0_condition_reader_closure_tests.map" /OPT:NOREF)
     endif()
     add_test(NAME condition_reader_closure
         COMMAND "${CMAKE_COMMAND}" "-DEXE=$<TARGET_FILE:a0_condition_reader_closure_tests>"
@@ -2865,6 +2868,28 @@ if(BUILD_TESTING)
             "-DISOLATION_MODULE=${CMAKE_SOURCE_DIR}/cmake/a0_link_isolation.cmake"
             "-DTEST_ROOT=${CMAKE_BINARY_DIR}/link-isolation-contracts"
             -P "${CMAKE_SOURCE_DIR}/tests/link_isolation_tests.cmake")
+    # The measured Live View map S: the check at the end of configure on small configure-only projects (an ALIAS, an IMPORTED target, a /I
+    # or /FI option, a precompiled header, the flags, a path in another case or with backslashes, a subdirectory and a value with a leading
+    # zero are refused; the window's private link and the nominal and synthetic folders pass), and where the tracked files may name it.
+    add_test(NAME m2_live_view_map_isolation_contracts
+        COMMAND "${CMAKE_COMMAND}"
+            "-DLIVE_VIEW_MAP_MODULE=${CMAKE_SOURCE_DIR}/cmake/a0_live_view_map.cmake"
+            "-DTEST_ROOT=${CMAKE_BINARY_DIR}/live-view-map-isolation-contracts"
+            -P "${CMAKE_SOURCE_DIR}/tests/live_view_map_isolation_tests.cmake")
+    set_tests_properties(m2_live_view_map_isolation_contracts PROPERTIES TIMEOUT 300)
+    find_package(Git QUIET)
+    add_test(NAME live_view_map_lexical_contracts
+        COMMAND "${CMAKE_COMMAND}" "-DSOURCE_ROOT=${CMAKE_SOURCE_DIR}" "-DGIT=${GIT_EXECUTABLE}"
+            -P "${CMAKE_SOURCE_DIR}/tests/live_view_map_lexical_tests.cmake")
+    set_tests_properties(live_view_map_lexical_contracts PROPERTIES TIMEOUT 300)
+    # The configure-time stops of the WPD Camera Agent on small configure-only projects (made-up values; nothing is compiled).
+    add_test(NAME wpd_camera_agent_isolation_contracts
+        COMMAND "${CMAKE_COMMAND}"
+            "-DAGENT_MODULE=${CMAKE_SOURCE_DIR}/cmake/a0_wpd_camera_agent_isolation.cmake"
+            "-DLIVE_VIEW_MAP_MODULE=${CMAKE_SOURCE_DIR}/cmake/a0_live_view_map.cmake"
+            "-DTEST_ROOT=${CMAKE_BINARY_DIR}/wpd-camera-agent-isolation-contracts"
+            -P "${CMAKE_SOURCE_DIR}/tests/wpd_camera_agent_isolation_tests.cmake")
+    set_tests_properties(wpd_camera_agent_isolation_contracts PROPERTIES TIMEOUT 300)
 
     find_program(A0_POWERSHELL_EXECUTABLE NAMES pwsh powershell REQUIRED)
     add_executable(a0_pc_direct_summary_v2_fixture
