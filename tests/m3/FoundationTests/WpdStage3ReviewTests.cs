@@ -82,7 +82,7 @@ static class WpdStage3ReviewTests
         Check.Equal(source.Record.OverLine, facts.OverLine);
 
         var destination = Path.Combine(directory.Path, "export.jpg");
-        await Check.ThrowsAsync<InvalidDataException>(() => service.ExportAsync(source.RunId, destination));
+        await Check.ThrowsAsync<InvalidDataException>(() => service.ExportAsync(pending.Record, destination));
         Check.False(File.Exists(destination), "Opening a review does not write an export.");
         Save(a, changed);
         await Check.ThrowsAsync<InvalidDataException>(() => service.AcceptAsync(pending.Record));
@@ -95,13 +95,23 @@ static class WpdStage3ReviewTests
         Check.SequenceEqual(facts.WarningCodes, accepted.WpdPair!.WarningCodes);
 
         Save(fallback, changed);
-        await Check.ThrowsAsync<InvalidDataException>(() => service.ExportAsync(source.RunId, destination));
+        await Check.ThrowsAsync<InvalidDataException>(() => service.ExportAsync(accepted, destination));
+        var metadata = Path.Combine(directory.Path, "A0CameraStitcher", "operator-wpd-review");
+        var metadataPath = Directory.EnumerateFiles(metadata, "*.json").Single();
+        var approvedJson = File.ReadAllText(metadataPath);
+        var approvedHash = facts.Images.Single(image => image.Role == "composite").Sha256;
+        var changedHash = Convert.ToHexString(SHA256.HashData(changed));
+        var changedJson = approvedJson.Replace(approvedHash, changedHash, StringComparison.Ordinal);
+        Check.False(changedJson == approvedJson, "The fixture changes the accepted composite hash.");
+        File.WriteAllText(metadataPath, changedJson);
+        await Check.ThrowsAsync<InvalidDataException>(() => service.ExportAsync(accepted, destination));
+        Check.False(File.Exists(destination), "Retaining the run ID cannot substitute a different accepted composite.");
+        File.WriteAllText(metadataPath, approvedJson);
         Save(fallback, composite);
-        await Check.ThrowsAsync<InvalidDataException>(() => service.ExportAsync(source.RunId, Path.Combine(run, "export.jpg")));
-        await service.ExportAsync(source.RunId, destination);
+        await Check.ThrowsAsync<InvalidDataException>(() => service.ExportAsync(accepted, Path.Combine(run, "export.jpg")));
+        await service.ExportAsync(accepted, destination);
         Check.SequenceEqual(composite, File.ReadAllBytes(destination));
 
-        var metadata = Path.Combine(directory.Path, "A0CameraStitcher", "operator-wpd-review");
         await Check.ThrowsAsync<InvalidDataException>(() => new FileOperatorReviewStore(metadata).QueryReadOnlyAsync());
         Check.False(Directory.Exists(Path.Combine(directory.Path, "A0CameraStitcher", "operator-review")),
             "WPD records stay separate from the legacy store.");

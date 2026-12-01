@@ -61,12 +61,15 @@ internal sealed class WpdPairReviewService
         return await _store.AcceptPendingAsync(displayed, token).ConfigureAwait(false);
     }
 
-    internal async Task ExportAsync(string runId, string destination, CancellationToken token = default)
+    internal async Task ExportAsync(OperatorReviewRecord displayed, string destination, CancellationToken token = default)
     {
-        var record = await _store.ReadWpdPairAsync(runId, token).ConfigureAwait(false);
-        if (record.State != "Accepted" || record.WpdPair is null)
+        ArgumentNullException.ThrowIfNull(displayed);
+        if (displayed.State != "Accepted" || displayed.WpdPair is not { } metadata)
             throw new InvalidDataException("Only an accepted composite can be exported.");
-        using var images = await _files.VerifyAsync(runId, record.WpdPair, token).ConfigureAwait(false);
+        var record = await _store.ReadWpdPairAsync(displayed.ResultId, token).ConfigureAwait(false);
+        if (record.State != "Accepted" || !metadata.SameAs(record.WpdPair))
+            throw new InvalidDataException("The accepted composite does not match the displayed review.");
+        using var images = await _files.VerifyAsync(displayed.ResultId, metadata, token).ConfigureAwait(false);
 
         var path = WpdPairReviewFiles.FixedLocalPath(destination);
         if (_files.IsEvidencePath(path))

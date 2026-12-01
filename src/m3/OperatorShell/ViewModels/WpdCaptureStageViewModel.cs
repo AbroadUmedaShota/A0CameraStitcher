@@ -599,7 +599,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject
         if (!CanExport || _verifiedReview is not { } displayed || ChooseExportFile?.Invoke() is not { } destination ||
             !CanExport || !ReferenceEquals(_verifiedReview, displayed))
             return;
-        await SaveAsync(token => _reviews.ExportAsync(displayed.Record.ResultId, destination, token),
+        await SaveAsync(token => _reviews.ExportAsync(displayed.Record, destination, token),
             "書き出しました", SaveUnavailable).ConfigureAwait(true);
     }
 
