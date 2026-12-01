@@ -1,0 +1,889 @@
+#pragma once
+// The desk of the one-button recalibration in the camera agent (stage 4). It keeps the state of the flow (recalibration_flow.hpp), asks it
+// about every press and every end of a step, and does what the flow's effects say that is its own: it keeps or drops the pair on the mat,
+// runs the job (recalibration_job_core.hpp), runs the confirmation (recalibration_confirm_core.hpp) and makes the composite of the drawing's
+// pair after the decision (the same compose as a pair capture). It never begins a capture and never starts Live: the stage 4 session begins
+// the shots through the stage 3 capture path and starts Live when the desk says so.
+//
+// What the desk writes goes through the sinks of its boundaries (the job's record, the confirmation with the mark, the profile copy and the
+// revision); what it reads of the settings comes from its boundaries (the mark, the condition in force). Every sentence it shows is a function
+// of recalibration_text.hpp; the desk makes none. The job, the confirmation and the composite run one at a time on the desk's one worker.
+#include "a0/phase0/experimental/recalibration_confirm_core.hpp"
+#include "a0/phase0/experimental/recalibration_flow.hpp"
+#include "a0/phase0/experimental/recalibration_job_core.hpp"
+#include "a0/phase0/experimental/recalibration_mark.hpp"
+#include "a0/phase0/experimental/wpd_camera_agent_protocol_v4.hpp"
+#include "a0/phase0/experimental/wpd_camera_agent_v3_capture.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <exception>
+#include <filesystem>
+#include <functional>
+#include <future>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <random>
+#include <stop_token>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace a0::phase0::experimental {
+
+// What the session gives the desk at each step.
+struct WpdAgentRecalibrationFacts {
+    RecalibrationHostFacts flow;                       // filled by wpd_agent_v4_session_detail::CalibrationFactsOf only
+    bool sessions_closed{};
+    std::optional<std::uint32_t> sequence_in_force;    // the revision of the condition the live session read; empty: none
+};
+
+// What the desk needs from the outside. The product's are made by MakeWpdAgentProductRecalibrationBoundaries; a test gives its own.
+struct WpdAgentRecalibrationBoundaries {
+    // The sink of one job's record, in the run of the drawing's pair (recalibration\ and recalibration\review\ of that run).
+    std::function<std::unique_ptr<RecalibrationRecordSink>(const record_store::RecordRun& drawing_run)> job_sink;
+    // The sink of one confirmation: the settings root, the confirmation record in the run of the drawing's pair, and the candidate's profile.
+    std::function<std::unique_ptr<RecalibrationConfirmSink>(const record_store::RecordRun& drawing_run,
+        const std::string& candidate_profile_sha256)> confirm_sink;
+    std::function<RecalibrationMarkState()> read_mark;                    // the one shared reader (ReadRecalibrationMark)
+    // The condition in force now, read from the settings folder (after a commit, for the decided composite).
+    std::function<std::optional<a0::m2::experimental::LoadedFixedCompositeConditionV3>()> read_condition;
+    std::filesystem::path settings_read_folder;                         // RecalibrationJobRequest::settings_folder (read only)
+    a0::m2::experimental::FixedCompositeSha256 hash;
+    RecalibrationComputation computation;                               // the product sets measure_grid; a test gives a fake
+    std::function<bool()> lifetime_permits;                             // two shots, the sample and the decided composite still fit
+    std::function<std::string()> utc_now;                               // YYYY-MM-DDTHH:MM:SSZ
+    std::function<std::uint64_t()> seed;                                // the starts of flowSerial and outcomeId
+    std::function<void(const std::function<void()>&)> low_priority;     // the worker one step below normal; empty: as it is
+    std::function<void(std::string_view)> log;                          // a hash only as an 8-hex tag (L3)
+    unsigned thread_count{0};
+};
+
+// The time an Agent must still have to open or shoot: two shots with their close, the sample and the decided composite (L8).
+inline constexpr std::chrono::seconds kWpdAgentRecalibrationLifetimeNeed =
+    2 * (std::chrono::seconds{180} + kWpdAgentStillCloseBudget) + 2 * kRecalibrationSampleWindow;
+
+// True when every boundary that the calibration needs is there. A desk without them never opens: the session says the lifetime is short.
+[[nodiscard]] inline bool WpdAgentRecalibrationConnected(const WpdAgentRecalibrationBoundaries& boundaries) {
+    return boundaries.job_sink && boundaries.confirm_sink && boundaries.read_mark && boundaries.read_condition && boundaries.hash &&
+        boundaries.lifetime_permits && boundaries.utc_now && !boundaries.settings_read_folder.empty();
+}
+
+struct WpdAgentRecalibrationTick {
+    bool resume_live{};                                                  // the flow said resume_live
+    std::optional<std::pair<WpdAgentV3Result, WpdAgentCapturePurpose>> composed;   // to ShowCalibrationResult
+    std::optional<a0::m2::experimental::SavedFixedCompositeRegistration> verified_review;  // to the live view, on the host thread
+    bool condition_written{};                                            // a revision was written: the mark was read again
+};
+
+// ---- The names of the pipe for the words of the flow, and the sentences of the refusals ----
+namespace wpd_agent_v4_session_detail {
+
+[[nodiscard]] inline WpdAgentV4CalibrationPhase PipePhaseOf(RecalibrationPhase phase) {
+    using P = RecalibrationPhase;
+    using Q = WpdAgentV4CalibrationPhase;
+    switch (phase) {
+    case P::idle: return Q::Idle;
+    case P::guide: return Q::Guide;
+    case P::capturing_mat: return Q::CapturingMat;
+    case P::awaiting_drawing: return Q::AwaitingDrawing;
+    case P::capturing_drawing: return Q::CapturingDrawing;
+    case P::computing: return Q::Computing;
+    case P::result: return Q::Result;
+    case P::committing: return Q::Committing;
+    case P::composing: return Q::Composing;
+    }
+    throw std::logic_error("unknown recalibration phase");
+}
+
+// The action of the pipe; empty for the one-pair shot, which only the development window offers.
+[[nodiscard]] inline std::optional<WpdAgentV4CalibrationAction> PipeActionOf(RecalibrationAction action) {
+    using A = RecalibrationAction;
+    using B = WpdAgentV4CalibrationAction;
+    switch (action) {
+    case A::open: return B::Open;
+    case A::shoot_single: return std::nullopt;
+    case A::shoot_mat: return B::ShootMat;
+    case A::shoot_drawing: return B::ShootDrawing;
+    case A::abort: return B::Abort;
+    case A::use: return B::Use;
+    case A::use_unchecked: return B::UseUnchecked;
+    case A::retake: return B::Retake;
+    case A::quit: return B::Quit;
+    case A::leave: return B::Leave;
+    }
+    return std::nullopt;
+}
+
+[[nodiscard]] inline WpdAgentV4Verdict PipeVerdictOf(RecalibrationVerdict verdict) {
+    switch (verdict) {
+    case RecalibrationVerdict::usable: return WpdAgentV4Verdict::Usable;
+    case RecalibrationVerdict::usable_unverified: return WpdAgentV4Verdict::UsableUnverified;
+    case RecalibrationVerdict::unusable: return WpdAgentV4Verdict::Unusable;
+    }
+    return WpdAgentV4Verdict::Unusable;
+}
+
+[[nodiscard]] inline WpdAgentV4UnverifiedKind PipeUnverifiedKindOf(RecalibrationUnverifiedKind kind) {
+    switch (kind) {
+    case RecalibrationUnverifiedKind::none: return WpdAgentV4UnverifiedKind::None;
+    case RecalibrationUnverifiedKind::unchecked: return WpdAgentV4UnverifiedKind::Unchecked;
+    case RecalibrationUnverifiedKind::line_not_met: return WpdAgentV4UnverifiedKind::LineNotMet;
+    }
+    return WpdAgentV4UnverifiedKind::None;
+}
+
+[[nodiscard]] inline WpdAgentV4Mark PipeMarkOf(RecalibrationMarkState state) {
+    switch (state) {
+    case RecalibrationMarkState::not_calibrated: return WpdAgentV4Mark::NotCalibrated;
+    case RecalibrationMarkState::checked: return WpdAgentV4Mark::Checked;
+    case RecalibrationMarkState::unchecked: return WpdAgentV4Mark::Unchecked;
+    case RecalibrationMarkState::line_not_met: return WpdAgentV4Mark::LineNotMet;
+    case RecalibrationMarkState::unknown: return WpdAgentV4Mark::Unknown;
+    }
+    return WpdAgentV4Mark::Unknown;
+}
+
+[[nodiscard]] inline WpdAgentV4CapturePurpose PipePurposeOf(std::optional<WpdAgentCapturePurpose> purpose) {
+    if (!purpose) return WpdAgentV4CapturePurpose::None;
+    switch (*purpose) {
+    case WpdAgentCapturePurpose::pair: return WpdAgentV4CapturePurpose::Pair;
+    case WpdAgentCapturePurpose::calibration_mat: return WpdAgentV4CapturePurpose::CalibrationMat;
+    case WpdAgentCapturePurpose::calibration_drawing: return WpdAgentV4CapturePurpose::CalibrationDrawing;
+    case WpdAgentCapturePurpose::calibration_decided: return WpdAgentV4CapturePurpose::CalibrationDecided;
+    }
+    return WpdAgentV4CapturePurpose::None;
+}
+
+// The code of the pipe for a refusal of the flow; empty for `none`.
+[[nodiscard]] inline std::optional<WpdAgentV4PressCode> PressCodeOf(RecalibrationRefusal refusal) {
+    using R = RecalibrationRefusal;
+    using C = WpdAgentV4PressCode;
+    switch (refusal) {
+    case R::none: return std::nullopt;
+    case R::capture_running: return C::CaptureRunning;
+    case R::calibrating: return C::Calibrating;
+    case R::busy: return C::Busy;
+    case R::flow_changed: return C::FlowChanged;
+    case R::shot_not_offered: return C::ShotNotOffered;
+    case R::outcome_changed: return C::OutcomeChanged;
+    case R::decision_not_offered: return C::DecisionNotOffered;
+    case R::not_computing: return C::NotComputing;
+    case R::no_condition: return C::NoCondition;
+    case R::condition_changed: return C::ConditionChanged;
+    case R::registration_changed: return C::RegistrationChanged;
+    case R::lifetime_short: return C::LifetimeShort;
+    case R::live_not_running: return C::LiveNotRunning;
+    case R::composite_not_ready: return C::CompositeNotReady;
+    case R::camera_hold: return C::CameraHold;
+    case R::hold_record_unreadable: return C::HoldRecordUnreadable;
+    case R::settings_write_hold: return C::SettingsWriteHold;
+    }
+    return std::nullopt;
+}
+
+// The sentence of a code of the pipe: the first 15 are capture_stage_text's (the same as stage 3), the 11 of the calibration
+// recalibration_text's. Empty only for a code that has none (a mistake of the build that the hello check refuses).
+[[nodiscard]] inline std::string RefusalTextOf(WpdAgentV4PressCode code) {
+    const auto index = static_cast<std::size_t>(code);
+    if (index < kWpdAgentV3PressCodeNames.size()) {
+        const auto name = WpdAgentV3PressCodeName(static_cast<WpdAgentV3PressCode>(index));
+        const auto found = std::ranges::find(capture_stage_text::kPressRefusals, name, &capture_stage_text::Refusal::code);
+        return found == capture_stage_text::kPressRefusals.end() ? std::string{} : std::string(found->text);
+    }
+    return RecalibrationPressRefusalText(WpdAgentV4PressCodeName(code)).value_or(std::string{});
+}
+
+// The 26 sentences of `hello`, in the order of the codes: the 15 of capture_stage_text, then the 11 of recalibration_text.
+[[nodiscard]] inline std::vector<WpdAgentV4PressRefusalText> PressRefusalsV4() {
+    std::vector<WpdAgentV4PressRefusalText> result;
+    for (std::size_t i = 0; i < kWpdAgentV4PressCodeNames.size(); ++i) {
+        const auto code = static_cast<WpdAgentV4PressCode>(i);
+        result.push_back({code, RefusalTextOf(code)});
+    }
+    return result;
+}
+
+// The sentence of a refusal of the flow for the shot it concerns (the drawing's shot that a hold refuses has its own sentence).
+[[nodiscard]] inline std::string RefusalSentenceOf(RecalibrationRefusal refusal, RecalibrationShot shot) {
+    if (const auto sentence = RecalibrationRefusalSentence(refusal, shot)) return RecalibrationSentenceText(*sentence);
+    if (const auto code = PressCodeOf(refusal)) return RefusalTextOf(*code);
+    return {};
+}
+
+} // namespace wpd_agent_v4_session_detail
+
+namespace wpd_agent_recalibration_desk_detail {
+
+// A 64-hex value in a line of the log becomes its first 8 hex (L3). Shorter runs stay.
+[[nodiscard]] inline std::string TagHashes(std::string_view line) {
+    const auto hex = [](char ch) { return (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F'); };
+    std::string out;
+    std::size_t i = 0;
+    while (i < line.size()) {
+        if (!hex(line[i])) {
+            out += line[i++];
+            continue;
+        }
+        std::size_t j = i;
+        while (j < line.size() && hex(line[j])) ++j;
+        out += j - i >= 64 ? line.substr(i, 8) : line.substr(i, j - i);
+        i = j;
+    }
+    return out;
+}
+
+// A row of the calibration: a sentence the pipe's rules refuse is left out, and the list keeps its limit.
+inline void AddRow(std::vector<WpdAgentV3Row>& rows, RecalibrationRowKind kind, std::string text) {
+    auto fitted = wpd_agent_still_capture_detail::FitPipeTextOrEmpty(std::move(text));
+    if (fitted.empty() || rows.size() >= kWpdAgentV4MaxCalibrationRows) return;
+    rows.push_back({std::string(RecalibrationRowKindCode(kind)), std::move(fitted)});
+}
+
+// The same for the rows of a composite's result (their kinds are the pipe's words, not the calibration's).
+inline void AddResultRow(WpdAgentV3Result& result, std::string_view kind, std::string text) {
+    auto fitted = wpd_agent_still_capture_detail::FitPipeTextOrEmpty(std::move(text));
+    if (fitted.empty() || result.rows.size() >= kWpdAgentV3MaxRows) return;
+    result.rows.push_back({std::string(kind), std::move(fitted)});
+}
+
+// An outcome that the job did not make (it could not start, or its pairs were not all verified): unusable, with the finding `job-failed`.
+[[nodiscard]] inline RecalibrationJobOutcome FailedOutcome(const std::string& pair_id) {
+    RecalibrationJobOutcome outcome;
+    outcome.pair_id = pair_id;
+    outcome.verdict = RecalibrationVerdict::unusable;
+    outcome.findings = {{FindingClass::rejected, "job-failed", ""}};
+    outcome.screen_lines = RecalibrationScreenLines(outcome.verdict, outcome.findings, outcome.facts);
+    return outcome;
+}
+
+[[nodiscard]] inline RecalibrationCaptureEnd FlowEndOf(WpdAgentCalibrationShotEnd end) {
+    switch (end) {
+    case WpdAgentCalibrationShotEnd::complete: return RecalibrationCaptureEnd::complete;
+    case WpdAgentCalibrationShotEnd::stopped_after_originals: return RecalibrationCaptureEnd::stopped_after_originals;
+    case WpdAgentCalibrationShotEnd::failed: return RecalibrationCaptureEnd::failed;
+    }
+    return RecalibrationCaptureEnd::failed;
+}
+
+[[nodiscard]] inline std::string RunIdOf(const record_store::RecordRun& run) {
+    return run.Path().filename().string();
+}
+
+// What the job's sink was asked that the state needs: the folder of the sample and the bytes of the seam crops (their SHA-256 and size).
+// Everything is passed on to the sink as it is.
+class ObservingRecordSink final : public RecalibrationRecordSink {
+public:
+    ObservingRecordSink(RecalibrationRecordSink& inner, a0::m2::experimental::FixedCompositeSha256 hash)
+        : inner_(inner), hash_(std::move(hash)) {}
+    bool CreateStaging() override { return inner_.CreateStaging(); }
+    void WriteRecord(std::string_view name, const std::vector<std::uint8_t>& bytes) override {
+        inner_.WriteRecord(name, bytes);
+        if (name == kRecalibrationSeamCropsName && !bytes.empty() && bytes.size() <= kWpdAgentV4MaxCounter) {
+            try {
+                crops_ = WpdAgentV4CalibrationImage{WpdAgentV4ImagePart::SeamCrops,
+                    hash_(std::vector<unsigned char>(bytes.begin(), bytes.end())), static_cast<std::uint32_t>(bytes.size())};
+            } catch (...) {
+                crops_.reset();
+            }
+        }
+    }
+    std::optional<RecalibrationSampleOriginals> SampleOriginals(const std::filesystem::path& original_a,
+        const std::filesystem::path& original_b) override {
+        return inner_.SampleOriginals(original_a, original_b);
+    }
+    std::filesystem::path SampleReviewFolder() override {
+        sample_folder_ = inner_.SampleReviewFolder();
+        return sample_folder_;
+    }
+    void Log(std::string line) override { inner_.Log(std::move(line)); }
+
+    [[nodiscard]] const std::optional<WpdAgentV4CalibrationImage>& Crops() const noexcept { return crops_; }
+    [[nodiscard]] const std::filesystem::path& SampleFolder() const noexcept { return sample_folder_; }
+
+private:
+    RecalibrationRecordSink& inner_;
+    a0::m2::experimental::FixedCompositeSha256 hash_;
+    std::optional<WpdAgentV4CalibrationImage> crops_;
+    std::filesystem::path sample_folder_;
+};
+
+// The sample composite that the review writer made in the sink's folder: its SHA-256 and size, read through the writer's own verified reader.
+[[nodiscard]] inline std::optional<WpdAgentV4CalibrationImage> SampleImageOf(const std::filesystem::path& folder, const std::string& pair_id) {
+    if (folder.empty()) return std::nullopt;
+    try {
+        const auto saved = a0::m2::experimental::LoadSavedStillReview(folder / "uncalibrated-review.json");
+        if (saved.pair_id != pair_id || saved.jpeg_bytes < 1 || saved.jpeg_bytes > kWpdAgentV4MaxCounter || saved.jpeg_sha256.size() != 64)
+            return std::nullopt;
+        return WpdAgentV4CalibrationImage{WpdAgentV4ImagePart::Sample, saved.jpeg_sha256, static_cast<std::uint32_t>(saved.jpeg_bytes)};
+    } catch (...) {
+        return std::nullopt;
+    }
+}
+
+// What the job's stages say while it runs (written by the worker, read by the state).
+struct JobProgress {
+    std::mutex mutex;
+    std::optional<RecalibrationStage> stage;
+    std::chrono::steady_clock::time_point began{std::chrono::steady_clock::now()};
+    std::chrono::steady_clock::time_point stage_began{std::chrono::steady_clock::now()};
+};
+
+} // namespace wpd_agent_recalibration_desk_detail
+
+class WpdAgentRecalibrationDesk final {
+public:
+    explicit WpdAgentRecalibrationDesk(WpdAgentRecalibrationBoundaries boundaries) : boundaries_(std::move(boundaries)) {
+        std::uint64_t flow_seed = 0, outcome_seed = 0;
+        try {
+            if (boundaries_.seed) {
+                flow_seed = boundaries_.seed();
+                outcome_seed = boundaries_.seed();
+            } else {
+                std::random_device random;
+                flow_seed = (static_cast<std::uint64_t>(random()) << 32) | random();
+                outcome_seed = (static_cast<std::uint64_t>(random()) << 32) | random();
+            }
+        } catch (...) {}
+        state_ = RecalibrationFlowStart(flow_seed, outcome_seed);
+        RefreshMark();
+    }
+    ~WpdAgentRecalibrationDesk() {
+        RequestStop();
+        try { Wait(); } catch (...) {}
+    }
+    WpdAgentRecalibrationDesk(const WpdAgentRecalibrationDesk&) = delete;
+    WpdAgentRecalibrationDesk& operator=(const WpdAgentRecalibrationDesk&) = delete;
+
+    // Asks the flow about a press. Changes nothing: the session begins a shot first when the step asks for one, then Adopt()s it.
+    [[nodiscard]] RecalibrationFlowStep Judge(const RecalibrationFlowEvent& press, const WpdAgentRecalibrationFacts& facts) const {
+        return RecalibrationFlowApply(state_, press, facts.flow);
+    }
+
+    // Takes the step and does its effects that are the desk's (keep/drop the mat pair, start or stop the job, commit, compose, discard).
+    // True: the step says resume_live (the session calls ResumeLiveOnce). A refused step is taken too: the one refusal that changes the
+    // state (the drawing's shot under another condition or registration) goes back to the guide and drops the mat pair.
+    [[nodiscard]] bool Adopt(const RecalibrationFlowStep& step, const WpdAgentRecalibrationFacts& facts) {
+        const auto before = state_;
+        if (step.accepted) {
+            if ((before.phase == RecalibrationPhase::guide || before.phase == RecalibrationPhase::awaiting_drawing) &&
+                step.next.phase == RecalibrationPhase::idle) {
+                next_notice_.clear();
+                wpd_agent_recalibration_desk_detail::AddRow(next_notice_, RecalibrationRowKind::notice, RecalibrationLeftText(before.mat_held));
+            }
+            if (before.phase == RecalibrationPhase::result && step.next.phase == RecalibrationPhase::composing) {
+                next_notice_.clear();
+                wpd_agent_recalibration_desk_detail::AddRow(next_notice_, RecalibrationRowKind::notice, RecalibrationQuitText());
+            }
+            if (before.phase == RecalibrationPhase::idle) notice_rows_.clear();
+        }
+        return Take(step, facts, nullptr);
+    }
+
+    // The end of a shot (TakeCalibrationShot). Feeds capture_finished; keeps the shot as the mat pair or gives it to the job.
+    [[nodiscard]] bool ShotEnded(WpdAgentCalibrationShot shot, const WpdAgentRecalibrationFacts& facts) {
+        const bool expected = (state_.phase == RecalibrationPhase::capturing_mat && shot.purpose == WpdAgentCapturePurpose::calibration_mat) ||
+            (state_.phase == RecalibrationPhase::capturing_drawing && shot.purpose == WpdAgentCapturePurpose::calibration_drawing);
+        if (!expected) {
+            Log("recalibration_shot_ignored=1");
+            return false;
+        }
+        // The pair on the mat is kept with the condition and the registration it was taken under (the frozen view's), not those of now.
+        auto shot_facts = facts.flow;
+        shot_facts.condition_sha256 = shot.condition_sha256;
+        shot_facts.registration_sha256 = shot.registration_digest;
+        next_notice_.clear();
+        if (shot.end == WpdAgentCalibrationShotEnd::failed)
+            wpd_agent_recalibration_desk_detail::AddRow(next_notice_, RecalibrationRowKind::notice, RecalibrationShotFailedText());
+        else if (shot.end == WpdAgentCalibrationShotEnd::stopped_after_originals)
+            wpd_agent_recalibration_desk_detail::AddRow(next_notice_, RecalibrationRowKind::notice, RecalibrationNotCalibratedText(false));
+        const auto step = RecalibrationFlowApply(state_,
+            RecalibrationFlowEvent::CaptureFinished(wpd_agent_recalibration_desk_detail::FlowEndOf(shot.end)), shot_facts);
+        return Take(step, facts, &shot);
+    }
+
+    // From Tick: the job, the commit and the composite (each on the desk's one worker) feed job_finished, committed and composed. The pair
+    // on the mat that was taken under another condition or registration than now's is dropped (the flow goes back to the guide).
+    [[nodiscard]] WpdAgentRecalibrationTick Advance(const WpdAgentRecalibrationFacts& facts) {
+        WpdAgentRecalibrationTick tick;
+        if (state_.phase == RecalibrationPhase::awaiting_drawing && state_.mat_held && facts.flow.condition_available &&
+            !facts.flow.registration_sha256.empty() && (facts.flow.condition_sha256 != state_.mat_condition_sha256 ||
+            facts.flow.registration_sha256 != state_.mat_registration_sha256)) {
+            Log("recalibration_mat_pair_outdated=1");
+            tick.resume_live = Take(RecalibrationFlowApply(state_, RecalibrationFlowEvent::MatPairOutdated(), facts.flow), facts, nullptr);
+        }
+        if (!worker_.valid() || worker_.wait_for(std::chrono::seconds{0}) != std::future_status::ready) return tick;
+        Work work;
+        try {
+            work = worker_.get();
+        } catch (...) {
+            work.kind = pending_work_;
+        }
+        switch (work.kind) {
+        case WorkKind::job: tick.resume_live = JobEnded(std::move(work), facts) || tick.resume_live; break;
+        case WorkKind::commit: {
+            const bool written = work.confirm && work.confirm->written;
+            if (work.confirm) {
+                for (const auto& line : work.confirm->log_lines) Log(line);
+            } else {
+                Log("recalibration_confirmed=0 reason=write-failed");
+            }
+            next_notice_.clear();
+            if (written) {
+                // The mark is read again after a revision was written: the composite of the decision says how the new one was checked.
+                RefreshMark();
+                tick.condition_written = true;
+                for (auto& line : RecalibrationConfirmedLines(work.confirm->sequence, work.confirm->unverified ? state_.unverified_kind :
+                         RecalibrationUnverifiedKind::none))
+                    wpd_agent_recalibration_desk_detail::AddRow(next_notice_, RecalibrationRowKind::notice, std::move(line));
+            } else {
+                wpd_agent_recalibration_desk_detail::AddRow(next_notice_, RecalibrationRowKind::notice,
+                    work.confirm ? work.confirm->message : RecalibrationNotConfirmedText("write-failed"));
+            }
+            tick.resume_live = Take(RecalibrationFlowApply(state_, RecalibrationFlowEvent::Committed(written), facts.flow), facts, nullptr) ||
+                tick.resume_live;
+            break;
+        }
+        case WorkKind::compose: {
+            if (work.composed) {
+                auto result = std::move(*work.composed);
+                if (compose_purpose_ == WpdAgentCapturePurpose::calibration_drawing)
+                    wpd_agent_recalibration_desk_detail::AddResultRow(result, "calibration", RecalibrationNotCalibratedText(false));
+                if (const auto row = RecalibrationComposedOnUncheckedRow(compose_mark_))
+                    wpd_agent_recalibration_desk_detail::AddResultRow(result, "calibrationMark", *row);
+                tick.composed.emplace(std::move(result), compose_purpose_);
+            }
+            tick.verified_review = std::move(work.verified_review);
+            tick.resume_live = Take(RecalibrationFlowApply(state_, RecalibrationFlowEvent::Composed(), facts.flow), facts, nullptr) ||
+                tick.resume_live;
+            break;
+        }
+        }
+        return tick;
+    }
+
+    // `calibration` of the state. Every sentence from recalibration_text.hpp; the desk makes none.
+    [[nodiscard]] WpdAgentV4Calibration StateOf(const WpdAgentRecalibrationFacts& facts) const {
+        namespace names = wpd_agent_v4_session_detail;
+        using wpd_agent_recalibration_desk_detail::AddRow;
+        WpdAgentV4Calibration calibration;
+        calibration.phase = names::PipePhaseOf(state_.phase);
+        calibration.flow_serial = state_.flow_serial;
+        calibration.entry_rows = EntryRows(facts);
+        calibration.rows = RowsOf(facts);
+        calibration.busy = RecalibrationBusy(state_.phase);
+        for (const auto& choice : RecalibrationChoicesOf(state_, facts.flow)) {
+            const auto action = names::PipeActionOf(choice.action);
+            if (!action) continue;
+            WpdAgentV4CalibrationChoice pipe;
+            pipe.action = *action;
+            pipe.label = std::string(RecalibrationActionLabel(choice.action).value_or(std::string_view{}));
+            pipe.enabled = choice.enabled;
+            pipe.safe = choice.safe;
+            if (!choice.enabled) {
+                const auto shot = choice.action == RecalibrationAction::shoot_drawing ? RecalibrationShot::drawing : RecalibrationShot::mat;
+                pipe.reason = wpd_agent_still_capture_detail::FitPipeTextOrEmpty(names::RefusalSentenceOf(choice.refusal, shot));
+                // A disabled choice always says why: a sentence the rules refuse falls back to the sentence of the press's own refusal.
+                if (pipe.reason.empty()) pipe.reason = names::RefusalTextOf(WpdAgentV4PressCode::Busy);
+            }
+            calibration.choices.push_back(std::move(pipe));
+        }
+        if (state_.phase == RecalibrationPhase::result || state_.phase == RecalibrationPhase::committing) calibration.outcome = OutcomeOf();
+        calibration.in_force = InForceOf(facts);
+        return calibration;
+    }
+
+    [[nodiscard]] RecalibrationPhase Phase() const noexcept { return state_.phase; }
+    // The decided composite (or the stopped drawing pair) is being made.
+    [[nodiscard]] bool Composing() const noexcept { return state_.phase == RecalibrationPhase::composing; }
+    // The purpose of the composite that is being made (calibration_decided, or calibration_drawing for a stopped drawing pair).
+    [[nodiscard]] WpdAgentCapturePurpose ComposingPurpose() const noexcept { return compose_purpose_; }
+    [[nodiscard]] RecalibrationMarkState MarkInForce() const noexcept { return mark_; }
+    // Reads the mark again. Called when the desk is made, when the condition that the live session read changed, and after a revision was
+    // written; never for each state.
+    void RefreshMark() {
+        mark_ = RecalibrationMarkState::unknown;
+        if (!boundaries_.read_mark) return;
+        try { mark_ = boundaries_.read_mark(); }
+        catch (...) { mark_ = RecalibrationMarkState::unknown; }
+    }
+    // The Agent ends: asks the job to stop.
+    void RequestStop() noexcept { stop_.request_stop(); }
+    // StopAndClose: the worker ends before the stage 3 session closes.
+    void Wait() {
+        if (worker_.valid()) worker_.wait();
+    }
+
+private:
+    enum class WorkKind { job, commit, compose };
+    struct Work {
+        WorkKind kind{WorkKind::job};
+        std::optional<RecalibrationJobOutcome> outcome;
+        std::vector<WpdAgentV4CalibrationImage> images;
+        std::optional<RecalibrationConfirmResult> confirm;
+        std::optional<WpdAgentV3Result> composed;
+        std::optional<a0::m2::experimental::SavedFixedCompositeRegistration> verified_review;
+    };
+
+    void Log(std::string_view line) const {
+        if (!boundaries_.log) return;
+        try { boundaries_.log(wpd_agent_recalibration_desk_detail::TagHashes(line)); }
+        catch (...) {}
+    }
+
+    std::string UtcNow() const {
+        try { return boundaries_.utc_now ? boundaries_.utc_now() : std::string{}; }
+        catch (...) { return {}; }
+    }
+
+    template<class Run>
+    void StartWorker(WorkKind kind, Run run) {
+        pending_work_ = kind;
+        auto low_priority = boundaries_.low_priority;
+        worker_ = std::async(std::launch::async, [kind, run = std::move(run), low_priority = std::move(low_priority)]() mutable {
+            Work work;
+            work.kind = kind;
+            const std::function<void()> body = [&] { run(work); };
+            try {
+                if (low_priority) low_priority(body);
+                else body();
+            } catch (...) {}
+            return work;
+        });
+    }
+
+    // Takes a step of the flow and does its effects in the flow's order: the mat pair first, then the rest. `shot` is the shot that just
+    // ended (ShotEnded only). True when the step, or a step it led to at once, said resume_live.
+    bool Take(const RecalibrationFlowStep& step, const WpdAgentRecalibrationFacts& facts, const WpdAgentCalibrationShot* shot) {
+        const auto before = state_.phase;
+        state_ = step.next;
+        if (state_.phase != before) Log("recalibration_phase=" + std::string(RecalibrationPhaseCode(state_.phase)));
+        const auto& effects = step.effects;
+        bool resume = effects.resume_live;
+        if (effects.drop_mat_pair) mat_shot_.reset();
+        if (effects.keep_mat_pair && shot) {
+            mat_shot_ = *shot;
+            mat_measured_utc_ = shot_requested_utc_;
+        }
+        if (effects.request_capture) shot_requested_utc_ = UtcNow();
+        if (effects.request_stop) stop_.request_stop();
+        if (effects.discard_outcome) ForgetOutcome();
+        if (state_.phase == RecalibrationPhase::idle || state_.phase == RecalibrationPhase::guide) {
+            ForgetOutcome();
+            if (!effects.compose_pair) drawing_shot_.reset();
+        }
+        if (state_.phase == RecalibrationPhase::idle && before != RecalibrationPhase::idle) {
+            notice_rows_ = std::move(next_notice_);
+            next_notice_.clear();
+        }
+        if (effects.start_job && shot) resume = StartJob(*shot, effects.job_uses_mat_pair, facts) || resume;
+        if (effects.commit) resume = StartCommit(effects.acknowledge_unverified, facts) || resume;
+        if (effects.compose_pair) {
+            if (shot) drawing_shot_ = *shot;
+            resume = StartCompose(shot ? WpdAgentCapturePurpose::calibration_drawing : WpdAgentCapturePurpose::calibration_decided,
+                facts) || resume;
+        }
+        return resume;
+    }
+
+    void ForgetOutcome() {
+        outcome_.reset();
+        outcome_images_.clear();
+    }
+
+    // L1: the job starts only when the SHA-256 of the two pairs that the capture verified are all there.
+    bool StartJob(const WpdAgentCalibrationShot& drawing, bool uses_mat, const WpdAgentRecalibrationFacts& facts) {
+        namespace detail = wpd_agent_recalibration_desk_detail;
+        drawing_shot_ = drawing;
+        drawing_measured_utc_ = shot_requested_utc_;
+        std::optional<WpdAgentCalibrationShot> mat;
+        if (uses_mat) {
+            mat = std::move(mat_shot_);
+            mat_shot_.reset();
+        }
+        const auto verified = [](const WpdAgentCalibrationShot& pair) {
+            return pair.run && std::ranges::all_of(pair.originals, [](const WpdAgentVerifiedOriginal& original) {
+                return !original.sha256.empty() && !original.path.empty();
+            });
+        };
+        const std::string pair_id = drawing.run ? detail::RunIdOf(*drawing.run) : std::string{};
+        mat_registration_ = mat ? mat->registration_digest : std::string{};
+        std::unique_ptr<RecalibrationRecordSink> sink;
+        if (WpdAgentRecalibrationConnected(boundaries_) && verified(drawing) && (!uses_mat || (mat && verified(*mat)))) {
+            try { sink = boundaries_.job_sink(*drawing.run); }
+            catch (...) { sink.reset(); }
+        }
+        if (!sink) {
+            Log("recalibration_job_started=0");
+            Work work;
+            work.kind = WorkKind::job;
+            work.outcome = detail::FailedOutcome(pair_id);
+            return JobEnded(std::move(work), facts);
+        }
+        RecalibrationJobRequest request;
+        request.original_a = drawing.originals[0].path;
+        request.original_b = drawing.originals[1].path;
+        request.sha_a = drawing.originals[0].sha256;
+        request.sha_b = drawing.originals[1].sha256;
+        request.pair_id = pair_id;
+        request.measured_at_utc = drawing_measured_utc_;
+        if (mat) {
+            RecalibrationMatPair pair;
+            pair.original_a = mat->originals[0].path;
+            pair.original_b = mat->originals[1].path;
+            pair.sha_a = mat->originals[0].sha256;
+            pair.sha_b = mat->originals[1].sha256;
+            pair.pair_id = detail::RunIdOf(*mat->run);
+            pair.measured_at_utc = mat_measured_utc_;
+            request.mat_pair = std::move(pair);
+        }
+        request.settings_folder = boundaries_.settings_read_folder;
+        request.staging_folder = drawing.run->Path() / "recalibration";
+        request.hash = boundaries_.hash;
+        request.live_view_stopped = facts.sessions_closed;
+        stop_ = std::stop_source{};
+        request.stop = stop_.get_token();
+        request.thread_count = boundaries_.thread_count;
+        request.now = std::chrono::system_clock::now();
+        progress_ = std::make_shared<detail::JobProgress>();
+        request.on_stage = [progress = progress_](RecalibrationStage stage, double) {
+            std::lock_guard lock(progress->mutex);
+            progress->stage = stage;
+            progress->stage_began = std::chrono::steady_clock::now();
+        };
+        request.computation = boundaries_.computation;
+        Log("recalibration_job_started=1 mat_pair=" + std::string(mat ? "1" : "0"));
+        StartWorker(WorkKind::job, [request = std::move(request), sink = std::shared_ptr<RecalibrationRecordSink>(std::move(sink)),
+            hash = boundaries_.hash, pair_id](Work& work) {
+            detail::ObservingRecordSink observing(*sink, hash);
+            try {
+                work.outcome = RunRecalibrationJobCore(request, observing);
+            } catch (...) {
+                work.outcome = detail::FailedOutcome(pair_id);
+            }
+            if (const auto sample = detail::SampleImageOf(observing.SampleFolder(), work.outcome->pair_id))
+                work.images.push_back(*sample);
+            if (observing.Crops()) work.images.push_back(*observing.Crops());
+        });
+        return false;
+    }
+
+    // The end of the job: the outcome is kept for the screen and the confirmation. An outcome that may be used but whose sample cannot be shown
+    // is not offered (the person decides on the sample).
+    bool JobEnded(Work work, const WpdAgentRecalibrationFacts& facts) {
+        namespace detail = wpd_agent_recalibration_desk_detail;
+        auto outcome = work.outcome ? std::move(*work.outcome) : detail::FailedOutcome(drawing_shot_ && drawing_shot_->run ?
+            detail::RunIdOf(*drawing_shot_->run) : std::string{});
+        for (const auto& line : outcome.log_lines) Log(line);
+        const bool has_sample = std::ranges::any_of(work.images, [](const WpdAgentV4CalibrationImage& image) {
+            return image.part == WpdAgentV4ImagePart::Sample;
+        });
+        if (outcome.verdict != RecalibrationVerdict::unusable && !has_sample) {
+            outcome.verdict = RecalibrationVerdict::unusable;
+            outcome.ready = false;
+            outcome.findings.push_back({FindingClass::rejected, "sample-failed", ""});
+            outcome.screen_lines = RecalibrationScreenLines(outcome.verdict, outcome.findings, outcome.facts);
+        }
+        const auto verdict = outcome.verdict;
+        const auto kind = RecalibrationUnverifiedKindOf(verdict, outcome.findings);
+        if (state_.abort_requested) {
+            next_notice_.clear();
+            detail::AddRow(next_notice_, RecalibrationRowKind::notice, RecalibrationAbortedText());
+        }
+        outcome_ = std::move(outcome);
+        outcome_images_ = std::move(work.images);
+        Log("recalibration_job_finished=1 verdict=" + std::string(RecalibrationVerdictCode(verdict)));
+        return Take(RecalibrationFlowApply(state_, RecalibrationFlowEvent::JobFinished(verdict, kind), facts.flow), facts, nullptr);
+    }
+
+    // The checks of a confirmation that the core does not make: both sessions closed, and the registration of the cameras the same as when
+    // the two pairs were taken. Either failing, nothing is written (Committed(false)).
+    bool StartCommit(bool acknowledge_unverified, const WpdAgentRecalibrationFacts& facts) {
+        const bool same_registration = drawing_shot_ && !facts.flow.registration_sha256.empty() &&
+            facts.flow.registration_sha256 == drawing_shot_->registration_digest &&
+            (mat_registration_.empty() || facts.flow.registration_sha256 == mat_registration_);
+        std::unique_ptr<RecalibrationConfirmSink> sink;
+        const char* refused = !facts.sessions_closed ? "sessions-open" : !same_registration ? "registration-changed" :
+            (!outcome_ || !outcome_->candidate || !drawing_shot_->run) ? "not-usable" : nullptr;
+        if (!refused) {
+            try { sink = boundaries_.confirm_sink(*drawing_shot_->run, outcome_->candidate->condition.source.profile_file_sha256); }
+            catch (...) { sink.reset(); }
+            if (!sink) refused = "write-failed";
+        }
+        if (refused) {
+            Log("recalibration_confirmed=0 reason=" + std::string(refused));
+            next_notice_.clear();
+            wpd_agent_recalibration_desk_detail::AddRow(next_notice_, RecalibrationRowKind::notice,
+                RecalibrationNotConfirmedText(std::string_view(refused) == "registration-changed" ? "condition-changed" : "write-failed"));
+            return Take(RecalibrationFlowApply(state_, RecalibrationFlowEvent::Committed(false), facts.flow), facts, nullptr);
+        }
+        // The outcome stays as it is while the worker reads it: nothing changes it in the stage committing.
+        StartWorker(WorkKind::commit, [outcome = &*outcome_, hash = boundaries_.hash, acknowledge_unverified,
+            sink = std::shared_ptr<RecalibrationConfirmSink>(std::move(sink))](Work& work) {
+            RecalibrationConfirmOptions options;
+            options.acknowledge_unverified = acknowledge_unverified;
+            work.confirm = RunRecalibrationConfirmCore(*outcome, hash, options, RecalibrationMarkWrite::keep, *sink);
+        });
+        return false;
+    }
+
+    // The composite of the drawing's pair: with the condition written and read again after `use`, else with the frozen view of the shot.
+    bool StartCompose(WpdAgentCapturePurpose purpose, const WpdAgentRecalibrationFacts& facts) {
+        compose_purpose_ = purpose;
+        compose_mark_ = mark_;
+        if (!drawing_shot_ || !drawing_shot_->run || drawing_shot_->end == WpdAgentCalibrationShotEnd::failed) {
+            Log("recalibration_composed=0");
+            return Take(RecalibrationFlowApply(state_, RecalibrationFlowEvent::Composed(), facts.flow), facts, nullptr);
+        }
+        const bool use_written = purpose == WpdAgentCapturePurpose::calibration_decided && state_.commit_written;
+        StartWorker(WorkKind::compose, [shot = *drawing_shot_, use_written, read_condition = boundaries_.read_condition,
+            deadline = WpdAgentStillClock::now() + kRecalibrationSampleWindow](Work& work) {
+            std::optional<a0::m2::experimental::LoadedFixedCompositeConditionV3> used;
+            if (use_written && read_condition) {
+                try { used = read_condition(); }
+                catch (...) { used.reset(); }
+            }
+            WpdAgentStillCaptureBoundaries io;
+            io.verified_review = [&work](const a0::m2::experimental::SavedFixedCompositeRegistration& record) {
+                work.verified_review.emplace(record);
+            };
+            work.composed = ComposeCalibrationPair(shot, DecidedComposeSetup(shot.setup, used), deadline, io);
+        });
+        return false;
+    }
+
+    std::vector<WpdAgentV3Row> EntryRows(const WpdAgentRecalibrationFacts& facts) const {
+        using wpd_agent_recalibration_desk_detail::AddRow;
+        std::vector<WpdAgentV3Row> rows;
+        AddRow(rows, RecalibrationRowKind::text, RecalibrationEntryWhenText());
+        AddRow(rows, RecalibrationRowKind::text, RecalibrationEntryHandsOffText());
+        AddRow(rows, RecalibrationRowKind::text, RecalibrationEntryLevelText());
+        AddRow(rows, RecalibrationRowKind::hand_reset, RecalibrationHandResetText());
+        if (!facts.flow.condition_available) AddRow(rows, RecalibrationRowKind::warning, RecalibrationNoConditionWarningText());
+        return rows;
+    }
+
+    std::vector<WpdAgentV3Row> RowsOf(const WpdAgentRecalibrationFacts& facts) const {
+        using wpd_agent_recalibration_desk_detail::AddRow;
+        using K = RecalibrationRowKind;
+        std::vector<WpdAgentV3Row> rows;
+        switch (state_.phase) {
+        case RecalibrationPhase::idle:
+            return notice_rows_;
+        case RecalibrationPhase::guide:
+            AddRow(rows, K::head, RecalibrationMatShotGuideText());
+            break;
+        case RecalibrationPhase::capturing_mat:
+            AddRow(rows, K::head, RecalibrationMatShotTitle());
+            AddRow(rows, K::progress, RecalibrationCapturingText());
+            break;
+        case RecalibrationPhase::awaiting_drawing:
+            AddRow(rows, K::head, RecalibrationDrawingShotGuideText());
+            if (!facts.flow.live_running) AddRow(rows, K::warning, RecalibrationDrawingLiveStoppedText());
+            break;
+        case RecalibrationPhase::capturing_drawing:
+            AddRow(rows, K::head, RecalibrationDrawingShotTitle());
+            AddRow(rows, K::progress, RecalibrationCapturingText());
+            break;
+        case RecalibrationPhase::computing: {
+            AddRow(rows, K::head, RecalibrationComputingTitle());
+            AddRow(rows, K::text, RecalibrationComputingLiveStoppedText());
+            if (progress_) {
+                std::optional<RecalibrationStage> stage;
+                std::chrono::steady_clock::time_point began, stage_began;
+                {
+                    std::lock_guard lock(progress_->mutex);
+                    stage = progress_->stage;
+                    began = progress_->began;
+                    stage_began = progress_->stage_began;
+                }
+                const auto now = std::chrono::steady_clock::now();
+                const auto seconds = [now](std::chrono::steady_clock::time_point from) {
+                    return std::chrono::duration<double>(now - from).count();
+                };
+                if (stage) AddRow(rows, K::progress, RecalibrationStageNowText(RecalibrationStageName(*stage), seconds(stage_began)));
+                AddRow(rows, K::progress, RecalibrationTotalTimeText(seconds(began)));
+            }
+            AddRow(rows, K::progress, RecalibrationAbortLineText(state_.abort_requested));
+            break;
+        }
+        case RecalibrationPhase::result: {
+            const auto lines = outcome_ ? outcome_->screen_lines :
+                RecalibrationScreenLines(state_.verdict, {}, RecalibrationResultFacts{});
+            for (std::size_t i = 0; i < lines.size(); ++i) AddRow(rows, i == 0 ? K::head : K::text, lines[i]);
+            if (state_.verdict == RecalibrationVerdict::unusable) {
+                AddRow(rows, K::text, RecalibrationUnusableNoteText());
+            } else {
+                if (state_.verdict == RecalibrationVerdict::usable_unverified) AddRow(rows, K::warning, RecalibrationUncheckedChoiceWarningText());
+                AddRow(rows, K::warning, RecalibrationNoUndoText());
+            }
+            break;
+        }
+        case RecalibrationPhase::committing:
+            AddRow(rows, K::progress, RecalibrationCommittingText());
+            break;
+        case RecalibrationPhase::composing:
+            AddRow(rows, K::progress, RecalibrationComposingText());
+            if (compose_purpose_ == WpdAgentCapturePurpose::calibration_drawing) AddRow(rows, K::notice, RecalibrationNotCalibratedText(true));
+            break;
+        }
+        // A stage that is not idle always says something (the pipe's rule); the head of the flow is the last resort.
+        if (rows.empty()) AddRow(rows, K::head, RecalibrationGuideTitle());
+        return rows;
+    }
+
+    WpdAgentV4CalibrationOutcome OutcomeOf() const {
+        namespace names = wpd_agent_v4_session_detail;
+        WpdAgentV4CalibrationOutcome outcome;
+        outcome.outcome_id = state_.outcome_id;
+        outcome.verdict = names::PipeVerdictOf(state_.verdict);
+        outcome.unverified_kind = state_.verdict == RecalibrationVerdict::usable_unverified ?
+            names::PipeUnverifiedKindOf(state_.unverified_kind) : WpdAgentV4UnverifiedKind::None;
+        if (drawing_shot_ && drawing_shot_->run) outcome.run_id = wpd_agent_recalibration_desk_detail::RunIdOf(*drawing_shot_->run);
+        outcome.images = outcome_images_;
+        const bool sample = std::ranges::any_of(outcome.images, [](const WpdAgentV4CalibrationImage& image) {
+            return image.part == WpdAgentV4ImagePart::Sample;
+        });
+        if (sample && outcome_) {
+            const auto& display = outcome_->facts.display;
+            outcome.seam_columns = WpdAgentV4SeamColumns{display.seam_column_new, display.seam_column_previous};
+        }
+        return outcome;
+    }
+
+    WpdAgentV4InForce InForceOf(const WpdAgentRecalibrationFacts& facts) const {
+        WpdAgentV4InForce in_force;
+        in_force.sequence = facts.sequence_in_force;
+        if (!in_force.sequence) return in_force;   // no revision in force: notCalibrated, no chip
+        in_force.mark = wpd_agent_v4_session_detail::PipeMarkOf(mark_);
+        const auto chip = RecalibrationMarkChip(mark_);
+        const auto row = RecalibrationMarkRow(mark_);
+        // The chip and its row are fixed sentences of recalibration_text.hpp. Were one of them refused by the pipe's rules, the state would
+        // break the rule of the mark and the session would answer AgentFailure: the mark is never said as checked in their place.
+        if (chip) in_force.chip = *chip;
+        if (row) wpd_agent_recalibration_desk_detail::AddRow(in_force.rows, RecalibrationRowKind::mark, *row);
+        return in_force;
+    }
+
+    WpdAgentRecalibrationBoundaries boundaries_;
+    RecalibrationFlowState state_;
+    RecalibrationMarkState mark_{RecalibrationMarkState::unknown};
+    std::optional<WpdAgentCalibrationShot> mat_shot_;
+    std::optional<WpdAgentCalibrationShot> drawing_shot_;
+    std::string shot_requested_utc_, mat_measured_utc_, drawing_measured_utc_, mat_registration_;
+    std::optional<RecalibrationJobOutcome> outcome_;
+    std::vector<WpdAgentV4CalibrationImage> outcome_images_;
+    WpdAgentCapturePurpose compose_purpose_{WpdAgentCapturePurpose::calibration_decided};
+    RecalibrationMarkState compose_mark_{RecalibrationMarkState::unknown};
+    std::vector<WpdAgentV3Row> notice_rows_, next_notice_;
+    std::shared_ptr<wpd_agent_recalibration_desk_detail::JobProgress> progress_;
+    std::stop_source stop_;
+    WorkKind pending_work_{WorkKind::job};
+    std::future<Work> worker_;
+};
+
+} // namespace a0::phase0::experimental

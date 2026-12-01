@@ -654,7 +654,8 @@ a0_defer_to_end_of_configure(a0_assert_no_link_dependency a0_m2_grid_sheet_tilt)
 # target that runs the one-button recalibration with the grid reading.
 set(A0_GRID_SHEET_TILT_ALLOWED_USERS a0_m2_grid_sheet_tilt m2_grid_sheet_tilt_contracts m2_grid_sheet_tilt_display_tests
     a0_recalibration_grid_reading a0_recalibration_job_tests m2_recalibration_grid_reading_contracts A0CameraStitcher.StillReview
-    A0CameraStitcher.WpdDualPreview a0_preview_settings_write_confirm_tests A0CameraStitcher.WpdCameraAgent a0_agent_stage3_capture_tests)
+    A0CameraStitcher.WpdDualPreview a0_preview_settings_write_confirm_tests A0CameraStitcher.WpdCameraAgent a0_agent_stage3_capture_tests
+    a0_agent_stage4_recalibration_tests)
 function(a0_assert_grid_sheet_tilt_reached_only_by)
     if(NOT TARGET a0_m2_grid_sheet_tilt)
         message(FATAL_ERROR "a0_m2_grid_sheet_tilt is checked but not defined")
@@ -766,7 +767,8 @@ if(A0_BUILD_WPD_DUAL_PREVIEW OR A0_BUILD_WPD_CAMERA_AGENT)
         A0CameraStitcher.WpdDualPreview a0_preview_settings_write_confirm_tests A0CameraStitcher.StillReview a0_still_review_tests
         a0_still_review_lens_tests a0_still_review_registration_tests a0_pair_review_registration_tests a0_confirmed_position_cover_tests
         a0_seam_crops_tests a0_recalibration_job_tests a0_agent_stage3_capture_tests a0_agent_stage3_capture_agreement_tests
-        A0CameraStitcher.WpdCameraAgent)
+        A0CameraStitcher.WpdCameraAgent a0_agent_stage4_session_tests a0_agent_stage4_recalibration_tests a0_agent_stage4_live_agreement_tests
+        a0_agent_recalibration_sinks_tests)
     function(a0_assert_still_review_reached_only_by)
         if(NOT TARGET a0_m2_still_review)
             message(FATAL_ERROR "a0_m2_still_review is checked but not defined")
@@ -1321,6 +1323,27 @@ if(BUILD_TESTING)
             set_tests_properties(agent_stage3_capture_agreement_contracts PROPERTIES TIMEOUT 3600)
         else()
             message(STATUS "a0_agent_stage3_capture_agreement_tests is not made: it calls the still review writer and is not named in A0_M2_STILL_REVIEW_ALLOWED_USERS")
+        endif()
+
+        # The stage 4 session (the one-button recalibration) through its dispatcher, with a made-up stage 2 session, made-up captures and made-up
+        # boundaries of the recalibration: the purpose pair answered as the stage 3 session answers it, the facts of the flow, the presses during a
+        # calibration and when Live starts again. No camera, no pipe, no window; every file in a temporary folder. The libraries are those of the
+        # stage 3 capture test above and the recalibration's computation (the job core is compiled in; this test gives it no sink).
+        if("a0_agent_stage4_session_tests" IN_LIST A0_M2_STILL_REVIEW_ALLOWED_USERS)
+            add_executable(a0_agent_stage4_session_tests tests/agent_stage4_session_tests.cpp)
+            target_include_directories(a0_agent_stage4_session_tests PRIVATE src/phase0/include src/m2/include src/common/include)
+            target_link_libraries(a0_agent_stage4_session_tests PRIVATE a0_phase0_record_store_test_root
+                a0_wpd_live_view_transfer a0_m2_still_review a0_m2_still_review_folder_existing
+                a0_m2_fixed_composite_condition_writer a0_live_view_map_nominal a0_m2_fixed_composite_recalibration a0_m2_recalibration_mat
+                ole32 shell32 windowscodecs PortableDeviceGuids)
+            target_compile_definitions(a0_agent_stage4_session_tests PRIVATE UNICODE _UNICODE NOMINMAX)
+            if(MSVC)
+                target_compile_options(a0_agent_stage4_session_tests PRIVATE /W4 /permissive- /EHsc /utf-8)
+            endif()
+            add_test(NAME agent_stage4_session_contracts COMMAND a0_agent_stage4_session_tests)
+            set_tests_properties(agent_stage4_session_contracts PROPERTIES TIMEOUT 300)
+        else()
+            message(STATUS "a0_agent_stage4_session_tests is not made: it calls the still review writer and is not named in A0_M2_STILL_REVIEW_ALLOWED_USERS")
         endif()
     endif()
 
