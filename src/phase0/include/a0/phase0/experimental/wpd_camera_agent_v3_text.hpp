@@ -9,7 +9,7 @@
 // more forms of the same forbidden words, which the C# check of the samples has
 // always refused and the v1 check of this side does not see: a time with one
 // digit before the colon, and a date whose month or day is written with one
-// digit. With them, the two sides refuse the same sentences.
+// digit. The capture run id is also reserved for its structured field.
 //
 // Where a sentence may name a camera alias is the document's rule, not this
 // header's: the sentences of the composite display, the levels, the amounts, the
@@ -53,12 +53,26 @@ namespace a0::phase0::experimental {
     return false;
 }
 
-// A sentence of v3 that may name a camera alias (a hold, a failure of a camera,
-// the rows of a capture and of its result, the warnings, the settings). It is
-// not empty unless `allow_empty`.
+[[nodiscard]] inline bool WpdAgentV3TextHasRunId(std::string_view text) noexcept {
+    using wpd_agent_detail::IsDigit;
+    constexpr std::string_view prefix = "run-";
+    for (std::size_t at = text.find(prefix); at != std::string_view::npos; at = text.find(prefix, at + prefix.size())) {
+        const std::size_t first = at + prefix.size();
+        std::size_t end = first;
+        while (end < text.size() && IsDigit(text[end])) ++end;
+        if (end != first && end < text.size() && text[end] == '-' &&
+            end + 1U < text.size() && IsDigit(text[end + 1U])) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// A sentence of v3 that may name a camera alias (a hold or a camera failure).
+// It is not empty unless `allow_empty`.
 [[nodiscard]] inline bool IsWpdAgentV3Text(std::string_view text, bool allow_empty = false) {
     if (text.empty()) return allow_empty;
-    return IsValidWpdAgentText(text) && !WpdAgentV3TextHasTimeOrDate(text);
+    return IsValidWpdAgentText(text) && !WpdAgentV3TextHasTimeOrDate(text) && !WpdAgentV3TextHasRunId(text);
 }
 
 // A sentence of v3 that does not name a camera alias (the composite display, the

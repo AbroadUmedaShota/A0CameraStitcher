@@ -1,0 +1,606 @@
+#include "a0/phase0/experimental/wpd_camera_agent_v3_press_judge.hpp"
+#include "a0/phase0/experimental/wpd_camera_agent_v3_response_reader.hpp"
+
+#include <algorithm>
+#include <array>
+#include <charconv>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <initializer_list>
+#include <iostream>
+#include <optional>
+#include <regex>
+#include <set>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace {
+
+using namespace a0::phase0::experimental;
+using a0::common::protocol_json::JsonKind;
+using a0::common::protocol_json::JsonValue;
+using Expectation = WpdAgentV3ResponseExpectation;
+using Code = WpdAgentV3PressCode;
+using Operation = WpdAgentV3Operation;
+using Press = WpdAgentV3Press;
+using Rejection = WpdAgentV3Rejection;
+namespace fs = std::filesystem;
+
+int checks = 0;
+int failures = 0;
+
+void Check(bool passed, std::string_view name, std::string_view detail = {}) {
+    ++checks;
+    if (passed) return;
+    ++failures;
+    std::cerr << "FAIL " << name;
+    if (!detail.empty()) std::cerr << ": " << detail;
+    std::cerr << '\n';
+}
+
+struct TestJsonPolicy {
+    [[noreturn]] static void Fail(std::string code, std::string message) {
+        throw std::runtime_error(code + ": " + message);
+    }
+};
+
+JsonValue Parse(std::string_view text) {
+    return a0::common::protocol_json::BasicJsonParser<TestJsonPolicy, 8U * 1024U * 1024U>(text).Parse();
+}
+
+std::string Write(const JsonValue& value) {
+    return a0::common::protocol_json::SerializeJsonWith<TestJsonPolicy>(value);
+}
+
+std::string ReadFile(const fs::path& path) {
+    std::ifstream file(path, std::ios::binary);
+    if (!file) throw std::runtime_error("cannot open fixture " + path.filename().string());
+    std::ostringstream text;
+    text << file.rdbuf();
+    return text.str();
+}
+
+std::string Compact(std::string_view text) {
+    std::string result;
+    bool in_string = false;
+    bool escaped = false;
+    for (const char ch : text) {
+        if (!in_string && (ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n')) continue;
+        result += ch;
+        if (!escaped && ch == '"') in_string = !in_string;
+        escaped = in_string && !escaped && ch == '\\';
+    }
+    return result;
+}
+
+std::vector<std::string> Strings(const JsonValue& list) {
+    std::vector<std::string> values;
+    for (const auto& item : list.array) values.push_back(item.string);
+    return values;
+}
+
+JsonValue Value(JsonKind kind, std::string text = {}, bool boolean = false) {
+    JsonValue value;
+    value.kind = kind;
+    value.string = std::move(text);
+    value.boolean = boolean;
+    return value;
+}
+
+JsonValue& At(JsonValue& root, std::initializer_list<std::string_view> path) {
+    JsonValue* next = &root;
+    for (const auto part : path) {
+        if (next->kind == JsonKind::array) {
+            next = &next->array.at(std::stoull(std::string(part)));
+        } else {
+            next = &next->object.at(std::string(part));
+        }
+    }
+    return *next;
+}
+
+void CheckIndex(const JsonValue& index, const fs::path& fixtures) {
+    const auto& fields = index.object;
+    Check(fields.at("schemaVersion").string == kWpdAgentV3SchemaVersion, "index schema version");
+    Check(fields.at("marker").string == kWpdAgentMarker, "index marker");
+
+    const std::array limits{
+        std::pair<std::string_view, std::size_t>{"maxRequestBytes", kWpdAgentMaxRequestBytes},
+        std::pair<std::string_view, std::size_t>{"maxResponseBytes", kWpdAgentMaxResponseBytes},
+        std::pair<std::string_view, std::size_t>{"maxFrameBytes", kWpdAgentMaxFrameBytes},
+        std::pair<std::string_view, std::size_t>{"maxFrameWidth", kWpdAgentMaxFrameDimension},
+        std::pair<std::string_view, std::size_t>{"maxFrameHeight", kWpdAgentMaxFrameDimension},
+        std::pair<std::string_view, std::size_t>{"maxCompositeFrameBytes", kWpdAgentV2MaxCompositeFrameBytes},
+        std::pair<std::string_view, std::size_t>{"maxCompositeFrameWidth", kWpdAgentV2MaxCompositeFrameDimension},
+        std::pair<std::string_view, std::size_t>{"maxCompositeFrameHeight", kWpdAgentV2MaxCompositeFrameDimension},
+        std::pair<std::string_view, std::size_t>{"maxTextBytes", kWpdAgentMaxTextBytes},
+        std::pair<std::string_view, std::size_t>{"maxCompositeRows", kWpdAgentV3MaxRows},
+        std::pair<std::string_view, std::size_t>{"maxCameras", kWpdAgentMaxCameras},
+        std::pair<std::string_view, std::size_t>{"maxHolds", kWpdAgentV3MaxHolds},
+        std::pair<std::string_view, std::size_t>{"maxImages", kWpdAgentV3MaxImages},
+        std::pair<std::string_view, std::size_t>{"maxWarnings", kWpdAgentV3MaxWarnings},
+        std::pair<std::string_view, std::size_t>{"holdSerialBits", kWpdAgentV3HoldSerialBits},
+    };
+    for (const auto& [key, limit] : limits) {
+        Check(fields.at("limits").object.at(std::string(key)).string == std::to_string(limit), "index limit", key);
+    }
+
+    const auto names = [&](const char* field, const auto& expected) {
+        const auto actual = Strings(fields.at(field));
+        Check(std::ranges::equal(actual, expected), "index names/order", field);
+    };
+    names("presses", kWpdAgentV3PressNames);
+    names("pressNotAllowedCodes", kWpdAgentV3PressCodeNames);
+    names("holdKinds", kWpdAgentV3HoldKindNames);
+    names("holdCauses", kWpdAgentV3HoldCauseNames);
+    names("placementSources", kWpdAgentV3PlacementSourceNames);
+    names("captureStatuses", kWpdAgentV3CaptureStatusNames);
+    names("resultKinds", kWpdAgentV3ResultKindNames);
+    names("cameraSides", kWpdAgentV3CameraSideNames);
+    names("choices", kWpdAgentV3ChoiceNames);
+    names("warningCodes", kWpdAgentV3WarningCodeNames);
+    names("photoCorrectionCodes", kWpdAgentV3PhotoCorrectionNames);
+    names("settingsStatuses", kWpdAgentV3SettingsStatusNames);
+    names("photoTiltStates", kWpdAgentV3PhotoTiltStateNames);
+    names("readerVerdicts", std::array{WpdAgentV3ReaderVerdictName(WpdAgentV3ReaderVerdict::VersionMismatch)});
+    std::vector<std::string_view> group_holds;
+    for (const auto name : kWpdAgentV3HoldKindNames) {
+        if (IsWpdAgentV3GroupHoldKind(WpdAgentV3HoldKindFromName(name).value())) group_holds.push_back(name);
+    }
+    names("groupHoldKinds", group_holds);
+
+    std::vector<std::string_view> directions;
+    for (const auto direction : kWpdAgentV2Directions) directions.push_back(WpdAgentV2DirectionName(direction));
+    names("directions", directions);
+    std::vector<std::string_view> sizes;
+    for (const auto size : kWpdAgentV2StepSizes) sizes.push_back(WpdAgentV2StepSizeName(size));
+    names("sizes", sizes);
+    Check(fields.at("pressCodes").object.size() == kWpdAgentV3Presses.size(), "index per-press table size");
+    for (const auto press : kWpdAgentV3Presses) {
+        const std::string name(WpdAgentV3PressName(press));
+        const auto known = Strings(fields.at("pressCodes").object.at(name));
+        const auto codes = WpdAgentV3PressCodesOf(press);
+        Check(known.size() == codes.size(), "index code count", name);
+        for (std::size_t i = 0; i < known.size() && i < codes.size(); ++i) {
+            Check(known[i] == WpdAgentV3PressCodeName(codes[i]), "index per-press code/order", name);
+        }
+    }
+
+    const auto listed = Parse(ReadFile(fixtures / fields.at("refusalDetails").string));
+    const auto& entries = listed.object.at("refusals").array;
+    Check(entries.size() == kWpdAgentV2Rejections.size(), "fixed refusal table size");
+    for (std::size_t i = 0; i < entries.size() && i < kWpdAgentV2Rejections.size(); ++i) {
+        const auto& code = entries[i].object.at("code").string;
+        const auto rejection = WpdAgentV3RejectionFromCode(code);
+        Check(code == kWpdAgentV2Rejections[i].code && rejection &&
+            WpdAgentV3RejectionDetail(*rejection) == entries[i].object.at("detail").string, "fixed refusal table", code);
+    }
+}
+
+// Check fixture display strings independently of the codec. Digests, press ids and the
+// encoded images are structured fields; camera aliases can be used in hold instructions.
+bool FixtureTextIsClean(const JsonValue& value, std::string_view key = {}) {
+    if (value.kind == JsonKind::object) {
+        return std::ranges::all_of(value.object, [](const auto& field) {
+            return FixtureTextIsClean(field.second, field.first);
+        });
+    }
+    if (value.kind == JsonKind::array) {
+        return std::ranges::all_of(value.array, [&](const auto& item) {
+            return FixtureTextIsClean(item, key);
+        });
+    }
+    if (value.kind != JsonKind::string) return true;
+    constexpr std::array<std::string_view, 8> text_keys{
+        "text", "accept", "cancel", "action", "position", "reason", "detail", "failureText"};
+    if (std::ranges::find(text_keys, key) == text_keys.end()) return true;
+    static const std::regex forbidden(
+        R"([[:alpha:]]:[\\/]|\\|/users/|desktop-|usb#vid_|serial|[[:xdigit:]]{32,}|[0-9]{4}[-/][0-9]{1,2}[-/][0-9]{1,2}|[0-9]:[0-9]{2}|run-[0-9]+-[0-9]+)",
+        std::regex::icase);
+    return !std::regex_search(value.string, forbidden);
+}
+
+struct SessionFacts {
+    bool live{};
+    bool manual{};
+    bool capturing{};
+    bool rebaking{};
+    bool settings_write_hold{};
+    bool settings_mismatch{};
+    bool hold_unreadable{};
+    bool hold_move_fails{};
+    std::uint32_t placement{};
+    std::uint32_t settings{};
+    std::vector<std::uint32_t> holds;
+};
+
+SessionFacts Facts(std::string_view precondition, std::string_view example) {
+    SessionFacts facts;
+    facts.live = precondition.starts_with("live") || precondition == "endedLiveBack";
+    facts.manual = precondition == "liveManual";
+    facts.capturing = precondition == "capturing";
+    facts.rebaking = precondition == "liveRebaking";
+    facts.settings_write_hold = precondition == "liveSettingsWriteHold";
+    facts.settings_mismatch = precondition == "endedSettingsMismatch";
+    facts.placement = facts.manual ? 2U : 0U;
+    if (precondition == "liveSettingsPending") facts.settings = 73519U;
+    if (facts.settings_mismatch) facts.settings = 90246U;
+    if (precondition == "held") facts.holds = {48172U};
+    if (precondition == "heldAtStart") facts.holds = {55126U, 40658U};
+    facts.hold_unreadable = example == "refuse-capture-record-unreadable";
+    if (facts.hold_unreadable) facts.holds.clear();
+    facts.hold_move_fails = example == "refuse-release-move-failed";
+    return facts;
+}
+
+// The fixtures give the facts of the session, which has no implementation in this test.
+// The CapturePair ordering and the reusable press checks are the production functions.
+std::optional<Code> RefusalOf(const SessionFacts& facts, const WpdAgentV3Request& request) {
+    if (request.press == Press::CapturePair) {
+        return WpdAgentV3CapturePairRefusal({
+            facts.capturing, facts.hold_unreadable, !facts.holds.empty(), facts.live, !facts.rebaking,
+            facts.settings_write_hold, request.seen_serial == facts.placement});
+    }
+    if (facts.capturing && request.press != Press::StopLive) return Code::CaptureRunning;
+    switch (request.press) {
+    case Press::StartLive:
+        if (facts.live) return Code::LiveRunning;
+        break;
+    case Press::StopLive:
+        if (!facts.live && !facts.capturing) return Code::LiveNotRunning;
+        break;
+    case Press::StepPosition:
+        if (!facts.live) return Code::LiveNotRunning;
+        break;
+    case Press::ReturnToAutomatic:
+        if (!facts.live) return Code::LiveNotRunning;
+        if (!facts.manual) return Code::NoManualPosition;
+        break;
+    case Press::ReleaseCameraHold:
+        if (facts.live) return Code::LiveRunning;
+        if (facts.hold_unreadable) return Code::HoldRecordUnreadable;
+        if (facts.holds.empty()) return Code::HoldNotFound;
+        if (std::ranges::find(facts.holds, request.seen_hold_serial) == facts.holds.end()) return Code::HoldChanged;
+        if (facts.hold_move_fails) return Code::HoldMoveFailed;
+        break;
+    case Press::ApproveCaptureSettings:
+        if (facts.settings_mismatch) return Code::SettingsMismatch;
+        if (facts.settings == 0) return Code::NoSettingsToApprove;
+        if (request.seen_settings_serial != facts.settings) return Code::SettingsSerialChanged;
+        break;
+    case Press::CapturePair:
+        break;
+    }
+    return std::nullopt;
+}
+
+Expectation Expect(const WpdAgentV3Request& request, const std::vector<std::string>& aliases) {
+    switch (request.operation) {
+    case Operation::Hello: return Expectation::ForFirstHello(request.request_id);
+    case Operation::State: return Expectation::ForState(request.request_id, aliases);
+    case Operation::Press: return Expectation::ForPress(request.request_id, WpdAgentV3PressPayloadOf(request));
+    case Operation::Frame: return Expectation::ForFrame(request.request_id, request.camera_alias, aliases);
+    case Operation::CompositeFrame: return Expectation::ForCompositeFrame(request.request_id);
+    }
+    throw std::logic_error("unknown fixture operation");
+}
+
+std::string Rewrite(const WpdAgentV3Response& response, const Expectation& expect, const std::vector<std::string>& aliases) {
+    if (!response.success) {
+        const auto& payload = std::get<WpdAgentV3RefusalPayload>(response.payload);
+        if (payload.code) {
+            return BuildWpdAgentV3PressNotAllowed(response.request_id, expect.refused_press.value(), *payload.code);
+        }
+        return BuildWpdAgentV3Rejection(WpdAgentV3RejectionFromCode(response.result_code).value(), response.request_id);
+    }
+    if (const auto* hello = std::get_if<WpdAgentV3HelloPayload>(&response.payload)) {
+        return BuildWpdAgentV3HelloResponse(response.request_id, *hello);
+    }
+    if (const auto* state = std::get_if<WpdAgentV3StatePayload>(&response.payload)) {
+        return BuildWpdAgentV3StateResponse(response.request_id, *state, aliases);
+    }
+    if (const auto* press = std::get_if<WpdAgentV3PressPayload>(&response.payload)) {
+        return BuildWpdAgentV3PressResponse(response.request_id, *press);
+    }
+    if (const auto* frame = std::get_if<WpdAgentFramePayload>(&response.payload)) {
+        return BuildWpdAgentV3FrameResponse(response.request_id, frame->camera_alias, frame->frame_number,
+            frame->width, frame->height, frame->jpeg);
+    }
+    const auto& frame = std::get<WpdAgentV2CompositeFramePayload>(response.payload);
+    return BuildWpdAgentV3CompositeFrameResponse(response.request_id, frame.frame_number, frame.placement_serial,
+        frame.width, frame.height, frame.jpeg);
+}
+
+std::string ReadRequest(const JsonValue& item, const fs::path& fixtures) {
+    if (const auto file = item.object.find("request"); file != item.object.end()) {
+        return ReadFile(fixtures / file->second.string);
+    }
+    const auto& synthesis = item.object.at("requestSynthesis").object;
+    std::string request = ReadFile(fixtures / synthesis.at("from").string);
+    request.resize(std::stoull(synthesis.at("padWithTrailingSpacesToTotalBytes").string), ' ');
+    return request;
+}
+
+std::string JudgePress(
+    const WpdAgentV3Request& request, WpdAgentV3PressLedger& ledger, const std::vector<std::string>& aliases,
+    const SessionFacts& facts) {
+    const auto judgment = WpdAgentV3JudgePress(request, ledger, aliases, [&] { return RefusalOf(facts, request); });
+    return BuildWpdAgentV3PressAnswer(request, judgment);
+}
+
+void CheckCases(const JsonValue& index, const fs::path& fixtures, const std::vector<std::string>& aliases) {
+    const auto& cases = index.object.at("cases").array;
+    std::set<std::string> ids;
+    std::size_t accepts = 0;
+    std::size_t refusals = 0;
+    std::size_t reader_cases = 0;
+    for (const auto& test : cases) {
+        const auto& fields = test.object;
+        const auto& id = fields.at("id").string;
+        Check(ids.insert(id).second, "fixture id is unique", id);
+        try {
+            const auto& kind = fields.at("kind").string;
+            const std::string request = ReadRequest(test, fixtures);
+            const auto parsed = ParseWpdAgentV3Request(request, aliases);
+            const std::string answer = ReadFile(fixtures / fields.at("response").string);
+            Check(FixtureTextIsClean(Parse(request)), id, "request fixture text");
+            Check(FixtureTextIsClean(Parse(answer)), id, "response fixture text");
+            const auto expectation = parsed.ok ? Expect(parsed.request, aliases) : Expectation::ForRefusal(parsed.request_id);
+            const auto received = ParseWpdAgentV3Response(answer, expectation);
+            if (kind == "reader") {
+                ++reader_cases;
+                Check(parsed.ok && WpdAgentV3ReaderVerdictName(received.verdict) == fields.at("readerVerdict").string &&
+                    received.verdict == WpdAgentV3ReaderVerdict::VersionMismatch && !received.ok, id, "reader version mismatch");
+                continue;
+            }
+
+            const bool accepts_case = kind == "accept";
+            if (accepts_case) ++accepts;
+            else ++refusals;
+            Check(accepts_case || kind == "refuse", id, "known case kind");
+            Check(received.ok, id, received.violation);
+            if (!received.ok) continue;
+            Check(received.response.success == accepts_case, id, "response success bit");
+            Check(received.response.result_code == fields.at("resultCode").string, id, "response code");
+            const auto compact_answer = Compact(answer);
+            Check(Rewrite(received.response, expectation, aliases) == compact_answer, id, "response byte round trip");
+            if (!parsed.ok) {
+                Check(!accepts_case, id, "accepted request must parse");
+                Check(BuildWpdAgentV3Rejection(parsed.rejection, parsed.request_id) == compact_answer, id, "rejection bytes");
+                continue;
+            }
+
+            Check(WpdAgentV2OperationName(parsed.request.operation) == fields.at("operation").string, id, "request operation");
+            Check(BuildWpdAgentV3Request(parsed.request) == Compact(request), id, "request byte round trip");
+            if (parsed.request.operation == Operation::Press) {
+                WpdAgentV3PressLedger ledger;
+                if (const auto after = fields.find("after"); after != fields.end()) {
+                    for (const auto predecessor : Strings(after->second)) {
+                        const auto before = std::ranges::find_if(cases, [&](const JsonValue& row) {
+                            return row.object.at("id").string == predecessor;
+                        });
+                        if (before == cases.end()) throw std::logic_error("unknown fixture predecessor");
+                        const auto prior = ParseWpdAgentV3Request(ReadRequest(*before, fixtures), aliases);
+                        if (!prior.ok) throw std::logic_error("fixture predecessor cannot be read");
+                        const auto facts = Facts(before->object.at("precondition").string, predecessor);
+                        const auto prior_answer = ReadFile(fixtures / before->object.at("response").string);
+                        Check(JudgePress(prior.request, ledger, aliases, facts) == Compact(prior_answer), id, "predecessor judgment");
+                    }
+                }
+                const auto facts = Facts(fields.at("precondition").string, id);
+                Check(JudgePress(parsed.request, ledger, aliases, facts) == compact_answer, id, "press judgment bytes");
+            } else {
+                Check(accepts_case, id, "non-press accepted request");
+            }
+        } catch (const std::exception& error) {
+            Check(false, id, error.what());
+        }
+    }
+    Check(accepts == 43 && refusals == 28 && reader_cases == 2, "fixture case counts");
+}
+
+void CheckVersions(const JsonValue& index, const fs::path& fixtures, const fs::path& old_fixtures,
+    const std::vector<std::string>& aliases) {
+    const auto& cases = index.object.at("v2Codec").object.at("cases").array;
+    Check(cases.size() == 1, "v2 codec fixture count");
+    for (const auto& item : cases) {
+        const auto& fields = item.object;
+        const auto request = ReadRequest(item, fixtures);
+        const auto older = ParseWpdAgentV2Request(request, aliases);
+        Check(!older.ok && WpdAgentV2RejectionCode(older.rejection) == fields.at("resultCode").string,
+            "v2 codec refuses v3 request");
+        const auto expected = Compact(ReadFile(fixtures / fields.at("response").string));
+        Check(BuildWpdAgentV2Rejection(older.rejection, older.request_id) == expected, "v2 rejection fixture bytes");
+    }
+    for (const char* file : {"hello.request.json", "state.request.json", "press-start.request.json", "composite-frame.request.json"}) {
+        const auto old_request = ParseWpdAgentV3Request(ReadFile(old_fixtures / file), aliases);
+        Check(!old_request.ok && old_request.rejection == Rejection::WpdDualProtocolRequired, "v3 codec refuses v2 request", file);
+    }
+}
+
+template <typename Change>
+void CheckMutation(const fs::path& fixtures, const char* file, const Expectation& expect, const char* name, Change change) {
+    const std::string text = ReadFile(fixtures / file);
+    const auto known = ParseWpdAgentV3Response(text, expect);
+    Check(known.ok, name, known.violation);
+    JsonValue root = Parse(text);
+    change(root);
+    const auto changed = ParseWpdAgentV3Response(Write(root), expect);
+    Check(!changed.ok && changed.verdict == WpdAgentV3ReaderVerdict::Violation, name, "mutated answer must be a violation");
+}
+
+void CheckClientValidation(const fs::path& fixtures, const std::vector<std::string>& aliases) {
+    const auto state = Expectation::ForState("wd-0002", aliases);
+    const auto hello_request = ParseWpdAgentV3Request(ReadFile(fixtures / "hello.request.json"), aliases);
+    const auto hello = Expect(hello_request.request, aliases);
+    const auto capture_request = ParseWpdAgentV3Request(ReadFile(fixtures / "refuse-capture-live-not-running.request.json"), aliases);
+    const auto capture = Expect(capture_request.request, aliases);
+    const auto mutate = [&](const char* sample, const Expectation& expect, const char* name,
+                            std::initializer_list<std::string_view> path, JsonValue replacement) {
+        CheckMutation(fixtures, sample, expect, name, [&](JsonValue& root) { At(root, path) = std::move(replacement); });
+    };
+
+    mutate("refuse-capture-live-not-running.response.json", capture, "1 PressNotAllowed code belongs to the press",
+        {"payload", "code"}, Value(JsonKind::string, "holdChanged"));
+    CheckMutation(fixtures, "refuse-capture-live-not-running.response.json", capture, "1 PressNotAllowed needs a code",
+        [](JsonValue& root) { At(root, {"payload"}).object.erase("code"); });
+    CheckMutation(fixtures, "hello.response.json", hello, "2 press refusal order",
+        [](JsonValue& root) {
+            auto& table = At(root, {"payload", "pressRefusals"}).array;
+            std::swap(table.at(0), table.at(1));
+        });
+    mutate("state-hold-power-cycle.response.json", state, "3 equivalent capture/press reasons",
+        {"payload", "capture", "allowed", "reason"}, Value(JsonKind::string, "another reason"));
+    mutate("state-hold-power-cycle.response.json", state, "4 hold prevents capture",
+        {"payload", "capture", "allowed", "code"}, Value(JsonKind::string, "liveNotRunning"));
+    CheckMutation(fixtures, "state-hold-unknown-record.response.json", state, "5 unique hold serials",
+        [](JsonValue& root) {
+            At(root, {"payload", "holds", "1", "holdSerial"}) = At(root, {"payload", "holds", "0", "holdSerial"});
+        });
+    CheckMutation(fixtures, "state-capture-composite-warning.response.json", state, "6 warning codes are unique",
+        [](JsonValue& root) {
+            auto& warnings = At(root, {"payload", "capture", "result", "warnings"}).array;
+            warnings.at(1) = warnings.at(0);
+        });
+    mutate("state-capture-composite-warning.response.json", state, "7 original camera aliases are unique",
+        {"payload", "capture", "result", "images", "2", "cameraAlias"}, Value(JsonKind::string, "CAM-A"));
+    mutate("state-capture-composite-warning.response.json", state, "8 overLine follows the seam gate",
+        {"payload", "capture", "result", "record", "overLine"}, Value(JsonKind::boolean, {}, false));
+    mutate("state-capture-deadline.response.json", state, "8 deadline evidence matches camera side",
+        {"payload", "capture", "result", "record", "pastDeadline"}, Value(JsonKind::boolean, {}, false));
+    mutate("state-capture-composite.response.json", state, "9 ended has a result",
+        {"payload", "capture", "result"}, JsonValue{});
+    mutate("state-live-manual.response.json", state, "10 return to automatic requires a manual position",
+        {"payload", "placement", "source"}, Value(JsonKind::string, "fixed-condition"));
+    mutate("state-live.response.json", state, "11 unread settings have no serial",
+        {"payload", "settings", "settingsSerial"}, Value(JsonKind::number, "1"));
+    mutate("state-live-manual.response.json", state, "12 absent photo tilt cannot be old",
+        {"payload", "level", "0", "photoTilt", "old"}, Value(JsonKind::boolean, {}, true));
+    mutate("state-live.response.json", state, "12 present photo tilt must explain the mark",
+        {"payload", "level", "0", "photoTilt", "text"}, Value(JsonKind::array));
+    CheckMutation(fixtures, "state-capture-capturing.response.json", state, "13 capture blocks a hand step",
+        [](JsonValue& root) {
+            auto& step = At(root, {"payload", "presses", "2"}).object;
+            step.at("allowed") = Value(JsonKind::boolean, {}, true);
+            step.at("reason") = Value(JsonKind::string);
+        });
+    mutate("state-capture-composite.response.json", state, "14 run id shape",
+        {"payload", "capture", "result", "runId"}, Value(JsonKind::string, "run-1"));
+    mutate("state-capture-composite.response.json", state, "14 first run id part fits the record store",
+        {"payload", "capture", "result", "runId"}, Value(JsonKind::string, "run-" + std::string(14, '1') + "-1"));
+    mutate("state-capture-composite.response.json", state, "14 second run id part fits the record store",
+        {"payload", "capture", "result", "runId"}, Value(JsonKind::string, "run-1-" + std::string(11, '1')));
+    mutate("state-capture-composite.response.json", state, "14 digest shape",
+        {"payload", "capture", "result", "images", "0", "sha256"}, Value(JsonKind::string, std::string(63, 'b')));
+    mutate("state-capture-composite.response.json", state, "14 run id is structural only",
+        {"payload", "capture", "result", "rows", "0", "text"}, Value(JsonKind::string, "Result run-71-9"));
+    mutate("hello.response.json", hello, "14 run id cannot appear before a result exists",
+        {"payload", "pressRefusals", "0", "text"}, Value(JsonKind::string, "Result run-71-9"));
+    mutate("state-capture-composite.response.json", state, "14 digest is structural only",
+        {"payload", "capture", "result", "rows", "0", "text"}, Value(JsonKind::string, std::string(64, 'b')));
+    mutate("state-capture-composite-warning.response.json", state, "camera alias is not part of a warning",
+        {"payload", "capture", "result", "warnings", "0", "text"}, Value(JsonKind::string, "Check CAM-A"));
+    mutate("state-live.response.json", state, "camera alias is not part of the settings confirmation",
+        {"payload", "settings", "confirm", "text"}, Value(JsonKind::string, "Check CAM-A"));
+
+    auto boundary = Parse(ReadFile(fixtures / "state-capture-composite.response.json"));
+    At(boundary, {"payload", "capture", "result", "runId"}) =
+        Value(JsonKind::string, "run-" + std::string(13, '1') + "-" + std::string(10, '1'));
+    At(boundary, {"payload", "capture", "result", "images", "0", "sha256"}) = Value(JsonKind::string, std::string(64, 'A'));
+    const auto boundary_response = ParseWpdAgentV3Response(Write(boundary), state);
+    Check(boundary_response.ok, "14 longest run id and uppercase wire digest", boundary_response.violation);
+
+    auto seam_line = Parse(ReadFile(fixtures / "state-capture-composite.response.json"));
+    At(seam_line, {"payload", "capture", "result", "record", "tolerance", "source"}) =
+        Value(JsonKind::string, "seam-line");
+    const auto seam_line_response = ParseWpdAgentV3Response(Write(seam_line), state);
+    Check(seam_line_response.ok, "8 capture record seam-line tolerance source", seam_line_response.violation);
+
+    // The last result survives StartLive. Its old camera outcome describes the shot,
+    // while the live cameras describe the current session.
+    auto restarted = Parse(ReadFile(fixtures / "state-capture-composite.response.json"));
+    auto stopped = Parse(ReadFile(fixtures / "state-capture-failed.response.json"));
+    At(restarted, {"payload", "capture", "result"}) = At(stopped, {"payload", "capture", "result"});
+    const auto read = ParseWpdAgentV3Response(Write(restarted), state);
+    Check(read.ok, "an ended failed shot survives a later StartLive", read.violation);
+}
+
+std::string PressId(std::uint32_t sequence) {
+    std::array<char, 8> suffix{};
+    const auto encoded = std::to_chars(suffix.data(), suffix.data() + suffix.size(), sequence, 16);
+    if (encoded.ec != std::errc{}) throw std::logic_error("invalid test press id");
+    const std::size_t length = static_cast<std::size_t>(encoded.ptr - suffix.data());
+    return std::string(32U - length, '0') + std::string(suffix.data(), length);
+}
+
+void CheckPressLedger(const std::vector<std::string>& aliases) {
+    using Outcome = WpdAgentV3PressLedger::Outcome;
+    WpdAgentV3PressLedger ledger;
+    WpdAgentV3Request press;
+    press.operation = Operation::Press;
+    press.press = Press::CapturePair;
+    press.press_id = PressId(1);
+    int callbacks = 0;
+    const auto refuse = [&]() -> std::optional<Code> { ++callbacks; return Code::CameraHold; };
+    const auto denied = WpdAgentV3JudgePress(press, ledger, aliases, refuse);
+    Check(denied.rejection == Rejection::PressNotAllowed && denied.code == Code::CameraHold && denied.IdRemembered(),
+        "denied press id remembered");
+    press.press = Press::StepPosition;
+    press.camera_alias = aliases.at(1);
+    const auto replay = WpdAgentV3JudgePress(press, ledger, aliases, refuse);
+    Check(replay.rejection == Rejection::PressAlreadySeen && callbacks == 1, "id cannot cross tables");
+    Check(ledger.Remember(Press::StepPosition, PressId(2)) == Outcome::Fresh &&
+        ledger.Remember(Press::StartLive, PressId(2)) == Outcome::AlreadySeen, "step id cannot be reused for a control");
+    Check(ledger.Remember(Press::StepPosition, PressId(2)) == Outcome::AlreadySeen, "step id cannot be reused for a step");
+    Check(ledger.Remember(Press::CapturePair, PressId(1)) == Outcome::AlreadySeen, "control id cannot be reused for a control");
+
+    for (std::uint32_t i = 0; i + 1 < kWpdAgentV3ControlLedgerCapacity; ++i) {
+        Check(ledger.Remember(Press::StartLive, PressId(100U + i)) == Outcome::Fresh, "fill control ledger");
+    }
+    for (std::uint32_t i = 0; i + 1 < kWpdAgentV3StepLedgerCapacity; ++i) {
+        Check(ledger.Remember(Press::StepPosition, PressId(70000U + i)) == Outcome::Fresh, "fill step ledger");
+    }
+    Check(ledger.ControlSize() == 1024U && ledger.StepSize() == 65536U, "ledger capacities");
+    press.press_id = PressId(3);
+    Check(WpdAgentV3JudgePress(press, ledger, aliases, refuse).rejection == Rejection::PressIdTableFull,
+        "full step ledger rejects new steps");
+    press.press = Press::StartLive;
+    Check(WpdAgentV3JudgePress(press, ledger, aliases, refuse).rejection == Rejection::PressIdTableFull,
+        "full control ledger rejects new controls");
+    press.press = Press::StopLive;
+    const auto stop = [&]() -> std::optional<Code> { ++callbacks; return std::nullopt; };
+    const auto judged_stop = WpdAgentV3JudgePress(press, ledger, aliases, stop);
+    Check(!judged_stop.rejection && judged_stop.ledger_outcome == Outcome::FreshNotRemembered && callbacks == 2,
+        "StopLive reaches the session even when the control ledger is full");
+    press.press_id = PressId(1);
+    Check(WpdAgentV3JudgePress(press, ledger, aliases, stop).rejection == Rejection::PressAlreadySeen && callbacks == 2,
+        "StopLive does not reuse an old id");
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    if (argc != 3) {
+        std::cerr << "usage: protocol_v3_tests <v3 fixtures> <v2 fixtures>\n";
+        return 2;
+    }
+    try {
+        const fs::path fixtures(argv[1]);
+        const auto index = Parse(ReadFile(fixtures / "index.json"));
+        const auto aliases = Strings(index.object.at("registeredAliases"));
+        CheckIndex(index, fixtures);
+        CheckCases(index, fixtures, aliases);
+        CheckVersions(index, fixtures, fs::path(argv[2]), aliases);
+        CheckClientValidation(fixtures, aliases);
+        CheckPressLedger(aliases);
+    } catch (const std::exception& error) {
+        Check(false, "unexpected exception", error.what());
+    }
+    std::cout << "checks=" << checks << " failures=" << failures << '\n';
+    return failures == 0 ? 0 : 1;
+}

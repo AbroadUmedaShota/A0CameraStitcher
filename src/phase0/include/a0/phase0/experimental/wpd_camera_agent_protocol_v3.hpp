@@ -360,29 +360,30 @@ inline constexpr std::string_view kWpdAgentV3ProtocolRequiredDetail =
 // Value shapes
 // ---------------------------------------------------------------------------
 
-// `run-<digits>-<digits>`, 1 to 20 digits each.
+// The record store's run id: 1 to 13 digits before the separator and 1 to 10 after it.
 [[nodiscard]] inline bool IsWpdAgentV3RunId(std::string_view value) noexcept {
     if (value.substr(0, 4) != "run-") return false;
     const std::string_view rest = value.substr(4);
     const std::size_t dash = rest.find('-');
     if (dash == std::string_view::npos) return false;
-    const auto digits = [](std::string_view part) {
-        return !part.empty() && part.size() <= 20U &&
+    const auto digits = [](std::string_view part, std::size_t limit) {
+        return !part.empty() && part.size() <= limit &&
                std::all_of(part.begin(), part.end(), [](char c) { return c >= '0' && c <= '9'; });
     };
-    return digits(rest.substr(0, dash)) && digits(rest.substr(dash + 1U));
+    return digits(rest.substr(0, dash), 13U) && digits(rest.substr(dash + 1U), 10U);
 }
 
-// 64 lowercase hex characters (one spelling of one digest).
+// The wire format accepts either case. The record store supplies lowercase digests.
 [[nodiscard]] inline bool IsWpdAgentV3Sha256(std::string_view value) noexcept {
     return value.size() == 64U && std::all_of(value.begin(), value.end(), [](char c) {
-               return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+               return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
            });
 }
 
-// The source of a tolerance: 1 to 32 ASCII letters, like the kind of a row.
+// The source of a tolerance, including the capture record's seam-line source.
 [[nodiscard]] inline bool IsWpdAgentV3ToleranceSource(std::string_view value) noexcept {
-    return IsWpdAgentV2RowKind(value);
+    return !value.empty() && value.size() <= kWpdAgentV2MaxRowKindChars &&
+        std::all_of(value.begin(), value.end(), [](char c) { return wpd_agent_detail::IsAsciiLetter(c) || c == '-'; });
 }
 
 // The last-resort code of a record: empty, or 1 to 64 of [a-z0-9-] (the form of
@@ -983,8 +984,11 @@ namespace wpd_agent_v3_detail {
     return nullptr;
 }
 
-[[nodiscard]] inline bool ConfirmAllowed(const WpdAgentV3Confirm& confirm) {
-    return IsWpdAgentV3Text(confirm.text) && IsWpdAgentV3Text(confirm.accept) && IsWpdAgentV3Text(confirm.cancel);
+[[nodiscard]] inline bool ConfirmAllowed(const WpdAgentV3Confirm& confirm, bool display) {
+    const auto allowed = [display](std::string_view text) {
+        return display ? IsWpdAgentV3DisplayText(text) : IsWpdAgentV3Text(text);
+    };
+    return allowed(confirm.text) && allowed(confirm.accept) && allowed(confirm.cancel);
 }
 
 [[nodiscard]] inline const WpdAgentV3PressStatus* PressRow(const WpdAgentV3StatePayload& state, WpdAgentV3Press press) {
@@ -1003,47 +1007,11 @@ namespace wpd_agent_v3_detail {
     return std::find(result.choices.begin(), result.choices.end(), choice) != result.choices.end();
 }
 
-// Every sentence of a state, for the check that the run id is not in a sentence.
-inline void CollectSentences(const WpdAgentV3StatePayload& state, std::vector<std::string_view>& out) {
-    const auto rows = [&out](const std::vector<WpdAgentV3Row>& list) {
-        for (const auto& row : list) out.push_back(row.text);
-    };
-    const auto confirm = [&out](const WpdAgentV3Confirm& value) {
-        out.push_back(value.text);
-        out.push_back(value.accept);
-        out.push_back(value.cancel);
-    };
-    for (const auto& camera : state.cameras) out.push_back(camera.failure_text);
-    for (const auto& press : state.presses) out.push_back(press.reason);
-    rows(state.composite.rows);
-    for (const auto& entry : state.level) {
-        out.push_back(entry.position);
-        out.push_back(entry.text);
-        for (const auto& line : entry.photo_tilt.text) out.push_back(line);
-    }
-    for (const auto& camera : state.step_cameras) out.push_back(camera.text);
-    rows(state.capture.rows);
-    out.push_back(state.capture.allowed.reason);
-    if (state.capture.result.has_value()) {
-        rows(state.capture.result->rows);
-        for (const auto& warning : state.capture.result->warnings) out.push_back(warning.text);
-    }
-    for (const auto& hold : state.holds) {
-        rows(hold.rows);
-        rows(hold.result_rows);
-        out.push_back(hold.action);
-        confirm(hold.confirm);
-    }
-    rows(state.settings.rows);
-    out.push_back(state.settings.action);
-    confirm(state.settings.confirm);
-}
-
 // Checks 6, 7, 8 and 14 (the shapes) for the result of an ended capture.
 [[nodiscard]] inline const char* CheckResult(
     const WpdAgentV3Result& result, const std::vector<WpdAgentCameraStatus>& cameras) {
     if (!IsWpdAgentV3RunId(result.run_id)) return "the run id does not have the form run-<digits>-<digits>";
-    if (const char* reason = CheckRows(result.rows, false)) return reason;
+    if (const char* reason = CheckRows(result.rows, true)) return reason;
 
     // Check 6: the choices and the warnings.
     const bool composite = result.kind == WpdAgentV3ResultKind::Composite;
@@ -1066,7 +1034,7 @@ inline void CollectSentences(const WpdAgentV3StatePayload& state, std::vector<st
         std::unordered_set<int> seen;
         for (const auto& warning : result.warnings) {
             if (!seen.insert(static_cast<int>(warning.code)).second) return "a warning code is given twice";
-            if (!IsWpdAgentV3Text(warning.text)) return "a warning text is not allowed";
+            if (!IsWpdAgentV3DisplayText(warning.text)) return "a warning text is not allowed";
         }
     }
 
@@ -1075,7 +1043,7 @@ inline void CollectSentences(const WpdAgentV3StatePayload& state, std::vector<st
     std::size_t composites = 0;
     std::unordered_set<std::string> originals;
     for (const auto& image : result.images) {
-        if (!IsWpdAgentV3Sha256(image.sha256)) return "an image digest is not 64 lowercase hex characters";
+        if (!IsWpdAgentV3Sha256(image.sha256)) return "an image digest is not 64 hex characters";
         if (image.bytes < 1U || image.bytes > kWpdAgentV3MaxCounter) return "an image size is out of range";
         if (image.role == WpdAgentV3ImageRole::Composite) {
             ++composites;
@@ -1227,6 +1195,7 @@ inline void CollectSentences(const WpdAgentV3StatePayload& state, std::vector<st
             return "a photo tilt of the state none has a figure or a text";
         }
         if (tilt.old && tilt.state == WpdAgentV3PhotoTiltState::None) return "a photo tilt is old without a state";
+        if (tilt.state != WpdAgentV3PhotoTiltState::None && tilt.text.empty()) return "a photo tilt with a state has no text";
         if (tilt.text.size() > kWpdAgentV3MaxPhotoTiltLines) return "a photo tilt has more lines than the limit";
         for (const auto& line : tilt.text) {
             if (!IsWpdAgentV3DisplayText(line)) return "a photo tilt text is not allowed";
@@ -1246,7 +1215,7 @@ inline void CollectSentences(const WpdAgentV3StatePayload& state, std::vector<st
 
     const WpdAgentV3Capture& capture = state.capture;
     const bool running = IsWpdAgentV3CaptureRunning(capture.status);
-    if (const char* reason = CheckRows(capture.rows, false)) return reason;
+    if (const char* reason = CheckRows(capture.rows, true)) return reason;
 
     // Check 3: the CapturePair row and capture.allowed agree.
     const WpdAgentV3PressStatus* capture_row = PressRow(state, WpdAgentV3Press::CapturePair);
@@ -1327,7 +1296,7 @@ inline void CollectSentences(const WpdAgentV3StatePayload& state, std::vector<st
             if (const char* reason = CheckRows(hold.rows, false)) return reason;
             if (const char* reason = CheckRows(hold.result_rows, false)) return reason;
             if (!IsWpdAgentV3Text(hold.action)) return "a hold button text is not allowed";
-            if (!ConfirmAllowed(hold.confirm)) return "a hold confirmation text is not allowed";
+            if (!ConfirmAllowed(hold.confirm, false)) return "a hold confirmation text is not allowed";
         }
         if (groups > 1U) return "more than one hold of every camera is listed";
         if (alone && state.holds.size() != 1U) {
@@ -1356,21 +1325,10 @@ inline void CollectSentences(const WpdAgentV3StatePayload& state, std::vector<st
         return "the settings serial is 0 exactly while the settings are unread";
     }
     if (settings.settings_serial > kWpdAgentV3MaxCounter) return "the settings serial is out of range";
-    if (const char* reason = CheckRows(settings.rows, false)) return reason;
-    if (!IsWpdAgentV3Text(settings.action)) return "the settings button text is not allowed";
-    if (!ConfirmAllowed(settings.confirm)) return "the settings confirmation text is not allowed";
+    if (const char* reason = CheckRows(settings.rows, true)) return reason;
+    if (!IsWpdAgentV3DisplayText(settings.action)) return "the settings button text is not allowed";
+    if (!ConfirmAllowed(settings.confirm, true)) return "the settings confirmation text is not allowed";
 
-    // Check 14: the run id is in its own field only (the digests cannot be in a
-    // sentence: a run of 32 hex characters is refused by the text rules).
-    if (capture.result.has_value()) {
-        std::vector<std::string_view> sentences;
-        CollectSentences(state, sentences);
-        for (const std::string_view sentence : sentences) {
-            if (sentence.find(capture.result->run_id) != std::string_view::npos) {
-                return "the run id is in a sentence";
-            }
-        }
-    }
     return nullptr;
 }
 
