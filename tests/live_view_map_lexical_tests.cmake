@@ -1,3 +1,5 @@
+cmake_minimum_required(VERSION 3.25)
+
 # Where the measured Live View map S may be named (-DSOURCE_ROOT=<repository> -DGIT=<git>). Reads the files that git tracks; runs nothing.
 #
 # The check of the measured map at the end of configure (cmake/a0_live_view_map.cmake) sees links, include directories and options. A custom

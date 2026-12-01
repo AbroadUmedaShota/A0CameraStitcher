@@ -1,3 +1,5 @@
+cmake_minimum_required(VERSION 3.25)
+
 # Source checks of the production WPD Camera Agent (the isolation of the Live View path). Reads files only; runs no camera and no
 # Agent. The Agent must not carry any development send port, any development allowlist, any way to change what it sends from outside, and its
 # one send port must sit behind the product Live View gate, in a fixed order.
@@ -111,14 +113,14 @@ set(allowed_once
     "CopyFixedCompositeProfile|CopyFixedCompositeProfile|src/m2/include/a0/m2/experimental/fixed_composite_condition_v2.hpp|1"
     "WriteFixedCompositeConditionV3|WriteFixedCompositeConditionV3|src/m2/include/a0/m2/experimental/fixed_composite_condition_v3.hpp|1"
     "CreateFileW|CreateFileW|src/phase0/hardware_process_lease.cpp|10"
-    "WriteFile in the lease|WriteFile|src/phase0/hardware_process_lease.cpp|4"
-    "WriteFile in the pipe loop|WriteFile|src/phase0/include/a0/phase0/agent_pipe_server_loop.hpp|1"
+    "WriteFile|WriteFile|src/phase0/hardware_process_lease.cpp|4|src/phase0/include/a0/phase0/agent_pipe_server_loop.hpp|1"
     "DeleteFileW|DeleteFileW|src/phase0/hardware_process_lease.cpp|2"
     "ofstream|ofstream|<none>|0"
     "MoveFileEx|MoveFileExW?|<none>|0"
     "filesystem::remove|filesystem::remove(_all)?|<none>|0"
     "fs::remove|fs::remove(_all)?|<none>|0"
-    "rename|(filesystem|fs)::rename|<none>|0")
+    "filesystem::rename|filesystem::rename|<none>|0"
+    "fs::rename|fs::rename|<none>|0")
 # The one preprocessor conditional that may be in a file the Agent reads: this exact line, once, in this file (relative to the repository
 # root). Its only effect is to refuse more when the Nikon SDK definition is present, and the isolation stops configure when it is.
 set(allowed_conditional_file "src/phase0/hardware_process_lease.cpp")
@@ -126,7 +128,15 @@ set(allowed_conditional_line "#if defined(A0_NIKON_SDK_AVAILABLE)")
 
 # ---------------------------------------------------------------------------------------------------------------------------
 function(a0_count text regex out)
-    string(REGEX MATCHALL "${regex}" found "${text}")
+    # Mark matches before serializing them to a CMake list. A raw match may
+    # contain a semicolon, bracket or backslash with list syntax.
+    string(ASCII 31 marker)
+    string(FIND "${text}" "${marker}" marker_in_source)
+    if(NOT marker_in_source EQUAL -1)
+        message(FATAL_ERROR "camera agent source check: unexpected control character in source text")
+    endif()
+    string(REGEX REPLACE "${regex}" "${marker}" marked "${text}")
+    string(REGEX MATCHALL "${marker}" found "${marked}")
     list(LENGTH found number)
     set(${out} ${number} PARENT_SCOPE)
 endfunction()
@@ -505,9 +515,9 @@ function(a0_check_files prefix out)
     set(${out} "${violations}" PARENT_SCOPE)
 endfunction()
 
-# Names allowed in one file: for every entry of allowed_once, the count of the name in each repository file of the translation unit (the
-# sections of one file are added up). A file other than the one allowed it, or more than the most, is a violation. Only the file's name is
-# printed.
+# Count each restricted name per repository file in the translation unit, including all sections of that file. Each rule gives an exact
+# allowed file and limit, with a second exact file and limit when the name is shared. A different file or an excess count is a violation.
+# Only the file's name is printed.
 function(a0_check_allowed_once prefix out)
     set(violations "")
     foreach(entry IN LISTS allowed_once)
@@ -516,6 +526,13 @@ function(a0_check_allowed_once prefix out)
         list(GET fields 1 regex)
         list(GET fields 2 allowed_file)
         list(GET fields 3 most)
+        set(other_path "")
+        list(LENGTH fields field_count)
+        if(field_count EQUAL 6)
+            list(GET fields 4 other_file)
+            list(GET fields 5 other_most)
+            string(TOLOWER "${root_lower}/${other_file}" other_path)
+        endif()
         set(paths "")
         if(${prefix}_COUNT GREATER 0)
             foreach(i RANGE 1 ${${prefix}_COUNT})
@@ -535,10 +552,17 @@ function(a0_check_allowed_once prefix out)
         foreach(path IN LISTS paths)
             string(MAKE_C_IDENTIFIER "${path}" key)
             get_filename_component(name "${path}" NAME)
-            if(NOT "${path}" STREQUAL "${allowed_path}")
+            if("${path}" STREQUAL "${allowed_path}")
+                set(limit "${most}")
+            elseif("${path}" STREQUAL "${other_path}")
+                set(limit "${other_most}")
+            else()
                 list(APPEND violations "${label} stands in ${name}, which is not allowed it")
-            elseif(total_${key} GREATER most)
-                list(APPEND violations "${label} stands ${total_${key}} times in ${name} (at most ${most})")
+                unset(total_${key})
+                continue()
+            endif()
+            if(total_${key} GREATER limit)
+                list(APPEND violations "${label} stands ${total_${key}} times in ${name} (at most ${limit})")
             endif()
             unset(total_${key})
         endforeach()
@@ -1077,24 +1101,42 @@ a0_expect("a file written with ofstream" once_copy "ofstream stands in")
 set(once_probe_PATH_1 "${root_lower}/src/phase0/include/a0/phase0/experimental/agent_stage2_condition.hpp")
 set(once_probe_TEXT_1 "void injected(){WriteFile(0,0,0,0,0);}")
 a0_check_allowed_once(once_probe once_copy)
-a0_expect("WriteFile in a file not allowed it" once_copy "WriteFile in the (lease|pipe loop) stands in")
+a0_expect("WriteFile in a file not allowed it" once_copy "WriteFile stands in")
+set(once_probe_COUNT 2)
+set(once_probe_PATH_1 "${root_lower}/src/phase0/hardware_process_lease.cpp")
+set(once_probe_PATH_2 "${root_lower}/src/phase0/include/a0/phase0/agent_pipe_server_loop.hpp")
+set(write_call "WriteFile(0,0,0,0,0);\n")
+string(REPEAT "${write_call}" 4 once_probe_TEXT_1)
+set(once_probe_TEXT_2 "${write_call}")
+a0_check_allowed_once(once_probe once_copy)
+if(once_copy)
+    list(APPEND failures "the two allowed WriteFile sites are reported (${once_copy})")
+endif()
+string(APPEND once_probe_TEXT_1 "${write_call}")
+string(APPEND once_probe_TEXT_2 "${write_call}")
+a0_check_allowed_once(once_probe once_copy)
+a0_expect("WriteFile exceeds the lease limit" once_copy "WriteFile stands 5 times in hardware_process_lease[.]cpp")
+a0_expect("WriteFile exceeds the pipe limit" once_copy "WriteFile stands 2 times in agent_pipe_server_loop[.]hpp")
+set(once_probe_COUNT 1)
 set(once_probe_PATH_1 "${root_lower}/src/m2/fixed_composite_condition_v2.cpp")
 set(once_probe_TEXT_1 "void injected(){CopyFixedCompositeProfile(0,0,0);}")
 a0_check_allowed_once(once_probe once_copy)
 a0_expect("a writer in a source of the Agent" once_copy "CopyFixedCompositeProfile stands in")
 
 foreach(change
-        "v1_dispatcher|WpdCameraAgentV2Dispatcher<ProductSession>|WpdCameraAgentDispatcher<ProductSession>|stage 1 dispatcher|names the stage 2 dispatcher 0"
-        "second_session|using ProductSession =|using OtherSession = WpdCameraAgentV2Session<int,int>;\nusing ProductSession =|the stage 2 session 2"
-        "view_maps|boundaries.encoder =|boundaries.view_maps = {};\n    boundaries.encoder =|gives the stage 2 session view_maps"
-        "check_hold|boundaries.encoder =|boundaries.check_hold = {};\n    boundaries.encoder =|gives the stage 2 session check_hold"
-        "second_boundaries|WpdAgentStage2Boundaries boundaries;|WpdAgentStage2Boundaries boundaries;\n    WpdAgentStage2Boundaries other;|made 2 times"
-        "capture|return boundaries;|session.ApplyCapture();\n    return boundaries;|names ApplyCapture")
+        "v1_dispatcher|WpdCameraAgentV2Dispatcher<ProductSession>|WpdCameraAgentDispatcher<ProductSession>|names the stage 2 dispatcher 0"
+        "second_session|using ProductSession =|using OtherSession = WpdCameraAgentV2Session<int,int>@SC@\nusing ProductSession =|the stage 2 session 2"
+        "view_maps|boundaries.encoder =|boundaries.view_maps = {}@SC@\n    boundaries.encoder =|gives the stage 2 session view_maps"
+        "check_hold|boundaries.encoder =|boundaries.check_hold = {}@SC@\n    boundaries.encoder =|gives the stage 2 session check_hold"
+        "second_boundaries|WpdAgentStage2Boundaries boundaries@SC@|WpdAgentStage2Boundaries boundaries@SC@\n    WpdAgentStage2Boundaries other@SC@|made 2 times"
+        "capture|return boundaries@SC@|session.ApplyCapture()@SC@\n    return boundaries@SC@|names ApplyCapture")
     string(REPLACE "|" ";" fields "${change}")
     list(GET fields 0 name)
     list(GET fields 1 from)
     list(GET fields 2 to)
     list(GET fields 3 expected)
+    string(REPLACE "@SC@" ";" from "${from}")
+    string(REPLACE "@SC@" ";" to "${to}")
     string(REPLACE "\\n" "\n" to "${to}")
     string(REPLACE "${from}" "${to}" changed "${main_text}")
     if(changed STREQUAL main_text)

@@ -2101,6 +2101,8 @@ function Invoke-SelfTest {
             [IO.File]::WriteAllText($p, $Text, $script:Utf8)
         }
         $ghInvented = "// invented content, no value`n#pragma once`n"
+        $ghLane = 'measured'
+        $ghDeepHeader = "gen/live-view-map/$ghLane/deeper/still/$ghName"
         & $ghWrite 'README.txt' "seed`n"
         $script:ghPrev = [string](Add-SelfTestCommit $tmpGh 'seed')
         $ghCases = [System.Collections.Generic.List[object]]::new()
@@ -2113,14 +2115,14 @@ function Invoke-SelfTest {
         }
         & $ghStep 'a clean file' { & $ghWrite 'plain.txt' "clean`n" } $false
         & $ghStep 'the header at the top of the repository' { & $ghWrite $ghName $ghInvented } $true
-        & $ghStep 'the header in a deep folder' { & $ghWrite "gen/live-view-map/measured/deeper/still/$ghName" $ghInvented } $true
+        & $ghStep 'the header in a deep folder' { & $ghWrite $ghDeepHeader $ghInvented } $true
         & $ghStep 'the header under another case' { & $ghWrite 'case/A0_Live_View_Map_Values.HPP' $ghInvented } $true
-        & $ghStep 'the header changed again' { & $ghWrite "gen/live-view-map/measured/deeper/still/$ghName" "$ghInvented// more`n" } $true
+        & $ghStep 'the header changed again' { & $ghWrite $ghDeepHeader "$ghInvented// more`n" } $true
         & $ghStep 'a name that only contains the header name (suffix)' { & $ghWrite "sim/$ghName.txt" "clean`n" } $false
         & $ghStep 'a name that only contains the header name (prefix)' { & $ghWrite "sim/my_$ghName" "clean`n" } $false
         & $ghStep 'a folder that carries the header name' { & $ghWrite "sim/$ghName/readme.txt" "clean`n" } $false
         & $ghStep 'a text that mentions the header name' { & $ghWrite 'notes.md' "The configure step writes $ghName into the build folder.`n" } $false
-        & $ghStep 'a rename away from the header (the old path)' { $null = Invoke-SelfTestGit $tmpGh @('mv', "gen/live-view-map/measured/deeper/still/$ghName", 'gen/renamed-away.txt') } $true
+        & $ghStep 'a rename away from the header (the old path)' { $null = Invoke-SelfTestGit $tmpGh @('mv', $ghDeepHeader, 'gen/renamed-away.txt') } $true
         & $ghStep 'a rename to the header (the new path)' { New-Item -ItemType Directory -Force -Path (Join-Path $tmpGh 'moved') | Out-Null; $null = Invoke-SelfTestGit $tmpGh @('mv', 'plain.txt', "moved/$ghName") } $true
         & $ghStep 'a delete of the header' { $null = Invoke-SelfTestGit $tmpGh @('rm', '-q', "moved/$ghName") } $true
         & $ghStep 'a clean file after the header cases' { & $ghWrite 'after.txt' "clean`n" } $false
