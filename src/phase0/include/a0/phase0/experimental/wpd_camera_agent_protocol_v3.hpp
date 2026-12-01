@@ -534,6 +534,198 @@ struct WpdAgentV3RequestParse {
     std::string request_id = std::string(kWpdAgentRejectedRequestId);
 };
 
+namespace wpd_agent_v3_detail {
+
+[[nodiscard]] inline WpdAgentV3RequestParse RefuseRequest(WpdAgentV3Rejection rejection, std::string request_id) {
+    WpdAgentV3RequestParse result;
+    result.ok = false;
+    result.rejection = rejection;
+    result.request_id = std::move(request_id);
+    return result;
+}
+
+[[nodiscard]] inline WpdAgentV3RequestParse RefuseRequest(WpdAgentV3Rejection rejection) {
+    return RefuseRequest(rejection, std::string(kWpdAgentRejectedRequestId));
+}
+
+[[nodiscard]] inline bool IsRegisteredAlias(std::string_view alias, const std::vector<std::string>& registered_aliases) {
+    // Exact comparison only: "cam-a" is not "CAM-A".
+    return IsWpdAgentCameraAlias(alias) &&
+           std::find(registered_aliases.begin(), registered_aliases.end(), alias) != registered_aliases.end();
+}
+
+// The fields of each press, the press name and id first.
+[[nodiscard]] inline bool PressFieldsMatch(const JsonValue& payload, WpdAgentV3Press press) {
+    switch (press) {
+    case WpdAgentV3Press::StartLive:
+    case WpdAgentV3Press::StopLive:
+        return HasExactKeys(payload, {"press", "pressId"});
+    case WpdAgentV3Press::StepPosition:
+        return HasExactKeys(payload, {"press", "pressId", "cameraAlias", "direction", "size", "seenSerial"});
+    case WpdAgentV3Press::CapturePair:
+    case WpdAgentV3Press::ReturnToAutomatic:
+        return HasExactKeys(payload, {"press", "pressId", "seenSerial"});
+    case WpdAgentV3Press::ReleaseCameraHold:
+        return HasExactKeys(payload, {"press", "pressId", "seenHoldSerial"});
+    case WpdAgentV3Press::ApproveCaptureSettings:
+        return HasExactKeys(payload, {"press", "pressId", "seenSettingsSerial"});
+    }
+    return false;
+}
+
+[[nodiscard]] inline WpdAgentV3RequestParse ParseRequestChecked(
+    std::string_view json, const std::vector<std::string>& registered_aliases) {
+    // 0. Too large: not parsed at all.
+    if (json.size() > kWpdAgentMaxRequestBytes) return RefuseRequest(WpdAgentV3Rejection::RequestTooLarge);
+
+    // 1. Not JSON, not an object, too deep.
+    JsonValue root;
+    try {
+        root = Parser<kWpdAgentMaxRequestBytes>(json).Parse();
+    } catch (const JsonReadFailure&) {
+        return RefuseRequest(WpdAgentV3Rejection::MalformedEnvelope);
+    }
+    if (root.kind != JsonKind::object || JsonDepth(root) > kWpdAgentMaxJsonDepth) {
+        return RefuseRequest(WpdAgentV3Rejection::MalformedEnvelope);
+    }
+    const std::string safe_id = SafeRequestIdOf(root);
+
+    // 2. Envelope fields: exactly the six.
+    if (!HasExactKeys(root, {"schemaVersion", "simulation", "marker", "requestId", "operation", "payload"})) {
+        return RefuseRequest(WpdAgentV3Rejection::UnexpectedField, safe_id);
+    }
+
+    // 3. Envelope types.
+    const JsonValue* schema = Member(root, "schemaVersion", JsonKind::string);
+    const JsonValue* simulation = Member(root, "simulation", JsonKind::boolean);
+    const JsonValue* marker = Member(root, "marker", JsonKind::string);
+    const JsonValue* request_id = Member(root, "requestId", JsonKind::string);
+    const JsonValue* operation = Member(root, "operation", JsonKind::string);
+    const JsonValue* payload = Member(root, "payload", JsonKind::object);
+    if (schema == nullptr || simulation == nullptr || marker == nullptr || request_id == nullptr ||
+        operation == nullptr || payload == nullptr) {
+        return RefuseRequest(WpdAgentV3Rejection::InvalidFieldType, safe_id);
+    }
+
+    // 4. Protocol identity (a v2 envelope is refused here, in the v3 envelope).
+    if (schema->string != kWpdAgentV3SchemaVersion || simulation->boolean || marker->string != kWpdAgentMarker) {
+        return RefuseRequest(WpdAgentV3Rejection::WpdDualProtocolRequired, safe_id);
+    }
+
+    // 5. Request id shape (the answer then carries "rejected").
+    if (!IsWpdAgentRequestId(request_id->string)) return RefuseRequest(WpdAgentV3Rejection::InvalidRequestId);
+
+    // 6. Operation (the payload is not looked at yet).
+    const std::optional<WpdAgentV3Operation> known_operation = WpdAgentV2OperationFromName(operation->string);
+    if (!known_operation.has_value()) {
+        return RefuseRequest(WpdAgentV3Rejection::UnsupportedOperation, request_id->string);
+    }
+
+    WpdAgentV3Request request;
+    request.request_id = request_id->string;
+    request.operation = *known_operation;
+    const std::string& id = request.request_id;
+
+    // 7 to 10. Payload fields, then payload types, then payload values.
+    switch (*known_operation) {
+    case WpdAgentV3Operation::Hello:
+    case WpdAgentV3Operation::State:
+    case WpdAgentV3Operation::CompositeFrame:
+        if (!payload->object.empty()) return RefuseRequest(WpdAgentV3Rejection::UnexpectedField, id);
+        break;
+    case WpdAgentV3Operation::Frame: {
+        if (!HasExactKeys(*payload, {"cameraAlias"})) return RefuseRequest(WpdAgentV3Rejection::UnexpectedField, id);
+        const JsonValue* alias = Member(*payload, "cameraAlias", JsonKind::string);
+        if (alias == nullptr) return RefuseRequest(WpdAgentV3Rejection::InvalidFieldType, id);
+        if (!IsRegisteredAlias(alias->string, registered_aliases)) {
+            return RefuseRequest(WpdAgentV3Rejection::UnknownCameraAlias, id);
+        }
+        request.camera_alias = alias->string;
+        break;
+    }
+    case WpdAgentV3Operation::Press: {
+        // 7. The press name is the one field every press has.
+        if (!payload->object.contains("press")) return RefuseRequest(WpdAgentV3Rejection::UnexpectedField, id);
+        const JsonValue* press = Member(*payload, "press", JsonKind::string);
+        if (press == nullptr) return RefuseRequest(WpdAgentV3Rejection::InvalidFieldType, id);
+        // 8. The press table.
+        const std::optional<WpdAgentV3Press> known_press = WpdAgentV3PressFromName(press->string);
+        if (!known_press.has_value()) return RefuseRequest(WpdAgentV3Rejection::UnknownPress, id);
+        // 9. The fields of this press (a missing or an extra field), then their
+        // types and ranges (a serial of the wrong type, or 0 where 1 is the least).
+        if (!PressFieldsMatch(*payload, *known_press)) return RefuseRequest(WpdAgentV3Rejection::UnexpectedField, id);
+        const JsonValue* press_id = Member(*payload, "pressId", JsonKind::string);
+        if (press_id == nullptr) return RefuseRequest(WpdAgentV3Rejection::InvalidFieldType, id);
+        const bool step = *known_press == WpdAgentV3Press::StepPosition;
+        const JsonValue* alias = nullptr;
+        const JsonValue* direction = nullptr;
+        const JsonValue* size = nullptr;
+        if (step) {
+            alias = Member(*payload, "cameraAlias", JsonKind::string);
+            direction = Member(*payload, "direction", JsonKind::string);
+            size = Member(*payload, "size", JsonKind::string);
+            if (alias == nullptr || direction == nullptr || size == nullptr) {
+                return RefuseRequest(WpdAgentV3Rejection::InvalidFieldType, id);
+            }
+        }
+        if (PressHasSeenSerial(*known_press)) {
+            const auto seen = ReadCount(payload->object.at("seenSerial"), 0U, kWpdAgentV3MaxCounter);
+            if (!seen.has_value()) return RefuseRequest(WpdAgentV3Rejection::InvalidFieldType, id);
+            request.seen_serial = *seen;
+        }
+        if (*known_press == WpdAgentV3Press::ReleaseCameraHold) {
+            const auto seen = ReadCount(payload->object.at("seenHoldSerial"), 1U, kWpdAgentV3MaxCounter);
+            if (!seen.has_value()) return RefuseRequest(WpdAgentV3Rejection::InvalidFieldType, id);
+            request.seen_hold_serial = *seen;
+        }
+        if (*known_press == WpdAgentV3Press::ApproveCaptureSettings) {
+            const auto seen = ReadCount(payload->object.at("seenSettingsSerial"), 1U, kWpdAgentV3MaxCounter);
+            if (!seen.has_value()) return RefuseRequest(WpdAgentV3Rejection::InvalidFieldType, id);
+            request.seen_settings_serial = *seen;
+        }
+        // 10. The values, in this order.
+        if (!IsWpdAgentPressId(press_id->string)) return RefuseRequest(WpdAgentV3Rejection::InvalidPressId, id);
+        request.press = *known_press;
+        request.press_id = press_id->string;
+        if (step) {
+            if (!IsRegisteredAlias(alias->string, registered_aliases)) {
+                return RefuseRequest(WpdAgentV3Rejection::UnknownCameraAlias, id);
+            }
+            const auto known_direction = WpdAgentV2DirectionFromName(direction->string);
+            if (!known_direction.has_value()) return RefuseRequest(WpdAgentV3Rejection::UnknownDirection, id);
+            const auto known_size = WpdAgentV2StepSizeFromName(size->string);
+            if (!known_size.has_value()) return RefuseRequest(WpdAgentV3Rejection::UnknownStepSize, id);
+            request.camera_alias = alias->string;
+            request.direction = *known_direction;
+            request.size = *known_size;
+        }
+        break;
+    }
+    }
+    WpdAgentV3RequestParse accepted;
+    accepted.ok = true;
+    accepted.request = std::move(request);
+    return accepted;
+}
+
+} // namespace wpd_agent_v3_detail
+
+// Reads one request. `registered_aliases` is what `hello` returned. Never throws:
+// anything that was not foreseen becomes AgentFailure.
+//
+// What this does not decide (the caller does, after a true `ok`): for a press,
+// PressAlreadySeen, PressIdTableFull, CameraNotMovable and PressNotAllowed with
+// its code, which WpdAgentV3JudgePress (wpd_camera_agent_v3_press_judge.hpp)
+// decides in that order; and the unavailable and too large pictures.
+[[nodiscard]] inline WpdAgentV3RequestParse ParseWpdAgentV3Request(
+    std::string_view json, const std::vector<std::string>& registered_aliases) noexcept {
+    try {
+        return wpd_agent_v3_detail::ParseRequestChecked(json, registered_aliases);
+    } catch (...) {
+        return wpd_agent_v3_detail::RefuseRequest(WpdAgentV3Rejection::AgentFailure);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Payloads
 // ---------------------------------------------------------------------------

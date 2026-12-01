@@ -8,8 +8,8 @@
 // A v3 sentence follows the v1 text rules (wpd_camera_agent_protocol.hpp) and two
 // more forms of the same forbidden words, which the C# check of the samples has
 // always refused and the v1 check of this side does not see: a time with one
-// digit before the colon ("9:05") and a date whose month or day has one digit
-// ("2026-1-5"). With them, the two sides refuse the same sentences.
+// digit before the colon, and a date whose month or day is written with one
+// digit. With them, the two sides refuse the same sentences.
 //
 // Where a sentence may name a camera alias is the document's rule, not this
 // header's: the sentences of the composite display, the levels, the amounts, the
