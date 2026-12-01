@@ -12,6 +12,12 @@ public sealed record OperatorReviewRecord
     public required string ReviewKind { get; init; }
     public required string State { get; init; }
     public required DateTimeOffset UpdatedAtUtc { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? Version { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? CaptureRoute { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public WpdPairReviewMetadata? WpdPair { get; init; }
 }
 
 public interface IOperatorReviewStore
@@ -24,9 +30,20 @@ public sealed record ReviewMetadataPage(IReadOnlyList<OperatorReviewRecord> Reco
 
 // Review metadata is separate from immutable capture originals and product manifests.
 // The caller must verify the selected result before recording human acceptance.
-public sealed class FileOperatorReviewStore(string rootDirectory) : IOperatorReviewStore
+public sealed class FileOperatorReviewStore : IOperatorReviewStore
 {
-    private readonly string _root = Path.GetFullPath(rootDirectory);
+    private readonly string _root;
+    private readonly bool _wpdPairs;
+
+    public FileOperatorReviewStore(string rootDirectory) : this(rootDirectory, false) { }
+
+    private FileOperatorReviewStore(string rootDirectory, bool wpdPairs)
+    {
+        _root = Path.GetFullPath(rootDirectory);
+        _wpdPairs = wpdPairs;
+    }
+
+    internal static FileOperatorReviewStore ForWpdPairReviews(string rootDirectory) => new(rootDirectory, true);
     private static readonly JsonSerializerOptions Options = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
@@ -38,14 +55,16 @@ public sealed class FileOperatorReviewStore(string rootDirectory) : IOperatorRev
     {
         Validate(record);
         using var lease = AcquireLease();
+        if (_wpdPairs && Directory.EnumerateFiles(_root, "*.partial").Any())
+            throw new InvalidDataException("Incomplete review metadata requires inspection.");
         var path = RecordPath(record.ResultId);
         if (File.Exists(path))
         {
             var previous = await ReadAsync(path, cancellationToken);
             if (previous.ResultId != record.ResultId || previous.TransactionId != record.TransactionId ||
-                previous.ReviewKind != record.ReviewKind)
+                previous.ReviewKind != record.ReviewKind || !SameEvidence(previous, record))
                 throw new InvalidDataException("Review target cannot be replaced.");
-            if (previous == record) return;
+            if (Same(previous, record)) return;
             if (previous.State == "Accepted" || record.UpdatedAtUtc < previous.UpdatedAtUtc)
                 throw new InvalidDataException("Review state cannot move backwards or change after acceptance.");
         }
@@ -67,7 +86,7 @@ public sealed class FileOperatorReviewStore(string rootDirectory) : IOperatorRev
         File.Move(temporary, path, overwrite: true);
         // Once published, caller cancellation must not turn a committed acceptance
         // into a cancelled response. Finish verifying the durable result instead.
-        if (await ReadAsync(path, CancellationToken.None) != record)
+        if (!Same(await ReadAsync(path, CancellationToken.None), record))
             throw new IOException("Review record reread verification failed.");
     }
 
@@ -91,6 +110,18 @@ public sealed class FileOperatorReviewStore(string rootDirectory) : IOperatorRev
         CancellationToken cancellationToken = default)
     {
         if (!Guid.TryParseExact(resultId, "N", out _)) throw new ArgumentException("Result ID must be canonical.", nameof(resultId));
+        return await ReadOneAsync(resultId, cancellationToken).ConfigureAwait(false);
+    }
+
+    internal Task<OperatorReviewRecord> ReadWpdPairAsync(string runId, CancellationToken cancellationToken)
+    {
+        if (!_wpdPairs || !Hardware.WpdCameraAgentProtocolV3Codec.IsValidRunId(runId))
+            throw new ArgumentException("WPD pair identity is invalid.", nameof(runId));
+        return ReadOneAsync(runId, cancellationToken);
+    }
+
+    private async Task<OperatorReviewRecord> ReadOneAsync(string resultId, CancellationToken cancellationToken)
+    {
         cancellationToken.ThrowIfCancellationRequested();
         using var lease = AcquireExistingLease(FileAccess.Read);
         if (Directory.EnumerateFiles(_root, "*.partial").Any())
@@ -177,9 +208,15 @@ public sealed class FileOperatorReviewStore(string rootDirectory) : IOperatorRev
 
     private FileStream AcquireLease()
     {
+        if (_wpdPairs)
+        {
+            var parent = Path.GetDirectoryName(_root) ?? throw new InvalidDataException("Review directory is unavailable.");
+            WpdPairReviewFiles.CheckDirectoryChain(parent);
+        }
         Directory.CreateDirectory(_root);
         if ((File.GetAttributes(_root) & FileAttributes.ReparsePoint) != 0)
             throw new IOException("Review directory must not be a reparse point.");
+        if (_wpdPairs) WpdPairReviewFiles.CheckDirectoryChain(_root);
         var lockPath = Path.Combine(_root, ".review.lock");
         RejectReparsePoint(lockPath);
         return new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
@@ -201,7 +238,7 @@ public sealed class FileOperatorReviewStore(string rootDirectory) : IOperatorRev
     private string RecordPath(string id) => Path.Combine(_root,
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(id))).ToLowerInvariant() + ".json");
 
-    private static async Task<OperatorReviewRecord> ReadAsync(string path, CancellationToken cancellationToken)
+    private async Task<OperatorReviewRecord> ReadAsync(string path, CancellationToken cancellationToken)
     {
         RejectReparsePoint(path);
         await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
@@ -218,17 +255,33 @@ public sealed class FileOperatorReviewStore(string rootDirectory) : IOperatorRev
             throw new IOException("Review file must not be a reparse point.");
     }
 
-    private static void Validate(OperatorReviewRecord record)
+    private void Validate(OperatorReviewRecord record)
     {
         ArgumentNullException.ThrowIfNull(record);
         if (string.IsNullOrWhiteSpace(record.ResultId) || record.ResultId.Length > 256 ||
             string.IsNullOrWhiteSpace(record.TransactionId) || record.TransactionId.Length > 256 ||
-            record.ReviewKind is not ("Product" or "OriginalsOnly" or "Simulated") ||
             record.State is not ("Pending" or "Accepted") || record.UpdatedAtUtc == default)
             throw new InvalidDataException("Review record is invalid.");
+        if (!_wpdPairs)
+        {
+            if (record.ReviewKind is not ("Product" or "OriginalsOnly" or "Simulated") ||
+                record.Version is not (null or 1) || record.CaptureRoute is not null || record.WpdPair is not null)
+                throw new InvalidDataException("Review record is invalid.");
+            return;
+        }
+        if (record.Version != 2 || record.CaptureRoute != "WpdDual" || record.ReviewKind != "UnconfirmedPair" ||
+            record.ResultId != record.TransactionId || !Hardware.WpdCameraAgentProtocolV3Codec.IsValidRunId(record.ResultId) ||
+            record.WpdPair is null)
+            throw new InvalidDataException("WPD pair review record is invalid.");
+        record.WpdPair.Validate();
     }
 
     private static bool Same(OperatorReviewRecord left, OperatorReviewRecord right) =>
         left.ResultId == right.ResultId && left.TransactionId == right.TransactionId &&
-        left.ReviewKind == right.ReviewKind && left.State == right.State && left.UpdatedAtUtc == right.UpdatedAtUtc;
+        left.ReviewKind == right.ReviewKind && left.State == right.State && left.UpdatedAtUtc == right.UpdatedAtUtc &&
+        SameEvidence(left, right);
+
+    private static bool SameEvidence(OperatorReviewRecord left, OperatorReviewRecord right) =>
+        left.Version == right.Version && left.CaptureRoute == right.CaptureRoute &&
+        (left.WpdPair is null ? right.WpdPair is null : left.WpdPair.SameAs(right.WpdPair));
 }

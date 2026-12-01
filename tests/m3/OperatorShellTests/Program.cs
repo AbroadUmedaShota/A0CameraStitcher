@@ -109,6 +109,20 @@ if (args is ["--wpd-composite-screen-shot", _])
         return 1;
     }
 }
+if (args is ["--wpd-capture-screen"])
+{
+    try
+    {
+        RunOnStaRenderThread(WpdCaptureStageContracts.RunWindowAsync);
+        Console.WriteLine("PASS the Stage 3 capture, review, export and camera hold surface; hardwareOperations=0");
+        return 0;
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine($"FAIL the Stage 3 capture surface: {error}");
+        return 1;
+    }
+}
 if (args is ["--wpd-agent-lifecycle"])
 {
     try

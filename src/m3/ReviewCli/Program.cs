@@ -125,7 +125,8 @@ internal static class Program
             guiInstance = "gui-status and gui-show-review only: same-user same-session exact PID/start-time and pipe server PID verification; launcher and HardwareSingle are not supported",
             artifactVerification = "verify-review and GUI display reverify stored artifacts; neither is hardware or quality acceptance",
             limits = new { maxScanned = 1000, offset = "0..1000", limit = "1..25", defaultOffset = 0, defaultLimit = 25, verifyTimeoutSeconds = 40, guiStatusTimeoutSeconds = 5, guiShowReviewTimeoutSeconds = 45 },
-            unavailableOperations = new[] { "accept", "capture" },
+            unavailableOperations = new[] { "accept", "capture", "output", "export", "retake",
+                "release-camera-hold", "move-unknown-hold-record", "approve-capture-settings" },
             authorization = "current Windows account read permissions; GUI commands use same-user same-session pipes and GUI history gate; no elevation or acceptance authority",
             pagination = "offset is within each locked snapshot; concurrent changes can move later pages",
         };

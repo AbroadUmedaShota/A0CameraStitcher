@@ -1,0 +1,688 @@
+using System.IO;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using A0CameraStitcher.M3.Foundation;
+using A0CameraStitcher.M3.Foundation.Hardware;
+using A0CameraStitcher.M3.OperatorShell.Hardware;
+
+namespace A0CameraStitcher.M3.OperatorShell.ViewModels;
+
+/// <summary>The capture and review surface of an accepted stage-three session.</summary>
+public sealed class WpdCaptureStageViewModel : ObservableObject
+{
+    internal const string CalibrationText = "校正は開発用の画面で行ってください";
+    private const string WaitingForState = "カメラ用のプログラムの状態を読み直しています";
+    private const string UnconfirmedOperation = "操作の結果を確かめられませんでした";
+    private const string OperationRefused = "この操作は受け付けられませんでした";
+    private const string ReviewUnavailable = "合成画像を確かめられませんでした";
+    private const string SaveUnavailable = "書き出しを完了できませんでした";
+
+    private IWpdCameraAgentClientV3? _client;
+    private readonly WpdCameraAgentLifecycleV3? _host;
+    private readonly WpdLiveStageOptions _options;
+    private readonly Func<TimeSpan, CancellationToken, Task> _delay;
+    private readonly SemaphoreSlim _agentIo = new(1, 1);
+    private readonly WpdPairReviewService _reviews;
+    private readonly Func<byte[], ImageSource?> _decode;
+    private readonly AsyncRelayCommand _capture;
+    private readonly AsyncRelayCommand _output;
+    private readonly AsyncRelayCommand _export;
+    private readonly AsyncRelayCommand<WpdV3Hold> _release;
+    private readonly AsyncRelayCommand _approve;
+    private readonly AsyncRelayCommand _live;
+    private readonly AsyncRelayCommand<string> _step;
+    private readonly AsyncRelayCommand _automatic;
+    private readonly RelayCommand _retake;
+    private readonly RelayCommand _calibration;
+    private readonly RelayCommand _openSettings;
+    private readonly RelayCommand _closeSettings;
+    private readonly CancellationTokenSource _lifetime = new();
+    private CancellationTokenSource? _pollLifetime;
+    private long _generation;
+    private int _failedReads;
+    private bool _trustLost;
+    private bool _closing;
+    private WpdV3StateResult? _state;
+    private WpdV3StateResult? _sentAgainst;
+    private WpdV3CompositeFrameResult? _liveFrame;
+    private int? _displayedPlacementSerial;
+    private ImageSource? _liveImage;
+    private IReadOnlyList<WpdLivePaneViewModel> _panes = [];
+    private WpdCompositeViewMode _viewMode;
+    private string _movableAlias = string.Empty;
+    private WpdV3StepSize _stepSize = WpdV3StepSize.Coarse;
+    private WpdV3CaptureResult? _result;
+    private WpdPairReview? _verifiedReview;
+    private ImageSource? _resultImage;
+    private IReadOnlyList<WpdV3Row> _resultHoldRows = [];
+    private string? _dismissedRunId;
+    private bool _screenAllowsActions;
+    private bool _showSettings;
+    private bool _busy;
+    private bool _waitingForCapture;
+    private bool _closed;
+    private string _notice = string.Empty;
+
+    // The window's opt-in test seam injects a fake client and an isolated LocalAppData directory.
+    internal WpdCaptureStageViewModel(IWpdCameraAgentClientV3 client, string syntheticLocalApplicationData,
+        Func<byte[], ImageSource?>? decoder = null)
+        : this(client, null, new WpdPairReviewService(syntheticLocalApplicationData),
+            new WpdLiveStageOptions { FrameDecoder = decoder })
+    {
+    }
+
+    internal WpdCaptureStageViewModel(WpdCameraAgentLifecycleV3 host, string syntheticLocalApplicationData, WpdLiveStageOptions options)
+        : this(null, host, new WpdPairReviewService(syntheticLocalApplicationData), options)
+    {
+    }
+
+    private WpdCaptureStageViewModel(IWpdCameraAgentClientV3? client, WpdCameraAgentLifecycleV3? host,
+        WpdPairReviewService reviews, WpdLiveStageOptions options)
+    {
+        _client = client;
+        _host = host;
+        _reviews = reviews;
+        _options = options;
+        ArgumentOutOfRangeException.ThrowIfLessThan(options.MaxConsecutiveFailures, 1);
+        _delay = options.Delay ?? Task.Delay;
+        _decode = options.FrameDecoder ?? DecodeJpeg;
+        _capture = new AsyncRelayCommand(CaptureAsync, () => CanCapture);
+        _output = new AsyncRelayCommand(OutputAsync, () => CanOutput);
+        _export = new AsyncRelayCommand(ExportAsync, () => CanExport);
+        _release = new AsyncRelayCommand<WpdV3Hold>(ReleaseAsync, CanRelease);
+        _approve = new AsyncRelayCommand(ApproveAsync, () => CanApprove);
+        _live = new AsyncRelayCommand(LiveAsync, () => IsPreparationVisible && ReadyForAgentPress && AgentAllows(LivePress));
+        _step = new AsyncRelayCommand<string>(StepAsync, direction => ParseDirection(direction) is not null && CanStep);
+        _automatic = new AsyncRelayCommand(ReturnToAutomaticAsync,
+            () => CanMoveDisplayedPosition && AgentAllows(WpdV3Press.ReturnToAutomatic));
+        _retake = new RelayCommand(Retake, () => !_busy && CanRetake);
+        _calibration = new RelayCommand(() =>
+        {
+            _notice = CalibrationText;
+            OnPropertyChanged(nameof(Notice));
+        }, () => ShowCalibration);
+        _openSettings = new RelayCommand(() => SetSettings(true), () => IsPreparationVisible && !_busy);
+        _closeSettings = new RelayCommand(() => SetSettings(false), () => IsSettingsVisible && !_busy);
+    }
+
+    internal Func<WpdV3Confirm, bool>? Confirm { get; set; }
+    internal Func<string?>? ChooseExportFile { get; set; }
+    internal bool StartsRealAgent => _host?.StartsRealAgent == true;
+    internal string DiagnosticText => _host?.DiagnosticText ?? string.Empty;
+
+    public ICommand CaptureCommand => _capture;
+    public ICommand OutputCommand => _output;
+    public ICommand ExportCommand => _export;
+    public ICommand ReleaseCommand => _release;
+    public ICommand ApproveCommand => _approve;
+    public ICommand LiveCommand => _live;
+    public ICommand StepCommand => _step;
+    public ICommand AutomaticCommand => _automatic;
+    public ICommand RetakeCommand => _retake;
+    public ICommand CalibrationCommand => _calibration;
+    public ICommand OpenSettingsCommand => _openSettings;
+    public ICommand CloseSettingsCommand => _closeSettings;
+    public bool IsPreparationVisible => _result is null && !_showSettings;
+    public bool IsSettingsVisible => _result is null && _showSettings;
+    public bool IsResultVisible => _result is not null;
+    public ImageSource? LiveImage => _liveImage;
+    public ImageSource? ResultImage => _resultImage;
+    public IReadOnlyList<WpdCompositeViewOption> ViewModeOptions { get; } =
+        [new(WpdCompositeViewMode.Joined, WpdCompositeStageText.ViewJoinedText),
+         new(WpdCompositeViewMode.PerCamera, WpdCompositeStageText.ViewPerCameraText)];
+    public WpdCompositeViewMode SelectedViewMode
+    {
+        get => _viewMode;
+        set
+        {
+            if (_viewMode == value || !Enum.IsDefined(value))
+                return;
+            _viewMode = value;
+            ClearLiveImages();
+            NotifyControls();
+        }
+    }
+    public bool IsJoinedView => _viewMode == WpdCompositeViewMode.Joined;
+    public bool IsPerCameraView => _viewMode == WpdCompositeViewMode.PerCamera;
+    public IReadOnlyList<WpdLivePaneViewModel> Panes => _panes;
+    public IReadOnlyList<WpdV3LevelEntry> LevelRows => _state?.Level ?? [];
+    public IReadOnlyList<WpdV3StepCamera> MovableCameras => _state?.StepCameras ?? [];
+    public IReadOnlyList<WpdV3StepSizeText> StepSizes => TrustedStage && _client?.AcceptedHello is { } hello ? hello.Sizes : [];
+    public string MovableAlias
+    {
+        get => _movableAlias;
+        set
+        {
+            if (MovableCameras.Any(camera => camera.Alias == value) && SetProperty(ref _movableAlias, value))
+                _step.NotifyCanExecuteChanged();
+        }
+    }
+    public WpdV3StepSize StepSize
+    {
+        get => _stepSize;
+        set
+        {
+            if (StepSizes.Any(option => option.Size == value) && SetProperty(ref _stepSize, value))
+                _step.NotifyCanExecuteChanged();
+        }
+    }
+    public string StepReason => IsPerCameraView ? WpdCompositeStageText.StepOffPerCameraView :
+        _state?.Presses.FirstOrDefault(row => row.Press == WpdV3Press.StepPosition)?.Reason ?? string.Empty;
+    public IReadOnlyList<WpdV3Row> CompositeRows => _state?.Composite.Rows ?? [];
+    public IReadOnlyList<WpdV3Row> CaptureRows => _state?.Capture.Rows ?? [];
+    public IReadOnlyList<WpdV3Hold> Holds => _state?.Holds ?? [];
+    public IReadOnlyList<WpdV3Row> SettingsRows => _state?.Settings.Rows ?? [];
+    public string SettingsAction => _state?.Settings.Action ?? string.Empty;
+    public bool HasSettingsAction => SettingsAction.Length > 0;
+    public IReadOnlyList<WpdV3Row> ResultRows => _result?.Rows ?? [];
+    public IReadOnlyList<WpdV3Warning> ResultWarnings => _result?.Warnings ?? [];
+    public bool HasResultWarnings => ResultWarnings.Count > 0;
+    public IReadOnlyList<WpdV3Row> ResultHoldRows => _resultHoldRows;
+    public bool CanRetake => _result?.Choices.Contains(WpdV3Choice.Retake) == true;
+    public bool ShowOutput => _result?.Choices.Contains(WpdV3Choice.Output) == true;
+    public bool ShowCalibration => _result?.Choices.Contains(WpdV3Choice.Calibrate) == true;
+    public bool HasAcceptedReview => _verifiedReview?.Record.State == "Accepted";
+    public bool CanExport => !_closed && !_busy && HasAcceptedReview;
+    public string LiveAction => LivePress == WpdV3Press.StopLive ? "ライブを止める" : "ライブを始める";
+    public string LiveReason => _state?.Presses.FirstOrDefault(row => row.Press == LivePress)?.Reason ?? string.Empty;
+    public string Notice => _notice;
+    public string CaptureReason
+    {
+        get
+        {
+            if (_state is not { } state || _sentAgainst is not null || _waitingForCapture)
+                return WaitingForState;
+            if (!state.Capture.Allowed.Allowed)
+                return state.Capture.Allowed.Reason;
+            if (IsPerCameraView)
+                return "つないだ映像に切り替えてください";
+            return _displayedPlacementSerial != state.Placement.Serial ? "表示を更新しています" : string.Empty;
+        }
+    }
+
+    internal string OverallStateText => IsResultVisible ? "結果確認" : _state?.Capture.Status switch
+    {
+        WpdV3CaptureStatus.StoppingLive or WpdV3CaptureStatus.Capturing => "撮影処理中",
+        WpdV3CaptureStatus.Composing => "合成処理中",
+        _ => "撮影の準備",
+    };
+
+    internal string? CaptureBlocker => WpdStage3CaptureControls.CaptureBlocker(_state);
+    internal bool CanCapture => IsPreparationVisible && IsJoinedView && ReadyForAgentPress && !_waitingForCapture &&
+        WpdStage3CaptureControls.CanCapture(_client?.AcceptedHello?.Stage, _state, _displayedPlacementSerial, _screenAllowsActions);
+
+    private bool CanOutput => !_closed && !_busy && ShowOutput && _verifiedReview?.Record.State == "Pending";
+    private bool CanApprove => IsSettingsVisible && ReadyForAgentPress && HasSettingsAction && _state?.Settings.SettingsSerial > 0 &&
+        AgentAllows(WpdV3Press.ApproveCaptureSettings);
+    private bool TrustedStage => !_closed && !_trustLost &&
+        _client is { IsDistrusted: false, IsVersionMismatch: false, AcceptedHello.Stage: WpdCameraAgentProtocolV3.Stage };
+    private bool ReadyForAgentPress => !_closing && TrustedStage && _state is not null &&
+        _sentAgainst is null && !_busy && _screenAllowsActions;
+    private bool CanMoveDisplayedPosition => IsPreparationVisible && IsJoinedView && _liveFrame is not null && ReadyForAgentPress;
+    private bool CanStep => CanMoveDisplayedPosition && AgentAllows(WpdV3Press.StepPosition) &&
+        MovableCameras.Any(camera => camera.Alias == MovableAlias) && StepSizes.Any(option => option.Size == StepSize);
+
+    internal async Task InitializeAsync(CancellationToken token)
+    {
+        if (_host is null || _closed || _closing || _client is not null)
+            return;
+        var start = await _host.EnsureStartedAsync(token).ConfigureAwait(true);
+        if (start.Client is not { } connected)
+        {
+            _notice = start.Message;
+            NotifyControls();
+            return;
+        }
+        _client = connected;
+        _generation = _host.Snapshot.Generation;
+        await PollOnceAsync(token).ConfigureAwait(true);
+        if (_options.RunPollLoop && !_trustLost && !_closed && !_closing)
+        {
+            _pollLifetime = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+            _ = PollLoopAsync(_pollLifetime.Token);
+        }
+    }
+
+    internal async Task PollOnceAsync(CancellationToken token = default)
+    {
+        if (_client is not { } client || _closing || _closed || _trustLost)
+            return;
+        await _agentIo.WaitAsync(token).ConfigureAwait(true);
+        try
+        {
+            if (!CurrentAgentIsRunning() || _closing)
+            {
+                await ApplyStateAsync(null).ConfigureAwait(true);
+                return;
+            }
+
+            var state = (await client.GetStateAsync(token).ConfigureAwait(true)).Value;
+            WpdV3CompositeFrameResult? frame = null;
+            if (state is not null && IsPreparationVisible)
+            {
+                if (IsJoinedView && state.Composite.Status != WpdV3CompositeStatus.Unavailable &&
+                    state.Cameras.Any(camera => camera.State == WpdCameraState.Live) &&
+                    _liveFrame?.FrameNumber != state.Composite.FrameNumber)
+                    frame = (await client.GetCompositeFrameAsync(token).ConfigureAwait(true)).Value;
+                else if (IsPerCameraView)
+                    await ReadCameraPanesAsync(client, state, token).ConfigureAwait(true);
+            }
+            if (!CurrentAgentIsRunning() || _closing)
+                state = null;
+            await ApplyStateAsync(state, frame).ConfigureAwait(true);
+            if (_trustLost)
+                await StopAfterDistrustAsync(WpdLiveStageText.AlertDistrustedFrame).ConfigureAwait(true);
+            if (state is not null && !_trustLost)
+            {
+                _failedReads = 0;
+                if (_notice == WpdLiveStageText.AlertAgentGone)
+                {
+                    _notice = string.Empty;
+                    NotifyControls();
+                }
+            }
+        }
+        catch (Exception exception) when (exception is HardwareProtocolViolationException or HardwareCameraAgentServerIdentityException)
+        {
+            await StopAfterDistrustAsync(WpdLiveStageText.AlertDistrustedAgreement).ConfigureAwait(true);
+        }
+        catch (Exception exception) when (exception is IOException or TimeoutException)
+        {
+            await ApplyStateAsync(null).ConfigureAwait(true);
+            _failedReads++;
+            if (_failedReads >= _options.MaxConsecutiveFailures)
+            {
+                _notice = WpdLiveStageText.AlertAgentGone;
+                NotifyControls();
+            }
+        }
+        finally
+        {
+            _agentIo.Release();
+        }
+    }
+
+    private bool CurrentAgentIsRunning() => _host is null ||
+        _host.Snapshot is { Phase: WpdAgentLifecyclePhase.Running } snapshot && snapshot.Generation == _generation;
+
+    private async Task ReadCameraPanesAsync(IWpdCameraAgentClientV3 client, WpdV3StateResult state, CancellationToken token)
+    {
+        if (_panes.Count == 0)
+            _panes = state.Cameras.Select(camera => new WpdLivePaneViewModel(camera.Alias, _options.UtcNow)).ToArray();
+        foreach (var pane in _panes)
+        {
+            if (!IsPerCameraView || !IsPreparationVisible || _closing)
+                break;
+            var camera = state.Cameras.Single(status => status.Alias == pane.Alias);
+            pane.ApplyStatus(camera);
+            if (camera.State != WpdCameraState.Live || camera.FrameCount == 0 || camera.FrameCount == pane.LastFrameNumber)
+                continue;
+            var frame = (await client.GetFrameAsync(camera.Alias, token).ConfigureAwait(true)).Value;
+            if (frame is null || !IsPerCameraView || !IsPreparationVisible || _closing)
+                continue;
+            if (!WpdLiveFrameCheck.IsConsistent(frame) || TryDecode(frame.Jpeg) is not { } image)
+            {
+                _trustLost = true;
+                break;
+            }
+            pane.ApplyFrame(image, frame.FrameNumber);
+        }
+    }
+
+    private async Task PollLoopAsync(CancellationToken token)
+    {
+        try
+        {
+            while (!_trustLost && !_closing && CurrentAgentIsRunning())
+            {
+                var interval = _state?.Presses.Any(press => press.Press == WpdV3Press.StopLive && press.Allowed) == true
+                    ? _options.ActivePollInterval : _options.IdlePollInterval;
+                await _delay(interval, token).ConfigureAwait(true);
+                await PollOnceAsync(token).ConfigureAwait(true);
+            }
+            if (!_closing && !_trustLost)
+                await ApplyStateAsync(null).ConfigureAwait(true);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+        }
+    }
+
+    private async Task StopAfterDistrustAsync(string notice)
+    {
+        _trustLost = true;
+        await ApplyStateAsync(null).ConfigureAwait(true);
+        _notice = notice;
+        NotifyControls();
+        if (_host is not null)
+            await _host.ShutdownAsync().ConfigureAwait(true);
+    }
+
+    internal void SetScreenAllowsActions(bool allowed)
+    {
+        _screenAllowsActions = allowed;
+        NotifyControls();
+    }
+
+    // The lifecycle calls this on the dispatcher with the current state and the joined frame supplied for
+    // display. This method owns the decoded image and its placement token, so a read alone cannot move the token.
+    internal async Task ApplyStateAsync(WpdV3StateResult? state, WpdV3CompositeFrameResult? frame = null)
+    {
+        _state = TrustedStage ? state : null;
+        if (_state is null || !ReferenceEquals(_state, _sentAgainst))
+            _sentAgainst = null;
+
+        if (_state is null)
+            ClearLiveImages();
+        if (!IsJoinedView || _state is null || _state.Composite.Status == WpdV3CompositeStatus.Unavailable)
+        {
+            _liveFrame = null;
+            _liveImage = null;
+            _displayedPlacementSerial = IsJoinedView ? _state?.Placement.Serial : null;
+        }
+
+        if (_state is not null && !MovableCameras.Any(camera => camera.Alias == _movableAlias))
+            _movableAlias = MovableCameras.FirstOrDefault()?.Alias ?? string.Empty;
+        else if (frame is not null && (_liveFrame is not { } displayed || displayed.FrameNumber != frame.FrameNumber ||
+                     displayed.PlacementSerial != frame.PlacementSerial))
+        {
+            var sizeIsConsistent = frame.Width is > 0 and <= WpdCameraAgentProtocolV3.MaximumFrameDimension &&
+                frame.Height is > 0 and <= WpdCameraAgentProtocolV3.MaximumFrameDimension &&
+                WpdLiveFrameCheck.TryReadJpegSize(frame.Jpeg, out var width, out var height) &&
+                width == frame.Width && height == frame.Height;
+            _liveImage = sizeIsConsistent ? TryDecode(frame.Jpeg) : null;
+            _liveFrame = _liveImage is null ? null : frame;
+            _displayedPlacementSerial = _liveFrame?.PlacementSerial;
+            if (_liveFrame is null)
+            {
+                _trustLost = true;
+                _state = null;
+            }
+        }
+
+        if (_state?.Capture.Status is null or WpdV3CaptureStatus.StoppingLive or WpdV3CaptureStatus.Capturing or WpdV3CaptureStatus.Composing)
+            _waitingForCapture = false;
+
+        var ended = _state?.Capture.Result;
+        if (ended is not null && ended.RunId != _dismissedRunId && _result is null)
+        {
+            _waitingForCapture = false;
+            _result = ended;
+            _resultHoldRows = _state!.Holds.SelectMany(hold => hold.ResultRows).ToArray();
+            _notice = string.Empty;
+            NotifyControls();
+            if (ended.Kind == WpdV3ResultKind.Composite && ShowOutput)
+                await VerifyResultAsync(ended).ConfigureAwait(true);
+        }
+        else if (_result is not null && ended?.RunId == _result.RunId)
+        {
+            _resultHoldRows = _state!.Holds.SelectMany(hold => hold.ResultRows).ToArray();
+        }
+        NotifyControls();
+    }
+
+    private async Task VerifyResultAsync(WpdV3CaptureResult ended)
+    {
+        try
+        {
+            var review = await _reviews.OpenAsync(ended, _lifetime.Token).ConfigureAwait(true);
+            if (_closed || !ReferenceEquals(_result, ended))
+                return;
+            _resultImage = TryDecode(review.CompositeJpeg);
+            _verifiedReview = _resultImage is null ? null : review;
+            _notice = _verifiedReview is null ? ReviewUnavailable : string.Empty;
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            if (!_closed && ReferenceEquals(_result, ended))
+                _notice = ReviewUnavailable;
+        }
+    }
+
+    private Task CaptureAsync()
+    {
+        if (!CanCapture || _displayedPlacementSerial is not { } displayed)
+            return Task.CompletedTask;
+        _waitingForCapture = true;
+        return SendAsync((client, token) => client.CapturePairAsync(displayed, token), capture: true);
+    }
+
+    private WpdV3Press LivePress => _state?.Capture.Status is
+            WpdV3CaptureStatus.StoppingLive or WpdV3CaptureStatus.Capturing or WpdV3CaptureStatus.Composing ||
+        _state?.Cameras.Any(camera => camera.State is WpdCameraState.Starting or WpdCameraState.Live or WpdCameraState.Stopping) == true
+        ? WpdV3Press.StopLive : WpdV3Press.StartLive;
+
+    private Task LiveAsync()
+    {
+        var press = LivePress;
+        if (!IsPreparationVisible || !ReadyForAgentPress || !AgentAllows(press))
+            return Task.CompletedTask;
+        return SendAsync((client, token) => client.PressAsync(press, token));
+    }
+
+    private static WpdV3StepDirection? ParseDirection(string direction) =>
+        Enum.TryParse<WpdV3StepDirection>(direction, out var parsed) && Enum.IsDefined(parsed) ? parsed : null;
+
+    private Task StepAsync(string direction)
+    {
+        if (!CanStep || _liveFrame is not { } frame || ParseDirection(direction) is not { } move)
+            return Task.CompletedTask;
+        var alias = MovableAlias;
+        var size = StepSize;
+        return SendAsync((client, token) => client.StepPositionAsync(alias, move, size, frame.PlacementSerial, token));
+    }
+
+    private Task ReturnToAutomaticAsync()
+    {
+        if (!CanMoveDisplayedPosition || !AgentAllows(WpdV3Press.ReturnToAutomatic) || _liveFrame is not { } frame)
+            return Task.CompletedTask;
+        return SendAsync((client, token) => client.ReturnToAutomaticAsync(frame.PlacementSerial, token));
+    }
+
+    private void ClearLiveImages()
+    {
+        _liveFrame = null;
+        _liveImage = null;
+        _displayedPlacementSerial = null;
+        foreach (var pane in _panes)
+            pane.Close(WpdLivePaneState.NoAgent);
+    }
+
+    private bool AgentAllows(WpdV3Press press) => _state?.Presses.Any(row => row.Press == press && row.Allowed) == true;
+
+    private bool CanRelease(WpdV3Hold hold) => IsPreparationVisible && ReadyForAgentPress &&
+        AgentAllows(WpdV3Press.ReleaseCameraHold) && CurrentHold(hold) is not null;
+
+    private WpdV3Hold? CurrentHold(WpdV3Hold hold) => Holds.FirstOrDefault(current =>
+        current.HoldSerial == hold.HoldSerial && current.Confirm == hold.Confirm);
+
+    private Task ReleaseAsync(WpdV3Hold hold)
+    {
+        if (!CanRelease(hold) || Confirm?.Invoke(hold.Confirm) != true || !CanRelease(hold))
+            return Task.CompletedTask;
+        return SendAsync((client, token) => client.ReleaseCameraHoldAsync(hold.HoldSerial, token));
+    }
+
+    private Task ApproveAsync()
+    {
+        if (!CanApprove || _state?.Settings is not { } shown || Confirm?.Invoke(shown.Confirm) != true ||
+            !CanApprove || _state?.Settings is not { } current ||
+            current.SettingsSerial != shown.SettingsSerial || current.Confirm != shown.Confirm)
+            return Task.CompletedTask;
+        return SendAsync((client, token) => client.ApproveCaptureSettingsAsync(shown.SettingsSerial, token));
+    }
+
+    private async Task SendAsync(Func<IWpdCameraAgentClientV3, CancellationToken, Task<WpdV3Reply<WpdV3PressResult>>> send,
+        bool capture = false)
+    {
+        _busy = true;
+        _notice = string.Empty;
+        NotifyControls();
+        try
+        {
+            await _agentIo.WaitAsync(_lifetime.Token).ConfigureAwait(true);
+            try
+            {
+                if (_closing || !TrustedStage || _client is not { } active || !CurrentAgentIsRunning())
+                {
+                    await ApplyStateAsync(null).ConfigureAwait(true);
+                    return;
+                }
+                _sentAgainst = _state;
+                var reply = await send(active, _lifetime.Token).ConfigureAwait(true);
+                if (reply.Refusal is { } refusal)
+                {
+                    _notice = refusal.Text ?? (refusal.ResultCode == WpdCameraAgentProtocolV3.RefusalCodes.PressIdTableFull
+                        ? WpdCompositeStageText.PressTableFull : OperationRefused);
+                    if (capture)
+                        _waitingForCapture = false;
+                }
+            }
+            catch (Exception exception) when (exception is HardwareProtocolViolationException or HardwareCameraAgentServerIdentityException)
+            {
+                await StopAfterDistrustAsync(WpdLiveStageText.AlertDistrustedAgreement).ConfigureAwait(true);
+            }
+            finally
+            {
+                _agentIo.Release();
+            }
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            // A later state read can settle an unanswered press. This surface never resends it.
+            await ApplyStateAsync(null).ConfigureAwait(true);
+            _notice = UnconfirmedOperation;
+        }
+        finally
+        {
+            _busy = false;
+            NotifyControls();
+        }
+    }
+
+    private void Retake()
+    {
+        if (_busy || !CanRetake)
+            return;
+        _dismissedRunId = _result?.RunId;
+        _result = null;
+        _verifiedReview = null;
+        _resultImage = null;
+        _resultHoldRows = [];
+        _notice = string.Empty;
+        _showSettings = false;
+        NotifyControls();
+    }
+
+    private async Task OutputAsync()
+    {
+        if (!CanOutput || _verifiedReview is not { } displayed)
+            return;
+        await SaveAsync(async token =>
+        {
+            var accepted = await _reviews.AcceptAsync(displayed.Record, token).ConfigureAwait(true);
+            _verifiedReview = displayed with { Record = accepted };
+        }, "この合成画像を採用しました", ReviewUnavailable).ConfigureAwait(true);
+    }
+
+    private async Task ExportAsync()
+    {
+        if (!CanExport || _verifiedReview is not { } displayed || ChooseExportFile?.Invoke() is not { } destination ||
+            !CanExport || !ReferenceEquals(_verifiedReview, displayed))
+            return;
+        await SaveAsync(token => _reviews.ExportAsync(displayed.Record.ResultId, destination, token),
+            "書き出しました", SaveUnavailable).ConfigureAwait(true);
+    }
+
+    private async Task SaveAsync(Func<CancellationToken, Task> save, string success, string failure)
+    {
+        _busy = true;
+        NotifyControls();
+        try
+        {
+            await save(_lifetime.Token).ConfigureAwait(true);
+            _notice = success;
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            _notice = failure;
+        }
+        finally
+        {
+            _busy = false;
+            NotifyControls();
+        }
+    }
+
+    private void SetSettings(bool show)
+    {
+        _showSettings = show;
+        NotifyControls();
+    }
+
+    internal void Close()
+    {
+        if (_closed)
+            return;
+        _closed = true;
+        _pollLifetime?.Cancel();
+        _pollLifetime?.Dispose();
+        _lifetime.Cancel();
+        _lifetime.Dispose();
+    }
+
+    internal async Task<WpdAgentShutdownResult> ShutdownAsync()
+    {
+        _closing = true;
+        _pollLifetime?.Cancel();
+        NotifyControls();
+        await _agentIo.WaitAsync().ConfigureAwait(true);
+        try
+        {
+            await ApplyStateAsync(null).ConfigureAwait(true);
+            return _host is null
+                ? new WpdAgentShutdownResult(true, string.Empty)
+                : await _host.ShutdownAsync().ConfigureAwait(true);
+        }
+        finally
+        {
+            _agentIo.Release();
+        }
+    }
+
+    private void NotifyControls()
+    {
+        OnPropertyChanged(string.Empty);
+        _capture.NotifyCanExecuteChanged();
+        _retake.NotifyCanExecuteChanged();
+        _output.NotifyCanExecuteChanged();
+        _export.NotifyCanExecuteChanged();
+        _release.NotifyCanExecuteChanged();
+        _approve.NotifyCanExecuteChanged();
+        _live.NotifyCanExecuteChanged();
+        _step.NotifyCanExecuteChanged();
+        _automatic.NotifyCanExecuteChanged();
+        _calibration.NotifyCanExecuteChanged();
+        _openSettings.NotifyCanExecuteChanged();
+        _closeSettings.NotifyCanExecuteChanged();
+    }
+
+    private ImageSource? TryDecode(byte[] jpeg)
+    {
+        try { return _decode(jpeg); }
+        catch (Exception exception) when (exception is not OutOfMemoryException) { return null; }
+    }
+
+    private static ImageSource DecodeJpeg(byte[] jpeg)
+    {
+        using var stream = new MemoryStream(jpeg, writable: false);
+        var image = new BitmapImage();
+        image.BeginInit();
+        image.CacheOption = BitmapCacheOption.OnLoad;
+        image.StreamSource = stream;
+        image.EndInit();
+        image.Freeze();
+        return image;
+    }
+}

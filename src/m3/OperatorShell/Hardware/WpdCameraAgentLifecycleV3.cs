@@ -1,0 +1,206 @@
+using System.Diagnostics;
+using System.IO;
+using A0CameraStitcher.M3.Foundation.Hardware;
+
+namespace A0CameraStitcher.M3.OperatorShell.Hardware;
+
+/// <summary>One version-three Camera Agent, using the shared process, peer and press-attempt guards.</summary>
+internal sealed class WpdCameraAgentLifecycleV3 : IAsyncDisposable
+{
+    private readonly WpdAgentProcessHost<IWpdCameraAgentClientV3> _host;
+    private readonly WpdAgentAnswerTimes _answerTimes = new();
+
+    internal WpdCameraAgentLifecycleV3(string baseDirectory, string agentExecutablePath)
+        : this(baseDirectory, agentExecutablePath, new WpdAgentDiagnosticLog())
+    {
+    }
+
+    private WpdCameraAgentLifecycleV3(string baseDirectory, string agentExecutablePath, WpdAgentDiagnosticLog diagnostics)
+        : this(baseDirectory, agentExecutablePath, new SystemWpdAgentProcessLauncher(diagnostics),
+            SystemWpdAgentProcessLauncher.CurrentProcessIdentity, WpdCameraAgentLaunch.NewPipeName,
+            static (pipeName, processId) => new NamedPipeHardwareCameraAgentTransport(
+                pipeName, processId, connectTimeout: WpdCameraAgentLaunch.PipeConnectTimeout),
+            static transport => new WpdCameraAgentClientV3(transport), Task.Delay, new WpdAgentLifecycleOptions(), diagnostics)
+    {
+    }
+
+    internal WpdCameraAgentLifecycleV3(string baseDirectory, string agentExecutablePath,
+        IWpdAgentProcessLauncher launcher, Func<WpdParentIdentity> parentIdentity, Func<string> pipeNameFactory,
+        Func<string, int, IHardwareCameraAgentTransport> transportFactory,
+        Func<IHardwareCameraAgentTransport, IWpdCameraAgentClientV3> clientFactory,
+        Func<TimeSpan, CancellationToken, Task> delay, WpdAgentLifecycleOptions options, WpdAgentDiagnosticLog? diagnostics = null)
+    {
+        StartsRealAgent = launcher is SystemWpdAgentProcessLauncher;
+        _host = new WpdAgentProcessHost<IWpdCameraAgentClientV3>(
+            baseDirectory, agentExecutablePath, launcher, parentIdentity, pipeNameFactory, transportFactory,
+            new WpdAgentTalkV3(clientFactory, options, delay, _answerTimes), options, diagnostics);
+    }
+
+    public bool StartsRealAgent { get; }
+    public WpdAgentLifecycleSnapshot Snapshot => _host.Snapshot;
+
+    public string DiagnosticText
+    {
+        get
+        {
+            var agent = _host.DiagnosticText;
+            var own = _answerTimes.Format();
+            return agent.Length == 0 ? own : own.Length == 0 ? agent : agent + "\n" + own;
+        }
+    }
+
+    public Task<WpdAgentStartOutcome<IWpdCameraAgentClientV3>> EnsureStartedAsync(CancellationToken token = default) =>
+        _host.EnsureStartedAsync(token);
+
+    public Task<WpdAgentShutdownResult> ShutdownAsync(CancellationToken token = default) => _host.ShutdownAsync(token);
+
+    public ValueTask DisposeAsync() => _host.DisposeAsync();
+}
+
+internal sealed class WpdAgentTalkV3(
+    Func<IHardwareCameraAgentTransport, IWpdCameraAgentClientV3> createClient,
+    WpdAgentLifecycleOptions options,
+    Func<TimeSpan, CancellationToken, Task> delay,
+    WpdAgentAnswerTimes answerTimes) : IWpdAgentTalk<IWpdCameraAgentClientV3>
+{
+    public IWpdCameraAgentClientV3 CreateClient(WpdAgentRun<IWpdCameraAgentClientV3> run,
+        IHardwareCameraAgentTransport transport) => new PressTrackingClient(run, createClient(transport), answerTimes);
+
+    public bool IsDistrusted(IWpdCameraAgentClientV3 client) => client.IsDistrusted;
+
+    public async Task<WpdAgentStartFailure> HandshakeAsync(WpdAgentRun<IWpdCameraAgentClientV3> run, CancellationToken token)
+    {
+        for (var attempt = 0; attempt < options.StartupAttempts; attempt++)
+        {
+            if (run.Process.HasExited)
+                return WpdAgentStartFailure.ExitedDuringStart;
+            try
+            {
+                var reply = await run.Client.HelloAsync(token).ConfigureAwait(false);
+                if (!reply.Succeeded)
+                    return WpdAgentStartFailure.HelloRefused;
+                return run.Client.AcceptedHello?.Stage == WpdCameraAgentProtocolV3.Stage
+                    ? WpdAgentStartFailure.None : WpdAgentStartFailure.VersionMismatch;
+            }
+            catch (HardwareCameraAgentServerIdentityException)
+            {
+                return WpdAgentStartFailure.PeerNotVerified;
+            }
+            catch (HardwareProtocolViolationException)
+            {
+                return run.Client.IsVersionMismatch
+                    ? WpdAgentStartFailure.VersionMismatch : WpdAgentStartFailure.AgreementBroken;
+            }
+            catch (Exception exception) when (exception is IOException or TimeoutException)
+            {
+                if (attempt + 1 < options.StartupAttempts)
+                    await delay(options.StartupRetryDelay, token).ConfigureAwait(false);
+            }
+        }
+        return run.Process.HasExited ? WpdAgentStartFailure.ExitedDuringStart : WpdAgentStartFailure.NoAnswer;
+    }
+
+    public async Task<bool> StopAndWaitAsync(WpdAgentRun<IWpdCameraAgentClientV3> run, CancellationToken token)
+    {
+        var client = run.Client;
+        if (client.IsVersionMismatch || client.AcceptedHello is null || run.Process.HasExited)
+            return run.Process.HasExited;
+
+        var stopsSent = 1;
+        var maxStops = Math.Min(options.MaxStopPresses, WpdCameraAgentLifetimeV2.MaximumStopPressesPerShutdown);
+        var lastStopAccepted = await SendStopAsync(client, token).ConfigureAwait(false);
+        for (var attempt = 0; attempt < options.StopPollAttempts; attempt++)
+        {
+            if (run.Process.HasExited)
+                return true;
+            await delay(options.StopPollDelay, token).ConfigureAwait(false);
+            try
+            {
+                if (await client.GetStateAsync(token).ConfigureAwait(false) is not { Value: { } state })
+                    continue;
+                // Stopping the live view does not end a capture whose shutter may already
+                // have fired. Keep waiting for completion and any automatic live restart.
+                if (state.Capture.Status is WpdV3CaptureStatus.None or WpdV3CaptureStatus.Ended &&
+                    state.Cameras.All(camera => camera.State == WpdCameraState.Stopped) &&
+                    state.Presses.Any(press => press.Press == WpdV3Press.StartLive && press.Allowed))
+                    return true;
+                if (lastStopAccepted && stopsSent < maxStops &&
+                    state.Presses.Any(press => press.Press == WpdV3Press.StopLive && press.Allowed))
+                {
+                    stopsSent++;
+                    lastStopAccepted = await SendStopAsync(client, token).ConfigureAwait(false);
+                }
+            }
+            catch (Exception exception) when (IsReadFailure(exception))
+            {
+                // Keep the process handle after an unconfirmed stop.
+            }
+        }
+        return run.Process.HasExited;
+    }
+
+    private static async Task<bool> SendStopAsync(IWpdCameraAgentClientV3 client, CancellationToken token)
+    {
+        try
+        {
+            return (await client.PressAsync(WpdV3Press.StopLive, token).ConfigureAwait(false)).Succeeded;
+        }
+        catch (Exception exception) when (IsReadFailure(exception))
+        {
+            return false;
+        }
+    }
+
+    private static bool IsReadFailure(Exception exception) =>
+        exception is IOException or TimeoutException or HardwareProtocolViolationException or InvalidOperationException;
+
+    private sealed class PressTrackingClient(WpdAgentRun<IWpdCameraAgentClientV3> run,
+        IWpdCameraAgentClientV3 inner, WpdAgentAnswerTimes times) : IWpdCameraAgentClientV3
+    {
+        public IReadOnlyList<string> RegisteredAliases => inner.RegisteredAliases;
+        public WpdV3HelloResult? AcceptedHello => inner.AcceptedHello;
+        public bool IsDistrusted => inner.IsDistrusted;
+        public bool IsVersionMismatch => inner.IsVersionMismatch;
+
+        public Task<WpdV3Reply<WpdV3HelloResult>> HelloAsync(CancellationToken cancellationToken = default) =>
+            inner.HelloAsync(cancellationToken);
+
+        public Task<WpdV3Reply<WpdV3StateResult>> GetStateAsync(CancellationToken cancellationToken = default) =>
+            inner.GetStateAsync(cancellationToken);
+
+        public Task<WpdV3Reply<WpdFrameResult>> GetFrameAsync(string cameraAlias, CancellationToken cancellationToken = default) =>
+            inner.GetFrameAsync(cameraAlias, cancellationToken);
+
+        public Task<WpdV3Reply<WpdV3CompositeFrameResult>> GetCompositeFrameAsync(CancellationToken cancellationToken = default) =>
+            inner.GetCompositeFrameAsync(cancellationToken);
+
+        public Task<WpdV3Reply<WpdV3PressResult>> PressAsync(WpdV3Press press, CancellationToken cancellationToken = default) =>
+            SendAsync(press, () => inner.PressAsync(press, cancellationToken));
+
+        public Task<WpdV3Reply<WpdV3PressResult>> StepPositionAsync(string cameraAlias, WpdV3StepDirection direction,
+            WpdV3StepSize size, int seenSerial, CancellationToken cancellationToken = default) =>
+            SendAsync(WpdV3Press.StepPosition, () => inner.StepPositionAsync(cameraAlias, direction, size, seenSerial, cancellationToken));
+
+        public Task<WpdV3Reply<WpdV3PressResult>> CapturePairAsync(int seenSerial, CancellationToken cancellationToken = default) =>
+            SendAsync(WpdV3Press.CapturePair, () => inner.CapturePairAsync(seenSerial, cancellationToken));
+
+        public Task<WpdV3Reply<WpdV3PressResult>> ReturnToAutomaticAsync(int seenSerial, CancellationToken cancellationToken = default) =>
+            SendAsync(WpdV3Press.ReturnToAutomatic, () => inner.ReturnToAutomaticAsync(seenSerial, cancellationToken));
+
+        public Task<WpdV3Reply<WpdV3PressResult>> ReleaseCameraHoldAsync(int seenHoldSerial, CancellationToken cancellationToken = default) =>
+            SendAsync(WpdV3Press.ReleaseCameraHold, () => inner.ReleaseCameraHoldAsync(seenHoldSerial, cancellationToken));
+
+        public Task<WpdV3Reply<WpdV3PressResult>> ApproveCaptureSettingsAsync(int seenSettingsSerial, CancellationToken cancellationToken = default) =>
+            SendAsync(WpdV3Press.ApproveCaptureSettings, () => inner.ApproveCaptureSettingsAsync(seenSettingsSerial, cancellationToken));
+
+        private async Task<WpdV3Reply<WpdV3PressResult>> SendAsync(WpdV3Press press, Func<Task<WpdV3Reply<WpdV3PressResult>>> send)
+        {
+            if (!run.TryMarkPressAttempted())
+                throw new InvalidOperationException("The Agent is being ended; nothing is pressed on it.");
+            var started = Stopwatch.GetTimestamp();
+            var reply = await send().ConfigureAwait(false);
+            times.Record(press.ToString(), (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+            return reply;
+        }
+    }
+}
