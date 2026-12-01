@@ -459,9 +459,10 @@ const WpdAgentV3Warning* FindWarning(const WpdAgentV3Result& result, WpdAgentV3W
     for (const auto& warning : result.warnings) if (warning.code == code) return &warning;
     return nullptr;
 }
-const WpdAgentV3Row* FindRow(const WpdAgentV3Result& result, const std::string& kind) {
-    for (const auto& row : result.rows) if (row.kind == kind) return &row;
-    return nullptr;
+// A row of the kind with exactly this text (the kind can have several rows: the registration rows are one per sentence).
+bool HasRow(const WpdAgentV3Result& result, const std::string& kind, const std::string& text) {
+    for (const auto& row : result.rows) if (row.kind == kind && row.text == text) return true;
+    return false;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -608,9 +609,11 @@ CaptureAgreement CaptureHere(Agent& agent, StillRig& rig, const std::string& lab
             return agreement;
         }
         ++scenes_that_corrected;
-        const auto* correction_row = FindRow(captured->completion.result, "correction");
-        Expect(captured->completion.result.record.photo_correction == WpdAgentV3PhotoCorrection::Corrected && correction_row != nullptr && !correction_row->text.empty(),
-            label + ": the capture's result says the photo correction in its record and in its row");
+        // The result has no row of a kind of its own for the photo correction: the report's sentence of it is one of the registration rows.
+        const auto correction_text = wpd_agent_still_capture_detail::FitPipeTextOrEmpty(PhotoCorrectionText(record));
+        Expect(captured->completion.result.record.photo_correction == WpdAgentV3PhotoCorrection::Corrected && !correction_text.empty() &&
+                HasRow(captured->completion.result, "registration", correction_text),
+            label + ": the capture's result says the photo correction in its record and in a registration row");
     }
     if (!options.outcome.empty()) {
         Expect(agreement.outcome == options.outcome, label + ": the photo correction's outcome is " + options.outcome + " (" + ReasonOfOutcome(options.outcome) + "), not " +
@@ -736,7 +739,10 @@ CaptureAgreement CaptureHere(Agent& agent, StillRig& rig, const std::string& lab
         Expect(SameMappingValue(after->plan->live->baked, registration.level.mapping),
             label + ": the live C after the capture is drawn with the mapping that the JPEG was made with");
         Expect(!SameMappingBits(after->plan->live->baked, agreement.drawn), label + ": the live C moved from the position it was drawn with before the capture");
-        Expect(static_cast<std::uint64_t>(State(agent).placement.serial) == next.serial, label + ": the pipe's state says the new serial");
+        // The pipe's placement is the machine's view of the session (the stage 3 session reads it so; the stage 2 placement cannot say after-capture).
+        const auto pipe_placement = wpd_agent_v3_session_detail::PlacementOf(agent.session.PlacementView());
+        Expect(pipe_placement.source == WpdAgentV3PlacementSource::AfterCapture && static_cast<std::uint64_t>(pipe_placement.serial) == next.serial,
+            label + ": the pipe's placement says after-capture and the new serial");
     } else if (carried_runtime && after && after->plan && after->plan->live) {
         Expect(SameSnapshot(SnapshotOf(*carried_runtime), agreement.given), label + ": the next StartLive carries P, its serial, its source and its amounts");
         Expect(SameMappingBits(after->plan->live->baked, agreement.given.mapping) && after->placement_serial == agreement.given.serial,
