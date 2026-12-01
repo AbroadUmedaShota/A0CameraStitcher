@@ -348,19 +348,11 @@ public static class WpdCameraAgentProtocolV4
 
     public static IReadOnlyList<string> ImageRoles { get; } = Array.AsReadOnly(["composite", "original"]);
 
-    public static IReadOnlyList<string> WarningCodes { get; } = Array.AsReadOnly(
-    [
-        "seam-displacement",
-        "seam-dx-unmeasured",
-        "seam-unmeasurable",
-        "placement-unverified",
-        "placement-mismatch",
-        "gate-configuration",
-        "gate-not-run",
-        "geometry-level",
-        "time-budget",
-        "capture-deadline",
-    ]);
+    /// <summary>
+    /// The warning codes of a result. They are the table of the previous version, by reference and not by copy, so that
+    /// the two agreements never differ in a code or in the order of the codes.
+    /// </summary>
+    public static IReadOnlyList<string> WarningCodes => WpdCameraAgentProtocolV3.WarningCodes;
 
     /// <summary>The limit of warnings in one result: one per code, since a code is not listed twice.</summary>
     public static int MaximumWarnings => WarningCodes.Count;
