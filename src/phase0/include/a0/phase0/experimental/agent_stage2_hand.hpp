@@ -26,6 +26,22 @@ inline LiveHandPressResult AgentHandPress(LiveHandLane& lane, LiveHandButton but
     return lane.Press(button, fine, std::optional<std::uint64_t>(seen_serial));
 }
 
+// The Agent's entrance for the button "back to automatic" (#437). The press carries the serial of the picture the person saw and is judged as a hand step
+// is (LiveHandLane::Press): a picture older than the last change of P that no hand step made, or a serial that P has not reached (`serial_now` is P's), is
+// taken, logged, and answered with the sentence of a stale picture; nothing is changed. Otherwise the lane takes the press, without the sentences that name
+// the button "自動調整", which the operator app has not. What it came to is the lane's notice.
+inline void AgentHandReturnPress(LiveHandLane& lane, std::uint64_t seen_serial, std::uint64_t serial_now) {
+    const bool stale = seen_serial < lane.last_non_hand_serial, ahead = seen_serial > serial_now;
+    if (stale || ahead) {
+        lane.Log(std::string("C ui_live_return_to_automatic refused=") + (stale ? "seen-serial-stale" : "seen-serial-ahead") +
+            " seen_serial=" + std::to_string(seen_serial) + " last_non_hand_serial=" + std::to_string(lane.last_non_hand_serial) +
+            " serial=" + std::to_string(serial_now) + " quality_accepted=0");
+        lane.SetNotice(LiveHandSeenSerialStaleText());
+        return;
+    }
+    (void)lane.PressReturnToAutomatic(false);
+}
+
 // The session before is over and the next one is about to begin (every allowed StartLive, whether or not its condition can be read), as the
 // development preview does it when a session begins: the check that runs is waited for and its result taken (a position that it accepted goes
 // into the machine that the next session carries over, so the host copies that machine only after this call), what waited is dropped, and the

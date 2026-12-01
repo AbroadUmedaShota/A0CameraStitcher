@@ -32,6 +32,7 @@ struct FactoryStage {
     bool BeginStillClose() { return false; }
     StillCloseProgress PollStillClose() { return StillCloseProgress::failed; }
     std::optional<View> FreezeStillView(std::uint32_t) { return std::nullopt; }
+    bool ReturnToAutomatic(std::uint32_t) { return false; }
     void EndStillClose() {}
 };
 

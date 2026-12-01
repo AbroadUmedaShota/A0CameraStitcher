@@ -265,6 +265,14 @@ public:
 
     void EndStillClose() noexcept {still_closing_=false;still_stop_sent_=false;}
 
+    // "自動に戻す" from the pipe (stage 3). False: not allowed now (no runtime or no lanes, or Live is not running); nothing was changed. True: taken, and what it
+    // came to is said in the handNotice row (AgentHandReturnPress: the development preview's sentences, a stale picture judged as a hand step's is).
+    [[nodiscard]] bool ReturnToAutomatic(std::uint32_t seen_serial){
+        if(!base_.LiveRunning() || !runtime_ || !lane_)return false;
+        AgentHandReturnPress(*hand_,seen_serial,runtime_->Status().placement.serial);
+        return true;
+    }
+
     // ---- read by a camera-free test ----
     [[nodiscard]] std::shared_ptr<LiveRegistrationRuntime> PositionRuntime() const {return runtime_;}
     // The stage 1 session's own answer for a frame (what Frame passes on).

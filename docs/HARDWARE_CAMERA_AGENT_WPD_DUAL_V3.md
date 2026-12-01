@@ -182,6 +182,7 @@ Agent が受けた `pressId` を覚える表は v2 のとおり 2 つに分け�
 - 写真から位置を直す（撮影の中で、直す条件がそろった時だけ）と、`source` は `after-capture` になり、`serial` は焼き直しが通ってから 1 進む。直す前は `CapturePair` を `compositeNotReady` で断る
 - 手で直した位置（`manual`）は、撮影が変えない。写真からの直しもしない（`record.photoCorrection` は `kept-by-hand`）
 - `ReturnToAutomatic` が許されるのは、`source` が `manual` で、ライブが動いていて、撮影の途中でない時だけ。戻った後の位置の出どころは、最初の手の刻みの前の位置（`fixed-condition` か `after-capture`）
+- `ReturnToAutomatic` を受けた後の結果（戻す・手で直した位置が無い・描き終わるまで待つ・手の確かめの途中・古い絵への押下など）は、`PressAccepted` の後に `composite.rows` の `handNotice` で言う。文は開発用の画面の「自動に戻す」と同じ関数が作り、開発用の画面にある「自動調整」の名は出さない。戻した位置が描かれると `placementNote` の行（v2 の文書の行の表）が戻したことを言う。次の撮影は、この戻した位置で JPEG を作る
 
 ### `holds`・`holdsReadable`
 

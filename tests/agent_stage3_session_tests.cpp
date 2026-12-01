@@ -251,6 +251,23 @@ void TestSession() {
         State(dispatcher).placement.source == WpdAgentV3PlacementSource::Manual, "stale return is left to the Stage 2 position lane");
     Check(SendPress(dispatcher, Press::ReturnToAutomatic, 42, 15).success &&
         State(dispatcher).placement.source == WpdAgentV3PlacementSource::FixedCondition, "return calls the same Stage 2 lane with the seen serial");
+
+    // When the button can be pressed: a hand-set position and every camera live. Otherwise the state refuses it with a reason that the screen shows, and a
+    // press that comes anyway is refused with the matching code.
+    const auto return_row = [&] {
+        for (const auto& press : State(dispatcher).presses) if (press.press == Press::ReturnToAutomatic) return press;
+        throw std::runtime_error("the state has no row for the return press");
+    };
+    live.placement = {WpdAgentV2PlacementSource::Manual, 43};
+    Check(return_row().allowed && return_row().reason.empty(), "the button is allowed for a hand-set position while every camera is live");
+    live.placement = {WpdAgentV2PlacementSource::FixedCondition, 43};
+    Check(!return_row().allowed && !return_row().reason.empty(), "the button is refused with a reason when no position was set by hand");
+    Refused(SendPress(dispatcher, Press::ReturnToAutomatic, 43, 16), Code::NoManualPosition);
+    live.placement = {WpdAgentV2PlacementSource::Manual, 43};
+    live.camera = WpdAgentCameraState::Stopped;
+    Check(!return_row().allowed && !return_row().reason.empty(), "the button is refused with a reason while Live is not running");
+    Refused(SendPress(dispatcher, Press::ReturnToAutomatic, 43, 17), Code::LiveNotRunning);
+    live.camera = WpdAgentCameraState::Live;
 }
 
 void TestImmutableRecords() {
@@ -391,6 +408,14 @@ void TestSourceBoundaries(const fs::path& source) {
         "the product entry binds v3 to the verified registration and still port");
     Check(body.find("WpdCameraAgentV2Dispatcher<") == std::string::npos,
         "the product entry has a single active dispatcher");
+
+    // The product's boundaries give the button "back to automatic" to the stage 2 session, with the serial that the press carries. Without it the press is
+    // always refused as having no hand position (the session reports the press as not allowed when its boundary is empty).
+    std::ifstream product(headers / "wpd_agent_product_still.hpp", std::ios::binary);
+    Check(product.good(), "could inspect the product boundaries");
+    const std::string product_body{std::istreambuf_iterator<char>(product), std::istreambuf_iterator<char>()};
+    Check(product_body.find("boundaries.return_to_automatic = [](Stage2Session& stage, std::uint32_t seen_serial) { return stage.ReturnToAutomatic(seen_serial); };") !=
+        std::string::npos, "the product boundary hands the return press and its seen serial to the stage 2 session");
 }
 } // namespace
 
