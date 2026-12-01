@@ -76,8 +76,8 @@ void WriteBytesExclusive(const fs::path& path, const std::vector<unsigned char>&
 }
 
 void PublishWithoutReplace(const fs::path& from, const fs::path& to) {
-    // The folder the file is moved into is checked from the volume down just before the move: a move into another folder (a hold
-    // that is released, a file that is published) must not follow a link that was put there after the folder was prepared.
+    // Both parents are checked from the volume down so a move between folders does not follow a newly placed link.
+    RequireReparseFreeChain(from.parent_path());
     RequireReparseFreeChain(to.parent_path());
     SetLastError(ERROR_SUCCESS);
     if (GetFileAttributesW(to.c_str()) != INVALID_FILE_ATTRIBUTES ||
