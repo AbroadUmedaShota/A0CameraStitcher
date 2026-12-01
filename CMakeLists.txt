@@ -644,7 +644,8 @@ a0_defer_to_end_of_configure(a0_assert_no_link_dependency a0_m2_grid_sheet_tilt)
 # target that runs the one-button recalibration with the grid reading.
 set(A0_GRID_SHEET_TILT_ALLOWED_USERS a0_m2_grid_sheet_tilt m2_grid_sheet_tilt_contracts m2_grid_sheet_tilt_display_tests
     a0_recalibration_grid_reading a0_recalibration_job_tests m2_recalibration_grid_reading_contracts A0CameraStitcher.StillReview
-    A0CameraStitcher.WpdDualPreview a0_preview_settings_write_confirm_tests A0CameraStitcher.WpdCameraAgent a0_agent_stage3_capture_tests)
+    A0CameraStitcher.WpdDualPreview a0_preview_settings_write_confirm_tests A0CameraStitcher.WpdCameraAgent a0_agent_stage3_capture_tests
+    a0_agent_stage4_recalibration_tests)
 function(a0_assert_grid_sheet_tilt_reached_only_by)
     if(NOT TARGET a0_m2_grid_sheet_tilt)
         message(FATAL_ERROR "a0_m2_grid_sheet_tilt is checked but not defined")
@@ -756,7 +757,8 @@ if(A0_BUILD_WPD_DUAL_PREVIEW OR A0_BUILD_WPD_CAMERA_AGENT)
         A0CameraStitcher.WpdDualPreview a0_preview_settings_write_confirm_tests A0CameraStitcher.StillReview a0_still_review_tests
         a0_still_review_lens_tests a0_still_review_registration_tests a0_pair_review_registration_tests a0_confirmed_position_cover_tests
         a0_seam_crops_tests a0_recalibration_job_tests a0_agent_stage3_capture_tests a0_agent_stage3_capture_agreement_tests
-        A0CameraStitcher.WpdCameraAgent)
+        A0CameraStitcher.WpdCameraAgent a0_agent_stage4_session_tests a0_agent_stage4_recalibration_tests a0_agent_stage4_live_agreement_tests
+        a0_agent_recalibration_sinks_tests)
     function(a0_assert_still_review_reached_only_by)
         if(NOT TARGET a0_m2_still_review)
             message(FATAL_ERROR "a0_m2_still_review is checked but not defined")
