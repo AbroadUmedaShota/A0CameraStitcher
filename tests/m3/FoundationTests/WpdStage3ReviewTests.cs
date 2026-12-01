@@ -1,0 +1,137 @@
+using System.Security.Cryptography;
+using A0CameraStitcher.M3.Foundation;
+using A0CameraStitcher.M3.Foundation.Hardware;
+
+static class WpdStage3ReviewTests
+{
+    private static WpdV3StateResult State(string sample) => WpdCameraAgentProtocolV3Codec.DeserializeStateResponse(
+        WpdCameraAgentProtocolV3Tests.Read(sample + ".response.json"), "wd-0002",
+        WpdCameraAgentProtocolV3Tests.Registered).Value ?? throw new InvalidDataException("Expected a state fixture.");
+
+    internal static Task CaptureUsesOnlyCurrentStage3StateAsync()
+    {
+        var ready = State("state-live-ready");
+        foreach (int? stage in new int?[] { null, 0, 1, 2, 4 })
+            Check.False(WpdStage3CaptureControls.CanCapture(stage, ready, ready.Placement.Serial, true),
+                "Only an accepted stage 3 hello allows capture.");
+        Check.True(WpdStage3CaptureControls.CanCapture(3, ready, ready.Placement.Serial, true),
+            "The shown placement can be captured when the Agent permits it.");
+        Check.False(WpdStage3CaptureControls.CanCapture(3, ready, ready.Placement.Serial + 1, true),
+            "A different placement is not the position the operator saw.");
+        Check.False(WpdStage3CaptureControls.CanCapture(3, ready, null, true), "No displayed placement is not permission.");
+        Check.False(WpdStage3CaptureControls.CanCapture(3, ready, ready.Placement.Serial, false), "The review page cannot capture.");
+        Check.False(WpdStage3CaptureControls.CanCapture(3, null, ready.Placement.Serial, true), "No state means no permission.");
+        foreach (var sample in new[] { "state-hold-power-cycle", "state-holds-unreadable" })
+        {
+            var blocked = State(sample);
+            Check.Equal(WpdStage3CaptureControls.CameraInspectionRequired, WpdStage3CaptureControls.CaptureBlocker(blocked));
+            Check.False(WpdStage3CaptureControls.CanCapture(3, blocked, blocked.Placement.Serial, true),
+                "A hold or unreadable holds blocks capture.");
+        }
+        Check.Equal<string?>(null, WpdStage3CaptureControls.CaptureBlocker(ready));
+        return Task.CompletedTask;
+    }
+
+    internal static async Task WpdReviewVerifiesOpenAcceptAndExportAsync()
+    {
+        using var directory = new TestDirectory();
+        var service = new WpdPairReviewService(directory.Path);
+        var source = State("state-capture-composite-warning").Capture.Result!;
+        var run = Path.Combine(directory.Path, "A0CameraStitcher", "operator-wpd", "pairs", source.RunId);
+        var review = Path.Combine(run, "review", "uncalibrated-review.jpg");
+        var fallback = Path.Combine(run, "review-fallback", "uncalibrated-review.jpg");
+        var a = Path.Combine(run, "capture", "CAM-A", "original.jpg");
+        var b = Path.Combine(run, "capture", "CAM-B", "original.jpg");
+        byte[] composite = [0xff, 0xd8, 1, 0xff, 0xd9];
+        byte[] originalA = [0xff, 0xd8, 2, 0xff, 0xd9];
+        byte[] originalB = [0xff, 0xd8, 3, 0xff, 0xd9];
+        Save(fallback, composite);
+        Save(a, originalA);
+        Save(b, originalB);
+        var result = source with
+        {
+            Images = source.Images.Select(image =>
+            {
+                var bytes = image.Role == WpdV3ImageRole.Composite ? composite :
+                    image.CameraAlias == "CAM-A" ? originalA : originalB;
+                return image with { Bytes = bytes.Length, Sha256 = Convert.ToHexString(SHA256.HashData(bytes)) };
+            }).ToArray()
+        };
+        var changed = (byte[])composite.Clone();
+        changed[2] = 8;
+
+        await Check.ThrowsAsync<InvalidDataException>(() => service.OpenAsync(result with { RunId = "../pairs" }));
+        Save(fallback, changed);
+        await Check.ThrowsAsync<InvalidDataException>(() => service.OpenAsync(result));
+        Save(fallback, composite);
+        Save(review, composite);
+        await Check.ThrowsAsync<InvalidDataException>(() => service.OpenAsync(result));
+        File.Delete(review);
+
+        var pending = await service.OpenAsync(result);
+        var facts = pending.Record.WpdPair!;
+        Check.SequenceEqual(composite, pending.CompositeJpeg);
+        Check.Equal("Pending", pending.Record.State);
+        Check.Equal<int?>(2, pending.Record.Version);
+        Check.Equal("WpdDual", pending.Record.CaptureRoute);
+        Check.Equal("UnconfirmedPair", pending.Record.ReviewKind);
+        Check.SequenceEqual(source.Warnings.Select(warning => warning.Code), facts.WarningCodes);
+        Check.Equal(source.Record.Decision, facts.Decision);
+        Check.Equal(source.Record.Gate, facts.Gate);
+        Check.Equal(source.Record.Tolerance, facts.Tolerance);
+        Check.Equal(source.Record.OverLine, facts.OverLine);
+
+        var destination = Path.Combine(directory.Path, "export.jpg");
+        await Check.ThrowsAsync<InvalidDataException>(() => service.ExportAsync(source.RunId, destination));
+        Check.False(File.Exists(destination), "Opening a review does not write an export.");
+        Save(a, changed);
+        await Check.ThrowsAsync<InvalidDataException>(() => service.AcceptAsync(pending.Record));
+        Save(a, originalA);
+        var reopened = await service.OpenAsync(result);
+        Check.Equal(pending.Record.UpdatedAtUtc, reopened.Record.UpdatedAtUtc);
+        var accepted = await service.AcceptAsync(reopened.Record);
+        Check.Equal("Accepted", accepted.State);
+        Check.False(File.Exists(destination), "Acceptance does not write an export.");
+        Check.SequenceEqual(facts.WarningCodes, accepted.WpdPair!.WarningCodes);
+
+        Save(fallback, changed);
+        await Check.ThrowsAsync<InvalidDataException>(() => service.ExportAsync(source.RunId, destination));
+        Save(fallback, composite);
+        await Check.ThrowsAsync<InvalidDataException>(() => service.ExportAsync(source.RunId, Path.Combine(run, "export.jpg")));
+        await service.ExportAsync(source.RunId, destination);
+        Check.SequenceEqual(composite, File.ReadAllBytes(destination));
+
+        var metadata = Path.Combine(directory.Path, "A0CameraStitcher", "operator-wpd-review");
+        await Check.ThrowsAsync<InvalidDataException>(() => new FileOperatorReviewStore(metadata).QueryReadOnlyAsync());
+        Check.False(Directory.Exists(Path.Combine(directory.Path, "A0CameraStitcher", "operator-review")),
+            "WPD records stay separate from the legacy store.");
+    }
+
+    internal static async Task LegacyReviewWithoutVersionStillReadsAsync()
+    {
+        using var directory = new TestDirectory();
+        var store = new FileOperatorReviewStore(directory.Path);
+        var old = new OperatorReviewRecord
+        {
+            ResultId = Guid.NewGuid().ToString("N"), TransactionId = Guid.NewGuid().ToString("N"),
+            ReviewKind = "Product", State = "Pending", UpdatedAtUtc = DateTimeOffset.UtcNow
+        };
+        await store.SaveAsync(old);
+        var content = File.ReadAllText(Directory.EnumerateFiles(directory.Path, "*.json").Single());
+        Check.False(content.Contains("\"version\"", StringComparison.Ordinal), "Legacy records keep their format.");
+        Check.Equal(old, await store.ReadOneReadOnlyAsync(old.ResultId));
+    }
+
+    private static void Save(string path, byte[] bytes)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllBytes(path, bytes);
+    }
+
+    private sealed class TestDirectory : IDisposable
+    {
+        private readonly DirectoryInfo _directory = Directory.CreateTempSubdirectory("a0-wpd-review-");
+        public string Path => _directory.FullName;
+        public void Dispose() => _directory.Delete(recursive: true);
+    }
+}
