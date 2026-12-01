@@ -1537,6 +1537,215 @@ void LogSafeText(){
     CHECK(LiveLogSafeText(std::string(201,'a'))=="(message withheld: it may hold a path)");
 }
 
+// ---- A position corrected from the photos (#437) ----
+// The nine numbers of two positions, compared as bytes (memcmp): -0 and +0 differ here.
+bool NineBits(const ex::RegisteredMapping& a,const ex::RegisteredMapping& b){
+    const double x[9]{a.pose.rx_deg,a.pose.ry_deg,a.pose.rz_deg,a.pose.tx_mm,a.pose.ty_mm,a.pose.tz_percent,a.surface.h0_mm,a.surface.slope_x,a.surface.slope_y};
+    const double y[9]{b.pose.rx_deg,b.pose.ry_deg,b.pose.rz_deg,b.pose.tx_mm,b.pose.ty_mm,b.pose.tz_percent,b.surface.h0_mm,b.surface.slope_x,b.surface.slope_y};
+    return std::memcmp(x,y,sizeof x)==0;
+}
+const Pose kEstimatePose{0.3,-0.2,0.5,1.5,-1.0,0.0};
+const ex::RegisteredMapping kCorrected{Pose{0.31,-0.2,0.5,1.0,-1.0,0.0},{},std::nullopt};                  // a position that can be drawn
+const ex::RegisteredMapping kCorrectedNotDrawn{Pose{0,0,0.4,3000.0,0.0,0.0},{},std::nullopt};             // B pushed out of the overlap: no table
+// P placed by the start estimate and drawn, a pair capture given P, and the capture's JPEG remade with `corrected` (the level photo-corrected, the
+// serial it was given recorded). Returns P as it was drawn when the shutter was pressed.
+std::optional<LivePlacementView> ShotCorrectedTo(Rig& rig,const ex::RegisteredMapping& corrected){
+    rig.PlaceFirst(kEstimatePose);
+    const auto placed=rig.runtime->Status().placement;
+    const auto begin=rig.runtime->BeginCapture(Drawn(rig));
+    CHECK(begin.admission==LiveCaptureAdmission::accepted && begin.grant && begin.grant->serial==placed.serial);
+    if(!begin.grant)return std::nullopt;
+    CHECK(rig.runtime->ApplyCapture(corrected,std::string(kLiveCapturePhotoCorrectedLevel),kSha,std::nullopt,begin.grant->serial));
+    return placed;
+}
+
+// The window applies the shot's result and starts Live again at once: the runtime of the next session of the same condition is made from the machine of
+// the one that took the position (PlacementMachine(), as the window carries it). Its first pass bakes the corrected position with no estimate: P is that
+// position to the bit, the source after-capture, the serial the next one, the line of P says it once, and the next pair capture is given it. A bake that
+// fails drops it: P, its source and its serial stay, the view says that the JPEG was made with a position the live C does not draw, one line gives the
+// reason, and the next pass draws P again, so that a pair capture is admitted with P. In neither case does the position wait after the pass.
+void PhotoCorrectionIsDrawnInTheSessionAfterTheShot(){
+    {
+        Rig first;
+        if(!Usable(first)){Check(false,"plan");return;}
+        const auto placed=ShotCorrectedTo(first,kCorrected);
+        if(!placed)return;
+        const auto taken=first.runtime->Status().placement;
+        CHECK(taken.photo_corrected_wanted && NineBits(*taken.photo_corrected_wanted,kCorrected) && taken.serial==placed->serial && NineBits(taken.mapping,placed->mapping));
+        CHECK(taken.source==LivePlacementSource::auto_start && !taken.photo_corrected_not_drawn);
+        CHECK(first.Lines("C live_photo_correction taken=")==1 && Contains(first.LogText(),"C live_photo_correction taken=1 answer=accepted given_serial="+std::to_string(placed->serial)+" "+
+            LivePlacementFields(kCorrected)+" condition_sha256="+kSha+" quality_accepted=0"));
+        Rig next(true,Pose{},ex::MountOrientation::normal,first.runtime->PlacementMachine());
+        int estimates=0;
+        next.estimator=[&](const LiveJob&,const render::BgrImage&,const render::BgrImage&){++estimates;return Unusable("not-to-be-called");};
+        next.runtime->PublishBase(next.plan);
+        CHECK(next.runtime->Status().placement.photo_corrected_wanted.has_value() && next.Lines("C live_photo_correction_dropped")==0);
+        CHECK(next.runtime->BeginCapture(next.runtime->BasePlan()).admission==LiveCaptureAdmission::not_drawn);   // not admitted until it is drawn
+        const auto pass=next.Pass();
+        CHECK(!pass.job_ran && pass.rebaked && !pass.rebake_failed && estimates==0);
+        const auto drawn=next.runtime->Status().placement;
+        CHECK(NineBits(drawn.mapping,kCorrected) && drawn.source==LivePlacementSource::after_capture && drawn.serial==placed->serial+1);
+        CHECK(!drawn.photo_corrected_wanted && !drawn.photo_corrected_not_drawn && !drawn.capture && drawn.counters.photo_corrections_drawn==placed->counters.photo_corrections_drawn+1);
+        CHECK(next.runtime->CurrentPlan() && NineBits(next.runtime->CurrentPlan()->live->baked,kCorrected));
+        CHECK(next.Lines("C live_placement serial=")==1 && Contains(next.LogText(),"C live_placement serial="+std::to_string(placed->serial+1)+" source=after-capture "+
+            LivePlacementFields(kCorrected)+" condition_sha256="+kSha+" drawn=1"));
+        CHECK(next.Lines("C live_photo_correction_dropped")==0 && Contains(next.runtime->Status().state_text,"撮影の後の位置で描いています"));
+        const auto grant=next.runtime->BeginCapture(Drawn(next)).grant;
+        CHECK(grant && NineBits(grant->mapping,kCorrected) && grant->serial==placed->serial+1 && grant->source==LivePlacementSource::after_capture);
+    }
+    {
+        Rig first;
+        if(!Usable(first)){Check(false,"plan");return;}
+        const auto placed=ShotCorrectedTo(first,kCorrectedNotDrawn);
+        if(!placed)return;
+        Rig next(true,Pose{},ex::MountOrientation::normal,first.runtime->PlacementMachine());
+        next.runtime->PublishBase(next.plan);
+        const auto wanted_serial=next.runtime->PlacementMachine().WantedSerial();
+        const auto failed=next.Pass();
+        CHECK(!failed.job_ran && failed.rebake_failed && !failed.rebaked && next.jobs.empty());
+        auto status=next.runtime->Status();
+        CHECK(NineBits(status.placement.mapping,placed->mapping) && status.placement.serial==placed->serial && status.placement.source==LivePlacementSource::auto_start);
+        CHECK(status.placement.photo_corrected_not_drawn && !status.placement.photo_corrected_wanted && status.placement.counters.photo_corrections_not_drawn==1 && !status.bake_failed);
+        CHECK(next.Lines("C live_photo_correction_dropped")==1 && Contains(next.LogText(),"C live_photo_correction_dropped reason=bake-failed wanted_serial="+std::to_string(wanted_serial)+
+            " serial="+std::to_string(placed->serial)+" source=auto-start quality_accepted=0"));
+        // The next pass draws P again, and a pair capture is admitted with it.
+        CHECK(next.Pass().rebaked && next.runtime->DrawnWithPlacement(Drawn(next)));
+        const auto grant=next.runtime->BeginCapture(Drawn(next)).grant;
+        CHECK(grant && NineBits(grant->mapping,placed->mapping) && grant->serial==placed->serial);
+        CHECK(next.Lines("C live_photo_correction_dropped")==1);
+    }
+}
+
+// What drops a position corrected from the photos that waits, and what does not. The window cannot start the worker of the session
+// (DropWaitingCorrection("worker-start-failed")): only that kind of wait is dropped, and only once; an estimate's position, a hand step's, a request and
+// nothing at all are left as they are, with no line. A second session of the same condition that begins before it is drawn drops it (session-again);
+// another condition drops it with everything else (condition-changed), and then nothing is said of a capture the live C does not draw. The return to
+// automatic goes back to the position before the hand steps, bit for bit, and refuses when nothing was entered by hand.
+void PhotoCorrectionIsDropped(){
+    // (i) the worker could not be started
+    {
+        Rig rig;
+        if(!Usable(rig)){Check(false,"plan");return;}
+        ConnectTestChecks(rig);
+        const auto placed=ShotCorrectedTo(rig,kCorrected);
+        if(!placed)return;
+        CHECK(rig.runtime->ReturnToAutomatic(Drawn(rig),true).outcome==LiveHandOutcome::refused_not_drawn);   // refused while it waits
+        const auto wanted_serial=rig.runtime->PlacementMachine().WantedSerial();
+        rig.runtime->DropWaitingCorrection("worker-start-failed");
+        const auto status=rig.runtime->Status().placement;
+        CHECK(!status.photo_corrected_wanted && status.photo_corrected_not_drawn && status.serial==placed->serial && NineBits(status.mapping,placed->mapping) && status.source==LivePlacementSource::auto_start);
+        CHECK(rig.Lines("C live_photo_correction_dropped")==1 && Contains(rig.LogText(),"C live_photo_correction_dropped reason=worker-start-failed wanted_serial="+std::to_string(wanted_serial)+
+            " serial="+std::to_string(placed->serial)+" source=auto-start quality_accepted=0"));
+        rig.runtime->DropWaitingCorrection("worker-start-failed");   // nothing waits any more
+        CHECK(rig.Lines("C live_photo_correction_dropped")==1);
+        const auto grant=rig.runtime->BeginCapture(Drawn(rig)).grant;
+        CHECK(grant && NineBits(grant->mapping,placed->mapping) && grant->serial==placed->serial);
+    }
+    // (ii) an estimate's position that waits, a request, and a hand step's position that waits: nothing changes
+    {
+        LivePlacementMachine machine;
+        machine.BeginSession(kSha,Pose{},true);
+        const auto job=machine.BeginJob();
+        CHECK(job && machine.Accept(*job,Estimate(kEstimatePose))==LivePlacementMachine::AcceptKind::pending_draw);
+        Rig rig(true,Pose{},ex::MountOrientation::normal,machine);
+        if(!Usable(rig)){Check(false,"plan");return;}
+        const auto before=rig.runtime->PlacementMachine();
+        CHECK(before.PendingIsEstimate());
+        rig.runtime->DropWaitingCorrection("worker-start-failed");
+        const auto after=rig.runtime->PlacementMachine();
+        CHECK(after.PendingIsEstimate() && after.WantedSerial()==before.WantedSerial() && after.Serial()==before.Serial() && NineBits(after.Wanted(),before.Wanted()));
+        CHECK(!after.View().photo_corrected_not_drawn && rig.Lines("C live_photo_correction_dropped")==0);
+    }
+    {
+        Rig rig;
+        if(!Usable(rig)){Check(false,"plan");return;}
+        CHECK(rig.runtime->Status().placement.activity==LivePlacementActivity::requested);
+        rig.runtime->DropWaitingCorrection("worker-start-failed");
+        CHECK(rig.runtime->Status().placement.activity==LivePlacementActivity::requested && !rig.runtime->Status().placement.photo_corrected_not_drawn && rig.Lines("C live_photo_correction_dropped")==0);
+    }
+    {
+        Rig rig;
+        if(!Usable(rig)){Check(false,"plan");return;}
+        ConnectTestChecks(rig);
+        rig.PlaceFirst(kEstimatePose);
+        CHECK(rig.runtime->HandStep(H(3,0,0),Drawn(rig),true).outcome==LiveHandOutcome::accepted);
+        const auto before=rig.runtime->PlacementMachine();
+        rig.runtime->DropWaitingCorrection("worker-start-failed");
+        const auto after=rig.runtime->PlacementMachine();
+        CHECK(after.View().hand_wanted==H(3,0,0) && after.WantedSerial()==before.WantedSerial() && NineBits(after.Wanted(),before.Wanted()));
+        CHECK(!after.View().photo_corrected_not_drawn && rig.Lines("C live_photo_correction_dropped")==0);
+    }
+    // (iii) nothing waits
+    {
+        Rig rig;
+        if(!Usable(rig)){Check(false,"plan");return;}
+        rig.PlaceFirst(kEstimatePose);
+        const auto before=rig.runtime->PlacementMachine();
+        rig.runtime->DropWaitingCorrection("worker-start-failed");
+        const auto after=rig.runtime->PlacementMachine();
+        CHECK(!after.HasPending() && after.WantedSerial()==before.WantedSerial() && after.Serial()==before.Serial() && !after.View().photo_corrected_not_drawn);
+        CHECK(rig.Lines("C live_photo_correction_dropped")==0);
+    }
+    // Two sessions of the same condition with no bake between them, and another condition.
+    {
+        Rig first;
+        if(!Usable(first)){Check(false,"plan");return;}
+        const auto placed=ShotCorrectedTo(first,kCorrected);
+        if(!placed)return;
+        const auto carried=first.runtime->PlacementMachine();
+        const auto wanted_serial=carried.WantedSerial();
+        Rig once(true,Pose{},ex::MountOrientation::normal,carried);
+        CHECK(once.runtime->Status().placement.photo_corrected_wanted.has_value() && once.Lines("C live_photo_correction_dropped")==0);
+        Rig twice(true,Pose{},ex::MountOrientation::normal,once.runtime->PlacementMachine());
+        auto status=twice.runtime->Status().placement;
+        CHECK(!status.photo_corrected_wanted && status.photo_corrected_not_drawn && status.serial==placed->serial && NineBits(status.mapping,placed->mapping));
+        CHECK(twice.Lines("C live_photo_correction_dropped")==1 && Contains(twice.LogText(),"C live_photo_correction_dropped reason=session-again wanted_serial="+std::to_string(wanted_serial)+
+            " serial="+std::to_string(placed->serial)+" source=auto-start quality_accepted=0"));
+        Rig other(true,Pose{0.1,0,0,0,0,0},ex::MountOrientation::normal,carried,std::string(64,'9'));
+        status=other.runtime->Status().placement;
+        CHECK(!status.photo_corrected_wanted && !status.photo_corrected_not_drawn && status.source==LivePlacementSource::fixed_condition && !status.capture);
+        CHECK(other.Lines("C live_photo_correction_dropped")==1 && Contains(other.LogText(),"C live_photo_correction_dropped reason=condition-changed wanted_serial="+std::to_string(wanted_serial)+" "));
+    }
+    // A capture of another condition, a serial that is not P's and a hand-set P: not taken, with the machine's answer in the line.
+    {
+        Rig rig;
+        if(!Usable(rig)){Check(false,"plan");return;}
+        rig.PlaceFirst(kEstimatePose);
+        const auto serial=rig.runtime->Status().placement.serial;
+        CHECK(!rig.runtime->ApplyCapture(kCorrected,std::string(kLiveCapturePhotoCorrectedLevel),kSha,std::nullopt,serial+1));
+        CHECK(!rig.runtime->ApplyCapture(kCorrected,std::string(kLiveCapturePhotoCorrectedLevel),kSha,std::nullopt,std::nullopt));
+        CHECK(Contains(rig.LogText(),"C live_photo_correction taken=0 answer=other-serial given_serial="+std::to_string(serial+1)+" "+LivePlacementFields(kCorrected)));
+        CHECK(Contains(rig.LogText(),"C live_photo_correction taken=0 answer=no-serial given_serial=none "));
+        CHECK(!rig.runtime->Status().placement.photo_corrected_wanted && rig.runtime->Status().placement.serial==serial);
+    }
+    // The return to automatic.
+    {
+        Rig rig;
+        if(!Usable(rig)){Check(false,"plan");return;}
+        ConnectTestChecks(rig);
+        rig.PlaceFirst(kEstimatePose);
+        const auto before=rig.runtime->Status().placement;
+        CHECK(rig.runtime->HandStep(H(3,0,0),Drawn(rig),true).outcome==LiveHandOutcome::accepted);
+        (void)rig.Pass();
+        CHECK(rig.runtime->HandStep(H(0,1,0),Drawn(rig),true).outcome==LiveHandOutcome::accepted);
+        (void)rig.Pass();
+        CHECK(rig.runtime->Status().placement.source==LivePlacementSource::manual && rig.runtime->Status().placement.hand_entered==H(3,1,0));
+        const auto checked=rig.hand_checks.size();
+        const auto back=rig.runtime->ReturnToAutomatic(Drawn(rig),true);
+        CHECK(back.outcome==LiveHandOutcome::accepted && back.returned_to_base && rig.hand_checks.size()==checked);
+        CHECK(rig.Pass().rebaked);
+        const auto status=rig.runtime->Status().placement;
+        CHECK(NineBits(status.mapping,before.mapping) && status.source==LivePlacementSource::auto_start && status.serial==before.serial+3 && !status.hand_entered && status.hand_returned);
+        CHECK(rig.runtime->CurrentPlan() && NineBits(rig.runtime->CurrentPlan()->live->baked,before.mapping));
+        CHECK(Contains(rig.LogText(),"C live_return_to_automatic result=accepted delta_seam_dx_counts=-3 delta_seam_dy_counts=-1 delta_rotation_counts=0 total_seam_dx_counts=0 "
+            "total_seam_dy_counts=0 total_rotation_counts=0 returned_to_base=1 "));
+        // Nothing was entered by hand now: refused, and nothing changes.
+        const auto zero=rig.runtime->ReturnToAutomatic(Drawn(rig),true);
+        CHECK(zero.outcome==LiveHandOutcome::refused_zero && rig.runtime->Status().placement.serial==status.serial && NineBits(rig.runtime->Status().placement.mapping,before.mapping));
+        CHECK(Contains(rig.LogText(),"C live_return_to_automatic result=zero delta_seam_dx_counts=0 "));
+    }
+}
+
 int main(){
     try{
         LogSafeText();
@@ -1573,6 +1782,8 @@ int main(){
         Thread();
         WorkerSurvives();
         Rejects();
+        PhotoCorrectionIsDrawnInTheSessionAfterTheShot();
+        PhotoCorrectionIsDropped();
     }catch(const std::exception& e){++failures;std::cerr<<"unexpected exception: "<<e.what()<<'\n';}
     try{AppliedSurfaceAtTheSeam();}
     catch(const std::exception& e){++failures;std::cerr<<"unexpected exception in AppliedSurfaceAtTheSeam: "<<e.what()<<'\n';}

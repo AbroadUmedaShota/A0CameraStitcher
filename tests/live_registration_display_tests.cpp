@@ -759,6 +759,108 @@ void SourceCodes(){
     }
 }
 
+// A position corrected from the photos (#437), brought about in a LivePlacementMachine with the calls the window makes: the state row while it waits
+// to be drawn, after it was drawn and after it could not be; the refusal of the estimate button while it waits; what the button "back to automatic"
+// says, including a return that waits to be drawn. No sentence carries the level's code, says that the live position was not changed while it is
+// about to change, or carries the words of the warning and its two choices (another change says those).
+void PhotoCorrectionTexts(){
+    const std::string sha(64,'a');
+    const ex::content_registration::PoseParameters base{0.1,-0.2,0.3,1.0,-2.0,0.4};
+    const auto started=[&]{
+        LivePlacementMachine machine;machine.BeginSession(sha,base,true);
+        const auto job=machine.BeginJob();
+        LiveEstimateOutcome outcome;outcome.usable=true;outcome.pose=base;outcome.pose.tx_mm+=0.3;
+        if(job){machine.Accept(*job,outcome);machine.Committed();}
+        return machine;
+    };
+    ex::RegisteredMapping corrected{base,{},std::nullopt};corrected.pose.tx_mm+=0.7;
+    const auto taken=[&](LivePlacementMachine& machine){
+        const auto begin=machine.BeginCapture(true);
+        CHECK(begin.admission==LiveCaptureAdmission::accepted && begin.grant);
+        CHECK(begin.grant && machine.ApplyCapture(corrected,std::string(kLiveCapturePhotoCorrectedLevel),sha,std::nullopt,begin.grant->serial));
+    };
+    const std::string hint="。紙を替えた時は「自動調整」を押してください";
+    std::vector<std::string> said;
+    // While it waits.
+    auto machine=started();
+    taken(machine);
+    auto view=machine.View();
+    CHECK(view.photo_corrected_wanted.has_value() && view.capture && view.capture->level==kLiveCapturePhotoCorrectedLevel);
+    const auto waiting=LivePlacementStateText(view);
+    CHECK(waiting=="写真に合わせて直した位置をライブで描いています…" && waiting==LivePhotoCorrectionWaitingText());
+    CHECK(!Contains(waiting,"ライブの位置は変えていません"));
+    said.push_back(waiting);
+    // The note itself, wherever it is said: the JPEG was remade with the corrected position, and nothing of the live C.
+    CHECK(LivePlacementCaptureText(*view.capture)=="写真に合わせて直した位置で JPEG を作りました");
+    said.push_back(LivePlacementCaptureText(*view.capture));
+    // The estimate button while it waits: refused by the machine, and said.
+    CHECK(machine.RequestEstimate(LiveEstimateAsk::button)==LiveAskResult::busy);
+    CHECK(LiveEstimateRefusedByPhotoCorrectionText()=="写真から直した位置をライブで描いています。描けてからもう一度押してください");
+    said.push_back(LiveEstimateRefusedByPhotoCorrectionText());
+    // "Back to automatic" while it waits.
+    const auto refused=machine.ReturnToAutomatic(LiveHandContext{true,true});
+    CHECK(refused.outcome==LiveHandOutcome::refused_not_drawn && LiveReturnToAutomaticText(refused,true)==LiveEstimateRefusedByPhotoCorrectionText());
+    // Drawn: the note is gone and the row says the position after the shot.
+    {
+        auto drawn=machine;
+        drawn.Committed();
+        const auto text=LivePlacementStateText(drawn.View());
+        CHECK(text=="Cは撮影の後の位置で描いています"+hint);
+        said.push_back(text);
+    }
+    // Not drawn: the JPEG has a position the live C does not draw; the live C stays.
+    {
+        auto failed=machine;
+        failed.DrawFailed("bake-failed");
+        CHECK(failed.View().photo_corrected_not_drawn && !failed.View().photo_corrected_wanted);
+        const auto text=LivePlacementStateText(failed.View());
+        CHECK(text=="写真に合わせて直した撮影の JPEG は、ライブで描けなかった位置で作りました。ライブは前の位置のままです"+hint);
+        CHECK(Contains(LivePlacementStateText(failed.View(),false),LivePhotoCorrectionNotDrawnText()));
+        said.push_back(text);
+        // A second session of the same condition drops it the same way.
+        auto again=machine;
+        again.BeginSession(sha,base,true);
+        CHECK(LivePlacementStateText(again.View())==waiting);   // carried once: still waiting
+        again.BeginSession(sha,base,true);
+        CHECK(LivePlacementStateText(again.View())==text);
+    }
+    // The button "back to automatic": every answer, and a return that waits to be drawn is not "nothing was entered".
+    {
+        const auto answer=[](LiveHandOutcome outcome){LiveHandResult r;r.outcome=outcome;return r;};
+        CHECK(LiveReturnToAutomaticText(answer(LiveHandOutcome::accepted))=="手で直す前の位置に戻します");
+        CHECK(LiveReturnToAutomaticText(answer(LiveHandOutcome::refused_capturing))=="撮影中は自動に戻せません。撮影が終わってから押してください");
+        CHECK(LiveReturnToAutomaticText(answer(LiveHandOutcome::refused_stopped))=="ライブを止めている間は自動に戻せません。「ライブ再開」を押してから押してください");
+        CHECK(LiveReturnToAutomaticText(answer(LiveHandOutcome::refused_not_drawn))=="位置を画面に描いている途中です。描き終わるまで少し待ってから押してください");
+        CHECK(Contains(LiveReturnToAutomaticText(answer(LiveHandOutcome::refused_not_drawn),false,false,true),"「自動調整」を押すか、ライブを止めて再開してください"));
+        CHECK(LiveReturnToAutomaticText(answer(LiveHandOutcome::refused_not_configured))=="ライブが始まっていないので、自動に戻せません");
+        CHECK(LiveReturnToAutomaticText(answer(LiveHandOutcome::refused_zero))=="手で動かした位置ではないので、自動に戻すものはありません。位置は変えていません");
+        CHECK(LiveEstimateRefusedByHandText()=="手で動かしている途中です。動き終わってから押してください");   // a hand check runs or presses wait
+        for(const auto outcome:{LiveHandOutcome::accepted,LiveHandOutcome::refused_capturing,LiveHandOutcome::refused_stopped,LiveHandOutcome::refused_not_drawn,
+                LiveHandOutcome::refused_not_configured,LiveHandOutcome::refused_zero,LiveHandOutcome::refused_range})
+            said.push_back(LiveReturnToAutomaticText(answer(outcome)));
+        // P by hand, back to automatic once (the return waits to be drawn), then the button again: refused as zero, and said as "returning".
+        const LiveHandChecker checker=[](const ex::RegisteredMapping& hand_base,const ex::HandCounts& total){
+            LiveHandCheck check;check.status=LiveHandCheck::Status::accepted;check.mapping=hand_base;check.mapping.pose.tx_mm+=0.05*total.seam_dx;return check;
+        };
+        auto hand=started();
+        CHECK(hand.HandStep(LiveHandCountsOf(LiveHandButton::right,false),LiveHandContext{true,true},checker).outcome==LiveHandOutcome::accepted);
+        hand.Committed();
+        CHECK(hand.ReturnToAutomatic(LiveHandContext{true,true}).outcome==LiveHandOutcome::accepted);
+        const auto returning=hand.View();
+        CHECK(returning.hand_wanted && returning.hand_wanted->IsZero());
+        const auto second=hand.ReturnToAutomatic(LiveHandContext{true,true});
+        CHECK(second.outcome==LiveHandOutcome::refused_zero);
+        const auto text=LiveReturnToAutomaticText(second,false,returning.hand_wanted && returning.hand_wanted->IsZero());
+        CHECK(text=="手で直す前の位置に戻している途中です。描き終わるまで少し待ってください" && !Contains(text,"ものはありません"));
+        said.push_back(text);
+    }
+    for(const auto& sentence:said){
+        Check(!sentence.empty() && sentence.find('\n')==std::string::npos,("one line: "+sentence).c_str());
+        for(const char* word:{"photo-corrected","ずれているかもしれません","撮り直","出力する","基準内","合格","保存できません","書き出せません"})
+            Check(!Contains(sentence,word),("no forbidden word in: "+sentence).c_str());
+    }
+}
+
 int main(){
     try{
         SourceCodes();
@@ -775,6 +877,7 @@ int main(){
         PlacementTexts();
         HandTexts();
         StateTextFollowsMachine();
+        PhotoCorrectionTexts();
     }catch(const std::exception& e){++failures;std::cerr<<"unexpected exception: "<<e.what()<<'\n';}
     std::cout<<checks<<" checks, "<<failures<<" failures\n";
     return failures?1:0;

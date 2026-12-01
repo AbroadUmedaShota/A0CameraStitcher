@@ -24,6 +24,7 @@
 #include <optional>
 #include <stdexcept>
 #include <fstream>
+#include <future>
 #include <iostream>
 #include <new>
 #include <string>
@@ -605,9 +606,9 @@ int main(int argc, char** argv) {
             std::cerr << "FAILED: exception in LivePositionThroughTheWriter: " << error.what() << '\n';
         }
 
-        // 1d. The window does not declare that its live view takes a corrected position: a condition that carries the photo correction's lower limit
-        // and a position of this condition moved past it still makes the JPEG with the given position (kept-not-enabled, no limit recorded). The call
-        // is the one the window's SavePairReview makes (ComposePairWithSelection with the position and no declaration).
+        // 1d. A caller that does not declare that its live view takes a corrected position (the calibration's): a condition that carries the photo
+        // correction's lower limit and a position of this condition moved past it still makes the JPEG with the given position (kept-not-enabled, no
+        // limit recorded). The call is ComposePairWithSelection with the position and no declaration.
         {
             constexpr double kLowerLimit = 0.5;   // a made-up number of this test
             auto with_limit = selection;
@@ -633,6 +634,63 @@ int main(int argc, char** argv) {
                         CHECK(decided && decided->outcome == "kept-not-enabled" && !decided->minimum_difference_px && !decided->corrected_mapping && !decided->remade_gate);
                         CHECK(read.level.level == m2e::GeometryLevel::confirmed && read.confirmed_check && read.confirmed_check->used);
                         CHECK(live_position::SameBits(read.level.mapping.pose.tx_mm, given.mapping.pose.tx_mm) && live_position::SameBits(read.level.mapping.surface.h0_mm, given.mapping.surface.h0_mm));
+                    }
+                }
+            }
+        }
+
+        // 1e. The window's pair capture declares it (#437): the same condition, lower limit and position, with the declaration given as the window gives
+        // it, correct the position from the photos. The JPEG is remade with the estimate's mapping (the level photo-corrected), the record's corrected
+        // mapping is that mapping to the bit, and the status row says what the photos did (the record's own sentence). The call runs on a thread of
+        // its own (std::async), as the window's capture worker runs it: the remade composite goes through on that thread's stack.
+        {
+            constexpr double kLowerLimit = 0.5;   // a made-up number of this test, the same as 1d's
+            auto with_limit = selection;
+            auto* loaded_v3 = with_limit.loaded ? std::get_if<m2e::LoadedFixedCompositeConditionV3>(&*with_limit.loaded) : nullptr;
+            CHECK(loaded_v3 != nullptr);
+            if (loaded_v3) {
+                loaded_v3->condition.registration.photo_correction = m2e::FixedCompositeConditionV3::Registration::PhotoCorrection{kLowerLimit};
+                m2e::ConfirmedPosition given;
+                given.mapping = m2e::RegisteredMapping{m2e::content_registration::PoseParameters{0.125, -0.0625, 0.1875, 0.75, -0.375, 0.25}, m2e::SurfacePlane{1.5, 0.0, -0.001953125}, std::nullopt};
+                given.source = m2e::ConfirmedPositionSource::after_capture;
+                given.serial = 5;
+                given.condition_sha256 = settings.loaded.file_sha256;
+                auto worker = std::async(std::launch::async, [&] {
+                    return ComposePairWithSelection(with_limit, RequestFor(frames, "review-limit-declared", m2e::MountOrientation::normal, std::chrono::seconds(900)), std::nullopt, given,
+                        false, true);
+                });
+                auto outcome = worker.get();
+                CHECK(outcome.review.has_value() && !outcome.skip);
+                if (outcome.review && outcome.review->fixed_composite_registration) {
+                    const auto saved = m2e::LoadSavedStillReview(outcome.review->report);
+                    CHECK(saved.fixed_composite_registration.has_value());
+                    if (saved.fixed_composite_registration) {
+                        const auto& record = *saved.fixed_composite_registration;
+                        const auto& read = record.registration;
+                        const auto& decided = read.photo_correction;
+                        std::cout << "limit declared: outcome " << (decided ? decided->outcome : std::string("none")) << ", level " << m2e::GeometryLevelCode(read.level.level) << '\n';
+                        CHECK(decided && decided->outcome == "corrected" && decided->minimum_difference_px && *decided->minimum_difference_px == kLowerLimit);
+                        CHECK(read.level.level == m2e::GeometryLevel::photo_corrected && !read.level.mapping.parallax);
+                        if (decided && decided->corrected_mapping) {
+                            const auto& c = *decided->corrected_mapping;
+                            const auto& m = read.level.mapping;
+                            CHECK(live_position::SameBits(c.pose.rx_deg, m.pose.rx_deg) && live_position::SameBits(c.pose.ry_deg, m.pose.ry_deg) &&
+                                live_position::SameBits(c.pose.rz_deg, m.pose.rz_deg) && live_position::SameBits(c.pose.tx_mm, m.pose.tx_mm) &&
+                                live_position::SameBits(c.pose.ty_mm, m.pose.ty_mm) && live_position::SameBits(c.pose.tz_percent, m.pose.tz_percent) &&
+                                live_position::SameBits(c.surface.h0_mm, m.surface.h0_mm) && live_position::SameBits(c.surface.slope_x, m.surface.slope_x) &&
+                                live_position::SameBits(c.surface.slope_y, m.surface.slope_y));
+                            CHECK(!live_position::SameBits(m.pose.tx_mm, given.mapping.pose.tx_mm) || !live_position::SameBits(m.surface.h0_mm, given.mapping.surface.h0_mm));
+                        } else {
+                            CHECK(false);   // a corrected record carries the corrected mapping
+                        }
+                        // The status row says what the photos did, in the record's own sentence.
+                        const std::string sentence = PhotoCorrectionText(record);
+                        CHECK(!sentence.empty());
+                        m2e::StillReviewResult shown;
+                        shown.fixed_composite_registration = record;
+                        bool said = false;
+                        for (const auto& s : DescribeRegistrationReview(shown).status) said = said || s == sentence;
+                        CHECK(said);
                     }
                 }
             }

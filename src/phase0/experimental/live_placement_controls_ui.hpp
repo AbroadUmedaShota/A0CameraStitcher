@@ -14,8 +14,11 @@
 // refuses the check's result); the rows of the capture say how many presses that was. One camera's capture does not hold P: what waited is dropped and
 // said in its rows the same way, and the check that runs goes on. What waited is also dropped, with a sentence and a log line
 // (C ui_live_hand_presses_dropped), when Live stops, a session begins, or the position is not drawn in time.
-inline constexpr int kHandButtonFirstId=320;   // 320 left, 321 right, 322 up, 323 down, 324 counter-clockwise, 325 clockwise, 326 the step switch
-inline constexpr int kHandStepButtonId=kHandButtonFirstId+6;
+inline constexpr int kHandButtonFirstId=320;   // 320 left, 321 right, 322 up, 323 down, 324 counter-clockwise, 325 clockwise, 326 the step switch,
+                                               // 327 back to automatic
+inline constexpr int kHandStepButtonId=kHandButtonFirstId+kPreviewHandStep;
+inline constexpr int kHandReturnButtonId=kHandButtonFirstId+kPreviewHandReturnToAutomatic;
+static_assert(kHandStepButtonId==326 && kHandReturnButtonId==327);
 std::array<HWND,kPreviewHandButtonCount> hand_buttons{};
 // The picture that the screen was drawn with.
 std::shared_ptr<const FixedPreviewPlan> DrawnPlanSnapshot(){std::lock_guard lock(merged.mutex);return merged.drawn_plan;}
@@ -107,6 +110,24 @@ void LiveEstimateRefusalEndsWhenStill(){live_hand.EstimateRefusalEndsWhenStill()
 void StartLiveHand(const a0::m2::experimental::HandCounts& delta,unsigned presses=1){live_hand.Start(live_runtime,delta,presses);}
 // One press of a hand button (the UI thread). The check is never run here (LiveHandLane::Press).
 void PressLiveHand(LiveHandButton button){(void)live_hand.Press(button);}
+// The button "自動に戻す" (#437): P goes back to the position before the first hand press, bit for bit, once drawn (the runtime's ReturnToAutomatic; nothing
+// is checked). It does not go through the hand lane: while a check of a hand press runs or presses wait, it is not pressed through and the sentence of
+// the estimate button says why (what was pressed goes in first). One line says what it came to; the state row says the answer when it was refused.
+void PressReturnToAutomatic(){
+    if(!live_runtime){Log("C ui_live_return_to_automatic result=no-session quality_accepted=0");return;}
+    if(LiveHandBusy() || hand_queued_presses){
+        LiveHandLog("C ui_live_return_to_automatic result=hand-busy presses_waiting="+std::to_string(hand_queued_presses)+" quality_accepted=0");
+        if(live_notice!=LiveEstimateRefusedByHandText())SetLiveNotice(LiveEstimateRefusedByHandText());
+        return;
+    }
+    const auto before=live_runtime->Status();
+    const auto result=live_runtime->ReturnToAutomatic(DrawnPlanSnapshot(),!stopping && !closing);
+    LiveHandLog(std::string("C ui_live_return_to_automatic result=")+std::string(LiveHandOutcomeCode(result.outcome))+" quality_accepted=0");
+    const bool returning=before.placement.hand_wanted && before.placement.hand_wanted->IsZero();
+    const bool photo_waiting=before.placement.photo_corrected_wanted.has_value();
+    SetLiveNotice(LiveReturnToAutomaticText(result,photo_waiting,returning,before.bake_failed),
+        result.outcome==LiveHandOutcome::accepted || (result.outcome==LiveHandOutcome::refused_not_drawn && !before.bake_failed));
+}
 // The result of the check that ran (the UI thread, from the timer and before the capture's own steps).
 void AdvanceLiveHand(){live_hand.Advance();}
 // A session begins or the window closes: the check that is running is waited for, and then what waited is dropped. Returns how many presses were
@@ -163,8 +184,11 @@ bool BeginLiveCapture(const std::shared_ptr<const FixedPreviewPlan>& drawn){
 void DropWaitingHandPressesForOneCamera(){live_hand.DropWaitingForOneCamera();}
 
 // ---- The buttons ----------------------------------------------------------------------------------------------------------------------
+const wchar_t* HandReturnLabel(){return L"自動に戻す";}
+// The label of a hand button that is not the step switch: the six directions, and "back to automatic".
 const wchar_t* HandButtonLabel(int index){
     static const wchar_t* labels[]{L"← Bを左へ",L"Bを右へ →",L"↑ Bを上へ",L"Bを下へ ↓",L"↺ 反時計回り",L"時計回り ↻"};
+    if(index==kPreviewHandReturnToAutomatic)return HandReturnLabel();
     return labels[index];
 }
 const wchar_t* HandStepLabel(bool fine){return fine?L"刻み: 細かい（4 px・0.05°）":L"刻み: 粗い（12 px・0.2°）";}
@@ -185,7 +209,8 @@ bool HandleLiveHandCommand(int id,int notify,HWND from){
         Log(std::string("C ui_live_hand_step_size=")+(hand_fine?"fine":"coarse"));
         return true;
     }
-    PressLiveHand(static_cast<LiveHandButton>(index));
+    if(index==kPreviewHandReturnToAutomatic){PressReturnToAutomatic();return true;}
+    PressLiveHand(static_cast<LiveHandButton>(index));   // the six direction buttons only
     return true;
 }
 // Whether the hand buttons can be pressed now: a registered C is drawn and Live runs. (A capture or a stop disables them; a press that gets
