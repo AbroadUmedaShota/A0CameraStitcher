@@ -1962,8 +1962,8 @@ public static partial class WpdCameraAgentProtocolV4Codec
         }
 
         // Check 4: holds, the flow and the permission of the capture. While a capture runs it is the running capture
-        // that refuses (the holds are not listed); then an open flow; otherwise an unreadable place of the holds, then
-        // any hold, refuses.
+        // that refuses (the holds are not listed); then an open flow (which lists no hold either when their place
+        // cannot be read); otherwise an unreadable place of the holds, then any hold, refuses.
         if (captureRunning)
         {
             if (state.Holds.Count != 0 ||
@@ -1979,6 +1979,11 @@ public static partial class WpdCameraAgentProtocolV4Codec
                 !string.Equals(state.Capture.Allowed.Code, "calibrating", StringComparison.Ordinal))
             {
                 throw Violation("InvalidPayload", "While the calibration flow is open the capture is refused with calibrating.");
+            }
+
+            if (!state.HoldsReadable && state.Holds.Count != 0)
+            {
+                throw Violation("InvalidPayload", "When the holds cannot be read none is listed, also while the calibration flow is open.");
             }
         }
         else if (!state.HoldsReadable)
