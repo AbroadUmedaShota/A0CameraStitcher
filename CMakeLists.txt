@@ -1812,6 +1812,30 @@ if(BUILD_TESTING)
         target_include_directories(a0_m2_still_review_test_hooks PRIVATE src/m2)
         target_link_libraries(a0_m2_still_review_test_hooks PUBLIC a0_m2_still_review)
         target_compile_definitions(a0_m2_still_review_test_hooks PRIVATE UNICODE _UNICODE NOMINMAX)
+        # The shared file tools in both folder shapes (the window's and the camera agent's), inside the test's temporary folder; the
+        # source contracts of the split (reads the sources; runs nothing); and the setters' absence from the product libraries' objects.
+        add_executable(a0_review_io_tests tests/review_io_tests.cpp)
+        target_include_directories(a0_review_io_tests PRIVATE src/m2)
+        target_link_libraries(a0_review_io_tests PRIVATE a0_m2_review_io ole32 windowscodecs)
+        target_compile_definitions(a0_review_io_tests PRIVATE UNICODE _UNICODE NOMINMAX)
+        if(MSVC)
+            target_compile_options(a0_review_io_tests PRIVATE /W4 /permissive- /EHsc /utf-8)
+        endif()
+        add_test(NAME review_io_contracts COMMAND a0_review_io_tests)
+        set_tests_properties(review_io_contracts PROPERTIES TIMEOUT 120)
+        add_test(NAME still_review_source_contracts
+            COMMAND "${CMAKE_COMMAND}" "-DSOURCE_ROOT=${CMAKE_SOURCE_DIR}" -P "${CMAKE_SOURCE_DIR}/tests/still_review_source_tests.cmake")
+        set_tests_properties(still_review_source_contracts PROPERTIES TIMEOUT 120)
+        if(MSVC)
+            get_filename_component(a0_linker_directory "${CMAKE_LINKER}" DIRECTORY)
+            find_program(A0_DUMPBIN_EXECUTABLE dumpbin HINTS "${a0_linker_directory}" REQUIRED)
+            add_test(NAME still_review_setter_symbol_contracts
+                COMMAND "${CMAKE_COMMAND}" "-DDUMPBIN=${A0_DUMPBIN_EXECUTABLE}"
+                    "-DPRODUCT_LIBRARIES=$<TARGET_FILE:a0_m2_still_review>|$<TARGET_FILE:a0_m2_review_io>|$<TARGET_FILE:a0_m2_still_review_folder_reserve>"
+                    "-DTEST_HOOK_LIBRARY=$<TARGET_FILE:a0_m2_still_review_test_hooks>"
+                    -P "${CMAKE_SOURCE_DIR}/tests/still_review_symbol_tests.cmake")
+            set_tests_properties(still_review_setter_symbol_contracts PROPERTIES TIMEOUT 120)
+        endif()
         add_executable(a0_still_review_tests tests/still_review_tests.cpp)
         target_link_libraries(a0_still_review_tests PRIVATE a0_m2_offline_stitcher a0_m2_fixed_composite a0_phase0_core ole32 windowscodecs a0_m2_fixed_composite_condition_writer a0_m2_still_review_folder_reserve)
         target_compile_definitions(a0_still_review_tests PRIVATE NOMINMAX)
