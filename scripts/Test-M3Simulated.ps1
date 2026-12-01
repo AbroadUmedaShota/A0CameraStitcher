@@ -746,6 +746,13 @@ try {
     foreach ($templatePair in @(@('WpdLiveFrameStyle', 'WpdCompositeStage_FrameStyle'), @('WpdLiveBadgeStyle', 'WpdCompositeStage_BadgeStyle'), @('WpdLivePaneTemplate', 'WpdCompositeStage_PaneTemplate'))) {
         Assert-Condition ((Get-TemplateMarkup $templatePair[0]) -ceq (Get-TemplateMarkup $templatePair[1])) "$($templatePair[1]) must be the same markup as $($templatePair[0]) apart from its name (issue #351)."
     }
+    # The joined video stage's route offers no automatic adjustment: the product's camera program has nothing to start, and a button
+    # that cannot be pressed would be the one thing on the screen that says otherwise. The place is shown by the same single decision
+    # as the side panel's hand step place, which is false while the joined video stage is on the screen.
+    $autoAdjustSlot = @($windowXml.SelectNodes('//*[@*[local-name()="Name" and .="IntegrationSlot_AutoAdjust"]]'))
+    Assert-Condition ($autoAdjustSlot.Count -eq 1 -and $autoAdjustSlot[0].GetAttribute('Visibility').StartsWith('{Binding IsAutoAdjustSlotVisible,')) 'The automatic adjustment place must be shown only through IsAutoAdjustSlotVisible (issue #351).'
+    Assert-Condition ($viewModelText -match 'private bool IsSidePanelOfStageOneRoute\s*=>\s*WpdCompositeStage is null;') 'The side panel places for the stage 1 route must follow one decision (issue #351).'
+    Assert-Condition ($viewModelText -match 'public bool IsAutoAdjustSlotVisible\s*=>\s*IsSidePanelOfStageOneRoute;' -and $viewModelText -match 'public bool IsPositionStepSlotVisible\s*=>\s*IsSidePanelOfStageOneRoute;') 'The automatic adjustment place and the hand step place must follow the same decision (issue #351).'
     $stepDirections = @()
     foreach ($compositeElement in @($compositeRoot[0].SelectNodes('descendant-or-self::*'))) {
         Assert-Condition ($compositeElement.LocalName -notmatch '(^|\.)(InputBindings|KeyBinding|MouseBinding|EventSetter|EventTrigger|Behaviors)$') "The joined video stage element <$($compositeElement.LocalName)> must not carry an input binding, event setter or behavior (issue #351)."

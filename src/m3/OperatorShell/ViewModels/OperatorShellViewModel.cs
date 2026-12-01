@@ -578,8 +578,18 @@ public sealed class OperatorShellViewModel : ObservableObject
     /// <summary>The joined video stage is shown instead of the stage 1 one. The two never show together.</summary>
     public bool IsWpdCompositeStageVisible => WpdCompositeStage is not null;
 
+    /// <summary>
+    /// The side panel's own places for the hand steps and for the automatic adjustment are shown unless the joined video stage is
+    /// on the screen: its panel holds the real hand steps, and the camera program of that route has no adjustment to start, so
+    /// a button for it would only be one that cannot be pressed. The one place that decides it.
+    /// </summary>
+    private bool IsSidePanelOfStageOneRoute => WpdCompositeStage is null;
+
     /// <summary>The place for the hand steps in the side panel is shown unless the joined video stage has its own (its panel is the real one).</summary>
-    public bool IsPositionStepSlotVisible => WpdCompositeStage is null;
+    public bool IsPositionStepSlotVisible => IsSidePanelOfStageOneRoute;
+
+    /// <summary>The place for the automatic adjustment in the side panel is not shown on the joined video stage's route.</summary>
+    public bool IsAutoAdjustSlotVisible => IsSidePanelOfStageOneRoute;
 
     /// <summary>Either stage of the new route is shown (the one-line note at the bottom of the window follows it).</summary>
     public bool IsWpdStageVisible => IsWpdRoute;

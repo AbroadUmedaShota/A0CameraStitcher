@@ -184,6 +184,14 @@ internal static class WpdCompositeStageContracts
             Check.Equal(0, sent["seenSerial"]!.GetValue<int>());
             Check.Equal(0, rig.Agent.UnexpectedOperations.Count);
 
+            // The automatic adjustment is not offered on this route: its place is collapsed, by the one decision the side panel's
+            // hand step place follows too, so a button that cannot be pressed is not on the screen.
+            var autoAdjust = (FrameworkElement)window.FindName("IntegrationSlot_AutoAdjust");
+            Check.False(shell.IsAutoAdjustSlotVisible, "the shell does not offer the automatic adjustment on the joined video route");
+            Check.Equal(shell.IsPositionStepSlotVisible, shell.IsAutoAdjustSlotVisible);
+            Check.Equal(Visibility.Collapsed, autoAdjust.Visibility);
+            Check.False(autoAdjust.IsVisible, "the automatic adjustment is not on the screen");
+
             // The technical information of the window carries the lines of the stage 2 life.
             rig.Diagnostics.Append(MapLine);
             Check.True(window.BuildTechnicalDetail().Contains(MapLine, StringComparison.Ordinal), "the window's technical information has the Agent's line");
