@@ -16,7 +16,12 @@
 //    window, a record that cannot be read), and the fields that the new revision carries over from the one it was made from.
 //  - The desk through its whole way, on the agent's sinks, with stand-in pictures: nothing is written before a person decides; only the
 //    decision to use writes, once; the composite after the decision is the composite that the development window's assembly makes of the
-//    same originals and the condition then in force; a flow that ends without a decision to use leaves the settings as they were.
+//    same originals, with the geometry of the shot, the condition then in force and the position that C was drawn with at the shot (given
+//    only while that condition is the one it belongs to: a calibration that was used drops it, a position set by hand with it); a flow
+//    that ends without a decision to use leaves the settings as they were. The window's assembly is a copy in this file
+//    (RecalibrationDecidedPosition, WindowDecidedComposite); settings_root_source_tests.cmake holds that copy against the window's own text.
+//    A drawing shot that only a deadline stopped is composed by the agent and has no counterpart in the window (it fails the pair that is not
+//    complete), so that way is not compared here.
 // Arguments: 1 the repository root, 2 the shared rig profile v2 fixture folder, 3 (optional) a folder to write the summary of the scenes
 // to, for the comparison of two builds.
 #include "a0/common/protocol_json.hpp"
@@ -65,6 +70,7 @@
 #include <string_view>
 #include <thread>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace {
@@ -886,11 +892,22 @@ void TestDeskSentencesAgainstSamples() {
 }
 
 // The rows of the way in against the samples: a fixed-condition position and a condition that is there have three rows; a hand-moved
-// position has a fourth, `handReset`; no condition has the first row and one warning. The desk is given no word about the position.
+// position has a fourth, `handReset`; no condition has the first row and one warning. The host says whether the position was set by hand
+// (position_set_by_hand, which the session takes from the source of the position); a desk that is not told has no hand position.
 void TestEntryRowsAgainstSamples() {
     {
         DeskRig rig;
         ExpectCalibrationLike("state-cal-guide", rig.desk->StateOf(rig.facts), true);
+    }
+    {   // a position set by hand: the fourth row, and nothing else changes
+        DeskRig rig;
+        rig.facts.position_set_by_hand = true;
+        ExpectCalibrationLike("state-cal-guide-manual", rig.desk->StateOf(rig.facts), true);
+        const auto rows = rig.desk->StateOf(rig.facts).entry_rows;
+        Check(!rows.empty() && rows.back().kind == RecalibrationRowKindCode(RecalibrationRowKind::hand_reset) && rows.back().text == RecalibrationHandResetText(),
+            "the hand position's row is the last of the rows of the way in, in the shared sentence");
+        rig.facts.position_set_by_hand = false;
+        Check(rig.desk->StateOf(rig.facts).entry_rows.size() + 1 == rows.size(), "the same desk without the hand position has one row less");
     }
     {
         DeskRig rig;
@@ -898,6 +915,26 @@ void TestEntryRowsAgainstSamples() {
         rig.facts.sequence_in_force.reset();
         ExpectCalibrationLike("state-cal-guide-no-condition", rig.desk->StateOf(rig.facts), true);
     }
+    {   // without a condition there is nothing to reset: a hand position does not add its row to the first row and the warning
+        DeskRig rig;
+        rig.facts.flow.condition_available = false;
+        rig.facts.sequence_in_force.reset();
+        rig.facts.position_set_by_hand = true;
+        ExpectCalibrationLike("state-cal-guide-no-condition", rig.desk->StateOf(rig.facts), true);
+    }
+}
+
+// The sentence under a composite made on an unchecked calibration is one function for the development window and the agent: the same
+// words for the three unchecked states (`unknown` included), and none for a checked calibration or one that no one made.
+void TestComposedOnUncheckedRowIsShared() {
+    const auto unchecked = RecalibrationComposedOnUncheckedRow(RecalibrationMarkState::unchecked);
+    Check(unchecked.has_value() && !unchecked->empty(), "a composite made on an unchecked calibration has its sentence");
+    for (const auto state : {RecalibrationMarkState::unchecked, RecalibrationMarkState::line_not_met, RecalibrationMarkState::unknown})
+        Check(RecalibrationMarkIsUnchecked(state) && RecalibrationComposedOnUncheckedRow(state) == unchecked,
+            std::string("the same sentence for the state ") + std::string(RecalibrationMarkStateCode(state)));
+    for (const auto state : {RecalibrationMarkState::checked, RecalibrationMarkState::not_calibrated})
+        Check(!RecalibrationMarkIsUnchecked(state) && !RecalibrationComposedOnUncheckedRow(state).has_value(),
+            std::string("no sentence for the state ") + std::string(RecalibrationMarkStateCode(state)));
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------
@@ -1389,9 +1426,25 @@ struct Ticks {
     bool condition_written = false;
 };
 
+// A position that a person moved by hand, as the live view holds it when a shot is asked for: the base pose of the condition moved 0.5 mm
+// along x (inside the condition's range), no paper surface, the source `manual` with the amounts that were entered, and the hash of the
+// condition file it was made under.
+m2e::ConfirmedPosition HandPositionOf(const m2e::LoadedFixedCompositeConditionV3& loaded) {
+    m2e::ConfirmedPosition position;
+    position.mapping = m2e::RegisteredMapping{loaded.condition.base_pose, m2e::SurfacePlane{}, std::nullopt};
+    position.mapping.pose.tx_mm += 0.5;
+    position.source = m2e::ConfirmedPositionSource::manual;
+    position.serial = 7;
+    position.condition_sha256 = loaded.file_sha256;
+    position.base_source = m2e::ConfirmedPositionSource::fixed_condition;
+    position.manual_entered = m2e::HandCounts{1, 0, 0};
+    return position;
+}
+
 class DriveWorld {
 public:
-    explicit DriveWorld(unsigned first_run_number) {
+    // `hand_position`: C was drawn at a position set by hand when the two shots were asked for (the frozen view of each shot carries it).
+    explicit DriveWorld(unsigned first_run_number, bool hand_position = false) {
         settings_ = MakeSettingsIn(sandbox_.Settings(), false);
         initial_ = Snapshot(settings_);
         condition_sha_ = Active(settings_)->file_sha256;
@@ -1401,6 +1454,11 @@ public:
         drawing_run_ = MakeRun(sandbox_, first_run_number + 1);
         setup_.selection = m2e::SelectFixedComposite(settings_ / m2e::kFixedCompositeConditionName, ps::Hash());
         setup_.geometry = m2e::PreviewReviewGeometry{460, 307, 229, 3, 11, m2e::MountOrientation::normal};
+        if (hand_position) {
+            const auto* loaded = setup_.selection.loaded ? std::get_if<m2e::LoadedFixedCompositeConditionV3>(&*setup_.selection.loaded) : nullptr;
+            if (!loaded) throw std::runtime_error("the settings hold a condition v3");
+            setup_.position = HandPositionOf(*loaded);
+        }
         facts.flow = GoodHostFacts();
         facts.flow.condition_sha256 = condition_sha_;
         facts.flow.registration_sha256 = std::string(64, '7');
@@ -1500,6 +1558,9 @@ public:
     [[nodiscard]] const rs::RecordRun& DrawingRun() const { return *drawing_run_; }
     [[nodiscard]] const rs::RecordRun& MatRun() const { return *mat_run_; }
     [[nodiscard]] const ps::Frames& DrawingFrames() const { return drawing_frames_; }
+    // What the shots were asked for with: the geometry of the shot and the position that C was drawn with (none when no position is drawn).
+    [[nodiscard]] const m2e::PreviewReviewGeometry& ShotGeometry() const { return setup_.geometry; }
+    [[nodiscard]] const std::optional<m2e::ConfirmedPosition>& PositionAtShot() const { return setup_.position; }
     [[nodiscard]] const std::string& ConditionSha() const { return condition_sha_; }
     [[nodiscard]] const Sandbox& Box() const { return sandbox_; }
 
@@ -1524,32 +1585,108 @@ private:
     std::vector<std::string> log_;
 };
 
-// The composite of the development window's assembly of the drawing's pair, with the condition that the settings folder holds now: the
-// decided pair of the window (ComposeDecidedRecalibrationPair, which is in the window's own header) is this one call, with the window's
-// fixed geometry, the window's declaration that its live view takes a corrected position, no position given and no merge policy.
-std::string WindowDecidedCompositeSha(DriveWorld& world, const std::string& name) {
-    const auto selection = m2e::SelectFixedComposite(world.Settings() / m2e::kFixedCompositeConditionName, ps::Hash());
-    const bool survives = selection.loaded && std::get_if<m2e::LoadedFixedCompositeConditionV3>(&*selection.loaded) != nullptr;
-    const auto folder = world.Box().Folder("window-composite-" + name) / "review";
-    fs::create_directories(folder);
-    m2e::StillReviewRequest request;
-    request.camera_a_original = world.DrawingFrames().a;
-    request.camera_b_original = world.DrawingFrames().b;
-    request.camera_a_sha256 = ps::Sha(world.DrawingFrames().a);
-    request.camera_b_sha256 = ps::Sha(world.DrawingFrames().b);
-    request.output_directory = folder;
-    request.pair_id = "window-" + name;
-    request.geometry = m2e::PreviewReviewGeometry{460, 307, 229, 3, 11, m2e::MountOrientation::normal};
-    request.deadline = std::chrono::steady_clock::now() + kRecalibrationSampleWindow;
-    const auto composed = ComposePairWithSelection(selection, request, std::nullopt, std::nullopt, survives, true);
-    Check(composed.review.has_value(), "the window's assembly made the composite of the drawing's pair: " + name + " " + composed.detail);
-    return composed.review ? composed.review->sha256 : std::string{};
+// ---- The development window's decided pair (a copy of what the window does; settings_root_source_tests.cmake holds the copy to the window's text) ----
+// What the window keeps of the pair of the drawing for the composite that a decision makes of it (RecalibrationCaptureRecord, wpd_recalibration_ui.hpp):
+// the two originals with their SHA-256, the id of the pair, and what the shot was asked for with: the geometry that every pair capture is given and
+// the position that C was drawn with at that moment (none when no position is drawn).
+struct WindowRecord {
+    std::array<fs::path, 2> originals;
+    std::array<std::string, 2> sha;
+    std::string pair_id;
+    std::optional<m2e::PreviewReviewGeometry> geometry;
+    std::optional<m2e::ConfirmedPosition> position;
+};
+
+// The position that the window gives its decided pair: the position of the shot, as long as the condition in force is the one that position belongs
+// to. A condition that was replaced meanwhile (a calibration that was used) drops it, a position set by hand with it; "quit", a result that cannot
+// be used and a confirmation that wrote nothing leave the condition as it was, so the position is given as it was.
+std::optional<m2e::ConfirmedPosition> RecalibrationDecidedPosition(const WindowRecord& record, const m2e::FixedCompositeSelection& selection) {
+    const auto* condition = selection.loaded ? std::get_if<m2e::LoadedFixedCompositeConditionV3>(&*selection.loaded) : nullptr;
+    if (!record.position || !condition || record.position->condition_sha256 != condition->file_sha256) return std::nullopt;
+    return record.position;
 }
 
-std::string AgentCompositeSha(DriveWorld& world) {
+struct DecidedMade {
+    std::string jpeg_sha256;
+    std::optional<m2e::SavedStillReview> saved;
+};
+
+// The composite of the window's assembly of the drawing's pair, with the condition that the settings folder holds now (ComposeDecidedRecalibrationPair):
+// the window's one composing call (ComposeWindowPair) with the geometry of the shot, the position above, its declaration that its live view takes a
+// corrected position, and its merge policy. A condition v3 does not read the merge policy (the source check holds that, in the branch of
+// ComposePairWithSelection), so none is given here.
+DecidedMade WindowDecidedComposite(DriveWorld& world, const std::string& name) {
+    WindowRecord record;
+    record.originals = {world.DrawingFrames().a, world.DrawingFrames().b};
+    record.sha = {ps::Sha(world.DrawingFrames().a), ps::Sha(world.DrawingFrames().b)};
+    record.pair_id = "window-" + name;
+    record.geometry = world.ShotGeometry();
+    record.position = world.PositionAtShot();
+    const auto review_directory = world.Box().Folder("window-composite-" + name) / "review";
+    fs::create_directories(review_directory);
+    const auto selection = m2e::SelectFixedComposite(world.Settings() / m2e::kFixedCompositeConditionName, ps::Hash());
+    const bool survives_deadline = selection.loaded && std::get_if<m2e::LoadedFixedCompositeConditionV3>(&*selection.loaded) != nullptr;
+    m2e::StillReviewRequest request;
+    request.camera_a_original = record.originals[0];
+    request.camera_b_original = record.originals[1];
+    request.camera_a_sha256 = record.sha[0];
+    request.camera_b_sha256 = record.sha[1];
+    request.output_directory = review_directory;
+    request.pair_id = record.pair_id;
+    request.geometry = *record.geometry;
+    request.deadline = std::chrono::steady_clock::now() + kRecalibrationSampleWindow;
+    const auto composed = ComposePairWithSelection(selection, request, std::nullopt, RecalibrationDecidedPosition(record, selection), survives_deadline, true);
+    Check(composed.review.has_value(), "the window's assembly made the composite of the drawing's pair: " + name + " " + composed.detail);
+    DecidedMade made;
+    if (!composed.review) return made;
+    made.jpeg_sha256 = composed.review->sha256;
+    made.saved = m2e::LoadSavedStillReview(composed.review->report);
+    return made;
+}
+
+std::optional<m2e::SavedStillReview> AgentCompositeReview(DriveWorld& world) {
     const auto report = world.DrawingRun().Path() / "review" / "uncalibrated-review.json";
-    if (!Exists(report)) return {};
-    return m2e::LoadSavedStillReview(report).jpeg_sha256;
+    if (!Exists(report)) return std::nullopt;
+    return m2e::LoadSavedStillReview(report);
+}
+
+// What a composite's report says of the position it was given: the position as recorded, and whether the report names a position at all (a
+// position that was used, or one that the writer refused).
+std::optional<m2e::ConfirmedPosition> RecordedPosition(const m2e::SavedStillReview& saved) {
+    if (!saved.fixed_composite_registration) return std::nullopt;
+    return saved.fixed_composite_registration->registration.confirmed_position;
+}
+bool NamesAPosition(const m2e::SavedStillReview& saved) {
+    if (!saved.fixed_composite_registration) return false;
+    const auto& registration = saved.fixed_composite_registration->registration;
+    return registration.confirmed_position.has_value() || registration.refused_position.has_value();
+}
+bool SameRecordedPosition(const std::optional<m2e::ConfirmedPosition>& a, const std::optional<m2e::ConfirmedPosition>& b) {
+    if (a.has_value() != b.has_value()) return false;
+    if (!a) return true;
+    const auto& x = a->mapping.pose;
+    const auto& y = b->mapping.pose;
+    return x.rx_deg == y.rx_deg && x.ry_deg == y.ry_deg && x.rz_deg == y.rz_deg && x.tx_mm == y.tx_mm && x.ty_mm == y.ty_mm && x.tz_percent == y.tz_percent &&
+        a->mapping.surface.h0_mm == b->mapping.surface.h0_mm && a->mapping.surface.slope_x == b->mapping.surface.slope_x &&
+        a->mapping.surface.slope_y == b->mapping.surface.slope_y && a->source == b->source && a->serial == b->serial &&
+        a->condition_sha256 == b->condition_sha256 && a->base_source == b->base_source && a->manual_entered == b->manual_entered;
+}
+
+// The composite after a decision, as the agent made it (the desk's own composing) and as the window's assembly makes it of the same pair: the same
+// JPEG, and the same position in the report. `position_expected`: the position of the shot reaches both composites (a calibration that was not
+// used and a shot that was taken at a hand position); otherwise neither report names a position (none was drawn, or the condition was replaced).
+void CheckDecidedAgainstWindow(DriveWorld& world, const std::string& name, bool position_expected, std::string* agent_sha_out = nullptr) {
+    const auto agent = AgentCompositeReview(world);
+    const auto window = WindowDecidedComposite(world, name);
+    Check(agent.has_value() && window.saved.has_value(), name + ": both the agent and the window made a composite of the drawing's pair, with a report");
+    if (agent_sha_out) *agent_sha_out = agent ? agent->jpeg_sha256 : std::string{};
+    if (!agent || !window.saved) return;
+    Check(!agent->jpeg_sha256.empty() && agent->jpeg_sha256 == window.jpeg_sha256,
+        name + ": the JPEG of the composite after the decision is the JPEG of the window's assembly of the same pair (" + agent->jpeg_sha256.substr(0, 8) + " / " +
+            window.jpeg_sha256.substr(0, 8) + ")");
+    Check(SameRecordedPosition(RecordedPosition(*agent), RecordedPosition(*window.saved)), name + ": both reports record the same position (or none)");
+    Check(NamesAPosition(*agent) == position_expected && NamesAPosition(*window.saved) == position_expected,
+        name + (position_expected ? ": the position of the shot reached both composites" : ": no position reached either composite"));
 }
 
 // Presses that have to be refused in the stage that the desk is in: an old serial, another outcome id, a press that does not fit the stage.
@@ -1706,9 +1843,9 @@ void TestDeskUse(std::vector<std::string>& summary) {
             if (row.kind == "calibrationMark") mark_row = row.text == *RecalibrationComposedOnUncheckedRow(RecalibrationMarkState::unchecked);
         Check(mark_row, "use: a composite made on an unchecked calibration says so, in the sentence of the part");
     }
-    const auto agent_sha = AgentCompositeSha(world);
-    const auto window_sha = WindowDecidedCompositeSha(world, "use");
-    Check(!agent_sha.empty() && agent_sha == window_sha, "use: the JPEG of the composite after the decision is the JPEG of the window's assembly (" + agent_sha.substr(0, 8) + " / " + window_sha.substr(0, 8) + ")");
+    // No position was drawn when the shots were asked for, so none reaches either composite.
+    std::string agent_sha;
+    CheckDecidedAgainstWindow(world, "use", false, &agent_sha);
     const auto state_after = world.desk->StateOf(world.facts);
     Check(state_after.phase == WpdAgentV4CalibrationPhase::Idle && state_after.in_force.mark == WpdAgentV4Mark::Unchecked &&
         state_after.in_force.chip == RecalibrationUncheckedChipText(), "use: back to idle, with the chip of an unchecked calibration");
@@ -1729,10 +1866,44 @@ void TestDeskQuit(std::vector<std::string>& summary) {
         for (const auto& row : world.ticks.composed->first.rows) mark_row = mark_row || row.kind == "calibrationMark";
         Check(!mark_row, "quit: a calibration that no one marked says nothing of a check");
     }
-    const auto agent_sha = AgentCompositeSha(world);
-    const auto window_sha = WindowDecidedCompositeSha(world, "quit");
-    Check(!agent_sha.empty() && agent_sha == window_sha, "quit: the JPEG of the composite is the window's assembly with the condition that stays in force");
+    std::string agent_sha;
+    CheckDecidedAgainstWindow(world, "quit", false, &agent_sha);
     summary.push_back("desk quit composite=" + agent_sha);
+}
+
+// The same two decisions with C drawn at a position set by hand when the shots were asked for. "Quit" leaves the condition as it was, so the
+// position of the shot reaches the composite of both screens; "use unchecked" writes a new revision, so the condition that the position belongs to is
+// replaced and neither screen gives it (the hand position is dropped with it). A drawing shot that only a deadline stopped is not here: the window
+// has no way to compose a pair that is not complete.
+void TestDeskDecidedAtAHandPosition(std::vector<std::string>& summary) {
+    {
+        DriveWorld world(800, true);
+        Check(world.PositionAtShot().has_value() && world.PositionAtShot()->source == m2e::ConfirmedPositionSource::manual, "quit at a hand position: the shots were asked for at a hand position");
+        Check(world.ToResult(), "quit at a hand position: the result is reached");
+        Check(world.PressDecide(RecalibrationDecision::quit), "quit at a hand position: quit is taken");
+        Check(world.Pump([&] { return world.desk->Phase() == RecalibrationPhase::idle; }, std::chrono::seconds(600)), "quit at a hand position: the flow ends after the composite");
+        Check(Snapshot(world.Settings()) == world.Initial() && !world.ticks.condition_written, "quit at a hand position: the settings folder is as it was");
+        Check(world.ticks.composed.has_value() && world.ticks.composed->second == WpdAgentCapturePurpose::calibration_decided, "quit at a hand position: the composite is made for the purpose calibration_decided");
+        std::string agent_sha;
+        CheckDecidedAgainstWindow(world, "quit-at-a-hand-position", true, &agent_sha);
+        if (const auto review = AgentCompositeReview(world)) {
+            const auto recorded = RecordedPosition(*review);
+            Check(!recorded.has_value() || recorded->source == m2e::ConfirmedPositionSource::manual,
+                "quit at a hand position: a position that the report records is the hand position of the shot");
+        }
+        summary.push_back("desk quit at a hand position composite=" + agent_sha);
+    }
+    {
+        DriveWorld world(900, true);
+        Check(world.ToResult(), "use at a hand position: the result is reached");
+        Check(world.PressDecide(RecalibrationDecision::use_unchecked), "use at a hand position: use unchecked is taken");
+        Check(world.Pump([&] { return world.desk->Phase() == RecalibrationPhase::idle; }, std::chrono::seconds(600)), "use at a hand position: the flow ends after the writing and the composite");
+        Check(world.ticks.condition_written, "use at a hand position: a revision was written");
+        Check(Active(world.Settings()).has_value() && Active(world.Settings())->file_sha256 != world.ConditionSha(), "use at a hand position: the condition in force is not the one that the position belongs to");
+        std::string agent_sha;
+        CheckDecidedAgainstWindow(world, "use-at-a-hand-position", false, &agent_sha);
+        summary.push_back("desk use at a hand position composite=" + agent_sha);
+    }
 }
 
 void TestDeskRetake() {
@@ -1812,8 +1983,14 @@ void TestEntranceLimitsAgreeWithReaders() {
     const auto settings = rs::TrustedSettingsRoot::ForSameKnownFolder(records);
     const auto fill = [](std::size_t size) { return std::vector<unsigned char>(size, ' '); };
     const auto number = [](std::uint32_t n) { return *rs::RevisionNumber::Check(n); };
+    // The entrance writes a revision only after the one before it, and never the first (it is there before the agent writes anything): the revision
+    // before the one that is placed here is put by hand, as the first revision is in a settings folder.
+    PlaceFile(sandbox.Settings() / std::string(m2e::kFixedCompositeRevisionFolderName) / m2e::FixedCompositeRevisionFileName(10), "{}");
+    Check(Throws([&] { (void)rs::PublishRevisionExclusive(settings, number(1), fill(m2e::kMaximumFixedCompositeConditionV3Bytes)); }), "the first revision is not placed by the entrance, whatever its size");
     Check(!Throws([&] { (void)rs::PublishRevisionExclusive(settings, number(11), fill(m2e::kMaximumFixedCompositeConditionV3Bytes)); }), "a revision as large as the reader takes is placed");
     Check(Throws([&] { (void)rs::PublishRevisionExclusive(settings, number(12), fill(m2e::kMaximumFixedCompositeConditionV3Bytes + 1)); }), "one byte more is refused: the reader would not read it");
+    Check(!Exists(sandbox.Settings() / std::string(m2e::kFixedCompositeRevisionFolderName) / m2e::FixedCompositeRevisionFileName(1)) &&
+        !Exists(sandbox.Settings() / std::string(m2e::kFixedCompositeRevisionFolderName) / m2e::FixedCompositeRevisionFileName(12)), "neither refused revision left a file");
     Check(!Throws([&] { (void)rs::PublishProfileCopyExclusive(settings, std::vector<unsigned char>(m2e::kMaximumFixedCompositeProfileBytes, 'p')); }), "a profile as large as the reader takes is placed");
     Check(Throws([&] { (void)rs::PublishProfileCopyExclusive(settings, std::vector<unsigned char>(m2e::kMaximumFixedCompositeProfileBytes + 1, 'q')); }), "one byte more is refused");
     const auto profile = *rs::ProfileSha256::Check(std::string(64, 'a'));
@@ -1856,6 +2033,7 @@ int main(int argc, char* argv[]) {
     Run("TestTables", TestTables);
     Run("TestDeskSentencesAgainstSamples", TestDeskSentencesAgainstSamples);
     Run("TestEntryRowsAgainstSamples", TestEntryRowsAgainstSamples);
+    Run("TestComposedOnUncheckedRowIsShared", TestComposedOnUncheckedRowIsShared);
     Run("TestSettingsPlaceAgrees", TestSettingsPlaceAgrees);
     Run("TestShaImplementationsAgree", TestShaImplementationsAgree);
     Run("TestEntranceLimitsAgreeWithReaders", TestEntranceLimitsAgreeWithReaders);
@@ -1869,6 +2047,7 @@ int main(int argc, char* argv[]) {
         if (unchecked) TestMarkReader(*unchecked);
         TestDeskUse(summary);
         TestDeskQuit(summary);
+        TestDeskDecidedAtAHandPosition(summary);
         TestDeskRetake();
         TestDeskAbort();
     } catch (const std::exception& error) {
