@@ -1797,7 +1797,9 @@ if(BUILD_TESTING)
             target_compile_options(a0_pair_review_registration_tests PRIVATE /W4 /permissive- /EHsc /utf-8)
         endif()
         add_test(NAME pair_review_registration_contracts COMMAND a0_pair_review_registration_tests "${CMAKE_SOURCE_DIR}/tests/fixtures/rig-profile-v2")
-        set_tests_properties(pair_review_registration_contracts PROPERTIES TIMEOUT 3000)
+        # The contract sets a short window on a clock (45 s and 70 s) and expects the stages that the time holds to run: it must run alone. With
+        # another heavy check beside it a composite takes longer, the plan finds no time for the gate and the expectation of the late checks fails.
+        set_tests_properties(pair_review_registration_contracts PROPERTIES TIMEOUT 3000 RUN_SERIAL TRUE)
         # The cheap check of a hand step of the confirmed position and the one a capture makes on the same mapping (#437 stage 2): both are
         # CheckRegisteredMappingCover, and near the edges of the output, on mappings that pass and mappings that fail, they answer alike and as the
         # check made before on full-size blank frames did. No camera, no window.
