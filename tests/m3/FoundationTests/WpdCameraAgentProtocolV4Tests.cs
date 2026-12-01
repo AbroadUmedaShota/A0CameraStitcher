@@ -9,8 +9,8 @@ using A0CameraStitcher.M3.Foundation.Hardware;
 /// Tests for the C# side of <c>a0.camera-agent.wpd-dual.v4</c> (Issues #351 and #434, stage 4). They read the samples
 /// under <c>tests/fixtures/wpd-camera-agent-v4</c>, which the C++ codec's tests read too (the same index, the same
 /// codes). A case the C# side cannot write (a request the client refuses to build) is checked from the other end: the
-/// client's own refusal, and the answer the Agent gives to it. The 24 samples that break one check of the document's
-/// "client verification" are read here and must each be refused; the checks of the calibration (16 to 26) are also
+/// client's own refusal, and the answer the Agent gives to it. The samples that break one check of the document's
+/// "client verification" (the index names the check of each) are read here and must each be refused; the checks of the calibration (16 to 26) are also
 /// broken one at a time by editing a right sample.
 /// </summary>
 static class WpdCameraAgentProtocolV4Tests
@@ -1089,7 +1089,7 @@ static class WpdCameraAgentProtocolV4Tests
         throw new InvalidOperationException("A protocol violation was expected.");
     }
 
-    // ---- the 24 samples that break one check each --------------------------------------------------
+    // ---- the samples that break one check each -------------------------------------------------------
 
     public static Task EverySampleThatBreaksACheckIsReadAsInvalidAsync()
     {
@@ -1114,6 +1114,10 @@ static class WpdCameraAgentProtocolV4Tests
                     case "hello":
                         WpdCameraAgentProtocolV4Codec.DeserializeHelloResponse(Read(sample.Response), RequestIdOf(sample.RequestFile));
                         break;
+                    case "press":
+                        WpdCameraAgentProtocolV4Codec.DeserializePressResponse(
+                            Read(sample.Response), RequestIdOf(sample.RequestFile), SentOf(sample.RequestFile), hello);
+                        break;
                     default:
                         State(Read(sample.Response));
                         break;
@@ -1129,9 +1133,9 @@ static class WpdCameraAgentProtocolV4Tests
             Console.WriteLine($"  wpd-v4-case {sample.Id}: invalid (check {sample.Violates})");
         }
 
-        // The samples break checks of the calibration (16 to 24 and 26) at least, whatever else the index also names
-        // (check 3 and the codes of 25 are broken in the tables below).
-        foreach (var number in new[] { 16, 17, 18, 19, 20, 21, 22, 23, 24, 26 })
+        // The samples break checks 3 and 4 and the checks 15 to 26 at least, whatever else the index also names. The
+        // rows of the tables below break the same checks again, one field at a time.
+        foreach (var number in new[] { 3, 4, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26 })
         {
             Check.True(numbers.Contains(number), $"A sample breaks check {number}.");
         }
@@ -1276,6 +1280,11 @@ static class WpdCameraAgentProtocolV4Tests
         // check 3 and 4: the capture permission while the flow is open
         yield return new(4, "state-cal-guide", "the capture is refused with a code that is not calibrating", Bad, root => Put(root, "capture.allowed.code", "liveNotRunning"));
         yield return new(4, "state-cal-awaiting-drawing", "the capture is refused with captureRunning without a capture", Bad, root => Put(root, "capture.allowed.code", "captureRunning"));
+        yield return new(4, "state-cal-guide", "a hold is listed while the place of the holds cannot be read, with the flow open", Bad, root =>
+        {
+            Put(root, "holdsReadable", false);
+            Put(root, "holds", new JsonArray(Copy("state-hold-power-cycle.response.json", "holds[0]")));
+        });
         yield return new(3, "state-cal-guide", "the capture is refused with a code of another press", Bad, root => Put(root, "capture.allowed.code", "busy"));
 
         // check 19: the outcome
