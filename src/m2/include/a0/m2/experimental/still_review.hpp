@@ -2,6 +2,7 @@
 #include "a0/m2/render.hpp"
 #include <chrono>
 #include <filesystem>
+#include <functional>
 #include <string>
 #include <cmath>
 #include <stdexcept>
@@ -515,6 +516,11 @@ std::string DescribeSavedReviewEvaluationInputs(const std::filesystem::path& rep
 render::BgrImage LoadStillReviewImage(const SavedStillReview& review);
 // Decoded A/B render inputs, turned in memory by the report's orientation.
 std::array<render::BgrImage,2> LoadStillReviewSources(const SavedStillReview& review);
+// One verified original read again as it is stored (not turned by the mount): the file must have `bytes` bytes and the SHA-256 `sha256`
+// by the caller's `hash`. Throws std::runtime_error when it cannot be read or differs. For the tilt against the mat only, which is
+// measured on the stored pixel order of the picture (the profile of its camera is in that order).
+render::BgrImage LoadVerifiedOriginalAsStored(const std::filesystem::path& file,std::uint64_t bytes,std::string_view sha256,
+    const std::function<std::string(const std::vector<std::uint8_t>&)>& hash);
 // Development comparison (#368): renders the report's pair with the linear
 // feather and with the seam cut into new files <prefix>-feather.jpg,
 // <prefix>-seam.jpg and native-size crops around the seam middle

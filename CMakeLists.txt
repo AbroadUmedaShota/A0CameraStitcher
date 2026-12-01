@@ -248,6 +248,9 @@ if(A0_BUILD_WPD_CAMERA_AGENT)
         a0_m2_fixed_composite_maps a0_m2_registration_pose a0_m2_render a0_m2_confirmed_position a0_m2_registration_components)
     target_link_libraries(A0CameraStitcher.WpdCameraAgent PRIVATE a0_phase0_record_store_system_root
         a0_m2_still_review a0_m2_still_review_folder_existing)
+    # The tilt against the mat, shown beside the level of each camera (display only): the same component the development preview uses, run on
+    # the agent's own verified originals. Reached only by the targets of A0_GRID_SHEET_TILT_ALLOWED_USERS.
+    target_link_libraries(A0CameraStitcher.WpdCameraAgent PRIVATE a0_m2_grid_sheet_tilt)
     # The Live View map S of this build folder: the values given to it on operator PC-1 (AGENTS.md), or the nominal S when none are given. The Agent's log
     # carries the label of the values, never the values.
     target_link_libraries(A0CameraStitcher.WpdCameraAgent PRIVATE a0_live_view_map_measured)
@@ -623,9 +626,11 @@ endif()
 
 # Tilt of a camera against a flat square-grid sheet (#440 stage 2, docs/design/grid-sheet-tilt.md): a measurement for a person to read. Pure
 # computation: no camera, file, clock, OpenCV or Win32. It calls content_registration::OrientationOf (one definition of tilt and direction) and
-# is never called by the registration, the composite, the confirmed position or the capture. A calibration reaches it only through the grid
-# reading of the one-button recalibration (#434), to measure the mat-only pair that recalibration captures: only the targets named in
-# A0_GRID_SHEET_TILT_ALLOWED_USERS may reach it, and the check below fails the configure step when any other target does.
+# is never called by the registration, the composite, the confirmed position or a decision of the capture. It is called after a pair capture,
+# for display only: the camera agent and the development preview measure the saved originals and show the result beside the level of each
+# camera, and nothing that decides reads it. A calibration reaches it only through the grid reading of the one-button recalibration (#434), to
+# measure the mat-only pair that recalibration captures: only the targets named in A0_GRID_SHEET_TILT_ALLOWED_USERS may reach it, and the check
+# below fails the configure step when any other target does.
 add_library(a0_m2_grid_sheet_tilt
     src/m2/grid_sheet_tilt.cpp
     src/m2/grid_sheet_tilt_lattice.cpp
@@ -639,7 +644,7 @@ a0_defer_to_end_of_configure(a0_assert_no_link_dependency a0_m2_grid_sheet_tilt)
 # target that runs the one-button recalibration with the grid reading.
 set(A0_GRID_SHEET_TILT_ALLOWED_USERS a0_m2_grid_sheet_tilt m2_grid_sheet_tilt_contracts m2_grid_sheet_tilt_display_tests
     a0_recalibration_grid_reading a0_recalibration_job_tests m2_recalibration_grid_reading_contracts A0CameraStitcher.StillReview
-    A0CameraStitcher.WpdDualPreview a0_preview_settings_write_confirm_tests)
+    A0CameraStitcher.WpdDualPreview a0_preview_settings_write_confirm_tests A0CameraStitcher.WpdCameraAgent a0_agent_stage3_capture_tests)
 function(a0_assert_grid_sheet_tilt_reached_only_by)
     if(NOT TARGET a0_m2_grid_sheet_tilt)
         message(FATAL_ERROR "a0_m2_grid_sheet_tilt is checked but not defined")
@@ -1270,6 +1275,8 @@ if(BUILD_TESTING)
         target_link_libraries(a0_agent_stage3_capture_tests PRIVATE a0_phase0_record_store_test_root
             a0_wpd_live_view_transfer a0_m2_still_review a0_m2_still_review_folder_existing
             a0_m2_fixed_composite_condition_writer a0_live_view_map_nominal ole32 PortableDeviceGuids)
+        # The product's measuring of the tilt against the mat calls the component (a0_m2_grid_sheet_tilt, which this target may link).
+        target_link_libraries(a0_agent_stage3_capture_tests PRIVATE a0_m2_grid_sheet_tilt)
         target_compile_definitions(a0_agent_stage3_capture_tests PRIVATE UNICODE _UNICODE NOMINMAX)
         if(MSVC)
             target_compile_options(a0_agent_stage3_capture_tests PRIVATE /W4 /permissive- /EHsc /utf-8)
