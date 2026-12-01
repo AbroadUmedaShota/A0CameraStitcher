@@ -1452,6 +1452,16 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME d810_settings_write_contracts COMMAND a0_d810_settings_write_tests)
     set_tests_properties(d810_settings_write_contracts PROPERTIES TIMEOUT 600)
+    add_executable(a0_d810_capture_block_reader_tests tests/d810_capture_block_reader_tests.cpp)
+    target_include_directories(a0_d810_capture_block_reader_tests PRIVATE src/phase0/include)
+    if(MSVC)
+        target_compile_options(a0_d810_capture_block_reader_tests PRIVATE /W4 /permissive- /EHsc)
+    endif()
+    add_test(NAME d810_capture_block_reader_contracts COMMAND a0_d810_capture_block_reader_tests)
+    add_test(NAME d810_capture_block_reader_source_contracts
+        COMMAND "${CMAKE_COMMAND}" "-DSOURCE_ROOT=${CMAKE_SOURCE_DIR}"
+            -P "${CMAKE_SOURCE_DIR}/tests/d810_capture_block_reader_source_tests.cmake")
+    set_tests_properties(d810_capture_block_reader_contracts d810_capture_block_reader_source_contracts PROPERTIES TIMEOUT 60)
     # Values chosen per camera (#416): the pickable items, the list of pickable values built from a property
     # description, display names, panel cells and the draft of picks. Pure data and display, no WPD, no gate, no
     # write code: the test builds in the default (OFF) tree; only the preview built with the write option includes the header.
