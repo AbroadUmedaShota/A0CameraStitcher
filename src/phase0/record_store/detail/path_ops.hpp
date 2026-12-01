@@ -31,8 +31,8 @@ inline constexpr std::size_t kMaxAliasChars = 5;
 // camera-original_jpg: the name the camera agent gives the image it receives, after SanitizeFileName
 inline constexpr std::size_t kMaxSourceNameChars = 19;
 
-// \pairs\<run>\quarantine\capture\<alias>\watchdog_<source name>.bin, the longest path under the root.
-inline constexpr std::size_t kLongestRelativeChars =
+// \pairs\<run>\quarantine\capture\<alias>\watchdog_<source name>.bin, the longest path of the places that hold a capture.
+inline constexpr std::size_t kLongestCaptureRelativeChars =
     (1 + sizeof("pairs") - 1) +
     (1 + kMaxRunIdChars) +
     (1 + sizeof("quarantine") - 1) +
@@ -40,7 +40,37 @@ inline constexpr std::size_t kLongestRelativeChars =
     (1 + kMaxAliasChars) +
     (1 + sizeof("watchdog_") - 1 + kMaxSourceNameChars + sizeof(".bin") - 1);
 
+// The longest name in the folder recalibration of a run (recalibration-report.json; the others are shorter) and in its folder review
+// (the sample composite's report written as a partial file: uncalibrated-review.json.partial).
+inline constexpr std::size_t kMaxRecalibrationRecordNameChars = sizeof("recalibration-report.json") - 1;
+inline constexpr std::size_t kMaxRecalibrationReviewNameChars = sizeof("uncalibrated-review.json.partial") - 1;
+
+// \pairs\<run>\recalibration\<name> and \pairs\<run>\recalibration\review\<name>.
+inline constexpr std::size_t kLongestRecalibrationRecordRelativeChars =
+    (1 + sizeof("pairs") - 1) +
+    (1 + kMaxRunIdChars) +
+    (1 + sizeof("recalibration") - 1) +
+    (1 + kMaxRecalibrationRecordNameChars);
+inline constexpr std::size_t kLongestRecalibrationReviewRelativeChars =
+    (1 + sizeof("pairs") - 1) +
+    (1 + kMaxRunIdChars) +
+    (1 + sizeof("recalibration") - 1) +
+    (1 + sizeof("review") - 1) +
+    (1 + kMaxRecalibrationReviewNameChars);
+
+// The longest path under the root, of every place that the store makes.
+inline constexpr std::size_t kLongestRelativeChars =
+    (kLongestCaptureRelativeChars > kLongestRecalibrationRecordRelativeChars
+        ? (kLongestCaptureRelativeChars > kLongestRecalibrationReviewRelativeChars
+            ? kLongestCaptureRelativeChars : kLongestRecalibrationReviewRelativeChars)
+        : (kLongestRecalibrationRecordRelativeChars > kLongestRecalibrationReviewRelativeChars
+            ? kLongestRecalibrationRecordRelativeChars : kLongestRecalibrationReviewRelativeChars));
+
 inline constexpr std::size_t kMaxRootChars = kMaxPathChars - kLongestRelativeChars;
+static_assert(kLongestCaptureRelativeChars == 93);
+static_assert(kLongestRecalibrationRecordRelativeChars == 75);
+static_assert(kLongestRecalibrationReviewRelativeChars == 89);
+// The places of a calibration job are shorter than the longest place of a capture, so the root's limit stays as it was.
 static_assert(kLongestRelativeChars == 93);
 static_assert(kMaxRootChars == 166);
 

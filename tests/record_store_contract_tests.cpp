@@ -472,6 +472,69 @@ void TestPartsAndFiles() {
 // ---------------------------------------------------------------------------------------------------------------------------
 // The original image
 
+// The two parts of a calibration job's record (recalibration and recalibration\review) and the .png suffix.
+void TestRecalibrationParts() {
+    RecordFixture fixture;
+    const TrustedRecordRoot root = fixture.Root();
+    (void)EnsureRootFolders(root);
+    const RecordRun run = RecordRun::CreateExclusive(root, Id("run-1700000000000-1"));
+    const fs::path folder = run.Path() / "recalibration";
+    const fs::path review = folder / "review";
+    const std::optional<SafeName> none;
+
+    // The review folder needs its parent: nothing is made for it and nothing above it.
+    Check(ThrowsAs<RecordStoreError>([&] { (void)CreateRunPartExclusive(run, RunPart::recalibration_review); }),
+        "recalibration_review is refused while recalibration is not there");
+    Check(!Exists(folder) && !Exists(review), "a refused part makes nothing");
+
+    Check(CreateRunPartExclusive(run, RunPart::recalibration), "recalibration is made");
+    Check(fs::is_directory(folder), "the folder is recalibration under the run");
+    Check(!CreateRunPartExclusive(run, RunPart::recalibration), "a folder that is there is not made again (false)");
+    Check(CreateRunPartExclusive(run, RunPart::recalibration_review), "recalibration_review is made");
+    Check(fs::is_directory(review), "the folder is review under recalibration");
+    Check(!CreateRunPartExclusive(run, RunPart::recalibration_review), "the review folder is not made again (false)");
+
+    // A part that needs an alias, or a part given an alias it does not take, is refused.
+    Check(ThrowsAs<RecordStoreError>([&] { (void)CreateRunPartExclusive(run, RunPart::capture); }), "capture needs an alias: refused");
+    Check(!Exists(run.Path() / "capture"), "a refused part makes nothing (capture)");
+
+    // Files: .json and .png, exclusive, and the first one stays.
+    const std::vector<unsigned char> report = Bytes("{\"report\":1}\n");
+    const std::vector<unsigned char> png{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A};
+    WriteRunFileExclusive(run, RunPart::recalibration, none, Name("recalibration-report"), FileSuffix::json, report);
+    WriteRunFileExclusive(run, RunPart::recalibration, none, Name("seam-crops"), FileSuffix::png, png);
+    Check(ReadAll(folder / "recalibration-report.json") == report, "a record is written under recalibration with .json");
+    Check(ReadAll(folder / "seam-crops.png") == png, "the seam crops are written under recalibration with .png");
+    Check(Throws([&] {
+        WriteRunFileExclusive(run, RunPart::recalibration, none, Name("seam-crops"), FileSuffix::png, Bytes("other"));
+    }), "the second write of a name is refused");
+    Check(ReadAll(folder / "seam-crops.png") == png, "the first file stays");
+    Check(Throws([&] {
+        WriteRunFileExclusive(run, RunPart::recalibration, Name("CAM-A"), Name("x"), FileSuffix::json, report);
+    }), "a file in recalibration given an alias is refused");
+
+    // Nothing else was made.
+    const auto tree = Snapshot(run.Path());
+    Check(tree.size() == 4 && tree.count("recalibration") == 1 && tree.count("recalibration/review") == 1 &&
+        tree.count("recalibration/recalibration-report.json") == 1 && tree.count("recalibration/seam-crops.png") == 1,
+        "the run holds the two folders and the two files and nothing else");
+
+    // A junction in place of recalibration is not followed: the folder counts as there (false) and nothing is written through it.
+    {
+        const RecordRun linked = RecordRun::CreateExclusive(root, Id("run-1700000000000-2"));
+        const fs::path outside = fixture.Box().Child("outside");
+        fs::create_directory(outside);
+        ScopedDirectoryJunction junction(linked.Path() / "recalibration", outside);
+        Check(!CreateRunPartExclusive(linked, RunPart::recalibration), "a junction under the name counts as there");
+        Check(ThrowsAs<RecordStoreError>([&] { (void)CreateRunPartExclusive(linked, RunPart::recalibration_review); }),
+            "recalibration_review under a junction is refused");
+        Check(Throws([&] {
+            WriteRunFileExclusive(linked, RunPart::recalibration, none, Name("seam-crops"), FileSuffix::png, png);
+        }), "a file under a junction is refused");
+        Check(fs::is_empty(outside), "nothing is written through the junction");
+    }
+}
+
 void TestPersistOutcomes() {
     RecordFixture fixture;
     const TrustedRecordRoot root = fixture.Root();
@@ -1030,6 +1093,24 @@ fs::path BaseForRootLength(const TempSandbox& box, std::size_t wanted) {
     return box.Root() / std::string(padding, 'p') / "A0CameraStitcher";
 }
 
+// The places of a calibration job fit under a root at the limit.
+void TestRecalibrationLengths() {
+    constexpr std::size_t kLimit = 166;
+    TempSandbox box;
+    seam::SetDriveType(3);
+    seam::SetKnownFolderBase(BaseForRootLength(box, kLimit));
+    const TrustedRecordRoot root = TrustedRecordRoot::ForKnownFolder();
+    (void)EnsureRootFolders(root);
+    const RecordRun run = RecordRun::CreateExclusive(root, Id("run-1700000000000-1234567890"));
+    Check(CreateRunPartExclusive(run, RunPart::recalibration), "recalibration is made under a root at the limit");
+    Check(CreateRunPartExclusive(run, RunPart::recalibration_review), "recalibration_review is made under a root at the limit");
+    const std::optional<SafeName> none;
+    WriteRunFileExclusive(run, RunPart::recalibration, none, Name("recalibration-report"), FileSuffix::json, Bytes("{}"));
+    const fs::path longest_review_file = run.Path() / "recalibration" / "review" / "uncalibrated-review.json.partial";
+    Check(longest_review_file.native().size() == kLimit + 89, "the longest path of the review folder is 89 under the root");
+    Check(longest_review_file.native().size() <= 259, "the review folder's longest path fits");
+}
+
 void TestLengths() {
     constexpr std::size_t kLimit = 166; // 259, the longest path that fits, minus the longest relative path of the store (93)
     TempSandbox box;
@@ -1507,6 +1588,8 @@ int main() {
     RunTest("TestFailureTextHasNoPath", TestFailureTextHasNoPath);
     RunTest("TestStreamAndCallbackFailures", TestStreamAndCallbackFailures);
     RunTest("TestPartsAndFiles", TestPartsAndFiles);
+    RunTest("TestRecalibrationParts", TestRecalibrationParts);
+    RunTest("TestRecalibrationLengths", TestRecalibrationLengths);
     RunTest("TestPersistOutcomes", TestPersistOutcomes);
     RunTest("TestTakenNames", TestTakenNames);
     RunTest("TestJunctionAtEveryStep", TestJunctionAtEveryStep);

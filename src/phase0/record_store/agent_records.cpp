@@ -10,6 +10,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 #include <utility>
 
 namespace fs = std::filesystem;
@@ -84,6 +85,8 @@ fs::path PartDirectory(
     case RunPart::state: return run.Path() / "state";
     case RunPart::review: return run.Path() / "review";
     case RunPart::review_fallback: return run.Path() / "review-fallback";
+    case RunPart::recalibration: return run.Path() / "recalibration";
+    case RunPart::recalibration_review: return run.Path() / "recalibration" / "review";
     }
     throw RecordStoreError("unknown part of a run");
 }
@@ -93,6 +96,7 @@ std::string SuffixText(FileSuffix suffix) {
     case FileSuffix::json: return ".json";
     case FileSuffix::bin: return ".bin";
     case FileSuffix::jpg_partial: return ".jpg.partial";
+    case FileSuffix::png: return ".png";
     }
     throw RecordStoreError("unknown file suffix");
 }
@@ -430,6 +434,22 @@ void CreateRunPart(
         detail::CheckPathLength(directory);
         detail::RequireReparseFreeDirectory(run.RootPath(), run.Path());
         detail::PrepareReparseFreeDirectory(run.Path(), directory);
+    });
+}
+
+bool CreateRunPartExclusive(const RecordRun& run, RunPart part) {
+    return detail::Guarded([&] {
+        const fs::path directory = PartDirectory(run, part, std::nullopt);
+        detail::CheckPathLength(directory);
+        detail::RequireReparseFreeDirectory(run.RootPath(), run.Path());
+        try {
+            // Makes exactly this folder: the parent must be there, and a folder that is there is not made again.
+            detail::CreateDirectoryExclusive(run.RootPath(), directory);
+        } catch (const std::system_error& error) {
+            if (error.code().value() == static_cast<int>(ERROR_ALREADY_EXISTS)) return false;
+            throw;
+        }
+        return true;
     });
 }
 
