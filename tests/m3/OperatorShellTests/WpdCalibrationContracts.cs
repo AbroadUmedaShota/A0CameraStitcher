@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using System.Windows.Media;
 using A0CameraStitcher.M3.Foundation.Hardware;
+using A0CameraStitcher.M3.OperatorShell.Hardware;
 using A0CameraStitcher.M3.OperatorShell.ViewModels;
 
 /// <summary>
@@ -23,6 +24,7 @@ internal static class WpdCalibrationContracts
         await ARefusedOrBrokenPressIsReportedAndNeverSentAgainAsync();
         await AStateThatChangedWhileWaitingIsNotPressedAgainstAsync();
         await PicturesAreOpenedOnlyAfterTheDigestAndLengthMatchAsync();
+        await TheShutdownWaitsWhileTheAgentWorksAsync();
         ChoicesAreKeptWhileTheAgentOffersTheSame();
         TheSourceSendsOnlyInTheFiveCommandsAndHoldsNoSentence();
     }
@@ -48,7 +50,8 @@ internal static class WpdCalibrationContracts
         public List<Call> Calls { get; } = [];
         public Func<Task<WpdV4Reply<WpdV4PressResult>>>? Behavior { get; set; }
         public Task? Gate { get; set; }
-        public WpdV4HelloResult? AcceptedHello => null;
+        public WpdV4HelloResult? AcceptedHello { get; set; }
+        public Queue<WpdV4StateResult> States { get; } = new();
         public IReadOnlyList<string> RegisteredAliases => [];
         public bool IsDistrusted => false;
         public bool IsVersionMismatch => false;
@@ -83,8 +86,10 @@ internal static class WpdCalibrationContracts
             Record(new("Leave", seenFlowSerial, null, null, null), WpdV4Press.RecalibrationLeave);
 
         public Task<WpdV4Reply<WpdV4HelloResult>> HelloAsync(CancellationToken cancellationToken = default) => throw new NotSupportedException();
-        public Task<WpdV4Reply<WpdV4StateResult>> GetStateAsync(CancellationToken cancellationToken = default) => throw new NotSupportedException();
-        public Task<WpdV4Reply<WpdV4PressResult>> PressAsync(WpdV4Press press, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<WpdV4Reply<WpdV4StateResult>> GetStateAsync(CancellationToken cancellationToken = default) =>
+            States.Count > 0 ? Task.FromResult(WpdV4Reply<WpdV4StateResult>.Accepted(States.Dequeue())) : throw new IOException("No state is queued.");
+        public Task<WpdV4Reply<WpdV4PressResult>> PressAsync(WpdV4Press press, CancellationToken cancellationToken = default) =>
+            Record(new(press.ToString(), null, null, null, null), press);
         public Task<WpdV4Reply<WpdV4PressResult>> StepPositionAsync(string cameraAlias, WpdV4StepDirection direction, WpdV4StepSize size,
             int seenSerial, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<WpdV4Reply<WpdV4PressResult>> CapturePairAsync(int seenSerial, CancellationToken cancellationToken = default) => throw new NotSupportedException();
@@ -469,6 +474,59 @@ internal static class WpdCalibrationContracts
         {
             temp.Delete(recursive: true);
         }
+    }
+
+    // ---- the end of the Agent --------------------------------------------------------------------------------
+
+    // The shutdown sends the one stop that it always sent, and ends only when no capture is open, every camera is
+    // stopped and either the live start is offered again or the calibration waits for a person at its result. A flow
+    // that is computing, committing or composing keeps it waiting.
+    private static async Task TheShutdownWaitsWhileTheAgentWorksAsync()
+    {
+        var hello = WpdCameraAgentProtocolV4Codec.DeserializeHelloResponse(
+            File.ReadAllText(Path.Combine(Directory4, "hello.response.json")),
+            JsonDocument.Parse(File.ReadAllText(Path.Combine(Directory4, "hello.request.json"))).RootElement.GetProperty("requestId").GetString()!).Value;
+        var options = new WpdAgentLifecycleOptions { StopPollAttempts = 1, MaxStopPresses = 1 };
+        var seen = new HashSet<WpdV4CalibrationPhase>();
+        foreach (var (name, state) in States())
+        {
+            var stopped = state.Cameras.All(camera => camera.State == WpdCameraState.Stopped);
+            var noCapture = state.Capture.Status is WpdV4CaptureStatus.None or WpdV4CaptureStatus.Ended;
+            var startOffered = state.Presses.Any(press => press.Press == WpdV4Press.StartLive && press.Allowed);
+            var expected = noCapture && stopped && (startOffered || state.Calibration.Phase == WpdV4CalibrationPhase.Result);
+
+            var client = new FakeClient { AcceptedHello = hello };
+            client.States.Enqueue(state);
+            using var process = new FakeProcess();
+            var run = new WpdAgentRun<IWpdCameraAgentClientV4>(process);
+            var talk = new WpdAgentTalkV4(_ => client, options, (_, _) => Task.CompletedTask, new WpdAgentAnswerTimes());
+            run.Attach(talk.CreateClient(run, new UnusedTransport()));
+            Check.Equal(expected, await talk.StopAndWaitAsync(run, CancellationToken.None));
+            Check.True(client.Calls.Count == 1 && client.Calls[0].Press == nameof(WpdV4Press.StopLive),
+                $"{name}: the shutdown sends the stop and no press of the calibration.");
+            Check.True(run.PressAttempted && !run.TryBeginEnding(), "A press may have reached the Agent; its process is not terminated.");
+            if (expected is false && noCapture && stopped)
+            {
+                seen.Add(state.Calibration.Phase);
+            }
+        }
+
+        Check.True(seen.Contains(WpdV4CalibrationPhase.Computing) && seen.Contains(WpdV4CalibrationPhase.Committing),
+            "The sample set has flows that work with the cameras stopped, and the shutdown waits for them.");
+    }
+
+    private sealed class FakeProcess : IWpdAgentProcess
+    {
+        public int Id => 1;
+        public bool HasExited => false;
+        public int? ExitCode => null;
+        public bool TryTerminate(TimeSpan wait) => throw new NotSupportedException();
+        public void Dispose() { }
+    }
+
+    private sealed class UnusedTransport : IHardwareCameraAgentTransport
+    {
+        public Task<string> SendAsync(string requestJson, CancellationToken cancellationToken = default) => throw new NotSupportedException();
     }
 
     // ---- the list of choices -----------------------------------------------------------------------------
