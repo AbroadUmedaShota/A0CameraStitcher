@@ -9,6 +9,7 @@
 //
 // The job itself, its decisions and its types are in recalibration_job_core.hpp, which has no code that makes a file.
 #include "a0/phase0/experimental/seam_crops_export.hpp"
+#include "a0/phase0/experimental/recalibration_confirm_core.hpp"
 #include "a0/phase0/experimental/recalibration_job_core.hpp"
 #include <cmath>
 #include <filesystem>
@@ -74,19 +75,7 @@ private:
 }
 
 // ---- The confirmation ----
-struct RecalibrationConfirmOptions {
-    // The person saw the warning of an unchecked calibration and decided to use it. Required for `usable_unverified`.
-    bool acknowledge_unverified{false};
-};
-struct RecalibrationConfirmResult {
-    bool written{};
-    bool unverified{};                 // what was written (or would have been) is an unchecked calibration
-    std::string reason;                // ASCII code of what stopped it; empty when written
-    std::string message;               // UTF-8 Japanese, for the screen
-    std::string revision_sha256;
-    std::uint32_t sequence{};
-    std::vector<std::string> log_lines;
-};
+// (RecalibrationConfirmOptions and RecalibrationConfirmResult are in recalibration_confirm_core.hpp.)
 
 // The only writer of the settings folder, in the order of the design (2.8): (1) the revision in force must be the candidate's parent,
 // (2) the profile copy, (3) the revision, (4) read it back. What is written is the candidate in memory; the staging folder is not read.
