@@ -78,7 +78,7 @@ Issue #417（撮影ごとに図面の中身で左右のカメラの継ぎ目を�
 - v2 の `scaleAutoCorrectionMaxPercent` は v3 に残さない（倍率 k を使わない。設計 11.20.2）
 - `registration.surfaceScaleWarnPercent` の欄は残すが、運用の値は null で、縮尺の狂いの警告は出さない（所有者の決定 10）。値が入っても警告の符号は無い
 - `revisionRules.manualAdjustmentMaxSeamPx` の欄は残すが、運用の値は null で、手直しの量に上限は無い（所有者の決定 9）。上限で拒否する処理と警告は作らない
-- `registration.photoCorrection.minimumSeamDifferencePx` は、撮った写真の推定と使っている位置の継ぎ目での差がこの値以下なら位置を直さない下限（ADR-0046 の改定案 2、設計 11.32）。`registration` の最後のメンバーとして `live` の直後に書く。決まり 2 と 8 の任意の欄の例外で、版は v3 のまま。方針ファイル（`wpd-registration-policy.json`）にも同じ名前で書ける。無い方針からは無い改訂ができ、ある方針からはある改訂ができる（親の改訂に欄があるのに方針ファイルに無い `values` は、道具が断る。上の注）。校正（`recalibrated`）・手直し・`rollback` は、親（`rollback` は戻す先）の欄をそのまま写す。この欄を知らない読み手は欄のある条件を `condition_invalid` で拒否し、その改訂の列全体を使わない。状態: この欄の読み書き（条件 v3 の読み手・書き手・道具）は実装済み。欄を読んで撮影ごとに写真からの直しを決め、報告 v11 を書く撮影の道は ※未実装（撮影の道につなぐ変更で入る。それまで撮影は報告 v10 を書き、欄があっても位置を直さない）
+- `registration.photoCorrection.minimumSeamDifferencePx` は、撮った写真の推定と使っている位置の継ぎ目での差がこの値以下なら位置を直さない下限（ADR-0046 の改定案 2、設計 11.32）。`registration` の最後のメンバーとして `live` の直後に書く。決まり 2 と 8 の任意の欄の例外で、版は v3 のまま。方針ファイル（`wpd-registration-policy.json`）にも同じ名前で書ける。無い方針からは無い改訂ができ、ある方針からはある改訂ができる（親の改訂に欄があるのに方針ファイルに無い `values` は、道具が断る。上の注）。校正（`recalibrated`）・手直し・`rollback` は、親（`rollback` は戻す先）の欄をそのまま写す。この欄を知らない読み手は欄のある条件を `condition_invalid` で拒否し、その改訂の列全体を使わない。状態: この欄の読み書き（条件 v3 の読み手・書き手・道具）は実装済み。撮影の道は撮影ごとに写真からの直しを判定し、報告 v11 を書く（4.15）。欄の値を判定に渡すのは、呼び手が直した位置を受けると宣言した時（`live_takes_photo_correction` が真）だけで、宣言する呼び手は今は無い。それまで、欄があっても位置を直さない（位置を渡された撮影の `photoCorrection.outcome` は `kept-not-enabled`）
 
 ## 4. 報告 v8（`a0.uncalibrated-still-review.v8`）
 

@@ -51,7 +51,9 @@
   WebP) is reported as a hit, unless it is one of the three pinned fixture dummy images (by SHA-256,
   the same list as PinnedSha256 in the C# fixture check) that sits in tests/fixtures/hardware-replay/images/.
   A .b64 file is accepted only as such a pinned dummy at that path; any other .b64 file is a hit.
-  Binary files in the range are reported as hits.
+  Binary files in the range are reported as hits. So is every path that touches a file named
+  a0_live_view_map_values.hpp (the header the configure step writes; any depth, any case, a rename
+  counts its old path too): it holds real values, and its name alone is the hit, whatever it holds.
   A merge commit is compared by what was changed while merging: the difference between the
   automatic merge and the merge as committed (git show --remerge-diff), read like the diff of any
   other commit (its added lines, paths, binary files and .b64 files). A merge that equals its
@@ -164,6 +166,11 @@ $script:PinnedListScript = 'scripts/Test-ReplayFixtureLeak.ps1'
 $script:MinEmbeddedImageBytes = 32
 # Hashes of the pinned dummy images that sit at the pinned path at Head (set for each range; see Get-HeadPinnedImageHashes).
 $script:AllowedImageSha256 = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+# The header that the configure step of a build folder writes (S of the Live View; see cmake/a0_live_view_map.cmake).
+# It holds the real values, so a tracked file of this name, at any depth and under any case, is a hit by its name
+# alone (a forced add, or a build folder placed inside the repository, is not stopped by .gitignore). A path
+# that touches it counts too, whether the commit adds, changes, deletes or renames it away.
+$script:GeneratedHeaderName = 'a0_live_view_map_values.hpp'
 
 # Plain English words that are also short account or owner names. A short plain-word needle is
 # skipped only when it equals the account name (the profile path forms cover that) or is listed
@@ -855,6 +862,14 @@ function Add-TextTargets {
     }
 }
 
+# True when the last segment of a repository path is the generated header (either slash; trailing dots and
+# spaces that Windows drops are dropped here too, so that the looser reading of a name only adds hits).
+function Test-GeneratedHeaderPath([string]$Path) {
+    if ([string]::IsNullOrEmpty($Path)) { return $false }
+    $leaf = ($Path -split '[\\/]')[-1].TrimEnd('.', ' ')
+    return ($leaf -ieq $script:GeneratedHeaderName)
+}
+
 function Invoke-Git {
     param([string]$Root, [string[]]$GitArgs)
     # --no-replace-objects: a refs/replace entry would make git show other content than the push
@@ -935,7 +950,11 @@ function Get-PublishTargets {
         foreach ($entry in $nameStatus) {
             $fields = ([string]$entry) -split "`t"
             if ($fields.Count -lt 2) { continue }
-            foreach ($p in $fields[1..($fields.Count - 1)]) { $paths.Add($p) }
+            foreach ($p in $fields[1..($fields.Count - 1)]) {
+                $paths.Add($p)
+                # Both the old and the new path of a rename are read here; a merge is read from its remerge diff above.
+                if (Test-GeneratedHeaderPath $p) { $structural.Add([pscustomobject]@{ Scope = 'generated-header-name'; Target = "$short $p"; Line = 0; Label = 'generated-header' }) }
+            }
             if ($fields[0] -match '^[AMRC]' -and $fields[-1] -like '*.b64') { $b64Paths.Add($fields[-1]) }
         }
         Add-Target $targets "path $short" ($paths -join "`n") $null 'file-path'
@@ -993,6 +1012,7 @@ function Get-PublishTargets {
         # --no-renames: a file renamed and changed in the same commit would otherwise be listed as a
         # rename and be dropped by the A / M filter, and its whole content would not be compared.
         foreach ($p in @(Invoke-Git $Root @('diff', '--no-textconv', '--no-ext-diff', '--no-renames', '--name-only', '--diff-filter=AM', "$Base...$Head"))) {
+            if (Test-GeneratedHeaderPath $p) { $structural.Add([pscustomobject]@{ Scope = 'generated-header-name'; Target = "tree $p"; Line = 0; Label = 'generated-header' }) }
             $full = Join-Path $Root $p
             if (-not (Test-Path -LiteralPath $full -PathType Leaf)) { continue }
             $bytes = [IO.File]::ReadAllBytes($full)
@@ -2067,13 +2087,85 @@ function Invoke-SelfTest {
         $text = ($out | Out-String)
         if ($out[-1] -ne 2) { $failures.Add("a merge of more than two parents must give exit 2 (got $($out[-1]))") }
         if ($text -notmatch 'CANNOT VERIFY: merge commit cannot be inspected' -or $text.Contains($tmpMg)) { $failures.Add('a merge of more than two parents must stop with the fixed sentence and no path') }
+
+        # The generated header of the Live View map (cmake/a0_live_view_map.cmake): a tracked file of that name is a hit by
+        # its name, whatever it holds (here: invented text with no needle). Any depth, any case, the old path of a rename,
+        # a delete, a side commit of a merge and the resolution of a merge all count; a similar name does not.
+        $tmpGh = "$tmp-gh"
+        New-SelfTestRepo $tmpGh
+        $ghName = $script:GeneratedHeaderName
+        $ghWrite = {
+            param([string]$Rel, [string]$Text)
+            $p = Join-Path $tmpGh $Rel
+            New-Item -ItemType Directory -Force -Path (Split-Path $p) | Out-Null
+            [IO.File]::WriteAllText($p, $Text, $script:Utf8)
+        }
+        $ghInvented = "// invented content, no value`n#pragma once`n"
+        & $ghWrite 'README.txt' "seed`n"
+        $script:ghPrev = [string](Add-SelfTestCommit $tmpGh 'seed')
+        $ghCases = [System.Collections.Generic.List[object]]::new()
+        $ghStep = {
+            param([string]$Name, [scriptblock]$Setup, [bool]$ExpectHit)
+            & $Setup
+            $c = [string](Add-SelfTestCommit $tmpGh "gh $($ghCases.Count)")
+            $ghCases.Add([pscustomobject]@{ Name = $Name; Base = $script:ghPrev; Head = $c; ExpectHit = $ExpectHit })
+            $script:ghPrev = $c
+        }
+        & $ghStep 'a clean file' { & $ghWrite 'plain.txt' "clean`n" } $false
+        & $ghStep 'the header at the top of the repository' { & $ghWrite $ghName $ghInvented } $true
+        & $ghStep 'the header in a deep folder' { & $ghWrite "gen/live-view-map/measured/deeper/still/$ghName" $ghInvented } $true
+        & $ghStep 'the header under another case' { & $ghWrite 'case/A0_Live_View_Map_Values.HPP' $ghInvented } $true
+        & $ghStep 'the header changed again' { & $ghWrite "gen/live-view-map/measured/deeper/still/$ghName" "$ghInvented// more`n" } $true
+        & $ghStep 'a name that only contains the header name (suffix)' { & $ghWrite "sim/$ghName.txt" "clean`n" } $false
+        & $ghStep 'a name that only contains the header name (prefix)' { & $ghWrite "sim/my_$ghName" "clean`n" } $false
+        & $ghStep 'a folder that carries the header name' { & $ghWrite "sim/$ghName/readme.txt" "clean`n" } $false
+        & $ghStep 'a text that mentions the header name' { & $ghWrite 'notes.md' "The configure step writes $ghName into the build folder.`n" } $false
+        & $ghStep 'a rename away from the header (the old path)' { $null = Invoke-SelfTestGit $tmpGh @('mv', "gen/live-view-map/measured/deeper/still/$ghName", 'gen/renamed-away.txt') } $true
+        & $ghStep 'a rename to the header (the new path)' { New-Item -ItemType Directory -Force -Path (Join-Path $tmpGh 'moved') | Out-Null; $null = Invoke-SelfTestGit $tmpGh @('mv', 'plain.txt', "moved/$ghName") } $true
+        & $ghStep 'a delete of the header' { $null = Invoke-SelfTestGit $tmpGh @('rm', '-q', "moved/$ghName") } $true
+        & $ghStep 'a clean file after the header cases' { & $ghWrite 'after.txt' "clean`n" } $false
+        foreach ($case in $ghCases) {
+            $r = Invoke-LeakCheck -Root $tmpGh -Base $case.Base -Head $case.Head -SourceRoot '' -ExtraNeedle @($needle) -ExtraPhotoRoot @() `
+                -IncludeChangedFiles $false -NoLocalSources $true 6>$null
+            $want = if ($case.ExpectHit) { 1 } else { 0 }
+            if ($r.Exit -ne $want) { $failures.Add("generated header, $($case.Name): expected exit $want, got $($r.Exit)") }
+            $named = @($r.Hits | Where-Object { $_.Scope -eq 'generated-header-name' }).Count
+            if ($case.ExpectHit -and $named -eq 0) { $failures.Add("generated header, $($case.Name): expected a generated-header-name hit") }
+            if (-not $case.ExpectHit -and $named -gt 0) { $failures.Add("generated header, $($case.Name): a similar name must not be a generated-header-name hit") }
+        }
+        # History is published too: a header added and deleted again inside the range is still found over the whole range.
+        $ghAdded = $ghCases | Where-Object { $_.Name -eq 'the header at the top of the repository' }
+        $ghDeleted = $ghCases | Where-Object { $_.Name -eq 'a delete of the header' }
+        $r = Invoke-LeakCheck -Root $tmpGh -Base $ghAdded.Base -Head $ghDeleted.Head -SourceRoot '' -ExtraNeedle @($needle) -ExtraPhotoRoot @() -IncludeChangedFiles $false -NoLocalSources $true 6>$null
+        if ($r.Exit -ne 1 -or @($r.Hits | Where-Object { $_.Scope -eq 'generated-header-name' }).Count -eq 0) { $failures.Add('generated header: one added and removed later must still be found over the range') }
+        # The range of files that the push changes (three dots, -IncludeChangedFiles) reads the names as well.
+        $ghDeep = $ghCases | Where-Object { $_.Name -eq 'the header in a deep folder' }
+        $r = Invoke-LeakCheck -Root $tmpGh -Base $ghDeep.Base -Head $ghDeep.Head -SourceRoot '' -ExtraNeedle @($needle) -ExtraPhotoRoot @() -IncludeChangedFiles $true -NoLocalSources $true 6>$null
+        if ($r.Exit -ne 1 -or @($r.Hits | Where-Object { $_.Scope -eq 'generated-header-name' -and $_.Target -like 'tree *' }).Count -eq 0) { $failures.Add('generated header: the changed-files range (-IncludeChangedFiles) must find it by name as well') }
+        # A path printed for a hit is a repository path and may be shown; the content of the file never is.
+        $cap = Invoke-CheckCaptured @{ Root = $tmpGh; Base = $ghDeep.Base; Head = $ghDeep.Head; SourceRoot = ''; ExtraNeedle = @($needle); ExtraPhotoRoot = @()
+                                      IncludeChangedFiles = $false; NoLocalSources = $true }
+        if ($cap.Result.Exit -ne 1 -or $cap.Text -notmatch 'scope=generated-header-name' -or $cap.Text.Contains('invented content')) { $failures.Add('generated header: the hit must be printed by scope and path only, never with the content') }
+        # A merge: the side commit is in the range; a resolution that adds the header is read from the remerge diff.
+        # Add-SelfTestMerge writes its files as they are named, so the folders are made first.
+        foreach ($d in 'side', 'res') { New-Item -ItemType Directory -Force -Path (Join-Path $tmpGh $d) | Out-Null }
+        $ghMergeSide = Add-SelfTestMerge $tmpGh 'zz-gh-side' @{ 'gh-main-1.txt' = "main file`n" } @{ "side/$ghName" = $ghInvented } @{} $false
+        $ghMergeRes = Add-SelfTestMerge $tmpGh 'zz-gh-res' @{ 'gh-main-2.txt' = "main file`n" } @{ 'gh-side-2.txt' = "side file`n" } @{ "res/$ghName" = $ghInvented } $false
+        $ghMergeClean = Add-SelfTestMerge $tmpGh 'zz-gh-clean' @{ 'gh-main-3.txt' = "main file`n" } @{ 'gh-side-3.txt' = "side file`n" } @{} $false
+        $r = Invoke-LeakCheck -Root $tmpGh -Base $ghMergeSide.Base -Head $ghMergeSide.Head -SourceRoot '' -ExtraNeedle @($needle) -ExtraPhotoRoot @() -IncludeChangedFiles $false -NoLocalSources $true 6>$null
+        if ($r.Exit -ne 1 -or @($r.Hits | Where-Object { $_.Scope -eq 'generated-header-name' }).Count -eq 0) { $failures.Add('generated header: a side commit of a merge must be found by name') }
+        $r = Invoke-LeakCheck -Root $tmpGh -Base $ghMergeRes.Base -Head $ghMergeRes.Head -SourceRoot '' -ExtraNeedle @($needle) -ExtraPhotoRoot @() -IncludeChangedFiles $false -NoLocalSources $true 6>$null
+        $ghMergeShort = $ghMergeRes.Head.Substring(0, 7)
+        if ($r.Exit -ne 1 -or @($r.Hits | Where-Object { $_.Scope -eq 'generated-header-name' -and $_.Target.Contains($ghMergeShort) }).Count -eq 0) { $failures.Add('generated header: a merge resolution that adds it must be found by name') }
+        $r = Invoke-LeakCheck -Root $tmpGh -Base $ghMergeClean.Base -Head $ghMergeClean.Head -SourceRoot '' -ExtraNeedle @($needle) -ExtraPhotoRoot @() -IncludeChangedFiles $false -NoLocalSources $true 6>$null
+        if ($r.Exit -ne 0) { $failures.Add("generated header: a clean merge must stay clean (got exit $($r.Exit))") }
     }
     finally {
         $script:PinnedImageSha256 = $savedPinned
         $script:DefaultMissingLocalList = $savedDefaultPolicy
         $script:EmptyLocalListAction = $savedEmptyAction
         if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue }
-        foreach ($extra in "$tmp-r2", "$tmp-l7", "$tmp-m1", "$tmp-l3", "$tmp-mg", "$tmp-mgobj") {
+        foreach ($extra in "$tmp-r2", "$tmp-l7", "$tmp-m1", "$tmp-l3", "$tmp-mg", "$tmp-mgobj", "$tmp-gh") {
             if (Test-Path -LiteralPath $extra) { Remove-Item -LiteralPath $extra -Recurse -Force -ErrorAction SilentlyContinue }
         }
     }
