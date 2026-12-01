@@ -40,6 +40,8 @@ function(check_case name expected arguments body)
     execute_process(COMMAND "${CMAKE_COMMAND}" -S "${a0_source_dir}" -B "${a0_binary_dir}" ${arguments}
         RESULT_VARIABLE a0_result OUTPUT_VARIABLE a0_output ERROR_VARIABLE a0_errors)
     set(a0_all "${a0_output}${a0_errors}")
+    # cmake wraps a long message at a space, so a phrase of the expected pattern can be split by a line break: read every run of white space as one space.
+    string(REGEX REPLACE "[ \t\r\n]+" " " a0_all "${a0_all}")
     if("${expected}" STREQUAL "ACCEPT")
         if(NOT a0_all MATCHES "${a0_marker}")
             message(FATAL_ERROR "${name}: expected the checks to pass, got ${a0_result}: ${a0_all}")
