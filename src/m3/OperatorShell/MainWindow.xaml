@@ -1277,12 +1277,81 @@
                                             <Grid Margin="16" DataContext="{Binding WpdCaptureStage}">
                                                 <Grid Visibility="{Binding IsPreparationVisible, Converter={StaticResource BoolToVisibilityConverter}}">
                                                     <Grid.RowDefinitions>
+                                                        <RowDefinition Height="Auto" />
                                                         <RowDefinition Height="*" />
                                                         <RowDefinition Height="Auto" />
                                                     </Grid.RowDefinitions>
-                                                    <Image x:Name="WpdCaptureStage_LiveImage" Source="{Binding LiveImage}" Stretch="Uniform"
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="*" />
+                                                        <ColumnDefinition Width="226" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <ListBox Grid.ColumnSpan="2" Margin="0,0,0,8" HorizontalAlignment="Left"
+                                                             Style="{StaticResource MonoSegmentListStyle}" ItemsSource="{Binding ViewModeOptions}"
+                                                             DisplayMemberPath="Text" SelectedValuePath="Mode" SelectedValue="{Binding SelectedViewMode, Mode=TwoWay}"
+                                                             AutomationProperties.Name="表示の切り替え" />
+                                                    <Image x:Name="WpdCaptureStage_LiveImage" Grid.Row="1" Source="{Binding LiveImage}" Stretch="Uniform"
+                                                           Visibility="{Binding IsJoinedView, Converter={StaticResource BoolToVisibilityConverter}}"
                                                            AutomationProperties.Name="つないだ映像" />
-                                                    <ItemsControl Grid.Row="1" Margin="0,8,0,0" ItemsSource="{Binding CompositeRows}"
+                                                    <ItemsControl Grid.Row="1" ItemsSource="{Binding Panes}"
+                                                                  Visibility="{Binding IsPerCameraView, Converter={StaticResource BoolToVisibilityConverter}}">
+                                                        <ItemsControl.ItemsPanel>
+                                                            <ItemsPanelTemplate><UniformGrid Columns="2" /></ItemsPanelTemplate>
+                                                        </ItemsControl.ItemsPanel>
+                                                        <ItemsControl.ItemTemplate>
+                                                            <DataTemplate>
+                                                                <Border BorderThickness="1" BorderBrush="{StaticResource BorderBrush}" Margin="0,0,8,0" Padding="8"
+                                                                        AutomationProperties.Name="{Binding AccessibleName}">
+                                                                    <DockPanel>
+                                                                        <TextBlock DockPanel.Dock="Top" Text="{Binding BadgeText}" FontWeight="Bold" />
+                                                                        <TextBlock DockPanel.Dock="Bottom" Text="{Binding DetailText}" TextWrapping="Wrap" />
+                                                                        <Grid>
+                                                                            <TextBlock Text="{Binding PlaceholderText}" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                                                       TextWrapping="Wrap" Visibility="{Binding IsPlaceholderVisible, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                                            <Image Source="{Binding Image}" Stretch="Uniform" />
+                                                                        </Grid>
+                                                                    </DockPanel>
+                                                                </Border>
+                                                            </DataTemplate>
+                                                        </ItemsControl.ItemTemplate>
+                                                    </ItemsControl>
+                                                    <ScrollViewer Grid.Row="1" Grid.Column="1" Margin="8,0,0,0" VerticalScrollBarVisibility="Auto">
+                                                        <StackPanel>
+                                                            <TextBlock Text="位置合わせ" Style="{StaticResource SectionTitleStyle}" />
+                                                            <ComboBox Margin="0,6,0,0" ItemsSource="{Binding MovableCameras}" DisplayMemberPath="Text"
+                                                                      SelectedValuePath="Alias" SelectedValue="{Binding MovableAlias, Mode=TwoWay}"
+                                                                      AutomationProperties.Name="動かす映像の選択" />
+                                                            <ComboBox Margin="0,6,0,0" ItemsSource="{Binding StepSizes}" DisplayMemberPath="Text"
+                                                                      SelectedValuePath="Size" SelectedValue="{Binding StepSize, Mode=TwoWay}"
+                                                                      AutomationProperties.Name="位置合わせの刻み" />
+                                                            <UniformGrid Columns="2" Margin="0,6,0,0">
+                                                                <Button Content="← 左へ" Command="{Binding StepCommand}" CommandParameter="Left" Margin="0,0,4,4" />
+                                                                <Button Content="右へ →" Command="{Binding StepCommand}" CommandParameter="Right" Margin="0,0,0,4" />
+                                                                <Button Content="↑ 上へ" Command="{Binding StepCommand}" CommandParameter="Up" Margin="0,0,4,4" />
+                                                                <Button Content="下へ ↓" Command="{Binding StepCommand}" CommandParameter="Down" Margin="0,0,0,4" />
+                                                                <Button Content="↺ 左に回す" Command="{Binding StepCommand}" CommandParameter="RotateCcw" Margin="0,0,4,4" />
+                                                                <Button Content="右に回す ↻" Command="{Binding StepCommand}" CommandParameter="RotateCw" Margin="0,0,0,4" />
+                                                            </UniformGrid>
+                                                            <Button Margin="0,4,0,0" Content="自動の位置に戻す" Command="{Binding AutomaticCommand}" />
+                                                            <TextBlock Text="{Binding StepReason}" TextWrapping="Wrap" Style="{StaticResource MutedTextStyle}" />
+                                                            <TextBlock Text="水平" Margin="0,8,0,0" Style="{StaticResource SectionTitleStyle}" />
+                                                            <ItemsControl ItemsSource="{Binding LevelRows}">
+                                                                <ItemsControl.ItemTemplate>
+                                                                    <DataTemplate>
+                                                                        <StackPanel Margin="0,4,0,0">
+                                                                            <TextBlock Text="{Binding Position}" FontWeight="Bold" />
+                                                                            <TextBlock Text="{Binding Text}" TextWrapping="Wrap" />
+                                                                            <ItemsControl ItemsSource="{Binding PhotoTilt.Text}">
+                                                                                <ItemsControl.ItemTemplate>
+                                                                                    <DataTemplate><TextBlock Text="{Binding}" TextWrapping="Wrap" /></DataTemplate>
+                                                                                </ItemsControl.ItemTemplate>
+                                                                            </ItemsControl>
+                                                                        </StackPanel>
+                                                                    </DataTemplate>
+                                                                </ItemsControl.ItemTemplate>
+                                                            </ItemsControl>
+                                                        </StackPanel>
+                                                    </ScrollViewer>
+                                                    <ItemsControl Grid.Row="2" Grid.ColumnSpan="2" Margin="0,8,0,0" ItemsSource="{Binding CompositeRows}"
                                                                   ItemTemplate="{StaticResource WpdCaptureRowTemplate}" />
                                                 </Grid>
                                                 <Grid Visibility="{Binding IsResultVisible, Converter={StaticResource BoolToVisibilityConverter}}">

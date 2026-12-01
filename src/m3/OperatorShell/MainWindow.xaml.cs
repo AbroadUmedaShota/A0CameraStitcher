@@ -146,7 +146,8 @@ public partial class MainWindow : Window
             throw new ArgumentException("A test root cannot be combined with the real Agent life.", nameof(compositeStage));
         if (compositeStage is not null && syntheticTestRoot is null && !compositeStage.StartsRealAgent)
             throw new ArgumentException("The window of the product runs on the real Agent life only.", nameof(compositeStage));
-        if (captureStage is not null && (syntheticTestRoot is null || wpdAgentHost is not null || compositeStage is not null))
+        if (captureStage is not null &&
+            (syntheticTestRoot is null || captureStage.StartsRealAgent || wpdAgentHost is not null || compositeStage is not null))
             throw new ArgumentException("The capture stage currently uses the isolated window constructor.", nameof(captureStage));
         if ((wpdAgentHost is not null || compositeStage is not null || captureStage is not null) &&
             (captureRecoveryOnly || dualWpdCameraMapPath is not null || dualCameraAgentExecutablePath is not null))
@@ -496,7 +497,7 @@ public partial class MainWindow : Window
     // stopped keeps the window open and says why; closing again is a new attempt.
     private async Task<bool> ShutdownWpdLiveStageAsync()
     {
-        if (_viewModel.WpdLiveStage is null && _viewModel.WpdCompositeStage is null)
+        if (_viewModel.WpdLiveStage is null && _viewModel.WpdCompositeStage is null && _viewModel.WpdCaptureStage is null)
         {
             return true;
         }
@@ -504,7 +505,9 @@ public partial class MainWindow : Window
         WpdAgentShutdownResult result;
         try
         {
-            result = _viewModel.WpdLiveStage is { } wpdStage
+            result = _viewModel.WpdCaptureStage is { } captureStage
+                ? await captureStage.ShutdownAsync()
+                : _viewModel.WpdLiveStage is { } wpdStage
                 ? await wpdStage.ShutdownAsync()
                 : await _viewModel.WpdCompositeStage!.ShutdownAsync();
         }
@@ -645,7 +648,8 @@ public partial class MainWindow : Window
     internal string BuildTechnicalDetail()
     {
         var detail = _viewModel.TechnicalDetail;
-        var agentDiagnostics = _wpdAgentHost?.DiagnosticText ?? _viewModel.WpdCompositeStage?.DiagnosticText ?? string.Empty;
+        var agentDiagnostics = _wpdAgentHost?.DiagnosticText ?? _viewModel.WpdCompositeStage?.DiagnosticText ??
+            _viewModel.WpdCaptureStage?.DiagnosticText ?? string.Empty;
         if (agentDiagnostics.Length > 0)
         {
             detail = $"{detail}\n\n{agentDiagnostics}";

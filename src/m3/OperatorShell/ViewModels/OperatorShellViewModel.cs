@@ -3031,7 +3031,9 @@ public sealed class OperatorShellViewModel : ObservableObject
     /// 新しい経路でない時は何もしない。
     /// </summary>
     public Task InitializeWpdLiveStageAsync(CancellationToken cancellationToken) =>
-        WpdLiveStage is { } stage
+        WpdCaptureStage is { } captureStage
+            ? captureStage.InitializeAsync(cancellationToken)
+            : WpdLiveStage is { } stage
             ? stage.InitializeAsync(cancellationToken)
             : WpdCompositeStage is { } compositeStage ? compositeStage.InitializeAsync(cancellationToken) : Task.CompletedTask;
 

@@ -6,12 +6,14 @@ using System.Windows.Controls;
 using System.Windows.Media;
 using A0CameraStitcher.M3.Foundation.Hardware;
 using A0CameraStitcher.M3.OperatorShell;
+using A0CameraStitcher.M3.OperatorShell.Hardware;
 using A0CameraStitcher.M3.OperatorShell.ViewModels;
 
 internal static class WpdCaptureStageContracts
 {
     public static async Task RunWindowAsync()
     {
+        await ShutdownWaitsForCaptureAsync();
         var root = Directory.CreateTempSubdirectory("a0-wpd-capture-screen-");
         var client = new FakeClient();
         var stage = new WpdCaptureStageViewModel(client, root.FullName, _ =>
@@ -32,7 +34,8 @@ internal static class WpdCaptureStageContracts
             var frame = new WpdV3CompositeFrameResult
             {
                 FrameNumber = ready.Composite.FrameNumber, PlacementSerial = ready.Placement.Serial,
-                Width = 4, Height = 3, Jpeg = [],
+                Width = 4, Height = 3,
+                Jpeg = [0xff, 0xd8, 0xff, 0xc0, 0, 8, 8, 0, 3, 0, 4, 0, 0xff, 0xda, 0xff, 0xd9],
             };
             await stage.ApplyStateAsync(ready, frame);
             Check.False(stage.CaptureCommand.CanExecute(null), "Capture is disabled before an accepted hello and screen consent.");
@@ -42,6 +45,10 @@ internal static class WpdCaptureStageContracts
             shell.IsPhysicalShutterAckAccepted = true;
             shell.IsExclusiveUseAckAccepted = true;
             shell.AcceptSafetyCommand.Execute(null);
+            stage.SelectedViewMode = WpdCompositeViewMode.PerCamera;
+            Check.False(stage.CaptureCommand.CanExecute(null), "Capture may not use a hidden composite's placement.");
+            Check.False(stage.StepCommand.CanExecute("Left"), "Hand steps may not use a hidden composite's placement.");
+            stage.SelectedViewMode = WpdCompositeViewMode.Joined;
             await stage.ApplyStateAsync(ready with { Placement = ready.Placement with { Serial = ready.Placement.Serial + 1 } });
             Check.False(stage.CaptureCommand.CanExecute(null), "Polling a later placement must not move the shown token.");
             await stage.ApplyStateAsync(ready with { }, frame);
@@ -92,7 +99,7 @@ internal static class WpdCaptureStageContracts
             var holdState = State("state-hold-power-cycle");
             await stage.ApplyStateAsync(holdState);
             var hold = holdState.Holds.Single();
-            Check.Equal("CameraInspectionRequired", stage.CaptureBlocker);
+            Check.Equal("CameraInspectionRequired", stage.CaptureBlocker ?? string.Empty);
             Check.False(stage.CaptureCommand.CanExecute(null), "A camera hold blocks another capture.");
             var release = Reach(window, canvas, "WpdReleaseCameraHold");
             stage.Confirm = proposed =>
@@ -105,7 +112,7 @@ internal static class WpdCaptureStageContracts
             stage.Confirm = proposed => proposed == hold.Confirm;
             release.Command.Execute(release.CommandParameter);
             Check.Equal((WpdV3Press.ReleaseCameraHold, hold.HoldSerial), client.Calls.Last());
-            Check.Equal("CameraInspectionRequired", stage.CaptureBlocker);
+            Check.Equal("CameraInspectionRequired", stage.CaptureBlocker ?? string.Empty);
 
             var pendingSettings = State("state-live-settings-pending");
             await stage.ApplyStateAsync(pendingSettings);
@@ -123,6 +130,39 @@ internal static class WpdCaptureStageContracts
             stage.Close();
             root.Delete(recursive: true);
         }
+    }
+
+    private static async Task ShutdownWaitsForCaptureAsync()
+    {
+        var client = new FakeClient();
+        client.AcceptHello();
+        using var process = new FakeProcess();
+        var run = new WpdAgentRun<IWpdCameraAgentClientV3>(process);
+        var options = new WpdAgentLifecycleOptions { StopPollAttempts = 1, MaxStopPresses = 1 };
+        var talk = new WpdAgentTalkV3(_ => client, options, (_, _) => Task.CompletedTask, new WpdAgentAnswerTimes());
+        run.Attach(talk.CreateClient(run, new UnusedTransport()));
+        await run.Client.CapturePairAsync(1);
+        Check.True(run.PressAttempted && !run.TryBeginEnding(), "A press may have reached the Agent; its process cannot be terminated.");
+
+        var active = State("state-capture-composing");
+        Check.False(active.Cameras.Any(camera => camera.State is WpdCameraState.Live or WpdCameraState.Starting or WpdCameraState.Stopping),
+            "The fixture is still composing after the live cameras stopped.");
+        client.States.Enqueue(active);
+        Check.False(await talk.StopAndWaitAsync(run, CancellationToken.None),
+            "Stopped cameras alone cannot confirm shutdown while capture is active.");
+        Check.Equal((WpdV3Press.StopLive, -1), client.Calls.Last());
+
+        client.States.Enqueue(State("state-capture-failed") with
+        {
+            Cameras = active.Cameras.Select(camera => camera with
+                { State = WpdCameraState.Failed, FailureText = "停止を確かめられませんでした" }).ToArray(),
+        });
+        Check.False(await talk.StopAndWaitAsync(run, CancellationToken.None),
+            "A failed camera can still have an unconfirmed close.");
+
+        client.States.Enqueue(State("state-capture-failed"));
+        Check.True(await talk.StopAndWaitAsync(run, CancellationToken.None),
+            "Shutdown can finish once capture is ended and the cameras are stopped.");
     }
 
     private static Button Reach(MainWindow window, Grid canvas, string id)
@@ -174,6 +214,7 @@ internal static class WpdCaptureStageContracts
     private sealed class FakeClient : IWpdCameraAgentClientV3
     {
         public List<(WpdV3Press Press, int Serial)> Calls { get; } = [];
+        public Queue<WpdV3StateResult> States { get; } = new();
         public WpdV3HelloResult? AcceptedHello { get; private set; }
         public IReadOnlyList<string> RegisteredAliases => AcceptedHello?.Cameras ?? [];
         public bool IsDistrusted => false;
@@ -196,9 +237,10 @@ internal static class WpdCaptureStageContracts
         }
 
         public Task<WpdV3Reply<WpdV3HelloResult>> HelloAsync(CancellationToken cancellationToken = default) => throw new NotSupportedException();
-        public Task<WpdV3Reply<WpdV3StateResult>> GetStateAsync(CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<WpdV3Reply<WpdV3StateResult>> GetStateAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult(WpdV3Reply<WpdV3StateResult>.Accepted(States.Dequeue()));
         public Task<WpdV3Reply<WpdV3PressResult>> PressAsync(WpdV3Press press, CancellationToken cancellationToken = default) =>
-            throw new NotSupportedException();
+            Record(press, -1);
         public Task<WpdV3Reply<WpdV3PressResult>> StepPositionAsync(string cameraAlias, WpdV3StepDirection direction,
             WpdV3StepSize size, int seenSerial, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<WpdV3Reply<WpdV3PressResult>> ReturnToAutomaticAsync(int seenSerial, CancellationToken cancellationToken = default) =>
@@ -206,6 +248,21 @@ internal static class WpdCaptureStageContracts
         public Task<WpdV3Reply<WpdFrameResult>> GetFrameAsync(string cameraAlias, CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();
         public Task<WpdV3Reply<WpdV3CompositeFrameResult>> GetCompositeFrameAsync(CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+    }
+
+    private sealed class FakeProcess : IWpdAgentProcess
+    {
+        public int Id => 1;
+        public bool HasExited => false;
+        public int? ExitCode => null;
+        public bool TryTerminate(TimeSpan wait) => throw new NotSupportedException();
+        public void Dispose() { }
+    }
+
+    private sealed class UnusedTransport : IHardwareCameraAgentTransport
+    {
+        public Task<string> SendAsync(string requestJson, CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();
     }
 }
