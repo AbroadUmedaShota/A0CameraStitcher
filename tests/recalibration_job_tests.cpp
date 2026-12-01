@@ -12,6 +12,8 @@
 // Every range, line and tolerance below is a value of this test; the rig and the paper are synthetic.
 // The header of the job core comes first: it must stand on its own (the camera program reads it without the window header).
 #include "a0/phase0/experimental/recalibration_job_core.hpp"
+#include "a0/phase0/experimental/recalibration_confirm_core.hpp"
+#include "a0/phase0/experimental/recalibration_mark_reader.hpp"
 #include "a0/common/protocol_json.hpp"
 #include "a0/m2/experimental/fixed_composite_condition_v2.hpp"
 #include "a0/m2/experimental/fixed_composite_condition_v3.hpp"
@@ -2542,11 +2544,547 @@ void JobCore(const Pair& pair) {
         CHECK(threw && sink.created == 0 && sink.records.empty());
     }
 }
+
+// ---- The confirmation core, with a sink of its own (recalibration_confirm_core.hpp), and the mark of the calibration ----
+// Every question that the confirmation puts to the sink is counted in order, so the tests see what it asks, in what order, and that a check
+// that fails asks for no write. The sink reads a real settings folder (a copy) and writes nothing real: the record of what it was given is
+// in its members.
+struct ConfirmSink final : RecalibrationConfirmSink {
+    fs::path settings;                      // the folder that ReadActiveRevision reads
+    std::string profile_name;               // what PublishProfile answers (the candidate's own name), unless wrong_profile_name is set
+    std::string wrong_profile_name;
+    bool throw_read = false, refuse_mark = false, refuse_profile = false, refuse_revision = false;
+    bool other_after = false;               // after the revision is placed, the read back finds another revision in force
+    bool throw_record = false, no_record_place = false;
+    std::vector<std::string> calls;
+    std::string mark_name, profile_bytes;
+    std::vector<std::uint8_t> mark_bytes, record_bytes;
+    std::optional<m2e::FixedCompositeConditionV3> revision;
+    std::optional<m2e::LoadedFixedCompositeConditionV3> published;
+    std::optional<m2e::LoadedFixedCompositeConditionV3> ReadActiveRevision() override {
+        calls.push_back("read");
+        if (throw_read) throw std::runtime_error("the sink cannot read the revisions");
+        if (published) return published;
+        return Active(settings);
+    }
+    void PublishMark(std::string_view name, const std::vector<std::uint8_t>& bytes) override {
+        calls.push_back("mark");
+        if (refuse_mark) throw std::runtime_error("the sink cannot place the mark");
+        mark_name = std::string(name);
+        mark_bytes = bytes;
+    }
+    std::string PublishProfile(const std::string& bytes) override {
+        calls.push_back("profile");
+        if (refuse_profile) throw std::runtime_error("the sink cannot place the profile");
+        profile_bytes = bytes;
+        return wrong_profile_name.empty() ? profile_name : wrong_profile_name;
+    }
+    void PublishRevision(const m2e::FixedCompositeConditionV3& condition) override {
+        calls.push_back("revision");
+        if (refuse_revision) throw std::runtime_error("the sink cannot place the revision");
+        revision = condition;
+        auto loaded = Active(settings);
+        if (!loaded) throw std::runtime_error("no revision to build the read back on");
+        published.emplace(*loaded);
+        published->condition = condition;
+        published->file_sha256 = other_after ? std::string(64, '0') : HashOf(m2e::FormatFixedCompositeConditionV3(condition) + "\n");
+    }
+    bool WriteConfirmationRecord(const std::vector<std::uint8_t>& bytes) override {
+        calls.push_back("record");
+        if (throw_record) throw std::runtime_error("the sink cannot keep the record");
+        if (no_record_place) return false;
+        record_bytes = bytes;
+        return true;
+    }
+};
+using Calls = std::vector<std::string>;
+std::string Text(const std::vector<std::uint8_t>& bytes) { return std::string(bytes.begin(), bytes.end()); }
+
+// A source that answers from what the test gives it (the reader's decisions without a folder).
+struct ScriptedSource final : RecalibrationMarkSource {
+    std::vector<RecalibrationRevisionLink> chain;
+    std::optional<std::string> mark_text;
+    std::optional<bool> earlier;
+    bool throw_chain = false, throw_mark = false, throw_earlier = false;
+    std::vector<RecalibrationRevisionLink> ReadRevisionChain() override {
+        if (throw_chain) throw std::runtime_error("the chain cannot be read");
+        return chain;
+    }
+    std::optional<std::string> ReadMarkText(std::string_view) override {
+        if (throw_mark) throw std::runtime_error("the mark cannot be read");
+        return mark_text;
+    }
+    std::optional<bool> FindEarlierConfirmation(std::string_view) override {
+        if (throw_earlier) throw std::runtime_error("the earlier record cannot be read");
+        return earlier;
+    }
+};
+
+RecalibrationRevisionLink Link(std::uint32_t sequence, const std::string& profile, m2e::FixedCompositeRevisionKind kind) {
+    RecalibrationRevisionLink link;
+    link.sequence = sequence;
+    link.file_sha256 = std::string(64, static_cast<char>('0' + sequence));
+    link.profile_sha256 = profile;
+    link.kind = kind;
+    return link;
+}
+
+void MarkFormat() {
+    const std::string profile(64, 'a');
+    const std::string other = profile.substr(0, 16) + std::string(48, 'b');   // the same 16 digits, another profile
+    CHECK(kRecalibrationMarkFolderName == "wpd-recalibration-marks" && kRecalibrationMarkSchema == "a0.pair-recalibration-mark.v1" && kMaximumRecalibrationMarkBytes == 1024);
+    CHECK(RecalibrationMarkFileName(profile) == std::optional<std::string>("aaaaaaaaaaaaaaaa.json"));
+    CHECK(!RecalibrationMarkFileName(profile.substr(1)) && !RecalibrationMarkFileName(std::string(64, 'A')) && !RecalibrationMarkFileName(std::string(63, 'a') + "g") && !RecalibrationMarkFileName(""));
+    // The bytes: three members, no time, no run, no machine, no path.
+    CHECK(FormatRecalibrationMark(profile, RecalibrationUnverifiedKind::none) ==
+        "{\"schemaVersion\":\"a0.pair-recalibration-mark.v1\",\"profileSha256\":\"" + profile + "\",\"unverifiedKind\":\"none\"}\n");
+    CHECK(Has(FormatRecalibrationMark(profile, RecalibrationUnverifiedKind::unchecked), "\"unverifiedKind\":\"unchecked\""));
+    CHECK(Has(FormatRecalibrationMark(profile, RecalibrationUnverifiedKind::line_not_met), "\"unverifiedKind\":\"line-not-met\""));
+    for (const auto kind : {RecalibrationUnverifiedKind::none, RecalibrationUnverifiedKind::unchecked, RecalibrationUnverifiedKind::line_not_met}) {
+        const auto text = FormatRecalibrationMark(profile, kind);
+        CHECK(text.size() < kMaximumRecalibrationMarkBytes && PlainRecord(text) && ReadRecalibrationMarkRecord(text, profile) == std::optional<RecalibrationUnverifiedKind>(kind));
+        CHECK(!ReadRecalibrationMarkRecord(text, other));   // names another profile
+    }
+    bool threw = false;
+    try { (void)FormatRecalibrationMark("abc", RecalibrationUnverifiedKind::none); } catch (const std::invalid_argument&) { threw = true; }
+    CHECK(threw);
+    // What a reader refuses: empty, cut short, another schema, an unknown kind, another layout, too long.
+    const auto good = FormatRecalibrationMark(profile, RecalibrationUnverifiedKind::unchecked);
+    auto replaced = [&](const std::string& from, const std::string& to) { auto t = good; t.replace(t.find(from), from.size(), to); return t; };
+    CHECK(!ReadRecalibrationMarkRecord("", profile) && !ReadRecalibrationMarkRecord("{", profile) && !ReadRecalibrationMarkRecord(good.substr(0, good.size() / 2), profile));
+    CHECK(!ReadRecalibrationMarkRecord(good.substr(0, good.size() - 1), profile) && !ReadRecalibrationMarkRecord(good + " ", profile) && !ReadRecalibrationMarkRecord(good + good, profile));
+    CHECK(!ReadRecalibrationMarkRecord(replaced("mark.v1", "mark.v2"), profile) && !ReadRecalibrationMarkRecord(replaced("unchecked", "maybe"), profile));
+    CHECK(!ReadRecalibrationMarkRecord(replaced("\"profileSha256\"", "\"profileSha256x\""), profile) && !ReadRecalibrationMarkRecord(replaced(",\"unverifiedKind\"", ", \"unverifiedKind\""), profile));
+    CHECK(!ReadRecalibrationMarkRecord(good + std::string(kMaximumRecalibrationMarkBytes, ' '), profile));
+    // The five states: the spelling of the agent's answers, and which ones count as unchecked.
+    CHECK(RecalibrationMarkStateCode(RecalibrationMarkState::not_calibrated) == "notCalibrated" && RecalibrationMarkStateCode(RecalibrationMarkState::checked) == "checked" &&
+        RecalibrationMarkStateCode(RecalibrationMarkState::unchecked) == "unchecked" && RecalibrationMarkStateCode(RecalibrationMarkState::line_not_met) == "lineNotMet" &&
+        RecalibrationMarkStateCode(RecalibrationMarkState::unknown) == "unknown");
+    CHECK(!RecalibrationMarkIsUnchecked(RecalibrationMarkState::not_calibrated) && !RecalibrationMarkIsUnchecked(RecalibrationMarkState::checked) &&
+        RecalibrationMarkIsUnchecked(RecalibrationMarkState::unchecked) && RecalibrationMarkIsUnchecked(RecalibrationMarkState::line_not_met) && RecalibrationMarkIsUnchecked(RecalibrationMarkState::unknown));
+    CHECK(RecalibrationMarkStateOfKind(RecalibrationUnverifiedKind::none) == RecalibrationMarkState::checked && RecalibrationMarkStateOfKind(RecalibrationUnverifiedKind::unchecked) == RecalibrationMarkState::unchecked &&
+        RecalibrationMarkStateOfKind(RecalibrationUnverifiedKind::line_not_met) == RecalibrationMarkState::line_not_met);
+}
+
+// The decisions of the reader, from a source that the test scripts: no folder is read.
+void MarkDecisions() {
+    using K = m2e::FixedCompositeRevisionKind;
+    const std::string p0(64, 'a'), p1(64, 'b');
+    const auto mark = [&](RecalibrationUnverifiedKind kind) { return FormatRecalibrationMark(p1, kind); };
+    {   // No revision: not a calibration of ours. A chain that cannot be read is unknown, never checked.
+        ScriptedSource s;
+        CHECK(ReadRecalibrationMark(s) == RecalibrationMarkState::not_calibrated);
+        s.throw_chain = true;
+        CHECK(ReadRecalibrationMark(s) == RecalibrationMarkState::unknown);
+    }
+    {   // A profile that a technician made: no mark is looked for, whatever the other answers say.
+        ScriptedSource s;
+        s.chain = {Link(1, p0, K::created)};
+        s.mark_text = mark(RecalibrationUnverifiedKind::unchecked);
+        s.earlier = true;
+        CHECK(ReadRecalibrationMark(s) == RecalibrationMarkState::not_calibrated);
+        s.chain = {Link(1, p0, K::migrated_from_v2), Link(2, p0, K::manual_adjustment)};
+        CHECK(ReadRecalibrationMark(s) == RecalibrationMarkState::not_calibrated);
+    }
+    {   // The mark of the profile: its kind is the answer, and a revision that keeps the profile keeps the answer.
+        ScriptedSource s;
+        s.chain = {Link(1, p0, K::created), Link(2, p1, K::recalibrated)};
+        for (const auto [kind, state] : {std::pair{RecalibrationUnverifiedKind::none, RecalibrationMarkState::checked}, std::pair{RecalibrationUnverifiedKind::unchecked, RecalibrationMarkState::unchecked},
+                std::pair{RecalibrationUnverifiedKind::line_not_met, RecalibrationMarkState::line_not_met}}) {
+            s.mark_text = mark(kind);
+            s.chain.resize(2);
+            CHECK(ReadRecalibrationMark(s) == state);
+            for (const auto change : {K::manual_adjustment, K::values, K::saved_estimate, K::rollback}) {
+                s.chain.push_back(Link(static_cast<std::uint32_t>(s.chain.size() + 1), p1, change));
+                CHECK(ReadRecalibrationMark(s) == state);
+            }
+        }
+        // The mark that is found wins over an earlier record that says the opposite.
+        s.chain.resize(2);
+        s.mark_text = mark(RecalibrationUnverifiedKind::none);
+        s.earlier = true;
+        CHECK(ReadRecalibrationMark(s) == RecalibrationMarkState::checked);
+    }
+    {   // No mark, a mark that cannot be read, or a mark that is not the format: the earlier record, and then unknown.
+        ScriptedSource s;
+        s.chain = {Link(1, p0, K::created), Link(2, p1, K::recalibrated), Link(3, p1, K::manual_adjustment)};
+        CHECK(ReadRecalibrationMark(s) == RecalibrationMarkState::unknown);
+        s.earlier = true;
+        CHECK(ReadRecalibrationMark(s) == RecalibrationMarkState::unchecked);
+        s.earlier = false;
+        CHECK(ReadRecalibrationMark(s) == RecalibrationMarkState::checked);
+        s.mark_text = "{";
+        CHECK(ReadRecalibrationMark(s) == RecalibrationMarkState::checked);
+        s.earlier.reset();
+        CHECK(ReadRecalibrationMark(s) == RecalibrationMarkState::unknown);
+        s.mark_text = FormatRecalibrationMark(p0, RecalibrationUnverifiedKind::none);   // a mark of another profile
+        CHECK(ReadRecalibrationMark(s) == RecalibrationMarkState::unknown);
+        s.mark_text = mark(RecalibrationUnverifiedKind::none);
+        s.throw_mark = true;
+        CHECK(ReadRecalibrationMark(s) == RecalibrationMarkState::unknown);
+        s.earlier = true;
+        CHECK(ReadRecalibrationMark(s) == RecalibrationMarkState::unchecked);
+        s.throw_earlier = true;
+        CHECK(ReadRecalibrationMark(s) == RecalibrationMarkState::unknown);
+        // Whatever fails, the answer is on the side of "unchecked".
+        CHECK(RecalibrationMarkIsUnchecked(ReadRecalibrationMark(s)));
+    }
+    {   // The earlier record is asked about the revision that first had the profile (not the one in force).
+        struct Asked final : RecalibrationMarkSource {
+            std::string asked;
+            std::vector<RecalibrationRevisionLink> ReadRevisionChain() override {
+                return {Link(1, std::string(64, 'a'), m2e::FixedCompositeRevisionKind::created), Link(2, std::string(64, 'b'), m2e::FixedCompositeRevisionKind::recalibrated),
+                    Link(3, std::string(64, 'b'), m2e::FixedCompositeRevisionKind::manual_adjustment)};
+            }
+            std::optional<std::string> ReadMarkText(std::string_view) override { return std::nullopt; }
+            std::optional<bool> FindEarlierConfirmation(std::string_view revision) override { asked = std::string(revision); return std::nullopt; }
+        } asked;
+        CHECK(ReadRecalibrationMark(asked) == RecalibrationMarkState::unknown && asked.asked == std::string(64, '2'));
+    }
+}
+
+void ConfirmCore(const Pair& pair) {
+    const auto settings = MakeSettings("settings-confirm");
+    const auto before = Snapshot(settings);
+    auto request = Request(settings, pair, "confirm-record", FakeComputation(Fake::ready));
+    const auto o = RunRecalibrationJob(request);
+    CHECK(o.candidate.has_value() && o.verdict == RecalibrationVerdict::usable_unverified && o.ready);
+    if (!o.candidate) return;
+    const auto& c = *o.candidate;
+    const auto profile_sha = c.condition.source.profile_file_sha256;
+    const auto mark_name = *RecalibrationMarkFileName(profile_sha);
+    const std::string mark_relative = std::string(kRecalibrationMarkFolderName) + "/" + mark_name;
+    const auto make = [&](ConfirmSink& sink) { sink.settings = settings; sink.profile_name = c.profile_name; };
+    const auto run = [&](const RecalibrationJobOutcome& outcome, const RecalibrationConfirmOptions& options, RecalibrationMarkWrite mark, ConfirmSink& sink) {
+        return RunRecalibrationConfirmCore(outcome, kHash, options, mark, sink);
+    };
+    const auto fresh = [&](const std::string& name, const fs::path& from) { const auto copy = root / name; CopyFolder(from, copy); return copy; };
+
+    {   // A check that fails asks for nothing: no read and no write.
+        ConfirmSink sink;
+        make(sink);
+        CHECK(run(o, {}, RecalibrationMarkWrite::keep, sink).reason == "not-acknowledged" && sink.calls.empty());
+        CHECK(run(o, RecalibrationConfirmOptions{false}, RecalibrationMarkWrite::skip, sink).reason == "not-acknowledged" && sink.calls.empty());
+        CHECK(run(RecalibrationJobOutcome{}, {true}, RecalibrationMarkWrite::keep, sink).reason == "not-usable" && sink.calls.empty());
+        auto unusable = o;
+        unusable.verdict = RecalibrationVerdict::unusable; unusable.ready = false;
+        CHECK(run(unusable, {true}, RecalibrationMarkWrite::keep, sink).reason == "not-usable" && sink.calls.empty());
+        auto no_candidate = o;
+        no_candidate.candidate.reset();
+        CHECK(run(no_candidate, {true}, RecalibrationMarkWrite::keep, sink).reason == "not-usable" && sink.calls.empty());
+        auto other_parent = o;
+        other_parent.parent_sha256 = std::string(64, 'f');
+        CHECK(run(other_parent, {true}, RecalibrationMarkWrite::keep, sink).reason == "not-usable" && sink.calls.empty());
+        bool threw = false;
+        try { (void)RunRecalibrationConfirmCore(o, nullptr, {true}, RecalibrationMarkWrite::keep, sink); } catch (const std::invalid_argument&) { threw = true; }
+        CHECK(threw && sink.calls.empty() && Snapshot(settings) == before);
+    }
+    {   // The revision in force is read once, and nothing is written when it is not the candidate's parent or cannot be read.
+        const auto moved = fresh("confirm-moved", settings);
+        m2e::LayerTwoStrainDesignV3 layer{64.0, 0.5};
+        FixedConditionV3Request tool;
+        tool.settings_folder = moved; tool.kind = m2e::FixedCompositeRevisionKind::manual_adjustment; tool.layer_two = layer;
+        tool.entered = m2e::FixedCompositeRevisionChangeV3::Entered{0.5, 0.0, 0.0};
+        CHECK(MakeFixedCompositeConditionV3File(tool, kHash, kNow).made);
+        ConfirmSink sink;
+        make(sink);
+        sink.settings = moved;
+        const auto r = run(o, {true}, RecalibrationMarkWrite::keep, sink);
+        CHECK(!r.written && r.reason == "condition-changed" && Has(r.message, "撮り直してください") && sink.calls == Calls{"read"});
+        ConfirmSink unreadable;
+        make(unreadable);
+        unreadable.throw_read = true;
+        CHECK(run(o, {true}, RecalibrationMarkWrite::keep, unreadable).reason == "condition-changed" && unreadable.calls == Calls{"read"});
+    }
+    {   // What is written is what was checked: an outcome whose bytes were altered asks for no write.
+        ConfirmSink sink;
+        make(sink);
+        auto altered = o;
+        altered.candidate->profile_bytes += " ";
+        CHECK(run(altered, {true}, RecalibrationMarkWrite::keep, sink).reason == "write-failed" && sink.calls == Calls{"read"});
+        sink.calls.clear();
+        auto text = o;
+        text.candidate->text += " ";
+        CHECK(run(text, {true}, RecalibrationMarkWrite::keep, sink).reason == "write-failed" && sink.calls == Calls{"read"});
+    }
+    {   // The whole path, with the mark: the order, and the bytes that each write is given.
+        ConfirmSink sink;
+        make(sink);
+        const auto r = run(o, {true}, RecalibrationMarkWrite::keep, sink);
+        CHECK(r.written && r.reason.empty() && r.unverified && r.sequence == 2 && r.revision_sha256 == c.sha256);
+        CHECK(sink.calls == (Calls{"read", "mark", "profile", "revision", "read", "record"}));
+        CHECK(sink.mark_name == mark_name && Text(sink.mark_bytes) == FormatRecalibrationMark(profile_sha, RecalibrationUnverifiedKind::unchecked));
+        CHECK(sink.profile_bytes == c.profile_bytes && sink.revision && m2e::FormatFixedCompositeConditionV3(*sink.revision) + "\n" == c.text);
+        const auto record = ParseRecalibrationConfirmation(Text(sink.record_bytes));
+        CHECK(record && record->revision_sha256 == c.sha256 && record->unverified && record->kind == RecalibrationUnverifiedKind::unchecked && PlainRecord(Text(sink.record_bytes)));
+        CHECK(Has(r.message, "未確認の校正として更新しました（改訂 2）") && HasLine(r.log_lines, "recalibration_confirmed=1 sequence=2 unverified=1 acknowledged=1 revision_sha256=" + c.sha256));
+        CHECK(Snapshot(settings) == before);   // the sink wrote nothing real
+        // The mark is named by the profile and holds nothing else.
+        CHECK(Text(sink.mark_bytes).find(c.sha256) == std::string::npos && Text(sink.mark_bytes).find(profile_sha) != std::string::npos);
+    }
+    {   // With no mark the order is the window's of today.
+        ConfirmSink sink;
+        make(sink);
+        const auto r = run(o, {true}, RecalibrationMarkWrite::skip, sink);
+        CHECK(r.written && sink.calls == (Calls{"read", "profile", "revision", "read", "record"}) && sink.mark_name.empty() && sink.mark_bytes.empty());
+    }
+    {   // The kind of the mark follows the kind of the unchecked calibration; a checked calibration needs no acknowledgement and has a mark too.
+        auto line = o;
+        line.findings = {RecalibrationFinding{FindingClass::unverified, kGateLineNotMetCode, ""}};
+        ConfirmSink a;
+        make(a);
+        const auto lr = run(line, {true}, RecalibrationMarkWrite::keep, a);
+        CHECK(lr.written && Has(lr.message, "細かいずれの線に届いていない校正として更新しました") && Text(a.mark_bytes) == FormatRecalibrationMark(profile_sha, RecalibrationUnverifiedKind::line_not_met));
+        auto checked = o;
+        checked.verdict = RecalibrationVerdict::usable; checked.findings.clear();
+        ConfirmSink b;
+        make(b);
+        const auto cr_ = run(checked, {}, RecalibrationMarkWrite::keep, b);
+        CHECK(cr_.written && !cr_.unverified && Text(b.mark_bytes) == FormatRecalibrationMark(profile_sha, RecalibrationUnverifiedKind::none) && !Has(cr_.message, "未確認"));
+        const auto record = ParseRecalibrationConfirmation(Text(b.record_bytes));
+        CHECK(record && !record->unverified);
+    }
+    {   // A write that fails stops what follows. The mark is first: when it cannot be placed, no profile copy and no revision is asked for.
+        ConfirmSink m;
+        make(m);
+        m.refuse_mark = true;
+        CHECK(run(o, {true}, RecalibrationMarkWrite::keep, m).reason == "write-failed" && m.calls == (Calls{"read", "mark"}) && !m.revision && m.profile_bytes.empty());
+        ConfirmSink p;
+        make(p);
+        p.refuse_profile = true;
+        CHECK(run(o, {true}, RecalibrationMarkWrite::keep, p).reason == "write-failed" && p.calls == (Calls{"read", "mark", "profile"}) && !p.revision);
+        ConfirmSink n;
+        make(n);
+        n.wrong_profile_name = "wpd-fixed-composite-profile-0000000000000000.json";
+        CHECK(run(o, {true}, RecalibrationMarkWrite::keep, n).reason == "write-failed" && n.calls == (Calls{"read", "mark", "profile"}) && !n.revision);
+        ConfirmSink v;
+        make(v);
+        v.refuse_revision = true;
+        const auto vr = run(o, {true}, RecalibrationMarkWrite::keep, v);
+        CHECK(!vr.written && vr.reason == "write-failed" && Has(vr.message, "前の校正のまま") && v.calls == (Calls{"read", "mark", "profile", "revision"}) && v.record_bytes.empty());
+        ConfirmSink back;
+        make(back);
+        back.other_after = true;
+        const auto br = run(o, {true}, RecalibrationMarkWrite::keep, back);
+        CHECK(!br.written && br.reason == "readback-failed" && back.calls == (Calls{"read", "mark", "profile", "revision", "read"}) && back.record_bytes.empty());
+        for (const auto* sink : {&m, &p, &n, &v, &back}) CHECK(sink->record_bytes.empty());
+    }
+    {   // The record of the confirmation does not undo it: a failure is in the log, and a sink with no place for it is not an error.
+        ConfirmSink t;
+        make(t);
+        t.throw_record = true;
+        const auto tr = run(o, {true}, RecalibrationMarkWrite::keep, t);
+        CHECK(tr.written && HasLine(tr.log_lines, "recalibration_confirmation_record_written=0"));
+        ConfirmSink q;
+        make(q);
+        q.no_record_place = true;
+        const auto qr = run(o, {true}, RecalibrationMarkWrite::keep, q);
+        CHECK(qr.written && !HasLine(qr.log_lines, "recalibration_confirmation_record_written=0") && q.record_bytes.empty());
+    }
+
+    // ---- The same bytes as the window's confirmation (the folder sink), and the mark as the only difference ----
+    const auto staging = [&](const std::string& name) { return NewFolder(name); };
+    const auto with_staging = [&](const fs::path& folder) { auto copy = o; copy.staging_folder = folder; return copy; };
+    const auto window_settings = fresh("confirm-window", settings);
+    const auto window_staging = staging("confirm-record-window");
+    const auto window = ConfirmRecalibration(with_staging(window_staging), window_settings, kHash, {true});
+    const auto skip_settings = fresh("confirm-skip", settings);
+    const auto skip_staging = staging("confirm-record-skip");
+    RecalibrationFolderConfirmSink skip_sink(skip_settings, skip_staging, kHash);
+    const auto skip = RunRecalibrationConfirmCore(with_staging(skip_staging), kHash, {true}, RecalibrationMarkWrite::skip, skip_sink);
+    CHECK(window.written && skip.written && window.reason == skip.reason && window.message == skip.message && window.log_lines == skip.log_lines);
+    CHECK(window.revision_sha256 == skip.revision_sha256 && window.sequence == skip.sequence && window.unverified == skip.unverified);
+    const auto window_files = Snapshot(window_settings);
+    CHECK(window_files == Snapshot(skip_settings) && window_files.size() == before.size() + 2);   // a profile copy and a revision, as ever
+    CHECK(!ReadAll(window_staging / "confirmation.json").empty() && ReadAll(window_staging / "confirmation.json") == ReadAll(skip_staging / "confirmation.json"));
+    CHECK(!fs::exists(window_settings / std::string(kRecalibrationMarkFolderName)));   // the window writes no mark
+    {   // A confirmation with no record folder keeps no record and says nothing about it.
+        const auto bare = fresh("confirm-bare", settings);
+        const auto result = ConfirmRecalibration(with_staging(fs::path{}), bare, kHash, {true});
+        CHECK(result.written && !HasLine(result.log_lines, "recalibration_confirmation_record_written=0") && Snapshot(bare) == window_files);
+    }
+    const auto keep_settings = fresh("confirm-keep", settings);
+    const auto keep_staging = staging("confirm-record-keep");
+    RecalibrationFolderConfirmSink keep_sink(keep_settings, keep_staging, kHash);
+    const auto kept = RunRecalibrationConfirmCore(with_staging(keep_staging), kHash, {true}, RecalibrationMarkWrite::keep, keep_sink);
+    CHECK(kept.written && kept.message == window.message && kept.log_lines == window.log_lines);
+    {
+        auto kept_files = Snapshot(keep_settings);
+        CHECK(kept_files.count(mark_relative) == 1 && kept_files[mark_relative] == FormatRecalibrationMark(profile_sha, RecalibrationUnverifiedKind::unchecked));
+        kept_files.erase(mark_relative);
+        CHECK(kept_files == window_files);   // the mark is the only file that is more
+        CHECK(ReadAll(keep_staging / "confirmation.json") == ReadAll(window_staging / "confirmation.json"));
+        // The same outcome a second time stops at the first check and leaves everything, the mark too.
+        const auto again_before = Snapshot(keep_settings);
+        const auto again = RunRecalibrationConfirmCore(with_staging(keep_staging), kHash, {true}, RecalibrationMarkWrite::keep, keep_sink);
+        CHECK(!again.written && again.reason == "condition-changed" && Snapshot(keep_settings) == again_before);
+    }
+    {   // A mark that is there with other bytes is not replaced and stops the confirmation before anything else is written; one with the same
+        // bytes is done; a folder under the name of the mark is refused.
+        const auto other = fresh("confirm-mark-other", settings);
+        fs::create_directories(other / std::string(kRecalibrationMarkFolderName));
+        { std::ofstream(other / std::string(kRecalibrationMarkFolderName) / mark_name, std::ios::binary) << "other bytes"; }
+        const auto other_before = Snapshot(other);
+        RecalibrationFolderConfirmSink sink(other, staging("confirm-record-other"), kHash);
+        const auto r = RunRecalibrationConfirmCore(o, kHash, {true}, RecalibrationMarkWrite::keep, sink);
+        CHECK(!r.written && r.reason == "write-failed" && Snapshot(other) == other_before && Active(other)->condition.revision.sequence == 1);
+
+        const auto same = fresh("confirm-mark-same", settings);
+        fs::create_directories(same / std::string(kRecalibrationMarkFolderName));
+        { std::ofstream(same / std::string(kRecalibrationMarkFolderName) / mark_name, std::ios::binary) << FormatRecalibrationMark(profile_sha, RecalibrationUnverifiedKind::unchecked); }
+        RecalibrationFolderConfirmSink same_sink(same, staging("confirm-record-same"), kHash);
+        const auto sr = RunRecalibrationConfirmCore(o, kHash, {true}, RecalibrationMarkWrite::keep, same_sink);
+        auto same_files = Snapshot(same);
+        CHECK(sr.written && same_files[mark_relative] == FormatRecalibrationMark(profile_sha, RecalibrationUnverifiedKind::unchecked) && same_files.size() == window_files.size() + 1);
+
+        const auto folder = fresh("confirm-mark-folder", settings);
+        fs::create_directories(folder / std::string(kRecalibrationMarkFolderName) / mark_name);
+        const auto folder_before = Snapshot(folder);
+        RecalibrationFolderConfirmSink folder_sink(folder, staging("confirm-record-folder"), kHash);
+        const auto fr = RunRecalibrationConfirmCore(o, kHash, {true}, RecalibrationMarkWrite::keep, folder_sink);
+        CHECK(!fr.written && fr.reason == "write-failed" && Snapshot(folder) == folder_before && Active(folder)->condition.revision.sequence == 1);
+    }
+
+    // ---- The reader, over folders ----
+    {
+        const auto absent = ReadRecalibrationMarkFromFolders(root / "no-such-settings", {}, kHash);
+        CHECK(absent == RecalibrationMarkState::not_calibrated);
+        CHECK(ReadRecalibrationMarkFromFolders(settings, {}, kHash) == RecalibrationMarkState::not_calibrated);   // r000001 of a technician
+        CHECK(ReadRecalibrationMarkFromFolders(window_settings, {}, kHash) == RecalibrationMarkState::unknown);   // recalibrated by the window, no mark
+        CHECK(ReadRecalibrationMarkFromFolders(keep_settings, {}, kHash) == RecalibrationMarkState::unchecked);
+        // The other two kinds, made by the confirmation itself.
+        auto line = o;
+        line.findings = {RecalibrationFinding{FindingClass::unverified, kGateLineNotMetCode, ""}};
+        const auto line_settings = fresh("confirm-line", settings);
+        RecalibrationFolderConfirmSink line_sink(line_settings, staging("confirm-record-line"), kHash);
+        CHECK(RunRecalibrationConfirmCore(line, kHash, {true}, RecalibrationMarkWrite::keep, line_sink).written);
+        CHECK(ReadRecalibrationMarkFromFolders(line_settings, {}, kHash) == RecalibrationMarkState::line_not_met);
+        auto checked = o;
+        checked.verdict = RecalibrationVerdict::usable; checked.findings.clear();
+        const auto checked_settings = fresh("confirm-checked", settings);
+        RecalibrationFolderConfirmSink checked_sink(checked_settings, staging("confirm-record-checked"), kHash);
+        CHECK(RunRecalibrationConfirmCore(checked, kHash, {}, RecalibrationMarkWrite::keep, checked_sink).written);
+        CHECK(ReadRecalibrationMarkFromFolders(checked_settings, {}, kHash) == RecalibrationMarkState::checked);
+        // The reader reads and makes nothing.
+        const auto read_before = Snapshot(keep_settings);
+        const auto read_listing = Listing(keep_settings);
+        (void)ReadRecalibrationMarkFromFolders(keep_settings, root / "no-such-records", kHash);
+        CHECK(Snapshot(keep_settings) == read_before && Listing(keep_settings) == read_listing);
+    }
+    {   // A revision on top that keeps the profile keeps the answer (the key is the profile).
+        const auto top = fresh("confirm-top", keep_settings);
+        m2e::LayerTwoStrainDesignV3 layer{64.0, 0.5};
+        FixedConditionV3Request adjust;
+        adjust.settings_folder = top; adjust.kind = m2e::FixedCompositeRevisionKind::manual_adjustment; adjust.layer_two = layer;
+        adjust.entered = m2e::FixedCompositeRevisionChangeV3::Entered{0.5, 0.0, 0.0};
+        CHECK(MakeFixedCompositeConditionV3File(adjust, kHash, kNow).made && Active(top)->condition.revision.sequence == 3);
+        CHECK(ReadRecalibrationMarkFromFolders(top, {}, kHash) == RecalibrationMarkState::unchecked);
+        FixedConditionV3Request within;
+        within.settings_folder = top; within.kind = m2e::FixedCompositeRevisionKind::rollback; within.restore_sequence = 2; within.layer_two = layer;
+        CHECK(MakeFixedCompositeConditionV3File(within, kHash, kNow).made && Active(top)->condition.revision.sequence == 4);
+        CHECK(ReadRecalibrationMarkFromFolders(top, {}, kHash) == RecalibrationMarkState::unchecked);
+    }
+    {   // A confirmation that stopped half way (the mark and the profile copy are there, the revision is not): the answer is the earlier one.
+        const auto half = fresh("confirm-half", settings);
+        fs::create_directories(half / std::string(kRecalibrationMarkFolderName));
+        { std::ofstream(half / std::string(kRecalibrationMarkFolderName) / mark_name, std::ios::binary) << FormatRecalibrationMark(profile_sha, RecalibrationUnverifiedKind::unchecked); }
+        { std::ofstream(half / c.profile_name, std::ios::binary) << c.profile_bytes; }
+        CHECK(Active(half)->condition.revision.sequence == 1 && ReadRecalibrationMarkFromFolders(half, {}, kHash) == RecalibrationMarkState::not_calibrated);
+    }
+    {   // A mark that is gone, empty, cut short, of another format or of another profile is unknown (the side of "unchecked"), and so is one that
+        // cannot be a file. The mark of a prefix twin (the same 16 digits, another profile) is not taken.
+        const auto marks = [&](const fs::path& folder) { return folder / std::string(kRecalibrationMarkFolderName); };
+        const auto good = FormatRecalibrationMark(profile_sha, RecalibrationUnverifiedKind::unchecked);
+        const auto put = [&](const std::string& name, const std::string& text) {
+            const auto copy = fresh(name, keep_settings);
+            fs::remove(marks(copy) / mark_name);
+            { std::ofstream(marks(copy) / mark_name, std::ios::binary) << text; }   // an empty text makes an empty file
+            return copy;
+        };
+        const auto twin = profile_sha.substr(0, 16) + std::string(48, profile_sha[16] == '0' ? '1' : '0');
+        const auto bad = std::vector<std::pair<std::string, std::string>>{
+            {"confirm-bad-empty", ""}, {"confirm-bad-cut", good.substr(0, good.size() / 2)}, {"confirm-bad-brace", "{"}, {"confirm-bad-twin", FormatRecalibrationMark(twin, RecalibrationUnverifiedKind::none)},
+            {"confirm-bad-other", FormatRecalibrationMark(std::string(64, 'a'), RecalibrationUnverifiedKind::none)}, {"confirm-bad-version", [&] { auto t = good; t.replace(t.find("v1"), 2, "v2"); return t; }()},
+            {"confirm-bad-kind", [&] { auto t = good; t.replace(t.find("unchecked"), 9, "mystery"); return t; }()}, {"confirm-bad-long", good + std::string(kMaximumRecalibrationMarkBytes, ' ')}};
+        for (const auto& [name, text] : bad) {
+            const auto copy = put(name, text);
+            CHECK(ReadRecalibrationMarkFromFolders(copy, {}, kHash) == RecalibrationMarkState::unknown);
+        }
+        {   // Only the unfinished file is there, or the folder is there and the file is not.
+            const auto copy = put("confirm-bad-partial", "");
+            fs::remove(marks(copy) / mark_name);
+            { std::ofstream(marks(copy) / (mark_name + ".partial"), std::ios::binary) << good; }
+            CHECK(ReadRecalibrationMarkFromFolders(copy, {}, kHash) == RecalibrationMarkState::unknown);
+            fs::remove(marks(copy) / (mark_name + ".partial"));
+            CHECK(ReadRecalibrationMarkFromFolders(copy, {}, kHash) == RecalibrationMarkState::unknown);
+        }
+        {   // A folder in the place of the file; no marks folder; a plain file in the place of the folder.
+            const auto copy = put("confirm-bad-dir", "");
+            fs::create_directories(marks(copy) / mark_name);
+            CHECK(ReadRecalibrationMarkFromFolders(copy, {}, kHash) == RecalibrationMarkState::unknown);
+            const auto none = fresh("confirm-bad-no-folder", keep_settings);
+            fs::remove_all(marks(none));
+            CHECK(ReadRecalibrationMarkFromFolders(none, {}, kHash) == RecalibrationMarkState::unknown);
+            const auto file = fresh("confirm-bad-file", keep_settings);
+            fs::remove_all(marks(file));
+            { std::ofstream(marks(file), std::ios::binary) << good; }
+            CHECK(ReadRecalibrationMarkFromFolders(file, {}, kHash) == RecalibrationMarkState::unknown);
+        }
+    }
+    {   // A calibration that was confirmed before the mark existed: no mark, and the window's earlier record names the revision.
+        const auto earlier = NewFolder("confirm-earlier");
+        const auto written = ReadAll(keep_staging / "confirmation.json");
+        const auto put = [&](const std::string& run, const std::string& text) {
+            fs::create_directories(earlier / run / "recalibration");
+            std::ofstream(earlier / run / "recalibration" / "confirmation.json", std::ios::binary) << text;
+        };
+        const auto old_settings = fresh("confirm-old", window_settings);   // recalibrated by the window, no mark
+        CHECK(ReadRecalibrationMarkFromFolders(old_settings, earlier, kHash) == RecalibrationMarkState::unknown);   // no record yet
+        put("run-0001", written);
+        CHECK(Has(written, "\"unverified\":true") && ReadRecalibrationMarkFromFolders(old_settings, earlier, kHash) == RecalibrationMarkState::unchecked);
+        CHECK(ReadRecalibrationMarkFromFolders(old_settings, {}, kHash) == RecalibrationMarkState::unknown);   // no folder of records given
+        {
+            auto text = written;
+            text.replace(text.find("\"unverified\":true"), 17, "\"unverified\":false");
+            const auto checked = NewFolder("confirm-earlier-checked");
+            fs::create_directories(checked / "run-0001" / "recalibration");
+            { std::ofstream(checked / "run-0001" / "recalibration" / "confirmation.json", std::ios::binary) << text; }
+            CHECK(ReadRecalibrationMarkFromFolders(old_settings, checked, kHash) == RecalibrationMarkState::checked);
+        }
+        {   // A record of another revision, one over 4 KiB and a plain file in the place of a folder are not taken.
+            const auto others = NewFolder("confirm-earlier-others");
+            auto other = written;
+            other.replace(other.find(c.sha256), c.sha256.size(), std::string(64, 'e'));
+            fs::create_directories(others / "run-0001" / "recalibration");
+            { std::ofstream(others / "run-0001" / "recalibration" / "confirmation.json", std::ios::binary) << other; }
+            CHECK(ReadRecalibrationMarkFromFolders(old_settings, others, kHash) == RecalibrationMarkState::unknown);
+            const auto large = NewFolder("confirm-earlier-large");
+            fs::create_directories(large / "run-0001" / "recalibration");
+            { std::ofstream(large / "run-0001" / "recalibration" / "confirmation.json", std::ios::binary) << written << std::string(4096, ' '); }
+            CHECK(ReadRecalibrationMarkFromFolders(old_settings, large, kHash) == RecalibrationMarkState::unknown);
+            const auto plain = NewFolder("confirm-earlier-plain");
+            fs::create_directories(plain / "run-0001");
+            { std::ofstream(plain / "run-0001" / "recalibration", std::ios::binary) << written; }
+            CHECK(ReadRecalibrationMarkFromFolders(old_settings, plain, kHash) == RecalibrationMarkState::unknown);
+        }
+        {   // Only the newest 200 runs are looked at: 200 newer runs push this one out.
+            const auto many = NewFolder("confirm-earlier-many");
+            fs::create_directories(many / "a-run" / "recalibration");
+            { std::ofstream(many / "a-run" / "recalibration" / "confirmation.json", std::ios::binary) << written; }
+            CHECK(ReadRecalibrationMarkFromFolders(old_settings, many, kHash) == RecalibrationMarkState::unchecked);
+            for (int i = 0; i < 200; ++i) fs::create_directories(many / ("z-run-" + std::to_string(1000 + i)));
+            CHECK(ReadRecalibrationMarkFromFolders(old_settings, many, kHash) == RecalibrationMarkState::unknown);
+        }
+        // A mark that is there wins over the earlier record, and the earlier record is not looked at for a calibration that is not ours.
+        CHECK(ReadRecalibrationMarkFromFolders(keep_settings, earlier, kHash) == RecalibrationMarkState::unchecked);
+        CHECK(ReadRecalibrationMarkFromFolders(settings, earlier, kHash) == RecalibrationMarkState::not_calibrated);
+    }
+}
 }
 
 int main(int argc, char** argv) {
     try {
-        if (argc < 4) throw std::invalid_argument("usage: a0_recalibration_job_tests <rig-profile-v2 fixture folder> <StillReview exe> <on|off> [full|core]");
+        if (argc < 4) throw std::invalid_argument("usage: a0_recalibration_job_tests <rig-profile-v2 fixture folder> <StillReview exe> <on|off> [full|core|confirm]");
         ps::detail::Hr(CoInitializeEx(nullptr, COINIT_MULTITHREADED));
         fixture = ReadAll(fs::path(argv[1]) / "calibrated-draft.json");
         if (fixture.empty()) throw std::invalid_argument("the fixture is missing");
@@ -2570,6 +3108,18 @@ int main(int argc, char** argv) {
             std::error_code ignored_core;
             fs::remove_all(root, ignored_core);
             std::cout << "recalibration job (the core with a sink of its own): " << checks << " checks, " << failures << " failures\n";
+            return failures == 0 ? 0 : 1;
+        }
+        if (argc >= 5 && std::string(argv[4]) == "confirm") {   // the confirmation core and the mark with sinks of their own (their own test of ctest)
+            MarkFormat(); lap("the mark's format");
+            MarkDecisions(); lap("the reader's decisions");
+            const auto confirm_pair = MakePair("pair");
+            lap("frames");
+            ConfirmCore(confirm_pair); lap("the confirmation core");
+            std::error_code ignored_confirm;
+            fs::remove_all(root, ignored_confirm);
+            std::cout << "recalibration job (the confirmation core and the mark): " << checks << " checks, " << failures << " failures
+";
             return failures == 0 ? 0 : 1;
         }
         PlainRecordSelfTest(); lap("check of a record's text");
