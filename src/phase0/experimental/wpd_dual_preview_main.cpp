@@ -13,6 +13,8 @@
 #include "a0/phase0/hardware_process_lease.hpp"
 #include "a0/phase0/wpd_transport.hpp"
 #include "a0/phase0/experimental/wpd_agent_paths.hpp" // where the settings and the records sit: the same known folder as the product Agent
+#include "a0/phase0/experimental/wpd_capture_registration_digest.hpp"
+#include "a0/phase0/experimental/preview_capture_holds.hpp"
 #include "a0/phase0/pc_direct_capture.hpp"
 #include <wincodec.h>
 #include <array>
@@ -382,6 +384,6 @@ int main(int argc,char** argv){
             }else policy_log<<"none rotation_correction=0 scale_correction=0";
             Log(policy_log.str());
         }
-        ComScope com;HardwareProcessLease lease;return RunPreviewWindow(Discover());
+        ComScope com;HardwareProcessLease lease;return RunPreviewWindow(Discover(),lease);
     }catch(const std::exception& e){Log(std::string("failure: ")+e.what());return 2;}
 }

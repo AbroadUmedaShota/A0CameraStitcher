@@ -137,6 +137,7 @@ public:
     const std::string& Error()const{return outcome_.error;}
     // Why the read-only preflight stopped, for the pair transaction (#430).
     WpdStillRefusal Refusal()const{return refusal_;}
+    void RecordCaptureHoldCleared(std::string_view alias){evidence_->RecordState("capture","HoldCleared",alias);}
     // Always closes the session and the partial. `external_error` names a failure
     // decided outside this lane (e.g. its shutter was never sent) so the log and
     // the journal state agree with the pair result.
@@ -219,8 +220,9 @@ private:
 };
 // `refusal` (preflight only, #430) receives why a refused preflight stopped.
 StillCaptureOutcome RunStillOnce(const std::wstring& id,const std::string& alias,bool both_live_sessions_closed,
-    Clock::time_point outer_deadline,bool preflight_only,WpdStillRefusal* refusal=nullptr){
+    Clock::time_point outer_deadline,bool preflight_only,WpdStillRefusal* refusal=nullptr,std::optional<StillLane>* retained_lane=nullptr){
     StillCaptureOutcome outcome;
+    outcome.holds.shutter_not_sent=true;
     if(!both_live_sessions_closed){outcome.error="both Live View sessions must be closed before capture";return outcome;}
     const auto deadline=std::min(outer_deadline,Clock::now()+std::chrono::seconds(180));
     if(Clock::now()>=deadline || capture_stop_requested){
@@ -228,7 +230,8 @@ StillCaptureOutcome RunStillOnce(const std::wstring& id,const std::string& alias
         if(refusal)*refusal=WpdStillRefusal{StillPreflightKind::DeadlineStop,std::nullopt};
         return outcome;
     }
-    StillLane lane(id,alias,outer_deadline,preflight_only);
+    std::optional<StillLane> local_lane;
+    auto& lane=(retained_lane?*retained_lane:local_lane).emplace(id,alias,outer_deadline,preflight_only);
     if(lane.OpenSession()){
         if(preflight_only)lane.RunPreflightOnly();else lane.CaptureSingle();
     }

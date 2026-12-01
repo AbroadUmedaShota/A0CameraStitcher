@@ -712,7 +712,7 @@ int RunRecalibrationUiSmoke(const std::filesystem::path& fixtures,const std::fil
     if(window && IsWindow(window))DestroyWindow(window);
     preview_window=nullptr;
     recalibration_settings_override.reset();pair_review_root_override.reset();preview_restart_override=nullptr;
-    pair_capture_backend=[](const std::array<std::wstring,2>& ids,Clock::time_point deadline){return CaptureStillPairShutterFirst(ids,deadline);};
+    pair_capture_backend=nullptr;
     settings_backend=RealSettingsBackend;
     recal_ui.runner=nullptr;
     std::error_code ignored;fs::remove_all(work,ignored);
