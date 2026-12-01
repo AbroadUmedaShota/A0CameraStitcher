@@ -527,4 +527,8 @@ struct StillBlendComparison {
     std::uint32_t crop_left{},crop_top{},crop_width{},crop_height{};
 };
 StillBlendComparison CompareStillReviewBlends(const SavedStillReview& review,const std::filesystem::path& prefix,std::uint32_t crop_width,std::uint32_t crop_height);
+// Removes the composite JPEG of a review folder that has no report (the window calls it through RemoveReportlessComposite of
+// pair_review_registration.hpp). What it removes and when is said where it is defined (review_io.cpp).
+enum class ReportlessCompositeRemoval {no_composite, removed, complete_kept, not_removed};
+[[nodiscard]] ReportlessCompositeRemoval RemoveReportlessReviewComposite(const std::filesystem::path& review_directory);
 }

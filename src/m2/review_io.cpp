@@ -1,5 +1,7 @@
 #include "review_io.hpp"
 
+#include "a0/m2/experimental/still_review.hpp"
+
 #include <algorithm>
 #include <cstring>
 #include <limits>
@@ -563,3 +565,31 @@ void V2PathPins::Pin(const std::filesystem::path& path, const bool leaf_is_direc
 }
 
 } // namespace a0::m2::review_io
+
+namespace a0::m2::experimental {
+
+// A composite JPEG without its report looks like a finished one. After a failure this removes that one file, and nothing else:
+// only `uncalibrated-review.jpg` in `review_directory`, only when the folder is a plain directory and the file a plain file (a
+// symbolic link or junction is never followed), and only when `uncalibrated-review.json` is absent. The originals are not in this
+// folder and are never touched; a `.partial` file is left as it is. A complete pair (JPEG and report) is kept.
+ReportlessCompositeRemoval RemoveReportlessReviewComposite(const std::filesystem::path& review_directory){
+    namespace fs=std::filesystem;
+    std::error_code ec;
+    // Absent is not an error; any other error means the state is unknown, and then nothing is removed.
+    const auto missing=[](const fs::file_status& status,const std::error_code& error){return status.type()==fs::file_type::not_found || error==std::errc::no_such_file_or_directory;};
+    const auto folder=fs::symlink_status(review_directory,ec);
+    if(missing(folder,ec))return ReportlessCompositeRemoval::no_composite;
+    if(ec || !fs::is_directory(folder))return ReportlessCompositeRemoval::not_removed;   // a link, a junction or a file: not followed, not touched
+    const auto jpeg_path=review_directory/L"uncalibrated-review.jpg",report_path=review_directory/L"uncalibrated-review.json";
+    ec.clear();
+    const auto jpeg=fs::symlink_status(jpeg_path,ec);
+    if(missing(jpeg,ec))return ReportlessCompositeRemoval::no_composite;
+    if(ec)return ReportlessCompositeRemoval::not_removed;
+    const auto report=fs::symlink_status(report_path,ec);
+    if(!missing(report,ec))return ec?ReportlessCompositeRemoval::not_removed:ReportlessCompositeRemoval::complete_kept;
+    if(!fs::is_regular_file(jpeg))return ReportlessCompositeRemoval::not_removed;
+    ec.clear();
+    return fs::remove(jpeg_path,ec) && !ec?ReportlessCompositeRemoval::removed:ReportlessCompositeRemoval::not_removed;
+}
+
+} // namespace a0::m2::experimental
