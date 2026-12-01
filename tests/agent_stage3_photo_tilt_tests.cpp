@@ -18,6 +18,7 @@
 #include <atomic>
 #include <chrono>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <iterator>
 #include <memory>
@@ -451,6 +452,8 @@ struct FakeLive {
     bool finish_live_close{};
     // A restart leaves the cameras on their way up (Starting) until the test says they run.
     bool restart_stays_starting{};
+    // Called when stage 2 is closed (the session's StopAndClose reaches it).
+    std::function<void()> on_close;
     std::vector<std::pair<std::string, std::optional<D810LevelSample>>> levels{{"CAM-A", std::nullopt}, {"CAM-B", std::nullopt}};
 };
 
@@ -502,7 +505,9 @@ public:
         }
     }
     void RequestStop() {}
-    void StopAndClose() {}
+    void StopAndClose() {
+        if (live_.on_close) live_.on_close();
+    }
 
     FakeLive& live_;
 };
@@ -882,6 +887,60 @@ void TestBodyLevelMarksTheRowOld() {
     Check(TiltOf(rig, "CAM-A").old, "the mark stays until the next measurement");
 }
 
+// The ending closes the cameras before it waits for the measuring: a measuring that has not ended does not hold the close back (the close
+// budget of the capture is counted from the end of stage 2's close, and the measuring never uses a camera). The measuring here stays
+// inside its function until the test lets it go.
+struct HeldMeasure {
+    std::atomic<bool> entered{false};
+    std::atomic<bool> open{false};
+    MatTiltMeasureOne Function() {
+        return [this](const MatTiltSource&) {
+            entered = true;
+            while (!open) std::this_thread::sleep_for(std::chrono::milliseconds{1});
+            return Value(2.0, 0.0, 2.0);
+        };
+    }
+};
+
+// Lets go of the measuring when it leaves its scope, so a failed check does not leave the rig waiting for it for ever.
+struct LetGo {
+    std::atomic<bool>& open;
+    ~LetGo() { open = true; }
+};
+
+// Joins the thread when it leaves its scope.
+struct Joiner {
+    std::thread& thread;
+    ~Joiner() { if (thread.joinable()) thread.join(); }
+};
+
+void TestEndClosesTheCamerasBeforeWaitingForTheMeasuring() {
+    // Declared before the rig: the rig's own ending still calls `on_close`.
+    HeldMeasure measure;
+    std::atomic<bool> closed{false};
+    std::atomic<bool> ended{false};
+    Rig rig(measure.Function());
+    rig.live.on_close = [&] { closed = true; };
+    std::thread ending;
+    const Joiner joiner{ending};
+    const LetGo let_go{measure.open};
+    rig.CaptureToItsEnd(PairSources());
+    Check(rig.TickUntil([&] { return measure.entered.load(); }), "the measuring has started and has not ended");
+    ending = std::thread([&] {
+        try { rig.session().StopAndClose(); } catch (...) {}
+        ended = true;
+    });
+    // The close of stage 2 is made while the measuring is still running.
+    for (const auto end = std::chrono::steady_clock::now() + std::chrono::seconds{2}; !closed && std::chrono::steady_clock::now() < end;)
+        std::this_thread::sleep_for(std::chrono::milliseconds{1});
+    Check(closed.load(), "stage 2 is closed while the measuring has not ended");
+    Check(!ended.load(), "the ending waits for the measuring after the close");
+    measure.open = true;
+    for (const auto end = std::chrono::steady_clock::now() + std::chrono::seconds{2}; !ended && std::chrono::steady_clock::now() < end;)
+        std::this_thread::sleep_for(std::chrono::milliseconds{1});
+    Check(ended.load(), "the ending ends once the measuring has ended");
+}
+
 // The text of a function (its braces balanced) that starts at `signature` in `text`; empty when it is not there.
 std::string FunctionText(const std::string& text, const std::string& signature) {
     const auto at = text.find(signature);
@@ -916,6 +975,11 @@ void TestSourceKeepsTheValueApartFromEveryDecision(const fs::path& root) {
         Check(!body.empty(), std::string("the session still has ") + signature);
         Check(!MentionsTheTilt(body), std::string("a decision of the session does not name the tilt: ") + signature);
     }
+    // The ending: stage 2 is closed first, then the measuring is waited for.
+    const auto ending = FunctionText(session, "void StopAndClose()");
+    const auto closes = ending.find("stage2_.StopAndClose()");
+    const auto waits = ending.find("mat_tilt_.Wait()");
+    Check(closes != std::string::npos && waits != std::string::npos && closes < waits, "the ending closes stage 2 before it waits for the measuring");
     // State: the tilt is named on one line only, the line that makes the level rows.
     const auto state = FunctionText(session, "std::variant<WpdAgentV3StatePayload, WpdAgentV3Rejection> State()");
     Check(!state.empty(), "the session still has State");
@@ -976,6 +1040,7 @@ int main(int argc, char** argv) {
         TestNoSettingsAndRefusals();
         TestTheValueDecidesNothing();
         TestBodyLevelMarksTheRowOld();
+        TestEndClosesTheCamerasBeforeWaitingForTheMeasuring();
         if (argc > 1) {
             TestBoardHeaderReadsNoDecision(fs::path(argv[1]));
             TestSourceKeepsTheValueApartFromEveryDecision(fs::path(argv[1]));

@@ -13,6 +13,8 @@ internal static class WpdCaptureStageContracts
 {
     public static async Task RunWindowAsync()
     {
+        PhotoTiltFigureContracts.RunGeometry();
+        PhotoTiltFigureContracts.RunRender();
         await ShutdownWaitsForCaptureAsync();
         var root = Directory.CreateTempSubdirectory("a0-wpd-capture-screen-");
         var client = new FakeClient();

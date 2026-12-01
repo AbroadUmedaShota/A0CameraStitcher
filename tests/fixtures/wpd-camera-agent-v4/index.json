@@ -16,7 +16,7 @@
     "maxCameras": 8,
     "maxHolds": 17,
     "maxImages": 9,
-    "maxWarnings": 10,
+    "maxWarnings": 25,
     "holdSerialBits": 31,
     "maxCalibrationRows": 16,
     "maxCalibrationChoices": 4,
@@ -126,7 +126,22 @@
     "gate-not-run",
     "geometry-level",
     "time-budget",
-    "capture-deadline"
+    "capture-deadline",
+    "camera-position",
+    "camera-rotation",
+    "camera-tilt",
+    "camera-height",
+    "surface-height",
+    "surface-tilt",
+    "output-edge-uncovered",
+    "seam-lift",
+    "seam-lift-limit",
+    "fold-near-seam",
+    "gutter-in-band",
+    "seam-wide-search",
+    "position-by-hand",
+    "position-from-live",
+    "estimate-beyond-envelope"
   ],
   "photoCorrectionCodes": [
     "not-given",
@@ -1436,6 +1451,16 @@
       "note": "the Agent's remaining time is too short: open is not enabled"
     },
     {
+      "id": "state-capture-composite-warning-note",
+      "operation": "state",
+      "kind": "accept",
+      "precondition": "endedLiveBack",
+      "request": "state.request.json",
+      "response": "state-capture-composite-warning-note.response.json",
+      "resultCode": "AgentState",
+      "note": "the record has a seam-displacement warning while the largest displacement is within the tolerance: the warning is not in warnings (that code is there exactly when the largest displacement is over the tolerance) and a warningNote row says it; the decision is acceptedWithWarnings"
+    },
+    {
       "id": "state-live-tilt-arrows-1",
       "operation": "state",
       "kind": "accept",
@@ -2278,6 +2303,45 @@
       "readerVerdict": "invalid",
       "violates": 26,
       "note": "a row kind that is not 1 to 32 letters"
+    },
+    {
+      "id": "invalid-capture-allowed-code-of-another-press",
+      "operation": "state",
+      "kind": "reader",
+      "precondition": "initial",
+      "request": "state.request.json",
+      "response": "invalid-capture-allowed-code-of-another-press.response.json",
+      "resultCode": "AgentState",
+      "answerReader": true,
+      "readerVerdict": "invalid",
+      "violates": 3,
+      "note": "capture.allowed carries a code that belongs to ApproveCaptureSettings"
+    },
+    {
+      "id": "invalid-cal-holds-listed-unreadable",
+      "operation": "state",
+      "kind": "reader",
+      "precondition": "calGuide",
+      "request": "state.request.json",
+      "response": "invalid-cal-holds-listed-unreadable.response.json",
+      "resultCode": "AgentState",
+      "answerReader": true,
+      "readerVerdict": "invalid",
+      "violates": 4,
+      "note": "holds are listed while holdsReadable is false (the flow is open, so the capture code is calibrating)"
+    },
+    {
+      "id": "invalid-press-code-not-of-the-press",
+      "operation": "press",
+      "kind": "reader",
+      "precondition": "calGuide",
+      "request": "invalid-press-code-not-of-the-press.request.json",
+      "response": "invalid-press-code-not-of-the-press.response.json",
+      "resultCode": "PressNotAllowed",
+      "answerReader": true,
+      "readerVerdict": "invalid",
+      "violates": 25,
+      "note": "RecalibrationLeave refused with busy, which is a code of RecalibrationOpen: a code outside the table of the press that was sent"
     }
   ]
 }
