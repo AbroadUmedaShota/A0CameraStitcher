@@ -81,7 +81,8 @@ static class WpdStage3ReviewTests
         Check.Equal(source.Record.Tolerance, facts.Tolerance);
         Check.Equal(source.Record.OverLine, facts.OverLine);
 
-        var destination = Path.Combine(directory.Path, "export.jpg");
+        var exportFolder = Directory.CreateDirectory(Path.Combine(directory.Path, "export")).FullName;
+        var destination = Path.Combine(exportFolder, "export.jpg");
         await Check.ThrowsAsync<InvalidDataException>(() => service.ExportAsync(pending.Record, destination));
         Check.False(File.Exists(destination), "Opening a review does not write an export.");
         Save(a, changed);
@@ -109,8 +110,21 @@ static class WpdStage3ReviewTests
         File.WriteAllText(metadataPath, approvedJson);
         Save(fallback, composite);
         await Check.ThrowsAsync<InvalidDataException>(() => service.ExportAsync(accepted, Path.Combine(run, "export.jpg")));
-        await service.ExportAsync(accepted, destination);
+        var observedStagingFile = false;
+        await service.ExportAsync(accepted, destination, afterFlushForTesting: () =>
+        {
+            observedStagingFile = true;
+            var staging = Directory.EnumerateFiles(exportFolder, ".a0-export-*.partial").Single();
+            Check.Throws<IOException>(() => File.Move(staging, Path.Combine(exportFolder, "swapped.jpg")));
+            Check.Throws<IOException>(() => Directory.Move(exportFolder, Path.Combine(directory.Path, "redirected")));
+            Check.Throws<IOException>(() => File.WriteAllBytes(staging, changed));
+        });
+        Check.True(observedStagingFile, "The export exercised the open output handle after its durable flush.");
         Check.SequenceEqual(composite, File.ReadAllBytes(destination));
+        await Check.ThrowsAsync<IOException>(() => service.ExportAsync(accepted, destination));
+        Check.SequenceEqual(composite, File.ReadAllBytes(destination));
+        Check.False(Directory.EnumerateFiles(exportFolder, ".a0-export-*.partial").Any(),
+            "A failed publication drops only its own staging file.");
 
         await Check.ThrowsAsync<InvalidDataException>(() => new FileOperatorReviewStore(metadata).QueryReadOnlyAsync());
         Check.False(Directory.Exists(Path.Combine(directory.Path, "A0CameraStitcher", "operator-review")),

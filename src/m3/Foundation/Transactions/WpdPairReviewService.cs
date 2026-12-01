@@ -1,4 +1,5 @@
 using A0CameraStitcher.M3.Foundation.Hardware;
+using A0CameraStitcher.M3.Foundation.Storage;
 
 namespace A0CameraStitcher.M3.Foundation;
 
@@ -61,7 +62,8 @@ internal sealed class WpdPairReviewService
         return await _store.AcceptPendingAsync(displayed, token).ConfigureAwait(false);
     }
 
-    internal async Task ExportAsync(OperatorReviewRecord displayed, string destination, CancellationToken token = default)
+    internal async Task ExportAsync(OperatorReviewRecord displayed, string destination, CancellationToken token = default,
+        Action? afterFlushForTesting = null)
     {
         ArgumentNullException.ThrowIfNull(displayed);
         if (displayed.State != "Accepted" || displayed.WpdPair is not { } metadata)
@@ -78,17 +80,19 @@ internal sealed class WpdPairReviewService
             !Path.GetExtension(path).Equals(".jpeg", StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("Choose a JPEG export file.");
         var parent = Path.GetDirectoryName(path) ?? throw new InvalidDataException("The export destination is unavailable.");
-        WpdPairReviewFiles.CheckDirectoryChain(parent);
+        using var destinationPins = WindowsDurableFilePublisher.PinExistingDirectoryChain(parent);
         var partial = WpdPairReviewFiles.Under(parent, $".a0-export-{Guid.NewGuid():N}.partial");
-        await using (var output = new FileStream(partial, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920,
-                         FileOptions.Asynchronous | FileOptions.WriteThrough))
+        using var output = WindowsDurableFilePublisher.CreateLockedForVerifiedPublish(partial);
+        try
         {
             await images.CopyCompositeAsync(output, token).ConfigureAwait(false);
-            await output.FlushAsync(token).ConfigureAwait(false);
-            output.Flush(flushToDisk: true);
+            WindowsDurableFilePublisher.PublishLocked(output, path, replaceExisting: false, token, afterFlushForTesting);
         }
-        token.ThrowIfCancellationRequested();
-        WpdPairReviewFiles.CheckDirectoryChain(parent);
-        File.Move(partial, path, overwrite: false);
+        catch
+        {
+            try { WindowsDurableFilePublisher.DeleteLocked(output); }
+            catch (IOException) { } // Preserve the original export failure if cleanup also fails.
+            throw;
+        }
     }
 }
