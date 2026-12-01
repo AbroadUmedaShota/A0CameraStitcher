@@ -1689,6 +1689,8 @@ if(BUILD_TESTING)
     # handling on every stop point, completion events per body (#381). Synthetic
     # channels only.
     add_executable(a0_wpd_still_pair_tests tests/wpd_still_pair_tests.cpp)
+    # src/m2/include: still_pair_text.hpp reads the fixed composite sentences (fixed_composite_text.hpp), whose headers are the m2 ones.
+    target_include_directories(a0_wpd_still_pair_tests PRIVATE src/m2/include)
     target_link_libraries(a0_wpd_still_pair_tests PRIVATE a0_wpd_live_view_transfer a0_phase0_core ole32 windowscodecs PortableDeviceGuids)
     if(MSVC)
         # /utf-8: the operator sentences of a stopped preflight (still_pair_text.hpp, #430) are Japanese.
@@ -1910,7 +1912,9 @@ if(BUILD_TESTING)
     add_test(NAME m2_overlap_similarity_contracts COMMAND a0_overlap_similarity_tests)
     set_tests_properties(m2_overlap_similarity_contracts PROPERTIES TIMEOUT 900)
     add_executable(a0_still_pair_tests tests/still_pair_tests.cpp)
-    target_include_directories(a0_still_pair_tests PRIVATE src/phase0/include)
+    # src/common/include and src/m2/include: still_pair_text.hpp reads the capture stage sentences (through the agreement's JSON
+    # header) and the fixed composite sentences (m2 headers). Headers only; no library is added.
+    target_include_directories(a0_still_pair_tests PRIVATE src/phase0/include src/common/include src/m2/include)
     if(MSVC)
         # /utf-8: the operator sentences of a stopped preflight (still_pair_text.hpp, #430) are Japanese.
         target_compile_options(a0_still_pair_tests PRIVATE /utf-8)
