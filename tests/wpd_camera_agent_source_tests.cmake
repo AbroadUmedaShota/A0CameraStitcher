@@ -79,6 +79,11 @@ endforeach()
 foreach(word EstimateLiveRegistration ConnectedLiveEstimatorEntrance LiveEstimateDetail)
     a0_forbid("${word}" "${word}" "void injected_${word}(){${word}(0)@SC@}")
 endforeach()
+# Stage 4 (the one-button recalibration) stays closed: the flow, the job, the confirmation, the reader of the mark and the v4 session and
+# dispatcher are in none of the Agent's translation units until the bundle that opens it changes this check.
+foreach(word RecalibrationFlowApply RunRecalibrationJobCore RunRecalibrationConfirmCore ReadRecalibrationMark WpdCameraAgentV4)
+    a0_forbid("${word}" "${word}" "void injected_${word}(){${word}(0)@SC@}")
+endforeach()
 a0_forbid("identifier ending in _override" "[A-Za-z0-9]_override" "int injected_override@SC@")
 a0_forbid("->Delete(" "-[ \t\n]*>[ \t\n]*Delete[ \t\n]*[(]" "void injected_delete(Object* object){object->Delete(0)@SC@}")
 a0_forbid("SetValues(" "SetValues[ \t\n]*[(]" "void injected_values(Object* object){object->SetValues(0)@SC@}")
