@@ -386,8 +386,12 @@ private:
             if(IsWpdAgentV2NonEmptyText(hand_->notice))composite.rows.push_back({"handNotice",hand_->notice});
             else LaneLog("C agent_hand_notice_withheld=1 quality_accepted=0");
         }
-        if(live && view.view_maps && (view.view_maps_given || view.view_maps->source!=LiveViewMapSource::measured)){
-            composite.rows.push_back({"viewMap",AgentViewMapRowText(view.view_maps_given)});
+        // Where S came from, by where the numbers of the build come from: a given S and the made-up values of a test build say so, the
+        // nominal S says so, and the values of the bodies say nothing (the row is left out).
+        if(live && view.view_maps){
+            const bool made_up=view.view_maps_given || std::string_view(kLiveViewMapProvenance)=="synthetic";
+            if(made_up)composite.rows.push_back({"viewMap",AgentViewMapRowText(true)});
+            else if(view.view_maps->source!=LiveViewMapSource::measured)composite.rows.push_back({"viewMap",AgentViewMapRowText(false)});
         }
         return composite;
     }

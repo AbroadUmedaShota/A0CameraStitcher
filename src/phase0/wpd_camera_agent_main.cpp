@@ -281,14 +281,12 @@ using Microsoft::WRL::ComPtr;
 #include "a0/phase0/experimental/wpd_camera_agent_v2_session.hpp"
 
 static_assert(WpdAgentStage2Camera<ProductLiveCamera>, "the product camera gives the stage 2 session its pixels and its level");
-// This build folder has no values of S (cmake/a0_wpd_camera_agent_isolation.cmake): the Agent draws with the nominal S.
-static_assert(!kLiveViewMapMeasuredBuild, "the Camera Agent is built without the values of S");
 
 using ProductSession = WpdCameraAgentV2Session<ProductLiveCamera, ProductAgentBackend>;
 
 // What the stage 2 session is given by the product: the settings folder of the condition and the Agent's own JPEG encoder (COM of the lane's
-// thread is started once, at its first picture). Nothing else: the S of the build, the hash of the condition reader, the period of C and the
-// rest are the session's own.
+// thread is started once, at its first picture). Nothing else: the S of the build (the values of this build folder, or the nominal S), the hash
+// of the condition reader, the period of C and the rest are the session's own.
 WpdAgentStage2Boundaries ProductBoundaries() {
     WpdAgentStage2Boundaries boundaries;
     boundaries.settings_folder = AgentSettingsFolder();

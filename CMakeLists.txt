@@ -226,7 +226,8 @@ endif()
 
 # S, the Live View-to-capture correspondence of each body: the cache values A0_WPD_LIVE_VIEW_MAP_A and A0_WPD_LIVE_VIEW_MAP_B are written to a generated header
 # of this build folder (three folders, measured, nominal and synthetic, each with an INTERFACE target a0_live_view_map_<folder>). A target that
-# includes live_view_frame_map.hpp links one of them; only the targets of A0_LIVE_VIEW_MAP_MEASURED_USERS may link the measured one, and today only the development window does (cmake/a0_live_view_map.cmake).
+# includes live_view_frame_map.hpp links one of them; only the targets of A0_LIVE_VIEW_MAP_MEASURED_USERS may link the measured one: the development window and
+# the Camera Agent (cmake/a0_live_view_map.cmake). The values stay in the build folder of this PC: never in the repository, never carried to another PC.
 include(cmake/a0_live_view_map.cmake)
 
 # WPD Camera Agent (production, SDK-free; #351 stage 1). OFF by default. Build it in its own folder (planned: build/wpf-wpd-agent).
@@ -245,10 +246,12 @@ if(A0_BUILD_WPD_CAMERA_AGENT)
     target_include_directories(A0CameraStitcher.WpdCameraAgent PRIVATE src/phase0/include src/common/include)
     target_compile_definitions(A0CameraStitcher.WpdCameraAgent PRIVATE UNICODE _UNICODE NOMINMAX)
     target_link_libraries(A0CameraStitcher.WpdCameraAgent PRIVATE a0_wpd_live_view_transfer advapi32 bcrypt ole32 shell32 windowscodecs PortableDeviceGuids)
-    # The libraries of the stage 2 lanes (the allowlist of cmake/a0_wpd_camera_agent_isolation.cmake; src/m2/include comes with them) and the
-    # nominal folder of the Live View map S.
+    # The libraries of the stage 2 lanes (the allowlist of cmake/a0_wpd_camera_agent_isolation.cmake; src/m2/include comes with them).
     target_link_libraries(A0CameraStitcher.WpdCameraAgent PRIVATE a0_m2_fixed_composite_v2 a0_m2_fixed_composite a0_m2_rig_profile_v2 a0_m2_seam_blend
-        a0_m2_fixed_composite_maps a0_m2_registration_pose a0_m2_render a0_m2_confirmed_position a0_m2_registration_components a0_live_view_map_nominal)
+        a0_m2_fixed_composite_maps a0_m2_registration_pose a0_m2_render a0_m2_confirmed_position a0_m2_registration_components)
+    # The Live View map S of this build folder: the values given to it on the operator PC, or the nominal S when none are given. The Agent's log
+    # carries the label of the values, never the values.
+    target_link_libraries(A0CameraStitcher.WpdCameraAgent PRIVATE a0_live_view_map_measured)
     if(MSVC)
         # /utf-8: the Live worker's sentences are Japanese. /fp:precise (the compiler's default, written out): the header-only arithmetic of the
         # lanes is compiled with the option of the window, the host tests and the m2 libraries.

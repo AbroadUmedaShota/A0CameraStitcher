@@ -3,8 +3,11 @@
 # The Agent is the product side of the two-camera Live View. It must not be built
 # with, or carry, anything that belongs to the development window: the Nikon SDK,
 # the development options (settings write, live-open capture probe, frame record,
-# calibration, uncalibrated review), the measured Live View map S, or the
-# development libraries. Everything here runs at the end of configure through
+# calibration, uncalibrated review), or the development libraries. The Live View
+# map S of the bodies reaches it in one way only: the generated header of the
+# measured folder of its own build folder (cmake/a0_live_view_map.cmake), never a
+# definition, and its log carries the label of the values, never the values. A
+# build folder without values gives it the nominal S. Everything here runs at the end of configure through
 # a0_defer_to_end_of_configure, so definitions and link dependencies added after
 # the Agent target was created are seen as well.
 #
@@ -47,9 +50,10 @@ set(A0_WPD_CAMERA_AGENT_ALLOWED_LIBRARY_SOURCES
     src/m2/rig_profile_v2.cpp
     src/m2/registration_components.cpp
     src/m2/confirmed_position_check.cpp)
-# The one target without sources that the Agent may link: the nominal folder of the Live View map S (the generated header of the nominal S).
-# It is let through only in the form cmake/a0_live_view_map.cmake gives it (step 6).
-set(A0_WPD_CAMERA_AGENT_ALLOWED_INTERFACE_LIBRARIES a0_live_view_map_nominal)
+# The one target without sources that the Agent may link: the measured folder of the Live View map S of its build folder (the generated header
+# of the values given to this build folder, or of the nominal S when none are given). It is let through only in the form
+# cmake/a0_live_view_map.cmake gives it (step 6).
+set(A0_WPD_CAMERA_AGENT_ALLOWED_INTERFACE_LIBRARIES a0_live_view_map_measured)
 
 # True when `text` contains one of the forbidden definition names (case
 # insensitive). Sets `out_var` to the name found, or to the empty string.
@@ -123,13 +127,17 @@ function(a0_wpd_camera_agent_assert_isolated target)
         endif()
     endforeach()
 
-    # 3. The measured Live View map S is never given to the Agent's build folder. The cache entries are read as well as the variables: a
-    #    variable of the same name that is set empty would hide a cache value.
-    if(NOT "${A0_WPD_LIVE_VIEW_MAP_A}" STREQUAL "" OR NOT "${A0_WPD_LIVE_VIEW_MAP_B}" STREQUAL ""
-            OR NOT "$CACHE{A0_WPD_LIVE_VIEW_MAP_A}" STREQUAL "" OR NOT "$CACHE{A0_WPD_LIVE_VIEW_MAP_B}" STREQUAL "")
-        message(FATAL_ERROR "A0_BUILD_WPD_CAMERA_AGENT=ON must not be configured with A0_WPD_LIVE_VIEW_MAP_A or A0_WPD_LIVE_VIEW_MAP_B set. "
-            "The Agent does not take S.")
-    endif()
+    # 3. The Live View map S of the bodies may be given to the Agent's build folder (the two cache values, on the operator PC only). It reaches
+    #    the Agent only as the numbers of the generated header of the measured folder (step 6 lets that folder through and no other); no
+    #    definition carries it (step 5 refuses A0_WPD_LIVE_VIEW_MAP_), and the configure output and the log carry its label, never the values
+    #    (cmake/a0_live_view_map.cmake). The cache entries are read as well as the variables: a variable of the same name set empty must not
+    #    hide a cache value from the check below.
+    foreach(a0_side A B)
+        if(NOT "${A0_WPD_LIVE_VIEW_MAP_${a0_side}}" STREQUAL "$CACHE{A0_WPD_LIVE_VIEW_MAP_${a0_side}}")
+            message(FATAL_ERROR "A0_WPD_LIVE_VIEW_MAP_${a0_side} is set as a variable that differs from its cache entry. S is given to the Agent's "
+                "build folder as the cache value only.")
+        endif()
+    endforeach()
 
     # 4. Never in the reference build folder (compared in lower case and as a path component).
     file(TO_CMAKE_PATH "${CMAKE_BINARY_DIR}" a0_agent_binary_dir)
@@ -236,10 +244,10 @@ function(a0_wpd_camera_agent_assert_isolated target)
     #    read exactly the listed sources). A library target that is not listed, or a listed library that holds a source that is not listed,
     #    is refused. A target without sources is let through only when it is named in A0_WPD_CAMERA_AGENT_ALLOWED_INTERFACE_LIBRARIES and has
     #    the form of a folder of the Live View map: an INTERFACE library with no sources, no link, no definition, no option, no link option,
-    #    and one include directory, the nominal folder of this build folder (compared after normalizing the path).
+    #    and one include directory, the measured folder of this build folder (compared after normalizing the path).
     a0_wpd_camera_agent_assert_listed_sources("${target}" "${A0_WPD_CAMERA_AGENT_ALLOWED_SOURCES}" "the Agent target")
-    file(TO_CMAKE_PATH "${CMAKE_BINARY_DIR}/generated/live-view-map/nominal" a0_nominal_folder)
-    string(TOLOWER "${a0_nominal_folder}" a0_nominal_folder)
+    file(TO_CMAKE_PATH "${a0_live_view_map_dir}/measured" a0_map_folder)
+    string(TOLOWER "${a0_map_folder}" a0_map_folder)
     foreach(a0_reached IN LISTS a0_seen)
         if("${a0_reached}" STREQUAL "${target}")
             continue()
@@ -263,9 +271,9 @@ function(a0_wpd_camera_agent_assert_isolated target)
             string(REGEX REPLACE "/+" "/" a0_entry "${a0_entry}")
             string(REPLACE "/./" "/" a0_entry "${a0_entry}")
             string(REGEX REPLACE "/$" "" a0_entry "${a0_entry}")
-            if(NOT a0_count EQUAL 1 OR NOT "${a0_entry}" STREQUAL "${a0_nominal_folder}")
-                message(FATAL_ERROR "A0CameraStitcher.WpdCameraAgent reaches ${a0_reached}, whose include directory must be the nominal folder of the "
-                    "Live View map and nothing else.")
+            if(NOT a0_count EQUAL 1 OR NOT "${a0_entry}" STREQUAL "${a0_map_folder}")
+                message(FATAL_ERROR "A0CameraStitcher.WpdCameraAgent reaches ${a0_reached}, whose include directory must be the measured folder of the "
+                    "Live View map of this build folder and nothing else.")
             endif()
             continue()
         endif()
@@ -276,9 +284,14 @@ function(a0_wpd_camera_agent_assert_isolated target)
         a0_wpd_camera_agent_assert_listed_sources("${a0_reached}" "${A0_WPD_CAMERA_AGENT_ALLOWED_LIBRARY_SOURCES}" "the library ${a0_reached}")
     endforeach()
 
-    # 6b. The include directories of the Agent and of everything it reaches name no folder of the Live View map but the nominal one: not the
-    #     measured folder (S of a body) and not the synthetic one (the made-up S of the tests), in any spelling.
+    # 6b. The include directories and options of the Agent and of everything it reaches name no folder of the Live View map: the Agent gets the
+    #     measured folder of its own build folder only through the INTERFACE target of that folder, whose form step 6 checks. Not the nominal
+    #     folder (the Agent would read two headers of S), not the synthetic one (the made-up S of the tests), not a folder of another build
+    #     folder, in any spelling.
     foreach(a0_current IN LISTS a0_seen)
+        if("${a0_current}" IN_LIST A0_WPD_CAMERA_AGENT_ALLOWED_INTERFACE_LIBRARIES)
+            continue()
+        endif()
         if("${a0_current}" STREQUAL "${target}")
             set(a0_properties INCLUDE_DIRECTORIES INTERFACE_INCLUDE_DIRECTORIES INTERFACE_SYSTEM_INCLUDE_DIRECTORIES COMPILE_OPTIONS INTERFACE_COMPILE_OPTIONS)
         else()
@@ -291,20 +304,12 @@ function(a0_wpd_camera_agent_assert_isolated target)
             endif()
             string(REPLACE "\\" "/" a0_entries "${a0_entries}")
             string(TOLOWER "${a0_entries}" a0_entries)
-            while(a0_entries MATCHES "/[.]/")
-                string(REPLACE "/./" "/" a0_entries "${a0_entries}")
-            endwhile()
-            if(a0_entries MATCHES "live-view-map/+(measured|synthetic)" OR a0_entries MATCHES "live-view-map/*($|;)"
-                    OR (a0_entries MATCHES "live-view-map" AND a0_entries MATCHES "/[.][.](/|$|;)"))
-                message(FATAL_ERROR "A0CameraStitcher.WpdCameraAgent reaches a folder of the Live View map other than the nominal one (${a0_property} of ${a0_current}).")
+            if(a0_entries MATCHES "live-view-map")
+                message(FATAL_ERROR "A0CameraStitcher.WpdCameraAgent reaches a folder of the Live View map other than through the measured folder's "
+                    "target (${a0_property} of ${a0_current}).")
             endif()
         endforeach()
     endforeach()
-
-    # 6c. The Agent's build folder has no values of S: the measured folder of this build folder holds the nominal S (its label is "none").
-    if(NOT "${a0_live_view_map_measured_label}" STREQUAL "none")
-        message(FATAL_ERROR "A0CameraStitcher.WpdCameraAgent: the measured folder of the Live View map of this build folder does not hold the nominal S.")
-    endif()
 
     # 7. No development library and no development source is linked or compiled in: nor the estimator, the capture's decision or a writer of a
     #    condition.

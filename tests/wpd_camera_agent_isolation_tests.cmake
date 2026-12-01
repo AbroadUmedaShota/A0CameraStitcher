@@ -46,10 +46,10 @@ a0_defer_to_end_of_configure(a0_wpd_camera_agent_assert_isolated A0CameraStitche
 ]==])
 
 # `expected`: ACCEPT, or a regular expression of the refusal. `arguments`: extra -D arguments of the configure step. The Agent links the
-# nominal folder of the Live View map, as the top-level CMakeLists.txt makes it, unless the case sets A0_CASE_LIVE_VIEW_MAP.
+# measured folder of the Live View map, as the top-level CMakeLists.txt makes it, unless the case sets A0_CASE_LIVE_VIEW_MAP.
 function(check_case name expected arguments body)
     if(NOT DEFINED A0_CASE_LIVE_VIEW_MAP)
-        set(A0_CASE_LIVE_VIEW_MAP a0_live_view_map_nominal)
+        set(A0_CASE_LIVE_VIEW_MAP "@MEASURED@")
     endif()
     set(a0_source_dir "${TEST_ROOT}/${name}/source")
     file(REMOVE_RECURSE "${TEST_ROOT}/${name}")
@@ -86,22 +86,26 @@ function(check_case name expected arguments body)
 endfunction()
 
 set(a0_map_refused "Live View map|allowlist")
-# The Agent as it is built: the libraries of the stage 2 lanes and the nominal folder of S.
+# The Agent as it is built: the libraries of the stage 2 lanes and the measured folder of S of its build folder.
 check_case(as_built ACCEPT "" "")
-# Instead of the nominal folder: the measured one, the synthetic one, both nominal and measured.
-set(A0_CASE_LIVE_VIEW_MAP "@MEASURED@")
-check_case(measured_link "${a0_map_refused}" "" "")
+# Made-up values given to the Agent's build folder as cache values: they reach it through the generated header only.
+check_case(values_given ACCEPT "-DA0_WPD_LIVE_VIEW_MAP_A=0.0870,0.0863,0.5,-0.5;-DA0_WPD_LIVE_VIEW_MAP_B=0.0874,0.0866,-0.5,0.5" "")
+# Instead of the measured folder: the nominal one, the synthetic one, both nominal and measured.
+set(A0_CASE_LIVE_VIEW_MAP a0_live_view_map_nominal)
+check_case(nominal_link "${a0_map_refused}" "" "")
 set(A0_CASE_LIVE_VIEW_MAP a0_live_view_map_synthetic)
 check_case(synthetic_link "${a0_map_refused}" "" "")
 set(A0_CASE_LIVE_VIEW_MAP "a0_live_view_map_nominal @MEASURED@")
 check_case(nominal_and_measured "${a0_map_refused}" "" "")
 unset(A0_CASE_LIVE_VIEW_MAP)
+check_case(nominal_include "${a0_map_refused}" "" "target_include_directories(A0CameraStitcher.WpdCameraAgent PRIVATE \"\${CMAKE_BINARY_DIR}/generated/live-view-map/nominal\")")
+# The measured folder named directly (not through its target) is refused as well.
 check_case(measured_include "${a0_map_refused}" "" "target_include_directories(A0CameraStitcher.WpdCameraAgent PRIVATE \"\${CMAKE_BINARY_DIR}/generated/@MEASURED_FOLDER@\")")
 check_case(synthetic_include "${a0_map_refused}" "" "target_include_directories(A0CameraStitcher.WpdCameraAgent PRIVATE \"\${CMAKE_BINARY_DIR}/generated/live-view-map/synthetic\")")
 # A target without sources other than the nominal folder in its own form.
-check_case(interface_with_definition "must have no|allowlist|not UNICODE" "" "target_compile_definitions(a0_live_view_map_nominal INTERFACE A0_SOMETHING)")
-check_case(interface_with_two_folders "nominal folder|Live View map" "" "target_include_directories(a0_live_view_map_nominal INTERFACE \"\${CMAKE_BINARY_DIR}/generated/live-view-map/nominal/../synthetic\")")
-check_case(interface_with_link "must have no" "" "target_link_libraries(a0_live_view_map_nominal INTERFACE a0_m2_render)")
+check_case(interface_with_definition "must have no|allowlist|not UNICODE" "" "target_compile_definitions(@MEASURED@ INTERFACE A0_SOMETHING)")
+check_case(interface_with_two_folders "measured folder|Live View map" "" "target_include_directories(@MEASURED@ INTERFACE \"\${CMAKE_BINARY_DIR}/generated/@MEASURED_FOLDER@/../synthetic\")")
+check_case(interface_with_link "must have no" "" "target_link_libraries(@MEASURED@ INTERFACE a0_m2_render)")
 check_case(other_interface "allowlist|no sources" "" "add_library(other_interface INTERFACE)\ntarget_link_libraries(A0CameraStitcher.WpdCameraAgent PRIVATE other_interface)")
 check_case(seam_gate "allowlist|must not link" "" "target_link_libraries(A0CameraStitcher.WpdCameraAgent PRIVATE a0_m2_seam_gate)")
 check_case(alias "ALIAS, IMPORTED" "" "add_library(transfer_alias ALIAS a0_wpd_live_view_transfer)\ntarget_link_libraries(A0CameraStitcher.WpdCameraAgent PRIVATE transfer_alias)")
@@ -113,7 +117,10 @@ check_case(other_definition "not UNICODE" "" "target_compile_definitions(A0Camer
 check_case(interface_definition "not UNICODE" "" "target_compile_definitions(a0_wpd_live_view_codec INTERFACE A0_SOMETHING_ELSE)")
 check_case(definition_option "definition as a compile option" "" "target_compile_options(A0CameraStitcher.WpdCameraAgent PRIVATE /DA0_SOMETHING_ELSE)")
 check_case(folder_definition "not UNICODE" "" "add_compile_definitions(A0_SOMETHING_ELSE)")
-# Made-up values in the cache only, with variables of the same names set empty: the Agent's folder still refuses them.
-check_case(cache_only "does not take S" "-DA0_WPD_LIVE_VIEW_MAP_A=0.0870,0.0863,0.5,-0.5;-DA0_WPD_LIVE_VIEW_MAP_B=0.0874,0.0866,-0.5,0.5"
+# Made-up values in the cache, with variables of the same names set empty: refused (S is given as the cache value only).
+check_case(cache_hidden "cache value only" "-DA0_WPD_LIVE_VIEW_MAP_A=0.0870,0.0863,0.5,-0.5;-DA0_WPD_LIVE_VIEW_MAP_B=0.0874,0.0866,-0.5,0.5"
     "set(A0_WPD_LIVE_VIEW_MAP_A \"\")\nset(A0_WPD_LIVE_VIEW_MAP_B \"\")")
+# Made-up values given as a definition: refused (a definition never carries S).
+check_case(values_as_definition "must not carry the definition" ""
+    "target_compile_definitions(A0CameraStitcher.WpdCameraAgent PRIVATE A0_WPD_LIVE_VIEW_MAP_A=1)")
 message(STATUS "wpd camera agent isolation: every case passed")

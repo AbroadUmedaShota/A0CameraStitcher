@@ -226,8 +226,8 @@ void WhereSComesFrom(const fs::path& folder) {
         "the first row of the band is unconfirmed with a made-up S");
     const auto picture = agent.session.LastPicture();
     Expect(picture && picture->plan && picture->plan->view_maps.source == LiveViewMapSource::measured, "the plan holds the measured-kind S of the header");
-    // Written out for the report, not asserted: the band's line about S (provisional wording) with a made-up S that the build holds.
-    std::cerr << "  band line about S in a build with the made-up S: " << (Row(state, "viewMap") ? Row(state, "viewMap")->text : std::string("<none>")) << std::endl;
+    // The band says that the numbers are the made-up values of a test (the build's own S, not a given one).
+    Expect(RowText(state, "viewMap") == AgentViewMapRowText(true), "a build with the made-up S says so in the band: " + RowText(state, "viewMap"));
     StopAndWait(agent);
 }
 

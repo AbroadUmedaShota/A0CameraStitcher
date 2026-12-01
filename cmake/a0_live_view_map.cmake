@@ -32,9 +32,10 @@ set(A0_WPD_LIVE_VIEW_MAP_B "" CACHE STRING "S of CAM-B for the 640x424 Live View
 set(A0_LIVE_VIEW_MAP_SYNTHETIC_A "0.0872608696,0.0864918567,0.3,-0.2")
 set(A0_LIVE_VIEW_MAP_SYNTHETIC_B "0.0873913043,0.0864055375,1.0,0.4")
 
-# The targets that may link a0_live_view_map_measured (privately): the development window. Nothing else, test binaries and the Agent included
-# (the Agent's build folder takes no values: cmake/a0_wpd_camera_agent_isolation.cmake).
-set(A0_LIVE_VIEW_MAP_MEASURED_USERS A0CameraStitcher.WpdDualPreview)
+# The targets that may link a0_live_view_map_measured (privately): the development window and the production Camera Agent with the target that
+# preprocesses its sources for the source checks (which takes the Agent's include directories). Nothing else: a test binary reads the nominal S or
+# the made-up one. The Agent's own stops are in cmake/a0_wpd_camera_agent_isolation.cmake.
+set(A0_LIVE_VIEW_MAP_MEASURED_USERS A0CameraStitcher.WpdDualPreview A0CameraStitcher.WpdCameraAgent A0CameraStitcher.WpdCameraAgent.Preprocess)
 
 set(a0_live_view_map_dir "${CMAKE_BINARY_DIR}/generated/live-view-map")
 
