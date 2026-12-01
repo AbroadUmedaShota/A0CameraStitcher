@@ -98,6 +98,10 @@
           "text": "位置: 前の撮影の写真から直した位置"
         },
         {
+          "kind": "placementNote",
+          "text": "撮影の写真から直した位置で、つないだ画像を作りました"
+        },
+        {
           "kind": "seamVideo",
           "text": "継ぎ目のずれ（映像）: この画面では測りません"
         },
@@ -164,12 +168,20 @@
             "text": "両方のカメラの写真を撮り、写真から位置を直して、つないだ画像を作りました"
           },
           {
-            "kind": "seam",
+            "kind": "registration",
+            "text": "位置は、この撮影の写真から直した位置になりました"
+          },
+          {
+            "kind": "registration",
             "text": "継ぎ目のずれ: 約 0.6 px（直す前は約 1.9 px。線 約 1 px）"
           },
           {
-            "kind": "correction",
-            "text": "位置は、この撮影の写真から直した位置になりました"
+            "kind": "registration",
+            "text": "位置合わせの確認: 判定できなかった項目があります。警告 1 件（基準外 0、確かめられていません 1、お知らせ 0）"
+          },
+          {
+            "kind": "tolerance",
+            "text": "ずれの警告を出す許容: 条件で選んだ値（約 1 px）"
           }
         ],
         "choices": [
@@ -264,7 +276,7 @@
       "choices": [
         {
           "action": "open",
-          "label": "校正を始める",
+          "label": "校正をやり直す",
           "enabled": true,
           "reason": "",
           "safe": false

@@ -206,7 +206,7 @@
       "choices": [
         {
           "action": "open",
-          "label": "校正を始める",
+          "label": "校正をやり直す",
           "enabled": false,
           "reason": "カメラ用のプログラムを動かせる時間が残り少なくなっています。撮影用のアプリを開き直してから、校正してください",
           "safe": false

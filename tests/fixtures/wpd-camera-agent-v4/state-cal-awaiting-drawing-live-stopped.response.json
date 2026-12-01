@@ -66,7 +66,7 @@
       {
         "press": "RecalibrationShoot",
         "allowed": false,
-        "reason": "ライブは動いていません。「ライブを始める」を押してください"
+        "reason": "ライブは動いていません"
       },
       {
         "press": "RecalibrationAbort",
@@ -203,7 +203,7 @@
           "action": "shootDrawing",
           "label": "図面を置いて撮る（2/2）",
           "enabled": false,
-          "reason": "ライブは動いていません。「ライブを始める」を押してください",
+          "reason": "ライブは動いていません",
           "safe": false
         },
         {

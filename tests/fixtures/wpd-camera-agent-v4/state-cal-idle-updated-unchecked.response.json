@@ -164,12 +164,20 @@
             "text": "両方のカメラの写真を撮り、つないだ画像を作りました"
           },
           {
-            "kind": "seam",
+            "kind": "registration",
+            "text": "写真からの位置の直しはしませんでした（継ぎ目のずれが線の内でした）"
+          },
+          {
+            "kind": "registration",
             "text": "継ぎ目のずれ: 約 0.4 px（線 約 1 px）"
           },
           {
-            "kind": "correction",
-            "text": "写真からの位置の直しはしませんでした（継ぎ目のずれが線の内でした）"
+            "kind": "registration",
+            "text": "位置合わせの確認: 基準内。警告 0 件（基準外 0、確かめられていません 0、お知らせ 0）"
+          },
+          {
+            "kind": "tolerance",
+            "text": "ずれの警告を出す許容: 条件で選んだ値（約 1 px）"
           },
           {
             "kind": "calibrationMark",
@@ -268,7 +276,7 @@
       "choices": [
         {
           "action": "open",
-          "label": "校正を始める",
+          "label": "校正をやり直す",
           "enabled": true,
           "reason": "",
           "safe": false

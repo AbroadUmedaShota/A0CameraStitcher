@@ -220,9 +220,9 @@
       "choices": [
         {
           "action": "open",
-          "label": "校正を始める",
+          "label": "校正をやり直す",
           "enabled": false,
-          "reason": "ライブを始めてから校正できます",
+          "reason": "ライブは動いていません",
           "safe": false
         }
       ],
