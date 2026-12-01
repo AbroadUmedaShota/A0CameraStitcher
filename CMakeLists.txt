@@ -2448,6 +2448,19 @@ if(BUILD_TESTING)
             "${CMAKE_SOURCE_DIR}/tests/fixtures/wpd-camera-agent-v2")
     set_tests_properties(wpd_camera_agent_protocol_v3_contracts PROPERTIES TIMEOUT 60)
 
+    # Stage 4 protocol contract (the one-button calibration) shared with the C# reader. This target needs no camera or Agent process.
+    add_executable(a0_wpd_camera_agent_protocol_v4_tests tests/wpd_camera_agent_protocol_v4_tests.cpp)
+    target_include_directories(a0_wpd_camera_agent_protocol_v4_tests PRIVATE src/phase0/include src/common/include)
+    if(MSVC)
+        target_compile_options(a0_wpd_camera_agent_protocol_v4_tests PRIVATE /W4 /permissive- /EHsc /utf-8)
+    else()
+        target_compile_options(a0_wpd_camera_agent_protocol_v4_tests PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    add_test(NAME wpd_camera_agent_protocol_v4_contracts
+        COMMAND a0_wpd_camera_agent_protocol_v4_tests "${CMAKE_SOURCE_DIR}/tests/fixtures/wpd-camera-agent-v4"
+            "${CMAKE_SOURCE_DIR}/tests/fixtures/wpd-camera-agent-v3")
+    set_tests_properties(wpd_camera_agent_protocol_v4_contracts PROPERTIES TIMEOUT 60)
+
     add_executable(a0_wpd_product_capture_gate_tests tests/wpd_product_capture_gate_tests.cpp)
     target_link_libraries(a0_wpd_product_capture_gate_tests PRIVATE a0_wpd_live_view_codec ole32 PortableDeviceGuids)
     if(MSVC)
