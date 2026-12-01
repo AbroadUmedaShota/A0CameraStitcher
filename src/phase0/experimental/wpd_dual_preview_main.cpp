@@ -48,6 +48,7 @@
 #include <stop_token>
 #endif
 #include "a0/phase0/experimental/live_registration_runtime.hpp"
+#include "a0/phase0/experimental/live_capture_handoff.hpp" // what a pair capture and the live view hand each other, shared with the operator app
 #include "a0/phase0/experimental/live_hand_lane.hpp" // the hand steps of the live C, no window
 #include "a0/phase0/experimental/live_registration_estimate.hpp"
 #include "a0/m2/experimental/confirmed_position_check.hpp" // #437 stage 2: the check of a hand step

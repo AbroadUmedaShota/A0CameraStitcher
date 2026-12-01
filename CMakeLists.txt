@@ -1758,6 +1758,18 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME preview_live_registration_runtime_contracts COMMAND a0_live_registration_runtime_tests)
     set_tests_properties(preview_live_registration_runtime_contracts PROPERTIES TIMEOUT 300)
+    # What a pair capture and the live view hand each other (#437, live_capture_handoff.hpp), the functions that the window and the operator
+    # app's capture both call: every field of the grant in the confirmed position, and a verified record given to a runtime at the levels
+    # confirmed, G4 and photo-corrected, with no runtime, and over a position set by hand. A synthetic rig; no camera, file or window.
+    add_executable(a0_live_capture_handoff_tests tests/live_capture_handoff_tests.cpp)
+    target_include_directories(a0_live_capture_handoff_tests PRIVATE src/phase0/include src/common/include)
+    target_link_libraries(a0_live_capture_handoff_tests PRIVATE a0_m2_capture_registration a0_m2_fixed_composite_v2 a0_m2_fixed_composite
+        a0_m2_seam_blend a0_m2_content_registration a0_m2_registration_pose a0_m2_render a0_live_view_map_nominal)
+    if(MSVC)
+        target_compile_options(a0_live_capture_handoff_tests PRIVATE /W4 /permissive- /EHsc /fp:precise /utf-8)
+    endif()
+    add_test(NAME live_capture_handoff_contracts COMMAND a0_live_capture_handoff_tests)
+    set_tests_properties(live_capture_handoff_contracts PROPERTIES TIMEOUT 120)
     # The estimate of the live C on synthetic scenes of the live view's coarseness (camera free; #417 LC).
     add_executable(a0_live_registration_estimator_tests tests/live_registration_estimator_tests.cpp)
     target_include_directories(a0_live_registration_estimator_tests PRIVATE src/phase0/include src/common/include tests)
