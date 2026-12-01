@@ -438,9 +438,10 @@ struct LiveHandRetryContext {
 // What the button "back to automatic" says (#437; LivePlacementMachine::ReturnToAutomatic). `photo_corrected_waiting`: a position corrected from
 // the photos waits to be drawn. `returning`: a hand position whose sum is 0 waits to be drawn (P goes back already, so a refusal for nothing
 // entered must not say that nothing was entered). `bake_failed`: the last bake of P failed. The button is not pressed through while a hand check
-// runs or presses wait: LiveEstimateRefusedByHandText says that.
+// runs or presses wait: LiveEstimateRefusedByHandText says that. `estimate_button`: the host has the button "自動調整" (the development preview); a host
+// without it (the operator app) is not told to press it.
 [[nodiscard]] inline std::string LiveReturnToAutomaticText(const LiveHandResult& result, bool photo_corrected_waiting = false, bool returning = false,
-    bool bake_failed = false) {
+    bool bake_failed = false, bool estimate_button = true) {
     switch (result.outcome) {
     case LiveHandOutcome::accepted: return "手で直す前の位置に戻します";
     case LiveHandOutcome::refused_not_configured: return "ライブが始まっていないので、自動に戻せません";
@@ -448,6 +449,7 @@ struct LiveHandRetryContext {
     case LiveHandOutcome::refused_stopped: return "ライブを止めている間は自動に戻せません。「ライブ再開」を押してから押してください";
     case LiveHandOutcome::refused_not_drawn:
         if (photo_corrected_waiting) return LiveEstimateRefusedByPhotoCorrectionText();
+        if (bake_failed && !estimate_button) return "ライブの合成がまだ確定した位置で描けていないので、自動に戻せません。ライブを止めて再開してください";
         return bake_failed ? "ライブの合成がまだ確定した位置で描けていないので、自動に戻せません。「自動調整」を押すか、ライブを止めて再開してください"
                            : "位置を画面に描いている途中です。描き終わるまで少し待ってから押してください";
     case LiveHandOutcome::refused_zero:

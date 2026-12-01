@@ -832,6 +832,17 @@ void PhotoCorrectionTexts(){
         CHECK(LiveReturnToAutomaticText(answer(LiveHandOutcome::refused_stopped))=="ライブを止めている間は自動に戻せません。「ライブ再開」を押してから押してください");
         CHECK(LiveReturnToAutomaticText(answer(LiveHandOutcome::refused_not_drawn))=="位置を画面に描いている途中です。描き終わるまで少し待ってから押してください");
         CHECK(Contains(LiveReturnToAutomaticText(answer(LiveHandOutcome::refused_not_drawn),false,false,true),"「自動調整」を押すか、ライブを止めて再開してください"));
+        // A host without the button "自動調整" is not told to press it; the sentence still says what to do, and nothing else changes with the argument.
+        {
+            const auto no_button=LiveReturnToAutomaticText(answer(LiveHandOutcome::refused_not_drawn),false,false,true,false);
+            CHECK(no_button=="ライブの合成がまだ確定した位置で描けていないので、自動に戻せません。ライブを止めて再開してください" && !Contains(no_button,"自動調整"));
+            said.push_back(no_button);
+            for(const auto outcome:{LiveHandOutcome::accepted,LiveHandOutcome::refused_capturing,LiveHandOutcome::refused_stopped,LiveHandOutcome::refused_not_drawn,
+                    LiveHandOutcome::refused_not_configured,LiveHandOutcome::refused_zero,LiveHandOutcome::refused_range}){
+                CHECK(LiveReturnToAutomaticText(answer(outcome),false,false,false,false)==LiveReturnToAutomaticText(answer(outcome)));
+                CHECK(LiveReturnToAutomaticText(answer(outcome),true,true,false,false)==LiveReturnToAutomaticText(answer(outcome),true,true,false,true));
+            }
+        }
         CHECK(LiveReturnToAutomaticText(answer(LiveHandOutcome::refused_not_configured))=="ライブが始まっていないので、自動に戻せません");
         CHECK(LiveReturnToAutomaticText(answer(LiveHandOutcome::refused_zero))=="手で動かした位置ではないので、自動に戻すものはありません。位置は変えていません");
         CHECK(LiveEstimateRefusedByHandText()=="手で動かしている途中です。動き終わってから押してください");   // a hand check runs or presses wait

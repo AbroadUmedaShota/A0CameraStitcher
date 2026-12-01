@@ -110,24 +110,9 @@ void LiveEstimateRefusalEndsWhenStill(){live_hand.EstimateRefusalEndsWhenStill()
 void StartLiveHand(const a0::m2::experimental::HandCounts& delta,unsigned presses=1){live_hand.Start(live_runtime,delta,presses);}
 // One press of a hand button (the UI thread). The check is never run here (LiveHandLane::Press).
 void PressLiveHand(LiveHandButton button){(void)live_hand.Press(button);}
-// The button "自動に戻す" (#437): P goes back to the position before the first hand press, bit for bit, once drawn (the runtime's ReturnToAutomatic; nothing
-// is checked). It does not go through the hand lane: while a check of a hand press runs or presses wait, it is not pressed through and the sentence of
-// the estimate button says why (what was pressed goes in first). One line says what it came to; the state row says the answer when it was refused.
-void PressReturnToAutomatic(){
-    if(!live_runtime){Log("C ui_live_return_to_automatic result=no-session quality_accepted=0");return;}
-    if(LiveHandBusy() || hand_queued_presses){
-        LiveHandLog("C ui_live_return_to_automatic result=hand-busy presses_waiting="+std::to_string(hand_queued_presses)+" quality_accepted=0");
-        if(live_notice!=LiveEstimateRefusedByHandText())SetLiveNotice(LiveEstimateRefusedByHandText());
-        return;
-    }
-    const auto before=live_runtime->Status();
-    const auto result=live_runtime->ReturnToAutomatic(DrawnPlanSnapshot(),!stopping && !closing);
-    LiveHandLog(std::string("C ui_live_return_to_automatic result=")+std::string(LiveHandOutcomeCode(result.outcome))+" quality_accepted=0");
-    const bool returning=before.placement.hand_wanted && before.placement.hand_wanted->IsZero();
-    const bool photo_waiting=before.placement.photo_corrected_wanted.has_value();
-    SetLiveNotice(LiveReturnToAutomaticText(result,photo_waiting,returning,before.bake_failed),
-        result.outcome==LiveHandOutcome::accepted || (result.outcome==LiveHandOutcome::refused_not_drawn && !before.bake_failed));
-}
+// The button "自動に戻す" (#437): P goes back to the position before the first hand press, bit for bit, once drawn. What the press does, when it is refused
+// and what it says is live_hand_lane.hpp (LiveHandLane::PressReturnToAutomatic), the one place that the operator app's button goes through as well.
+void PressReturnToAutomatic(){(void)live_hand.PressReturnToAutomatic();}
 // The result of the check that ran (the UI thread, from the timer and before the capture's own steps).
 void AdvanceLiveHand(){live_hand.Advance();}
 // A session begins or the window closes: the check that is running is waited for, and then what waited is dropped. Returns how many presses were
