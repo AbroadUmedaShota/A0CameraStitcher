@@ -1953,6 +1953,11 @@ void RecordLiveFrames(const std::optional<LiveFramePairSnapshot>& frames,const s
     }catch(...){try{Log("live_frame_record saved=0 reason=error");}catch(...){}}
 }
 #endif
+// #437: the pair capture of this window declares that its live view takes a position corrected from the photos. The live position machine accepts
+// a capture at the level photo-corrected, the session that the window starts after the shot draws it, and no pair capture is admitted until it is
+// drawn (or dropped and said). The agreement of the live table and the next capture for such a position is m2_live_capture_agreement_contracts.
+// A constant of the code: never read from a file, an environment variable or the screen. No other caller declares it (the calibration does not).
+inline constexpr bool window_live_takes_photo_correction=true;
 CaptureUiOutcome SavePairReview(const std::array<std::wstring,2>& ids,ReviewGeometry geometry,Clock::time_point deadline,
     std::optional<a0::m2::experimental::ConfirmedPosition> confirmed_position=std::nullopt
 #if defined(A0_ENABLE_WPD_LIVE_FRAME_RECORD)
@@ -1997,7 +2002,7 @@ CaptureUiOutcome SavePairReview(const std::array<std::wstring,2>& ids,ReviewGeom
         // v1, v2 or v3 by the selected record (pair_review_registration.hpp). The v3 composite takes the deadline of this capture as
         // the time left for its stages: the 180-second window is the one RequestCapture set and is not extended here.
         namespace m2e=a0::m2::experimental;
-        auto composed=ComposePairWithSelection(selection,request,merge_policy,std::move(confirmed_position),composite_survives_deadline);
+        auto composed=ComposePairWithSelection(selection,request,merge_policy,std::move(confirmed_position),composite_survives_deadline,window_live_takes_photo_correction);
         result.review=std::move(composed.review);result.composite_detail=composed.detail;
         const auto skip=composed.skip;
         if(!result.review){

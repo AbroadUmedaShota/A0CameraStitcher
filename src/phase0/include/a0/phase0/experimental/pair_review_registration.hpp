@@ -51,9 +51,13 @@ struct PairCompositeOutcome {
 // `confirmed_position` (#437) is the window's confirmed position at the moment of the shot; it reaches only the registered composite, which
 // records it and uses it as ADR-0046 says. Empty (the default): a calibration's sample, or a caller without a window; the report then says
 // confirmedPosition null.
+// The last argument is the caller's declaration that its live view takes a position corrected from the photos (#437; StillReviewRequest's
+// FixedCompositeRegistration::live_takes_photo_correction, set here by name). False (the default) for every caller but the pair capture of the
+// development preview's window; tests/photo_correction_caller_source_tests.cmake holds that.
 [[nodiscard]] inline PairCompositeOutcome ComposePairWithSelection(const a0::m2::experimental::FixedCompositeSelection& selection,
     a0::m2::experimental::StillReviewRequest request,const std::optional<a0::m2::experimental::StillMergePolicy>& merge_policy,
-    std::optional<a0::m2::experimental::ConfirmedPosition> confirmed_position=std::nullopt,bool survives_deadline=false){
+    std::optional<a0::m2::experimental::ConfirmedPosition> confirmed_position=std::nullopt,bool survives_deadline=false,
+    bool live_takes_photo_correction=false){
     namespace m2e=a0::m2::experimental;
     PairCompositeOutcome outcome;
     const m2e::LoadedFixedCompositeCondition* condition=selection.loaded?std::get_if<m2e::LoadedFixedCompositeCondition>(&*selection.loaded):nullptr;
@@ -73,6 +77,7 @@ struct PairCompositeOutcome {
         // hardware's count; the composite does not depend on it.
         request.fixed_composite_registration=m2e::StillReviewRequest::FixedCompositeRegistration{&condition_v3->condition,&condition_v3->profile,condition_v3->file_sha256,0,std::move(confirmed_position),
             survives_deadline};
+        request.fixed_composite_registration->live_takes_photo_correction=live_takes_photo_correction;
     }else{
         outcome.skip=selection.reason;
         return outcome;
