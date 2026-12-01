@@ -1250,6 +1250,19 @@ if(BUILD_TESTING)
     target_compile_definitions(a0_agent_stage3_session_tests PRIVATE UNICODE _UNICODE NOMINMAX)
     add_test(NAME agent_stage3_session_contracts COMMAND a0_agent_stage3_session_tests "${CMAKE_CURRENT_SOURCE_DIR}")
 
+    # The tilt against the mat that the camera agent keeps (#440): the board without a window (mat_tilt_board.hpp, the part the development
+    # preview uses as well). The measuring is a made-up function, so this does not link the component's library (a0_m2_grid_sheet_tilt, which
+    # only the targets of A0_GRID_SHEET_TILT_ALLOWED_USERS may reach).
+    add_executable(a0_agent_stage3_photo_tilt_tests tests/agent_stage3_photo_tilt_tests.cpp)
+    target_include_directories(a0_agent_stage3_photo_tilt_tests PRIVATE src/phase0/include src/m2/include src/common/include)
+    target_link_libraries(a0_agent_stage3_photo_tilt_tests PRIVATE a0_m2_render)
+    target_compile_definitions(a0_agent_stage3_photo_tilt_tests PRIVATE UNICODE _UNICODE NOMINMAX)
+    if(MSVC)
+        target_compile_options(a0_agent_stage3_photo_tilt_tests PRIVATE /W4 /permissive- /EHsc /utf-8)
+    endif()
+    add_test(NAME agent_stage3_photo_tilt_contracts COMMAND a0_agent_stage3_photo_tilt_tests "${CMAKE_CURRENT_SOURCE_DIR}")
+    set_tests_properties(agent_stage3_photo_tilt_contracts PROPERTIES TIMEOUT 120)
+
     if(A0_BUILD_WPD_CAMERA_AGENT)
         add_executable(a0_agent_stage3_capture_tests tests/agent_stage3_capture_tests.cpp)
         target_link_libraries(a0_agent_stage3_capture_tests PRIVATE a0_phase0_record_store_test_root
