@@ -2316,6 +2316,17 @@ if(BUILD_TESTING)
             "${CMAKE_SOURCE_DIR}/tests/fixtures/wpd-camera-agent-v1")
     set_tests_properties(wpd_camera_agent_protocol_v2_contracts PROPERTIES TIMEOUT 60)
 
+    add_executable(a0_capture_stage_text_tests tests/capture_stage_text_tests.cpp)
+    target_include_directories(a0_capture_stage_text_tests PRIVATE src/phase0/include src/common/include)
+    if(MSVC)
+        target_compile_options(a0_capture_stage_text_tests PRIVATE /W4 /permissive- /EHsc /utf-8)
+    else()
+        target_compile_options(a0_capture_stage_text_tests PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    add_test(NAME capture_stage_text_contracts
+        COMMAND a0_capture_stage_text_tests "${CMAKE_SOURCE_DIR}/tests/fixtures/wpd-camera-agent-v3")
+    set_tests_properties(capture_stage_text_contracts PROPERTIES TIMEOUT 60)
+
     # Stage 3 protocol contract shared with the C# reader. This target needs no camera or Agent process.
     add_executable(a0_wpd_camera_agent_protocol_v3_tests tests/wpd_camera_agent_protocol_v3_tests.cpp)
     target_include_directories(a0_wpd_camera_agent_protocol_v3_tests PRIVATE src/phase0/include src/common/include)
