@@ -220,13 +220,14 @@ inline RegistrationTextContext ContextOf(const ex::SavedFixedCompositeRegistrati
 // The sentences of the status row of a v8 or v9 record, one per line: the level and why; the position given and what the photos did to
 // it; the pose of B and the surface; the gate and its largest displacement; the warnings and the assessment; the stages the time budget
 // dropped. The window's status row and the pair capture's result of the operator app say these lines and no others.
-[[nodiscard]] inline std::vector<std::string> RegistrationStatusLines(const a0::m2::experimental::SavedFixedCompositeRegistration& record){
+// `estimate_button`: see ConfirmedPositionText (the operator app passes false).
+[[nodiscard]] inline std::vector<std::string> RegistrationStatusLines(const a0::m2::experimental::SavedFixedCompositeRegistration& record,bool estimate_button=true){
     using namespace pair_review_detail;
     std::vector<std::string> status;
     const auto& capture=record.registration;
     const auto context=ContextOf(record);
     status.push_back(GeometryLevelText(capture.level,context.level_situation));
-    if(auto position=ConfirmedPositionText(record);!position.empty())status.push_back(std::move(position));
+    if(auto position=ConfirmedPositionText(record,estimate_button);!position.empty())status.push_back(std::move(position));
     if(auto photo=PhotoCorrectionText(record);!photo.empty())status.push_back(std::move(photo));   // what the photos did to the position (#437)
     status.push_back(RegistrationPoseSummaryText(capture.registration,context)+"。"+SurfaceText(capture.surface));
     status.push_back(RegistrationGateStateText(capture.gate));

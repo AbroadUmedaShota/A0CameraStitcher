@@ -303,8 +303,10 @@ inline std::string Amount(double value, const char* positive, const char* negati
 }
 // Why a press changed nothing, in words that say what to do next. `placement_beyond_envelope`: P itself is outside the pose envelope (an
 // estimate was applied beyond it), so a step that leaves it outside is refused for that reason. `bake_failed`: the last bake of P failed.
-// An accepted press has no refusal text (empty).
-[[nodiscard]] inline std::string LiveHandRefusalText(const LiveHandResult& result, bool placement_beyond_envelope = false, bool bake_failed = false) {
+// An accepted press has no refusal text (empty). `estimate_button`: the host has the button "自動調整" (the development preview); a host without it (the
+// operator app) is not told to press it.
+[[nodiscard]] inline std::string LiveHandRefusalText(const LiveHandResult& result, bool placement_beyond_envelope = false, bool bake_failed = false,
+    bool estimate_button = true) {
     const std::string kept = "位置は変えていません";
     switch (result.outcome) {
     case LiveHandOutcome::accepted: return {};
@@ -312,6 +314,7 @@ inline std::string Amount(double value, const char* positive, const char* negati
     case LiveHandOutcome::refused_capturing: return "撮影中は位置を動かせません。撮影が終わると動かせます";
     case LiveHandOutcome::refused_stopped: return "ライブを止めている間は位置を動かせません。「ライブ再開」を押してから動かしてください";
     case LiveHandOutcome::refused_not_drawn:
+        if (bake_failed && !estimate_button) return "ライブの合成がまだ確定した位置で描けていないので、位置を動かせません。ライブを止めて再開してください";
         return bake_failed ? "ライブの合成がまだ確定した位置で描けていないので、位置を動かせません。「自動調整」を押すか、ライブを止めて再開してください"
                            : "位置を画面に描いている途中です。描き終わるまで少し待ってから押してください";
     case LiveHandOutcome::refused_zero: return "動かす量が 0 です。" + kept;
@@ -319,7 +322,8 @@ inline std::string Amount(double value, const char* positive, const char* negati
     case LiveHandOutcome::refused_envelope: {
         const std::string components = LiveExceededComponentsText(result.exceeded);
         if (placement_beyond_envelope)
-            return "今の位置は範囲の外で、この押し方では範囲の内に入りません。範囲の外の位置を直すのは「自動調整」か校正の取り直しです。" + kept;
+            return std::string("今の位置は範囲の外で、この押し方では範囲の内に入りません。範囲の外の位置を直すのは") +
+                (estimate_button ? "「自動調整」か校正の取り直しです。" : "校正の取り直しです。") + kept;
         return "範囲の端です。これ以上は動かせません" + (components.empty() ? std::string() : "（超える項目: " + components + "）") +
             "。設置が動いた時は、校正の取り直しが要ります。" + kept;
     }
@@ -456,7 +460,7 @@ struct LiveHandRetryContext {
         return returning ? "手で直す前の位置に戻している途中です。描き終わるまで少し待ってください"
                          : "手で動かした位置ではないので、自動に戻すものはありません。位置は変えていません";
     case LiveHandOutcome::refused_range: return "手で動かした量が大きすぎて、自動に戻せません。位置は変えていません";
-    default: return LiveHandRefusalText(result, false, bake_failed);
+    default: return LiveHandRefusalText(result, false, bake_failed, estimate_button);
     }
 }
 
