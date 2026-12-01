@@ -5,7 +5,9 @@
 
 #include <Windows.h>
 
+#include <charconv>
 #include <exception>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -13,11 +15,55 @@
 namespace fs = std::filesystem;
 
 namespace a0::phase0::record_store {
+
 namespace {
 
 bool IsPlainDirectory(const fs::path& path) {
     std::error_code type_error;
     return fs::is_directory(path, type_error) && !type_error && !detail::IsReparsePoint(path);
+}
+
+constexpr std::size_t kMaximumApprovalBytes = 4096;
+constexpr std::string_view kApprovalPrefix = "approval-";
+constexpr std::string_view kApprovalSuffix = ".json";
+constexpr std::string_view kPartialSuffix = ".partial";
+
+struct ApprovalVersion {
+    std::uint64_t number{};
+    bool partial{};
+};
+
+std::string ApprovalName(std::uint64_t version) {
+    return std::string(kApprovalPrefix) + std::to_string(version) + std::string(kApprovalSuffix);
+}
+
+ApprovalVersion LatestApproval(const fs::path& root, const fs::path& folder) {
+    detail::RequireReparseFreeDirectory(root, folder);
+    ApprovalVersion latest;
+    for (const auto& entry : fs::directory_iterator(folder)) {
+        const std::string name = entry.path().filename().string();
+        std::string_view file = name;
+        const bool partial = file.ends_with(kPartialSuffix);
+        if (partial) file.remove_suffix(kPartialSuffix.size());
+        if (!file.starts_with(kApprovalPrefix) || !file.ends_with(kApprovalSuffix) ||
+            file.size() <= kApprovalPrefix.size() + kApprovalSuffix.size()) {
+            throw RecordStoreError("capture settings approval folder contains an unknown record");
+        }
+        const auto digits = file.substr(kApprovalPrefix.size(),
+            file.size() - kApprovalPrefix.size() - kApprovalSuffix.size());
+        std::uint64_t number = 0;
+        const auto parsed = std::from_chars(digits.data(), digits.data() + digits.size(), number);
+        detail::CheckPathLength(entry.path());
+        const DWORD attributes = GetFileAttributesW(entry.path().c_str());
+        if (digits.front() == '0' || parsed.ec != std::errc{} || parsed.ptr != digits.data() + digits.size() ||
+            attributes == INVALID_FILE_ATTRIBUTES ||
+            (attributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) != 0) {
+            throw RecordStoreError("capture settings approval record is unsafe");
+        }
+        if (number > latest.number) latest = {number, partial};
+        if (number == latest.number && partial) latest.partial = true;
+    }
+    return latest;
 }
 
 // The folder of a part of a run. capture and quarantine_capture need an alias; the other parts take none.
@@ -37,6 +83,7 @@ fs::path PartDirectory(
     case RunPart::quarantine_capture: return run.Path() / "quarantine" / "capture" / alias->Str();
     case RunPart::state: return run.Path() / "state";
     case RunPart::review: return run.Path() / "review";
+    case RunPart::review_fallback: return run.Path() / "review-fallback";
     }
     throw RecordStoreError("unknown part of a run");
 }
@@ -48,6 +95,69 @@ std::string SuffixText(FileSuffix suffix) {
     case FileSuffix::jpg_partial: return ".jpg.partial";
     }
     throw RecordStoreError("unknown file suffix");
+}
+
+std::optional<WIN32_FILE_ATTRIBUTE_DATA> HoldAttributes(const fs::path& path) {
+    detail::CheckPathLength(path);
+    WIN32_FILE_ATTRIBUTE_DATA attributes{};
+    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &attributes)) {
+        const DWORD error = GetLastError();
+        if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) return std::nullopt;
+        throw RecordStoreError("capture hold record cannot be inspected");
+    }
+    if ((attributes.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+        throw RecordStoreError("capture hold record contains a reparse point");
+    }
+    return attributes;
+}
+
+bool HoldFolderPresent(const fs::path& path) {
+    const auto attributes = HoldAttributes(path);
+    if (!attributes) return false;
+    if ((attributes->dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+        throw RecordStoreError("capture hold folder is not a directory");
+    }
+    return true;
+}
+
+std::string HoldFileName(HoldFileKind kind, const std::optional<SafeName>& alias) {
+    if (kind == HoldFileKind::registration && !alias) return "registration.json";
+    if (alias && alias->Str().size() == 5 && alias->Str().starts_with("CAM-") &&
+        alias->Str().back() >= 'A' && alias->Str().back() <= 'Z') {
+        if (kind == HoldFileKind::power_cycle) return alias->Str() + ".power-cycle";
+        if (kind == HoldFileKind::card_check) return alias->Str() + ".card-check";
+    }
+    throw RecordStoreError("capture hold record name is invalid");
+}
+
+template <typename Attributes>
+std::array<std::uint64_t, 3> HoldStamp(const Attributes& attributes) {
+    const auto combine = [](DWORD high, DWORD low) {
+        return (static_cast<std::uint64_t>(high) << 32) | low;
+    };
+    return {combine(attributes.ftCreationTime.dwHighDateTime, attributes.ftCreationTime.dwLowDateTime),
+        combine(attributes.ftLastWriteTime.dwHighDateTime, attributes.ftLastWriteTime.dwLowDateTime),
+        combine(attributes.nFileSizeHigh, attributes.nFileSizeLow)};
+}
+
+fs::path HoldArchiveFile(const HoldEntry& entry, HoldArchiveName naming, const SafeName& suffix) {
+    if (naming == HoldArchiveName::unknown_record) return "unknown-" + suffix.Str();
+    if (entry.Name() == L"registration.json") return "registration." + suffix.Str() + ".json";
+    auto name = entry.Name();
+    // A card image was observed before its pending record was created. Archive that record under the card-check kind.
+    if (name.ends_with(L".card-check.partial")) name.remove_suffix(std::wstring_view(L".partial").size());
+    const auto extension = name.find(L'.');
+    if (extension == std::wstring_view::npos ||
+        (name.substr(extension) != L".power-cycle" && name.substr(extension) != L".card-check")) {
+        throw RecordStoreError("capture hold record archive name is invalid");
+    }
+    const auto stem = name.substr(0, extension);
+    if (stem.size() != 5 || !stem.starts_with(L"CAM-") || stem.back() < L'A' || stem.back() > L'Z') {
+        throw RecordStoreError("capture hold record archive name is invalid");
+    }
+    fs::path archived(name);
+    archived += "." + suffix.Str() + ".json";
+    return archived;
 }
 
 } // namespace
@@ -73,6 +183,13 @@ std::string_view Candidate::SourceName() const noexcept { return source_name_; }
 const std::vector<unsigned char>& Candidate::Bytes() const noexcept { return *bytes_; }
 
 bool Candidate::Attributable() const noexcept { return attributable_; }
+
+CaptureCandidate::CaptureCandidate(const std::vector<unsigned char>& bytes, bool attributable) noexcept
+    : bytes_(&bytes), attributable_(attributable) {}
+
+const std::vector<unsigned char>& CaptureCandidate::Bytes() const noexcept { return *bytes_; }
+
+bool CaptureCandidate::Attributable() const noexcept { return attributable_; }
 
 // Every function below that writes or makes a folder runs inside detail::Guarded: a failure comes out as a RecordStoreError with a
 // fixed text. The text of a file system error holds the path (and so the name of the user), so it is never passed on.
@@ -108,6 +225,199 @@ RootFoldersState EnsureRootFolders(const TrustedRecordRoot& root) {
         state.pairs_present = IsPlainDirectory(path / "pairs");
         state.approved_settings_present = IsPlainDirectory(path / "approved-settings");
         return state;
+    });
+}
+
+void WriteApprovedSettingsExclusive(const TrustedRecordRoot& root, const std::vector<unsigned char>& bytes,
+    std::chrono::steady_clock::time_point deadline) {
+    detail::Guarded([&] {
+        if (bytes.empty() || bytes.size() > kMaximumApprovalBytes)
+            throw RecordStoreError("capture settings approval record has an invalid length");
+        const fs::path folder = root.Path() / "approved-settings";
+        const auto latest = LatestApproval(root.Path(), folder);
+        if (latest.number == (std::numeric_limits<std::uint64_t>::max)())
+            throw RecordStoreError("capture settings approval version limit reached");
+        const fs::path file = folder / ApprovalName(latest.number + 1);
+        fs::path partial = file;
+        partial += kPartialSuffix;
+        const auto require_time = [&] {
+            if (std::chrono::steady_clock::now() >= deadline)
+                throw RecordStoreError("capture settings approval deadline passed");
+        };
+        detail::CheckPathLength(partial);
+        require_time();
+        detail::WriteBytesExclusive(partial, bytes);
+        detail::RequireReparseFreeChain(partial);
+        require_time();
+        detail::PublishWithoutReplace(partial, file);
+    });
+}
+
+std::optional<std::vector<unsigned char>> ReadApprovedSettings(const TrustedRecordRoot& root) {
+    return detail::Guarded([&]() -> std::optional<std::vector<unsigned char>> {
+        const fs::path folder = root.Path() / "approved-settings";
+        const auto latest = LatestApproval(root.Path(), folder);
+        if (latest.number == 0) return std::nullopt;
+        if (latest.partial) throw RecordStoreError("capture settings approval was not published");
+        const fs::path file = folder / ApprovalName(latest.number);
+        detail::RequireReparseFreeDirectory(root.Path(), folder);
+        detail::CheckPathLength(file);
+        const HANDLE handle = CreateFileW(file.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+            FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+        if (handle == INVALID_HANDLE_VALUE) throw RecordStoreError("capture settings approval cannot be read");
+        std::array<unsigned char, kMaximumApprovalBytes> buffer{};
+        BY_HANDLE_FILE_INFORMATION information{};
+        DWORD read = 0;
+        const bool success = GetFileType(handle) == FILE_TYPE_DISK && GetFileInformationByHandle(handle, &information) &&
+            (information.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) == 0 &&
+            information.nFileSizeHigh == 0 && information.nFileSizeLow > 0 && information.nFileSizeLow <= buffer.size() &&
+            ReadFile(handle, buffer.data(), static_cast<DWORD>(buffer.size()), &read, nullptr);
+        const bool closed = CloseHandle(handle) != 0;
+        if (!success || !closed || read != information.nFileSizeLow)
+            throw RecordStoreError("capture settings approval cannot be read");
+        return std::vector<unsigned char>(buffer.begin(), buffer.begin() + read);
+    });
+}
+
+HoldsLocation::HoldsLocation(TrustedRecordRoot root) : root_(std::move(root)) {}
+
+HoldsLocation HoldsLocation::From(const TrustedRecordRoot& root) { return HoldsLocation(root); }
+
+const TrustedRecordRoot& HoldsLocation::Root() const noexcept { return root_; }
+
+HoldEntry::HoldEntry(std::wstring name, bool directory, std::array<std::uint64_t, 3> stamp)
+    : name_(std::move(name)), directory_(directory), stamp_(stamp) {}
+
+std::wstring_view HoldEntry::Name() const noexcept { return name_; }
+
+bool HoldEntry::IsDirectory() const noexcept { return directory_; }
+
+bool HoldEntry::operator==(const HoldEntry& other) const {
+    return name_ == other.name_ && directory_ == other.directory_ && stamp_ == other.stamp_;
+}
+
+fs::path HoldEntry::CheckedPath(const HoldsLocation& holds) const {
+    const auto& root = holds.Root().Path();
+    const auto folder = root / "holds";
+    detail::RequireReparseFreeDirectory(root, folder);
+    const auto file = folder / name_;
+    const auto attributes = HoldAttributes(file);
+    if (!attributes || HoldEntry(name_, (attributes->dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0, HoldStamp(*attributes)) != *this) {
+        throw RecordStoreError("capture hold record changed");
+    }
+    return file;
+}
+
+HoldListing HoldEntry::ListHolds(const HoldsLocation& holds) {
+    return detail::Guarded([&] {
+        const fs::path& root = holds.Root().Path();
+        detail::RequireReparseFreeChain(root);
+        const fs::path folder = root / "holds";
+        const bool pairs_present = HoldFolderPresent(root / "pairs");
+        const bool settings_present = HoldFolderPresent(root / "approved-settings");
+        if (!HoldFolderPresent(folder)) return HoldListing{true, {}};
+        const bool cleared_present = HoldFolderPresent(folder / "cleared");
+        const bool released_present = HoldFolderPresent(folder / "released");
+        HoldListing result{!pairs_present || !settings_present || !cleared_present || !released_present, {}};
+        detail::RequireReparseFreeDirectory(root, folder);
+        for (const auto& item : fs::directory_iterator(folder)) {
+            const std::wstring name = item.path().filename().native();
+            if (name.empty() || name.back() == L'.' || name.back() == L' ' || name.find_first_of(L"/\\:") != std::wstring::npos) {
+                throw RecordStoreError("capture hold record name cannot be inspected");
+            }
+            const auto attributes = HoldAttributes(item.path());
+            if (!attributes) throw RecordStoreError("capture hold record disappeared while listing");
+            const bool directory = (attributes->dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+            if (name == L"cleared" || name == L"released") {
+                if (!directory) throw RecordStoreError("capture hold archive is not a directory");
+                continue;
+            }
+            if (CompareStringOrdinal(name.c_str(), -1, L"cleared", -1, TRUE) == CSTR_EQUAL ||
+                CompareStringOrdinal(name.c_str(), -1, L"released", -1, TRUE) == CSTR_EQUAL) {
+                throw RecordStoreError("capture hold archive has an unexpected name");
+            }
+            result.entries.push_back(HoldEntry(name, directory, HoldStamp(*attributes)));
+        }
+        return result;
+    });
+}
+
+std::vector<unsigned char> HoldEntry::ReadHoldFile(const HoldsLocation& holds) const {
+    return detail::Guarded([&] {
+        if (IsDirectory()) throw RecordStoreError("capture hold record is not a file");
+        const fs::path file = CheckedPath(holds);
+        const HANDLE handle = CreateFileW(file.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+            FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+        if (handle == INVALID_HANDLE_VALUE) throw RecordStoreError("capture hold record cannot be read");
+        std::array<unsigned char, kMaximumHoldFileBytes> buffer{};
+        BY_HANDLE_FILE_INFORMATION information{};
+        DWORD read = 0;
+        const bool success = GetFileInformationByHandle(handle, &information) &&
+            (information.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) == 0 &&
+            HoldStamp(information) == stamp_ &&
+            information.nFileSizeHigh == 0 && information.nFileSizeLow <= buffer.size() &&
+            ReadFile(handle, buffer.data(), static_cast<DWORD>(buffer.size()), &read, nullptr);
+        const bool closed = CloseHandle(handle) != 0;
+        if (!success || !closed || read != information.nFileSizeLow) throw RecordStoreError("capture hold record cannot be read");
+        return std::vector<unsigned char>(buffer.begin(), buffer.begin() + read);
+    });
+}
+
+void CreateHoldExclusive(const HoldsLocation& holds, HoldFileKind kind, const std::optional<SafeName>& alias,
+    const std::vector<unsigned char>& bytes) {
+    detail::Guarded([&] {
+        if (bytes.size() > kMaximumHoldFileBytes) throw RecordStoreError("capture hold record is too large");
+        const fs::path& root = holds.Root().Path();
+        const fs::path folder = root / "holds";
+        const fs::path file = folder / HoldFileName(kind, alias);
+        fs::path partial = file;
+        partial += ".partial";
+        detail::RequireReparseFreeDirectory(root, folder);
+        detail::CheckPathLength(partial);
+        if (HoldAttributes(file)) throw RecordStoreError("capture hold record already exists");
+        detail::WriteBytesExclusive(partial, bytes);
+        detail::RequireReparseFreeChain(partial);
+        detail::PublishWithoutReplace(partial, file);
+    });
+}
+
+void HoldEntry::MoveHold(const HoldsLocation& holds, HoldDestination destination, HoldArchiveName naming, const SafeName& suffix) const {
+    detail::Guarded([&] {
+        const fs::path& root = holds.Root().Path();
+        const fs::path folder = root / "holds";
+        fs::path archive;
+        switch (destination) {
+        case HoldDestination::cleared:
+            if (naming != HoldArchiveName::record || IsDirectory() || !Name().ends_with(L".power-cycle")) {
+                throw RecordStoreError("only a power cycle record can be cleared after capture");
+            }
+            archive = folder / "cleared";
+            break;
+        case HoldDestination::released: archive = folder / "released"; break;
+        default: throw RecordStoreError("capture hold archive is invalid");
+        }
+        const fs::path to = archive / HoldArchiveFile(*this, naming, suffix);
+        detail::CheckPathLength(to);
+        detail::RequireReparseFreeDirectory(root, archive);
+        const fs::path from = CheckedPath(holds);
+        detail::PublishWithoutReplace(from, to);
+    });
+}
+
+void CreateHoldsFolders(const HoldsLocation& holds) {
+    detail::Guarded([&] {
+        const fs::path& root = holds.Root().Path();
+        const fs::path folder = root / "holds";
+        const std::array folders{root / "pairs", root / "approved-settings", folder / "cleared", folder / "released"};
+        // Preflight the whole layout before making any missing folder.
+        detail::RequireReparseFreeChain(root);
+        (void)HoldFolderPresent(root);
+        (void)HoldFolderPresent(folder);
+        for (const auto& path : folders) {
+            detail::RequireReparseFreeChain(path);
+            (void)HoldFolderPresent(path);
+        }
+        for (const auto& path : folders) detail::PrepareReparseFreeDirectory(root, path);
     });
 }
 
@@ -157,8 +467,8 @@ std::unique_ptr<ExclusiveStream> OpenExclusiveStream(
 PersistOutcome PersistOriginalExactlyOne(
     const RecordRun& run,
     const SafeName& alias,
-    const std::vector<Candidate>& candidates,
-    std::optional<std::chrono::steady_clock::time_point> deadline,
+    const std::vector<CaptureCandidate>& candidates,
+    std::chrono::steady_clock::time_point deadline,
     const StateCallback& on_state) {
     // The caller's state callback is not part of the store: what it throws must come out as it was thrown, not as a failure of the
     // place. The callback is called through a wrapper that keeps the exception, stops the work with a marker that Guarded does not
@@ -178,12 +488,17 @@ PersistOutcome PersistOriginalExactlyOne(
     try {
         return detail::Guarded([&] {
             constexpr std::string_view transaction = "capture";
-            if (detail::LongestPersistPathChars(run.Path(), transaction, alias.Str(), candidates) > detail::kMaxPathChars) {
+            std::vector<Candidate> named;
+            named.reserve(candidates.size());
+            for (const auto& candidate : candidates) {
+                named.emplace_back("camera-original.jpg", candidate.Bytes(), candidate.Attributable());
+            }
+            if (detail::LongestPersistPathChars(run.Path(), transaction, alias.Str(), named) > detail::kMaxPathChars) {
                 throw RecordStoreError("capture record path is too long to be written safely");
             }
             detail::RequireReparseFreeChain(run.Path());
             return detail::PersistOriginalExactlyOne(
-                run.Path(), transaction, alias.Str(), candidates, deadline, {}, {}, guarded_callback);
+                run.Path(), transaction, alias.Str(), named, deadline, {}, {}, guarded_callback);
         });
     } catch (const CallbackFailed&) {
         std::rethrow_exception(callback_failure);

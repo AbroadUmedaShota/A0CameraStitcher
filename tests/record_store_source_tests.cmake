@@ -424,6 +424,22 @@ if(NOT "#include <a0/phase0/pc_direct_capture.hpp>" MATCHES "${include_regex}")
 endif()
 
 # ---------------------------------------------------------------------------------------------------------------------------
+# 5. Only the missing-layout release can create the hold folders. The store and policy do not delete evidence.
+set(hold_header "${root_path}/src/phase0/include/a0/phase0/experimental/camera_hold.hpp")
+a0_read_source("${hold_header}" TRUE hold_source)
+string(REGEX MATCHALL "CreateHoldsFolders[ \t\n]*[(]" hold_folder_calls "${hold_source}")
+list(LENGTH hold_folder_calls hold_folder_count)
+if(NOT hold_folder_count EQUAL 1 OR NOT hold_source MATCHES
+        "case[ \t\n]+CameraHoldKind::records_missing[ \t\n]*:[ \t\n]*records::CreateHoldsFolders[(]")
+    list(APPEND violations "the hold policy must create folders exactly once, in the missing-layout release")
+endif()
+foreach(unit "${hold_header}" "${root_path}/src/phase0/record_store/agent_records.cpp" "${root_path}/src/phase0/record_store/record_write.cpp")
+    a0_read_source("${unit}" TRUE hold_unit)
+    if(hold_unit MATCHES "DeleteFile|RemoveDirectory|remove_all|(fs|filesystem)::remove|_w?unlink|_wremove")
+        list(APPEND violations "hold evidence must be moved without calling a deletion operation")
+    endif()
+endforeach()
+
 if(violations)
     string(REPLACE ";" "\n  " report "${violations}")
     message(FATAL_ERROR "record store source check failed:\n  ${report}")

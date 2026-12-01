@@ -141,23 +141,14 @@ enum class ReportlessCleanup {no_composite, removed, complete_kept, not_removed}
 // symbolic link or junction is never followed), and only when `uncalibrated-review.json` is absent. The originals are not in this
 // folder and are never touched; a `.partial` file is left as it is. A complete pair (JPEG and report) is kept.
 [[nodiscard]] inline ReportlessCleanup RemoveReportlessComposite(const std::filesystem::path& review_directory){
-    namespace fs=std::filesystem;
-    std::error_code ec;
-    // Absent is not an error; any other error means the state is unknown, and then nothing is removed.
-    const auto missing=[](const fs::file_status& status,const std::error_code& error){return status.type()==fs::file_type::not_found || error==std::errc::no_such_file_or_directory;};
-    const auto folder=fs::symlink_status(review_directory,ec);
-    if(missing(folder,ec))return ReportlessCleanup::no_composite;
-    if(ec || !fs::is_directory(folder))return ReportlessCleanup::not_removed;   // a link, a junction or a file: not followed, not touched
-    const auto jpeg_path=review_directory/L"uncalibrated-review.jpg",report_path=review_directory/L"uncalibrated-review.json";
-    ec.clear();
-    const auto jpeg=fs::symlink_status(jpeg_path,ec);
-    if(missing(jpeg,ec))return ReportlessCleanup::no_composite;
-    if(ec)return ReportlessCleanup::not_removed;
-    const auto report=fs::symlink_status(report_path,ec);
-    if(!missing(report,ec))return ec?ReportlessCleanup::not_removed:ReportlessCleanup::complete_kept;
-    if(!fs::is_regular_file(jpeg))return ReportlessCleanup::not_removed;
-    ec.clear();
-    return fs::remove(jpeg_path,ec) && !ec?ReportlessCleanup::removed:ReportlessCleanup::not_removed;
+    // The removal itself is one function of the review file tools (a0::m2::experimental::RemoveReportlessReviewComposite, review_io.cpp).
+    switch(a0::m2::experimental::RemoveReportlessReviewComposite(review_directory)){
+    case a0::m2::experimental::ReportlessCompositeRemoval::no_composite: return ReportlessCleanup::no_composite;
+    case a0::m2::experimental::ReportlessCompositeRemoval::removed: return ReportlessCleanup::removed;
+    case a0::m2::experimental::ReportlessCompositeRemoval::complete_kept: return ReportlessCleanup::complete_kept;
+    case a0::m2::experimental::ReportlessCompositeRemoval::not_removed: return ReportlessCleanup::not_removed;
+    }
+    return ReportlessCleanup::not_removed;
 }
 
 // ---- What is said after the shot (v8 only) ----

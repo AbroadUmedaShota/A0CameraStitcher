@@ -3,6 +3,7 @@
 #include "a0/m2/experimental/fixed_composite_condition_v3.hpp"
 #include "a0/m2/experimental/fixed_composite_profile_common.hpp"
 #include "a0/m2/document_render.hpp"
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
@@ -186,4 +187,6 @@ std::string CopyFixedCompositeProfile(const std::filesystem::path& folder,std::s
 // camera core, which holds the other one). The reading and creating functions above
 // still take the provider as a parameter.
 std::string FixedCompositeBytesSha256(const std::vector<unsigned char>& bytes);
+// The same digest as the 32 raw bytes (the hex above is made from it).
+std::array<unsigned char,32> FixedCompositeBytesSha256Digest(const std::vector<unsigned char>& bytes);
 }

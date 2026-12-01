@@ -10,6 +10,7 @@
 // Declarations only: there is no function body in this header, so a translation unit that includes it carries no write call.
 // The functions that take a path live in a separate header for the operator window and the command line tool.
 
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -116,6 +117,59 @@ struct RootFoldersState {
 // state says which of the two folders are there (a folder that is missing is not made again).
 [[nodiscard]] RootFoldersState EnsureRootFolders(const TrustedRecordRoot& root);
 
+// Each approval publishes a new immutable version. Read returns the latest version, or nullopt
+// when there are no versions. An unsafe, unreadable or partially published latest version throws.
+void WriteApprovedSettingsExclusive(const TrustedRecordRoot& root, const std::vector<unsigned char>& bytes,
+    std::chrono::steady_clock::time_point deadline);
+[[nodiscard]] std::optional<std::vector<unsigned char>> ReadApprovedSettings(const TrustedRecordRoot& root);
+
+class HoldsLocation final {
+public:
+    [[nodiscard]] static HoldsLocation From(const TrustedRecordRoot& root);
+    [[nodiscard]] const TrustedRecordRoot& Root() const noexcept;
+
+private:
+    explicit HoldsLocation(TrustedRecordRoot root);
+    TrustedRecordRoot root_;
+};
+
+enum class HoldFileKind { power_cycle, card_check, registration };
+enum class HoldDestination { cleared, released };
+enum class HoldArchiveName { record, unknown_record };
+
+struct HoldListing;
+
+// A name observed by ListHolds. A caller cannot supply a path or construct an entry from a string.
+class HoldEntry final {
+public:
+    // A reparse point or unreadable layout is an error.
+    [[nodiscard]] static HoldListing ListHolds(const HoldsLocation& holds);
+    [[nodiscard]] std::vector<unsigned char> ReadHoldFile(const HoldsLocation& holds) const;
+    void MoveHold(const HoldsLocation& holds, HoldDestination destination, HoldArchiveName naming, const SafeName& suffix) const;
+    [[nodiscard]] std::wstring_view Name() const noexcept;
+    [[nodiscard]] bool IsDirectory() const noexcept;
+    [[nodiscard]] bool operator==(const HoldEntry&) const;
+
+private:
+    HoldEntry(std::wstring name, bool directory, std::array<std::uint64_t, 3> stamp);
+    [[nodiscard]] std::filesystem::path CheckedPath(const HoldsLocation& holds) const;
+    std::wstring name_;
+    bool directory_;
+    std::array<std::uint64_t, 3> stamp_;
+};
+
+struct HoldListing {
+    bool records_missing{};
+    std::vector<HoldEntry> entries;
+};
+
+inline constexpr std::size_t kMaximumHoldFileBytes = 1024;
+
+void CreateHoldExclusive(const HoldsLocation& holds, HoldFileKind kind, const std::optional<SafeName>& alias,
+    const std::vector<unsigned char>& bytes);
+// Repairs a missing layout after confirmation; preserves existing records.
+void CreateHoldsFolders(const HoldsLocation& holds);
+
 // A run folder: pairs\<run ID>\, made exclusively. There is no other maker.
 class RecordRun final {
 public:
@@ -136,6 +190,7 @@ private:
 //   quarantine_capture  the folder quarantine/capture/<alias> under the run
 //   state               the folder state under the run
 //   review              the folder review under the run
+//   review_fallback     the folder review-fallback under the run
 // capture and quarantine_capture need an alias; the others take none.
 enum class RunPart {
     transport,
@@ -143,6 +198,7 @@ enum class RunPart {
     quarantine_capture,
     state,
     review,
+    review_fallback,
 };
 
 enum class FileSuffix {
@@ -202,6 +258,21 @@ private:
     bool attributable_;
 };
 
+// The capture entrance names its own diagnostic files. Only the legacy
+// caller-owned entrance accepts candidate names supplied by callers.
+class CaptureCandidate final {
+public:
+    explicit CaptureCandidate(const std::vector<unsigned char>& bytes, bool attributable = true) noexcept;
+    CaptureCandidate(const std::vector<unsigned char>&& bytes, bool attributable = true) = delete;
+
+    [[nodiscard]] const std::vector<unsigned char>& Bytes() const noexcept;
+    [[nodiscard]] bool Attributable() const noexcept;
+
+private:
+    const std::vector<unsigned char>* bytes_;
+    bool attributable_;
+};
+
 struct PersistOutcome {
     bool success{false};
     std::filesystem::path path;
@@ -221,8 +292,8 @@ using StateCallback = std::function<void(std::string_view state, std::string_vie
 [[nodiscard]] PersistOutcome PersistOriginalExactlyOne(
     const RecordRun& run,
     const SafeName& alias,
-    const std::vector<Candidate>& candidates,
-    std::optional<std::chrono::steady_clock::time_point> deadline,
+    const std::vector<CaptureCandidate>& candidates,
+    std::chrono::steady_clock::time_point deadline,
     const StateCallback& on_state);
 
 } // namespace a0::phase0::record_store

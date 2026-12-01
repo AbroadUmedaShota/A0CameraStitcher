@@ -705,6 +705,73 @@ else()
     target_compile_options(a0_m2_offline_stitcher PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 
+# The immutable-file and WIC tools that the offline stitcher's publish path and the still review writer both use (src/m2/review_io.hpp is
+# private to src/m2). SHA-256 is the caller's; the library neither loads nor names a cryptography provider and creates no folder. The
+# offline stitcher always links it, so it is defined in every build.
+add_library(a0_m2_review_io src/m2/review_io.cpp)
+target_include_directories(a0_m2_review_io PUBLIC src/m2/include src/common/include)
+target_link_libraries(a0_m2_review_io PUBLIC a0_m2_render PRIVATE ole32 windowscodecs)
+target_compile_definitions(a0_m2_review_io PRIVATE UNICODE _UNICODE NOMINMAX)
+if(MSVC)
+    target_compile_options(a0_m2_review_io PRIVATE /W4 /permissive- /EHsc)
+else()
+    target_compile_options(a0_m2_review_io PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+target_link_libraries(a0_m2_offline_stitcher PRIVATE a0_m2_review_io)
+
+# The still review writer (#351 stage 3): the composite of a pair capture, its report, the saved-review reader and the review session,
+# out of the offline stitcher and without any #if, so that the development window and the camera agent can call the same writer.
+#   a0_m2_still_review                  the writer; it calls the folder reservation of still_review_folder_reserve.hpp but has no body for it
+#   a0_m2_still_review_folder_reserve   the reservation that creates the folders (the window, the StillReview program and their tests)
+#   a0_m2_still_review_folder_existing the reservation for a folder already made by the capture record store
+#   a0_m2_still_review_test_hooks       the setters of the writer's own test hooks (defined with the tests below; tests and the window only)
+# Only the targets of A0_M2_STILL_REVIEW_ALLOWED_USERS may reach the writer; the offline stitcher and the product M2Adapter may not.
+if(A0_BUILD_WPD_DUAL_PREVIEW OR A0_BUILD_WPD_CAMERA_AGENT)
+    add_library(a0_m2_still_review src/m2/still_review.cpp)
+    target_include_directories(a0_m2_still_review PUBLIC src/m2/include src/common/include PRIVATE src/m2)
+    target_link_libraries(a0_m2_still_review PUBLIC a0_m2_review_io a0_m2_setup a0_m2_render a0_m2_overlap_estimation a0_m2_seam_blend
+        a0_m2_fixed_composite a0_m2_fixed_composite_v2 a0_m2_capture_registration PRIVATE a0_m2_rig_profile_v2 ole32 windowscodecs)
+    target_compile_definitions(a0_m2_still_review PRIVATE UNICODE _UNICODE NOMINMAX)
+    add_library(a0_m2_still_review_folder_reserve src/m2/still_review_folder_reserve.cpp)
+    target_include_directories(a0_m2_still_review_folder_reserve PRIVATE src/m2)
+    target_link_libraries(a0_m2_still_review_folder_reserve PUBLIC a0_m2_still_review)
+    target_compile_definitions(a0_m2_still_review_folder_reserve PRIVATE UNICODE _UNICODE NOMINMAX)
+    add_library(a0_m2_still_review_folder_existing STATIC src/m2/still_review_folder_existing.cpp)
+    target_link_libraries(a0_m2_still_review_folder_existing PRIVATE a0_m2_review_io)
+    target_compile_definitions(a0_m2_still_review_folder_existing PRIVATE UNICODE _UNICODE NOMINMAX)
+    foreach(a0_still_review_library a0_m2_still_review a0_m2_still_review_folder_reserve a0_m2_still_review_folder_existing)
+        if(MSVC)
+            target_compile_options(${a0_still_review_library} PRIVATE /W4 /permissive- /EHsc /utf-8)
+        else()
+            target_compile_options(${a0_still_review_library} PRIVATE -Wall -Wextra -Wpedantic)
+        endif()
+    endforeach()
+    # An allow-list, checked at the end of the configure step over every target of the top-level directory (the same form as
+    # A0_GRID_SHEET_TILT_ALLOWED_USERS). A target that is to call the writer is added here by name.
+    set(A0_M2_STILL_REVIEW_ALLOWED_USERS a0_m2_still_review a0_m2_still_review_folder_reserve a0_m2_still_review_test_hooks
+        A0CameraStitcher.WpdDualPreview a0_preview_settings_write_confirm_tests A0CameraStitcher.StillReview a0_still_review_tests
+        a0_still_review_lens_tests a0_still_review_registration_tests a0_pair_review_registration_tests a0_confirmed_position_cover_tests
+        a0_seam_crops_tests a0_recalibration_job_tests a0_agent_stage3_capture_tests)
+    function(a0_assert_still_review_reached_only_by)
+        if(NOT TARGET a0_m2_still_review)
+            message(FATAL_ERROR "a0_m2_still_review is checked but not defined")
+        endif()
+        get_property(a0_all_targets DIRECTORY "${CMAKE_SOURCE_DIR}" PROPERTY BUILDSYSTEM_TARGETS)
+        foreach(a0_target IN LISTS a0_all_targets)
+            if("${a0_target}" IN_LIST ARGN)
+                continue()
+            endif()
+            a0_assert_no_link_dependency("${a0_target}" FORBIDDEN_LIBRARIES a0_m2_still_review)
+        endforeach()
+    endfunction()
+    a0_defer_to_end_of_configure(a0_assert_still_review_reached_only_by ${A0_M2_STILL_REVIEW_ALLOWED_USERS})
+endif()
+# The product offline stitcher and M2Adapter never reach the writer, its folder reservation or its test hooks.
+a0_defer_to_end_of_configure(a0_assert_no_link_dependency a0_m2_offline_stitcher
+    FORBIDDEN_LIBRARIES a0_m2_still_review a0_m2_still_review_folder_reserve a0_m2_still_review_test_hooks)
+a0_defer_to_end_of_configure(a0_assert_no_link_dependency A0CameraStitcher.M2Adapter
+    FORBIDDEN_LIBRARIES a0_m2_still_review a0_m2_still_review_folder_reserve a0_m2_still_review_test_hooks)
+
 add_executable(A0CameraStitcher.M2Adapter
     src/m2/offline_stitcher_adapter_main.cpp
 )
@@ -1167,6 +1234,29 @@ if(BUILD_TESTING)
     target_compile_definitions(a0_phase0_record_store_tests PRIVATE UNICODE _UNICODE NOMINMAX)
     add_test(NAME phase0_record_store_contracts COMMAND a0_phase0_record_store_tests)
 
+    add_executable(a0_camera_hold_tests tests/camera_hold_tests.cpp)
+    target_link_libraries(a0_camera_hold_tests PRIVATE a0_phase0_record_store_test_root advapi32)
+    target_compile_definitions(a0_camera_hold_tests PRIVATE UNICODE _UNICODE NOMINMAX)
+    add_test(NAME phase0_camera_hold_contracts COMMAND a0_camera_hold_tests)
+
+    add_executable(a0_agent_stage3_session_tests tests/agent_stage3_session_tests.cpp)
+    target_include_directories(a0_agent_stage3_session_tests PRIVATE src/common/include)
+    target_link_libraries(a0_agent_stage3_session_tests PRIVATE a0_phase0_record_store_test_root shell32 ole32)
+    target_compile_definitions(a0_agent_stage3_session_tests PRIVATE UNICODE _UNICODE NOMINMAX)
+    add_test(NAME agent_stage3_session_contracts COMMAND a0_agent_stage3_session_tests "${CMAKE_CURRENT_SOURCE_DIR}")
+
+    if(A0_BUILD_WPD_CAMERA_AGENT)
+        add_executable(a0_agent_stage3_capture_tests tests/agent_stage3_capture_tests.cpp)
+        target_link_libraries(a0_agent_stage3_capture_tests PRIVATE a0_phase0_record_store_test_root
+            a0_wpd_live_view_transfer a0_m2_still_review a0_m2_still_review_folder_existing ole32 PortableDeviceGuids)
+        target_compile_definitions(a0_agent_stage3_capture_tests PRIVATE UNICODE _UNICODE NOMINMAX)
+        if(MSVC)
+            target_compile_options(a0_agent_stage3_capture_tests PRIVATE /W4 /permissive- /EHsc /utf-8)
+        endif()
+        add_test(NAME agent_stage3_capture_contracts COMMAND a0_agent_stage3_capture_tests)
+        set_tests_properties(agent_stage3_capture_contracts PROPERTIES TIMEOUT 60)
+    endif()
+
     add_executable(a0_phase0_record_store_root_parity_tests tests/record_store_root_parity_tests.cpp)
     target_link_libraries(a0_phase0_record_store_root_parity_tests PRIVATE a0_phase0_record_store_test_root a0_phase0_core ole32 windowscodecs)
     target_compile_definitions(a0_phase0_record_store_root_parity_tests PRIVATE UNICODE _UNICODE NOMINMAX)
@@ -1179,7 +1269,8 @@ if(BUILD_TESTING)
     target_compile_definitions(a0_evidence_output_dump PRIVATE UNICODE _UNICODE NOMINMAX)
 
     if(MSVC)
-        foreach(a0_record_store_test a0_phase0_record_store_test_root a0_phase0_record_store_tests a0_phase0_record_store_root_parity_tests a0_evidence_output_dump)
+        foreach(a0_record_store_test a0_phase0_record_store_test_root a0_phase0_record_store_tests a0_camera_hold_tests
+            a0_agent_stage3_session_tests a0_phase0_record_store_root_parity_tests a0_evidence_output_dump)
             target_compile_options(${a0_record_store_test} PRIVATE /W4 /permissive- /EHsc /utf-8)
         endforeach()
         set(a0_record_store_check_dir "${CMAKE_BINARY_DIR}/record_store_source_check")
@@ -1461,6 +1552,16 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME d810_settings_write_contracts COMMAND a0_d810_settings_write_tests)
     set_tests_properties(d810_settings_write_contracts PROPERTIES TIMEOUT 600)
+    add_executable(a0_d810_capture_block_reader_tests tests/d810_capture_block_reader_tests.cpp)
+    target_include_directories(a0_d810_capture_block_reader_tests PRIVATE src/phase0/include)
+    if(MSVC)
+        target_compile_options(a0_d810_capture_block_reader_tests PRIVATE /W4 /permissive- /EHsc)
+    endif()
+    add_test(NAME d810_capture_block_reader_contracts COMMAND a0_d810_capture_block_reader_tests)
+    add_test(NAME d810_capture_block_reader_source_contracts
+        COMMAND "${CMAKE_COMMAND}" "-DSOURCE_ROOT=${CMAKE_SOURCE_DIR}"
+            -P "${CMAKE_SOURCE_DIR}/tests/d810_capture_block_reader_source_tests.cmake")
+    set_tests_properties(d810_capture_block_reader_contracts d810_capture_block_reader_source_contracts PROPERTIES TIMEOUT 60)
     # Values chosen per camera (#416): the pickable items, the list of pickable values built from a property
     # description, display names, panel cells and the draft of picks. Pure data and display, no WPD, no gate, no
     # write code: the test builds in the default (OFF) tree; only the preview built with the write option includes the header.
@@ -1520,6 +1621,13 @@ if(BUILD_TESTING)
     target_link_libraries(a0_wpd_still_capture_tests PRIVATE a0_wpd_live_view_transfer ole32 PortableDeviceGuids)
     add_test(NAME wpd_still_capture_contracts COMMAND a0_wpd_still_capture_tests)
     set_tests_properties(wpd_still_capture_contracts PROPERTIES TIMEOUT 60)
+    add_executable(a0_wpd_still_core_tests tests/wpd_still_core_tests.cpp)
+    target_link_libraries(a0_wpd_still_core_tests PRIVATE a0_wpd_live_view_transfer a0_phase0_record_store ole32 PortableDeviceGuids)
+    if(MSVC)
+        target_compile_options(a0_wpd_still_core_tests PRIVATE /W4 /permissive- /EHsc)
+    endif()
+    add_test(NAME wpd_still_core_contracts COMMAND a0_wpd_still_core_tests)
+    set_tests_properties(wpd_still_core_contracts PROPERTIES TIMEOUT 60)
     # Pair transaction (#389): both shutters before either import, original
     # handling on every stop point, completion events per body (#381). Synthetic
     # channels only.
@@ -1753,10 +1861,38 @@ if(BUILD_TESTING)
         if(A0_NIKON_SDK_AVAILABLE)
             message(FATAL_ERROR "WPD dual preview requires an SDK-free build")
         endif()
-        target_compile_definitions(a0_m2_offline_stitcher PRIVATE A0_ENABLE_UNCALIBRATED_REVIEW=1)
         target_link_libraries(a0_m2_offline_stitcher PRIVATE a0_m2_overlap_estimation a0_m2_seam_blend a0_m2_fixed_composite a0_m2_fixed_composite_v2 a0_m2_capture_registration)
+        # The setters of the still review writer's own test hooks: tests and the development window only (defined here, where testing is on).
+        add_library(a0_m2_still_review_test_hooks tests/still_review_test_hooks.cpp)
+        target_include_directories(a0_m2_still_review_test_hooks PRIVATE src/m2)
+        target_link_libraries(a0_m2_still_review_test_hooks PUBLIC a0_m2_still_review)
+        target_compile_definitions(a0_m2_still_review_test_hooks PRIVATE UNICODE _UNICODE NOMINMAX)
+        # The shared file tools in both folder shapes (the window's and the camera agent's), inside the test's temporary folder; the
+        # source contracts of the split (reads the sources; runs nothing); and the setters' absence from the product libraries' objects.
+        add_executable(a0_review_io_tests tests/review_io_tests.cpp)
+        target_include_directories(a0_review_io_tests PRIVATE src/m2)
+        target_link_libraries(a0_review_io_tests PRIVATE a0_m2_review_io a0_m2_still_review_folder_existing ole32 windowscodecs)
+        target_compile_definitions(a0_review_io_tests PRIVATE UNICODE _UNICODE NOMINMAX)
+        if(MSVC)
+            target_compile_options(a0_review_io_tests PRIVATE /W4 /permissive- /EHsc /utf-8)
+        endif()
+        add_test(NAME review_io_contracts COMMAND a0_review_io_tests)
+        set_tests_properties(review_io_contracts PROPERTIES TIMEOUT 120)
+        add_test(NAME still_review_source_contracts
+            COMMAND "${CMAKE_COMMAND}" "-DSOURCE_ROOT=${CMAKE_SOURCE_DIR}" -P "${CMAKE_SOURCE_DIR}/tests/still_review_source_tests.cmake")
+        set_tests_properties(still_review_source_contracts PROPERTIES TIMEOUT 120)
+        if(MSVC)
+            get_filename_component(a0_linker_directory "${CMAKE_LINKER}" DIRECTORY)
+            find_program(A0_DUMPBIN_EXECUTABLE dumpbin HINTS "${a0_linker_directory}" REQUIRED)
+            add_test(NAME still_review_setter_symbol_contracts
+                COMMAND "${CMAKE_COMMAND}" "-DDUMPBIN=${A0_DUMPBIN_EXECUTABLE}"
+                    "-DPRODUCT_LIBRARIES=$<TARGET_FILE:a0_m2_still_review>|$<TARGET_FILE:a0_m2_review_io>|$<TARGET_FILE:a0_m2_still_review_folder_reserve>|$<TARGET_FILE:a0_m2_still_review_folder_existing>"
+                    "-DTEST_HOOK_LIBRARY=$<TARGET_FILE:a0_m2_still_review_test_hooks>"
+                    -P "${CMAKE_SOURCE_DIR}/tests/still_review_symbol_tests.cmake")
+            set_tests_properties(still_review_setter_symbol_contracts PROPERTIES TIMEOUT 120)
+        endif()
         add_executable(a0_still_review_tests tests/still_review_tests.cpp)
-        target_link_libraries(a0_still_review_tests PRIVATE a0_m2_offline_stitcher a0_m2_fixed_composite a0_phase0_core ole32 windowscodecs a0_m2_fixed_composite_condition_writer)
+        target_link_libraries(a0_still_review_tests PRIVATE a0_m2_offline_stitcher a0_m2_fixed_composite a0_phase0_core ole32 windowscodecs a0_m2_fixed_composite_condition_writer a0_m2_still_review_folder_reserve)
         target_compile_definitions(a0_still_review_tests PRIVATE NOMINMAX)
         if(MSVC)
             target_compile_options(a0_still_review_tests PRIVATE /utf-8)
@@ -1767,7 +1903,7 @@ if(BUILD_TESTING)
         # the v7 report. Full-size synthetic frames, no camera.
         add_executable(a0_still_review_lens_tests tests/still_review_lens_tests.cpp)
         target_include_directories(a0_still_review_lens_tests PRIVATE src/phase0/include)
-        target_link_libraries(a0_still_review_lens_tests PRIVATE a0_m2_offline_stitcher a0_m2_fixed_composite a0_m2_fixed_composite_v2 ole32 windowscodecs a0_m2_fixed_composite_condition_writer a0_live_view_map_nominal)
+        target_link_libraries(a0_still_review_lens_tests PRIVATE a0_m2_offline_stitcher a0_m2_fixed_composite a0_m2_fixed_composite_v2 ole32 windowscodecs a0_m2_fixed_composite_condition_writer a0_live_view_map_nominal a0_m2_still_review_folder_reserve)
         target_compile_definitions(a0_still_review_lens_tests PRIVATE NOMINMAX)
         if(MSVC)
             target_compile_options(a0_still_review_lens_tests PRIVATE /W4 /permissive- /EHsc /utf-8)
@@ -1779,7 +1915,7 @@ if(BUILD_TESTING)
         # The JPEG path of the registered fixed composite (#417 J8): a condition v3 revision and its profile, the capture
         # registration (estimate, layer 2, level, composite, gate), the v8 report. Full-size synthetic frames, no camera, no window.
         add_executable(a0_still_review_registration_tests tests/still_review_registration_tests.cpp)
-        target_link_libraries(a0_still_review_registration_tests PRIVATE a0_m2_offline_stitcher a0_m2_fixed_composite a0_m2_fixed_composite_v2 a0_m2_capture_registration a0_m2_rig_profile_v2 ole32 windowscodecs a0_m2_fixed_composite_condition_writer)
+        target_link_libraries(a0_still_review_registration_tests PRIVATE a0_m2_offline_stitcher a0_m2_fixed_composite a0_m2_fixed_composite_v2 a0_m2_capture_registration a0_m2_rig_profile_v2 ole32 windowscodecs a0_m2_fixed_composite_condition_writer a0_m2_still_review_folder_reserve)
         target_compile_definitions(a0_still_review_registration_tests PRIVATE NOMINMAX)
         if(MSVC)
             target_compile_options(a0_still_review_registration_tests PRIVATE /W4 /permissive- /EHsc /utf-8)
@@ -1791,7 +1927,7 @@ if(BUILD_TESTING)
         # lines made from a real report. Full-size synthetic frames, no camera, no window.
         add_executable(a0_pair_review_registration_tests tests/pair_review_registration_tests.cpp)
         target_include_directories(a0_pair_review_registration_tests PRIVATE src/phase0/include)
-        target_link_libraries(a0_pair_review_registration_tests PRIVATE a0_m2_offline_stitcher a0_m2_fixed_composite a0_m2_fixed_composite_v2 a0_m2_capture_registration a0_m2_rig_profile_v2 ole32 windowscodecs a0_m2_fixed_composite_condition_writer a0_live_view_map_nominal)
+        target_link_libraries(a0_pair_review_registration_tests PRIVATE a0_m2_offline_stitcher a0_m2_fixed_composite a0_m2_fixed_composite_v2 a0_m2_capture_registration a0_m2_rig_profile_v2 ole32 windowscodecs a0_m2_fixed_composite_condition_writer a0_live_view_map_nominal a0_m2_still_review_folder_reserve a0_m2_still_review_test_hooks)
         target_compile_definitions(a0_pair_review_registration_tests PRIVATE NOMINMAX)
         if(MSVC)
             target_compile_options(a0_pair_review_registration_tests PRIVATE /W4 /permissive- /EHsc /utf-8)
@@ -1803,7 +1939,7 @@ if(BUILD_TESTING)
         # check made before on full-size blank frames did. No camera, no window.
         add_executable(a0_confirmed_position_cover_tests tests/confirmed_position_cover_tests.cpp)
         target_include_directories(a0_confirmed_position_cover_tests PRIVATE src/phase0/include src/common/include)
-        target_link_libraries(a0_confirmed_position_cover_tests PRIVATE a0_m2_offline_stitcher a0_m2_fixed_composite a0_m2_fixed_composite_v2 a0_m2_capture_registration a0_m2_confirmed_position a0_m2_rig_profile_v2 ole32 windowscodecs)
+        target_link_libraries(a0_confirmed_position_cover_tests PRIVATE a0_m2_offline_stitcher a0_m2_fixed_composite a0_m2_fixed_composite_v2 a0_m2_capture_registration a0_m2_confirmed_position a0_m2_rig_profile_v2 ole32 windowscodecs a0_m2_still_review_folder_reserve)
         target_compile_definitions(a0_confirmed_position_cover_tests PRIVATE NOMINMAX)
         if(MSVC)
             target_compile_options(a0_confirmed_position_cover_tests PRIVATE /W4 /permissive- /EHsc /utf-8)
@@ -1827,7 +1963,7 @@ if(BUILD_TESTING)
         # the composite's pixels, the PNG record, and the inspector (--export-seam-crops, --seam-crops-smoke). No camera.
         add_executable(a0_seam_crops_tests tests/seam_crops_tests.cpp)
         target_include_directories(a0_seam_crops_tests PRIVATE src/phase0/include)
-        target_link_libraries(a0_seam_crops_tests PRIVATE a0_m2_offline_stitcher a0_m2_fixed_composite a0_m2_fixed_composite_v2 a0_m2_capture_registration a0_m2_rig_profile_v2 a0_phase0_core ole32 windowscodecs a0_m2_fixed_composite_condition_writer)
+        target_link_libraries(a0_seam_crops_tests PRIVATE a0_m2_offline_stitcher a0_m2_fixed_composite a0_m2_fixed_composite_v2 a0_m2_capture_registration a0_m2_rig_profile_v2 a0_phase0_core ole32 windowscodecs a0_m2_fixed_composite_condition_writer a0_m2_still_review_folder_reserve)
         target_compile_definitions(a0_seam_crops_tests PRIVATE NOMINMAX)
         if(MSVC)
             target_compile_options(a0_seam_crops_tests PRIVATE /W4 /permissive- /EHsc /utf-8)
@@ -1869,7 +2005,7 @@ if(BUILD_TESTING)
         add_executable(a0_recalibration_job_tests tests/recalibration_job_tests.cpp)
         target_include_directories(a0_recalibration_job_tests PRIVATE src/phase0/include src/common/include)
         target_link_libraries(a0_recalibration_job_tests PRIVATE a0_m2_offline_stitcher a0_m2_fixed_composite a0_m2_fixed_composite_v2 a0_m2_capture_registration
-            a0_m2_rig_profile_v2 a0_m2_fixed_composite_recalibration ole32 windowscodecs a0_m2_fixed_composite_condition_writer)
+            a0_m2_rig_profile_v2 a0_m2_fixed_composite_recalibration ole32 windowscodecs a0_m2_fixed_composite_condition_writer a0_m2_still_review_folder_reserve)
         target_compile_definitions(a0_recalibration_job_tests PRIVATE NOMINMAX)
         if(MSVC)
             target_compile_options(a0_recalibration_job_tests PRIVATE /W4 /permissive- /EHsc /fp:precise /utf-8)
@@ -1893,7 +2029,7 @@ if(BUILD_TESTING)
         add_test(NAME review_alignment_contracts COMMAND a0_review_alignment_tests)
         add_executable(A0CameraStitcher.StillReview src/phase0/experimental/still_review_main.cpp)
         target_include_directories(A0CameraStitcher.StillReview PRIVATE src/phase0/include)
-        target_link_libraries(A0CameraStitcher.StillReview PRIVATE a0_m2_offline_stitcher a0_m2_fixed_composite a0_m2_fixed_composite_v2 user32 gdi32 windowscodecs ole32 comdlg32 a0_m2_fixed_composite_condition_writer)
+        target_link_libraries(A0CameraStitcher.StillReview PRIVATE a0_m2_offline_stitcher a0_m2_fixed_composite a0_m2_fixed_composite_v2 user32 gdi32 windowscodecs ole32 comdlg32 a0_m2_fixed_composite_condition_writer a0_m2_still_review_folder_reserve)
         target_compile_definitions(A0CameraStitcher.StillReview PRIVATE UNICODE _UNICODE NOMINMAX)
         if(A0_BUILD_WPD_RECALIBRATION)
             target_link_libraries(A0CameraStitcher.StillReview PRIVATE a0_m2_fixed_composite_recalibration a0_recalibration_grid_reading)
@@ -1918,7 +2054,7 @@ if(BUILD_TESTING)
         add_dependencies(A0CameraStitcher.WpdDualPreview A0CameraStitcher.StillReview)
         # The libraries the preview's main links; the test binary of the confirmation screen uses the same list, so a library
         # added to the preview is added to both here.
-        set(a0_wpd_dual_preview_link_libraries a0_phase0_core a0_wpd_live_view_transfer a0_m2_render a0_m2_overlap_estimation a0_m2_offline_stitcher a0_m2_fixed_composite a0_m2_fixed_composite_v2 a0_m2_fixed_composite_condition_writer a0_m2_content_registration a0_m2_confirmed_position a0_m2_grid_sheet_tilt user32 gdi32 windowscodecs ole32 PortableDeviceGuids)
+        set(a0_wpd_dual_preview_link_libraries a0_phase0_core a0_wpd_live_view_transfer a0_m2_render a0_m2_overlap_estimation a0_m2_offline_stitcher a0_m2_fixed_composite a0_m2_fixed_composite_v2 a0_m2_fixed_composite_condition_writer a0_m2_content_registration a0_m2_confirmed_position a0_m2_grid_sheet_tilt user32 gdi32 windowscodecs ole32 PortableDeviceGuids a0_m2_still_review_folder_reserve a0_m2_still_review_test_hooks)
         target_link_libraries(A0CameraStitcher.WpdDualPreview PRIVATE ${a0_wpd_dual_preview_link_libraries})
         # The window is the one program that reads the values of a body (S): the generated header of the measured folder.
         target_link_libraries(A0CameraStitcher.WpdDualPreview PRIVATE a0_live_view_map_measured)
@@ -2236,6 +2372,38 @@ if(BUILD_TESTING)
         COMMAND a0_wpd_camera_agent_protocol_v2_tests "${CMAKE_SOURCE_DIR}/tests/fixtures/wpd-camera-agent-v2"
             "${CMAKE_SOURCE_DIR}/tests/fixtures/wpd-camera-agent-v1")
     set_tests_properties(wpd_camera_agent_protocol_v2_contracts PROPERTIES TIMEOUT 60)
+
+    add_executable(a0_capture_stage_text_tests tests/capture_stage_text_tests.cpp)
+    target_include_directories(a0_capture_stage_text_tests PRIVATE src/phase0/include src/common/include)
+    if(MSVC)
+        target_compile_options(a0_capture_stage_text_tests PRIVATE /W4 /permissive- /EHsc /utf-8)
+    else()
+        target_compile_options(a0_capture_stage_text_tests PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    add_test(NAME capture_stage_text_contracts
+        COMMAND a0_capture_stage_text_tests "${CMAKE_SOURCE_DIR}/tests/fixtures/wpd-camera-agent-v3")
+    set_tests_properties(capture_stage_text_contracts PROPERTIES TIMEOUT 60)
+
+    # Stage 3 protocol contract shared with the C# reader. This target needs no camera or Agent process.
+    add_executable(a0_wpd_camera_agent_protocol_v3_tests tests/wpd_camera_agent_protocol_v3_tests.cpp)
+    target_include_directories(a0_wpd_camera_agent_protocol_v3_tests PRIVATE src/phase0/include src/common/include)
+    if(MSVC)
+        target_compile_options(a0_wpd_camera_agent_protocol_v3_tests PRIVATE /W4 /permissive- /EHsc /utf-8)
+    else()
+        target_compile_options(a0_wpd_camera_agent_protocol_v3_tests PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    add_test(NAME wpd_camera_agent_protocol_v3_contracts
+        COMMAND a0_wpd_camera_agent_protocol_v3_tests "${CMAKE_SOURCE_DIR}/tests/fixtures/wpd-camera-agent-v3"
+            "${CMAKE_SOURCE_DIR}/tests/fixtures/wpd-camera-agent-v2")
+    set_tests_properties(wpd_camera_agent_protocol_v3_contracts PROPERTIES TIMEOUT 60)
+
+    add_executable(a0_wpd_product_capture_gate_tests tests/wpd_product_capture_gate_tests.cpp)
+    target_link_libraries(a0_wpd_product_capture_gate_tests PRIVATE a0_wpd_live_view_codec ole32 PortableDeviceGuids)
+    if(MSVC)
+        target_compile_options(a0_wpd_product_capture_gate_tests PRIVATE /W4 /permissive- /EHsc)
+    endif()
+    add_test(NAME wpd_product_capture_gate_contracts COMMAND a0_wpd_product_capture_gate_tests)
+    set_tests_properties(wpd_product_capture_gate_contracts PROPERTIES TIMEOUT 60)
 
     # The JPEG of the live C of the camera program (#351, stage 2): a header of its own with the imaging component (encoder) and nothing of the
     # window, the offline stitcher or the pipe agreement. Camera free, window free, no file: the size, the one JFIF segment, the same bytes for the

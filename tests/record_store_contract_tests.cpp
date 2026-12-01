@@ -5,6 +5,7 @@
 // file outside that folder is touched. Directory junctions are made without special rights; when one cannot be made the test
 // fails (it is never skipped).
 
+#include "a0/phase0/experimental/camera_hold.hpp"
 #include "a0/phase0/record_store/agent_records.hpp"
 #include "a0/phase0/record_store/caller_paths.hpp"
 #include "a0/phase0/sha256_hex.hpp"
@@ -40,6 +41,8 @@ using namespace a0::phase0::record_store;
 namespace seam = a0::phase0::record_store::test_seam;
 namespace fs = std::filesystem;
 using Clock = std::chrono::steady_clock;
+
+Clock::time_point CaptureDeadline() { return Clock::now() + std::chrono::minutes(5); }
 
 int failures = 0;
 int checks = 0;
@@ -294,6 +297,7 @@ void MakeAllParts(const RecordRun& run) {
     CreateRunPart(run, RunPart::quarantine_capture, Name("CAM-A"));
     CreateRunPart(run, RunPart::state);
     CreateRunPart(run, RunPart::review);
+    CreateRunPart(run, RunPart::review_fallback);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------
@@ -313,6 +317,11 @@ void TestNameShapes() {
     static_assert(!std::is_constructible_v<Candidate, std::string_view, std::vector<unsigned char>, bool>);
     static_assert(!std::is_constructible_v<Candidate, std::string_view, std::vector<unsigned char>&&, bool>);
     static_assert(!std::is_constructible_v<Candidate, std::string_view, const std::vector<unsigned char>&&, bool>);
+    static_assert(std::is_constructible_v<CaptureCandidate, const std::vector<unsigned char>&>);
+    static_assert(!std::is_constructible_v<CaptureCandidate, const std::vector<unsigned char>&&>);
+    static_assert(!std::is_constructible_v<CaptureCandidate, std::string_view, const std::vector<unsigned char>&>);
+    static_assert(!std::is_invocable_v<decltype(&PersistOriginalExactlyOne), const RecordRun&, const SafeName&,
+        const std::vector<CaptureCandidate>&, std::nullopt_t, const StateCallback&>);
 
     for (const char* good : {"CAM-A", "CAM-D", "a", "A_b-9", "original"}) {
         Check(SafeName::Check(good).has_value(), std::string("a safe name is accepted: ") + good);
@@ -478,8 +487,8 @@ void TestPersistOutcomes() {
 
     const std::vector<unsigned char> jpeg = FakeJpeg(1000, 0x11);
     {
-        const std::vector<Candidate> candidates{Candidate{"camera-original.jpg", jpeg, true}};
-        const PersistOutcome outcome = PersistOriginalExactlyOne(run, alias, candidates, std::nullopt, record);
+        const std::vector<CaptureCandidate> candidates{CaptureCandidate{jpeg, true}};
+        const PersistOutcome outcome = PersistOriginalExactlyOne(run, alias, candidates, CaptureDeadline(), record);
         Check(outcome.success, "one attributable JPEG is kept");
         Check(outcome.path == layout.capture_alias / "original.jpg", "the original is capture\\CAM-A\\original.jpg");
         Check(outcome.bytes == jpeg.size(), "the outcome reports the size");
@@ -490,8 +499,8 @@ void TestPersistOutcomes() {
     }
     {
         // A second original for the same camera is refused and the first stays.
-        const std::vector<Candidate> candidates{Candidate{"camera-original.jpg", jpeg, true}};
-        Check(Throws([&] { (void)PersistOriginalExactlyOne(run, alias, candidates, std::nullopt, record); }),
+        const std::vector<CaptureCandidate> candidates{CaptureCandidate{jpeg, true}};
+        Check(Throws([&] { (void)PersistOriginalExactlyOne(run, alias, candidates, CaptureDeadline(), record); }),
             "an original is not replaced");
         Check(ReadAll(layout.capture_alias / "original.jpg") == jpeg, "the first original is unchanged");
     }
@@ -502,33 +511,33 @@ void TestPersistOutcomes() {
     const std::vector<unsigned char> garbage = Bytes("not a jpeg");
     {
         states.clear();
-        const PersistOutcome none = PersistOriginalExactlyOne(second, alias, {}, std::nullopt, record);
+        const PersistOutcome none = PersistOriginalExactlyOne(second, alias, {}, CaptureDeadline(), record);
         Check(!none.success && none.error_category == "no_candidate", "no candidate is reported as no_candidate");
         Check(!Exists(second_layout.quarantine), "no candidate makes no quarantine folder");
         Check(states.size() == 1 && states[0].first == "Quarantined", "the quarantine state is reported");
     }
     {
         states.clear();
-        const std::vector<Candidate> candidates{Candidate{"a.jpg", jpeg, true}, Candidate{"b.jpg", jpeg, true}};
-        const PersistOutcome outcome = PersistOriginalExactlyOne(second, alias, candidates, std::nullopt, record);
+        const std::vector<CaptureCandidate> candidates{CaptureCandidate{jpeg, true}, CaptureCandidate{jpeg, true}};
+        const PersistOutcome outcome = PersistOriginalExactlyOne(second, alias, candidates, CaptureDeadline(), record);
         Check(!outcome.success && outcome.error_category == "ambiguous_candidates", "several candidates are ambiguous");
-        Check(ReadAll(second_layout.quarantine_alias / "0_a_jpg.bin") == jpeg &&
-              ReadAll(second_layout.quarantine_alias / "1_b_jpg.bin") == jpeg, "several candidates are all kept in quarantine");
+        Check(ReadAll(second_layout.quarantine_alias / "0_camera-original_jpg.bin") == jpeg &&
+              ReadAll(second_layout.quarantine_alias / "1_camera-original_jpg.bin") == jpeg, "several candidates are all kept in quarantine");
         Check(!Exists(second_layout.capture_alias / "original.jpg"), "no original is made from several candidates");
     }
     const RecordRun third = RecordRun::CreateExclusive(root, Id("run-1700000000000-3"));
     const Layout third_layout = LayoutOf(third);
     {
-        const std::vector<Candidate> candidates{Candidate{"late.jpg", jpeg, false}};
-        const PersistOutcome outcome = PersistOriginalExactlyOne(third, alias, candidates, std::nullopt, record);
+        const std::vector<CaptureCandidate> candidates{CaptureCandidate{jpeg, false}};
+        const PersistOutcome outcome = PersistOriginalExactlyOne(third, alias, candidates, CaptureDeadline(), record);
         Check(!outcome.success && outcome.error_category == "late_candidate", "a candidate that cannot be attributed is late");
-        Check(ReadAll(third_layout.quarantine_alias / "0_late_jpg.bin") == jpeg, "a late candidate is kept in quarantine");
+        Check(ReadAll(third_layout.quarantine_alias / "0_camera-original_jpg.bin") == jpeg, "a late candidate is kept in quarantine");
     }
     const RecordRun fourth = RecordRun::CreateExclusive(root, Id("run-1700000000000-4"));
     const Layout fourth_layout = LayoutOf(fourth);
     {
         const std::vector<Candidate> candidates{Candidate{"bad name/..\\x", garbage, true}};
-        const PersistOutcome outcome = PersistOriginalExactlyOne(fourth, alias, candidates, std::nullopt, record);
+        const PersistOutcome outcome = caller::PersistOriginalExactlyOne(fourth.Path(), "capture", alias.Str(), candidates, std::nullopt, {}, {}, record);
         Check(!outcome.success && outcome.error_category == "invalid_jpeg", "a candidate that is not a JPEG is invalid_jpeg");
         Check(ReadAll(fourth_layout.quarantine_alias / "0_bad_name____x.bin") == garbage,
             "the name of a candidate is sanitized before it is a file name");
@@ -540,7 +549,7 @@ void TestPersistOutcomes() {
     const Layout fifth_layout = LayoutOf(fifth);
     {
         states.clear();
-        const std::vector<Candidate> candidates{Candidate{"camera-original.jpg", jpeg, true}};
+        const std::vector<CaptureCandidate> candidates{CaptureCandidate{jpeg, true}};
         const PersistOutcome outcome = PersistOriginalExactlyOne(
             fifth, alias, candidates, Clock::now() - std::chrono::seconds(1), record);
         Check(!outcome.success && outcome.error_category == "transaction_watchdog", "a past deadline is a watchdog failure");
@@ -554,8 +563,8 @@ void TestPersistOutcomes() {
     // Without a callback the same calls work.
     {
         const RecordRun sixth = RecordRun::CreateExclusive(root, Id("run-1700000000000-6"));
-        const std::vector<Candidate> candidates{Candidate{"camera-original.jpg", jpeg, true}};
-        Check(PersistOriginalExactlyOne(sixth, alias, candidates, std::nullopt, StateCallback{}).success,
+        const std::vector<CaptureCandidate> candidates{CaptureCandidate{jpeg, true}};
+        Check(PersistOriginalExactlyOne(sixth, alias, candidates, CaptureDeadline(), StateCallback{}).success,
             "an empty state callback is accepted");
     }
 }
@@ -573,7 +582,7 @@ void TestTakenNames() {
     const SafeName alias = Name("CAM-A");
     const std::optional<SafeName> none;
     const std::vector<unsigned char> jpeg = FakeJpeg(200, 0x22);
-    const std::vector<Candidate> candidates{Candidate{"camera-original.jpg", jpeg, true}};
+    const std::vector<CaptureCandidate> candidates{CaptureCandidate{jpeg, true}};
     const fs::path nowhere = fixture.Box().Child("nowhere");
 
     // A file that is already there.
@@ -598,7 +607,7 @@ void TestTakenNames() {
 
     // The partial file of the original, as a file.
     PlaceFile(layout.capture_alias / "original.jpg.partial", "OLD-PARTIAL");
-    Check(Throws([&] { (void)PersistOriginalExactlyOne(run, alias, candidates, std::nullopt, {}); }),
+    Check(Throws([&] { (void)PersistOriginalExactlyOne(run, alias, candidates, CaptureDeadline(), {}); }),
         "an original is not written over an existing partial file");
     Check(ReadAll(layout.capture_alias / "original.jpg.partial") == Bytes("OLD-PARTIAL"), "the existing partial file is unchanged");
     Check(!Exists(layout.capture_alias / "original.jpg"), "no original is made when the partial name is taken");
@@ -607,7 +616,7 @@ void TestTakenNames() {
     // The partial file of the original, as a link that points nowhere.
     {
         ScopedDirectoryJunction dangling(layout.capture_alias / "original.jpg.partial", nowhere);
-        Check(Throws([&] { (void)PersistOriginalExactlyOne(run, alias, candidates, std::nullopt, {}); }),
+        Check(Throws([&] { (void)PersistOriginalExactlyOne(run, alias, candidates, CaptureDeadline(), {}); }),
             "an original is not written through a link at the partial name");
         Check(!Exists(nowhere), "nothing is made at the target of the link (partial)");
         Check(!Exists(layout.capture_alias / "original.jpg"), "no original is made when the partial name is a link");
@@ -615,7 +624,7 @@ void TestTakenNames() {
 
     // The final name, as a file: the partial file is written, the rename is refused, the file stays.
     PlaceFile(layout.capture_alias / "original.jpg", "OLD-ORIGINAL");
-    Check(Throws([&] { (void)PersistOriginalExactlyOne(run, alias, candidates, std::nullopt, {}); }),
+    Check(Throws([&] { (void)PersistOriginalExactlyOne(run, alias, candidates, CaptureDeadline(), {}); }),
         "an original is not replaced by a rename");
     Check(ReadAll(layout.capture_alias / "original.jpg") == Bytes("OLD-ORIGINAL"), "the original that exists keeps its bytes");
     fs::remove(layout.capture_alias / "original.jpg.partial");
@@ -624,7 +633,7 @@ void TestTakenNames() {
     // The final name, as a link that points nowhere (a dangling link looks absent to a call that follows links).
     {
         ScopedDirectoryJunction dangling(layout.capture_alias / "original.jpg", nowhere);
-        Check(Throws([&] { (void)PersistOriginalExactlyOne(run, alias, candidates, std::nullopt, {}); }),
+        Check(Throws([&] { (void)PersistOriginalExactlyOne(run, alias, candidates, CaptureDeadline(), {}); }),
             "an original is not published over a link");
         Check(!Exists(nowhere), "nothing is made at the target of the link (original)");
         Check(caller::IsReparsePoint(layout.capture_alias / "original.jpg"), "the link at the final name is still there");
@@ -672,6 +681,11 @@ std::vector<Probe> AgentProbes(const TrustedRecordRoot& root, const RecordRun& r
     const std::vector<unsigned char> garbage = Bytes("zzz");
     std::vector<Probe> probes;
     probes.push_back({root.Path(), "EnsureRootFolders", [=] { (void)EnsureRootFolders(root); }});
+    const auto approvals = root.Path() / "approved-settings";
+    probes.push_back({approvals, "read the current settings approval", [=] { (void)ReadApprovedSettings(root); }});
+    probes.push_back({approvals, "publish a settings approval", [=] {
+        WriteApprovedSettingsExclusive(root, garbage, std::chrono::steady_clock::now() + std::chrono::seconds{5});
+    }});
     probes.push_back({pairs_for_new_run, "make a second run", [=] {
         (void)RecordRun::CreateExclusive(root, Id("run-1700000000000-99"));
     }});
@@ -681,6 +695,7 @@ std::vector<Probe> AgentProbes(const TrustedRecordRoot& root, const RecordRun& r
         [=] { CreateRunPart(run, RunPart::quarantine_capture, Name("CAM-A")); }});
     probes.push_back({layout.state, "make state", [=] { CreateRunPart(run, RunPart::state); }});
     probes.push_back({layout.review, "make review", [=] { CreateRunPart(run, RunPart::review); }});
+    probes.push_back({layout.run / "review-fallback", "make review fallback", [=] { CreateRunPart(run, RunPart::review_fallback); }});
     probes.push_back({layout.transport, "write into transport", [=] {
         WriteRunFileExclusive(run, RunPart::transport, none, Name("probe"), FileSuffix::jpg_partial, garbage);
     }});
@@ -696,18 +711,21 @@ std::vector<Probe> AgentProbes(const TrustedRecordRoot& root, const RecordRun& r
     probes.push_back({layout.review, "write into review", [=] {
         WriteRunFileExclusive(run, RunPart::review, none, Name("probe"), FileSuffix::json, garbage);
     }});
+    probes.push_back({layout.run / "review-fallback", "write into review fallback", [=] {
+        WriteRunFileExclusive(run, RunPart::review_fallback, none, Name("probe"), FileSuffix::json, garbage);
+    }});
     probes.push_back({layout.transport, "stream into transport", [=] {
         auto stream = OpenExclusiveStream(run, RunPart::transport, none, Name("probe-stream"), FileSuffix::jpg_partial);
         stream->Write(garbage);
         stream->Finish();
     }});
     probes.push_back({layout.capture_alias, "persist an original", [=] {
-        const std::vector<Candidate> candidates{Candidate{"camera-original.jpg", jpeg, true}};
-        (void)PersistOriginalExactlyOne(run, Name("CAM-A"), candidates, std::nullopt, {});
+        const std::vector<CaptureCandidate> candidates{CaptureCandidate{jpeg, true}};
+        (void)PersistOriginalExactlyOne(run, Name("CAM-A"), candidates, CaptureDeadline(), {});
     }});
     probes.push_back({layout.quarantine_alias, "persist a rejected candidate", [=] {
-        const std::vector<Candidate> candidates{Candidate{"camera-original.jpg", garbage, true}};
-        (void)PersistOriginalExactlyOne(run, Name("CAM-A"), candidates, std::nullopt, {});
+        const std::vector<CaptureCandidate> candidates{CaptureCandidate{garbage, true}};
+        (void)PersistOriginalExactlyOne(run, Name("CAM-A"), candidates, CaptureDeadline(), {});
     }});
     return probes;
 }
@@ -765,6 +783,7 @@ void TestJunctionAtEveryStep() {
         {"the known folder base", [](const Layout&, const fs::path&, const fs::path& base) { return base; }},
         {"the root", [](const Layout& l, const fs::path&, const fs::path&) { return l.root; }},
         {"pairs", [](const Layout& l, const fs::path&, const fs::path&) { return l.root / "pairs"; }},
+        {"approved-settings", [](const Layout& l, const fs::path&, const fs::path&) { return l.root / "approved-settings"; }},
         {"the run", [](const Layout& l, const fs::path&, const fs::path&) { return l.run; }},
         {"capture (the transaction)", [](const Layout& l, const fs::path&, const fs::path&) { return l.capture; }},
         {"capture\\CAM-A (the alias)", [](const Layout& l, const fs::path&, const fs::path&) { return l.capture_alias; }},
@@ -774,6 +793,7 @@ void TestJunctionAtEveryStep() {
         {"quarantine\\capture\\CAM-A", [](const Layout& l, const fs::path&, const fs::path&) { return l.quarantine_alias; }},
         {"state", [](const Layout& l, const fs::path&, const fs::path&) { return l.state; }},
         {"review", [](const Layout& l, const fs::path&, const fs::path&) { return l.review; }},
+        {"review-fallback", [](const Layout& l, const fs::path&, const fs::path&) { return l.run / "review-fallback"; }},
     };
     for (const auto& [name, pick] : stages) RunJunctionStage(name, pick);
 }
@@ -829,6 +849,113 @@ void TestJunctionAtEveryFolderOfTheOtherPlaces() {
     RunPathStage("holds\\released", [](const fs::path& root) { return root / "holds" / "released"; });
     RunPathStage("holds\\cleared", [](const fs::path& root) { return root / "holds" / "cleared"; });
     RunPathStage("approved-settings", [](const fs::path& root) { return root / "approved-settings"; });
+}
+
+void TestHoldStore() {
+    TempSandbox box;
+    seam::SetKnownFolderBase(box.Child("outer") / "A0CameraStitcher");
+    seam::SetDriveType(3);
+    const auto root = TrustedRecordRoot::ForKnownFolder();
+    (void)EnsureRootFolders(root);
+    const auto holds = HoldsLocation::From(root);
+    const auto folder = root.Path() / "holds";
+    const auto alias = Name("CAM-A");
+    const auto number = Name("37");
+    static_assert(!std::is_constructible_v<HoldsLocation, fs::path>);
+    static_assert(!std::is_constructible_v<HoldEntry, std::wstring>);
+    Check(HoldEntry::ListHolds(holds).records_missing && !Exists(folder), "missing holds is reported without creating it");
+    Check(Throws([&] { CreateHoldExclusive(holds, HoldFileKind::power_cycle, alias, Bytes("a")); }),
+        "a writer cannot make the hold folder");
+    fs::rename(root.Path() / "pairs", root.Path() / "pairs-aside");
+    PlaceFile(folder, "obstruction");
+    Check(Throws([&] { CreateHoldsFolders(holds); }) && !Exists(root.Path() / "pairs"),
+        "repair checks every folder before creating any missing folder");
+    fs::remove(folder);
+    fs::rename(root.Path() / "pairs-aside", root.Path() / "pairs");
+    CreateHoldsFolders(holds);
+    Check(!HoldEntry::ListHolds(holds).records_missing, "explicit repair prepares the full layout");
+    Check(Throws([&] { CreateHoldExclusive(holds, HoldFileKind::power_cycle, Name("CON"), Bytes("a")); }),
+        "hold creation rejects a checked name that is not a registered alias shape");
+    fs::rename(folder / "cleared", folder / "cleared-aside");
+    fs::rename(folder / "cleared-aside", folder / "CLEARED");
+    Check(Throws([&] { (void)HoldEntry::ListHolds(holds); }), "an archive spelling alias cannot be listed as an unknown entry");
+    fs::rename(folder / "CLEARED", folder / "cleared-aside");
+    fs::rename(folder / "cleared-aside", folder / "cleared");
+    {
+        ScopedDirectoryJunction taken(folder / "CAM-A.power-cycle", box.Child("not-present"));
+        Check(Throws([&] { CreateHoldExclusive(holds, HoldFileKind::power_cycle, alias, Bytes("a")); }),
+            "creating an active hold refuses a broken junction");
+        Check(Throws([&] { (void)HoldEntry::ListHolds(holds); }), "listing refuses an active reparse point");
+    }
+    CreateHoldExclusive(holds, HoldFileKind::power_cycle, alias, Bytes("original"));
+    Check(Throws([&] { CreateHoldExclusive(holds, HoldFileKind::power_cycle, alias, Bytes("replacement")); }),
+        "creating an active hold refuses an existing file");
+    const auto listed = HoldEntry::ListHolds(holds);
+    Check(listed.entries.size() == 1, "listing returns the one active file");
+    if (listed.entries.size() != 1) return;
+    const auto& entry = listed.entries.front();
+    Check(entry.ReadHoldFile(holds) == Bytes("original"), "reading the active hold returns the original bytes");
+    const auto archive = folder / "released" / "CAM-A.power-cycle.37.json";
+    {
+        ScopedDirectoryJunction taken(archive, box.Child("not-present"));
+        Check(Throws([&] { entry.MoveHold(holds, HoldDestination::released, HoldArchiveName::record, number); }),
+            "moving an active hold refuses a broken junction at destination");
+    }
+    PlaceFile(archive, "untouched");
+    Check(Throws([&] { entry.MoveHold(holds, HoldDestination::released, HoldArchiveName::record, number); }),
+        "moving an active hold refuses an existing file at destination");
+    Check(entry.ReadHoldFile(holds) == Bytes("original") && ReadAll(archive) == Bytes("untouched"),
+        "failed moves leave both entries unchanged");
+    entry.MoveHold(holds, HoldDestination::cleared, HoldArchiveName::record, number);
+    Check(HoldEntry::ListHolds(holds).entries.empty(), "archive does not remain in the active listing");
+    Check(ReadAll(folder / "cleared" / archive.filename()) == Bytes("original"), "successful move preserves the record bytes");
+}
+
+void TestHoldStoreJunctions() {
+    for (const char* stage_name : {"holds", "holds/cleared", "holds/released", "approved-settings"}) {
+        TempSandbox box;
+        seam::SetKnownFolderBase(box.Child("outer") / "A0CameraStitcher");
+        seam::SetDriveType(3);
+        const auto root = TrustedRecordRoot::ForKnownFolder();
+        (void)EnsureRootFolders(root);
+        const auto holds = HoldsLocation::From(root);
+        CreateHoldsFolders(holds);
+        CreateHoldExclusive(holds, HoldFileKind::power_cycle, Name("CAM-A"), Bytes("keep"));
+        const auto entry = HoldEntry::ListHolds(holds).entries.at(0);
+        const auto stage = root.Path() / stage_name;
+        const auto moved = box.Child("moved");
+        fs::rename(stage, moved);
+        ScopedDirectoryJunction junction(stage, moved);
+        const auto before = Snapshot(moved);
+        try {
+            (void)HoldEntry::ListHolds(holds);
+            Check(false, "hold layout with junction is refused");
+        } catch (const RecordStoreError& error) {
+            Check(std::string_view(error.what()).find(box.Root().string()) == std::string_view::npos,
+                "hold layout error has no private path");
+        }
+        Check(Throws([&] { CreateHoldsFolders(holds); }), "repair refuses a junction in the holds layout");
+        a0::phase0::experimental::CameraHoldSession session;
+        bool core_called = false;
+        const auto run = a0::phase0::experimental::RunHeldPairCapture(session, holds, {"CAM-A", "CAM-B"}, std::string(64, 'a'), [&] {
+            core_called = true;
+            return std::vector<a0::phase0::experimental::CaptureHoldSignals>{};
+        });
+        Check(run == a0::phase0::experimental::HeldPairCaptureResult::hold_record_unreadable && !core_called,
+            "the capture hold policy refuses a junction without calling the core");
+        if (std::string_view(stage_name) == "holds") {
+            Check(Throws([&] { (void)entry.ReadHoldFile(holds); }), "read rechecks the source folder");
+            Check(Throws([&] { CreateHoldExclusive(holds, HoldFileKind::card_check, Name("CAM-A"), Bytes("new")); }),
+                "creation rechecks the source folder");
+        }
+        if (std::string_view(stage_name) != "approved-settings") {
+            const auto destination = std::string_view(stage_name) == "holds/released"
+                ? HoldDestination::released : HoldDestination::cleared;
+            Check(Throws([&] { entry.MoveHold(holds, destination, HoldArchiveName::record, Name("37")); }),
+                "move refuses a junction in the source or destination chain");
+        }
+        Check(Snapshot(moved) == before, "the tree behind the junction is unchanged");
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------
@@ -919,7 +1046,7 @@ void TestLengths() {
         const RecordRun run = RecordRun::CreateExclusive(root, Id("run-1700000000000-1234567890"));
         Check(run.Path().filename().string().size() == 28, "the run ID is the longest run ID");
 
-        const std::vector<Candidate> candidates{Candidate{"camera-original.jpg", jpeg, true}};
+        const std::vector<CaptureCandidate> candidates{CaptureCandidate{jpeg, true}};
         const PersistOutcome longest = PersistOriginalExactlyOne(
             run, Name("CAM-A"), candidates, Clock::now() - std::chrono::seconds(1), {});
         const fs::path longest_file = run.Path() / "quarantine" / "capture" / "CAM-A" / "watchdog_camera-original_jpg.bin";
@@ -1100,7 +1227,7 @@ void TestOriginalSurvivesCallerAndAgentPath() {
     const TrustedRecordRoot root = fixture.Root();
     (void)EnsureRootFolders(root);
     const RecordRun run = RecordRun::CreateExclusive(root, Id("run-1700000000000-1"));
-    const PersistOutcome by_agent = PersistOriginalExactlyOne(run, Name("CAM-A"), candidates, std::nullopt, {});
+    const PersistOutcome by_agent = PersistOriginalExactlyOne(run, Name("CAM-A"), {CaptureCandidate{jpeg}}, CaptureDeadline(), {});
 
     Check(by_caller.success && by_agent.success, "both entrances keep the original");
     Check(by_caller.sha256 == by_agent.sha256 && by_caller.bytes == by_agent.bytes, "both entrances report the same size and digest");
@@ -1241,8 +1368,8 @@ void TestFailureTextHasNoPath() {
         }},
         {"a file where the capture folder should be (PersistOriginalExactlyOne)", [&](const TrustedRecordRoot&, const RecordRun& run, const fs::path&) {
             PlaceFile(run.Path() / "capture", "x");
-            const std::vector<Candidate> candidates{Candidate{"camera-original.jpg", jpeg, true}};
-            (void)PersistOriginalExactlyOne(run, Name("CAM-A"), candidates, std::nullopt, {});
+            const std::vector<CaptureCandidate> candidates{CaptureCandidate{jpeg, true}};
+            (void)PersistOriginalExactlyOne(run, Name("CAM-A"), candidates, CaptureDeadline(), {});
         }},
         {"a file where the state folder should be (WriteRunFileExclusive)", [&](const TrustedRecordRoot&, const RecordRun& run, const fs::path&) {
             PlaceFile(run.Path() / "state", "x");
@@ -1310,14 +1437,14 @@ void TestStreamAndCallbackFailures() {
 
     // What the state callback throws is not a failure of the place: it comes out as it was thrown.
     const SafeName alias = Name("CAM-A");
-    const std::vector<Candidate> none_found;
+    const std::vector<CaptureCandidate> none_found;
     {
         std::string seen;
         const StateCallback throws_runtime_error = [&](std::string_view state, std::string_view) {
             seen = std::string(state);
             throw std::runtime_error("callback failed");
         };
-        const Outcome outcome = Try([&] { (void)PersistOriginalExactlyOne(run, alias, none_found, std::nullopt, throws_runtime_error); });
+        const Outcome outcome = Try([&] { (void)PersistOriginalExactlyOne(run, alias, none_found, CaptureDeadline(), throws_runtime_error); });
         Check(outcome.threw && !outcome.record_store_error, "a runtime error of the callback is not turned into a RecordStoreError");
         Check(outcome.text == "callback failed", "the text of the callback's runtime error is kept");
         Check(seen == "Quarantined", "the callback was called at the state of the store");
@@ -1328,7 +1455,7 @@ void TestStreamAndCallbackFailures() {
         };
         bool kept = false;
         try {
-            (void)PersistOriginalExactlyOne(run, alias, none_found, std::nullopt, throws_transport_error);
+            (void)PersistOriginalExactlyOne(run, alias, none_found, CaptureDeadline(), throws_transport_error);
         } catch (const a0::phase0::TransportError& error) {
             kept = error.Category() == "callback_category";
         } catch (...) {
@@ -1339,7 +1466,7 @@ void TestStreamAndCallbackFailures() {
         const StateCallback throws_other = [](std::string_view, std::string_view) { throw CallerFailure{7}; };
         int number = 0;
         try {
-            (void)PersistOriginalExactlyOne(run, alias, none_found, std::nullopt, throws_other);
+            (void)PersistOriginalExactlyOne(run, alias, none_found, CaptureDeadline(), throws_other);
         } catch (const CallerFailure& failure) {
             number = failure.number;
         } catch (...) {
@@ -1351,9 +1478,9 @@ void TestStreamAndCallbackFailures() {
         const RecordRun obstructed = RecordRun::CreateExclusive(root, Id("run-1700000000000-2"));
         PlaceFile(obstructed.Path() / "capture", "x");
         const std::vector<unsigned char> jpeg = FakeJpeg(40, 0x99);
-        const std::vector<Candidate> candidates{Candidate{"camera-original.jpg", jpeg, true}};
+        const std::vector<CaptureCandidate> candidates{CaptureCandidate{jpeg, true}};
         const StateCallback quiet = [](std::string_view, std::string_view) {};
-        Check(ThrowsAs<RecordStoreError>([&] { (void)PersistOriginalExactlyOne(obstructed, alias, candidates, std::nullopt, quiet); }),
+        Check(ThrowsAs<RecordStoreError>([&] { (void)PersistOriginalExactlyOne(obstructed, alias, candidates, CaptureDeadline(), quiet); }),
             "a failure of the place is a RecordStoreError when a callback is given");
     }
 }
@@ -1384,6 +1511,8 @@ int main() {
     RunTest("TestTakenNames", TestTakenNames);
     RunTest("TestJunctionAtEveryStep", TestJunctionAtEveryStep);
     RunTest("TestJunctionAtEveryFolderOfTheOtherPlaces", TestJunctionAtEveryFolderOfTheOtherPlaces);
+    RunTest("TestHoldStore", TestHoldStore);
+    RunTest("TestHoldStoreJunctions", TestHoldStoreJunctions);
     RunTest("TestRootChecks", TestRootChecks);
     RunTest("TestLengths", TestLengths);
     RunTest("TestDeadlineAtEveryCheck", TestDeadlineAtEveryCheck);

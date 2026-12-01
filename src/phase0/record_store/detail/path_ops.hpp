@@ -96,7 +96,7 @@ void CreateDirectoryExclusive(
     const std::filesystem::path& trusted_root,
     const std::filesystem::path& directory);
 
-// Moves `from` to `to` without replacing. Checks the chain of the parent of `to` just before the move.
+// Moves `from` to `to` without replacing. Checks both parent chains just before the move.
 void PublishWithoutReplace(
     const std::filesystem::path& from,
     const std::filesystem::path& to);
