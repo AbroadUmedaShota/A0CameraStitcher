@@ -466,7 +466,17 @@ private:
             composite.frame_number=view.frame_number;
         }
         const bool read=condition_ && condition_->Read();
-        if(read && runtime_)composite.rows.push_back({"position",AgentPositionRowText(runtime_->Status().placement)});
+        if(read && runtime_){
+            const auto status=runtime_->Status();
+            composite.rows.push_back({"position",AgentPositionRowText(status.placement)});
+            // What happened to P that the person is told, in the development preview's words: a hand or corrected position that waits, a shot that left its
+            // note, the way back to the position before the hand steps. Nothing is said while P is simply the condition's or a settled hand position.
+            const auto note=LivePlacementEventText(status.placement,status.bake_failed);
+            if(!note.empty()){
+                if(IsWpdAgentV2NonEmptyText(note))composite.rows.push_back({"placementNote",note});
+                else LaneLog("C agent_placement_note_withheld=1 quality_accepted=0");
+            }
+        }
         if(out)composite.rows.push_back({"seamVideo",AgentSeamVideoRowText()});
         if(read){
             const auto& condition=condition_->source.loaded_v3->condition;
