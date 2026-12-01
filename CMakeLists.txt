@@ -1230,6 +1230,12 @@ if(BUILD_TESTING)
     target_compile_definitions(a0_camera_hold_tests PRIVATE UNICODE _UNICODE NOMINMAX)
     add_test(NAME phase0_camera_hold_contracts COMMAND a0_camera_hold_tests)
 
+    add_executable(a0_preview_capture_hold_tests tests/preview_capture_hold_tests.cpp)
+    target_include_directories(a0_preview_capture_hold_tests PRIVATE src/common/include)
+    target_link_libraries(a0_preview_capture_hold_tests PRIVATE a0_phase0_record_store_test_root bcrypt)
+    target_compile_definitions(a0_preview_capture_hold_tests PRIVATE UNICODE _UNICODE NOMINMAX)
+    add_test(NAME preview_capture_hold_contracts COMMAND a0_preview_capture_hold_tests "${CMAKE_CURRENT_SOURCE_DIR}")
+
     add_executable(a0_agent_stage3_session_tests tests/agent_stage3_session_tests.cpp)
     target_include_directories(a0_agent_stage3_session_tests PRIVATE src/common/include)
     target_link_libraries(a0_agent_stage3_session_tests PRIVATE a0_phase0_record_store_test_root shell32 ole32)
@@ -1249,7 +1255,7 @@ if(BUILD_TESTING)
 
     if(MSVC)
         foreach(a0_record_store_test a0_phase0_record_store_test_root a0_phase0_record_store_tests a0_camera_hold_tests
-            a0_agent_stage3_session_tests a0_phase0_record_store_root_parity_tests a0_evidence_output_dump)
+            a0_agent_stage3_session_tests a0_preview_capture_hold_tests a0_phase0_record_store_root_parity_tests a0_evidence_output_dump)
             target_compile_options(${a0_record_store_test} PRIVATE /W4 /permissive- /EHsc /utf-8)
         endforeach()
         set(a0_record_store_check_dir "${CMAKE_BINARY_DIR}/record_store_source_check")
@@ -2081,8 +2087,10 @@ if(BUILD_TESTING)
         add_dependencies(A0CameraStitcher.WpdDualPreview A0CameraStitcher.StillReview)
         # The libraries the preview's main links; the test binary of the confirmation screen uses the same list, so a library
         # added to the preview is added to both here.
-        set(a0_wpd_dual_preview_link_libraries a0_phase0_core a0_wpd_live_view_transfer a0_m2_render a0_m2_overlap_estimation a0_m2_offline_stitcher a0_m2_fixed_composite a0_m2_fixed_composite_v2 a0_m2_fixed_composite_condition_writer a0_m2_content_registration a0_m2_confirmed_position a0_m2_grid_sheet_tilt user32 gdi32 windowscodecs ole32 PortableDeviceGuids a0_m2_still_review_folder_reserve a0_m2_still_review_test_hooks)
+        set(a0_wpd_dual_preview_link_libraries a0_phase0_core a0_wpd_live_view_transfer a0_m2_render a0_m2_overlap_estimation a0_m2_offline_stitcher a0_m2_fixed_composite a0_m2_fixed_composite_v2 a0_m2_fixed_composite_condition_writer a0_m2_content_registration a0_m2_confirmed_position a0_m2_grid_sheet_tilt user32 gdi32 windowscodecs ole32 PortableDeviceGuids a0_m2_still_review_folder_reserve a0_m2_still_review_test_hooks a0_phase0_record_store_system_root)
         target_link_libraries(A0CameraStitcher.WpdDualPreview PRIVATE ${a0_wpd_dual_preview_link_libraries})
+        a0_defer_to_end_of_configure(a0_assert_no_link_dependency A0CameraStitcher.WpdDualPreview
+            FORBIDDEN_LIBRARIES a0_phase0_record_store_test_root)
         # The window is the one program that reads the values of a body (S): the generated header of the measured folder.
         target_link_libraries(A0CameraStitcher.WpdDualPreview PRIVATE a0_live_view_map_measured)
         target_compile_definitions(A0CameraStitcher.WpdDualPreview PRIVATE UNICODE _UNICODE NOMINMAX)
@@ -2133,6 +2141,8 @@ if(BUILD_TESTING)
             # camera, no lease), it is not installed, and it exists only in a build with the option ON.
             add_executable(a0_preview_settings_write_confirm_tests src/phase0/experimental/wpd_dual_preview_main.cpp)
             target_link_libraries(a0_preview_settings_write_confirm_tests PRIVATE ${a0_wpd_dual_preview_link_libraries} shell32 a0_live_view_map_nominal)
+            a0_defer_to_end_of_configure(a0_assert_no_link_dependency a0_preview_settings_write_confirm_tests
+                FORBIDDEN_LIBRARIES a0_phase0_record_store_test_root)
             target_compile_definitions(a0_preview_settings_write_confirm_tests PRIVATE UNICODE _UNICODE NOMINMAX A0_ENABLE_WPD_SETTINGS_WRITE=1 A0_SETTINGS_WRITE_TEST_TABLES=1)
             if(MSVC)
                 target_compile_options(a0_preview_settings_write_confirm_tests PRIVATE /W4 /permissive- /EHsc /utf-8)

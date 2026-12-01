@@ -484,8 +484,12 @@ CaptureUiOutcome SaveRecalibrationPair(const std::array<std::wstring,2>& ids,Clo
     try{
         EvidenceWriter evidence(RecalibrationReviewRoot(),NewRunId(),"wpd-recalibration-pair");
         evidence.RecordState("pair","BothLiveViewsClosed");
-        auto pair=pair_capture_backend(ids,deadline);
+        const auto held=CaptureWindowPair(ids,deadline,evidence);
+        SetWindowCaptureHoldStatus(result,held);
+        if(!held.capture)return result;
+        const auto& pair=*held.capture;
         if(!pair.complete){RecordIncompletePair(result,pair);throw std::runtime_error(pair.error);}
+        if(!result.hold_status.empty())return result;
         const auto& a=pair.originals[0];const auto& b=pair.originals[1];
         result.capture={true,true,a.path,a.bytes,a.sha256,{}};result.originals={a.path,b.path};
         record->run_root=evidence.RunRoot();record->originals={a.path,b.path};record->sha={a.sha256,b.sha256};record->measured_at_utc=RecalibrationUtcNow();
@@ -627,8 +631,11 @@ void RecalibrationStartCapture(RecalShot shot=RecalShot::plain){
     if(!(CanFocus(*cameras[0]) && CanFocus(*cameras[1]))){r.note=L"いまは撮影できません。両方のライブの映像が出てから、もう一度押してください。";return;}
     r.note.clear();
     if(capture_pending){r.note=L"いまは撮影できません（ほかの撮影が終わってから、もう一度押してください）。";Log("recalibration_ui capture_refused=1");return;}
-    RequestCapture(2);
-    if(!capture_pending){r.note=L"いまは撮影できません（Cの映像が新しくなるまで待って、もう一度押してください）。";Log("recalibration_ui capture_refused=1");return;}
+    RequestCapture(2,&r.note);
+    if(!capture_pending){
+        if(r.note.empty())r.note=L"いまは撮影できません（Cの映像が新しくなるまで待って、もう一度押してください）。";
+        Log("recalibration_ui capture_refused=1");return;
+    }
     r.capture=std::make_shared<RecalibrationCaptureRecord>();
     r.capturing_mat=shot==RecalShot::mat_first;
     r.phase=RecalPhase::capturing;

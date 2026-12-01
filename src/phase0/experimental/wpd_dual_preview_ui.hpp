@@ -48,8 +48,7 @@ struct MatTiltSource {std::string camera;std::filesystem::path original;std::opt
 struct CaptureUiOutcome {StillCaptureOutcome capture;std::optional<a0::m2::experimental::StillReviewResult> review;bool preflight_refused{};
     std::wstring preflight_status,late_object_status;
     std::optional<a0::m2::experimental::FixedCompositeSkip> composite_skip;std::string composite_detail;std::array<std::filesystem::path,2> originals;
-    // Both originals are saved and the composite step threw (the 180-second window, memory, a size mismatch, the gate). Set with
-    // capture.success: the next shot is allowed exactly as after a skip. composite_cleanup is what became of a JPEG without a report.
+    // Both originals are saved and the composite step threw. composite_cleanup is what became of a JPEG without a report.
     std::optional<CompositeFailureReason> composite_failure;ReportlessCleanup composite_cleanup{};
     // The composite and its report are both saved and the 180-second window closed before the writer returned. The composite is kept;
     // the row says the window was passed.
@@ -59,7 +58,10 @@ struct CaptureUiOutcome {StillCaptureOutcome capture;std::optional<a0::m2::exper
     // is empty), so the live C is not given its position.
     bool report_unverified{};
     // Set once both originals are saved (#440): what the tilt against the mat is measured from, after the composite step.
-    std::vector<MatTiltSource> mat_tilt_sources;};
+    std::vector<MatTiltSource> mat_tilt_sources;
+    // Both camera files passed canonical publication and reread. The camera transaction itself may still have failed or ended late.
+    bool pair_originals_published{},camera_deadline_passed{};
+    std::wstring hold_status;};
 std::future<CaptureUiOutcome> capture_future;
 using ReviewGeometry=a0::m2::experimental::PreviewReviewGeometry;
 ReviewGeometry pending_geometry;
@@ -1894,13 +1896,60 @@ std::optional<LiveFramePairSnapshot> TakeLiveFramePair(){
     return snapshot;
 }
 #endif
-void RequestCapture(int index){
+// Enabled only together with the product Agent's operator confirmation in S3-E.
+inline constexpr bool window_uses_camera_hold_records=false;
+// The real window alone has a lease. Its camera-free smoke modes must not read local hold or registration records.
+const HardwareProcessLease* window_capture_lease=nullptr;
+
+std::wstring WindowCaptureHoldText(const CameraHolds& holds){
+    namespace text=capture_stage_text;
+    if(!holds.holds_readable)
+        return WidenUtf8(text::DescribeStateReason(text::StateReason::HoldRecordUnreadable))+
+            L"。撮影用アプリの準備の画面を確認してください。";
+    std::wstring lines;
+    for(const auto& hold:holds.holds){
+        const auto cause=hold.cause?std::optional{static_cast<text::HoldCause>(*hold.cause)}:std::nullopt;
+        const auto recovery=hold.recovery==CameraHoldRecovery::power_cycle_and_card_check?
+            text::HoldRecovery::PowerCycleAndCardCheck:text::HoldRecovery::Standard;
+        const auto rendered=text::DescribeHold(static_cast<text::HoldKind>(hold.kind),cause,
+            hold.alias?std::string_view(*hold.alias):std::string_view{},recovery);
+        if(!rendered)continue;
+        if(!lines.empty())lines+=L"\n";
+        lines+=WidenUtf8(rendered->result_rows[0].text)+L"\n"+WidenUtf8(rendered->result_rows[1].text);
+    }
+    if(!holds.holds.empty())
+        lines+=std::wstring(lines.empty()?L"":L"\n")+L"撮影用アプリの準備の画面で止めを確認してください。";
+    return lines;
+}
+
+std::wstring WindowCaptureHoldRefusal(){
+    if constexpr(window_uses_camera_hold_records){
+        if(!window_capture_lease)return {};
+        try{
+            const auto digest=ReadCaptureRegistrationDigest();
+            if(digest){
+                CameraHoldSession session;
+                const auto location=record_store::HoldsLocation::From(record_store::TrustedRecordRoot::ForKnownFolder());
+                return WindowCaptureHoldText(ReadPreviewCaptureHolds(session,location,*digest));
+            }
+        }catch(...){}
+        return WindowCaptureHoldText({});
+    }
+    return {};
+}
+
+void RequestCapture(int index,std::wstring* hold_refusal=nullptr){
     if(camera_end_restart_smoke)return; // This explicit lifecycle test never exposes.
     if(settings_future.valid())return; // No exposure while the settings are being read.
 #if defined(A0_ENABLE_WPD_SETTINGS_WRITE)
     if(!SettingsWriteAdmitsCapture())return; // a settings write not confirmed holds every capture (ADR-0038 decision 8)
 #endif
     if(index<0 || index>2 || !CanFocus(*cameras[0]) || !CanFocus(*cameras[1]))return;
+    if(const auto hold=WindowCaptureHoldRefusal();!hold.empty()){
+        capture_status=hold;
+        if(hold_refusal)*hold_refusal=hold;
+        return;
+    }
     if(index==2){std::lock_guard lock(merged.mutex);
         // C without a picture because the fixed condition cannot be applied (#401) does not stop the pair capture:
         // the saved pair needs no picture of C, and its own composite step reports the same reasons (#400).
@@ -1925,13 +1974,63 @@ void RequestCapture(int index){
     capture_status=WithCaptureUnenteredAsk(index==0?L"Aを撮影する準備中：両Liveを停止しています…":index==1?L"Bを撮影する準備中：両Liveを停止しています…":L"両台撮影・確認用JPEG Mergeの準備中：両Liveを停止しています…");
     stopping=true;ClearMerge();Log("ui_capture_requested="+std::to_string(index)+" both_live_stop_required=1");
 }
-// Seams that only --pair-v3-ui-smoke replaces (a synthetic pair, a temporary settings folder and review root). The defaults are
-// what the preview always did: the real pair capture, the settings beside the identity map, the private review root.
-std::function<VerifiedStillPair(const std::array<std::wstring,2>&,Clock::time_point)> pair_capture_backend=
-    [](const std::array<std::wstring,2>& ids,Clock::time_point deadline){return CaptureStillPairShutterFirst(ids,deadline);};
+// A camera-free smoke supplies its synthetic pair. The real capture is selected separately and goes through its own admission.
+std::function<VerifiedStillPair(const std::array<std::wstring,2>&,Clock::time_point)> pair_capture_backend;
 std::optional<std::filesystem::path> pair_settings_folder_override,pair_review_root_override;
 // Only --pair-v3-ui-smoke sets this: it changes the report that was just written (it takes the path of the report), to see what a report that cannot be read back does.
 std::function<void(const std::filesystem::path&)> pair_report_tamper_override;
+template<class Capture,class Facts>
+auto CaptureWithWindowHolds(Capture&& capture,Facts&& facts,const HoldClearedCallback& cleared={}){
+    using Result=std::invoke_result_t<Capture&>;
+    if(!window_capture_lease)return PreviewHeldCapture<Result>{};
+    if constexpr(window_uses_camera_hold_records){
+        try{
+            const auto digest=ReadCaptureRegistrationDigest();
+            if(digest){
+                CameraHoldSession session;
+                const auto location=record_store::HoldsLocation::From(record_store::TrustedRecordRoot::ForKnownFolder());
+                return RunPreviewHeldCapture(session,location,*digest,std::forward<Capture>(capture),std::forward<Facts>(facts),cleared);
+            }
+        }catch(...){}
+        return PreviewHeldCapture<Result>{};
+    }else{
+        return PreviewHeldCapture<Result>{HeldPairCaptureResult::completed,capture(),{true,{}}};
+    }
+}
+
+template<class Result>
+void SetWindowCaptureHoldStatus(CaptureUiOutcome& outcome,const PreviewHeldCapture<Result>& capture){
+    outcome.hold_status=WindowCaptureHoldText(capture.holds);
+    if(outcome.hold_status.empty() && (capture.status==HeldPairCaptureResult::record_unwritable ||
+        capture.status==HeldPairCaptureResult::hold_finalization_failed))
+        outcome.hold_status=L"撮影を止める記録を確かめられません。撮影用アプリの準備の画面を確認してください。";
+}
+
+auto CaptureWindowPair(const std::array<std::wstring,2>& ids,Clock::time_point deadline,EvidenceWriter& evidence){
+    if(!window_capture_lease && pair_capture_backend)
+        return PreviewHeldCapture<VerifiedStillPair>{HeldPairCaptureResult::completed,pair_capture_backend(ids,deadline),{true,{}}};
+    return CaptureWithWindowHolds([&]{return CaptureStillPairShutterFirst(ids,deadline);},
+        [](const VerifiedStillPair& pair){return PreviewHoldFacts(pair);},
+        [&](const HoldClearedEvent& event){evidence.RecordState("pair","HoldCleared",event.alias);});
+}
+
+CaptureUiOutcome CaptureWindowSingle(const std::wstring& id,std::size_t index,Clock::time_point deadline){
+    if(!window_capture_lease)return {};
+    const auto& alias=kPreviewCaptureHoldAliases.at(index);
+    if constexpr(window_uses_camera_hold_records){
+        std::optional<StillLane> lane;
+        const auto capture=CaptureWithWindowHolds([&]{return RunStillOnce(id,alias,true,deadline,false,nullptr,&lane);},
+            [&](const VerifiedStillOriginal& original){return PreviewHoldFacts(original,index);},
+            [&](const HoldClearedEvent& event){if(lane)lane->RecordCaptureHoldCleared(event.alias);});
+        CaptureUiOutcome outcome;
+        SetWindowCaptureHoldStatus(outcome,capture);
+        if(capture.capture)outcome.capture=*capture.capture;
+        return outcome;
+    }else{
+        return {SaveStillOnce(id,alias,true,deadline),{}};
+    }
+}
+
 // How a pair that did not complete is put into the outcome (#430): out of focus, whether the preflight stopped it before either shutter,
 // what each body answered, and the image notices a body left. The pair capture and the calibration's pair capture both call this, so the
 // status row (AdvanceCapture) says the same thing for the same failure. The caller then throws pair.error.
@@ -1984,10 +2083,16 @@ CaptureUiOutcome SavePairReview(const std::array<std::wstring,2>& ids,ReviewGeom
         if(!selection.loaded && selection.reason!=a0::m2::experimental::FixedCompositeSkip::condition_absent)Log("pair_fixed_composite_condition_unusable reason="+std::string(a0::m2::experimental::FixedCompositeSkipCode(selection.reason))+" detail="+RedactPaths(selection.detail));
         composite_survives_deadline=selection.loaded && std::get_if<a0::m2::experimental::LoadedFixedCompositeConditionV3>(&*selection.loaded)!=nullptr;
         // #389: both shutters precede either import, all under this one deadline.
-        auto pair=pair_capture_backend(ids,deadline);
-        if(!pair.complete){RecordIncompletePair(result,pair);throw std::runtime_error(pair.error);}
+        const auto held=CaptureWindowPair(ids,deadline,evidence);
+        SetWindowCaptureHoldStatus(result,held);
+        if(!held.capture)return result;
+        const auto& pair=*held.capture;
+        if(!pair.published){RecordIncompletePair(result,pair);throw std::runtime_error(pair.error);}
         const auto& a=pair.originals[0];const auto& b=pair.originals[1];
-        result.capture={true,true,a.path,a.bytes,a.sha256,{}};result.originals={a.path,b.path};originals_saved=true;
+        result.pair_originals_published=true;
+        result.camera_deadline_passed=!pair.complete && Clock::now()>=deadline;
+        result.capture={pair.complete,a.closed && b.closed,a.path,a.bytes,a.sha256,{}};
+        result.originals={a.path,b.path};originals_saved=true;
         result.mat_tilt_sources=MatTiltSourcesOf(selection,result.originals,MatTiltLocalTime()); // measured after the composite step (#440)
 #if defined(A0_ENABLE_WPD_LIVE_FRAME_RECORD)
         // Before the composite, so that a composite that fails or is skipped leaves the record as it is. The condition's hash is the one of
@@ -1995,7 +2100,10 @@ CaptureUiOutcome SavePairReview(const std::array<std::wstring,2>& ids,ReviewGeom
         RecordLiveFrames(live_frames,evidence.RunRoot(),{a.sha256,b.sha256},
             selection.loaded?std::optional<std::string>(std::visit([](const auto& loaded){return loaded.file_sha256;},*selection.loaded)):std::nullopt,geometry.orientation);
 #endif
-        a0::m2::experimental::StillReviewRequest request{a.path,b.path,review_directory,a.sha256,b.sha256,evidence.RunId(),geometry,deadline};
+        // A late camera cleanup never stops an otherwise supported composite. The registered
+        // writer keeps the original deadline to drop costly correction and inspection stages.
+        const auto review_deadline=result.camera_deadline_passed && !composite_survives_deadline?Clock::time_point::max():deadline;
+        a0::m2::experimental::StillReviewRequest request{a.path,b.path,review_directory,a.sha256,b.sha256,evidence.RunId(),geometry,review_deadline};
         // #400: geometry and seam come from the fixed composite condition beside the
         // merge policy. Its absence or damage never stops the capture: the originals
         // are kept and only the composite is skipped, with the reason on screen.
@@ -2034,7 +2142,10 @@ CaptureUiOutcome SavePairReview(const std::array<std::wstring,2>& ids,ReviewGeom
         // The composite and its report are both written and verified: a window that closed meanwhile does not undo them (owner's
         // decision). The row says the window was passed; the gate is not_run when it had no time.
         if(result.review->deadline_passed || Clock::now()>=deadline){result.deadline_passed=true;Log("pair_review_after_deadline=1 files_retained=1");}
-        result.capture={true,true,result.review->jpeg,std::filesystem::file_size(result.review->jpeg),result.review->sha256,{}};
+        const auto review_bytes=std::filesystem::file_size(result.review->jpeg);
+        result.capture.path=result.review->jpeg;
+        result.capture.bytes=review_bytes;
+        result.capture.sha256=result.review->sha256;
         evidence.RecordState("pair","UncalibratedReviewReady");
         Log("pair_review_saved=1 width="+std::to_string(result.review->width)+" height="+std::to_string(result.review->height)+" mount_orientation="+a0::m2::experimental::MountOrientationName(geometry.orientation)+" originals_rotated=0 calibrated=0");
         if(const auto& fixed=result.review->fixed_composite){std::ostringstream line;line.imbue(std::locale::classic());
@@ -2058,14 +2169,12 @@ CaptureUiOutcome SavePairReview(const std::array<std::wstring,2>& ids,ReviewGeom
         // The screen and the log get a summary with no path in it (a filesystem_error carries full paths); the evidence record keeps the text.
         const auto summary=ErrorSummary(error);
         if(originals_saved){
-            // Both originals were written before the composite began. Whatever threw (the 180-second window of a composite that it stops,
-            // memory, a size mismatch, the gate), the capture is complete: no composite, originals kept, the next shot allowed as after a skip. A
-            // composite JPEG that has no report is removed so that it cannot pass for a finished one. No retry, and no session is touched here.
+            // Both originals were written before the composite began. Keep the camera and original results when the composite fails.
+            // A composite JPEG that has no report is removed so that it cannot pass for a finished one.
             // The registered composite is not stopped by the deadline, so for it the clock says nothing about why it failed.
-            const auto reason=ClassifyCompositeFailure(error,Clock::now()>=deadline && !composite_survives_deadline);
+            const auto reason=ClassifyCompositeFailure(error,Clock::now()>=deadline && !composite_survives_deadline && !result.camera_deadline_passed);
             result.review.reset();result.composite_skip.reset();
             result.composite_failure=reason;result.composite_cleanup=RemoveReportlessComposite(review_directory);
-            result.capture.success=true;result.capture.closed=true;
             const std::string code(CompositeFailureCode(reason));
             try{evidence.RecordState("pair","OriginalsSavedCompositeFailed",{},code);}catch(const std::exception&){}
             Log("pair_composite_failed=1 reason="+code+" originals_saved=2 calibrated=0 report_less_jpeg="+std::string(ReportlessCleanupCode(result.composite_cleanup)));
@@ -2091,7 +2200,7 @@ bool CompositeIsCalibrated(const CaptureUiOutcome& result){
 // the paper surface, the gate, the warnings, the stages the time budget dropped. Every other review has the one line it always had.
 std::wstring SavedCaptureStatus(const CaptureUiOutcome& result){
     std::wstring status=L"保存済み: "+result.capture.path.wstring();
-    if(result.review && result.deadline_passed)status+=L"（制限時間の180秒を過ぎましたが、合成は作れています）";
+    if(result.review && result.deadline_passed && !result.camera_deadline_passed)status+=L"（制限時間の180秒を過ぎましたが、合成は作れています）";
     if(result.review && result.report_unverified)status+=L" "+WidenUtf8(UnverifiedCompositeText());
     if(result.composite_skip)status=L"原画像2枚を保存しました（A: "+result.originals[0].wstring()+L"）。合成はしていません: "+WidenUtf8(a0::m2::experimental::FixedCompositeSkipText(*result.composite_skip));
     if(result.composite_failure){
@@ -2105,6 +2214,12 @@ std::wstring SavedCaptureStatus(const CaptureUiOutcome& result){
     if(result.review && result.review->fixed_composite_registration)
         for(const auto& line:DescribeRegistrationReview(*result.review).status)status+=std::wstring(L"\n")+WidenUtf8(line);
     if(result.review && result.review->automatic)status+=L" / "+StillAlignmentLine(*result.review->automatic);
+    if(result.camera_deadline_passed)status+=L"\n"+WidenUtf8(std::string(capture_stage_text::kDeadlineWarning.text));
+    else if((result.pair_originals_published || result.capture.published) && !result.capture.success && result.capture.closed)
+        status+=L"\nカメラ側の処理は完了しませんでした。ライブは自動で再開しません。";
+    if((result.pair_originals_published || result.capture.published) && !result.capture.closed)
+        status+=L"\nカメラの接続を閉じたことを確かめられません。ライブは再開できません。";
+    if(!result.hold_status.empty())status+=L"\n"+result.hold_status;
     return status;
 }
 // The shot is over. A composite whose report was read back gives its position to the live C; anything else (no composite, a report that could not be
@@ -2157,7 +2272,7 @@ void StartCaptureWorker(int index){
 #if defined(A0_ENABLE_WPD_LIVE_FRAME_RECORD)
                 ,live_frames
 #endif
-                );return CaptureUiOutcome{SaveStillOnce(ids[index],index==0?"CAM-A":"CAM-B",true,deadline),{}};}
+                );return CaptureWindowSingle(ids[index],static_cast<std::size_t>(index),deadline);}
         catch(const std::exception& error){CaptureUiOutcome result;result.capture.error=ErrorSummary(error);return result;}
     });
 }
@@ -2201,8 +2316,10 @@ void AdvanceCapture(HWND hwnd){
         if(RecalibrationTakeCapture(result)){} // the pair of a calibration: Live stays stopped and the job runs; a failed capture falls through to the failure below
         else
 #endif
-        if(result.capture.success && result.capture.closed){
-            captures_saved+=(result.review || result.composite_skip || result.composite_failure)?2:1;capture_status=SavedCaptureStatus(result);
+        if((result.capture.success && result.capture.closed) || result.pair_originals_published || result.capture.published){
+            const bool camera_complete=result.capture.success && result.capture.closed && result.hold_status.empty();
+            if(!result.capture.closed){capture_restart_blocked=true;all_sessions_passed=false;}
+            captures_saved+=result.pair_originals_published?2:1;capture_status=SavedCaptureStatus(result);
 #if defined(A0_ENABLE_WPD_RECALIBRATION)
             capture_status+=RecalibrationNudgeLine(result); // the cameras seem to have moved a lot: say which button to press (#434)
 #endif
@@ -2224,10 +2341,10 @@ void AdvanceCapture(HWND hwnd){
             }
             // #437: the live C is drawn from now on with the position that this JPEG was made with; no estimate is asked for. A position corrected
             // from the photos is drawn by the session started here. A smoke replaces the start of the session as the calibration's does.
-            ApplyOrEndCapture(result);
-            if(!closing){if(preview_restart_override)preview_restart_override();else StartPreview();}
+            if(result.capture.closed)ApplyOrEndCapture(result);else EndLiveCaptureHold();
+            if(camera_complete && !closing){if(preview_restart_override)preview_restart_override();else StartPreview();}
             // The pair's tilt against the mat: once, from its two originals, when the Live views run again (#440).
-            if(!closing)QueueMatTilt(std::move(result.mat_tilt_sources));
+            if(camera_complete && !closing)QueueMatTilt(std::move(result.mat_tilt_sources));
         }else{
             capture_restart_blocked=true;EndLiveCaptureHold();
             all_sessions_passed=false;capture_status=L"撮影・保存に失敗しました。再撮影せず停止中です。";
@@ -2240,6 +2357,7 @@ void AdvanceCapture(HWND hwnd){
             if(result.late_object_status.empty() && result.capture.late_object_event)result.late_object_status=DescribeStillSingleLateObject();
             // With a leftover image the one step is to tell the person in charge, so the focus or general sentence above is replaced, not stacked.
             if(!result.late_object_status.empty())capture_status=result.preflight_status.empty()?result.late_object_status:capture_status+L"\n"+result.late_object_status;
+            if(!result.hold_status.empty())capture_status=result.hold_status;
             PutCaptureUnenteredFirst();
             Log("ui_capture_failed no_retry=1");
         }
@@ -2382,7 +2500,7 @@ int RunPairV3UiSmoke(const std::filesystem::path& fixtures){
         const auto frames=ps::WriteFrames(work/"pair",ps::Flat(128),ps::Flat(128));
         pair_review_root_override=work/"reviews";
         pair_capture_backend=[&](const std::array<std::wstring,2>&,Clock::time_point){
-            VerifiedStillPair pair;pair.complete=true;pair.preflight_complete=true;pair.shutter_dispatched={true,true};
+            VerifiedStillPair pair;pair.complete=true;pair.published=true;pair.preflight_complete=true;pair.shutter_dispatched={true,true};
             const std::array<std::filesystem::path,2> paths{frames.a,frames.b};
             for(size_t i=0;i<2;++i){auto& o=pair.originals[i];o.success=true;o.closed=true;o.path=paths[i];o.bytes=std::filesystem::file_size(paths[i]);o.sha256=ps::Sha(paths[i]);}
             return pair;
@@ -3053,6 +3171,21 @@ int RunPairV3UiSmoke(const std::filesystem::path& fixtures){
                 "window closed after the report: the row says the window was passed and the composite was made");
             check(captured.str().substr(before).find("pair_composite_failed")==std::string::npos,"window closed after the report: not logged as a failure");
         }
+        // Both verified originals had already been published when the camera deadline passed.
+        {
+            pair_capture_backend=[&](const std::array<std::wstring,2>& wanted,Clock::time_point deadline){
+                auto pair=good_backend(wanted,deadline);
+                pair.complete=false;pair.error="synthetic camera cleanup deadline";
+                return pair;
+            };
+            const auto r=capture(v3.folder,m2e::MountOrientation::normal,Clock::now()-std::chrono::milliseconds(1));
+            pair_capture_backend=good_backend;
+            check(r.pair_originals_published && !r.capture.success && r.capture.closed && r.camera_deadline_passed &&
+                r.review && std::filesystem::exists(r.review->jpeg) && std::filesystem::exists(r.review->report),
+                "camera cleanup past the deadline: the verified pair still produces its composite and report");
+            check(SavedCaptureStatus(r).find(WidenUtf8(capture_stage_text::kDeadlineWarning.text))!=std::wstring::npos,
+                "camera cleanup past the deadline: the status keeps the camera failure visible beside the composite");
+        }
         // 8. The originals themselves are not saved: the failure it always was (no composite step, no 'originals saved').
         {
             const auto before=captured.str().size();
@@ -3097,7 +3230,7 @@ int RunPairV3UiSmoke(const std::filesystem::path& fixtures){
     }
     std::cout.rdbuf(original_buffer);
     std::cout<<captured.str();
-    pair_capture_backend=[](const std::array<std::wstring,2>& ids,Clock::time_point deadline){return CaptureStillPairShutterFirst(ids,deadline);};
+    pair_capture_backend=nullptr;
     pair_settings_folder_override.reset();pair_review_root_override.reset();
     std::error_code ignored;std::filesystem::remove_all(work,ignored);
     CheckButtonLayouts([&](bool ok){check(ok,"button layout");}); // #437
@@ -4599,6 +4732,14 @@ void RunLiveCHandPressSmoke(const std::function<void(bool)>& check,
         CaptureUiOutcome saved;saved.capture.success=true;saved.capture.closed=true;saved.capture.path=L"saved.jpg";
         closing=true;take(saved);closing=closing_before;
         check(capture_status==unentered+L"保存済み: saved.jpg" && capture_unentered_presses==0 && !capture_future.valid());
+        // A late camera result still displays its verified files and never starts another session automatically.
+        CaptureUiOutcome late;
+        late.pair_originals_published=true;late.camera_deadline_passed=true;late.capture.closed=true;late.capture.path=L"saved.jpg";
+        const auto restart_before=preview_restart_override;
+        unsigned unintended_restarts=0;preview_restart_override=[&]{++unintended_restarts;};
+        take(late);preview_restart_override=restart_before;
+        check(unintended_restarts==0 && capture_status.find(L"保存済み: saved.jpg")==0 &&
+            capture_status.find(WidenUtf8(capture_stage_text::kDeadlineWarning.text))!=std::wstring::npos);
         // failed: Live stays stopped and the row says so
         capture_unentered_presses=2;capture_status.clear();
         CaptureUiOutcome failed;failed.capture.success=false;
@@ -5091,6 +5232,7 @@ int RunLiveCUiSmoke(){
         // What AdvanceCapture is given: the pair was saved and its JPEG was remade with `corrected` (the level photo-corrected), from the position given.
         const auto result_of=[&](const Shot& s){
             CaptureUiOutcome outcome;outcome.capture.success=true;outcome.capture.closed=true;outcome.capture.path=L"corrected.jpg";
+            outcome.pair_originals_published=true;
             m2::StillReviewResult review;review.jpeg=L"corrected.jpg";
             m2::SavedFixedCompositeRegistration record;
             record.condition_sha256=corrected_sha;record.registration.level.level=m2::GeometryLevel::photo_corrected;record.registration.level.mapping=corrected;
@@ -5789,7 +5931,8 @@ int RunLiveCUiSmoke(){
     CheckButtonLayouts([&](bool ok){check(ok);}); // #437: the buttons at the width of a narrow screen and at a wide one
     Log("live_c_ui_checks="+std::to_string(checks)+" failures="+std::to_string(failures)+" camera_operations=0");return failures?1:0;
 }
-int RunPreviewWindow(const std::array<std::wstring,2>& ids){
+int RunPreviewWindow(const std::array<std::wstring,2>& ids,const HardwareProcessLease& lease){
+    window_capture_lease=&lease;
     registered_ids=ids;
     // Allocate before CreateWindow sends initial WM_PAINT/WM_SIZE.
     for(int i=0;i<2;++i){cameras[i]=std::make_unique<Camera>();cameras[i]->alias=i==0?"CAM-A":"CAM-B";}
@@ -5852,10 +5995,14 @@ int RunPreviewWindow(const std::array<std::wstring,2>& ids){
     if(capture_future.valid()){auto result=capture_future.get();all_sessions_passed=all_sessions_passed && result.capture.success && result.capture.closed;}
     if(state<0)all_sessions_passed=false;
 #if defined(A0_ENABLE_WPD_SETTINGS_WRITE)
-    // The hold and the shutter are one call: the hold is asked first inside RunCaptureOnce, and nothing else here reaches SaveStillOnce.
-    if(capture_once_alias && all_sessions_passed){const auto& c=*cameras[*capture_once_alias];return RunCaptureOnce([&]{auto result=SaveStillOnce(c.id,c.alias,true);return result.success && result.closed?0:1;});}
+    // Both the settings journal and any shared camera holds must admit the shot.
+    if(capture_once_alias && all_sessions_passed){const auto index=static_cast<std::size_t>(*capture_once_alias);return RunCaptureOnce([&]{const auto result=CaptureWindowSingle(cameras[index]->id,index,Clock::time_point::max());return result.capture.success && result.capture.closed?0:1;});}
 #else
-    if(capture_once_alias && all_sessions_passed){const auto& c=*cameras[*capture_once_alias];auto result=SaveStillOnce(c.id,c.alias,true);return result.success && result.closed?0:1;}
+    if(capture_once_alias && all_sessions_passed){
+        const auto index=static_cast<std::size_t>(*capture_once_alias);
+        const auto result=CaptureWindowSingle(cameras[index]->id,index,Clock::time_point::max());
+        return result.capture.success && result.capture.closed?0:1;
+    }
 #endif
     if(!cleanup_only){std::lock_guard lock(merged.mutex);
         // A C that is not drawn because the fixed condition cannot be applied is the shown behaviour, not a missing picture (#401).

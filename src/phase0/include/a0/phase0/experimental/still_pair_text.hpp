@@ -1,4 +1,6 @@
 #pragma once
+#include "a0/phase0/experimental/capture_stage_text.hpp"
+#include "a0/phase0/experimental/fixed_composite_text.hpp"
 #include "a0/phase0/experimental/still_pair.hpp"
 #include <cstdint>
 #include <cwchar>
@@ -14,6 +16,7 @@ inline std::wstring CodeText(std::uint16_t code){
     wchar_t text[16]{};std::swprintf(text,16,L"0x%04X",static_cast<unsigned>(code));return text;
 }
 inline std::wstring BodyName(int index){return index==0?L"A":L"B";}
+inline std::string_view BodyAlias(int index){return index==0?"CAM-A":"CAM-B";}
 inline bool IsNoticeEvent(const VerifiedStillPreflight& status){
     return status.kind==StillPreflightKind::Event && !(status.event_code && *status.event_code==0xc101);
 }
@@ -44,6 +47,8 @@ inline std::wstring BodyLine(const VerifiedStillPair& pair,int index){
     case StillPreflightKind::NotSettled:return name+L"本体の状態が続けて変わったので止めました。";
     case StillPreflightKind::Quality:return name+L"画質が JPEG Fine になっていません。";
     case StillPreflightKind::Size:return name+L"画像サイズが L になっていません。";
+    case StillPreflightKind::RecordingMedia:return WidenUtf8(capture_stage_text::DescribeLocalNotice(
+        capture_stage_text::LocalNotice::RecordingDestination,BodyAlias(index)));
     case StillPreflightKind::LiveViewOn:return name+L"ライブビューが止まり切っていませんでした。";
     case StillPreflightKind::NotReady:return name+L"本体が 10 秒たっても準備中のままでした。";
     case StillPreflightKind::OutOfFocus:return name+L"ピントが合っていないと本体が答えました。";
@@ -75,7 +80,7 @@ inline std::wstring DescribeStillPairPreflightRefusal(const VerifiedStillPair& p
         switch(status.kind){
         case StillPreflightKind::Event:if(IsImageEvent(status))escalate=true;else notice=true;break;
         case StillPreflightKind::NotSettled:case StillPreflightKind::LiveViewOn:case StillPreflightKind::NotReady:notice=true;break;
-        case StillPreflightKind::Quality:case StillPreflightKind::Size:settings=true;break;
+        case StillPreflightKind::Quality:case StillPreflightKind::Size:case StillPreflightKind::RecordingMedia:settings=true;break;
         case StillPreflightKind::OutOfFocus:focus=true;break;
         default:escalate=true;break;
         }
