@@ -3,7 +3,8 @@
 // The local identity map and the WPD stable identity, moved unchanged out of
 // phase0.hpp and wpd_transport.hpp. They are small on purpose: this header does not
 // declare anything that deletes, captures or reads the environment, and its
-// definitions (wpd_identity.cpp) read and write the map file only. phase0.hpp and
+// definitions read and write the map file only: wpd_identity.cpp reads it, and
+// wpd_identity_write.cpp (Save and Bind) writes it. phase0.hpp and
 // wpd_transport.hpp include this header.
 
 #include <filesystem>

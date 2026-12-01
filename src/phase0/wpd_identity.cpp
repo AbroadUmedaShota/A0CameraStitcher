@@ -20,7 +20,6 @@
 // location) or wpd_transport.cpp (the code that deletes objects on the card).
 
 namespace fs = std::filesystem;
-using a0::phase0::json_text::JsonEscape;
 using a0::phase0::json_text::JsonUnescape;
 
 namespace a0::phase0 {
@@ -64,29 +63,7 @@ void IdentityMap::Load() {
     if (std::regex_search(body, match, b_pattern)) cam_b_ = JsonUnescape(match[1].str());
 }
 
-void IdentityMap::Save() const {
-    fs::create_directories(path_.parent_path());
-    const fs::path partial = path_.string() + ".partial";
-    if (fs::exists(partial)) throw std::runtime_error("camera map partial exists; inspect before retrying");
-    std::ofstream output(partial);
-    if (!output) throw std::runtime_error("cannot write local camera map");
-    output << "{\n  \"CAM-A\": " << (cam_a_ ? "\"" + JsonEscape(*cam_a_) + "\"" : "null")
-           << ",\n  \"CAM-B\": " << (cam_b_ ? "\"" + JsonEscape(*cam_b_) + "\"" : "null") << "\n}\n";
-    output.flush();
-    if (!output) throw std::runtime_error("cannot flush local camera map");
-    output.close();
-    if (!fs::exists(path_)) { fs::rename(partial, path_); return; }
-    const fs::path backup = path_.string() + ".previous";
-    if (fs::exists(backup)) throw std::runtime_error("camera map backup exists; inspect before retrying");
-    fs::rename(path_, backup);
-    try {
-        fs::rename(partial, path_);
-        fs::remove(backup);
-    } catch (...) {
-        if (!fs::exists(path_) && fs::exists(backup)) fs::rename(backup, path_);
-        throw;
-    }
-}
+// Save and Bind (the writing half) are in wpd_identity_write.cpp, which the WPD Camera Agent does not compile.
 
 std::optional<std::string> IdentityMap::FindAlias(std::string_view stable_identity) const {
     if (cam_a_ && *cam_a_ == stable_identity) return "CAM-A";
@@ -117,16 +94,6 @@ void IdentityMap::ValidateBinding(std::string_view alias, std::string_view stabl
     if (target) {
         throw std::runtime_error("camera alias is already bound; manual review is required");
     }
-}
-
-void IdentityMap::Bind(std::string_view alias, std::string_view stable_identity) {
-    ValidateBinding(alias, stable_identity);
-    if (const auto existing_alias = FindAlias(stable_identity); existing_alias && *existing_alias == alias) {
-        return;
-    }
-    auto& target = alias == "CAM-A" ? cam_a_ : cam_b_;
-    target = std::string(stable_identity);
-    Save();
 }
 
 const fs::path& IdentityMap::Path() const noexcept { return path_; }
