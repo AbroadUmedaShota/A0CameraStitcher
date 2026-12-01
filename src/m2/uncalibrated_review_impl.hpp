@@ -14,7 +14,7 @@ EncodedJpegIdentity EncodeReview(IWICImagingFactory* factory,Image& image,const 
     if(format!=GUID_WICPixelFormat24bppBGR)throw std::runtime_error("review encoder rejected BGR");
     CheckHresult(frame->WritePixels(image.height,image.width*3,static_cast<UINT>(image.bgr.size()),image.bgr.data()),"review pixels");
     CheckHresult(frame->Commit(),"review frame commit");CheckHresult(encoder->Commit(),"review commit");
-    frame.reset();properties.reset();encoder.reset();const auto bytes=stream->Snapshot();return stream->Identity(bytes);
+    frame.reset();properties.reset();encoder.reset();const auto bytes=stream->Snapshot();return stream->Identity(bytes,ProviderSha256);
 }
 std::string ReviewPathJson(const std::filesystem::path& path){
     const auto u8=path.generic_u8string();return a0::common::protocol_json::JsonEscape(std::string(reinterpret_cast<const char*>(u8.data()),u8.size()));
@@ -147,12 +147,12 @@ StillReviewResult WriteUncalibratedStillReview(const StillReviewRequest& r){
         // #417: the registered composite decodes A and B at the same time, B on its own apartment and factory. The other paths
         // decode one after the other as before.
         std::exception_ptr b_error;
-        std::thread decode_b([&]{try{ComApartment b_apartment;auto b_factory=CreateFactory();b=ReadJpegSnapshot(b_factory.get(),b_file,"review CAM-B",true);}
+        std::thread decode_b([&]{try{ComApartment b_apartment;auto b_factory=CreateFactory();b=ReadJpegSnapshot(b_factory.get(),b_file,"review CAM-B",true,ProviderSha256);}
             catch(...){b_error=std::current_exception();}});
-        try{a=ReadJpegSnapshot(factory.get(),a_file,"review CAM-A",true);}catch(...){decode_b.join();throw;}
+        try{a=ReadJpegSnapshot(factory.get(),a_file,"review CAM-A",true,ProviderSha256);}catch(...){decode_b.join();throw;}
         decode_b.join();
         if(b_error)std::rethrow_exception(b_error);
-    }else{a=ReadJpegSnapshot(factory.get(),a_file,"review CAM-A",true);b=ReadJpegSnapshot(factory.get(),b_file,"review CAM-B",true);}
+    }else{a=ReadJpegSnapshot(factory.get(),a_file,"review CAM-A",true,ProviderSha256);b=ReadJpegSnapshot(factory.get(),b_file,"review CAM-B",true,ProviderSha256);}
     if(ToLowerHex(a.sha256)!=r.camera_a_sha256 || ToLowerHex(b.sha256)!=r.camera_b_sha256)throw std::invalid_argument("review source hash differs from capture transaction");
     if(a.image.width!=b.image.width || a.image.height!=b.image.height)throw std::invalid_argument("review source dimensions differ");
     const auto width=a.image.width,height=a.image.height;
@@ -387,7 +387,7 @@ StillReviewResult WriteUncalibratedStillReview(const StillReviewRequest& r){
     StillReviewResult result;result.jpeg=final;result.report=job/L"uncalibrated-review.json";
     result.width=output_width;result.height=output_height;result.sha256=ToLowerHex(encoded.sha256);
     {
-        LockedReadFile saved(final,false,true);auto decoded=ReadJpegSnapshot(factory.get(),saved,"saved review",true);
+        LockedReadFile saved(final,false,true);auto decoded=ReadJpegSnapshot(factory.get(),saved,"saved review",true,ProviderSha256);
         if(decoded.sha256!=encoded.sha256 || decoded.compressed.size()!=encoded.size || decoded.image.width!=output_width || decoded.image.height!=output_height)
             throw std::runtime_error("saved review verification failed");
         const auto divisor=std::max(1u,(std::max(output_width,output_height)+1199)/1200);
@@ -397,7 +397,7 @@ StillReviewResult WriteUncalibratedStillReview(const StillReviewRequest& r){
             const auto source=(static_cast<size_t>(y*divisor)*output_width+x*divisor)*3,target=(static_cast<size_t>(y)*result.thumbnail.width+x)*3;
             std::copy_n(decoded.image.bgr.data()+source,3,result.thumbnail.bgr.data()+target);
         }
-        ValidateSnapshotHash(decoded,saved,"saved review");
+        ValidateSnapshotHash(decoded,saved,"saved review",ProviderSha256);
     }
     // The composite JPEG is saved and verified. The deadline does not undo it, for any review: no check after this point stops the
     // writer. A window that closes meanwhile is noted (StillReviewResult::deadline_passed) and the report is still written, so that
@@ -413,7 +413,7 @@ StillReviewResult WriteUncalibratedStillReview(const StillReviewRequest& r){
         if(reg_profile->profile_id && !reg_profile->profile_id->empty())id.profile_id=reg_profile->profile_id;
         id.seam_origin=std::string(FixedSeamOriginName(c.seam.origin));
         reg_record=RecordOfCapture(id,*reg_request,*reg_prepared,[](const std::vector<unsigned char>& v){Sha256Provider s;return ToLowerHex(s.Compute(v));});
-    }    ValidateSnapshotHash(a,a_file,"review CAM-A");ValidateSnapshotHash(b,b_file,"review CAM-B");note_deadline();
+    }    ValidateSnapshotHash(a,a_file,"review CAM-A",ProviderSha256);ValidateSnapshotHash(b,b_file,"review CAM-B",ProviderSha256);note_deadline();
     std::ostringstream report;
     report.imbue(std::locale::classic());report<<std::setprecision(17);
     const bool similarity=r.manual_revision && (r.manual_revision->rotation_degrees!=0 || r.manual_revision->scale!=1);

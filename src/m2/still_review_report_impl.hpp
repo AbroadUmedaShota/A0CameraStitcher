@@ -645,7 +645,7 @@ SavedStillReview LoadSavedStillReview(const std::filesystem::path& path){
     Sha256Provider sha;if(ToLowerHex(sha.Compute(report.ReadAll(256*1024)))!=record.report_sha256)ReviewReject();
     ComApartment apartment;auto factory=CreateFactory();
     for(int i=0;i<3;++i){const auto& file=i==0?a:i==1?b:output;JpegDimensions dimensions{};
-        const auto snapshot=ReadJpegSnapshotStructureOnly(factory.get(),file,"saved review binding",true,&dimensions);
+        const auto snapshot=ReadJpegSnapshotStructureOnly(factory.get(),file,"saved review binding",true,ProviderSha256,&dimensions);
         const auto& hash=i==0?record.camera_a_sha256:i==1?record.camera_b_sha256:record.jpeg_sha256;
         const auto size=i==0?record.camera_a_bytes:i==1?record.camera_b_bytes:record.jpeg_bytes;
         if(ToLowerHex(snapshot.sha256)!=hash || snapshot.compressed.size()!=size || dimensions.width!=(i<2?record.source_width:record.width) || dimensions.height!=(i<2?record.source_height:record.height))ReviewReject();
@@ -691,7 +691,7 @@ std::string DescribeSavedReviewEvaluationInputs(const std::filesystem::path& pat
 }
 render::BgrImage LoadStillReviewImage(const SavedStillReview& record){
     V2PathPins pins;pins.Pin(record.jpeg);LockedReadFile file(record.jpeg,false,true);ComApartment apartment;auto factory=CreateFactory();
-    auto image=ReadJpegSnapshot(factory.get(),file,"review inspection image",true);
+    auto image=ReadJpegSnapshot(factory.get(),file,"review inspection image",true,ProviderSha256);
     if(ToLowerHex(image.sha256)!=record.jpeg_sha256 || image.compressed.size()!=record.jpeg_bytes || image.image.width!=record.width || image.image.height!=record.height)ReviewReject();
     return std::move(image.image);
 }
@@ -699,7 +699,7 @@ std::array<render::BgrImage,2> LoadStillReviewSources(const SavedStillReview& re
     V2PathPins pins;pins.Pin(record.camera_a_original);pins.Pin(record.camera_b_original);
     LockedReadFile a(record.camera_a_original,false,true),b(record.camera_b_original,false,true);if(a.SameFileAs(b))ReviewReject();
     ComApartment apartment;auto factory=CreateFactory();std::array<render::BgrImage,2> images;
-    for(int i=0;i<2;++i){auto image=ReadJpegSnapshot(factory.get(),i==0?a:b,"comparison source",true);
+    for(int i=0;i<2;++i){auto image=ReadJpegSnapshot(factory.get(),i==0?a:b,"comparison source",true,ProviderSha256);
         if(ToLowerHex(image.sha256)!=(i==0?record.camera_a_sha256:record.camera_b_sha256) || image.compressed.size()!=(i==0?record.camera_a_bytes:record.camera_b_bytes) || image.image.width!=record.source_width || image.image.height!=record.source_height)ReviewReject();
         images[i]=std::move(image.image);OrientRenderInput(images[i],record.geometry.orientation);
     }return images;

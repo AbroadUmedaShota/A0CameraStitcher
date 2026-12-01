@@ -696,6 +696,20 @@ else()
     target_compile_options(a0_m2_offline_stitcher PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 
+# The immutable-file and WIC tools that the offline stitcher's publish path and the still review writer both use (src/m2/review_io.hpp is
+# private to src/m2). SHA-256 is the caller's; the library neither loads nor names a cryptography provider and creates no folder. The
+# offline stitcher always links it, so it is defined in every build.
+add_library(a0_m2_review_io src/m2/review_io.cpp)
+target_include_directories(a0_m2_review_io PUBLIC src/m2/include src/common/include)
+target_link_libraries(a0_m2_review_io PUBLIC a0_m2_render PRIVATE ole32 windowscodecs)
+target_compile_definitions(a0_m2_review_io PRIVATE UNICODE _UNICODE NOMINMAX)
+if(MSVC)
+    target_compile_options(a0_m2_review_io PRIVATE /W4 /permissive- /EHsc)
+else()
+    target_compile_options(a0_m2_review_io PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+target_link_libraries(a0_m2_offline_stitcher PRIVATE a0_m2_review_io)
+
 add_executable(A0CameraStitcher.M2Adapter
     src/m2/offline_stitcher_adapter_main.cpp
 )
