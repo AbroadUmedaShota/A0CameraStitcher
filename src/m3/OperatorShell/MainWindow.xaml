@@ -1331,7 +1331,8 @@
                                                                 <Button Content="↺ 左に回す" Command="{Binding StepCommand}" CommandParameter="RotateCcw" Margin="0,0,4,4" />
                                                                 <Button Content="右に回す ↻" Command="{Binding StepCommand}" CommandParameter="RotateCw" Margin="0,0,0,4" />
                                                             </UniformGrid>
-                                                            <Button Margin="0,4,0,0" Content="自動の位置に戻す" Command="{Binding AutomaticCommand}" />
+                                                            <Button Margin="0,4,0,0" Content="自動の位置に戻す" Command="{Binding AutomaticCommand}"
+                                                                    Visibility="{Binding ShowReturnToAutomatic, Converter={StaticResource BoolToVisibilityConverter}}" />
                                                             <TextBlock Text="{Binding StepReason}" TextWrapping="Wrap" Style="{StaticResource MutedTextStyle}" />
                                                             <TextBlock Text="水平" Margin="0,8,0,0" Style="{StaticResource SectionTitleStyle}" />
                                                             <ItemsControl ItemsSource="{Binding LevelRows}">

@@ -64,6 +64,13 @@ public sealed class WpdCaptureStageViewModel : ObservableObject
     private bool _closed;
     private string _notice = string.Empty;
 
+    internal WpdCaptureStageViewModel(WpdCameraAgentLifecycleV3 host)
+        : this(null, host, host.StartsRealAgent ? WpdPairReviewService.ForKnownFolder()
+            : throw new ArgumentException("The product capture stage requires the real Agent lifecycle.", nameof(host)),
+            new WpdLiveStageOptions())
+    {
+    }
+
     // The window's opt-in test seam injects a fake client and an isolated LocalAppData directory.
     internal WpdCaptureStageViewModel(IWpdCameraAgentClientV3 client, string syntheticLocalApplicationData,
         Func<byte[], ImageSource?>? decoder = null)
@@ -119,6 +126,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject
     public ICommand LiveCommand => _live;
     public ICommand StepCommand => _step;
     public ICommand AutomaticCommand => _automatic;
+    public bool ShowReturnToAutomatic => AgentAllows(WpdV3Press.ReturnToAutomatic);
     public ICommand RetakeCommand => _retake;
     public ICommand CalibrationCommand => _calibration;
     public ICommand OpenSettingsCommand => _openSettings;

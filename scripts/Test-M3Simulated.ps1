@@ -677,27 +677,24 @@ try {
     }
     $windowCreations = @(Get-ChildItem -LiteralPath $shellRoot -Recurse -Filter '*.cs' | Where-Object { $_.FullName -notmatch '[\\/](obj|bin)[\\/]' } | Select-String -Pattern 'new MainWindow\(' | ForEach-Object { $_.Path } | Sort-Object -Unique)
     Assert-Condition (@($windowCreations | Where-Object { -not ($_.EndsWith('App.xaml.cs') -or $_.EndsWith('LaunchWindow.xaml.cs')) }).Count -eq 0) 'Only App and the launch window may create the operator window (issue #351).'
-    # Issue #351, stage 2: the joined video stage of the WPD route. The product's window builds the stage on the stage 2 lifecycle
-    # in one place (the public constructor), a window on a test root takes only a fake lifecycle (an internal constructor that needs
-    # a test root), the product takes only the real one, and nothing chooses the stage from a file, an environment value, an
-    # argument or the registry.
+    # Issue #351: the public window composes the stage 3 capture route. The earlier joined video stage is kept for isolated tests.
     $compositeStagePath = Join-Path $shellRoot 'ViewModels/WpdCompositeStageViewModel.cs'
     $compositeStageText = Get-Content -Raw -LiteralPath $compositeStagePath
     Assert-Condition ($mainWindowCodeText.Contains('internal MainWindow(string syntheticTestRoot, WpdCompositeStageViewModel compositeStage)')) 'The window with the joined video stage must stay internal (issue #351).'
-    Assert-Condition ($mainWindowCodeText -match 'compositeStage is not null\s*&&\s*\(environment != DualCameraExecutionEnvironment\.HardwareDual \|\| wpdAgentHost is not null\)') 'The joined video stage must run only on the WPD route of the hardware dual environment (issue #351).'
-    Assert-Condition ($mainWindowCodeText -match 'compositeStage is not null && syntheticTestRoot is not null && compositeStage\.StartsRealAgent') 'A window on a test root must refuse the joined video stage on the real stage 2 Agent life (issue #351).'
-    Assert-Condition ($mainWindowCodeText -match 'compositeStage is not null && syntheticTestRoot is null && !compositeStage\.StartsRealAgent') 'The window of the product must run the joined video stage on the real stage 2 Agent life only (issue #351).'
-    Assert-Condition ($mainWindowCodeText -notmatch 'new\s+WpdCameraAgentLifecycle\s*\(') 'The product must make no stage 1 Agent life: its WPD route is the stage 2 one (issue #351).'
+    Assert-Condition ($mainWindowCodeText -match 'if \(compositeStage is not null &&\s*\(environment != DualCameraExecutionEnvironment\.HardwareDual \|\| syntheticTestRoot is null \|\|\s*compositeStage\.StartsRealAgent \|\| wpdAgentHost is not null\)\)') 'The stage 2 test window requires a hardware-dual environment, isolated root and fake Agent (issue #351).'
+    Assert-Condition ($mainWindowCodeText -match 'captureStage\.StartsRealAgent != \(syntheticTestRoot is null\)') 'The stage 3 product window requires a real lifecycle and the test window requires a fake one (issue #351).'
+    Assert-Condition ($mainWindowCodeText -match 'if \(captureStage is not null &&\s*\(environment != DualCameraExecutionEnvironment\.HardwareDual \|\| wpdAgentHost is not null \|\| compositeStage is not null\)\)') 'The stage 3 window requires the hardware-dual WPD route (issue #351).'
+    Assert-Condition ($mainWindowCodeText -notmatch 'new\s+WpdCameraAgentLifecycle(?:V2)?\s*\(') 'The product uses only the stage 3 Agent life (issue #351).'
     # App.xaml.cs does not reach the stage: the window makes it. No launch option, setting, environment value or registry value picks
     # a stage, and the window reads none of them.
-    foreach ($closedGateWord in @('WpdCompositeStage', 'WpdCameraAgentLifecycleV2')) {
-        Assert-Condition (-not $appStartupTextEarly.Contains($closedGateWord)) "App.xaml.cs must not reach the joined video stage ('$closedGateWord'): the window makes it (issue #351)."
+    foreach ($closedGateWord in @('WpdCompositeStage', 'WpdCameraAgentLifecycleV2', 'WpdCaptureStage', 'WpdCameraAgentLifecycleV3')) {
+        Assert-Condition (-not $appStartupTextEarly.Contains($closedGateWord)) "The window must select the WPD implementation ('$closedGateWord') (issue #351)."
     }
     Assert-Condition ($appStartupTextEarly -notmatch '(?i)stage') 'App.xaml.cs must not choose a stage: no launch option, setting or variable picks one (issue #351).'
     Assert-Condition ($mainWindowCodeText -notmatch 'GetEnvironmentVariable|GetCommandLineArgs|Registry|Settings\.Default|ConfigurationManager') 'The window must not read an argument, an environment value, a setting or the registry (issue #351).'
-    $stageMakers = @(Get-ChildItem -LiteralPath $shellRoot -Recurse -Filter '*.cs' | Where-Object { $_.FullName -notmatch '[\\/](obj|bin)[\\/]' -and $_.Name -ne 'MainWindow.xaml.cs' } | Select-String -Pattern 'new\s+WpdCompositeStageViewModel\s*\(|new\s+WpdCameraAgentLifecycleV2\s*\(')
-    Assert-Condition ($stageMakers.Count -eq 0) 'Nothing but the window makes the joined video stage or the stage 2 lifecycle (issue #351).'
-    Assert-Condition (([regex]::Matches($mainWindowCodeText, 'new\s+WpdCompositeStageViewModel\s*\(')).Count -eq 1 -and ([regex]::Matches($mainWindowCodeText, 'new\s+WpdCameraAgentLifecycleV2\s*\(')).Count -eq 1) 'The window must make the joined video stage and the stage 2 lifecycle in one place each (issue #351).'
+    $stageMakers = @(Get-ChildItem -LiteralPath $shellRoot -Recurse -Filter '*.cs' | Where-Object { $_.FullName -notmatch '[\\/](obj|bin)[\\/]' -and $_.Name -ne 'MainWindow.xaml.cs' } | Select-String -Pattern 'new\s+Wpd(?:Capture|Composite)StageViewModel\s*\(|new\s+WpdCameraAgentLifecycleV[23]\s*\(')
+    Assert-Condition ($stageMakers.Count -eq 0) 'The WPD lifecycle and stage are composed in the window (issue #351).'
+    Assert-Condition (([regex]::Matches($mainWindowCodeText, 'new\s+WpdCaptureStageViewModel\s*\(')).Count -eq 1 -and ([regex]::Matches($mainWindowCodeText, 'new\s+WpdCameraAgentLifecycleV3\s*\(')).Count -eq 1) 'The window composes the capture stage and the stage 3 lifecycle in one place (issue #351).'
     Assert-Condition (([regex]::Matches($mainWindowCodeText, 'public MainWindow\(')).Count -eq 1 -and ([regex]::Matches($mainWindowCodeText, 'wpdCameraAgentExecutablePath is null')).Count -eq 1) 'The window must have one public constructor, and the stage must be made only there (issue #351).'
     Assert-Condition ($viewModelText -match 'internal bool IsWpdRoute\s*=>\s*WpdLiveStage is not null \|\| WpdCompositeStage is not null \|\| WpdCaptureStage is not null;') 'IsWpdRoute must be decided by the stages of the WPD route alone (issue #351).'
     # The joined video and its frames are shown and never written: nothing that holds the picture or asks for the frame
@@ -717,10 +714,7 @@ try {
     # out of the screen and encoded it would hold none of the words above).
     $pictureEncoders = @(Get-ChildItem -LiteralPath $shellRoot -Recurse -Filter '*.cs' | Where-Object { $_.FullName -notmatch '[\\/](obj|bin|Simulated)[\\/]' } | Select-String -Pattern 'BitmapEncoder|RenderTargetBitmap')
     Assert-Condition ($pictureEncoders.Count -eq 0) "Nothing in the operator app outside Simulated may encode or draw a picture: $(@($pictureEncoders | ForEach-Object { $_.Path }) -join ', ') (issue #351)."
-    # The window of the product passes the joined video stage on the stage 2 lifecycle, and no stage 1 host and no test options: the
-    # public constructor's call has this spelling, and the stage's own source has no flag for a state it cannot read (such a state
-    # is the not-trusted path).
-    Assert-Condition ($mainWindowCodeText -match 'captureRecoveryRunCount, null, null, null,\s*wpdCameraAgentExecutablePath is null\s*\?\s*null\s*:\s*new WpdCompositeStageViewModel\(new WpdCameraAgentLifecycleV2\(AppContext\.BaseDirectory, wpdCameraAgentExecutablePath\)\)\)') 'The public window constructor must pass the joined video stage on the stage 2 lifecycle, and no stage 1 host and no test options (issue #351).'
+    Assert-Condition ($mainWindowCodeText -match 'captureRecoveryRunCount, null, null, null, null,\s*wpdCameraAgentExecutablePath is null\s*\?\s*null\s*:\s*new WpdCaptureStageViewModel\(new WpdCameraAgentLifecycleV3\(AppContext\.BaseDirectory, wpdCameraAgentExecutablePath\)\)\)') 'The public WPD window selects the real stage 3 lifecycle and capture stage (issue #351).'
     Assert-Condition (-not $compositeStageText.Contains('_unreadable')) 'A state that cannot be read has no flag of its own: it is the not-trusted path (issue #351).'
     # The view is held in one field. It starts as the joined video and changes only in the setter the screen's list binds to.
     Assert-Condition (([regex]::Matches($compositeStageText, '\b_viewMode\s*=(?!=)')).Count -eq 2 -and $compositeStageText.Contains('private WpdCompositeViewMode _viewMode = WpdCompositeViewMode.Joined;')) 'The view must start as the joined video and change only in its setter (issue #351).'

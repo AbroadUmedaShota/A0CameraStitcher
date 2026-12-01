@@ -59,10 +59,10 @@ public partial class MainWindow : Window
         int captureRecoveryRunCount = 1,
         string? wpdCameraAgentExecutablePath = null)
         : this(environment, dualCameraAgentExecutablePath, dualWpdCameraMapPath, captureRecoveryOnly,
-            approvedCaptureProfilePath, dualIdentityProofPath, captureRecoveryRunCount, null, null, null,
+            approvedCaptureProfilePath, dualIdentityProofPath, captureRecoveryRunCount, null, null, null, null,
             wpdCameraAgentExecutablePath is null
                 ? null
-                : new WpdCompositeStageViewModel(new WpdCameraAgentLifecycleV2(AppContext.BaseDirectory, wpdCameraAgentExecutablePath)))
+                : new WpdCaptureStageViewModel(new WpdCameraAgentLifecycleV3(AppContext.BaseDirectory, wpdCameraAgentExecutablePath)))
     {
     }
 
@@ -84,8 +84,7 @@ public partial class MainWindow : Window
     {
     }
 
-    // The same window with the joined video stage (the stage 2 agreement) on a fake Agent life. For the test assembly only:
-    // the window of the product is made by the public constructor, which makes the same stage on the real Agent life.
+    // The earlier joined video screen can still be exercised with a fake Agent and isolated data.
     internal MainWindow(string syntheticTestRoot, WpdCompositeStageViewModel compositeStage)
         : this(DualCameraExecutionEnvironment.HardwareDual, null, null, false, null, null, 1,
             Path.GetFullPath(syntheticTestRoot), null, null,
@@ -137,18 +136,15 @@ public partial class MainWindow : Window
         // A test root never starts a real Agent: the host that does is refused there.
         if (syntheticTestRoot is not null && wpdAgentHost is WpdCameraAgentLifecycle)
             throw new ArgumentException("A test root cannot be combined with the real Agent life.", nameof(wpdAgentHost));
-        // The joined video stage is the stage of the product's WPD route. The product (no test root) runs it on the real Agent
-        // life only, and a test root runs it on a fake life only: a test root never starts a real Agent.
         if (compositeStage is not null &&
-            (environment != DualCameraExecutionEnvironment.HardwareDual || wpdAgentHost is not null))
-            throw new ArgumentException("The joined video stage runs only on the WPD route of the hardware dual environment.", nameof(compositeStage));
-        if (compositeStage is not null && syntheticTestRoot is not null && compositeStage.StartsRealAgent)
-            throw new ArgumentException("A test root cannot be combined with the real Agent life.", nameof(compositeStage));
-        if (compositeStage is not null && syntheticTestRoot is null && !compositeStage.StartsRealAgent)
-            throw new ArgumentException("The window of the product runs on the real Agent life only.", nameof(compositeStage));
+            (environment != DualCameraExecutionEnvironment.HardwareDual || syntheticTestRoot is null ||
+             compositeStage.StartsRealAgent || wpdAgentHost is not null))
+            throw new ArgumentException("The stage 2 window requires a fake Agent and an isolated hardware-dual test root.", nameof(compositeStage));
         if (captureStage is not null &&
-            (syntheticTestRoot is null || captureStage.StartsRealAgent || wpdAgentHost is not null || compositeStage is not null))
-            throw new ArgumentException("The capture stage currently uses the isolated window constructor.", nameof(captureStage));
+            (environment != DualCameraExecutionEnvironment.HardwareDual || wpdAgentHost is not null || compositeStage is not null))
+            throw new ArgumentException("The capture stage requires the hardware dual WPD route.", nameof(captureStage));
+        if (captureStage is not null && captureStage.StartsRealAgent != (syntheticTestRoot is null))
+            throw new ArgumentException("The capture stage requires a product root for a real Agent or an isolated root for a fake Agent.", nameof(captureStage));
         if ((wpdAgentHost is not null || compositeStage is not null || captureStage is not null) &&
             (captureRecoveryOnly || dualWpdCameraMapPath is not null || dualCameraAgentExecutablePath is not null))
             throw new ArgumentException("The WPD route takes none of the dual Camera Agent options.");

@@ -385,7 +385,12 @@ void TestSourceBoundaries(const fs::path& source) {
     std::ifstream main(source / "src/phase0/wpd_camera_agent_main.cpp", std::ios::binary);
     Check(main.good(), "could inspect the product Agent main");
     const std::string body{std::istreambuf_iterator<char>(main), std::istreambuf_iterator<char>()};
-    Check(body.find("wpd_camera_agent_v3_") == std::string::npos, "the product Agent main leaves v3 dormant");
+    Check(body.find("WpdCameraAgentV3Dispatcher<ProductSession>") != std::string::npos &&
+        body.find("MakeWpdAgentProductStillBoundaries<ProductLiveSession>") != std::string::npos &&
+        body.find("ReadCaptureRegistrationSnapshot") != std::string::npos,
+        "the product entry binds v3 to the verified registration and still port");
+    Check(body.find("WpdCameraAgentV2Dispatcher<") == std::string::npos,
+        "the product entry has a single active dispatcher");
 }
 } // namespace
 
