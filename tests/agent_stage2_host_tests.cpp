@@ -1150,15 +1150,32 @@ void Sources(const fs::path& root) {
     CHECK(Count(session_source, "AgentHandSessionEnds(") == 1 && Count(session_source, ".Drain(") == 0 && Count(session_source, "SetNotice(") == 0);
     // The order of the development preview's session start: the hand lane ends the session before (the check that runs is waited for, what
     // waited is dropped and the sentence is said again) before the machine is copied, and both before the condition is read; the new
-    // session is noted after its runtime is made. The machine is kept apart from the runtime.
-    CHECK(Count(session_source, "placement_carry_=runtime_->PlacementMachine();") == 2 && Count(session_source, "config.placement=placement_carry_;") == 1);
+    // session is noted after its runtime is made. The machine is kept apart from the runtime. It is copied at three places and nowhere else, each
+    // named by the function it stands in: twice in the start of the lanes (before the runtime of the session before goes, and after the new runtime
+    // is made), and once when the lanes cannot start (after a position corrected from the photos that waits is dropped, so the machine goes on to
+    // the next session as the development window does it).
+    const std::string carry_copy = "placement_carry_=runtime_->PlacementMachine();";
+    CHECK(Count(session_source, carry_copy) == 3 && Count(session_source, "config.placement=placement_carry_;") == 1);
     {
+        const auto lanes_begin = session_source.find("void BeginLanes(){");
+        const auto lanes_throw = session_source.find("void BeginLanesOrThrow(){");
+        CHECK(Count(session_source, "void BeginLanes(){") == 1 && Count(session_source, "void BeginLanesOrThrow(){") == 1);
+        CHECK(lanes_begin != std::string::npos && lanes_throw != std::string::npos && lanes_begin < lanes_throw);
+        // The failure path: one copy, after the waiting correction is dropped and inside the catch that stands before the start itself.
+        const auto catch_at = session_source.find("}catch(...){", lanes_begin);
+        const auto dropped = session_source.find("DropWaitingCorrection(\"worker-start-failed\");", lanes_begin);
+        const auto kept = session_source.find(carry_copy, lanes_begin);
+        CHECK(Count(session_source.substr(lanes_begin, lanes_throw - lanes_begin), carry_copy) == 1);
+        CHECK(catch_at != std::string::npos && catch_at < dropped && dropped < kept && kept < lanes_throw);
+        // The start itself: the two copies, in this order.
+        CHECK(Count(session_source.substr(lanes_throw), carry_copy) == 2);
         const auto ends = session_source.find("AgentHandSessionEnds(");
-        const auto copy = session_source.find("placement_carry_=runtime_->PlacementMachine();");
+        const auto copy = session_source.find(carry_copy, lanes_throw);
         const auto read = session_source.find("ReadAgentCondition(");
         const auto made = session_source.find("std::make_shared<LiveRegistrationRuntime>(");
+        const auto copy_after = session_source.find(carry_copy, made);
         const auto begins = session_source.find("AgentHandSessionBegins(");
-        CHECK(ends != std::string::npos && ends < copy && copy < read && read < made && made < begins && begins != std::string::npos);
+        CHECK(ends != std::string::npos && ends < copy && copy < read && read < made && made < copy_after && copy_after < begins && begins != std::string::npos);
     }
     // An allowed StartLive is answered as taken whatever the lanes do: the beginning of the lanes is called inside one try, once.
     CHECK(Count(session_source, "BeginLanesOrThrow();") == 1 && Count(session_source, "BeginLanes();") == 1);
@@ -1198,10 +1215,13 @@ void Sources(const fs::path& root) {
         CHECK(filters == 1 && shorteners == 1);
         CHECK(Count(session_source, "Log(AgentShortHashes(line));") == 1 && Count(session_source, "AgentLogLine(") == 0);
     }
-    // On: the Agent's main serves the stage 2 session and dispatcher, and gives the session the folder and the encoder only.
+    // On: the Agent's main serves the stage 3 session and dispatcher, over the stage 2 session, and gives the stage 2 session the folder and the
+    // encoder only.
     const auto agent_main = Source(root, "src/phase0/wpd_camera_agent_main.cpp");
     CHECK(Count(agent_main, "WpdCameraAgentV2Session<ProductLiveCamera, ProductAgentBackend>") == 1);
-    CHECK(Count(agent_main, "WpdCameraAgentV2Dispatcher<ProductSession>") == 1 && Count(agent_main, "WpdCameraAgentDispatcher<") == 0);
+    CHECK(Count(agent_main, "using ProductSession = WpdCameraAgentV3Session<ProductLiveSession>;") == 1);
+    CHECK(Count(agent_main, "WpdCameraAgentV3Dispatcher<ProductSession>") == 1);
+    CHECK(Count(agent_main, "WpdCameraAgentV2Dispatcher<") == 0 && Count(agent_main, "WpdCameraAgentDispatcher<") == 0);
     CHECK(Count(agent_main, "boundaries.settings_folder = AgentSettingsFolder();") == 1);
     CHECK(Count(agent_main, "AgentCompositeJpegOnLaneThread(") == 1);
     for (const char* word : {"check_hold", "view_maps", "composite_period", ".hash", "live_hand_lane"}) {

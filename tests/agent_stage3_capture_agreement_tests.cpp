@@ -21,7 +21,8 @@
 //    that has not entered when the capture asks for the position is not in it: the position is the drawn one, the press is counted as not entered,
 //    and what the check of that press finds afterwards does not move P.
 //  - A position that the cheap cover check of the capture refuses (made here by moving the pose of the position that the frozen view gave, within
-//    the envelope; the live view's own checks never let a hand step reach such a position) gives a composite of the condition's mapping at the
+//    the envelope of a condition whose range of the position is wider than the harness's, as only such a range reaches the edge of the overlap;
+//    the live view's own checks never let a hand step reach such a position) gives a composite of the condition's mapping at the
 //    level G4, with the position kept in the report as given, the check saying it was not used, the reasons of the level in the result's warning,
 //    and the window's assembly agrees. P in the live runtime is kept.
 //
@@ -518,9 +519,49 @@ std::string DidNotCorrect(const std::string& outcome, bool condition_has_the_lim
 // The scenes that expected a correction, and the ones that got it (the count at the end of the photo scenes).
 int scenes_expecting_a_correction = 0, scenes_that_corrected = 0;
 
+// ---------------------------------------------------------------------------------------------------------------------
+// The waits of this file, with P read as the product's pipe reads it. The product's state (the stage 3 session) says the placement of the
+// position machine (PlacementOf of the session's PlacementView), which can say after-capture. The stage 2 state, which the waits of the shared
+// harness compare the picture with, cannot: it says no source and serial 0 for an after-capture position, so a wait on it never ends once the
+// photos corrected P. For the condition's position and a hand position the two say the same serial.
+// ---------------------------------------------------------------------------------------------------------------------
+WpdAgentV3Placement PipePlacement(Agent& agent) { return wpd_agent_v3_session_detail::PlacementOf(agent.session.PlacementView()); }
+// StartAndDraw of the harness: starts Live and waits until a picture of P is out, P as the product's pipe says it. Returns the picture.
+std::optional<WpdAgentV2CompositeFramePayload> StartAndDrawOnThePipe(Agent& agent) {
+    Expect(Press(agent, WpdAgentV2Press::StartLive) == "PressAccepted", "StartLive is accepted");
+    std::optional<WpdAgentV2CompositeFramePayload> picture;
+    const bool drawn = PumpUntil(agent, [&] {
+        picture = CompositeFrame(agent);
+        const auto placement = PipePlacement(agent);
+        return picture && placement.source != WpdAgentV3PlacementSource::None && picture->placement_serial == placement.serial;
+    });
+    if (!drawn) {
+        const auto state = State(agent);
+        std::string rows;
+        for (const auto& row : state.composite.rows) rows += " [" + row.kind + "] " + row.text;
+        Expect(false, "a picture of P is drawn after StartLive: status=" + std::string(WpdAgentV2CompositeStatusName(state.composite.status)) +
+            " serial=" + std::to_string(PipePlacement(agent).serial) + " picture=" + (picture ? std::to_string(picture->placement_serial) : std::string("none")) + rows);
+    }
+    return picture;
+}
+// SettledNow of the harness: waits until the hand lane is quiet and the picture on the pipe was drawn with the P that is now, P as the
+// product's pipe says it. Returns the serial.
+std::optional<std::uint32_t> SettledOnThePipe(Agent& agent) {
+    std::optional<std::uint32_t> serial;
+    const bool ok = PumpUntil(agent, [&] {
+        const auto placement = PipePlacement(agent);
+        const auto picture = CompositeFrame(agent);
+        if (agent.session.HandBusy() || placement.source == WpdAgentV3PlacementSource::None || !picture || picture->placement_serial != placement.serial)
+            return false;
+        serial = placement.serial;
+        return true;
+    }, 30000);
+    return ok ? serial : std::nullopt;
+}
+
 CaptureAgreement CaptureHere(Agent& agent, StillRig& rig, const std::string& label, const CaptureOptions& options) {
     CaptureAgreement agreement;
-    if (options.settle) Expect(SettledNow(agent).has_value(), label + ": the picture on the screen is of P");
+    if (options.settle) Expect(SettledOnThePipe(agent).has_value(), label + ": the picture on the screen is of P");
     const auto runtime = agent.session.PositionRuntime();
     const auto picture = agent.session.LastPicture();
     Expect(runtime != nullptr && picture.has_value() && picture->plan != nullptr && picture->plan->live != nullptr, label + ": there is a picture of P with its plan");
@@ -681,16 +722,20 @@ CaptureAgreement CaptureHere(Agent& agent, StillRig& rig, const std::string& lab
             label + ": a capture that is given no position makes another JPEG (the comparison sees the position)");
     }
     if (options.control_given_position) {
-        // The same call without the declaration keeps the given position: another JPEG than the corrected one, at the level confirmed.
+        // The same call without the declaration keeps the given position: another JPEG than the corrected one, at the level of the given position
+        // alone. That level is G4 when the given position is the condition's own (a position that is the condition's own is not a candidate of its
+        // own in the choice of the level, which then is the condition's mapping at G4), and confirmed for any other position.
+        const auto alone = agreement.given.source == LivePlacementSource::fixed_condition ? m2::GeometryLevel::g4 : m2::GeometryLevel::confirmed;
         const auto kept = rig.ComposeAsTheWindow(setup, view->drawn->view_width, view->drawn->view_height, captured->saved, ConfirmedPositionOfGrant(window_grant),
             label + " (given position, no declaration)", false);
         Expect(kept.has_value() && kept->jpeg_sha256 != captured->saved.jpeg_sha256,
             label + ": the given position alone makes another JPEG than the corrected one (the comparison sees the correction)");
         if (kept) {
             const auto& stayed = kept->saved.fixed_composite_registration->registration;
-            Expect(stayed.level.level == m2::GeometryLevel::confirmed && SameMappingValue(stayed.level.mapping, agreement.drawn) && stayed.photo_correction.has_value() &&
+            Expect(stayed.level.level == alone && SameMappingValue(stayed.level.mapping, agreement.drawn) && stayed.photo_correction.has_value() &&
                     stayed.photo_correction->outcome == "kept-not-enabled",
-                label + ": without the declaration the same call keeps the given position (kept-not-enabled, level confirmed)");
+                label + ": without the declaration the same call keeps the given position (kept-not-enabled, level " + std::string(m2::GeometryLevelCode(alone)) +
+                    ", not " + std::string(m2::GeometryLevelCode(stayed.level.level)) + ")");
         }
     }
 
@@ -708,7 +753,7 @@ CaptureAgreement CaptureHere(Agent& agent, StillRig& rig, const std::string& lab
             Expect(!wanted.has_value(), label + ": the answer leaves no corrected position waiting");
         }
     }
-    Expect(StartAndDraw(agent).has_value(), label + ": Live starts again with a picture");
+    Expect(StartAndDrawOnThePipe(agent).has_value(), label + ": Live starts again with a picture");
     if (options.corrected) {
         // The first picture of the new session can be drawn with the base plan, which is still P (the corrected mapping is baked and committed by
         // the next pass of the worker). Wait for the commit, which is the serial one more; the settled picture below is then the corrected one.
@@ -718,7 +763,7 @@ CaptureAgreement CaptureHere(Agent& agent, StillRig& rig, const std::string& lab
                }, 30000),
             label + ": the next session draws the corrected mapping and makes it P (the serial is one more)");
     }
-    Expect(SettledNow(agent).has_value(), label + ": the picture after the capture is of P");
+    Expect(SettledOnThePipe(agent).has_value(), label + ": the picture after the capture is of P");
     const auto carried_runtime = agent.session.PositionRuntime();
     const auto after = agent.session.LastPicture();
     Expect(carried_runtime != nullptr && carried_runtime != runtime && after.has_value() && after->plan != nullptr && after->plan->live != nullptr,
@@ -773,7 +818,7 @@ void MoveBy(Agent& agent, const std::vector<HandMove>& moves, const std::string&
         if (!runtime) return;
         const auto before = runtime->Status().placement.serial;
         Expect(Step(agent, direction, static_cast<std::uint32_t>(before), size) == "PressAccepted", label + ": a hand step is accepted");
-        const auto settled = SettledNow(agent);
+        const auto settled = SettledOnThePipe(agent);
         Expect(settled.has_value() && static_cast<std::uint64_t>(*settled) == before + 1, label + ": the step moved P by one serial");
     }
 }
@@ -785,7 +830,7 @@ void HandPositionsInTheNormalMount(const fs::path& folder, StillRig& rig) {
     Expect(condition.Read(), "the condition is read: normal mount");
     if (!condition.Read()) return;
     Agent agent(Boundaries(folder));
-    Expect(StartAndDraw(agent).has_value(), "normal: a picture of the condition's position");
+    Expect(StartAndDrawOnThePipe(agent).has_value(), "normal: a picture of the condition's position");
     MoveBy(agent, {{WpdAgentV2Direction::Right, kCoarse}, {WpdAgentV2Direction::Up, kFine}, {WpdAgentV2Direction::RotateCw, kCoarse}}, "normal, first steps");
     CaptureOptions first;
     first.control = true;
@@ -819,7 +864,7 @@ void HandPositionsInTheNormalMount(const fs::path& folder, StillRig& rig) {
 // The turned mount: the same chain with one set of steps.
 void HandPositionInTheTurnedMount(const fs::path& folder, StillRig& rig) {
     Agent agent(Boundaries(folder));
-    Expect(StartAndDraw(agent).has_value(), "rotated: a picture of the condition's position");
+    Expect(StartAndDrawOnThePipe(agent).has_value(), "rotated: a picture of the condition's position");
     MoveBy(agent, {{WpdAgentV2Direction::Right, kCoarse}, {WpdAgentV2Direction::Up, kFine}, {WpdAgentV2Direction::RotateCw, kCoarse}}, "rotated, steps");
     CaptureOptions options;
     options.control = true;
@@ -831,7 +876,7 @@ void HandPositionInTheTurnedMount(const fs::path& folder, StillRig& rig) {
 // A serial that is not the one of the picture on the screen, and a press that is on its way when the capture asks.
 void StaleSerialsAndAPressOnItsWay(const fs::path& folder, StillRig& rig) {
     Agent agent(Boundaries(folder));
-    Expect(StartAndDraw(agent).has_value(), "stale: a picture of the condition's position");
+    Expect(StartAndDrawOnThePipe(agent).has_value(), "stale: a picture of the condition's position");
     MoveBy(agent, {{WpdAgentV2Direction::Right, kCoarse}}, "stale, one step");
     const auto runtime = agent.session.PositionRuntime();
     Expect(runtime != nullptr, "stale: there is a position runtime");
@@ -871,14 +916,39 @@ void StaleSerialsAndAPressOnItsWay(const fs::path& folder, StillRig& rig) {
     }
     // What the check found does not move P afterwards, in the session that follows.
     Expect(PumpUntil(agent, [&] { return !agent.session.HandBusy(); }, 20000), "on its way: the lane is quiet again");
-    Expect(SettledNow(agent).has_value() && SameSnapshot(SnapshotOf(*agent.session.PositionRuntime()), on_screen), "on its way: the late result did not move P");
+    Expect(SettledOnThePipe(agent).has_value() && SameSnapshot(SnapshotOf(*agent.session.PositionRuntime()), on_screen), "on its way: the late result did not move P");
     StopAndWait(agent);
 }
 
-// A position that the cheap cover check of the capture refuses.
+// The settings of the scene below: the condition of the normal mount (the shared profile, the region kRegion, the harness's policy) with a wider
+// range of the position (positionMm). With the harness's range no position within the envelope is refused: camera A alone covers the whole
+// region (it sees the document up to 600.5 mm along x, the region ends at 598 mm), so only a seam that camera B no longer covers is refused,
+// and camera B's edge (561.5 mm) lies more than 18 mm left of the region, while 0.9 of the harness's 5 mm moves B by about 3.2 mm along x.
+// 0.9 of 80 mm moves it by about 51 mm, past the region's right edge. The other ranges, the limits and the lines are the harness's.
+fs::path MakeWideRangeSettings(const std::string& name) {
+    const auto root = NewFolder(name);
+    auto policy = Policy();
+    const std::string narrow = "\"positionMm\":5,", wide = "\"positionMm\":80,";
+    const auto at = policy.find(narrow);
+    Must(at != std::string::npos && policy.find(narrow, at + 1) == std::string::npos, "the harness's policy has its range of the position once");
+    policy.replace(at, narrow.size(), wide);
+    WriteAll(root / "wpd-registration-policy.json", policy);
+    FixedConditionV3Request request;
+    request.settings_folder = root;
+    request.kind = m2::FixedCompositeRevisionKind::created;
+    request.profile = profile_path;
+    request.region_um = kRegion;
+    request.dpi = 1016;
+    request.layer_two = m2::LayerTwoStrainDesignV3{64.0, 0.5};
+    const auto made = MakeToolCondition(request);
+    Expect(made.made, name + ": the tool made the condition v3 with the wider range of the position: " + made.message);
+    return root;
+}
+
+// A position that the cheap cover check of the capture refuses (the settings of MakeWideRangeSettings).
 void APositionTheCoverCheckRefuses(const fs::path& folder, StillRig& rig) {
     Agent agent(Boundaries(folder));
-    Expect(StartAndDraw(agent).has_value(), "refused: a picture of the condition's position");
+    Expect(StartAndDrawOnThePipe(agent).has_value(), "refused: a picture of the condition's position");
     MoveBy(agent, {{WpdAgentV2Direction::Right, kCoarse}}, "refused, one step");
     CaptureOptions options;
     options.refuse = true;
@@ -1037,7 +1107,7 @@ void PhotoCorrectedPositionAfterCapture() {
         // same drawing keeps it; another drawing corrects it again (P is not by hand: after-capture).
         {
             Agent agent(Boundaries(with_limit));
-            Expect(StartAndDraw(agent).has_value(), "photo: a picture of the condition's position");
+            Expect(StartAndDrawOnThePipe(agent).has_value(), "photo: a picture of the condition's position");
             CaptureOptions swapped;
             swapped.corrected = true;
             swapped.level = m2::GeometryLevel::photo_corrected;
@@ -1073,7 +1143,7 @@ void PhotoCorrectedPositionAfterCapture() {
         {
             rig.SetOriginals(first);
             Agent agent(Boundaries(with_limit));
-            Expect(StartAndDraw(agent).has_value(), "photo, hand: a picture of the condition's position");
+            Expect(StartAndDrawOnThePipe(agent).has_value(), "photo, hand: a picture of the condition's position");
             MoveBy(agent, {{WpdAgentV2Direction::Right, kCoarse}, {WpdAgentV2Direction::Up, kFine}}, "photo, hand steps");
             CaptureOptions by_hand;
             by_hand.outcome = "kept-by-hand";
@@ -1085,9 +1155,11 @@ void PhotoCorrectedPositionAfterCapture() {
         // 3. The same drawing, a condition without the lower limit: not corrected, and the scene says it is the limit that is missing.
         {
             Agent agent(Boundaries(without_limit));
-            Expect(StartAndDraw(agent).has_value(), "photo, no limit: a picture of the condition's position");
+            Expect(StartAndDrawOnThePipe(agent).has_value(), "photo, no limit: a picture of the condition's position");
             CaptureOptions no_limit;
             no_limit.outcome = "kept-not-enabled";
+            // P is the condition's own position: kept, it gives the level G4 (as the first half's position back at the condition's does).
+            no_limit.level = m2::GeometryLevel::g4;
             const auto kept = CaptureHere(agent, rig, "photo, condition without the lower limit", no_limit);
             Expect(kept.ok && kept.given.source == LivePlacementSource::fixed_condition, "photo, condition without the lower limit: P is the condition's own position and stays");
             StopAndWait(agent);
@@ -1116,6 +1188,7 @@ int main(int argc, char* argv[]) {
         AgentPassesItsDeclaration(root);
         const auto normal = MakeSettings("capture-normal", false, kRegion);
         const auto rotated = MakeSettings("capture-rotated", true, kRegion);
+        const auto wide = MakeWideRangeSettings("capture-wide-range");
         {
             // The first half: originals that hold no scene (blocks of levels), a rig of its own that is gone before the photo scenes make theirs.
             const auto scratch = NewFolder("capture-originals");
@@ -1129,9 +1202,9 @@ int main(int argc, char* argv[]) {
             step("stale serials and a press on its way");
             StaleSerialsAndAPressOnItsWay(normal, rig);
             step("a position that the cover check refuses");
-            APositionTheCoverCheckRefuses(normal, rig);
+            APositionTheCoverCheckRefuses(wide, rig);
         }
-        for (const auto& folder : {normal, rotated}) RemoveAll(folder);
+        for (const auto& folder : {normal, rotated, wide}) RemoveAll(folder);
         step("a position corrected from the photos");
         PhotoCorrectedPositionAfterCapture();
     } catch (const std::exception& e) {
