@@ -42,6 +42,11 @@ a0_live_view_map_values.hpp
 # Places where the values could be put by mistake (they are passed on the command line of the configure only)
 CMakeUserPresets.json
 .vscode/settings.json
+# Folders of a build folder that can hold the values: the preprocessed output of the camera agent sources (it holds the
+# values when the agent is built with them) and the folders of the generated header. Ignored by name at any depth, also
+# when a build folder is placed outside build/
+wpd_camera_agent_source_check/
+**/generated/live-view-map/
 
 # Local state and secrets
 .env
