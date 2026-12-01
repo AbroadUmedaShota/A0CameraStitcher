@@ -2210,6 +2210,17 @@ if(BUILD_TESTING)
             "${CMAKE_SOURCE_DIR}/tests/fixtures/wpd-camera-agent-v1")
     set_tests_properties(wpd_camera_agent_protocol_v2_contracts PROPERTIES TIMEOUT 60)
 
+    add_executable(a0_capture_stage_text_tests tests/capture_stage_text_tests.cpp)
+    target_include_directories(a0_capture_stage_text_tests PRIVATE src/phase0/include src/common/include)
+    if(MSVC)
+        target_compile_options(a0_capture_stage_text_tests PRIVATE /W4 /permissive- /EHsc /utf-8)
+    else()
+        target_compile_options(a0_capture_stage_text_tests PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    add_test(NAME capture_stage_text_contracts
+        COMMAND a0_capture_stage_text_tests "${CMAKE_SOURCE_DIR}/tests/fixtures/wpd-camera-agent-v3")
+    set_tests_properties(capture_stage_text_contracts PROPERTIES TIMEOUT 60)
+
     # The JPEG of the live C of the camera program (#351, stage 2): a header of its own with the imaging component (encoder) and nothing of the
     # window, the offline stitcher or the pipe agreement. Camera free, window free, no file: the size, the one JFIF segment, the same bytes for the
     # same pixels, the limit of 256 KiB, and each refusal. The second test reads the header and holds the words and conditionals that the camera
