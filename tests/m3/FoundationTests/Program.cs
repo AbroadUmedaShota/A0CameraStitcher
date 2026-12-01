@@ -84,6 +84,7 @@ var tests = new (string Name, Func<Task> Run)[]
     ("WPD dual v3 tables are the tables of the sample index (#351)", WpdCameraAgentProtocolV3Tests.TablesAreTheTablesOfTheIndexAsync),
     ("WPD pair capture uses the current Stage 3 permission and hold state (#351)", WpdStage3ReviewTests.CaptureUsesOnlyCurrentStage3StateAsync),
     ("WPD pair review verifies each image before display, acceptance and export (#351)", WpdStage3ReviewTests.WpdReviewVerifiesOpenAcceptAndExportAsync),
+    ("WPD export directory pin refuses only removal and still allows the publishing rename (#351)", WpdStage3ReviewTests.ExportDirectoryPinRefusesOnlyRemovalAsync),
     ("A legacy review record without a version still reads (#351)", WpdStage3ReviewTests.LegacyReviewWithoutVersionStillReadsAsync),
     ("WPD dual v3 codec reads and writes every accepted sample and the client writes the requests byte for byte (#351)", WpdCameraAgentProtocolV3Tests.AcceptedSamplesAsync),
     ("WPD dual v3 codec reads every refusal sample as a typed refusal and refuses to write what the samples refuse (#351)", WpdCameraAgentProtocolV3Tests.RefusalSamplesAsync),

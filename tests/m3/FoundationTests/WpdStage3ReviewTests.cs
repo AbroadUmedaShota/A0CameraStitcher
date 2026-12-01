@@ -1,6 +1,9 @@
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using Microsoft.Win32.SafeHandles;
 using A0CameraStitcher.M3.Foundation;
 using A0CameraStitcher.M3.Foundation.Hardware;
+using A0CameraStitcher.M3.Foundation.Storage;
 
 static class WpdStage3ReviewTests
 {
@@ -131,6 +134,45 @@ static class WpdStage3ReviewTests
             "WPD records stay separate from the legacy store.");
     }
 
+    internal static Task ExportDirectoryPinRefusesOnlyRemovalAsync()
+    {
+        using var directory = new TestDirectory();
+        var outer = Directory.CreateDirectory(Path.Combine(directory.Path, "outer")).FullName;
+        var export = Directory.CreateDirectory(Path.Combine(outer, "export")).FullName;
+        var staged = Path.Combine(export, ".a0-export-test.partial");
+        File.WriteAllBytes(staged, [1]);
+        var pinned = new[] { export, outer, directory.Path };
+
+        using (WindowsDurableFilePublisher.PinExistingDirectoryChain(export))
+        {
+            // The publish step renames the staged file inside the pinned directory.
+            var published = Path.Combine(export, "published.jpg");
+            File.Move(staged, published);
+            Check.True(File.Exists(published), "Renaming a file inside a pinned directory succeeds.");
+
+            // Another opener that writes to a pinned directory is not refused by the pin.
+            using (var writer = DirectoryProbe.Open(export, DirectoryProbe.AddFile, FileShare.ReadWrite))
+                Check.False(writer.IsInvalid, "A pinned directory can still be opened for writing.");
+
+            // Removing or renaming a pinned directory needs DELETE access, which the pin refuses.
+            foreach (var path in pinned)
+            {
+                using var remover = DirectoryProbe.Open(path, DirectoryProbe.Delete, FileShare.ReadWrite | FileShare.Delete);
+                Check.True(remover.IsInvalid, "A pinned directory cannot be opened for deletion.");
+                Check.Equal(DirectoryProbe.SharingViolation, Marshal.GetLastPInvokeError());
+            }
+            Check.Throws<IOException>(() => Directory.Move(export, Path.Combine(directory.Path, "redirected")));
+            Check.Throws<IOException>(() => Directory.Move(outer, Path.Combine(directory.Path, "redirected")));
+        }
+
+        foreach (var path in pinned)
+        {
+            using var remover = DirectoryProbe.Open(path, DirectoryProbe.Delete, FileShare.ReadWrite | FileShare.Delete);
+            Check.False(remover.IsInvalid, "Releasing the pin lets a directory be opened for deletion again.");
+        }
+        return Task.CompletedTask;
+    }
+
     internal static async Task LegacyReviewWithoutVersionStillReadsAsync()
     {
         using var directory = new TestDirectory();
@@ -158,4 +200,20 @@ static class WpdStage3ReviewTests
         public string Path => _directory.FullName;
         public void Dispose() => _directory.Delete(recursive: true);
     }
+}
+
+static class DirectoryProbe
+{
+    internal const uint AddFile = 0x00000002;
+    internal const uint Delete = 0x00010000;
+    internal const int SharingViolation = 32;
+    private const uint OpenExisting = 3;
+    private const uint FileFlagBackupSemantics = 0x02000000;
+
+    internal static SafeFileHandle Open(string directory, uint access, FileShare share) =>
+        CreateFile(directory, access, share, IntPtr.Zero, OpenExisting, FileFlagBackupSemantics, IntPtr.Zero);
+
+    [DllImport("kernel32.dll", EntryPoint = "CreateFileW", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern SafeFileHandle CreateFile(string fileName, uint desiredAccess, FileShare shareMode,
+        IntPtr securityAttributes, uint creationDisposition, uint flagsAndAttributes, IntPtr templateFile);
 }
