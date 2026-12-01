@@ -19,8 +19,8 @@
 //  - the mat pair is kept from the first shot until the job takes it; Live is started once after the first shot, after the person decides, and
 //    after the job was stopped; it is not started after the second shot, nor when the shot of the drawing ended on a deadline or a stop alone.
 //
-// What this file does not hold: sentences (they are recalibration_text.hpp; RecalibrationRefusalSentence gives the one that exists), the
-// words on the buttons, the rows of the screen, the job, the writing of a revision, the record of an unchecked calibration.
+// What this file does not hold: sentences (they are recalibration_text.hpp; RecalibrationRefusalSentence and RecalibrationActionLabel only
+// look them up by the codes of this file), the rows of the screen, the job, the writing of a revision, the record of an unchecked calibration.
 #include "a0/phase0/experimental/recalibration_text.hpp"
 #include <cstddef>
 #include <cstdint>
@@ -120,12 +120,20 @@ enum class RecalibrationRefusal {none,capture_running,calibrating,busy,flow_chan
     return "";
 }
 
-// The sentence of a refusal, where recalibration_text.hpp has one. The shot of the drawing that a stop of the capture refuses has it;
-// every other refusal has no sentence there yet (nullopt): the caller must not make one up.
+// The sentence of a refusal, where recalibration_text.hpp has one. The shot of the drawing that a stop of the capture refuses has its own
+// (a stop is released on another screen, and the sentence says so); the eleven refusals that the flow adds to the earlier ones have theirs in
+// kRecalibrationPressRefusals. The other refusals (capture_running, live_not_running, composite_not_ready, camera_hold and hold_record_unreadable
+// for the other shots, settings_write_hold) and `none` have no sentence here (nullopt): the sentence of those is the table of the earlier
+// presses (capture_stage_text.hpp), and the caller must not make one up.
 [[nodiscard]] inline std::optional<RecalibrationSentence> RecalibrationRefusalSentence(RecalibrationRefusal refusal,RecalibrationShot shot){
     if(shot==RecalibrationShot::drawing && (refusal==RecalibrationRefusal::camera_hold || refusal==RecalibrationRefusal::hold_record_unreadable))
         return RecalibrationDrawingShotHeldSentence();
-    return std::nullopt;
+    return RecalibrationPressRefusalSentence(RecalibrationRefusalCode(refusal));
+}
+
+// The words on the button of a choice (the same words as the development window's buttons). nullopt for an action that has none.
+[[nodiscard]] inline std::optional<std::string_view> RecalibrationActionLabel(RecalibrationAction action){
+    return RecalibrationChoiceLabel(RecalibrationActionCode(action));
 }
 
 // ---- Serials ----

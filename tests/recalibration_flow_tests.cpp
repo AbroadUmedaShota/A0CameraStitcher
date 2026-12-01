@@ -6,15 +6,20 @@
 //   - the table of the other presses during a calibration;
 //   - every move from stage to stage, with the serials and the effects; a refused press changes nothing, but for the one the document names;
 //   - a shot of the drawing that ends on a deadline or a stop alone does not start Live again;
-//   - the header holds no window, camera, file or clock (read from its text, with a check that is shown to see what it looks for).
+//   - the header holds no window, camera, file or clock (read from its text, with a check that is shown to see what it looks for);
+//   - every refusal, every action and every kind of a row has its sentence, the sentences are the ones of the document's fixtures (read from
+//     them), and the development window's file reads its sentences from the text header and keeps the words on its buttons (read from it).
 // Usage: a0_recalibration_flow_tests <folder of the v4 fixtures> <the repository root>
 #include "a0/phase0/experimental/recalibration_flow.hpp"
+#include "a0/phase0/experimental/capture_stage_text.hpp"
 #include "a0/common/protocol_json.hpp"
+#include <algorithm>
 #include <array>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <map>
 #include <optional>
 #include <set>
 #include <stdexcept>
@@ -628,10 +633,18 @@ void Sentences() {
         CHECK(sentence && sentence->reason == held.reason && sentence->remedy == held.remedy);
         CHECK(!RecalibrationRefusalSentence(refusal, RecalibrationShot::mat) && !RecalibrationRefusalSentence(refusal, RecalibrationShot::single));
     }
-    // The other refusals have no sentence in recalibration_text.hpp yet; the flow does not make one up.
-    for (const auto refusal : {R::none, R::capture_running, R::calibrating, R::busy, R::flow_changed, R::shot_not_offered, R::outcome_changed, R::decision_not_offered,
-             R::not_computing, R::no_condition, R::condition_changed, R::registration_changed, R::lifetime_short, R::live_not_running, R::composite_not_ready,
-             R::settings_write_hold})
+    // The eleven refusals that the flow adds have the sentence of the text header, whatever the shot.
+    for (const auto refusal : {R::calibrating, R::busy, R::flow_changed, R::shot_not_offered, R::outcome_changed, R::decision_not_offered, R::not_computing, R::no_condition,
+             R::condition_changed, R::registration_changed, R::lifetime_short}) {
+        const auto expected = RecalibrationPressRefusalSentence(RecalibrationRefusalCode(refusal));
+        CHECK(expected.has_value());
+        for (const auto shot : {RecalibrationShot::mat, RecalibrationShot::drawing, RecalibrationShot::single}) {
+            const auto sentence = RecalibrationRefusalSentence(refusal, shot);
+            CHECK(sentence && expected && sentence->reason == expected->reason && sentence->remedy == expected->remedy);
+        }
+    }
+    // The other refusals have no sentence in recalibration_text.hpp (the sentence of the earlier presses is capture_stage_text.hpp's); the flow does not make one up.
+    for (const auto refusal : {R::none, R::capture_running, R::live_not_running, R::composite_not_ready, R::settings_write_hold})
         CHECK(!RecalibrationRefusalSentence(refusal, RecalibrationShot::drawing));
 }
 
@@ -679,6 +692,199 @@ void HeaderHoldsNothingOfTheWorld(const std::filesystem::path& root) {
     CHECK(!Problem(text + "\n#include \"a0/phase0/experimental/recalibration_text.hpp\"\n").empty());
     CHECK(Problem(text + "\n// HWND, std::chrono and #if are only named here\n").empty());
 }
+
+// ---- The words: every code, action and kind has a sentence, and the sentences are the document's fixtures and the window's ----
+std::vector<R> AllRefusals() {   // from the enumeration itself: the spelling of a value that is not one is empty
+    std::vector<R> out;
+    for (int i = 1;; ++i) {
+        const auto refusal = static_cast<R>(i);
+        if (RecalibrationRefusalCode(refusal).empty()) break;
+        out.push_back(refusal);
+    }
+    return out;
+}
+std::vector<A> AllActions() {
+    std::vector<A> out;
+    for (int i = 0;; ++i) {
+        const auto action = static_cast<A>(i);
+        if (RecalibrationActionCode(action).empty()) break;
+        out.push_back(action);
+    }
+    return out;
+}
+pj::JsonValue ReadJsonFile(const std::filesystem::path& file) {
+    std::ifstream input(file, std::ios::binary);
+    if (!input) throw std::runtime_error("a fixture could not be opened: " + file.filename().string());
+    const std::string bytes{std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
+    return pj::BasicJsonParser<IndexFailure>(bytes).Parse();
+}
+std::vector<std::filesystem::path> CalibrationStateFixtures(const std::filesystem::path& folder) {
+    std::vector<std::filesystem::path> files;
+    for (const auto& entry : std::filesystem::directory_iterator(folder)) {
+        const auto name = entry.path().filename().string();
+        if (name.rfind("state-cal-", 0) == 0 && entry.path().extension() == ".json") files.push_back(entry.path());
+    }
+    std::sort(files.begin(), files.end());
+    return files;
+}
+
+void RefusalWords(const std::filesystem::path& fixtures, const pj::JsonValue& index) {
+    namespace cst = a0::phase0::experimental::capture_stage_text;
+    // The table of the pipe: the fifteen sentences of the earlier presses, then the eleven of the flow, in the order of the index's list of codes.
+    const auto hello = ReadJsonFile(fixtures / "hello.response.json");
+    const auto& table = hello.object.at("payload").object.at("pressRefusals").array;
+    const auto allowed = Strings(index.object.at("pressNotAllowedCodes"));
+    std::map<std::string, std::string> ours;
+    for (const auto& words : cst::kPressRefusals) ours[std::string(words.code)] = std::string(words.text);
+    for (const auto& words : kRecalibrationPressRefusals) {
+        const auto text = RecalibrationPressRefusalText(words.code);
+        CHECK(text.has_value());
+        CHECK(ours.emplace(std::string(words.code), text.value_or(std::string{})).second);   // no code has two sentences
+    }
+    CHECK(table.size() == 26 && allowed.size() == 26 && ours.size() == 26);
+    for (std::size_t i = 0; i < table.size() && i < allowed.size(); ++i) {
+        const auto code = table[i].object.at("code").string;
+        CHECK(code == allowed[i]);
+        CHECK(ours.count(code) == 1 && ours[code] == table[i].object.at("text").string);   // the fixtures hold the same sentences
+    }
+
+    // Every refusal that the flow gives has a sentence in one of the two tables, and the flow hands out the ones that are its own.
+    const auto refusals = AllRefusals();
+    CHECK(refusals.size() == 17);
+    std::size_t own = 0;
+    for (const auto refusal : refusals) {
+        const auto code = Code(refusal);
+        const bool in_flow_table = RecalibrationPressRefusalSentence(code).has_value();
+        bool in_earlier_table = false;
+        for (const auto& words : cst::kPressRefusals) in_earlier_table = in_earlier_table || words.code == code;
+        CHECK(in_flow_table != in_earlier_table);   // exactly one table has it
+        own += in_flow_table ? 1u : 0u;
+        for (const auto shot : {RecalibrationShot::mat, RecalibrationShot::drawing, RecalibrationShot::single}) {
+            const auto sentence = RecalibrationRefusalSentence(refusal, shot);
+            const bool held = shot == RecalibrationShot::drawing && (refusal == R::camera_hold || refusal == R::hold_record_unreadable);
+            CHECK(sentence.has_value() == (in_flow_table || held));
+            if (sentence && in_flow_table) CHECK(RecalibrationSentenceText(*sentence) == ours[code]);
+        }
+    }
+    CHECK(own == 11 && own == kRecalibrationPressRefusals.size());
+    CHECK(!RecalibrationRefusalSentence(R::none, RecalibrationShot::drawing));
+}
+
+void ChoiceAndRowWords(const std::filesystem::path& fixtures, const pj::JsonValue& index) {
+    // One label for each action of the flow, taken from the enumeration.
+    const auto actions = AllActions();
+    CHECK(actions.size() == 10);
+    std::map<std::string, std::string> label_of;
+    for (const auto action : actions) {
+        const auto label = RecalibrationActionLabel(action);
+        CHECK(label && !label->empty() && label == RecalibrationChoiceLabel(RecalibrationActionCode(action)));
+        if (label) label_of[std::string(RecalibrationActionCode(action))] = std::string(*label);
+    }
+    CHECK(label_of.size() == 10 && !RecalibrationActionLabel(static_cast<A>(99)));
+
+    // The kinds of a row are the document's, in its order.
+    const auto kind_codes = Strings(index.object.at("calibrationRowKinds"));
+    std::vector<std::string> ours_kinds;
+    for (std::size_t i = 0; i < kRecalibrationRowKindCount; ++i) ours_kinds.emplace_back(RecalibrationRowKindCode(static_cast<RecalibrationRowKind>(i)));
+    CHECK(ours_kinds == kind_codes);
+
+    // The fixtures of the stages of the flow: a row that has our sentence has our kind, a choice has our label (the entrance has the window's own
+    // words, "校正をやり直す", where the fixtures say "校正を始める"), and the mark in force has our chip and our row.
+    std::map<std::string, std::string> kind_of_text;
+    for (const auto& row : RecalibrationFixedRows()) kind_of_text[row.text] = std::string(RecalibrationRowKindCode(row.kind));
+    using S = RecalibrationMarkState;
+    const std::map<std::string, S> states{{"notCalibrated", S::not_calibrated}, {"checked", S::checked}, {"unchecked", S::unchecked},
+        {"lineNotMet", S::line_not_met}, {"unknown", S::unknown}};
+    std::size_t files = 0, matched_rows = 0, choices = 0;
+    for (const auto& file : CalibrationStateFixtures(fixtures)) {
+        ++files;
+        const auto document = ReadJsonFile(file);
+        const auto& calibration = document.object.at("payload").object.at("calibration").object;
+        const auto check_rows = [&](const pj::JsonValue& rows) {
+            for (const auto& row : rows.array) {
+                const auto kind = row.object.at("kind").string;
+                CHECK(std::find(kind_codes.begin(), kind_codes.end(), kind) != kind_codes.end());
+                const auto at = kind_of_text.find(row.object.at("text").string);
+                if (at == kind_of_text.end()) continue;
+                ++matched_rows;
+                CHECK(at->second == kind);
+            }
+        };
+        check_rows(calibration.at("entryRows"));
+        check_rows(calibration.at("rows"));
+        if (calibration.at("suggest").kind == pj::JsonKind::object) check_rows(calibration.at("suggest").object.at("rows"));
+        for (const auto& choice : calibration.at("choices").array) {
+            const auto action = choice.object.at("action").string;
+            ++choices;
+            CHECK(label_of.count(action) == 1);
+            if (action == "open") CHECK(label_of[action] == "校正をやり直す");   // the fixtures say "校正を始める": the window's words are kept
+            else CHECK(label_of[action] == choice.object.at("label").string);
+        }
+        const auto& in_force = calibration.at("inForce").object;
+        const auto state = states.at(in_force.at("mark").string);
+        CHECK(RecalibrationMarkChip(state).value_or(std::string{}) == in_force.at("chip").string);
+        const auto mark_row = RecalibrationMarkRow(state);
+        const auto& mark_rows = in_force.at("rows").array;
+        CHECK(mark_rows.size() == (mark_row ? 1u : 0u));
+        if (mark_row && mark_rows.size() == 1) CHECK(mark_rows[0].object.at("text").string == *mark_row && mark_rows[0].object.at("kind").string == "mark");
+    }
+    CHECK(files >= 20 && choices >= 20 && matched_rows >= 20);
+}
+
+// ---- The window's own file: the words on its buttons are ours, and it holds no second copy of a sentence that is ours ----
+std::vector<std::string> WideLiterals(const std::string& text) {
+    std::vector<std::string> out;
+    for (std::size_t at = text.find("L\""); at != std::string::npos; at = text.find("L\"", at + 2)) {
+        const auto end = text.find('"', at + 2);
+        if (end == std::string::npos) break;
+        out.push_back(text.substr(at + 2, end - (at + 2)));
+    }
+    return out;
+}
+void WindowWords(const std::filesystem::path& root) {
+    const auto window = ReadAll(root / "src/phase0/experimental/wpd_recalibration_ui.hpp");
+    CHECK(window.find("RecalibrationFlowStateOfWindow") != std::string::npos);   // the right file was read
+    // The words on the buttons stay in the window (they are constants of its controls); they are the flow's words, in the window's numbering.
+    CHECK(window.find("kRecalStart=0,kRecalGuideQuit=1,kRecalAbort=2,kRecalUse=3,kRecalUseUnchecked=4,kRecalRetake=5,kRecalQuit=6,kRecalMatFirst=7,kRecalMatSecond=8")
+        != std::string::npos);
+    const std::vector<A> by_index{A::shoot_single, A::leave, A::abort, A::use, A::use_unchecked, A::retake, A::quit, A::shoot_mat, A::shoot_drawing};
+    const auto begin = window.find("kRecalFlowLabels{");
+    CHECK(begin != std::string::npos);
+    const auto labels = begin == std::string::npos ? std::vector<std::string>{} : WideLiterals(window.substr(begin, window.find("};", begin) - begin));
+    CHECK(labels.size() == by_index.size());
+    for (std::size_t i = 0; i < labels.size() && i < by_index.size(); ++i) CHECK(RecalibrationActionLabel(by_index[i]) && labels[i] == std::string(*RecalibrationActionLabel(by_index[i])));
+    const auto enter = window.find("kRecalEnterLabel=");
+    CHECK(enter != std::string::npos);
+    const auto enter_labels = enter == std::string::npos ? std::vector<std::string>{} : WideLiterals(window.substr(enter, 60));
+    CHECK(!enter_labels.empty() && RecalibrationActionLabel(A::open) && enter_labels[0] == std::string(*RecalibrationActionLabel(A::open)));
+
+    // The window reads its sentences from the text header: each call is there, and the literal that was there before is not.
+    for (const char* call : {"RecalibrationMatSecondGuideTitle()", "RecalibrationMatSecondGuideLines()", "RecalibrationGuideTitle()", "RecalibrationSingleShotGuideLine()",
+             "RecalibrationMatFirstGuideLine()", "RecalibrationCapturingTitle()", "RecalibrationCapturingText()", "RecalibrationComputingTitle()",
+             "RecalibrationComputingLiveStoppedText()", "RecalibrationStageNowText(", "RecalibrationTotalTimeText(", "RecalibrationAbortLineText(",
+             "RecalibrationUnusableNoteText()", "RecalibrationNoUndoText()", "RecalibrationNotStartedText()", "RecalibrationCaptureRunningStatus()",
+             "RecalibrationComputingStatus()", "RecalibrationInsideSettingsText()", "RecalibrationMatSavedStatus()", "RecalibrationResultReadyStatus()",
+             "RecalibrationGuideOpenedStatus()", "RecalibrationNoConditionNote()", "RecalibrationLiveNotRunningNote()", "RecalibrationOtherCaptureNote()",
+             "RecalibrationCapturePreparingStatus()", "RecalibrationLeftText(", "RecalibrationWriteFailedText()", "RecalibrationLiveResumedText()",
+             "RecalibrationInForceSequenceText(", "RecalibrationInForceUnreadableText()", "RecalibrationRetakeStatus(", "RecalibrationAbortedText()",
+             "RecalibrationQuitText()"})
+        CHECK(window.find(call) != std::string::npos);
+    std::vector<std::string> gone{RecalibrationMatSecondGuideTitle(), RecalibrationSingleShotGuideLine(), RecalibrationMatFirstGuideLine(), RecalibrationCapturingTitle(),
+        RecalibrationCapturingText(), RecalibrationComputingTitle(), RecalibrationComputingLiveStoppedText(), RecalibrationAbortLineText(true), RecalibrationAbortLineText(false),
+        RecalibrationUnusableNoteText(), RecalibrationNoUndoText(), RecalibrationNotStartedText(), RecalibrationCaptureRunningStatus(), RecalibrationComputingStatus(),
+        RecalibrationInsideSettingsText(), RecalibrationMatSavedStatus(), RecalibrationResultReadyStatus(), RecalibrationGuideOpenedStatus(), RecalibrationNoConditionNote(),
+        RecalibrationLiveNotRunningNote(), RecalibrationOtherCaptureNote(), RecalibrationCapturePreparingStatus(), RecalibrationLeftText(true), RecalibrationLeftText(false),
+        RecalibrationWriteFailedText(), RecalibrationInForceUnreadableText(), RecalibrationRetakeStatus(true), RecalibrationRetakeStatus(false),
+        RecalibrationAbortedText() + RecalibrationLiveResumedText(), RecalibrationQuitText() + RecalibrationLiveResumedText(), "いま: ", "ここまでの時間: ", "いま有効な校正は改訂 "};
+    for (const auto& line : RecalibrationMatSecondGuideLines()) gone.push_back(line);
+    for (const auto& text : gone) CHECK(window.find("\"" + text + "\"") == std::string::npos);
+    CHECK(window.find("RecalibrationMinutesSeconds") == std::string::npos);
+
+    // The one sentence that names a part of the window (its title and its C area) stays in the window; the operator app's is the same without them.
+    const std::string head = "「未確認のまま使う」を押すと、";
+    CHECK(window.find("L\"" + head + "画面の題と C の欄に「\"") != std::string::npos);
+    CHECK(RecalibrationUncheckedChoiceWarningText() == head + "画面に「" + RecalibrationUncheckedChipText() + "」と出し続けます。");
+}
 }
 
 int main(int argc, char** argv) {
@@ -699,6 +905,9 @@ int main(int argc, char** argv) {
         OnePairShot();
         Plans();
         Sentences();
+        RefusalWords(argv[1], index);
+        ChoiceAndRowWords(argv[1], index);
+        WindowWords(argv[2]);
         HeaderHoldsNothingOfTheWorld(argv[2]);
     } catch (const std::exception& e) {
         std::cerr << "FAILED: an exception: " << e.what() << '\n';
