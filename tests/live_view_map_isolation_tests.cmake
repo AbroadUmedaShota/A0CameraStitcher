@@ -13,6 +13,10 @@ get_filename_component(TEST_ROOT "${TEST_ROOT}" ABSOLUTE)
 string(CONCAT a0_measured "a0_live_view_map_" "measured")
 string(CONCAT a0_measured_folder "live-view-map/" "measured")
 set(a0_marker "A0_LIVE_VIEW_MAP_CASE_ACCEPTED")
+# How a case declares the development window. The real window and the Agent are executables: their private link stays out of
+# INTERFACE_LINK_LIBRARIES. A static library records the same private link there as $<LINK_ONLY:...>, which the check counts as reaching the
+# measured map, so a case that expects the check to pass must not use one. A case about what a library passes on sets a static library.
+set(a0_window_declaration "add_executable(A0CameraStitcher.WpdDualPreview window.cpp)")
 
 # `expected`: ACCEPT, or a regular expression of the refusal. `arguments`: extra -D arguments of the configure step.
 function(check_case name expected arguments body)
@@ -29,7 +33,7 @@ function(check_case name expected arguments body)
     file(WRITE "${a0_source_dir}/CMakeLists.txt"
         "cmake_minimum_required(VERSION 3.24)\nproject(live_view_map_isolation NONE)\n"
         "include([==[${LIVE_VIEW_MAP_MODULE}]==])\n"
-        "add_library(A0CameraStitcher.WpdDualPreview STATIC window.cpp)\nadd_library(other STATIC other.cpp)\n"
+        "${a0_window_declaration}\nadd_library(other STATIC other.cpp)\n"
         "${a0_body}\n"
         "function(a0_case_marker)\n    message(FATAL_ERROR \"${a0_marker}\")\nendfunction()\n"
         "cmake_language(DEFER CALL a0_case_marker)\n")
@@ -49,11 +53,13 @@ endfunction()
 
 set(a0_refused "Live View map|live-view-map")
 check_case(window_private ACCEPT "" "target_link_libraries(A0CameraStitcher.WpdDualPreview PRIVATE @MEASURED@)")
-check_case(agent_private ACCEPT "" "add_library(A0CameraStitcher.WpdCameraAgent STATIC agent.cpp)\ntarget_link_libraries(A0CameraStitcher.WpdCameraAgent PRIVATE @MEASURED@)")
+check_case(agent_private ACCEPT "" "add_executable(A0CameraStitcher.WpdCameraAgent agent.cpp)\ntarget_link_libraries(A0CameraStitcher.WpdCameraAgent PRIVATE @MEASURED@)")
 check_case(agent_public "${a0_refused}" "" "add_library(A0CameraStitcher.WpdCameraAgent STATIC agent.cpp)\ntarget_link_libraries(A0CameraStitcher.WpdCameraAgent PUBLIC @MEASURED@)")
 check_case(other_nominal ACCEPT "" "target_link_libraries(other PRIVATE a0_live_view_map_nominal)")
 check_case(other_synthetic ACCEPT "" "target_link_libraries(other PRIVATE a0_live_view_map_synthetic)")
+set(a0_window_declaration "add_library(A0CameraStitcher.WpdDualPreview STATIC window.cpp)")
 check_case(window_public "${a0_refused}" "" "target_link_libraries(A0CameraStitcher.WpdDualPreview PUBLIC @MEASURED@)\ntarget_link_libraries(other PRIVATE A0CameraStitcher.WpdDualPreview)")
+set(a0_window_declaration "add_executable(A0CameraStitcher.WpdDualPreview window.cpp)")
 check_case(other_private "${a0_refused}" "" "target_link_libraries(other PRIVATE @MEASURED@)")
 check_case(other_transitive "${a0_refused}" "" "add_library(bridge INTERFACE)\ntarget_link_libraries(bridge INTERFACE @MEASURED@)\ntarget_link_libraries(other PRIVATE bridge)")
 check_case(alias "${a0_refused}" "" "add_library(map_alias ALIAS @MEASURED@)\ntarget_link_libraries(other PRIVATE map_alias)")
