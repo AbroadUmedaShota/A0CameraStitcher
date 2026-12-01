@@ -2122,6 +2122,63 @@ static class WpdCameraAgentProtocolV4Tests
         return Task.CompletedTask;
     }
 
+    // ---- what a screen may ask of the calibration -------------------------------------------------
+
+    public static Task CalibrationControlsAreOpenOnlyForAStageFourAgentAndAnOfferedChoiceAsync()
+    {
+        var guide = ReadState(Read("state-cal-guide.response.json")).Value!;
+        var guideHold = ReadState(Read("state-cal-guide-hold.response.json")).Value!;
+        var result = ReadState(Read("state-cal-result-usable.response.json")).Value!;
+        var unchecked_ = ReadState(Read("state-cal-result-unchecked.response.json")).Value!;
+        var idle = ReadState(Read("state-live-ready.response.json")).Value!;
+        var withChip = ReadState(Read("state-cal-idle-updated-unchecked.response.json")).Value!;
+
+        // The choices that the Agent offers and enables can be pressed when the Agent is of stage 4 and the screen allows it.
+        Check.True(WpdStage4CalibrationControls.CanPress(4, guide, WpdV4CalibrationAction.ShootMat, true), "The shot is offered and enabled.");
+        Check.True(WpdStage4CalibrationControls.CanPress(4, guide, WpdV4CalibrationAction.Leave, true), "Leaving is offered and enabled.");
+        Check.True(WpdStage4CalibrationControls.CanPress(4, idle, WpdV4CalibrationAction.Open, true), "The start is offered and enabled.");
+        Check.True(WpdStage4CalibrationControls.CanPress(4, result, WpdV4CalibrationAction.Use, true), "A usable result can be used.");
+        Check.True(WpdStage4CalibrationControls.CanPress(4, unchecked_, WpdV4CalibrationAction.UseUnchecked, true), "An unverified result can be used as it is.");
+
+        // A choice that the Agent does not offer, or offers and does not enable, is not pressed whatever the screen says.
+        Check.False(WpdStage4CalibrationControls.CanPress(4, guide, WpdV4CalibrationAction.Use, true), "A choice that is not offered.");
+        Check.False(WpdStage4CalibrationControls.CanPress(4, result, WpdV4CalibrationAction.UseUnchecked, true), "A usable result does not offer the unverified use.");
+        Check.False(WpdStage4CalibrationControls.CanPress(4, unchecked_, WpdV4CalibrationAction.Use, true), "An unverified result does not offer the plain use.");
+        Check.False(WpdStage4CalibrationControls.CanPress(4, guideHold, WpdV4CalibrationAction.ShootMat, true), "A choice that the Agent does not enable.");
+        Check.True(WpdStage4CalibrationControls.CanPress(4, guideHold, WpdV4CalibrationAction.Leave, true), "Leaving stays possible while a hold stands.");
+
+        // The screen can only take away, and an Agent of another stage is never sent a press of the calibration.
+        foreach (var action in Enum.GetValues<WpdV4CalibrationAction>())
+        {
+            foreach (var state in new[] { guide, guideHold, result, unchecked_, idle })
+            {
+                Check.False(WpdStage4CalibrationControls.CanPress(4, state, action, false), "The screen does not allow it.");
+                foreach (var stage in new int?[] { null, 0, 1, 2, 3, 5 })
+                {
+                    Check.False(WpdStage4CalibrationControls.CanPress(stage, state, action, true), $"An Agent of stage {stage} is not asked.");
+                    Check.False(WpdStage4CalibrationControls.CanPress(stage, state, action, false), $"An Agent of stage {stage} is not asked.");
+                }
+            }
+
+            Check.False(WpdStage4CalibrationControls.CanPress(4, null, action, true), "No state, no press.");
+        }
+
+        // The choice is handed on as the Agent said it, and the mark for the title bar is the Agent's own words.
+        Check.Equal(guideHold.Calibration.Choices[0].Reason, WpdStage4CalibrationControls.ChoiceOf(guideHold, WpdV4CalibrationAction.ShootMat)!.Reason);
+        Check.True(WpdStage4CalibrationControls.ChoiceOf(guide, WpdV4CalibrationAction.Abort) is null, "A choice that is not offered is not made up.");
+        Check.True(WpdStage4CalibrationControls.ChoiceOf(null, WpdV4CalibrationAction.Open) is null, "No state, no choice.");
+        Check.Equal(withChip.Calibration.InForce.Chip, WpdStage4CalibrationControls.ChipText(withChip)!);
+        Check.True(WpdStage4CalibrationControls.ChipText(guide) is null, "A mark that is checked has no chip.");
+        Check.True(WpdStage4CalibrationControls.ChipText(null) is null, "No state, no chip.");
+
+        // The helper holds no sentence and no Japanese character.
+        var source = File.ReadAllText(Path.Combine(FindRepositoryRoot(), "src", "m3", "Foundation", "Hardware", "WpdStage4CalibrationControls.cs"));
+        Check.False(
+            source.Any(character => character is >= '\u3040' and <= '\u30FF' or >= '\u4E00' and <= '\u9FFF' or >= '\uFF00' and <= '\uFFEF'),
+            "The controls hold no sentence.");
+        return Task.CompletedTask;
+    }
+
     // ---- the codecs of the four versions refuse each other ----------------------------------------
 
     public static Task CodecsOfTheFourVersionsRefuseEachOthersAnswersAsync()

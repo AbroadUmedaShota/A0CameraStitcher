@@ -117,6 +117,7 @@ var tests = new (string Name, Func<Task> Run)[]
     ("WPD dual v4 text rules are the earlier rules on every sentence, the calibration included (#351, #434)", WpdCameraAgentProtocolV4Tests.TextRulesAreTheEarlierRulesOnEverySentenceAsync),
     ("WPD dual v4 refusal sentences are the Agent's own from hello and the sources hold none (#351, #434)", WpdCameraAgentProtocolV4Tests.RefusalSentencesComeFromHelloAndNotFromTheSourceAsync),
     ("WPD dual v4 types hold the answer and make no comparison (#351, #434)", WpdCameraAgentProtocolV4Tests.TypesHoldTheAnswerAndMakeNoComparisonAsync),
+    ("WPD dual v4 calibration controls are open only for a stage 4 Agent and a choice that the Agent offers and enables (#351, #434)", WpdCameraAgentProtocolV4Tests.CalibrationControlsAreOpenOnlyForAStageFourAgentAndAnOfferedChoiceAsync),
     ("WPD dual v1, v2, v3 and v4 codecs refuse each other's answers (#351, #434)", WpdCameraAgentProtocolV4Tests.CodecsOfTheFourVersionsRefuseEachOthersAnswersAsync),
     ("WPD dual v4 codec writes the requests of the twelve presses field for field (#351, #434)", WpdCameraAgentProtocolV4Tests.PressRequestsAreWrittenFieldForFieldAsync),
     ("WPD dual v4 codec treats broken envelopes, fields and pictures as violations (#351, #434)", WpdCameraAgentProtocolV4Tests.BrokenAnswersAreViolationsAsync),
