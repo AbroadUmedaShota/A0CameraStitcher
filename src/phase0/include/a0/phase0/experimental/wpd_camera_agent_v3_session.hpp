@@ -5,13 +5,14 @@
 #include "a0/phase0/experimental/capture_stage_text.hpp"
 #include "a0/phase0/experimental/d810_capture_block_reader.hpp"
 #include "a0/phase0/experimental/wpd_agent_paths.hpp"
+#include "a0/phase0/experimental/wpd_camera_agent_v3_capture_job.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_press_judge.hpp"
-#include "a0/phase0/experimental/wpd_product_capture_gate.hpp"
 
 #include <algorithm>
 #include <array>
 #include <chrono>
 #include <functional>
+#include <future>
 #include <memory>
 #include <numeric>
 #include <random>
@@ -20,9 +21,6 @@
 #include <variant>
 
 namespace a0::phase0::experimental {
-
-using WpdAgentCaptureSettingsValues =
-    std::array<std::vector<unsigned char>, kProductCaptureProperties.size()>;
 
 namespace wpd_agent_v3_session_detail {
 namespace text = capture_stage_text;
@@ -69,24 +67,6 @@ inline bool ValidMapDigest(std::string_view digest) {
     return digest.size() == 64 && std::ranges::all_of(digest, [](char ch) {
         return (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f');
     });
-}
-
-inline std::string ApproveRecord(std::string_view digest, const WpdAgentCaptureSettingsValues& values) {
-    std::string record = "{\"schemaVersion\":\"a0.camera-agent.wpd-capture-approved-settings.v1\",\"mapSha256\":\"";
-    record += digest;
-    record += "\",\"values\":[";
-    constexpr auto hex = "0123456789abcdef";
-    // The v1 schema uses the fixed capture-property order. Exact bytes include each field's length.
-    for (std::size_t i = 0; i < values.size(); ++i) {
-        if (i != 0) record += ',';
-        record += '"';
-        for (const unsigned char byte : values[i]) {
-            record += hex[byte >> 4];
-            record += hex[byte & 0xfU];
-        }
-        record += '"';
-    }
-    return record + "]}";
 }
 
 inline bool ValidSettingsValues(const WpdAgentCaptureSettingsValues& values) {
@@ -227,6 +207,11 @@ struct WpdAgentStage3Boundaries {
     std::function<D810CaptureHoldDecision()> settings_write_hold{wpd_agent_v3_session_detail::ReadKnownSettingsWriteHold};
     // Future wiring calls the locked position runtime and gives stale presses the same hand notice as Stage 2.
     std::function<bool(Stage2Session&, std::uint32_t)> return_to_automatic;
+    std::function<bool(Stage2Session&)> capture_ready;
+    std::function<bool()> capture_lifetime_permits;
+    std::function<std::optional<WpdAgentStillCaptureJob>(Stage2Session&, const record_store::RunId&,
+        const std::vector<std::string>&, std::string_view, WpdAgentStillClock::time_point, std::uint32_t)> freeze_capture;
+    std::function<void()> before_capture_restart;
 };
 
 template<class Stage2Session>
@@ -247,9 +232,26 @@ public:
     std::vector<WpdAgentV2StepSizeText> StepSizes() { return stage2_.StepSizes(); }
     auto Frame(const std::string& alias) { return stage2_.Frame(alias); }
     auto CompositeFrame() { return stage2_.CompositeFrame(); }
-    void Tick() { stage2_.Tick(); }
-    void RequestStop() { stage2_.RequestStop(); }
-    void StopAndClose() { stage2_.StopAndClose(); }
+    void Tick() {
+        stage2_.Tick();
+        AdvanceCapture();
+    }
+    void RequestStop() {
+        if (capture_) capture_->control->ending.store(true);
+        stage2_.RequestStop();
+    }
+    void StopAndClose() {
+        if (capture_) {
+            capture_->control->ending.store(true);
+            auto completion = StopCompletion(capture_->id);
+            if (capture_->worker.valid()) {
+                try { completion = capture_->worker.get(); }
+                catch (...) {}
+            }
+            FinishCapture(std::move(completion), false);
+        }
+        stage2_.StopAndClose();
+    }
 
     std::variant<WpdAgentV3StatePayload, WpdAgentV3Rejection> State() {
         using namespace wpd_agent_v3_session_detail;
@@ -258,7 +260,8 @@ public:
         if (!live) return WpdAgentV3Rejection::AgentFailure;
         const auto aliases = RegisteredAliases();
         const auto digest = MapDigest();
-        const auto holds = ReadCameraHolds(holds_, holds_location_, aliases, digest);
+        const auto holds = capture_ ? CameraHolds{.holds_readable=true}
+            : ReadCameraHolds(holds_, holds_location_, aliases, digest);
         WpdAgentV3StatePayload state;
         state.cameras = live->cameras;
         state.composite = live->composite;
@@ -270,18 +273,39 @@ public:
         for (const auto& hold : holds.holds) state.holds.push_back(DescribeHold(hold));
         state.settings = Settings(digest);
         const auto capture = CaptureRefusal(*live, holds, live->placement.serial);
-        const auto capture_reason = capture == WpdAgentV3PressCode::LiveNotRunning
-            ? StateReason(text::StateReason::LiveRequiredForCapture) : RefusalText(capture);
-        state.capture.allowed = {false, capture, std::string(capture_reason)};
+        const auto capture_reason = capture == Code::LiveNotRunning
+            ? StateReason(text::StateReason::LiveRequiredForCapture)
+            : capture ? RefusalText(*capture) : std::string_view{};
+        state.capture.allowed = {!capture, capture, std::string(capture_reason)};
+        if (capture_) {
+            state.capture.status = capture_->control->stage.load();
+            const auto progress = state.capture.status == WpdAgentV3CaptureStatus::StoppingLive
+                ? text::Progress::StoppingLive : state.capture.status == WpdAgentV3CaptureStatus::Composing
+                ? text::Progress::Composing : text::Progress::Capturing;
+            auto row = text::DescribeProgress(progress);
+            state.capture.rows.push_back({std::string(row.kind), std::move(row.text)});
+        } else if (capture_result_) {
+            state.capture.status = WpdAgentV3CaptureStatus::Ended;
+            state.capture.result = capture_result_;
+        }
         const auto add = [&](WpdAgentV3Press press, std::optional<WpdAgentV3PressCode> code) {
             state.presses.push_back({press, !code, code ? std::string(RefusalText(*code)) : std::string{}});
         };
-        for (const auto& press : live->presses)
-            state.presses.push_back({static_cast<WpdAgentV3Press>(press.press), press.allowed, press.reason});
-        state.presses.push_back({WpdAgentV3Press::CapturePair, false, std::string(capture_reason)});
-        add(WpdAgentV3Press::ReturnToAutomatic, ReturnRefusal(*live));
-        add(WpdAgentV3Press::ReleaseCameraHold, ReleaseAvailability(*live, holds));
-        add(WpdAgentV3Press::ApproveCaptureSettings, ApprovalAvailability(state.settings.status));
+        if (capture_) {
+            for (const auto press : kWpdAgentV3Presses) {
+                if (press == WpdAgentV3Press::CapturePair) {
+                    state.presses.push_back({press, !capture, std::string(capture_reason)});
+                } else add(press, press != WpdAgentV3Press::StopLive ? std::optional{Code::CaptureRunning} :
+                    CanStopCapture() ? std::nullopt : std::optional{Code::LiveNotRunning});
+            }
+        } else {
+            for (const auto& press : live->presses)
+                state.presses.push_back({static_cast<WpdAgentV3Press>(press.press), press.allowed, press.reason});
+            state.presses.push_back({WpdAgentV3Press::CapturePair, !capture, std::string(capture_reason)});
+            add(WpdAgentV3Press::ReturnToAutomatic, ReturnRefusal(*live));
+            add(WpdAgentV3Press::ReleaseCameraHold, ReleaseAvailability(*live, holds));
+            add(WpdAgentV3Press::ApproveCaptureSettings, ApprovalAvailability(state.settings.status));
+        }
 
         if (CheckWpdAgentV3State(state, &aliases)) return WpdAgentV3Rejection::AgentFailure;
         if (!WpdAgentV3HoldsInOrder(state)) return WpdAgentV3Rejection::AgentFailure;
@@ -308,7 +332,7 @@ public:
         settings_.map_digest = digest;
         settings_.serial = NewSettingsSerial();
         settings_.summary = summary;
-        const auto record = ApproveRecord(digest, first);
+        const auto record = WpdAgentCaptureApprovalRecord(digest, first);
         settings_.record.assign(record.begin(), record.end());
         settings_.status = MatchesApprovedRecord() ? WpdAgentV3SettingsStatus::Approved : WpdAgentV3SettingsStatus::NotApproved;
     }
@@ -316,6 +340,12 @@ public:
     std::optional<WpdAgentV3PressCode> Press(const WpdAgentV3Request& request) {
         using Press = WpdAgentV3Press;
         using Code = WpdAgentV3PressCode;
+        if (capture_) {
+            if (request.press != Press::StopLive) return Code::CaptureRunning;
+            if (!CanStopCapture()) return Code::LiveNotRunning;
+            capture_->control->stop_requested.store(true);
+            return std::nullopt;
+        }
         if (request.press == Press::StartLive || request.press == Press::StopLive || request.press == Press::StepPosition) {
             WpdAgentV2Request forwarded;
             forwarded.operation = WpdAgentV2Operation::Press;
@@ -340,7 +370,10 @@ public:
         if (request.press == Press::ApproveCaptureSettings) return Approve(request.seen_settings_serial, digest);
         const auto aliases = RegisteredAliases();
         const auto holds = ReadCameraHolds(holds_, holds_location_, aliases, digest);
-        if (request.press == Press::CapturePair) return CaptureRefusal(*live, holds, request.seen_serial);
+        if (request.press == Press::CapturePair) {
+            if (const auto refusal = CaptureRefusal(*live, holds, request.seen_serial)) return refusal;
+            return BeginCapture(aliases, digest, request.seen_serial);
+        }
         if (request.press == Press::ReleaseCameraHold) {
             if (const auto refusal = ReleaseAvailability(*live, holds)) return refusal;
             const auto seen = std::find_if(visible_holds_.begin(), visible_holds_.end(), [&](const CameraHold& hold) {
@@ -355,6 +388,13 @@ public:
 
 private:
     using Code = WpdAgentV3PressCode;
+    struct ActiveCapture {
+        record_store::RunId id;
+        WpdAgentStillClock::time_point deadline;
+        WpdAgentStillCaptureJob job;
+        std::shared_ptr<WpdAgentStillCaptureControl> control{std::make_shared<WpdAgentStillCaptureControl>()};
+        std::future<WpdAgentStillCaptureCompletion> worker;
+    };
     struct SettingsRead {
         WpdAgentV3SettingsStatus status{WpdAgentV3SettingsStatus::Unread};
         std::uint32_t serial{};
@@ -411,15 +451,109 @@ private:
         }
     }
 
-    Code CaptureRefusal(const WpdAgentV2StatePayload& state, const CameraHolds& holds, std::uint32_t serial) const {
+    std::optional<Code> CaptureRefusal(const WpdAgentV2StatePayload& state, const CameraHolds& holds, std::uint32_t serial) {
+        if (capture_) return Code::CaptureRunning;
         const bool composite_ready = state.placement.source == WpdAgentV2PlacementSource::None ||
             state.composite.status != WpdAgentV2CompositeStatus::Unavailable;
         const bool live = Live(state);
-        const bool checked_settings = holds.holds_readable && holds.holds.empty() && live && composite_ready;
+        const bool connected = boundaries_.capture_ready && boundaries_.freeze_capture && boundaries_.capture_lifetime_permits;
+        const bool ready = composite_ready && (!connected || (live && boundaries_.capture_lifetime_permits() &&
+            boundaries_.capture_ready(stage2_)));
+        const bool checked_settings = holds.holds_readable && holds.holds.empty() && live && ready;
         const auto refusal = WpdAgentV3CapturePairRefusal({false, !holds.holds_readable, !holds.holds.empty(),
-            live, composite_ready, checked_settings && SettingsWriteBlocked(), state.placement.serial == serial});
-        // Even if all current evidence is favorable, there is no capture coordinator in this stage.
-        return refusal.value_or(Code::CompositeNotReady);
+            live, ready, checked_settings && SettingsWriteBlocked(), state.placement.serial == serial});
+        return refusal || connected ? refusal : std::optional{Code::CompositeNotReady};
+    }
+
+    bool CanStopCapture() const {
+        return capture_ && !capture_->control->stop_requested.load() &&
+            capture_->control->stage.load() != WpdAgentV3CaptureStatus::Composing;
+    }
+
+    static WpdAgentStillCaptureCompletion StopCompletion(const record_store::RunId& id) {
+        WpdAgentStillCaptureCompletion completion;
+        completion.result.run_id = id.Str();
+        completion.result.choices = {WpdAgentV3Choice::Retake};
+        for (auto& row : capture_stage_text::DescribeResult(capture_stage_text::ResultReason::StoppedBeforeCapture))
+            completion.result.rows.push_back({std::string(row.kind), std::move(row.text)});
+        return completion;
+    }
+
+    std::optional<Code> BeginCapture(const std::vector<std::string>& aliases, const std::string& digest, std::uint32_t serial) {
+        const auto id = record_store::RunId::Check(record_store::NewRunId());
+        if (!id || digest.empty()) return Code::CompositeNotReady;
+        const auto deadline = WpdAgentStillClock::now() + std::chrono::seconds{180};
+        auto job = boundaries_.freeze_capture(stage2_, *id, aliases, digest, deadline, serial);
+        if (!job || !job->run || !job->finish) return Code::CompositeNotReady;
+        capture_.emplace(ActiveCapture{*id, deadline, std::move(*job)});
+        WpdAgentV2Request stop;
+        stop.operation = WpdAgentV2Operation::Press;
+        stop.press = WpdAgentV2Press::StopLive;
+        try {
+            if (stage2_.Press(stop)) return std::nullopt;
+        } catch (...) {}
+        FinishCapture(StopCompletion(*id), false);
+        return std::nullopt;
+    }
+
+    void AdvanceCapture() {
+        if (!capture_) return;
+        auto& active = *capture_;
+        if (active.worker.valid()) {
+            if (active.worker.wait_for(std::chrono::seconds{0}) != std::future_status::ready) return;
+            auto completion = StopCompletion(active.id);
+            try { completion = active.worker.get(); } catch (...) {}
+            FinishCapture(std::move(completion), true);
+            return;
+        }
+        if (active.control->stop_requested.load() || WpdAgentStillClock::now() >= active.deadline) {
+            FinishCapture(StopCompletion(active.id), false);
+            return;
+        }
+        const auto state = stage2_.State();
+        const auto* live = std::get_if<WpdAgentV2StatePayload>(&state);
+        if (!live || std::ranges::any_of(live->cameras, [](const auto& camera) {
+                return camera.state == WpdAgentCameraState::Failed;
+            })) {
+            FinishCapture(StopCompletion(active.id), false);
+            return;
+        }
+        if (!SessionsClosed(*live)) return;
+        try {
+            auto frozen = active.job.run;
+            auto control = active.control;
+            control->stage.store(WpdAgentV3CaptureStatus::Capturing);
+            active.worker = std::async(std::launch::async, [this, frozen=std::move(frozen), control=std::move(control)] {
+                return frozen(holds_, *control);
+            });
+        } catch (...) {
+            FinishCapture(StopCompletion(active.id), false);
+        }
+    }
+
+    void FinishCapture(WpdAgentStillCaptureCompletion completion, bool permit_restart) {
+        const auto id = capture_->id;
+        const bool stopped = capture_->control->stop_requested.load() || capture_->control->ending.load();
+        if (completion.result.run_id != id.Str()) completion = StopCompletion(id);
+        try { capture_->job.finish(completion); }
+        catch (...) { permit_restart = false; }
+        if (completion.settings) {
+            const auto& settings = *completion.settings;
+            try { ObservePreflightSettings(settings.digest, settings.bodies[0], settings.bodies[1]); }
+            catch (...) { settings_ = {}; }
+        }
+        capture_result_ = std::move(completion.result);
+        capture_.reset();
+        if (!permit_restart || stopped || !completion.may_restart || !boundaries_.before_capture_restart) return;
+        try {
+            const auto current = ReadCameraHolds(holds_, holds_location_, RegisteredAliases(), MapDigest());
+            if (!current.holds_readable || !current.holds.empty()) return;
+            boundaries_.before_capture_restart();
+            WpdAgentV2Request request;
+            request.operation = WpdAgentV2Operation::Press;
+            request.press = WpdAgentV2Press::StartLive;
+            (void)stage2_.Press(request);
+        } catch (...) {}
     }
 
     static std::optional<Code> ApprovalAvailability(WpdAgentV3SettingsStatus status) {
@@ -476,6 +610,8 @@ private:
     record_store::HoldsLocation holds_location_;
     Stage2Session stage2_;
     CameraHoldSession holds_;
+    std::optional<ActiveCapture> capture_;
+    std::optional<WpdAgentV3Result> capture_result_;
     std::vector<CameraHold> visible_holds_;
     SettingsRead settings_;
     std::random_device random_;
