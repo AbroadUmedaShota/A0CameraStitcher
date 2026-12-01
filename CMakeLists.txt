@@ -251,10 +251,6 @@ if(A0_BUILD_WPD_CAMERA_AGENT)
     # The tilt against the mat, shown beside the level of each camera (display only): the same component the development preview uses, run on
     # the agent's own verified originals. Reached only by the targets of A0_GRID_SHEET_TILT_ALLOWED_USERS.
     target_link_libraries(A0CameraStitcher.WpdCameraAgent PRIVATE a0_m2_grid_sheet_tilt)
-    # The one-button recalibration (stage 4): the computation and the mat of the job core, the grid reading of the mat pair, and the entrance
-    # of the settings folder that the confirmation writes through (the sinks of the desk). The allowlist of the isolation names the same four.
-    target_link_libraries(A0CameraStitcher.WpdCameraAgent PRIVATE a0_m2_fixed_composite_recalibration a0_m2_recalibration_mat
-        a0_recalibration_grid_reading a0_phase0_record_store_settings)
     # The Live View map S of this build folder: the values given to it on operator PC-1 (AGENTS.md), or the nominal S when none are given. The Agent's log
     # carries the label of the values, never the values.
     target_link_libraries(A0CameraStitcher.WpdCameraAgent PRIVATE a0_live_view_map_measured)

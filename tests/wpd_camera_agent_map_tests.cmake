@@ -41,9 +41,6 @@ set(forbidden_symbols
     @caller@record_store@ @test_seam@record_store@
     SetAfterReviewJpegTestHook SetBeforeReviewReturnTestHook SetReviewDeadlineExpiresAtCheckTestHook
     WriteFixedCompositeCondition CopyFixedCompositeProfile
-    # The recalibration of the development window: its folder sinks, its job and confirmation by path, and the file writer they use. The Agent
-    # runs the shared cores through the sinks of the settings entrance (the decorated name of the window's job keeps its core apart).
-    RecalibrationFolderSink RecalibrationFolderConfirmSink ConfirmRecalibration ?RunRecalibrationJob@ WriteNewFileDurably
     # The writing half of the identity map (wpd_identity_write.cpp), by its decorated names.
     ?Save@IdentityMap@phase0@a0@@ ?Bind@IdentityMap@phase0@a0@@)
 # Object files that must not be linked (lower case; the object column of the map is `library:object` or `object`).
