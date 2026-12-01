@@ -6,7 +6,7 @@
 
 ## v3 の見本との関係
 
-- v3 の見本の全事例を、v4 の封筒（`schemaVersion` が v4）に写した。`state` の答えには `capture.purpose`（`none`・`pair`）と、校正が `idle` の `calibration` と、校正の 5 つの押下の行を足した。`hello` は `stage` 4・押下 12・断りの文 26。v3 の見本の中身（文・数・札）は変えていない。例外: 条件が無い結果の `calibrate` の行の文（設置・校正の頁から行う、に変えた）
+- v3 の見本の全事例を、v4 の封筒（`schemaVersion` が v4）に写した。`state` の答えには `capture.purpose`（`none`・`pair`）と、校正が `idle` の `calibration` と、校正の 5 つの押下の行を足した。`hello` は `stage` 4・押下 12・断りの文 26。v3 の見本の中身（文・数・札）は、次の 3 つのほかは変えていない。(1) 条件が無い結果の `calibrate` の行の文（設置・校正の頁から行う、に変えた）。(2) 合成の結果の `rows` は v3 の今の「結果の行」の順（`result`・`registration`・`tolerance`・`warningNote`）に組み直した（v3 の見本の `seam`・`correction` の行は、文を `registration` の行に移した）。(3) 位置に出来事のある 2 つの見本（`state-capture-kept-by-hand`・`state-capture-corrected`）の帯に `placementNote` の行を足した。警告の符号は v3 と同じ 25 個で、`state-capture-composite-warning` は v3 の今の見本のとおり 3 つの警告を持つ。`state-capture-composite-warning-note` は、`warnings` に置けない警告を `warningNote` の行に置く形の見本
 - v3 の事例のうち、版の取り違えの 3 つは v4 の向きに替えた
   - `refuse-v3-schema-hello`・`refuse-v3-schema-capture`: v3 の封筒の要求を、v4 の Agent が v4 の封筒で拒む
   - `v3-codec-refuses-v4-hello.response.json`: v4 の `hello` を v3 の codec に渡した時の答え（v3 の封筒）
@@ -36,7 +36,7 @@
 - `readerVerdict` が `versionMismatch` の事例: 最初の `hello` の答えが、v3 の封筒の `WpdDualProtocolRequired` か、v4 の封筒で `stage` が 4 でない `hello`
 - `readerVerdict` が `invalid` の事例:
   - `v2-envelope-refusal-read-as-invalid`: 隣の版ではない封筒の拒否は、版違いと読まない
-  - `invalid-*`: 検証 15〜26 と検証 3・4 を 1 か所ずつ壊した答え。`violates` に壊した検証の番号がある。正しい答えを作る側（Agent）が作ってはならない物で、読み手は全部 `invalid` にする
+  - `invalid-*`: 検証 3・4・15〜26 を 1 か所ずつ壊した答え（25 は押下の答え `invalid-press-code-not-of-the-press`、3 は `invalid-capture-allowed-code-of-another-press`）。`violates` に壊した検証の番号がある。正しい答えを作る側（Agent）が作ってはならない物で、読み手は全部 `invalid` にする
 
 64 KiB を超える頼みはファイルに置かず、`requestSynthesis` で `state.request.json` の末尾に空白を足して作る（v3 と同じ）。
 
