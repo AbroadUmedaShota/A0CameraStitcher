@@ -151,6 +151,12 @@ public sealed class WpdCompositeStageViewModel : ObservableObject
             ExecuteStepAsync, parameter => ParseDirection(parameter) is not null && ComputePositionStep().Allowed, OnUnexpectedFailure);
     }
 
+    /// <summary>
+    /// The Agent's standard error lines (sanitized, bounded, memory only) and the app's own answer-time lines, for the
+    /// technical information dialog. Never shown on the stage itself.
+    /// </summary>
+    internal string DiagnosticText => _host.DiagnosticText;
+
     /// <summary>Raised when what the joined video controls show changed (the status, the table, the decision for the hand steps).</summary>
     public event EventHandler? JoinedViewChanged;
 

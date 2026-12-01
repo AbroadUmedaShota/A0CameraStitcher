@@ -574,16 +574,21 @@ public partial class MainWindow : Window
         }
     }
 
-    private void ShowTechnicalDetail_Click(object sender, RoutedEventArgs eventArgs)
+    private void ShowTechnicalDetail_Click(object sender, RoutedEventArgs eventArgs) =>
+        MessageBox.Show(this, BuildTechnicalDetail(), "技術情報（error code・ログ位置）", MessageBoxButton.OK, MessageBoxImage.Information);
+
+    // The technical information: the shell's own text, then the lines of the WPD route's Agent life (the stage 1 life or the
+    // stage 2 one, whichever this window has).
+    internal string BuildTechnicalDetail()
     {
         var detail = _viewModel.TechnicalDetail;
-        var agentDiagnostics = _wpdAgentHost?.DiagnosticText ?? string.Empty;
+        var agentDiagnostics = _wpdAgentHost?.DiagnosticText ?? _viewModel.WpdCompositeStage?.DiagnosticText ?? string.Empty;
         if (agentDiagnostics.Length > 0)
         {
             detail = $"{detail}\n\n{agentDiagnostics}";
         }
 
-        MessageBox.Show(this, detail, "技術情報（error code・ログ位置）", MessageBoxButton.OK, MessageBoxImage.Information);
+        return detail;
     }
 
     private void ShowVersion_Click(object sender, RoutedEventArgs eventArgs) =>

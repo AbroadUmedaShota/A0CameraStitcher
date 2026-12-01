@@ -48,6 +48,7 @@ internal static class WpdCompositeStageContracts
         await APerCameraFrameThatBreaksTheAgreementClosesTheDisplayAsync();
         await ThePerCameraViewNeverSwitchesByItselfAsync();
         await NoWordOfTheAgentStaysInThePanesWhenAnAnswerDoesNotComeAsync();
+        await TheTechnicalDetailShowsTheV2AgentLinesAsync();
         SourcesKeepToTheirPlaces();
     }
 
@@ -177,6 +178,10 @@ internal static class WpdCompositeStageContracts
             Check.Equal("coarse", sent["size"]!.GetValue<string>());
             Check.Equal(0, sent["seenSerial"]!.GetValue<int>());
             Check.Equal(0, rig.Agent.UnexpectedOperations.Count);
+
+            // The technical information of the window carries the lines of the stage 2 life.
+            rig.Diagnostics.Append(MapLine);
+            Check.True(window.BuildTechnicalDetail().Contains(MapLine, StringComparison.Ordinal), "the window's technical information has the Agent's line");
 
             // The reach of the title bar does not change.
             OverlayReach.RequireTitleBarAboveEveryOverlay(canvas);
@@ -1249,6 +1254,27 @@ internal static class WpdCompositeStageContracts
         Check.Equal(0, rig.Agent.CountOf("frame"));
     }
 
+    // The Agent's standard error lines reach the technical information through the stage 2 life. The line that tells which
+    // table of live view values the Agent drew with (the source and an eight-character label) is kept as it was written, so a
+    // person can compare it with the label of the other program; a long identifier on the same path is still removed.
+    private const string MapLine = "live_view_map=measured live_view_map_id=0a1b2c3d";
+
+    private static async Task TheTechnicalDetailShowsTheV2AgentLinesAsync()
+    {
+        using var rig = new Rig();
+        Check.Equal(string.Empty, rig.Stage.DiagnosticText);
+
+        rig.Diagnostics.Append(MapLine);
+        rig.Diagnostics.Append("check=0123456789abcdef0123456789abcdef");
+        await rig.Stage.InitializeAsync();
+
+        var text = rig.Stage.DiagnosticText;
+        Check.True(text.Contains(MapLine, StringComparison.Ordinal), "the line with the label of the live view values is kept: " + text);
+        Check.True(text.Contains("[redacted-identifier]", StringComparison.Ordinal), "a long identifier is still removed: " + text);
+        Check.False(text.Contains("0123456789abcdef", StringComparison.Ordinal), "the long identifier itself is not kept");
+        Check.Equal(rig.House.DiagnosticText, text);
+    }
+
     private static void SourcesKeepToTheirPlaces()
     {
         var stage = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "sources", "WpdCompositeStageViewModel.cs"));
@@ -1856,7 +1882,8 @@ internal static class WpdCompositeStageContracts
                 },
                 static transport => new WpdCameraAgentClientV2(transport),
                 static (_, _) => Task.CompletedTask,
-                new WpdAgentLifecycleOptions());
+                new WpdAgentLifecycleOptions(),
+                Diagnostics);
             Stage = new WpdCompositeStageViewModel(
                 House,
                 new WpdLiveStageOptions
@@ -1868,6 +1895,9 @@ internal static class WpdCompositeStageContracts
         }
 
         public bool NextAgentSaysStageOne { get; set; }
+
+        /// <summary>The log the Agent life keeps the Agent's standard error lines in; a test appends the lines the Agent would write.</summary>
+        public WpdAgentDiagnosticLog Diagnostics { get; } = new();
 
         public FakeLauncher Launcher { get; }
 
