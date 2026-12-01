@@ -82,6 +82,9 @@
     <None Include="$(MSBuildThisFileDirectory)..\..\fixtures\wpd-camera-agent-v2\**\*"
           Link="fixtures\wpd-camera-agent-v2\%(RecursiveDir)%(Filename)%(Extension)"
           CopyToOutputDirectory="PreserveNewest" />
+    <None Include="$(MSBuildThisFileDirectory)..\..\fixtures\wpd-camera-agent-v3\*.response.json"
+          Link="fixtures\wpd-camera-agent-v3\%(Filename)%(Extension)"
+          CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>

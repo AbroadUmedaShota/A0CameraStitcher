@@ -68,6 +68,9 @@ try {
         $conditionsWindowOutput = & $operatorShellTestExecutable --saved-evaluation-conditions-window 2>&1
         if ($LASTEXITCODE -ne 0) { throw "Saved evaluation conditions window contracts failed: $($conditionsWindowOutput -join [Environment]::NewLine)" }
         Assert-Condition (@($conditionsWindowOutput | Where-Object { $_ -match '^PASS saved evaluation conditions window,' }).Count -eq 1) 'Saved evaluation conditions window contracts did not report success.'
+        $wpdCaptureWindowOutput = & $operatorShellTestExecutable --wpd-capture-screen 2>&1
+        if ($LASTEXITCODE -ne 0) { throw "Stage 3 capture screen contracts failed: $($wpdCaptureWindowOutput -join [Environment]::NewLine)" }
+        Assert-Condition (@($wpdCaptureWindowOutput | Where-Object { $_ -match '^PASS the Stage 3 capture,' }).Count -eq 1) 'Stage 3 capture screen contracts did not report success.'
         $operatorShellTestOutput = & $operatorShellTestExecutable 2>&1
         if ($LASTEXITCODE -ne 0) { throw "M3 operator shell tests failed: $($operatorShellTestOutput -join [Environment]::NewLine)" }
         $operatorPassLines = @($operatorShellTestOutput | Where-Object { $_ -match '^PASS ' })
@@ -696,7 +699,7 @@ try {
     Assert-Condition ($stageMakers.Count -eq 0) 'Nothing but the window makes the joined video stage or the stage 2 lifecycle (issue #351).'
     Assert-Condition (([regex]::Matches($mainWindowCodeText, 'new\s+WpdCompositeStageViewModel\s*\(')).Count -eq 1 -and ([regex]::Matches($mainWindowCodeText, 'new\s+WpdCameraAgentLifecycleV2\s*\(')).Count -eq 1) 'The window must make the joined video stage and the stage 2 lifecycle in one place each (issue #351).'
     Assert-Condition (([regex]::Matches($mainWindowCodeText, 'public MainWindow\(')).Count -eq 1 -and ([regex]::Matches($mainWindowCodeText, 'wpdCameraAgentExecutablePath is null')).Count -eq 1) 'The window must have one public constructor, and the stage must be made only there (issue #351).'
-    Assert-Condition ($viewModelText -match 'internal bool IsWpdRoute\s*=>\s*WpdLiveStage is not null \|\| WpdCompositeStage is not null;') 'IsWpdRoute must be decided by the stages of the WPD route alone (issue #351).'
+    Assert-Condition ($viewModelText -match 'internal bool IsWpdRoute\s*=>\s*WpdLiveStage is not null \|\| WpdCompositeStage is not null \|\| WpdCaptureStage is not null;') 'IsWpdRoute must be decided by the stages of the WPD route alone (issue #351).'
     # The joined video and its frames are shown and never written: nothing that holds the picture or asks for the frame
     # opens a file, the registry, the environment, a process or a native call, and nothing reads an argument to raise the stage.
     foreach ($pictureFile in @(Get-ChildItem -LiteralPath $shellRoot -Recurse -Filter '*.cs' | Where-Object { $_.FullName -notmatch '[\\/](obj|bin)[\\/]' })) {
@@ -764,7 +767,7 @@ try {
     # as the side panel's hand step place, which is false while the joined video stage is on the screen.
     $autoAdjustSlot = @($windowXml.SelectNodes('//*[@*[local-name()="Name" and .="IntegrationSlot_AutoAdjust"]]'))
     Assert-Condition ($autoAdjustSlot.Count -eq 1 -and $autoAdjustSlot[0].GetAttribute('Visibility').StartsWith('{Binding IsAutoAdjustSlotVisible,')) 'The automatic adjustment place must be shown only through IsAutoAdjustSlotVisible (issue #351).'
-    Assert-Condition ($viewModelText -match 'private bool IsSidePanelOfStageOneRoute\s*=>\s*WpdCompositeStage is null;') 'The side panel places for the stage 1 route must follow one decision (issue #351).'
+    Assert-Condition ($viewModelText -match 'private bool IsSidePanelOfStageOneRoute\s*=>\s*WpdCompositeStage is null && WpdCaptureStage is null;') 'The side panel places for the stage 1 route must follow one decision (issue #351).'
     Assert-Condition ($viewModelText -match 'public bool IsAutoAdjustSlotVisible\s*=>\s*IsSidePanelOfStageOneRoute;' -and $viewModelText -match 'public bool IsPositionStepSlotVisible\s*=>\s*IsSidePanelOfStageOneRoute;') 'The automatic adjustment place and the hand step place must follow the same decision (issue #351).'
     $stepDirections = @()
     foreach ($compositeElement in @($compositeRoot[0].SelectNodes('descendant-or-self::*'))) {
@@ -784,6 +787,10 @@ try {
     }
     Assert-Condition ((($stepDirections | Sort-Object) -join ',') -eq 'Down,Left,Right,RotateCcw,RotateCw,Up') "The joined video stage must have one button for each of the six directions of a hand step; found: $($stepDirections -join ',') (issue #351)."
     Assert-Condition ((@($compositeRoot[0].SelectNodes('descendant-or-self::*[@Command]')).Count) -eq 7) 'The joined video stage must bind exactly seven commands: the live button and the six hand steps (issue #351).'
+    $wpdCaptureStageText = Get-Content -Raw -LiteralPath (Join-Path $RepositoryRoot 'src/m3/OperatorShell/ViewModels/WpdCaptureStageViewModel.cs')
+    Assert-Condition ($wpdCaptureStageText -notmatch '_cameraInspectionRequired\s*=' -and $wpdCaptureStageText.Contains('WpdStage3CaptureControls.CaptureBlocker(_state)')) 'Stage 3 camera holds must come from the Agent state (issue #351).'
+    Assert-Condition (([regex]::Matches($wpdCaptureStageText, '_client\.ReleaseCameraHoldAsync\(')).Count -eq 1) 'The Stage 3 screen must send a release from one confirmed action (issue #351).'
+    Assert-Condition ($wpdCaptureStageText -notmatch 'GetEnvironmentVariable|GetCommandLineArgs|Registry|ConfigurationManager|Settings\.Default') 'The Stage 3 screen must obtain the stage from the Agent hello (issue #351).'
     # Contracts build the WPD shell in one place only, so no contract builds a composition the product never builds.
     $wpdContractsText = Get-Content -Raw -LiteralPath (Join-Path $RepositoryRoot 'tests/m3/OperatorShellTests/WpdLiveStageContracts.cs')
     Assert-Condition (([regex]::Matches($wpdContractsText, 'wpdLiveStage:')).Count -eq 1 -and $wpdContractsText.Contains('private static class WpdRouteShell')) 'WpdLiveStageContracts must pass a WPD stage to a shell in one helper only (issue #351).'

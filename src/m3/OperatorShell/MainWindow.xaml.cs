@@ -8,6 +8,7 @@ using System.Windows.Media;
 using System.Windows.Threading;
 using A0CameraStitcher.M3.Foundation;
 using A0CameraStitcher.M3.Foundation.DualCamera;
+using A0CameraStitcher.M3.Foundation.Hardware;
 using A0CameraStitcher.M3.Foundation.OperatorStatus;
 using A0CameraStitcher.M3.OperatorShell.Hardware;
 using A0CameraStitcher.M3.OperatorShell.Simulated;
@@ -92,11 +93,18 @@ public partial class MainWindow : Window
     {
     }
 
+    internal MainWindow(string syntheticTestRoot, WpdCaptureStageViewModel captureStage)
+        : this(DualCameraExecutionEnvironment.HardwareDual, null, null, false, null, null, 1,
+            Path.GetFullPath(syntheticTestRoot), null, null, null,
+            captureStage ?? throw new ArgumentNullException(nameof(captureStage)))
+    {
+    }
+
     private MainWindow(DualCameraExecutionEnvironment environment, string? dualCameraAgentExecutablePath,
         string? dualWpdCameraMapPath, bool captureRecoveryOnly, string? approvedCaptureProfilePath,
         string? dualIdentityProofPath, int captureRecoveryRunCount, string? syntheticTestRoot,
         IWpdAgentHost? wpdAgentHost, WpdLiveStageOptions? wpdLiveStageOptions,
-        WpdCompositeStageViewModel? compositeStage)
+        WpdCompositeStageViewModel? compositeStage, WpdCaptureStageViewModel? captureStage = null)
     {
         if (captureRecoveryOnly && environment != DualCameraExecutionEnvironment.HardwareDual)
         {
@@ -122,7 +130,7 @@ public partial class MainWindow : Window
 
         // A test root may stand in for the hardware environment only together with a fake WPD Agent life.
         if (syntheticTestRoot is not null && environment != DualCameraExecutionEnvironment.TestSynthetic &&
-            wpdAgentHost is null && compositeStage is null)
+            wpdAgentHost is null && compositeStage is null && captureStage is null)
             throw new ArgumentException("Synthetic test root cannot be used with hardware.", nameof(syntheticTestRoot));
         if (wpdAgentHost is not null && environment != DualCameraExecutionEnvironment.HardwareDual)
             throw new ArgumentException("The WPD route runs only in the hardware environment.", nameof(wpdAgentHost));
@@ -138,7 +146,9 @@ public partial class MainWindow : Window
             throw new ArgumentException("A test root cannot be combined with the real Agent life.", nameof(compositeStage));
         if (compositeStage is not null && syntheticTestRoot is null && !compositeStage.StartsRealAgent)
             throw new ArgumentException("The window of the product runs on the real Agent life only.", nameof(compositeStage));
-        if ((wpdAgentHost is not null || compositeStage is not null) &&
+        if (captureStage is not null && (syntheticTestRoot is null || wpdAgentHost is not null || compositeStage is not null))
+            throw new ArgumentException("The capture stage currently uses the isolated window constructor.", nameof(captureStage));
+        if ((wpdAgentHost is not null || compositeStage is not null || captureStage is not null) &&
             (captureRecoveryOnly || dualWpdCameraMapPath is not null || dualCameraAgentExecutablePath is not null))
             throw new ArgumentException("The WPD route takes none of the dual Camera Agent options.");
 
@@ -167,7 +177,7 @@ public partial class MainWindow : Window
             IHardwareDualCaptureRecoveryOnlyWorkflow? captureRecoveryOnlyWorkflow = null;
             CaptureRecoveryOnlyFiveRunCoordinator? captureRecoveryOnlyFiveRunCoordinator = null;
             // The WPD route has no dual Camera Agent and no WPD camera map: its Agent finds its own.
-            if (environment == DualCameraExecutionEnvironment.HardwareDual && _wpdAgentHost is null && compositeStage is null &&
+            if (environment == DualCameraExecutionEnvironment.HardwareDual && captureStage is null && _wpdAgentHost is null && compositeStage is null &&
                 syntheticTestRoot is null)
             {
                 var resolvedCaptureProfilePath = captureRecoveryOnly
@@ -212,6 +222,11 @@ public partial class MainWindow : Window
             // product capture identity Ready or permit a capture by itself.
             _dualProductRoot = dualProductRoot;
             _historicalReviewKind = environment == DualCameraExecutionEnvironment.HardwareDual ? "Product" : "Simulated";
+            if (captureStage is not null)
+            {
+                captureStage.Confirm ??= ConfirmWpdCaptureOperation;
+                captureStage.ChooseExportFile ??= ChooseWpdExportFile;
+            }
             _viewModel = new OperatorShellViewModel(
                 new SimulationFoundationService(simulatedRoot),
                 DualCameraProductComposition.Create(dualProductRoot, environment, _dualAgentLifecycle),
@@ -226,7 +241,8 @@ public partial class MainWindow : Window
                 captureRecoveryOnlyFiveRunCoordinator: captureRecoveryOnlyFiveRunCoordinator,
                 operatorReviewStore: new FileOperatorReviewStore(Path.Combine(dualProductRoot, "operator-review")),
                 wpdLiveStage: _wpdAgentHost is null ? null : new WpdLiveStageViewModel(_wpdAgentHost, wpdLiveStageOptions),
-                wpdCompositeStage: compositeStage);
+                wpdCompositeStage: compositeStage,
+                wpdCaptureStage: captureStage);
             DataContext = _viewModel;
             if (_dualAgentLifecycle is not null)
             {
@@ -468,6 +484,7 @@ public partial class MainWindow : Window
 
         if (_reviewDisplayServer is not null) await _reviewDisplayServer.DisposeAsync();
         if (_statusServer is not null) await _statusServer.DisposeAsync();
+        _viewModel.WpdCaptureStage?.Close();
         _liveViewFramePump.Dispose();
         _lifetime.Dispose();
         _sessionLease?.Dispose();
@@ -510,6 +527,47 @@ public partial class MainWindow : Window
             MessageBoxButton.OK,
             MessageBoxImage.Warning);
         return false;
+    }
+
+    private bool ConfirmWpdCaptureOperation(WpdV3Confirm confirm)
+    {
+        var dialog = new Window
+        {
+            Owner = this,
+            Title = "確認",
+            Width = 470,
+            SizeToContent = SizeToContent.Height,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            ResizeMode = ResizeMode.NoResize,
+            ShowInTaskbar = false,
+            Background = (Brush)FindResource("CardBrush"),
+            Foreground = Foreground,
+            FontFamily = FontFamily,
+            Resources = Resources,
+        };
+        var accept = new Button { Content = confirm.Accept, MinWidth = 100, Padding = new Thickness(10, 5, 10, 5) };
+        accept.Click += (_, _) => dialog.DialogResult = true;
+        var cancel = new Button { Content = confirm.Cancel, IsCancel = true, MinWidth = 100, Margin = new Thickness(8, 0, 0, 0) };
+        var buttons = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 16, 0, 0) };
+        buttons.Children.Add(accept);
+        buttons.Children.Add(cancel);
+        var content = new StackPanel { Margin = new Thickness(16) };
+        content.Children.Add(new TextBlock { Text = confirm.Text, TextWrapping = TextWrapping.Wrap });
+        content.Children.Add(buttons);
+        dialog.Content = content;
+        return dialog.ShowDialog() == true;
+    }
+
+    private string? ChooseWpdExportFile()
+    {
+        var dialog = new SaveFileDialog
+        {
+            Title = "合成画像を書き出す",
+            Filter = "JPEG 画像 (*.jpg;*.jpeg)|*.jpg;*.jpeg",
+            DefaultExt = ".jpg",
+            AddExtension = true,
+        };
+        return dialog.ShowDialog(this) == true ? dialog.FileName : null;
     }
 
     private async void OnDualBindingHostLifetimeMonitorTick(object? sender, EventArgs eventArgs)
