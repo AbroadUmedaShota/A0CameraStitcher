@@ -84,9 +84,10 @@ public:
     WpdLiveViewExchange Exchange(IPortableDeviceValues* request) {
         GUID category{};
         DWORD command{};
-        const bool end = request && ProductLiveGuid(request, WPD_PROPERTY_COMMON_COMMAND_CATEGORY, category) &&
-            ProductLiveUnsigned32(request, WPD_PROPERTY_COMMON_COMMAND_ID, command) &&
-            IsEqualPropertyKey(PROPERTYKEY{category, command}, WPD_COMMAND_MTP_EXT_END_DATA_TRANSFER);
+        const bool has_key = request && ProductLiveGuid(request, WPD_PROPERTY_COMMON_COMMAND_CATEGORY, category) &&
+            ProductLiveUnsigned32(request, WPD_PROPERTY_COMMON_COMMAND_ID, command);
+        const PROPERTYKEY key{category, command};
+        const bool end = has_key && IsEqualPropertyKey(key, WPD_COMMAND_MTP_EXT_END_DATA_TRANSFER);
         if (!Owns() || (!end && !CanSend())) throw std::runtime_error("camera session ownership or admission ended");
         Busy call(*this, end);
         if (!Owns() || (!end && !CanSend())) throw std::runtime_error("camera session ownership or admission ended");
