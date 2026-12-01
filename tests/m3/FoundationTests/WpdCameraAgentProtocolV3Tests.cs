@@ -1,0 +1,1758 @@
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using A0CameraStitcher.M3.Foundation.Hardware;
+
+/// <summary>
+/// Tests for the C# side of <c>a0.camera-agent.wpd-dual.v3</c> (Issue #351, stage 3). They read the samples under
+/// <c>tests/fixtures/wpd-camera-agent-v3</c>, which the C++ codec's tests read too (the same index, the same codes).
+/// A case the C# side cannot write (a request the client refuses to build) is checked from the other end: the
+/// client's own refusal, and the answer the Agent gives to it. The checks of the answers (1 to 14 of the document's
+/// "client verification") are each broken at least once in <see cref="ClientVerificationBreaksOneCheckAtATimeAsync"/>.
+/// </summary>
+static class WpdCameraAgentProtocolV3Tests
+{
+    private static readonly string FixtureDirectory =
+        Path.Combine(AppContext.BaseDirectory, "fixtures", "wpd-camera-agent-v3");
+
+    private static readonly string V2FixtureDirectory =
+        Path.Combine(AppContext.BaseDirectory, "fixtures", "wpd-camera-agent-v2");
+
+    private static readonly string V1FixtureDirectory =
+        Path.Combine(AppContext.BaseDirectory, "fixtures", "wpd-camera-agent-v1");
+
+    internal static readonly string[] Registered = ["CAM-A", "CAM-B"];
+
+    internal static string Read(string name) => ReadFrom(FixtureDirectory, name);
+
+    private static string ReadFrom(string directory, string name)
+    {
+        var path = Path.Combine(directory, name);
+        Check.True(File.Exists(path), $"The sample '{name}' was not copied next to the test binary.");
+        return File.ReadAllText(path, new UTF8Encoding(false, true));
+    }
+
+    internal static JsonObject Node(string name) => JsonNode.Parse(Read(name))!.AsObject();
+
+    internal static string RequestIdOf(string requestFile) => Node(requestFile)["requestId"]!.GetValue<string>();
+
+    internal static string Mutate(string name, Action<JsonObject> edit)
+    {
+        var root = Node(name);
+        edit(root);
+        return root.ToJsonString(new JsonSerializerOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
+    }
+
+    // ---- editing a sample by a path from the payload: "capture.result.images[1].cameraAlias" -------
+
+    private static List<object> Tokens(string path)
+    {
+        var tokens = new List<object>();
+        foreach (var part in path.Split('.'))
+        {
+            var bracket = part.IndexOf('[', StringComparison.Ordinal);
+            if (bracket < 0)
+            {
+                tokens.Add(part);
+                continue;
+            }
+
+            tokens.Add(part[..bracket]);
+            foreach (var index in part[bracket..].Split(['[', ']'], StringSplitOptions.RemoveEmptyEntries))
+            {
+                tokens.Add(int.Parse(index, System.Globalization.CultureInfo.InvariantCulture));
+            }
+        }
+
+        return tokens;
+    }
+
+    private static JsonNode? Step(JsonNode? node, object token) =>
+        token is int index ? node!.AsArray()[index] : node!.AsObject()[(string)token];
+
+    internal static JsonNode? Get(JsonObject root, string path)
+    {
+        JsonNode? node = root["payload"];
+        foreach (var token in Tokens(path))
+        {
+            node = Step(node, token);
+        }
+
+        return node;
+    }
+
+    internal static void Put(JsonObject root, string path, JsonNode? value)
+    {
+        var tokens = Tokens(path);
+        JsonNode? node = root["payload"];
+        foreach (var token in tokens.Take(tokens.Count - 1))
+        {
+            node = Step(node, token);
+        }
+
+        if (tokens[^1] is int index)
+        {
+            // An index one past the end appends: a sample is made longer by one entry.
+            var array = node!.AsArray();
+            if (index == array.Count)
+            {
+                array.Add(value);
+            }
+            else
+            {
+                array[index] = value;
+            }
+        }
+        else
+        {
+            node!.AsObject()[(string)tokens[^1]] = value;
+        }
+    }
+
+    internal static void Drop(JsonObject root, string path)
+    {
+        var tokens = Tokens(path);
+        JsonNode? node = root["payload"];
+        foreach (var token in tokens.Take(tokens.Count - 1))
+        {
+            node = Step(node, token);
+        }
+
+        if (tokens[^1] is int index)
+        {
+            node!.AsArray().RemoveAt(index);
+        }
+        else
+        {
+            node!.AsObject().Remove((string)tokens[^1]);
+        }
+    }
+
+    private static JsonNode Copy(string sample, string path) => Get(Node(sample), path)!.DeepClone();
+
+    // The text with the white space outside strings taken out: the form the writers write.
+    internal static string Compact(string text)
+    {
+        var output = new StringBuilder(text.Length);
+        var inString = false;
+        var escaped = false;
+        foreach (var character in text)
+        {
+            if (inString)
+            {
+                output.Append(character);
+                if (escaped)
+                {
+                    escaped = false;
+                }
+                else if (character == '\\')
+                {
+                    escaped = true;
+                }
+                else if (character == '"')
+                {
+                    inString = false;
+                }
+
+                continue;
+            }
+
+            if (character is ' ' or '\n' or '\r' or '\t')
+            {
+                continue;
+            }
+
+            output.Append(character);
+            if (character == '"')
+            {
+                inString = true;
+            }
+        }
+
+        return output.ToString();
+    }
+
+    private static void Violates(string errorCode, Action action, [CallerLineNumber] int line = 0)
+    {
+        try
+        {
+            Check.ThrowsHardwareProtocol(errorCode, action);
+        }
+        catch (InvalidOperationException exception)
+        {
+            throw new InvalidOperationException($"(test line {line}) {exception.Message}", exception);
+        }
+    }
+
+    // ---- the index --------------------------------------------------------------------------------
+
+    internal sealed record SampleCase(
+        string Id,
+        string Operation,
+        string Kind,
+        string? Request,
+        string? SynthesisFrom,
+        string Response,
+        string ResultCode,
+        string? ReaderVerdict)
+    {
+        public bool Accept => Kind == "accept";
+
+        // The request file a case stands for: its own file, or the file a synthesized request is built from.
+        public string RequestFile => Request ?? SynthesisFrom!;
+    }
+
+    internal static List<SampleCase> LoadCases()
+    {
+        using var document = JsonDocument.Parse(Read("index.json"));
+        var cases = new List<SampleCase>();
+        foreach (var item in document.RootElement.GetProperty("cases").EnumerateArray())
+        {
+            cases.Add(new SampleCase(
+                item.GetProperty("id").GetString()!,
+                item.GetProperty("operation").GetString()!,
+                item.GetProperty("kind").GetString()!,
+                item.TryGetProperty("request", out var request) ? request.GetString() : null,
+                item.TryGetProperty("requestSynthesis", out var synthesis) ? synthesis.GetProperty("from").GetString() : null,
+                item.GetProperty("response").GetString()!,
+                item.GetProperty("resultCode").GetString()!,
+                item.TryGetProperty("readerVerdict", out var verdict) ? verdict.GetString() : null));
+        }
+
+        return cases;
+    }
+
+    private static List<string> IndexList(JsonElement root, string name) =>
+        [.. root.GetProperty(name).EnumerateArray().Select(item => item.GetString()!)];
+
+    internal static WpdV3HelloResult Hello()
+    {
+        var reply = WpdCameraAgentProtocolV3Codec.DeserializeHelloResponse(Read("hello.response.json"), RequestIdOf("hello.request.json"));
+        Check.True(reply.Succeeded, "The hello sample must be accepted.");
+        return reply.Value!;
+    }
+
+    private static int IntOr(JsonObject payload, string name, int fallback) =>
+        payload[name] is JsonValue value && value.TryGetValue<int>(out var number) ? number : fallback;
+
+    // The press a request file stands for (what the client sends, and what the answer must repeat). A request that
+    // is broken on purpose is read as far as it can be: a missing or wrong serial becomes the nearest right one.
+    internal static WpdV3PressResult SentOf(string requestFile)
+    {
+        var payload = Node(requestFile)["payload"]!.AsObject();
+        var index = WpdCameraAgentProtocolV3.PressNames.Required.ToList().IndexOf(payload["press"]?.GetValue<string>() ?? string.Empty);
+        var press = index < 0 ? WpdV3Press.StartLive : (WpdV3Press)index;
+        var pressId = payload["pressId"]!.GetValue<string>();
+        return press switch
+        {
+            WpdV3Press.StepPosition => new WpdV3PressResult
+            {
+                Press = press,
+                PressId = pressId,
+                CameraAlias = payload["cameraAlias"]!.GetValue<string>(),
+                Direction = (WpdV3StepDirection)WpdCameraAgentProtocolV3.DirectionNames.ToList().IndexOf(payload["direction"]!.GetValue<string>()),
+                Size = (WpdV3StepSize)WpdCameraAgentProtocolV3.StepSizeNames.ToList().IndexOf(payload["size"]!.GetValue<string>()),
+                SeenSerial = IntOr(payload, "seenSerial", 0),
+            },
+            WpdV3Press.CapturePair or WpdV3Press.ReturnToAutomatic => new WpdV3PressResult
+            {
+                Press = press,
+                PressId = pressId,
+                SeenSerial = IntOr(payload, "seenSerial", 0),
+            },
+            WpdV3Press.ReleaseCameraHold => new WpdV3PressResult
+            {
+                Press = press,
+                PressId = pressId,
+                SeenHoldSerial = Math.Max(1, IntOr(payload, "seenHoldSerial", 1)),
+            },
+            WpdV3Press.ApproveCaptureSettings => new WpdV3PressResult
+            {
+                Press = press,
+                PressId = pressId,
+                SeenSettingsSerial = Math.Max(1, IntOr(payload, "seenSettingsSerial", 1)),
+            },
+            _ => new WpdV3PressResult { Press = press, PressId = pressId },
+        };
+    }
+
+    // Writes the request this client would write for a sample request file. Throws a protocol violation when the
+    // client refuses to write it, and an InvalidOperationException when the sample is not a request it can write.
+    internal static string Create(string requestFile, IReadOnlyList<string> registeredAliases)
+    {
+        var request = Node(requestFile);
+        var requestId = request["requestId"]!.GetValue<string>();
+        var payload = request["payload"]!.AsObject();
+        return request["operation"]!.GetValue<string>() switch
+        {
+            "hello" => WpdCameraAgentProtocolV3Codec.CreateHelloRequest(requestId),
+            "state" => WpdCameraAgentProtocolV3Codec.CreateStateRequest(requestId),
+            "compositeFrame" => WpdCameraAgentProtocolV3Codec.CreateCompositeFrameRequest(requestId),
+            "frame" => WpdCameraAgentProtocolV3Codec.CreateFrameRequest(
+                requestId, payload["cameraAlias"]!.GetValue<string>(), registeredAliases),
+            "press" => CreatePress(requestId, requestFile),
+            _ => throw new InvalidOperationException("The client has no such operation."),
+        };
+    }
+
+    private static string CreatePress(string requestId, string requestFile)
+    {
+        var payload = Node(requestFile)["payload"]!.AsObject();
+        var name = payload["press"]!.GetValue<string>();
+        var pressId = payload["pressId"]!.GetValue<string>();
+        switch (name)
+        {
+            case "StartLive":
+            case "StopLive":
+                return WpdCameraAgentProtocolV3Codec.CreatePressRequest(requestId, name == "StartLive" ? WpdV3Press.StartLive : WpdV3Press.StopLive, pressId);
+            case "StepPosition":
+            {
+                var sent = SentOf(requestFile);
+                return WpdCameraAgentProtocolV3Codec.CreateStepPositionRequest(
+                    requestId, pressId, sent.CameraAlias!, sent.Direction!.Value, sent.Size!.Value, sent.SeenSerial!.Value, Hello());
+            }
+
+            case "CapturePair":
+                return WpdCameraAgentProtocolV3Codec.CreateCapturePairRequest(requestId, pressId, payload["seenSerial"]!.GetValue<int>());
+            case "ReturnToAutomatic":
+                return WpdCameraAgentProtocolV3Codec.CreateReturnToAutomaticRequest(requestId, pressId, payload["seenSerial"]!.GetValue<int>());
+            case "ReleaseCameraHold":
+                return WpdCameraAgentProtocolV3Codec.CreateReleaseCameraHoldRequest(requestId, pressId, payload["seenHoldSerial"]!.GetValue<int>());
+            case "ApproveCaptureSettings":
+                return WpdCameraAgentProtocolV3Codec.CreateApproveCaptureSettingsRequest(requestId, pressId, payload["seenSettingsSerial"]!.GetValue<int>());
+            default:
+                throw new InvalidOperationException("The client has no such press.");
+        }
+    }
+
+    private static WpdV3Reply<WpdV3StateResult> ReadState(string json) =>
+        WpdCameraAgentProtocolV3Codec.DeserializeStateResponse(json, RequestIdOf("state.request.json"), Registered);
+
+    private static void State(string json) => ReadState(json);
+
+    // ---- the tables --------------------------------------------------------------------------------
+
+    public static Task TablesAreTheTablesOfTheIndexAsync()
+    {
+        using var document = JsonDocument.Parse(Read("index.json"));
+        var root = document.RootElement;
+        Check.Equal(WpdCameraAgentProtocolV3.SchemaVersion, root.GetProperty("schemaVersion").GetString());
+        Check.Equal(WpdCameraAgentProtocolV3.Marker, root.GetProperty("marker").GetString());
+        var limits = root.GetProperty("limits");
+        Check.Equal(WpdCameraAgentProtocolV3.MaximumRequestBytes, limits.GetProperty("maxRequestBytes").GetInt32());
+        Check.Equal(WpdCameraAgentProtocolV3.MaximumResponseBytes, limits.GetProperty("maxResponseBytes").GetInt32());
+        Check.Equal(WpdCameraAgentProtocolV3.MaximumFrameBytes, limits.GetProperty("maxFrameBytes").GetInt32());
+        Check.Equal(WpdCameraAgentProtocolV3.MaximumFrameDimension, limits.GetProperty("maxFrameWidth").GetInt32());
+        Check.Equal(WpdCameraAgentProtocolV3.MaximumFrameDimension, limits.GetProperty("maxFrameHeight").GetInt32());
+        Check.Equal(WpdCameraAgentProtocolV3.MaximumCompositeFrameBytes, limits.GetProperty("maxCompositeFrameBytes").GetInt32());
+        Check.Equal(WpdCameraAgentProtocolV3.MaximumCompositeFrameDimension, limits.GetProperty("maxCompositeFrameWidth").GetInt32());
+        Check.Equal(WpdCameraAgentProtocolV3.MaximumCompositeFrameDimension, limits.GetProperty("maxCompositeFrameHeight").GetInt32());
+        Check.Equal(WpdCameraAgentProtocolV3.MaximumTextBytes, limits.GetProperty("maxTextBytes").GetInt32());
+        Check.Equal(WpdCameraAgentProtocolV3.MaximumCompositeRows, limits.GetProperty("maxCompositeRows").GetInt32());
+        Check.Equal(WpdCameraAgentProtocolV3.MaximumCameraCount, limits.GetProperty("maxCameras").GetInt32());
+        Check.Equal(WpdCameraAgentProtocolV3.MaximumHolds, limits.GetProperty("maxHolds").GetInt32());
+        Check.Equal(WpdCameraAgentProtocolV3.MaximumImages, limits.GetProperty("maxImages").GetInt32());
+        Check.Equal(WpdCameraAgentProtocolV3.MaximumWarnings, limits.GetProperty("maxWarnings").GetInt32());
+        Check.Equal(31, limits.GetProperty("holdSerialBits").GetInt32());
+
+        Check.SequenceEqual(WpdCameraAgentProtocolV3.DirectionNames, IndexList(root, "directions"));
+        Check.SequenceEqual(WpdCameraAgentProtocolV3.StepSizeNames, IndexList(root, "sizes"));
+        Check.SequenceEqual(WpdCameraAgentProtocolV3.PressNames.Required, IndexList(root, "presses"));
+        Check.SequenceEqual(WpdCameraAgentProtocolV3.HoldKinds, IndexList(root, "holdKinds"));
+        Check.SequenceEqual(WpdCameraAgentProtocolV3.GroupHoldKinds, IndexList(root, "groupHoldKinds"));
+        Check.SequenceEqual(WpdCameraAgentProtocolV3.HoldCauses, IndexList(root, "holdCauses"));
+        Check.SequenceEqual(WpdCameraAgentProtocolV3.PlacementSources, IndexList(root, "placementSources"));
+        Check.SequenceEqual(WpdCameraAgentProtocolV3.CaptureStatuses, IndexList(root, "captureStatuses"));
+        Check.SequenceEqual(WpdCameraAgentProtocolV3.ResultKinds, IndexList(root, "resultKinds"));
+        Check.SequenceEqual(WpdCameraAgentProtocolV3.CameraSides, IndexList(root, "cameraSides"));
+        Check.SequenceEqual(WpdCameraAgentProtocolV3.Choices, IndexList(root, "choices"));
+        Check.SequenceEqual(WpdCameraAgentProtocolV3.WarningCodes, IndexList(root, "warningCodes"));
+        Check.SequenceEqual(WpdCameraAgentProtocolV3.PhotoCorrectionCodes, IndexList(root, "photoCorrectionCodes"));
+        Check.SequenceEqual(WpdCameraAgentProtocolV3.SettingsStatuses, IndexList(root, "settingsStatuses"));
+        Check.SequenceEqual(WpdCameraAgentProtocolV3.PhotoTiltStates, IndexList(root, "photoTiltStates"));
+        Check.SequenceEqual(WpdCameraAgentProtocolV3.PressNotAllowedCodes, IndexList(root, "pressNotAllowedCodes"));
+        Check.Equal(WpdCameraAgentProtocolV3.PressNames.Required.Count, root.GetProperty("pressCodes").EnumerateObject().Count());
+        foreach (var press in root.GetProperty("pressCodes").EnumerateObject())
+        {
+            Check.SequenceEqual(
+                press.Value.EnumerateArray().Select(item => item.GetString()!),
+                WpdCameraAgentProtocolV3.PressCodes[press.Name]);
+        }
+
+        // Every code a press may be refused with is in the list of codes, and every code of the list is used.
+        var used = WpdCameraAgentProtocolV3.PressCodes.Values.SelectMany(codes => codes).Distinct().ToList();
+        Check.Equal(WpdCameraAgentProtocolV3.PressNotAllowedCodes.Count, used.Count);
+        Check.True(used.All(code => WpdCameraAgentProtocolV3.PressNotAllowedCodes.Contains(code)), "Every press code is in the list.");
+
+        // The enums keep the order of the wire names, so that an index can be turned into the enum.
+        AssertEnumFollows<WpdV3Press>(WpdCameraAgentProtocolV3.PressNames.Required);
+        AssertEnumFollows<WpdV3StepDirection>(WpdCameraAgentProtocolV3.DirectionNames);
+        AssertEnumFollows<WpdV3StepSize>(WpdCameraAgentProtocolV3.StepSizeNames);
+        AssertEnumFollows<WpdV3CompositeStatus>(WpdCameraAgentProtocolV3.CompositeStatuses);
+        AssertEnumFollows<WpdV3PlacementSource>(WpdCameraAgentProtocolV3.PlacementSources);
+        AssertEnumFollows<WpdV3LevelMark>(WpdCameraAgentProtocolV3.LevelMarks);
+        AssertEnumFollows<WpdV3PhotoTiltState>(WpdCameraAgentProtocolV3.PhotoTiltStates);
+        AssertEnumFollows<WpdV3PhotoTiltFigure>(WpdCameraAgentProtocolV3.PhotoTiltFigures);
+        AssertEnumFollows<WpdV3CaptureStatus>(WpdCameraAgentProtocolV3.CaptureStatuses);
+        AssertEnumFollows<WpdV3ResultKind>(WpdCameraAgentProtocolV3.ResultKinds);
+        AssertEnumFollows<WpdV3CameraSide>(WpdCameraAgentProtocolV3.CameraSides);
+        AssertEnumFollows<WpdV3Choice>(WpdCameraAgentProtocolV3.Choices);
+        AssertEnumFollows<WpdV3ImageRole>(WpdCameraAgentProtocolV3.ImageRoles);
+        AssertEnumFollows<WpdV3HoldKind>(WpdCameraAgentProtocolV3.HoldKinds);
+        AssertEnumFollows<WpdV3HoldCause>(WpdCameraAgentProtocolV3.HoldCauses);
+        AssertEnumFollows<WpdV3SettingsStatus>(WpdCameraAgentProtocolV3.SettingsStatuses);
+
+        // The 21 refusal sentences are the list of the samples, in its order and word for word.
+        using var details = JsonDocument.Parse(Read("refusal-details.json"));
+        var listed = details.RootElement.GetProperty("refusals").EnumerateArray()
+            .Select(item => (Code: item.GetProperty("code").GetString()!, Detail: item.GetProperty("detail").GetString()!))
+            .ToList();
+        Check.Equal(21, listed.Count);
+        Check.Equal(listed.Count, WpdCameraAgentProtocolV3.RefusalDetails.Count);
+        foreach (var (code, detail) in listed)
+        {
+            Check.True(WpdCameraAgentProtocolV3.RefusalDetails.TryGetValue(code, out var own), $"The refusal '{code}' has a sentence.");
+            Check.Equal(detail, own!);
+        }
+
+        return Task.CompletedTask;
+    }
+
+    private static void AssertEnumFollows<T>(IReadOnlyList<string> wire)
+        where T : struct, Enum
+    {
+        var names = Enum.GetNames<T>();
+        Check.Equal(wire.Count, names.Length);
+        for (var index = 0; index < wire.Count; index++)
+        {
+            Check.Equal(
+                wire[index].Replace("-", string.Empty, StringComparison.Ordinal).ToLowerInvariant(),
+                names[index].ToLowerInvariant());
+        }
+    }
+
+    // ---- samples ----------------------------------------------------------------------------------
+
+    public static Task AcceptedSamplesAsync()
+    {
+        var cases = LoadCases();
+        var accepted = cases.Where(sample => sample.Accept).ToList();
+        Check.Equal(43, accepted.Count);
+        Check.Equal(30, accepted.Count(sample => sample.Operation == "state"));
+
+        byte[]? frameJpeg = null;
+        byte[]? compositeJpeg = null;
+        foreach (var sample in accepted)
+        {
+            // The request this client writes is the sample, byte for byte (the sample without its indentation).
+            Check.Equal(Compact(Read(sample.RequestFile)), Create(sample.RequestFile, Registered));
+
+            var requestId = RequestIdOf(sample.RequestFile);
+            var json = Read(sample.Response);
+            switch (sample.Operation)
+            {
+                case "hello":
+                {
+                    var reply = WpdCameraAgentProtocolV3Codec.DeserializeHelloResponse(json, requestId);
+                    Check.True(reply.Succeeded, $"{sample.Id}: hello must be accepted.");
+                    var hello = reply.Value!;
+                    var expected = Node(sample.Response)["payload"]!.AsObject();
+                    Check.Equal(WpdCameraAgentProtocolV3.Stage, hello.Stage);
+                    Check.SequenceEqual(Registered, hello.Cameras);
+                    Check.SequenceEqual(WpdCameraAgentProtocolV3.PressNames.Required, hello.Presses);
+                    Check.SequenceEqual(new[] { "CAM-B" }, hello.MovableCameras);
+                    Check.Equal(2, hello.Sizes.Count);
+                    Check.Equal(WpdV3StepSize.Fine, hello.Sizes[0].Size);
+                    Check.Equal(WpdV3StepSize.Coarse, hello.Sizes[1].Size);
+                    for (var index = 0; index < 2; index++)
+                    {
+                        // The amounts are shown as the Agent wrote them.
+                        Check.Equal(expected["stepPosition"]!["sizes"]![index]!["text"]!.GetValue<string>(), hello.Sizes[index].Text);
+                    }
+
+                    Check.SequenceEqual(WpdCameraAgentProtocolV3.PressNotAllowedCodes, hello.PressRefusals.Select(row => row.Code));
+                    for (var index = 0; index < hello.PressRefusals.Count; index++)
+                    {
+                        // The sentences of the refusal table are shown as the Agent wrote them.
+                        Check.Equal(expected["pressRefusals"]![index]!["text"]!.GetValue<string>(), hello.PressRefusals[index].Text);
+                    }
+
+                    break;
+                }
+
+                case "state":
+                {
+                    var reply = WpdCameraAgentProtocolV3Codec.DeserializeStateResponse(json, requestId, Registered);
+                    Check.True(reply.Succeeded, $"{sample.Id}: state must be accepted.");
+                    CheckState(sample.Id, reply.Value!, Node(sample.Response)["payload"]!.AsObject());
+                    break;
+                }
+
+                case "press":
+                {
+                    var sent = SentOf(sample.RequestFile);
+                    var reply = WpdCameraAgentProtocolV3Codec.DeserializePressResponse(json, requestId, sent, Hello());
+                    Check.True(reply.Succeeded, $"{sample.Id}: the press must be accepted.");
+                    Check.Equal(sent.Press, reply.Value!.Press);
+                    Check.Equal(sent.PressId, reply.Value.PressId);
+                    break;
+                }
+
+                case "frame":
+                {
+                    var alias = Node(sample.RequestFile)["payload"]!["cameraAlias"]!.GetValue<string>();
+                    var reply = WpdCameraAgentProtocolV3Codec.DeserializeFrameResponse(json, requestId, alias, Registered);
+                    Check.True(reply.Succeeded, $"{sample.Id}: the frame must be accepted.");
+                    var expected = Node(sample.Response)["payload"]!.AsObject();
+                    var frame = reply.Value!;
+                    Check.Equal(expected["frameBytes"]!.GetValue<int>(), frame.Jpeg.Length);
+                    Check.Equal(expected["frameNumber"]!.GetValue<int>(), frame.FrameNumber);
+                    frameJpeg = frame.Jpeg;
+                    break;
+                }
+
+                case "compositeFrame":
+                {
+                    var reply = WpdCameraAgentProtocolV3Codec.DeserializeCompositeFrameResponse(json, requestId);
+                    Check.True(reply.Succeeded, $"{sample.Id}: the composite frame must be accepted.");
+                    var expected = Node(sample.Response)["payload"]!.AsObject();
+                    var composite = reply.Value!;
+                    Check.Equal(expected["frameBytes"]!.GetValue<int>(), composite.Jpeg.Length);
+                    Check.Equal(expected["frameNumber"]!.GetValue<int>(), composite.FrameNumber);
+                    Check.Equal(expected["placementSerial"]!.GetValue<int>(), composite.PlacementSerial);
+                    compositeJpeg = composite.Jpeg;
+                    break;
+                }
+
+                default:
+                    throw new InvalidOperationException($"{sample.Id}: unknown operation in the sample index.");
+            }
+
+            Console.WriteLine($"  wpd-v3-case {sample.Id}: accepted");
+        }
+
+        Check.True(frameJpeg is not null && compositeJpeg is not null && frameJpeg.SequenceEqual(compositeJpeg),
+            "The frame sample and the composite frame sample hold the same picture.");
+        return Task.CompletedTask;
+    }
+
+    // What was read is what was said: the values that the screen and the record will use, against the sample.
+    private static void CheckState(string id, WpdV3StateResult state, JsonObject expected)
+    {
+        Check.SequenceEqual(Registered, state.Cameras.Select(camera => camera.Alias));
+        Check.SequenceEqual(Registered, state.Level.Select(entry => entry.Alias));
+        Check.SequenceEqual(WpdCameraAgentProtocolV3.PressNames.Required, state.Presses.Select(press => press.Press.ToString()));
+
+        var presses = expected["presses"]!.AsArray();
+        for (var index = 0; index < presses.Count; index++)
+        {
+            Check.Equal(presses[index]!["allowed"]!.GetValue<bool>(), state.Presses[index].Allowed);
+            Check.Equal(presses[index]!["reason"]!.GetValue<string>(), state.Presses[index].Reason);
+        }
+
+        var composite = expected["composite"]!.AsObject();
+        Check.Equal(composite["frameNumber"]!.GetValue<int>(), state.Composite.FrameNumber);
+        Check.Equal("unconfirmed", state.Composite.Rows[0].Kind);
+        for (var index = 0; index < state.Composite.Rows.Count; index++)
+        {
+            Check.Equal(composite["rows"]![index]!["text"]!.GetValue<string>(), state.Composite.Rows[index].Text);
+        }
+
+        var placement = expected["placement"]!.AsObject();
+        Check.Equal(placement["source"]!.GetValue<string>(), WpdCameraAgentProtocolV3.PlacementSources[(int)state.Placement.Source]);
+        Check.Equal(placement["serial"]!.GetValue<int>(), state.Placement.Serial);
+
+        var level = expected["level"]!.AsArray();
+        for (var index = 0; index < level.Count; index++)
+        {
+            var tilt = level[index]!["photoTilt"]!;
+            Check.Equal(level[index]!["text"]!.GetValue<string>(), state.Level[index].Text);
+            Check.Equal(tilt["state"]!.GetValue<string>(), WpdCameraAgentProtocolV3.PhotoTiltStates[(int)state.Level[index].PhotoTilt.State]);
+            Check.Equal(tilt["figure"]!.GetValue<string>(), WpdCameraAgentProtocolV3.PhotoTiltFigures[(int)state.Level[index].PhotoTilt.Figure]);
+            Check.Equal(tilt["old"]!.GetValue<bool>(), state.Level[index].PhotoTilt.Old);
+            Check.SequenceEqual(
+                tilt["text"]!.AsArray().Select(line => line!.GetValue<string>()),
+                state.Level[index].PhotoTilt.Text);
+        }
+
+        var capture = expected["capture"]!.AsObject();
+        Check.Equal(capture["status"]!.GetValue<string>(), WpdCameraAgentProtocolV3.CaptureStatuses[(int)state.Capture.Status]);
+        Check.Equal(capture["allowed"]!["code"]!.GetValue<string>(), state.Capture.Allowed.Code);
+        Check.Equal(capture["allowed"]!["allowed"]!.GetValue<bool>(), state.Capture.Allowed.Allowed);
+        Check.Equal(capture["result"] is null, state.Capture.Result is null);
+        if (capture["result"] is JsonObject result && state.Capture.Result is { } read)
+        {
+            Check.Equal(result["runId"]!.GetValue<string>(), read.RunId);
+            Check.Equal(result["kind"]!.GetValue<string>(), WpdCameraAgentProtocolV3.ResultKinds[(int)read.Kind]);
+            Check.Equal(result["cameraSide"]!.GetValue<string>(), WpdCameraAgentProtocolV3.CameraSides[(int)read.CameraSide]);
+            Check.SequenceEqual(
+                result["choices"]!.AsArray().Select(choice => choice!.GetValue<string>()),
+                read.Choices.Select(choice => WpdCameraAgentProtocolV3.Choices[(int)choice]));
+            Check.SequenceEqual(
+                result["warnings"]!.AsArray().Select(warning => warning!["code"]!.GetValue<string>()),
+                read.Warnings.Select(warning => warning.Code));
+            Check.SequenceEqual(
+                result["warnings"]!.AsArray().Select(warning => warning!["text"]!.GetValue<string>()),
+                read.Warnings.Select(warning => warning.Text));
+            Check.SequenceEqual(
+                result["rows"]!.AsArray().Select(row => row!["text"]!.GetValue<string>()),
+                read.Rows.Select(row => row.Text));
+            Check.Equal(result["images"]!.AsArray().Count, read.Images.Count);
+            Check.Equal(result["record"]!["photoCorrection"]!.GetValue<string>(), read.Record.PhotoCorrection);
+            Check.Equal(result["record"]!["overLine"]!.GetValue<bool>(), read.Record.OverLine);
+            Check.Equal(result["record"]!["pastDeadline"]!.GetValue<bool>(), read.Record.PastDeadline);
+            Check.Equal(result["record"]!["gate"] is null, read.Record.Gate is null);
+            if (read.Record.Gate is { } gate)
+            {
+                Check.Equal(result["record"]!["gate"]!["maxPx"] is null, gate.MaxPx is null);
+            }
+        }
+
+        var holds = expected["holds"]!.AsArray();
+        Check.Equal(holds.Count, state.Holds.Count);
+        for (var index = 0; index < holds.Count; index++)
+        {
+            Check.Equal(holds[index]!["holdSerial"]!.GetValue<int>(), state.Holds[index].HoldSerial);
+            Check.Equal(holds[index]!["alias"]?.GetValue<string>(), state.Holds[index].Alias);
+            Check.Equal(holds[index]!["kind"]!.GetValue<string>(), WpdCameraAgentProtocolV3.HoldKinds[(int)state.Holds[index].Kind]);
+            Check.Equal(holds[index]!["action"]!.GetValue<string>(), state.Holds[index].Action);
+            Check.Equal(holds[index]!["rows"]!.AsArray().Count, state.Holds[index].Rows.Count);
+            Check.Equal(holds[index]!["resultRows"]!.AsArray().Count, state.Holds[index].ResultRows.Count);
+            Check.Equal(holds[index]!["confirm"]!["accept"]!.GetValue<string>(), state.Holds[index].Confirm.Accept);
+        }
+
+        Check.Equal(expected["holdsReadable"]!.GetValue<bool>(), state.HoldsReadable);
+
+        var settings = expected["settings"]!.AsObject();
+        Check.Equal(settings["status"]!.GetValue<string>(), WpdCameraAgentProtocolV3.SettingsStatuses[(int)state.Settings.Status]);
+        Check.Equal(settings["settingsSerial"]!.GetValue<int>(), state.Settings.SettingsSerial);
+        Check.Equal(settings["action"]!.GetValue<string>(), state.Settings.Action);
+    }
+
+    public static Task RefusalSamplesAsync()
+    {
+        var cases = LoadCases();
+        var refused = cases.Where(sample => sample.Kind == "refuse").ToList();
+        Check.Equal(28, refused.Count);
+        var hello = Hello();
+
+        // The client can write these as sampled; it is the Agent that refuses them.
+        string[] writtenAsSampled =
+        [
+            "refuse-capture-live-not-running",
+            "refuse-capture-composite-not-ready",
+            "refuse-capture-not-allowed-hold",
+            "refuse-capture-record-unreadable",
+            "refuse-capture-settings-write-hold",
+            "refuse-capture-seen-serial-changed",
+            "refuse-release-live-running",
+            "refuse-release-capture-running",
+            "refuse-release-hold-changed",
+            "refuse-release-hold-not-found",
+            "refuse-release-move-failed",
+            "refuse-approve-settings-mismatch",
+            "refuse-approve-serial-changed",
+            "refuse-approve-no-settings",
+            "refuse-return-no-manual-position",
+            "refuse-press-reuse",
+        ];
+
+        // The client has no way to write these: no such press, a missing, extra or mistyped field, a serial of 0,
+        // another marker or schema, and no request over the limit.
+        string[] cannotBeWritten =
+        [
+            "refuse-capture-missing-seen-serial",
+            "refuse-capture-unknown-field",
+            "refuse-release-missing-hold-serial",
+            "refuse-release-hold-serial-type",
+            "refuse-release-hold-serial-range",
+            "refuse-approve-missing-settings-serial",
+            "refuse-approve-settings-serial-range",
+            "refuse-unknown-press",
+            "refuse-wrong-marker",
+            "refuse-v2-schema-hello",
+            "refuse-v2-schema-capture",
+            "refuse-too-large",
+        ];
+
+        foreach (var sample in refused)
+        {
+            var requestId = RequestIdOf(sample.RequestFile);
+            var json = Read(sample.Response);
+
+            // The answer the Agent gives is read as a typed refusal with the sample's code.
+            var refusal = sample.Operation switch
+            {
+                "state" => WpdCameraAgentProtocolV3Codec.DeserializeStateResponse(json, requestId, Registered).Refusal,
+                "press" => WpdCameraAgentProtocolV3Codec.DeserializePressResponse(json, requestId, SentOf(sample.RequestFile), hello).Refusal,
+                _ => WpdCameraAgentProtocolV3Codec.DeserializeHelloResponse(json, requestId).Refusal,
+            };
+            Check.True(refusal is not null, $"{sample.Id}: the answer must be a refusal.");
+            Check.Equal(sample.ResultCode, refusal!.ResultCode);
+            Check.Equal(WpdCameraAgentProtocolV3.RefusalDetails[sample.ResultCode], refusal.Detail);
+
+            var answer = Node(sample.Response)["payload"]!.AsObject();
+            if (sample.ResultCode == "PressNotAllowed")
+            {
+                // The code of the answer, and the sentence of hello's table for it: nothing made by the client.
+                var code = answer["code"]!.GetValue<string>();
+                Check.Equal(code, refusal.Code!);
+                Check.Equal(hello.PressRefusals.Single(row => row.Code == code).Text, refusal.Text!);
+            }
+            else
+            {
+                Check.True(refusal.Code is null && refusal.Text is null, $"{sample.Id}: only a PressNotAllowed answer has a code.");
+            }
+
+            // A refusal does not repeat anything the request carried.
+            if (sample.SynthesisFrom is null)
+            {
+                var payload = Node(sample.RequestFile)["payload"]!.AsObject();
+                foreach (var key in new[] { "cameraAlias", "direction", "size", "pressId" })
+                {
+                    if (payload[key] is JsonValue value && value.GetValueKind() == JsonValueKind.String)
+                    {
+                        var needle = "\"" + value.GetValue<string>() + "\"";
+                        Check.False(json.Contains(needle, StringComparison.Ordinal), $"{sample.Id}: the refusal repeats the request's {key}.");
+                    }
+                }
+            }
+
+            if (writtenAsSampled.Contains(sample.Id))
+            {
+                Check.Equal(Compact(Read(sample.RequestFile)), Create(sample.RequestFile, Registered));
+            }
+            else if (!cannotBeWritten.Contains(sample.Id))
+            {
+                throw new InvalidOperationException($"{sample.Id}: no expectation for this refusal sample.");
+            }
+
+            Console.WriteLine($"  wpd-v3-case {sample.Id}: refused ({sample.ResultCode})");
+        }
+
+        // The requests the client has no way to write are refused before anything reaches the wire.
+        var id = new string('c', 32);
+        Violates("InvalidFieldType", () => WpdCameraAgentProtocolV3Codec.CreateReleaseCameraHoldRequest("r-1", id, 0));
+        Violates("InvalidFieldType", () => WpdCameraAgentProtocolV3Codec.CreateApproveCaptureSettingsRequest("r-1", id, 0));
+        Violates("InvalidFieldType", () => WpdCameraAgentProtocolV3Codec.CreateCapturePairRequest("r-1", id, -1));
+        Violates("InvalidFieldType", () => WpdCameraAgentProtocolV3Codec.CreateReturnToAutomaticRequest("r-1", id, -1));
+        Violates("UnexpectedField", () => WpdCameraAgentProtocolV3Codec.CreatePressRequest("r-1", WpdV3Press.CapturePair, id));
+        Violates("UnexpectedField", () => WpdCameraAgentProtocolV3Codec.CreatePressRequest("r-1", WpdV3Press.StepPosition, id));
+        Violates("UnknownPress", () => WpdCameraAgentProtocolV3Codec.CreatePressRequest("r-1", (WpdV3Press)(-1), id));
+
+        // The one refusal that answers with the id "rejected" (the Agent could not read the request).
+        var tooLarge = refused.Single(sample => sample.Id == "refuse-too-large");
+        Check.Equal("rejected", Node(tooLarge.Response)["requestId"]!.GetValue<string>());
+        return Task.CompletedTask;
+    }
+
+    // ---- versions that do not match are not a broken agreement ------------------------------------
+
+    public static Task AVersionThatDoesNotMatchIsReadAsOneAsync()
+    {
+        var readers = LoadCases().Where(sample => sample.Kind == "reader").ToList();
+        Check.Equal(2, readers.Count);
+        Check.SequenceEqual(
+            new[] { "hello-stage-2-in-v3-envelope", "v2-envelope-refusal-read-as-version-mismatch" },
+            readers.Select(sample => sample.Id));
+        foreach (var sample in readers)
+        {
+            Check.Equal("versionMismatch", sample.ReaderVerdict!);
+            var requestId = RequestIdOf(sample.RequestFile);
+            var json = Read(sample.Response);
+
+            // Both are thrown with the one code that a client reads, before its hello was accepted, as "not an Agent of
+            // this agreement": the Agent is not called untrusted for it (that is the client's rule, tested there).
+            Violates("WpdDualProtocolRequired", () => WpdCameraAgentProtocolV3Codec.DeserializeHelloResponse(json, requestId));
+            Console.WriteLine($"  wpd-v3-case {sample.Id}: read as a version mismatch");
+        }
+
+        // An answer in the v2 envelope that is not the refusal is read the same way: it is not a v3 answer.
+        var v2Hello = Mutate("v2-codec-refuses-v3-hello.response.json", root => root["resultCode"] = "AgentHello");
+        Violates("WpdDualProtocolRequired", () => WpdCameraAgentProtocolV3Codec.DeserializeHelloResponse(v2Hello, "wd-0001"));
+
+        // A v3 envelope with a stage that is not 3 is a version mismatch whatever else the payload holds.
+        foreach (var stage in new[] { 0, 1, 2, 4, int.MaxValue })
+        {
+            Violates("WpdDualProtocolRequired", () => WpdCameraAgentProtocolV3Codec.DeserializeHelloResponse(
+                Mutate("hello.response.json", root => Put(root, "stage", stage)), "wd-0001"));
+        }
+
+        // A stage that is not a number is a broken field, not a version.
+        Violates("InvalidFieldType", () => WpdCameraAgentProtocolV3Codec.DeserializeHelloResponse(
+            Mutate("hello.response.json", root => Put(root, "stage", "3")), "wd-0001"));
+        return Task.CompletedTask;
+    }
+
+    // ---- the checks of the document, one at a time ------------------------------------------------
+
+    // Each row breaks one check of the document's list of 14, in one sample, and the answer must be a violation with
+    // the code the row names. The first column is the number of the check.
+    private sealed record Break(int Check, string Sample, string Edit, string ErrorCode, Action<JsonObject> Apply);
+
+    private static IEnumerable<Break> StateBreaks()
+    {
+        var holdFromPowerCycle = Copy("state-hold-power-cycle.response.json", "holds[0]");
+        var groupHold = Copy("state-hold-records-missing.response.json", "holds[0]");
+        var resultFromComposite = Copy("state-capture-composite.response.json", "capture.result");
+        const string Bad = "InvalidPayload";
+
+        // check 3: the capture permission is the CapturePair row of the presses
+        yield return new(3, "state-live", "the permission has a reason while allowed", Bad, root => Put(root, "capture.allowed.reason", "x"));
+        yield return new(3, "state-live", "the CapturePair row refuses while the permission allows", Bad, root =>
+        {
+            Put(root, "presses[3].allowed", false);
+            Put(root, "presses[3].reason", "x");
+        });
+        yield return new(3, "state-live", "the permission refuses with a code that is not a capture code", Bad, root =>
+        {
+            Put(root, "capture.allowed.allowed", false);
+            Put(root, "capture.allowed.code", "settingsMismatch");
+            Put(root, "capture.allowed.reason", "x");
+            Put(root, "presses[3].allowed", false);
+            Put(root, "presses[3].reason", "x");
+        });
+        yield return new(3, "state-hold-power-cycle", "the permission reason differs from the press row", Bad, root => Put(root, "capture.allowed.reason", "x"));
+        yield return new(3, "state-hold-power-cycle", "a refusal without a code", Bad, root => Put(root, "capture.allowed.code", string.Empty));
+
+        // check 4: holds and the permission to capture
+        yield return new(4, "state-live", "a hold is listed and the capture is allowed", Bad, root => Put(root, "holds", new JsonArray(holdFromPowerCycle.DeepClone())));
+        yield return new(4, "state-hold-power-cycle", "a hold is listed and the code is not cameraHold", Bad, root => Put(root, "capture.allowed.code", "liveNotRunning"));
+        yield return new(4, "state-holds-unreadable", "unreadable holds with a hold listed", Bad, root => Put(root, "holds", new JsonArray(holdFromPowerCycle.DeepClone())));
+        yield return new(4, "state-holds-unreadable", "unreadable holds with another code", Bad, root => Put(root, "capture.allowed.code", "cameraHold"));
+        yield return new(4, "state-holds-unreadable", "unreadable holds and a hold can be released", Bad, root =>
+        {
+            Put(root, "presses[5].allowed", true);
+            Put(root, "presses[5].reason", string.Empty);
+        });
+        yield return new(4, "state-capture-capturing", "a hold is listed during a capture", Bad, root => Put(root, "holds", new JsonArray(holdFromPowerCycle.DeepClone())));
+        yield return new(4, "state-capture-capturing", "the capture is refused with cameraHold during a capture", Bad, root => Put(root, "capture.allowed.code", "cameraHold"));
+        yield return new(4, "state-capture-capturing", "the capture is allowed during a capture", Bad, root =>
+        {
+            Put(root, "capture.allowed.allowed", true);
+            Put(root, "capture.allowed.code", string.Empty);
+            Put(root, "capture.allowed.reason", string.Empty);
+            Put(root, "presses[3].allowed", true);
+            Put(root, "presses[3].reason", string.Empty);
+        });
+
+        // check 5: holds
+        yield return new(5, "state-hold-both", "two holds with one serial", Bad, root => Put(root, "holds[1].holdSerial", Get(root, "holds[0].holdSerial")!.GetValue<int>()));
+        yield return new(5, "state-hold-power-cycle", "hold serial 0", Bad, root => Put(root, "holds[0].holdSerial", 0));
+        yield return new(5, "state-hold-power-cycle", "hold serial beyond 2^31-1", "InvalidFieldType", root => Put(root, "holds[0].holdSerial", 2147483648L));
+        yield return new(5, "state-hold-power-cycle", "hold serial as a string", "InvalidFieldType", root => Put(root, "holds[0].holdSerial", "29517"));
+        yield return new(5, "state-hold-records-missing", "a hold of the group with a cause", Bad, root => Put(root, "holds[0].cause", "inFlight"));
+        yield return new(5, "state-hold-power-cycle", "a hold of a camera without a cause", Bad, root => Put(root, "holds[0].cause", null));
+        yield return new(5, "state-hold-power-cycle", "a hold of a camera with a group kind", Bad, root => Put(root, "holds[0].kind", "recordsMissing"));
+        yield return new(5, "state-hold-records-missing", "a hold of the group with a camera kind", Bad, root => Put(root, "holds[0].kind", "powerCycle"));
+        yield return new(5, "state-hold-power-cycle", "a hold that names an unregistered camera", Bad, root => Put(root, "holds[0].alias", "CAM-Z"));
+        yield return new(5, "state-hold-power-cycle", "a hold with an unknown kind", Bad, root => Put(root, "holds[0].kind", "burnt"));
+        yield return new(5, "state-hold-power-cycle", "a hold with an unknown cause", Bad, root => Put(root, "holds[0].cause", "burnt"));
+        yield return new(5, "state-hold-power-cycle", "the same kind of hold twice for one camera", Bad, root =>
+        {
+            var twin = holdFromPowerCycle.DeepClone();
+            twin["holdSerial"] = 11;
+            Put(root, "holds[1]", twin);
+        });
+        yield return new(5, "state-hold-unknown-record", "two holds of the group", Bad, root =>
+        {
+            var second = groupHold.DeepClone();
+            second["holdSerial"] = 12;
+            second["kind"] = "registrationChanged";
+            Put(root, "holds[2]", second);
+        });
+        yield return new(5, "state-hold-records-missing", "a hold of the group that moves everything and another hold", Bad, root =>
+        {
+            var other = holdFromPowerCycle.DeepClone();
+            other["holdSerial"] = 13;
+            Put(root, "holds[1]", other);
+        });
+        yield return new(5, "state-hold-power-cycle", "a hold row whose kind is not letters", Bad, root => Put(root, "holds[0].rows[0].kind", "bad kind"));
+        yield return new(5, "state-hold-power-cycle", "a hold with a dialog that has an extra field", "UnexpectedField", root => Put(root, "holds[0].confirm.extra", "x"));
+
+        // check 6: choices, warnings and the kind of the result
+        yield return new(6, "state-capture-composite", "a composite without the output choice", Bad, root => Drop(root, "capture.result.choices[1]"));
+        yield return new(6, "state-capture-originals-only", "a result that is not a composite and has the output choice", Bad, root => Put(root, "capture.result.choices", new JsonArray("retake", "output")));
+        yield return new(6, "state-capture-failed", "a result that is not a composite and has a warning", Bad, root => Put(root, "capture.result.warnings", new JsonArray(new JsonObject { ["code"] = "time-budget", ["text"] = "x" })));
+        yield return new(6, "state-capture-composite-warning", "a warning code listed twice", Bad, root => Put(root, "capture.result.warnings[1].code", "seam-displacement"));
+        yield return new(6, "state-capture-composite-warning", "a warning with a code that is not agreed", Bad, root => Put(root, "capture.result.warnings[1].code", "seam-wobble"));
+        yield return new(6, "state-capture-composite", "a composite with the calibrate choice", Bad, root => Put(root, "capture.result.choices", new JsonArray("retake", "output", "calibrate")));
+        yield return new(6, "state-capture-composite", "a result without the retake choice", Bad, root => Put(root, "capture.result.choices", new JsonArray("output")));
+        yield return new(6, "state-capture-composite", "a choice that is not agreed", Bad, root => Put(root, "capture.result.choices", new JsonArray("retake", "output", "delete")));
+        yield return new(6, "state-capture-composite", "a choice listed twice", Bad, root => Put(root, "capture.result.choices", new JsonArray("retake", "output", "output")));
+        yield return new(6, "state-capture-composite", "a kind that is not agreed", Bad, root => Put(root, "capture.result.kind", "success"));
+        yield return new(6, "state-capture-composite", "a camera side that is not agreed", Bad, root => Put(root, "capture.result.cameraSide", "success"));
+
+        // check 7: images
+        yield return new(7, "state-capture-composite", "a composite without its image", Bad, root => Drop(root, "capture.result.images[0]"));
+        yield return new(7, "state-capture-composite", "two composite images", Bad, root => Put(root, "capture.result.images[1].role", "composite"));
+        yield return new(7, "state-capture-failed", "an image in a result that is not a composite", Bad, root => Put(root, "capture.result.images", Copy("state-capture-composite.response.json", "capture.result.images")));
+        yield return new(7, "state-capture-composite", "an original of an unregistered camera", Bad, root => Put(root, "capture.result.images[1].cameraAlias", "CAM-Z"));
+        yield return new(7, "state-capture-composite", "two originals of one camera", Bad, root => Put(root, "capture.result.images[2].cameraAlias", "CAM-A"));
+        yield return new(7, "state-capture-composite", "an original without a camera", Bad, root => Put(root, "capture.result.images[1].cameraAlias", null));
+        yield return new(7, "state-capture-composite", "the composite image with a camera", Bad, root => Put(root, "capture.result.images[0].cameraAlias", "CAM-A"));
+        yield return new(7, "state-capture-composite", "an image without bytes", Bad, root => Put(root, "capture.result.images[0].bytes", 0));
+        yield return new(7, "state-capture-composite", "an image role that is not agreed", Bad, root => Put(root, "capture.result.images[0].role", "thumbnail"));
+
+        // check 8: the deadline, the gate and the marks that follow it
+        yield return new(8, "state-capture-deadline", "a deadline that the record does not know", Bad, root => Put(root, "capture.result.record.pastDeadline", false));
+        yield return new(8, "state-capture-composite", "a record past the deadline that the camera side does not know", Bad, root => Put(root, "capture.result.record.pastDeadline", true));
+        yield return new(8, "state-capture-originals-only", "a gate in a result that is not a composite", Bad, root => Put(root, "capture.result.record.gate", new JsonObject { ["maxPx"] = 0.5, ["linePx"] = 1.0 }));
+        yield return new(8, "state-capture-originals-only", "a tolerance in a result that is not a composite", Bad, root => Put(root, "capture.result.record.tolerance", new JsonObject { ["px"] = 1.0, ["source"] = "condition" }));
+        yield return new(8, "state-capture-originals-only", "a seam column in a result that is not a composite", Bad, root => Put(root, "capture.result.seamColumn", 16));
+        yield return new(8, "state-capture-composite", "a composite without a gate", Bad, root => Put(root, "capture.result.record.gate", null));
+        yield return new(8, "state-capture-composite", "a composite without a tolerance", Bad, root => Put(root, "capture.result.record.tolerance", null));
+        yield return new(8, "state-capture-composite", "a composite without a seam column", Bad, root => Put(root, "capture.result.seamColumn", null));
+        yield return new(8, "state-capture-composite", "a line that is not a number", "InvalidFieldType", root => Put(root, "capture.result.record.gate.linePx", "1.0"));
+        yield return new(8, "state-capture-composite", "a tolerance that is not a number", "InvalidFieldType", root => Put(root, "capture.result.record.tolerance.px", null));
+        yield return new(8, "state-capture-composite-unmeasured", "a gate without a largest value and without its warning", Bad, root => Put(root, "capture.result.warnings", new JsonArray()));
+        yield return new(8, "state-capture-composite-unmeasured", "a gate without a largest value that is over the line", Bad, root => Put(root, "capture.result.record.overLine", true));
+        yield return new(8, "state-capture-composite-unmeasured", "a gate without a largest value and a displacement warning", Bad, root => Put(root, "capture.result.warnings[1]", new JsonObject { ["code"] = "seam-displacement", ["text"] = "x" }));
+        yield return new(8, "state-capture-composite", "a largest value with a warning that it was not measured", Bad, root => Put(root, "capture.result.warnings", new JsonArray(new JsonObject { ["code"] = "gate-not-run", ["text"] = "x" })));
+        yield return new(8, "state-capture-composite", "a largest value of null without a warning", Bad, root => Put(root, "capture.result.record.gate.maxPx", null));
+        yield return new(8, "state-capture-composite-warning", "over the line without the mark", Bad, root => Put(root, "capture.result.record.overLine", false));
+        yield return new(8, "state-capture-composite", "the mark over the line while the largest value is below it", Bad, root => Put(root, "capture.result.record.overLine", true));
+        yield return new(8, "state-capture-composite-warning", "over the tolerance without the displacement warning", Bad, root => Drop(root, "capture.result.warnings[0]"));
+        yield return new(8, "state-capture-composite", "the displacement warning below the tolerance", Bad, root => Put(root, "capture.result.warnings", new JsonArray(new JsonObject { ["code"] = "seam-displacement", ["text"] = "x" })));
+        yield return new(8, "state-capture-composite-warning", "a decision that is not agreed", Bad, root => Put(root, "capture.result.record.decision", "approved"));
+        yield return new(8, "state-capture-composite-warning", "a photo correction that is not agreed", Bad, root => Put(root, "capture.result.record.photoCorrection", "applied"));
+
+        // check 9: the result is there exactly when the capture ended
+        yield return new(9, "state-capture-composite", "an ended capture without a result", Bad, root => Put(root, "capture.result", null));
+        yield return new(9, "state-live", "a result before a capture ended", Bad, root => Put(root, "capture.result", resultFromComposite.DeepClone()));
+        yield return new(9, "state-capture-capturing", "a result while the capture runs", Bad, root => Put(root, "capture.result", resultFromComposite.DeepClone()));
+        yield return new(9, "state-live", "a status that is not agreed", Bad, root => Put(root, "capture.status", "done"));
+
+        // check 10: the placement
+        yield return new(10, "state-initial", "a placement that was never read has a serial", Bad, root => Put(root, "placement.serial", 1));
+        yield return new(10, "state-initial", "a placement source that is not agreed", Bad, root => Put(root, "placement.source", "automatic"));
+        yield return new(10, "state-live", "the return allowed with a position from the condition", Bad, root =>
+        {
+            Put(root, "presses[4].allowed", true);
+            Put(root, "presses[4].reason", string.Empty);
+        });
+        yield return new(10, "state-live-manual", "the return allowed with a position from a photo", Bad, root => Put(root, "placement.source", "after-capture"));
+        yield return new(10, "state-live-manual", "the return allowed with the live not running", Bad, root =>
+        {
+            foreach (var index in new[] { 0, 1 })
+            {
+                Put(root, $"cameras[{index}].state", "stopped");
+                Put(root, $"cameras[{index}].frameCount", 0);
+                Put(root, $"cameras[{index}].frameAgeMs", null);
+            }
+        });
+
+        // check 11: the serial of the settings
+        yield return new(11, "state-initial", "settings that were not read have a serial", Bad, root => Put(root, "settings.settingsSerial", 5));
+        yield return new(11, "state-live-settings-pending", "settings that were read have the serial 0", Bad, root => Put(root, "settings.settingsSerial", 0));
+        yield return new(11, "state-live-settings-pending", "a negative serial", Bad, root => Put(root, "settings.settingsSerial", -1));
+        yield return new(11, "state-live-settings-pending", "a serial beyond 2^31-1", "InvalidFieldType", root => Put(root, "settings.settingsSerial", 2147483648L));
+        yield return new(11, "state-live-settings-pending", "a status that is not agreed", Bad, root => Put(root, "settings.status", "approvedForever"));
+        yield return new(11, "state-live-settings-pending", "an extra field of the settings", "UnexpectedField", root => Put(root, "settings.expires", "never"));
+
+        // check 12: the photo tilt mark
+        yield return new(12, "state-live", "no state with a figure", Bad, root => Put(root, "level[0].photoTilt.state", "none"));
+        yield return new(12, "state-initial", "no state with text", Bad, root => Put(root, "level[0].photoTilt.text", new JsonArray("x")));
+        yield return new(12, "state-initial", "no state with an old mark", Bad, root => Put(root, "level[0].photoTilt.old", true));
+        yield return new(12, "state-initial", "no state with a figure", Bad, root => Put(root, "level[0].photoTilt.figure", "dot"));
+        yield return new(12, "state-live", "a state without text", Bad, root => Put(root, "level[0].photoTilt.text", new JsonArray()));
+        yield return new(12, "state-live", "a state that is not agreed", Bad, root => Put(root, "level[0].photoTilt.state", "flat"));
+        yield return new(12, "state-live", "a figure that is not agreed", Bad, root => Put(root, "level[0].photoTilt.figure", "arrowSideways"));
+        yield return new(12, "state-live", "three lines of text", Bad, root => Put(root, "level[0].photoTilt.text", new JsonArray("a", "b", "c")));
+        yield return new(12, "state-live", "an old mark that is not a boolean", "InvalidFieldType", root => Put(root, "level[0].photoTilt.old", "yes"));
+
+        // check 13: during a capture only StopLive can be taken
+        yield return new(13, "state-capture-capturing", "StartLive allowed during a capture", Bad, root =>
+        {
+            Put(root, "presses[0].allowed", true);
+            Put(root, "presses[0].reason", string.Empty);
+        });
+        yield return new(13, "state-capture-composing", "ApproveCaptureSettings allowed during a capture", Bad, root =>
+        {
+            Put(root, "presses[6].allowed", true);
+            Put(root, "presses[6].reason", string.Empty);
+        });
+        yield return new(13, "state-capture-stopping-live", "ReleaseCameraHold allowed during a capture", Bad, root =>
+        {
+            Put(root, "presses[5].allowed", true);
+            Put(root, "presses[5].reason", string.Empty);
+        });
+
+        // check 14: the run ID and the digest are structural and have their forms; they are in no sentence
+        foreach (var runId in new[] { "run-1", "run-1-2-3", "RUN-1-2", "run--1", "run-a-1", "run-1-", "x run-1-2", "run-1-2\n", string.Empty })
+        {
+            yield return new(14, "state-capture-composite", $"the run ID '{runId.Replace("\n", "\\n", StringComparison.Ordinal)}'", Bad, root => Put(root, "capture.result.runId", runId));
+        }
+
+        yield return new(14, "state-capture-composite", "a run ID that is not a string", "InvalidFieldType", root => Put(root, "capture.result.runId", 111));
+        foreach (var digest in new[] { new string('a', 63), new string('a', 65), new string('g', 64), string.Empty })
+        {
+            yield return new(14, "state-capture-composite", $"a digest of {digest.Length} characters", Bad, root => Put(root, "capture.result.images[0].sha256", digest));
+        }
+
+        yield return new(14, "state-capture-composite", "a run ID in a sentence", Bad, root => Put(root, "capture.result.rows[0].text", "run-111-1 was made"));
+        yield return new(14, "state-capture-composite", "a digest in a sentence", Bad, root => Put(root, "capture.result.rows[0].text", new string('a', 64)));
+        yield return new(14, "state-capture-composite", "a digest in the text of a warning", Bad, root => Put(root, "capture.result.rows[1].text", "digest " + new string('b', 64)));
+
+        // the composite and the other fields keep the rules of the earlier version
+        yield return new(0, "state-live", "the composite is not marked unconfirmed", Bad, root => Put(root, "composite.unconfirmed", false));
+        yield return new(0, "state-live", "the first composite row is not the unconfirmed row", Bad, root => Put(root, "composite.rows[0].kind", "position"));
+        yield return new(0, "state-live", "a composite row kind twice", Bad, root => Put(root, "composite.rows[1].kind", "unconfirmed"));
+        yield return new(0, "state-live", "a composite status that is not agreed", Bad, root => Put(root, "composite.status", "fine"));
+        yield return new(0, "state-live", "a composite frame number that disagrees with its status", Bad, root => Put(root, "composite.frameNumber", 0));
+        yield return new(0, "state-live", "an unknown field of the state", "UnexpectedField", root => Put(root, "extra", true));
+        yield return new(0, "state-live", "a missing field of the state", "UnexpectedField", root => Drop(root, "settings"));
+        yield return new(0, "state-live", "holdsReadable that is not a boolean", "InvalidFieldType", root => Put(root, "holdsReadable", "true"));
+        yield return new(0, "state-live", "a press row in another order", Bad, root => Put(root, "presses[3].press", "StopLive"));
+        yield return new(0, "state-live", "six presses instead of seven", Bad, root => Drop(root, "presses[6]"));
+        yield return new(0, "state-live", "a level entry in another order", Bad, root => Put(root, "level[0].alias", "CAM-B"));
+        yield return new(0, "state-live", "a camera of the state that is not the registered one", Bad, root => Put(root, "cameras[1].alias", "CAM-C"));
+        yield return new(0, "state-live", "a reason of an allowed press", Bad, root => Put(root, "presses[1].reason", "x"));
+        yield return new(0, "state-capture-composite", "a camera that is live with no frame age", Bad, root => Put(root, "cameras[0].frameAgeMs", null));
+        yield return new(0, "state-live", "a failure text of a camera that did not fail", Bad, root => Put(root, "cameras[0].failureText", "x"));
+    }
+
+    public static Task ClientVerificationBreaksOneCheckAtATimeAsync()
+    {
+        var breaks = StateBreaks().ToList();
+        var perCheck = breaks.GroupBy(row => row.Check).ToDictionary(group => group.Key, group => group.Count());
+        foreach (var number in Enumerable.Range(3, 12))
+        {
+            Check.True(perCheck.ContainsKey(number) && perCheck[number] >= 1, $"Check {number} is broken by at least one case.");
+        }
+
+        foreach (var row in breaks)
+        {
+            var json = Mutate($"{row.Sample}.response.json", row.Apply);
+            try
+            {
+                Violates(row.ErrorCode, () => State(json));
+            }
+            catch (InvalidOperationException exception)
+            {
+                throw new InvalidOperationException($"check {row.Check}, {row.Sample}, {row.Edit}: {exception.Message}", exception);
+            }
+        }
+
+        Console.WriteLine($"  wpd-v3 {breaks.Count} broken states, each refused ({string.Join(", ", perCheck.OrderBy(pair => pair.Key).Select(pair => $"check {pair.Key}: {pair.Value}"))})");
+
+        // Checks 1 and 2 are the ones of the press answers and of the hello.
+        HelloBreaks();
+        PressBreaks();
+        return Task.CompletedTask;
+    }
+
+    // check 2 (and the rules of the earlier hello)
+    private static void HelloBreaks()
+    {
+        void Hello(string json) => WpdCameraAgentProtocolV3Codec.DeserializeHelloResponse(json, RequestIdOf("hello.request.json"));
+        const string Bad = "InvalidPayload";
+
+        Violates(Bad, () => Hello(Mutate("hello.response.json", root => Drop(root, "pressRefusals[14]"))));
+        Violates(Bad, () => Hello(Mutate("hello.response.json", root => Put(root, "pressRefusals", new JsonArray()))));
+        Violates(Bad, () => Hello(Mutate("hello.response.json", root =>
+            Put(root, "pressRefusals[15]", new JsonObject { ["code"] = "noManualPosition", ["text"] = "x" }))));
+        Violates(Bad, () => Hello(Mutate("hello.response.json", root =>
+        {
+            // Two sentences swapped: the table is in the order of the list.
+            var first = Get(root, "pressRefusals[0]")!.DeepClone();
+            var second = Get(root, "pressRefusals[1]")!.DeepClone();
+            Put(root, "pressRefusals[0]", second);
+            Put(root, "pressRefusals[1]", first);
+        })));
+        Violates(Bad, () => Hello(Mutate("hello.response.json", root => Put(root, "pressRefusals[3].code", "seenSerialChange"))));
+        Violates(Bad, () => Hello(Mutate("hello.response.json", root => Put(root, "pressRefusals[3].text", string.Empty))));
+        Violates(Bad, () => Hello(Mutate("hello.response.json", root => Put(root, "pressRefusals[3].text", "see C:/work/camera"))));
+        Violates(Bad, () => Hello(Mutate("hello.response.json", root => Put(root, "pressRefusals[3].text", "CAM-B is held"))));
+        Violates("UnexpectedField", () => Hello(Mutate("hello.response.json", root => Put(root, "pressRefusals[3].extra", "x"))));
+        Violates("UnexpectedField", () => Hello(Mutate("hello.response.json", root => Drop(root, "pressRefusals"))));
+        Violates("InvalidFieldType", () => Hello(Mutate("hello.response.json", root => Put(root, "pressRefusals", "none"))));
+
+        // The rest of the hello keeps the rules of the earlier version.
+        Violates(Bad, () => Hello(Mutate("hello.response.json", root => Put(root, "presses", new JsonArray("StartLive", "StopLive", "StepPosition")))));
+        Violates(Bad, () => Hello(Mutate("hello.response.json", root => Drop(root, "presses[6]"))));
+        Violates(Bad, () => Hello(Mutate("hello.response.json", root => Put(root, "cameras", new JsonArray("CAM-A", "CAM-A")))));
+        Violates(Bad, () => Hello(Mutate("hello.response.json", root => Put(root, "stepPosition.cameras", new JsonArray("CAM-A")))));
+        Violates(Bad, () => Hello(Mutate("hello.response.json", root => Put(root, "stepPosition.directions[0]", "Left"))));
+        Violates(Bad, () => Hello(Mutate("hello.response.json", root => Put(root, "stepPosition.sizes[1].size", "fine"))));
+    }
+
+    // check 1
+    private static void PressBreaks()
+    {
+        var hello = Hello();
+        const string Bad = "InvalidPayload";
+        var requestId = RequestIdOf("refuse-capture-live-not-running.request.json");
+        WpdV3Reply<WpdV3PressResult> ReadAs(string requestFile, string json) =>
+            WpdCameraAgentProtocolV3Codec.DeserializePressResponse(json, RequestIdOf(requestFile), SentOf(requestFile), hello);
+        WpdV3Reply<WpdV3PressResult> ReadRefused(string json) => ReadAs("refuse-capture-live-not-running.request.json", json);
+
+        // A PressNotAllowed answer has a code; one that is in the table of the press.
+        Violates("UnexpectedField", () => ReadRefused(Mutate("refuse-capture-live-not-running.response.json", root => Drop(root, "code"))));
+        Violates(Bad, () => ReadRefused(Mutate("refuse-capture-live-not-running.response.json", root => Put(root, "code", "holdChanged"))));
+        Violates(Bad, () => ReadRefused(Mutate("refuse-capture-live-not-running.response.json", root => Put(root, "code", "noSuchCode"))));
+        Violates(Bad, () => ReadRefused(Mutate("refuse-capture-live-not-running.response.json", root => Put(root, "code", string.Empty))));
+        Violates("InvalidFieldType", () => ReadRefused(Mutate("refuse-capture-live-not-running.response.json", root => Put(root, "code", 3))));
+        Violates("InvalidFieldType", () => ReadRefused(Mutate("refuse-capture-live-not-running.response.json", root => Put(root, "code", null))));
+        Violates("UnexpectedField", () => ReadRefused(Mutate("refuse-capture-live-not-running.response.json", root => Put(root, "reason", "x"))));
+        Violates(Bad, () => ReadRefused(Mutate("refuse-capture-live-not-running.response.json", root => Put(root, "detail", "the press cannot be taken now"))));
+
+        // The code is read against the press that was sent: every code of the list is refused for the presses that
+        // do not have it, and taken for the presses that do.
+        foreach (var press in Enum.GetValues<WpdV3Press>())
+        {
+            var sent = new WpdV3PressResult
+            {
+                Press = press,
+                PressId = new string('c', 32),
+                CameraAlias = "CAM-B",
+                Direction = WpdV3StepDirection.Left,
+                Size = WpdV3StepSize.Fine,
+                SeenSerial = 0,
+                SeenHoldSerial = 1,
+                SeenSettingsSerial = 1,
+            };
+            var own = WpdCameraAgentProtocolV3.PressCodes[WpdCameraAgentProtocolV3.PressNames.Required[(int)press]];
+            foreach (var code in WpdCameraAgentProtocolV3.PressNotAllowedCodes)
+            {
+                var json = Mutate("refuse-capture-live-not-running.response.json", root => Put(root, "code", code));
+                if (own.Contains(code))
+                {
+                    var refusal = WpdCameraAgentProtocolV3Codec.DeserializePressResponse(json, requestId, sent, hello).Refusal;
+                    Check.Equal(code, refusal!.Code!);
+                    Check.Equal(hello.PressRefusals.Single(row => row.Code == code).Text, refusal.Text!);
+                }
+                else
+                {
+                    Violates(Bad, () => WpdCameraAgentProtocolV3Codec.DeserializePressResponse(json, requestId, sent, hello));
+                }
+            }
+        }
+
+        // No other refusal has a code, and no refusal that is not defined for a press is read.
+        Violates("UnexpectedField", () => ReadAs("refuse-unknown-press.request.json", Mutate("refuse-unknown-press.response.json", root => Put(root, "code", "liveNotRunning"))));
+        Violates("UnexpectedField", () => ReadAs("refuse-press-reuse.request.json", Mutate("refuse-press-reuse.response.json", root => Put(root, "code", "liveNotRunning"))));
+        Violates(Bad, () => ReadAs("refuse-press-reuse.request.json", Mutate("refuse-press-reuse.response.json", root => Put(root, "detail", "this press id was already used: " + new string('a', 32)))));
+        Violates("UnexpectedResultCode", () => ReadAs("refuse-press-reuse.request.json", Mutate("refuse-press-reuse.response.json", root => root["resultCode"] = "LiveViewFrameUnavailable")));
+        Violates("UnexpectedResultCode", () => ReadAs("refuse-press-reuse.request.json", Mutate("refuse-press-reuse.response.json", root => root["resultCode"] = "SomethingElse")));
+
+        // A PressNotAllowed answer is not an answer to a hello, a state or a frame.
+        Violates("UnexpectedResultCode", () => WpdCameraAgentProtocolV3Codec.DeserializeStateResponse(
+            Mutate("refuse-capture-live-not-running.response.json", root => root["requestId"] = "wd-0002"), "wd-0002", Registered));
+        Violates("UnexpectedResultCode", () => WpdCameraAgentProtocolV3Codec.DeserializeHelloResponse(
+            Mutate("refuse-capture-live-not-running.response.json", root => root["requestId"] = "wd-0001"), "wd-0001"));
+
+        // The acceptance of a press repeats it: another press, id or serial is not an acceptance of this one.
+        var captureSent = SentOf("press-capture.request.json");
+        var captureId = RequestIdOf("press-capture.request.json");
+        WpdCameraAgentProtocolV3Codec.DeserializePressResponse(Read("press-capture.response.json"), captureId, captureSent, hello);
+        Violates(Bad, () => WpdCameraAgentProtocolV3Codec.DeserializePressResponse(
+            Mutate("press-capture.response.json", root => Put(root, "seenSerial", 1)), captureId, captureSent, hello));
+        Violates(Bad, () => WpdCameraAgentProtocolV3Codec.DeserializePressResponse(
+            Mutate("press-capture.response.json", root => Put(root, "pressId", new string('b', 32))), captureId, captureSent, hello));
+        Violates(Bad, () => WpdCameraAgentProtocolV3Codec.DeserializePressResponse(
+            Mutate("press-capture.response.json", root => Put(root, "press", "ReturnToAutomatic")), captureId, captureSent, hello));
+        Violates("UnexpectedField", () => WpdCameraAgentProtocolV3Codec.DeserializePressResponse(
+            Mutate("press-capture.response.json", root => Drop(root, "seenSerial")), captureId, captureSent, hello));
+        Violates("UnexpectedField", () => WpdCameraAgentProtocolV3Codec.DeserializePressResponse(
+            Mutate("press-capture.response.json", root => Put(root, "seenHoldSerial", 1)), captureId, captureSent, hello));
+        var releaseSent = SentOf("press-release-hold.request.json");
+        var releaseId = RequestIdOf("press-release-hold.request.json");
+        Violates(Bad, () => WpdCameraAgentProtocolV3Codec.DeserializePressResponse(
+            Mutate("press-release-hold.response.json", root => Put(root, "seenHoldSerial", 1)), releaseId, releaseSent, hello));
+        var approveSent = SentOf("press-approve-settings.request.json");
+        var approveId = RequestIdOf("press-approve-settings.request.json");
+        Violates(Bad, () => WpdCameraAgentProtocolV3Codec.DeserializePressResponse(
+            Mutate("press-approve-settings.response.json", root => Put(root, "seenSettingsSerial", 1)), approveId, approveSent, hello));
+
+        // What an answer is read against is never left empty: a fault of the caller, not of the Agent.
+        Check.Throws<ArgumentException>(() => WpdCameraAgentProtocolV3Codec.DeserializePressResponse(
+            Read("press-capture.response.json"), captureId, new WpdV3PressResult { Press = WpdV3Press.CapturePair, PressId = captureSent.PressId }, hello));
+        Check.Throws<ArgumentException>(() => WpdCameraAgentProtocolV3Codec.DeserializePressResponse(
+            Read("press-release-hold.response.json"), releaseId, new WpdV3PressResult { Press = WpdV3Press.ReleaseCameraHold, PressId = releaseSent.PressId, SeenHoldSerial = 0 }, hello));
+        Check.Throws<ArgumentException>(() => WpdCameraAgentProtocolV3Codec.DeserializePressResponse(
+            Read("press-capture.response.json"), captureId, new WpdV3PressResult { Press = WpdV3Press.CapturePair, PressId = "not an id", SeenSerial = 0 }, hello));
+        Check.Throws<ArgumentException>(() => WpdCameraAgentProtocolV3Codec.DeserializeStateResponse(Read("state-live.response.json"), "wd-0002", []));
+    }
+
+    // ---- states that are right are not refused ----------------------------------------------------
+
+    public static Task CorrectStatesAreNotRefusedAsync()
+    {
+        // The live view after a capture: running (the Agent started it once) and stopped (a deadline, a failure, a hold,
+        // a stop at the settings). The reader does not know that a state is "right after a capture".
+        foreach (var name in new[]
+                 {
+                     "state-capture-composite", "state-capture-composite-warning", "state-capture-corrected", "state-capture-kept-by-hand",
+                     "state-capture-originals-only", "state-capture-no-condition", "state-capture-deadline", "state-capture-composite-held",
+                     "state-capture-failed", "state-capture-stopped-settings", "state-capture-stopped-settings-mismatch",
+                 })
+        {
+            Check.True(ReadState(Read($"{name}.response.json")).Succeeded, $"{name}: a state that is right is read.");
+        }
+
+        // The live view started again by a person while the result of the capture stays ("ended" lasts until the next
+        // capture): the deadline sample, with the cameras and the presses of a running live view.
+        var running = Mutate("state-capture-deadline.response.json", root =>
+        {
+            Put(root, "cameras", Copy("state-live-ready.response.json", "cameras"));
+            Put(root, "presses", Copy("state-live-ready.response.json", "presses"));
+            Put(root, "capture.allowed", Copy("state-live-ready.response.json", "capture.allowed"));
+        });
+        var runningState = ReadState(running).Value!;
+        Check.Equal(WpdV3CaptureStatus.Ended, runningState.Capture.Status);
+        Check.Equal(WpdV3CameraSide.Deadline, runningState.Capture.Result!.CameraSide);
+        Check.True(runningState.Cameras.All(camera => camera.State == WpdCameraState.Live), "The live view of the state runs.");
+
+        // The same for a failed capture and for one that was stopped at the settings.
+        foreach (var name in new[] { "state-capture-failed", "state-capture-stopped-settings" })
+        {
+            var again = Mutate($"{name}.response.json", root =>
+            {
+                Put(root, "cameras", Copy("state-live-ready.response.json", "cameras"));
+                Put(root, "presses", Copy("state-live-ready.response.json", "presses"));
+                Put(root, "capture.allowed", Copy("state-live-ready.response.json", "capture.allowed"));
+            });
+            Check.True(ReadState(again).Succeeded, $"{name}: the live view started again after the end of the capture is read.");
+        }
+
+        // A composite whose gate could not measure: no largest value, a warning, both choices, the output stays.
+        var unmeasured = ReadState(Read("state-capture-composite-unmeasured.response.json")).Value!.Capture.Result!;
+        Check.True(unmeasured.Record.Gate!.MaxPx is null, "The largest value is not given.");
+        Check.True(unmeasured.Choices.Contains(WpdV3Choice.Output) && unmeasured.Choices.Contains(WpdV3Choice.Retake), "The output is a choice.");
+        Check.True(unmeasured.Warnings.Any(warning => warning.Code == "seam-unmeasurable"), "The warning says it was not measured.");
+
+        // A tilt mark that is old: the body said it is near level after the photo.
+        var level = ReadState(Read("state-live.response.json")).Value!.Level;
+        Check.True(level[0].PhotoTilt.Old && level[0].PhotoTilt.State == WpdV3PhotoTiltState.Tilted, "An old mark of a state is read.");
+        Check.False(level[1].PhotoTilt.Old, "A mark that is not old is read.");
+
+        // Every state of the samples with every hold: a hold of a camera in the middle of a capture is not listed, and one
+        // that is listed after it is.
+        var held = ReadState(Read("state-hold-unknown-record.response.json")).Value!;
+        Check.Equal(2, held.Holds.Count);
+        Check.True(held.Holds[0].Alias is null && held.Holds[0].Cause is null, "The hold of the group has no camera and no cause.");
+        Check.Equal(WpdV3HoldCause.InFlight, held.Holds[1].Cause!.Value);
+
+        // A failed camera has a failure text and may name its camera; the sentences of a hold may too.
+        var failed = Mutate("state-initial.response.json", root =>
+        {
+            Put(root, "cameras[0].state", "failed");
+            Put(root, "cameras[0].failureText", "CAM-A could not be opened");
+        });
+        Check.True(ReadState(failed).Succeeded, "A failure text may name its camera.");
+        foreach (var text in new[] { "CAM-B is held", "cam-b: wait" })
+        {
+            Check.True(ReadState(Mutate("state-hold-power-cycle.response.json", root => Put(root, "holds[0].action", text))).Succeeded, "The sentence of a hold may name its camera.");
+            Check.True(ReadState(Mutate("state-hold-power-cycle.response.json", root => Put(root, "holds[0].resultRows[0].text", text))).Succeeded, "The result rows of a hold may name its camera.");
+            Check.True(ReadState(Mutate("state-hold-power-cycle.response.json", root => Put(root, "holds[0].confirm.text", text))).Succeeded, "The dialog of a hold may name its camera.");
+        }
+
+        return Task.CompletedTask;
+    }
+
+    // ---- text rules: the earlier rules, on every sentence of this version -------------------------
+
+    private static readonly string[] DisclosingTexts =
+    [
+        "camera at C:\\work\\camera",
+        "\\\\?\\usb#vid_0000&pid_0000#0",
+        "device usb#vid_0000 failed",
+        "digest " + new string('a', 64),
+        "digest " + new string('A', 32),
+        "failed on 2001-02-03",
+        "failed at 12:34",
+        "see /home/name/camera",
+        "Serial 12345",
+        "DESKTOP-ABC lost it",
+        "saved to D:/data/camera",
+        "id 01234567-89ab-cdef-0123-456789abcdef",
+        "since 2001\u5e74",
+        "see //host/share/file",
+        "vid_04b0 failed",
+        "run-111-1 ended",
+        "line one\nline two",
+        "tab\there",
+        new string('x', 513),
+        new string('\u3042', 171),
+    ];
+
+    private static readonly string[] AliasTexts = ["CAM-A is stopped", "stopped: cam-b", "Cam-C", "xCAM-D", "the video CAM-Z"];
+
+    // The sentence fields of the state, by the sample that has them. The second flag says whether the field may name a
+    // camera (the sentences of a hold, the failure text of a camera).
+    private static IEnumerable<(string Name, string Sample, bool AliasAllowed, Action<JsonObject, string> Set)> TextFields()
+    {
+        yield return ("camera failure text", "state-initial", true, (root, text) =>
+        {
+            Put(root, "cameras[0].state", "failed");
+            Put(root, "cameras[0].failureText", text);
+        });
+        yield return ("press reason", "state-live", false, (root, text) => Put(root, "presses[0].reason", text));
+        yield return ("composite row", "state-live", false, (root, text) => Put(root, "composite.rows[1].text", text));
+        yield return ("level position", "state-live", false, (root, text) => Put(root, "level[0].position", text));
+        yield return ("level text", "state-live", false, (root, text) => Put(root, "level[0].text", text));
+        yield return ("photo tilt line 1", "state-live", false, (root, text) => Put(root, "level[0].photoTilt.text[0]", text));
+        yield return ("photo tilt line 2", "state-live", false, (root, text) => Put(root, "level[0].photoTilt.text[1]", text));
+        yield return ("step camera", "state-live", false, (root, text) => Put(root, "stepPosition.cameras[0].text", text));
+        yield return ("capture row", "state-capture-capturing", false, (root, text) => Put(root, "capture.rows[0].text", text));
+        yield return ("capture permission reason", "state-hold-power-cycle", false, (root, text) =>
+        {
+            Put(root, "capture.allowed.reason", text);
+            Put(root, "presses[3].reason", text);
+        });
+        yield return ("result row", "state-capture-composite-warning", false, (root, text) => Put(root, "capture.result.rows[0].text", text));
+        yield return ("warning text", "state-capture-composite-warning", false, (root, text) => Put(root, "capture.result.warnings[0].text", text));
+        yield return ("hold row", "state-hold-power-cycle", true, (root, text) => Put(root, "holds[0].rows[0].text", text));
+        yield return ("hold result row", "state-hold-power-cycle", true, (root, text) => Put(root, "holds[0].resultRows[1].text", text));
+        yield return ("hold action", "state-hold-power-cycle", true, (root, text) => Put(root, "holds[0].action", text));
+        yield return ("hold dialog text", "state-hold-power-cycle", true, (root, text) => Put(root, "holds[0].confirm.text", text));
+        yield return ("hold dialog accept", "state-hold-power-cycle", true, (root, text) => Put(root, "holds[0].confirm.accept", text));
+        yield return ("hold dialog cancel", "state-hold-power-cycle", true, (root, text) => Put(root, "holds[0].confirm.cancel", text));
+        yield return ("settings row", "state-live-ready", false, (root, text) => Put(root, "settings.rows[0].text", text));
+        yield return ("settings action", "state-live-ready", false, (root, text) => Put(root, "settings.action", text));
+        yield return ("settings dialog text", "state-live-ready", false, (root, text) => Put(root, "settings.confirm.text", text));
+        yield return ("settings dialog accept", "state-live-ready", false, (root, text) => Put(root, "settings.confirm.accept", text));
+        yield return ("settings dialog cancel", "state-live-ready", false, (root, text) => Put(root, "settings.confirm.cancel", text));
+    }
+
+    public static Task TextRulesAreTheEarlierRulesOnEverySentenceAsync()
+    {
+        foreach (var (name, sample, aliasAllowed, set) in TextFields())
+        {
+            // The sample itself is read; the field that is changed is a sentence of the Agent.
+            Check.True(ReadState(Read($"{sample}.response.json")).Succeeded, $"{name}: the sample is read.");
+
+            foreach (var text in DisclosingTexts)
+            {
+                var json = Mutate($"{sample}.response.json", root => set(root, text));
+                try
+                {
+                    Violates("InvalidPayload", () => State(json));
+                }
+                catch (InvalidOperationException exception)
+                {
+                    throw new InvalidOperationException($"{name}: '{text.Replace("\n", "\\n", StringComparison.Ordinal)}': {exception.Message}", exception);
+                }
+            }
+
+            foreach (var text in AliasTexts)
+            {
+                var json = Mutate($"{sample}.response.json", root => set(root, text));
+                if (aliasAllowed)
+                {
+                    Check.True(ReadState(json).Succeeded, $"{name}: a sentence of a hold or a failure text may name its camera.");
+                }
+                else
+                {
+                    Violates("InvalidPayload", () => State(json));
+                }
+            }
+
+            // A text that the earlier versions take is taken; the longest text is 512 bytes.
+            foreach (var text in new[] { "stopped", "version 1.2.3", "frame 12 of 30", "ライブが止まりました", "12:3", "2001", "1/125", new string('x', 512) })
+            {
+                Check.True(ReadState(Mutate($"{sample}.response.json", root => set(root, text))).Succeeded, $"{name}: '{text}' is a sentence.");
+            }
+        }
+
+        // The sentences of the hello: the table of the refusals and the amounts.
+        void Hello(string json) => WpdCameraAgentProtocolV3Codec.DeserializeHelloResponse(json, "wd-0001");
+        foreach (var text in DisclosingTexts.Concat(AliasTexts))
+        {
+            Violates("InvalidPayload", () => Hello(Mutate("hello.response.json", root => Put(root, "pressRefusals[8].text", text))));
+            Violates("InvalidPayload", () => Hello(Mutate("hello.response.json", root => Put(root, "stepPosition.sizes[0].text", text))));
+        }
+
+        // The refusal detail is the fixed sentence of its code only: a longer or another sentence is refused.
+        Violates("InvalidPayload", () => WpdCameraAgentProtocolV3Codec.DeserializeStateResponse(
+            Mutate("refuse-wrong-marker.response.json", root => Put(root, "detail", "the request is not the WPD dual v3 protocol for this host.")),
+            RequestIdOf("refuse-wrong-marker.request.json"),
+            Registered));
+
+        Check.True(
+            WpdCameraAgentProtocolV3Codec.TextMentionsCameraAlias("xCAM-D") &&
+            WpdCameraAgentProtocolV3Codec.TextMentionsCameraAlias("cam-b") &&
+            !WpdCameraAgentProtocolV3Codec.TextMentionsCameraAlias("CAM") &&
+            !WpdCameraAgentProtocolV3Codec.TextMentionsCameraAlias("CAM-1") &&
+            !WpdCameraAgentProtocolV3Codec.TextMentionsCameraAlias("camera A"),
+            "The alias form is CAM- and a letter, in any case.");
+
+        // The run ID and the digest are in the structural fields only: no sentence of any sample carries one.
+        var runIds = new List<string>();
+        var digests = new List<string>();
+        var sentences = new List<string>();
+        foreach (var sample in LoadCases().Where(sample => sample.Accept && sample.Operation is "state" or "hello"))
+        {
+            CollectStrings(Node(sample.Response)["payload"]!, string.Empty, runIds, digests, sentences);
+        }
+
+        Check.True(runIds.Count > 0 && digests.Count > 0, "The samples have run IDs and digests.");
+        foreach (var sentence in sentences)
+        {
+            Check.False(WpdCameraAgentProtocolV3Codec.TextCarriesForbiddenContent(sentence), $"A sentence of a sample carries what a sentence may not: {sentence}");
+            foreach (var runId in runIds)
+            {
+                Check.False(sentence.Contains(runId, StringComparison.Ordinal), "A run ID is in a sentence.");
+            }
+
+            foreach (var digest in digests)
+            {
+                Check.False(sentence.Contains(digest, StringComparison.Ordinal), "A digest is in a sentence.");
+            }
+        }
+
+        return Task.CompletedTask;
+    }
+
+    // Walks a payload: the structural strings are told apart from the sentences by the name of their field.
+    private static void CollectStrings(JsonNode node, string name, List<string> runIds, List<string> digests, List<string> sentences)
+    {
+        switch (node)
+        {
+            case JsonObject obj:
+                foreach (var pair in obj)
+                {
+                    if (pair.Value is not null)
+                    {
+                        CollectStrings(pair.Value, pair.Key, runIds, digests, sentences);
+                    }
+                }
+
+                break;
+            case JsonArray array:
+                foreach (var item in array)
+                {
+                    if (item is not null)
+                    {
+                        CollectStrings(item, name, runIds, digests, sentences);
+                    }
+                }
+
+                break;
+            case JsonValue value when value.GetValueKind() == JsonValueKind.String:
+            {
+                var text = value.GetValue<string>();
+                switch (name)
+                {
+                    case "runId":
+                        runIds.Add(text);
+                        break;
+                    case "sha256":
+                        digests.Add(text);
+                        break;
+                    case "text" or "reason" or "detail" or "action" or "accept" or "cancel" or "position" or "failureText":
+                        sentences.Add(text);
+                        break;
+                }
+
+                break;
+            }
+        }
+    }
+
+    // ---- the sentence of a refusal is the Agent's, from hello -------------------------------------
+
+    public static Task RefusalSentencesComeFromHelloAndNotFromTheSourceAsync()
+    {
+        var hello = Hello();
+        Check.Equal(15, hello.PressRefusals.Count);
+
+        // Each code of each press: the answer is read with the sentence of the hello table for that code, word for word.
+        var seen = new HashSet<string>();
+        foreach (var press in Enum.GetValues<WpdV3Press>())
+        {
+            var sent = new WpdV3PressResult
+            {
+                Press = press,
+                PressId = new string('c', 32),
+                CameraAlias = "CAM-B",
+                Direction = WpdV3StepDirection.Left,
+                Size = WpdV3StepSize.Fine,
+                SeenSerial = 0,
+                SeenHoldSerial = 1,
+                SeenSettingsSerial = 1,
+            };
+            foreach (var code in WpdCameraAgentProtocolV3.PressCodes[WpdCameraAgentProtocolV3.PressNames.Required[(int)press]])
+            {
+                var json = Mutate("refuse-capture-live-not-running.response.json", root => Put(root, "code", code));
+                var refusal = WpdCameraAgentProtocolV3Codec.DeserializePressResponse(json, "wd-0100", sent, hello).Refusal!;
+                Check.Equal("PressNotAllowed", refusal.ResultCode);
+                Check.Equal(hello.PressRefusals.Single(row => row.Code == code).Text, refusal.Text!);
+                seen.Add(code);
+            }
+        }
+
+        Check.Equal(15, seen.Count);
+
+        // Another Agent's table gives another sentence for the same code: the client shows the table it was given.
+        var other = hello with
+        {
+            PressRefusals = [.. hello.PressRefusals.Select(row => row with { Text = row.Text + "。" })],
+        };
+        var sentCapture = SentOf("refuse-capture-live-not-running.request.json");
+        var changed = WpdCameraAgentProtocolV3Codec.DeserializePressResponse(
+            Read("refuse-capture-live-not-running.response.json"), "wd-0100", sentCapture, other).Refusal!;
+        Check.Equal(other.PressRefusals.Single(row => row.Code == "liveNotRunning").Text, changed.Text!);
+
+        // The source of the codec holds no sentence of the table and no Japanese text at all.
+        AssertSourceHoldsNoSentence("WpdCameraAgentProtocolV3.cs", hello);
+
+        return Task.CompletedTask;
+    }
+
+    // A source of the stage 3 codec or client holds none of the sentences of the refusal table and no Japanese character:
+    // the sentences are the Agent's, and this side shows them as they come.
+    internal static void AssertSourceHoldsNoSentence(string fileName, WpdV3HelloResult hello)
+    {
+        var file = Path.Combine(FindRepositoryRoot(), "src", "m3", "Foundation", "Hardware", fileName);
+        Check.True(File.Exists(file), $"The source '{fileName}' was not found.");
+        var source = File.ReadAllText(file);
+        foreach (var row in hello.PressRefusals)
+        {
+            Check.False(source.Contains(row.Text, StringComparison.Ordinal), $"{fileName} holds the sentence of the code {row.Code}.");
+        }
+
+        Check.False(
+            source.Any(character => character is >= '\u3040' and <= '\u30FF' or >= '\u4E00' and <= '\u9FFF' or >= '\uFF00' and <= '\uFFEF'),
+            $"{fileName} holds a Japanese character; the sentences are the Agent's.");
+    }
+
+    internal static string FindRepositoryRoot()
+    {
+        var directory = new DirectoryInfo(AppContext.BaseDirectory);
+        while (directory is not null)
+        {
+            if (File.Exists(Path.Combine(directory.FullName, "AGENTS.md")) &&
+                Directory.Exists(Path.Combine(directory.FullName, "src", "m3", "Foundation")))
+            {
+                return directory.FullName;
+            }
+
+            directory = directory.Parent;
+        }
+
+        throw new InvalidOperationException("The repository root was not found above the test binary.");
+    }
+
+    // ---- the types hold what was said and judge nothing ---------------------------------------------
+
+    public static Task TypesHoldTheAnswerAndMakeNoComparisonAsync()
+    {
+        // ADR-0050 (f): a type of the answer carries the fields and has no method of its own (no comparison of numbers,
+        // no judgment). The checks that tie the fields together live in the codec.
+        var allowed = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "Equals", "GetHashCode", "ToString", "PrintMembers", "Deconstruct", "<Clone>$",
+        };
+        var types = typeof(WpdV3StateResult).Assembly.GetTypes()
+            .Where(type => type.Namespace == "A0CameraStitcher.M3.Foundation.Hardware" && type.Name.StartsWith("WpdV3", StringComparison.Ordinal) && !type.IsEnum)
+            .ToList();
+        Check.True(types.Count >= 20, "The types of the answer were found.");
+        foreach (var type in types)
+        {
+            foreach (var method in type.GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly))
+            {
+                if (method.IsSpecialName || allowed.Contains(method.Name))
+                {
+                    continue;
+                }
+
+                // The two ways to make a reply are the only methods that are not made by the compiler.
+                Check.True(
+                    type.Name.StartsWith("WpdV3Reply", StringComparison.Ordinal) && method.Name is "Accepted" or "Refused",
+                    $"{type.Name}.{method.Name} is a method of a type of the answer.");
+            }
+        }
+
+        // The numbers of the gate are as they came: nothing of the types compares them.
+        var gate = new WpdV3Gate { MaxPx = 2.0, LinePx = 1.0 };
+        Check.Equal(2.0, gate.MaxPx!.Value);
+        Check.Equal(1.0, gate.LinePx);
+        return Task.CompletedTask;
+    }
+
+    // ---- the codecs of the three versions refuse each other ---------------------------------------
+
+    public static Task CodecsOfTheThreeVersionsRefuseEachOthersAnswersAsync()
+    {
+        var v3Cases = LoadCases();
+
+        // The v2 codec and the v1 codec do not read any v3 answer: the schema is not their own.
+        foreach (var sample in v3Cases)
+        {
+            var json = Read(sample.Response);
+            var requestId = Node(sample.Response)["requestId"]!.GetValue<string>();
+            Violates("WpdDualProtocolRequired", () => WpdCameraAgentProtocolV2Codec.DeserializeHelloResponse(json, requestId));
+            Violates("WpdDualProtocolRequired", () => WpdCameraAgentProtocolV2Codec.DeserializeStateResponse(json, requestId, Registered));
+            Violates("WpdDualProtocolRequired", () => WpdCameraAgentProtocolV2Codec.DeserializeCompositeFrameResponse(json, requestId));
+            Violates("WpdDualProtocolRequired", () => WpdCameraAgentProtocolCodec.DeserializeHelloResponse(json, requestId));
+            Violates("WpdDualProtocolRequired", () => WpdCameraAgentProtocolCodec.DeserializeStateResponse(json, requestId, Registered));
+        }
+
+        // The v3 codec does not read any v2 or v1 answer either, and reads the refusal of the v2 codec as a mismatch.
+        var answers = 0;
+        foreach (var directory in new[] { V2FixtureDirectory, V1FixtureDirectory })
+        {
+            using var index = JsonDocument.Parse(ReadFrom(directory, "index.json"));
+            foreach (var item in index.RootElement.GetProperty("cases").EnumerateArray())
+            {
+                var json = ReadFrom(directory, item.GetProperty("response").GetString()!);
+                var requestId = JsonNode.Parse(json)!["requestId"]!.GetValue<string>();
+                Violates("WpdDualProtocolRequired", () => WpdCameraAgentProtocolV3Codec.DeserializeHelloResponse(json, requestId));
+                Violates("WpdDualProtocolRequired", () => WpdCameraAgentProtocolV3Codec.DeserializeStateResponse(json, requestId, Registered));
+                Violates("WpdDualProtocolRequired", () => WpdCameraAgentProtocolV3Codec.DeserializeCompositeFrameResponse(json, requestId));
+                answers++;
+            }
+        }
+
+        Check.True(answers >= 30, "The answers of the two earlier versions were read.");
+        var v2Refusal = Read("v2-codec-refuses-v3-hello.response.json");
+        Violates("WpdDualProtocolRequired", () => WpdCameraAgentProtocolV3Codec.DeserializeHelloResponse(v2Refusal, "wd-0001"));
+        Check.Equal("a0.camera-agent.wpd-dual.v2", Node("v2-codec-refuses-v3-hello.response.json")["schemaVersion"]!.GetValue<string>());
+
+        // The three write different requests, and a v3 request names the v3 schema.
+        var v3Hello = WpdCameraAgentProtocolV3Codec.CreateHelloRequest("r-1");
+        Check.True(v3Hello != WpdCameraAgentProtocolV2Codec.CreateHelloRequest("r-1"), "A v3 hello is not a v2 hello.");
+        Check.True(v3Hello != WpdCameraAgentProtocolCodec.CreateHelloRequest("r-1"), "A v3 hello is not a v1 hello.");
+        Check.Equal("a0.camera-agent.wpd-dual.v3", JsonNode.Parse(v3Hello)!["schemaVersion"]!.GetValue<string>());
+        Check.True(
+            new[] { WpdCameraAgentProtocol.SchemaVersion, WpdCameraAgentProtocolV2.SchemaVersion, WpdCameraAgentProtocolV3.SchemaVersion }.Distinct().Count() == 3,
+            "The three schemas differ.");
+        Check.Equal(WpdCameraAgentProtocolV2.Marker, WpdCameraAgentProtocolV3.Marker);
+        Check.Equal(3, WpdCameraAgentProtocolV3.Stage);
+        Check.Equal(2, WpdCameraAgentProtocolV2.Stage);
+
+        // The stage of the earlier header is not changed by this one.
+        Check.Equal(1, WpdCameraAgentProtocol.Stage);
+        return Task.CompletedTask;
+    }
+
+    // ---- requests that the client writes ----------------------------------------------------------
+
+    public static Task PressRequestsAreWrittenFieldForFieldAsync()
+    {
+        var hello = Hello();
+        var id = WpdCameraAgentProtocolV3Codec.NewPressId();
+        const string Head =
+            "{\"schemaVersion\":\"a0.camera-agent.wpd-dual.v3\",\"simulation\":false,\"marker\":\"WpdDual\",\"requestId\":\"r-1\",\"operation\":\"press\",\"payload\":{";
+
+        Check.Equal(Head + "\"press\":\"StartLive\",\"pressId\":\"" + id + "\"}}", WpdCameraAgentProtocolV3Codec.CreatePressRequest("r-1", WpdV3Press.StartLive, id));
+        Check.Equal(Head + "\"press\":\"StopLive\",\"pressId\":\"" + id + "\"}}", WpdCameraAgentProtocolV3Codec.CreatePressRequest("r-1", WpdV3Press.StopLive, id));
+        Check.Equal(
+            Head + "\"press\":\"CapturePair\",\"pressId\":\"" + id + "\",\"seenSerial\":7}}",
+            WpdCameraAgentProtocolV3Codec.CreateCapturePairRequest("r-1", id, 7));
+        Check.Equal(
+            Head + "\"press\":\"ReturnToAutomatic\",\"pressId\":\"" + id + "\",\"seenSerial\":0}}",
+            WpdCameraAgentProtocolV3Codec.CreateReturnToAutomaticRequest("r-1", id, 0));
+        Check.Equal(
+            Head + "\"press\":\"ReleaseCameraHold\",\"pressId\":\"" + id + "\",\"seenHoldSerial\":29517}}",
+            WpdCameraAgentProtocolV3Codec.CreateReleaseCameraHoldRequest("r-1", id, 29517));
+        Check.Equal(
+            Head + "\"press\":\"ApproveCaptureSettings\",\"pressId\":\"" + id + "\",\"seenSettingsSerial\":73519}}",
+            WpdCameraAgentProtocolV3Codec.CreateApproveCaptureSettingsRequest("r-1", id, 73519));
+
+        var index = 0;
+        foreach (var direction in Enum.GetValues<WpdV3StepDirection>())
+        {
+            foreach (var size in Enum.GetValues<WpdV3StepSize>())
+            {
+                var seen = index++;
+                Check.Equal(
+                    Head + "\"press\":\"StepPosition\",\"pressId\":\"" + id + "\",\"cameraAlias\":\"CAM-B\",\"direction\":\"" +
+                    WpdCameraAgentProtocolV3.DirectionNames[(int)direction] + "\",\"size\":\"" + WpdCameraAgentProtocolV3.StepSizeNames[(int)size] +
+                    "\",\"seenSerial\":" + seen + "}}",
+                    WpdCameraAgentProtocolV3Codec.CreateStepPositionRequest("r-1", id, "CAM-B", direction, size, seen, hello));
+            }
+        }
+
+        // The largest serials are written.
+        Check.True(WpdCameraAgentProtocolV3Codec.CreateCapturePairRequest("r-1", id, int.MaxValue).Contains("\"seenSerial\":2147483647}", StringComparison.Ordinal), "The largest serial is written.");
+        Check.True(WpdCameraAgentProtocolV3Codec.CreateReleaseCameraHoldRequest("r-1", id, int.MaxValue).Contains("\"seenHoldSerial\":2147483647}", StringComparison.Ordinal), "The largest hold serial is written.");
+        Check.True(WpdCameraAgentProtocolV3Codec.CreateApproveCaptureSettingsRequest("r-1", id, int.MaxValue).Contains("\"seenSettingsSerial\":2147483647}", StringComparison.Ordinal), "The largest settings serial is written.");
+
+        // A hand step goes to a movable camera only, and every request has a press ID and a request ID of the right form.
+        Violates("CameraNotMovable", () => WpdCameraAgentProtocolV3Codec.CreateStepPositionRequest("r-1", id, "CAM-A", WpdV3StepDirection.Left, WpdV3StepSize.Fine, 0, hello));
+        Violates("UnknownCameraAlias", () => WpdCameraAgentProtocolV3Codec.CreateStepPositionRequest("r-1", id, "cam-b", WpdV3StepDirection.Left, WpdV3StepSize.Fine, 0, hello));
+        Violates("UnknownDirection", () => WpdCameraAgentProtocolV3Codec.CreateStepPositionRequest("r-1", id, "CAM-B", (WpdV3StepDirection)99, WpdV3StepSize.Fine, 0, hello));
+        Violates("UnknownStepSize", () => WpdCameraAgentProtocolV3Codec.CreateStepPositionRequest("r-1", id, "CAM-B", WpdV3StepDirection.Left, (WpdV3StepSize)99, 0, hello));
+        Violates("InvalidFieldType", () => WpdCameraAgentProtocolV3Codec.CreateStepPositionRequest("r-1", id, "CAM-B", WpdV3StepDirection.Left, WpdV3StepSize.Fine, -1, hello));
+        foreach (var write in new Func<string, string, string>[]
+                 {
+                     (request, press) => WpdCameraAgentProtocolV3Codec.CreateCapturePairRequest(request, press, 0),
+                     (request, press) => WpdCameraAgentProtocolV3Codec.CreateReturnToAutomaticRequest(request, press, 0),
+                     (request, press) => WpdCameraAgentProtocolV3Codec.CreateReleaseCameraHoldRequest(request, press, 1),
+                     (request, press) => WpdCameraAgentProtocolV3Codec.CreateApproveCaptureSettingsRequest(request, press, 1),
+                     (request, press) => WpdCameraAgentProtocolV3Codec.CreatePressRequest(request, WpdV3Press.StopLive, press),
+                 })
+        {
+            Violates("InvalidPressId", () => write("r-1", new string('0', 32)));
+            Violates("InvalidPressId", () => write("r-1", id.ToUpperInvariant()));
+            Violates("InvalidPressId", () => write("r-1", id[..31]));
+            Violates("InvalidRequestId", () => write("bad id", id));
+            Violates("InvalidRequestId", () => write(string.Empty, id));
+        }
+
+        Check.True(WpdCameraAgentProtocolV3Codec.CreateCompositeFrameRequest("r-1").EndsWith("\"operation\":\"compositeFrame\",\"payload\":{}}", StringComparison.Ordinal), "compositeFrame is written with an empty payload.");
+        Violates("UnknownCameraAlias", () => WpdCameraAgentProtocolV3Codec.CreateFrameRequest("r-1", "CAM-C", hello.Cameras));
+        return Task.CompletedTask;
+    }
+
+    // ---- envelope and fields: what the earlier versions refuse, this one refuses -------------------
+
+    public static Task BrokenAnswersAreViolationsAsync()
+    {
+        var helloId = RequestIdOf("hello.request.json");
+        var stateId = RequestIdOf("state.request.json");
+        var frameId = RequestIdOf("frame.request.json");
+        var compositeId = RequestIdOf("composite-frame.request.json");
+
+        void Hello(string json) => WpdCameraAgentProtocolV3Codec.DeserializeHelloResponse(json, helloId);
+        void Frame(string json) => WpdCameraAgentProtocolV3Codec.DeserializeFrameResponse(json, frameId, "CAM-A", Registered);
+        void Composite(string json) => WpdCameraAgentProtocolV3Codec.DeserializeCompositeFrameResponse(json, compositeId);
+
+        // Envelope.
+        Violates("MalformedEnvelope", () => Hello(string.Empty));
+        Violates("MalformedEnvelope", () => Hello("[]"));
+        Violates("MalformedEnvelope", () => Hello(Read("hello.response.json") + new string(' ', 1024 * 1024)));
+        Violates("MalformedEnvelope", () => Hello(Read("hello.response.json").Replace("\"success\": true,", "\"success\": true,/*x*/", StringComparison.Ordinal)));
+        Violates("UnexpectedField", () => Hello(Mutate("hello.response.json", root => root["extra"] = true)));
+        Violates("UnexpectedField", () => Hello(Mutate("hello.response.json", root => root.Remove("success"))));
+        Violates("UnexpectedField", () => Hello(Read("hello.response.json").Replace("\"success\": true,", "\"success\": true, \"success\": true,", StringComparison.Ordinal)));
+        Violates("InvalidFieldType", () => Hello(Mutate("hello.response.json", root => root["success"] = "true")));
+        Violates("WpdDualProtocolRequired", () => Hello(Mutate("hello.response.json", root => root["simulation"] = true)));
+        Violates("WpdDualProtocolRequired", () => Hello(Mutate("hello.response.json", root => root["marker"] = "HardwareBinding")));
+        Violates("WpdDualProtocolRequired", () => Hello(Mutate("hello.response.json", root => root["schemaVersion"] = "a0.camera-agent.wpd-dual.v2")));
+        Violates("WpdDualProtocolRequired", () => Hello(Mutate("hello.response.json", root => root["schemaVersion"] = "a0.camera-agent.wpd-dual.v4")));
+        Violates("RequestIdMismatch", () => Hello(Mutate("hello.response.json", root => root["requestId"] = "wd-9999")));
+        Violates("UnexpectedResultCode", () => Hello(Mutate("hello.response.json", root => root["resultCode"] = "AgentState")));
+        Violates("InvalidFieldType", () => Hello(Mutate("hello.response.json", root => root["payload"] = new JsonArray())));
+        Violates("InvalidFieldType", () => Hello(Mutate("hello.response.json", root => Put(root, "cameras", "CAM-A"))));
+
+        // A refusal that is not defined for the operation, or that carries a sentence of its own.
+        Violates("UnexpectedResultCode", () => Hello(Mutate("refuse-capture-live-not-running.response.json", root => root["requestId"] = helloId)));
+        Violates("UnexpectedResultCode", () => Hello(Mutate("refuse-too-large.response.json", root => root["resultCode"] = "PressIdTableFull")));
+        Violates("InvalidPayload", () => Hello(Mutate("refuse-too-large.response.json", root => Put(root, "detail", "the request is larger than 65536 bytes"))));
+        Violates("UnexpectedField", () => Hello(Mutate("refuse-too-large.response.json", root => Put(root, "code", "x"))));
+
+        // Pictures.
+        Violates("UnexpectedField", () => Frame(Mutate("frame.response.json", root => Drop(root, "frameBytes"))));
+        Violates("InvalidPayload", () => Frame(Mutate("frame.response.json", root => Put(root, "cameraAlias", "CAM-B"))));
+        Violates("InvalidPayload", () => Frame(Mutate("frame.response.json", root => Put(root, "frameNumber", 0))));
+        Violates("InvalidPayload", () => Frame(Mutate("frame.response.json", root => Put(root, "width", 1025))));
+        Violates("InvalidPayload", () => Frame(Mutate("frame.response.json", root => Put(root, "frameBytes", 262145))));
+        Violates("InvalidPayload", () => Frame(Mutate("frame.response.json", root => Put(root, "frameBase64", "AAAA"))));
+        Violates("InvalidPayload", () => Frame(Mutate("frame.response.json", root => Put(root, "frameBytes", 643))));
+        Violates("InvalidPayload", () => Composite(Mutate("composite-frame.response.json", root => Put(root, "placementSerial", -1))));
+        Violates("InvalidFieldType", () => Composite(Mutate("composite-frame.response.json", root => Put(root, "placementSerial", "0"))));
+        Violates("UnexpectedField", () => Composite(Mutate("composite-frame.response.json", root => Put(root, "extra", 1))));
+
+        // The request ID that an answer is read against is a fault of the caller when it is malformed.
+        Check.Throws<ArgumentException>(() => WpdCameraAgentProtocolV3Codec.DeserializeHelloResponse(Read("hello.response.json"), "bad id"));
+        Check.Throws<ArgumentException>(() => WpdCameraAgentProtocolV3Codec.DeserializeFrameResponse(Read("frame.response.json"), frameId, "CAM-C", Registered));
+        Check.Throws<ArgumentException>(() => WpdCameraAgentProtocolV3Codec.DeserializeStateResponse(Read("state-live.response.json"), stateId, ["CAM-A", "CAM-A"]));
+        return Task.CompletedTask;
+    }
+}

@@ -1,0 +1,2675 @@
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+
+namespace A0CameraStitcher.M3.Foundation.Hardware;
+
+/// <summary>
+/// Client side of <c>a0.camera-agent.wpd-dual.v3</c> (Issue #351, stage 3): the pipe agreement between the operator
+/// app and the WPD dual Live View Camera Agent, with the pair capture and its result, the holds that stop a
+/// capture, the approval of the capture settings and the photo tilt marks of the body level rows. The wire format
+/// and the checks are described in <c>docs/HARDWARE_CAMERA_AGENT_WPD_DUAL_V3.md</c>; the samples under
+/// <c>tests/fixtures/wpd-camera-agent-v3</c> are read by this codec's tests and by the C++ codec's tests.
+/// </summary>
+/// <remarks>
+/// <para>
+/// This codec is not used by the app yet. It does not replace <see cref="WpdCameraAgentProtocolV2Codec"/> or
+/// <see cref="WpdCameraAgentProtocolCodec"/>, which speak the earlier versions and are not changed: the three
+/// refuse each other's bytes at the protocol identity check.
+/// </para>
+/// <para>
+/// As in the earlier versions, a response with a field this document does not list, a missing field, a repeated
+/// field, a result code that does not belong to the operation, a refusal sentence other than the fixed one of its
+/// code, or a text that carries a path or an identifier is a protocol violation, not something to skip. The
+/// types carry what the Agent said and nothing else: they hold no comparison of numbers and no judgment. The
+/// checks that tie one field to another are made here, when the answer is read, and a state that fails one of them
+/// is never handed on.
+/// </para>
+/// <para>
+/// A version that does not match is not a broken agreement. An answer in another envelope (the refusal an Agent of
+/// an earlier version gives to a v3 request, or an earlier Agent's own answer) and a <c>hello</c> whose stage is not
+/// 3 are thrown with <see cref="WpdCameraAgentProtocolV3.RefusalCodes.ProtocolRequired"/>; the client reads that
+/// code, before a hello was accepted, as "this is not an Agent of this agreement" and does not treat the Agent as
+/// untrusted.
+/// </para>
+/// </remarks>
+public static class WpdCameraAgentProtocolV3
+{
+    public const string SchemaVersion = "a0.camera-agent.wpd-dual.v3";
+
+    public const string Marker = "WpdDual";
+
+    /// <summary>The only value of <c>stage</c> this schema version reports.</summary>
+    public const int Stage = 3;
+
+    public const int MaximumRequestBytes = 64 * 1024;
+    public const int MaximumResponseBytes = 1024 * 1024;
+    public const int MaximumJsonDepth = 32;
+    public const int MaximumCameraCount = 8;
+
+    /// <summary>Longest sentence of a state or a hello, in UTF-8 bytes.</summary>
+    public const int MaximumTextBytes = 512;
+
+    /// <summary>Longest refusal <c>detail</c>, in UTF-8 bytes.</summary>
+    public const int MaximumDetailBytes = 256;
+
+    public const int MaximumFrameBytes = 256 * 1024;
+    public const int MaximumFrameDimension = 1024;
+
+    public const int MaximumCompositeFrameBytes = 256 * 1024;
+    public const int MaximumCompositeFrameDimension = 1024;
+    public const int MaximumCompositeRows = 16;
+    public const int MaximumRowKindLength = 32;
+
+    /// <summary>Two holds per camera and one for the group of all cameras.</summary>
+    public const int MaximumHolds = 2 * MaximumCameraCount + 1;
+
+    /// <summary>One original per camera and the composite.</summary>
+    public const int MaximumImages = MaximumCameraCount + 1;
+
+    /// <summary>The largest value of a counter on the wire (serials, frame numbers).</summary>
+    public const int MaximumCounter = int.MaxValue;
+
+    /// <summary>The <c>requestId</c> an answer carries when the Agent could not read the request's own.</summary>
+    public const string RejectedRequestId = "rejected";
+
+    public static class Operations
+    {
+        public const string Hello = "hello";
+        public const string State = "state";
+        public const string Press = "press";
+        public const string Frame = "frame";
+        public const string CompositeFrame = "compositeFrame";
+    }
+
+    public static class PressNames
+    {
+        public const string StartLive = "StartLive";
+        public const string StopLive = "StopLive";
+        public const string StepPosition = "StepPosition";
+        public const string CapturePair = "CapturePair";
+        public const string ReturnToAutomatic = "ReturnToAutomatic";
+        public const string ReleaseCameraHold = "ReleaseCameraHold";
+        public const string ApproveCaptureSettings = "ApproveCaptureSettings";
+
+        /// <summary>The press table, in the order <c>hello</c> and <c>state</c> report it.</summary>
+        public static IReadOnlyList<string> Required { get; } = Array.AsReadOnly(
+        [
+            StartLive,
+            StopLive,
+            StepPosition,
+            CapturePair,
+            ReturnToAutomatic,
+            ReleaseCameraHold,
+            ApproveCaptureSettings,
+        ]);
+    }
+
+    /// <summary>The direction table of <c>hello</c>, in its fixed order. Case matters.</summary>
+    public static IReadOnlyList<string> DirectionNames { get; } =
+        Array.AsReadOnly(["left", "right", "up", "down", "rotateCcw", "rotateCw"]);
+
+    /// <summary>The size table of <c>hello</c>, in its fixed order. Case matters.</summary>
+    public static IReadOnlyList<string> StepSizeNames { get; } = Array.AsReadOnly(["fine", "coarse"]);
+
+    public static class ResultCodes
+    {
+        public const string Hello = "AgentHello";
+        public const string State = "AgentState";
+        public const string PressAccepted = "PressAccepted";
+        public const string LiveFrame = "LiveFrame";
+        public const string CompositeFrame = "CompositeFrame";
+    }
+
+    /// <summary>Refusal codes the document defines. Any other code in an answer is a violation.</summary>
+    public static class RefusalCodes
+    {
+        public const string RequestTooLarge = "RequestTooLarge";
+        public const string MalformedEnvelope = "MalformedEnvelope";
+        public const string UnexpectedField = "UnexpectedField";
+        public const string InvalidFieldType = "InvalidFieldType";
+        public const string ProtocolRequired = "WpdDualProtocolRequired";
+        public const string InvalidRequestId = "InvalidRequestId";
+        public const string UnsupportedOperation = "UnsupportedOperation";
+        public const string UnknownPress = "UnknownPress";
+        public const string InvalidPressId = "InvalidPressId";
+        public const string UnknownCameraAlias = "UnknownCameraAlias";
+        public const string PressAlreadySeen = "PressAlreadySeen";
+        public const string PressIdTableFull = "PressIdTableFull";
+        public const string PressNotAllowed = "PressNotAllowed";
+        public const string FrameUnavailable = "LiveViewFrameUnavailable";
+        public const string FrameTooLarge = "LiveViewFrameTooLarge";
+        public const string AgentFailure = "AgentFailure";
+        public const string CompositeFrameUnavailable = "CompositeFrameUnavailable";
+        public const string CompositeFrameTooLarge = "CompositeFrameTooLarge";
+        public const string CameraNotMovable = "CameraNotMovable";
+        public const string UnknownDirection = "UnknownDirection";
+        public const string UnknownStepSize = "UnknownStepSize";
+    }
+
+    /// <summary>
+    /// The one fixed sentence of each refusal code. A refusal whose <c>detail</c> is any other sentence (for
+    /// example one that repeats a value of the request) is a violation.
+    /// </summary>
+    public static IReadOnlyDictionary<string, string> RefusalDetails { get; } =
+        new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            [RefusalCodes.RequestTooLarge] = "the request is larger than the limit",
+            [RefusalCodes.MalformedEnvelope] = "the request is not a well-formed protocol JSON object",
+            [RefusalCodes.UnexpectedField] = "the payload has a field that is not part of the operation",
+            [RefusalCodes.InvalidFieldType] = "a field has a type that is not allowed",
+            [RefusalCodes.ProtocolRequired] = "the request is not the WPD dual v3 protocol for this host",
+            [RefusalCodes.InvalidRequestId] = "the request id is not a valid request id",
+            [RefusalCodes.UnsupportedOperation] = "the operation is not supported",
+            [RefusalCodes.UnknownPress] = "the press is not in the press table",
+            [RefusalCodes.InvalidPressId] = "the press id is not a valid press id",
+            [RefusalCodes.UnknownCameraAlias] = "the camera alias is not a registered alias",
+            [RefusalCodes.PressAlreadySeen] = "this press id was already used",
+            [RefusalCodes.PressIdTableFull] = "the press id table is full",
+            [RefusalCodes.PressNotAllowed] = "the press is not allowed in the current state",
+            [RefusalCodes.FrameUnavailable] = "no decoded frame is available for this camera",
+            [RefusalCodes.FrameTooLarge] = "the decoded frame is larger than the limit",
+            [RefusalCodes.AgentFailure] = "the agent could not handle the request",
+            [RefusalCodes.CompositeFrameUnavailable] = "no composite frame is available",
+            [RefusalCodes.CompositeFrameTooLarge] = "the composite frame is larger than the limit",
+            [RefusalCodes.CameraNotMovable] = "the camera is the reference camera and is not moved",
+            [RefusalCodes.UnknownDirection] = "the direction is not in the direction table",
+            [RefusalCodes.UnknownStepSize] = "the step size is not in the size table",
+        };
+
+    /// <summary>
+    /// The codes a <c>PressNotAllowed</c> answer may carry, in the order of <c>hello</c>'s <c>pressRefusals</c>.
+    /// </summary>
+    public static IReadOnlyList<string> PressNotAllowedCodes { get; } = Array.AsReadOnly(
+    [
+        "liveNotRunning",
+        "liveRunning",
+        "captureRunning",
+        "seenSerialChanged",
+        "compositeNotReady",
+        "cameraHold",
+        "holdRecordUnreadable",
+        "settingsWriteHold",
+        "settingsMismatch",
+        "settingsSerialChanged",
+        "noSettingsToApprove",
+        "holdChanged",
+        "holdNotFound",
+        "holdMoveFailed",
+        "noManualPosition",
+    ]);
+
+    /// <summary>The codes each press may be refused with. A code that is not in its press's row is a violation.</summary>
+    public static IReadOnlyDictionary<string, IReadOnlyList<string>> PressCodes { get; } =
+        new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal)
+        {
+            [PressNames.StartLive] = Array.AsReadOnly(["liveRunning", "captureRunning"]),
+            [PressNames.StopLive] = Array.AsReadOnly(["liveNotRunning"]),
+            [PressNames.StepPosition] = Array.AsReadOnly(["liveNotRunning", "captureRunning"]),
+            [PressNames.CapturePair] = Array.AsReadOnly(
+            [
+                "liveNotRunning",
+                "captureRunning",
+                "seenSerialChanged",
+                "compositeNotReady",
+                "cameraHold",
+                "holdRecordUnreadable",
+                "settingsWriteHold",
+            ]),
+            [PressNames.ReturnToAutomatic] = Array.AsReadOnly(["liveNotRunning", "captureRunning", "noManualPosition"]),
+            [PressNames.ReleaseCameraHold] = Array.AsReadOnly(
+            [
+                "liveRunning",
+                "captureRunning",
+                "holdRecordUnreadable",
+                "holdChanged",
+                "holdNotFound",
+                "holdMoveFailed",
+            ]),
+            [PressNames.ApproveCaptureSettings] = Array.AsReadOnly(
+            [
+                "captureRunning",
+                "settingsMismatch",
+                "settingsSerialChanged",
+                "noSettingsToApprove",
+            ]),
+        };
+
+    // ---- wire names of the closed sets. The order is the order of the matching enum. ----
+
+    public static IReadOnlyList<string> CompositeStatuses { get; } = Array.AsReadOnly(["unavailable", "drawn", "notBuilt"]);
+
+    public static IReadOnlyList<string> PlacementSources { get; } =
+        Array.AsReadOnly(["none", "fixed-condition", "manual", "after-capture"]);
+
+    public static IReadOnlyList<string> LevelMarks { get; } = Array.AsReadOnly(["none", "collecting", "bodyUnverified"]);
+
+    public static IReadOnlyList<string> PhotoTiltStates { get; } =
+        Array.AsReadOnly(["parallel", "tilted", "beyond", "none", "refused"]);
+
+    /// <summary>
+    /// The figure of a photo tilt mark. The arrow names go round clockwise from up. The four that the samples do
+    /// not use (down-right, down-left, left, up-left) follow the same pattern as the ones they do use.
+    /// </summary>
+    public static IReadOnlyList<string> PhotoTiltFigures { get; } = Array.AsReadOnly(
+    [
+        "none",
+        "dot",
+        "arrowUp",
+        "arrowUpRight",
+        "arrowRight",
+        "arrowDownRight",
+        "arrowDown",
+        "arrowDownLeft",
+        "arrowLeft",
+        "arrowUpLeft",
+    ]);
+
+    public static IReadOnlyList<string> CaptureStatuses { get; } =
+        Array.AsReadOnly(["none", "stoppingLive", "capturing", "composing", "ended"]);
+
+    public static IReadOnlyList<string> ResultKinds { get; } = Array.AsReadOnly(["composite", "originalsOnly", "none"]);
+
+    public static IReadOnlyList<string> CameraSides { get; } =
+        Array.AsReadOnly(["notSent", "complete", "deadline", "failed", "uncertain"]);
+
+    public static IReadOnlyList<string> Choices { get; } = Array.AsReadOnly(["retake", "output", "calibrate"]);
+
+    public static IReadOnlyList<string> ImageRoles { get; } = Array.AsReadOnly(["composite", "original"]);
+
+    public static IReadOnlyList<string> WarningCodes { get; } = Array.AsReadOnly(
+    [
+        "seam-displacement",
+        "seam-dx-unmeasured",
+        "seam-unmeasurable",
+        "placement-unverified",
+        "placement-mismatch",
+        "gate-configuration",
+        "gate-not-run",
+        "geometry-level",
+        "time-budget",
+        "capture-deadline",
+    ]);
+
+    /// <summary>The limit of warnings in one result: one per code, since a code is not listed twice.</summary>
+    public static int MaximumWarnings => WarningCodes.Count;
+
+    public static IReadOnlyList<string> PhotoCorrectionCodes { get; } = Array.AsReadOnly(
+    [
+        "not-given",
+        "kept-not-enabled",
+        "kept-by-hand",
+        "kept-estimate-not-verified",
+        "kept-beyond-range",
+        "kept-difference-within-band",
+        "kept-gate-unmeasured",
+        "kept-gate-within-line",
+        "kept-time-budget",
+        "kept-remade-unmeasured",
+        "kept-no-improvement",
+        "corrected",
+    ]);
+
+    public static IReadOnlyList<string> Decisions { get; } = Array.AsReadOnly(["none", "accepted", "acceptedWithWarnings"]);
+
+    public static IReadOnlyList<string> SettingsStatuses { get; } =
+        Array.AsReadOnly(["unread", "notApproved", "approved", "mismatch"]);
+
+    public static IReadOnlyList<string> HoldKinds { get; } = Array.AsReadOnly(
+        ["powerCycle", "cardCheck", "recordsMissing", "registrationChanged", "unknownRecord"]);
+
+    /// <summary>The kinds of a hold that belongs to no camera (<c>alias</c> is null).</summary>
+    public static IReadOnlyList<string> GroupHoldKinds { get; } =
+        Array.AsReadOnly(["recordsMissing", "registrationChanged", "unknownRecord"]);
+
+    public static IReadOnlyList<string> HoldCauses { get; } = Array.AsReadOnly(
+    [
+        "inFlight",
+        "importIncomplete",
+        "shutterUncertain",
+        "objectAfterFailure",
+        "objectAtPreflight",
+        "cardImage",
+        "recordUnreadable",
+    ]);
+}
+
+/// <summary>The presses of stage 3, in the order of <c>hello</c>'s press table.</summary>
+public enum WpdV3Press
+{
+    StartLive,
+    StopLive,
+    StepPosition,
+    CapturePair,
+    ReturnToAutomatic,
+    ReleaseCameraHold,
+    ApproveCaptureSettings,
+}
+
+/// <summary>The direction table of <c>hello</c>, in its order.</summary>
+public enum WpdV3StepDirection
+{
+    Left,
+    Right,
+    Up,
+    Down,
+    RotateCcw,
+    RotateCw,
+}
+
+/// <summary>The size table of <c>hello</c>, in its order. The client never sends an amount.</summary>
+public enum WpdV3StepSize
+{
+    Fine,
+    Coarse,
+}
+
+public enum WpdV3CompositeStatus
+{
+    /// <summary>No composite picture can be shown.</summary>
+    Unavailable,
+
+    /// <summary>The picture of the current placement exists (it may still be waiting to be redrawn).</summary>
+    Drawn,
+
+    /// <summary>The current placement could not be drawn; the picture before it is still the newest.</summary>
+    NotBuilt,
+}
+
+public enum WpdV3PlacementSource
+{
+    None,
+    FixedCondition,
+    Manual,
+    AfterCapture,
+}
+
+public enum WpdV3LevelMark
+{
+    None,
+    Collecting,
+    BodyUnverified,
+}
+
+public enum WpdV3PhotoTiltState
+{
+    Parallel,
+    Tilted,
+    Beyond,
+    None,
+    Refused,
+}
+
+public enum WpdV3PhotoTiltFigure
+{
+    None,
+    Dot,
+    ArrowUp,
+    ArrowUpRight,
+    ArrowRight,
+    ArrowDownRight,
+    ArrowDown,
+    ArrowDownLeft,
+    ArrowLeft,
+    ArrowUpLeft,
+}
+
+public enum WpdV3CaptureStatus
+{
+    None,
+    StoppingLive,
+    Capturing,
+    Composing,
+    Ended,
+}
+
+public enum WpdV3ResultKind
+{
+    Composite,
+    OriginalsOnly,
+    None,
+}
+
+/// <summary>How the camera side of a capture ended. It is not the result of the composite and has no word for success of the whole.</summary>
+public enum WpdV3CameraSide
+{
+    NotSent,
+    Complete,
+    Deadline,
+    Failed,
+    Uncertain,
+}
+
+public enum WpdV3Choice
+{
+    Retake,
+    Output,
+    Calibrate,
+}
+
+public enum WpdV3ImageRole
+{
+    Composite,
+    Original,
+}
+
+public enum WpdV3HoldKind
+{
+    PowerCycle,
+    CardCheck,
+    RecordsMissing,
+    RegistrationChanged,
+    UnknownRecord,
+}
+
+public enum WpdV3HoldCause
+{
+    InFlight,
+    ImportIncomplete,
+    ShutterUncertain,
+    ObjectAfterFailure,
+    ObjectAtPreflight,
+    CardImage,
+    RecordUnreadable,
+}
+
+public enum WpdV3SettingsStatus
+{
+    Unread,
+    NotApproved,
+    Approved,
+    Mismatch,
+}
+
+/// <summary>
+/// A typed refusal from the Agent. It is an answer the Agent chose to give, not a violation. A
+/// <c>PressNotAllowed</c> refusal carries the <see cref="Code"/> of the reason and the <see cref="Text"/> that the
+/// Agent's <c>hello</c> table holds for that code; this client does not write a sentence of its own.
+/// </summary>
+public sealed record WpdV3Refusal
+{
+    public required string ResultCode { get; init; }
+
+    /// <summary>Fixed English sentence for the code. Never echoes the request.</summary>
+    public required string Detail { get; init; }
+
+    /// <summary><c>PressNotAllowed</c> only: the reason code of the press that was refused. Null for every other refusal.</summary>
+    public string? Code { get; init; }
+
+    /// <summary><c>PressNotAllowed</c> only: the sentence of <c>hello</c>'s <c>pressRefusals</c> for <see cref="Code"/>, shown as it is.</summary>
+    public string? Text { get; init; }
+}
+
+/// <summary>Success value or a typed refusal. Exactly one is present.</summary>
+public sealed record WpdV3Reply<T> where T : class
+{
+    private WpdV3Reply(T? value, WpdV3Refusal? refusal)
+    {
+        Value = value;
+        Refusal = refusal;
+    }
+
+    public T? Value { get; }
+
+    public WpdV3Refusal? Refusal { get; }
+
+    public bool Succeeded => Value is not null;
+
+    public static WpdV3Reply<T> Accepted(T value) => new(value, null);
+
+    public static WpdV3Reply<T> Refused(WpdV3Refusal refusal) => new(null, refusal);
+}
+
+/// <summary>
+/// A camera that may be moved: its alias (what is sent) and the position word the screen shows. It is carried by
+/// <c>state</c>, not by <c>hello</c>, because the word follows the condition.
+/// </summary>
+public sealed record WpdV3StepCamera
+{
+    public required string Alias { get; init; }
+
+    /// <summary>The Agent's own words ("the video on the right"). Never names an alias. Shown as it is.</summary>
+    public required string Text { get; init; }
+}
+
+public sealed record WpdV3StepSizeText
+{
+    public required WpdV3StepSize Size { get; init; }
+
+    /// <summary>The amount of the step as a sentence. The client never sends an amount.</summary>
+    public required string Text { get; init; }
+}
+
+/// <summary>One row of the table that gives the sentence of each refusal code.</summary>
+public sealed record WpdV3PressRefusalText
+{
+    public required string Code { get; init; }
+
+    /// <summary>Written by the Agent, shown as it is, never changed or made from the code by the client.</summary>
+    public required string Text { get; init; }
+}
+
+public sealed record WpdV3HelloResult
+{
+    public required int Stage { get; init; }
+
+    /// <summary>Registered camera aliases, 1 to 8, no duplicates. The first is the reference camera.</summary>
+    public required IReadOnlyList<string> Cameras { get; init; }
+
+    public required IReadOnlyList<string> Presses { get; init; }
+
+    /// <summary>The aliases of the cameras that may be moved: <see cref="Cameras"/> without its first alias, in the same order.</summary>
+    public required IReadOnlyList<string> MovableCameras { get; init; }
+
+    public required IReadOnlyList<WpdV3StepSizeText> Sizes { get; init; }
+
+    /// <summary>One sentence for each code of <see cref="WpdCameraAgentProtocolV3.PressNotAllowedCodes"/>, in the same order.</summary>
+    public required IReadOnlyList<WpdV3PressRefusalText> PressRefusals { get; init; }
+}
+
+public sealed record WpdV3PressStatus
+{
+    public required WpdV3Press Press { get; init; }
+    public required bool Allowed { get; init; }
+
+    /// <summary>Non-empty exactly when <see cref="Allowed"/> is false.</summary>
+    public required string Reason { get; init; }
+}
+
+public sealed record WpdV3Row
+{
+    /// <summary>1 to 32 ASCII letters. An open set: a kind this client does not know is shown as it is.</summary>
+    public required string Kind { get; init; }
+
+    public required string Text { get; init; }
+}
+
+public sealed record WpdV3Composite
+{
+    public required WpdV3CompositeStatus Status { get; init; }
+
+    /// <summary>Always true. There is no way to take the "unconfirmed" mark off.</summary>
+    public required bool Unconfirmed { get; init; }
+
+    /// <summary>0 exactly when <see cref="Status"/> is Unavailable.</summary>
+    public required int FrameNumber { get; init; }
+
+    /// <summary>1 to 16 rows; the first is the "unconfirmed" row; no kind twice. Shown in this order, as they are.</summary>
+    public required IReadOnlyList<WpdV3Row> Rows { get; init; }
+}
+
+public sealed record WpdV3Placement
+{
+    public required WpdV3PlacementSource Source { get; init; }
+
+    /// <summary>0 while the source is None.</summary>
+    public required int Serial { get; init; }
+}
+
+public sealed record WpdV3PhotoTilt
+{
+    public required WpdV3PhotoTiltState State { get; init; }
+    public required WpdV3PhotoTiltFigure Figure { get; init; }
+
+    /// <summary>Set after a photo was taken, when the body said it is near level. Not set by the passing of time.</summary>
+    public required bool Old { get; init; }
+
+    /// <summary>0 to 2 sentences. Empty exactly when <see cref="State"/> is None. Shown as they are.</summary>
+    public required IReadOnlyList<string> Text { get; init; }
+}
+
+public sealed record WpdV3LevelEntry
+{
+    public required string Alias { get; init; }
+
+    /// <summary>
+    /// The Agent's own words for where the camera is ("the camera on the left"), made from the condition's camera
+    /// order. Never empty, never names an alias, and not part of <see cref="Text"/>. Shown as the heading of the row.
+    /// </summary>
+    public required string Position { get; init; }
+
+    public required WpdV3LevelMark Mark { get; init; }
+    public required string Text { get; init; }
+    public required WpdV3PhotoTilt PhotoTilt { get; init; }
+}
+
+/// <summary>The Agent's answer to whether a pair capture is allowed now. The same as the <c>CapturePair</c> row of the presses.</summary>
+public sealed record WpdV3CaptureAllowed
+{
+    public required bool Allowed { get; init; }
+
+    /// <summary>Empty exactly when <see cref="Allowed"/> is true; otherwise a code of the <c>CapturePair</c> row of the code table.</summary>
+    public required string Code { get; init; }
+
+    public required string Reason { get; init; }
+}
+
+public sealed record WpdV3Warning
+{
+    public required string Code { get; init; }
+    public required string Text { get; init; }
+}
+
+public sealed record WpdV3Gate
+{
+    /// <summary>Null when the gate could not measure a largest value.</summary>
+    public required double? MaxPx { get; init; }
+
+    public required double LinePx { get; init; }
+}
+
+public sealed record WpdV3Tolerance
+{
+    public required double Px { get; init; }
+
+    /// <summary>1 to 32 letters and hyphens. Shown to the person as the source of the tolerance; this client does not map it.</summary>
+    public required string Source { get; init; }
+}
+
+/// <summary>The source of the confirmation record. The names of its fields are not final in the document.</summary>
+public sealed record WpdV3Record
+{
+    public required string Decision { get; init; }
+
+    /// <summary>Null unless the result is a composite.</summary>
+    public required WpdV3Gate? Gate { get; init; }
+
+    /// <summary>Null unless the result is a composite.</summary>
+    public required WpdV3Tolerance? Tolerance { get; init; }
+
+    /// <summary>A code or empty.</summary>
+    public required string LastResort { get; init; }
+
+    public required string PhotoCorrection { get; init; }
+    public required bool PastDeadline { get; init; }
+    public required bool OverLine { get; init; }
+}
+
+public sealed record WpdV3Image
+{
+    public required WpdV3ImageRole Role { get; init; }
+
+    /// <summary>Null for the composite, the camera for an original.</summary>
+    public required string? CameraAlias { get; init; }
+
+    /// <summary>64 hex digits. Never written to a log or shown in a technical information window.</summary>
+    public required string Sha256 { get; init; }
+
+    public required int Bytes { get; init; }
+}
+
+public sealed record WpdV3CaptureResult
+{
+    /// <summary><c>run-&lt;digits&gt;-&lt;digits&gt;</c>. Never written to a log or shown in a technical information window.</summary>
+    public required string RunId { get; init; }
+
+    public required WpdV3ResultKind Kind { get; init; }
+    public required WpdV3CameraSide CameraSide { get; init; }
+    public required IReadOnlyList<WpdV3Row> Rows { get; init; }
+    public required IReadOnlyList<WpdV3Choice> Choices { get; init; }
+    public required IReadOnlyList<WpdV3Warning> Warnings { get; init; }
+    public required WpdV3Record Record { get; init; }
+    public required IReadOnlyList<WpdV3Image> Images { get; init; }
+
+    /// <summary>The seam column of a composite; null for any other result.</summary>
+    public required int? SeamColumn { get; init; }
+}
+
+public sealed record WpdV3Capture
+{
+    public required WpdV3CaptureStatus Status { get; init; }
+    public required IReadOnlyList<WpdV3Row> Rows { get; init; }
+    public required WpdV3CaptureAllowed Allowed { get; init; }
+
+    /// <summary>Not null exactly when <see cref="Status"/> is Ended.</summary>
+    public required WpdV3CaptureResult? Result { get; init; }
+}
+
+public sealed record WpdV3Confirm
+{
+    public required string Text { get; init; }
+    public required string Accept { get; init; }
+    public required string Cancel { get; init; }
+}
+
+/// <summary>A record that stops the capture. The Agent holds it; the app shows it and never sets or clears one itself.</summary>
+public sealed record WpdV3Hold
+{
+    /// <summary>The camera the hold belongs to; null for a hold of the group of all cameras.</summary>
+    public required string? Alias { get; init; }
+
+    public required WpdV3HoldKind Kind { get; init; }
+
+    /// <summary>Null exactly when <see cref="Alias"/> is null.</summary>
+    public required WpdV3HoldCause? Cause { get; init; }
+
+    /// <summary>1 to 2,147,483,647. A token without meaning; it is what a release names.</summary>
+    public required int HoldSerial { get; init; }
+
+    /// <summary>The rows of the setup screen.</summary>
+    public required IReadOnlyList<WpdV3Row> Rows { get; init; }
+
+    /// <summary>The rows of the result screen.</summary>
+    public required IReadOnlyList<WpdV3Row> ResultRows { get; init; }
+
+    public required string Action { get; init; }
+    public required WpdV3Confirm Confirm { get; init; }
+}
+
+public sealed record WpdV3Settings
+{
+    public required WpdV3SettingsStatus Status { get; init; }
+
+    /// <summary>0 exactly when <see cref="Status"/> is Unread; otherwise 1 to 2,147,483,647.</summary>
+    public required int SettingsSerial { get; init; }
+
+    public required IReadOnlyList<WpdV3Row> Rows { get; init; }
+    public required string Action { get; init; }
+    public required WpdV3Confirm Confirm { get; init; }
+}
+
+public sealed record WpdV3StateResult
+{
+    public required IReadOnlyList<WpdCameraStatus> Cameras { get; init; }
+    public required IReadOnlyList<WpdV3PressStatus> Presses { get; init; }
+    public required WpdV3Composite Composite { get; init; }
+    public required WpdV3Placement Placement { get; init; }
+    public required IReadOnlyList<WpdV3LevelEntry> Level { get; init; }
+
+    /// <summary>
+    /// The movable cameras with the words for them: the cameras of the accepted <c>hello</c> without the first, in
+    /// the same order.
+    /// </summary>
+    public required IReadOnlyList<WpdV3StepCamera> StepCameras { get; init; }
+
+    public required WpdV3Capture Capture { get; init; }
+    public required IReadOnlyList<WpdV3Hold> Holds { get; init; }
+
+    /// <summary>False when the place of the holds could not be read; then <see cref="Holds"/> is empty.</summary>
+    public required bool HoldsReadable { get; init; }
+
+    public required WpdV3Settings Settings { get; init; }
+}
+
+/// <summary>
+/// The Agent took the press and entered its procedure (or, as the expected value of a read, the press that was
+/// sent). This does not say that anything changed; the next <c>state</c> does.
+/// </summary>
+public sealed record WpdV3PressResult
+{
+    public required WpdV3Press Press { get; init; }
+    public required string PressId { get; init; }
+
+    /// <summary>StepPosition only.</summary>
+    public string? CameraAlias { get; init; }
+
+    /// <summary>StepPosition only.</summary>
+    public WpdV3StepDirection? Direction { get; init; }
+
+    /// <summary>StepPosition only.</summary>
+    public WpdV3StepSize? Size { get; init; }
+
+    /// <summary>StepPosition, CapturePair and ReturnToAutomatic: the placement serial of the picture that was on the screen.</summary>
+    public int? SeenSerial { get; init; }
+
+    /// <summary>ReleaseCameraHold only: the <c>holdSerial</c> of the hold that was on the screen.</summary>
+    public int? SeenHoldSerial { get; init; }
+
+    /// <summary>ApproveCaptureSettings only: the <c>settingsSerial</c> of the settings that were on the screen.</summary>
+    public int? SeenSettingsSerial { get; init; }
+}
+
+public sealed record WpdV3CompositeFrameResult
+{
+    public required int FrameNumber { get; init; }
+
+    /// <summary>The serial of the placement this picture was drawn from. Smaller than the state's serial while the picture is old.</summary>
+    public required int PlacementSerial { get; init; }
+
+    public required int Width { get; init; }
+    public required int Height { get; init; }
+
+    /// <summary>Held only long enough to display. Never written anywhere. Starts with FF D8 and ends with FF D9.</summary>
+    public required byte[] Jpeg { get; init; }
+}
+
+public static partial class WpdCameraAgentProtocolV3Codec
+{
+    private static readonly string[] RejectedAnswerCodes =
+    [
+        WpdCameraAgentProtocolV3.RefusalCodes.RequestTooLarge,
+        WpdCameraAgentProtocolV3.RefusalCodes.MalformedEnvelope,
+        WpdCameraAgentProtocolV3.RefusalCodes.UnexpectedField,
+        WpdCameraAgentProtocolV3.RefusalCodes.InvalidFieldType,
+        WpdCameraAgentProtocolV3.RefusalCodes.ProtocolRequired,
+        WpdCameraAgentProtocolV3.RefusalCodes.InvalidRequestId,
+    ];
+
+    private static readonly string[] CommonRefusalCodes =
+    [
+        WpdCameraAgentProtocolV3.RefusalCodes.RequestTooLarge,
+        WpdCameraAgentProtocolV3.RefusalCodes.MalformedEnvelope,
+        WpdCameraAgentProtocolV3.RefusalCodes.UnexpectedField,
+        WpdCameraAgentProtocolV3.RefusalCodes.InvalidFieldType,
+        WpdCameraAgentProtocolV3.RefusalCodes.ProtocolRequired,
+        WpdCameraAgentProtocolV3.RefusalCodes.InvalidRequestId,
+        WpdCameraAgentProtocolV3.RefusalCodes.UnsupportedOperation,
+        WpdCameraAgentProtocolV3.RefusalCodes.AgentFailure,
+    ];
+
+    private static readonly string[] PressRefusalCodes =
+    [
+        .. CommonRefusalCodes,
+        WpdCameraAgentProtocolV3.RefusalCodes.UnknownPress,
+        WpdCameraAgentProtocolV3.RefusalCodes.InvalidPressId,
+        WpdCameraAgentProtocolV3.RefusalCodes.UnknownCameraAlias,
+        WpdCameraAgentProtocolV3.RefusalCodes.UnknownDirection,
+        WpdCameraAgentProtocolV3.RefusalCodes.UnknownStepSize,
+        WpdCameraAgentProtocolV3.RefusalCodes.PressAlreadySeen,
+        WpdCameraAgentProtocolV3.RefusalCodes.PressIdTableFull,
+        WpdCameraAgentProtocolV3.RefusalCodes.CameraNotMovable,
+        WpdCameraAgentProtocolV3.RefusalCodes.PressNotAllowed,
+    ];
+
+    private static readonly string[] FrameRefusalCodes =
+    [
+        .. CommonRefusalCodes,
+        WpdCameraAgentProtocolV3.RefusalCodes.UnknownCameraAlias,
+        WpdCameraAgentProtocolV3.RefusalCodes.FrameUnavailable,
+        WpdCameraAgentProtocolV3.RefusalCodes.FrameTooLarge,
+    ];
+
+    private static readonly string[] CompositeFrameRefusalCodes =
+    [
+        .. CommonRefusalCodes,
+        WpdCameraAgentProtocolV3.RefusalCodes.CompositeFrameUnavailable,
+        WpdCameraAgentProtocolV3.RefusalCodes.CompositeFrameTooLarge,
+    ];
+
+    private static readonly string[] EnvelopeFields =
+        ["schemaVersion", "simulation", "marker", "requestId", "success", "resultCode", "payload"];
+
+    // Words the Agent must never put in a text: a path, a device identifier, a serial digest or the word for a
+    // serial number, a PC name marker, a date or a time. The same pattern as the earlier versions, applied to every
+    // sentence field of this version; the tests of the codecs run the same samples through it.
+    [GeneratedRegex(
+        @"\\|//|/Users/|/home/|usb#|vid_|serial|desktop-|[A-Za-z]:/|[0-9A-Fa-f]{32}|[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}|\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{4}\u5e74|\d{1,2}:\d{2}",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex ForbiddenTextPattern();
+
+    // The form of a run ID, in a sentence. The run ID sits in a structural field only.
+    [GeneratedRegex(@"run-\d+-\d+", RegexOptions.CultureInvariant)]
+    private static partial Regex RunIdInTextPattern();
+
+    [GeneratedRegex(@"CAM-[A-Za-z]", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex CamAliasPattern();
+
+    [GeneratedRegex(@"\Arun-[0-9]{1,20}-[0-9]{1,10}\z", RegexOptions.CultureInvariant)]
+    private static partial Regex RunIdPattern();
+
+    [GeneratedRegex(@"\A[0-9a-fA-F]{64}\z", RegexOptions.CultureInvariant)]
+    private static partial Regex Sha256Pattern();
+
+    [GeneratedRegex(@"\A[A-Za-z-]{1,32}\z", RegexOptions.CultureInvariant)]
+    private static partial Regex SourceTokenPattern();
+
+    // ---- requests ---------------------------------------------------------------------------------
+
+    public static string CreateHelloRequest(string requestId) =>
+        Serialize(requestId, WpdCameraAgentProtocolV3.Operations.Hello, static _ => { });
+
+    public static string CreateStateRequest(string requestId) =>
+        Serialize(requestId, WpdCameraAgentProtocolV3.Operations.State, static _ => { });
+
+    public static string CreateCompositeFrameRequest(string requestId) =>
+        Serialize(requestId, WpdCameraAgentProtocolV3.Operations.CompositeFrame, static _ => { });
+
+    /// <summary>StartLive or StopLive. The other presses are written by the call of their own name.</summary>
+    public static string CreatePressRequest(string requestId, WpdV3Press press, string pressId)
+    {
+        if (press is not (WpdV3Press.StartLive or WpdV3Press.StopLive))
+        {
+            throw Violation(WpdCameraAgentProtocolV3.RefusalCodes.UnexpectedField, "This press carries more fields than this call writes.");
+        }
+
+        var name = PressName(press);
+        RequirePressId(pressId);
+        return Serialize(requestId, WpdCameraAgentProtocolV3.Operations.Press, writer =>
+        {
+            writer.WriteString("press", name);
+            writer.WriteString("pressId", pressId);
+        });
+    }
+
+    /// <summary>
+    /// A hand step of one camera. Only an alias that <c>hello</c> lists as movable is written; the reference
+    /// camera and an alias the Agent did not list are refused here, before anything reaches the wire.
+    /// </summary>
+    public static string CreateStepPositionRequest(
+        string requestId,
+        string pressId,
+        string cameraAlias,
+        WpdV3StepDirection direction,
+        WpdV3StepSize size,
+        int seenSerial,
+        WpdV3HelloResult hello)
+    {
+        ValidateStepPosition(cameraAlias, direction, size, seenSerial, hello);
+        RequirePressId(pressId);
+        var directionName = DirectionName(direction);
+        var sizeName = SizeName(size);
+        return Serialize(requestId, WpdCameraAgentProtocolV3.Operations.Press, writer =>
+        {
+            writer.WriteString("press", WpdCameraAgentProtocolV3.PressNames.StepPosition);
+            writer.WriteString("pressId", pressId);
+            writer.WriteString("cameraAlias", cameraAlias);
+            writer.WriteString("direction", directionName);
+            writer.WriteString("size", sizeName);
+            writer.WriteNumber("seenSerial", seenSerial);
+        });
+    }
+
+    /// <summary>
+    /// A pair capture. <paramref name="seenSerial"/> is the placement serial of the composite picture that was on
+    /// the screen when the person pressed; the Agent takes the press only when it equals the serial of the moment.
+    /// </summary>
+    public static string CreateCapturePairRequest(string requestId, string pressId, int seenSerial)
+    {
+        ValidateSeenSerial(seenSerial);
+        RequirePressId(pressId);
+        return Serialize(requestId, WpdCameraAgentProtocolV3.Operations.Press, writer =>
+        {
+            writer.WriteString("press", WpdCameraAgentProtocolV3.PressNames.CapturePair);
+            writer.WriteString("pressId", pressId);
+            writer.WriteNumber("seenSerial", seenSerial);
+        });
+    }
+
+    /// <summary>The return to the position before the first hand step. <paramref name="seenSerial"/> is read as a hand step reads it.</summary>
+    public static string CreateReturnToAutomaticRequest(string requestId, string pressId, int seenSerial)
+    {
+        ValidateSeenSerial(seenSerial);
+        RequirePressId(pressId);
+        return Serialize(requestId, WpdCameraAgentProtocolV3.Operations.Press, writer =>
+        {
+            writer.WriteString("press", WpdCameraAgentProtocolV3.PressNames.ReturnToAutomatic);
+            writer.WriteString("pressId", pressId);
+            writer.WriteNumber("seenSerial", seenSerial);
+        });
+    }
+
+    /// <summary>
+    /// The release of one hold. <paramref name="seenHoldSerial"/> is the <c>holdSerial</c> of the row of the hold
+    /// that was on the screen. It is written only when a person pressed the button of that row.
+    /// </summary>
+    public static string CreateReleaseCameraHoldRequest(string requestId, string pressId, int seenHoldSerial)
+    {
+        ValidateSeenToken(seenHoldSerial, "The serial of the hold on the screen is 1 to 2,147,483,647.");
+        RequirePressId(pressId);
+        return Serialize(requestId, WpdCameraAgentProtocolV3.Operations.Press, writer =>
+        {
+            writer.WriteString("press", WpdCameraAgentProtocolV3.PressNames.ReleaseCameraHold);
+            writer.WriteString("pressId", pressId);
+            writer.WriteNumber("seenHoldSerial", seenHoldSerial);
+        });
+    }
+
+    /// <summary>
+    /// The approval of the capture settings that were read. <paramref name="seenSettingsSerial"/> is the
+    /// <c>settingsSerial</c> that was on the screen. It is written only when a person pressed the button.
+    /// </summary>
+    public static string CreateApproveCaptureSettingsRequest(string requestId, string pressId, int seenSettingsSerial)
+    {
+        ValidateSeenToken(seenSettingsSerial, "The serial of the settings on the screen is 1 to 2,147,483,647.");
+        RequirePressId(pressId);
+        return Serialize(requestId, WpdCameraAgentProtocolV3.Operations.Press, writer =>
+        {
+            writer.WriteString("press", WpdCameraAgentProtocolV3.PressNames.ApproveCaptureSettings);
+            writer.WriteString("pressId", pressId);
+            writer.WriteNumber("seenSettingsSerial", seenSettingsSerial);
+        });
+    }
+
+    /// <summary>
+    /// The checks of a hand step before anything is written: the alias is one the Agent registered and lists as
+    /// movable, the direction and the size are in the tables, and the serial is not negative. A violation is thrown
+    /// with the code the Agent would refuse with. The client calls this before it makes a press ID, so that a step
+    /// that is not sent does not use one.
+    /// </summary>
+    public static void ValidateStepPosition(
+        string cameraAlias,
+        WpdV3StepDirection direction,
+        WpdV3StepSize size,
+        int seenSerial,
+        WpdV3HelloResult hello)
+    {
+        ArgumentNullException.ThrowIfNull(hello);
+        if (!IsValidAlias(cameraAlias) || !hello.Cameras.Contains(cameraAlias, StringComparer.Ordinal))
+        {
+            throw Violation(WpdCameraAgentProtocolV3.RefusalCodes.UnknownCameraAlias, "The camera alias is not one the Agent registered.");
+        }
+
+        if (!hello.MovableCameras.Contains(cameraAlias, StringComparer.Ordinal))
+        {
+            throw Violation(WpdCameraAgentProtocolV3.RefusalCodes.CameraNotMovable, "The camera is not one the Agent lists as movable.");
+        }
+
+        _ = DirectionName(direction);
+        _ = SizeName(size);
+        ValidateSeenSerial(seenSerial);
+    }
+
+    /// <summary>The serial of the picture on the screen is not negative.</summary>
+    public static void ValidateSeenSerial(int seenSerial)
+    {
+        if (seenSerial < 0)
+        {
+            throw Violation(WpdCameraAgentProtocolV3.RefusalCodes.InvalidFieldType, "The serial of the picture on the screen is not negative.");
+        }
+    }
+
+    /// <summary>A hold serial or a settings serial that was on the screen: 1 to 2,147,483,647. 0 is the serial of "nothing read".</summary>
+    public static void ValidateSeenToken(int seenToken, string message)
+    {
+        if (seenToken < 1)
+        {
+            throw Violation(WpdCameraAgentProtocolV3.RefusalCodes.InvalidFieldType, message);
+        }
+    }
+
+    public static string CreateFrameRequest(
+        string requestId,
+        string cameraAlias,
+        IReadOnlyList<string> registeredAliases)
+    {
+        ArgumentNullException.ThrowIfNull(registeredAliases);
+        if (!IsValidAlias(cameraAlias) || !registeredAliases.Contains(cameraAlias, StringComparer.Ordinal))
+        {
+            // Refused before it reaches the wire: only an alias the Agent listed in hello is asked for.
+            throw Violation(WpdCameraAgentProtocolV3.RefusalCodes.UnknownCameraAlias, "The camera alias is not one the Agent registered.");
+        }
+
+        return Serialize(requestId, WpdCameraAgentProtocolV3.Operations.Frame, writer =>
+            writer.WriteString("cameraAlias", cameraAlias));
+    }
+
+    /// <summary>A new press ID: a new GUID as 32 lower-case hex digits ("N" format).</summary>
+    public static string NewPressId() => WpdCameraAgentProtocolCodec.NewPressId();
+
+    /// <summary><c>CAM-</c> and one upper-case ASCII letter. Case matters.</summary>
+    public static bool IsValidAlias(string? alias) => WpdCameraAgentProtocolCodec.IsValidAlias(alias);
+
+    /// <summary>32 lower-case hex digits, not all zero.</summary>
+    public static bool IsValidPressId(string? pressId) => WpdCameraAgentProtocolCodec.IsValidPressId(pressId);
+
+    /// <summary>1 to 32 ASCII letters.</summary>
+    public static bool IsValidRowKind(string? kind) =>
+        kind is { Length: >= 1 and <= WpdCameraAgentProtocolV3.MaximumRowKindLength } && kind.All(char.IsAsciiLetter);
+
+    /// <summary><c>run-</c>, digits, <c>-</c>, digits: the form of a run ID.</summary>
+    public static bool IsValidRunId(string? runId) => runId is not null && RunIdPattern().IsMatch(runId);
+
+    /// <summary>64 hex digits.</summary>
+    public static bool IsValidSha256(string? digest) => digest is not null && Sha256Pattern().IsMatch(digest);
+
+    /// <summary>True when the text has the form of a camera alias ("CAM-" and a letter, in any case).</summary>
+    public static bool TextMentionsCameraAlias(string? text) => text is not null && CamAliasPattern().IsMatch(text);
+
+    /// <summary>True when the text carries what a sentence may not: a path, an identifier, a date or time, the run ID form.</summary>
+    public static bool TextCarriesForbiddenContent(string? text) =>
+        text is not null && (ForbiddenTextPattern().IsMatch(text) || RunIdInTextPattern().IsMatch(text));
+
+    // ---- responses --------------------------------------------------------------------------------
+
+    public static WpdV3Reply<WpdV3HelloResult> DeserializeHelloResponse(string json, string expectedRequestId)
+    {
+        using var envelope = ParseEnvelope(json, expectedRequestId);
+        if (!envelope.Success)
+        {
+            return WpdV3Reply<WpdV3HelloResult>.Refused(ReadRefusal(envelope, CommonRefusalCodes, null, null));
+        }
+
+        RequireResultCode(envelope, WpdCameraAgentProtocolV3.ResultCodes.Hello);
+
+        // The stage is read before the other fields: a hello of another stage has other fields, and it is a version
+        // that does not match, not an Agent that broke this agreement.
+        if (envelope.Payload.TryGetProperty("stage", out var stageElement) &&
+            stageElement.ValueKind == JsonValueKind.Number &&
+            stageElement.TryGetInt32(out var reportedStage) &&
+            reportedStage != WpdCameraAgentProtocolV3.Stage)
+        {
+            throw Violation(
+                WpdCameraAgentProtocolV3.RefusalCodes.ProtocolRequired,
+                "The Agent reports a stage this client does not speak.");
+        }
+
+        var fields = ReadExactObject(envelope.Payload, "stage", "cameras", "presses", "stepPosition", "pressRefusals");
+        var stage = ReadInt(fields["stage"], "stage");
+        if (stage != WpdCameraAgentProtocolV3.Stage)
+        {
+            throw Violation(
+                WpdCameraAgentProtocolV3.RefusalCodes.ProtocolRequired,
+                "The Agent reports a stage this client does not speak.");
+        }
+
+        var cameras = ReadStringArray(fields["cameras"], "cameras");
+        if (cameras.Count is < 1 or > WpdCameraAgentProtocolV3.MaximumCameraCount ||
+            cameras.Any(alias => !IsValidAlias(alias)) ||
+            cameras.Distinct(StringComparer.Ordinal).Count() != cameras.Count)
+        {
+            throw Violation("InvalidPayload", "The camera list is empty, too long, repeated or not made of camera aliases.");
+        }
+
+        var presses = ReadStringArray(fields["presses"], "presses");
+        if (!presses.SequenceEqual(WpdCameraAgentProtocolV3.PressNames.Required, StringComparer.Ordinal))
+        {
+            throw Violation("InvalidPayload", "The press table is not the stage 3 table.");
+        }
+
+        var step = ReadExactObject(fields["stepPosition"], "cameras", "directions", "sizes");
+        var movableCameras = ReadStringArray(step["cameras"], "cameras");
+        if (!movableCameras.SequenceEqual(cameras.Skip(1), StringComparer.Ordinal))
+        {
+            throw Violation("InvalidPayload", "The movable cameras are not the cameras without the first one.");
+        }
+
+        if (!ReadStringArray(step["directions"], "directions").SequenceEqual(WpdCameraAgentProtocolV3.DirectionNames, StringComparer.Ordinal))
+        {
+            throw Violation("InvalidPayload", "The direction table is not the fixed table.");
+        }
+
+        var sizeElements = ReadArray(step["sizes"], "sizes");
+        if (sizeElements.Count != WpdCameraAgentProtocolV3.StepSizeNames.Count)
+        {
+            throw Violation("InvalidPayload", "The size table is not the fixed table.");
+        }
+
+        var sizes = new List<WpdV3StepSizeText>();
+        for (var index = 0; index < sizeElements.Count; index++)
+        {
+            var entry = ReadExactObject(sizeElements[index], "size", "text");
+            if (!string.Equals(ReadString(entry["size"], "size"), WpdCameraAgentProtocolV3.StepSizeNames[index], StringComparison.Ordinal))
+            {
+                throw Violation("InvalidPayload", "The size table is not the fixed table.");
+            }
+
+            sizes.Add(new WpdV3StepSizeText
+            {
+                Size = (WpdV3StepSize)index,
+                Text = ReadDisplayText(entry["text"], "text", allowEmpty: false),
+            });
+        }
+
+        // Check 2: one sentence for every code of the code list, in the order of the list.
+        var refusalElements = ReadArray(fields["pressRefusals"], "pressRefusals");
+        if (refusalElements.Count != WpdCameraAgentProtocolV3.PressNotAllowedCodes.Count)
+        {
+            throw Violation("InvalidPayload", "The table of refusal sentences does not hold one sentence for each code.");
+        }
+
+        var pressRefusals = new List<WpdV3PressRefusalText>(refusalElements.Count);
+        for (var index = 0; index < refusalElements.Count; index++)
+        {
+            var entry = ReadExactObject(refusalElements[index], "code", "text");
+            if (!string.Equals(ReadString(entry["code"], "code"), WpdCameraAgentProtocolV3.PressNotAllowedCodes[index], StringComparison.Ordinal))
+            {
+                throw Violation("InvalidPayload", "The table of refusal sentences is not in the order of the code list.");
+            }
+
+            pressRefusals.Add(new WpdV3PressRefusalText
+            {
+                Code = WpdCameraAgentProtocolV3.PressNotAllowedCodes[index],
+                Text = ReadDisplayText(entry["text"], "text", allowEmpty: false),
+            });
+        }
+
+        return WpdV3Reply<WpdV3HelloResult>.Accepted(new WpdV3HelloResult
+        {
+            Stage = stage,
+            Cameras = cameras,
+            Presses = presses,
+            MovableCameras = movableCameras,
+            Sizes = sizes,
+            PressRefusals = pressRefusals,
+        });
+    }
+
+    // What an answer is read against is never left empty or malformed: an expectation that is, is a fault of the
+    // caller (an ArgumentException), not of the Agent, so it does not mark the Agent as breaking the agreement.
+    private static void RequireRequestIdShape(string expectedRequestId)
+    {
+        try
+        {
+            DualBindingCameraAgentProtocolCodec.ValidateRequestId(expectedRequestId);
+        }
+        catch (HardwareProtocolViolationException exception)
+        {
+            throw new ArgumentException("The request ID that the answer is read against is not a request ID.", nameof(expectedRequestId), exception);
+        }
+    }
+
+    // The list a state is read against is the one the Agent gave in hello: 1 to 8 camera aliases, none twice.
+    private static void RequireRegisteredAliases(IReadOnlyList<string> registeredAliases)
+    {
+        ArgumentNullException.ThrowIfNull(registeredAliases);
+        if (registeredAliases.Count is < 1 or > WpdCameraAgentProtocolV3.MaximumCameraCount ||
+            registeredAliases.Any(alias => !IsValidAlias(alias)) ||
+            registeredAliases.Distinct(StringComparer.Ordinal).Count() != registeredAliases.Count)
+        {
+            throw new ArgumentException(
+                "The registered aliases are 1 to 8 camera aliases without repeats.",
+                nameof(registeredAliases));
+        }
+    }
+
+    public static WpdV3Reply<WpdV3StateResult> DeserializeStateResponse(
+        string json,
+        string expectedRequestId,
+        IReadOnlyList<string> registeredAliases)
+    {
+        RequireRegisteredAliases(registeredAliases);
+        using var envelope = ParseEnvelope(json, expectedRequestId);
+        if (!envelope.Success)
+        {
+            return WpdV3Reply<WpdV3StateResult>.Refused(ReadRefusal(envelope, CommonRefusalCodes, null, null));
+        }
+
+        RequireResultCode(envelope, WpdCameraAgentProtocolV3.ResultCodes.State);
+        var fields = ReadExactObject(
+            envelope.Payload,
+            "cameras",
+            "presses",
+            "composite",
+            "placement",
+            "level",
+            "stepPosition",
+            "capture",
+            "holds",
+            "holdsReadable",
+            "settings");
+
+        var cameraElements = ReadArray(fields["cameras"], "cameras");
+        if (cameraElements.Count != registeredAliases.Count)
+        {
+            throw Violation("InvalidPayload", "The state does not list exactly the registered cameras.");
+        }
+
+        var cameras = new List<WpdCameraStatus>(cameraElements.Count);
+        for (var index = 0; index < cameraElements.Count; index++)
+        {
+            cameras.Add(ReadCameraStatus(cameraElements[index], registeredAliases[index]));
+        }
+
+        var pressElements = ReadArray(fields["presses"], "presses");
+        if (pressElements.Count != WpdCameraAgentProtocolV3.PressNames.Required.Count)
+        {
+            throw Violation("InvalidPayload", "The state does not list exactly the stage 3 presses.");
+        }
+
+        var presses = new List<WpdV3PressStatus>(pressElements.Count);
+        for (var index = 0; index < pressElements.Count; index++)
+        {
+            presses.Add(ReadPressStatus(pressElements[index], index));
+        }
+
+        var composite = ReadComposite(fields["composite"]);
+        var placement = ReadPlacement(fields["placement"]);
+
+        var levelElements = ReadArray(fields["level"], "level");
+        if (levelElements.Count != registeredAliases.Count)
+        {
+            throw Violation("InvalidPayload", "The state does not list one level entry per registered camera.");
+        }
+
+        var level = new List<WpdV3LevelEntry>(levelElements.Count);
+        for (var index = 0; index < levelElements.Count; index++)
+        {
+            level.Add(ReadLevelEntry(levelElements[index], registeredAliases[index]));
+        }
+
+        var stepFields = ReadExactObject(fields["stepPosition"], "cameras");
+        var stepElements = ReadArray(stepFields["cameras"], "cameras");
+        if (stepElements.Count != registeredAliases.Count - 1)
+        {
+            throw Violation("InvalidPayload", "The movable cameras are not the cameras without the first one.");
+        }
+
+        var stepCameras = new List<WpdV3StepCamera>(stepElements.Count);
+        for (var index = 0; index < stepElements.Count; index++)
+        {
+            var entry = ReadExactObject(stepElements[index], "alias", "text");
+            if (!string.Equals(ReadString(entry["alias"], "alias"), registeredAliases[index + 1], StringComparison.Ordinal))
+            {
+                throw Violation("InvalidPayload", "The movable cameras are not the cameras without the first one.");
+            }
+
+            stepCameras.Add(new WpdV3StepCamera
+            {
+                Alias = registeredAliases[index + 1],
+                Text = ReadDisplayText(entry["text"], "text", allowEmpty: false),
+            });
+        }
+
+        var capture = ReadCapture(fields["capture"], registeredAliases);
+        var holdsReadable = ReadBool(fields["holdsReadable"], "holdsReadable");
+        var holds = ReadHolds(fields["holds"], registeredAliases);
+        var settings = ReadSettings(fields["settings"]);
+
+        var state = new WpdV3StateResult
+        {
+            Cameras = cameras,
+            Presses = presses,
+            Composite = composite,
+            Placement = placement,
+            Level = level,
+            StepCameras = stepCameras,
+            Capture = capture,
+            Holds = holds,
+            HoldsReadable = holdsReadable,
+            Settings = settings,
+        };
+        RequireStateAgrees(state);
+        return WpdV3Reply<WpdV3StateResult>.Accepted(state);
+    }
+
+    /// <summary>
+    /// Reads the answer to a press. <paramref name="sent"/> is the press that was sent; the answer must repeat it.
+    /// <paramref name="hello"/> is the accepted <c>hello</c>: a <c>PressNotAllowed</c> refusal is given the
+    /// sentence that its table holds for the code.
+    /// </summary>
+    public static WpdV3Reply<WpdV3PressResult> DeserializePressResponse(
+        string json,
+        string expectedRequestId,
+        WpdV3PressResult sent,
+        WpdV3HelloResult hello)
+    {
+        ArgumentNullException.ThrowIfNull(sent);
+        ArgumentNullException.ThrowIfNull(hello);
+        RequireSentPress(sent);
+
+        using var envelope = ParseEnvelope(json, expectedRequestId);
+        if (!envelope.Success)
+        {
+            return WpdV3Reply<WpdV3PressResult>.Refused(ReadRefusal(envelope, PressRefusalCodes, sent.Press, hello));
+        }
+
+        RequireResultCode(envelope, WpdCameraAgentProtocolV3.ResultCodes.PressAccepted);
+        var fields = ReadExactObject(envelope.Payload, [.. AcceptedFieldNames(sent.Press)]);
+        var mismatch = !string.Equals(ReadString(fields["press"], "press"), PressName(sent.Press), StringComparison.Ordinal) ||
+            !string.Equals(ReadString(fields["pressId"], "pressId"), sent.PressId, StringComparison.Ordinal);
+        switch (sent.Press)
+        {
+            case WpdV3Press.StepPosition:
+                mismatch |= !string.Equals(ReadString(fields["cameraAlias"], "cameraAlias"), sent.CameraAlias, StringComparison.Ordinal) ||
+                    !string.Equals(ReadString(fields["direction"], "direction"), sent.Direction is { } direction ? DirectionName(direction) : null, StringComparison.Ordinal) ||
+                    !string.Equals(ReadString(fields["size"], "size"), sent.Size is { } size ? SizeName(size) : null, StringComparison.Ordinal) ||
+                    ReadInt(fields["seenSerial"], "seenSerial") != sent.SeenSerial;
+                break;
+            case WpdV3Press.CapturePair:
+            case WpdV3Press.ReturnToAutomatic:
+                mismatch |= ReadInt(fields["seenSerial"], "seenSerial") != sent.SeenSerial;
+                break;
+            case WpdV3Press.ReleaseCameraHold:
+                mismatch |= ReadInt(fields["seenHoldSerial"], "seenHoldSerial") != sent.SeenHoldSerial;
+                break;
+            case WpdV3Press.ApproveCaptureSettings:
+                mismatch |= ReadInt(fields["seenSettingsSerial"], "seenSettingsSerial") != sent.SeenSettingsSerial;
+                break;
+        }
+
+        if (mismatch)
+        {
+            // An acceptance that names a different press is not an acceptance of this one.
+            throw Violation("InvalidPayload", "The Agent accepted a press other than the one that was sent.");
+        }
+
+        return WpdV3Reply<WpdV3PressResult>.Accepted(sent);
+    }
+
+    /// <summary>
+    /// Reads the answer to a frame request. <paramref name="expectedAlias"/> is the camera that was asked for, and
+    /// it is one of <paramref name="registeredAliases"/>, the list the Agent gave in <c>hello</c>; an alias that is
+    /// empty or malformed, or a list that is, is a fault of the caller.
+    /// </summary>
+    public static WpdV3Reply<WpdFrameResult> DeserializeFrameResponse(
+        string json,
+        string expectedRequestId,
+        string expectedAlias,
+        IReadOnlyList<string> registeredAliases)
+    {
+        RequireRegisteredAliases(registeredAliases);
+        if (!IsValidAlias(expectedAlias) || !registeredAliases.Contains(expectedAlias, StringComparer.Ordinal))
+        {
+            throw new ArgumentException("The camera that the frame is read against is not a registered camera.", nameof(expectedAlias));
+        }
+
+        using var envelope = ParseEnvelope(json, expectedRequestId);
+        if (!envelope.Success)
+        {
+            return WpdV3Reply<WpdFrameResult>.Refused(ReadRefusal(envelope, FrameRefusalCodes, null, null));
+        }
+
+        RequireResultCode(envelope, WpdCameraAgentProtocolV3.ResultCodes.LiveFrame);
+        var fields = ReadExactObject(
+            envelope.Payload, "cameraAlias", "frameNumber", "width", "height", "frameBytes", "frameBase64");
+
+        if (!string.Equals(ReadString(fields["cameraAlias"], "cameraAlias"), expectedAlias, StringComparison.Ordinal))
+        {
+            throw Violation("InvalidPayload", "The frame is not from the camera that was asked for.");
+        }
+
+        var jpeg = ReadPicture(
+            fields,
+            WpdCameraAgentProtocolV3.MaximumFrameBytes,
+            WpdCameraAgentProtocolV3.MaximumFrameDimension,
+            out var frameNumber,
+            out var width,
+            out var height);
+        return WpdV3Reply<WpdFrameResult>.Accepted(new WpdFrameResult
+        {
+            CameraAlias = expectedAlias,
+            FrameNumber = frameNumber,
+            Width = width,
+            Height = height,
+            Jpeg = jpeg,
+        });
+    }
+
+    public static WpdV3Reply<WpdV3CompositeFrameResult> DeserializeCompositeFrameResponse(
+        string json,
+        string expectedRequestId)
+    {
+        using var envelope = ParseEnvelope(json, expectedRequestId);
+        if (!envelope.Success)
+        {
+            return WpdV3Reply<WpdV3CompositeFrameResult>.Refused(
+                ReadRefusal(envelope, CompositeFrameRefusalCodes, null, null));
+        }
+
+        RequireResultCode(envelope, WpdCameraAgentProtocolV3.ResultCodes.CompositeFrame);
+        var fields = ReadExactObject(
+            envelope.Payload, "frameNumber", "placementSerial", "width", "height", "frameBytes", "frameBase64");
+        var placementSerial = ReadInt(fields["placementSerial"], "placementSerial");
+        if (placementSerial < 0)
+        {
+            throw Violation("InvalidPayload", "The placement serial is negative.");
+        }
+
+        var jpeg = ReadPicture(
+            fields,
+            WpdCameraAgentProtocolV3.MaximumCompositeFrameBytes,
+            WpdCameraAgentProtocolV3.MaximumCompositeFrameDimension,
+            out var frameNumber,
+            out var width,
+            out var height);
+        return WpdV3Reply<WpdV3CompositeFrameResult>.Accepted(new WpdV3CompositeFrameResult
+        {
+            FrameNumber = frameNumber,
+            PlacementSerial = placementSerial,
+            Width = width,
+            Height = height,
+            Jpeg = jpeg,
+        });
+    }
+
+    // What a press was sent as is checked as well: an acceptance is read against the fields that were sent, and an
+    // empty or undefined one is a fault of the caller, not of the Agent.
+    private static void RequireSentPress(WpdV3PressResult sent)
+    {
+        const string Fault = "What the press was sent as is not a press that the answer can be read against.";
+        if (!IsValidPressId(sent.PressId) || !Enum.IsDefined(sent.Press))
+        {
+            throw new ArgumentException(Fault, nameof(sent));
+        }
+
+        var valid = sent.Press switch
+        {
+            WpdV3Press.StartLive or WpdV3Press.StopLive => true,
+            WpdV3Press.StepPosition =>
+                sent.CameraAlias is not null && IsValidAlias(sent.CameraAlias) && sent.SeenSerial is >= 0 &&
+                sent.Direction is { } sentDirection && Enum.IsDefined(sentDirection) &&
+                sent.Size is { } sentSize && Enum.IsDefined(sentSize),
+            WpdV3Press.CapturePair or WpdV3Press.ReturnToAutomatic => sent.SeenSerial is >= 0,
+            WpdV3Press.ReleaseCameraHold => sent.SeenHoldSerial is >= 1,
+            WpdV3Press.ApproveCaptureSettings => sent.SeenSettingsSerial is >= 1,
+            _ => false,
+        };
+        if (!valid)
+        {
+            throw new ArgumentException(Fault, nameof(sent));
+        }
+    }
+
+    // The fields of the payload of an acceptance: the ones of the request, in its order.
+    private static string[] AcceptedFieldNames(WpdV3Press press) => press switch
+    {
+        WpdV3Press.StartLive or WpdV3Press.StopLive => ["press", "pressId"],
+        WpdV3Press.StepPosition => ["press", "pressId", "cameraAlias", "direction", "size", "seenSerial"],
+        WpdV3Press.CapturePair or WpdV3Press.ReturnToAutomatic => ["press", "pressId", "seenSerial"],
+        WpdV3Press.ReleaseCameraHold => ["press", "pressId", "seenHoldSerial"],
+        WpdV3Press.ApproveCaptureSettings => ["press", "pressId", "seenSettingsSerial"],
+        _ => throw Violation(WpdCameraAgentProtocolV3.RefusalCodes.UnknownPress, "The press is not in the stage 3 table."),
+    };
+
+    // ---- pictures ---------------------------------------------------------------------------------
+
+    // Everything cheap is checked first, so that a picture that breaks the agreement is not decoded and never
+    // reaches an image decoder.
+    private static byte[] ReadPicture(
+        Dictionary<string, JsonElement> fields,
+        int maximumBytes,
+        int maximumDimension,
+        out int frameNumber,
+        out int width,
+        out int height)
+    {
+        frameNumber = ReadInt(fields["frameNumber"], "frameNumber");
+        width = ReadInt(fields["width"], "width");
+        height = ReadInt(fields["height"], "height");
+        var frameBytes = ReadInt(fields["frameBytes"], "frameBytes");
+        if (frameNumber < 1 ||
+            width < 1 || width > maximumDimension ||
+            height < 1 || height > maximumDimension ||
+            frameBytes < 4 || frameBytes > maximumBytes)
+        {
+            throw Violation("InvalidPayload", "The frame number, size or byte count is outside the agreed range.");
+        }
+
+        var base64 = ReadString(fields["frameBase64"], "frameBase64");
+        if (base64.Length != EncodedLength(frameBytes) || !IsStandardBase64(base64))
+        {
+            throw Violation("InvalidPayload", "The frame is not standard base64 of the declared length.");
+        }
+
+        byte[] jpeg;
+        try
+        {
+            jpeg = Convert.FromBase64String(base64);
+        }
+        catch (FormatException exception)
+        {
+            throw Violation("InvalidPayload", "The frame is not valid base64.", exception);
+        }
+
+        if (jpeg.Length != frameBytes ||
+            jpeg[0] != 0xFF || jpeg[1] != 0xD8 ||
+            jpeg[^2] != 0xFF || jpeg[^1] != 0xD9)
+        {
+            throw Violation("InvalidPayload", "The frame is not a JPEG of the declared length (SOI and EOI).");
+        }
+
+        return jpeg;
+    }
+
+    // ---- envelope ---------------------------------------------------------------------------------
+
+    private sealed class ParsedEnvelope(JsonDocument document, bool success, string resultCode, JsonElement payload) : IDisposable
+    {
+        public bool Success { get; } = success;
+        public string ResultCode { get; } = resultCode;
+        public JsonElement Payload { get; } = payload;
+
+        public void Dispose() => document.Dispose();
+    }
+
+    private static ParsedEnvelope ParseEnvelope(string json, string expectedRequestId)
+    {
+        RequireRequestIdShape(expectedRequestId);
+        if (string.IsNullOrEmpty(json) ||
+            Encoding.UTF8.GetByteCount(json) > WpdCameraAgentProtocolV3.MaximumResponseBytes)
+        {
+            throw Violation(WpdCameraAgentProtocolV3.RefusalCodes.MalformedEnvelope, "The response size is invalid.");
+        }
+
+        JsonDocument document;
+        try
+        {
+            document = JsonDocument.Parse(json, new JsonDocumentOptions
+            {
+                AllowTrailingCommas = false,
+                CommentHandling = JsonCommentHandling.Disallow,
+                MaxDepth = WpdCameraAgentProtocolV3.MaximumJsonDepth,
+            });
+        }
+        catch (JsonException exception)
+        {
+            throw Violation(WpdCameraAgentProtocolV3.RefusalCodes.MalformedEnvelope, "The response is malformed.", exception);
+        }
+
+        try
+        {
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+            {
+                throw Violation(WpdCameraAgentProtocolV3.RefusalCodes.MalformedEnvelope, "The response is not an object.");
+            }
+
+            var fields = ReadExactObject(root, EnvelopeFields);
+
+            if (fields["simulation"].ValueKind is not (JsonValueKind.True or JsonValueKind.False) ||
+                fields["success"].ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+            {
+                throw Violation(WpdCameraAgentProtocolV3.RefusalCodes.InvalidFieldType, "An envelope field has the wrong type.");
+            }
+
+            // An envelope of another version (a v2 Agent refusing a v3 request with its own refusal, a v1 Agent's
+            // answer) is not a v3 answer: this is where a client learns that the versions do not match, and it stops.
+            if (!string.Equals(ReadString(fields["schemaVersion"], "schemaVersion"), WpdCameraAgentProtocolV3.SchemaVersion, StringComparison.Ordinal) ||
+                !string.Equals(ReadString(fields["marker"], "marker"), WpdCameraAgentProtocolV3.Marker, StringComparison.Ordinal) ||
+                fields["simulation"].GetBoolean())
+            {
+                throw Violation(
+                    WpdCameraAgentProtocolV3.RefusalCodes.ProtocolRequired,
+                    "The response is not the WPD dual v3 protocol.");
+            }
+
+            var requestId = ReadString(fields["requestId"], "requestId");
+            var success = fields["success"].GetBoolean();
+            var resultCode = ReadString(fields["resultCode"], "resultCode");
+            var payload = fields["payload"];
+            if (payload.ValueKind != JsonValueKind.Object)
+            {
+                throw Violation(WpdCameraAgentProtocolV3.RefusalCodes.InvalidFieldType, "The payload must be an object.");
+            }
+
+            var echoesRequest = string.Equals(requestId, expectedRequestId, StringComparison.Ordinal);
+            var isRejectedAnswer = !success &&
+                string.Equals(requestId, WpdCameraAgentProtocolV3.RejectedRequestId, StringComparison.Ordinal) &&
+                RejectedAnswerCodes.Contains(resultCode, StringComparer.Ordinal);
+            if (!echoesRequest && !isRejectedAnswer)
+            {
+                throw Violation("RequestIdMismatch", "The response does not match the request.");
+            }
+
+            return new ParsedEnvelope(document, success, resultCode, payload);
+        }
+        catch
+        {
+            document.Dispose();
+            throw;
+        }
+    }
+
+    private static void RequireResultCode(ParsedEnvelope envelope, string expected)
+    {
+        if (!string.Equals(envelope.ResultCode, expected, StringComparison.Ordinal))
+        {
+            throw Violation("UnexpectedResultCode", "A successful response has the wrong result code.");
+        }
+    }
+
+    // Check 1: a PressNotAllowed answer has a code, and the code is one of the press that was sent. Every other
+    // refusal has the sentence of its code and nothing else.
+    private static WpdV3Refusal ReadRefusal(
+        ParsedEnvelope envelope,
+        string[] allowedCodes,
+        WpdV3Press? sentPress,
+        WpdV3HelloResult? hello)
+    {
+        if (!allowedCodes.Contains(envelope.ResultCode, StringComparer.Ordinal))
+        {
+            // A code this document does not define for this operation is not a refusal to interpret.
+            throw Violation("UnexpectedResultCode", "The refusal code is not defined for this operation.");
+        }
+
+        var isPressNotAllowed = string.Equals(
+            envelope.ResultCode, WpdCameraAgentProtocolV3.RefusalCodes.PressNotAllowed, StringComparison.Ordinal);
+        var fields = isPressNotAllowed
+            ? ReadExactObject(envelope.Payload, "detail", "code")
+            : ReadExactObject(envelope.Payload, "detail");
+        var detail = ReadText(fields["detail"], "detail", WpdCameraAgentProtocolV3.MaximumDetailBytes);
+        if (!WpdCameraAgentProtocolV3.RefusalDetails.TryGetValue(envelope.ResultCode, out var fixedSentence) ||
+            !string.Equals(detail, fixedSentence, StringComparison.Ordinal))
+        {
+            // The sentence is the one of the code. Anything else could repeat a value of the request.
+            throw Violation("InvalidPayload", "The refusal sentence is not the fixed sentence of its code.");
+        }
+
+        if (!isPressNotAllowed)
+        {
+            return new WpdV3Refusal { ResultCode = envelope.ResultCode, Detail = detail };
+        }
+
+        if (sentPress is null || hello is null)
+        {
+            throw Violation("UnexpectedResultCode", "The refusal code is not defined for this operation.");
+        }
+
+        var code = ReadString(fields["code"], "code");
+        if (!WpdCameraAgentProtocolV3.PressCodes[PressName(sentPress.Value)].Contains(code, StringComparer.Ordinal))
+        {
+            throw Violation("InvalidPayload", "The reason code is not one of the codes of the press that was sent.");
+        }
+
+        // The sentence is the Agent's own, from the table of hello. Nothing here makes a sentence from the code.
+        var entry = hello.PressRefusals.FirstOrDefault(row => string.Equals(row.Code, code, StringComparison.Ordinal));
+        if (entry is null)
+        {
+            throw Violation("InvalidPayload", "The Agent's table of refusal sentences has no sentence for the reason code.");
+        }
+
+        return new WpdV3Refusal
+        {
+            ResultCode = envelope.ResultCode,
+            Detail = detail,
+            Code = code,
+            Text = entry.Text,
+        };
+    }
+
+    private static WpdCameraStatus ReadCameraStatus(JsonElement element, string expectedAlias)
+    {
+        var fields = ReadExactObject(element, "alias", "state", "frameCount", "frameAgeMs", "failureText");
+        if (!string.Equals(ReadString(fields["alias"], "alias"), expectedAlias, StringComparison.Ordinal))
+        {
+            throw Violation("InvalidPayload", "The state lists the cameras in a different order than hello.");
+        }
+
+        var state = ReadString(fields["state"], "state") switch
+        {
+            WpdCameraAgentProtocol.CameraStateNames.Stopped => WpdCameraState.Stopped,
+            WpdCameraAgentProtocol.CameraStateNames.Starting => WpdCameraState.Starting,
+            WpdCameraAgentProtocol.CameraStateNames.Live => WpdCameraState.Live,
+            WpdCameraAgentProtocol.CameraStateNames.Stopping => WpdCameraState.Stopping,
+            WpdCameraAgentProtocol.CameraStateNames.Failed => WpdCameraState.Failed,
+            _ => throw Violation("InvalidPayload", "The camera state is not one of the agreed codes."),
+        };
+
+        var frameCount = ReadInt(fields["frameCount"], "frameCount");
+        if (frameCount < 0)
+        {
+            throw Violation("InvalidPayload", "The frame count is negative.");
+        }
+
+        int? frameAgeMs;
+        if (fields["frameAgeMs"].ValueKind == JsonValueKind.Null)
+        {
+            frameAgeMs = null;
+        }
+        else
+        {
+            frameAgeMs = ReadInt(fields["frameAgeMs"], "frameAgeMs");
+            if (frameAgeMs < 0)
+            {
+                throw Violation("InvalidPayload", "The frame age is negative.");
+            }
+        }
+
+        if ((frameCount == 0) != (frameAgeMs is null))
+        {
+            throw Violation("InvalidPayload", "The frame age is null exactly when no frame has been decoded.");
+        }
+
+        // The failure text is shown with the camera's own tab; it follows the text rules and may name the alias.
+        var failureText = ReadText(fields["failureText"], "failureText", WpdCameraAgentProtocolV3.MaximumTextBytes);
+        if ((state == WpdCameraState.Failed) != (failureText.Length > 0))
+        {
+            throw Violation("InvalidPayload", "The failure text is present exactly when the camera has failed.");
+        }
+
+        return new WpdCameraStatus
+        {
+            Alias = expectedAlias,
+            State = state,
+            FrameCount = frameCount,
+            FrameAgeMs = frameAgeMs,
+            FailureText = failureText,
+        };
+    }
+
+    private static WpdV3PressStatus ReadPressStatus(JsonElement element, int index)
+    {
+        var fields = ReadExactObject(element, "press", "allowed", "reason");
+        if (!string.Equals(ReadString(fields["press"], "press"), WpdCameraAgentProtocolV3.PressNames.Required[index], StringComparison.Ordinal))
+        {
+            throw Violation("InvalidPayload", "The state lists the presses in a different order than hello.");
+        }
+
+        var allowed = ReadBool(fields["allowed"], "allowed");
+        var reason = ReadDisplayText(fields["reason"], "reason", allowEmpty: true);
+        if (allowed == (reason.Length > 0))
+        {
+            throw Violation("InvalidPayload", "The reason is present exactly when the press is not allowed.");
+        }
+
+        return new WpdV3PressStatus
+        {
+            Press = (WpdV3Press)index,
+            Allowed = allowed,
+            Reason = reason,
+        };
+    }
+
+    private static WpdV3Composite ReadComposite(JsonElement element)
+    {
+        var fields = ReadExactObject(element, "status", "unconfirmed", "frameNumber", "rows");
+        var status = (WpdV3CompositeStatus)ReadChoice(fields["status"], "status", WpdCameraAgentProtocolV3.CompositeStatuses);
+
+        if (!ReadBool(fields["unconfirmed"], "unconfirmed"))
+        {
+            throw Violation("InvalidPayload", "The composite is not marked unconfirmed.");
+        }
+
+        var frameNumber = ReadInt(fields["frameNumber"], "frameNumber");
+        if (frameNumber < 0 || (frameNumber == 0) != (status == WpdV3CompositeStatus.Unavailable))
+        {
+            throw Violation("InvalidPayload", "The composite frame number and the composite status disagree.");
+        }
+
+        var rowElements = ReadArray(fields["rows"], "rows");
+        if (rowElements.Count is < 1 or > WpdCameraAgentProtocolV3.MaximumCompositeRows)
+        {
+            throw Violation("InvalidPayload", "The number of composite rows is outside the allowed range.");
+        }
+
+        var rows = ReadRows(fields["rows"], "rows", allowAlias: false);
+        if (rows.Select(row => row.Kind).Distinct(StringComparer.Ordinal).Count() != rows.Count)
+        {
+            throw Violation("InvalidPayload", "A composite row kind is listed twice.");
+        }
+
+        if (!string.Equals(rows[0].Kind, "unconfirmed", StringComparison.Ordinal))
+        {
+            throw Violation("InvalidPayload", "The first composite row is not the unconfirmed row.");
+        }
+
+        return new WpdV3Composite
+        {
+            Status = status,
+            Unconfirmed = true,
+            FrameNumber = frameNumber,
+            Rows = rows,
+        };
+    }
+
+    private static WpdV3Placement ReadPlacement(JsonElement element)
+    {
+        var fields = ReadExactObject(element, "source", "serial");
+        var source = (WpdV3PlacementSource)ReadChoice(fields["source"], "source", WpdCameraAgentProtocolV3.PlacementSources);
+
+        // Check 10 (first half): a placement that was never read has serial 0.
+        var serial = ReadInt(fields["serial"], "serial");
+        if (serial < 0 || (source == WpdV3PlacementSource.None && serial != 0))
+        {
+            throw Violation("InvalidPayload", "The placement serial is negative, or not 0 while the source is none.");
+        }
+
+        return new WpdV3Placement { Source = source, Serial = serial };
+    }
+
+    private static WpdV3LevelEntry ReadLevelEntry(JsonElement element, string expectedAlias)
+    {
+        var fields = ReadExactObject(element, "alias", "position", "mark", "text", "photoTilt");
+        if (!string.Equals(ReadString(fields["alias"], "alias"), expectedAlias, StringComparison.Ordinal))
+        {
+            throw Violation("InvalidPayload", "The level entries are not in the order of the cameras.");
+        }
+
+        return new WpdV3LevelEntry
+        {
+            Alias = expectedAlias,
+            Position = ReadDisplayText(fields["position"], "position", allowEmpty: false),
+            Mark = (WpdV3LevelMark)ReadChoice(fields["mark"], "mark", WpdCameraAgentProtocolV3.LevelMarks),
+            Text = ReadDisplayText(fields["text"], "text", allowEmpty: false),
+            PhotoTilt = ReadPhotoTilt(fields["photoTilt"]),
+        };
+    }
+
+    // Check 12: no state means no figure and no text; an old mark is a mark of a state.
+    private static WpdV3PhotoTilt ReadPhotoTilt(JsonElement element)
+    {
+        var fields = ReadExactObject(element, "state", "figure", "old", "text");
+        var state = (WpdV3PhotoTiltState)ReadChoice(fields["state"], "state", WpdCameraAgentProtocolV3.PhotoTiltStates);
+        var figure = (WpdV3PhotoTiltFigure)ReadChoice(fields["figure"], "figure", WpdCameraAgentProtocolV3.PhotoTiltFigures);
+        var old = ReadBool(fields["old"], "old");
+        var lines = ReadArray(fields["text"], "text")
+            .Select(line => ReadDisplayText(line, "text", allowEmpty: false))
+            .ToList();
+        if (lines.Count > 2)
+        {
+            throw Violation("InvalidPayload", "A photo tilt mark has at most two lines.");
+        }
+
+        if (state == WpdV3PhotoTiltState.None)
+        {
+            if (figure != WpdV3PhotoTiltFigure.None || lines.Count != 0 || old)
+            {
+                throw Violation("InvalidPayload", "A photo tilt mark without a state has no figure, no text and is not old.");
+            }
+        }
+        else if (lines.Count == 0)
+        {
+            throw Violation("InvalidPayload", "A photo tilt mark with a state has text.");
+        }
+
+        return new WpdV3PhotoTilt { State = state, Figure = figure, Old = old, Text = lines };
+    }
+
+    private static WpdV3Capture ReadCapture(JsonElement element, IReadOnlyList<string> registeredAliases)
+    {
+        var fields = ReadExactObject(element, "status", "rows", "allowed", "result");
+        var status = (WpdV3CaptureStatus)ReadChoice(fields["status"], "status", WpdCameraAgentProtocolV3.CaptureStatuses);
+        var rows = ReadRows(fields["rows"], "rows", allowAlias: false);
+
+        var allowedFields = ReadExactObject(fields["allowed"], "allowed", "code", "reason");
+        var allowed = ReadBool(allowedFields["allowed"], "allowed");
+        var code = ReadString(allowedFields["code"], "code");
+        var reason = ReadDisplayText(allowedFields["reason"], "reason", allowEmpty: true);
+        if (allowed != (code.Length == 0) ||
+            allowed == (reason.Length > 0) ||
+            (!allowed && !WpdCameraAgentProtocolV3.PressCodes[WpdCameraAgentProtocolV3.PressNames.CapturePair].Contains(code, StringComparer.Ordinal)))
+        {
+            throw Violation("InvalidPayload", "The capture permission has a code and a reason exactly when it is not allowed, and the code is one of the capture codes.");
+        }
+
+        // Check 9: the result is there exactly when the capture ended.
+        WpdV3CaptureResult? result = null;
+        if (fields["result"].ValueKind == JsonValueKind.Null)
+        {
+            if (status == WpdV3CaptureStatus.Ended)
+            {
+                throw Violation("InvalidPayload", "A capture that ended has a result.");
+            }
+        }
+        else
+        {
+            if (status != WpdV3CaptureStatus.Ended)
+            {
+                throw Violation("InvalidPayload", "A capture that has not ended has no result.");
+            }
+
+            result = ReadResult(fields["result"], registeredAliases);
+        }
+
+        return new WpdV3Capture
+        {
+            Status = status,
+            Rows = rows,
+            Allowed = new WpdV3CaptureAllowed { Allowed = allowed, Code = code, Reason = reason },
+            Result = result,
+        };
+    }
+
+    private static WpdV3CaptureResult ReadResult(JsonElement element, IReadOnlyList<string> registeredAliases)
+    {
+        var fields = ReadExactObject(
+            element, "runId", "kind", "cameraSide", "rows", "choices", "warnings", "record", "images", "seamColumn");
+
+        // Check 14: the run ID has its form; it is a structural field and is read as it is.
+        var runId = ReadString(fields["runId"], "runId");
+        if (!IsValidRunId(runId))
+        {
+            throw Violation("InvalidPayload", "The run ID is not run-<digits>-<digits>.");
+        }
+
+        var kind = (WpdV3ResultKind)ReadChoice(fields["kind"], "kind", WpdCameraAgentProtocolV3.ResultKinds);
+        var cameraSide = (WpdV3CameraSide)ReadChoice(fields["cameraSide"], "cameraSide", WpdCameraAgentProtocolV3.CameraSides);
+        var rows = ReadRows(fields["rows"], "rows", allowAlias: false);
+
+        var choiceElements = ReadArray(fields["choices"], "choices");
+        var choices = new List<WpdV3Choice>(choiceElements.Count);
+        foreach (var choiceElement in choiceElements)
+        {
+            var choice = (WpdV3Choice)ReadChoice(choiceElement, "choices", WpdCameraAgentProtocolV3.Choices);
+            if (choices.Contains(choice))
+            {
+                throw Violation("InvalidPayload", "A choice is listed twice.");
+            }
+
+            choices.Add(choice);
+        }
+
+        var warnings = ReadWarnings(fields["warnings"]);
+        var record = ReadRecord(fields["record"]);
+        var images = ReadImages(fields["images"], registeredAliases);
+
+        int? seamColumn = null;
+        if (fields["seamColumn"].ValueKind != JsonValueKind.Null)
+        {
+            seamColumn = ReadInt(fields["seamColumn"], "seamColumn");
+            if (seamColumn < 0)
+            {
+                throw Violation("InvalidPayload", "The seam column is negative.");
+            }
+        }
+
+        var result = new WpdV3CaptureResult
+        {
+            RunId = runId,
+            Kind = kind,
+            CameraSide = cameraSide,
+            Rows = rows,
+            Choices = choices,
+            Warnings = warnings,
+            Record = record,
+            Images = images,
+            SeamColumn = seamColumn,
+        };
+        RequireResultAgrees(result);
+        return result;
+    }
+
+    private static List<WpdV3Warning> ReadWarnings(JsonElement element)
+    {
+        var elements = ReadArray(element, "warnings");
+        var warnings = new List<WpdV3Warning>(elements.Count);
+        foreach (var warningElement in elements)
+        {
+            var fields = ReadExactObject(warningElement, "code", "text");
+            var code = ReadString(fields["code"], "code");
+            if (!WpdCameraAgentProtocolV3.WarningCodes.Contains(code, StringComparer.Ordinal) ||
+                warnings.Any(existing => string.Equals(existing.Code, code, StringComparison.Ordinal)))
+            {
+                throw Violation("InvalidPayload", "A warning code is not one of the agreed codes, or is listed twice.");
+            }
+
+            warnings.Add(new WpdV3Warning
+            {
+                Code = code,
+                Text = ReadDisplayText(fields["text"], "text", allowEmpty: false),
+            });
+        }
+
+        return warnings;
+    }
+
+    private static WpdV3Record ReadRecord(JsonElement element)
+    {
+        var fields = ReadExactObject(
+            element, "decision", "gate", "tolerance", "lastResort", "photoCorrection", "pastDeadline", "overLine");
+
+        var decision = ReadString(fields["decision"], "decision");
+        if (!WpdCameraAgentProtocolV3.Decisions.Contains(decision, StringComparer.Ordinal))
+        {
+            throw Violation("InvalidPayload", "The decision is not one of the agreed codes.");
+        }
+
+        WpdV3Gate? gate = null;
+        if (fields["gate"].ValueKind != JsonValueKind.Null)
+        {
+            var gateFields = ReadExactObject(fields["gate"], "maxPx", "linePx");
+            gate = new WpdV3Gate
+            {
+                MaxPx = gateFields["maxPx"].ValueKind == JsonValueKind.Null ? null : ReadNumber(gateFields["maxPx"], "maxPx"),
+                LinePx = ReadNumber(gateFields["linePx"], "linePx"),
+            };
+        }
+
+        WpdV3Tolerance? tolerance = null;
+        if (fields["tolerance"].ValueKind != JsonValueKind.Null)
+        {
+            var toleranceFields = ReadExactObject(fields["tolerance"], "px", "source");
+            var source = ReadString(toleranceFields["source"], "source");
+            if (!SourceTokenPattern().IsMatch(source))
+            {
+                throw Violation("InvalidPayload", "The tolerance source is not 1 to 32 letters and hyphens.");
+            }
+
+            tolerance = new WpdV3Tolerance { Px = ReadNumber(toleranceFields["px"], "px"), Source = source };
+        }
+
+        var lastResort = ReadString(fields["lastResort"], "lastResort");
+        if (lastResort.Length > 0 && !SourceTokenPattern().IsMatch(lastResort))
+        {
+            throw Violation("InvalidPayload", "The last resort is not empty and not a code.");
+        }
+
+        var photoCorrection = ReadString(fields["photoCorrection"], "photoCorrection");
+        if (!WpdCameraAgentProtocolV3.PhotoCorrectionCodes.Contains(photoCorrection, StringComparer.Ordinal))
+        {
+            throw Violation("InvalidPayload", "The photo correction is not one of the agreed codes.");
+        }
+
+        return new WpdV3Record
+        {
+            Decision = decision,
+            Gate = gate,
+            Tolerance = tolerance,
+            LastResort = lastResort,
+            PhotoCorrection = photoCorrection,
+            PastDeadline = ReadBool(fields["pastDeadline"], "pastDeadline"),
+            OverLine = ReadBool(fields["overLine"], "overLine"),
+        };
+    }
+
+    // Check 7 (first half) and check 14: the shape of each image. The composite has no camera, an original has a
+    // registered one, the digest is 64 hex digits and is kept out of every sentence.
+    private static List<WpdV3Image> ReadImages(JsonElement element, IReadOnlyList<string> registeredAliases)
+    {
+        var elements = ReadArray(element, "images");
+        if (elements.Count > WpdCameraAgentProtocolV3.MaximumImages)
+        {
+            throw Violation("InvalidPayload", "There are more images than the agreed limit.");
+        }
+
+        var images = new List<WpdV3Image>(elements.Count);
+        foreach (var imageElement in elements)
+        {
+            var fields = ReadExactObject(imageElement, "role", "cameraAlias", "sha256", "bytes");
+            var role = (WpdV3ImageRole)ReadChoice(fields["role"], "role", WpdCameraAgentProtocolV3.ImageRoles);
+
+            string? alias = null;
+            if (fields["cameraAlias"].ValueKind != JsonValueKind.Null)
+            {
+                alias = ReadString(fields["cameraAlias"], "cameraAlias");
+            }
+
+            if ((role == WpdV3ImageRole.Composite) != (alias is null) ||
+                (alias is not null && !registeredAliases.Contains(alias, StringComparer.Ordinal)))
+            {
+                throw Violation("InvalidPayload", "An image has a camera exactly when it is an original, and the camera is a registered one.");
+            }
+
+            var digest = ReadString(fields["sha256"], "sha256");
+            if (!IsValidSha256(digest))
+            {
+                throw Violation("InvalidPayload", "The digest of an image is not 64 hex digits.");
+            }
+
+            var bytes = ReadInt(fields["bytes"], "bytes");
+            if (bytes < 1)
+            {
+                throw Violation("InvalidPayload", "The byte count of an image is not positive.");
+            }
+
+            images.Add(new WpdV3Image { Role = role, CameraAlias = alias, Sha256 = digest, Bytes = bytes });
+        }
+
+        return images;
+    }
+
+    private static List<WpdV3Hold> ReadHolds(JsonElement element, IReadOnlyList<string> registeredAliases)
+    {
+        var elements = ReadArray(element, "holds");
+        if (elements.Count > WpdCameraAgentProtocolV3.MaximumHolds)
+        {
+            throw Violation("InvalidPayload", "There are more holds than the agreed limit.");
+        }
+
+        var holds = new List<WpdV3Hold>(elements.Count);
+        foreach (var holdElement in elements)
+        {
+            var fields = ReadExactObject(
+                holdElement, "alias", "kind", "cause", "holdSerial", "rows", "resultRows", "action", "confirm");
+
+            string? alias = null;
+            if (fields["alias"].ValueKind != JsonValueKind.Null)
+            {
+                alias = ReadString(fields["alias"], "alias");
+                if (!registeredAliases.Contains(alias, StringComparer.Ordinal))
+                {
+                    throw Violation("InvalidPayload", "A hold names a camera that is not registered.");
+                }
+            }
+
+            var kind = (WpdV3HoldKind)ReadChoice(fields["kind"], "kind", WpdCameraAgentProtocolV3.HoldKinds);
+            WpdV3HoldCause? cause = null;
+            if (fields["cause"].ValueKind != JsonValueKind.Null)
+            {
+                cause = (WpdV3HoldCause)ReadChoice(fields["cause"], "cause", WpdCameraAgentProtocolV3.HoldCauses);
+            }
+
+            var holdSerial = ReadInt(fields["holdSerial"], "holdSerial");
+            if (holdSerial < 1)
+            {
+                throw Violation("InvalidPayload", "A hold serial is 1 to 2,147,483,647.");
+            }
+
+            // The text of a hold may name its camera, so the button and the dialog read the same word.
+            holds.Add(new WpdV3Hold
+            {
+                Alias = alias,
+                Kind = kind,
+                Cause = cause,
+                HoldSerial = holdSerial,
+                Rows = ReadRows(fields["rows"], "rows", allowAlias: true),
+                ResultRows = ReadRows(fields["resultRows"], "resultRows", allowAlias: true),
+                Action = ReadHoldText(fields["action"], "action"),
+                Confirm = ReadConfirm(fields["confirm"], allowAlias: true),
+            });
+        }
+
+        return holds;
+    }
+
+    private static WpdV3Settings ReadSettings(JsonElement element)
+    {
+        var fields = ReadExactObject(element, "status", "settingsSerial", "rows", "action", "confirm");
+        return new WpdV3Settings
+        {
+            Status = (WpdV3SettingsStatus)ReadChoice(fields["status"], "status", WpdCameraAgentProtocolV3.SettingsStatuses),
+            SettingsSerial = ReadInt(fields["settingsSerial"], "settingsSerial"),
+            Rows = ReadRows(fields["rows"], "rows", allowAlias: false),
+            Action = ReadDisplayText(fields["action"], "action", allowEmpty: false),
+            Confirm = ReadConfirm(fields["confirm"], allowAlias: false),
+        };
+    }
+
+    private static WpdV3Confirm ReadConfirm(JsonElement element, bool allowAlias)
+    {
+        var fields = ReadExactObject(element, "text", "accept", "cancel");
+        string Sentence(string name) => allowAlias
+            ? ReadHoldText(fields[name], name)
+            : ReadDisplayText(fields[name], name, allowEmpty: false);
+        return new WpdV3Confirm { Text = Sentence("text"), Accept = Sentence("accept"), Cancel = Sentence("cancel") };
+    }
+
+    // ---- the checks that tie fields together (the numbers are those of the document's list) --------
+
+    private static bool IsCaptureRunning(WpdV3CaptureStatus status) =>
+        status is WpdV3CaptureStatus.StoppingLive or WpdV3CaptureStatus.Capturing or WpdV3CaptureStatus.Composing;
+
+    private static void RequireStateAgrees(WpdV3StateResult state)
+    {
+        var capturePress = state.Presses[(int)WpdV3Press.CapturePair];
+        var captureRunning = IsCaptureRunning(state.Capture.Status);
+
+        // Check 3: the permission of the capture is the CapturePair row of the presses.
+        if (state.Capture.Allowed.Allowed != capturePress.Allowed ||
+            !string.Equals(state.Capture.Allowed.Reason, capturePress.Reason, StringComparison.Ordinal))
+        {
+            throw Violation("InvalidPayload", "The capture permission is not the CapturePair row of the presses.");
+        }
+
+        // Check 4: holds and the permission of the capture. While a capture runs it is the running capture that
+        // refuses (the holds are not listed); otherwise an unreadable place of the holds, then any hold, refuses.
+        if (captureRunning)
+        {
+            if (state.Holds.Count != 0 ||
+                state.Capture.Allowed.Allowed ||
+                !string.Equals(state.Capture.Allowed.Code, "captureRunning", StringComparison.Ordinal))
+            {
+                throw Violation("InvalidPayload", "While a capture runs no hold is listed and the capture is refused with captureRunning.");
+            }
+        }
+        else if (!state.HoldsReadable)
+        {
+            if (state.Holds.Count != 0 ||
+                state.Capture.Allowed.Allowed ||
+                !string.Equals(state.Capture.Allowed.Code, "holdRecordUnreadable", StringComparison.Ordinal) ||
+                state.Presses[(int)WpdV3Press.ReleaseCameraHold].Allowed)
+            {
+                throw Violation("InvalidPayload", "When the holds cannot be read none is listed, the capture is refused with holdRecordUnreadable and no hold can be released.");
+            }
+        }
+        else if (state.Holds.Count > 0 &&
+                 (state.Capture.Allowed.Allowed || !string.Equals(state.Capture.Allowed.Code, "cameraHold", StringComparison.Ordinal)))
+        {
+            throw Violation("InvalidPayload", "While a hold is listed the capture is refused with cameraHold.");
+        }
+
+        RequireHoldsAgree(state.Holds);
+
+        // Check 13: while a capture runs, StopLive is the only press that can be taken.
+        if (captureRunning)
+        {
+            foreach (var press in state.Presses)
+            {
+                if (press.Press != WpdV3Press.StopLive && press.Allowed)
+                {
+                    throw Violation("InvalidPayload", "While a capture runs every press but StopLive is refused.");
+                }
+            }
+        }
+
+        // Check 10 (second half): the return to the automatic position is for a hand-moved position, with the live
+        // running, outside a capture.
+        if (state.Presses[(int)WpdV3Press.ReturnToAutomatic].Allowed &&
+            (state.Placement.Source != WpdV3PlacementSource.Manual ||
+             captureRunning ||
+             !state.Cameras.Any(camera => camera.State is WpdCameraState.Starting or WpdCameraState.Live or WpdCameraState.Stopping)))
+        {
+            throw Violation("InvalidPayload", "ReturnToAutomatic is allowed only for a hand-moved position, with the live running and no capture running.");
+        }
+
+        // Check 11: the serial of the settings is 0 exactly when they were not read.
+        var unread = state.Settings.Status == WpdV3SettingsStatus.Unread;
+        if (unread != (state.Settings.SettingsSerial == 0) || state.Settings.SettingsSerial < 0)
+        {
+            throw Violation("InvalidPayload", "The settings serial is 0 exactly when the settings were not read.");
+        }
+    }
+
+    // Check 5.
+    private static void RequireHoldsAgree(IReadOnlyList<WpdV3Hold> holds)
+    {
+        if (holds.Select(hold => hold.HoldSerial).Distinct().Count() != holds.Count)
+        {
+            throw Violation("InvalidPayload", "Two holds have the same serial.");
+        }
+
+        var groupHolds = 0;
+        var seen = new HashSet<(string?, WpdV3HoldKind)>();
+        foreach (var hold in holds)
+        {
+            var kindName = WpdCameraAgentProtocolV3.HoldKinds[(int)hold.Kind];
+            var isGroupKind = WpdCameraAgentProtocolV3.GroupHoldKinds.Contains(kindName, StringComparer.Ordinal);
+            if (hold.Alias is null)
+            {
+                groupHolds++;
+                if (!isGroupKind || hold.Cause is not null)
+                {
+                    throw Violation("InvalidPayload", "A hold of the group has a group kind and no cause.");
+                }
+            }
+            else if (isGroupKind || hold.Cause is null)
+            {
+                throw Violation("InvalidPayload", "A hold of a camera has a camera kind and a cause.");
+            }
+
+            if (!seen.Add((hold.Alias, hold.Kind)))
+            {
+                throw Violation("InvalidPayload", "A camera has the same kind of hold twice.");
+            }
+        }
+
+        if (groupHolds > 1 ||
+            (holds.Count > 1 && holds.Any(hold => hold.Kind is WpdV3HoldKind.RecordsMissing or WpdV3HoldKind.RegistrationChanged)))
+        {
+            throw Violation("InvalidPayload", "At most one hold of the group is listed, and the two that move everything stand alone.");
+        }
+    }
+
+    // Checks 6, 7, 8 and 14 of a result. The comparisons of the gate are made here and only here; the types carry
+    // the numbers as they came and make no comparison of their own.
+    private static void RequireResultAgrees(WpdV3CaptureResult result)
+    {
+        var isComposite = result.Kind == WpdV3ResultKind.Composite;
+
+        // Check 6.
+        if (isComposite != result.Choices.Contains(WpdV3Choice.Output) ||
+            (result.Warnings.Count > 0 && !isComposite) ||
+            (result.Choices.Contains(WpdV3Choice.Calibrate) && result.Kind != WpdV3ResultKind.OriginalsOnly) ||
+            !result.Choices.Contains(WpdV3Choice.Retake))
+        {
+            throw Violation("InvalidPayload", "The choices and the warnings do not agree with the kind of the result.");
+        }
+
+        // Check 7 (second half).
+        var composites = result.Images.Count(image => image.Role == WpdV3ImageRole.Composite);
+        if (composites != (isComposite ? 1 : 0))
+        {
+            throw Violation("InvalidPayload", "A result has a composite image exactly when it is a composite.");
+        }
+
+        var originals = result.Images.Where(image => image.Role == WpdV3ImageRole.Original).Select(image => image.CameraAlias).ToList();
+        if (originals.Distinct(StringComparer.Ordinal).Count() != originals.Count)
+        {
+            throw Violation("InvalidPayload", "Two originals are of the same camera.");
+        }
+
+        // Check 8.
+        if (result.Record.PastDeadline != (result.CameraSide == WpdV3CameraSide.Deadline))
+        {
+            throw Violation("InvalidPayload", "The deadline of the record and the camera side disagree.");
+        }
+
+        var hasGate = result.Record.Gate is not null;
+        if (isComposite != hasGate || isComposite != (result.Record.Tolerance is not null) || isComposite != (result.SeamColumn is not null))
+        {
+            throw Violation("InvalidPayload", "A composite has a gate, a tolerance and a seam column, and any other result has none.");
+        }
+
+        if (!isComposite)
+        {
+            return;
+        }
+
+        var gate = result.Record.Gate!;
+        var tolerance = result.Record.Tolerance!;
+        var hasUnmeasuredWarning = result.Warnings.Any(
+            warning => warning.Code is "seam-unmeasurable" or "gate-not-run");
+        var hasDisplacementWarning = result.Warnings.Any(warning => warning.Code == "seam-displacement");
+        if (gate.MaxPx is null)
+        {
+            if (!hasUnmeasuredWarning || result.Record.OverLine || hasDisplacementWarning)
+            {
+                throw Violation("InvalidPayload", "A gate that measured nothing has a warning that says so, is not over the line and has no displacement warning.");
+            }
+        }
+        else
+        {
+            if (hasUnmeasuredWarning ||
+                result.Record.OverLine != (gate.MaxPx > gate.LinePx) ||
+                hasDisplacementWarning != (gate.MaxPx > tolerance.Px))
+            {
+                throw Violation("InvalidPayload", "The over-the-line mark and the displacement warning do not follow the gate and the tolerance.");
+            }
+        }
+    }
+
+    // ---- reading helpers --------------------------------------------------------------------------
+
+    /// <summary>The object must have exactly these fields: none missing, none extra, none repeated.</summary>
+    private static Dictionary<string, JsonElement> ReadExactObject(JsonElement element, params string[] names)
+    {
+        if (element.ValueKind != JsonValueKind.Object)
+        {
+            throw Violation(WpdCameraAgentProtocolV3.RefusalCodes.InvalidFieldType, "An object was expected.");
+        }
+
+        var fields = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+        foreach (var property in element.EnumerateObject())
+        {
+            if (!names.Contains(property.Name, StringComparer.Ordinal) || !fields.TryAdd(property.Name, property.Value))
+            {
+                throw Violation(WpdCameraAgentProtocolV3.RefusalCodes.UnexpectedField, "A field is not part of the agreement or is repeated.");
+            }
+        }
+
+        if (fields.Count != names.Length)
+        {
+            throw Violation(WpdCameraAgentProtocolV3.RefusalCodes.UnexpectedField, "A field of the agreement is missing.");
+        }
+
+        return fields;
+    }
+
+    private static string ReadString(JsonElement element, string name) =>
+        element.ValueKind == JsonValueKind.String
+            ? element.GetString() ?? string.Empty
+            : throw Violation(WpdCameraAgentProtocolV3.RefusalCodes.InvalidFieldType, $"The field '{name}' is not a string.");
+
+    private static int ReadInt(JsonElement element, string name) =>
+        element.ValueKind == JsonValueKind.Number && element.TryGetInt32(out var value)
+            ? value
+            : throw Violation(WpdCameraAgentProtocolV3.RefusalCodes.InvalidFieldType, $"The field '{name}' is not an integer.");
+
+    private static double ReadNumber(JsonElement element, string name)
+    {
+        if (element.ValueKind != JsonValueKind.Number || !element.TryGetDouble(out var value) || !double.IsFinite(value))
+        {
+            throw Violation(WpdCameraAgentProtocolV3.RefusalCodes.InvalidFieldType, $"The field '{name}' is not a number.");
+        }
+
+        if (value < 0)
+        {
+            throw Violation("InvalidPayload", $"The field '{name}' is negative.");
+        }
+
+        return value;
+    }
+
+    private static bool ReadBool(JsonElement element, string name) =>
+        element.ValueKind is JsonValueKind.True or JsonValueKind.False
+            ? element.GetBoolean()
+            : throw Violation(WpdCameraAgentProtocolV3.RefusalCodes.InvalidFieldType, $"The field '{name}' is not a boolean.");
+
+    /// <summary>The index of the word in the closed set; a word that is not in it is a violation. The enums keep the order of the set.</summary>
+    private static int ReadChoice(JsonElement element, string name, IReadOnlyList<string> words)
+    {
+        var text = ReadString(element, name);
+        for (var index = 0; index < words.Count; index++)
+        {
+            if (string.Equals(words[index], text, StringComparison.Ordinal))
+            {
+                return index;
+            }
+        }
+
+        throw Violation("InvalidPayload", $"The field '{name}' is not one of the agreed codes.");
+    }
+
+    private static List<JsonElement> ReadArray(JsonElement element, string name)
+    {
+        if (element.ValueKind != JsonValueKind.Array)
+        {
+            throw Violation(WpdCameraAgentProtocolV3.RefusalCodes.InvalidFieldType, $"The field '{name}' is not an array.");
+        }
+
+        return [.. element.EnumerateArray()];
+    }
+
+    private static List<string> ReadStringArray(JsonElement element, string name) =>
+        [.. ReadArray(element, name).Select(item => ReadString(item, name))];
+
+    /// <summary>Rows of <c>{kind, text}</c>: the kind is an open set of letters, the text follows the sentence rules.</summary>
+    private static List<WpdV3Row> ReadRows(JsonElement element, string name, bool allowAlias)
+    {
+        var elements = ReadArray(element, name);
+        var rows = new List<WpdV3Row>(elements.Count);
+        foreach (var rowElement in elements)
+        {
+            var row = ReadExactObject(rowElement, "kind", "text");
+            var kind = ReadString(row["kind"], "kind");
+            if (!IsValidRowKind(kind))
+            {
+                throw Violation("InvalidPayload", "A row kind is not 1 to 32 letters.");
+            }
+
+            rows.Add(new WpdV3Row
+            {
+                Kind = kind,
+                Text = allowAlias ? ReadHoldText(row["text"], "text") : ReadDisplayText(row["text"], "text", allowEmpty: false),
+            });
+        }
+
+        return rows;
+    }
+
+    /// <summary>A text: bounded, no control characters, and no path, no identifier, no time and no run ID.</summary>
+    private static string ReadText(JsonElement element, string name, int maximumBytes)
+    {
+        var text = ReadString(element, name);
+        if (Encoding.UTF8.GetByteCount(text) > maximumBytes ||
+            text.Any(character => character < 0x20 || character == 0x7F) ||
+            TextCarriesForbiddenContent(text))
+        {
+            throw Violation("InvalidPayload", $"The text '{name}' is too long, has a control character, or carries a path or an identifier.");
+        }
+
+        return text;
+    }
+
+    /// <summary>A sentence of the display: no camera alias either.</summary>
+    private static string ReadDisplayText(JsonElement element, string name, bool allowEmpty)
+    {
+        var text = ReadText(element, name, WpdCameraAgentProtocolV3.MaximumTextBytes);
+        if ((text.Length == 0 && !allowEmpty) || CamAliasPattern().IsMatch(text))
+        {
+            throw Violation("InvalidPayload", $"The text '{name}' is empty where it may not be, or names a camera alias.");
+        }
+
+        return text;
+    }
+
+    /// <summary>A sentence of a hold: it may name its camera (the name of the button is the same word). It is never empty.</summary>
+    private static string ReadHoldText(JsonElement element, string name)
+    {
+        var text = ReadText(element, name, WpdCameraAgentProtocolV3.MaximumTextBytes);
+        if (text.Length == 0)
+        {
+            throw Violation("InvalidPayload", $"The text '{name}' is empty where it may not be.");
+        }
+
+        return text;
+    }
+
+    private static int EncodedLength(int byteCount) => (byteCount + 2) / 3 * 4;
+
+    private static bool IsStandardBase64(string text)
+    {
+        var padding = 0;
+        for (var index = 0; index < text.Length; index++)
+        {
+            var character = text[index];
+            if (character == '=')
+            {
+                // Padding is the last one or two characters, and only there.
+                if (index < text.Length - 2)
+                {
+                    return false;
+                }
+
+                padding++;
+            }
+            else if (padding > 0 ||
+                !(char.IsAsciiLetterOrDigit(character) || character is '+' or '/'))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    // ---- writing helpers --------------------------------------------------------------------------
+
+    private static void RequirePressId(string pressId)
+    {
+        if (!IsValidPressId(pressId))
+        {
+            throw Violation(WpdCameraAgentProtocolV3.RefusalCodes.InvalidPressId, "A press ID is 32 lower-case hex digits and not all zero.");
+        }
+    }
+
+    private static string PressName(WpdV3Press press) =>
+        Enum.IsDefined(press)
+            ? WpdCameraAgentProtocolV3.PressNames.Required[(int)press]
+            : throw Violation(WpdCameraAgentProtocolV3.RefusalCodes.UnknownPress, "The press is not in the stage 3 table.");
+
+    private static string DirectionName(WpdV3StepDirection direction) =>
+        Enum.IsDefined(direction)
+            ? WpdCameraAgentProtocolV3.DirectionNames[(int)direction]
+            : throw Violation(WpdCameraAgentProtocolV3.RefusalCodes.UnknownDirection, "The direction is not in the direction table.");
+
+    private static string SizeName(WpdV3StepSize size) =>
+        Enum.IsDefined(size)
+            ? WpdCameraAgentProtocolV3.StepSizeNames[(int)size]
+            : throw Violation(WpdCameraAgentProtocolV3.RefusalCodes.UnknownStepSize, "The step size is not in the size table.");
+
+    private static string Serialize(string requestId, string operation, Action<Utf8JsonWriter> writePayload)
+    {
+        DualBindingCameraAgentProtocolCodec.ValidateRequestId(requestId);
+
+        using var buffer = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(buffer))
+        {
+            writer.WriteStartObject();
+            writer.WriteString("schemaVersion", WpdCameraAgentProtocolV3.SchemaVersion);
+            writer.WriteBoolean("simulation", false);
+            writer.WriteString("marker", WpdCameraAgentProtocolV3.Marker);
+            writer.WriteString("requestId", requestId);
+            writer.WriteString("operation", operation);
+            writer.WritePropertyName("payload");
+            writer.WriteStartObject();
+            writePayload(writer);
+            writer.WriteEndObject();
+            writer.WriteEndObject();
+        }
+
+        var json = Encoding.UTF8.GetString(buffer.ToArray());
+        if (Encoding.UTF8.GetByteCount(json) > WpdCameraAgentProtocolV3.MaximumRequestBytes)
+        {
+            throw Violation(WpdCameraAgentProtocolV3.RefusalCodes.RequestTooLarge, "The request is larger than the limit.");
+        }
+
+        return json;
+    }
+
+    private static HardwareProtocolViolationException Violation(
+        string errorCode,
+        string message,
+        Exception? innerException = null) =>
+        DualBindingCameraAgentProtocolCodec.Violation(errorCode, message, innerException);
+}
