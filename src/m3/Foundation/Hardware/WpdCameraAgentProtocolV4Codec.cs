@@ -357,6 +357,21 @@ public static partial class WpdCameraAgentProtocolV4Codec
         }
     }
 
+    /// <summary>The checks of a shot press before anything is written: the shot is in the table, the serial is 1 or more.</summary>
+    public static void ValidateRecalibrationShoot(WpdV4Shot shot, int seenFlowSerial)
+    {
+        _ = ShotName(shot);
+        ValidateSeenToken(seenFlowSerial, FlowSerialMessage);
+    }
+
+    /// <summary>The checks of a decision press before anything is written: the decision is in the table, the serials are 1 or more.</summary>
+    public static void ValidateRecalibrationDecide(WpdV4Decision decision, int seenFlowSerial, int seenOutcomeId)
+    {
+        _ = DecisionName(decision);
+        ValidateSeenToken(seenFlowSerial, FlowSerialMessage);
+        ValidateSeenToken(seenOutcomeId, OutcomeIdMessage);
+    }
+
     public static string CreateFrameRequest(
         string requestId,
         string cameraAlias,
