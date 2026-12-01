@@ -5054,11 +5054,23 @@ int RunLiveCUiSmoke(){
             const double y[9]{b.pose.rx_deg,b.pose.ry_deg,b.pose.rz_deg,b.pose.tx_mm,b.pose.ty_mm,b.pose.tz_percent,b.surface.h0_mm,b.surface.slope_x,b.surface.slope_y};
             return std::memcmp(x,y,sizeof x)==0;
         };
-        // The log, read from std::cout: every line goes through Log under output_mutex, so the buffer is swapped under the same lock.
-        std::ostringstream log_buffer;std::streambuf* log_original=nullptr;
-        const auto log_begin=[&]{std::lock_guard lock(output_mutex);log_buffer.str(std::string());log_original=std::cout.rdbuf(log_buffer.rdbuf());};
-        const auto log_end=[&]{std::lock_guard lock(output_mutex);if(log_original)std::cout.rdbuf(log_original);log_original=nullptr;};
-        const auto log_text=[&]{std::lock_guard lock(output_mutex);return log_buffer.str();};
+        // The log, read from std::cout: every line goes through Log under output_mutex, so the buffer is swapped under the same lock. The buffer is
+        // put back, and what it took (the lines of a failed check among them) written to the real output, when the capture ends, also when an
+        // exception leaves this block.
+        struct LogCapture {
+            std::ostringstream buffer;std::streambuf* original=nullptr;
+            void Begin(){std::lock_guard lock(output_mutex);if(original)return;buffer.str(std::string());original=std::cout.rdbuf(buffer.rdbuf());}
+            void End(){std::lock_guard lock(output_mutex);if(!original)return;std::cout.rdbuf(original);original=nullptr;std::cout<<buffer.str();std::cout.flush();}
+            std::string Text(){std::lock_guard lock(output_mutex);return buffer.str();}
+            LogCapture()=default;
+            LogCapture(const LogCapture&)=delete;
+            LogCapture& operator=(const LogCapture&)=delete;
+            ~LogCapture(){End();}
+        };
+        LogCapture log_capture;
+        const auto log_begin=[&]{log_capture.Begin();};
+        const auto log_end=[&]{log_capture.End();};
+        const auto log_text=[&]{return log_capture.Text();};
         const auto log_count=[&](const std::string& part){const auto text=log_text();std::size_t n=0;for(auto at=text.find(part);at!=std::string::npos;at=text.find(part,at+1))++n;return n;};
         const auto stale=[&]{for(const auto& camera:cameras){std::lock_guard lock(camera->mutex);camera->last=Clock::now()-std::chrono::seconds(30);}};
         const bool joined_before=preview_joined;const auto saved_before=captures_saved;const auto reviews_before=pair_reviews;
@@ -5127,6 +5139,17 @@ int RunLiveCUiSmoke(){
             check(live_runtime->DrawnWithPlacement(shot_now.drawn));   // the picture before the shot is drawn with P: the refusal is the corrected position's
             check(!BeginLiveCapture(shot_now.drawn) && capture_status==WidenUtf8(LiveCaptureRefusalText(LiveCaptureAdmission::not_drawn,false)) && !pending_confirmed && !live_capture_held);
             check(log_count("C live_capture_request admission=not-drawn")==1);
+            // The button "自動調整" while it waits, through the window's own function: refused with its sentence (which goes once the screen is drawn
+            // with the position in force), one line, and what waits is not changed (no estimate is asked for).
+            const auto wanted_serial=live_runtime->PlacementMachine().WantedSerial();
+            const auto asked_before=waiting.counters.asked;
+            check(AskLiveEstimate(DrawnPlanSnapshot()) && live_notice==LiveEstimateRefusedByPhotoCorrectionText() && live_hand.notice_until_drawn);
+            check(log_count("C ui_live_estimate_requested=1 result=photo-correction-drawing quality_accepted=0")==1);
+            {
+                const auto still=live_runtime->Status().placement;
+                check(still.photo_corrected_wanted && same_bits(*still.photo_corrected_wanted,corrected) && live_runtime->PlacementMachine().WantedSerial()==wanted_serial);
+                check(still.activity==LivePlacementActivity::idle && still.counters.asked==asked_before && still.serial==s && script->calls==0);
+            }
             check(contains(state_text(),LivePhotoCorrectionWaitingText()) && !contains(state_text(),"ライブの位置は変えていません"));
         }
         // 3. and 4. the bake: the table drawn is the corrected mapping to the bit, and so is P, after-capture, with the next serial.

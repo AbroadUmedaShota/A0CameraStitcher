@@ -1263,8 +1263,8 @@ C7 の採用の記録: 実写（リポの外）の試算で、層 2 だけを解
 
 - 実装済み（撮影の側）: 11.32.1 の判定（`photo_correction.hpp`）を撮影の道で呼ぶ事（`ApplyPhotoCorrection`。入力は `PhotoCorrectionInputOf`）、作り直し、11.32.2 の順のうち「P で描く → G(P) → 判定 →（直す時だけ）H で描く → G(H) → 判定 → 選んだ合成の JPEG と報告を 1 回だけ書く」、時間の計画の段 `photo-correction`（11.25.3）、報告 v11 を書く事（書式の文書 4.15）
 - 実装済み（開発用プレビューの両台撮影）: 呼び手の宣言（下の項）、位置の機械が段 `photo-corrected` の撮影を受け、窓が撮影の後に始め直すライブの session で描けてから P・出どころ・`serial` を替える事、描けるまで次の両台撮影を受けない事、描けなかった時は待ちを捨てて P を前のままにし、画面とログで言う事（窓のログは `applied_to_live=1`）。ライブと JPEG の一致は `m2_live_capture_agreement_contracts` が固定する
-- ※未実装: 画面の「ずれているかもしれません」の警告と選び、最後の砦（11.32.2 の 2 つ目の項）。条件に直す下限の欄が無い間は、撮影は行 2 で止まり、位置を直さない
 - 呼び手の宣言（実装済み）: 撮影が条件の F を判定に渡すのは、撮影の頼み（`CaptureRegistrationRequest`、窓の呼びでは `StillReviewRequest::FixedCompositeRegistration`）の `live_takes_photo_correction` が真の時だけ。既定は偽で、偽なら F を渡さず、行 2（`kept-not-enabled`）で止まり、記録の下限は null になる（F の無い条件の撮影と同じ写像・同じ判定・同じ記録）。F を読むのは `PhotoCorrectionLowerLimitOf` の 1 か所。真にしてよいのは、その呼び手のライブの位置の機械が段 `photo-corrected` の撮影を受け、描けるまで次の両台撮影を受けない呼び手だけで、真にする変更は、その呼び手の道のライブと JPEG の一致の試験を同じ変更で持つ。値はコードの定数で、ファイル・環境変数・画面から入れない。宣言しているのは開発用プレビューの両台撮影だけ（窓のコードの定数を `ComposePairWithSelection` の最後の引数で渡す 1 か所。`m2_photo_correction_caller_source_contracts` が固定する）。校正・CLI・撮影用アプリの呼びは宣言しないので、条件に F を書いても位置は直らない
+- ※未実装: 画面の「ずれているかもしれません」の警告と選び、最後の砦（11.32.2 の 2 つ目の項）。条件に直す下限の欄が無い間は、撮影は行 2 で止まり、位置を直さない
 
 #### 11.32.1 写真からの直し
 
