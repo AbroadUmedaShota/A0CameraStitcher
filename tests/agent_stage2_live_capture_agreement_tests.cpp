@@ -369,12 +369,17 @@ void Canary(const fs::path& folder_without_needle) {
 
 int main(int argc, char* argv[]) {
     try {
-        if (argc != 3) throw std::invalid_argument("expected the repository root and the shared rig profile v2 fixture folder");
+        if (argc != 4) throw std::invalid_argument("expected the repository root, the shared rig profile v2 fixture folder and the kind of S of this program");
         const fs::path fixtures = argv[2];
         profile_path = fixtures / "calibrated-draft.json";
         if (ReadAll(profile_path).empty()) throw std::runtime_error("fixture profile is missing");
         const auto step = [](const char* name) { std::cerr << "[" << name << "]" << std::endl; };
         const bool made_up = BuildHasMadeUpS();
+        // The third argument is the kind of S the test registration gave this program (synthetic or nominal): the branch that runs is the one
+        // the registration meant, not only the one the build happens to have.
+        const std::string kind = argv[3];
+        Expect(kind == "synthetic" || kind == "nominal", "the kind of S is synthetic or nominal");
+        Expect(made_up == (kind == "synthetic"), "this program's S is the kind its registration names");
         std::cerr << "this build's S is " << kLiveViewMapProvenance << " (label " << kLiveViewMapBuildLabel << ")" << std::endl;
         const LiveViewMaps s = synthetic_live_view_maps::SyntheticD810Maps(kFrameWidth, kFrameHeight);
         const auto normal = MakeSettings("normal", false, kRegion);

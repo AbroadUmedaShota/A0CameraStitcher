@@ -1815,55 +1815,6 @@ if(BUILD_TESTING)
         endif()
         add_test(NAME live_hand_lane_contracts COMMAND a0_live_hand_lane_tests "${CMAKE_SOURCE_DIR}")
         set_tests_properties(live_hand_lane_contracts PROPERTIES TIMEOUT 1800)
-        # The lanes of the stage 2 Camera Agent (#351), driven through the real stage 2 dispatcher and session (with the stage 1 session under
-        # it), on fake cameras, a fake backend, a temporary settings folder with a condition v3 made by the development tool, a stand-in JPEG
-        # encoder and a synthetic S; and the sources read as files (where the folders are named, the judgement of a press, the Agent's main
-        # still without stage 2). No camera, no pipe, no window.
-        add_executable(a0_agent_stage2_host_tests tests/agent_stage2_host_tests.cpp)
-        target_include_directories(a0_agent_stage2_host_tests PRIVATE src/phase0/include src/common/include tests)
-        target_compile_definitions(a0_agent_stage2_host_tests PRIVATE UNICODE _UNICODE NOMINMAX)
-        target_link_libraries(a0_agent_stage2_host_tests PRIVATE a0_wpd_live_view_transfer a0_m2_offline_stitcher a0_m2_fixed_composite a0_m2_fixed_composite_v2 a0_m2_capture_registration a0_m2_confirmed_position a0_m2_rig_profile_v2 a0_m2_seam_blend a0_m2_content_registration a0_m2_registration_pose a0_m2_render a0_m2_fixed_composite_condition_writer advapi32 ole32 shell32 windowscodecs PortableDeviceGuids a0_live_view_map_nominal)
-        if(MSVC)
-            target_compile_options(a0_agent_stage2_host_tests PRIVATE /W4 /permissive- /EHsc /fp:precise /utf-8)
-            # The test reads its own map: the entrance of the live estimate is not in the lanes.
-            target_link_options(a0_agent_stage2_host_tests PRIVATE /MAP)
-        endif()
-        add_test(NAME agent_stage2_host_contracts COMMAND a0_agent_stage2_host_tests "${CMAKE_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/tests/fixtures/rig-profile-v2")
-        set_tests_properties(agent_stage2_host_contracts PROPERTIES TIMEOUT 1800)
-        # What the stage 2 Camera Agent says is what the development preview says (#351): the picture of C, the position after the same presses, what a
-        # capture is given, the level rows and the band's rows, a new session and the serial of the picture a press was made on, the long run of step
-        # presses, a condition that cannot be read, the names of the folder and the files, a press that sends nothing to a body, and the two stages that
-        # refuse each other. The real dispatcher and session, fake cameras, a temporary settings folder. No camera, no pipe, no window.
-        add_executable(a0_agent_stage2_agreement_tests tests/agent_stage2_agreement_tests.cpp)
-        target_include_directories(a0_agent_stage2_agreement_tests PRIVATE src/phase0/include src/common/include tests)
-        target_compile_definitions(a0_agent_stage2_agreement_tests PRIVATE UNICODE _UNICODE NOMINMAX)
-        target_link_libraries(a0_agent_stage2_agreement_tests PRIVATE a0_wpd_live_view_transfer a0_m2_offline_stitcher a0_m2_fixed_composite a0_m2_fixed_composite_v2 a0_m2_capture_registration a0_m2_confirmed_position a0_m2_rig_profile_v2 a0_m2_seam_blend a0_m2_content_registration a0_m2_registration_pose a0_m2_render a0_m2_fixed_composite_condition_writer advapi32 ole32 shell32 windowscodecs PortableDeviceGuids a0_live_view_map_nominal)
-        if(MSVC)
-            target_compile_options(a0_agent_stage2_agreement_tests PRIVATE /W4 /permissive- /EHsc /fp:precise /utf-8)
-        endif()
-        add_test(NAME agent_stage2_agreement_contracts COMMAND a0_agent_stage2_agreement_tests "${CMAKE_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/tests/fixtures/rig-profile-v2")
-        set_tests_properties(agent_stage2_agreement_contracts PROPERTIES TIMEOUT 1800)
-        # The tables that the Agent bakes for P against the JPEG maker's mapping with a made-up S, for the condition's position and after hand steps in both mount orientations and at the edge of the range in the normal one; where S
-        # comes from in the log and the band; and a canary run that looks for the numbers of S in everything that leaves the Agent. One source, two programs:
-        # the first links the made-up S (the synthetic folder of the build folder), the second the nominal S, and must fail the same comparison.
-        foreach(a0_live_capture_agreement_kind synthetic nominal)
-            if(a0_live_capture_agreement_kind STREQUAL "synthetic")
-                set(a0_live_capture_agreement_target a0_agent_stage2_live_capture_agreement_tests)
-                set(a0_live_capture_agreement_test agent_live_capture_agreement_contracts)
-            else()
-                set(a0_live_capture_agreement_target a0_agent_stage2_live_capture_agreement_control_tests)
-                set(a0_live_capture_agreement_test agent_live_capture_agreement_control_contracts)
-            endif()
-            add_executable(${a0_live_capture_agreement_target} tests/agent_stage2_live_capture_agreement_tests.cpp)
-            target_include_directories(${a0_live_capture_agreement_target} PRIVATE src/phase0/include src/common/include tests)
-            target_compile_definitions(${a0_live_capture_agreement_target} PRIVATE UNICODE _UNICODE NOMINMAX)
-            target_link_libraries(${a0_live_capture_agreement_target} PRIVATE a0_wpd_live_view_transfer a0_m2_offline_stitcher a0_m2_fixed_composite a0_m2_fixed_composite_v2 a0_m2_capture_registration a0_m2_confirmed_position a0_m2_rig_profile_v2 a0_m2_seam_blend a0_m2_content_registration a0_m2_registration_pose a0_m2_render a0_m2_fixed_composite_condition_writer advapi32 ole32 shell32 windowscodecs PortableDeviceGuids a0_live_view_map_${a0_live_capture_agreement_kind})
-            if(MSVC)
-                target_compile_options(${a0_live_capture_agreement_target} PRIVATE /W4 /permissive- /EHsc /fp:precise /utf-8)
-            endif()
-            add_test(NAME ${a0_live_capture_agreement_test} COMMAND ${a0_live_capture_agreement_target} "${CMAKE_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/tests/fixtures/rig-profile-v2")
-            set_tests_properties(${a0_live_capture_agreement_test} PROPERTIES TIMEOUT 1800)
-        endforeach()
         # The seam's top, middle and bottom at native size (#418 stage 0): the row and column decisions, the crops against
         # the composite's pixels, the PNG record, and the inspector (--export-seam-crops, --seam-crops-smoke). No camera.
         add_executable(a0_seam_crops_tests tests/seam_crops_tests.cpp)
@@ -2170,6 +2121,72 @@ if(BUILD_TESTING)
         if(MSVC)
             target_compile_options(A0CameraStitcher.WpdDualPreview PRIVATE /W4 /permissive- /EHsc /utf-8)
         endif()
+    endif()
+    # The stage 2 Camera Agent's tests (#351) are built in the development preview's build folder and in the Agent's own build folder (which
+    # takes no development option), with the libraries the Agent links (cmake/a0_wpd_camera_agent_isolation.cmake) and one live view map, and
+    # with what only the tests use: the condition writer (the fixtures are made by the development tool, through MakeToolCondition in
+    # tests/agent_stage2_harness.hpp; the writer is there only to make those files), the transfer library and the operating system's libraries.
+    # Not the estimator, the capture's decision or the offline stitcher (checked at the end of configure).
+    if(A0_BUILD_WPD_DUAL_PREVIEW OR A0_BUILD_WPD_CAMERA_AGENT)
+        set(a0_agent_stage2_libraries a0_m2_fixed_composite_v2 a0_m2_fixed_composite a0_m2_rig_profile_v2 a0_m2_seam_blend a0_m2_fixed_composite_maps
+            a0_m2_registration_pose a0_m2_render a0_m2_confirmed_position a0_m2_registration_components)
+        set(a0_agent_stage2_test_libraries a0_wpd_live_view_transfer a0_m2_fixed_composite_condition_writer advapi32 ole32 shell32 windowscodecs PortableDeviceGuids)
+        # The lanes of the stage 2 Camera Agent (#351), driven through the real stage 2 dispatcher and session (with the stage 1 session under
+        # it), on fake cameras, a fake backend, a temporary settings folder with a condition v3 made by the development tool, a stand-in JPEG
+        # encoder and a synthetic S; and the sources read as files (where the folders are named, the judgement of a press, the Agent's main).
+        # No camera, no pipe, no window.
+        add_executable(a0_agent_stage2_host_tests tests/agent_stage2_host_tests.cpp)
+        target_include_directories(a0_agent_stage2_host_tests PRIVATE src/phase0/include src/common/include tests)
+        target_compile_definitions(a0_agent_stage2_host_tests PRIVATE UNICODE _UNICODE NOMINMAX)
+        target_link_libraries(a0_agent_stage2_host_tests PRIVATE ${a0_agent_stage2_libraries} ${a0_agent_stage2_test_libraries} a0_live_view_map_nominal)
+        if(MSVC)
+            target_compile_options(a0_agent_stage2_host_tests PRIVATE /W4 /permissive- /EHsc /fp:precise /utf-8)
+            # The test reads its own map: the entrance of the live estimate is not in the lanes.
+            target_link_options(a0_agent_stage2_host_tests PRIVATE /MAP)
+        endif()
+        add_test(NAME agent_stage2_host_contracts COMMAND a0_agent_stage2_host_tests "${CMAKE_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/tests/fixtures/rig-profile-v2")
+        set_tests_properties(agent_stage2_host_contracts PROPERTIES TIMEOUT 1800)
+        # What the stage 2 Camera Agent says is what the development preview says (#351): the picture of C, the position after the same presses, what a
+        # capture is given, the level rows and the band's rows, a new session and the serial of the picture a press was made on, the long run of step
+        # presses, a condition that cannot be read, the names of the folder and the files, a press that sends nothing to a body, and the two stages that
+        # refuse each other. The real dispatcher and session, fake cameras, a temporary settings folder. No camera, no pipe, no window.
+        add_executable(a0_agent_stage2_agreement_tests tests/agent_stage2_agreement_tests.cpp)
+        target_include_directories(a0_agent_stage2_agreement_tests PRIVATE src/phase0/include src/common/include tests)
+        target_compile_definitions(a0_agent_stage2_agreement_tests PRIVATE UNICODE _UNICODE NOMINMAX)
+        target_link_libraries(a0_agent_stage2_agreement_tests PRIVATE ${a0_agent_stage2_libraries} ${a0_agent_stage2_test_libraries} a0_live_view_map_nominal)
+        if(MSVC)
+            target_compile_options(a0_agent_stage2_agreement_tests PRIVATE /W4 /permissive- /EHsc /fp:precise /utf-8)
+        endif()
+        add_test(NAME agent_stage2_agreement_contracts COMMAND a0_agent_stage2_agreement_tests "${CMAKE_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/tests/fixtures/rig-profile-v2")
+        set_tests_properties(agent_stage2_agreement_contracts PROPERTIES TIMEOUT 1800)
+        # The tables that the Agent bakes for P against the JPEG maker's mapping with a made-up S, for the condition's position and after hand steps in both mount orientations and at the edge of the range in the normal one; where S
+        # comes from in the log and the band; and a canary run that looks for the numbers of S in everything that leaves the Agent. One source, two programs:
+        # the first links the made-up S (the synthetic folder of the build folder), the second the nominal S, and must fail the same comparison. The
+        # third argument names the kind of S, and the program checks that it is the one it was built with.
+        foreach(a0_live_capture_agreement_kind synthetic nominal)
+            if(a0_live_capture_agreement_kind STREQUAL "synthetic")
+                set(a0_live_capture_agreement_target a0_agent_stage2_live_capture_agreement_tests)
+                set(a0_live_capture_agreement_test agent_live_capture_agreement_contracts)
+            else()
+                set(a0_live_capture_agreement_target a0_agent_stage2_live_capture_agreement_control_tests)
+                set(a0_live_capture_agreement_test agent_live_capture_agreement_control_contracts)
+            endif()
+            add_executable(${a0_live_capture_agreement_target} tests/agent_stage2_live_capture_agreement_tests.cpp)
+            target_include_directories(${a0_live_capture_agreement_target} PRIVATE src/phase0/include src/common/include tests)
+            target_compile_definitions(${a0_live_capture_agreement_target} PRIVATE UNICODE _UNICODE NOMINMAX)
+            target_link_libraries(${a0_live_capture_agreement_target} PRIVATE ${a0_agent_stage2_libraries} ${a0_agent_stage2_test_libraries} a0_live_view_map_${a0_live_capture_agreement_kind})
+            if(MSVC)
+                target_compile_options(${a0_live_capture_agreement_target} PRIVATE /W4 /permissive- /EHsc /fp:precise /utf-8)
+            endif()
+            add_test(NAME ${a0_live_capture_agreement_test} COMMAND ${a0_live_capture_agreement_target} "${CMAKE_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/tests/fixtures/rig-profile-v2"
+                ${a0_live_capture_agreement_kind})
+            set_tests_properties(${a0_live_capture_agreement_test} PROPERTIES TIMEOUT 1800)
+        endforeach()
+        foreach(a0_agent_stage2_test a0_agent_stage2_host_tests a0_agent_stage2_agreement_tests a0_agent_stage2_live_capture_agreement_tests
+                a0_agent_stage2_live_capture_agreement_control_tests)
+            a0_defer_to_end_of_configure(a0_assert_no_link_dependency ${a0_agent_stage2_test}
+                FORBIDDEN_LIBRARIES a0_m2_content_registration a0_m2_capture_registration a0_m2_offline_stitcher)
+        endforeach()
     endif()
 
     add_executable(a0_dual_bound_live_view_tests

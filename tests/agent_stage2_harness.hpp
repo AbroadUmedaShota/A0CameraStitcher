@@ -1,5 +1,5 @@
 #pragma once
-// The camera-free host of the stage 2 Camera Agent, shared by the agreement tests: the real stage 2 dispatcher (wpd_camera_agent_v2_dispatcher.hpp)
+// The camera-free host of the stage 2 Camera Agent, shared by the host tests and the agreement tests: the real stage 2 dispatcher (wpd_camera_agent_v2_dispatcher.hpp)
 // in front of the real stage 2 session (wpd_camera_agent_v2_session.hpp), which keeps the real stage 1 session under it. Only the outside is
 // replaced: the cameras (fake workers that publish 640 x 424 frames), the backend of the registered bodies, the settings folder (a temporary folder
 // with a condition v3 made by the development tool from the shared rig profile fixture), and the JPEG encoder (a stand-in that writes the SHA-256
@@ -7,6 +7,9 @@
 //
 // The header is included once per test file, first. It opens an anonymous namespace of its own (the includes of the session go inside it, as in
 // the Agent's main), so everything below is private to the translation unit.
+//
+// The condition files of these tests are made in one place, MakeToolCondition (the development tool's writers). The tests reach the condition
+// writer library only through it; the Agent links no writer.
 #include "a0/m2/experimental/fixed_composite_condition.hpp"
 #include "a0/m2/experimental/fixed_composite_condition_v2.hpp"
 #include "a0/phase0/experimental/agent_stage2_composite.hpp"
@@ -45,6 +48,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <type_traits>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -60,6 +64,7 @@
 #include <string_view>
 #include <thread>
 #include <utility>
+#include <variant>
 #include <vector>
 
 using namespace a0::phase0;
@@ -71,9 +76,12 @@ namespace fs=std::filesystem;
 namespace {
 std::mutex log_mutex;
 std::vector<std::string> log_lines;
+// Every line of the whole run (never cleared), for the sweep of what a log line must not carry.
+std::vector<std::string> all_log_lines;
 void Log(const std::string& value) {
     std::lock_guard lock(log_mutex);
     log_lines.push_back(value);
+    all_log_lines.push_back(value);
 }
 #include "a0/phase0/experimental/wpd_live_camera_core.hpp"
 #include "a0/phase0/experimental/wpd_product_live_camera.hpp"
@@ -153,8 +161,16 @@ struct World {
     // reaches a camera besides reading its frames. And a switch that holds the frames where they are.
     std::atomic<int> discover_calls{0}, cameras_made{0}, jpeg_reads{0}, cancel_calls{0};
     std::atomic<bool> frames_held{false};
-    // Camera B alone stops publishing (it keeps running, as a camera that has stopped answering).
-    std::atomic<bool> hold_b{false};
+    // Camera B alone stops publishing (it keeps running, as a camera that has stopped answering); the backend finds one body only.
+    std::atomic<bool> hold_b{false}, discover_one{false};
+    // The check of a hand step can be held inside the gate (the session's test boundary): while `check_held`, a check that entered waits, for
+    // kCheckHoldLimit at most (then `check_hold_expired` is set and the check goes on, so a failing scene ends instead of waiting for ctest).
+    std::atomic<bool> check_held{false}, check_hold_expired{false};
+    std::atomic<int> checks_entered{0};
+    // A camera was destroyed (its worker ended and the session let it go), and what ran after that: the encoder of C (an encoder may be made
+    // slow, so that a picture is being made when the ending begins) and the checks of a hand step.
+    std::atomic<bool> cameras_gone{false};
+    std::atomic<int> encoder_delay_ms{0}, encoder_after_gone{0}, checks_after_gone{0};
     // The identifiers of the two bodies the backend finds (a test may put recognisable ones).
     std::wstring body_a{L"body-a"}, body_b{L"body-b"};
 };
@@ -165,6 +181,7 @@ struct FakeBackend {
     std::vector<RegisteredCamera> Discover() {
         ++world.discover_calls;
         std::this_thread::sleep_for(std::chrono::milliseconds(world.discover_ms.load()));
+        if (world.discover_one) return {{"CAM-A", world.body_a}};
         return {{"CAM-A", world.body_a}, {"CAM-B", world.body_b}};
     }
 };
@@ -179,6 +196,9 @@ struct FakeCamera {
         : stopping(shared.stopping), alias(std::move(camera_alias)), id(std::move(camera_id)) {
         ++world.cameras_made;
     }
+    ~FakeCamera() { world.cameras_gone = true; }
+    FakeCamera(const FakeCamera&) = delete;
+    FakeCamera& operator=(const FakeCamera&) = delete;
     std::atomic<bool>& stopping;
     std::string alias;
     std::wstring id;
@@ -241,6 +261,9 @@ std::string PixelsSha(const LiveFramePixels& p) {
 }
 std::vector<std::uint8_t> FakeEncoder(const LiveFramePixels& p) {
     ++encoder_calls;
+    if (world.cameras_gone) ++world.encoder_after_gone;
+    if (const int delay = world.encoder_delay_ms.load(); delay > 0) std::this_thread::sleep_for(std::chrono::milliseconds(delay));
+    if (world.cameras_gone) ++world.encoder_after_gone;
     std::vector<std::uint8_t> out{0xFF, 0xD8};
     const auto sha = PixelsSha(p);
     out.insert(out.end(), sha.begin(), sha.end());
@@ -276,8 +299,33 @@ fs::path NewFolder(const std::string& name) {
     fs::create_directories(root);
     return root;
 }
-fs::path MakeSettings(const std::string& name, bool rotated, std::array<long long, 4> region) {
-    const auto root = NewFolder(name);
+// The one place where these tests make a condition file: the development tool's writers (fixed_composite_tool_v2.hpp, _v3.hpp), which reach
+// the condition writer library. The Agent reads conditions and writes none.
+struct ToolCondition {
+    bool made{};
+    fs::path profile_file;
+    std::string message;
+};
+using ToolConditionRequest = std::variant<FixedConditionV3Request, FixedConditionV2Request>;
+ToolCondition MakeToolCondition(const ToolConditionRequest& request) {
+    return std::visit([](const auto& one) {
+        ToolCondition result;
+        if constexpr (std::is_same_v<std::decay_t<decltype(one)>, FixedConditionV3Request>) {
+            const auto made = MakeFixedCompositeConditionV3File(one, kHash, kNow);
+            result.made = made.made;
+            result.profile_file = made.profile_file;
+            result.message = made.message;
+        } else {
+            const auto made = MakeFixedCompositeConditionV2File(one, kHash, kNow);
+            result.made = made.made;
+            result.profile_file = made.profile_file;
+            result.message = made.message;
+        }
+        return result;
+    }, request);
+}
+// A condition v3 of the shared profile in `root`, with the registration policy and, when `rotated`, the mount turned.
+void MakeConditionV3In(const fs::path& root, bool rotated, std::array<long long, 4> region) {
     WriteAll(root / "wpd-registration-policy.json", Policy());
     if (rotated) WriteAll(root / kMountOrientationSettingsName, kRotated);
     FixedConditionV3Request request;
@@ -287,9 +335,23 @@ fs::path MakeSettings(const std::string& name, bool rotated, std::array<long lon
     request.region_um = region;
     request.dpi = 1016;
     request.layer_two = m2::LayerTwoStrainDesignV3{64.0, 0.5};
-    const auto made = MakeFixedCompositeConditionV3File(request, kHash, kNow);
+    const auto made = MakeToolCondition(request);
     Expect(made.made, "the tool made the condition v3: " + made.message);
+    Expect(!made.profile_file.empty() && made.profile_file.parent_path() == root, "the profile copy is in the settings folder");
+}
+fs::path MakeSettings(const std::string& name, bool rotated, std::array<long long, 4> region) {
+    const auto root = NewFolder(name);
+    MakeConditionV3In(root, rotated, region);
     return root;
+}
+// The profile copy of a settings folder made by MakeSettings (the one file whose name the condition holds; found by trying each file).
+fs::path ProfileCopyOf(const fs::path& root) {
+    for (const auto& entry : fs::directory_iterator(root)) {
+        if (!entry.is_regular_file()) continue;
+        const auto text = ReadAll(entry.path());
+        if (text == ReadAll(profile_path)) return entry.path();
+    }
+    return {};
 }
 const std::array<long long, 4> kRegion{580000, 100000, 598000, 108000};
 const std::array<long long, 4> kOtherRegion{581000, 100000, 597000, 108000};
@@ -345,6 +407,8 @@ std::string ReferenceSha(const fs::path& folder, m2::MountOrientation mount, con
 // The host: the real stage 2 session behind the real stage 2 dispatcher.
 // ---------------------------------------------------------------------------------------------------------------------
 using Session = WpdCameraAgentV2Session<FakeCamera, FakeBackend>;
+// The longest a held check waits (a scene releases it long before; see World::check_held).
+constexpr auto kCheckHoldLimit = std::chrono::seconds(60);
 using Dispatcher = WpdCameraAgentV2Dispatcher<Session>;
 const std::vector<std::string> kAliases{"CAM-A", "CAM-B"};
 
@@ -361,6 +425,18 @@ WpdAgentStage2Boundaries Boundaries(const fs::path& folder, std::optional<LiveVi
     boundaries.encoder = FakeEncoder;
     boundaries.view_maps = std::move(maps);
     boundaries.hash = kHash;
+    boundaries.check_hold = [] {
+        ++world.checks_entered;
+        if (world.cameras_gone) ++world.checks_after_gone;
+        const auto limit = Clock::now() + kCheckHoldLimit;
+        while (world.check_held) {
+            if (Clock::now() >= limit) {
+                world.check_hold_expired = true;
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+    };
     return boundaries;
 }
 
