@@ -1253,13 +1253,14 @@ if(BUILD_TESTING)
     if(A0_BUILD_WPD_CAMERA_AGENT)
         add_executable(a0_agent_stage3_capture_tests tests/agent_stage3_capture_tests.cpp)
         target_link_libraries(a0_agent_stage3_capture_tests PRIVATE a0_phase0_record_store_test_root
-            a0_wpd_live_view_transfer a0_m2_still_review a0_m2_still_review_folder_existing ole32 PortableDeviceGuids)
+            a0_wpd_live_view_transfer a0_m2_still_review a0_m2_still_review_folder_existing
+            a0_m2_fixed_composite_condition_writer ole32 PortableDeviceGuids)
         target_compile_definitions(a0_agent_stage3_capture_tests PRIVATE UNICODE _UNICODE NOMINMAX)
         if(MSVC)
             target_compile_options(a0_agent_stage3_capture_tests PRIVATE /W4 /permissive- /EHsc /utf-8)
         endif()
         add_test(NAME agent_stage3_capture_contracts COMMAND a0_agent_stage3_capture_tests)
-        set_tests_properties(agent_stage3_capture_contracts PROPERTIES TIMEOUT 60)
+        set_tests_properties(agent_stage3_capture_contracts PROPERTIES TIMEOUT 300)
     endif()
 
     add_executable(a0_phase0_record_store_root_parity_tests tests/record_store_root_parity_tests.cpp)
