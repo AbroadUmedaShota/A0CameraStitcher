@@ -3012,7 +3012,9 @@ if(BUILD_TESTING AND A0_BUILD_WPD_CAMERA_AGENT AND MSVC)
             "-DAGENT_PP=${a0_agent_check_dir}/agent_main.i"
             "-DWORK_DIR=${a0_agent_check_dir}/map_copies"
             -P "${CMAKE_SOURCE_DIR}/tests/wpd_camera_agent_map_tests.cmake")
-    set_tests_properties(wpd_camera_agent_map_contracts PROPERTIES TIMEOUT 300)
+    # The check reads the whole map once and again for every blindness copy, so its time follows the size of the map: the map of a Debug build
+    # is about five times the size of a Release one, which takes minutes.
+    set_tests_properties(wpd_camera_agent_map_contracts PROPERTIES TIMEOUT 1800)
     add_test(NAME wpd_camera_agent_entry_contracts
         COMMAND "${CMAKE_COMMAND}"
             "-DAGENT_MAIN=${CMAKE_SOURCE_DIR}/src/phase0/wpd_camera_agent_main.cpp"
