@@ -11,9 +11,9 @@
 //  - A shot of the drawing that a deadline alone stopped is one that the desk can still compose; a shot that a stop of the capture ended is
 //    a failure (no originals kept for the desk).
 //
-// Not here (the stage 2 session, with its live view and its hand position, is the part of this which the capture agreement test of the stage 3
-// builds on; the calibration's part of it is not written yet): the live picture of C after a calibration against the JPEG made with the new
-// revision, and the same after a hand step of 12 px and 0.2 degrees.
+// Not here: the stage 2 session, with its live view and its hand position, after a calibration (the live picture of C against the JPEG made with the
+// new revision, the same after hand steps, the composite after the decision against an ordinary pair capture, and what a calibration that does not
+// end in a revision writes). That is agent_stage4_live_agreement_calibrated_tests.cpp, the second source of this program: main below calls it.
 // Arguments: 1 the repository root, 2 the shared rig profile v2 fixture folder.
 #include "a0/m2/experimental/fixed_composite_selection.hpp"
 #include "a0/phase0/experimental/agent_stage2_condition.hpp"
@@ -40,6 +40,9 @@
 #include <string>
 #include <utility>
 #include <vector>
+
+// Defined in agent_stage4_live_agreement_calibrated_tests.cpp (the second source of this program).
+int RunCalibratedLiveAgreementScenes(const std::filesystem::path& fixtures, int& checks_out, int& failures_out);
 
 namespace {
 
@@ -357,6 +360,12 @@ int main(int argc, char* argv[]) {
     }
     std::error_code ignored;
     fs::remove_all(scratch, ignored);
+    // The scenes after a calibration, in the second source. Their counts are added.
+    int calibrated_checks = 0, calibrated_failures = 0;
+    const int calibrated_status = RunCalibratedLiveAgreementScenes(fs::path(argv[2]), calibrated_checks, calibrated_failures);
+    checks += calibrated_checks;
+    failures += calibrated_failures;
+    if (calibrated_status != 0 && calibrated_failures == 0) ++failures;
     std::cout << "agent stage 4 live agreement: " << checks << " checks, " << failures << " failed, 0 skipped\n";
     CoUninitialize();
     return failures == 0 ? 0 : 1;

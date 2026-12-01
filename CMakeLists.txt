@@ -2517,7 +2517,10 @@ if(BUILD_TESTING)
                 message(STATUS "a0_agent_stage4_recalibration_tests is not made: it calls the still review writer and is not named in A0_M2_STILL_REVIEW_ALLOWED_USERS")
             endif()
             if("a0_agent_stage4_live_agreement_tests" IN_LIST A0_M2_STILL_REVIEW_ALLOWED_USERS)
-                add_executable(a0_agent_stage4_live_agreement_tests tests/agent_stage4_live_agreement_tests.cpp)
+                # Two sources: the scenes of the capture path, with main, and the scenes after a calibration, which run the stage 2 session of
+                # tests/agent_stage2_harness.hpp (a source of its own: that header opens its own anonymous namespace). No new target is made.
+                add_executable(a0_agent_stage4_live_agreement_tests tests/agent_stage4_live_agreement_tests.cpp
+                    tests/agent_stage4_live_agreement_calibrated_tests.cpp)
                 target_include_directories(a0_agent_stage4_live_agreement_tests PRIVATE src/phase0/include src/m2/include src/common/include tests)
                 target_compile_definitions(a0_agent_stage4_live_agreement_tests PRIVATE UNICODE _UNICODE NOMINMAX)
                 target_link_libraries(a0_agent_stage4_live_agreement_tests PRIVATE ${a0_agent_stage4_test_libraries})
