@@ -119,12 +119,12 @@ public static partial class WpdCameraAgentProtocolV4Codec
     /// <summary>StartLive or StopLive. The other presses are written by the call of their own name.</summary>
     public static string CreatePressRequest(string requestId, WpdV4Press press, string pressId)
     {
+        var name = PressName(press);
         if (press is not (WpdV4Press.StartLive or WpdV4Press.StopLive))
         {
             throw Violation(WpdCameraAgentProtocolV4.RefusalCodes.UnexpectedField, "This press carries more fields than this call writes.");
         }
 
-        var name = PressName(press);
         RequirePressId(pressId);
         return Serialize(requestId, WpdCameraAgentProtocolV4.Operations.Press, writer =>
         {
