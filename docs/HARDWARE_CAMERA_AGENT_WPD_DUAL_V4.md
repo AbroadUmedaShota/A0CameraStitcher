@@ -1,6 +1,6 @@
 # WPD Dual Camera Agent v4 — 撮影用アプリのワンボタン校正の取り決め（案）
 
-Status: 案。取り決めと見本だけ（`tests/fixtures/wpd-camera-agent-v4/`）。C++ と C# の codec も、Agent の校正の係も、WPF の画面も、まだ無い（※未検証）。この文書と見本は、それらを別々に書く前に、受け渡しの形を 1 つに決めるために置く。`AGENTS.md` と `docs/DECISIONS.md` は変えていない（決まりは ADR-0048・ADR-0050。この文書はそれに従い、足さない）
+Status: 案。取り決めと見本（`tests/fixtures/wpd-camera-agent-v4/`）と、C++ と C# の codec（型・書き手・要求の読み手・答えの読み手）。どちらの codec も組み立てと試験の実行は未確認（※未検証）。Agent の校正の係と WPF の画面は、まだ無い。この文書と見本は、それらを別々に書く前に、受け渡しの形を 1 つに決めるために置く。`AGENTS.md` と `docs/DECISIONS.md` は変えていない（決まりは ADR-0048・ADR-0050。この文書はそれに従い、足さない）
 Schema: `a0.camera-agent.wpd-dual.v4`（※案名。名前と marker は実装の変更で変えてよい。変えたら見本も同時に直す）
 Issue: #351（ADR-0050 の段 4）· #434（ADR-0048）· 土台: `docs/HARDWARE_CAMERA_AGENT_WPD_DUAL_V3.md`
 
@@ -27,8 +27,8 @@ Issue: #351（ADR-0050 の段 4）· #434（ADR-0048）· 土台: `docs/HARDWARE
 | 判定 | 意味 | client の動き |
 | --- | --- | --- |
 | `valid` | この文書の検査に全部通った | 使う |
-| `invalid` | 検査に 1 つでも通らない（封筒・項目の過不足・型・値・検証 1〜26） | 不正な答え。Agent を信用しない扱いにして、以降の通信をしない |
-| `versionMismatch` | v4 の Agent ではない（版が合わない） | Agent を信用しない扱いにはしない。以降の通信をしない。「版が合わない」と出す |
+| `invalid` | 検査に 1 つでも通らない（封筒・項目の過不足・型・値・検証 1〜26） | 不正な答え。Agent を信用しない扱いにして、新しい操作を送らない。ライブを止められなくなるのを避けるため、受け入れた `hello` の後に限り、`hello`・`state`・`StopLive` だけは送ってよい（v3 の client と同じ）。`hello` を受け入れる前は何も送らない |
+| `versionMismatch` | v4 の Agent ではない（版が合わない） | Agent を信用しない扱いにはしない。何も送らない（`hello` を受け入れる前にしか起きない）。「版が合わない」と出す |
 
 `versionMismatch` になるのは、**最初の `hello` の答えが次の 2 つのどちらかの時だけ**（閉じた集合）。ほかの答えは全部 `invalid`。
 
@@ -214,7 +214,14 @@ v3 の規則のうち、次の 3 つを v4 では直す。
 
 1. `retake` は必ず入る（v3）→ 「`purpose` が `calibrationMat` か `calibrationDrawing` で `kind` が `none` の結果だけ、`choices` は空（`[]`）にする。校正の失敗は校正の画面が言い、準備の画面へ戻る選びは出さない」。WPF が結果の画面（撮り直す・出力する）を出すのは `choices` が空でない時だけ。`purpose` で出す・出さないを決めない
 2. 「`calibrate` は `kind` が `originalsOnly` の時だけ」（v3）は変えない。選ぶと設置・校正の頁へ移る（「校正は開発用の画面で行ってください」という v3 の文は、v4 の結果の行から消す）
-3. 結果の `rows` に、校正に関わる行の `kind` が増える。`calibration`（校正の流れが言う一言。例: 校正はしなかった事）・`calibrationMark`（未確認の校正が有効な間に作った合成である事。下の `inForce` の `mark` が `unchecked`・`lineNotMet`・`unknown` の時に、合成を作る時の `mark` で 1 行置く）。行の `kind` は列挙ではない（v2 と同じ。英字 1〜32 文字）
+3. 結果の `rows` の合成の行は v3 の「結果の行」の順（`result`・`registration`・`tolerance`・`warningNote`。`gate`・`correction` の行は無い）のままで、そのあとに校正に関わる行の `kind` が増える。`calibration`（校正の流れが言う一言。例: 校正はしなかった事）・`calibrationMark`（未確認の校正が有効な間に作った合成である事。下の `inForce` の `mark` が `unchecked`・`lineNotMet`・`unknown` の時に、合成を作る時の `mark` で 1 行置く）。行の `kind` は列挙ではない（v2 と同じ。英字 1〜32 文字）
+
+#### 結果の警告と帯の行（v3 の今の決めに合わせる）
+
+- 結果の `warnings` の符号は v3 と同じ 25 個（記録の 24 個と `capture-deadline`）。並びと上限は `index.json` の `warningCodes` と `limits.maxWarnings`（25）が決める。同じ符号は 1 つの結果に 2 度出さない
+- `seam-displacement`・`seam-unmeasurable`・`gate-not-run` が `warnings` に置けない時は、同じ文を結果の行 `warningNote`（最大 3 行）に置く（v3 の「結果の行」と同じ。見本 `state-capture-composite-warning-note`）
+- 帯（`composite.rows`）には、v2 の行の表の `placementNote` と、押下の結果を言う `handNotice`（「自動に戻す」を受けた後の文ほか。v3 の文書の「位置」の節）が入りうる（`position` の次。位置に出来事があった間だけ。見本 `state-capture-kept-by-hand`・`state-capture-corrected`）。行の `kind` は列挙ではなく、同じ `kind` は 1 つだけ（v2・v3 のとおり）
+- 位置の出どころ `after-capture`（`placement.source`）は v3 のとおり `state` に出る
 
 ### 校正の撮影が終わる時
 
@@ -239,7 +246,7 @@ v3 の規則のうち、次の 3 つを v4 では直す。
   "entryRows": [{ "kind": "text", "text": "…" }],
   "rows": [],
   "busy": false,
-  "choices": [{ "action": "open", "label": "校正を始める", "enabled": true, "reason": "", "safe": false }],
+  "choices": [{ "action": "open", "label": "校正をやり直す", "enabled": true, "reason": "", "safe": false }],
   "outcome": null,
   "inForce": { "sequence": 3, "mark": "checked", "chip": "", "rows": [] },
   "suggest": null
@@ -329,6 +336,14 @@ v3 の規則のうち、次の 3 つを v4 では直す。
 | `seamColumns` | `{newPx, previousPx}`。見本の画素の列（0 以上の整数）。`previousPx` は前の校正の列で、無ければ `null`。`images` に `sample` がある時だけ値があり、無ければ `seamColumns` が `null`。WPF は線を引くだけ |
 
 - `verdict` が `usable`・`usableUnverified` なら `images` に `sample` がある（`seamColumns` に値がある）。`unusable` では `sample` が無くてもよい
+- 校正の画像の置き場（Agent が書き、撮影用アプリが `runId` と画像の `part` から組み立てて開く。パスはパイプに載せない）: 撮影した組（2/2）の run の中の、次の 2 つ。拡張子は書いたとおりで、読む側は `part` で選ぶ
+
+  | `part` | 置き場（run の下） | 内容 |
+  | --- | --- | --- |
+  | `sample` | `recalibration\review\uncalibrated-review.jpg` | 見本の合成（JPEG） |
+  | `seamCrops` | `recalibration\seam-crops.png` | 継ぎ目の切り出し（PNG） |
+
+  run の置き場は `operator-wpd\pairs\<runId>\`（撮影用アプリの記録の置き場の下）。2 つの名前は校正の job が書く名前（見本の合成の書き手の `uncalibrated-review.jpg` と job の芯の `seam-crops.png`）と同じで、置き場が変わる時は、この表と、Agent の書き手・撮影用アプリの読み手を同時に直す。`images[]` の `sha256` と `bytes` は、この 2 つのファイルのバイトのもの
 - 結果の行（判定・理由と直し方・数・「確定すると、前の校正へはボタンで戻せません」）は `calibration.rows` に出す。数だけを別の欄で運ばない（文は C++ が作る）。`runId`・`sha256` は WPF がログにも技術情報の窓にも出さない
 
 ### `inForce`
@@ -358,7 +373,7 @@ v3 の文の禁止の型（制御文字・パス・識別子・時刻 `\d{1,2}:\
 - alias の字句: `CAM-`（C・A・M は大文字小文字を区別しない）の直後に ASCII の英字 1 文字。語の境目は見ない。文のどこにあっても当てる
 - 文の欄: v3 の一覧（`rows`・`resultRows`・`action`・`confirm`・`warnings[].text`・`photoTilt.text`・`presses[].reason`・`capture.allowed.reason`・`pressRefusals[].text`・`level[].position`・`level[].text`・`stepPosition` の文・`settings.rows`・`settings.action`・`settings.confirm`）に、`calibration.entryRows[].text`・`calibration.rows[].text`・`calibration.choices[].label`・`calibration.choices[].reason`・`calibration.inForce.chip`・`calibration.inForce.rows[].text`・`calibration.suggest.rows[].text` を足す
 - 構造の欄の例外は v3 のとおり 2 つ（`runId`・`sha256`）。`calibration.outcome.runId`・`calibration.outcome.images[].sha256` も同じ構造の欄で、文の欄に入れない。`flowSerial`・`outcomeId` は意味を持たない札で、機器の識別子ではない
-- 画面に出す文は C++ が作り、WPF は受けた文をそのまま出して、作り直さない（ADR-0050 決定 2）。文の言い回しはこの文書では決めない（見本の文は案）
+- 画面に出す文は C++ が作り、WPF は受けた文をそのまま出して、作り直さない（ADR-0050 決定 2）。文の言い回しはこの文書では決めない。校正の文は C++ の共有の文の部品（`recalibration_text.hpp`）が作り、見本の文はその部品の文とバイトで同じにそろえてある（開発用の画面に同じ役の文がある物は、画面の文）。数や改訂の番号を含む文は、見本の値で部品の関数が作る形
 
 ### null になりうる欄（閉じた一覧）
 
@@ -417,7 +432,7 @@ client は応答を受けたら、封筒と `payload` の項目の過不足に�
 ### 14 までの直し
 
 - 検証 3: `capture.allowed` の `code` は 26 個のうち `CapturePair` の表にある物
-- 検証 4: 撮影の途中でない時、校正の流れが `idle` でなければ `CapturePair` は不可で `capture.allowed.code` は `calibrating`。`idle` なら v3 のとおり（止めが 1 つでもあれば `cameraHold`、`holdsReadable` が偽なら `holdRecordUnreadable`）。撮影の途中は `captureRunning`
+- 検証 4: 撮影の途中でない時、校正の流れが `idle` でなければ `CapturePair` は不可で `capture.allowed.code` は `calibrating`（止めが並んでいても、`holdsReadable` が偽でも、この符号が先）。`idle` なら v3 のとおり（止めが 1 つでもあれば `cameraHold`、`holdsReadable` が偽なら `holdRecordUnreadable`）。撮影の途中は `captureRunning`。`holdsReadable` が偽の時に `holds` が空である事は、校正の流れの段に関わらず見る（v3 の検証 4・5 のとおり。見本 `invalid-cal-holds-listed-unreadable`）
 - 検証 6: `choices` の規則に、「`purpose` が `calibrationMat`・`calibrationDrawing` で `kind` が `none` の結果は `choices` が空」を足す。それ以外は v3 のとおり（`retake` は必ず入る）
 - 検証 9: `status` が `ended` ⇔ `result` が `null` でない（変わらない）。`purpose` は `status` が `none` の時だけ `none`（検証 20）
 - 検証 10: `ReturnToAutomatic` が許されるのは、`source` が `manual` で、`allLive` で、撮影の途中でなく、校正の流れが `idle` の時だけ
@@ -427,11 +442,11 @@ client は応答を受けたら、封筒と `payload` の項目の過不足に�
 
 15. `hello`: `stage` が 4。`presses` が 12 個で固定の順。`pressRefusals` が 26 件で、`code` が表の順に 1 度ずつあり、文は文の決まりに従う（alias なし）
 16. `calibration`: 項目が 9 つ（`phase`・`flowSerial`・`entryRows`・`rows`・`busy`・`choices`・`outcome`・`inForce`・`suggest`）で、値が表の範囲。`phase` と `choices`・`busy`・`outcome`・`capture.status`・カメラの組が「段ごとの組」の表のとおり
-17. `choices` と `presses[]`: 上の対応。`enabled` が偽 ⇔ `reason` が空でない。`presses[]` の校正の 5 つの行の `reason` は、許す時は空・断る時は空でない
+17. `choices` と `presses[]`: 上の対応。`enabled` が偽 ⇔ `reason` が空でない。`safe` は `quit` 以外が真なら不正（`quit` が偽でも読み手は拒まない。Agent は `quit` を真で出す）。`presses[]` の校正の 5 つの行の `reason` は、許す時は空・断る時は空でない
 18. 校正の間の押下（`calibrating` の範囲の表）: `phase` が `idle` でない時、`StepPosition`・`CapturePair`・`ReturnToAutomatic`・`ReleaseCameraHold`・`ApproveCaptureSettings` の行は `allowed` 偽。`StartLive` の行は、`phase` が `guide`・`awaitingDrawing` 以外では `allowed` 偽
-19. `outcome`: `outcome` があるのは `phase` が `result`・`committing` の時だけ。`verdict` と `unverifiedKind` の組（`usableUnverified` の時だけ `unchecked`・`lineNotMet`）。`images` の `part` が重ならない。`seamColumns` に値がある ⇔ `images` に `sample` がある。`verdict` が `unusable` でない時は `sample` がある。`runId` と `sha256` の形は D6
-20. `capture.purpose`: `status` が `none` ⇔ `purpose` が `none`。`status` ごとに取れる `purpose` は「`capture.purpose`」の節の表のとおり。`phase` が `capturingMat` なら `purpose` は `calibrationMat`、`capturingDrawing` なら `calibrationDrawing`、`composing` なら `calibrationDecided` か `calibrationDrawing`。`ended` が残っている間の `purpose` と `phase` の組は検査しない（`ended` は次の撮影まで続くため）
-21. `inForce`: `mark` が表の値。`chip` が空でない ⇔ `mark` が `unchecked`・`lineNotMet`・`unknown`。`rows` は `chip` が空でない時だけ 1 行。`sequence` が `null` なら `mark` は `notCalibrated`。`placement.source` が `none` なら `sequence` は `null`
+19. `outcome`: `outcome` があるのは `phase` が `result`・`committing` の時だけ。`verdict` と `unverifiedKind` の組（`usableUnverified` ⇔ `unchecked` か `lineNotMet`。両方向を見る。`usable`・`unusable` で `none` 以外、`usableUnverified` で `none` は不正）。`images` の `part` が重ならない。`seamColumns` に値がある ⇔ `images` に `sample` がある。`verdict` が `unusable` でない時は `sample` がある。`runId` と `sha256` の形は D6
+20. `capture.purpose`: `status` が `none` ⇔ `purpose` が `none`。`status` ごとに取れる `purpose` は「`capture.purpose`」の節の表のとおり。`phase` が `capturingMat` なら `purpose` は `calibrationMat`、`capturingDrawing` なら `calibrationDrawing`、`composing` なら `calibrationDecided` か `calibrationDrawing`。`ended` が残っている間の `purpose` と `phase` の組は検査しない（`ended` は次の撮影まで続くため）。結果の `kind` と `purpose` の組は、検証 26 の `choices` の規則のほかは見ない（`purpose` が `calibrationMat` で `kind` が `none` でない結果も、読み手は不正にしない。書き手は作らない）
+21. `inForce`: `mark` が表の値。`chip` が空でない ⇔ `mark` が `unchecked`・`lineNotMet`・`unknown`。`rows` は `chip` が空でない時だけ 1 行。`sequence` が `null` なら `mark` は `notCalibrated`（この 1 方向だけ。`sequence` が値を持つまま `mark` が `notCalibrated` なのは不正にしない）。`placement.source` が `none` なら `sequence` は `null`
 22. `suggest` が `null` でないのは `phase` が `idle` の時だけ
 23. `flowSerial`・`outcomeId` が 1〜2,147,483,647。`seenFlowSerial`・`seenOutcomeId` の 0 は `InvalidFieldType`（要求の側）
 24. 文: 上の「文の決まり」。alias を書いてよい欄以外に alias があれば不正。校正の文に時刻・日付・パス・実行 ID・32 桁以上の 16 進があれば不正。`label`・`reason`・`text`・`chip` は 512 バイトまで
@@ -452,7 +467,7 @@ client は応答を受けたら、封筒と `payload` の項目の過不足に�
 - `state-cal-*`: 校正の流れの各段（案内・止めのある案内・条件が無い案内・手で直した位置の案内・撮影中 2 種・図面待ち・図面待ちでライブが止まった形・計算中・中止を頼んだ後・結果 4 種・書いている間・合成の間 2 種）と、終わった後（更新した・未確認のまま更新した・やめた・中止した・撮影に失敗した・期限で校正をしなかった・書けなかった）
 - `inForce` の 5 つの `mark`、勧め（`suggest`）、写真の傾きの図形 10 種
 - 押下の事例 9 つ（`press-recal-*`）、断る事例（11 個の新しい符号と、校正の間に断られる v3 の押下）、項目の誤りの事例
-- 答えの読み手の事例（`answerReader`）: 版違い 2 つと、不正な答え。壊した見本（`invalid-*`）は、検証 15〜26 のうち状態の欄で壊せる物を 1 か所ずつ壊した物で、`violates` に検証の番号を持つ
+- 答えの読み手の事例（`answerReader`）: 版違い 2 つと、不正な答え。壊した見本（`invalid-*`）は、検証 3・4・15〜26 のうち状態の欄と、押下の答えの `code` で壊せる物を 1 か所ずつ壊した物で、`violates` に検証の番号を持つ（3 は `invalid-capture-allowed-code-of-another-press`、25 は `invalid-press-code-not-of-the-press`）
 
 ## 決めていない所・※要確認
 

@@ -227,6 +227,17 @@ int main(){
         check(close_to(pixel(turned_image,4,24),{10,220,10}) && close_to(pixel(turned_image,91,24),{220,30,10})); // raw A right / raw B left at the outer edges
         const auto turned_sources=LoadStillReviewSources(turned_record);
         check(close_to(pixel(turned_sources[0],4,24),{10,220,10}) && close_to(pixel(turned_sources[1],60,24),{220,30,10}));
+        {
+            // The tilt against the mat reads the stored original as it is: the pixels of the file, not turned by the mount (#440).
+            const auto hash=[](const std::vector<std::uint8_t>& bytes){return a0::phase0::Sha256Hex(bytes);};
+            const auto stored=LoadVerifiedOriginalAsStored(turned.camera_a_original,ta.size(),turned.camera_a_sha256,hash);
+            check(stored.width==64 && stored.height==48 && pixel(stored,59,23)==pixel(turned_sources[0],4,24) && pixel(stored,4,24)==pixel(turned_sources[0],59,23));
+            reject([&]{(void)LoadVerifiedOriginalAsStored(turned.camera_a_original,ta.size(),turned.camera_b_sha256,hash);});   // another file's digest
+            reject([&]{(void)LoadVerifiedOriginalAsStored(turned.camera_a_original,ta.size()+1,turned.camera_a_sha256,hash);}); // another size
+            reject([&]{(void)LoadVerifiedOriginalAsStored(turned_root/"CAM-A/missing.jpg",ta.size(),turned.camera_a_sha256,hash);});
+            reject([&]{(void)LoadVerifiedOriginalAsStored(turned.camera_a_original,ta.size(),turned.camera_a_sha256,{});}); // no way to check
+            reject([&]{(void)LoadVerifiedOriginalAsStored(turned.camera_a_original,ta.size(),"abc",hash);}); // not a digest
+        }
         check(Read(turned.camera_a_original)==ta && Read(turned.camera_b_original)==tb && a0::phase0::Sha256Hex(Read(turned.camera_a_original))==turned.camera_a_sha256);
         check(DescribeSavedReviewEvaluationInputs(turned_output.report).find("\"mountOrientation\":\"rotated-180\"")!=std::string::npos);
         auto upright=turned;upright.output_directory=turned_root/"upright";upright.geometry.orientation=MountOrientation::normal;
