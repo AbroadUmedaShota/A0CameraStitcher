@@ -1308,7 +1308,7 @@ if(BUILD_TESTING)
             endif()
             add_test(NAME agent_stage3_capture_agreement_contracts COMMAND a0_agent_stage3_capture_agreement_tests "${CMAKE_SOURCE_DIR}"
                 "${CMAKE_SOURCE_DIR}/tests/fixtures/rig-profile-v2")
-            set_tests_properties(agent_stage3_capture_agreement_contracts PROPERTIES TIMEOUT 3600)
+            set_tests_properties(agent_stage3_capture_agreement_contracts PROPERTIES TIMEOUT 3600 RUN_SERIAL TRUE)
         else()
             message(STATUS "a0_agent_stage3_capture_agreement_tests is not made: it calls the still review writer and is not named in A0_M2_STILL_REVIEW_ALLOWED_USERS")
         endif()
