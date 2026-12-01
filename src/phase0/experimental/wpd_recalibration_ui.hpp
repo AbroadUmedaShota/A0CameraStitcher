@@ -162,11 +162,7 @@ void RecalibrationAdoptFlowState(const a0::phase0::experimental::RecalibrationFl
     if(!next.mat_held)r.mat.reset();
 }
 
-// ---- Words of this window (the sentences of the result are recalibration_text.hpp) ----
-std::wstring RecalibrationMinutesSeconds(double seconds){
-    const long total=static_cast<long>(std::max(0.0,seconds));
-    return total>=60?std::to_wstring(total/60)+L" 分 "+std::to_wstring(total%60)+L" 秒":std::to_wstring(total)+L" 秒";
-}
+// ---- Words of this window (every sentence, but the ones that name a part of this window, is recalibration_text.hpp) ----
 std::string RecalibrationUtcNow(){
     const auto now=std::time(nullptr);std::tm parts{};gmtime_s(&parts,&now);
     char text[32]{};std::strftime(text,sizeof text,"%Y-%m-%dT%H:%M:%SZ",&parts);return text;
@@ -362,7 +358,7 @@ RecalibrationLines RecalibrationDisplayLines(const a0::phase0::experimental::Rec
     RecalibrationLines result;
     for(const auto& finding:outcome.findings)
         if(finding.code=="staging-exists" || finding.code=="live-not-stopped" || finding.code=="staging-in-settings"){
-            result.lines={RecalibrationVerdictLine(RecalibrationVerdict::unusable),"校正を始められませんでした。技術担当へ知らせてください。前の校正のままです。"};
+            result.lines={RecalibrationVerdictLine(RecalibrationVerdict::unusable),RecalibrationNotStartedText()};
             result.reasons_end=2;return result;
         }
     result.lines=outcome.screen_lines;
@@ -475,13 +471,12 @@ bool DrawRecalibrationScreen(HDC dc,const RECT& client){
     switch(r.phase){
     case RecalPhase::guide:{
         if(r.mat){
-            line(L"校正をやり直す（マット 2/2）",kRecalHeadColor);
-            line(L"マットだけの撮影は保存しました。図面をマットの真ん中に置いて、「図面を置いて撮る（2/2）」を押してください。カメラには触らないでください。");
-            line(L"撮影の後、計算に数分かかります。その間、ライブは止まります。やめる時は「やめる」を押してください（マットだけの撮影は使いません）。");
+            line(utf8(RecalibrationMatSecondGuideTitle()),kRecalHeadColor);
+            for(const auto& text:RecalibrationMatSecondGuideLines())line(utf8(text));
             if(!r.note.empty())line(r.note,kRecalNgColor);
             break;
         }
-        line(L"校正をやり直す",kRecalHeadColor);
+        line(utf8(RecalibrationGuideTitle()),kRecalHeadColor);
         for(const auto& text:RecalibrationGuideLines())line(utf8(text));
         if(!fixed_source.loaded_v3){
             // A condition that is there and cannot be used (a hand adjustment beyond the range, a damaged chain) is told in the words C uses
@@ -492,24 +487,24 @@ bool DrawRecalibrationScreen(HDC dc,const RECT& client){
                 line(utf8(sentence.reason+"。"+sentence.remedy),kRecalNgColor);
             }
         }
-        line(L"撮影の後、計算に数分かかります。その間、ライブは止まります。「撮影して校正する」を押すと、両台のシャッターを 1 回ずつ切ります（「両台撮影」と同じ手順です）。");
-        line(L"マットの方眼で左右 2 台を校正する時は、図面を外してマットだけにして「マットで校正（1/2）」を押してください。次に、図面を置く案内が出ます。");
+        line(utf8(RecalibrationSingleShotGuideLine()));
+        line(utf8(RecalibrationMatFirstGuideLine()));
         if(!r.note.empty())line(r.note,kRecalNgColor);
         break;
     }
     case RecalPhase::capturing:
-        line(L"校正用の撮影中",kRecalHeadColor);
-        line(L"両台のシャッターを 1 回ずつ切って、原画像を保存しています（最長 180 秒）。終わるまで、カメラやアプリに触らないでください。");
+        line(utf8(RecalibrationCapturingTitle()),kRecalHeadColor);
+        line(utf8(RecalibrationCapturingText()));
         break;
     case RecalPhase::computing:{
-        line(L"校正を計算しています",kRecalHeadColor);
-        line(L"ライブは止めています。終わるまで数分かかります。");
+        line(utf8(RecalibrationComputingTitle()),kRecalHeadColor);
+        line(utf8(RecalibrationComputingLiveStoppedText()));
         std::optional<RecalibrationStage> stage;double at=0;
         {std::lock_guard lock(recal_ui.stage_mutex);stage=r.stage;at=r.stage_at;}
         const double total=std::chrono::duration<double>(Clock::now()-r.job_began).count();
-        if(stage)line(L"いま: "+utf8(RecalibrationStageName(*stage))+L"（この段は "+RecalibrationMinutesSeconds(total-at)+L" 目）");
-        line(L"ここまでの時間: "+RecalibrationMinutesSeconds(total));
-        line(r.abort_requested?L"中止しています。今の段が終わるまで待ちます（何も書き換えません）。":L"途中で止める時は「中止」を押してください。何も書き換えません。");
+        if(stage)line(utf8(RecalibrationStageNowText(RecalibrationStageName(*stage),total-at)));
+        line(utf8(RecalibrationTotalTimeText(total)));
+        line(utf8(RecalibrationAbortLineText(r.abort_requested)));
         break;
     }
     case RecalPhase::result:{
@@ -522,9 +517,9 @@ bool DrawRecalibrationScreen(HDC dc,const RECT& client){
         const COLORREF verdict_color=outcome.verdict==RecalibrationVerdict::usable?kRecalOkColor:outcome.verdict==RecalibrationVerdict::usable_unverified?kRecalWarnColor:kRecalNgColor;
         if(!lines.empty())line(utf8(lines[0]),verdict_color);
         for(size_t i=1;i<reasons_end;++i)line(utf8(lines[i]),outcome.verdict==RecalibrationVerdict::usable?kRecalTextColor:kRecalWarnColor);
-        if(outcome.verdict==RecalibrationVerdict::unusable)line(L"この校正は保存できません。前の校正のままです。",kRecalNgColor);
+        if(outcome.verdict==RecalibrationVerdict::unusable)line(utf8(RecalibrationUnusableNoteText()),kRecalNgColor);
         else{
-            line(L"確定すると、前の校正へは今はボタンで戻せません（もう一度校正が要ります）。",kRecalHeadColor);
+            line(utf8(RecalibrationNoUndoText()),kRecalHeadColor);
             if(outcome.unverified())line(std::wstring(L"「未確認のまま使う」を押すと、画面の題と C の欄に「")+kRecalUncheckedMark+L"」と出し続けます。",kRecalWarnColor);
         }
         for(size_t i=reasons_end;i<lines.size();++i)line(utf8(lines[i]));
@@ -567,7 +562,7 @@ CaptureUiOutcome SaveRecalibrationPair(const std::array<std::wstring,2>& ids,Clo
 // The capture the next AdvanceCapture starts is a calibration's when the guide's button asked for it.
 std::shared_ptr<RecalibrationCaptureRecord> RecalibrationCaptureFor(int index){
     if(index!=2 || recal_ui.phase!=RecalPhase::capturing || !recal_ui.capture)return nullptr;
-    capture_status=L"校正用に、AとBのシャッターを続けて1回ずつ切り、原画像を保存しています…";
+    capture_status=WidenUtf8(a0::phase0::experimental::RecalibrationCaptureRunningStatus());
     return recal_ui.capture;
 }
 
@@ -612,7 +607,7 @@ void StartRecalibrationJob(const std::shared_ptr<RecalibrationCaptureRecord>& re
     r.abort_requested=false;r.action=RecalAction::none;r.note.clear();r.outcome.reset();
     {std::lock_guard lock(r.stage_mutex);r.stage.reset();r.stage_at=0;}
     r.job_began=Clock::now();++r.jobs_started;r.phase=RecalPhase::computing;
-    capture_status=L"校正を計算しています…（ライブは止めています）";
+    capture_status=WidenUtf8(a0::phase0::experimental::RecalibrationComputingStatus());
     Log(std::string("recalibration_ui job_started=1 mat_pair=")+(request.mat_pair?"1":"0")+" live_stopped="+(request.live_view_stopped?"1":"0")+" camera_operations=0 settings_written=0");
     // Everything that can come out of the job is caught on its own thread: the job reports its failures as outcomes, and what it throws for
     // a caller's mistake (no hash provider, a time that is not a time, an empty path) becomes an outcome that offers nothing.
@@ -656,7 +651,7 @@ bool RecalibrationTakeCapture(const CaptureUiOutcome& result){
         // This window shows the result screen for it without a job, so it sets the stage itself.
         r.outcome=RecalibrationFailedOutcome("job-failed");r.thumbnail={};r.crops={};r.note.clear();r.action=RecalAction::none;r.mat.reset();
         r.capturing_mat=false;r.phase=RecalPhase::result;
-        capture_status=L"校正を計算できませんでした。前の校正のままです。";
+        capture_status=WidenUtf8(rflow::RecalibrationInsideSettingsText());
         Log("recalibration_ui staging_inside_settings=1 job_started=0 settings_written=0");
         return true;
     }
@@ -667,7 +662,7 @@ bool RecalibrationTakeCapture(const CaptureUiOutcome& result){
         RecalibrationAdoptFlowState(step.next);r.note.clear();r.action=RecalAction::none;
         Log("recalibration_ui mat_shot_saved=1 originals_saved=2 composite=0 job_started=0 settings_written=0");
         if(step.effects.resume_live)RecalibrationResumeLive();
-        capture_status=L"マットだけの撮影を保存しました。図面を真ん中に置いて、「図面を置いて撮る（2/2）」を押してください。カメラには触らないでください。";
+        capture_status=WidenUtf8(rflow::RecalibrationMatSavedStatus());
         return true;
     }
     std::shared_ptr<RecalibrationCaptureRecord> mat;
@@ -691,7 +686,7 @@ void RecalibrationOpenGuide(){
     const auto step=RecalibrationOpenStep();
     if(!step.accepted){Log("recalibration_ui guide_refused=1");return;}
     review_visible=false;RecalibrationAdoptFlowState(step.next);r.note.clear();r.action=RecalAction::none;
-    capture_status=L"校正をやり直す: 案内を読んで、紙を置いてから「撮影して校正する」を押してください。";
+    capture_status=WidenUtf8(a0::phase0::experimental::RecalibrationGuideOpenedStatus());
     Log("recalibration_ui guide_opened=1 camera_operations=0 settings_written=0");
 }
 enum class RecalShot {plain,mat_first,mat_second};
@@ -705,10 +700,10 @@ void RecalibrationStartCapture(RecalShot shot=RecalShot::plain){
     const auto step=rflow::RecalibrationFlowApply(state,rflow::RecalibrationFlowEvent::Shoot(wanted,state.flow_serial),RecalibrationFlowFacts(true));
     if(!step.accepted){
         switch(step.refusal){
-        case rflow::RecalibrationRefusal::no_condition:r.note=L"校正の元になる条件（v3）がありません。";break;
-        case rflow::RecalibrationRefusal::live_not_running:r.note=L"いまは撮影できません。両方のライブの映像が出てから、もう一度押してください。";break;
+        case rflow::RecalibrationRefusal::no_condition:r.note=WidenUtf8(rflow::RecalibrationNoConditionNote());break;
+        case rflow::RecalibrationRefusal::live_not_running:r.note=WidenUtf8(rflow::RecalibrationLiveNotRunningNote());break;
         case rflow::RecalibrationRefusal::capture_running:
-            r.note=L"いまは撮影できません（ほかの撮影が終わってから、もう一度押してください）。";Log("recalibration_ui capture_refused=1");break;
+            r.note=WidenUtf8(rflow::RecalibrationOtherCaptureNote());Log("recalibration_ui capture_refused=1");break;
         default:break;   // a shot that this stage does not offer: nothing happens
         }
         return;
@@ -721,7 +716,7 @@ void RecalibrationStartCapture(RecalShot shot=RecalShot::plain){
     }
     r.capture=std::make_shared<RecalibrationCaptureRecord>();
     RecalibrationAdoptFlowState(step.next);
-    capture_status=L"校正用の撮影の準備中：両Liveを停止しています…";
+    capture_status=WidenUtf8(rflow::RecalibrationCapturePreparingStatus());
     Log(std::string("recalibration_ui capture_requested=1 both_live_stop_required=1 mat_shot=")+(shot==RecalShot::plain?"0":shot==RecalShot::mat_first?"1":"2"));
 }
 bool HandleRecalibrationCommand(int id,WORD code,HWND control){
@@ -749,7 +744,7 @@ bool HandleRecalibrationCommand(int id,WORD code,HWND control){
         if(step.accepted){
             const bool had_mat=state.mat_held;
             RecalibrationAdoptFlowState(step.next);r.note.clear();
-            capture_status=had_mat?L"校正をやめました。マットだけの撮影は使いません。前の校正のままです。":L"校正をやめました。前の校正のままです。";
+            capture_status=WidenUtf8(rflow::RecalibrationLeftText(had_mat));
             Log(std::string("recalibration_ui guide_closed=1 mat_dropped=")+(had_mat?"1":"0"));
         }
         break;
@@ -798,7 +793,7 @@ void RecalibrationEndOfJob(){
         RecalibrationAdoptFlowState(step.next);r.outcome.reset();
         Log("recalibration_ui aborted=1 settings_written=0");
         if(step.effects.resume_live)RecalibrationResumeLive();
-        capture_status=L"校正を中止しました。何も書き換えていません。前の校正のままです。ライブを再開しました。";
+        capture_status=WidenUtf8(RecalibrationAbortedText()+RecalibrationLiveResumedText());
         return;
     }
     r.outcome=std::move(outcome);r.note.clear();
@@ -806,7 +801,7 @@ void RecalibrationEndOfJob(){
     RecalibrationAdoptFlowState(step.next);
     Log(std::string("recalibration_ui result verdict=")+std::string(RecalibrationVerdictCode(r.outcome->verdict))+" offered="+(r.outcome->ready?"1":"0")+
         " camera_operations=0 settings_written=0");
-    capture_status=L"校正の結果です。内容を見て、使うか、撮り直すか、やめるかを決めてください。";
+    capture_status=WidenUtf8(RecalibrationResultReadyStatus());
 }
 // What the person's press stored, as the flow's decision (none for no decision).
 std::optional<a0::phase0::experimental::RecalibrationDecision> RecalibrationDecisionOf(RecalAction action){
@@ -850,7 +845,7 @@ void RecalibrationDecide(){
             Log("recalibration_ui confirm_exception="+ErrorSummary(error)+" state_read_again=1");
         }
         for(const auto& text:confirmed.log_lines)Log(text);
-        std::wstring message=state_unknown?std::wstring(L"校正の更新の途中で失敗しました。技術担当へ知らせてください。"):WidenUtf8(confirmed.message);
+        std::wstring message=state_unknown?WidenUtf8(RecalibrationWriteFailedText()):WidenUtf8(confirmed.message);
         const bool written=confirmed.written && !state_unknown;
         if(written){
             ++r.confirmations_written;
@@ -858,11 +853,11 @@ void RecalibrationDecide(){
         }
         r.outcome.reset();r.thumbnail={};r.crops={};r.phase=rest;
         if(plan.resume_live)RecalibrationResumeLive();   // a new session reads the condition again: the screen then shows what is really in force
-        message+=L" ライブを再開しました。";
+        message+=L" "+WidenUtf8(RecalibrationLiveResumedText());
         if(!written){
             // Not written, or not known to be: say which revision the session read.
-            message+=fixed_source.loaded_v3?L"いま有効な校正は改訂 "+std::to_wstring(fixed_source.loaded_v3->condition.revision.sequence)+L" です。":
-                std::wstring(L"いま有効な校正を読めませんでした。技術担当へ知らせてください。");
+            message+=fixed_source.loaded_v3?WidenUtf8(RecalibrationInForceSequenceText(fixed_source.loaded_v3->condition.revision.sequence)):
+                WidenUtf8(RecalibrationInForceUnreadableText());
         }
         capture_status=message;
         return;
@@ -873,14 +868,13 @@ void RecalibrationDecide(){
         r.outcome.reset();r.thumbnail={};r.crops={};r.phase=rest;r.note.clear();
         if(plan.drop_mat_pair)r.mat.reset();
         if(plan.resume_live)RecalibrationResumeLive();
-        capture_status=mat_path?L"校正をやり直す: 図面を外して、「マットで校正（1/2）」を押し、マットだけの撮影からやり直してください。"
-            :L"校正をやり直す: もう一度「撮影して校正する」を押してください。";
+        capture_status=WidenUtf8(RecalibrationRetakeStatus(mat_path));
         Log("recalibration_ui retake=1");
         return;
     }
     r.outcome.reset();r.thumbnail={};r.crops={};r.phase=rest;
     if(plan.resume_live)RecalibrationResumeLive();
-    capture_status=L"校正をやめました。何も書き換えていません。前の校正のままです。ライブを再開しました。";
+    capture_status=WidenUtf8(RecalibrationQuitText()+RecalibrationLiveResumedText());
     Log("recalibration_ui quit=1 settings_written=0");
 }
 void AdvanceRecalibration(){
