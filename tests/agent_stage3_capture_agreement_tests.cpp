@@ -9,9 +9,11 @@
 //    after the steps are taken back to zero: the baked mapping of the picture on the screen, the grant, the position that the setup carries, the
 //    position and the level's mapping in the saved report are one mapping (the sign of a zero is not compared across the report; every other
 //    bit is), the level is "confirmed" (G4 for the condition's own position), the report has no last resort, and the capture's JPEG is the JPEG
-//    that the development window's assembly makes of the same originals and the same grant. That assembly calls ComposePairWithSelection with the
-//    position that ConfirmedPositionOfGrant makes; the file of the window cannot be included, so a copy of that function is kept here, and the
-//    window's source is read as a file to see that the copy is still the function (when the window no longer holds it, nothing is read).
+//    that the development window's assembly makes of the same originals and the same grant. That assembly calls ComposePairWithSelection (with the
+//    declaration that its live view takes a corrected position, as the window gives it) and the position that ConfirmedPositionOfGrant makes of
+//    the grant. That function is the shared one of live_capture_handoff.hpp, which the window and the Agent both call; a copy of it is kept here
+//    as the expected form, the body of the shared function is read as a file against the copy, the window's source is read to see that it holds
+//    no definition of its own and calls the shared function, and the copy and the shared function are compared on every grant of every scene.
 //  - A capture given no position makes another JPEG than a hand position gives: the comparison sees the position.
 //  - After the capture: the frozen runtime is free, P, its serial, its source and the amounts are as they were, the next StartLive carries P, and
 //    the picture that is drawn then is baked with the mapping that the JPEG was made with.
@@ -22,13 +24,36 @@
 //    the envelope; the live view's own checks never let a hand step reach such a position) gives a composite of the condition's mapping at the
 //    level G4, with the position kept in the report as given, the check saying it was not used, the reasons of the level in the result's warning,
 //    and the window's assembly agrees. P in the live runtime is kept.
+//
+// A position that the photos correct (the second half of the file; the first half above uses originals that hold no scene, so no estimate is
+// made on them and the photo correction has nothing to say). The originals of these scenes show one drawing in the strip around the overlap, as
+// each camera's own projection of the profile sees it (the side-by-side rig of pair_review_synthetic.hpp); the copy that camera B sees is moved
+// by a few tenths of a millimetre, as when a drawing is put in place of the one the condition was made with, so the estimate on the originals
+// finds a position that is not the one the live C was drawn with. The conditions are made by the development tool, with a registration policy of
+// this file (its seam gate guard band is below its line, as the photo correction needs; the first half's policy is not), with the lower limit of
+// the seam difference that the photo correction needs (a number of this file, not a product value) or without it.
+//  - Swapped drawing, P is the condition's own position: the capture's level is photo-corrected, the photo correction's outcome is "corrected",
+//    the JPEG's mapping is the corrected mapping of the report and is not the mapping the live C was drawn with, the JPEG is another JPEG than
+//    the one that the given position alone makes, and it is the JPEG that the development window's assembly makes with its declaration true.
+//  - After that capture: the frozen runtime takes the corrected mapping and waits (P, its serial, its source and its amounts are as they were);
+//    the next StartLive draws the corrected mapping, bit for bit the JPEG's, and P becomes it with the source after-capture and the serial
+//    one more; the pipe's serial is that serial.
+//  - Capturing again, with the same originals: the capture is given that P (after-capture, the new serial), the position is kept (the
+//    photos agree with it) and the JPEG is made with the same mapping.
+//  - Another drawing, P is the after-capture position (not by hand, so the photos may correct it again): corrected again, with another mapping.
+//  - Hand position, the same originals as the first scene: not corrected ("kept-by-hand"); P is not moved and the JPEG has the hand position.
+//  - A condition without the lower limit, the same originals: not corrected ("kept-not-enabled"). The scenes that expect a correction say
+//    plainly when the capture did not correct, and why (a condition without the limit and a capture that does not declare that its live view
+//    takes the position are told apart), and the file ends with a count of the scenes that expected a correction against those that got one.
 // Everything is synthetic. No camera, no pipe, no window. Argument 1 is the repository root, argument 2 the shared rig profile v2 fixture folder.
 #include "agent_stage2_harness.hpp"
 
 #include "a0/m2/experimental/fixed_composite_creation_v3.hpp"
+#include "a0/phase0/experimental/live_capture_handoff.hpp"
 #include "a0/phase0/experimental/pair_review_synthetic.hpp"
 #include "a0/phase0/experimental/wpd_agent_product_still.hpp"
 #include "record_root_test_seam.hpp"
+#include "similarity_scene.hpp"
 #include "wpd_still_fake.hpp"
 
 #include <algorithm>
@@ -130,23 +155,43 @@ std::string BodyOf(const std::string& flat_source, const std::string& flat_head,
     return end == std::string::npos ? std::string{} : flat_source.substr(at, end + flat_end.size() - at);
 }
 void WindowConversionIsStillTheCopy(const fs::path& root_of_repository) {
-    const auto flat = WithoutSpaces(Source(root_of_repository, "src/phase0/experimental/live_placement_controls_ui.hpp"));
+    // The two functions live in the shared header that the window and the Agent both include. The copy above is read against their bodies there.
+    // A header that no longer holds them (once each) is a failure, not a note: the position that every scene gives the window's assembly is made
+    // by the shared function, and the copy is the only independent statement of what it has to make.
+    const auto flat = WithoutSpaces(Source(root_of_repository, "src/phase0/include/a0/phase0/experimental/live_capture_handoff.hpp"));
     const auto function = BodyOf(flat, WithoutSpaces("ConfirmedPositionOfGrant(const LivePlacementGrant& grant){"), "returnposition;}");
-    if (function.empty()) {
-        std::cerr << "[note] the development window no longer holds ConfirmedPositionOfGrant: the copy is not read against it" << std::endl;
-        return;
-    }
+    Expect(!function.empty(), "the shared header holds ConfirmedPositionOfGrant once");
     const auto expected = WithoutSpaces(
-        "ConfirmedPositionOfGrant(const LivePlacementGrant& grant){ namespace m2x=a0::m2::experimental; m2x::ConfirmedPosition position;"
+        "ConfirmedPositionOfGrant(const LivePlacementGrant& grant){ a0::m2::experimental::ConfirmedPosition position;"
         " position.mapping=grant.mapping; position.source=ConfirmedSourceOf(grant.source); position.serial=grant.serial;"
         " position.condition_sha256=grant.condition_sha256; if(grant.base_source)position.base_source=ConfirmedSourceOf(*grant.base_source);"
         " position.manual_entered=grant.hand_entered; return position;}");
-    Expect(function == expected, "the window's ConfirmedPositionOfGrant is the function that this file copies");
+    Expect(function == expected, "the shared header's ConfirmedPositionOfGrant is the function that this file copies");
     const auto source_of = BodyOf(flat, WithoutSpaces("ConfirmedSourceOf(LivePlacementSource source){"), "return*parsed;}");
+    Expect(!source_of.empty(), "the shared header holds ConfirmedSourceOf once");
     const auto expected_source = WithoutSpaces(
         "ConfirmedSourceOf(LivePlacementSource source){ const auto parsed=a0::m2::experimental::ParseConfirmedPositionSource(LivePlacementSourceCode(source));"
         " if(!parsed)throw std::logic_error(\"a position source that the report does not know\"); return *parsed;}");
-    Expect(source_of == expected_source, "the window's ConfirmedSourceOf is the function that this file copies");
+    Expect(source_of == expected_source, "the shared header's ConfirmedSourceOf is the function that this file copies");
+
+    // The window keeps no definition of its own and gives its capture what the shared function makes of the grant; the Agent's Confirmed returns it.
+    const auto window = WithoutSpaces(Source(root_of_repository, "src/phase0/experimental/live_placement_controls_ui.hpp"));
+    Expect(Count(window, WithoutSpaces("ConfirmedPositionOfGrant(const LivePlacementGrant& grant){")) == 0 &&
+            Count(window, WithoutSpaces("ConfirmedSourceOf(LivePlacementSource source){")) == 0,
+        "the window holds no definition of the conversion of its own");
+    Expect(Count(window, "position=ConfirmedPositionOfGrant(*begin.grant);") == 1, "the window's capture is given what the shared function makes of the grant");
+    const auto agent = WithoutSpaces(Source(root_of_repository, "src/phase0/include/a0/phase0/experimental/wpd_agent_product_still.hpp"));
+    Expect(Count(agent, "returnConfirmedPositionOfGrant(grant);") == 1, "the Agent's capture is given what the shared function makes of the grant");
+}
+
+// The Agent's capture passes its declaration (that its live view takes a position corrected from the photos) to the one call that makes the JPEG, and
+// the declaration is the constant that this file's photo scenes read. A capture that declares nothing never corrects (the scenes would say so by
+// the outcome "kept-not-enabled" on a condition that has the lower limit); this says it before any scene runs.
+void AgentPassesItsDeclaration(const fs::path& root_of_repository) {
+    const auto flat = WithoutSpaces(Source(root_of_repository, "src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v3_capture.hpp"));
+    Expect(Count(flat, WithoutSpaces("ComposePairWithSelection(request.setup.selection, parameters, std::nullopt, request.setup.position, true, agent_live_takes_photo_correction)")) == 1,
+        "the Agent's capture gives ComposePairWithSelection its declaration, the constant agent_live_takes_photo_correction");
+    Expect(Count(flat, WithoutSpaces("inline constexpr bool agent_live_takes_photo_correction = true;")) == 1, "the Agent's declaration is true");
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -251,10 +296,16 @@ public:
         return captured;
     }
 
+    // The originals that the next captures take (the same two bodies, another drawing).
+    void SetOriginals(std::array<std::vector<unsigned char>, 2> originals) { originals_ = std::move(originals); }
+
     // The development window's assembly of a composite from the same originals: ComposePairWithSelection with the position that the window
-    // makes of its grant (given here), its own review folder, and a preview geometry of its own (the window's differ from the Agent's).
+    // makes of its grant (given here), its own review folder, and a preview geometry of its own (the window's differ from the Agent's). The window
+    // declares that its live view takes a position corrected from the photos (`takes_photo_correction`, true as the window gives it); a scene
+    // may ask for the same call without the declaration, to see what the given position alone makes.
     std::optional<WindowMade> ComposeAsTheWindow(const WpdAgentStillCaptureSetup& setup, const unsigned view_width, const unsigned view_height,
-        const m2::SavedStillReview& product_review, std::optional<m2::ConfirmedPosition> position, const std::string& label) {
+        const m2::SavedStillReview& product_review, std::optional<m2::ConfirmedPosition> position, const std::string& label,
+        bool takes_photo_correction = true) {
         const auto review_folder = folder_ / ("window-" + std::to_string(++window_serial_)) / "review";
         fs::create_directories(review_folder);
         m2::StillReviewRequest request;
@@ -266,7 +317,7 @@ public:
         request.pair_id = "window-" + std::to_string(window_serial_);
         request.geometry = m2::PreviewReviewGeometry{view_width, view_height, view_width / 5U, 2, setup.geometry.revision + 1000U, setup.geometry.orientation};
         request.deadline = WpdAgentStillClock::now() + std::chrono::seconds{180};
-        const auto composed = ComposePairWithSelection(setup.selection, request, std::nullopt, std::move(position), true);
+        const auto composed = ComposePairWithSelection(setup.selection, request, std::nullopt, std::move(position), true, takes_photo_correction);
         Expect(composed.review.has_value(), label + ": the window's assembly made a composite: " + composed.detail);
         if (!composed.review) return std::nullopt;
         WindowMade made;
@@ -385,6 +436,13 @@ struct CaptureOptions {
     bool control{false};                      // also assemble with no position, and see that it is another JPEG
     bool refuse{false};                       // give the capture a position that its cover check refuses
     std::function<void()> after_freeze;       // called right after the view is frozen
+    // The photo correction. `corrected`: the photos are expected to move the position (the level is photo-corrected, the outcome is "corrected");
+    // the capture that does not correct says so, and why, and the scene ends there. `outcome`: when not empty, the outcome code that the report
+    // has to carry (the scenes that must not correct name the reason they do not).
+    bool corrected{false};
+    std::string outcome;
+    // Also assemble as the window does but without its declaration, and see that the given position alone makes another JPEG (a corrected scene).
+    bool control_given_position{false};
 };
 struct CaptureAgreement {
     bool ok{false};
@@ -392,12 +450,72 @@ struct CaptureAgreement {
     m2::RegisteredMapping drawn;              // the mapping that the picture on the screen was baked with
     std::string jpeg_sha256;
     unsigned unentered{};
+    std::string outcome;                      // the photo correction's outcome in the report ("none": the report has no record of it)
+    m2::RegisteredMapping jpeg_mapping;       // the mapping of the JPEG (the report's level)
+    std::optional<PositionSnapshot> after;    // P of the session after the capture, once it is drawn (a corrected scene)
 };
 
 const WpdAgentV3Warning* FindWarning(const WpdAgentV3Result& result, WpdAgentV3WarningCode code) {
     for (const auto& warning : result.warnings) if (warning.code == code) return &warning;
     return nullptr;
 }
+const WpdAgentV3Row* FindRow(const WpdAgentV3Result& result, const std::string& kind) {
+    for (const auto& row : result.rows) if (row.kind == kind) return &row;
+    return nullptr;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The photo correction as the report says it, and the words for a capture that did not correct.
+// ---------------------------------------------------------------------------------------------------------------------
+// A number of this file, not a product value: the lower limit of the seam difference (output px) that the conditions of the photo scenes carry.
+constexpr double kMadeUpLowerLimitPx = 0.5;
+constexpr const char* kMadeUpLowerLimitText = "0.5";
+
+bool SameCorrectionValue(const std::optional<m2::PhotoCorrectionRecord>& a, const std::optional<m2::PhotoCorrectionRecord>& b) {
+    if (a.has_value() != b.has_value()) return false;
+    if (!a) return true;
+    if (a->outcome != b->outcome || a->minimum_difference_px != b->minimum_difference_px || a->corrected_mapping.has_value() != b->corrected_mapping.has_value())
+        return false;
+    return !a->corrected_mapping || SameMappingValue(*a->corrected_mapping, *b->corrected_mapping);
+}
+
+// Why a capture left the position as it was: the row of the decision that held (photo_correction.hpp), in words.
+std::string ReasonOfOutcome(const std::string& outcome) {
+    static const std::pair<const char*, const char*> reasons[] = {
+        {"not-given", "the capture was not given a position of this condition"},
+        {"kept-not-enabled", "the capture has no usable lower limit (the condition carries none, or the capture did not declare that its live view takes the position)"},
+        {"kept-by-hand", "the position was set by hand"},
+        {"kept-estimate-not-verified", "the estimate on the originals is missing or not trusted, or gave no mapping or no difference"},
+        {"kept-beyond-range", "the estimate is beyond the condition's range"},
+        {"kept-difference-within-band", "the seam difference is not above the lower limit"},
+        {"kept-gate-unmeasured", "the seam gate has no maximum on the given position, or its lines are not usable"},
+        {"kept-gate-within-line", "the seam gate on the given position is within its line"},
+        {"kept-time-budget", "the time plan of the capture has no stage for a remake"},
+        {"kept-remade-unmeasured", "the seam gate on the remade composite has no maximum"},
+        {"kept-no-improvement", "the remade composite is not better than the first one"},
+        {"none", "the report holds no record of the photo correction"},
+    };
+    for (const auto& [code, text] : reasons) if (outcome == code) return text;
+    return "an outcome that this file does not know";
+}
+// The sentence for a scene that expected a correction and did not get one. "The capture did not correct" is told apart from every way the
+// correction can be wrong: it names the outcome and the row's reason, and, for "kept-not-enabled", whether the condition has the lower limit
+// (then it is the capture's declaration that is missing: agent_live_takes_photo_correction) or not.
+std::string DidNotCorrect(const std::string& outcome, bool condition_has_the_limit, const m2::SavedFixedCompositeRegistration& record) {
+    std::string text = "the capture did not correct the position from the photos: outcome " + outcome + " (" + ReasonOfOutcome(outcome) + ")";
+    if (outcome == "kept-not-enabled") {
+        text += condition_has_the_limit
+            ? std::string("; the condition carries the lower limit, so the capture's declaration is what is missing (agent_live_takes_photo_correction is ") +
+                (agent_live_takes_photo_correction ? "true" : "false") + ")"
+            : std::string("; the condition carries no lower limit");
+    }
+    const auto sentence = PhotoCorrectionText(record);
+    if (!sentence.empty()) text += "; the report says: " + sentence;
+    return text;
+}
+
+// The scenes that expected a correction, and the ones that got it (the count at the end of the photo scenes).
+int scenes_expecting_a_correction = 0, scenes_that_corrected = 0;
 
 CaptureAgreement CaptureHere(Agent& agent, StillRig& rig, const std::string& label, const CaptureOptions& options) {
     CaptureAgreement agreement;
@@ -429,6 +547,8 @@ CaptureAgreement CaptureHere(Agent& agent, StillRig& rig, const std::string& lab
             SameMappingBits(grant.mapping, agreement.given.mapping) && SameMappingBits(view->drawn->live->baked, agreement.given.mapping),
         label + ": the grant is P as it was drawn, with its serial, source and amounts");
     Expect(runtime->Status().placement.capturing, label + ": P is held for the capture");
+    // The copy of the conversion and the shared function make one position of this grant (the text of the shared function is read in main).
+    Expect(SamePositionValue(WindowConfirmedPositionOfGrant(grant), ConfirmedPositionOfGrant(grant)), label + ": the copy of the conversion and the shared function make one position of the grant");
 
     // The Live View is closed, as the host does before the shutter.
     Expect(agent.session.BeginStillClose(), label + ": the Live View is asked to stop for the capture");
@@ -456,18 +576,74 @@ CaptureAgreement CaptureHere(Agent& agent, StillRig& rig, const std::string& lab
     const auto& record = *captured->saved.fixed_composite_registration;
     const auto& registration = record.registration;
     const auto level_name = [](m2::GeometryLevel level) { return std::string(m2::GeometryLevelCode(level)); };
-    std::cerr << "  " << label << ": level " << level_name(registration.level.level) << ", serial " << agreement.given.serial << ", unentered presses "
-              << agreement.unentered << std::endl;
+    agreement.outcome = registration.photo_correction ? registration.photo_correction->outcome : std::string("none");
+    agreement.jpeg_mapping = registration.level.mapping;
+    std::cerr << "  " << label << ": level " << level_name(registration.level.level) << ", photo correction " << agreement.outcome << ", serial "
+              << agreement.given.serial << ", unentered presses " << agreement.unentered << std::endl;
+
+    // The answer goes back to the frozen runtime, as the Agent's job does it (at the end of the capture, whatever it found).
+    const auto give_the_answer_back = [&] {
+        agent.session.EndStillClose();
+        try {
+            product::ApplyVerifiedReview(*view->runtime, *captured->verified);
+        } catch (const std::exception& error) {
+            Expect(false, label + ": the verified review is applied: " + error.what());
+            view->runtime->EndCapture();
+        }
+    };
+
+    // A scene that expects the photos to correct the position: when the capture did not, the scene says so and why, and goes no further (every
+    // later line would only repeat it in the words of the JPEG and the live C).
+    if (options.corrected) {
+        ++scenes_expecting_a_correction;
+        const auto& condition = view->condition.source.loaded_v3->condition;
+        const bool corrected_here = agreement.outcome == "corrected";
+        Expect(agent_live_takes_photo_correction, label + ": the Agent declares that its live view takes a position corrected from the photos");
+        Expect(condition.registration.photo_correction.has_value() && condition.registration.photo_correction->minimum_seam_difference_px == kMadeUpLowerLimitPx,
+            label + ": the condition of the scene carries the lower limit of the seam difference");
+        Expect(corrected_here, label + ": " + (corrected_here ? std::string("the capture corrected the position from the photos")
+                                                              : DidNotCorrect(agreement.outcome, condition.registration.photo_correction.has_value(), record)));
+        if (!corrected_here) {
+            give_the_answer_back();
+            return agreement;
+        }
+        ++scenes_that_corrected;
+        const auto* correction_row = FindRow(captured->completion.result, "correction");
+        Expect(captured->completion.result.record.photo_correction == WpdAgentV3PhotoCorrection::Corrected && correction_row != nullptr && !correction_row->text.empty(),
+            label + ": the capture's result says the photo correction in its record and in its row");
+    }
+    if (!options.outcome.empty()) {
+        Expect(agreement.outcome == options.outcome, label + ": the photo correction's outcome is " + options.outcome + " (" + ReasonOfOutcome(options.outcome) + "), not " +
+            agreement.outcome + " (" + ReasonOfOutcome(agreement.outcome) + ")");
+        std::cerr << "  " << label << ": the position was not corrected from the photos, as the scene expects: " << ReasonOfOutcome(agreement.outcome) << std::endl;
+    }
 
     // The report: the position as given, the level it was made at, and the mapping of the JPEG.
     Expect(registration.confirmed_position.has_value() && SamePositionValue(*registration.confirmed_position, *setup.position),
         label + ": the report holds the position that the capture was given, as it was given");
     Expect(registration.level.level == options.level, label + ": the level is " + level_name(options.level) + ", not " + level_name(registration.level.level));
     Expect(!registration.composite_fallback.has_value() && !registration.refused_position.has_value(), label + ": the report has no last resort and no refused position");
-    Expect(registration.confirmed_check.has_value() && registration.confirmed_check->used == (options.level == m2::GeometryLevel::confirmed),
-        label + ": the check says the position was used exactly when the level is confirmed");
+    if (options.corrected) {
+        // A remade composite: the given position was measured against the estimate and was not what the JPEG was made with.
+        Expect(registration.confirmed_check.has_value() && !registration.confirmed_check->used && registration.confirmed_check->seam_difference_px.has_value() &&
+                *registration.confirmed_check->seam_difference_px > kMadeUpLowerLimitPx,
+            label + ": the check says the given position was not used and the photos put it further from the estimate than the lower limit");
+    } else {
+        Expect(registration.confirmed_check.has_value() && registration.confirmed_check->used == (options.level == m2::GeometryLevel::confirmed),
+            label + ": the check says the position was used exactly when the level is confirmed");
+    }
     Expect(!registration.level.mapping.parallax.has_value(), label + ": the JPEG's mapping has no layer 2");
-    if (!options.refuse) {
+    if (options.corrected) {
+        const auto& decided = *registration.photo_correction;
+        Expect(decided.minimum_difference_px.has_value() && *decided.minimum_difference_px == kMadeUpLowerLimitPx &&
+                decided.seam_difference_px == registration.confirmed_check->seam_difference_px,
+            label + ": the report keeps the lower limit and the seam difference that the decision read");
+        Expect(decided.corrected_mapping.has_value() && SameMappingValue(*decided.corrected_mapping, registration.level.mapping),
+            label + ": the JPEG's mapping is the corrected mapping of the report");
+        // The photos moved the position: the JPEG's mapping is not the one the live C was drawn with, and the given position is still on record.
+        Expect(!SameMappingValue(registration.level.mapping, agreement.drawn), label + ": the corrected mapping is not the mapping that the live C was drawn with");
+        Expect(SameMappingValue(registration.confirmed_position->mapping, agreement.drawn), label + ": the position in the report is still the mapping that the live C was drawn with");
+    } else if (!options.refuse) {
         // The one that matters: the mapping the picture was baked with is the mapping the JPEG was drawn with.
         Expect(SameMappingValue(registration.level.mapping, agreement.drawn), label + ": the JPEG's mapping is the mapping that the live C was drawn with");
         Expect(SameMappingValue(registration.confirmed_position->mapping, agreement.drawn), label + ": the position in the report is the mapping that the live C was drawn with");
@@ -482,9 +658,10 @@ CaptureAgreement CaptureHere(Agent& agent, StillRig& rig, const std::string& lab
             label + ": the result tells that the cover check refused the position");
     }
 
-    // The development window's assembly of the same originals with the same grant.
+    // The development window's assembly of the same originals with the same grant (the position that the shared function makes of it, and the
+    // declaration that its live view takes a corrected position).
     agreement.jpeg_sha256 = captured->saved.jpeg_sha256;
-    const auto window = rig.ComposeAsTheWindow(setup, view->drawn->view_width, view->drawn->view_height, captured->saved, WindowConfirmedPositionOfGrant(window_grant), label);
+    const auto window = rig.ComposeAsTheWindow(setup, view->drawn->view_width, view->drawn->view_height, captured->saved, ConfirmedPositionOfGrant(window_grant), label);
     if (window) {
         const auto& other = window->saved.fixed_composite_registration->registration;
         Expect(window->jpeg_sha256 == captured->saved.jpeg_sha256, label + ": the capture's JPEG is the JPEG of the window's assembly of the same originals and grant");
@@ -492,30 +669,75 @@ CaptureAgreement CaptureHere(Agent& agent, StillRig& rig, const std::string& lab
                 other.confirmed_position.has_value() && SamePositionValue(*other.confirmed_position, *registration.confirmed_position) &&
                 SameCheckValue(other.confirmed_check, registration.confirmed_check) && other.composite_fallback == registration.composite_fallback,
             label + ": the window's report says what the capture's report says of the position and the level");
+        Expect(SameCorrectionValue(other.photo_correction, registration.photo_correction),
+            label + ": the window's report says what the capture's report says of the photo correction (its outcome and its corrected mapping)");
     }
     if (options.control) {
         const auto control = rig.ComposeAsTheWindow(setup, view->drawn->view_width, view->drawn->view_height, captured->saved, std::nullopt, label + " (no position)");
         Expect(control.has_value() && control->jpeg_sha256 != captured->saved.jpeg_sha256,
             label + ": a capture that is given no position makes another JPEG (the comparison sees the position)");
     }
+    if (options.control_given_position) {
+        // The same call without the declaration keeps the given position: another JPEG than the corrected one, at the level confirmed.
+        const auto kept = rig.ComposeAsTheWindow(setup, view->drawn->view_width, view->drawn->view_height, captured->saved, ConfirmedPositionOfGrant(window_grant),
+            label + " (given position, no declaration)", false);
+        Expect(kept.has_value() && kept->jpeg_sha256 != captured->saved.jpeg_sha256,
+            label + ": the given position alone makes another JPEG than the corrected one (the comparison sees the correction)");
+        if (kept) {
+            const auto& stayed = kept->saved.fixed_composite_registration->registration;
+            Expect(stayed.level.level == m2::GeometryLevel::confirmed && SameMappingValue(stayed.level.mapping, agreement.drawn) && stayed.photo_correction.has_value() &&
+                    stayed.photo_correction->outcome == "kept-not-enabled",
+                label + ": without the declaration the same call keeps the given position (kept-not-enabled, level confirmed)");
+        }
+    }
 
     // The answer goes back to the frozen runtime, as the Agent's job does it; then Live starts again, as the host does.
-    agent.session.EndStillClose();
-    try {
-        product::ApplyVerifiedReview(*view->runtime, *captured->verified);
-    } catch (const std::exception& error) {
-        Expect(false, label + ": the verified review is applied: " + error.what());
-        view->runtime->EndCapture();
-    }
+    give_the_answer_back();
     Expect(!runtime->Status().placement.capturing, label + ": P is free after the answer");
     Expect(SameSnapshot(SnapshotOf(*runtime), agreement.given), label + ": the answer leaves P, its serial, its source and its amounts as they were");
+    {
+        // A corrected mapping waits to be drawn (taken only when the machine allows it); any other record leaves nothing waiting.
+        const auto wanted = runtime->Status().placement.photo_corrected_wanted;
+        if (options.corrected) {
+            Expect(wanted.has_value() && SameMappingBits(*wanted, captured->verified->registration.level.mapping),
+                label + ": the frozen runtime waits to draw the corrected mapping of the record");
+        } else {
+            Expect(!wanted.has_value(), label + ": the answer leaves no corrected position waiting");
+        }
+    }
     Expect(StartAndDraw(agent).has_value(), label + ": Live starts again with a picture");
+    if (options.corrected) {
+        // The first picture of the new session can be drawn with the base plan, which is still P (the corrected mapping is baked and committed by
+        // the next pass of the worker). Wait for the commit, which is the serial one more; the settled picture below is then the corrected one.
+        Expect(PumpUntil(agent, [&] {
+                   const auto next_runtime = agent.session.PositionRuntime();
+                   return next_runtime != nullptr && next_runtime->Status().placement.serial == agreement.given.serial + 1;
+               }, 30000),
+            label + ": the next session draws the corrected mapping and makes it P (the serial is one more)");
+    }
     Expect(SettledNow(agent).has_value(), label + ": the picture after the capture is of P");
     const auto carried_runtime = agent.session.PositionRuntime();
     const auto after = agent.session.LastPicture();
     Expect(carried_runtime != nullptr && carried_runtime != runtime && after.has_value() && after->plan != nullptr && after->plan->live != nullptr,
         label + ": the next session has a runtime of its own and a picture");
-    if (carried_runtime && after && after->plan && after->plan->live) {
+    if (options.corrected && carried_runtime && after && after->plan && after->plan->live) {
+        // The next StartLive draws the corrected mapping with no estimate and makes it P: the JPEG's mapping to the bit, the source after-capture,
+        // the serial one more, no hand amounts; the pipe says that serial.
+        const auto& corrected_mapping = captured->verified->registration.level.mapping;
+        const auto next = SnapshotOf(*carried_runtime);
+        agreement.after = next;
+        Expect(SameMappingBits(next.mapping, corrected_mapping) && next.source == LivePlacementSource::after_capture && next.serial == agreement.given.serial + 1 &&
+                !next.entered.has_value(),
+            label + ": the next StartLive makes the corrected mapping P: its source is after-capture, its serial is one more, it has no hand amounts");
+        const auto next_view = carried_runtime->Status().placement;
+        Expect(!next_view.photo_corrected_wanted.has_value() && !next_view.photo_corrected_not_drawn, label + ": nothing waits and nothing failed to be drawn after the corrected mapping was drawn");
+        Expect(SameMappingBits(after->plan->live->baked, corrected_mapping) && after->placement_serial == next.serial,
+            label + ": the picture after the capture is baked with the corrected mapping and carries the new serial");
+        Expect(SameMappingValue(after->plan->live->baked, registration.level.mapping),
+            label + ": the live C after the capture is drawn with the mapping that the JPEG was made with");
+        Expect(!SameMappingBits(after->plan->live->baked, agreement.drawn), label + ": the live C moved from the position it was drawn with before the capture");
+        Expect(static_cast<std::uint64_t>(State(agent).placement.serial) == next.serial, label + ": the pipe's state says the new serial");
+    } else if (carried_runtime && after && after->plan && after->plan->live) {
         Expect(SameSnapshot(SnapshotOf(*carried_runtime), agreement.given), label + ": the next StartLive carries P, its serial, its source and its amounts");
         Expect(SameMappingBits(after->plan->live->baked, agreement.given.mapping) && after->placement_serial == agreement.given.serial,
             label + ": the picture after the capture is baked with P");
@@ -660,13 +882,217 @@ void APositionTheCoverCheckRefuses(const fs::path& folder, StillRig& rig) {
     StopAndWait(agent);
 }
 
-// A position that the photo correction moved is not in the product yet: the capture's compose call gives the declaration false and
-// ApplyVerifiedReview refuses the level photo-corrected. This is where the case goes when the change that takes it is in, in the same chain as
-// CaptureHere: a condition with the lower limit of the correction; the report's level photo-corrected with the corrected mapping; the frozen runtime
-// takes that mapping; the picture that the next StartLive draws is baked with it; and the JPEG is the window's assembly with the declaration true.
-// Nothing is checked here until then (no Expect: a case that checks nothing must not count as one).
+// ---------------------------------------------------------------------------------------------------------------------
+// The photo scenes: originals that hold a drawing, and conditions of this file's own.
+// ---------------------------------------------------------------------------------------------------------------------
+// The conditions of these scenes are made by the development tool from the side-by-side rig of pair_review_synthetic.hpp (the shared profile with
+// the matrices and the lens of that rig: the cameras side by side, 10 pixels per mm), over a region inside the overlap, at 254 dpi (0.1 mm for a
+// pixel). The first half's conditions (a region of 18 x 8 mm at 1016 dpi, and a policy whose seam gate guard band is above its line) are not used: the
+// first leaves the estimate nothing to work on, and the second makes the photo correction's row "the seam gate's lines are not usable" hold.
+constexpr std::array<long long, 4> kPhotoRegion{600000, 100000, 700000, 300000};
+constexpr std::uint32_t kPhotoDpi = 254;
+// Where camera B's copy of a drawing lies from the nominal place (mm, document plane): numbers of this file, one pair for each drawing.
+constexpr double kFirstShiftXMm = 0.75, kFirstShiftYMm = -0.375;
+constexpr double kSecondShiftXMm = -0.5, kSecondShiftYMm = 0.25;
+
+// The registration policy of the photo scenes: the ranges, limits and lines of the sample condition of pair_review_synthetic.hpp (the ones the
+// corrected capture of the window's test is known to run with), the seam gate's guard band below its line, and the photo correction's lower limit
+// of the seam difference when asked for.
+std::string DrawingPolicy(bool with_lower_limit) {
+    return std::string("{\"schema\":\"a0.wpd-registration-policy.v1\",\"registration\":{\"envelope\":{\"positionMm\":10,\"rotationDeg\":2,"
+               "\"tiltDeg\":1,\"heightPercent\":5},"
+               "\"limits\":{\"brownLoweAlpha\":8,\"brownLoweBeta\":0.3,\"minimumUniqueBlocks\":2,\"maximumPredictionSigmaPx\":1,\"maximumResidualRmsPx\":0.5,"
+               "\"maximumResidualP95Px\":1,\"maximumBinBiasPx\":0.5,\"convergencePx\":0.02,\"startAgreementPx\":0.3},"
+               "\"geometry\":{\"omegaMarginPx\":8,\"guardPx\":72,\"bandHalfWidthPx\":256},\"surfaceEnvelope\":{\"heightMm\":40,\"tiltDeg\":8},"
+               "\"applyBeyondEnvelope\":true,\"surfaceScaleWarnPercent\":null,\"parallax\":{\"maxLiftMm\":1},\"live\":null") +
+        (with_lower_limit ? std::string(",\"photoCorrection\":{\"minimumSeamDifferencePx\":") + kMadeUpLowerLimitText + "}" : std::string()) +
+        "},\"seamGate\":{\"limitPx\":1,\"guardBandPx\":0.25},\"revisionRules\":{\"manualAdjustmentMaxSeamPx\":null}}";
+}
+
+// A settings folder of the photo scenes: the policy above, the profile of the side-by-side rig, and a condition v3 made by the tool.
+fs::path MakeDrawingSettings(const std::string& name, bool with_lower_limit) {
+    const auto root = NewFolder(name);
+    WriteAll(root / "wpd-registration-policy.json", DrawingPolicy(with_lower_limit));
+    const auto source = NewFolder(name + "-profile");
+    const auto profile_file = source / "rig-profile.json";
+    WriteAll(profile_file, synthetic::ProfileText(ReadAll(profile_path), false));
+    FixedConditionV3Request request;
+    request.settings_folder = root;
+    request.kind = m2::FixedCompositeRevisionKind::created;
+    request.profile = profile_file;
+    request.region_um = kPhotoRegion;
+    request.dpi = kPhotoDpi;
+    request.layer_two = m2::LayerTwoStrainDesignV3{64.0, 0.5};
+    const auto made = MakeToolCondition(request);
+    Expect(made.made, name + ": the tool made the condition v3 of the photo scenes: " + made.message);
+    RemoveAll(source);
+    return root;
+}
+
+// A drawing: a scene of ruled lines, boxes and glyph blocks (similarity_scene.hpp), 5 pixels per mm over the strip around the overlap of the rig
+// (X 546 to 756 mm, Y -13 to 485 mm of the document plane); the paper's colour outside it.
+struct DrawingWorld {
+    similarity_scene::Scene scene;
+    static constexpr double kX0 = 546, kY0 = -13, kPerMm = 5;
+    explicit DrawingWorld(std::uint64_t seed)
+        : scene(similarity_scene::MakeScene(static_cast<int>((756 - kX0) * kPerMm), static_cast<int>((485 - kY0) * kPerMm), 0, 0, seed)) {}
+    double At(double x_mm, double y_mm) const {
+        const double sx = scene.ox + (x_mm - kX0) * kPerMm, sy = scene.oy + (y_mm - kY0) * kPerMm;
+        const int x0 = static_cast<int>(std::floor(sx)), y0 = static_cast<int>(std::floor(sy));
+        if (x0 < 0 || y0 < 0 || x0 + 1 >= scene.width || y0 + 1 >= scene.height) return 232;
+        const double fx = sx - x0, fy = sy - y0;
+        const auto* t = scene.v.data() + static_cast<std::size_t>(y0) * scene.width + x0;
+        const auto* b = t + scene.width;
+        return (t[0] * (1 - fx) + t[1] * fx) * (1 - fy) + (b[0] * (1 - fx) + b[1] * fx) * fy;
+    }
+};
+
+// The columns [u0, u1) of a raw frame, as the camera's own projection sees the drawing; the drawing is moved by (shift_x_mm, shift_y_mm) first
+// (the drawing that camera B sees is not where the condition has it). The projection is read at the points of a grid of 8 pixels and
+// interpolated between them, in four threads.
+void FillDrawing(render::BgrImage& image, const render::CameraProjection& camera, unsigned u0, unsigned u1, const DrawingWorld& drawing, double shift_x_mm,
+    double shift_y_mm) {
+    constexpr unsigned step = 8;
+    constexpr unsigned kHeightOfFrame = synthetic::kHeight;
+    const unsigned gw = (u1 - u0 + step - 1) / step + 2, gh = (kHeightOfFrame + step - 1) / step + 2;
+    std::vector<render::Point> grid(static_cast<std::size_t>(gw) * gh);
+    for (unsigned gj = 0; gj < gh; ++gj)
+        for (unsigned gi = 0; gi < gw; ++gi) {
+            render::Point doc{};
+            if (!m2::TryDocumentPointOfRawPixel(camera, {double(u0 + gi * step), double(gj * step)}, doc)) throw std::runtime_error("the profile has no document point for a pixel of the grid");
+            grid[static_cast<std::size_t>(gj) * gw + gi] = doc;
+        }
+    const auto rows = [&](unsigned v0, unsigned v1) {
+        for (unsigned v = v0; v < v1; ++v) {
+            const unsigned gj = v / step;
+            const double fy = (v % step) / double(step);
+            auto* out = image.bgr.data() + (static_cast<std::size_t>(v) * synthetic::kWidth + u0) * 3;
+            for (unsigned u = u0; u < u1; ++u, out += 3) {
+                const unsigned gi = (u - u0) / step;
+                const double fx = ((u - u0) % step) / double(step);
+                const auto& p00 = grid[static_cast<std::size_t>(gj) * gw + gi];
+                const auto& p10 = grid[static_cast<std::size_t>(gj) * gw + gi + 1];
+                const auto& p01 = grid[static_cast<std::size_t>(gj + 1) * gw + gi];
+                const auto& p11 = grid[static_cast<std::size_t>(gj + 1) * gw + gi + 1];
+                similarity_scene::Put(out, drawing.At((p00.x * (1 - fx) + p10.x * fx) * (1 - fy) + (p01.x * (1 - fx) + p11.x * fx) * fy - shift_x_mm,
+                    (p00.y * (1 - fx) + p10.y * fx) * (1 - fy) + (p01.y * (1 - fx) + p11.y * fx) * fy - shift_y_mm));
+            }
+        }
+    };
+    std::vector<std::thread> pool;
+    for (unsigned t = 0; t < 4; ++t) pool.emplace_back(rows, kHeightOfFrame * t / 4, kHeightOfFrame * (t + 1) / 4);
+    for (auto& worker : pool) worker.join();
+}
+
+// The two originals of one drawing as the two bodies shoot them: camera A sees it where the condition has it, camera B sees it moved by the shift.
+std::array<std::vector<unsigned char>, 2> MakeDrawingOriginals(const fs::path& folder, const m2::LoadedFixedCompositeConditionV3& loaded, const DrawingWorld& drawing,
+    double shift_x_mm, double shift_y_mm) {
+    fs::create_directories(folder);
+    auto a = synthetic::Flat(128), b = synthetic::Flat(128);
+    const auto& parameters = loaded.profile.parameters;
+    FillDrawing(a, parameters.camera_a, 5560, synthetic::kWidth, drawing, 0.0, 0.0);
+    FillDrawing(b, parameters.camera_b, 0, 1800, drawing, shift_x_mm, shift_y_mm);
+    std::array<std::vector<unsigned char>, 2> bytes;
+    for (std::uint32_t i = 0; i < 2; ++i) {
+        const auto path = folder / (i == 0 ? "a.jpg" : "b.jpg");
+        synthetic::WriteJpeg(path, i == 0 ? a : b);
+        bytes[i] = synthetic::ReadBytes(path);
+        Must(!bytes[i].empty(), "an original of a drawing was encoded");
+    }
+    Must(bytes[0] != bytes[1], "the two originals of a drawing can be told apart");
+    return bytes;
+}
+
+// The photo scenes. Every capture goes through the chain of CaptureHere; the scenes that expect a correction are counted, and a capture that did not
+// correct says so and why (DidNotCorrect), so that a scene that is quiet because the capture kept the position can never pass.
 void PhotoCorrectedPositionAfterCapture() {
-    std::cerr << "  (not written yet: waits for the change that makes the live view take a position corrected from the photos)" << std::endl;
+    const auto with_limit = MakeDrawingSettings("photo-with-limit", true);
+    const auto without_limit = MakeDrawingSettings("photo-without-limit", false);
+    const auto condition = ReadAgentCondition(with_limit, kHash);
+    const auto plain = ReadAgentCondition(without_limit, kHash);
+    Expect(condition.Read(), "photo: the condition with the lower limit is read");
+    Expect(plain.Read(), "photo: the condition without the lower limit is read");
+    if (condition.Read() && plain.Read()) {
+        const auto& limit = condition.source.loaded_v3->condition.registration.photo_correction;
+        Expect(limit.has_value() && limit->minimum_seam_difference_px == kMadeUpLowerLimitPx, "photo: the condition of the scenes carries the lower limit of the seam difference");
+        Expect(!plain.source.loaded_v3->condition.registration.photo_correction.has_value(), "photo: the other condition carries none");
+        Expect(condition.source.loaded_v3->condition.seam_gate.guard_band_px < condition.source.loaded_v3->condition.seam_gate.limit_px,
+            "photo: the seam gate's guard band is below its line (the photo correction reads the lines as usable only so)");
+
+        // The originals: two drawings, each seen by A in place and by B moved. The rig holds the first.
+        const auto scratch = NewFolder("photo-originals");
+        const DrawingWorld first_drawing(17), second_drawing(29);
+        const auto first = MakeDrawingOriginals(scratch / "first", *condition.source.loaded_v3, first_drawing, kFirstShiftXMm, kFirstShiftYMm);
+        const auto second = MakeDrawingOriginals(scratch / "second", *condition.source.loaded_v3, second_drawing, kSecondShiftXMm, kSecondShiftYMm);
+        RemoveAll(scratch);
+        StillRig rig(first);
+
+        // 1. The drawing was swapped and P is the condition's own position. Corrected; the live C then draws the corrected mapping; a retake with the
+        // same drawing keeps it; another drawing corrects it again (P is not by hand: after-capture).
+        {
+            Agent agent(Boundaries(with_limit));
+            Expect(StartAndDraw(agent).has_value(), "photo: a picture of the condition's position");
+            CaptureOptions swapped;
+            swapped.corrected = true;
+            swapped.level = m2::GeometryLevel::photo_corrected;
+            swapped.control_given_position = true;
+            const auto one = CaptureHere(agent, rig, "photo, swapped drawing", swapped);
+            Expect(one.ok && one.given.source == LivePlacementSource::fixed_condition && !one.given.entered.has_value() && one.after.has_value(),
+                "photo, swapped drawing: P was the condition's own position and the capture corrected it");
+            if (one.ok && one.after) {
+                CaptureOptions again;
+                again.outcome = "kept-difference-within-band";
+                const auto two = CaptureHere(agent, rig, "photo, the same drawing again", again);
+                Expect(two.ok && two.given.source == LivePlacementSource::after_capture && two.given.serial == one.given.serial + 1 &&
+                        SameMappingBits(two.given.mapping, one.after->mapping) && !two.given.entered.has_value(),
+                    "photo, the same drawing again: the capture is given the corrected position (after-capture, the new serial)");
+                Expect(two.ok && SameMappingValue(two.jpeg_mapping, one.jpeg_mapping), "photo, the same drawing again: the retake is made with the mapping of the first JPEG");
+                std::cerr << "  photo, the same drawing again: the retake's JPEG is " << (two.ok && two.jpeg_sha256 == one.jpeg_sha256 ? "the same as" : "another than")
+                          << " the corrected JPEG" << std::endl;
+
+                rig.SetOriginals(second);
+                CaptureOptions other;
+                other.corrected = true;
+                other.level = m2::GeometryLevel::photo_corrected;
+                const auto three = CaptureHere(agent, rig, "photo, another drawing", other);
+                Expect(three.ok && three.given.source == LivePlacementSource::after_capture && SameMappingBits(three.given.mapping, one.after->mapping) &&
+                        three.after.has_value() && three.after->source == LivePlacementSource::after_capture,
+                    "photo, another drawing: P was the after-capture position and the capture corrected it again");
+                Expect(three.ok && !SameMappingValue(three.jpeg_mapping, one.jpeg_mapping), "photo, another drawing: the mapping is another than the first drawing's");
+            }
+            StopAndWait(agent);
+        }
+
+        // 2. The same drawing as the first scene (the photos would correct it), P set by hand: not corrected, the hand position stays.
+        {
+            rig.SetOriginals(first);
+            Agent agent(Boundaries(with_limit));
+            Expect(StartAndDraw(agent).has_value(), "photo, hand: a picture of the condition's position");
+            MoveBy(agent, {{WpdAgentV2Direction::Right, kCoarse}, {WpdAgentV2Direction::Up, kFine}}, "photo, hand steps");
+            CaptureOptions by_hand;
+            by_hand.outcome = "kept-by-hand";
+            const auto held = CaptureHere(agent, rig, "photo, hand position", by_hand);
+            Expect(held.ok && held.given.source == LivePlacementSource::manual && held.given.entered.has_value(), "photo, hand position: P is a hand position and stays one");
+            StopAndWait(agent);
+        }
+
+        // 3. The same drawing, a condition without the lower limit: not corrected, and the scene says it is the limit that is missing.
+        {
+            Agent agent(Boundaries(without_limit));
+            Expect(StartAndDraw(agent).has_value(), "photo, no limit: a picture of the condition's position");
+            CaptureOptions no_limit;
+            no_limit.outcome = "kept-not-enabled";
+            const auto kept = CaptureHere(agent, rig, "photo, condition without the lower limit", no_limit);
+            Expect(kept.ok && kept.given.source == LivePlacementSource::fixed_condition, "photo, condition without the lower limit: P is the condition's own position and stays");
+            StopAndWait(agent);
+        }
+
+        // The count: every scene that expected a correction got one (and there were two of them).
+        std::cerr << "  photo correction: " << scenes_that_corrected << " of " << scenes_expecting_a_correction << " scenes that expected a correction got one" << std::endl;
+        Expect(scenes_expecting_a_correction == 2 && scenes_that_corrected == scenes_expecting_a_correction,
+            "photo: both scenes that expect a correction ran, and the capture corrected the position in each");
+    }
+    for (const auto& folder : {with_limit, without_limit}) RemoveAll(folder);
 }
 
 }  // namespace
@@ -681,23 +1107,27 @@ int main(int argc, char* argv[]) {
         const wpd_agent_still_capture_detail::CaptureApartment apartment;
         step("the window's conversion");
         WindowConversionIsStillTheCopy(root);
+        AgentPassesItsDeclaration(root);
         const auto normal = MakeSettings("capture-normal", false, kRegion);
         const auto rotated = MakeSettings("capture-rotated", true, kRegion);
-        const auto scratch = NewFolder("capture-originals");
-        step("originals");
-        StillRig rig(MakeOriginals(scratch));
-        RemoveAll(scratch);
-        step("hand positions, normal mount");
-        HandPositionsInTheNormalMount(normal, rig);
-        step("hand position, turned mount");
-        HandPositionInTheTurnedMount(rotated, rig);
-        step("stale serials and a press on its way");
-        StaleSerialsAndAPressOnItsWay(normal, rig);
-        step("a position that the cover check refuses");
-        APositionTheCoverCheckRefuses(normal, rig);
+        {
+            // The first half: originals that hold no scene (blocks of levels), a rig of its own that is gone before the photo scenes make theirs.
+            const auto scratch = NewFolder("capture-originals");
+            step("originals");
+            StillRig rig(MakeOriginals(scratch));
+            RemoveAll(scratch);
+            step("hand positions, normal mount");
+            HandPositionsInTheNormalMount(normal, rig);
+            step("hand position, turned mount");
+            HandPositionInTheTurnedMount(rotated, rig);
+            step("stale serials and a press on its way");
+            StaleSerialsAndAPressOnItsWay(normal, rig);
+            step("a position that the cover check refuses");
+            APositionTheCoverCheckRefuses(normal, rig);
+        }
+        for (const auto& folder : {normal, rotated}) RemoveAll(folder);
         step("a position corrected from the photos");
         PhotoCorrectedPositionAfterCapture();
-        for (const auto& folder : {normal, rotated}) RemoveAll(folder);
     } catch (const std::exception& e) {
         ++failures;
         std::cerr << "unexpected exception: " << e.what() << std::endl;
