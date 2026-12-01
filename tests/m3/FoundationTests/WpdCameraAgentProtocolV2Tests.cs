@@ -1188,9 +1188,10 @@ static class WpdCameraAgentProtocolV2Tests
     // press), and no other one.
     //
     // The joined video stage (WpdCompositeStageViewModel.cs) is held the same way, by a check of its own: it may name the
-    // client's interface, the stage 2 lifecycle it is given, the state, the press and the picture types it reads, and no
-    // other one, so it names neither the codec, nor the lifetime, nor the concrete client; and it never says "hello" to
-    // the client (the first hello is the lifecycle's). The screen reaches the stage 2 Agent only through that file.
+    // client's interface, the stage 2 lifecycle it is given, the state, the press and the picture types it reads, and the
+    // protocol class for its refusal codes (RefusalCodes) alone, and no other one, so it names neither the codec, nor the
+    // lifetime, nor the concrete client; and it never says "hello" to the client (the first hello is the lifecycle's). The
+    // screen reaches the stage 2 Agent only through that file.
     //
     // The window's file (MainWindow.xaml.cs) names the stage three times (the product's constructor, the constructor for a test
     // root and the private one) and the stage 2 lifecycle once, in the one place that makes both.
@@ -1236,10 +1237,12 @@ static class WpdCameraAgentProtocolV2Tests
 
         var stageFile = Path.Combine(source, "m3", "OperatorShell", "ViewModels", "WpdCompositeStageViewModel.cs");
         Check.True(File.Exists(stageFile), "The file of the joined video stage was not found.");
+        var windowFile = Path.Combine(source, "m3", "OperatorShell", "MainWindow.xaml.cs");
+        Check.True(File.Exists(windowFile), "The file of the operator window was not found.");
         string[] stageMayName =
         [
             "IWpdCameraAgentClientV2", "WpdCameraAgentLifecycleV2", "WpdV2StateResult", "WpdV2Press", "WpdV2PressStatus",
-            "WpdV2CompositeFrameResult", "WpdV2CompositeStatus",
+            "WpdV2CompositeFrameResult", "WpdV2CompositeStatus", "WpdCameraAgentProtocolV2",
         ];
 
         string[] names =
@@ -1315,6 +1318,12 @@ static class WpdCameraAgentProtocolV2Tests
                     "The joined video stage was read but names none of the stage 2 types, so the scan of it proves nothing.");
                 Check.False(text.Contains("HelloAsync", StringComparison.Ordinal), "The joined video stage never says hello: the first hello is the lifecycle's.");
 
+                // The protocol class is named for the refusal codes it reads and for nothing else, and it is named at least once.
+                Check.Equal(0, Regex.Matches(text, @"(?<![A-Za-z0-9_])WpdCameraAgentProtocolV2(?!\.RefusalCodes\.)").Count);
+                Check.True(
+                    Regex.IsMatch(text, @"(?<![A-Za-z0-9_])WpdCameraAgentProtocolV2\.RefusalCodes\."),
+                    "The joined video stage reads the refusal codes of the stage 2 agreement.");
+
                 // The stage's own file is held too (the scan of the other files does not read it): its name is written twice (the
                 // class and its one constructor), the constructor is internal and takes the lifecycle it is given, nothing makes
                 // a lifecycle here, and the lifecycle is assigned in the constructor only. A public way in, a factory, or a stage
@@ -1333,13 +1342,8 @@ static class WpdCameraAgentProtocolV2Tests
             // The name of the joined video stage appears only where it is passed on: the window's constructors and the shell's
             // constructor and property. A file that names it more (to make it, to hold it) changes a count here.
             var stageNameCount = Regex.Matches(text, @"\bWpdCompositeStageViewModel\b").Count;
-            var stageNameAllowed = Path.GetFileName(file) switch
-            {
-                "MainWindow.xaml.cs" => 3,
-                "OperatorShellViewModel.cs" => 2,
-                _ => 0,
-            };
-            var isWindowFile = string.Equals(Path.GetFileName(file), "MainWindow.xaml.cs", StringComparison.Ordinal);
+            var isWindowFile = string.Equals(Path.GetFullPath(file), Path.GetFullPath(windowFile), StringComparison.OrdinalIgnoreCase);
+            var stageNameAllowed = isWindowFile ? 3 : Path.GetFileName(file) == "OperatorShellViewModel.cs" ? 2 : 0;
             Check.True(
                 stageNameCount == stageNameAllowed,
                 $"The source file '{relative}' names the joined video stage {stageNameCount} times; it may name it {stageNameAllowed} times.");
@@ -1348,9 +1352,10 @@ static class WpdCameraAgentProtocolV2Tests
             foreach (var name in names)
             {
                 var allowedNames = isWindowFile && name == "WpdCameraAgentLifecycleV2" ? 1 : 0;
-                Check.Equal(
-                    allowedNames,
-                    Regex.Matches(text, Regex.Escape(name)).Count);
+                var namedTimes = Regex.Matches(text, Regex.Escape(name)).Count;
+                Check.True(
+                    namedTimes == allowedNames,
+                    $"The source file '{relative}' mentions '{name}' {namedTimes} times; it may mention it {allowedNames} times. The stage 2 types are named only where they are made.");
             }
 
             // One place makes the stage 2 lifecycle and the stage that shows it: the product's constructor of the window.

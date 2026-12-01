@@ -140,7 +140,7 @@ public partial class MainWindow : Window
             throw new ArgumentException("The window of the product runs on the real Agent life only.", nameof(compositeStage));
         if ((wpdAgentHost is not null || compositeStage is not null) &&
             (captureRecoveryOnly || dualWpdCameraMapPath is not null || dualCameraAgentExecutablePath is not null))
-            throw new ArgumentException("The WPD route takes none of the dual Camera Agent options.", nameof(compositeStage));
+            throw new ArgumentException("The WPD route takes none of the dual Camera Agent options.");
 
         // The WPD route takes the same lease: it is a hardware operator window too.
         _wpdAgentHost = wpdAgentHost;

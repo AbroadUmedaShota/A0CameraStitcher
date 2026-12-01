@@ -28,7 +28,7 @@ public static class WpdCompositeStageText
     public const string PressTableFull = "アプリを開き直してください";
 
     /// <summary>Shown when a stop whose answer never came is followed by a stop that is not accepted: the first one may have worked.</summary>
-    public const string StopMayHaveWorked = "止める操作は、前の操作で効いたかもしれません。状態を読み直しました";
+    public const string StopMayHaveWorked = "止める操作は、前の操作で効いたかもしれません。状態を読み直して確かめます";
 
     /// <summary>Shown in the place of the level lines while there is no state of the camera program that could be read.</summary>
     public const string LevelNotShown = "いまは出していません（カメラ用のプログラムの状態を読めた時に出します）";
@@ -891,7 +891,7 @@ public sealed class WpdCompositeStageViewModel : ObservableObject
 
     // The longest time the screen goes without an answer before it says contact is lost: the failure limit times the wait for
     // one request and the pause between readings. By the defaults in the code, 5 x (5 s + 100 ms) = 25.5 s
-    // (WpdLiveStageOptions.MaxConsecutiveFailures, WpdCameraAgentClientV2.DefaultRequestTimeout, WpdLiveStageOptions.ActivePollInterval).
+    // (WpdLiveStageOptions.MaxConsecutiveFailures, the client's default request timeout, WpdLiveStageOptions.ActivePollInterval).
     // These are the defaults as written, not measured values.
     private void RecordFailure()
     {

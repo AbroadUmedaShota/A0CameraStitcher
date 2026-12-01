@@ -1536,6 +1536,23 @@ internal static class WpdLiveStageContracts
                 throw new InvalidOperationException($"{what}: the window must not be built.");
             }
 
+            // The same with the joined video stage (on a fake Agent life) as the last parameter. Every one of these is refused before the
+            // exclusive lease is taken, so none of them touches the operating system's lease.
+            void RejectsJoined(string what, WpdCompositeStageViewModel stage, params object?[] arguments)
+            {
+                try
+                {
+                    var built = (MainWindow)windowConstructor.Invoke([.. arguments, stage]);
+                    built.Close();
+                }
+                catch (TargetInvocationException error) when (error.InnerException is ArgumentException)
+                {
+                    return;
+                }
+
+                throw new InvalidOperationException($"{what}: the window must not be built.");
+            }
+
             // Parameters: environment, SDK Agent path, camera map, recovery-only, profile, proof, run count, test root,
             // WPD Agent life, stage options (and the joined video stage, which Rejects adds as none).
             var hardware = DualCameraExecutionEnvironment.HardwareDual;
@@ -1550,6 +1567,21 @@ internal static class WpdLiveStageContracts
             Rejects("the SDK Agent path on the WPD route", hardware, realLifeFile, null, false, null, null, 1, root, rig.Host, rig.Options);
             Rejects("a camera map on the WPD route", hardware, null, realLifeFile, false, null, null, 1, root, rig.Host, rig.Options);
             Rejects("recovery-only on the WPD route", hardware, null, null, true, realLifeFile, realLifeFile, 1, root, rig.Host, rig.Options);
+
+            var (joined, joinedCleanup) = WpdCompositeStageContracts.NewStageOnAFakeLife();
+            try
+            {
+                RejectsJoined("the product (no test root) on a fake Agent life", joined, hardware, null, null, false, null, null, 1, null, null, null);
+                RejectsJoined("the joined video stage outside the hardware environment", joined, synthetic, null, null, false, null, null, 1, root, null, null);
+                RejectsJoined("the joined video stage beside a stage 1 Agent life", joined, hardware, null, null, false, null, null, 1, root, rig.Host, rig.Options);
+                RejectsJoined("the SDK Agent path on the joined video route", joined, hardware, realLifeFile, null, false, null, null, 1, root, null, null);
+                RejectsJoined("a camera map on the joined video route", joined, hardware, null, realLifeFile, false, null, null, 1, root, null, null);
+                RejectsJoined("recovery-only on the joined video route", joined, hardware, null, null, true, realLifeFile, realLifeFile, 1, root, null, null);
+            }
+            finally
+            {
+                joinedCleanup.Dispose();
+            }
 
             // The window that is built takes no lease and makes no SDK Agent life.
             window = NewWpdWindow(root, rig);

@@ -53,7 +53,7 @@ internal static class WpdCompositeStageContracts
         await AStopThatGotNoAnswerThenNotAllowedReadsTheStateAsync();
         await AFullPressTableOnStartLiveAsksToReopenTheAppAsync();
         await ANewAgentDropsThePictureTheSerialAndTheOldPressIdsAsync();
-        TheScriptedClientCannotMakeAStateTheCodecRefuses();
+        TheScriptedClientHandsOverNoStateOfTheShapesTheCodecRefuses();
         TheProductWindowBuildsTheJoinedStageOnTheRealV2AgentLife();
         TheProductWpdWindowMakesNoSdkAgentLife();
         ClosingTheProductWindowEndsTheV2AgentBeforeTheLease();
@@ -202,9 +202,11 @@ internal static class WpdCompositeStageContracts
                     OverlayReach.IsReachable(canvas, step.Button) && step.Button.Command.CanExecute(step.Button.CommandParameter),
                     $"{step.Button.Name} can be pressed in the window: " + OverlayReach.Describe(canvas, step.Button));
                 var stepsBefore = rig.Agent.Steps.Count;
+                var serialOnScreen = rig.Stage.CurrentPictureSerial;
                 step.Button.Command.Execute(step.Button.CommandParameter);
                 await WaitForAsync(() => rig.Agent.Steps.Count == stepsBefore + 1, $"{step.Button.Name} arrived");
                 Check.Equal(wire[step.Parameter], rig.Agent.Steps[^1]["direction"]!.GetValue<string>());
+                Check.Equal(serialOnScreen, rig.Agent.Steps[^1]["seenSerial"]!.GetValue<int>());
                 Check.Equal("CAM-B", rig.Agent.Steps[^1]["cameraAlias"]!.GetValue<string>());
             }
 
@@ -325,6 +327,29 @@ internal static class WpdCompositeStageContracts
                     Check.False(pressable, $"{when}: {element.Name} ({element.GetType().Name}) must not be pressable");
                 }
 
+                // What the commands and the shell say, apart from what the markup shows and what a hit test reaches: a command can be
+                // run by keyboard or by automation without a pointer ever reaching its button.
+                Check.True(shell.IsHardwareDualEnvironment, $"{when}: the route is composed as the hardware dual environment");
+                Check.True(shell.IsWpdRoute && shell.IsWpdCompositeStageVisible && !shell.IsWpdLiveStageVisible, $"{when}: the joined video stage is the stage");
+                Check.False(shell.IsDualLiveStageVisible || shell.IsStandardStageVisible, $"{when}: no other stage shows");
+                Check.False(shell.IsDualBindingOverlayVisible, $"{when}: the assignment overlay is not shown");
+                Check.False(shell.IsBindingMenuVisible, $"{when}: the menu entry for the assignment screen is not offered");
+                Check.True(shell.DualBinding.IsRequired, $"{when}: the assignment is still required");
+                Check.False(shell.DualBinding.IsReady, $"{when}: the assignment is never ready on this route");
+                Check.True(shell.DualBinding.IsOverlayVisible, $"{when}: the gate itself is as closed as before");
+                Check.False(shell.ShowBindingDemoCommand.CanExecute(null), $"{when}: the assignment screen cannot be called up");
+                Check.False(shell.CanCapture, $"{when}: no capture");
+                Check.False(shell.CanCaptureWithAutoFocus, $"{when}: no capture with focus");
+                Check.False(shell.CaptureCommand.CanExecute(null), $"{when}: capture command");
+                Check.False(shell.CaptureWithAutoFocusCommand.CanExecute(null), $"{when}: capture with focus command");
+                Check.False(shell.DiagnosticCommand.CanExecute(null), $"{when}: diagnostic capture command");
+                Check.False(shell.AutoFocusCommand.CanExecute(null), $"{when}: focus command");
+                Check.False(shell.PrepareNewCaptureCommand.CanExecute(null), $"{when}: no preparing of a new capture");
+                Check.False(shell.CanOpenHistoricalReview, $"{when}: no history window that can write an adoption");
+                Check.False(shell.TryBeginHistoricalReview(), $"{when}: the history window cannot be begun");
+                Check.False(shell.CanSelectCamera, $"{when}: the live view of both cameras is not a choice of one");
+                Check.Equal(OperatorShellViewModel.WpdCaptureNotYetReason, shell.CaptureDisabledReason);
+                Check.Equal(OperatorShellViewModel.WpdLiveOnlyBanner, shell.BannerText);
                 Check.False(shell.CanChangeOperatingMode, $"{when}: the operating configuration cannot be changed");
             }
 
@@ -1570,9 +1595,11 @@ internal static class WpdCompositeStageContracts
         Check.Equal(0, rig.Agents[1].Steps.Count);
     }
 
-    // The scripted client stands in for the pipe's client. It must not be a way to make a state the codec never lets through: a state
-    // whose level lines are not the hello's cameras is refused by the codec, and so by the scripted client unless a test says it wants it.
-    private static void TheScriptedClientCannotMakeAStateTheCodecRefuses()
+    // The scripted client stands in for the pipe's client. It must not be a way to hand the screen a state of the shapes the codec
+    // never lets through (the cameras, the level lines or the movable cameras are not the hello's, or the presses are not the three):
+    // such a state is refused by the codec, and so by the scripted client unless a test says it wants it. The refusal is an exception of
+    // a type the screen does not catch, and every refusal is counted, so a script that forgot to say so is not read as a lost contact.
+    private static void TheScriptedClientHandsOverNoStateOfTheShapesTheCodecRefuses()
     {
         using var rig = new ScriptedRig();
         var client = rig.Client;
@@ -1596,9 +1623,11 @@ internal static class WpdCompositeStageContracts
         var unreadable = client.LiveState with { Level = [] };
         Check.True(client.CodecWouldRefuse(unreadable), "a state with no level lines is one the codec refuses");
         client.StateAt = _ => unreadable;
-        Check.Throws<InvalidOperationException>(() => _ = client.GetStateAsync());
+        Check.Throws<ScriptedStateRefusedException>(() => _ = client.GetStateAsync());
         Check.False(client.AllowStatesTheCodecRefuses, "nothing allowed it");
         Check.Equal(0, client.StateCalls);
+        Check.Equal(1, client.RefusedHandOvers);
+        rig.ExpectedRefusedHandOvers = 1;
 
         // A test that wants the screen's own handling of such a state says so by name, and only then is it handed over.
         client.SayAStateTheCodecRefuses(unreadable);
@@ -1650,14 +1679,40 @@ internal static class WpdCompositeStageContracts
     private static void ClosingTheProductWindowEndsTheV2AgentBeforeTheLease()
     {
         var window = WindowSource();
-        var shutdownAt = window.IndexOf("await ShutdownWpdLiveStageAsync()", StringComparison.Ordinal);
-        var releaseAt = window.IndexOf("_sessionLease?.Dispose()", StringComparison.Ordinal);
-        Check.True(shutdownAt > 0 && releaseAt > shutdownAt, "the Agent is ended before the lease is let go");
+
+        // The lease is let go in three places, and each is named: the constructor's failure path, the SDK Agent's own close steps
+        // (there is none on the WPD route) and the end of the closing.
+        Check.Equal(3, Count(window, "_sessionLease?.Dispose()"));
+        Check.Equal(1, Regex.Matches(window, @"_liveViewFramePump\.Dispose\(\);\s*_sessionLease\?\.Dispose\(\);\s*throw;").Count);
+        Check.Equal(1, Regex.Matches(window, @"ReleaseExclusiveLease: \(\) => _sessionLease\?\.Dispose\(\),").Count);
+        var finalRelease = Regex.Matches(window, @"_sessionLease\?\.Dispose\(\);\s*_shutdownComplete = true;");
+        Check.Equal(1, finalRelease.Count);
+
+        // In the closing itself, the window waits for the Agent to end (and goes no further when it is not confirmed) before the
+        // lease at the end of the closing.
+        var closingAt = window.IndexOf("private async void OnClosing(", StringComparison.Ordinal);
+        var closingEnd = window.IndexOf("private async Task<bool> ShutdownWpdLiveStageAsync(", StringComparison.Ordinal);
+        Check.True(closingAt > 0 && closingEnd > closingAt, "the closing was found");
+        var closing = window[closingAt..closingEnd];
+        var guard = Regex.Matches(closing, @"if \(!await ShutdownWpdLiveStageAsync\(\)\)\s*\{\s*return;\s*\}");
+        Check.Equal(1, guard.Count);
         Check.Equal(1, Count(window, "await ShutdownWpdLiveStageAsync()"));
-        Check.Equal(1, Count(window, "_sessionLease?.Dispose()"));
+        var finalAt = closingAt + Regex.Match(closing, @"_sessionLease\?\.Dispose\(\);\s*_shutdownComplete = true;").Index;
+        Check.True(closingAt + guard[0].Index < finalAt, "the Agent is ended before the lease at the end of the closing is let go");
+        Check.Equal(finalRelease[0].Index, finalAt);
         Check.True(
             Regex.IsMatch(window, @"await _viewModel\.WpdCompositeStage!\.ShutdownAsync\(\)"),
             "the joined stage's own shutdown, which stops the live view and waits for the Agent, is the one the window waits for");
+    }
+
+    /// <summary>
+    /// A joined video stage on a fake Agent life, for the guard contract of the window's constructor. The caller disposes the second
+    /// part when it is done.
+    /// </summary>
+    internal static (WpdCompositeStageViewModel Stage, IDisposable Cleanup) NewStageOnAFakeLife()
+    {
+        var rig = new Rig();
+        return (rig.Stage, rig);
     }
 
     // A window on a test root never starts a real Agent: the stage on the life that does is refused there.
@@ -1665,16 +1720,16 @@ internal static class WpdCompositeStageContracts
     {
         var folder = Path.Combine(Path.GetTempPath(), "A0-WpdCompositeRealLife-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(folder);
+        WpdCameraAgentLifecycleV2? realLife = null;
         try
         {
             var agentPath = Path.Combine(folder, AgentFileName);
             File.WriteAllBytes(agentPath, [0x4d, 0x5a]);
-            var realLife = new WpdCameraAgentLifecycleV2(folder, agentPath);
+            realLife = new WpdCameraAgentLifecycleV2(folder, agentPath);
             Check.True(realLife.StartsRealAgent, "the life made with the app's own constructor starts the real Agent");
             var realStage = new WpdCompositeStageViewModel(realLife);
             Check.True(realStage.StartsRealAgent, "the stage on it says so");
             Check.Throws<ArgumentException>(() => _ = new MainWindow(Path.Combine(folder, "root"), realStage));
-            await realLife.DisposeAsync();
 
             using var rig = new Rig();
             Check.False(rig.House.StartsRealAgent, "a life on a launcher a test supplies does not start the real Agent");
@@ -1682,6 +1737,11 @@ internal static class WpdCompositeStageContracts
         }
         finally
         {
+            if (realLife is not null)
+            {
+                await realLife.DisposeAsync();
+            }
+
             Directory.Delete(folder, recursive: true);
         }
     }
@@ -2403,6 +2463,9 @@ internal static class WpdCompositeStageContracts
         /// </summary>
         public bool AllowStatesTheCodecRefuses { get; private set; }
 
+        /// <summary>How many times the script asked to hand over a state the codec refuses, without saying so by name.</summary>
+        public int RefusedHandOvers { get; private set; }
+
         /// <summary>Hands over this state from now on, though the codec of the pipe would refuse it. For the screen's own handling of an unreadable state only.</summary>
         public void SayAStateTheCodecRefuses(WpdV2StateResult state)
         {
@@ -2450,7 +2513,8 @@ internal static class WpdCompositeStageContracts
             var state = StateAt(StateCalls);
             if (!AllowStatesTheCodecRefuses && CodecWouldRefuse(state))
             {
-                throw new InvalidOperationException("The scripted Agent cannot say a state the codec of the pipe refuses.");
+                RefusedHandOvers++;
+                throw new ScriptedStateRefusedException();
             }
 
             StateCalls++;
@@ -2486,8 +2550,18 @@ internal static class WpdCompositeStageContracts
         }
     }
 
+    /// <summary>
+    /// A script asked the scripted client for a state that the codec of the pipe refuses. Not an I/O, timeout or operation exception: the
+    /// screen takes those for a failed answer and goes on, and a script that forgot to say so would then look like a lost contact.
+    /// </summary>
+    private sealed class ScriptedStateRefusedException()
+        : Exception("The scripted Agent cannot say a state the codec of the pipe refuses.");
+
     private sealed class ScriptedRig : IDisposable
     {
+        /// <summary>How many refusals of the scripted client the test expects (a test of the guard itself expects them).</summary>
+        public int ExpectedRefusedHandOvers { get; set; }
+
         /// <summary>How many answers in a row may fail before contact counts as lost.</summary>
         public const int FailureLimit = 3;
 
@@ -2529,6 +2603,9 @@ internal static class WpdCompositeStageContracts
             {
                 // A leftover test folder under the temp directory is harmless.
             }
+
+            // A script that asked for a state the codec refuses without saying so is a mistake of the test, not a scene.
+            Check.Equal(ExpectedRefusedHandOvers, Client.RefusedHandOvers);
         }
     }
 
