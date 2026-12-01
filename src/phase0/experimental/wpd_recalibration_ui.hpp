@@ -81,6 +81,8 @@ struct RecalibrationUi {
     std::function<CaptureUiOutcome(const RecalibrationCaptureRecord&)> decided_composer;
     std::future<CaptureUiOutcome> composing;
     unsigned decided_composites{};
+    // The mark that the last decided pair was begun with (fixed on the UI thread when the composing started). Read by --recalibration-ui-smoke.
+    std::optional<ComposeMark> decided_mark;
     // The real computation, with the grid reading as the mat grid measurement. Replaced only by --recalibration-ui-smoke: a computation that returns at once,
     // and a runner of the job.
     a0::phase0::experimental::RecalibrationComputation computation=[]{
@@ -181,6 +183,11 @@ std::string RecalibrationUtcNow(){
 // profile of the calibration), and, for a calibration that was confirmed before marks were kept, the earlier records of this window (the newest
 // 200 runs, files of up to 4 KiB, links not followed). An answer that cannot be found or read is `unknown`, which is shown as an unchecked
 // calibration: it is never taken for a checked one. This window decides nothing about it and remembers nothing from a press.
+// The one place where this window reads the mark: the answer for the revision in force in the settings folder, now.
+a0::phase0::experimental::RecalibrationMarkState RecalibrationReadMarkNow(){
+    return a0::phase0::experimental::ReadRecalibrationMarkFromFolders(RecalibrationSettingsFolder(),RecalibrationReviewRoot(),
+        [](const std::vector<unsigned char>& bytes){return a0::phase0::Sha256Hex(bytes);});
+}
 // Called where the condition is read (every session start): asks once per revision in force.
 void RecalibrationRefreshUncheckedMark(){
     using namespace a0::phase0::experimental;
@@ -189,12 +196,31 @@ void RecalibrationRefreshUncheckedMark(){
     const auto& sha=fixed_source.loaded_v3->file_sha256;
     if(sha==r.mark_sha)return;
     r.mark_sha=sha;
-    r.mark_state=ReadRecalibrationMarkFromFolders(RecalibrationSettingsFolder(),RecalibrationReviewRoot(),
-        [](const std::vector<unsigned char>& bytes){return a0::phase0::Sha256Hex(bytes);});
+    r.mark_state=RecalibrationReadMarkNow();
     Log(std::string("recalibration_unchecked_mark state=")+std::string(RecalibrationMarkStateCode(r.mark_state))+" unchecked="+(RecalibrationMarkIsUnchecked(r.mark_state)?"1":"0"));
 }
 bool RecalibrationUncheckedInForce(){
     return fixed_source.loaded_v3 && recal_ui.mark_sha==fixed_source.loaded_v3->file_sha256 && a0::phase0::experimental::RecalibrationMarkIsUnchecked(recal_ui.mark_state);
+}
+// ---- The mark of a composite that is about to be made (ADR-0048, using it in the camera app, 4) ----
+// A composite that is made while the calibration in force is unchecked (unchecked, line not met, or no record found) says so on the screen and in the
+// capture's record. The state is fixed here, on the UI thread, when the composing begins, and handed to the worker that makes it, as the camera
+// program's desk fixes its own (compose_mark_). The sentence is the shared one (RecalibrationComposedOnUncheckedRow), the same for the three states.
+ComposeMark RecalibrationComposeMarkOf(a0::phase0::experimental::RecalibrationMarkState state){
+    ComposeMark mark;
+    mark.state_code=std::string(a0::phase0::experimental::RecalibrationMarkStateCode(state));
+    mark.row=a0::phase0::experimental::RecalibrationComposedOnUncheckedRow(state);
+    return mark;
+}
+// For a pair capture: the state that the title and the state row go by. None when no condition v3 is in force (no registered composite is made);
+// a revision whose mark has not been read yet counts as `unknown`.
+std::optional<ComposeMark> RecalibrationComposeMarkOfWindow(){
+    if(!fixed_source.loaded_v3)return std::nullopt;
+    return RecalibrationComposeMarkOf(recal_ui.mark_sha==fixed_source.loaded_v3->file_sha256?recal_ui.mark_state:a0::phase0::experimental::RecalibrationMarkState::unknown);
+}
+// For the decided pair: read again now, because the revision in force may have been written a moment ago (a confirmation) or may be the earlier one.
+std::optional<ComposeMark> RecalibrationComposeMarkRead(){
+    return RecalibrationComposeMarkOf(RecalibrationReadMarkNow());
 }
 // The title's words and the state row's words are the shared ones (recalibration_text.hpp): the chip, and the sentence of the state.
 std::wstring RecalibrationTitleNote(){
@@ -796,7 +822,8 @@ std::optional<a0::phase0::experimental::RecalibrationDecision> RecalibrationDeci
 // capture composes its pair (ComposeWindowPair), and shown as a capture's result. The condition is the one the settings folder holds when the
 // composing starts: the new revision after a confirmation that was written, the earlier one otherwise. No camera is asked and nothing is written
 // but the composite and its report under the run of the pair.
-CaptureUiOutcome ComposeDecidedRecalibrationPair(const RecalibrationCaptureRecord& record,const std::filesystem::path& condition_file){
+CaptureUiOutcome ComposeDecidedRecalibrationPair(const RecalibrationCaptureRecord& record,const std::filesystem::path& condition_file,
+    const std::optional<ComposeMark>& compose_mark=std::nullopt){
     namespace m2e=a0::m2::experimental;
     CaptureUiOutcome result;
     result.originals=record.originals;
@@ -817,6 +844,11 @@ CaptureUiOutcome ComposeDecidedRecalibrationPair(const RecalibrationCaptureRecor
         }
         result.pair_originals_published=true;
         result.capture={true,true,result.review->jpeg,std::filesystem::file_size(result.review->jpeg),result.review->sha256,{}};
+        // A composite made on an unchecked calibration says so: on the row of its result and in the log.
+        if(survives_deadline && compose_mark && compose_mark->row){
+            result.composed_on_unchecked=*compose_mark->row;
+            Log("recalibration_decided_composite composed_on_unchecked=1 mark_state="+compose_mark->state_code+" camera_operations=0");
+        }
         Log("recalibration_decided_composite saved=1 camera_operations=0");
     }catch(const std::exception& error){
         const auto reason=ClassifyCompositeFailure(error,false);
@@ -832,11 +864,13 @@ void RecalibrationStartDecidedComposite(){
     if(!r.drawing)return;
     const auto record=r.drawing;r.drawing.reset();
     const auto condition_file=RecalibrationSettingsFolder()/a0::m2::experimental::kFixedCompositeConditionName;   // read on this thread: the folder may change
+    const auto compose_mark=RecalibrationComposeMarkRead();   // fixed here, with the condition's place: the revision in force when the composing begins
+    r.decided_mark=compose_mark;
     ++r.decided_composites;
-    r.composing=std::async(std::launch::async,[record,condition_file,composer=r.decided_composer]{
+    r.composing=std::async(std::launch::async,[record,condition_file,compose_mark,composer=r.decided_composer]{
         try{
             ComScope com;
-            return composer?composer(*record):ComposeDecidedRecalibrationPair(*record,condition_file);
+            return composer?composer(*record):ComposeDecidedRecalibrationPair(*record,condition_file,compose_mark);
         }catch(const std::exception& error){CaptureUiOutcome result;result.capture.error=ErrorSummary(error);return result;}
     });
 }
