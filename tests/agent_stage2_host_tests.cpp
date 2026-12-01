@@ -487,6 +487,8 @@ void ReturnToAutomaticFromThePipe(const fs::path& folder) {
     const auto runtime = agent.session.PositionRuntime();
     CHECK(runtime != nullptr);
     if (!runtime) return;
+    // None of the presses below, the way back included, sends anything to a body (see BodyWatch).
+    BodyWatch watch(agent);
     const auto automatic = runtime->Status().placement;
     CHECK(automatic.source == LivePlacementSource::fixed_condition && automatic.serial == 1 && !automatic.hand_entered);
     CHECK(Row(State(agent), "placementNote") == nullptr);
@@ -551,6 +553,7 @@ void ReturnToAutomaticFromThePipe(const fs::path& folder) {
     // Pressed again, with nothing entered by hand any more: taken, said, and P stays.
     CHECK(agent.session.ReturnToAutomatic(3));
     CHECK(HandNotice(State(agent)) == LiveReturnToAutomaticText(zero, false, false, false, false) && State(agent).placement.serial == 3);
+    watch.Verify(agent, "the way back");
     // Live stopped: not allowed.
     StopAndWait(agent);
     CHECK(!agent.session.ReturnToAutomatic(3));
@@ -986,21 +989,50 @@ void RealEncoder(const fs::path& folder) {
     CHECK(com_kept.load() > 0 && com_not_kept.load() == 0);
 }
 
-// Pressing on and on reads frames and makes no cancellation call on the request thread.
+// Pressing on and on sends nothing to a body, from any thread, and the live view goes on.
+//  - The way to a body is the fake camera's CancelStalled, a look for the bodies and the making of a camera. CancelStalled is called by the
+//    watchdog of the run, on a timer and from a thread of its own, so a count of the calls cannot tell a press from the watchdog: BodyWatch
+//    learns the watchdog's thread before the first press and fails on a call from any other thread (the one that presses and ticks, the lanes', the
+//    check's) and on a look for the bodies or a camera made; it also fails when the watchdog stopped calling (the check would be blind).
+//  - Presses of every kind are made: hand steps, a step of a camera that cannot be moved, a StartLive that is not allowed, and the way back to the
+//    condition's position (taken after hand steps, and taken again with nothing entered by hand).
+//  - Stage 2 draws C from the pixels of the cameras and never reads the JPEG of the stage 1 frame operation, so that the live view goes on is
+//    seen in C: with P unchanged, the number of the picture of C advances (a pair of the same frames is not drawn again).
 // No Agent log names a cause of a body's control (the causes of codes 18 to 22).
 void PressesSendNothingToABody(const fs::path& folder) {
     ClearLog();
     Agent agent(Boundaries(folder));
     CHECK(StartAndDraw(agent).has_value());
-    const int cancels_before = cancel_calls_on_this_thread, reads_before = world.jpeg_reads;
+    BodyWatch watch(agent);
     for (int round = 0; round < 24; ++round) {
         const auto serial = State(agent).placement.serial;
         const auto direction = round % 2 == 0 ? WpdAgentV2Direction::Right : WpdAgentV2Direction::Left;
         CHECK(Step(agent, direction, serial, round % 3 == 0 ? WpdAgentV2StepSize::Fine : WpdAgentV2StepSize::Coarse) == "PressAccepted");
         Expect(SettledNow(agent).has_value(), "the hand lane settles after a press");
     }
-    CHECK(cancel_calls_on_this_thread == cancels_before);
-    CHECK(world.jpeg_reads > reads_before);
+    CHECK(Press(agent, WpdAgentV2Press::StepPosition, "CAM-A", WpdAgentV2Direction::Right, WpdAgentV2StepSize::Coarse, State(agent).placement.serial) == "CameraNotMovable");
+    CHECK(Press(agent, WpdAgentV2Press::StartLive) == "PressNotAllowed");
+    const auto by_hand = SettledNow(agent);
+    Expect(by_hand.has_value(), "the hand lane settles after the refused presses");
+    if (by_hand) {
+        CHECK(agent.session.ReturnToAutomatic(*by_hand));
+        const auto back = SettledNow(agent);
+        Expect(back.has_value(), "the hand lane settles after the way back");
+        if (back) CHECK(agent.session.ReturnToAutomatic(*back));
+    }
+    const auto last = SettledNow(agent);
+    Expect(last.has_value(), "the hand lane settles after the last press");
+    if (last) {
+        const auto picture = CompositeFrame(agent);
+        Expect(picture && picture->placement_serial == *last, "C is drawn with the P that is now");
+        const std::uint32_t number = picture ? picture->frame_number : 0;
+        Expect(PumpUntil(agent, [&] {
+            const auto next = CompositeFrame(agent);
+            return next && next->placement_serial == *last && next->frame_number > number;
+        }, 10000), "after the presses C is drawn again from new frames with P unchanged (the live view goes on)");
+        Expect(State(agent).placement.serial == *last, "P did not change while C was drawn again");
+    }
+    watch.Verify(agent, "the presses");
     StopAndWait(agent);
     for (const auto& line : LogCopy()) {
         const auto written = AgentLogLine(line);
