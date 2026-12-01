@@ -531,7 +531,7 @@ void V2PathPins::Pin(const std::filesystem::path& path, const bool leaf_is_direc
             || name == L"CONIN$" || name == L"CONOUT$" || name == L"CLOCK$"
             || (name.size() == 4 && (name.starts_with(L"COM") || name.starts_with(L"LPT"))
                 && ((name[3] >= L'1' && name[3] <= L'9')
-                    || name[3] == L'¹' || name[3] == L'²' || name[3] == L'³')))
+                    || name[3] == L'\u00B9' || name[3] == L'\u00B2' || name[3] == L'\u00B3')))
             throw std::invalid_argument("v2 path contains a device component");
     }
     const auto leaf_attributes = GetFileAttributesW(path.c_str());

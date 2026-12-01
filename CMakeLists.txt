@@ -231,8 +231,7 @@ endif()
 include(cmake/a0_live_view_map.cmake)
 
 # WPD Camera Agent (production, SDK-free; #351 stage 1). OFF by default. Build it in its own folder (planned: build/wpf-wpd-agent).
-# It is not linked against a0_phase0_core: it compiles the lease, TransportError and the identity map, and links the Live View
-# codec and transfer libraries, so no SDK transport, WPD transport or development part can reach it. The stops (SDK, development options, S, build/reference, development definitions, development
+# It compiles the lease and read-only identity map, and links the Live View and product capture libraries. The stops (SDK, development options, S, build/reference, development definitions, development
 # libraries and sources) are in cmake/a0_wpd_camera_agent_isolation.cmake and run at the end of configure.
 option(A0_BUILD_WPD_CAMERA_AGENT "Build the production WPD Camera Agent (SDK-free; own build folder, never with the development options)" OFF)
 if(A0_BUILD_WPD_CAMERA_AGENT)
@@ -240,8 +239,6 @@ if(A0_BUILD_WPD_CAMERA_AGENT)
     add_executable(A0CameraStitcher.WpdCameraAgent
         src/phase0/wpd_camera_agent_main.cpp
         src/phase0/hardware_process_lease.cpp
-        src/phase0/transport_error.cpp
-        src/phase0/sha256_hex.cpp
         src/phase0/wpd_identity.cpp)
     target_include_directories(A0CameraStitcher.WpdCameraAgent PRIVATE src/phase0/include src/common/include)
     target_compile_definitions(A0CameraStitcher.WpdCameraAgent PRIVATE UNICODE _UNICODE NOMINMAX)
@@ -249,6 +246,8 @@ if(A0_BUILD_WPD_CAMERA_AGENT)
     # The libraries of the stage 2 lanes (the allowlist of cmake/a0_wpd_camera_agent_isolation.cmake; src/m2/include comes with them).
     target_link_libraries(A0CameraStitcher.WpdCameraAgent PRIVATE a0_m2_fixed_composite_v2 a0_m2_fixed_composite a0_m2_rig_profile_v2 a0_m2_seam_blend
         a0_m2_fixed_composite_maps a0_m2_registration_pose a0_m2_render a0_m2_confirmed_position a0_m2_registration_components)
+    target_link_libraries(A0CameraStitcher.WpdCameraAgent PRIVATE a0_phase0_record_store_system_root
+        a0_m2_still_review a0_m2_still_review_folder_existing)
     # The Live View map S of this build folder: the values given to it on operator PC-1 (AGENTS.md), or the nominal S when none are given. The Agent's log
     # carries the label of the values, never the values.
     target_link_libraries(A0CameraStitcher.WpdCameraAgent PRIVATE a0_live_view_map_measured)
@@ -751,7 +750,7 @@ if(A0_BUILD_WPD_DUAL_PREVIEW OR A0_BUILD_WPD_CAMERA_AGENT)
     set(A0_M2_STILL_REVIEW_ALLOWED_USERS a0_m2_still_review a0_m2_still_review_folder_reserve a0_m2_still_review_test_hooks
         A0CameraStitcher.WpdDualPreview a0_preview_settings_write_confirm_tests A0CameraStitcher.StillReview a0_still_review_tests
         a0_still_review_lens_tests a0_still_review_registration_tests a0_pair_review_registration_tests a0_confirmed_position_cover_tests
-        a0_seam_crops_tests a0_recalibration_job_tests a0_agent_stage3_capture_tests)
+        a0_seam_crops_tests a0_recalibration_job_tests a0_agent_stage3_capture_tests A0CameraStitcher.WpdCameraAgent)
     function(a0_assert_still_review_reached_only_by)
         if(NOT TARGET a0_m2_still_review)
             message(FATAL_ERROR "a0_m2_still_review is checked but not defined")
@@ -3136,8 +3135,8 @@ endif()
 #  - wpd_camera_agent_source_contracts: forbidden words, #if, environment and registry reads, and the one send port behind the gate, over all
 #    of those translation units.
 #  - wpd_camera_agent_map_contracts: the linker map of the Agent holds no development, SDK, card-deletion or environment-reading symbol, no
-#    entrance of an estimate and no writer, and holds the stage 2 dispatcher.
-#  - wpd_camera_agent_entry_contracts: three options only, arguments checked before the lease, the stage 2 dispatcher and session in the
+#    condition writer or development capture path, and holds the stage 3 dispatcher.
+#  - wpd_camera_agent_entry_contracts: three options only, arguments checked before the lease, the stage 3 dispatcher and session in the
 #    main; bad invocations exit with 2.
 #  - wpd_camera_agent_session_contracts: the session source does not call a function that sends to the camera.
 if(BUILD_TESTING AND A0_BUILD_WPD_CAMERA_AGENT AND MSVC)
@@ -3160,10 +3159,15 @@ if(BUILD_TESTING AND A0_BUILD_WPD_CAMERA_AGENT AND MSVC)
     # The other sources of the executable and the sources of the libraries it links (the libraries are preprocessed with the options of the
     # Agent: the checks read words and conditionals, which do not depend on the library's own options).
     set(a0_agent_other_units ${A0_WPD_CAMERA_AGENT_ALLOWED_SOURCES} ${A0_WPD_CAMERA_AGENT_ALLOWED_LIBRARY_SOURCES})
+    set(a0_agent_unit_names "")
     list(REMOVE_ITEM a0_agent_other_units "${A0_WPD_CAMERA_AGENT_MAIN_SOURCE}")
     set(a0_agent_unit_list "")
     foreach(a0_unit IN LISTS a0_agent_other_units)
         get_filename_component(a0_unit_name "${a0_unit}" NAME_WE)
+        if(a0_unit_name IN_LIST a0_agent_unit_names)
+            message(FATAL_ERROR "Duplicate Agent preprocessing output name: ${a0_unit_name}")
+        endif()
+        list(APPEND a0_agent_unit_names "${a0_unit_name}")
         add_custom_command(TARGET A0CameraStitcher.WpdCameraAgent.Preprocess POST_BUILD
             COMMAND "${CMAKE_CXX_COMPILER}" ${a0_agent_preprocess_flags} "/Fi${a0_agent_check_dir}/unit_${a0_unit_name}.i"
                 "${CMAKE_SOURCE_DIR}/${a0_unit}"
@@ -3191,6 +3195,26 @@ if(BUILD_TESTING AND A0_BUILD_WPD_CAMERA_AGENT AND MSVC)
             "-DWORK_DIR=${a0_agent_check_dir}/map_copies"
             -P "${CMAKE_SOURCE_DIR}/tests/wpd_camera_agent_map_tests.cmake")
     set_tests_properties(wpd_camera_agent_map_contracts PROPERTIES TIMEOUT 300)
+    get_filename_component(a0_agent_linker_directory "${CMAKE_LINKER}" DIRECTORY)
+    find_program(A0_DUMPBIN_EXECUTABLE dumpbin HINTS "${a0_agent_linker_directory}" REQUIRED)
+    set(a0_agent_object_targets A0CameraStitcher.WpdCameraAgent ${A0_WPD_CAMERA_AGENT_ALLOWED_LIBRARIES})
+    set(a0_agent_object_units "")
+    foreach(a0_template_target IN LISTS a0_agent_object_targets)
+        get_target_property(a0_native_sources "${a0_template_target}" SOURCES)
+        foreach(a0_native_source IN LISTS a0_native_sources)
+            get_filename_component(a0_source_file "${a0_native_source}" NAME)
+            list(APPEND a0_agent_object_units "${a0_template_target}/${a0_source_file}")
+        endforeach()
+    endforeach()
+    string(REPLACE ";" "|" a0_agent_object_units "${a0_agent_object_units}")
+    add_test(NAME wpd_camera_agent_object_contracts
+        COMMAND "${CMAKE_COMMAND}"
+            "-DDUMPBIN=${A0_DUMPBIN_EXECUTABLE}"
+            "-DBINARY_ROOT=${CMAKE_BINARY_DIR}"
+            "-DCONFIG=$<CONFIG>"
+            "-DOBJECT_UNITS=${a0_agent_object_units}"
+            -P "${CMAKE_SOURCE_DIR}/tests/wpd_camera_agent_object_tests.cmake")
+    set_tests_properties(wpd_camera_agent_object_contracts PROPERTIES TIMEOUT 300)
     add_test(NAME wpd_camera_agent_entry_contracts
         COMMAND "${CMAKE_COMMAND}"
             "-DAGENT_MAIN=${CMAKE_SOURCE_DIR}/src/phase0/wpd_camera_agent_main.cpp"

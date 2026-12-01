@@ -2,11 +2,9 @@
 //
 // The entry checks the arguments, the parent process and the absence of the Nikon
 // SDK modules, takes COM and the process lease, and then serves the pipe until the
-// parent ends. It speaks the stage 2 pipe agreement (a0.camera-agent.wpd-dual.v2):
-// the stage 2 session (wpd_camera_agent_v2_session.hpp) keeps the stage 1 session
-// under it, which opens no camera until a StartLive press arrives over the pipe;
-// nothing in this file starts one. The stage is fixed by this build: no argument,
-// file, setting or environment variable chooses it.
+// parent ends. The stage 3 pipe agreement (a0.camera-agent.wpd-dual.v3) wraps the
+// stage 2 live session. Starting live and capturing stills each require their own
+// press over the pipe. The build fixes which agreement the process serves.
 //
 // Order of the entry (each step ends the process with its own exit code):
 //   1. arguments   exactly the three options below, in this order, nothing else
@@ -14,7 +12,7 @@
 //   3. SDK         none of the Nikon SDK modules may be loaded in this process
 //   4. COM         multithreaded apartment
 //   5. lease       the camera-control lease (production name, no waiting)
-//   6. serve       the pipe, until the parent ends (see wpd_camera_agent_v2_dispatcher.hpp).
+//   6. serve       the pipe, until the parent or its session ends (see wpd_camera_agent_v3_dispatcher.hpp).
 //                  The session is stopped and closed before the lease is released. When it cannot be
 //                  confirmed closed, the process ends at once with the lease still held (exit code 7 or 10).
 //
@@ -34,7 +32,9 @@
 #include "a0/phase0/experimental/preview_shutdown.hpp"
 #include "a0/phase0/experimental/wpd_agent_log_line.hpp"
 #include "a0/phase0/experimental/wpd_agent_paths.hpp"
-#include "a0/phase0/experimental/wpd_camera_agent_v2_dispatcher.hpp"
+#include "a0/phase0/experimental/wpd_agent_product_still.hpp"
+#include "a0/phase0/experimental/wpd_camera_agent_v3_dispatcher.hpp"
+#include "a0/phase0/experimental/wpd_capture_registration_digest.hpp"
 #include "a0/phase0/experimental/wpd_live_pair.hpp"
 #include "a0/phase0/experimental/wpd_live_view_transfer.hpp"
 #include "a0/phase0/experimental/wpd_product_live_gate.hpp"
@@ -282,7 +282,8 @@ using Microsoft::WRL::ComPtr;
 
 static_assert(WpdAgentStage2Camera<ProductLiveCamera>, "the product camera gives the stage 2 session its pixels and its level");
 
-using ProductSession = WpdCameraAgentV2Session<ProductLiveCamera, ProductAgentBackend>;
+using ProductLiveSession = WpdCameraAgentV2Session<ProductLiveCamera, ProductAgentBackend>;
+using ProductSession = WpdCameraAgentV3Session<ProductLiveSession>;
 
 // What the stage 2 session is given by the product: the settings folder of the condition and the Agent's own JPEG encoder (COM of the lane's
 // thread is started once, at its first picture). Nothing else: the S of the build (the values of this build folder, or the nominal S), the hash
@@ -309,15 +310,20 @@ WpdAgentStage2Boundaries ProductBoundaries() {
 // Serves the pipe with the lease held. The session is stopped and closed before this
 // returns, so the caller releases the lease only after that. When it was not confirmed
 // closed, this function does not return: the process ends with the lease still held.
-int Serve(const AgentArguments& arguments, HANDLE parent) {
-    ProductSession session(ProductBoundaries());
-    WpdCameraAgentV2Dispatcher<ProductSession> dispatcher(
-        session, arguments.parent_process_id,
-        [parent] { return WaitForSingleObject(parent, 0) == WAIT_TIMEOUT; },
-        [](std::string_view line) { Log(line); });
+int Serve(const AgentArguments& arguments, HANDLE parent, const HardwareProcessLease& lease) {
+    const auto start = std::chrono::floor<std::chrono::milliseconds>(WpdAgentStillClock::now());
+    const auto budget = std::chrono::duration_cast<std::chrono::milliseconds>(kWpdAgentServeLifetime);
+    AgentHostLifetime lifetime(budget, start);
+    const auto parent_alive = [parent] { return WaitForSingleObject(parent, 0) == WAIT_TIMEOUT; };
+    ProductSession session(MakeWpdAgentProductStillBoundaries<ProductLiveSession>(
+        record_store::TrustedRecordRoot::ForKnownFolder(),
+        {lease, start + budget, parent_alive, [](IPortableDevice* device) { return Identity(device); },
+            [](std::string_view line) { Log(line); }},
+        ReadCaptureRegistrationSnapshot), ProductBoundaries());
+    WpdCameraAgentV3Dispatcher<ProductSession> dispatcher(session, arguments.parent_process_id, parent_alive);
     WpdAgentServeResult result;
     try {
-        result = RunWpdCameraAgentNamedPipeServer(arguments.pipe_name, dispatcher);
+        result = RunWpdCameraAgentNamedPipeServer(arguments.pipe_name, dispatcher, lifetime);
     } catch (...) {
         Log("failed=serve");
         if (!dispatcher.Shutdown()) EndWithoutReleasingLease(kExitServeFailed);
@@ -372,7 +378,7 @@ int wmain(int argc, wchar_t** argv) {
             return kExitLeaseFailed;
         }
         Log("lease=acquired");
-        return Serve(*arguments, parent->Get());
+        return Serve(*arguments, parent->Get(), *lease);
     } catch (...) {
         Log("failed=internal");
         return kExitInternal;

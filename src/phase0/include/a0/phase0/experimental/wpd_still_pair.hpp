@@ -145,9 +145,10 @@ private:
         try {
             GUID category{};
             DWORD id{};
-            const bool cleanup = ProductLiveGuid(request, WPD_PROPERTY_COMMON_COMMAND_CATEGORY, category) &&
-                ProductLiveUnsigned32(request, WPD_PROPERTY_COMMON_COMMAND_ID, id) &&
-                IsEqualPropertyKey(PROPERTYKEY{category, id}, WPD_COMMAND_MTP_EXT_END_DATA_TRANSFER);
+            const bool has_key = ProductLiveGuid(request, WPD_PROPERTY_COMMON_COMMAND_CATEGORY, category) &&
+                ProductLiveUnsigned32(request, WPD_PROPERTY_COMMON_COMMAND_ID, id);
+            const PROPERTYKEY key{category, id};
+            const bool cleanup = has_key && IsEqualPropertyKey(key, WPD_COMMAND_MTP_EXT_END_DATA_TRANSFER);
             if (!gate_.Admit(request, may_cleanup_() && (cleanup || may_continue_()))) {
                 throw std::runtime_error("capture command not admitted");
             }

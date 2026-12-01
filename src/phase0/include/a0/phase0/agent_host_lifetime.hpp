@@ -18,13 +18,15 @@ public:
         std::uint64_t budget_milliseconds = kDefaultBudgetMilliseconds,
         Clock clock = {})
         : budget_(budget_milliseconds), clock_(clock ? std::move(clock) : Clock{[] {
-              return static_cast<std::uint64_t>(
-                  std::chrono::duration_cast<std::chrono::milliseconds>(
-                      std::chrono::steady_clock::now().time_since_epoch()).count());
+              return TickAt(std::chrono::steady_clock::now());
           }}) {
         try { started_ = clock_(); }
         catch (...) { expired_ = true; }
     }
+
+    AgentHostLifetime(std::chrono::milliseconds budget, std::chrono::steady_clock::time_point start)
+        : budget_(budget.count() > 0 ? static_cast<std::uint64_t>(budget.count()) : 0),
+          clock_([] { return TickAt(std::chrono::steady_clock::now()); }), started_(TickAt(start)) {}
 
     [[nodiscard]] std::uint64_t RemainingMilliseconds() noexcept {
         if (expired_) return 0;
@@ -48,6 +50,11 @@ public:
     [[nodiscard]] const Clock& TickSource() const noexcept { return clock_; }
 
 private:
+    static std::uint64_t TickAt(std::chrono::steady_clock::time_point point) noexcept {
+        return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+            point.time_since_epoch()).count());
+    }
+
     std::uint64_t budget_{};
     Clock clock_;
     std::uint64_t started_{};

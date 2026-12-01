@@ -40,7 +40,30 @@ target_link_libraries(a0_m2_fixed_composite_v2 PUBLIC a0_m2_fixed_composite a0_m
 target_link_libraries(a0_m2_confirmed_position PUBLIC a0_m2_fixed_composite_v2 a0_m2_registration_components)
 target_link_libraries(A0CameraStitcher.WpdCameraAgent PRIVATE a0_m2_confirmed_position @LIVE_VIEW_MAP@)
 add_library(a0_m2_content_registration STATIC src/m2/content_registration.cpp)
-add_library(a0_m2_seam_gate STATIC src/m2/seam_gate.cpp)
+add_library(a0_m2_seam_gate STATIC src/m2/seam_gate.cpp src/m2/seam_gate_decision.cpp)
+add_library(a0_m2_parallax_correction STATIC src/m2/parallax_correction.cpp)
+add_library(a0_m2_fast_seam_measurer STATIC src/m2/fast_seam_measurer.cpp)
+add_library(a0_m2_registration_gate STATIC src/m2/registration_gate.cpp)
+add_library(a0_m2_capture_registration STATIC src/m2/capture_registration.cpp)
+add_library(a0_m2_overlap_estimation STATIC src/m2/overlap_estimation.cpp src/m2/overlap_similarity.cpp)
+add_library(a0_m2_setup STATIC src/m2/setup_assessment.cpp)
+add_library(a0_m2_review_io STATIC src/m2/review_io.cpp)
+add_library(a0_m2_still_review STATIC src/m2/still_review.cpp)
+add_library(a0_m2_still_review_folder_existing STATIC src/m2/still_review_folder_existing.cpp)
+add_library(a0_phase0_base STATIC src/phase0/transport_error.cpp src/phase0/sha256_hex.cpp)
+add_library(a0_phase0_record_store STATIC
+    src/phase0/record_store/agent_records.cpp src/phase0/record_store/jpeg_check.cpp src/phase0/record_store/original_persist.cpp
+    src/phase0/record_store/record_paths.cpp src/phase0/record_store/record_root_known_folder.cpp src/phase0/record_store/record_write.cpp)
+add_library(a0_phase0_record_store_system_root STATIC src/phase0/record_store/record_root_system.cpp)
+target_link_libraries(a0_m2_content_registration PUBLIC a0_m2_seam_gate)
+target_link_libraries(a0_m2_parallax_correction PUBLIC a0_m2_registration_gate)
+target_link_libraries(a0_m2_fast_seam_measurer PUBLIC a0_m2_parallax_correction)
+target_link_libraries(a0_m2_capture_registration PUBLIC a0_m2_content_registration a0_m2_fast_seam_measurer)
+target_link_libraries(a0_m2_still_review PUBLIC a0_m2_review_io a0_m2_setup a0_m2_overlap_estimation a0_m2_capture_registration)
+target_link_libraries(a0_m2_still_review_folder_existing PRIVATE a0_m2_review_io)
+target_link_libraries(a0_phase0_record_store PUBLIC a0_phase0_base)
+target_link_libraries(a0_phase0_record_store_system_root PUBLIC a0_phase0_record_store PRIVATE shell32)
+target_link_libraries(A0CameraStitcher.WpdCameraAgent PRIVATE a0_phase0_record_store_system_root a0_m2_still_review a0_m2_still_review_folder_existing)
 add_library(a0_m2_fixed_composite_condition_writer STATIC src/m2/fixed_composite_condition_write.cpp)
 a0_defer_to_end_of_configure(a0_wpd_camera_agent_assert_isolated A0CameraStitcher.WpdCameraAgent)
 ]==])
@@ -58,9 +81,12 @@ function(check_case name expected arguments body)
     foreach(a0_file IN LISTS A0_WPD_CAMERA_AGENT_ALLOWED_SOURCES A0_WPD_CAMERA_AGENT_ALLOWED_LIBRARY_SOURCES)
         file(WRITE "${a0_source_dir}/${a0_file}" "")
     endforeach()
-    foreach(a0_file src/m2/content_registration.cpp src/m2/seam_gate.cpp src/m2/fixed_composite_condition_write.cpp src/phase0/other.cpp)
+    foreach(a0_file src/m2/fixed_composite_condition_write.cpp src/phase0/other.cpp
+            src/phase0/record_store/caller_paths.cpp tests/record_root_test_seam.cpp src/m2/still_review_folder_reserve.cpp)
         file(WRITE "${a0_source_dir}/${a0_file}" "")
     endforeach()
+    file(WRITE "${a0_source_dir}/src/phase0/include/a0/phase0/experimental/wpd_camera_agent_protocol_v3.hpp"
+        "inline constexpr std::uint32_t kWpdAgentV3Stage = 3;\n")
     string(REPLACE "@LIVE_VIEW_MAP@" "${A0_CASE_LIVE_VIEW_MAP}" a0_project "${a0_agent_project}")
     string(REPLACE "@MEASURED@" "${a0_measured}" a0_project "${a0_project}")
     string(REPLACE "@MEASURED@" "${a0_measured}" a0_body "${body}")
@@ -86,8 +112,10 @@ function(check_case name expected arguments body)
 endfunction()
 
 set(a0_map_refused "Live View map|allowlist")
-# The Agent as it is built: the libraries of the stage 2 lanes and the measured folder of S of its build folder.
+# The Agent as built: the Live View and stage 3 capture libraries, and the measured folder of S.
 check_case(as_built ACCEPT "" "")
+check_case(wrong_protocol_stage "requires protocol stage 3" ""
+    "file(WRITE \"\${CMAKE_SOURCE_DIR}/src/phase0/include/a0/phase0/experimental/wpd_camera_agent_protocol_v3.hpp\" \"inline constexpr std::uint32_t kWpdAgentV3Stage = 2;\")")
 # Made-up values given to the Agent's build folder as cache values: they reach it through the generated header only.
 check_case(values_given ACCEPT "-DA0_WPD_LIVE_VIEW_MAP_A=0.0870,0.0863,0.5,-0.5;-DA0_WPD_LIVE_VIEW_MAP_B=0.0874,0.0866,-0.5,0.5" "")
 # Instead of the measured folder: the nominal one, the synthetic one, both nominal and measured.
@@ -107,7 +135,6 @@ check_case(interface_with_definition "must have no|allowlist|not UNICODE" "" "ta
 check_case(interface_with_two_folders "measured folder|Live View map" "" "target_include_directories(@MEASURED@ INTERFACE \"\${CMAKE_BINARY_DIR}/generated/@MEASURED_FOLDER@/../synthetic\")")
 check_case(interface_with_link "must have no" "" "target_link_libraries(@MEASURED@ INTERFACE a0_m2_render)")
 check_case(other_interface "allowlist|no sources" "" "add_library(other_interface INTERFACE)\ntarget_link_libraries(A0CameraStitcher.WpdCameraAgent PRIVATE other_interface)")
-check_case(seam_gate "allowlist|must not link" "" "target_link_libraries(A0CameraStitcher.WpdCameraAgent PRIVATE a0_m2_seam_gate)")
 # A source given through INTERFACE_SOURCES of a library on the allowlist, which is on no list and forbidden by no name.
 check_case(interface_source "INTERFACE_SOURCES" "" "target_sources(a0_m2_render INTERFACE src/phase0/other.cpp)")
 # A library on the allowlist whose own include directory or precompiled header names a folder of the Live View map.
@@ -116,7 +143,16 @@ check_case(agent_precompiled_header "Live View map" "" "set_property(TARGET A0Ca
 check_case(alias "ALIAS, IMPORTED" "" "add_library(transfer_alias ALIAS a0_wpd_live_view_transfer)\ntarget_link_libraries(A0CameraStitcher.WpdCameraAgent PRIVATE transfer_alias)")
 check_case(imported "ALIAS, IMPORTED" "" "add_library(outside INTERFACE IMPORTED)\ntarget_link_libraries(A0CameraStitcher.WpdCameraAgent PRIVATE outside)")
 check_case(colons "ALIAS, IMPORTED|::" "" "add_library(outside::lib INTERFACE IMPORTED)\ntarget_link_libraries(A0CameraStitcher.WpdCameraAgent PRIVATE outside::lib)")
-check_case(content_registration "allowlist|must not link" "" "target_link_libraries(A0CameraStitcher.WpdCameraAgent PRIVATE a0_m2_content_registration)")
+check_case(caller_store "allowlist|must not link" ""
+    "add_library(a0_phase0_record_store_caller STATIC src/phase0/record_store/caller_paths.cpp)\ntarget_link_libraries(a0_m2_review_io PRIVATE a0_phase0_record_store_caller)")
+check_case(test_root "allowlist|must not link" ""
+    "add_library(a0_phase0_record_store_test_root STATIC tests/record_root_test_seam.cpp)\ntarget_link_libraries(A0CameraStitcher.WpdCameraAgent PRIVATE a0_phase0_record_store_test_root)")
+check_case(creating_reservation "allowlist|must not link" ""
+    "add_library(a0_m2_still_review_folder_reserve STATIC src/m2/still_review_folder_reserve.cpp)\ntarget_link_libraries(A0CameraStitcher.WpdCameraAgent PRIVATE a0_m2_still_review_folder_reserve)")
+check_case(replaced_root_source "not on the allowlist" ""
+    "target_sources(a0_phase0_record_store_system_root PRIVATE tests/record_root_test_seam.cpp)")
+check_case(external_link "unlisted link entry" ""
+    "target_link_libraries(A0CameraStitcher.WpdCameraAgent PRIVATE outside.lib)")
 check_case(condition_writer "allowlist|must not link" "" "target_link_libraries(A0CameraStitcher.WpdCameraAgent PRIVATE a0_m2_fixed_composite_condition_writer)")
 check_case(other_definition "not UNICODE" "" "target_compile_definitions(A0CameraStitcher.WpdCameraAgent PRIVATE A0_SOMETHING_ELSE=1)")
 check_case(interface_definition "not UNICODE" "" "target_compile_definitions(a0_wpd_live_view_codec INTERFACE A0_SOMETHING_ELSE)")

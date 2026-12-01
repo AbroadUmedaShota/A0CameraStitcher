@@ -15,16 +15,15 @@
 //   - It does not start by itself. A start, a stop and an acknowledgement come from a press and from nothing else. After a failure or after
 //     the end of a session it does not start again: the next session is the next StartLive press, with a new camera pair, a new gate and new
 //     counters.
-//   - It does not send to a body. The workers do, each from its own thread. The pipe thread, the tick thread and the starter thread call
-//     nothing of the common core except CancelStalled (the watchdog that cancels a call that stalled; pipe and tick threads only) and Run
-//     (on the worker thread).
+//   - The Live commands run on the camera workers. The run's watchdog calls CancelStalled on its own COM thread. The host and session
+//     locks are free while the driver handles cancellation.
 //
 // Threads. Looking for the bodies takes seconds, so the press does not do it: an allowed StartLive press only marks the session as starting
 // and makes the starter thread, and returns at once. The starter thread looks for the bodies, then makes the cameras and their workers (or
 // notes the failure) under the session's own mutex. The pipe thread and the tick thread, which the dispatcher serialises with its host lock,
 // and the starter thread meet at that mutex, which is held for short steps only and never while a body is opened. The ending
 // (RequestStop, then StopAndClose) is therefore never held up by a press: RequestStop only sets a flag, and the starter, when it comes
-// back, sees it and starts nothing. StopAndClose runs once, outside the host lock, and waits for the starter and then for the workers.
+// back, sees it and starts nothing. StopAndClose runs once, outside the host lock, and waits for the starter, workers and watchdog.
 //
 // The states of the pair:
 //   closed       no session. Both cameras say stopped. StartLive is allowed (when two aliases are registered), StopLive is not.
@@ -183,13 +182,12 @@ public:
         return WpdAgentRejection::LiveViewFrameUnavailable;
     }
 
-    // Every 50 ms. Only the watchdog, and the end of the workers. It starts nothing and sends nothing.
+    // Every 50 ms. Observes the end of the workers and watchdog. It starts nothing and sends nothing.
     void Tick(){
         std::lock_guard lock(shared_->mutex);
         auto& s=*shared_;
         if(s.closing||!s.run||s.finished)return;
-        for(auto& camera:s.run->cameras)camera->CancelStalled();
-        if(LiveCamerasDone(s.run->cameras))Finish();
+        if(RunCloseReady(*s.run))Finish();
     }
 
     // The ending begins: no press starts anything any more, a start under way starts nothing, and the workers are asked to stop. Only sets
@@ -200,8 +198,8 @@ public:
         if(shared_->run&&!shared_->finished)shared_->run->stopping=true;
     }
 
-    // Outside the host lock, once. Waits for the starter and then for the workers (each one stops its transfer, sends Stop once and closes
-    // its body), helping the watchdog while it waits. Throws when it gave up waiting or when the session was not confirmed closed.
+    // Outside the host lock, once. Waits for the starter, the camera workers and the watchdog within a single close budget.
+    // Throws when any operation is still running or a camera's close could not be confirmed.
     void StopAndClose(){
         auto& s=*shared_;
         const auto limit=Clock::now()+close_budget_;
@@ -211,16 +209,16 @@ public:
             if(!s.done_cv.wait_until(lock,limit,[&]{return !s.starting;})){
                 s.abandoned=true;
                 lock.unlock();
-                if(starter_.joinable())starter_.detach();
+                // Keep owning the thread handle until the host terminates with its lease held.
+                (void)starter_.release();
                 throw std::runtime_error("the start did not end in time");
             }
         }
-        if(starter_.joinable())starter_.join();
+        if(starter_&&starter_->joinable())starter_->join();
         std::unique_lock lock(s.mutex);
         if(s.run&&!s.finished){
             s.run->stopping=true;
-            while(!LiveCamerasDone(s.run->cameras)){
-                for(auto& camera:s.run->cameras)camera->CancelStalled();
+            while(!RunCloseReady(*s.run)){
                 if(Clock::now()>=limit){
                     Abandon();
                     throw std::runtime_error("the Live workers did not end in time");
@@ -265,12 +263,21 @@ private:
         std::atomic<bool> stopping{false};
         std::atomic<bool> camera_end_observed{false};
         std::atomic<unsigned> ready_count{0};
+        std::atomic<bool> watchdog_done{false};
+        std::atomic<bool> watchdog_failed{false};
         std::mutex wpd_io;
         PreviewShutdownStages shutdown;
         LivePairShared shared{stopping,camera_end_observed,ready_count,kAgentLiveCameraCount,wpd_io,shutdown};
         std::array<std::unique_ptr<Camera>,kAgentLiveCameraCount> cameras;
-        std::array<std::jthread,kAgentLiveCameraCount> workers;  // last: joined first when the run is destroyed
+        std::array<std::jthread,kAgentLiveCameraCount> workers;
+        std::jthread watchdog;
     };
+
+    static bool RunCloseReady(Run& run){
+        if(!LiveCamerasDone(run.cameras))return false;
+        run.watchdog.request_stop();
+        return run.watchdog_done.load();
+    }
     // What the pipe thread, the tick thread, the starter thread and the ending share. Owned by a shared pointer that the starter thread
     // also holds, so that a starter that outlives the session (the ending gave up on it) still has its state.
     struct Shared {
@@ -329,7 +336,7 @@ private:
 
     // Called with the mutex held and a run present.
     WpdAgentCameraState StateOf(Camera& camera){
-        if(camera.failed)return WpdAgentCameraState::Failed;
+        if(camera.failed||shared_->run->watchdog_failed)return WpdAgentCameraState::Failed;
         if(camera.done)return WpdAgentCameraState::Stopped;
         if(shared_->run->stopping)return WpdAgentCameraState::Stopping;
         std::uint64_t frames;
@@ -376,8 +383,8 @@ private:
     // uses, so it needs nothing of the session that the session could lose.
     void BeginStart(const std::vector<std::string>& aliases){
         try{
-            if(starter_.joinable())starter_.join();  // the previous starter has come back (`starting` was false)
-            starter_=std::jthread([shared=shared_,backend=backend_,aliases]()mutable{StartBodies(shared,std::move(backend),aliases);});
+            if(starter_&&starter_->joinable())starter_->join();  // the previous starter has come back (`starting` was false)
+            starter_=std::make_unique<std::jthread>([shared=shared_,backend=backend_,aliases]()mutable{StartBodies(shared,std::move(backend),aliases);});
         }catch(...){
             {
                 std::lock_guard lock(shared_->mutex);
@@ -389,17 +396,34 @@ private:
         }
     }
 
-    // The COM apartment of the starter thread, taken like the Live worker takes its own: multithreaded, and given back only if it was taken.
-    class StarterApartment final {
+    // The COM apartment of a starter or watchdog thread, released only when initialization succeeds.
+    class LiveThreadApartment final {
     public:
-        StarterApartment():status_(CoInitializeEx(nullptr,COINIT_MULTITHREADED)){}
-        ~StarterApartment(){if(SUCCEEDED(status_))CoUninitialize();}
-        StarterApartment(const StarterApartment&)=delete;
-        StarterApartment& operator=(const StarterApartment&)=delete;
+        LiveThreadApartment():status_(CoInitializeEx(nullptr,COINIT_MULTITHREADED)){}
+        ~LiveThreadApartment(){if(SUCCEEDED(status_))CoUninitialize();}
+        LiveThreadApartment(const LiveThreadApartment&)=delete;
+        LiveThreadApartment& operator=(const LiveThreadApartment&)=delete;
         bool Ready() const noexcept{return SUCCEEDED(status_);}
     private:
         HRESULT status_;
     };
+
+    static void WatchLiveCalls(Run& run,std::stop_token stop) noexcept {
+        try{
+            const LiveThreadApartment apartment;
+            if(apartment.Ready()){
+                while(!stop.stop_requested()){
+                    for(auto& camera:run.cameras){
+                        if(stop.stop_requested())break;
+                        camera->CancelStalled();
+                    }
+                    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                }
+            }else run.watchdog_failed=true;
+        }catch(...){run.watchdog_failed=true;}
+        if(run.watchdog_failed)run.stopping=true;
+        run.watchdog_done=true;
+    }
 
     // The starter thread: looks for the bodies (no mutex held), then, under the mutex, makes the session or notes why it could not. Unless
     // the ending or a stop press came meanwhile: then it starts nothing.
@@ -409,7 +433,7 @@ private:
         {
             // Looking for the bodies goes through COM, and this thread is new: it takes the multithreaded apartment here and gives it
             // back before the mutex is taken, whichever way this block ends.
-            const StarterApartment apartment;
+            const LiveThreadApartment apartment;
             if(apartment.Ready()){
                 try{found=backend.Discover();discovered=true;}
                 catch(...){}
@@ -439,15 +463,14 @@ private:
                 end();
                 return;
             }
-            std::array<std::wstring,kAgentLiveCameraCount> ids;
-            std::array<std::string,kAgentLiveCameraCount> names;
-            for(std::size_t index=0;index<kAgentLiveCameraCount;++index){ids[index]=found[index].id;names[index]=found[index].alias;}
             auto run=std::make_unique<Run>();
             try{
-                StartLiveCameras(run->cameras,run->workers,ids,names,run->stopping,run->shutdown,
-                    [&]{return std::make_unique<Camera>(run->shared,std::string{},std::wstring{});});
+                for(std::size_t index=0;index<kAgentLiveCameraCount;++index){
+                    run->cameras[index]=std::make_unique<Camera>(run->shared,found[index].alias,found[index].id);
+                }
+                run->watchdog=std::jthread([state=run.get()](std::stop_token stop){WatchLiveCalls(*state,stop);});
             }catch(...){
-                // The workers that did start have been stopped and joined. A shutdown barrier that lost a participant is never used again.
+                // No thread has started. Keep the incomplete run until the blocked session ends.
                 s.retired.push_back(std::move(run));
                 s.block=true;
                 Log("live_start_failed=workers");
@@ -456,7 +479,23 @@ private:
             }
             s.run=std::move(run);
             s.finished=false;
-            Log("live_session_started cameras=2");
+            std::size_t started=0;
+            try{
+                for(;started<kAgentLiveCameraCount;++started){
+                    Camera* camera=s.run->cameras[started].get();
+                    s.run->workers[started]=std::jthread([camera]{camera->Run();});
+                }
+                Log("live_session_started cameras=2");
+            }catch(...){
+                // A worker that started may already be in WPD. Let the bounded close path wait for it.
+                s.run->stopping=true;
+                for(std::size_t missing=started;missing<kAgentLiveCameraCount;++missing){
+                    if(started!=0)s.run->shutdown.MissingWorker();
+                    s.run->cameras[missing]->done=true;
+                }
+                s.block=true;
+                Log("live_start_failed=workers");
+            }
             end();
         }catch(...){
             if(lock.owns_lock()){
@@ -492,18 +531,18 @@ private:
         }
     }
 
-    // Every worker has reached its end: join them, say how the session went, and settle what is left. Called with the mutex held (the
-    // workers have ended, so the join does not wait).
+    // The camera workers and watchdog have reached their ends, so the joins under the session mutex wait for no WPD calls.
     void Finish(){
         auto& s=*shared_;
         JoinLiveCameras(s.run->workers);
+        if(s.run->watchdog.joinable())s.run->watchdog.join();
         LiveCamerasSummary(s.run->cameras,false,
             [](const Camera& camera){return camera.alias+" frames="+std::to_string(camera.frames)+" failed="+(camera.failed?"1":"0");},
             [](const Camera& camera){return !camera.failed;},
             [](const std::string& line){Log(line);});
         // `closing` is not passed on: a session is closed or not whatever the host is doing, and the host's own flag is judged by this class.
         const bool closed=LiveCamerasStoppedAndClosed(s.run->cameras,true,false,false,false);
-        bool any_failed=false;
+        bool any_failed=s.run->watchdog_failed;
         for(const auto& camera:s.run->cameras)any_failed=any_failed||camera->failed;
         s.finished=true;
         if(!closed){
@@ -518,11 +557,10 @@ private:
         }
     }
 
-    // The workers did not end in time: they are left to the process end. The run is kept alive on purpose, because they still use it.
-    // Called with the mutex held.
+    // The run still owns its threads and cameras. The host must end with the lease held because cleanup could not be confirmed.
     void Abandon(){
         auto& s=*shared_;
-        for(auto& worker:s.run->workers)if(worker.joinable())worker.detach();
+        s.run->watchdog.request_stop();
         (void)s.run.release();
         s.finished=false;
         s.block=true;
@@ -533,5 +571,5 @@ private:
     const std::chrono::milliseconds close_budget_;
     std::vector<std::string> aliases_;  // used by the thread that calls the session (the pipe thread) only
     std::shared_ptr<Shared> shared_;
-    std::jthread starter_;
+    std::unique_ptr<std::jthread> starter_;
 };

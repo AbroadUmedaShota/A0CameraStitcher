@@ -145,7 +145,7 @@ void ProjectVerifiedComposite() {
         result.kind == WpdAgentV3ResultKind::Composite && result.record.over_line &&
         result.record.photo_correction == WpdAgentV3PhotoCorrection::KeptByHand &&
         result.warnings.size() == 2 && result.images.front().sha256 == saved.jpeg_sha256 &&
-        result.seam_column == 200, "verified composite remains available with over-line and deadline warnings");
+        result.seam_column == 200U, "verified composite remains available with over-line and deadline warnings");
 }
 
 } // namespace

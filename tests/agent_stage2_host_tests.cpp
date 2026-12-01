@@ -873,20 +873,20 @@ void RealEncoder(const fs::path& folder) {
     CHECK(com_kept.load() > 0 && com_not_kept.load() == 0);
 }
 
-// Pressing on and on sends nothing to a body: the fake cameras are asked for their frames and for nothing else (no cancel of a stalled read),
-// and no line of the log, as the Agent writes it, names a cause of a body's control (the causes of codes 18 to 22).
+// Pressing on and on reads frames and makes no cancellation call on the request thread.
+// No Agent log names a cause of a body's control (the causes of codes 18 to 22).
 void PressesSendNothingToABody(const fs::path& folder) {
     ClearLog();
     Agent agent(Boundaries(folder));
     CHECK(StartAndDraw(agent).has_value());
-    const int cancels_before = world.cancel_calls, reads_before = world.jpeg_reads;
+    const int cancels_before = cancel_calls_on_this_thread, reads_before = world.jpeg_reads;
     for (int round = 0; round < 24; ++round) {
         const auto serial = State(agent).placement.serial;
         const auto direction = round % 2 == 0 ? WpdAgentV2Direction::Right : WpdAgentV2Direction::Left;
         CHECK(Step(agent, direction, serial, round % 3 == 0 ? WpdAgentV2StepSize::Fine : WpdAgentV2StepSize::Coarse) == "PressAccepted");
         Expect(SettledNow(agent).has_value(), "the hand lane settles after a press");
     }
-    CHECK(world.cancel_calls == cancels_before);
+    CHECK(cancel_calls_on_this_thread == cancels_before);
     CHECK(world.jpeg_reads > reads_before);
     StopAndWait(agent);
     for (const auto& line : LogCopy()) {

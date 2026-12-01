@@ -157,9 +157,8 @@ struct World {
     std::optional<D810LevelSample> level_a, level_b;
     // How long the backend takes to find the bodies (the starter thread of a StartLive waits this long).
     std::atomic<int> discover_ms{0};
-    // What the fake world counts: the bodies looked for, the cameras made, the frames read from memory, and the one call of the session that
-    // reaches a camera besides reading its frames. And a switch that holds the frames where they are.
-    std::atomic<int> discover_calls{0}, cameras_made{0}, jpeg_reads{0}, cancel_calls{0};
+    // The bodies looked for, cameras made and frames read from memory, and a switch that holds the frames where they are.
+    std::atomic<int> discover_calls{0}, cameras_made{0}, jpeg_reads{0};
     std::atomic<bool> frames_held{false};
     // Camera B alone stops publishing (it keeps running, as a camera that has stopped answering); the backend finds one body only.
     std::atomic<bool> hold_b{false}, discover_one{false};
@@ -175,6 +174,7 @@ struct World {
     std::wstring body_a{L"body-a"}, body_b{L"body-b"};
 };
 World world;
+thread_local int cancel_calls_on_this_thread = 0;
 
 struct FakeBackend {
     std::vector<std::string> ReadRegisteredAliases() { return {"CAM-A", "CAM-B"}; }
@@ -218,7 +218,7 @@ struct FakeCamera {
         std::lock_guard lock(mutex);
         return jpeg;
     }
-    void CancelStalled() { ++world.cancel_calls; }
+    void CancelStalled() { ++cancel_calls_on_this_thread; }
     void Run() {
         opened = true;
         start_attempted = true;

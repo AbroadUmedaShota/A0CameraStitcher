@@ -1897,7 +1897,7 @@ std::optional<LiveFramePairSnapshot> TakeLiveFramePair(){
 }
 #endif
 // Enabled only together with the product Agent's operator confirmation in S3-E.
-inline constexpr bool window_uses_camera_hold_records=false;
+inline constexpr bool window_uses_camera_hold_records=true;
 // The real window alone has a lease. Its camera-free smoke modes must not read local hold or registration records.
 const HardwareProcessLease* window_capture_lease=nullptr;
 

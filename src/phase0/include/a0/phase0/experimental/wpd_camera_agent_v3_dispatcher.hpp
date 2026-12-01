@@ -1,5 +1,6 @@
 #pragma once
 
+#include "a0/phase0/experimental/wpd_camera_agent_dispatcher.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_session.hpp"
 
 #include <atomic>
@@ -7,7 +8,7 @@
 
 namespace a0::phase0::experimental {
 
-// The v3 codec, press ledger, and host lock. The live Agent main still selects its existing dispatcher.
+// The v3 codec, press ledger, and host lock.
 template<class Session>
 class WpdCameraAgentV3Dispatcher final {
 public:
@@ -151,5 +152,12 @@ private:
     bool session_closed_{false};
     WpdAgentV3PressLedger ledger_;
 };
+
+template<class Session>
+[[nodiscard]] WpdAgentServeResult RunWpdCameraAgentNamedPipeServer(
+    std::string_view pipe_name, WpdCameraAgentV3Dispatcher<Session>& dispatcher, AgentHostLifetime& lifetime) {
+    return wpd_agent_serve_detail::ServeWithLifetime(pipe_name, dispatcher,
+        std::chrono::duration_cast<std::chrono::milliseconds>(kWpdAgentServeLifetime), &lifetime);
+}
 
 } // namespace a0::phase0::experimental

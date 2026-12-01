@@ -395,16 +395,16 @@ private:
 
 // The lifetime is a parameter only so that a test can end the loop quickly; the
 // Agent executable calls the two-argument entry below, which fixes it.
-template <class Session>
+template <class Dispatcher>
 [[nodiscard]] WpdAgentServeResult ServeWithLifetime(
-    std::string_view pipe_name, WpdCameraAgentDispatcher<Session>& dispatcher,
-    std::chrono::milliseconds lifetime) {
-    TickThread<WpdCameraAgentDispatcher<Session>> ticker(dispatcher);
+    std::string_view pipe_name, Dispatcher& dispatcher, std::chrono::milliseconds lifetime,
+    AgentHostLifetime* shared_lifetime = nullptr) {
+    TickThread<Dispatcher> ticker(dispatcher);
     int loop_code = 0;
     std::exception_ptr loop_failure;
     try {
         loop_code = ::a0::phase0::agent_pipe_server::RunNamedPipeServerLoop(
-            pipe_name, dispatcher, false, NoFailureInjection{}, lifetime);
+            pipe_name, dispatcher, false, NoFailureInjection{}, lifetime, {}, shared_lifetime);
     } catch (...) {
         loop_failure = std::current_exception();
     }

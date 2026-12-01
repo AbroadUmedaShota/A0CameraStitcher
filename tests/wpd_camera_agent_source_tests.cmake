@@ -30,10 +30,8 @@ cmake_minimum_required(VERSION 3.25)
 #   Names allowed in one file  the entrance of the estimate on a grid and the writers of a condition are declared in the headers of the
 #        estimator and of the condition, which the Agent reads for their types; such a name may stand there once and nowhere else. The
 #        functions that write, move or delete a file stand only in the files that are allowed them, at most as often as they do now.
-#   The stage 2 main  the main serves the stage 2 dispatcher and session (one each, no stage 1 dispatcher or session type named), makes the
-#        boundaries of the session in one place and gives it the folder and the encoder only, and gives no capture to the position machine;
-#        the six parts of the stage 2 lanes name no product camera, gate, device, COM start or send. The repository headers that the main unit
-#        reads are the fixed list below.
+#   The stage 3 main uses the v3 dispatcher/session and the trusted capture boundary. It gives the inner Live View session its folder
+#        and encoder. The Live View lanes still contain no direct camera send. The repository headers of the main are listed below.
 #   Blindness  each check is run again on copies with one change made on purpose (a word, a second send, a gate by pointer ...) and must
 #        fail on every copy; copies of the preprocessed files and of the header are written to a temporary folder and removed afterwards.
 #
@@ -85,42 +83,52 @@ a0_forbid("identifier ending in _override" "[A-Za-z0-9]_override" "int injected_
 a0_forbid("->Delete(" "-[ \t\n]*>[ \t\n]*Delete[ \t\n]*[(]" "void injected_delete(Object* object){object->Delete(0)@SC@}")
 a0_forbid("SetValues(" "SetValues[ \t\n]*[(]" "void injected_values(Object* object){object->SetValues(0)@SC@}")
 a0_forbid("Resources(" "Resources[ \t\n]*[(]" "void injected_resources(Object* object){object->Resources(0)@SC@}")
-foreach(opcode 9205 9204 90c1 90c0 1016 9207 90c2 90cb)
+foreach(opcode 9205 9204 90c1 1016 9207 90c2 90cb)
     a0_forbid("opcode 0x${opcode}" "0x${opcode}" "const unsigned injected_opcode=0X${opcode}@SC@")
 endforeach()
-# The stage 2 pipe agreement (a0.camera-agent.wpd-dual.v2) is on: the Agent speaks it, so its schema text, its codec names and its headers
-# (the codec, the text rules, the judgement of a press) are no longer forbidden here; the change that turned stage 2 on took them out. The
-# reader of the answers stays forbidden: the Agent writes answers and never reads them.
+# The Agent uses the v3 schema, codec, text and press checks. Only the pipe client reads the responses.
 # Includes that must not be read by the Agent's translation unit: the card deletion and the development map; the reader of the answers; the
 # estimate of the live C; the development tool of a condition (v1 to v3 and its command line), the made-up S and the made-up pair of the tests,
 # and the job of a recalibration; the parts of the development window (its preview, settings and recalibration files, the controls of the
 # placement and the record of the live frames).
 set(forbidden_includes "/phase0/phase0.hpp" "/phase0/wpd_transport.hpp"
-    "/experimental/wpd_camera_agent_v2_response_reader.hpp"
+    "/experimental/wpd_camera_agent_v2_response_reader.hpp" "/experimental/wpd_camera_agent_v3_response_reader.hpp"
+    "/experimental/wpd_still_capture.hpp" "/record_store/caller_paths.hpp" "/record_root_test_seam"
     "/live_registration_estimate.hpp" "/fixed_composite_tool" "/synthetic_live_view_maps.hpp" "/pair_review_synthetic.hpp"
     "/recalibration_job.hpp" "/experimental/wpd_dual_preview_" "/experimental/wpd_settings_" "/experimental/wpd_recalibration_"
     "/live_placement_controls_ui.hpp" "/live_frame_record.hpp")
-# Names that may stand in one file only, at most a number of times (label|regular expression|path of the file, relative to the repository
-# root, or <none>|most). The headers of the estimator and of the condition declare the entrance of the estimate on a grid and the writers of a
-# condition; the Agent reads those headers for their types and calls none of them (the link map is checked for their names). The functions that
-# write, move or delete a file stand where they stand now: the process lease (its file) and the pipe loop (the pipe); nowhere else.
+# Restricted names have exact repository path and count pairs (label|regex|path|maximum...). Encode regex alternation as @OR@ to leave
+# the field delimiter unambiguous. The condition writers may be declared by the condition headers, and the link map checks their absence.
 set(a0_name_boundary_start "(^|[^A-Za-z0-9_])")
 set(a0_name_boundary_end "([^A-Za-z0-9_]|$)")
 set(allowed_once
-    "EstimateRegistrationOnGrid|EstimateRegistrationOnGrid|src/m2/include/a0/m2/experimental/content_registration.hpp|1"
+    "EstimateRegistrationOnGrid|EstimateRegistrationOnGrid|src/m2/include/a0/m2/experimental/content_registration.hpp|1|src/m2/content_registration.cpp|1"
+    "0x90c0|0[xX]0*90[cC]0[uUlL]*|src/phase0/include/a0/phase0/experimental/wpd_product_capture_gate.hpp|1"
+    "SendCommand|SendCommand|src/phase0/include/a0/phase0/experimental/wpd_product_live_camera.hpp|1|src/phase0/include/a0/phase0/experimental/wpd_agent_product_still.hpp|1"
+    "SHGetKnownFolderPath|SHGetKnownFolderPath|src/phase0/include/a0/phase0/experimental/wpd_agent_paths.hpp|1|src/phase0/hardware_process_lease.cpp|1"
     "WriteFixedCompositeCondition|WriteFixedCompositeCondition|src/m2/include/a0/m2/experimental/fixed_composite_condition.hpp|1"
     "WriteFixedCompositeConditionV2|WriteFixedCompositeConditionV2|src/m2/include/a0/m2/experimental/fixed_composite_condition_v2.hpp|1"
     "CopyFixedCompositeProfile|CopyFixedCompositeProfile|src/m2/include/a0/m2/experimental/fixed_composite_condition_v2.hpp|1"
     "WriteFixedCompositeConditionV3|WriteFixedCompositeConditionV3|src/m2/include/a0/m2/experimental/fixed_composite_condition_v3.hpp|1"
-    "CreateFileW|CreateFileW|src/phase0/hardware_process_lease.cpp|10"
-    "WriteFile|WriteFile|src/phase0/hardware_process_lease.cpp|4|src/phase0/include/a0/phase0/agent_pipe_server_loop.hpp|1"
-    "DeleteFileW|DeleteFileW|src/phase0/hardware_process_lease.cpp|2"
+    "CreateFile|CreateFile(A@OR@W@OR@2@OR@TransactedA@OR@TransactedW)?|src/phase0/hardware_process_lease.cpp|10|src/phase0/record_store/record_write.cpp|2|src/phase0/record_store/agent_records.cpp|2|src/m2/review_io.cpp|5|src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v3_session.hpp|1|src/phase0/include/a0/phase0/experimental/wpd_capture_registration_digest.hpp|2"
+    "ReadFile|ReadFile(Ex@OR@Scatter)?|src/phase0/hardware_process_lease.cpp|3|src/phase0/include/a0/phase0/agent_pipe_server_loop.hpp|1|src/phase0/record_store/agent_records.cpp|2|src/m2/review_io.cpp|2|src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v3_session.hpp|1|src/phase0/include/a0/phase0/experimental/wpd_capture_registration_digest.hpp|1"
+    "WriteFile|WriteFile(Ex@OR@Gather)?|src/phase0/hardware_process_lease.cpp|4|src/phase0/include/a0/phase0/agent_pipe_server_loop.hpp|1|src/phase0/record_store/record_write.cpp|2|src/m2/review_io.cpp|2"
+    "FlushFileBuffers|FlushFileBuffers|src/phase0/hardware_process_lease.cpp|3|src/phase0/include/a0/phase0/agent_pipe_server_loop.hpp|1|src/phase0/record_store/record_write.cpp|2|src/m2/review_io.cpp|2"
+    "DeleteFile|DeleteFile[AW]?|src/phase0/hardware_process_lease.cpp|2"
+    "CreateDirectory|CreateDirectory(Ex@OR@Transacted)?[AW]?|src/phase0/hardware_process_lease.cpp|2|src/phase0/record_store/record_paths.cpp|1"
+    "SetEndOfFile|SetEndOfFile|src/phase0/hardware_process_lease.cpp|2|src/m2/review_io.cpp|1"
+    "SetFileInformationByHandle|SetFileInformationByHandle|src/m2/review_io.cpp|1"
+    "ifstream|ifstream|src/phase0/wpd_identity.cpp|1|src/phase0/record_store/original_persist.cpp|1|src/m2/fixed_composite_condition_v2_io.hpp|1|src/m2/fixed_composite_condition_v3.cpp|1|src/m2/include/a0/m2/experimental/fixed_composite_condition.hpp|1|src/phase0/include/a0/phase0/experimental/preview_mount_settings.hpp|1"
     "ofstream|ofstream|<none>|0"
-    "MoveFileEx|MoveFileExW?|<none>|0"
-    "filesystem::remove|filesystem::remove(_all)?|<none>|0"
-    "fs::remove|fs::remove(_all)?|<none>|0"
-    "filesystem::rename|filesystem::rename|<none>|0"
-    "fs::rename|fs::rename|<none>|0")
+    "MoveFile|MoveFile(Ex@OR@WithProgress@OR@Transacted)?[AW]?|src/phase0/record_store/record_write.cpp|1"
+    "fs::remove|(filesystem@OR@fs)::remove(_all)?|src/m2/review_io.cpp|1"
+    "fs::create_directories|(filesystem@OR@fs)::create_directories|src/phase0/record_store/record_paths.cpp|1"
+    "filesystem mutation|(filesystem@OR@fs)::(rename@OR@create_directory@OR@copy@OR@copy_file@OR@copy_symlink@OR@create_hard_link@OR@create_symlink@OR@create_directory_symlink@OR@resize_file@OR@permissions@OR@last_write_time)[ \t]*[(]|<none>|0"
+    "other file API|(CopyFile(Ex@OR@2@OR@Transacted)?@OR@ReplaceFile@OR@RemoveDirectory(Transacted)?@OR@SetFileAttributes@OR@CreateHardLink@OR@CreateSymbolicLink)[AW]?|<none>|0"
+    "low-level file API|DeviceIoControl|<none>|0"
+    "NT file API|(NtCreateFile@OR@ZwCreateFile@OR@NtSetInformationFile@OR@ZwSetInformationFile)|<none>|0"
+    "CRT file API|(fopen@OR@_wfopen@OR@fopen_s@OR@_wfopen_s@OR@freopen@OR@_wfreopen@OR@freopen_s@OR@_wfreopen_s@OR@_open@OR@_wopen@OR@_sopen_s@OR@_wsopen_s@OR@_creat@OR@_wcreat@OR@_wremove@OR@_wunlink@OR@_wrename@OR@_chmod@OR@_wchmod@OR@_utime@OR@_wutime)|<none>|0"
+    "std::fstream|std::fstream|<none>|0")
 # The one preprocessor conditional that may be in a file the Agent reads: this exact line, once, in this file (relative to the repository
 # root). Its only effect is to refuse more when the Nikon SDK definition is present, and the isolation stops configure when it is.
 set(allowed_conditional_file "src/phase0/hardware_process_lease.cpp")
@@ -515,8 +523,7 @@ function(a0_check_files prefix out)
     set(${out} "${violations}" PARENT_SCOPE)
 endfunction()
 
-# Count each restricted name per repository file in the translation unit, including all sections of that file. Each rule gives an exact
-# allowed file and limit, with a second exact file and limit when the name is shared. A different file or an excess count is a violation.
+# Count each restricted name per repository file, including all its sections. A different file or an excess count is a violation.
 # Only the file's name is printed.
 function(a0_check_allowed_once prefix out)
     set(violations "")
@@ -524,15 +531,19 @@ function(a0_check_allowed_once prefix out)
         string(REPLACE "|" ";" fields "${entry}")
         list(GET fields 0 label)
         list(GET fields 1 regex)
-        list(GET fields 2 allowed_file)
-        list(GET fields 3 most)
-        set(other_path "")
+        string(REPLACE "@OR@" "|" regex "${regex}")
         list(LENGTH fields field_count)
-        if(field_count EQUAL 6)
-            list(GET fields 4 other_file)
-            list(GET fields 5 other_most)
-            string(TOLOWER "${root_lower}/${other_file}" other_path)
-        endif()
+        math(EXPR last "${field_count}-2")
+        set(allowed_paths "")
+        set(allowed_limits "")
+        foreach(index RANGE 2 ${last} 2)
+            math(EXPR limit_index "${index}+1")
+            list(GET fields ${index} allowed_file)
+            list(GET fields ${limit_index} most)
+            string(TOLOWER "${root_lower}/${allowed_file}" allowed_path)
+            list(APPEND allowed_paths "${allowed_path}")
+            list(APPEND allowed_limits "${most}")
+        endforeach()
         set(paths "")
         if(${prefix}_COUNT GREATER 0)
             foreach(i RANGE 1 ${${prefix}_COUNT})
@@ -548,19 +559,16 @@ function(a0_check_allowed_once prefix out)
                 endif()
             endforeach()
         endif()
-        string(TOLOWER "${root_lower}/${allowed_file}" allowed_path)
         foreach(path IN LISTS paths)
             string(MAKE_C_IDENTIFIER "${path}" key)
             get_filename_component(name "${path}" NAME)
-            if("${path}" STREQUAL "${allowed_path}")
-                set(limit "${most}")
-            elseif("${path}" STREQUAL "${other_path}")
-                set(limit "${other_most}")
-            else()
+            list(FIND allowed_paths "${path}" allowed_index)
+            if(allowed_index LESS 0)
                 list(APPEND violations "${label} stands in ${name}, which is not allowed it")
                 unset(total_${key})
                 continue()
             endif()
+            list(GET allowed_limits ${allowed_index} limit)
             if(total_${key} GREATER limit)
                 list(APPEND violations "${label} stands ${total_${key}} times in ${name} (at most ${limit})")
             endif()
@@ -570,27 +578,112 @@ function(a0_check_allowed_once prefix out)
     set(${out} "${violations}" PARENT_SCOPE)
 endfunction()
 
-# The main's own file and the six parts of the stage 2 lanes, read as files (comments removed).
+# Private record paths and provider hooks are visible to the record store alone.
+function(a0_check_record_boundary prefix out)
+    set(violations "")
+    set(store_prefix "${root_lower}/src/phase0/record_store/")
+    set(store_unit FALSE)
+    foreach(i RANGE 1 ${${prefix}_COUNT})
+        set(path "${${prefix}_PATH_${i}}")
+        string(FIND "${path}" "${store_prefix}" store_path)
+        if(store_path EQUAL 0 AND path MATCHES "[.]cpp$")
+            set(store_unit TRUE)
+        endif()
+    endforeach()
+    foreach(i RANGE 1 ${${prefix}_COUNT})
+        set(path "${${prefix}_PATH_${i}}")
+        string(FIND "${path}" "${store_prefix}" store_path)
+        if(store_path EQUAL 0 AND NOT store_unit)
+            list(APPEND violations "the translation unit reads a private record store header")
+        endif()
+        if(store_path EQUAL 0 OR path STREQUAL "${root_lower}/src/phase0/include/a0/phase0/record_store/agent_records.hpp")
+            continue()
+        endif()
+        set(private_names "record_store[ \t\n]*::[ \t\n]*(caller|detail|test_seam)|namespace[ \t\n]+(a0[ \t\n]*::[ \t\n]*phase0[ \t\n]*::[ \t\n]*)?record_store|caller_paths|path_ops|record_root_test_seam|KnownFolderBase|DriveTypeOf")
+        if("${${prefix}_TEXT_${i}}" MATCHES "${private_names}")
+            list(APPEND violations "the translation unit names a private record store entry")
+        endif()
+    endforeach()
+    set(${out} "${violations}" PARENT_SCOPE)
+endfunction()
+
+# The settings and registration snapshots open existing files for read only.
+function(a0_check_snapshot_opens out)
+    set(violations "")
+    foreach(row "wpd_camera_agent_v3_session|1" "wpd_capture_registration_digest|2")
+        string(REPLACE "|" ";" fields "${row}")
+        list(GET fields 0 header)
+        list(GET fields 1 expected)
+        file(READ "${root_path}/src/phase0/include/a0/phase0/experimental/${header}.hpp" raw)
+        a0_strip_comments("${raw}" content)
+        a0_count("${content}" "CreateFileW[ \t\n]*[(][^,]+,[ \t\n]*(GENERIC_READ|FILE_READ_ATTRIBUTES),[ \t\n]*FILE_SHARE_READ,[ \t\n]*nullptr,[ \t\n]*OPEN_EXISTING," reads)
+        if(NOT reads EQUAL expected)
+            list(APPEND violations "${header} must only use its existing read-only opens")
+        endif()
+    endforeach()
+    set(${out} "${violations}" PARENT_SCOPE)
+endfunction()
+
+# The typed still channel admits its request before the guarded native exchange.
+function(a0_check_still_channel prefix out)
+    a0_join_sections(${prefix} "/wpd_agent_product_still[.]hpp$" "<none>" port)
+    a0_join_sections(${prefix} "/wpd_still_pair[.]hpp$" "<none>" channel)
+    a0_join_sections(${prefix} "/wpd_product_capture_gate[.]hpp$" "<none>" gate)
+    set(violations "")
+    a0_count("${port}" "SendCommand[ \t\n]*[(]" sends)
+    a0_count("${gate}" "0[xX]0*90[cC]0[uUlL]*" shutters)
+    a0_count("${channel}" "WpdProductCaptureGate[ \t]+gate_[ \t]*[;]" gates)
+    if(NOT sends EQUAL 1 OR NOT shutters EQUAL 1 OR NOT gates EQUAL 1)
+        list(APPEND violations "the still port, gate member and shutter literal must appear exactly once")
+    endif()
+    a0_position("${channel}" "gate_[.]Admit[ \t\n]*[(][ \t\n]*request," admission)
+    a0_position("${channel}" "exchange_[ \t\n]*[(][ \t\n]*request[ \t\n]*[)]" exchange)
+    a0_position("${channel}" "gate_[.]Observe[ \t\n]*[(][ \t\n]*reply[ \t\n]*[)]" reply)
+    a0_count("${channel}" "exchange_[ \t\n]*[(][ \t\n]*request[ \t\n]*[)]" exchanges)
+    if(admission LESS 0 OR NOT admission LESS exchange OR NOT exchange LESS reply OR NOT exchanges EQUAL 1)
+        list(APPEND violations "the still channel must admit the command before its sole exchange and observe the reply")
+    endif()
+    string(REGEX MATCH "WpdLiveViewExchange[ \t]+Exchange[ \t]*[(][^)]*[)][ \t\n]*[{]" signature "${port}")
+    if(signature STREQUAL "")
+        list(APPEND violations "the native still port Exchange is absent")
+    else()
+        string(FIND "${port}" "${signature}" at)
+        string(LENGTH "${signature}" length)
+        math(EXPR start "${at}+${length}")
+        a0_balanced("${port}" ${start} "{" "}" body)
+        a0_count("${body}" "SendCommand[ \t\n]*[(]" body_sends)
+        a0_position("${body}" "Busy call[(][*]this, end[)]" busy)
+        a0_position("${body}" "if [(]!Owns[(][)]" owns)
+        a0_position("${body}" "device_->SendCommand[(]" send)
+        if(NOT body_sends EQUAL 1 OR owns LESS 0 OR NOT owns LESS busy OR NOT busy LESS send)
+            list(APPEND violations "the native still port must check ownership and hold its busy guard before its send")
+        endif()
+    endif()
+    set(${out} "${violations}" PARENT_SCOPE)
+endfunction()
+
+# The Live View lane sources are read with comments removed.
 set(stage2_parts
     src/phase0/include/a0/phase0/experimental/agent_stage2_condition.hpp
     src/phase0/include/a0/phase0/experimental/agent_stage2_composite.hpp
     src/phase0/include/a0/phase0/experimental/agent_stage2_hand.hpp
     src/phase0/include/a0/phase0/experimental/agent_stage2_level.hpp
-    src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v2_dispatcher.hpp
-    src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v2_session.hpp)
+    src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v2_dispatcher.hpp)
 # The violations of the main's text.
-function(a0_check_stage2_main text out)
+function(a0_check_stage3_main text out)
     set(violations "")
-    a0_count("${text}" "WpdCameraAgentV2Dispatcher[ \t\n]*<" v2_dispatchers)
-    a0_count("${text}" "WpdCameraAgentV2Session[ \t\n]*<" v2_sessions)
-    a0_count("${text}" "WpdCameraAgentDispatcher[ \t\n]*<" v1_dispatchers)
-    a0_count("${text}" "WpdCameraAgentSession[ \t\n]*<" v1_sessions)
-    if(NOT v2_dispatchers EQUAL 1 OR NOT v2_sessions EQUAL 1)
-        list(APPEND violations "the main names the stage 2 dispatcher ${v2_dispatchers} and the stage 2 session ${v2_sessions} times (each once)")
+    a0_count("${text}" "WpdCameraAgentV3Dispatcher[ \t\n]*<" v3_dispatchers)
+    a0_count("${text}" "WpdCameraAgentV3Session[ \t\n]*<" v3_sessions)
+    a0_count("${text}" "WpdCameraAgent(V2)?Dispatcher[ \t\n]*<" old_dispatchers)
+    if(NOT v3_dispatchers EQUAL 1 OR NOT v3_sessions EQUAL 1 OR NOT old_dispatchers EQUAL 0)
+        list(APPEND violations "the main names the stage 3 dispatcher ${v3_dispatchers} and the stage 3 session ${v3_sessions} times (each once, no older dispatcher)")
     endif()
-    if(v1_dispatchers GREATER 0 OR v1_sessions GREATER 0)
-        list(APPEND violations "the main names a stage 1 dispatcher or session type")
-    endif()
+    foreach(binding MakeWpdAgentProductStillBoundaries TrustedRecordRoot::ForKnownFolder RunWpdCameraAgentNamedPipeServer)
+        a0_count("${text}" "${binding}[ \t\n]*[<(]" count)
+        if(NOT count EQUAL 1)
+            list(APPEND violations "the main names ${binding} ${count} times (once)")
+        endif()
+    endforeach()
     a0_count("${text}" "WpdAgentStage2Boundaries[ \t\n]+[A-Za-z_][A-Za-z0-9_]*[ \t\n]*[;{=]" made)
     if(NOT made EQUAL 1)
         list(APPEND violations "the boundaries of the stage 2 session are made ${made} times (once)")
@@ -637,6 +730,7 @@ set(expected_main_headers
     src/m2/include/a0/m2/experimental/fixed_composite_creation_v3.hpp
     src/m2/include/a0/m2/experimental/fixed_composite_profile_common.hpp
     src/m2/include/a0/m2/experimental/fixed_composite_selection.hpp
+    src/m2/include/a0/m2/experimental/fixed_scale_correction.hpp
     src/m2/include/a0/m2/experimental/mount_orientation.hpp
     src/m2/include/a0/m2/experimental/overlap_estimation.hpp
     src/m2/include/a0/m2/experimental/parallax_correction.hpp
@@ -661,9 +755,14 @@ set(expected_main_headers
     src/phase0/include/a0/phase0/experimental/agent_stage2_hand.hpp
     src/phase0/include/a0/phase0/experimental/agent_stage2_jpeg.hpp
     src/phase0/include/a0/phase0/experimental/agent_stage2_level.hpp
+    src/phase0/include/a0/phase0/experimental/camera_hold.hpp
+    src/phase0/include/a0/phase0/experimental/capture_hold_signals.hpp
+    src/phase0/include/a0/phase0/experimental/capture_stage_text.hpp
+    src/phase0/include/a0/phase0/experimental/d810_capture_block_reader.hpp
     src/phase0/include/a0/phase0/experimental/d810_level_average.hpp
     src/phase0/include/a0/phase0/experimental/d810_level_text.hpp
     src/phase0/include/a0/phase0/experimental/d810_live_frame.hpp
+    src/phase0/include/a0/phase0/experimental/d810_settings.hpp
     src/phase0/include/a0/phase0/experimental/fixed_composite_preview.hpp
     src/phase0/include/a0/phase0/experimental/fixed_composite_registration_text.hpp
     src/phase0/include/a0/phase0/experimental/live_composite_frame.hpp
@@ -673,27 +772,42 @@ set(expected_main_headers
     src/phase0/include/a0/phase0/experimental/live_registration_runtime.hpp
     src/phase0/include/a0/phase0/experimental/live_registration_tracker.hpp
     src/phase0/include/a0/phase0/experimental/live_view_frame_map.hpp
+    src/phase0/include/a0/phase0/experimental/pair_review_registration.hpp
     src/phase0/include/a0/phase0/experimental/preview_lifecycle.hpp
     src/phase0/include/a0/phase0/experimental/preview_mount_settings.hpp
     src/phase0/include/a0/phase0/experimental/preview_pair_fresh.hpp
     src/phase0/include/a0/phase0/experimental/preview_shutdown.hpp
+    src/phase0/include/a0/phase0/experimental/still_pair.hpp
     src/phase0/include/a0/phase0/experimental/wpd_agent_log_line.hpp
     src/phase0/include/a0/phase0/experimental/wpd_agent_paths.hpp
+    src/phase0/include/a0/phase0/experimental/wpd_agent_product_still.hpp
     src/phase0/include/a0/phase0/experimental/wpd_camera_agent_dispatcher.hpp
     src/phase0/include/a0/phase0/experimental/wpd_camera_agent_protocol.hpp
     src/phase0/include/a0/phase0/experimental/wpd_camera_agent_protocol_v2.hpp
+    src/phase0/include/a0/phase0/experimental/wpd_camera_agent_protocol_v3.hpp
     src/phase0/include/a0/phase0/experimental/wpd_camera_agent_session.hpp
-    src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v2_dispatcher.hpp
-    src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v2_press_judge.hpp
     src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v2_session.hpp
     src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v2_text.hpp
+    src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v3_capture.hpp
+    src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v3_capture_job.hpp
+    src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v3_dispatcher.hpp
+    src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v3_press_judge.hpp
+    src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v3_session.hpp
+    src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v3_text.hpp
+    src/phase0/include/a0/phase0/experimental/wpd_capture_registration_digest.hpp
     src/phase0/include/a0/phase0/experimental/wpd_live_camera_core.hpp
     src/phase0/include/a0/phase0/experimental/wpd_live_pair.hpp
     src/phase0/include/a0/phase0/experimental/wpd_live_view_codec.hpp
     src/phase0/include/a0/phase0/experimental/wpd_live_view_transfer.hpp
+    src/phase0/include/a0/phase0/experimental/wpd_product_capture_gate.hpp
     src/phase0/include/a0/phase0/experimental/wpd_product_live_camera.hpp
     src/phase0/include/a0/phase0/experimental/wpd_product_live_gate.hpp
+    src/phase0/include/a0/phase0/experimental/wpd_still_core.hpp
+    src/phase0/include/a0/phase0/experimental/wpd_still_pair.hpp
+    src/phase0/include/a0/phase0/experimental/wpd_still_persist.hpp
     src/phase0/include/a0/phase0/hardware_process_lease.hpp
+    src/phase0/include/a0/phase0/record_store/agent_records.hpp
+    src/phase0/include/a0/phase0/sha256_hex.hpp
     src/phase0/include/a0/phase0/transport_error.hpp
     src/phase0/include/a0/phase0/wpd_identity.hpp
     src/phase0/wpd_camera_agent_main.cpp)
@@ -738,8 +852,10 @@ if(unit_total LESS 1)
 endif()
 set(gate_header "/wpd_product_live_gate[.]hpp$")
 set(camera_header "/wpd_product_live_camera[.]hpp$")
+set(still_headers "/(wpd_agent_product_still|wpd_still_pair|wpd_product_capture_gate)[.]hpp$")
 a0_join_sections(agent ".*" "<none>" agent_all)
-a0_join_sections(agent ".*" "${gate_header}" agent_nongate)
+a0_join_sections(agent ".*" "${still_headers}" agent_live)
+a0_join_sections(agent ".*" "${gate_header}|${still_headers}" agent_nongate)
 a0_join_sections(agent "${camera_header}" "<none>" agent_camera)
 a0_join_sections(product ".*" "<none>" product_all)
 a0_join_sections(product ".*" "${gate_header}" product_nongate)
@@ -758,13 +874,16 @@ if(NOT "${product_all}" MATCHES "struct LiveCameraCore")
     list(APPEND failures "the product path does not contain the common core: the check may be blind")
 endif()
 
-# The Agent's main unit must hold the product camera: its one send port, behind the gate (taken from the preprocessed unit itself).
-a0_check_model(product "${agent_all}" "${agent_nongate}" "${agent_camera}" agent_violations agent_engaged)
+# Inspect the live and still ports and their own gates from the preprocessed main unit.
+a0_check_model(product "${agent_live}" "${agent_nongate}" "${agent_camera}" agent_violations agent_engaged)
 a0_check_model(product "${product_all}" "${product_nongate}" "${product_camera}" product_violations product_engaged)
 a0_check_model(product "${header_text}" "${header_text}" "${header_text}" header_violations header_engaged)
+a0_check_forbidden("${agent_all}" agent_forbidden_violations)
+a0_check_still_channel(agent agent_still_violations)
+a0_check_snapshot_opens(agent_snapshot_violations)
 a0_check_files(agent agent_file_violations)
 a0_check_files(product product_file_violations)
-foreach(entry agent product header agent_file product_file)
+foreach(entry agent product header agent_file product_file agent_forbidden agent_still agent_snapshot)
     foreach(violation IN LISTS ${entry}_violations)
         list(APPEND failures "[${entry}] ${violation}")
     endforeach()
@@ -775,7 +894,8 @@ foreach(unit_name IN LISTS unit_names)
     a0_check_model(unit "${unit_${unit_index}_all}" "" "" unit_violations unit_engaged)
     a0_check_files(unit_${unit_index} unit_file_violations)
     a0_check_allowed_once(unit_${unit_index} unit_once_violations)
-    foreach(violation IN LISTS unit_violations unit_file_violations unit_once_violations)
+    a0_check_record_boundary(unit_${unit_index} unit_record_violations)
+    foreach(violation IN LISTS unit_violations unit_file_violations unit_once_violations unit_record_violations)
         list(APPEND failures "[unit ${unit_name}] ${violation}")
     endforeach()
 endforeach()
@@ -786,15 +906,16 @@ if(NOT unit_total EQUAL UNIT_COUNT)
 endif()
 foreach(prefix agent product)
     a0_check_allowed_once(${prefix} once_violations)
-    foreach(violation IN LISTS once_violations)
+    a0_check_record_boundary(${prefix} record_violations)
+    foreach(violation IN LISTS once_violations record_violations)
         list(APPEND failures "[${prefix}] ${violation}")
     endforeach()
 endforeach()
 
-# The stage 2 main and the six parts, read as files.
+# The stage 3 main and the Live View lanes, read as files.
 file(READ "${root_path}/src/phase0/wpd_camera_agent_main.cpp" main_raw)
 a0_strip_comments("${main_raw}" main_text)
-a0_check_stage2_main("${main_text}" main_violations)
+a0_check_stage3_main("${main_text}" main_violations)
 foreach(violation IN LISTS main_violations)
     list(APPEND failures "[main] ${violation}")
 endforeach()
@@ -849,8 +970,8 @@ file(MAKE_DIRECTORY "${WORK_DIR}")
 # The violations of the three models of one preprocessed copy (read through the same path as the real files).
 function(a0_violations_of_copy file mode out)
     a0_load_sections("${file}" copy)
-    a0_join_sections(copy ".*" "<none>" copy_all)
-    a0_join_sections(copy ".*" "${gate_header}" copy_nongate)
+    a0_join_sections(copy ".*" "${still_headers}" copy_all)
+    a0_join_sections(copy ".*" "${gate_header}|${still_headers}" copy_nongate)
     a0_join_sections(copy "${camera_header}" "<none>" copy_camera)
     a0_check_model(${mode} "${copy_all}" "${copy_nongate}" "${copy_camera}" copy_violations copy_engaged)
     set(${out} "${copy_violations}" PARENT_SCOPE)
@@ -1011,7 +1132,7 @@ foreach(model product agent header)
         set(base_nongate "${product_nongate}")
         set(base_camera "${product_camera}")
     elseif(model STREQUAL "agent")
-        set(base_all "${agent_all}")
+        set(base_all "${agent_live}")
         set(base_nongate "${agent_nongate}")
         set(base_camera "${agent_camera}")
     else()
@@ -1076,7 +1197,7 @@ foreach(model product agent header)
     endforeach()
 endforeach()
 
-# 3. The names allowed in one file, the stage 2 main and parts, and the generated header of S: copies with one change made on purpose.
+# 3. The restricted names, stage 3 main, Live View lanes and generated S header, with synthetic changes.
 set(once_probe_COUNT 2)
 set(once_probe_PATH_1 "${root_lower}/src/phase0/include/a0/phase0/experimental/agent_stage2_composite.hpp")
 set(once_probe_TEXT_1 "void injected(){EstimateRegistrationOnGrid(0);}")
@@ -1123,9 +1244,26 @@ set(once_probe_TEXT_1 "void injected(){CopyFixedCompositeProfile(0,0,0);}")
 a0_check_allowed_once(once_probe once_copy)
 a0_expect("a writer in a source of the Agent" once_copy "CopyFixedCompositeProfile stands in")
 
+set(once_probe_PATH_1 "${root_lower}/src/phase0/wpd_camera_agent_main.cpp")
+set(once_probe_TEXT_1 "void injected(){record_store::detail::OpenExclusiveFile(0);}")
+a0_check_record_boundary(once_probe private_record)
+a0_expect("private record store entry in the Agent" private_record "private record store entry")
+set(once_probe_PATH_1 "${root_lower}/src/phase0/include/a0/phase0/experimental/wpd_product_capture_gate.hpp")
+set(once_probe_TEXT_1 "constexpr auto kShutterOpcode = 0x90c0u;")
+a0_check_allowed_once(once_probe still_opcode)
+if(still_opcode)
+    list(APPEND failures "the product still gate's shutter opcode is reported")
+endif()
+set(once_probe_PATH_1 "${root_lower}/src/phase0/wpd_camera_agent_main.cpp")
+a0_check_allowed_once(once_probe outside_opcode)
+a0_expect("the shutter opcode outside the product still gate" outside_opcode "0x90c0 stands in")
+set(once_probe_TEXT_1 "CreateFile2(0);")
+a0_check_allowed_once(once_probe outside_create)
+a0_expect("an unlisted CreateFile variant" outside_create "CreateFile stands in")
+
 foreach(change
-        "v1_dispatcher|WpdCameraAgentV2Dispatcher<ProductSession>|WpdCameraAgentDispatcher<ProductSession>|names the stage 2 dispatcher 0"
-        "second_session|using ProductSession =|using OtherSession = WpdCameraAgentV2Session<int,int>@SC@\nusing ProductSession =|the stage 2 session 2"
+        "v2_dispatcher|WpdCameraAgentV3Dispatcher<ProductSession>|WpdCameraAgentV2Dispatcher<ProductSession>|names the stage 3 dispatcher 0"
+        "second_session|using ProductSession =|using OtherSession = WpdCameraAgentV3Session<int>@SC@\nusing ProductSession =|the stage 3 session 2"
         "view_maps|boundaries.encoder =|boundaries.view_maps = {}@SC@\n    boundaries.encoder =|gives the stage 2 session view_maps"
         "check_hold|boundaries.encoder =|boundaries.check_hold = {}@SC@\n    boundaries.encoder =|gives the stage 2 session check_hold"
         "second_boundaries|WpdAgentStage2Boundaries boundaries@SC@|WpdAgentStage2Boundaries boundaries@SC@\n    WpdAgentStage2Boundaries other@SC@|made 2 times"
@@ -1142,7 +1280,7 @@ foreach(change
     if(changed STREQUAL main_text)
         list(APPEND failures "the main change '${name}' did not apply: the check of it is not exercised")
     endif()
-    a0_check_stage2_main("${changed}" changed_violations)
+    a0_check_stage3_main("${changed}" changed_violations)
     a0_expect("main: ${name}" changed_violations "${expected}")
 endforeach()
 foreach(word ProductLiveCamera WpdProductLiveGate IPortableDevice CoInitialize SendCommand ApplyCapture BeginCapture)
