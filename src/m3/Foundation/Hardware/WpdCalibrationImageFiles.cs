@@ -12,29 +12,29 @@ namespace A0CameraStitcher.M3.Foundation.Hardware;
 /// point on the way, a file that is not a regular file, a size or a digest that differs, a file that is not there) gives
 /// no picture and no reason: the screen then shows the Agent's own words only.
 /// </summary>
-internal sealed class WpdCalibrationImageFiles
+public sealed class WpdCalibrationImageFiles
 {
     /// <summary>The most a picture may hold. A larger file is not opened.</summary>
-    internal const int MaximumImageBytes = WpdPairReviewFiles.MaximumImageBytes;
+    public const int MaximumImageBytes = WpdPairReviewFiles.MaximumImageBytes;
 
-    internal const string RecalibrationFolderName = "recalibration";
-    internal const string SampleFileName = "uncalibrated-review.jpg";
-    internal const string SampleFolderName = "review";
-    internal const string SeamCropsFileName = "seam-crops.png";
+    public const string RecalibrationFolderName = "recalibration";
+    public const string SampleFileName = "uncalibrated-review.jpg";
+    public const string SampleFolderName = "review";
+    public const string SeamCropsFileName = "seam-crops.png";
 
     private readonly string _root;
 
-    internal static WpdCalibrationImageFiles ForKnownFolder() =>
+    public static WpdCalibrationImageFiles ForKnownFolder() =>
         new(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
 
-    internal WpdCalibrationImageFiles(string localApplicationData)
+    public WpdCalibrationImageFiles(string localApplicationData)
     {
         var app = WpdPairReviewFiles.Under(WpdPairReviewFiles.FixedLocalPath(localApplicationData), "A0CameraStitcher");
         _root = WpdPairReviewFiles.Under(app, "operator-wpd");
     }
 
     /// <summary>The path of a picture under the pairs folder, from the run and the part. Throws for a run of a bad form.</summary>
-    internal string PathOf(string runId, WpdV4OutcomePart part)
+    public string PathOf(string runId, WpdV4OutcomePart part)
     {
         if (!WpdCameraAgentProtocolV4Codec.IsValidRunId(runId))
         {
@@ -54,7 +54,7 @@ internal sealed class WpdCalibrationImageFiles
     /// The bytes of the picture the outcome names, or null when the file does not check out. Cancelling the token ends
     /// the read with the cancellation, not with null.
     /// </summary>
-    internal async Task<byte[]?> ReadVerifiedAsync(string runId, WpdV4OutcomeImage image, CancellationToken token)
+    public async Task<byte[]?> ReadVerifiedAsync(string runId, WpdV4OutcomeImage image, CancellationToken token)
     {
         ArgumentNullException.ThrowIfNull(image);
         try
