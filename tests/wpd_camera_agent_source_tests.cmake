@@ -675,15 +675,16 @@ set(stage2_parts
     src/phase0/include/a0/phase0/experimental/agent_stage2_level.hpp
     src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v2_dispatcher.hpp)
 # The violations of the main's text.
-function(a0_check_stage3_main text out)
+function(a0_check_stage4_main text out)
     set(violations "")
-    a0_count("${text}" "WpdCameraAgentV3Dispatcher[ \t\n]*<" v3_dispatchers)
-    a0_count("${text}" "WpdCameraAgentV3Session[ \t\n]*<" v3_sessions)
-    a0_count("${text}" "WpdCameraAgent(V2)?Dispatcher[ \t\n]*<" old_dispatchers)
-    if(NOT v3_dispatchers EQUAL 1 OR NOT v3_sessions EQUAL 1 OR NOT old_dispatchers EQUAL 0)
-        list(APPEND violations "the main names the stage 3 dispatcher ${v3_dispatchers} and the stage 3 session ${v3_sessions} times (each once, no older dispatcher)")
+    a0_count("${text}" "WpdCameraAgentV4Dispatcher[ \t\n]*<" v4_dispatchers)
+    a0_count("${text}" "WpdCameraAgentV4Session[ \t\n]*<" v4_sessions)
+    a0_count("${text}" "WpdCameraAgent(V2|V3)?Dispatcher[ \t\n]*<" old_dispatchers)
+    if(NOT v4_dispatchers EQUAL 1 OR NOT v4_sessions EQUAL 1 OR NOT old_dispatchers EQUAL 0)
+        list(APPEND violations "the main names the stage 4 dispatcher ${v4_dispatchers} and the stage 4 session ${v4_sessions} times (each once, no older dispatcher)")
     endif()
-    foreach(binding MakeWpdAgentProductStillBoundaries TrustedRecordRoot::ForKnownFolder RunWpdCameraAgentNamedPipeServer)
+    foreach(binding MakeWpdAgentProductStillBoundaries MakeWpdAgentProductRecalibrationBoundaries TrustedRecordRoot::ForKnownFolder
+            RunWpdCameraAgentNamedPipeServer)
         a0_count("${text}" "${binding}[ \t\n]*[<(]" count)
         if(NOT count EQUAL 1)
             list(APPEND violations "the main names ${binding} ${count} times (once)")
@@ -956,7 +957,7 @@ endforeach()
 # The stage 3 main and the Live View lanes, read as files.
 file(READ "${root_path}/src/phase0/wpd_camera_agent_main.cpp" main_raw)
 a0_strip_comments("${main_raw}" main_text)
-a0_check_stage3_main("${main_text}" main_violations)
+a0_check_stage4_main("${main_text}" main_violations)
 foreach(violation IN LISTS main_violations)
     list(APPEND failures "[main] ${violation}")
 endforeach()
@@ -1303,8 +1304,8 @@ a0_check_allowed_once(once_probe outside_create)
 a0_expect("an unlisted CreateFile variant" outside_create "CreateFile stands in")
 
 foreach(change
-        "v2_dispatcher|WpdCameraAgentV3Dispatcher<ProductSession>|WpdCameraAgentV2Dispatcher<ProductSession>|names the stage 3 dispatcher 0"
-        "second_session|using ProductSession =|using OtherSession = WpdCameraAgentV3Session<int>@SC@\nusing ProductSession =|the stage 3 session 2"
+        "v3_dispatcher|WpdCameraAgentV4Dispatcher<ProductSession>|WpdCameraAgentV3Dispatcher<ProductSession>|names the stage 4 dispatcher 0"
+        "second_session|using ProductSession =|using OtherSession = WpdCameraAgentV4Session<int>@SC@\nusing ProductSession =|the stage 4 session 2"
         "view_maps|boundaries.encoder =|boundaries.view_maps = {}@SC@\n    boundaries.encoder =|gives the stage 2 session view_maps"
         "check_hold|boundaries.encoder =|boundaries.check_hold = {}@SC@\n    boundaries.encoder =|gives the stage 2 session check_hold"
         "second_boundaries|WpdAgentStage2Boundaries boundaries@SC@|WpdAgentStage2Boundaries boundaries@SC@\n    WpdAgentStage2Boundaries other@SC@|made 2 times"
@@ -1321,7 +1322,7 @@ foreach(change
     if(changed STREQUAL main_text)
         list(APPEND failures "the main change '${name}' did not apply: the check of it is not exercised")
     endif()
-    a0_check_stage3_main("${changed}" changed_violations)
+    a0_check_stage4_main("${changed}" changed_violations)
     a0_expect("main: ${name}" changed_violations "${expected}")
 endforeach()
 foreach(word ProductLiveCamera WpdProductLiveGate IPortableDevice CoInitialize SendCommand ApplyCapture BeginCapture)

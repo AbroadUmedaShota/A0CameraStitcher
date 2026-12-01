@@ -32,8 +32,9 @@
 #include "a0/phase0/experimental/preview_shutdown.hpp"
 #include "a0/phase0/experimental/wpd_agent_log_line.hpp"
 #include "a0/phase0/experimental/wpd_agent_paths.hpp"
+#include "a0/phase0/experimental/wpd_agent_product_recalibration.hpp"
 #include "a0/phase0/experimental/wpd_agent_product_still.hpp"
-#include "a0/phase0/experimental/wpd_camera_agent_v3_dispatcher.hpp"
+#include "a0/phase0/experimental/wpd_camera_agent_v4_dispatcher.hpp"
 #include "a0/phase0/experimental/wpd_capture_registration_digest.hpp"
 #include "a0/phase0/experimental/wpd_live_pair.hpp"
 #include "a0/phase0/experimental/wpd_live_view_transfer.hpp"
@@ -283,7 +284,7 @@ using Microsoft::WRL::ComPtr;
 static_assert(WpdAgentStage2Camera<ProductLiveCamera>, "the product camera gives the stage 2 session its pixels and its level");
 
 using ProductLiveSession = WpdCameraAgentV2Session<ProductLiveCamera, ProductAgentBackend>;
-using ProductSession = WpdCameraAgentV3Session<ProductLiveSession>;
+using ProductSession = WpdCameraAgentV4Session<ProductLiveSession>;
 
 // What the stage 2 session is given by the product: the settings folder of the condition and the Agent's own JPEG encoder (COM of the lane's
 // thread is started once, at its first picture). Nothing else: the S of the build (the values of this build folder, or the nominal S), the hash
@@ -316,12 +317,13 @@ int Serve(const AgentArguments& arguments, HANDLE parent, const HardwareProcessL
     const auto budget = std::chrono::duration_cast<std::chrono::milliseconds>(kWpdAgentServeLifetime);
     AgentHostLifetime lifetime(budget, start);
     const auto parent_alive = [parent] { return WaitForSingleObject(parent, 0) == WAIT_TIMEOUT; };
-    ProductSession session(MakeWpdAgentProductStillBoundaries<ProductLiveSession>(
-        record_store::TrustedRecordRoot::ForKnownFolder(),
-        {lease, start + budget, parent_alive, [](IPortableDevice* device) { return Identity(device); },
-            [](std::string_view line) { Log(line); }},
-        ReadCaptureRegistrationSnapshot), ProductBoundaries());
-    WpdCameraAgentV3Dispatcher<ProductSession> dispatcher(
+    // The record root is found once and given to the capture and to the recalibration (whose settings root is made from it).
+    const auto root = record_store::TrustedRecordRoot::ForKnownFolder();
+    const WpdAgentProductStillHost host{lease, start + budget, parent_alive, [](IPortableDevice* device) { return Identity(device); },
+        [](std::string_view line) { Log(line); }};
+    ProductSession session(MakeWpdAgentProductStillBoundaries<ProductLiveSession>(root, host, ReadCaptureRegistrationSnapshot),
+        MakeWpdAgentProductRecalibrationBoundaries(root, host), ProductBoundaries());
+    WpdCameraAgentV4Dispatcher<ProductSession> dispatcher(
         session, arguments.parent_process_id, parent_alive, [](std::string_view line) { Log(line); });
     WpdAgentServeResult result;
     try {
