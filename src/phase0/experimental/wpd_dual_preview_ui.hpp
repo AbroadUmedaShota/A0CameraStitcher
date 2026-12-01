@@ -5375,7 +5375,7 @@ int RunLiveCUiSmoke(){
         // "自動に戻す" (#437): the position goes back to the one before the hand steps, to the bit, with its source and no hand mark; the answer is said. Pressed
         // again with nothing entered by hand, it is refused and says so.
         {
-            const auto bits=[](const m2::RegisteredMapping& m){return std::array<double,9>{m.pose.rx_deg,m.pose.ry_deg,m.pose.rz_deg,m.pose.tx_mm,m.pose.ty_mm,m.pose.tz_percent,
+            const auto nine_numbers=[](const m2::RegisteredMapping& m){return std::array<double,9>{m.pose.rx_deg,m.pose.ry_deg,m.pose.rz_deg,m.pose.tx_mm,m.pose.ty_mm,m.pose.tz_percent,
                 m.surface.h0_mm,m.surface.slope_x,m.surface.slope_y};};
             const auto before_hand=status.placement;   // the position before these hand steps (the sum came back to 0 above)
             const auto manual_serial=live_runtime->Status().placement.serial;
@@ -5386,7 +5386,7 @@ int RunLiveCUiSmoke(){
             check(live_notice==LiveReturnToAutomaticText(accepted));
             check(wait_for(hand_settled));
             const auto back=live_runtime->Status().placement;
-            const auto a=bits(back.mapping),b=bits(before_hand.mapping);
+            const auto a=nine_numbers(back.mapping),b=nine_numbers(before_hand.mapping);
             check(std::memcmp(a.data(),b.data(),sizeof(double)*9)==0 && back.source==before_hand.source && !back.hand_entered && back.hand_returned && back.serial==manual_serial+1);
             check(contains(live_runtime->Status().state_text,"手で動かした量が 0 に戻ったので、手で直す前の位置に戻しました"));
             LiveHandResult zero;zero.outcome=LiveHandOutcome::refused_zero;
