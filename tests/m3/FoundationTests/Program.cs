@@ -91,6 +91,7 @@ var tests = new (string Name, Func<Task> Run)[]
     ("WPD dual v3 codec reads an envelope of another version and a hello of another stage as a version mismatch (#351)", WpdCameraAgentProtocolV3Tests.AVersionThatDoesNotMatchIsReadAsOneAsync),
     ("WPD dual v3 codec refuses an answer that breaks one of the checks 1 to 14, one check at a time (#351)", WpdCameraAgentProtocolV3Tests.ClientVerificationBreaksOneCheckAtATimeAsync),
     ("WPD dual v3 codec does not refuse a state that is right (#351)", WpdCameraAgentProtocolV3Tests.CorrectStatesAreNotRefusedAsync),
+    ("WPD dual v3 codec reads every warning code of the registration record and keeps the rules of the gate (#351)", WpdCameraAgentProtocolV3Tests.EveryWarningCodeOfTheRecordIsReadAsync),
     ("WPD dual v3 text rules are the earlier rules on every sentence and keep the run ID and the digest out of them (#351)", WpdCameraAgentProtocolV3Tests.TextRulesAreTheEarlierRulesOnEverySentenceAsync),
     ("WPD dual v3 refusal sentences are the Agent's own from hello and the source holds none (#351)", WpdCameraAgentProtocolV3Tests.RefusalSentencesComeFromHelloAndNotFromTheSourceAsync),
     ("WPD dual v3 types hold the answer and make no comparison (#351)", WpdCameraAgentProtocolV3Tests.TypesHoldTheAnswerAndMakeNoComparisonAsync),

@@ -31,7 +31,7 @@
 - `PressNotAllowed` の答えだけは、固定の文（`detail`）のほかに符号 `code` を持つ。ほかの拒否は `detail` だけ（`refusal-details.json` は 21 の符号と文で、v2 と同じ並び。`WpdDualProtocolRequired` の文だけが v3 になる）。`reason` は文の欄だけで、符号に使わない
 - `hello` の `pressRefusals` は、`code` ごとの断りの文の表。画面は `code` でこの表を引いて出す
 - 撮影が終わった時、`cameraSide` が `complete` で止めが無い組はライブが戻っている（`state-capture-composite` ほか）。期限・失敗・結果が分からない・シャッターを送らなかった・止めが立った組はライブが止まったまま
-- `result.warnings` は配列。`state-capture-composite-warning` は 2 つ重なる。合成が作れなかった理由は警告にせず、`result.rows` に書く（`state-capture-originals-only`）。ゲートが測れなかった合成は `gate.maxPx` が `null` で、警告と出力の選びが出る（`state-capture-composite-unmeasured`）。`record.photoCorrection` は写真からの直しの判定の符号（12 個）と同じ綴り。合成の無い結果の `record.gate`・`record.tolerance`・`seamColumn` は `null`
+- `result.warnings` は配列。`state-capture-composite-warning` は 3 つ重なる（継ぎ目の 2 つと、位置合わせの `camera-tilt`）。合成が作れなかった理由は警告にせず、`result.rows` に書く（`state-capture-originals-only`）。ゲートが測れなかった合成は `gate.maxPx` が `null` で、警告と出力の選びが出る（`state-capture-composite-unmeasured`）。`record.photoCorrection` は写真からの直しの判定の符号（12 個）と同じ綴り。合成の無い結果の `record.gate`・`record.tolerance`・`seamColumn` は `null`
 - `placement.source` の `after-capture`（`state-capture-corrected`）と、手で直した位置（`state-live-manual`・`state-capture-kept-by-hand`）
 - 設定は撮影の前の確かめで止める（`state-capture-stopped-settings`・`-stopped-settings-mismatch`）。`CapturePair` の押下では断らない。設定を読む前（`state-live`）は `settingsSerial` が 0
 - 止めの見本（`state-hold-*`）は、準備の画面に出す行 `rows` と、結果の画面に出す行 `resultRows` を両方持つ。結果の画面の行は、押すボタンを「準備の画面の『…』」と名指す。全部の台の止め（`recordsMissing`・`registrationChanged`・`unknownRecord`）は `alias` が `null` の 1 件で、押下 1 回で全部の台の止めを解く。`unknownRecord` は台の止めを並べて出し、解く押下は台の止めを動かさない

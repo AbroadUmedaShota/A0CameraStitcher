@@ -119,7 +119,7 @@ Agent が受けた `pressId` を覚える表は v2 のとおり 2 つに分け�
 | --- | --- |
 | `kind` | `composite`・`originalsOnly`・`none` |
 | `cameraSide` | `notSent`（シャッターを送らなかった）・`complete`・`deadline`・`failed`・`uncertain`（結果が分からない）。合成の結果とは別の欄。成功に見える語は持たない |
-| `rows` | 結果の行 `[{kind, text}]`。合成が作れなかった理由もここに書く（警告にしない） |
+| `rows` | 結果の行 `[{kind, text}]`。合成が作れなかった理由もここに書く（警告にしない）。合成の結果の行は、下の「結果の行」 |
 | `choices` | `retake`・`output`・`calibrate` の部分集合 |
 | `warnings` | `[{code, text}]`。0 個以上。`kind` が `composite` の時だけ空でなくなる |
 | `record` | 確認記録の元（下） |
@@ -136,7 +136,7 @@ Agent が受けた `pressId` を覚える表は v2 のとおり 2 つに分け�
 
 #### `warnings`
 
-`code` の綴りは、確認記録・報告（v11）の警告の符号と同じ（`docs/design/fixed-composite-registration-formats.md` の警告の表）。各 `text` は C++ の文で、継ぎ目のずれの警告は「ずれているかもしれません」と言う。
+`code` の綴りは、確認記録・報告（v11）の警告の符号と同じ（`docs/design/fixed-composite-registration-formats.md` の警告の表）。記録の符号は全部ここにある（25 個。下の表）。各 `text` は C++ の文で、開発用の画面が同じ警告に出す 1 行（【基準外】などの区分、文、直し方）と同じ。1 つの `text` は 512 バイトまでで、超える時は文字の切れ目で切って「…」を付ける。継ぎ目のずれの警告は「ずれているかもしれません」と言う。
 
 | `code` | 意味 |
 | --- | --- |
@@ -147,8 +147,36 @@ Agent が受けた `pressId` を覚える表は v2 のとおり 2 つに分け�
 | `gate-configuration`・`gate-not-run` | 継ぎ目のゲートの設定の問題・ゲートが動かなかった（`gate-not-run` も `maxPx` が `null`） |
 | `geometry-level`・`time-budget` | 位置合わせの段を省いた・時間の予算で段を省いた |
 | `capture-deadline` | 撮影の時間の枠を過ぎた（※報告に無い符号。この取り決めで 1 つ決めた名。要確認） |
+| `camera-position`・`camera-rotation`・`camera-tilt`・`camera-height` | 推定した B の位置・回転・傾き・高さが、線を超えた |
+| `surface-height`・`surface-tilt` | 推定した紙面の高さ・傾きが、範囲を超えた（高さには、動かした量を言うお知らせもある） |
+| `output-edge-uncovered` | 出力の外周に、写真が届いていない所がある |
+| `seam-lift`・`seam-lift-limit` | 継ぎ目で紙面が浮いて見える（お知らせ）・浮きが限度を超えた |
+| `fold-near-seam`・`gutter-in-band` | 折り目の線が継ぎ目に近い・のどの線の帯が継ぎ目にかかる |
+| `seam-wide-search` | 継ぎ目を合わせるのに、広い範囲を探した |
+| `position-by-hand`・`position-from-live` | 撮影に渡された位置が、手で直した位置・ライブが写真から直した位置だった（お知らせ） |
+| `estimate-beyond-envelope` | 使わなかった推定が、範囲の外だった（設置が動いたかもしれない） |
 
-警告は重なる。同じ `code` は 1 つの結果に 2 度出さない。1 つの結果の警告の数の上限は、符号の数（`index.json` の `maxWarnings`）。合成が作れなかった事は警告にしない（`kind` と `rows` で言う）。
+警告は重なる。同じ `code` は 1 つの結果に 2 度出さない（記録に同じ符号が 2 つ以上ある時は、文を「。」でつないで 1 つにする）。1 つの結果の警告の数の上限は、符号の数（`index.json` の `maxWarnings`、25）。合成が作れなかった事は警告にしない（`kind` と `rows` で言う）。
+
+次の 3 つの符号は、`record` の規則（下）で `warnings` に置けない時だけ、`warnings` に入れずに結果の行（種類 `warningNote`）へ同じ文で置く。記録の警告を 1 つも捨てないため。
+
+| `code` | `warnings` に置く時 | 置けない時 |
+| --- | --- | --- |
+| `seam-displacement` | `maxPx` が `tolerance.px` を超えている | `maxPx` が許容以下、または `null` |
+| `seam-unmeasurable`・`gate-not-run` | `maxPx` が `null` | `maxPx` が数 |
+
+規則が求めるのに記録に無い時は、Agent が次の文を置く。`maxPx` が許容を超えた時の `seam-displacement`（「継ぎ目がずれているかもしれません。表示されたずれと許容を確かめてください」）、`maxPx` が `null` の時の `seam-unmeasurable`（「継ぎ目のずれを測れませんでした」）、期限の `capture-deadline`、最後の砦の時の `geometry-level`。
+
+#### 結果の行
+
+合成の結果の `rows` は、次の順に並ぶ。
+
+1. `result`: 結果の 1 行（写真から位置を直した時は、そう言う文）
+2. `registration`: 開発用の画面の「状態の行」と同じ文を 1 文ずつ（位置合わせの段、渡された位置と写真の直し、B の姿勢と紙面、ゲート、判定と警告の数、時間で省いた段）。文が取り決めの規則に合わない行は出さない
+3. `tolerance`: 警告の許容
+4. `warningNote`: 上の 3 つの符号のうち `warnings` に置けなかった警告（あれば、最大 3 行）
+
+行の種類は一覧では照合しない（英字 1〜32 字）。行は 16 行まで。
 
 #### `record`
 
@@ -158,7 +186,7 @@ Agent が受けた `pressId` を覚える表は v2 のとおり 2 つに分け�
 
 - `gate`（`{maxPx, linePx}`）と `tolerance`（`{px, source}`）は、合成を作った時だけあり、合成の無い結果では `null`（無い合成の数に読めないようにする）。合成では `linePx` と `tolerance.px` は数で、`maxPx` は数か `null`。`maxPx` が `null` なのは、ゲートが最大を測れなかった時で、その時だけ `warnings` に `seam-unmeasurable` か `gate-not-run` が入り、`overLine` は偽で `seam-displacement` は出ない（見本 `state-capture-composite-unmeasured`）。測れなくても `kind` は `composite` のままで、警告と 2 つの選び（`retake`・`output`）が出る。出力は止めない
 - 警告の線と記録の線は別の物: `seam-displacement` は `maxPx` が `tolerance.px`（許容）を超えた時、`overLine` は `maxPx` が `linePx`（ゲート自身の線）を超えた時に真。許容を選ぶまでは 2 つの数は同じ
-- `photoCorrection`: 写真からの位置の直しの判定の符号を、記録と同じ綴りでそのまま出す（12 個。`index.json` の `photoCorrectionCodes`）。直さなかった時に、どの条件が欠けたかを画面と記録で言うため。合成の結果の `rows` には、直した・直さなかった理由の行（`kind` が `correction`）を 1 つ置く。合成の無い結果は `not-given`（※要確認: 記録の符号表の「位置を渡されない」と同じ綴りを、判定をしなかった結果に使う）
+- `photoCorrection`: 写真からの位置の直しの判定の符号を、記録と同じ綴りでそのまま出す（12 個。`index.json` の `photoCorrectionCodes`）。直さなかった時に、どの条件が欠けたかを画面と記録で言うため。直した・直さなかった理由は、`rows` の `registration` の行の 1 つが言う。合成の無い結果は `not-given`（※要確認: 記録の符号表の「位置を渡されない」と同じ綴りを、判定をしなかった結果に使う）
 
 | 符号 | 意味 |
 | --- | --- |
