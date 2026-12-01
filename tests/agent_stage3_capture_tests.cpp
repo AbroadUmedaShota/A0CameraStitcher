@@ -23,6 +23,7 @@ struct FactoryStage {
     struct View {
         std::array<std::wstring, 2> ids;
         AgentCondition condition;
+        std::shared_ptr<const FixedPreviewPlan> drawn;
         std::optional<LivePlacementGrant> grant;
         std::shared_ptr<LiveRegistrationRuntime> runtime;
         unsigned unentered_presses{};
@@ -152,6 +153,22 @@ void PreflightApprovalAndVerifiedCapture() {
     const auto mount = m2::MountOrientation::normal;
     const auto settings = synthetic::MakeSettings(sandbox.Path() / "settings", synthetic::ProfileText(profile, false),
         mount, synthetic::TallRaster());
+    const auto condition = ReadAgentCondition(settings.folder);
+    Check(condition.Read(), "the product condition reader loaded the generated revision");
+    const auto drawn = PlanFixedPreviewV3(*condition.source.loaded_v3, mount, 400, 267);
+    Check(!drawn.skip && drawn.live, "the product can draw the synthetic registered preview");
+    LiveRegistrationRuntime::Config runtime_config;
+    runtime_config.base_pose = condition.source.loaded_v3->condition.base_pose;
+    runtime_config.condition_sha256 = condition.sha256;
+    LiveRegistrationRuntime runtime(std::move(runtime_config), condition.source.loaded_v3->profile.parameters);
+    runtime.PublishBase(drawn);
+    const auto displayed_plan = runtime.BasePlan();
+    const auto frozen = runtime.BeginCapture(displayed_plan);
+    Check(frozen.grant.has_value(), "the registered preview supplied a frozen placement");
+    const auto setup = wpd_agent_product_still_detail::CaptureSetupFromFrozenView(condition, displayed_plan.get(), frozen.grant);
+    Check(setup.geometry.width == 400 && setup.geometry.height == 267 && setup.geometry.overlap == 120 &&
+        setup.geometry.vertical == 0 && setup.geometry.revision == frozen.grant->serial && setup.geometry.orientation == mount,
+        "the product setup took review geometry from the frozen preview");
     std::vector<std::size_t> shutter_order;
     shutter_order.reserve(body.size());
     for (std::size_t i = 0; i < body.size(); ++i) {
@@ -165,9 +182,7 @@ void PreflightApprovalAndVerifiedCapture() {
 
     const auto capture_id = records::RunId::Check("run-100-2").value();
     WpdAgentStillCaptureRequest capture{capture_id, {"CAM-A", "CAM-B"}, digest,
-        WpdAgentStillClock::now() + std::chrono::seconds{180}, {}};
-    capture.setup.selection.loaded = settings.loaded;
-    capture.setup.geometry = {460, 307, 229, 3, 11, mount};
+        WpdAgentStillClock::now() + std::chrono::seconds{180}, setup};
     WpdAgentStillCaptureControl capture_control;
     unsigned verified_reviews = 0;
     io.verified_review = [&](const m2::SavedFixedCompositeRegistration&) { ++verified_reviews; };
@@ -187,6 +202,9 @@ void PreflightApprovalAndVerifiedCapture() {
     Check(receipt.pair_id == capture_id.Str() && receipt.fixed_composite_registration &&
         receipt.fixed_composite_registration->condition_sha256 == settings.loaded.file_sha256 &&
         receipt.report_sha256 == synthetic::Sha(receipt.report), "the saved report verifies the pair, condition and report bytes");
+    Check(receipt.geometry.width == setup.geometry.width && receipt.geometry.height == setup.geometry.height &&
+        receipt.geometry.overlap == setup.geometry.overlap && receipt.geometry.revision == frozen.grant->serial,
+        "the verified report kept the product's frozen preview metadata");
     const std::array original_paths{receipt.camera_a_original, receipt.camera_b_original};
     const std::array original_hashes{receipt.camera_a_sha256, receipt.camera_b_sha256};
     const std::array original_sizes{receipt.camera_a_bytes, receipt.camera_b_bytes};

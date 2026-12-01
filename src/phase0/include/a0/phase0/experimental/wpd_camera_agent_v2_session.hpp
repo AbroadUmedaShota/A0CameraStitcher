@@ -190,6 +190,7 @@ public:
     struct StillView {
         std::array<std::wstring,2> ids;
         AgentCondition condition;
+        std::shared_ptr<const FixedPreviewPlan> drawn;
         std::optional<LivePlacementGrant> grant;
         std::shared_ptr<LiveRegistrationRuntime> runtime;
         unsigned unentered_presses{};
@@ -218,6 +219,7 @@ public:
         auto begin=runtime_->BeginCapture(picture->plan,seen_serial);
         if(!begin.grant)return std::nullopt;
         try{
+            view.drawn=picture->plan;
             view.grant=std::move(begin.grant);
             view.runtime=runtime_;
             hand_->OnPairCaptureTaken(begin.dropped_pending,hand_waited);

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "a0/phase0/experimental/agent_stage2_condition.hpp"
 #include "a0/phase0/experimental/live_registration_runtime.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_capture.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_session.hpp"
@@ -186,6 +187,24 @@ inline a0::m2::experimental::ConfirmedPosition Confirmed(const LivePlacementGran
         grant.base_source ? std::optional{source(*grant.base_source)} : std::nullopt, grant.hand_entered};
 }
 
+inline WpdAgentStillCaptureSetup CaptureSetupFromFrozenView(const AgentCondition& condition,
+    const FixedPreviewPlan* drawn, const std::optional<LivePlacementGrant>& grant) {
+    namespace review = a0::m2::experimental;
+    WpdAgentStillCaptureSetup setup;
+    setup.geometry.orientation = condition.mount;
+    if (!condition.Read()) return setup;
+    if (!drawn || !grant) throw std::runtime_error("registered capture has no frozen view");
+
+    // The report keeps the reduced source size and the nominal alignment fields
+    // used by the development preview. The registered profile determines the render.
+    setup.geometry = {drawn->view_width, drawn->view_height, drawn->view_width * 30U / 100U,
+        0, grant->serial, condition.mount};
+    (void)review::ScalePreviewReviewGeometry(setup.geometry, a0::m2::kD810SensorWidthPixels, a0::m2::kD810SensorHeightPixels);
+    setup.selection.loaded = *condition.source.loaded_v3;
+    setup.position = Confirmed(*grant);
+    return setup;
+}
+
 inline void ApplyVerifiedReview(LiveRegistrationRuntime& runtime,
     const a0::m2::experimental::SavedFixedCompositeRegistration& record) {
     const auto& capture = record.registration;
@@ -237,10 +256,8 @@ WpdAgentStage3Boundaries<Stage2Session> MakeWpdAgentProductStillBoundaries(
         if (!view) return std::nullopt;
         const auto frozen_runtime = view->runtime;
         try {
-            WpdAgentStillCaptureRequest request{id, {"CAM-A", "CAM-B"}, std::string(digest), deadline, {}};
-            if (view->condition.Read()) request.setup.selection.loaded = *view->condition.source.loaded_v3;
-            request.setup.geometry.orientation = view->condition.mount;
-            if (view->grant) request.setup.position = Confirmed(*view->grant);
+            WpdAgentStillCaptureRequest request{id, {"CAM-A", "CAM-B"}, std::string(digest), deadline,
+                CaptureSetupFromFrozenView(view->condition, view->drawn.get(), view->grant)};
             using Review = a0::m2::experimental::SavedFixedCompositeRegistration;
             auto verified_review = std::make_shared<std::optional<Review>>();
             WpdAgentStillCaptureJob job;
