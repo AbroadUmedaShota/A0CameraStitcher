@@ -358,7 +358,7 @@ CAM-Aの露出の5項目（露出モード・ISO感度自動制御・ISO・シ�
 
 ### #434 校正をやり直すボタン（`A0_BUILD_WPD_RECALIBRATION`、既定 OFF）
 
-カメラの間隔を変えた時に、撮影の 1 組から CAM-B の校正を取り直して、新しい条件の改訂を足す。計算・確定・文は `recalibration_job.hpp`・`recalibration_text.hpp`（設計は [撮影の 1 組から校正を取り直す](design/recalibration-from-pair.md)）。ここは画面の側。OFF のビルドには入口も文字列も入らない（`preview_recalibration_binary_contracts` が exe の中を探す）。校正は「カメラの間隔を変えた時だけ」行う物で、撮影のたびには要らない。
+カメラの間隔を変えた時に、撮影の 1 組から CAM-B の校正を取り直して、新しい条件の改訂を足す。計算は `recalibration_job_core.hpp`（記録の書き先は受け手を通す。窓の受け手と `RunRecalibrationJob`・確定は `recalibration_job.hpp`）、文は `recalibration_text.hpp`（設計は [撮影の 1 組から校正を取り直す](design/recalibration-from-pair.md)）。ここは画面の側。OFF のビルドには入口も文字列も入らない（`preview_recalibration_binary_contracts` が exe の中を探す）。校正は「カメラの間隔を変えた時だけ」行う物で、撮影のたびには要らない。
 
 **流れ**
 
