@@ -2875,8 +2875,10 @@ int RunPairV3UiSmoke(const std::filesystem::path& fixtures){
             return r.capture.success && r.capture.closed && !r.review && !r.composite_skip && r.composite_failure && std::filesystem::exists(r.originals[0]) && std::filesystem::exists(r.originals[1]);
         };
         // What a composite made after the window closed looks like: kept, with its JPEG and its report (one of each, nothing else in the folder),
-        // the window said to be passed, the gate not run, and the row saying the composite was made. `every_stage_dropped`: no stage ran.
-        const auto made_after_the_window=[&](const CaptureUiOutcome& r,const std::string& log,const char* label,bool every_stage_dropped){
+        // the window said to be passed, and the row saying the composite was made. `every_stage_dropped`: no stage ran. `gate_measured`: the
+        // window was found closed only after the gate (the gate is measured before the JPEG is written, with the photo correction), so the gate
+        // ran in time and its result stays; otherwise the gate was not run and the time budget names it as dropped.
+        const auto made_after_the_window=[&](const CaptureUiOutcome& r,const std::string& log,const char* label,bool every_stage_dropped,bool gate_measured){
             const std::string name(label);
             check(r.capture.success && r.capture.closed && r.review && !r.composite_failure && !r.composite_skip && !r.report_unverified,(name+": the composite is kept").c_str());
             check(r.deadline_passed && r.review && r.review->deadline_passed,(name+": the outcome says the window was passed").c_str());
@@ -2888,10 +2890,18 @@ int RunPairV3UiSmoke(const std::filesystem::path& fixtures){
             check(loads && saved.fixed_composite_registration,(name+": the report reads back").c_str());
             if(loads && saved.fixed_composite_registration){
                 const auto& record=saved.fixed_composite_registration->registration;
-                check(record.gate.state==m2e::registration_gate::GateState::not_run,(name+": the gate was not run").c_str());
-                bool gate_dropped=false;
-                for(const auto& skipped:record.time_budget.skipped)gate_dropped=gate_dropped || (skipped.stage==m2e::ReviewStage::gate && skipped.reason=="time-budget");
-                check(gate_dropped,(name+": the time budget in the report names the gate as dropped").c_str());
+                bool gate_dropped=false,gate_skipped=false;
+                for(const auto& skipped:record.time_budget.skipped){
+                    gate_dropped=gate_dropped || (skipped.stage==m2e::ReviewStage::gate && skipped.reason=="time-budget");
+                    gate_skipped=gate_skipped || skipped.stage==m2e::ReviewStage::gate;
+                }
+                if(gate_measured){
+                    check(record.gate.state!=m2e::registration_gate::GateState::not_run,(name+": the gate measured before the JPEG keeps its result").c_str());
+                    check(!gate_skipped,(name+": the time budget in the report does not name the gate as dropped").c_str());
+                }else{
+                    check(record.gate.state==m2e::registration_gate::GateState::not_run,(name+": the gate was not run").c_str());
+                    check(gate_dropped,(name+": the time budget in the report names the gate as dropped").c_str());
+                }
                 if(every_stage_dropped)check(all_dropped_for_time(record.time_budget),(name+": every stage was dropped for the time").c_str());
             }
             const auto status=SavedCaptureStatus(r);
@@ -2904,7 +2914,7 @@ int RunPairV3UiSmoke(const std::filesystem::path& fixtures){
             // own position), with its JPEG and its report; the window is said to be passed and nothing is said to have passed the gate.
             const auto before=captured.str().size();const auto composites=composites_under_reviews();
             const auto r=capture(v3.folder,m2e::MountOrientation::normal,Clock::now()+std::chrono::milliseconds(1));
-            made_after_the_window(r,captured.str().substr(before),"expired window",true);
+            made_after_the_window(r,captured.str().substr(before),"expired window",true,false);
             check(composites_under_reviews()==composites+1,"expired window: exactly one composite was added");
             if(r.review && r.review->fixed_composite_registration)check(r.review->fixed_composite_registration->registration.level.level==m2e::GeometryLevel::g4,"expired window: no position given, drawn with the condition's own (G4)");
         }
@@ -2916,8 +2926,9 @@ int RunPairV3UiSmoke(const std::filesystem::path& fixtures){
             a0::m2::detail::SetReviewDeadlineExpiresAtCheckTestHook(site);
             const auto r=capture(v3.folder);
             a0::m2::detail::SetReviewDeadlineExpiresAtCheckTestHook(0);
-            // The first two checks come before the stages are planned: nothing runs. A later one finds the stages done, and drops the gate.
-            made_after_the_window(r,captured.str().substr(before),("deadline found passed at check "+std::to_string(site)).c_str(),site<=2);
+            // The first two checks come before the stages are planned: nothing runs. The third finds the stages done before the gate, and drops
+            // the gate. The four after it (the JPEG and its file) come after the gate was measured in time: its result stays.
+            made_after_the_window(r,captured.str().substr(before),("deadline found passed at check "+std::to_string(site)).c_str(),site<=2,site>=4);
             check(composites_under_reviews()==composites+1,("deadline found passed at check "+std::to_string(site)+": exactly one composite was added").c_str());
         }
         {
@@ -2968,14 +2979,15 @@ int RunPairV3UiSmoke(const std::filesystem::path& fixtures){
             check(r.capture.success && r.capture.closed && r.review && !r.composite_failure && composites_under_reviews()==composites+1,"after a failed composite: the next shot makes its composite");
         }
         // The window of the next two cases. 7d needs every stage planned (the plan keeps all of them from a little over 90 s: the stage
-        // costs and the tail reserve of the design), so that the gate is dropped by the closed window and not by the first plan. 7e needs
+        // costs and the tail reserve of the design), so that the gate is measured before the JPEG and not dropped by the first plan. 7e needs
         // only that the composite and its report are written inside it: four times what the first shot took.
         const Clock::duration window_all_stages=std::chrono::seconds(100);
         const auto closing_window=std::max<Clock::duration>(std::chrono::seconds(15),first_took*4);
         static Clock::time_point window_closes;
         const auto sleep_until_window_closes=[]{std::this_thread::sleep_until(window_closes+std::chrono::milliseconds(50));};
-        {   // 7d. The window closes after the composite JPEG is saved and verified, before the gate and the report (the owner's decision): the
-            // composite is kept, the gate is not run, the report is written and the row says the window was passed.
+        {   // 7d. The window closes after the composite JPEG is saved and verified, before the report (the owner's decision): the composite is
+            // kept, the report is written and the row says the window was passed. The gate is measured before the JPEG is written (with the
+            // photo correction), so it ran in time and the closed window does not take its result away.
             window_closes=Clock::now()+window_all_stages;
             a0::m2::detail::SetAfterReviewJpegTestHook(+sleep_until_window_closes);
             const auto before=captured.str().size();const auto composites=composites_under_reviews();
@@ -2987,12 +2999,14 @@ int RunPairV3UiSmoke(const std::filesystem::path& fixtures){
             if(r.review){
                 bool loads=false;m2e::SavedStillReview saved;
                 try{saved=m2e::LoadSavedStillReview(r.review->report);loads=true;}catch(const std::exception&){}
-                check(loads && saved.fixed_composite_registration && saved.fixed_composite_registration->registration.gate.state==m2e::registration_gate::GateState::not_run,
-                    "window closed after the JPEG: the report reads back with the gate not run");
-                bool gate_dropped=false;
-                if(loads && saved.fixed_composite_registration)for(const auto& skipped:saved.fixed_composite_registration->registration.time_budget.skipped)gate_dropped=gate_dropped || skipped.stage==m2e::ReviewStage::gate;
-                check(gate_dropped,"window closed after the JPEG: the time budget in the report names the gate as dropped");
-                check(r.review->fixed_composite_registration && r.review->fixed_composite_registration->registration.gate.state==m2e::registration_gate::GateState::not_run,"window closed after the JPEG: the result has the gate not run");
+                check(loads && saved.fixed_composite_registration && saved.fixed_composite_registration->registration.gate.state!=m2e::registration_gate::GateState::not_run,
+                    "window closed after the JPEG: the report reads back with the gate measured before the JPEG");
+                bool gate_skipped=false;
+                if(loads && saved.fixed_composite_registration)for(const auto& skipped:saved.fixed_composite_registration->registration.time_budget.skipped)gate_skipped=gate_skipped || skipped.stage==m2e::ReviewStage::gate;
+                check(loads && saved.fixed_composite_registration && !gate_skipped,"window closed after the JPEG: the time budget in the report does not name the gate as dropped");
+                check(r.review->fixed_composite_registration && r.review->fixed_composite_registration->registration.gate.state!=m2e::registration_gate::GateState::not_run &&
+                    loads && saved.fixed_composite_registration && r.review->fixed_composite_registration->registration.gate.state==saved.fixed_composite_registration->registration.gate.state,
+                    "window closed after the JPEG: the result has the gate measured, as the report says");
             }
             const auto status=SavedCaptureStatus(r);
             check(status.find(L"保存済み: ")==0 && status.find(L"制限時間")!=std::wstring::npos && status.find(L"合成は作れています")!=std::wstring::npos &&
