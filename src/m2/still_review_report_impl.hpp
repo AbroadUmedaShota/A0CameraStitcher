@@ -532,7 +532,7 @@ SavedStillReview ReadReviewMetadata(const std::filesystem::path& path){
     else{if(schema!="a0.uncalibrated-still-review.v1")ReviewReject();ReviewFields(root,{"schema","pairId","state","productQualityAccepted","physicalScaleVerified","liveToStillFieldOfViewVerified","automaticRetryCount","inputs","previewGeometry","sourceDimensions","translation","output"},{"mountOrientation","blend"});}
     if(ReviewString(ReviewAt(root,"state"))!="UncalibratedReviewReady" || ReviewUnsigned(ReviewAt(root,"automaticRetryCount"),0)!=0)ReviewReject();
     for(const auto* flag:{"productQualityAccepted","physicalScaleVerified","liveToStillFieldOfViewVerified"})ReviewFalse(ReviewAt(root,flag));
-    SavedStillReview record;record.report=full;Sha256Provider sha;record.report_sha256=ToLowerHex(sha.Compute(bytes));
+    SavedStillReview record;record.report=full;record.report_sha256=ToLowerHex(ReviewSha256(bytes));
     record.pair_id=ReviewString(ReviewAt(root,"pairId"));if(record.pair_id.size()>80 || record.pair_id.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_")!=std::string::npos)ReviewReject();
     const auto& inputs=ReviewAt(root,"inputs");if(inputs.kind!=ReviewJson::JsonKind::array || inputs.array.size()!=2)ReviewReject();
     for(int i=0;i<2;++i){
@@ -557,7 +557,7 @@ SavedStillReview ReadReviewMetadata(const std::filesystem::path& path){
         if(ReviewString(ReviewAt(root,"geometryBasis"))!="fixed-composite-registration")ReviewReject();
         // Strict, with every derived field (warnings, assessment, geometry hash) derived again by the writer's functions.
         try{record.fixed_composite_registration=ReadFixedCompositeRegistrationReport(std::string_view(reinterpret_cast<const char*>(bytes.data()),bytes.size()),
-            [](const std::vector<unsigned char>& v){Sha256Provider s;return ToLowerHex(s.Compute(v));});}
+            [](const std::vector<unsigned char>& v){return ToLowerHex(ReviewSha256(v));});}
         catch(const std::invalid_argument&){ReviewReject();}
         if(!IsFixedCompositeProfileFileName(record.fixed_composite_registration->profile_file))ReviewReject();
     }else if(lens){
@@ -642,10 +642,10 @@ SavedStillReview LoadSavedStillReview(const std::filesystem::path& path){
     for(const auto& p:{record.report,record.jpeg,record.camera_a_original,record.camera_b_original})pins.Pin(p);
     LockedReadFile report(record.report,false,true),a(record.camera_a_original,false,true),b(record.camera_b_original,false,true),output(record.jpeg,false,true);
     if(a.SameFileAs(b) || output.SameFileAs(a) || output.SameFileAs(b))ReviewReject();
-    Sha256Provider sha;if(ToLowerHex(sha.Compute(report.ReadAll(256*1024)))!=record.report_sha256)ReviewReject();
+    if(ToLowerHex(ReviewSha256(report.ReadAll(256*1024)))!=record.report_sha256)ReviewReject();
     ComApartment apartment;auto factory=CreateFactory();
     for(int i=0;i<3;++i){const auto& file=i==0?a:i==1?b:output;JpegDimensions dimensions{};
-        const auto snapshot=ReadJpegSnapshotStructureOnly(factory.get(),file,"saved review binding",true,ProviderSha256,&dimensions);
+        const auto snapshot=ReadJpegSnapshotStructureOnly(factory.get(),file,"saved review binding",true,ReviewSha256,&dimensions);
         const auto& hash=i==0?record.camera_a_sha256:i==1?record.camera_b_sha256:record.jpeg_sha256;
         const auto size=i==0?record.camera_a_bytes:i==1?record.camera_b_bytes:record.jpeg_bytes;
         if(ToLowerHex(snapshot.sha256)!=hash || snapshot.compressed.size()!=size || dimensions.width!=(i<2?record.source_width:record.width) || dimensions.height!=(i<2?record.source_height:record.height))ReviewReject();
@@ -691,7 +691,7 @@ std::string DescribeSavedReviewEvaluationInputs(const std::filesystem::path& pat
 }
 render::BgrImage LoadStillReviewImage(const SavedStillReview& record){
     V2PathPins pins;pins.Pin(record.jpeg);LockedReadFile file(record.jpeg,false,true);ComApartment apartment;auto factory=CreateFactory();
-    auto image=ReadJpegSnapshot(factory.get(),file,"review inspection image",true,ProviderSha256);
+    auto image=ReadJpegSnapshot(factory.get(),file,"review inspection image",true,ReviewSha256);
     if(ToLowerHex(image.sha256)!=record.jpeg_sha256 || image.compressed.size()!=record.jpeg_bytes || image.image.width!=record.width || image.image.height!=record.height)ReviewReject();
     return std::move(image.image);
 }
@@ -699,7 +699,7 @@ std::array<render::BgrImage,2> LoadStillReviewSources(const SavedStillReview& re
     V2PathPins pins;pins.Pin(record.camera_a_original);pins.Pin(record.camera_b_original);
     LockedReadFile a(record.camera_a_original,false,true),b(record.camera_b_original,false,true);if(a.SameFileAs(b))ReviewReject();
     ComApartment apartment;auto factory=CreateFactory();std::array<render::BgrImage,2> images;
-    for(int i=0;i<2;++i){auto image=ReadJpegSnapshot(factory.get(),i==0?a:b,"comparison source",true,ProviderSha256);
+    for(int i=0;i<2;++i){auto image=ReadJpegSnapshot(factory.get(),i==0?a:b,"comparison source",true,ReviewSha256);
         if(ToLowerHex(image.sha256)!=(i==0?record.camera_a_sha256:record.camera_b_sha256) || image.compressed.size()!=(i==0?record.camera_a_bytes:record.camera_b_bytes) || image.image.width!=record.source_width || image.image.height!=record.source_height)ReviewReject();
         images[i]=std::move(image.image);OrientRenderInput(images[i],record.geometry.orientation);
     }return images;

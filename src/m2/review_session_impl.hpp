@@ -1,4 +1,4 @@
-// Included after the saved-review reader, inside a0::m2, only in dev builds.
+// Included by still_review.cpp after the saved-review reader, inside a0::m2.
 namespace experimental {
 namespace {
 struct SessionReviewLock {
@@ -55,7 +55,7 @@ SavedReviewSession LoadReviewSession(const std::filesystem::path& path){
     state.next_point_role=ReadSessionRole(ReviewAt(root,"nextPointRole"));
     const auto& points=ReviewAt(root,"points");if(points.kind!=ReviewJson::JsonKind::array || points.array.size()>32)ReviewReject();
     for(const auto& point:points.array){ReviewFields(point,{"a","b","role"});state.points.push_back({ReadSessionPoint(ReviewAt(point,"a")),ReadSessionPoint(ReviewAt(point,"b")),ReadSessionRole(ReviewAt(point,"role"))});}
-    ValidateSessionState(state,review);Sha256Provider sha;return {full,ToLowerHex(sha.Compute(bytes)),review,std::move(state)};
+    ValidateSessionState(state,review);return {full,ToLowerHex(ReviewSha256(bytes)),review,std::move(state)};
 }
 SavedReviewSession WriteReviewSession(const ReviewSessionState& state,const std::filesystem::path& directory,std::chrono::steady_clock::time_point deadline){
     const auto active=[&]{if(std::chrono::steady_clock::now()>=deadline)throw std::runtime_error("review session deadline; files retained");};active();
