@@ -45,17 +45,57 @@ internal static class WpdCaptureStageContracts
             shell.IsPhysicalShutterAckAccepted = true;
             shell.IsExclusiveUseAckAccepted = true;
             shell.AcceptSafetyCommand.Execute(null);
+
+            await stage.ApplyStateAsync(State("state-initial"));
+            await ((AsyncRelayCommand)stage.LiveCommand).ExecuteAsync(null);
+            Check.Equal((WpdV3Press.StartLive, -1), client.Calls.Single());
+
+            var pendingSettings = State("state-live-settings-pending");
+            await stage.ApplyStateAsync(pendingSettings);
+            Reach(window, canvas, "WpdOpenCaptureSettings").Command.Execute(null);
+            var approve = Reach(window, canvas, "WpdApproveCaptureSettings");
+            stage.Confirm = proposed =>
+            {
+                Check.Equal(pendingSettings.Settings.Confirm, proposed);
+                return false;
+            };
+            await ((AsyncRelayCommand)approve.Command).ExecuteAsync(null);
+            Check.Equal(1, client.Calls.Count);
+            stage.Confirm = proposed => proposed == pendingSettings.Settings.Confirm;
+            await ((AsyncRelayCommand)approve.Command).ExecuteAsync(null);
+            Check.Equal((WpdV3Press.ApproveCaptureSettings, pendingSettings.Settings.SettingsSerial), client.Calls.Last());
+            Check.True(stage.SettingsRows.SequenceEqual(pendingSettings.Settings.Rows), "Approval waits for the new Agent state.");
+            await stage.ApplyStateAsync(ready, frame);
+            Check.True(stage.SettingsRows.SequenceEqual(ready.Settings.Rows), "The screen shows the settings the Agent confirmed.");
+            stage.CloseSettingsCommand.Execute(null);
+
             stage.SelectedViewMode = WpdCompositeViewMode.PerCamera;
             Check.False(stage.CaptureCommand.CanExecute(null), "Capture may not use a hidden composite's placement.");
             Check.False(stage.StepCommand.CanExecute("Left"), "Hand steps may not use a hidden composite's placement.");
             stage.SelectedViewMode = WpdCompositeViewMode.Joined;
-            await stage.ApplyStateAsync(ready with { Placement = ready.Placement with { Serial = ready.Placement.Serial + 1 } });
+            await stage.ApplyStateAsync(ready, frame);
+            await stage.ApplyStateAsync(State("state-live-manual"));
+            Check.True(stage.ShowReturnToAutomatic, "The fake Agent explicitly permits returning to automatic placement.");
             Check.False(stage.CaptureCommand.CanExecute(null), "Polling a later placement must not move the shown token.");
             await stage.ApplyStateAsync(ready with { }, frame);
+            Check.False(stage.ShowReturnToAutomatic, "An Agent that disallows returning to automatic placement has no button for it.");
             var capture = Reach(window, canvas, "WpdCapturePair");
             await ((AsyncRelayCommand)capture.Command).ExecuteAsync(null);
-            Check.Equal((WpdV3Press.CapturePair, ready.Placement.Serial), client.Calls.Single());
+            (WpdV3Press Press, int Serial)[] capturePresses =
+            [
+                (WpdV3Press.StartLive, -1),
+                (WpdV3Press.ApproveCaptureSettings, pendingSettings.Settings.SettingsSerial),
+                (WpdV3Press.CapturePair, ready.Placement.Serial),
+            ];
+            Check.True(client.Calls.SequenceEqual(capturePresses), "The only presses so far are live, approval, and one capture.");
             Check.False(stage.CaptureCommand.CanExecute(null), "Capture acknowledgement does not reopen the capture gate.");
+
+            foreach (var progress in new[] { "state-capture-stopping-live", "state-capture-capturing", "state-capture-composing" })
+            {
+                await stage.ApplyStateAsync(State(progress));
+                Check.False(stage.CaptureCommand.CanExecute(null), "Capture progress cannot start a second capture.");
+                Check.False(stage.IsResultVisible || stage.ExportCommand.CanExecute(null), "No capture result is offered during progress.");
+            }
 
             var ended = WriteEvidence(root.FullName, State("state-capture-composite-warning"), out var jpeg);
             var displayedResult = ended.Capture.Result!;
@@ -81,7 +121,8 @@ internal static class WpdCaptureStageContracts
                 "The current camera hold rows are shown on a result without a release button.");
             var retake = Reach(window, canvas, "WpdRetake");
             retake.Command.Execute(null);
-            Check.Equal(1, client.Calls.Count);
+            Check.True(client.Calls.SequenceEqual(capturePresses), "Retake sends neither a new capture nor a hold release.");
+            Check.True(File.ReadAllBytes(destination).SequenceEqual(jpeg), "Retake leaves the exported composite intact.");
             await stage.ApplyStateAsync(ended with { });
             Check.False(stage.IsResultVisible, "Polling the dismissed result stays in preparation.");
 
@@ -94,7 +135,7 @@ internal static class WpdCaptureStageContracts
             Check.Equal(WpdCaptureStageViewModel.CalibrationText, stage.Notice);
             Check.False(stage.ExportCommand.CanExecute(null), "Originals alone do not enable composite export.");
             Reach(window, canvas, "WpdRetake").Command.Execute(null);
-            Check.Equal(1, client.Calls.Count);
+            Check.True(client.Calls.SequenceEqual(capturePresses), "The originals-only result also returns to preparation without a press.");
 
             var holdState = State("state-hold-power-cycle");
             await stage.ApplyStateAsync(holdState);
@@ -108,20 +149,12 @@ internal static class WpdCaptureStageContracts
                 return false;
             };
             release.Command.Execute(release.CommandParameter);
-            Check.Equal(1, client.Calls.Count);
+            Check.True(client.Calls.SequenceEqual(capturePresses), "Canceling release sends no press.");
             stage.Confirm = proposed => proposed == hold.Confirm;
             release.Command.Execute(release.CommandParameter);
             Check.Equal((WpdV3Press.ReleaseCameraHold, hold.HoldSerial), client.Calls.Last());
             Check.Equal("CameraInspectionRequired", stage.CaptureBlocker ?? string.Empty);
 
-            var pendingSettings = State("state-live-settings-pending");
-            await stage.ApplyStateAsync(pendingSettings);
-            Reach(window, canvas, "WpdOpenCaptureSettings").Command.Execute(null);
-            var approve = Reach(window, canvas, "WpdApproveCaptureSettings");
-            stage.Confirm = proposed => proposed == pendingSettings.Settings.Confirm;
-            await ((AsyncRelayCommand)approve.Command).ExecuteAsync(null);
-            Check.Equal((WpdV3Press.ApproveCaptureSettings, pendingSettings.Settings.SettingsSerial), client.Calls.Last());
-            Check.True(stage.SettingsRows.SequenceEqual(pendingSettings.Settings.Rows), "Approval waits for the new Agent state.");
         }
         finally
         {
@@ -204,8 +237,11 @@ internal static class WpdCaptureStageContracts
                 ? Path.Combine(run, "review", "uncalibrated-review.jpg")
                 : Path.Combine(run, "capture", image.CameraAlias!, "original.jpg");
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            File.WriteAllBytes(path, jpeg);
-            return image with { Bytes = jpeg.Length, Sha256 = Convert.ToHexString(SHA256.HashData(jpeg)) };
+            byte[] bytes = image.Role == WpdV3ImageRole.Composite
+                ? jpeg
+                : [0xff, 0xd8, image.CameraAlias == "CAM-A" ? (byte)2 : (byte)3, 0xff, 0xd9];
+            File.WriteAllBytes(path, bytes);
+            return image with { Bytes = bytes.Length, Sha256 = Convert.ToHexString(SHA256.HashData(bytes)) };
         }).ToArray();
         composite = jpeg;
         return state with { Capture = state.Capture with { Result = result with { Images = images } } };

@@ -1,4 +1,5 @@
 #include "a0/phase0/experimental/agent_stage2_condition.hpp"
+#include "a0/phase0/experimental/pair_review_synthetic.hpp"
 #include "a0/phase0/experimental/wpd_agent_product_still.hpp"
 #include "record_root_test_seam.hpp"
 #include "wpd_still_fake.hpp"
@@ -14,6 +15,7 @@ namespace {
 namespace fs = std::filesystem;
 namespace records = a0::phase0::record_store;
 namespace m2 = a0::m2::experimental;
+namespace synthetic = a0::phase0::experimental::pair_synthetic;
 using namespace a0::phase0::experimental;
 
 struct FactoryStage {
@@ -66,11 +68,12 @@ public:
             fs::remove_all(path_, ignored);
         }
     }
+    [[nodiscard]] const fs::path& Path() const { return path_; }
 private:
     fs::path parent_, path_;
 };
 
-void PreflightThroughHeldCapture() {
+void PreflightApprovalAndVerifiedCapture() {
     const CaptureSandbox sandbox;
     const auto root = records::TrustedRecordRoot::ForKnownFolder();
     (void)records::EnsureRootFolders(root);
@@ -89,6 +92,8 @@ void PreflightThroughHeldCapture() {
     WpdAgentStillCaptureControl control;
     std::array<Fake, 2> body;
     std::array<unsigned, 2> closed{};
+    std::array<bool, 2> opened{};
+    bool approved = false;
     for (auto& camera : body) {
         camera.capture_setting = [](DWORD code) -> std::vector<unsigned char> {
             switch (code) {
@@ -107,12 +112,26 @@ void PreflightThroughHeldCapture() {
     io.current_registration_digest = [&] { return digest; };
     io.settings_write_hold = [] { return false; };
     io.open = [&](std::string_view alias, ProductCaptureSession phase) {
-        Check(phase == ProductCaptureSession::Preflight, "unapproved settings never open an exposure session");
+        Check(approved || phase == ProductCaptureSession::Preflight, "unapproved settings never open an exposure session");
+        Check(alias == "CAM-A" || alias == "CAM-B", "camera opening uses a registered alias");
         const std::size_t index = alias == "CAM-A" ? 0 : 1;
+        Check(!opened[index], "each camera has only one active session");
+        opened[index] = true;
         return WpdAgentStillPort{
-            [&, index](auto* command) { return body[index].Emulate(command); },
-            [] { return true; },
-            [&, index] { ++closed[index]; return true; }};
+            [&, index](auto* command) {
+                auto reply = body[index].Emulate(command);
+                DWORD command_id{};
+                if (body[index].current_operation == 0x1009 && reply.results &&
+                    command->GetUnsignedIntegerValue(WPD_PROPERTY_COMMON_COMMAND_ID, &command_id) == S_OK &&
+                    command_id == WPD_COMMAND_MTP_EXT_EXECUTE_COMMAND_WITH_DATA_TO_READ.pid) {
+                    // The shared fake uses three-byte chunks for small protocol tests.
+                    Check(reply.results->SetUnsignedIntegerValue(WPD_PROPERTY_MTP_EXT_OPTIMAL_TRANSFER_BUFFER_SIZE, 64 * 1024) == S_OK,
+                        "synthetic object returns a practical transfer chunk size");
+                }
+                return reply;
+            },
+            [&, index] { return opened[index]; },
+            [&, index] { opened[index] = false; ++closed[index]; return true; }};
     };
     const auto result = RunWpdAgentStillCapture(request, io, root, holds, control);
     Check(result.settings && result.settings->bodies[0] == result.settings->bodies[1] &&
@@ -121,6 +140,70 @@ void PreflightThroughHeldCapture() {
         result.result.camera_side == WpdAgentV3CameraSide::NotSent && !result.may_restart,
         "unapproved settings close both cameras and send no shutter");
     Check(ReadCameraHolds(holds, location, aliases, digest).holds.empty(), "fully observed nonshooting preflight clears its marks");
+
+    const auto approval = WpdAgentCaptureApprovalRecord(digest, result.settings->bodies[0]);
+    records::WriteApprovedSettingsExclusive(root, std::vector<unsigned char>(approval.begin(), approval.end()),
+        WpdAgentStillClock::now() + std::chrono::seconds{5});
+    approved = true;
+
+    const auto fixture = fs::path(__FILE__).parent_path() / "fixtures" / "rig-profile-v2" / "calibrated-draft.json";
+    const auto profile = synthetic::ReadText(fixture);
+    Check(!profile.empty(), "the synthetic rig profile fixture is available");
+    const auto mount = m2::MountOrientation::normal;
+    const auto settings = synthetic::MakeSettings(sandbox.Path() / "settings", synthetic::ProfileText(profile, false),
+        mount, synthetic::TallRaster());
+    std::vector<std::size_t> shutter_order;
+    shutter_order.reserve(body.size());
+    for (std::size_t i = 0; i < body.size(); ++i) {
+        const auto input = sandbox.Path() / (aliases[i] + ".jpg");
+        synthetic::WriteJpeg(input, synthetic::Flat(i == 0 ? 128 : 129));
+        body[i].jpeg = synthetic::ReadBytes(input);
+        Check(!body[i].jpeg.empty(), "synthetic original was encoded");
+        body[i].on_shutter = [&, i] { shutter_order.push_back(i); };
+    }
+    Check(body[0].jpeg != body[1].jpeg, "the two synthetic originals can be distinguished");
+
+    const auto capture_id = records::RunId::Check("run-100-2").value();
+    WpdAgentStillCaptureRequest capture{capture_id, {"CAM-A", "CAM-B"}, digest,
+        WpdAgentStillClock::now() + std::chrono::seconds{180}, {}};
+    capture.setup.selection.loaded = settings.loaded;
+    capture.setup.geometry = {460, 307, 229, 3, 11, mount};
+    WpdAgentStillCaptureControl capture_control;
+    unsigned verified_reviews = 0;
+    io.verified_review = [&](const m2::SavedFixedCompositeRegistration&) { ++verified_reviews; };
+    const auto completed = RunWpdAgentStillCapture(capture, io, root, holds, capture_control);
+    Check(shutter_order == std::vector<std::size_t>{0, 1} && body[0].shutters == 1 && body[1].shutters == 1,
+        "approved capture sent one shutter to each camera in A/B order");
+    Check(body[0].object_reads == 1 && body[1].object_reads == 1 && closed == std::array<unsigned, 2>{3, 3} &&
+        !opened[0] && !opened[1], "both originals were downloaded once and all preflight and capture sessions closed");
+    Check(completed.result.camera_side == WpdAgentV3CameraSide::Complete && completed.may_restart &&
+        ReadCameraHolds(holds, location, aliases, digest).holds.empty(), "verified capture cleared both prospective holds");
+    Check(completed.result.kind == WpdAgentV3ResultKind::Composite && completed.result.images.size() == 3 &&
+        verified_reviews == 1 && completed.result.choices == std::vector{WpdAgentV3Choice::Retake, WpdAgentV3Choice::Output},
+        "capture produced a verified composite and offered it for output");
+
+    const auto folder = root.Path() / "pairs" / capture_id.Str();
+    const auto receipt = m2::LoadSavedStillReview(folder / "review" / "uncalibrated-review.json");
+    Check(receipt.pair_id == capture_id.Str() && receipt.fixed_composite_registration &&
+        receipt.fixed_composite_registration->condition_sha256 == settings.loaded.file_sha256 &&
+        receipt.report_sha256 == synthetic::Sha(receipt.report), "the saved report verifies the pair, condition and report bytes");
+    const std::array original_paths{receipt.camera_a_original, receipt.camera_b_original};
+    const std::array original_hashes{receipt.camera_a_sha256, receipt.camera_b_sha256};
+    const std::array original_sizes{receipt.camera_a_bytes, receipt.camera_b_bytes};
+    for (std::size_t i = 0; i < body.size(); ++i) {
+        const auto original = folder / "capture" / aliases[i] / "original.jpg";
+        const auto& image = completed.result.images[i];
+        Check(original_paths[i] == original && synthetic::ReadBytes(original) == body[i].jpeg &&
+            original_sizes[i] == body[i].jpeg.size() && original_hashes[i] == synthetic::Sha(original) &&
+            image.role == WpdAgentV3ImageRole::Original && image.camera_alias == aliases[i] &&
+            image.bytes == original_sizes[i] && image.sha256 == original_hashes[i], "original file, receipt and image identity agree");
+    }
+    const auto& composite = completed.result.images.back();
+    Check(receipt.jpeg == folder / "review" / "uncalibrated-review.jpg" && receipt.jpeg_bytes > 0 &&
+        receipt.jpeg_bytes == fs::file_size(receipt.jpeg) && receipt.jpeg_sha256 == synthetic::Sha(receipt.jpeg) &&
+        composite.role == WpdAgentV3ImageRole::Composite && !composite.camera_alias &&
+        composite.bytes == receipt.jpeg_bytes && composite.sha256 == receipt.jpeg_sha256,
+        "composite file, receipt and image identity agree");
 }
 
 void ProjectVerifiedComposite() {
@@ -152,7 +235,8 @@ void ProjectVerifiedComposite() {
 
 int main() {
     try {
-        PreflightThroughHeldCapture();
+        const wpd_agent_still_capture_detail::CaptureApartment apartment;
+        PreflightApprovalAndVerifiedCapture();
         ProjectVerifiedComposite();
     } catch (const std::exception& error) {
         std::cerr << "Stage 3 capture contracts: " << error.what() << '\n';
