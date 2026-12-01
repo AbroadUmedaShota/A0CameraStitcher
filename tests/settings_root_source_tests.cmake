@@ -9,6 +9,10 @@
 #      folder and no other.
 #   4. A TrustedSettingsRoot is made in one place (settings_root.cpp, from a TrustedRecordRoot), and the one caller of that maker is the
 #      product's boundaries of the recalibration.
+#   5. The names that make the places (the records root, the settings root and phase0).
+#   6. The development window's decided pair (the composite that a decision makes of the pair of the drawing): its statements, held as text,
+#      and the copies of it that the two tests of the agent make, which repeat the same statements; and the writer's entrance, whose branch of
+#      a condition v3 does not read the merge policy that the copies leave out.
 #   Blindness: each check is run on a text with one change made on purpose and must see it.
 #
 # -DSOURCE_ROOT=<repo>
@@ -239,6 +243,114 @@ foreach(relative tests/agent_stage4_recalibration_tests.cpp tests/agent_stage4_l
         endif()
     endif()
 endforeach()
+
+# ---------------------------------------------------------------------------------------------------------------------------
+# 6. The development window's decided pair and the copies of it that the tests make. Two tests compose the pair of the drawing "as the window
+# does" (agent_stage4_recalibration_tests.cpp and agent_stage4_live_agreement_calibrated_tests.cpp): the geometry and the position that the shot
+# was asked for with are kept with the pair, the position is given only while the condition in force is the one it belongs to, and the window's
+# one composing call makes the composite. A copy is right only while the window does what the copy does, so the statements of the window are held
+# here (as text without spaces and comments), the statements that the copies repeat are the same text, each exactly once, and the one fact that
+# lets the copies give no merge policy is held in the writer's entrance: the branch of a condition v3 does not read it.
+function(a0_squeeze text out)
+    string(REGEX REPLACE "[ \t\r\n]+" "" squeezed "${text}")
+    set(${out} "${squeezed}" PARENT_SCOPE)
+endfunction()
+# How many times a fixed text stands in a text.
+function(a0_count_text text needle out)
+    string(LENGTH "${needle}" needle_length)
+    set(found 0)
+    set(rest "${text}")
+    while(TRUE)
+        string(FIND "${rest}" "${needle}" at)
+        if(at EQUAL -1)
+            break()
+        endif()
+        math(EXPR found "${found}+1")
+        math(EXPR from "${at}+${needle_length}")
+        string(SUBSTRING "${rest}" ${from} -1 rest)
+    endwhile()
+    set(${out} ${found} PARENT_SCOPE)
+endfunction()
+
+# What the window keeps and does (wpd_recalibration_ui.hpp), and the statements that its copies repeat.
+set(decided_shared_statements
+    "constauto*condition=selection.loaded?std::get_if<m2e::LoadedFixedCompositeConditionV3>(&*selection.loaded):nullptr@SC@"
+    "if(!record.position||!condition||record.position->condition_sha256!=condition->file_sha256)returnstd::nullopt@SC@"
+    "returnrecord.position@SC@"
+    "constboolsurvives_deadline=selection.loaded&&std::get_if<m2e::LoadedFixedCompositeConditionV3>(&*selection.loaded)!=nullptr@SC@")
+set(decided_window_only_statements
+    "autocomposed=ComposeWindowPair(selection,request,RecalibrationDecidedPosition(record,selection),survives_deadline)@SC@"
+    "m2e::StillReviewRequestrequest{record.originals@LB@0@RB@,record.originals@LB@1@RB@,review_directory,record.sha@LB@0@RB@,record.sha@LB@1@RB@,record.pair_id,*record.geometry,Clock::now()+a0::phase0::experimental::kRecalibrationSampleWindow}@SC@")
+# What the window's pair capture and its calibration shots do (wpd_dual_preview_ui.hpp): the composing call and its declaration, and what is kept
+# with a calibration's pair when its shot is asked for.
+set(decided_dual_statements
+    "autocomposed=ComposePairWithSelection(selection,request,merge_policy,std::move(confirmed_position),composite_survives_deadline,window_live_takes_photo_correction)@SC@"
+    "inlineconstexprboolwindow_live_takes_photo_correction=true@SC@"
+    "std::optional<a0::m2::experimental::ConfirmedPosition>confirmed=index==2?pending_confirmed:std::nullopt@SC@"
+    "calibration_record->geometry=pending_geometry@SC@calibration_record->position=confirmed@SC@")
+# The one call that a copy makes in place of the window's two (ComposeWindowPair and the call inside it): the same arguments, with the merge policy
+# left out and the declaration given.
+set(decided_copy_call "ComposePairWithSelection(selection,request,std::nullopt,RecalibrationDecidedPosition(record,selection),survives_deadline,true)")
+
+function(a0_check_decided_statements statements text where_label violations_name)
+    foreach(statement IN LISTS statements)
+        a0_count_text("${text}" "${statement}" times)
+        if(NOT times EQUAL 1)
+            list(APPEND ${violations_name} "${where_label}: a statement of the decided pair stands ${times} times (expected 1): ${statement}")
+        endif()
+    endforeach()
+    set(${violations_name} "${${violations_name}}" PARENT_SCOPE)
+endfunction()
+
+a0_squeeze("${window}" decided_window_text)
+a0_check_decided_statements("${decided_shared_statements}" "${decided_window_text}" "wpd_recalibration_ui.hpp" violations)
+a0_check_decided_statements("${decided_window_only_statements}" "${decided_window_text}" "wpd_recalibration_ui.hpp" violations)
+a0_read_source("src/phase0/experimental/wpd_dual_preview_ui.hpp" decided_dual_raw)
+a0_squeeze("${decided_dual_raw}" decided_dual_text)
+a0_check_decided_statements("${decided_dual_statements}" "${decided_dual_text}" "wpd_dual_preview_ui.hpp" violations)
+foreach(relative tests/agent_stage4_recalibration_tests.cpp tests/agent_stage4_live_agreement_calibrated_tests.cpp)
+    a0_read_source("${relative}" decided_copy_raw)
+    a0_squeeze("${decided_copy_raw}" decided_copy_text)
+    a0_check_decided_statements("${decided_shared_statements}" "${decided_copy_text}" "${relative}" violations)
+    a0_check_decided_statements("${decided_copy_call}" "${decided_copy_text}" "${relative}" violations)
+endforeach()
+# The merge policy: only the branches of a condition v1 and v2 read it, so a copy that gives none makes the picture that the window makes of a v3.
+a0_read_source("src/phase0/include/a0/phase0/experimental/pair_review_registration.hpp" decided_pair_raw)
+a0_squeeze("${decided_pair_raw}" decided_pair_text)
+string(FIND "${decided_pair_text}" "}elseif(condition_v3){" v3_branch_start)
+string(FIND "${decided_pair_text}" "}else{outcome.skip=selection.reason@SC@" v3_branch_end)
+if(v3_branch_start EQUAL -1 OR v3_branch_end EQUAL -1 OR v3_branch_end LESS v3_branch_start)
+    list(APPEND violations "pair_review_registration.hpp: the branch of a condition v3 was not found")
+else()
+    math(EXPR v3_branch_length "${v3_branch_end}-${v3_branch_start}")
+    string(SUBSTRING "${decided_pair_text}" ${v3_branch_start} ${v3_branch_length} v3_branch)
+    if(v3_branch MATCHES "policy|merge")
+        list(APPEND violations "pair_review_registration.hpp: the branch of a condition v3 reads the merge policy, and the copies in the tests give none")
+    endif()
+endif()
+# Blindness of this section: a window that gives no position, a position that is kept whatever the condition, a copy whose call changed, and a v3
+# branch that reads the policy are each seen; the texts as they are pass.
+a0_count_text("autocomposed=ComposeWindowPair(selection,request,RecalibrationDecidedPosition(record,selection),survives_deadline)@SC@"
+    "autocomposed=ComposeWindowPair(selection,request,RecalibrationDecidedPosition(record,selection),survives_deadline)@SC@" blind_decided_whole)
+a0_count_text("autocomposed=ComposeWindowPair(selection,request,std::nullopt,survives_deadline)@SC@"
+    "autocomposed=ComposeWindowPair(selection,request,RecalibrationDecidedPosition(record,selection),survives_deadline)@SC@" blind_decided_no_position)
+a0_count_text("if(!record.position||!condition)returnstd::nullopt@SC@returnrecord.position@SC@"
+    "if(!record.position||!condition||record.position->condition_sha256!=condition->file_sha256)returnstd::nullopt@SC@" blind_decided_any_condition)
+a0_count_text("x=ComposePairWithSelection(selection,request,merge_policy,RecalibrationDecidedPosition(record,selection),survives_deadline,true)@SC@"
+    "${decided_copy_call}" blind_decided_policy_call)
+a0_count_text("x=${decided_copy_call}@SC@y=${decided_copy_call}@SC@" "${decided_copy_call}" blind_decided_twice)
+if(NOT blind_decided_whole EQUAL 1 OR NOT blind_decided_no_position EQUAL 0 OR NOT blind_decided_any_condition EQUAL 0 OR
+        NOT blind_decided_policy_call EQUAL 0 OR NOT blind_decided_twice EQUAL 2)
+    list(APPEND violations "blindness: the check of the decided pair does not tell the statements from changed ones (${blind_decided_whole} ${blind_decided_no_position} ${blind_decided_any_condition} ${blind_decided_policy_call} ${blind_decided_twice})")
+endif()
+set(blind_v3_branch "}elseif(condition_v3){request.x=policy_scale@SC@}else{outcome.skip=selection.reason@SC@")
+string(FIND "${blind_v3_branch}" "}elseif(condition_v3){" blind_v3_start)
+string(FIND "${blind_v3_branch}" "}else{outcome.skip=selection.reason@SC@" blind_v3_end)
+math(EXPR blind_v3_length "${blind_v3_end}-${blind_v3_start}")
+string(SUBSTRING "${blind_v3_branch}" ${blind_v3_start} ${blind_v3_length} blind_v3_text)
+if(NOT blind_v3_text MATCHES "policy|merge")
+    list(APPEND violations "blindness: the check of the branch of a condition v3 does not see the merge policy")
+endif()
 
 # ---------------------------------------------------------------------------------------------------------------------------
 # Blindness: the same checks, on a text changed on purpose, must see the change.
