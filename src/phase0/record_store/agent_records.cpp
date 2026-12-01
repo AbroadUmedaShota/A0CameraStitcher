@@ -5,7 +5,9 @@
 
 #include <Windows.h>
 
+#include <charconv>
 #include <exception>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -19,6 +21,49 @@ namespace {
 bool IsPlainDirectory(const fs::path& path) {
     std::error_code type_error;
     return fs::is_directory(path, type_error) && !type_error && !detail::IsReparsePoint(path);
+}
+
+constexpr std::size_t kMaximumApprovalBytes = 4096;
+constexpr std::string_view kApprovalPrefix = "approval-";
+constexpr std::string_view kApprovalSuffix = ".json";
+constexpr std::string_view kPartialSuffix = ".partial";
+
+struct ApprovalVersion {
+    std::uint64_t number{};
+    bool partial{};
+};
+
+std::string ApprovalName(std::uint64_t version) {
+    return std::string(kApprovalPrefix) + std::to_string(version) + std::string(kApprovalSuffix);
+}
+
+ApprovalVersion LatestApproval(const fs::path& root, const fs::path& folder) {
+    detail::RequireReparseFreeDirectory(root, folder);
+    ApprovalVersion latest;
+    for (const auto& entry : fs::directory_iterator(folder)) {
+        const std::string name = entry.path().filename().string();
+        std::string_view file = name;
+        const bool partial = file.ends_with(kPartialSuffix);
+        if (partial) file.remove_suffix(kPartialSuffix.size());
+        if (!file.starts_with(kApprovalPrefix) || !file.ends_with(kApprovalSuffix) ||
+            file.size() <= kApprovalPrefix.size() + kApprovalSuffix.size()) {
+            throw RecordStoreError("capture settings approval folder contains an unknown record");
+        }
+        const auto digits = file.substr(kApprovalPrefix.size(),
+            file.size() - kApprovalPrefix.size() - kApprovalSuffix.size());
+        std::uint64_t number = 0;
+        const auto parsed = std::from_chars(digits.data(), digits.data() + digits.size(), number);
+        detail::CheckPathLength(entry.path());
+        const DWORD attributes = GetFileAttributesW(entry.path().c_str());
+        if (digits.front() == '0' || parsed.ec != std::errc{} || parsed.ptr != digits.data() + digits.size() ||
+            attributes == INVALID_FILE_ATTRIBUTES ||
+            (attributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) != 0) {
+            throw RecordStoreError("capture settings approval record is unsafe");
+        }
+        if (number > latest.number) latest = {number, partial};
+        if (number == latest.number && partial) latest.partial = true;
+    }
+    return latest;
 }
 
 // The folder of a part of a run. capture and quarantine_capture need an alias; the other parts take none.
@@ -173,6 +218,57 @@ RootFoldersState EnsureRootFolders(const TrustedRecordRoot& root) {
         state.pairs_present = IsPlainDirectory(path / "pairs");
         state.approved_settings_present = IsPlainDirectory(path / "approved-settings");
         return state;
+    });
+}
+
+void WriteApprovedSettingsExclusive(const TrustedRecordRoot& root, const std::vector<unsigned char>& bytes,
+    std::chrono::steady_clock::time_point deadline) {
+    detail::Guarded([&] {
+        if (bytes.empty() || bytes.size() > kMaximumApprovalBytes)
+            throw RecordStoreError("capture settings approval record has an invalid length");
+        const fs::path folder = root.Path() / "approved-settings";
+        const auto latest = LatestApproval(root.Path(), folder);
+        if (latest.number == (std::numeric_limits<std::uint64_t>::max)())
+            throw RecordStoreError("capture settings approval version limit reached");
+        const fs::path file = folder / ApprovalName(latest.number + 1);
+        fs::path partial = file;
+        partial += kPartialSuffix;
+        const auto require_time = [&] {
+            if (std::chrono::steady_clock::now() >= deadline)
+                throw RecordStoreError("capture settings approval deadline passed");
+        };
+        detail::CheckPathLength(partial);
+        require_time();
+        detail::WriteBytesExclusive(partial, bytes);
+        detail::RequireReparseFreeChain(partial);
+        require_time();
+        detail::PublishWithoutReplace(partial, file);
+    });
+}
+
+std::optional<std::vector<unsigned char>> ReadApprovedSettings(const TrustedRecordRoot& root) {
+    return detail::Guarded([&]() -> std::optional<std::vector<unsigned char>> {
+        const fs::path folder = root.Path() / "approved-settings";
+        const auto latest = LatestApproval(root.Path(), folder);
+        if (latest.number == 0) return std::nullopt;
+        if (latest.partial) throw RecordStoreError("capture settings approval was not published");
+        const fs::path file = folder / ApprovalName(latest.number);
+        detail::RequireReparseFreeDirectory(root.Path(), folder);
+        detail::CheckPathLength(file);
+        const HANDLE handle = CreateFileW(file.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+            FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+        if (handle == INVALID_HANDLE_VALUE) throw RecordStoreError("capture settings approval cannot be read");
+        std::array<unsigned char, kMaximumApprovalBytes> buffer{};
+        BY_HANDLE_FILE_INFORMATION information{};
+        DWORD read = 0;
+        const bool success = GetFileType(handle) == FILE_TYPE_DISK && GetFileInformationByHandle(handle, &information) &&
+            (information.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) == 0 &&
+            information.nFileSizeHigh == 0 && information.nFileSizeLow > 0 && information.nFileSizeLow <= buffer.size() &&
+            ReadFile(handle, buffer.data(), static_cast<DWORD>(buffer.size()), &read, nullptr);
+        const bool closed = CloseHandle(handle) != 0;
+        if (!success || !closed || read != information.nFileSizeLow)
+            throw RecordStoreError("capture settings approval cannot be read");
+        return std::vector<unsigned char>(buffer.begin(), buffer.begin() + read);
     });
 }
 

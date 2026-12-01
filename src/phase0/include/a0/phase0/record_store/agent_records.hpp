@@ -117,6 +117,12 @@ struct RootFoldersState {
 // state says which of the two folders are there (a folder that is missing is not made again).
 [[nodiscard]] RootFoldersState EnsureRootFolders(const TrustedRecordRoot& root);
 
+// Each approval publishes a new immutable version. Read returns the latest version, or nullopt
+// when there are no versions. An unsafe, unreadable or partially published latest version throws.
+void WriteApprovedSettingsExclusive(const TrustedRecordRoot& root, const std::vector<unsigned char>& bytes,
+    std::chrono::steady_clock::time_point deadline);
+[[nodiscard]] std::optional<std::vector<unsigned char>> ReadApprovedSettings(const TrustedRecordRoot& root);
+
 class HoldsLocation final {
 public:
     [[nodiscard]] static HoldsLocation From(const TrustedRecordRoot& root);

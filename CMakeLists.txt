@@ -1226,6 +1226,12 @@ if(BUILD_TESTING)
     target_compile_definitions(a0_camera_hold_tests PRIVATE UNICODE _UNICODE NOMINMAX)
     add_test(NAME phase0_camera_hold_contracts COMMAND a0_camera_hold_tests)
 
+    add_executable(a0_agent_stage3_session_tests tests/agent_stage3_session_tests.cpp)
+    target_include_directories(a0_agent_stage3_session_tests PRIVATE src/common/include)
+    target_link_libraries(a0_agent_stage3_session_tests PRIVATE a0_phase0_record_store_test_root shell32 ole32)
+    target_compile_definitions(a0_agent_stage3_session_tests PRIVATE UNICODE _UNICODE NOMINMAX)
+    add_test(NAME agent_stage3_session_contracts COMMAND a0_agent_stage3_session_tests "${CMAKE_CURRENT_SOURCE_DIR}")
+
     add_executable(a0_phase0_record_store_root_parity_tests tests/record_store_root_parity_tests.cpp)
     target_link_libraries(a0_phase0_record_store_root_parity_tests PRIVATE a0_phase0_record_store_test_root a0_phase0_core ole32 windowscodecs)
     target_compile_definitions(a0_phase0_record_store_root_parity_tests PRIVATE UNICODE _UNICODE NOMINMAX)
@@ -1238,7 +1244,8 @@ if(BUILD_TESTING)
     target_compile_definitions(a0_evidence_output_dump PRIVATE UNICODE _UNICODE NOMINMAX)
 
     if(MSVC)
-        foreach(a0_record_store_test a0_phase0_record_store_test_root a0_phase0_record_store_tests a0_camera_hold_tests a0_phase0_record_store_root_parity_tests a0_evidence_output_dump)
+        foreach(a0_record_store_test a0_phase0_record_store_test_root a0_phase0_record_store_tests a0_camera_hold_tests
+            a0_agent_stage3_session_tests a0_phase0_record_store_root_parity_tests a0_evidence_output_dump)
             target_compile_options(${a0_record_store_test} PRIVATE /W4 /permissive- /EHsc /utf-8)
         endforeach()
         set(a0_record_store_check_dir "${CMAKE_BINARY_DIR}/record_store_source_check")
