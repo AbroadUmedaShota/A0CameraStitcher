@@ -4,6 +4,7 @@
 #include "a0/phase0/experimental/wpd_camera_agent_v3_session.hpp"
 
 #include <atomic>
+#include <concepts>
 #include <cstdint>
 #include <functional>
 #include <mutex>
@@ -188,6 +189,12 @@ private:
 template<class Session>
 [[nodiscard]] WpdAgentServeResult RunWpdCameraAgentNamedPipeServer(
     std::string_view pipe_name, WpdCameraAgentV3Dispatcher<Session>& dispatcher, AgentHostLifetime& lifetime) {
+    // The pipe loop asks for the peer check only when the dispatcher has PeerAllowed (an `if constexpr` on its shape), so a dispatcher that
+    // lost it or changed its type would silently serve every client. Fixed here: both calls exist and PeerAllowed answers a bool.
+    static_assert(requires(WpdCameraAgentV3Dispatcher<Session>& checked) {
+        { checked.PeerAllowed(std::uint32_t{}) } -> std::same_as<bool>;
+        checked.PeerRefused();
+    }, "the pipe loop must be able to ask the dispatcher which peer is allowed and to tell it that a peer was refused");
     return wpd_agent_serve_detail::ServeWithLifetime(pipe_name, dispatcher,
         std::chrono::duration_cast<std::chrono::milliseconds>(kWpdAgentServeLifetime), &lifetime);
 }
