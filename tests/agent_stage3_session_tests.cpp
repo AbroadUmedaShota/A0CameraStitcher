@@ -6,6 +6,7 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <thread>
 
 namespace {
 namespace fs = std::filesystem;
@@ -54,6 +55,9 @@ struct FakeLive {
     WpdAgentV2Placement placement;
     bool start_allowed{true};
     std::uint32_t returned_serial{};
+    bool capture_transitions{};
+    bool finish_live_close{};
+    unsigned stop_count{}, start_count{};
 };
 
 class FakeStage2 final {
@@ -81,14 +85,34 @@ public:
         state.step_cameras = {{"CAM-B", "右の映像"}};
         return state;
     }
-    bool Press(const WpdAgentV2Request&) { return false; }
+    bool Press(const WpdAgentV2Request& request) {
+        if (!live_.capture_transitions) return false;
+        if (request.press == WpdAgentV2Press::StopLive && live_.camera == WpdAgentCameraState::Live) {
+            ++live_.stop_count;
+            live_.camera = WpdAgentCameraState::Stopping;
+            live_.start_allowed = false;
+            return true;
+        }
+        if (request.press == WpdAgentV2Press::StartLive && live_.start_allowed) {
+            ++live_.start_count;
+            live_.camera = WpdAgentCameraState::Live;
+            live_.start_allowed = false;
+            return true;
+        }
+        return false;
+    }
     std::variant<WpdAgentFramePayload, WpdAgentV2Rejection> Frame(const std::string&) {
         return WpdAgentV2Rejection::LiveViewFrameUnavailable;
     }
     std::variant<WpdAgentV2CompositeFramePayload, WpdAgentV2Rejection> CompositeFrame() {
         return WpdAgentV2Rejection::CompositeFrameUnavailable;
     }
-    void Tick() {}
+    void Tick() {
+        if (live_.finish_live_close && live_.camera == WpdAgentCameraState::Stopping) {
+            live_.camera = WpdAgentCameraState::Stopped;
+            live_.start_allowed = true;
+        }
+    }
     void RequestStop() {}
     void StopAndClose() {}
 
@@ -258,6 +282,69 @@ void TestImmutableRecords() {
         fs::exists(directory / "approval-4.json"), "a new immutable approval does not overwrite a previous partial");
 }
 
+void TestCaptureDispatch() {
+    const Sandbox sandbox;
+    const auto root = records::TrustedRecordRoot::ForKnownFolder();
+    FakeLive live;
+    live.capture_transitions = true;
+    bool frozen{}, finished{};
+    unsigned restart_log{};
+    std::atomic<unsigned> workers{};
+    WpdAgentStage3Boundaries<FakeStage2> boundaries{root, [] { return kRegistration; }};
+    boundaries.settings_write_hold = [] { return SettingsWriteHoldsCapture(std::nullopt, true); };
+    boundaries.capture_ready = [](FakeStage2&) { return true; };
+    boundaries.capture_lifetime_permits = [] { return true; };
+    boundaries.freeze_capture = [&](FakeStage2&, const records::RunId& id, const std::vector<std::string>& aliases,
+        std::string_view digest, WpdAgentStillClock::time_point deadline, std::uint32_t serial) {
+        Check(!frozen && aliases == kAliases && digest == kRegistration && serial == 0 &&
+            deadline > WpdAgentStillClock::now(), "capture freezes the accepted view and registered pair");
+        frozen = true;
+        WpdAgentStillCaptureJob job;
+        job.run = [&, run=id.Str()](CameraHoldSession&, WpdAgentStillCaptureControl&) {
+            ++workers;
+            WpdAgentStillCaptureCompletion result;
+            result.result.run_id = run;
+            result.result.kind = WpdAgentV3ResultKind::OriginalsOnly;
+            result.result.camera_side = WpdAgentV3CameraSide::Complete;
+            result.result.choices = {WpdAgentV3Choice::Retake, WpdAgentV3Choice::Calibrate};
+            result.result.rows = {{"result", "原画像を保存しました"}};
+            result.result.images = {{WpdAgentV3ImageRole::Original, "CAM-A", std::string(64, 'c'), 30},
+                {WpdAgentV3ImageRole::Original, "CAM-B", std::string(64, 'd'), 40}};
+            result.may_restart = true;
+            return result;
+        };
+        job.finish = [&](const WpdAgentStillCaptureCompletion&) { finished = true; };
+        return std::optional{std::move(job)};
+    };
+    boundaries.before_capture_restart = [&] {
+        Check(finished && live.start_count == 0, "the frozen view ends before the only logged restart");
+        ++restart_log;
+    };
+    Session session(boundaries, live);
+    Dispatcher dispatcher(session, 1, [] { return true; });
+    const auto initial = State(dispatcher);
+    Check(SendPress(dispatcher, Press::ReleaseCameraHold, initial.holds.front().hold_serial, 1).success,
+        "the synthetic root is acknowledged before capture");
+    live.camera = WpdAgentCameraState::Live;
+    live.start_allowed = false;
+    Check(State(dispatcher).capture.allowed.allowed, "the current view allows one capture");
+    Refused(SendPress(dispatcher, Press::CapturePair, 9, 2), Code::SeenSerialChanged);
+    Check(SendPress(dispatcher, Press::CapturePair, 0, 3).success && frozen && live.stop_count == 1 &&
+        State(dispatcher).capture.status == WpdAgentV3CaptureStatus::StoppingLive, "press accepts before camera work");
+    dispatcher.Tick();
+    Check(workers.load() == 0, "capture waits for verified closure");
+    Refused(SendPress(dispatcher, Press::CapturePair, 0, 4), Code::CaptureRunning);
+    live.finish_live_close = true;
+    for (const auto end = WpdAgentStillClock::now() + std::chrono::seconds{2}; !finished && WpdAgentStillClock::now() < end;) {
+        dispatcher.Tick();
+        std::this_thread::sleep_for(std::chrono::milliseconds{1});
+    }
+    const auto result = State(dispatcher).capture;
+    Check(finished && workers.load() == 1 && restart_log == 1 && live.start_count == 1 &&
+        result.status == WpdAgentV3CaptureStatus::Ended && result.result && result.result->images.size() == 2,
+        "worker runs once, publishes its terminal result, and restarts once after finishing");
+}
+
 void TestSourceBoundaries(const fs::path& source) {
     const fs::path headers = source / "src/phase0/include/a0/phase0/experimental";
     for (const char* name : {"wpd_camera_agent_v3_session.hpp", "wpd_camera_agent_v3_dispatcher.hpp"}) {
@@ -279,6 +366,7 @@ int main(int argc, char** argv) {
     try {
         Check(argc == 2, "expected the source folder");
         TestSession();
+        TestCaptureDispatch();
         TestImmutableRecords();
         TestSourceBoundaries(argv[1]);
         return 0;

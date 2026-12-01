@@ -1,0 +1,407 @@
+#pragma once
+
+#include "a0/phase0/experimental/capture_stage_text.hpp"
+#include "a0/phase0/experimental/pair_review_registration.hpp"
+#include "a0/phase0/experimental/wpd_camera_agent_v3_capture_job.hpp"
+#include "a0/phase0/experimental/wpd_still_persist.hpp"
+
+#include <array>
+#include <atomic>
+#include <charconv>
+#include <chrono>
+#include <cmath>
+#include <functional>
+#include <optional>
+#include <string>
+#include <utility>
+
+namespace a0::phase0::experimental {
+
+struct WpdAgentStillPort {
+    WpdProductStillChannel::Send exchange;
+    std::function<bool()> owns_session;
+    std::function<bool()> close;
+};
+
+struct WpdAgentStillCaptureSetup {
+    a0::m2::experimental::FixedCompositeSelection selection;
+    a0::m2::experimental::PreviewReviewGeometry geometry;
+    std::optional<a0::m2::experimental::ConfirmedPosition> position;
+};
+
+struct WpdAgentStillCaptureRequest {
+    record_store::RunId id;
+    std::array<std::string, 2> aliases;
+    std::string registration_digest;
+    WpdAgentStillClock::time_point deadline;
+    WpdAgentStillCaptureSetup setup;
+};
+
+struct WpdAgentStillCaptureBoundaries {
+    // The host retains the lease and opens one registered body at a time for
+    // preflight, then both for capture. Every opening rechecks the identity.
+    std::function<WpdAgentStillPort(std::string_view, ProductCaptureSession)> open;
+    std::function<std::string()> current_registration_digest;
+    std::function<bool()> settings_write_hold;
+};
+
+namespace wpd_agent_still_capture_detail {
+
+namespace m2 = a0::m2::experimental;
+namespace text = capture_stage_text;
+namespace records = record_store;
+using ResultReason = text::ResultReason;
+using CameraSide = WpdAgentV3CameraSide;
+
+inline void AppendRows(WpdAgentV3Result& result, ResultReason reason) {
+    for (auto& row : text::DescribeResult(reason)) result.rows.push_back({std::string(row.kind), std::move(row.text)});
+}
+
+inline WpdAgentV3Result EmptyResult(const records::RunId& id, ResultReason reason) {
+    WpdAgentV3Result result;
+    result.run_id = id.Str();
+    result.choices = {WpdAgentV3Choice::Retake};
+    AppendRows(result, reason);
+    return result;
+}
+
+inline bool Close(WpdAgentStillPort& port) noexcept {
+    try { return port.close && port.close(); }
+    catch (...) { return false; }
+}
+
+inline WpdAgentCaptureSettingsValues ReadSettings(WpdProductStillChannel& channel, const WpdStillPreflightRecord& preflight) {
+    WpdAgentCaptureSettingsValues values;
+    for (std::size_t i = 0; i < values.size(); ++i) {
+        const auto code = kProductCaptureProperties[i].code;
+        values[i] = code == kProductCaptureRecordingMediaCode ? preflight.recording_media : channel.ReadCaptureSetting(code);
+    }
+    return values;
+}
+
+struct CaptureLane {
+    WpdAgentStillPort port;
+    std::unique_ptr<WpdProductStillChannel> channel;
+    std::unique_ptr<WpdProductStillAcquisition> acquisition;
+};
+
+class CaptureApartment {
+public:
+    CaptureApartment() {
+        if (FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED)))
+            throw std::runtime_error("capture worker could not initialize COM");
+    }
+    ~CaptureApartment() { CoUninitialize(); }
+    CaptureApartment(const CaptureApartment&) = delete;
+    CaptureApartment& operator=(const CaptureApartment&) = delete;
+};
+
+inline VerifiedStillPair CapturePair(const WpdAgentStillCaptureRequest& request, const records::RecordRun& record,
+    const records::TrustedRecordRoot& root,
+    const WpdAgentStillCaptureBoundaries& io, const WpdAgentStillCaptureControl& control,
+    std::optional<WpdAgentStillSettingsObservation>& observed, ResultReason& failure) {
+    using Clock = WpdAgentStillClock;
+    const auto admission = [&] {
+        return !control.stop_requested.load() && !control.ending.load() && Clock::now() < request.deadline;
+    };
+    const auto same_registration = [&] {
+        return io.current_registration_digest() == request.registration_digest && !io.settings_write_hold();
+    };
+    if (!same_registration()) return {};
+
+    WpdAgentStillSettingsObservation baseline{request.registration_digest};
+    const auto approved = [&] {
+        try {
+            const auto record = records::ReadApprovedSettings(root);
+            const auto expected = WpdAgentCaptureApprovalRecord(baseline.digest, baseline.bodies[0]);
+            return record && std::ranges::equal(*record, expected);
+        } catch (...) {
+            return false;
+        }
+    };
+    std::array<WpdStillPreflightRecord, 2> baseline_reports;
+    std::array<CaptureLane, 2> lanes;
+    StillPairSteps steps;
+    steps.preflight = [&](int i, Clock::time_point) {
+        VerifiedStillPreflight result;
+        auto port = io.open(request.aliases[i], ProductCaptureSession::Preflight);
+        auto& report = baseline_reports[i];
+        try {
+            const auto active = [&] { return admission() && port.owns_session(); };
+            WpdProductStillChannel channel(ProductCaptureSession::Preflight, port.exchange, active, port.owns_session);
+            (void)ReadWpdStillPreflight(channel, active, &report);
+            baseline.bodies[i] = ReadSettings(channel, report);
+            result.ready = true;
+        } catch (const std::exception& error) {
+            const auto refusal = ClassifyWpdStillRefusal(error);
+            result.kind = refusal.kind;
+            result.event_code = refusal.event_code;
+            result.out_of_focus = refusal.kind == StillPreflightKind::OutOfFocus;
+            if (refusal.kind == StillPreflightKind::RecordingMedia) failure = ResultReason::RecordingDestination;
+        } catch (...) {
+            result.kind = StillPreflightKind::Transport;
+        }
+        result.closed = Close(port);
+        result.holds = report.holds;
+        if (i == 1 && result.ready && result.closed && !baseline_reports[0].recording_media.empty()) {
+            observed = baseline;
+            if (baseline.bodies[0] != baseline.bodies[1]) {
+                failure = ResultReason::SettingsMismatch;
+                result.ready = false;
+            } else if (!same_registration() || !approved()) {
+                failure = ResultReason::SettingsNotApproved;
+                result.ready = false;
+            }
+        }
+        return result;
+    };
+    steps.prepare = [&](int i, Clock::time_point deadline) {
+        auto& lane = lanes[i];
+        lane.port = io.open(request.aliases[i], ProductCaptureSession::Capture);
+        const auto active = [&, i, deadline] {
+            const auto& body = lanes[i];
+            const bool started = body.channel && body.channel->CaptureAttempted();
+            return !control.ending.load() && Clock::now() < deadline && body.port.owns_session() &&
+                (started || !control.stop_requested.load());
+        };
+        lane.channel = std::make_unique<WpdProductStillChannel>(ProductCaptureSession::Capture,
+            lane.port.exchange, active, lane.port.owns_session, baseline_reports[i].recording_media);
+        const auto alias = records::SafeName::Check(request.aliases[i]);
+        if (!alias) return StillPairPrepared{false, {}};
+        lane.acquisition = std::make_unique<WpdProductStillAcquisition>(*lane.channel, record, *alias, deadline, active);
+        WpdStillPreflightRecord report;
+        WpdStillRefusal refusal;
+        auto prepared = lane.acquisition->Prepare(&report, &refusal);
+        if (!prepared.ready) {
+            if (refusal.kind == StillPreflightKind::RecordingMedia) failure = ResultReason::RecordingDestination;
+            return prepared;
+        }
+        if (ReadSettings(*lane.channel, report) != baseline.bodies[i]) {
+            failure = ResultReason::SettingsMismatch;
+            return StillPairPrepared{false, {}};
+        }
+        if (!same_registration() || !approved()) {
+            failure = ResultReason::SettingsNotApproved;
+            return StillPairPrepared{false, {}};
+        }
+        return prepared;
+    };
+    steps.shutter = [&](int i) {
+        if (i == 0 && (!same_registration() || !approved())) {
+            failure = ResultReason::SettingsNotApproved;
+            return StillShutterOutcome{};
+        }
+        return lanes[i].acquisition->Shutter();
+    };
+    steps.collect = [&](int i) { return lanes[i].acquisition->Collect(); };
+    steps.rescue = [](int) {};
+    steps.close = [&](int i, VerifiedStillOriginal& original) {
+        auto& lane = lanes[i];
+        try {
+            if (lane.acquisition) lane.acquisition->Finish(original);
+        } catch (...) {
+            original.holds.notification_read_complete = false;
+            original.success = false;
+        }
+        original.closed = Close(lane.port);
+        if (!original.closed) original.success = false;
+    };
+    // No caller callback runs between the two shutter attempts.
+    return CaptureStillPairShutterFirstOnce(steps, admission, request.deadline);
+}
+
+inline WpdAgentV3Measure Measure(double value) {
+    if (!std::isfinite(value) || value < 0) throw std::runtime_error("invalid seam measurement");
+    if (value == 0) return {"0"};
+    std::array<char, 32> characters{};
+    const auto parsed = std::to_chars(characters.data(), characters.data() + characters.size(), value, std::chars_format::fixed, 6);
+    if (parsed.ec != std::errc{}) throw std::runtime_error("invalid seam measurement");
+    std::string result(characters.data(), parsed.ptr);
+    if (const auto dot = result.find('.'); dot != std::string::npos) {
+        result.erase(result.find_last_not_of('0') + 1);
+        if (result.back() == '.') result.pop_back();
+    }
+    if (!IsWpdAgentV3MeasureLexeme(result)) throw std::runtime_error("invalid seam measurement");
+    return {std::move(result)};
+}
+
+inline void AddWarning(WpdAgentV3Result& result, WpdAgentV3WarningCode code, std::string text) {
+    if (!std::ranges::any_of(result.warnings, [&](const auto& item) { return item.code == code; }))
+        result.warnings.push_back({code, std::move(text)});
+}
+
+inline void AddComposite(WpdAgentV3Result& result, const m2::SavedStillReview& saved) {
+    const auto& record = saved.fixed_composite_registration.value();
+    const auto& capture = record.registration;
+    const auto& correction = capture.photo_correction.value();
+    const auto& tolerance = capture.warning_tolerance.value();
+    const auto photo = WpdAgentV3PhotoCorrectionFromName(correction.outcome);
+    if (!photo || saved.jpeg_bytes == 0 || saved.jpeg_bytes > kWpdAgentV3MaxCounter)
+        throw std::runtime_error("verified review does not fit the capture result");
+    result.record.photo_correction = *photo;
+    result.record.last_resort = capture.composite_fallback.value_or("");
+    const auto max = capture.gate.after.maximum_px;
+    result.record.gate = WpdAgentV3Gate{max ? std::optional{Measure(*max)} : std::nullopt,
+        Measure(record.limits.seam_limit_px)};
+    result.record.tolerance = WpdAgentV3Tolerance{Measure(tolerance.px), tolerance.source};
+    result.record.over_line = max && CompareWpdAgentV3Measures(
+        result.record.gate->max_px->lexeme, result.record.gate->line_px.lexeme) > 0;
+    const auto over_tolerance = max && CompareWpdAgentV3Measures(
+        result.record.gate->max_px->lexeme, result.record.tolerance->px.lexeme) > 0;
+    const auto lines = pair_review_detail::ContextOf(record);
+    for (const auto& warning : record.warnings) {
+        const auto code = WpdAgentV3WarningCodeFromName(m2::WarningCodeText(warning.code));
+        if (!code || *code == WpdAgentV3WarningCode::SeamDisplacement) continue;
+        if (max && (*code == WpdAgentV3WarningCode::SeamUnmeasurable || *code == WpdAgentV3WarningCode::GateNotRun)) continue;
+        AddWarning(result, *code, RegistrationWarningText(warning, lines));
+    }
+    if (over_tolerance) AddWarning(result, WpdAgentV3WarningCode::SeamDisplacement, "継ぎ目がずれているかもしれません。表示されたずれと許容を確かめてください");
+    if (!max && !std::ranges::any_of(result.warnings, [](const auto& warning) {
+            return warning.code == WpdAgentV3WarningCode::SeamUnmeasurable || warning.code == WpdAgentV3WarningCode::GateNotRun;
+        })) AddWarning(result, WpdAgentV3WarningCode::SeamUnmeasurable, "継ぎ目のずれを測れませんでした");
+    if (result.record.past_deadline) AddWarning(result, WpdAgentV3WarningCode::CaptureDeadline, std::string(text::kDeadlineWarning.text));
+    if (!result.record.last_resort.empty())
+        AddWarning(result, WpdAgentV3WarningCode::GeometryLevel, GeometryLevelText(capture.level, lines.level_situation));
+    result.record.decision = result.warnings.empty() ? WpdAgentV3RecordDecision::Accepted : WpdAgentV3RecordDecision::AcceptedWithWarnings;
+    result.kind = WpdAgentV3ResultKind::Composite;
+    result.choices.push_back(WpdAgentV3Choice::Output);
+    result.images.push_back({WpdAgentV3ImageRole::Composite, std::nullopt, saved.jpeg_sha256,
+        static_cast<std::uint32_t>(saved.jpeg_bytes)});
+    result.seam_column = record.seam_column;
+    AppendRows(result, ResultReason::Composite);
+    result.rows.push_back({"gate", RegistrationGateStateText(capture.gate)});
+    result.rows.push_back({"tolerance", WarningToleranceText(record)});
+    result.rows.push_back({"correction", PhotoCorrectionText(record)});
+}
+
+inline ResultReason CompositionRefusal(const std::optional<m2::FixedCompositeSkip>& skip) {
+    using Skip = m2::FixedCompositeSkip;
+    if (skip == Skip::condition_absent || skip == Skip::condition_invalid ||
+        skip == Skip::profile_absent || skip == Skip::profile_differs) return ResultReason::NoCondition;
+    return ResultReason::CoverageShort;
+}
+
+inline void Compose(const WpdAgentStillCaptureRequest& request, const records::RecordRun& run,
+    const VerifiedStillPair& pair, WpdAgentV3Result& result) {
+    if (!request.setup.selection.loaded ||
+        !std::holds_alternative<m2::LoadedFixedCompositeConditionV3>(*request.setup.selection.loaded)) {
+        AppendRows(result, ResultReason::NoCondition);
+        result.choices.push_back(WpdAgentV3Choice::Calibrate);
+        return;
+    }
+    records::CreateRunPart(run, records::RunPart::review);
+    m2::StillReviewRequest parameters;
+    parameters.camera_a_original = pair.originals[0].path;
+    parameters.camera_b_original = pair.originals[1].path;
+    parameters.camera_a_sha256 = pair.originals[0].sha256;
+    parameters.camera_b_sha256 = pair.originals[1].sha256;
+    parameters.output_directory = run.Path() / "review";
+    parameters.pair_id = request.id.Str();
+    parameters.geometry = request.setup.geometry;
+    parameters.deadline = request.deadline;
+    try {
+        const auto review = ComposePairWithSelection(request.setup.selection, parameters, std::nullopt,
+            request.setup.position, true);
+        if (!review.review) {
+            const auto reason = CompositionRefusal(review.skip);
+            AppendRows(result, reason);
+            if (reason == ResultReason::NoCondition) result.choices.push_back(WpdAgentV3Choice::Calibrate);
+            return;
+        }
+        const auto report_path = parameters.output_directory / "uncalibrated-review.json";
+        const auto jpeg_path = parameters.output_directory / "uncalibrated-review.jpg";
+        if (review.review->report != report_path || review.review->jpeg != jpeg_path)
+            throw std::runtime_error("review writer returned an unexpected artifact");
+        const auto saved = m2::LoadSavedStillReview(report_path);
+        if (saved.pair_id != request.id.Str() || saved.jpeg != jpeg_path || saved.jpeg_sha256 != review.review->sha256 ||
+            saved.camera_a_original != pair.originals[0].path || saved.camera_b_original != pair.originals[1].path ||
+            saved.camera_a_sha256 != pair.originals[0].sha256 || saved.camera_b_sha256 != pair.originals[1].sha256 ||
+            saved.camera_a_bytes != pair.originals[0].bytes || saved.camera_b_bytes != pair.originals[1].bytes) {
+            throw std::runtime_error("review report failed verification");
+        }
+        auto next = result;
+        AddComposite(next, saved);
+        result = std::move(next);
+    } catch (...) {
+        try { (void)RemoveReportlessComposite(parameters.output_directory); } catch (...) {}
+        AppendRows(result, ResultReason::SaveUnavailable);
+    }
+}
+
+} // namespace wpd_agent_still_capture_detail
+
+inline WpdAgentStillCaptureCompletion RunWpdAgentStillCapture(
+    const WpdAgentStillCaptureRequest& request, const WpdAgentStillCaptureBoundaries& io,
+    const record_store::TrustedRecordRoot& root, CameraHoldSession& holds, WpdAgentStillCaptureControl& control) {
+    using namespace wpd_agent_still_capture_detail;
+    WpdAgentStillCaptureCompletion completion;
+    completion.result = EmptyResult(request.id, ResultReason::StoppedBeforeCapture);
+    if (request.aliases != std::array<std::string, 2>{"CAM-A", "CAM-B"} || control.stop_requested.load() ||
+        control.ending.load() || WpdAgentStillClock::now() >= request.deadline) return completion;
+    auto failure = ResultReason::StoppedBeforeCapture;
+    try {
+        CaptureApartment apartment;
+        const auto run = records::RecordRun::CreateExclusive(root, request.id);
+        const auto location = records::HoldsLocation::From(root);
+        const std::vector<std::string> aliases(request.aliases.begin(), request.aliases.end());
+        VerifiedStillPair pair;
+        auto held = HeldPairCaptureResult::hold_finalization_failed;
+        try {
+            held = RunHeldPairCapture(holds, location, aliases, request.registration_digest, [&] {
+                pair = CapturePair(request, run, root, io, control, completion.settings, failure);
+                if (pair.holds[0].alias.empty()) {
+                    // No camera commands were sent before the preflight admission changed.
+                    for (std::size_t i = 0; i < aliases.size(); ++i) {
+                        pair.holds[i].alias = aliases[i];
+                        pair.holds[i].shutter_not_sent = true;
+                        pair.holds[i].notification_read_complete = true;
+                    }
+                }
+                return std::vector<CaptureHoldSignals>(pair.holds.begin(), pair.holds.end());
+            });
+        } catch (...) {}
+        bool hold_up = true;
+        try {
+            const auto current = ReadCameraHolds(holds, location, aliases, request.registration_digest);
+            hold_up = !current.holds_readable || !current.holds.empty() ||
+                held == HeldPairCaptureResult::hold_finalization_failed;
+        } catch (...) {}
+        auto& result = completion.result;
+        result.rows.clear();
+        const bool shutter_sent = pair.shutter_dispatched[0] || pair.shutter_dispatched[1];
+        if (shutter_sent && WpdAgentStillClock::now() >= request.deadline) {
+            result.camera_side = CameraSide::Deadline;
+            result.record.past_deadline = true;
+        } else if (pair.holds[0].shutter_uncertain || pair.holds[1].shutter_uncertain) {
+            result.camera_side = CameraSide::Uncertain;
+            failure = ResultReason::CaptureUncertain;
+        } else if (pair.complete) {
+            result.camera_side = CameraSide::Complete;
+        } else if (shutter_sent) {
+            result.camera_side = CameraSide::Failed;
+            failure = ResultReason::NoPhotograph;
+        }
+        for (std::size_t i = 0; i < aliases.size(); ++i) {
+            const auto& original = pair.originals[i];
+            if (original.published && original.bytes <= kWpdAgentV3MaxCounter)
+                result.images.push_back({WpdAgentV3ImageRole::Original, aliases[i], original.sha256,
+                    static_cast<std::uint32_t>(original.bytes)});
+        }
+        if (!result.images.empty()) result.kind = WpdAgentV3ResultKind::OriginalsOnly;
+        if (pair.published) {
+            control.stage.store(WpdAgentV3CaptureStatus::Composing);
+            Compose(request, run, pair, result);
+        } else {
+            if (held == HeldPairCaptureResult::record_unwritable) failure = ResultReason::SaveUnavailable;
+            AppendRows(result, result.record.past_deadline ? ResultReason::Deadline : failure);
+        }
+        if (hold_up) AppendRows(result, ResultReason::HoldNotice);
+        completion.may_restart = result.camera_side == CameraSide::Complete && !hold_up && !control.stop_requested.load() &&
+            !control.ending.load();
+    } catch (...) {
+        if (completion.result.rows.empty()) AppendRows(completion.result, ResultReason::SaveUnavailable);
+    }
+    return completion;
+}
+
+} // namespace a0::phase0::experimental
