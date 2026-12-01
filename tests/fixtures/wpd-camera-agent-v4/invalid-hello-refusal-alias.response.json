@@ -1,0 +1,158 @@
+{
+  "schemaVersion": "a0.camera-agent.wpd-dual.v4",
+  "simulation": false,
+  "marker": "WpdDual",
+  "requestId": "wd-0001",
+  "success": true,
+  "resultCode": "AgentHello",
+  "payload": {
+    "stage": 4,
+    "cameras": [
+      "CAM-A",
+      "CAM-B"
+    ],
+    "presses": [
+      "StartLive",
+      "StopLive",
+      "StepPosition",
+      "CapturePair",
+      "ReturnToAutomatic",
+      "ReleaseCameraHold",
+      "ApproveCaptureSettings",
+      "RecalibrationOpen",
+      "RecalibrationShoot",
+      "RecalibrationAbort",
+      "RecalibrationDecide",
+      "RecalibrationLeave"
+    ],
+    "stepPosition": {
+      "cameras": [
+        "CAM-B"
+      ],
+      "directions": [
+        "left",
+        "right",
+        "up",
+        "down",
+        "rotateCcw",
+        "rotateCw"
+      ],
+      "sizes": [
+        {
+          "size": "fine",
+          "text": "4 px・0.05°"
+        },
+        {
+          "size": "coarse",
+          "text": "12 px・0.2°"
+        }
+      ]
+    },
+    "pressRefusals": [
+      {
+        "code": "liveNotRunning",
+        "text": "ライブは動いていません"
+      },
+      {
+        "code": "liveRunning",
+        "text": "ライブを止めてから押してください"
+      },
+      {
+        "code": "captureRunning",
+        "text": "撮影中は押せません"
+      },
+      {
+        "code": "seenSerialChanged",
+        "text": "画面の絵が今の位置より古くなりました。画面を見直してから撮影してください"
+      },
+      {
+        "code": "compositeNotReady",
+        "text": "つないだ映像がまだ今の位置で描けていません。描けてから撮影してください"
+      },
+      {
+        "code": "cameraHold",
+        "text": "撮影を止めているカメラがあります"
+      },
+      {
+        "code": "holdRecordUnreadable",
+        "text": "撮影を止める記録が読めません"
+      },
+      {
+        "code": "settingsWriteHold",
+        "text": "設定の書き込みの確かめが済んでいません。済むまで撮影できません"
+      },
+      {
+        "code": "settingsMismatch",
+        "text": "2 台の撮影の設定が違います。同じ設定にしてから撮影してください"
+      },
+      {
+        "code": "settingsSerialChanged",
+        "text": "撮影の設定が読み直されました。画面を見直してから承認してください"
+      },
+      {
+        "code": "noSettingsToApprove",
+        "text": "承認する撮影の設定はありません"
+      },
+      {
+        "code": "holdChanged",
+        "text": "止めの記録が変わりました。もう一度画面を見てから押してください"
+      },
+      {
+        "code": "holdNotFound",
+        "text": "解く止めがありません"
+      },
+      {
+        "code": "holdMoveFailed",
+        "text": "記録を動かせませんでした。止めたままにします"
+      },
+      {
+        "code": "noManualPosition",
+        "text": "手で直した位置はありません"
+      },
+      {
+        "code": "calibrating",
+        "text": "校正の途中です。校正を終えるか、「やめる」を押してから押してください"
+      },
+      {
+        "code": "busy",
+        "text": "校正はもう始まっています"
+      },
+      {
+        "code": "flowChanged",
+        "text": "CAM-B の校正の画面が変わりました"
+      },
+      {
+        "code": "shotNotOffered",
+        "text": "今は、その撮影はできません。画面に出ているボタンを押してください"
+      },
+      {
+        "code": "outcomeChanged",
+        "text": "校正の結果が変わりました。画面を見直してから押してください"
+      },
+      {
+        "code": "decisionNotOffered",
+        "text": "今の結果では、その選び方はできません"
+      },
+      {
+        "code": "notComputing",
+        "text": "止められる計算はありません"
+      },
+      {
+        "code": "noCondition",
+        "text": "校正の元になる条件がありません。技術担当の作業が要ります"
+      },
+      {
+        "code": "conditionChanged",
+        "text": "校正の元の条件が変わりました。マットだけの撮影からやり直してください"
+      },
+      {
+        "code": "registrationChanged",
+        "text": "カメラの登録が変わりました。マットだけの撮影からやり直してください"
+      },
+      {
+        "code": "lifetimeShort",
+        "text": "カメラ用のプログラムを動かせる時間が残り少なくなっています。撮影用のアプリを開き直してから、校正してください"
+      }
+    ]
+  }
+}
