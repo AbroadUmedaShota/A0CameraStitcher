@@ -206,14 +206,33 @@ inline constexpr std::string_view kLiveEstimatorUnavailableReason = "live-estima
     s << "JPEGの局所の補正（最大 " << std::fixed << std::setprecision(1) << *note.layer_two_max_px << " px）はライブのCには出ません";
     return s.str();
 }
+// A position corrected from the photos (#437), as the state row says it: while it waits to be drawn (the live position is about to change, so
+// "the live position was not changed" is not said), and after it could not be drawn (the live C stays at the position before). Once it is drawn
+// the note of the shot is gone and the row says that C is drawn with the position after the shot. Provisional wording; the warning that the
+// composite may be off and the choice between shooting again and saving are not said here.
+[[nodiscard]] inline std::string LivePhotoCorrectionWaitingText() {
+    return "写真に合わせて直した位置をライブで描いています…";
+}
+[[nodiscard]] inline std::string LivePhotoCorrectionNotDrawnText() {
+    return "写真に合わせて直した撮影の JPEG は、ライブで描けなかった位置で作りました。ライブは前の位置のままです";
+}
+// The button of the automatic estimate while a position corrected from the photos waits to be drawn: it is not accepted (provisional wording).
+[[nodiscard]] inline std::string LiveEstimateRefusedByPhotoCorrectionText() {
+    return "写真から直した位置をライブで描いています。描けてからもう一度押してください";
+}
+
 // What the shot did (#437): the JPEG was made with the position the live view drew, or the cheap check refused that position and the JPEG
 // has the condition's own. Either way the live C keeps its position. The record's difference at the seam to the estimate on the originals is
-// always said (or that the estimate was not usable). A note of an older session (G1 to G3) is said as what it was.
+// always said (or that the estimate was not usable). A JPEG remade with a position corrected from the photos is said without what the live C
+// does with it (the state row says that from the view: LivePhotoCorrectionWaitingText, LivePhotoCorrectionNotDrawnText). A note of an older
+// session (G1 to G3) is said as what it was.
 [[nodiscard]] inline std::string LivePlacementCaptureText(const LivePlacementCaptureNote& note) {
     const auto layer_two = LivePlacementLayerTwoText(note);
     const bool condition = note.before_source == LivePlacementSource::fixed_condition;
     std::string text;
-    if (note.made_with_placement || note.level == kLiveCaptureConfirmedLevel) {
+    if (note.level == kLiveCapturePhotoCorrectedLevel) {
+        text = "写真に合わせて直した位置で JPEG を作りました";
+    } else if (note.made_with_placement || note.level == kLiveCaptureConfirmedLevel) {
         text = std::string(condition ? "ライブで見ていた条件の位置" : "ライブで決めていた位置") + "で JPEG を作りました（" +
             LivePlacementSeamDifferenceText(note, SeamDifferenceSubject::used) + "）。ライブの位置は変えていません";
     } else if (note.level == "G4") {
@@ -416,6 +435,29 @@ struct LiveHandRetryContext {
 [[nodiscard]] inline std::string LiveHandBecameConditionText() {
     return "手で動かした結果が条件の位置に戻ったので、手で直した印は消えます";
 }
+// What the button "back to automatic" says (#437; LivePlacementMachine::ReturnToAutomatic). `photo_corrected_waiting`: a position corrected from
+// the photos waits to be drawn. `returning`: a hand position whose sum is 0 waits to be drawn (P goes back already, so a refusal for nothing
+// entered must not say that nothing was entered). `bake_failed`: the last bake of P failed. The button is not pressed through while a hand check
+// runs or presses wait: LiveEstimateRefusedByHandText says that.
+[[nodiscard]] inline std::string LiveReturnToAutomaticText(const LiveHandResult& result, bool photo_corrected_waiting = false, bool returning = false,
+    bool bake_failed = false) {
+    switch (result.outcome) {
+    case LiveHandOutcome::accepted: return "手で直す前の位置に戻します";
+    case LiveHandOutcome::refused_not_configured: return "ライブが始まっていないので、自動に戻せません";
+    case LiveHandOutcome::refused_capturing: return "撮影中は自動に戻せません。撮影が終わってから押してください";
+    case LiveHandOutcome::refused_stopped: return "ライブを止めている間は自動に戻せません。「ライブ再開」を押してから押してください";
+    case LiveHandOutcome::refused_not_drawn:
+        if (photo_corrected_waiting) return LiveEstimateRefusedByPhotoCorrectionText();
+        return bake_failed ? "ライブの合成がまだ確定した位置で描けていないので、自動に戻せません。「自動調整」を押すか、ライブを止めて再開してください"
+                           : "位置を画面に描いている途中です。描き終わるまで少し待ってから押してください";
+    case LiveHandOutcome::refused_zero:
+        return returning ? "手で直す前の位置に戻している途中です。描き終わるまで少し待ってください"
+                         : "手で動かした位置ではないので、自動に戻すものはありません。位置は変えていません";
+    case LiveHandOutcome::refused_range: return "手で動かした量が大きすぎて、自動に戻せません。位置は変えていません";
+    default: return LiveHandRefusalText(result, false, bake_failed);
+    }
+}
+
 // The button of the automatic estimate while a capture holds the position.
 [[nodiscard]] inline std::string LiveEstimateRefusedText(LiveAskResult result) {
     switch (result) {
@@ -473,6 +515,8 @@ inline std::string Body(const LivePlacementView& view, bool bake_failed) {
     const std::string hint = view.live_enabled ? "。紙を替えた時は「自動調整」を押してください" : std::string();
     if (view.capturing) return "撮影中は位置を動かせません。撮影が終わると動かせます";
     if (view.activity != LivePlacementActivity::idle) return "自動合成中です…";
+    // A position corrected from the photos waits to be drawn: the live position is about to become it.
+    if (view.photo_corrected_wanted) return LivePhotoCorrectionWaitingText();
     if (view.hand_wanted && !bake_failed) return "手で直した位置を描いています…";
     if (bake_failed) return view.source == LivePlacementSource::after_capture ? "撮影JPEGの位置ではCを描けませんでした。直前に描けた位置のまま表示しています"
                           : view.source == LivePlacementSource::manual      ? "手で直した位置ではCを描けませんでした。直前に描けた位置のまま表示しています"
@@ -481,6 +525,8 @@ inline std::string Body(const LivePlacementView& view, bool bake_failed) {
         return "位置を決められませんでした（理由: " + LiveEstimateReasonText(view.last_failure) + "）。前の位置のままです（出どころ: " + LivePlacementSourceText(view.source) +
             "）。模様のある所で「自動調整」を押してください";
     if (view.source == LivePlacementSource::manual) return LiveManualStateText(view);
+    // A position corrected from the photos that could not be drawn: the JPEG of that shot has it, the live C the position before.
+    if (view.photo_corrected_not_drawn) return LivePhotoCorrectionNotDrawnText() + hint;
     // A shot leaves the position and its source (#437); what it did is said until the position changes.
     if (view.capture) return LivePlacementCaptureText(*view.capture) + hint;
     if (view.hand_returned)

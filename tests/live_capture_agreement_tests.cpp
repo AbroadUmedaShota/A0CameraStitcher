@@ -14,7 +14,10 @@
 //    and what that implementation made of them), within 1e-6 mm;
 //  - S of the live view (#309, T2-min): live frames made from the full-size frames by a reduction that does not go through the product's
 //    mapping, with an S that is not the nominal one and differs between the cameras (synthetic), agree with the capture's estimate within
-//    the same line when the plan has that S, and do not when the plan has the nominal S.
+//    the same line when the plan has that S, and do not when the plan has the nominal S;
+//  - a position corrected from the photos (#437): the capture path's corrected mapping H, the table the live runtime bakes with it in the
+//    session after the shot, the position that runtime then gives the next capture and that capture's mapping are H to the bit, and the
+//    live log's position reads as the next capture's record of it.
 // Everything is synthetic: the scenes of tests/parallax_scene.hpp on its standard raster (48 dpi) and camera A, with camera B 2 percent
 // higher than A, and the synthetic values of the fixture. No camera or window; the one file read is the fixture (argv[1] is its folder).
 #include "a0/common/protocol_json.hpp"
@@ -27,6 +30,7 @@
 #include "synthetic_live_view_maps.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cerrno>
 #include <cmath>
 #include <cstdint>
@@ -34,6 +38,7 @@
 #include <cstring>
 #include <exception>
 #include <fstream>
+#include <functional>
 #include <iomanip>
 #include <iterator>
 #include <iostream>
@@ -833,6 +838,320 @@ void AgreesWithAnIndependentImplementation(const char* folder){
         <<totals.lambda<<", applied slope along the height "<<totals.slope_y<<'\n';
     CHECK(!rigs.empty() && totals.cases>totals.refused && totals.refused>0 && totals.points>0);
 }
+
+// ---- A position corrected from the photos (#437): the live table, the position the next capture is given, and its mapping --------------------
+// Design 11.32.1 and invariant 26 of 11.32.3: when a capture corrects the position from its photos, the live view takes the corrected mapping H,
+// draws it in the session that the window starts right after the shot, and only then makes it P (source after-capture, serial s+1); the next
+// pair capture is given that P. The window hands the record's level and mapping to the runtime as they are, so this is written on the runtime
+// and the capture path, with the products' own functions and no window:
+//  - H is made by the capture path (PrepareCaptureRegistration, MeasureCaptureRegistrationGate, ApplyPhotoCorrection) on the frames of the tilted
+//    sheet, given the position P that the live runtime placed and handed out (P is the estimate's mapping moved across the seam by a made-up
+//    distance). When the capture path does not correct on this rig, H is the G2 mapping the capture chose without layer 2 (the estimate's hit),
+//    and the line printed says so;
+//  - the runtime that handed P out takes H (ApplyCapture at the level photo-corrected, with the serial s it handed out), and the runtime of the
+//    next session of the same condition, made from its machine as the window carries it, draws H with no estimate;
+//  - the table it bakes for camera B, on a plan at the capture's scale (C's grid is the condition's raster), is the JPEG maker's mapping of H
+//    bit for bit, and so are the pairs the capture path drew its JPEGs with;
+//  - the next capture is given what the runtime hands out and makes its JPEG with H, bit for bit, at a seam difference of 0;
+//  - the live log's position and the next capture's record of its position read the same, and read back to H's numbers.
+// The expected values come from the capture's records, the design and memcmp, not from what the runtime says of itself.
+
+// The made-up numbers of this scene (not product values): the condition's SHA-256, the photo correction's lower limit of the seam difference
+// (output px), and how far P is moved across the seam from the estimate's mapping (mm, B's frame).
+const std::string kAgreementSha(64,'a');
+constexpr double kMadeUpLowerLimitPx=2.5;
+constexpr double kMadeUpOffsetMm=4.0;
+
+// The nine numbers of a position compared as bytes (memcmp): -0 and +0 differ here.
+bool NineBits(const ex::RegisteredMapping& a,const ex::RegisteredMapping& b){
+    const double x[9]{a.pose.rx_deg,a.pose.ry_deg,a.pose.rz_deg,a.pose.tx_mm,a.pose.ty_mm,a.pose.tz_percent,a.surface.h0_mm,a.surface.slope_x,a.surface.slope_y};
+    const double y[9]{b.pose.rx_deg,b.pose.ry_deg,b.pose.rz_deg,b.pose.tx_mm,b.pose.ty_mm,b.pose.tz_percent,b.surface.h0_mm,b.surface.slope_x,b.surface.slope_y};
+    return std::memcmp(x,y,sizeof x)==0;
+}
+// The nine numbers of a log line (`rx_deg=` to `slope_y=`, each after a space, in this order) read back with std::strtod, the whole number and
+// nothing else. Written here from the keys, not with the product's formatter.
+std::optional<std::array<double,9>> NineOfLine(const std::string& line){
+    static constexpr const char* keys[9]{" rx_deg="," ry_deg="," rz_deg="," tx_mm="," ty_mm="," tz_percent="," h0_mm="," slope_x="," slope_y="};
+    std::array<double,9> out{};
+    size_t from=0;
+    for(size_t i=0;i<9;++i){
+        const std::string key(keys[i]);
+        const size_t at=line.find(key,from);
+        if(at==std::string::npos)return std::nullopt;
+        const char* begin=line.c_str()+at+key.size();
+        char* end=nullptr;
+        errno=0;
+        out[i]=std::strtod(begin,&end);
+        if(end==begin || errno==ERANGE || (*end!=' ' && *end!='\0'))return std::nullopt;
+        from=static_cast<size_t>(end-line.c_str());
+    }
+    return out;
+}
+// The numbers read back equal the position's (by value: the log writes no negative zero).
+bool SameValues(const std::array<double,9>& v,const ex::RegisteredMapping& m){
+    return v[0]==m.pose.rx_deg && v[1]==m.pose.ry_deg && v[2]==m.pose.rz_deg && v[3]==m.pose.tx_mm && v[4]==m.pose.ty_mm && v[5]==m.pose.tz_percent &&
+        v[6]==m.surface.h0_mm && v[7]==m.surface.slope_x && v[8]==m.surface.slope_y;
+}
+size_t LinesStartingWith(const std::vector<std::string>& log,const std::string& prefix){
+    size_t n=0;
+    for(const auto& line:log)if(line.rfind(prefix,0)==0)++n;
+    return n;
+}
+std::optional<std::string> FirstLineStartingWith(const std::vector<std::string>& log,const std::string& prefix){
+    for(const auto& line:log)if(line.rfind(prefix,0)==0)return line;
+    return std::nullopt;
+}
+
+// Two mappings on every pixel of a grid: both place the pixel or neither does, and where they do, at the same point to the bit.
+struct GridAgreement {bool same{true};std::uint64_t points{},placed{};};
+GridAgreement AgreeOnGrid(const render::OutputToCamera& one,const render::OutputToCamera& other,std::uint32_t width,std::uint32_t height){
+    GridAgreement g;
+    for(std::uint32_t y=0;y<height;++y)for(std::uint32_t x=0;x<width;++x){
+        render::Point a{},b{};
+        const bool oa=one({double(x),double(y)},a),ob=other({double(x),double(y)},b);
+        g.same=g.same && oa==ob && (!oa || SamePoint(a,b));
+        ++g.points;if(oa)++g.placed;
+    }
+    return g;
+}
+
+// A plan of the live C at the capture's own scale, built the way LiveSide builds its plan: C's grid is the condition's raster (scale 1), the
+// live view is the full-size frame with the nominal S (scale 1, no offset), the mount is normal and the blend is the capture's own
+// (kSeamBlendDesign), so that C's pixel (x, y) and the JPEG's pixel (x, y) are one drawing point and C's B pixel is the raw pixel itself.
+struct CaptureScaleLive {
+    std::shared_ptr<LiveRegistrationContext> context;
+    std::shared_ptr<const FixedPreviewPlan> plan;
+    CaptureScaleLive(const ps::Rig& rig,std::uint32_t seam_column){
+        const auto parameters=rig.Parameters();
+        const auto grid=MakeFixedPreviewGrid(rig.raster,1.0);
+        const auto maps=synthetic_live_view_maps::NominalMaps({ps::kRawWidth,ps::kRawHeight},{ps::kRawWidth,ps::kRawHeight});
+        const ex::RegisteredMapping fixed{Pose{},{},std::nullopt};
+        context=std::make_shared<LiveRegistrationContext>(parameters,rig.raster,seam_column,grid,maps.camera_b,ps::kRawWidth,ps::kRawHeight,false,fixed);
+        context->live_limits=LiveLimits();
+        context->table_a=BakeOutputToCamera(LiveViewOutputToCamera(parameters.camera_a,grid,maps.camera_a,ps::kRawWidth,ps::kRawHeight,false),grid.width,grid.height);
+        context->table_b=BakeOutputToCamera(LiveViewRegisteredOutputToCamera(*context,fixed),grid.width,grid.height);
+        FixedPreviewPlan p;
+        p.lens_aware=true;p.view_width=ps::kRawWidth;p.view_height=ps::kRawHeight;p.scale_x=p.scale_y=1.0;p.view_maps=maps;
+        p.grid=grid;p.output_width=grid.width;p.output_height=grid.height;
+        p.capture_seam_column=seam_column;p.scaled_seam_column=seam_column;p.view.seam_column=seam_column;
+        p.settings=ex::kSeamBlendDesign;
+        p.mapped=std::make_shared<const ex::MappedFixedSeamInput>(ex::MappedFixedSeamInput{grid.width,grid.height,
+            TableOutputToCamera(context->table_a,grid.width,grid.height),TableOutputToCamera(context->table_b,grid.width,grid.height)});
+        p.live=context;
+        plan=std::make_shared<const FixedPreviewPlan>(std::move(p));
+    }
+};
+render::BgrImage BlankRaw(){return render::BgrImage{ps::kRawWidth,ps::kRawHeight,std::vector<std::uint8_t>(static_cast<size_t>(ps::kRawWidth)*ps::kRawHeight*3,128)};}
+
+// One live runtime of the scene's condition (base pose 0, the live estimate on, the mount normal), with its log, the frames of the plan's view
+// size and an estimator that counts its calls. `answer`: the position the estimate decides; empty: the estimate is not to be called (it answers
+// an outcome that cannot be used). `carried`: the machine of the session before, as the window carries it.
+struct SceneRuntime {
+    std::vector<std::string> log;
+    int estimates{};
+    LiveFrameSource frames;
+    LiveEstimator estimator;
+    std::unique_ptr<LiveRegistrationRuntime> runtime;
+    SceneRuntime(const render::DocumentRenderParameters& profile,std::optional<LivePlacementMachine> carried,std::optional<ex::RegisteredMapping> answer){
+        LiveRegistrationRuntime::Config config;
+        config.live_enabled=true;config.condition_sha256=kAgreementSha;config.placement=std::move(carried);
+        config.log=[this](const std::string& line){log.push_back(line);};
+        frames.ready=[]{return true;};
+        frames.snapshot=[](render::BgrImage& a,render::BgrImage& b){a=BlankRaw();b=BlankRaw();return true;};
+        estimator=[this,answer](const LiveJob&,const render::BgrImage&,const render::BgrImage&){
+            ++estimates;
+            LiveEstimateOutcome outcome;
+            if(answer){outcome.usable=true;outcome.pose=answer->pose;outcome.surface=answer->surface;}
+            else outcome.reasons.emplace_back("not-to-be-called");
+            return outcome;
+        };
+        runtime=std::make_unique<LiveRegistrationRuntime>(std::move(config),profile);
+    }
+    SceneRuntime(const SceneRuntime&)=delete;
+    SceneRuntime& operator=(const SceneRuntime&)=delete;
+    LivePassResult Pass(){return runtime->RunPass(frames,estimator);}
+};
+
+// What a pair capture is given, made from what the runtime hands out (the source by its code, which the live view and the capture share).
+ex::ConfirmedPosition PositionOfGrant(const LivePlacementGrant& grant){
+    ex::ConfirmedPosition p;
+    p.mapping=ex::RegisteredMapping{grant.mapping.pose,grant.mapping.surface,std::nullopt};
+    p.source=ex::ParseConfirmedPositionSource(LivePlacementSourceCode(grant.source)).value();
+    p.serial=grant.serial;p.condition_sha256=grant.condition_sha256;
+    return p;
+}
+// One capture through the capture path, kept on the heap; `estimates` is how many times it ran the pose estimate.
+struct CaptureRun {
+    std::unique_ptr<ex::PreparedCaptureRegistration> prepared;
+    std::uint64_t estimates{};
+};
+CaptureRun RunCapture(const ex::CaptureRegistrationRequest& request){
+    CaptureRun run;
+    const auto before=ex::CaptureEstimateRunsForTest();
+    run.prepared=std::make_unique<ex::PreparedCaptureRegistration>(ex::PrepareCaptureRegistration(request));
+    ex::MeasureCaptureRegistrationGate(request,*run.prepared);
+    ex::ApplyPhotoCorrection(request,*run.prepared);
+    run.estimates=ex::CaptureEstimateRunsForTest()-before;
+    return run;
+}
+std::string OutcomeOf(const ex::CaptureRegistration& c){return c.photo_correction?c.photo_correction->outcome:std::string("none");}
+
+void CorrectedPositionIsDrawnAndGivenToTheNextCapture(){
+    std::cout<<"a position corrected from the photos: the live table, the next position and the next capture\n";
+    const auto& scene=Tilted();
+    const auto& base=*scene.capture;   // the capture of the tilted sheet with no position: its frames, its request and the estimate's hit
+    const auto parameters=scene.rig.Parameters();
+    CHECK(base.Capture().level.estimate_hit.has_value());
+    if(!base.Capture().level.estimate_hit)return;
+    const auto hit=ex::RegisteredMapping{base.Capture().level.estimate_hit->pose,base.Capture().level.estimate_hit->surface,std::nullopt};
+    // C's grid at scale 1 has the raster's left, top and pitch, and the whole pixels of the region (the raster may have one more column or row).
+    const CaptureScaleLive live(scene.rig,base.seam);
+    std::cout<<"    C's grid "<<live.plan->output_width<<" x "<<live.plan->output_height<<", raster "<<scene.rig.raster.width_pixels<<" x "<<scene.rig.raster.height_pixels<<'\n';
+    CHECK(live.plan->output_width<=scene.rig.raster.width_pixels && live.plan->output_height<=scene.rig.raster.height_pixels);
+
+    // The live view places P (its start estimate decides it) and draws it: serial s. A pair capture is given P.
+    auto p=hit;p.pose.tx_mm+=kMadeUpOffsetMm;
+    auto first=std::make_unique<SceneRuntime>(parameters,std::nullopt,p);
+    first->runtime->PublishBase(*live.plan);
+    (void)first->Pass();
+    const auto placed=first->runtime->Status().placement;
+    CHECK(first->estimates==1 && NineBits(placed.mapping,p) && placed.source==LivePlacementSource::auto_start && !placed.photo_corrected_wanted);
+    if(!NineBits(placed.mapping,p))return;
+    const std::uint64_t s=placed.serial;
+    const auto begin=first->runtime->BeginCapture(first->runtime->CurrentPlan());
+    CHECK(begin.admission==LiveCaptureAdmission::accepted && begin.grant && begin.grant->serial==s && NineBits(begin.grant->mapping,p));
+    if(!begin.grant)return;
+
+    // (1) H. The capture of the same frames, given P, with the lower limit and a caller whose live view takes a corrected position.
+    auto request=base.request;
+    request.condition_sha256=kAgreementSha;request.photo_correction_minimum_difference_px=kMadeUpLowerLimitPx;request.live_takes_photo_correction=true;
+    request.confirmed_position=PositionOfGrant(*begin.grant);
+    const auto shot=RunCapture(request);
+    const auto& c=shot.prepared->capture;
+    const bool made=OutcomeOf(c)=="corrected";
+    std::cout<<std::setprecision(6)<<"    the capture given P: outcome "<<OutcomeOf(c)<<", level "<<ex::GeometryLevelCode(c.level.level)<<", seam difference "
+        <<(c.photo_correction && c.photo_correction->seam_difference_px?*c.photo_correction->seam_difference_px:-1.0)<<" px, first gate "
+        <<(c.photo_correction && c.photo_correction->given_gate.maximum_px?*c.photo_correction->given_gate.maximum_px:-1.0)<<" px, remade gate "
+        <<(c.photo_correction && c.photo_correction->remade_gate && c.photo_correction->remade_gate->maximum_px?*c.photo_correction->remade_gate->maximum_px:-1.0)<<" px\n";
+    CHECK(shot.estimates==1);
+    ex::RegisteredMapping h_mapping;
+    if(made){
+        CHECK(c.level.level==ex::GeometryLevel::photo_corrected && !c.level.mapping.parallax);
+        CHECK(c.photo_correction->corrected_mapping && NineBits(*c.photo_correction->corrected_mapping,c.level.mapping) && !c.photo_correction->corrected_mapping->parallax);
+        CHECK(c.confirmed_position && c.confirmed_position->serial==s && NineBits(c.confirmed_position->mapping,p));
+        // The corrected mapping is the one the estimate on the originals found: the same frames give the same hit with or without a position.
+        CHECK(c.level.estimate_hit && NineBits(*c.level.estimate_hit,hit) && NineBits(c.level.mapping,hit));
+        h_mapping=ex::RegisteredMapping{c.level.mapping.pose,c.level.mapping.surface,std::nullopt};
+        std::cout<<"    H is the mapping of the capture path's corrected capture\n";
+    }else{
+        h_mapping=hit;
+        std::cout<<"    the capture path did not correct on this rig: H is the G2 mapping the capture chose, without layer 2\n";
+    }
+    // The surface of H is the estimated plane turned about the seam line (design 11.32.1, the shape of G2), made here with the live context's
+    // centre of A and plane origin: the rule of the live view and the rule of the capture give one plane.
+    {
+        const auto& from=made?c:base.Capture();
+        const ex::SurfacePlane estimated=from.surface.state==ex::SurfaceState::estimated?from.surface.plane:ex::SurfacePlane{};
+        CHECK(SamePlaneBits(cr::SurfaceAppliedAcrossWidth(estimated,live.context->centre_a,live.context->origin_mm),h_mapping.surface));
+    }
+
+    // (2) The runtime that handed P out takes H at the level the record says, with the serial the capture recorded it was given.
+    const std::string code(ex::GeometryLevelCode(ex::GeometryLevel::photo_corrected));
+    CHECK(code==kLiveCapturePhotoCorrectedLevel);
+    CHECK(first->runtime->ApplyCapture(h_mapping,code,kAgreementSha,std::nullopt,s));
+    {
+        const std::string prefix="C live_photo_correction taken=1 answer=accepted given_serial="+std::to_string(s)+" ";
+        const auto line=FirstLineStartingWith(first->log,prefix);
+        CHECK(LinesStartingWith(first->log,"C live_photo_correction taken=")==1 && line);
+        if(line){
+            const size_t end=line->find(" condition_sha256=");
+            CHECK(end!=std::string::npos && line->substr(prefix.size(),end-prefix.size())==LivePlacementFields(h_mapping));
+            CHECK(line->substr(end==std::string::npos?0:end)==" condition_sha256="+kAgreementSha+" quality_accepted=0");
+            const auto numbers=NineOfLine(*line);
+            CHECK(numbers && SameValues(*numbers,h_mapping));
+        }
+        const auto waiting=first->runtime->Status().placement;
+        CHECK(waiting.photo_corrected_wanted && NineBits(*waiting.photo_corrected_wanted,h_mapping) && waiting.serial==s && NineBits(waiting.mapping,p));
+    }
+
+    // (3) The window starts Live again: the runtime of the next session of the same condition is made from the machine, and its first pass bakes H
+    // with no estimate.
+    auto carried=first->runtime->PlacementMachine();
+    first.reset();
+    auto next=std::make_unique<SceneRuntime>(parameters,std::move(carried),std::nullopt);
+    next->runtime->PublishBase(*live.plan);
+    const auto pass=next->Pass();
+    CHECK(!pass.job_ran && pass.rebaked && !pass.rebake_failed && next->estimates==0);
+    const auto drawn=next->runtime->CurrentPlan();
+    CHECK(drawn && drawn->live && NineBits(drawn->live->baked,h_mapping));
+    const auto now=next->runtime->Status().placement;
+    CHECK(NineBits(now.mapping,h_mapping) && now.source==LivePlacementSource::after_capture && now.serial==s+1);
+    CHECK(!now.photo_corrected_wanted && !now.photo_corrected_not_drawn && LinesStartingWith(next->log,"C live_photo_correction_dropped")==0);
+    if(!drawn || !drawn->live || !drawn->mapped)return;
+
+    // (4) The table baked for B is the JPEG maker's mapping of H, bit for bit, on every pixel of C's grid at the capture's scale; and so are the
+    // pair that the corrected capture drew its JPEG with (when the capture path corrected) and the pair the next capture draws with (below).
+    const cr::PoseModel model(parameters.camera_b);
+    const auto maker=ex::RegisteredDocumentOutputToCamera(scene.rig.raster,parameters.camera_a,parameters.camera_b,model,h_mapping,base.seam);
+    const auto table=TableOutputToCamera(drawn->live->table_b,drawn->output_width,drawn->output_height);
+    {
+        const auto g=AgreeOnGrid(table,maker,drawn->output_width,drawn->output_height);
+        const auto in_use=AgreeOnGrid(drawn->mapped->camera_b,maker,drawn->output_width,drawn->output_height);
+        std::cout<<"    baked table of B against the maker of H: "<<g.points<<" pixels, "<<g.placed<<" placed\n";
+        CHECK(g.same && g.points==std::uint64_t{drawn->output_width}*drawn->output_height && g.placed>0);
+        CHECK(in_use.same && in_use.placed==g.placed);
+        if(made){
+            const auto& jpeg_pair=shot.prepared->mapped;
+            CHECK(jpeg_pair.width>=drawn->output_width && jpeg_pair.height>=drawn->output_height);
+            const auto jpeg=AgreeOnGrid(table,jpeg_pair.camera_b,drawn->output_width,drawn->output_height);
+            CHECK(jpeg.same && jpeg.placed==g.placed);
+        }
+    }
+
+    // (5) A pair capture is admitted now, and is given H with the serial s+1 and the source after-capture.
+    const auto granted=next->runtime->BeginCapture(drawn);
+    CHECK(granted.admission==LiveCaptureAdmission::accepted && granted.grant);
+    if(!granted.grant)return;
+    CHECK(NineBits(granted.grant->mapping,h_mapping) && granted.grant->serial==s+1 && granted.grant->source==LivePlacementSource::after_capture &&
+        granted.grant->condition_sha256==kAgreementSha);
+
+    // (6) The next capture, given that position (the same frames: the estimate finds H again): the level confirmed with H to the bit, a seam
+    // difference of 0, kept within the band, nothing remade; its JPEG's pair is the live table.
+    auto again=request;
+    again.confirmed_position=PositionOfGrant(*granted.grant);
+    const auto following=RunCapture(again);
+    const auto& d=following.prepared->capture;
+    std::cout<<"    the next capture: outcome "<<OutcomeOf(d)<<", level "<<ex::GeometryLevelCode(d.level.level)<<'\n';
+    CHECK(following.estimates==1);
+    CHECK(d.level.level==ex::GeometryLevel::confirmed && NineBits(d.level.mapping,h_mapping) && !d.level.mapping.parallax);
+    CHECK(d.photo_correction && d.photo_correction->outcome=="kept-difference-within-band" && d.photo_correction->seam_difference_px==std::optional<double>(0.0) &&
+        !d.photo_correction->remade_gate && !d.photo_correction->corrected_mapping);
+    CHECK(d.confirmed_check && d.confirmed_check->used && d.confirmed_check->seam_difference_px==std::optional<double>(0.0));
+    CHECK(d.confirmed_position && d.confirmed_position->serial==s+1 && d.confirmed_position->source==ex::ConfirmedPositionSource::after_capture &&
+        NineBits(d.confirmed_position->mapping,h_mapping));
+    {
+        const auto& jpeg_pair=following.prepared->mapped;
+        CHECK(jpeg_pair.width>=drawn->output_width && jpeg_pair.height>=drawn->output_height);
+        const auto jpeg=AgreeOnGrid(table,jpeg_pair.camera_b,drawn->output_width,drawn->output_height);
+        CHECK(jpeg.same && jpeg.placed>0);
+    }
+
+    // (7) The line of P drawn (once) carries the nine numbers in the very characters of the next capture's record of its position, and they read back
+    // to H's numbers.
+    {
+        const std::string prefix="C live_placement serial="+std::to_string(s+1)+" source=after-capture ";
+        const auto line=FirstLineStartingWith(next->log,prefix);
+        CHECK(LinesStartingWith(next->log,"C live_placement serial=")==1 && line);
+        if(line){
+            const size_t end=line->find(" condition_sha256=");
+            CHECK(end!=std::string::npos && line->substr(prefix.size(),end-prefix.size())==LivePlacementFields(d.level.mapping));
+            const std::string condition=" condition_sha256="+kAgreementSha+" drawn=1 ";
+            CHECK(end!=std::string::npos && line->compare(end,condition.size(),condition)==0);
+            const auto numbers=NineOfLine(*line);
+            CHECK(numbers && SameValues(*numbers,h_mapping));
+        }
+    }
+}
 }
 
 int main(int argc,char** argv){
@@ -845,6 +1164,7 @@ int main(int argc,char** argv){
     try{ShiftedContentHalfMillimetre();}catch(const std::exception& e){Threw("ShiftedContentHalfMillimetre",e);}
     try{ShiftedContentFiveMillimetres();}catch(const std::exception& e){Threw("ShiftedContentFiveMillimetres",e);}
     try{LiveFramesWithS();}catch(const std::exception& e){Threw("LiveFramesWithS",e);}
+    try{CorrectedPositionIsDrawnAndGivenToTheNextCapture();}catch(const std::exception& e){Threw("CorrectedPositionIsDrawnAndGivenToTheNextCapture",e);}
     // The fixture's folder is required: without it the test fails, it is not skipped.
     Check(argc>=2,"the folder of the fixture is given",__LINE__);
     if(argc>=2)try{AgreesWithAnIndependentImplementation(argv[1]);}catch(const std::exception& e){Threw("AgreesWithAnIndependentImplementation",e);}

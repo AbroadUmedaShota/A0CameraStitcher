@@ -166,8 +166,10 @@ void LoadFixedSource(){
 // The live registration of C (#417 LC, #437): a runtime for a condition v3, made at every preview session start (the condition is read
 // again there). The position that C is drawn with is carried over from the session before. The first session of the window asks for one
 // estimate, and so does a session whose condition file differs from the one before; every other session (a restart of Live by hand, the
-// one after a shot) asks for nothing and draws with the position it was left with. Without a v3 condition there is no runtime, and C is
-// drawn as before. A setup failure leaves no runtime: C is drawn with the fixed mapping and says so.
+// one after a shot) asks for nothing and draws with the position it was left with, except that the session right after a shot whose JPEG
+// was remade with a position corrected from the photos draws that position first (the machine carries it into this one session; P, its
+// source and its serial change once it is drawn, and no pair capture is admitted before). Without a v3 condition there is no runtime, and
+// C is drawn as before. A setup failure leaves no runtime: C is drawn with the fixed mapping and says so.
 void PrepareLiveRuntime(){
     // A check of a hand step that is still running commits to the machine that the next session carries over, so it is waited for. What a press or a
     // capture of the session before said is not about this one (the capture's result is on its own row), but presses that were dropped here are said.
@@ -220,6 +222,13 @@ bool AskLiveEstimate(const std::shared_ptr<const FixedPreviewPlan>& drawn){
     // button: the sentence of that failure asks for it. (A capture that holds P says its own sentence.)
     {
         const auto status=live_runtime->Status();
+        // A position corrected from the photos waits to be drawn (#437): the machine would refuse the button as busy and say nothing. The sentence says why
+        // and goes once the screen is drawn with the position in force; what waits is not changed.
+        if(status.placement.photo_corrected_wanted){
+            LiveHandLog("C ui_live_estimate_requested=1 result=photo-correction-drawing quality_accepted=0");
+            SetLiveNotice(LiveEstimateRefusedByPhotoCorrectionText(),true);
+            return true;
+        }
         const bool awaiting_draw=(status.placement.hand_wanted.has_value() || (hand_undrawn && !live_runtime->DrawnWithPlacement(drawn))) && !status.bake_failed;
         if((LiveHandBusy() || hand_queued_presses || awaiting_draw) && !status.placement.capturing){
             LiveHandLog("C ui_live_estimate_requested=1 result=hand-busy presses_waiting="+std::to_string(hand_queued_presses)+" awaiting_draw="+(awaiting_draw?"1":"0")+" quality_accepted=0");
@@ -238,7 +247,9 @@ bool AskLiveEstimate(const std::shared_ptr<const FixedPreviewPlan>& drawn){
     return true;
 }
 // A shot that ended with a JPEG made with the registered composite (#437): the JPEG was made with the position the live C drew (or, when the
-// cheap check refused it, with the condition's own), and the live C keeps that position, its source and its serial. The record's difference
+// cheap check refused it, with the condition's own), and the live C keeps that position, its source and its serial. A JPEG remade with a position
+// corrected from the photos gives that position to the live C, which draws it in the session that the window starts right after this (the
+// runtime says when it is taken, drawn or dropped). The record's difference
 // at the seam between the estimate on the originals and the position is given to the live view as the record has it, for its sentence and
 // its log. The capture's log line writes the JPEG's mapping and the source of the position it was given, with the same functions as the
 // live log.
@@ -249,6 +260,7 @@ void ApplyCaptureToLivePlacement(const a0::m2::experimental::StillReviewResult& 
     const std::string code(a0::m2::experimental::GeometryLevelCode(level.level));
     const auto layer_two_max=LivePlacementLayerTwoMaxPx(level.mapping,record.registration.parallax.summary.max_shift_px);
     static_assert(a0::m2::experimental::GeometryLevelCode(a0::m2::experimental::GeometryLevel::confirmed)==kLiveCaptureConfirmedLevel);
+    static_assert(a0::m2::experimental::GeometryLevelCode(a0::m2::experimental::GeometryLevel::photo_corrected)==kLiveCapturePhotoCorrectedLevel);
     // A capture that was given a position says which one; P (and its source and serial) stays as it is.
     const auto& given=record.registration.confirmed_position;
     const std::optional<std::uint64_t> given_serial=given?std::optional<std::uint64_t>(given->serial):std::nullopt;
@@ -442,8 +454,9 @@ void MergeLoop(std::stop_token stop){
                 frames.snapshot=[](a0::m2::render::BgrImage& a,a0::m2::render::BgrImage& b){return SnapshotLivePair(a,b);};
                 runtime->Work(live_stop,[]{return stopping.load();},frames,estimator,std::chrono::milliseconds(50));
             });
-        }catch(const std::exception& error){Log("C live_registration worker_start_failed=1 detail="+LiveLogSafeText(error.what()));}
-        catch(...){Log("C live_registration worker_start_failed=1 detail=an exception of an unknown kind");}
+        // No worker draws in this session: a position corrected from the photos that waits to be drawn is dropped now, and said (#437).
+        }catch(const std::exception& error){Log("C live_registration worker_start_failed=1 detail="+LiveLogSafeText(error.what()));runtime->DropWaitingCorrection("worker-start-failed");}
+        catch(...){Log("C live_registration worker_start_failed=1 detail=an exception of an unknown kind");runtime->DropWaitingCorrection("worker-start-failed");}
     }
     while(!stop.stop_requested() && !stopping){
         Pixels a,b;Clock::time_point time_a{},time_b{};std::uint64_t sequence_a{},sequence_b{},revision{};unsigned overlap{};int vertical{};
@@ -1940,6 +1953,11 @@ void RecordLiveFrames(const std::optional<LiveFramePairSnapshot>& frames,const s
     }catch(...){try{Log("live_frame_record saved=0 reason=error");}catch(...){}}
 }
 #endif
+// #437: the pair capture of this window declares that its live view takes a position corrected from the photos. The live position machine accepts
+// a capture at the level photo-corrected, the session that the window starts after the shot draws it, and no pair capture is admitted until it is
+// drawn (or dropped and said). The agreement of the live table and the next capture for such a position is m2_live_capture_agreement_contracts.
+// A constant of the code: never read from a file, an environment variable or the screen. No other caller declares it (the calibration does not).
+inline constexpr bool window_live_takes_photo_correction=true;
 CaptureUiOutcome SavePairReview(const std::array<std::wstring,2>& ids,ReviewGeometry geometry,Clock::time_point deadline,
     std::optional<a0::m2::experimental::ConfirmedPosition> confirmed_position=std::nullopt
 #if defined(A0_ENABLE_WPD_LIVE_FRAME_RECORD)
@@ -1984,7 +2002,7 @@ CaptureUiOutcome SavePairReview(const std::array<std::wstring,2>& ids,ReviewGeom
         // v1, v2 or v3 by the selected record (pair_review_registration.hpp). The v3 composite takes the deadline of this capture as
         // the time left for its stages: the 180-second window is the one RequestCapture set and is not extended here.
         namespace m2e=a0::m2::experimental;
-        auto composed=ComposePairWithSelection(selection,request,merge_policy,std::move(confirmed_position),composite_survives_deadline);
+        auto composed=ComposePairWithSelection(selection,request,merge_policy,std::move(confirmed_position),composite_survives_deadline,window_live_takes_photo_correction);
         result.review=std::move(composed.review);result.composite_detail=composed.detail;
         const auto skip=composed.skip;
         if(!result.review){
@@ -2204,9 +2222,10 @@ void AdvanceCapture(HWND hwnd){
                 }
                 review_visible=true;review_calibrated=CompositeIsCalibrated(result);
             }
-            // #437: the live C is drawn from now on with the position that this JPEG was made with; no estimate is asked for.
+            // #437: the live C is drawn from now on with the position that this JPEG was made with; no estimate is asked for. A position corrected
+            // from the photos is drawn by the session started here. A smoke replaces the start of the session as the calibration's does.
             ApplyOrEndCapture(result);
-            if(!closing)StartPreview();
+            if(!closing){if(preview_restart_override)preview_restart_override();else StartPreview();}
             // The pair's tilt against the mat: once, from its two originals, when the Live views run again (#440).
             if(!closing)QueueMatTilt(std::move(result.mat_tilt_sources));
         }else{
@@ -3367,7 +3386,7 @@ bool CheckButtonLayoutAt(int width,int height,const std::function<void(bool)>& c
         if(r.top<middle){if(r.bottom>82+top_shift && r.top>=kPaneButtonsTop && r.top<82+top_shift)++bad_text;}
         else if(r.top>=middle+kLowerButtonsTop && r.top<middle+kLowerTitleRow+lower_shift && r.bottom>middle+kLowerTitleRow+lower_shift)++bad_text;
     }
-    check(boxes.size()==slots.size()-(hand_controls?4:static_cast<std::size_t>(kPreviewHandButtonCount)));   // the four position buttons, or the seven hand buttons, stand aside
+    check(boxes.size()==slots.size()-(hand_controls?4:static_cast<std::size_t>(kPreviewHandButtonCount)));   // the four position buttons, or the eight hand buttons, stand aside
     check(bad_inside==0);check(bad_overlap==0);check(bad_click==0);check(bad_picture==0);check(bad_text==0);check(bad_status==0);
     // The rows under the title of C keep clear of each other whatever their text needs at this width (#437): the note of a registered C with a
     // long profile name, and a state row of three sentences, are measured with the font that Paint draws with.
@@ -5019,6 +5038,178 @@ int RunLiveCUiSmoke(){
     }
     live_runtime.reset();
 
+    // 2b. A position corrected from the photos, through the window's own order after a shot (#437): the result goes to AdvanceCapture, which gives it to
+    //     the runtime of the session of the shot (ApplyOrEndCapture) and starts the next session at once (here the start is the smoke's: PrepareLiveRuntime
+    //     and the loop of C, as StartPreview does). Not a runtime that is handed the result and run by hand: the order of the window is what is held.
+    //     The frames are stale while the session is started, so that nothing is baked before the checks of "before the bake" (the loop of C publishes no
+    //     base plan for a stale pair, and the worker bakes nothing without one); the frames are made fresh after them.
+    //     (a) the session after the shot draws it: P is the corrected mapping to the bit, after-capture, the next serial; no estimate; one line of P;
+    //     (b) a second session of the same condition begins before it is drawn: it is dropped and said, and a pair capture is admitted with P;
+    //     (c) the window is closing: nothing is started again and nothing is baked.
+    {
+        const std::string corrected_sha(64,'1');
+        const m2::RegisteredMapping corrected{cr::PoseParameters{0.25,-0.15,0.45,2.5,-0.5,0.0},{},std::nullopt};   // not P, no layer 2, can be drawn
+        const auto same_bits=[](const m2::RegisteredMapping& a,const m2::RegisteredMapping& b){
+            const double x[9]{a.pose.rx_deg,a.pose.ry_deg,a.pose.rz_deg,a.pose.tx_mm,a.pose.ty_mm,a.pose.tz_percent,a.surface.h0_mm,a.surface.slope_x,a.surface.slope_y};
+            const double y[9]{b.pose.rx_deg,b.pose.ry_deg,b.pose.rz_deg,b.pose.tx_mm,b.pose.ty_mm,b.pose.tz_percent,b.surface.h0_mm,b.surface.slope_x,b.surface.slope_y};
+            return std::memcmp(x,y,sizeof x)==0;
+        };
+        // The log, read from std::cout: every line goes through Log under output_mutex, so the buffer is swapped under the same lock. The buffer is
+        // put back, and what it took (the lines of a failed check among them) written to the real output, when the capture ends, also when an
+        // exception leaves this block.
+        struct LogCapture {
+            std::ostringstream buffer;std::streambuf* original=nullptr;
+            void Begin(){std::lock_guard lock(output_mutex);if(original)return;buffer.str(std::string());original=std::cout.rdbuf(buffer.rdbuf());}
+            void End(){std::lock_guard lock(output_mutex);if(!original)return;std::cout.rdbuf(original);original=nullptr;std::cout<<buffer.str();std::cout.flush();}
+            std::string Text(){std::lock_guard lock(output_mutex);return buffer.str();}
+            LogCapture()=default;
+            LogCapture(const LogCapture&)=delete;
+            LogCapture& operator=(const LogCapture&)=delete;
+            ~LogCapture(){End();}
+        };
+        LogCapture log_capture;
+        const auto log_begin=[&]{log_capture.Begin();};
+        const auto log_end=[&]{log_capture.End();};
+        const auto log_text=[&]{return log_capture.Text();};
+        const auto log_count=[&](const std::string& part){const auto text=log_text();std::size_t n=0;for(auto at=text.find(part);at!=std::string::npos;at=text.find(part,at+1))++n;return n;};
+        const auto stale=[&]{for(const auto& camera:cameras){std::lock_guard lock(camera->mutex);camera->last=Clock::now()-std::chrono::seconds(30);}};
+        const bool joined_before=preview_joined;const auto saved_before=captures_saved;const auto reviews_before=pair_reviews;
+        const auto review_path_before=review_path;const bool review_visible_before=review_visible,review_calibrated_before=review_calibrated;
+        // P placed by the start estimate and drawn, a pair capture admitted with it, and Live stopped: what the window has when the shot is taken.
+        struct Shot {LivePlacementView placed;std::shared_ptr<const FixedPreviewPlan> drawn;std::optional<m2::ConfirmedPosition> given;};
+        const auto shoot=[&]{
+            Shot s;
+            start(true,true);
+            check(wait_for(picture_ready));
+            check(wait_for([&]{return live_runtime->Status().placement.source==LivePlacementSource::auto_start && live_runtime->DrawnWithPlacement(DrawnPlanSnapshot());}));
+            s.placed=live_runtime->Status().placement;s.drawn=DrawnPlanSnapshot();
+            check(BeginLiveCapture(s.drawn) && live_capture_held && pending_confirmed && pending_confirmed->serial==s.placed.serial);
+            s.given=pending_confirmed;
+            finish();
+            return s;
+        };
+        // What AdvanceCapture is given: the pair was saved and its JPEG was remade with `corrected` (the level photo-corrected), from the position given.
+        const auto result_of=[&](const Shot& s){
+            CaptureUiOutcome outcome;outcome.capture.success=true;outcome.capture.closed=true;outcome.capture.path=L"corrected.jpg";
+            m2::StillReviewResult review;review.jpeg=L"corrected.jpg";
+            m2::SavedFixedCompositeRegistration record;
+            record.condition_sha256=corrected_sha;record.registration.level.level=m2::GeometryLevel::photo_corrected;record.registration.level.mapping=corrected;
+            record.registration.confirmed_position=s.given;record.registration.confirmed_check=m2::ConfirmedPositionCheck{true,std::nullopt};
+            record.raster=a0::m2::render::OutputRaster{a0::m2::render::DocumentRegionUm{0,0,0,0},127,0,0};
+            review.fixed_composite_registration=std::move(record);
+            outcome.review=std::move(review);
+            return outcome;
+        };
+        const auto take=[&](CaptureUiOutcome outcome){
+            std::promise<CaptureUiOutcome> done;capture_future=done.get_future();done.set_value(std::move(outcome));
+            preview_joined=true;   // the Lives are stopped and joined (the stop's own step of AdvanceCapture is not taken)
+            AdvanceCapture(nullptr);
+        };
+        struct BeforeRestart {bool seen{false},waits{false},same_bits{false},kept{false};};
+        BeforeRestart before_restart;
+        unsigned restarts{};
+        Shot shot_now;
+        // The start of the next session: what the runtime of the shot holds right after ApplyOrEndCapture, then the session (with stale frames).
+        preview_restart_override=[&]{
+            ++restarts;
+            if(live_runtime){
+                const auto now=live_runtime->Status().placement;
+                before_restart.seen=true;
+                before_restart.waits=now.photo_corrected_wanted.has_value();
+                before_restart.same_bits=now.photo_corrected_wanted && same_bits(*now.photo_corrected_wanted,corrected);
+                before_restart.kept=now.serial==shot_now.placed.serial && same_bits(now.mapping,shot_now.placed.mapping) && now.source==LivePlacementSource::auto_start;
+            }
+            stale();
+            start(true,true,false);
+        };
+
+        // (a)
+        shot_now=shoot();
+        log_begin();
+        take(result_of(shot_now));
+        const auto s=shot_now.placed.serial;
+        // 1. before the restart: the corrected position waits, P and its serial are as they were, and the window's line says it was applied.
+        check(restarts==1 && before_restart.seen && before_restart.waits && before_restart.same_bits && before_restart.kept);
+        check(log_count("C ui_apply_capture source=auto-start level=photo-corrected "+LivePlacementFields(corrected)+" condition_sha256="+corrected_sha+" "+
+            LivePlacementLayerTwoFields(false,std::nullopt)+" applied_to_live=1 quality_accepted=0")==1 && !live_capture_held && !pending_confirmed);
+        // 2. after the restart, before the bake: the new session holds it waiting, and a pair capture against the picture drawn with P is refused, with its sentence.
+        {
+            const auto waiting=live_runtime->Status().placement;
+            check(waiting.photo_corrected_wanted && same_bits(*waiting.photo_corrected_wanted,corrected) && waiting.serial==s && !live_runtime->CurrentPlan());
+            check(live_runtime->DrawnWithPlacement(shot_now.drawn));   // the picture before the shot is drawn with P: the refusal is the corrected position's
+            check(!BeginLiveCapture(shot_now.drawn) && capture_status==WidenUtf8(LiveCaptureRefusalText(LiveCaptureAdmission::not_drawn,false)) && !pending_confirmed && !live_capture_held);
+            check(log_count("C live_capture_request admission=not-drawn")==1);
+            // The button "自動調整" while it waits, through the window's own function: refused with its sentence (which goes once the screen is drawn
+            // with the position in force), one line, and what waits is not changed (no estimate is asked for).
+            const auto wanted_serial=live_runtime->PlacementMachine().WantedSerial();
+            const auto asked_before=waiting.counters.asked;
+            check(AskLiveEstimate(DrawnPlanSnapshot()) && live_notice==LiveEstimateRefusedByPhotoCorrectionText() && live_hand.notice_until_drawn);
+            check(log_count("C ui_live_estimate_requested=1 result=photo-correction-drawing quality_accepted=0")==1);
+            {
+                const auto still=live_runtime->Status().placement;
+                check(still.photo_corrected_wanted && same_bits(*still.photo_corrected_wanted,corrected) && live_runtime->PlacementMachine().WantedSerial()==wanted_serial);
+                check(still.activity==LivePlacementActivity::idle && still.counters.asked==asked_before && still.serial==s && script->calls==0);
+            }
+            check(contains(state_text(),LivePhotoCorrectionWaitingText()) && !contains(state_text(),"ライブの位置は変えていません"));
+        }
+        // 3. and 4. the bake: the table drawn is the corrected mapping to the bit, and so is P, after-capture, with the next serial.
+        check(wait_for([&]{const auto drawn=DrawnPlanSnapshot();return drawn && drawn->live && same_bits(drawn->live->baked,corrected);}));
+        {
+            const auto drawn=DrawnPlanSnapshot();
+            check(drawn && drawn->live && same_bits(drawn->live->baked,corrected));
+            const auto now=live_runtime->Status().placement;
+            check(same_bits(now.mapping,corrected) && now.source==LivePlacementSource::after_capture && now.serial==s+1 && !now.photo_corrected_not_drawn && !now.photo_corrected_wanted);
+            // 5. the next pair capture is given it
+            check(BeginLiveCapture(drawn) && pending_confirmed && same_bits(pending_confirmed->mapping,corrected) && pending_confirmed->serial==s+1 &&
+                pending_confirmed->source==m2::ConfirmedPositionSource::after_capture);
+            EndLiveCaptureHold();
+        }
+        // 6. no estimate (the session asked for none), and 7. one line of P, whose position fields are the record's in the same form.
+        check(script->calls==0 && log_count("C live_registration_session reason=resumed live_enabled=1 estimate_asked=0 ")==1);
+        check(log_count("C live_placement serial="+std::to_string(s+1)+" source=after-capture "+LivePlacementFields(corrected)+" condition_sha256="+corrected_sha+" drawn=1")==1 &&
+            log_count("C live_placement serial=")==1 && log_count("C live_photo_correction_dropped")==0);
+        check(log_count("C live_photo_correction taken=1 answer=accepted given_serial="+std::to_string(s)+" "+LivePlacementFields(corrected)+" ")==1);
+        log_end();
+        finish();
+        live_runtime.reset();
+
+        // (b) 8. a second session of the same condition before the bake: dropped and said; the next pair capture is admitted with P.
+        before_restart={};restarts=0;
+        shot_now=shoot();
+        log_begin();
+        take(result_of(shot_now));
+        check(restarts==1 && before_restart.waits && live_runtime->Status().placement.photo_corrected_wanted.has_value());
+        finish();
+        preview_restart_override();   // Live started again (the session button, a settings write) before anything was drawn
+        {
+            const auto now=live_runtime->Status().placement;
+            check(restarts==2 && !now.photo_corrected_wanted && now.photo_corrected_not_drawn && now.serial==shot_now.placed.serial && same_bits(now.mapping,shot_now.placed.mapping));
+            check(log_count("C live_photo_correction_dropped reason=session-again ")==1 && contains(state_text(),LivePhotoCorrectionNotDrawnText()));
+        }
+        check(wait_for([&]{return live_runtime->DrawnWithPlacement(DrawnPlanSnapshot());}));
+        check(BeginLiveCapture(DrawnPlanSnapshot()) && pending_confirmed && same_bits(pending_confirmed->mapping,shot_now.placed.mapping) && pending_confirmed->serial==shot_now.placed.serial);
+        EndLiveCaptureHold();
+        log_end();
+        finish();
+        live_runtime.reset();
+
+        // (c) 9. the window is closing: AdvanceCapture returns without waiting for it; nothing is started again and nothing is baked.
+        before_restart={};restarts=0;
+        shot_now=shoot();
+        const auto runtime_of_shot=live_runtime;
+        closing=true;
+        take(result_of(shot_now));
+        closing=false;
+        check(restarts==0 && live_runtime==runtime_of_shot && live_runtime->Status().placement.photo_corrected_wanted.has_value() && live_runtime->WorkersRunning()==0);
+        check(live_runtime->Status().placement.serial==shot_now.placed.serial && !live_capture_held);
+
+        preview_restart_override=nullptr;
+        live_runtime.reset();live_placement_carry={};
+        preview_joined=joined_before;captures_saved=saved_before;pair_reviews=reviews_before;
+        review_path=review_path_before;review_visible=review_visible_before;review_calibrated=review_calibrated_before;capture_status.clear();
+        refresh();
+    }
+
     // 3. The estimate of a session: the first session asks for one, a session after it with nothing run asks for the same one, a condition that
     //    was read again asks for another, and a condition without registration.live asks for none.
     live_placement_carry={};
@@ -5209,6 +5400,27 @@ int RunLiveCUiSmoke(){
             (live_notice.find("範囲の端です")!=std::string::npos || live_notice.find("継ぎ目が重なりの外")!=std::string::npos || live_notice.find("出力の端が覆われない")!=std::string::npos));
         Log("C hand_steps_until_refused accepted_presses="+std::to_string(accepted_presses)+" notice="+live_notice);
         check(live_runtime->Status().placement.hand_entered && live_runtime->Status().placement.hand_entered->seam_dx==accepted_presses*LiveHandCountsOf(LiveHandButton::right,false).seam_dx);
+        // "自動に戻す" (#437): the position goes back to the one before the hand steps, to the bit, with its source and no hand mark; the answer is said. Pressed
+        // again with nothing entered by hand, it is refused and says so.
+        {
+            const auto nine_numbers=[](const m2::RegisteredMapping& m){return std::array<double,9>{m.pose.rx_deg,m.pose.ry_deg,m.pose.rz_deg,m.pose.tx_mm,m.pose.ty_mm,m.pose.tz_percent,
+                m.surface.h0_mm,m.surface.slope_x,m.surface.slope_y};};
+            const auto before_hand=status.placement;   // the position before these hand steps (the sum came back to 0 above)
+            const auto manual_serial=live_runtime->Status().placement.serial;
+            std::wstring return_label(64,L'\0');return_label.resize(GetWindowTextW(hand_buttons[kPreviewHandReturnToAutomatic],return_label.data(),64));
+            check(return_label==HandReturnLabel() && reinterpret_cast<INT_PTR>(GetMenu(hand_buttons[kPreviewHandReturnToAutomatic]))==kHandReturnButtonId);
+            LiveHandResult accepted;accepted.outcome=LiveHandOutcome::accepted;
+            click_hand(kPreviewHandReturnToAutomatic);
+            check(live_notice==LiveReturnToAutomaticText(accepted));
+            check(wait_for(hand_settled));
+            const auto back=live_runtime->Status().placement;
+            const auto a=nine_numbers(back.mapping),b=nine_numbers(before_hand.mapping);
+            check(std::memcmp(a.data(),b.data(),sizeof(double)*9)==0 && back.source==before_hand.source && !back.hand_entered && back.hand_returned && back.serial==manual_serial+1);
+            check(contains(live_runtime->Status().state_text,"手で動かした量が 0 に戻ったので、手で直す前の位置に戻しました"));
+            LiveHandResult zero;zero.outcome=LiveHandOutcome::refused_zero;
+            click_hand(kPreviewHandReturnToAutomatic);
+            check(live_notice==LiveReturnToAutomaticText(zero) && live_runtime->Status().placement.serial==back.serial);
+        }
         SetLiveNotice({});
     }
     check(hand_checks_peak==1);

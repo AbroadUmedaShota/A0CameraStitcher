@@ -87,10 +87,11 @@ enum PreviewLowerButton {
     kLowerPair,kLowerReview,kLowerSeam,kLowerInspect,kLowerSession,kLowerSettings,kLowerButtonCount
 };
 // The hand buttons of a condition v3 (#437 stage 2) stand after the others, on a row of their own: along the seam (left, right), across it (up,
-// down), about the optical axis (counter-clockwise, clockwise) and the switch of the step. Then the four position buttons of the uncalibrated C
-// stand aside (the button of the automatic estimate stays).
+// down), about the optical axis (counter-clockwise, clockwise), the switch of the step, and the return to the position before the hand steps
+// ("back to automatic", #437). Then the four position buttons of the uncalibrated C stand aside (the button of the automatic estimate stays).
 enum PreviewHandButton {
-    kPreviewHandLeft=0,kPreviewHandRight,kPreviewHandUp,kPreviewHandDown,kPreviewHandCounterClockwise,kPreviewHandClockwise,kPreviewHandStep,kPreviewHandButtonCount
+    kPreviewHandLeft=0,kPreviewHandRight,kPreviewHandUp,kPreviewHandDown,kPreviewHandCounterClockwise,kPreviewHandClockwise,kPreviewHandStep,
+    kPreviewHandReturnToAutomatic,kPreviewHandButtonCount
 };
 inline constexpr int kLowerHandFirst=kLowerButtonCount;   // index of the first hand button in the plan's list when the hand buttons are in it
 inline std::vector<LayoutButton> LowerButtonItems(bool hand_controls=false){
@@ -103,7 +104,8 @@ inline std::vector<LayoutButton> LowerButtonItems(bool hand_controls=false){
     items.push_back({200,15,true});           // settings
     if(hand_controls){
         for(int i=0;i<4;++i)items[static_cast<std::size_t>(kLowerMerge0+i)].skip=true;
-        const int widths[kPreviewHandButtonCount]{110,110,100,100,125,125,210};
+        // In one row at the narrowest window (1000 px): the eight buttons and their seven gaps take 940 of the 973 px.
+        const int widths[kPreviewHandButtonCount]{90,90,90,90,100,100,210,100};
         for(int i=0;i<kPreviewHandButtonCount;++i){LayoutButton button{widths[i]};button.new_row=i==0;items.push_back(button);}
     }
     return items;
