@@ -54,6 +54,9 @@ internal static class WpdCompositeStageContracts
         await AFullPressTableOnStartLiveAsksToReopenTheAppAsync();
         await ANewAgentDropsThePictureTheSerialAndTheOldPressIdsAsync();
         TheScriptedClientCannotMakeAStateTheCodecRefuses();
+        TheProductWindowBuildsTheJoinedStageOnTheRealV2AgentLife();
+        TheProductWpdWindowMakesNoSdkAgentLife();
+        ClosingTheProductWindowEndsTheV2AgentBeforeTheLease();
         SourcesKeepToTheirPlaces();
     }
 
@@ -66,6 +69,7 @@ internal static class WpdCompositeStageContracts
         MainWindow? window = null;
         try
         {
+            await ATestRootRefusesTheRealV2AgentLifeAsync();
             window = NewWindow(root, rig);
             window.Show();
             var shell = (OperatorShellViewModel)window.DataContext;
@@ -1439,6 +1443,86 @@ internal static class WpdCompositeStageContracts
         client.SayAStateTheCodecRefuses(unreadable);
         Check.True(client.AllowStatesTheCodecRefuses, "allowed by name");
         Check.True(client.GetStateAsync().Result.Value is not null, "handed over once it was asked for by name");
+    }
+
+    private static string WindowSource() =>
+        File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "sources", "MainWindow.xaml.cs"));
+
+    // The product's window makes the stage 2 stage and its Agent life in one place, the one public constructor, and it makes the
+    // life that starts the real Agent: nothing there makes the stage 1 life, and no argument, setting or variable picks a stage.
+    private static void TheProductWindowBuildsTheJoinedStageOnTheRealV2AgentLife()
+    {
+        var window = WindowSource();
+        var publicAt = window.IndexOf("public MainWindow(", StringComparison.Ordinal);
+        var internalAt = window.IndexOf("internal MainWindow(string syntheticTestRoot)", StringComparison.Ordinal);
+        Check.True(publicAt > 0 && internalAt > publicAt, "the public constructor was found");
+        var publicConstructor = window[publicAt..internalAt];
+
+        Check.Equal(1, Count(window, "public MainWindow("));
+        Check.Equal(1, Count(publicConstructor, ": this("));
+        Check.Equal(1, Count(window, "new WpdCompositeStageViewModel("));
+        Check.Equal(1, Count(window, "new WpdCameraAgentLifecycleV2("));
+        Check.True(
+            publicConstructor.Contains("new WpdCompositeStageViewModel(new WpdCameraAgentLifecycleV2(AppContext.BaseDirectory, wpdCameraAgentExecutablePath))", StringComparison.Ordinal),
+            "the stage is made on the stage 2 life in the public constructor, with the Agent the app was given");
+        Check.False(Regex.IsMatch(window, @"new\s+WpdCameraAgentLifecycle\s*\("), "the window makes no stage 1 life");
+
+        // Nothing chooses the stage: no argument, no environment value, no setting, no registry.
+        foreach (var word in new[] { "GetEnvironmentVariable", "Environment.GetCommandLineArgs", "Registry", "Settings.Default", "ConfigurationManager" })
+        {
+            Check.False(window.Contains(word, StringComparison.Ordinal), $"the window must not read '{word}' to choose a stage");
+        }
+    }
+
+    // The WPD route's window makes no shell for the SDK Agent (it would look for a WPD camera map the route does not have).
+    private static void TheProductWpdWindowMakesNoSdkAgentLife()
+    {
+        var window = WindowSource();
+        Check.True(
+            Regex.IsMatch(window, @"_wpdAgentHost is null && compositeStage is null &&\s*syntheticTestRoot is null\)"),
+            "the SDK Agent life is made only without a stage 1 host, without the joined stage and without a test root");
+        Check.Equal(1, Count(window, "new DualCameraAgentLifecycle("));
+    }
+
+    // The window ends the Agent (it is asked to stop and waited for) before the exclusive lease is let go: the lease is the only
+    // thing that keeps a second window from opening a camera while the first Agent still runs.
+    private static void ClosingTheProductWindowEndsTheV2AgentBeforeTheLease()
+    {
+        var window = WindowSource();
+        var shutdownAt = window.IndexOf("await ShutdownWpdLiveStageAsync()", StringComparison.Ordinal);
+        var releaseAt = window.IndexOf("_sessionLease?.Dispose()", StringComparison.Ordinal);
+        Check.True(shutdownAt > 0 && releaseAt > shutdownAt, "the Agent is ended before the lease is let go");
+        Check.Equal(1, Count(window, "await ShutdownWpdLiveStageAsync()"));
+        Check.Equal(1, Count(window, "_sessionLease?.Dispose()"));
+        Check.True(
+            Regex.IsMatch(window, @"await _viewModel\.WpdCompositeStage!\.ShutdownAsync\(\)"),
+            "the joined stage's own shutdown, which stops the live view and waits for the Agent, is the one the window waits for");
+    }
+
+    // A window on a test root never starts a real Agent: the stage on the life that does is refused there.
+    private static async Task ATestRootRefusesTheRealV2AgentLifeAsync()
+    {
+        var folder = Path.Combine(Path.GetTempPath(), "A0-WpdCompositeRealLife-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        try
+        {
+            var agentPath = Path.Combine(folder, AgentFileName);
+            File.WriteAllBytes(agentPath, [0x4d, 0x5a]);
+            var realLife = new WpdCameraAgentLifecycleV2(folder, agentPath);
+            Check.True(realLife.StartsRealAgent, "the life made with the app's own constructor starts the real Agent");
+            var realStage = new WpdCompositeStageViewModel(realLife);
+            Check.True(realStage.StartsRealAgent, "the stage on it says so");
+            Check.Throws<ArgumentException>(() => _ = new MainWindow(Path.Combine(folder, "root"), realStage));
+            await realLife.DisposeAsync();
+
+            using var rig = new Rig();
+            Check.False(rig.House.StartsRealAgent, "a life on a launcher a test supplies does not start the real Agent");
+            Check.False(rig.Stage.StartsRealAgent, "nor does its stage");
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
     }
 
     private static void SourcesKeepToTheirPlaces()

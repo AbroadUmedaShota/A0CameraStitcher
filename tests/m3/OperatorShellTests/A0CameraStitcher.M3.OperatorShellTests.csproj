@@ -59,6 +59,11 @@
     <None Include="$(MSBuildThisFileDirectory)..\..\..\src\m3\OperatorShell\Hardware\SystemWpdAgentProcessLauncher.cs"
           Link="sources\SystemWpdAgentProcessLauncher.cs"
           CopyToOutputDirectory="PreserveNewest" />
+    <!-- Read as text by WpdCompositeStageContracts: the one place that makes the stage 2 stage and its Agent life, the Agent life the
+         window never makes for a test root, and the order of the closing (the Agent ends before the exclusive lease is let go). -->
+    <None Include="$(MSBuildThisFileDirectory)..\..\..\src\m3\OperatorShell\MainWindow.xaml.cs"
+          Link="sources\MainWindow.xaml.cs"
+          CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>

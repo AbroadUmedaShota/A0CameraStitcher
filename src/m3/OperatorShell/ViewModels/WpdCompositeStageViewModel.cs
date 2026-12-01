@@ -164,6 +164,9 @@ public sealed class WpdCompositeStageViewModel : ObservableObject
     /// </summary>
     internal string DiagnosticText => _host.DiagnosticText;
 
+    /// <summary>True when this stage's Agent life starts a real process; false for a life whose launcher a test supplies.</summary>
+    internal bool StartsRealAgent => _host.StartsRealAgent;
+
     /// <summary>Raised when what the joined video controls show changed (the status, the table, the decision for the hand steps).</summary>
     public event EventHandler? JoinedViewChanged;
 

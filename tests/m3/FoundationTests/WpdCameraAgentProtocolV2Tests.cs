@@ -1170,10 +1170,9 @@ static class WpdCameraAgentProtocolV2Tests
         return Task.CompletedTask;
     }
 
-    // The stage 2 client, the stage 2 parts of the Agent's life and the joined video stage are written, but the product does
-    // not use them yet: the gate for stage 2 is closed, so a product build speaks stage 1 only and only the test assembly
-    // builds a window with the joined video stage. This test is what holds that, and it holds it by the names of the stage 2
-    // types and by the two places that make them (nothing under src makes the stage 2 lifecycle or the stage). Every source file under src, whatever its kind (the operator app, the review tool, the
+    // The stage 2 client, the stage 2 parts of the Agent's life and the joined video stage are what the product's WPD route
+    // speaks: the public constructor of the window makes the stage and its Agent life, once each, and nothing else under src
+    // does. This test is what holds that, by the names of the stage 2 types and by the one place that makes them. Every source file under src, whatever its kind (the operator app, the review tool, the
     // projects, the project files), may not name a stage 2 type, except the three files that define them and the two
     // files that are held by a check of their own: the one that maps what the codec reads to the screen's display
     // types (LiveCompositeStatusFromWpdV2.cs) and the one that gives the Agent's life the stage 2 agreement to speak
@@ -1193,8 +1192,8 @@ static class WpdCameraAgentProtocolV2Tests
     // other one, so it names neither the codec, nor the lifetime, nor the concrete client; and it never says "hello" to
     // the client (the first hello is the lifecycle's). The screen reaches the stage 2 Agent only through that file.
     //
-    // The change that opens the gate for stage 2 replaces the two lines "nothing under src makes the stage or the stage 2
-    // lifecycle" by the one place that does, and keeps the rest.
+    // The window's file (MainWindow.xaml.cs) names the stage three times (the product's constructor, the constructor for a test
+    // root and the private one) and the stage 2 lifecycle once, in the one place that makes both.
     // A change that names a stage 2 type in a file other than these six (the connecting change, or another part of
     // the code that maps the stage 2 types to the screen's display types) removes the names it uses from the list
     // below, in the same commit, and adds a check of its own for the files that may name them, as the two files
@@ -1336,25 +1335,29 @@ static class WpdCameraAgentProtocolV2Tests
             var stageNameCount = Regex.Matches(text, @"\bWpdCompositeStageViewModel\b").Count;
             var stageNameAllowed = Path.GetFileName(file) switch
             {
-                "MainWindow.xaml.cs" => 2,
+                "MainWindow.xaml.cs" => 3,
                 "OperatorShellViewModel.cs" => 2,
                 _ => 0,
             };
+            var isWindowFile = string.Equals(Path.GetFileName(file), "MainWindow.xaml.cs", StringComparison.Ordinal);
             Check.True(
                 stageNameCount == stageNameAllowed,
                 $"The source file '{relative}' names the joined video stage {stageNameCount} times; it may name it {stageNameAllowed} times.");
 
+            // The window's file names the stage 2 lifecycle once, where it makes it; every other name is held to none.
             foreach (var name in names)
             {
-                Check.False(
-                    text.Contains(name, StringComparison.Ordinal),
-                    $"The source file '{relative}' mentions '{name}'. The stage 2 client is not connected to the app yet.");
+                var allowedNames = isWindowFile && name == "WpdCameraAgentLifecycleV2" ? 1 : 0;
+                Check.Equal(
+                    allowedNames,
+                    Regex.Matches(text, Regex.Escape(name)).Count);
             }
 
-            // The gate for stage 2 is closed: nothing in the product makes the stage 2 lifecycle or the stage that shows it.
-            Check.False(
-                Regex.IsMatch(text, @"new\s+(WpdCameraAgentLifecycleV2|WpdCompositeStageViewModel)\s*\("),
-                $"The source file '{relative}' makes the stage 2 lifecycle or the joined video stage; the gate for stage 2 is closed.");
+            // One place makes the stage 2 lifecycle and the stage that shows it: the product's constructor of the window.
+            var makers = Regex.Matches(text, @"new\s+(WpdCameraAgentLifecycleV2|WpdCompositeStageViewModel)\s*\(").Count;
+            Check.True(
+                makers == (isWindowFile ? 2 : 0),
+                $"The source file '{relative}' makes the stage 2 lifecycle or the joined video stage {makers} times; only the window's file may, once each.");
         }
 
         // The operator app and the other projects of the solution are among the files that were scanned.
