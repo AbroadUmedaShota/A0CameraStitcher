@@ -656,10 +656,10 @@ void TestRowOfARecord() {
         const auto row = detail::PhotoTiltOf(none, kNow);
         Check(row.state == State::Refused && row.figure == Figure::None && !row.old && row.text.size() == 1 &&
             row.text[0] == "傾き: 校正の設定が無いので測れません", "no settings: refused, one line");
-        mtd::MatTiltRecord small;
-        const auto token2 = mtd::BeginMatTilt(small);
-        mtd::SettleMatTilt(small, mtd::MatTiltRefused(mtd::MatTiltReason::mat_too_small), kTaken, token2);
-        const auto row2 = detail::PhotoTiltOf(small, kNow);
+        mtd::MatTiltRecord too_small;
+        const auto token2 = mtd::BeginMatTilt(too_small);
+        mtd::SettleMatTilt(too_small, mtd::MatTiltRefused(mtd::MatTiltReason::mat_too_small), kTaken, token2);
+        const auto row2 = detail::PhotoTiltOf(too_small, kNow);
         Check(row2.state == State::Refused && row2.text.size() == 2 && row2.text[0] == "傾き: この写真では測れませんでした", "mat too small: refused, two lines");
     }
     // Parallel: a dot. Tilted and beyond: the arrow of the side the lens leans to, for the eight sides.
