@@ -74,4 +74,16 @@ std::array<std::uint8_t, 32> ReviewSha256(const std::vector<std::uint8_t>& bytes
 
 #include "uncalibrated_review_impl.hpp"
 #include "review_session_impl.hpp"
+
+namespace experimental {
+render::BgrImage LoadVerifiedOriginalAsStored(const std::filesystem::path& file,std::uint64_t bytes,std::string_view sha256,
+    const std::function<std::string(const std::vector<std::uint8_t>&)>& hash){
+    if(!hash || sha256.size()!=64)throw std::runtime_error("original check is not given");
+    V2PathPins pins;pins.Pin(file);
+    LockedReadFile locked(file,false,true);ComApartment apartment;auto factory=CreateFactory();
+    auto snapshot=ReadJpegSnapshot(factory.get(),locked,"mat tilt original",true,ReviewSha256);
+    if(snapshot.compressed.size()!=bytes || hash(snapshot.compressed)!=sha256)throw std::runtime_error("original differs from its record");
+    return std::move(snapshot.image);
+}
+} // namespace experimental
 } // namespace a0::m2

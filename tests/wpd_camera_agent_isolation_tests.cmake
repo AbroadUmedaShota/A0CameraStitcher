@@ -39,6 +39,11 @@ target_link_libraries(a0_m2_fixed_composite_v2 PUBLIC a0_m2_fixed_composite a0_m
     a0_m2_registration_pose a0_m2_render PRIVATE bcrypt)
 target_link_libraries(a0_m2_confirmed_position PUBLIC a0_m2_fixed_composite_v2 a0_m2_registration_components)
 target_link_libraries(A0CameraStitcher.WpdCameraAgent PRIVATE a0_m2_confirmed_position @LIVE_VIEW_MAP@)
+# The tilt against the mat, as the top-level CMakeLists.txt makes it: its three sources, the render library publicly and content registration
+# privately. The grid reading of the recalibration, the bridge from it to the calibration, is not made here: a case makes it when it needs it.
+add_library(a0_m2_grid_sheet_tilt STATIC src/m2/grid_sheet_tilt.cpp src/m2/grid_sheet_tilt_lattice.cpp src/m2/grid_sheet_tilt_ridge.cpp)
+target_link_libraries(a0_m2_grid_sheet_tilt PUBLIC a0_m2_render PRIVATE a0_m2_content_registration)
+target_link_libraries(A0CameraStitcher.WpdCameraAgent PRIVATE a0_m2_grid_sheet_tilt)
 add_library(a0_m2_content_registration STATIC src/m2/content_registration.cpp)
 add_library(a0_m2_seam_gate STATIC src/m2/seam_gate.cpp src/m2/seam_gate_decision.cpp)
 add_library(a0_m2_parallax_correction STATIC src/m2/parallax_correction.cpp)
@@ -82,7 +87,8 @@ function(check_case name expected arguments body)
         file(WRITE "${a0_source_dir}/${a0_file}" "")
     endforeach()
     foreach(a0_file src/m2/fixed_composite_condition_write.cpp src/phase0/other.cpp
-            src/phase0/record_store/caller_paths.cpp tests/record_root_test_seam.cpp src/m2/still_review_folder_reserve.cpp)
+            src/phase0/record_store/caller_paths.cpp tests/record_root_test_seam.cpp src/m2/still_review_folder_reserve.cpp
+            src/m2/recalibration_grid_reading.cpp)
         file(WRITE "${a0_source_dir}/${a0_file}" "")
     endforeach()
     file(WRITE "${a0_source_dir}/src/phase0/include/a0/phase0/experimental/wpd_camera_agent_protocol_v3.hpp"
@@ -112,8 +118,14 @@ function(check_case name expected arguments body)
 endfunction()
 
 set(a0_map_refused "Live View map|allowlist")
-# The Agent as built: the Live View and stage 3 capture libraries, and the measured folder of S.
+# The Agent as built: the Live View and stage 3 capture libraries, the tilt against the mat, and the measured folder of S.
 check_case(as_built ACCEPT "" "")
+# The tilt component the Agent links is accepted as it is built: its three sources and its two links (render, content registration). The
+# body only makes sure that this case does link it.
+check_case(grid_sheet_tilt_linked ACCEPT "" "get_target_property(a0_agent_links A0CameraStitcher.WpdCameraAgent LINK_LIBRARIES)
+if(NOT \"a0_m2_grid_sheet_tilt\" IN_LIST a0_agent_links)
+    message(FATAL_ERROR \"the case does not link the tilt component\")
+endif()")
 check_case(wrong_protocol_stage "requires protocol stage 3" ""
     "file(WRITE \"\${CMAKE_SOURCE_DIR}/src/phase0/include/a0/phase0/experimental/wpd_camera_agent_protocol_v3.hpp\" \"inline constexpr std::uint32_t kWpdAgentV3Stage = 2;\")")
 # Made-up values given to the Agent's build folder as cache values: they reach it through the generated header only.
@@ -154,6 +166,22 @@ check_case(replaced_root_source "not on the allowlist" ""
 check_case(external_link "unlisted link entry" ""
     "target_link_libraries(A0CameraStitcher.WpdCameraAgent PRIVATE outside.lib)")
 check_case(condition_writer "allowlist|must not link" "" "target_link_libraries(A0CameraStitcher.WpdCameraAgent PRIVATE a0_m2_fixed_composite_condition_writer)")
+# The bridge from the grid reading to the calibration stays out: it links the tilt component and the recalibration of the fixed composite, and
+# the Agent may link neither it nor that recalibration.
+check_case(recalibration_bridge "allowlist|must not link" ""
+    "add_library(a0_recalibration_grid_reading STATIC src/m2/recalibration_grid_reading.cpp)
+target_link_libraries(a0_recalibration_grid_reading PUBLIC a0_m2_grid_sheet_tilt a0_m2_render)
+target_link_libraries(A0CameraStitcher.WpdCameraAgent PRIVATE a0_recalibration_grid_reading)")
+check_case(recalibration_bridge_under_the_tilt "allowlist|must not link" ""
+    "add_library(a0_recalibration_grid_reading STATIC src/m2/recalibration_grid_reading.cpp)
+target_link_libraries(a0_m2_grid_sheet_tilt PRIVATE a0_recalibration_grid_reading)")
+# The tilt component gets no more than its table: a library that is not on the allowlist, a source that is not on it, and an entry that is not a
+# target of this build are each refused when they come in through the tilt component.
+check_case(grid_sheet_tilt_extra_library "allowlist|must not link" ""
+    "add_library(unlisted_extra STATIC src/phase0/other.cpp)
+target_link_libraries(a0_m2_grid_sheet_tilt PRIVATE unlisted_extra)")
+check_case(grid_sheet_tilt_extra_source "not on the allowlist" "" "target_sources(a0_m2_grid_sheet_tilt PRIVATE src/phase0/other.cpp)")
+check_case(grid_sheet_tilt_external_link "unlisted link entry" "" "target_link_libraries(a0_m2_grid_sheet_tilt PRIVATE outside.lib)")
 check_case(other_definition "not UNICODE" "" "target_compile_definitions(A0CameraStitcher.WpdCameraAgent PRIVATE A0_SOMETHING_ELSE=1)")
 check_case(interface_definition "not UNICODE" "" "target_compile_definitions(a0_wpd_live_view_codec INTERFACE A0_SOMETHING_ELSE)")
 check_case(definition_option "definition as a compile option" "" "target_compile_options(A0CameraStitcher.WpdCameraAgent PRIVATE /DA0_SOMETHING_ELSE)")
