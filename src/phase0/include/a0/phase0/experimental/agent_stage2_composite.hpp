@@ -20,6 +20,7 @@
 #include "a0/phase0/experimental/preview_pair_fresh.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -117,6 +118,12 @@ struct AgentCompositePicture {
     std::vector<std::uint8_t> jpeg;
     std::shared_ptr<const FixedPreviewPlan> plan;
     LiveFramePixels pixels;
+    std::chrono::steady_clock::time_point time_a{}, time_b{};
+};
+
+struct AgentCapturePicture {
+    std::uint32_t serial{};
+    std::shared_ptr<const FixedPreviewPlan> plan;
 };
 
 // What the state of the pipe reads of the lane.
@@ -162,12 +169,12 @@ public:
         started_ = true;
         estimator_ = MakeLiveEstimator([runtime = config_.runtime] { return runtime->CurrentPlan() ? runtime->CurrentPlan() : runtime->BasePlan(); },
             config_.runtime->Design(), LiveEstimatorNotConnected);
-        bake_ = std::jthread([this](std::stop_token stop) {
+        bake_ = StartWorker(bake_done_, [this](std::stop_token stop) {
             // No frames for an estimate: the worker bakes and never estimates.
             const LiveFrameSource none{[] { return false; }, {}};
             config_.runtime->Work(stop, {}, none, estimator_, config_.bake_period);
         });
-        loop_ = std::jthread([this](std::stop_token stop) {
+        loop_ = StartWorker(loop_done_, [this](std::stop_token stop) {
             std::mutex mutex;
             std::condition_variable_any wake;
             std::unique_lock lock(mutex);
@@ -197,6 +204,7 @@ public:
         if (bake_.joinable()) bake_.join();
     }
     [[nodiscard]] bool Running() const noexcept { return loop_.joinable() && !loop_.get_stop_token().stop_requested(); }
+    [[nodiscard]] bool Quiescent() const noexcept { return loop_done_.load() && bake_done_.load(); }
 
     [[nodiscard]] AgentCompositeView View() const {
         std::lock_guard lock(mutex_);
@@ -217,6 +225,12 @@ public:
     [[nodiscard]] std::shared_ptr<const FixedPreviewPlan> DrawnPlan() const {
         std::lock_guard lock(mutex_);
         return picture_ ? picture_->plan : nullptr;
+    }
+    [[nodiscard]] std::optional<AgentCapturePicture> CapturePicture(std::chrono::steady_clock::time_point now) const {
+        std::lock_guard lock(mutex_);
+        if (!picture_ || !view_.has_picture || view_.state != AgentCompositeState::drawn ||
+            !PreviewPairFresh(now, picture_->time_a, picture_->time_b)) return std::nullopt;
+        return AgentCapturePicture{picture_->placement_serial, picture_->plan};
     }
     [[nodiscard]] const std::shared_ptr<LiveRegistrationRuntime>& Runtime() const noexcept { return config_.runtime; }
     // The period that the loop of C waits between passes (never below kAgentCompositeMinimumPeriod).
@@ -324,6 +338,8 @@ public:
         next.jpeg = std::move(jpeg);
         next.plan = plan;
         next.pixels = frame.pixels;
+        next.time_a = pair->time_a;
+        next.time_b = pair->time_b;
         picture_ = std::move(next);
         drawn_number_a_ = pair->number_a;
         drawn_number_b_ = pair->number_b;
@@ -336,6 +352,24 @@ public:
     }
 
 private:
+    struct MarkThreadDone {
+        std::atomic<bool>& flag;
+        ~MarkThreadDone() { flag.store(true); }
+    };
+    template<class Work>
+    static std::jthread StartWorker(std::atomic<bool>& finished, Work work) {
+        finished.store(false);
+        try {
+            return std::jthread([&finished, work=std::move(work)](std::stop_token stop) {
+                const MarkThreadDone done{finished};
+                work(stop);
+            });
+        } catch (...) {
+            finished.store(true);
+            throw;
+        }
+    }
+
     void Log(const std::string& line) const {
         try {
             if (config_.log) config_.log(line);
@@ -366,6 +400,7 @@ private:
     std::optional<AgentCompositePicture> picture_;
     std::uint64_t drawn_number_a_{}, drawn_number_b_{};   // the frame numbers of the pair that picture_ was drawn from
     AgentCompositeView view_;
+    std::atomic<bool> loop_done_{true}, bake_done_{true};
     std::jthread loop_, bake_;   // last: stopped and joined first
 };
 

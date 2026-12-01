@@ -1,0 +1,301 @@
+#pragma once
+
+#include "a0/phase0/experimental/live_registration_runtime.hpp"
+#include "a0/phase0/experimental/wpd_camera_agent_v3_capture.hpp"
+#include "a0/phase0/experimental/wpd_camera_agent_v3_session.hpp"
+#include "a0/phase0/hardware_process_lease.hpp"
+
+#include <PortableDevice.h>
+#include <WpdMtpExtensions.h>
+
+#include <condition_variable>
+#include <mutex>
+#include <thread>
+
+namespace a0::phase0::experimental {
+
+// This is built while the existing host already owns its process-wide lease.
+// The host must stay alive through StopAndClose, including any unsafe exit.
+struct WpdAgentProductStillHost {
+    const HardwareProcessLease& lease;
+    WpdAgentStillClock::time_point expires;
+    std::function<bool()> parent_alive;
+    std::function<std::string(IPortableDevice*)> read_identity;
+    std::function<void(std::string_view)> log;
+};
+
+namespace wpd_agent_product_still_detail {
+
+inline void Check(HRESULT status) {
+    if (status != S_OK) throw std::runtime_error("camera session operation failed");
+}
+
+inline WpdValues NativeClient() {
+    WpdValues client;
+    Check(CoCreateInstance(CLSID_PortableDeviceValues, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&client)));
+    Check(client->SetStringValue(WPD_CLIENT_NAME, L"A0 WPD Pair Capture"));
+    Check(client->SetUnsignedIntegerValue(WPD_CLIENT_MAJOR_VERSION, 0));
+    Check(client->SetUnsignedIntegerValue(WPD_CLIENT_MINOR_VERSION, 1));
+    Check(client->SetUnsignedIntegerValue(WPD_CLIENT_REVISION, 0));
+    Check(client->SetUnsignedIntegerValue(WPD_CLIENT_DESIRED_ACCESS, GENERIC_READ | GENERIC_WRITE));
+    Check(client->SetUnsignedIntegerValue(WPD_CLIENT_SECURITY_QUALITY_OF_SERVICE, SECURITY_IMPERSONATION));
+    return client;
+}
+
+class NativeStillPort final {
+public:
+    NativeStillPort(WpdAgentStillCaptureControl& control, WpdAgentStillClock::time_point deadline,
+        WpdAgentProductStillHost host)
+        : control_(control), deadline_(deadline), host_(std::move(host)) {}
+    ~NativeStillPort() { (void)Close(); }
+    NativeStillPort(const NativeStillPort&) = delete;
+    NativeStillPort& operator=(const NativeStillPort&) = delete;
+
+    void Open(const std::wstring& id, std::string_view expected_identity) {
+        if (!CanSend() || control_.stop_requested.load() || id.empty() || expected_identity.empty() || !host_.read_identity)
+            throw std::runtime_error("camera binding or capture admission unavailable");
+        Check(CoCreateInstance(CLSID_PortableDeviceFTM, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&device_)));
+        auto client = NativeClient();
+        watchdog_ = std::jthread([this](std::stop_token stop) { Watch(stop); });
+        {
+            Busy call(*this, false);
+            if (!CanSend() || control_.stop_requested.load()) throw std::runtime_error("camera opening was cancelled");
+            open_attempted_ = true;
+            Check(device_->Open(id.c_str(), client.Get()));
+            opened_ = true;
+        }
+        Busy identity(*this, false);
+        if (!CanSend() || control_.stop_requested.load() ||
+            host_.read_identity(device_.Get()) != expected_identity || !CanSend() || control_.stop_requested.load())
+            throw std::runtime_error("camera identity was not confirmed");
+    }
+
+    [[nodiscard]] bool Owns() const noexcept { return opened_ && !closed_; }
+
+    [[nodiscard]] bool CanSend() const noexcept {
+        try {
+            return !cancelled_.load() && !control_.ending.load() && WpdAgentStillClock::now() < deadline_ &&
+                WpdAgentStillClock::now() < host_.expires && host_.parent_alive && host_.parent_alive();
+        } catch (...) {
+            return false;
+        }
+    }
+
+    WpdLiveViewExchange Exchange(IPortableDeviceValues* request) {
+        GUID category{};
+        DWORD command{};
+        const bool end = request && ProductLiveGuid(request, WPD_PROPERTY_COMMON_COMMAND_CATEGORY, category) &&
+            ProductLiveUnsigned32(request, WPD_PROPERTY_COMMON_COMMAND_ID, command) &&
+            IsEqualPropertyKey(PROPERTYKEY{category, command}, WPD_COMMAND_MTP_EXT_END_DATA_TRANSFER);
+        if (!Owns() || (!end && !CanSend())) throw std::runtime_error("camera session ownership or admission ended");
+        Busy call(*this, end);
+        if (!Owns() || (!end && !CanSend())) throw std::runtime_error("camera session ownership or admission ended");
+        WpdLiveViewExchange reply;
+        // The capture channel admits the exact command and context before calling the port.
+        reply.status = device_->SendCommand(0, request, &reply.results);
+        return reply;
+    }
+
+    bool Close() noexcept {
+        if (closed_) return close_confirmed_;
+        closed_ = true;
+        if (open_attempted_) {
+            try {
+                Busy call(*this, true);
+                close_confirmed_ = device_->Close() == S_OK;
+            } catch (...) {}
+            if (!close_confirmed_) control_.close_unconfirmed.store(true);
+        } else {
+            close_confirmed_ = true;
+        }
+        watchdog_.request_stop();
+        if (watchdog_.joinable()) watchdog_.join();
+        return close_confirmed_;
+    }
+
+private:
+    struct Busy {
+        NativeStillPort& owner;
+        Busy(NativeStillPort& port, bool cleanup) : owner(port) {
+            std::unique_lock lock(owner.mutex_);
+            owner.cancel_finished_.wait(lock, [&] { return !owner.cancel_in_progress_; });
+            owner.started_ = WpdAgentStillClock::now();
+            owner.cleanup_ = cleanup;
+            owner.cancelled_current_ = false;
+        }
+        ~Busy() {
+            std::lock_guard lock(owner.mutex_);
+            owner.started_.reset();
+        }
+    };
+
+    void Watch(std::stop_token stop) noexcept {
+        const auto com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        if (FAILED(com)) {
+            cancelled_.store(true);
+            return;
+        }
+        while (!stop.stop_requested()) {
+            Microsoft::WRL::ComPtr<IPortableDevice> device;
+            {
+                std::lock_guard lock(mutex_);
+                if (started_ && !cancelled_current_) {
+                    const auto now = WpdAgentStillClock::now();
+                    if (now - *started_ >= std::chrono::seconds{12} ||
+                        (!cleanup_ && (control_.ending.load() || now >= deadline_ || now >= host_.expires))) {
+                        cancelled_current_ = true;
+                        cancel_in_progress_ = true;
+                        cancelled_.store(true);
+                        device = device_;
+                    }
+                }
+            }
+            if (device) {
+                (void)device->Cancel();
+                {
+                    std::lock_guard lock(mutex_);
+                    cancel_in_progress_ = false;
+                }
+                cancel_finished_.notify_all();
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds{50});
+        }
+        CoUninitialize();
+    }
+
+    WpdAgentStillCaptureControl& control_;
+    WpdAgentStillClock::time_point deadline_;
+    WpdAgentProductStillHost host_;
+    Microsoft::WRL::ComPtr<IPortableDevice> device_;
+    std::mutex mutex_;
+    std::condition_variable cancel_finished_;
+    std::optional<WpdAgentStillClock::time_point> started_;
+    bool cleanup_{}, cancelled_current_{}, cancel_in_progress_{};
+    std::atomic<bool> cancelled_{false};
+    bool open_attempted_{}, opened_{}, closed_{}, close_confirmed_{};
+    std::jthread watchdog_;
+};
+
+inline a0::m2::experimental::ConfirmedPosition Confirmed(const LivePlacementGrant& grant) {
+    namespace review = a0::m2::experimental;
+    const auto source = [&](LivePlacementSource value) {
+        return review::ParseConfirmedPositionSource(LivePlacementSourceCode(value)).value();
+    };
+    return {grant.mapping, source(grant.source), grant.serial, grant.condition_sha256,
+        grant.base_source ? std::optional{source(*grant.base_source)} : std::nullopt, grant.hand_entered};
+}
+
+inline void ApplyVerifiedReview(LiveRegistrationRuntime& runtime,
+    const a0::m2::experimental::SavedFixedCompositeRegistration& record) {
+    const auto& capture = record.registration;
+    if (capture.level.level == a0::m2::experimental::GeometryLevel::photo_corrected)
+        throw std::runtime_error("photo-corrected placement is not enabled");
+    const auto& given = capture.confirmed_position;
+    const auto seam = ConfirmedSeamDifferenceOf(record);
+    const auto layer_two = LivePlacementLayerTwoMaxPx(capture.level.mapping, capture.parallax.summary.max_shift_px);
+    (void)runtime.ApplyCapture(capture.level.mapping, std::string(a0::m2::experimental::GeometryLevelCode(capture.level.level)),
+        record.condition_sha256, layer_two, given ? std::optional{given->serial} : std::nullopt,
+        seam.px, seam.pitch_mm, seam.beyond_range);
+}
+
+} // namespace wpd_agent_product_still_detail
+
+// Registration reads return the same pinned byte snapshot used by the hold
+// reader. A separate read of an identity-map pathname cannot supply identities.
+template<class Stage2Session, class ReadRegistration>
+WpdAgentStage3Boundaries<Stage2Session> MakeWpdAgentProductStillBoundaries(
+    record_store::TrustedRecordRoot root, WpdAgentProductStillHost host, ReadRegistration read_registration) {
+    using namespace wpd_agent_product_still_detail;
+    WpdAgentStage3Boundaries<Stage2Session> boundaries{root};
+    const auto map_digest = [read_registration] {
+        const auto registration = read_registration();
+        return registration ? registration->map_sha256 : std::string{};
+    };
+    boundaries.registration_map_digest = map_digest;
+    boundaries.capture_ready = [](Stage2Session& stage) { return stage.CanFreezeStillView(); };
+    boundaries.capture_lifetime_permits = [host] {
+        return host.parent_alive && host.parent_alive() && host.expires - WpdAgentStillClock::now() >
+            std::chrono::seconds{180} + kWpdAgentStillCloseBudget;
+    };
+    boundaries.request_capture_stop = [](Stage2Session& stage) { return stage.BeginStillClose(); };
+    boundaries.capture_closed = [](Stage2Session& stage) {
+        using Progress = typename Stage2Session::StillCloseProgress;
+        switch (stage.PollStillClose()) {
+        case Progress::waiting: return WpdAgentCaptureCloseProgress::Waiting;
+        case Progress::closed: return WpdAgentCaptureCloseProgress::Closed;
+        default: return WpdAgentCaptureCloseProgress::Failed;
+        }
+    };
+    boundaries.freeze_capture = [root, host, read_registration, map_digest](Stage2Session& stage, const record_store::RunId& id,
+        const std::vector<std::string>& aliases, std::string_view digest, WpdAgentStillClock::time_point deadline,
+        std::uint32_t seen_serial) -> std::optional<WpdAgentStillCaptureJob> {
+        if (aliases != std::vector<std::string>{"CAM-A", "CAM-B"}) return std::nullopt;
+        const auto registered = read_registration();
+        if (!registered || registered->map_sha256 != digest) return std::nullopt;
+        auto view = stage.FreezeStillView(seen_serial);
+        if (!view) return std::nullopt;
+        const auto frozen_runtime = view->runtime;
+        try {
+            WpdAgentStillCaptureRequest request{id, {"CAM-A", "CAM-B"}, std::string(digest), deadline, {}};
+            if (view->condition.Read()) request.setup.selection.loaded = *view->condition.source.loaded_v3;
+            request.setup.geometry.orientation = view->condition.mount;
+            if (view->grant) request.setup.position = Confirmed(*view->grant);
+            using Review = a0::m2::experimental::SavedFixedCompositeRegistration;
+            auto verified_review = std::make_shared<std::optional<Review>>();
+            WpdAgentStillCaptureJob job;
+            job.run = [request=std::move(request), ids=std::move(view->ids), hashes=registered->identities,
+                unentered=view->unentered_presses, root, host, map_digest,
+                verified_review](CameraHoldSession& holds, WpdAgentStillCaptureControl& control) {
+                WpdAgentStillCaptureBoundaries io;
+                io.current_registration_digest = map_digest;
+                io.settings_write_hold = [] { return wpd_agent_v3_session_detail::ReadKnownSettingsWriteHold().BlocksCapture(); };
+                bool result_transfer_failed = false;
+                io.verified_review = [&](const Review& report) {
+                    try { verified_review->emplace(report); }
+                    catch (...) { result_transfer_failed = true; }
+                };
+                io.open = [&](std::string_view alias, ProductCaptureSession) {
+                    if (control.close_unconfirmed.load() || map_digest() != request.registration_digest ||
+                        control.stop_requested.load())
+                        throw std::runtime_error("camera binding or capture admission changed");
+                    const auto index = alias == "CAM-A" ? 0U : alias == "CAM-B" ? 1U : 2U;
+                    if (index >= ids.size()) throw std::runtime_error("unknown camera alias");
+                    auto port = std::make_shared<NativeStillPort>(control, request.deadline, host);
+                    port->Open(ids[index], hashes[index]);
+                    return WpdAgentStillPort{[port](auto* values) { return port->Exchange(values); },
+                        [port] { return port->Owns(); }, [port] { return port->Close(); }, [port] { return port->CanSend(); }};
+                };
+                auto completion = RunWpdAgentStillCapture(request, io, root, holds, control);
+                if (result_transfer_failed) completion.may_restart = false;
+                if (unentered != 0 && completion.result.rows.size() < kWpdAgentV3MaxRows) {
+                    try { completion.result.rows.push_back({"handNotice", LiveCaptureUnenteredAskText(unentered)}); }
+                    catch (...) {}
+                }
+                return completion;
+            };
+            job.finish = [&stage, frozen_runtime, verified_review](const WpdAgentStillCaptureCompletion&) {
+                stage.EndStillClose();
+                if (!frozen_runtime) return;
+                try {
+                    if (*verified_review) ApplyVerifiedReview(*frozen_runtime, **verified_review);
+                    else frozen_runtime->EndCapture();
+                } catch (...) {
+                    frozen_runtime->EndCapture();
+                    throw;
+                }
+            };
+            return job;
+        } catch (...) {
+            if (frozen_runtime) frozen_runtime->EndCapture();
+            throw;
+        }
+    };
+    boundaries.before_capture_restart = [host] {
+        if (!host.parent_alive || !host.parent_alive() || WpdAgentStillClock::now() >= host.expires || !host.log)
+            throw std::runtime_error("capture restart unavailable");
+        host.log("capture_live_restart=1");
+    };
+    return boundaries;
+}
+
+} // namespace a0::phase0::experimental

@@ -1,4 +1,5 @@
-#include "a0/phase0/experimental/wpd_camera_agent_v3_capture.hpp"
+#include "a0/phase0/experimental/agent_stage2_condition.hpp"
+#include "a0/phase0/experimental/wpd_agent_product_still.hpp"
 #include "record_root_test_seam.hpp"
 #include "wpd_still_fake.hpp"
 
@@ -14,6 +15,36 @@ namespace fs = std::filesystem;
 namespace records = a0::phase0::record_store;
 namespace m2 = a0::m2::experimental;
 using namespace a0::phase0::experimental;
+
+struct FactoryStage {
+    enum class StillCloseProgress { waiting, closed, failed };
+    struct View {
+        std::array<std::wstring, 2> ids;
+        AgentCondition condition;
+        std::optional<LivePlacementGrant> grant;
+        std::shared_ptr<LiveRegistrationRuntime> runtime;
+        unsigned unentered_presses{};
+    };
+    bool CanFreezeStillView() { return false; }
+    bool BeginStillClose() { return false; }
+    StillCloseProgress PollStillClose() { return StillCloseProgress::failed; }
+    std::optional<View> FreezeStillView(std::uint32_t) { return std::nullopt; }
+    void EndStillClose() {}
+};
+
+// Exercise the native factory's compile contract without taking a real lease,
+// opening a native device, or requiring any body in this test process.
+[[maybe_unused]] WpdAgentStage3Boundaries<FactoryStage> CompileNativeFactory(
+    const records::TrustedRecordRoot& root, const a0::phase0::HardwareProcessLease& lease) {
+    struct Registration {
+        std::string map_sha256;
+        std::array<std::string, 2> identities;
+    };
+    WpdAgentProductStillHost host{lease, WpdAgentStillClock::now(), [] { return false; },
+        [](IPortableDevice*) { return std::string{}; }, [](std::string_view) {}};
+    return MakeWpdAgentProductStillBoundaries<FactoryStage>(root, std::move(host),
+        [] { return std::optional<Registration>{}; });
+}
 
 void Check(bool value, const char* message) {
     if (!value) throw std::runtime_error(message);

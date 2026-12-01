@@ -21,6 +21,7 @@ struct WpdAgentStillPort {
     WpdProductStillChannel::Send exchange;
     std::function<bool()> owns_session;
     std::function<bool()> close;
+    std::function<bool()> may_continue;
 };
 
 struct WpdAgentStillCaptureSetup {
@@ -43,6 +44,7 @@ struct WpdAgentStillCaptureBoundaries {
     std::function<WpdAgentStillPort(std::string_view, ProductCaptureSession)> open;
     std::function<std::string()> current_registration_digest;
     std::function<bool()> settings_write_hold;
+    std::function<void(const a0::m2::experimental::SavedFixedCompositeRegistration&)> verified_review;
 };
 
 namespace wpd_agent_still_capture_detail {
@@ -127,7 +129,9 @@ inline VerifiedStillPair CapturePair(const WpdAgentStillCaptureRequest& request,
         auto port = io.open(request.aliases[i], ProductCaptureSession::Preflight);
         auto& report = baseline_reports[i];
         try {
-            const auto active = [&] { return admission() && port.owns_session(); };
+            const auto active = [&] {
+                return admission() && port.owns_session() && (!port.may_continue || port.may_continue());
+            };
             WpdProductStillChannel channel(ProductCaptureSession::Preflight, port.exchange, active, port.owns_session);
             (void)ReadWpdStillPreflight(channel, active, &report);
             baseline.bodies[i] = ReadSettings(channel, report);
@@ -162,6 +166,7 @@ inline VerifiedStillPair CapturePair(const WpdAgentStillCaptureRequest& request,
             const auto& body = lanes[i];
             const bool started = body.channel && body.channel->CaptureAttempted();
             return !control.ending.load() && Clock::now() < deadline && body.port.owns_session() &&
+                (!body.port.may_continue || body.port.may_continue()) &&
                 (started || !control.stop_requested.load());
         };
         lane.channel = std::make_unique<WpdProductStillChannel>(ProductCaptureSession::Capture,
@@ -282,7 +287,7 @@ inline ResultReason CompositionRefusal(const std::optional<m2::FixedCompositeSki
 }
 
 inline void Compose(const WpdAgentStillCaptureRequest& request, const records::RecordRun& run,
-    const VerifiedStillPair& pair, WpdAgentV3Result& result) {
+    const VerifiedStillPair& pair, WpdAgentV3Result& result, const WpdAgentStillCaptureBoundaries& io) {
     if (!request.setup.selection.loaded ||
         !std::holds_alternative<m2::LoadedFixedCompositeConditionV3>(*request.setup.selection.loaded)) {
         AppendRows(result, ResultReason::NoCondition);
@@ -322,6 +327,7 @@ inline void Compose(const WpdAgentStillCaptureRequest& request, const records::R
         auto next = result;
         AddComposite(next, saved);
         result = std::move(next);
+        if (io.verified_review) io.verified_review(*saved.fixed_composite_registration);
     } catch (...) {
         try { (void)RemoveReportlessComposite(parameters.output_directory); } catch (...) {}
         AppendRows(result, ResultReason::SaveUnavailable);
@@ -390,7 +396,7 @@ inline WpdAgentStillCaptureCompletion RunWpdAgentStillCapture(
         if (!result.images.empty()) result.kind = WpdAgentV3ResultKind::OriginalsOnly;
         if (pair.published) {
             control.stage.store(WpdAgentV3CaptureStatus::Composing);
-            Compose(request, run, pair, result);
+            Compose(request, run, pair, result, io);
         } else {
             if (held == HeldPairCaptureResult::record_unwritable) failure = ResultReason::SaveUnavailable;
             AppendRows(result, result.record.past_deadline ? ResultReason::Deadline : failure);

@@ -15,6 +15,7 @@
 namespace a0::phase0::experimental {
 
 using WpdAgentStillClock = std::chrono::steady_clock;
+inline constexpr std::chrono::seconds kWpdAgentStillCloseBudget{45};
 using WpdAgentCaptureSettingsValues =
     std::array<std::vector<unsigned char>, kProductCaptureProperties.size()>;
 
@@ -39,8 +40,11 @@ inline std::string WpdAgentCaptureApprovalRecord(std::string_view digest, const 
 struct WpdAgentStillCaptureControl {
     std::atomic<bool> stop_requested{false};
     std::atomic<bool> ending{false};
+    std::atomic<bool> close_unconfirmed{false};
     std::atomic<WpdAgentV3CaptureStatus> stage{WpdAgentV3CaptureStatus::StoppingLive};
 };
+
+enum class WpdAgentCaptureCloseProgress { Waiting, Closed, Failed };
 
 struct WpdAgentStillSettingsObservation {
     std::string digest;
