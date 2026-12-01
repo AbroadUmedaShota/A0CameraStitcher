@@ -626,9 +626,11 @@ endif()
 
 # Tilt of a camera against a flat square-grid sheet (#440 stage 2, docs/design/grid-sheet-tilt.md): a measurement for a person to read. Pure
 # computation: no camera, file, clock, OpenCV or Win32. It calls content_registration::OrientationOf (one definition of tilt and direction) and
-# is never called by the registration, the composite, the confirmed position or the capture. A calibration reaches it only through the grid
-# reading of the one-button recalibration (#434), to measure the mat-only pair that recalibration captures: only the targets named in
-# A0_GRID_SHEET_TILT_ALLOWED_USERS may reach it, and the check below fails the configure step when any other target does.
+# is never called by the registration, the composite, the confirmed position or a decision of the capture. It is called after a pair capture,
+# for display only: the camera agent and the development preview measure the saved originals and show the result beside the level of each
+# camera, and nothing that decides reads it. A calibration reaches it only through the grid reading of the one-button recalibration (#434), to
+# measure the mat-only pair that recalibration captures: only the targets named in A0_GRID_SHEET_TILT_ALLOWED_USERS may reach it, and the check
+# below fails the configure step when any other target does.
 add_library(a0_m2_grid_sheet_tilt
     src/m2/grid_sheet_tilt.cpp
     src/m2/grid_sheet_tilt_lattice.cpp
