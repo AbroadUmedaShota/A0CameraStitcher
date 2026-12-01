@@ -272,7 +272,9 @@ public:
         auto base = stage3_.State();
         const auto* stage3 = std::get_if<WpdAgentV3StatePayload>(&base);
         if (!stage3) return std::get<WpdAgentV3Rejection>(base);
-        const auto facts = Facts();
+        auto facts = Facts();
+        // The rows of the way in say that a hand position is dropped only while there is one: placement.source of this very state.
+        facts.position_set_by_hand = stage3->placement.source == WpdAgentV3PlacementSource::Manual;
         const bool composing = desk_.Composing();
         const auto purpose = composing ? std::optional{desk_.ComposingPurpose()} : stage3_.CapturePurpose();
         auto state = wpd_agent_v4_session_detail::MakeWpdAgentV4State(*stage3, purpose, desk_.StateOf(facts), desk_.Phase(), composing);
