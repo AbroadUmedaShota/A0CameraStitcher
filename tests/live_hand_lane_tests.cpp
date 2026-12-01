@@ -1034,6 +1034,17 @@ void SourceOfTheHeader(const fs::path& root){
     const auto text=ReadAll(path);
     Check(!text.empty(),"the header is read");
     CHECK(StripComments(text).find("class LiveHandLane")!=std::string::npos && StripComments(text).find("MakeLiveHandChecker")!=std::string::npos);
+    // The two refusals that can name the button "自動調整" (a bake that failed, a position beyond the envelope) are made for the host's own button.
+    {
+        const auto flat=StripComments(text);
+        size_t asked=0;
+        for(size_t at=flat.find("LiveHandRefusalText(");at!=std::string::npos;at=flat.find("LiveHandRefusalText(",at+1)){
+            const auto end=flat.find(';',at);
+            const auto call=flat.substr(at,end==std::string::npos?std::string::npos:end-at);
+            if(call.find("bake_failed")!=std::string::npos){CHECK(call.find("host_.estimate_button")!=std::string::npos);++asked;}
+        }
+        CHECK(asked==2);
+    }
     const auto hits=Hits(text);
     for(const auto& hit:hits)std::cerr<<"the header holds: "<<hit<<'\n';
     Check(hits.empty(),"the header holds none of the words of a product Agent's check, no #if and no window");

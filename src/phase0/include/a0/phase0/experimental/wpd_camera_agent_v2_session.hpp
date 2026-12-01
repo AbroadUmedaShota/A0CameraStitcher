@@ -67,6 +67,7 @@ public:
         host.log=&WpdCameraAgentV2Session::LaneLog;
         host.redact=[](std::string_view text){return LiveLogSafeText(text);};
         host.live_stop_lost=[](unsigned presses){LaneLog("C agent_hand_lost_by_stop presses="+std::to_string(presses)+" quality_accepted=0");};
+        host.estimate_button=false;   // the operator app has no button "自動調整"
         hand_=std::make_unique<LiveHandLane>(std::move(host));
     }
     WpdCameraAgentV2Session(const WpdCameraAgentV2Session&)=delete;

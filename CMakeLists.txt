@@ -1320,7 +1320,7 @@ if(BUILD_TESTING)
             endif()
             add_test(NAME agent_stage3_capture_agreement_contracts COMMAND a0_agent_stage3_capture_agreement_tests "${CMAKE_SOURCE_DIR}"
                 "${CMAKE_SOURCE_DIR}/tests/fixtures/rig-profile-v2")
-            set_tests_properties(agent_stage3_capture_agreement_contracts PROPERTIES TIMEOUT 3600)
+            set_tests_properties(agent_stage3_capture_agreement_contracts PROPERTIES TIMEOUT 3600 RUN_SERIAL TRUE)
         else()
             message(STATUS "a0_agent_stage3_capture_agreement_tests is not made: it calls the still review writer and is not named in A0_M2_STILL_REVIEW_ALLOWED_USERS")
         endif()
@@ -1743,6 +1743,8 @@ if(BUILD_TESTING)
     # handling on every stop point, completion events per body (#381). Synthetic
     # channels only.
     add_executable(a0_wpd_still_pair_tests tests/wpd_still_pair_tests.cpp)
+    # src/m2/include: still_pair_text.hpp reads the fixed composite sentences (fixed_composite_text.hpp), whose headers are the m2 ones.
+    target_include_directories(a0_wpd_still_pair_tests PRIVATE src/m2/include)
     target_link_libraries(a0_wpd_still_pair_tests PRIVATE a0_wpd_live_view_transfer a0_phase0_core ole32 windowscodecs PortableDeviceGuids)
     if(MSVC)
         # /utf-8: the operator sentences of a stopped preflight (still_pair_text.hpp, #430) are Japanese.
@@ -1964,7 +1966,9 @@ if(BUILD_TESTING)
     add_test(NAME m2_overlap_similarity_contracts COMMAND a0_overlap_similarity_tests)
     set_tests_properties(m2_overlap_similarity_contracts PROPERTIES TIMEOUT 900)
     add_executable(a0_still_pair_tests tests/still_pair_tests.cpp)
-    target_include_directories(a0_still_pair_tests PRIVATE src/phase0/include)
+    # src/common/include and src/m2/include: still_pair_text.hpp reads the capture stage sentences (through the agreement's JSON
+    # header) and the fixed composite sentences (m2 headers). Headers only; no library is added.
+    target_include_directories(a0_still_pair_tests PRIVATE src/phase0/include src/common/include src/m2/include)
     if(MSVC)
         # /utf-8: the operator sentences of a stopped preflight (still_pair_text.hpp, #430) are Japanese.
         target_compile_options(a0_still_pair_tests PRIVATE /utf-8)
@@ -2056,7 +2060,9 @@ if(BUILD_TESTING)
             target_compile_options(a0_pair_review_registration_tests PRIVATE /W4 /permissive- /EHsc /utf-8)
         endif()
         add_test(NAME pair_review_registration_contracts COMMAND a0_pair_review_registration_tests "${CMAKE_SOURCE_DIR}/tests/fixtures/rig-profile-v2")
-        set_tests_properties(pair_review_registration_contracts PROPERTIES TIMEOUT 3000)
+        # The contract sets a short window on a clock (45 s and 70 s) and expects the stages that the time holds to run: it must run alone. With
+        # another heavy check beside it a composite takes longer, the plan finds no time for the gate and the expectation of the late checks fails.
+        set_tests_properties(pair_review_registration_contracts PROPERTIES TIMEOUT 3000 RUN_SERIAL TRUE)
         # The cheap check of a hand step of the confirmed position and the one a capture makes on the same mapping (#437 stage 2): both are
         # CheckRegisteredMappingCover, and near the edges of the output, on mappings that pass and mappings that fail, they answer alike and as the
         # check made before on full-size blank frames did. No camera, no window.
@@ -3404,7 +3410,9 @@ if(BUILD_TESTING AND A0_BUILD_WPD_CAMERA_AGENT AND MSVC)
             "-DAGENT_PP=${a0_agent_check_dir}/agent_main.i"
             "-DWORK_DIR=${a0_agent_check_dir}/map_copies"
             -P "${CMAKE_SOURCE_DIR}/tests/wpd_camera_agent_map_tests.cmake")
-    set_tests_properties(wpd_camera_agent_map_contracts PROPERTIES TIMEOUT 300)
+    # The check reads the whole map once and again for every blindness copy, so its time follows the size of the map: the map of a Debug build
+    # is about five times the size of a Release one, which takes minutes.
+    set_tests_properties(wpd_camera_agent_map_contracts PROPERTIES TIMEOUT 1800)
     get_filename_component(a0_agent_linker_directory "${CMAKE_LINKER}" DIRECTORY)
     find_program(A0_DUMPBIN_EXECUTABLE dumpbin HINTS "${a0_agent_linker_directory}" REQUIRED)
     set(a0_agent_object_targets A0CameraStitcher.WpdCameraAgent ${A0_WPD_CAMERA_AGENT_ALLOWED_LIBRARIES})

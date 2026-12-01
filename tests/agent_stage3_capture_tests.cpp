@@ -623,14 +623,14 @@ void EveryWarningOfTheRecordReachesTheResult() {
             "the deadline is one more warning");
         CheckResultRules(late, "a late result with every warning of the record");
 
-        // The rows: the status lines of the window, the tolerance, the notes. The result rows fit the limit.
+        // The rows: the status lines of the operator app (the window's without the button "自動調整"), the tolerance, the notes. The result rows fit the limit.
         std::vector<std::string> status;
-        for (auto& line : RegistrationStatusLines(*saved.fixed_composite_registration)) {
+        for (auto& line : RegistrationStatusLines(*saved.fixed_composite_registration, false)) {
             auto fitted = capture_detail::FitPipeTextOrEmpty(std::move(line));
             if (!fitted.empty()) status.push_back(std::move(fitted));
         }
         Check(RowTexts(result, "registration") == status && !status.empty() && RowTexts(result, "tolerance").size() == 1U &&
-            result.rows.size() <= kWpdAgentV3MaxRows, "the rows say the status lines of the window");
+            result.rows.size() <= kWpdAgentV3MaxRows, "the rows say the status lines of the operator app");
     }
 
     // Without a warning of the record: accepted, and the seam sentences of the gate come from the shared text when the gate asks for them.
@@ -686,6 +686,91 @@ void EveryWarningOfTheRecordReachesTheResult() {
     }
 }
 
+// The operator app has no button "自動調整" and makes no estimate: no row and no warning of a composite result names it, whatever the record says of the
+// position the JPEG was made with. The window's sentences (the default of the shared functions) still do, so the argument is what keeps them out.
+bool NamesTheEstimateButton(const std::string& text) { return text.find("自動調整") != std::string::npos; }
+
+void NoRowNamesTheEstimateButton() {
+    namespace capture_detail = wpd_agent_still_capture_detail;
+    namespace gate_state = m2::registration_gate;
+    namespace content = m2::content_registration;
+    const auto condition = std::string(64, '7');
+    const auto position_of = [&](m2::ConfirmedPositionSource source, const std::string& position_condition) {
+        m2::ConfirmedPosition position;
+        position.mapping = m2::RegisteredMapping{{0.25, 0, 0, 1.5, 0, 0}, {}, std::nullopt};
+        position.source = source;
+        position.condition_sha256 = position_condition;
+        if (source == m2::ConfirmedPositionSource::manual) {
+            position.base_source = m2::ConfirmedPositionSource::auto_start;
+            position.manual_entered = m2::HandCounts{3, 0, 0};
+        }
+        return position;
+    };
+    struct Case {
+        const char* what;
+        m2::ConfirmedPositionSource source;
+        m2::GeometryLevel level;
+        bool used;
+        std::vector<std::string> reasons;
+        bool gate_failed;
+        bool beyond;
+        bool condition_changed;
+    };
+    using Source = m2::ConfirmedPositionSource;
+    using Level = m2::GeometryLevel;
+    const std::vector<Case> cases{
+        {"a position of the live view, the gate failed", Source::auto_button, Level::confirmed, true, {}, true, false, false},
+        {"a hand position, the gate failed", Source::manual, Level::confirmed, true, {}, true, false, false},
+        {"a hand position that was refused, the gate failed", Source::manual, Level::g4, false, {"seam-outside-overlap-at-level"}, true, false, false},
+        {"a position of the live view that was refused, the gate failed", Source::auto_start, Level::g4, false, {"output-uncovered-at-level"}, true, false, false},
+        {"the estimate is beyond a range", Source::auto_button, Level::confirmed, true, {}, false, true, false},
+        {"the condition changed, a position of the live view", Source::auto_button, Level::g3, false, {}, false, false, true},
+        {"the condition changed, a hand position", Source::manual, Level::g4, false, {}, false, false, true},
+    };
+    for (const auto& item : cases) {
+        for (const auto gate : {GateCase::under_tolerance, GateCase::not_measured, GateCase::over_tolerance}) {
+            auto saved = SavedReview(gate, {});
+            auto& record = *saved.fixed_composite_registration;
+            record.condition_sha256 = condition;
+            record.base_pose = {0.05, 0, 0, 0.5, 0, 0};
+            record.registration.confirmed_position = position_of(item.source, item.condition_changed ? std::string(64, '8') : condition);
+            record.registration.confirmed_check = m2::ConfirmedPositionCheck{item.used, 1.5};
+            record.registration.level.level = item.level;
+            record.registration.level.reasons = item.reasons;
+            if (item.gate_failed) record.registration.gate.state = gate_state::GateState::fail;
+            if (item.beyond) {
+                record.registration.registration.has_estimate = true;
+                record.registration.registration.state = content::RegistrationState::verified;
+                record.registration.registration.exceeded = {content::EnvelopeComponent::position};
+            }
+            auto result = NewResult();
+            capture_detail::AddComposite(result, saved);
+            const auto what = std::string(item.what);
+            // The rows are the status lines of the operator app; the sentence of the position is among them (the test would hold for a record that
+            // says nothing otherwise), and the request to adjust again is, where the record asks for it.
+            std::vector<std::string> expected;
+            for (auto& line : RegistrationStatusLines(record, false)) {
+                auto fitted = capture_detail::FitPipeTextOrEmpty(std::move(line));
+                if (!fitted.empty()) expected.push_back(std::move(fitted));
+            }
+            const auto lines = RowTexts(result, "registration");
+            Require(!lines.empty() && lines == expected, "the registration rows are the status lines of the operator app", what);
+            Require(std::ranges::any_of(lines, [](const auto& line) { return line.find("JPEG") != std::string::npos; }),
+                "the sentence of the position is in the registration rows", what);
+            if (item.gate_failed || item.beyond) {
+                Require(std::ranges::any_of(lines, [](const auto& line) { return line.find("合わせ直してください") != std::string::npos; }),
+                    "the request to adjust again is in the registration rows", what);
+            }
+            // The window's sentences of the same record do name the button, so that the argument is what keeps it out of the rows.
+            const auto window_lines = RegistrationStatusLines(record);
+            Require(std::ranges::any_of(window_lines, NamesTheEstimateButton), "the window's sentences of the same record name the button", what);
+            for (const auto& row : result.rows) Require(!NamesTheEstimateButton(row.text), "no row names the button", what + " / " + row.kind);
+            for (const auto& warning : result.warnings) Require(!NamesTheEstimateButton(warning.text), "no warning names the button", what);
+            CheckResultRules(result, what);
+        }
+    }
+}
+
 void FitPipeTextKeepsTheRules() {
     namespace capture_detail = wpd_agent_still_capture_detail;
     const std::string letter = "\xE3\x81\x82";
@@ -718,6 +803,7 @@ int main() {
         PreflightApprovalAndVerifiedCapture();
         ProjectVerifiedComposite();
         EveryWarningOfTheRecordReachesTheResult();
+        NoRowNamesTheEstimateButton();
         FitPipeTextKeepsTheRules();
     } catch (const std::exception& error) {
         std::cerr << "Stage 3 capture contracts: " << error.what() << '\n';
