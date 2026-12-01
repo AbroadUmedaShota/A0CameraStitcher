@@ -52,6 +52,7 @@ v3 の C++ の codec と C# の codec を照合した時に食い違った所と
 | D7 | 行の並びの件数・並びの検査 | 行の並び（`rows` など）は全部 16 行まで。件数の上限は下の「限度」。止めの並び順は書き手（Agent）だけが守り、読み手は並び順で拒まない | v3 は C++ が行の並びごとに 16、C# が合成の行だけに上限で割れた |
 | D8 | 断る順（複数の理由に当たる時） | 順は押下ごとに下で固定する（※仮）。順で決まるのは Agent が返す `code` だけで、読み手（client）は順を検査しない。読み手が見るのは「`code` がその押下の表にある」事だけ | v3 は `ReleaseCameraHold` の順が文書に無く、両 codec の試験が別の順を仮定した |
 | D9 | 断った押下が状態を変えるか | 変えない。ただし 2 つの符号（`conditionChanged`・`registrationChanged`）で `RecalibrationShoot` を断る時は、断ったのと同じ 1 手の中で、持っているマットの組を捨てて流れを `guide` に戻す（`flowSerial` が進む）。`pressId` は v3 と同じく、形が正しく新しければ断っても覚える | 校正の元の条件か登録が変わった組を、持ったまま次の撮影を待たない（fail closed） |
+| D10 | 要求の検査の順（新しい欄の値の誤り） | 下の「要求の検査」。表に無い `shot`・`decision` と範囲の外の札は、型の誤りと同じ段（順 9）で `InvalidFieldType` にし、`pressId` の形の誤り（`InvalidPressId`。順 10）より先に見る | v3 は範囲の外（札の 0）を `InvalidFieldType` にしたが、表に無い文字列と `pressId` の誤りが重なる時の順を決めていなかった |
 
 ### ライブの述語（D1）
 
@@ -111,10 +112,25 @@ v3 の C++ の codec と C# の codec を照合した時に食い違った所と
 | `decision` | `use`・`useUnchecked`・`retake`・`quit` のどれか。この順。大文字小文字を区別する |
 | `seenFlowSerial`・`seenOutcomeId` | 1 から 2,147,483,647 までの整数。0 と範囲の外と整数でない値は `InvalidFieldType`。codec が見るのは型と範囲だけで、今の値との一致は Agent の係が見る |
 
-- 値が表に無い `shot`・`decision`（`mat`・`drawing`、4 つの決めの外の文字列）も `InvalidFieldType`。符号を足さない（理由: 拒否の符号の表を v3 と同じ 21 個のままにして、2 つの codec の拒否の表を 1 文字しか変えずに済ませる。`seenHoldSerial` の範囲の外を `InvalidFieldType` にした v3 の扱いに合わせる）
+- 値が表に無い `shot`・`decision`（`mat`・`drawing`、4 つの決めの外の文字列）も `InvalidFieldType`。符号を足さない（理由: 拒否の符号の表を v3 と同じ 21 個のままにし、2 つの codec の拒否の表を変えない。`seenHoldSerial` の範囲の外を `InvalidFieldType` にした v3 の扱いに合わせる）
 - 受けた押下の答えは `PressAccepted` で、頼みの項目をそのまま返す。受けなかった時は `PressNotAllowed`（`code` つき）
 - 校正の 5 つの押下は、人が撮影用アプリのボタンから送る物だけ。担当は、UI の自動操作・合成した窓メッセージ・スクリプトでこれらを押さない（`AGENTS.md` の ADR-0050 の項。この文書の外の決まり）。カメラ無しの試験だけが合成した入力を送る
 - 5 つとも、v3 の「制御の表」（1,024 件。※仮の値）に `pressId` を入れる。満杯の時は `PressIdTableFull`（`StopLive` だけは v3 のとおり断らず次の判断へ進む）。断った押下の `pressId` も、形が正しく新しければ覚える
+
+## 要求の検査
+
+v2 の順 0〜12（v3 が引き継いだ順）のままで、新しい押下は次のとおり当てる。最初に当たった物で答える（D10）。
+
+| 順 | 条件 | `resultCode` |
+| --- | --- | --- |
+| 7〜8 | `payload` に `press` が無い・型が違う・表の 12 個に無い | `UnexpectedField`・`InvalidFieldType`・`UnknownPress` |
+| 9 | `payload` の項目の組が、その押下の組と違う（足りない・余分） | `UnexpectedField` |
+| 9 | 項目の型・範囲・表の中身が違う: `pressId` が文字列でない、`seenFlowSerial`・`seenOutcomeId`（と v3 の `seen…`）が 1〜2,147,483,647 の整数でない、`shot`・`decision` が文字列でない、または表に無い | `InvalidFieldType` |
+| 10 | 値の形: `pressId` が 32 桁の小文字の 16 進でない（すべて 0 も不可） | `InvalidPressId` |
+| 10 | `StepPosition` だけ: `cameraAlias`・`direction`・`size` | v3 のとおり（`UnknownCameraAlias`・`UnknownDirection`・`UnknownStepSize`） |
+| 11 | 押下の印の表・押下の判断 | `PressAlreadySeen`・`PressIdTableFull`・`PressNotAllowed`（押下の判断は 1 つの関数だけが持つ。v3 と同じ） |
+
+`shot` が表に無く `pressId` の形も違う頼みは `InvalidFieldType`（見本 `refuse-recal-shoot-unknown-shot-bad-press-id`）。
 
 ## `PressNotAllowed` の `code`
 
@@ -266,7 +282,7 @@ v3 の規則のうち、次の 3 つを v4 では直す。
 
 ### 流れの動き
 
-- `idle` → `guide`: `RecalibrationOpen`。流れは条件が無い・止めが立っている・設定が承認されていない時も開く。その時は `shootMat` が `enabled` 偽で、`reason` が理由と先に「やめる」を押す事を言う
+- `idle` → `guide`: `RecalibrationOpen`。流れは条件が無い・止めが立っている時も開く。その時は `shootMat` が `enabled` 偽で、`reason` が理由と先に「やめる」を押す事を言う
 - `guide` → `capturingMat`: `RecalibrationShoot`（`mat`）→ 撮影が成功なら `awaitingDrawing`、成功しなければ `idle`（上の表）
 - `awaitingDrawing` → `capturingDrawing`: `RecalibrationShoot`（`drawing`）→ 成功なら `computing`、期限か止めだけなら `composing`（校正はしない）→ `idle`、ほかの失敗は `idle`
 - `computing` → `result`: 計算が終わった時（使えない結果も `result` に入る）。計算は Agent の別の thread で走り、パイプの答えは計算の間も返る
@@ -343,6 +359,10 @@ v3 の文の禁止の型（制御文字・パス・識別子・時刻 `\d{1,2}:\
 - 文の欄: v3 の一覧（`rows`・`resultRows`・`action`・`confirm`・`warnings[].text`・`photoTilt.text`・`presses[].reason`・`capture.allowed.reason`・`pressRefusals[].text`・`level[].position`・`level[].text`・`stepPosition` の文・`settings.rows`・`settings.action`・`settings.confirm`）に、`calibration.entryRows[].text`・`calibration.rows[].text`・`calibration.choices[].label`・`calibration.choices[].reason`・`calibration.inForce.chip`・`calibration.inForce.rows[].text`・`calibration.suggest.rows[].text` を足す
 - 構造の欄の例外は v3 のとおり 2 つ（`runId`・`sha256`）。`calibration.outcome.runId`・`calibration.outcome.images[].sha256` も同じ構造の欄で、文の欄に入れない。`flowSerial`・`outcomeId` は意味を持たない札で、機器の識別子ではない
 - 画面に出す文は C++ が作り、WPF は受けた文をそのまま出して、作り直さない（ADR-0050 決定 2）。文の言い回しはこの文書では決めない（見本の文は案）
+
+### null になりうる欄（閉じた一覧）
+
+v3 から引き継ぐ物: `cameras[].frameAgeMs`・`holds[].alias`・`holds[].cause`・`capture.result`・`result.record.gate`・`result.record.tolerance`・`result.record.gate.maxPx`・`result.seamColumn`・`result.images[].cameraAlias`。v4 で足す物: `calibration.outcome`・`calibration.suggest`・`calibration.outcome.seamColumns`・`calibration.outcome.seamColumns.previousPx`・`calibration.inForce.sequence`。ここに無い欄は `null` を受けない（答えは `invalid`、要求は `InvalidFieldType`）。
 
 ### 構造の欄の形（D6）
 
