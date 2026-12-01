@@ -248,6 +248,9 @@ if(A0_BUILD_WPD_CAMERA_AGENT)
         a0_m2_fixed_composite_maps a0_m2_registration_pose a0_m2_render a0_m2_confirmed_position a0_m2_registration_components)
     target_link_libraries(A0CameraStitcher.WpdCameraAgent PRIVATE a0_phase0_record_store_system_root
         a0_m2_still_review a0_m2_still_review_folder_existing)
+    # The tilt against the mat, shown beside the level of each camera (display only): the same component the development preview uses, run on
+    # the agent's own verified originals. Reached only by the targets of A0_GRID_SHEET_TILT_ALLOWED_USERS.
+    target_link_libraries(A0CameraStitcher.WpdCameraAgent PRIVATE a0_m2_grid_sheet_tilt)
     # The Live View map S of this build folder: the values given to it on operator PC-1 (AGENTS.md), or the nominal S when none are given. The Agent's log
     # carries the label of the values, never the values.
     target_link_libraries(A0CameraStitcher.WpdCameraAgent PRIVATE a0_live_view_map_measured)
@@ -639,7 +642,7 @@ a0_defer_to_end_of_configure(a0_assert_no_link_dependency a0_m2_grid_sheet_tilt)
 # target that runs the one-button recalibration with the grid reading.
 set(A0_GRID_SHEET_TILT_ALLOWED_USERS a0_m2_grid_sheet_tilt m2_grid_sheet_tilt_contracts m2_grid_sheet_tilt_display_tests
     a0_recalibration_grid_reading a0_recalibration_job_tests m2_recalibration_grid_reading_contracts A0CameraStitcher.StillReview
-    A0CameraStitcher.WpdDualPreview a0_preview_settings_write_confirm_tests)
+    A0CameraStitcher.WpdDualPreview a0_preview_settings_write_confirm_tests A0CameraStitcher.WpdCameraAgent a0_agent_stage3_capture_tests)
 function(a0_assert_grid_sheet_tilt_reached_only_by)
     if(NOT TARGET a0_m2_grid_sheet_tilt)
         message(FATAL_ERROR "a0_m2_grid_sheet_tilt is checked but not defined")
