@@ -1,6 +1,8 @@
 # Runs the program of condition_reader_closure and reads the map of its link (-DEXE=<exe> -DMAP=<map file>).
 # The program reads conditions and is linked without a0_m2_fixed_composite_condition_writer; the map must hold no object of the writers and no name of
-# a writer. The objects that must be in it are the control: they show that the map was read and that the readers were linked.
+# a writer. The objects that must be in it are the control: they show that the map was read and that the readers were linked. The check is not blind:
+# it must fail on a copy of the map with an object of a writer added and on one with the name of a writer added (the link keeps every function of a
+# linked object, /OPT:NOREF, so a name is seen in Release as in Debug).
 if(NOT EXISTS "${EXE}")
     message(FATAL_ERROR "the program is missing: ${EXE}")
 endif()
@@ -11,18 +13,43 @@ execute_process(COMMAND "${EXE}" RESULT_VARIABLE a0_run_result OUTPUT_QUIET ERRO
 if(NOT a0_run_result EQUAL 0)
     message(FATAL_ERROR "the program returned ${a0_run_result}")
 endif()
+
+# The violations of one map text.
+function(a0_check_reader_closure_map a0_map out_var)
+    set(a0_violations "")
+    foreach(a0_object fixed_composite_condition_v2 fixed_composite_condition_v3)
+        if(NOT a0_map MATCHES "[ :\\/]${a0_object}([.]cpp)?[.]obj")
+            list(APPEND a0_violations "the map has no object ${a0_object}.obj: the closure is not what this test expects")
+        endif()
+    endforeach()
+    if(a0_map MATCHES "[ :\\/]fixed_composite_condition_write[a-z0-9_]*([.]cpp)?[.]obj")
+        list(APPEND a0_violations "the map has an object of the condition writers")
+    endif()
+    foreach(a0_name WriteFixedCompositeCondition CopyFixedCompositeProfile)
+        if(a0_map MATCHES "${a0_name}")
+            list(APPEND a0_violations "the map has the name of a writer: ${a0_name}")
+        endif()
+    endforeach()
+    set(${out_var} "${a0_violations}" PARENT_SCOPE)
+endfunction()
+
 file(READ "${MAP}" a0_map)
-foreach(a0_object fixed_composite_condition_v2 fixed_composite_condition_v3)
-    if(NOT a0_map MATCHES "[ :\\/]${a0_object}\.obj")
-        message(FATAL_ERROR "the map has no object ${a0_object}.obj: the closure is not what this test expects")
-    endif()
-endforeach()
-if(a0_map MATCHES "[ :\\/]fixed_composite_condition_write[a-z0-9_]*\.obj")
-    message(FATAL_ERROR "the map has an object of the condition writers")
+a0_check_reader_closure_map("${a0_map}" a0_failures)
+if(a0_failures)
+    string(REPLACE ";" "\n  " a0_shown "${a0_failures}")
+    message(FATAL_ERROR "condition reader closure:\n  ${a0_shown}")
 endif()
-foreach(a0_name WriteFixedCompositeCondition CopyFixedCompositeProfile)
-    if(a0_map MATCHES "${a0_name}")
-        message(FATAL_ERROR "the map has the name of a writer: ${a0_name}")
+
+# Blindness: copies of the map with one thing added must be reported.
+set(a0_line " 0001:00000000       ?Other@@YAXXZ 0000000140000000 f   a0_m2_fixed_composite_condition_writer:fixed_composite_condition_write_v3.obj")
+a0_check_reader_closure_map("${a0_map}\n${a0_line}\n" a0_copy_failures)
+if(NOT a0_copy_failures MATCHES "object of the condition writers")
+    message(FATAL_ERROR "condition reader closure: blind, a copy of the map with an object of a writer added is not reported")
+endif()
+foreach(a0_name WriteFixedCompositeConditionV3 CopyFixedCompositeProfile)
+    a0_check_reader_closure_map("${a0_map}\n 0001:00000000       ?${a0_name}@experimental@m2@a0@@YAXXZ 0000000140000000 f   other.obj\n" a0_copy_failures)
+    if(NOT a0_copy_failures MATCHES "name of a writer")
+        message(FATAL_ERROR "condition reader closure: blind, a copy of the map with ${a0_name} added is not reported")
     endif()
 endforeach()
-message(STATUS "condition reader closure: no object or name of a condition writer in the map")
+message(STATUS "condition reader closure: no object or name of a condition writer in the map; the check also failed on every copy that was changed on purpose")

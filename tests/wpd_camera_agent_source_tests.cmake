@@ -25,6 +25,13 @@
 #        once each.
 #   Gate held by value  the gate type appears as one by-value member only (outside the gate's own header); the member is used for Admit, Observe and
 #        TransportFailed only; every call of Admit has one argument.
+#   Names allowed in one file  the entrance of the estimate on a grid and the writers of a condition are declared in the headers of the
+#        estimator and of the condition, which the Agent reads for their types; such a name may stand there once and nowhere else. The
+#        functions that write, move or delete a file stand only in the files that are allowed them, at most as often as they do now.
+#   The stage 2 main  the main serves the stage 2 dispatcher and session (one each, no stage 1 dispatcher or session type named), makes the
+#        boundaries of the session in one place and gives it the folder and the encoder only, and gives no capture to the position machine;
+#        the six parts of the stage 2 lanes name no product camera, gate, device, COM start or send. The repository headers that the main unit
+#        reads are the fixed list below.
 #   Blindness  each check is run again on copies with one change made on purpose (a word, a second send, a gate by pointer ...) and must
 #        fail on every copy; copies of the preprocessed files and of the header are written to a temporary folder and removed afterwards.
 #
@@ -67,6 +74,10 @@ foreach(word AllowedD810PreviewRequest AdmitD810PreviewDispatch DispatchAfPoint 
         GetEnvironmentStrings _wenviron _environ RegOpenKey RegGetValue RegQueryValue GetProcAddress LoadLibrary)
     a0_forbid("${word}" "${word}" "void injected_${word}(){${word}(0)@SC@}")
 endforeach()
+# The estimate of the live C and its entrance (the window's): in none of the Agent's translation units.
+foreach(word EstimateLiveRegistration ConnectedLiveEstimatorEntrance LiveEstimateDetail)
+    a0_forbid("${word}" "${word}" "void injected_${word}(){${word}(0)@SC@}")
+endforeach()
 a0_forbid("identifier ending in _override" "[A-Za-z0-9]_override" "int injected_override@SC@")
 a0_forbid("->Delete(" "-[ \t\n]*>[ \t\n]*Delete[ \t\n]*[(]" "void injected_delete(Object* object){object->Delete(0)@SC@}")
 a0_forbid("SetValues(" "SetValues[ \t\n]*[(]" "void injected_values(Object* object){object->SetValues(0)@SC@}")
@@ -74,19 +85,39 @@ a0_forbid("Resources(" "Resources[ \t\n]*[(]" "void injected_resources(Object* o
 foreach(opcode 9205 9204 90c1 90c0 1016 9207 90c2 90cb)
     a0_forbid("opcode 0x${opcode}" "0x${opcode}" "const unsigned injected_opcode=0X${opcode}@SC@")
 endforeach()
-# The stage 2 pipe agreement (a0.camera-agent.wpd-dual.v2) is not on yet: its schema text and its codec names are in none of the Agent's
-# translation units, and its header is read by none of them. The Agent speaks v1 until the change that turns stage 2 on; that change
-# takes these two words and the includes below out and adds its own checks. The words cover the names of the headers that were split
-# out of the codec header too (they all keep the WpdAgentV2 prefix); the includes below name every one of the four headers. The include of
-# the reader of the answers is not taken out by that change: the Agent writes answers and never reads them.
-a0_forbid("the v2 pipe schema text" "wpd-dual[.]v2" "const char* injected_schema = \"a0.camera-agent.wpd-dual.v2\"@SC@")
-a0_forbid("a v2 pipe codec name" "WpdAgentV2" "struct injected_WpdAgentV2Request{}@SC@")
-# Includes that must not be read by the Agent's translation unit (their contents declare the card deletion and the development map; and
-# the v2 pipe codec, which is not on yet: its header, and the headers for the text rules, the judgement of a press and the reader of the
-# answers).
-set(forbidden_includes "/phase0/phase0.hpp" "/phase0/wpd_transport.hpp" "/experimental/wpd_camera_agent_protocol_v2.hpp"
-    "/experimental/wpd_camera_agent_v2_text.hpp" "/experimental/wpd_camera_agent_v2_press_judge.hpp"
-    "/experimental/wpd_camera_agent_v2_response_reader.hpp")
+# The stage 2 pipe agreement (a0.camera-agent.wpd-dual.v2) is on: the Agent speaks it, so its schema text, its codec names and its headers
+# (the codec, the text rules, the judgement of a press) are no longer forbidden here; the change that turned stage 2 on took them out. The
+# reader of the answers stays forbidden: the Agent writes answers and never reads them.
+# Includes that must not be read by the Agent's translation unit: the card deletion and the development map; the reader of the answers; the
+# estimate of the live C; the development tool of a condition (v1 to v3 and its command line), the made-up S and the made-up pair of the tests,
+# and the job of a recalibration; the parts of the development window (its preview, settings and recalibration files, the controls of the
+# placement and the record of the live frames).
+set(forbidden_includes "/phase0/phase0.hpp" "/phase0/wpd_transport.hpp"
+    "/experimental/wpd_camera_agent_v2_response_reader.hpp"
+    "/live_registration_estimate.hpp" "/fixed_composite_tool" "/synthetic_live_view_maps.hpp" "/pair_review_synthetic.hpp"
+    "/recalibration_job.hpp" "/experimental/wpd_dual_preview_" "/experimental/wpd_settings_" "/experimental/wpd_recalibration_"
+    "/live_placement_controls_ui.hpp" "/live_frame_record.hpp")
+# Names that may stand in one file only, at most a number of times (label|regular expression|path of the file, relative to the repository
+# root, or <none>|most). The headers of the estimator and of the condition declare the entrance of the estimate on a grid and the writers of a
+# condition; the Agent reads those headers for their types and calls none of them (the link map is checked for their names). The functions that
+# write, move or delete a file stand where they stand now: the process lease (its file) and the pipe loop (the pipe); nowhere else.
+set(a0_name_boundary_start "(^|[^A-Za-z0-9_])")
+set(a0_name_boundary_end "([^A-Za-z0-9_]|$)")
+set(allowed_once
+    "EstimateRegistrationOnGrid|EstimateRegistrationOnGrid|src/m2/include/a0/m2/experimental/content_registration.hpp|1"
+    "WriteFixedCompositeCondition|WriteFixedCompositeCondition|src/m2/include/a0/m2/experimental/fixed_composite_condition.hpp|1"
+    "WriteFixedCompositeConditionV2|WriteFixedCompositeConditionV2|src/m2/include/a0/m2/experimental/fixed_composite_condition_v2.hpp|1"
+    "CopyFixedCompositeProfile|CopyFixedCompositeProfile|src/m2/include/a0/m2/experimental/fixed_composite_condition_v2.hpp|1"
+    "WriteFixedCompositeConditionV3|WriteFixedCompositeConditionV3|src/m2/include/a0/m2/experimental/fixed_composite_condition_v3.hpp|1"
+    "CreateFileW|CreateFileW|src/phase0/hardware_process_lease.cpp|10"
+    "WriteFile in the lease|WriteFile|src/phase0/hardware_process_lease.cpp|4"
+    "WriteFile in the pipe loop|WriteFile|src/phase0/include/a0/phase0/agent_pipe_server_loop.hpp|1"
+    "DeleteFileW|DeleteFileW|src/phase0/hardware_process_lease.cpp|2"
+    "ofstream|ofstream|<none>|0"
+    "MoveFileEx|MoveFileExW?|<none>|0"
+    "filesystem::remove|filesystem::remove(_all)?|<none>|0"
+    "fs::remove|fs::remove(_all)?|<none>|0"
+    "rename|(filesystem|fs)::rename|<none>|0")
 # The one preprocessor conditional that may be in a file the Agent reads: this exact line, once, in this file (relative to the repository
 # root). Its only effect is to refuse more when the Nikon SDK definition is present, and the isolation stops configure when it is.
 set(allowed_conditional_file "src/phase0/hardware_process_lease.cpp")
@@ -473,6 +504,175 @@ function(a0_check_files prefix out)
     set(${out} "${violations}" PARENT_SCOPE)
 endfunction()
 
+# Names allowed in one file: for every entry of allowed_once, the count of the name in each repository file of the translation unit (the
+# sections of one file are added up). A file other than the one allowed it, or more than the most, is a violation. Only the file's name is
+# printed.
+function(a0_check_allowed_once prefix out)
+    set(violations "")
+    foreach(entry IN LISTS allowed_once)
+        string(REPLACE "|" ";" fields "${entry}")
+        list(GET fields 0 label)
+        list(GET fields 1 regex)
+        list(GET fields 2 allowed_file)
+        list(GET fields 3 most)
+        set(paths "")
+        if(${prefix}_COUNT GREATER 0)
+            foreach(i RANGE 1 ${${prefix}_COUNT})
+                a0_count("${${prefix}_TEXT_${i}}" "${a0_name_boundary_start}${regex}${a0_name_boundary_end}" hits)
+                if(hits GREATER 0)
+                    set(path "${${prefix}_PATH_${i}}")
+                    string(MAKE_C_IDENTIFIER "${path}" key)
+                    if(NOT DEFINED total_${key})
+                        set(total_${key} 0)
+                        list(APPEND paths "${path}")
+                    endif()
+                    math(EXPR total_${key} "${total_${key}}+${hits}")
+                endif()
+            endforeach()
+        endif()
+        string(TOLOWER "${root_lower}/${allowed_file}" allowed_path)
+        foreach(path IN LISTS paths)
+            string(MAKE_C_IDENTIFIER "${path}" key)
+            get_filename_component(name "${path}" NAME)
+            if(NOT "${path}" STREQUAL "${allowed_path}")
+                list(APPEND violations "${label} stands in ${name}, which is not allowed it")
+            elseif(total_${key} GREATER most)
+                list(APPEND violations "${label} stands ${total_${key}} times in ${name} (at most ${most})")
+            endif()
+            unset(total_${key})
+        endforeach()
+    endforeach()
+    set(${out} "${violations}" PARENT_SCOPE)
+endfunction()
+
+# The main's own file and the six parts of the stage 2 lanes, read as files (comments removed).
+set(stage2_parts
+    src/phase0/include/a0/phase0/experimental/agent_stage2_condition.hpp
+    src/phase0/include/a0/phase0/experimental/agent_stage2_composite.hpp
+    src/phase0/include/a0/phase0/experimental/agent_stage2_hand.hpp
+    src/phase0/include/a0/phase0/experimental/agent_stage2_level.hpp
+    src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v2_dispatcher.hpp
+    src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v2_session.hpp)
+# The violations of the main's text.
+function(a0_check_stage2_main text out)
+    set(violations "")
+    a0_count("${text}" "WpdCameraAgentV2Dispatcher[ \t\n]*<" v2_dispatchers)
+    a0_count("${text}" "WpdCameraAgentV2Session[ \t\n]*<" v2_sessions)
+    a0_count("${text}" "WpdCameraAgentDispatcher[ \t\n]*<" v1_dispatchers)
+    a0_count("${text}" "WpdCameraAgentSession[ \t\n]*<" v1_sessions)
+    if(NOT v2_dispatchers EQUAL 1 OR NOT v2_sessions EQUAL 1)
+        list(APPEND violations "the main names the stage 2 dispatcher ${v2_dispatchers} and the stage 2 session ${v2_sessions} times (each once)")
+    endif()
+    if(v1_dispatchers GREATER 0 OR v1_sessions GREATER 0)
+        list(APPEND violations "the main names a stage 1 dispatcher or session type")
+    endif()
+    a0_count("${text}" "WpdAgentStage2Boundaries[ \t\n]+[A-Za-z_][A-Za-z0-9_]*[ \t\n]*[;{=]" made)
+    if(NOT made EQUAL 1)
+        list(APPEND violations "the boundaries of the stage 2 session are made ${made} times (once)")
+    endif()
+    foreach(member view_maps hash composite_period check_hold)
+        a0_count("${text}" "[.>][ \t\n]*${member}${a0_name_boundary_end}" given)
+        if(given GREATER 0)
+            list(APPEND violations "the main gives the stage 2 session ${member}")
+        endif()
+    endforeach()
+    foreach(call ApplyCapture BeginCapture)
+        a0_count("${text}" "${a0_name_boundary_start}${call}${a0_name_boundary_end}" calls)
+        if(calls GREATER 0)
+            list(APPEND violations "the main names ${call}")
+        endif()
+    endforeach()
+    set(${out} "${violations}" PARENT_SCOPE)
+endfunction()
+# The violations of the text of one part of the stage 2 lanes.
+function(a0_check_stage2_part text out)
+    set(violations "")
+    foreach(word ProductLiveCamera WpdProductLiveGate IPortableDevice CoInitialize SendCommand ApplyCapture BeginCapture)
+        a0_count("${text}" "${word}" hits)
+        if(hits GREATER 0)
+            list(APPEND violations "names ${word}")
+        endif()
+    endforeach()
+    set(${out} "${violations}" PARENT_SCOPE)
+endfunction()
+
+# The repository headers that the Agent's main unit reads (from its #line directives, relative to the repository root). A header added to
+# the Agent is a decision; this list is changed with it.
+set(expected_main_headers
+    src/common/include/a0/common/protocol_json.hpp
+    src/m2/include/a0/m2/document_render.hpp
+    src/m2/include/a0/m2/experimental/capture_registration.hpp
+    src/m2/include/a0/m2/experimental/confirmed_position.hpp
+    src/m2/include/a0/m2/experimental/confirmed_position_check.hpp
+    src/m2/include/a0/m2/experimental/content_registration.hpp
+    src/m2/include/a0/m2/experimental/fast_seam_measurer.hpp
+    src/m2/include/a0/m2/experimental/fixed_composite_condition.hpp
+    src/m2/include/a0/m2/experimental/fixed_composite_condition_v2.hpp
+    src/m2/include/a0/m2/experimental/fixed_composite_condition_v3.hpp
+    src/m2/include/a0/m2/experimental/fixed_composite_creation_v3.hpp
+    src/m2/include/a0/m2/experimental/fixed_composite_profile_common.hpp
+    src/m2/include/a0/m2/experimental/fixed_composite_selection.hpp
+    src/m2/include/a0/m2/experimental/mount_orientation.hpp
+    src/m2/include/a0/m2/experimental/overlap_estimation.hpp
+    src/m2/include/a0/m2/experimental/parallax_correction.hpp
+    src/m2/include/a0/m2/experimental/photo_correction.hpp
+    src/m2/include/a0/m2/experimental/registration_gate.hpp
+    src/m2/include/a0/m2/experimental/registration_mapping.hpp
+    src/m2/include/a0/m2/experimental/registration_pose.hpp
+    src/m2/include/a0/m2/experimental/review_alignment.hpp
+    src/m2/include/a0/m2/experimental/review_viewport.hpp
+    src/m2/include/a0/m2/experimental/seam_blend.hpp
+    src/m2/include/a0/m2/experimental/seam_gate_line.hpp
+    src/m2/include/a0/m2/experimental/still_review.hpp
+    src/m2/include/a0/m2/experimental/still_to_live_mapping.hpp
+    src/m2/include/a0/m2/optical_planner.hpp
+    src/m2/include/a0/m2/render.hpp
+    src/m2/include/a0/m2/seam_gate.hpp
+    src/phase0/include/a0/phase0/agent_host_lifetime.hpp
+    src/phase0/include/a0/phase0/agent_pipe_server_loop.hpp
+    src/phase0/include/a0/phase0/agent_pipe_timing.hpp
+    src/phase0/include/a0/phase0/experimental/agent_stage2_composite.hpp
+    src/phase0/include/a0/phase0/experimental/agent_stage2_condition.hpp
+    src/phase0/include/a0/phase0/experimental/agent_stage2_hand.hpp
+    src/phase0/include/a0/phase0/experimental/agent_stage2_jpeg.hpp
+    src/phase0/include/a0/phase0/experimental/agent_stage2_level.hpp
+    src/phase0/include/a0/phase0/experimental/d810_level_average.hpp
+    src/phase0/include/a0/phase0/experimental/d810_level_text.hpp
+    src/phase0/include/a0/phase0/experimental/d810_live_frame.hpp
+    src/phase0/include/a0/phase0/experimental/fixed_composite_preview.hpp
+    src/phase0/include/a0/phase0/experimental/fixed_composite_registration_text.hpp
+    src/phase0/include/a0/phase0/experimental/live_composite_frame.hpp
+    src/phase0/include/a0/phase0/experimental/live_hand_lane.hpp
+    src/phase0/include/a0/phase0/experimental/live_placement.hpp
+    src/phase0/include/a0/phase0/experimental/live_registration_display.hpp
+    src/phase0/include/a0/phase0/experimental/live_registration_runtime.hpp
+    src/phase0/include/a0/phase0/experimental/live_registration_tracker.hpp
+    src/phase0/include/a0/phase0/experimental/live_view_frame_map.hpp
+    src/phase0/include/a0/phase0/experimental/preview_lifecycle.hpp
+    src/phase0/include/a0/phase0/experimental/preview_mount_settings.hpp
+    src/phase0/include/a0/phase0/experimental/preview_pair_fresh.hpp
+    src/phase0/include/a0/phase0/experimental/preview_shutdown.hpp
+    src/phase0/include/a0/phase0/experimental/wpd_agent_log_line.hpp
+    src/phase0/include/a0/phase0/experimental/wpd_agent_paths.hpp
+    src/phase0/include/a0/phase0/experimental/wpd_camera_agent_dispatcher.hpp
+    src/phase0/include/a0/phase0/experimental/wpd_camera_agent_protocol.hpp
+    src/phase0/include/a0/phase0/experimental/wpd_camera_agent_protocol_v2.hpp
+    src/phase0/include/a0/phase0/experimental/wpd_camera_agent_session.hpp
+    src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v2_dispatcher.hpp
+    src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v2_press_judge.hpp
+    src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v2_session.hpp
+    src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v2_text.hpp
+    src/phase0/include/a0/phase0/experimental/wpd_live_camera_core.hpp
+    src/phase0/include/a0/phase0/experimental/wpd_live_pair.hpp
+    src/phase0/include/a0/phase0/experimental/wpd_live_view_codec.hpp
+    src/phase0/include/a0/phase0/experimental/wpd_live_view_transfer.hpp
+    src/phase0/include/a0/phase0/experimental/wpd_product_live_camera.hpp
+    src/phase0/include/a0/phase0/experimental/wpd_product_live_gate.hpp
+    src/phase0/include/a0/phase0/hardware_process_lease.hpp
+    src/phase0/include/a0/phase0/transport_error.hpp
+    src/phase0/include/a0/phase0/wpd_identity.hpp
+    src/phase0/wpd_camera_agent_main.cpp)
+
 # ---------------------------------------------------------------------------------------------------------------------------
 set(failures "")
 function(a0_note text)
@@ -549,12 +749,62 @@ foreach(unit_name IN LISTS unit_names)
     math(EXPR unit_index "${unit_index}+1")
     a0_check_model(unit "${unit_${unit_index}_all}" "" "" unit_violations unit_engaged)
     a0_check_files(unit_${unit_index} unit_file_violations)
-    foreach(violation IN LISTS unit_violations)
+    a0_check_allowed_once(unit_${unit_index} unit_once_violations)
+    foreach(violation IN LISTS unit_violations unit_file_violations unit_once_violations)
         list(APPEND failures "[unit ${unit_name}] ${violation}")
     endforeach()
-    foreach(violation IN LISTS unit_file_violations)
-        list(APPEND failures "[unit ${unit_name} file] ${violation}")
+endforeach()
+# The other units are the sources of the executable and of its libraries but the main: four of the executable, two of the Live View transfer and
+# fifteen of the stage 2 lanes (cmake/a0_wpd_camera_agent_isolation.cmake).
+if(NOT unit_total EQUAL 21)
+    list(APPEND failures "the Agent has ${unit_total} other translation units, not 21: the lists of the isolation and this check disagree")
+endif()
+foreach(prefix agent product)
+    a0_check_allowed_once(${prefix} once_violations)
+    foreach(violation IN LISTS once_violations)
+        list(APPEND failures "[${prefix}] ${violation}")
     endforeach()
+endforeach()
+
+# The stage 2 main and the six parts, read as files.
+file(READ "${root_path}/src/phase0/wpd_camera_agent_main.cpp" main_raw)
+a0_strip_comments("${main_raw}" main_text)
+a0_check_stage2_main("${main_text}" main_violations)
+foreach(violation IN LISTS main_violations)
+    list(APPEND failures "[main] ${violation}")
+endforeach()
+foreach(part IN LISTS stage2_parts)
+    file(READ "${root_path}/${part}" part_raw)
+    a0_strip_comments("${part_raw}" part_text)
+    a0_check_stage2_part("${part_text}" part_violations)
+    get_filename_component(part_name "${part}" NAME)
+    foreach(violation IN LISTS part_violations)
+        list(APPEND failures "[${part_name}] ${violation}")
+    endforeach()
+endforeach()
+
+# The repository headers of the main unit against the fixed list.
+set(main_headers "")
+a0_section_files(agent agent_files)
+foreach(file IN LISTS agent_files)
+    string(TOLOWER "${file}" lower_file)
+    string(LENGTH "${root_lower}/" root_length)
+    string(SUBSTRING "${lower_file}" ${root_length} -1 relative)
+    list(APPEND main_headers "${relative}")
+endforeach()
+list(REMOVE_DUPLICATES main_headers)
+list(SORT main_headers)
+set(expected_sorted ${expected_main_headers})
+list(SORT expected_sorted)
+foreach(header IN LISTS main_headers)
+    if(NOT "${header}" IN_LIST expected_sorted)
+        list(APPEND failures "the main unit reads a repository file that is not on the list: ${header}")
+    endif()
+endforeach()
+foreach(header IN LISTS expected_sorted)
+    if(NOT "${header}" IN_LIST main_headers)
+        list(APPEND failures "the main unit no longer reads a file of the list: ${header} (change the list with the Agent)")
+    endif()
 endforeach()
 
 # ---------------------------------------------------------------------------------------------------------------------------
@@ -792,6 +1042,86 @@ foreach(model product agent header)
         a0_expect("${model}: ${name}" mutated_violations "${expected}")
     endforeach()
 endforeach()
+
+# 3. The names allowed in one file, the stage 2 main and parts, and the generated header of S: copies with one change made on purpose.
+set(once_probe_COUNT 2)
+set(once_probe_PATH_1 "${root_lower}/src/phase0/include/a0/phase0/experimental/agent_stage2_composite.hpp")
+set(once_probe_TEXT_1 "void injected(){EstimateRegistrationOnGrid(0);}")
+set(once_probe_PATH_2 "${root_lower}/src/m2/include/a0/m2/experimental/content_registration.hpp")
+set(once_probe_TEXT_2 "GridRegistrationResult EstimateRegistrationOnGrid(int);")
+a0_check_allowed_once(once_probe once_copy)
+a0_expect("the entrance of the estimate in another file" once_copy "EstimateRegistrationOnGrid stands in agent_stage2_composite[.]hpp")
+set(once_probe_COUNT 1)
+set(once_probe_PATH_1 "${root_lower}/src/m2/include/a0/m2/experimental/content_registration.hpp")
+set(once_probe_TEXT_1 "GridRegistrationResult EstimateRegistrationOnGrid(int);\nauto x=EstimateRegistrationOnGrid(0);")
+a0_check_allowed_once(once_probe once_copy)
+a0_expect("the entrance of the estimate twice in its header" once_copy "stands 2 times")
+set(once_probe_PATH_1 "${root_lower}/src/m2/include/a0/m2/experimental/fixed_composite_condition_v3.hpp")
+set(once_probe_TEXT_1 "void WriteFixedCompositeConditionV3(int);")
+a0_check_allowed_once(once_probe once_copy)
+if(once_copy)
+    list(APPEND failures "the declaration of a writer in its own header is reported (${once_copy})")
+endif()
+set(once_probe_TEXT_1 "void WriteFixedCompositeConditionV3(int);\nvoid injected(){std::ofstream out(\"x\");}")
+a0_check_allowed_once(once_probe once_copy)
+a0_expect("a file written with ofstream" once_copy "ofstream stands in")
+set(once_probe_PATH_1 "${root_lower}/src/phase0/include/a0/phase0/experimental/agent_stage2_condition.hpp")
+set(once_probe_TEXT_1 "void injected(){WriteFile(0,0,0,0,0);}")
+a0_check_allowed_once(once_probe once_copy)
+a0_expect("WriteFile in a file not allowed it" once_copy "WriteFile in the (lease|pipe loop) stands in")
+set(once_probe_PATH_1 "${root_lower}/src/m2/fixed_composite_condition_v2.cpp")
+set(once_probe_TEXT_1 "void injected(){CopyFixedCompositeProfile(0,0,0);}")
+a0_check_allowed_once(once_probe once_copy)
+a0_expect("a writer in a source of the Agent" once_copy "CopyFixedCompositeProfile stands in")
+
+foreach(change
+        "v1_dispatcher|WpdCameraAgentV2Dispatcher<ProductSession>|WpdCameraAgentDispatcher<ProductSession>|stage 1 dispatcher|names the stage 2 dispatcher 0"
+        "second_session|using ProductSession =|using OtherSession = WpdCameraAgentV2Session<int,int>;\nusing ProductSession =|the stage 2 session 2"
+        "view_maps|boundaries.encoder =|boundaries.view_maps = {};\n    boundaries.encoder =|gives the stage 2 session view_maps"
+        "check_hold|boundaries.encoder =|boundaries.check_hold = {};\n    boundaries.encoder =|gives the stage 2 session check_hold"
+        "second_boundaries|WpdAgentStage2Boundaries boundaries;|WpdAgentStage2Boundaries boundaries;\n    WpdAgentStage2Boundaries other;|made 2 times"
+        "capture|return boundaries;|session.ApplyCapture();\n    return boundaries;|names ApplyCapture")
+    string(REPLACE "|" ";" fields "${change}")
+    list(GET fields 0 name)
+    list(GET fields 1 from)
+    list(GET fields 2 to)
+    list(GET fields 3 expected)
+    string(REPLACE "\\n" "\n" to "${to}")
+    string(REPLACE "${from}" "${to}" changed "${main_text}")
+    if(changed STREQUAL main_text)
+        list(APPEND failures "the main change '${name}' did not apply: the check of it is not exercised")
+    endif()
+    a0_check_stage2_main("${changed}" changed_violations)
+    a0_expect("main: ${name}" changed_violations "${expected}")
+endforeach()
+foreach(word ProductLiveCamera WpdProductLiveGate IPortableDevice CoInitialize SendCommand ApplyCapture BeginCapture)
+    a0_check_stage2_part("void injected(){${word}(0)@SC@}" part_copy)
+    a0_expect("a part: ${word}" part_copy "names ${word}")
+endforeach()
+set(header_copy ${main_headers})
+list(APPEND header_copy "src/phase0/include/a0/phase0/experimental/injected.hpp")
+foreach(header IN LISTS header_copy)
+    if(NOT "${header}" IN_LIST expected_sorted)
+        set(header_seen TRUE)
+    endif()
+endforeach()
+if(NOT header_seen)
+    list(APPEND failures "blind: the list of the main's headers does not see a header added")
+endif()
+
+# The generated header of S (cmake/a0_live_view_map.cmake writes it with #pragma once and #pragma detect_mismatch, and no #if): the #if check
+# lets those lines through, and reports the file by its name only when one of its lines is an #if.
+file(WRITE "${WORK_DIR}/a0_live_view_map_values.hpp"
+    "// sample\n#pragma once\n#pragma detect_mismatch(\"a0_live_view_map\", \"none\")\nnamespace sample { inline constexpr bool kHasValues = false; }\n")
+set(conditional_probe_COUNT 1)
+set(conditional_probe_RAW_1 "${WORK_DIR}/a0_live_view_map_values.hpp")
+a0_check_files(conditional_probe pragma_violations)
+if(pragma_violations)
+    list(APPEND failures "the #if check reports the pragmas of the generated header (${pragma_violations})")
+endif()
+file(APPEND "${WORK_DIR}/a0_live_view_map_values.hpp" "#if 1\n#endif\n")
+a0_check_files(conditional_probe pragma_violations)
+a0_expect("an #if in the generated header" pragma_violations "a0_live_view_map_values[.]hpp has 1 preprocessor conditional")
 
 file(REMOVE_RECURSE "${WORK_DIR}")
 if(failures)

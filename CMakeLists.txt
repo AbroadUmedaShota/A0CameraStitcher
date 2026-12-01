@@ -104,6 +104,7 @@ add_library(a0_phase0_core    src/phase0/cli_safety.cpp
     src/phase0/hardware_camera_agent_pipe.cpp
     src/phase0/phase0.cpp
     src/phase0/wpd_identity.cpp
+    src/phase0/wpd_identity_write.cpp
     src/phase0/fake_camera_transport.cpp
     src/phase0/hardware_process_lease.cpp
     src/phase0/preview_worker_owner.cpp
@@ -224,8 +225,9 @@ else()
 endif()
 
 # S, the Live View-to-capture correspondence of each body: the cache values A0_WPD_LIVE_VIEW_MAP_A and A0_WPD_LIVE_VIEW_MAP_B are written to a generated header
-# of this build folder (three folders, three targets: a0_live_view_map_measured, a0_live_view_map_nominal, a0_live_view_map_synthetic). A target that
-# includes live_view_frame_map.hpp links one of them; only the targets of A0_LIVE_VIEW_MAP_MEASURED_USERS may link the measured one, and today only the development window does (cmake/a0_live_view_map.cmake).
+# of this build folder (three folders, measured, nominal and synthetic, each with an INTERFACE target a0_live_view_map_<folder>). A target that
+# includes live_view_frame_map.hpp links one of them; only the targets of A0_LIVE_VIEW_MAP_MEASURED_USERS may link the measured one: the development window and
+# the Camera Agent (cmake/a0_live_view_map.cmake). The values stay in the build folder of this PC: never in the repository, never carried to another PC.
 include(cmake/a0_live_view_map.cmake)
 
 # WPD Camera Agent (production, SDK-free; #351 stage 1). OFF by default. Build it in its own folder (planned: build/wpf-wpd-agent).
@@ -244,9 +246,16 @@ if(A0_BUILD_WPD_CAMERA_AGENT)
     target_include_directories(A0CameraStitcher.WpdCameraAgent PRIVATE src/phase0/include src/common/include)
     target_compile_definitions(A0CameraStitcher.WpdCameraAgent PRIVATE UNICODE _UNICODE NOMINMAX)
     target_link_libraries(A0CameraStitcher.WpdCameraAgent PRIVATE a0_wpd_live_view_transfer advapi32 bcrypt ole32 shell32 windowscodecs PortableDeviceGuids)
+    # The libraries of the stage 2 lanes (the allowlist of cmake/a0_wpd_camera_agent_isolation.cmake; src/m2/include comes with them).
+    target_link_libraries(A0CameraStitcher.WpdCameraAgent PRIVATE a0_m2_fixed_composite_v2 a0_m2_fixed_composite a0_m2_rig_profile_v2 a0_m2_seam_blend
+        a0_m2_fixed_composite_maps a0_m2_registration_pose a0_m2_render a0_m2_confirmed_position a0_m2_registration_components)
+    # The Live View map S of this build folder: the values given to it on the operator PC, or the nominal S when none are given. The Agent's log
+    # carries the label of the values, never the values.
+    target_link_libraries(A0CameraStitcher.WpdCameraAgent PRIVATE a0_live_view_map_measured)
     if(MSVC)
-        # /utf-8: the Live worker's sentences are Japanese.
-        target_compile_options(A0CameraStitcher.WpdCameraAgent PRIVATE /W4 /permissive- /EHsc /utf-8)
+        # /utf-8: the Live worker's sentences are Japanese. /fp:precise (the compiler's default, written out): the header-only arithmetic of the
+        # lanes is compiled with the option of the window, the host tests and the m2 libraries.
+        target_compile_options(A0CameraStitcher.WpdCameraAgent PRIVATE /W4 /permissive- /EHsc /fp:precise /utf-8)
         # The map of the linked executable is read after the build to check that no development symbol is present.
         target_link_options(A0CameraStitcher.WpdCameraAgent PRIVATE /MAP)
     else()
@@ -1651,9 +1660,10 @@ if(BUILD_TESTING)
     add_executable(a0_agent_stage2_link_closure_tests tests/agent_stage2_link_closure_tests.cpp)
     target_include_directories(a0_agent_stage2_link_closure_tests PRIVATE src/phase0/include src/common/include)
     target_link_libraries(a0_agent_stage2_link_closure_tests PRIVATE a0_m2_confirmed_position a0_m2_fixed_composite_v2 a0_m2_fixed_composite a0_m2_seam_blend
-        a0_m2_seam_gate a0_m2_fixed_composite_maps a0_m2_registration_pose a0_m2_registration_components a0_m2_render a0_live_view_map_nominal)
+        a0_m2_fixed_composite_maps a0_m2_registration_pose a0_m2_registration_components a0_m2_render a0_live_view_map_nominal)
     a0_defer_to_end_of_configure(a0_assert_no_link_dependency a0_agent_stage2_link_closure_tests
-        FORBIDDEN_LIBRARIES a0_m2_content_registration a0_m2_capture_registration)
+        FORBIDDEN_LIBRARIES a0_m2_content_registration a0_m2_capture_registration a0_m2_fixed_composite_condition_writer a0_m2_seam_gate
+        FORBIDDEN_SOURCES "/fixed_composite_condition_write[a-z0-9_]*\\.cpp$")
     if(MSVC)
         target_compile_options(a0_agent_stage2_link_closure_tests PRIVATE /W4 /permissive- /EHsc /fp:precise /utf-8)
         target_link_options(a0_agent_stage2_link_closure_tests PRIVATE "/MAP:$<TARGET_FILE_DIR:a0_agent_stage2_link_closure_tests>/a0_agent_stage2_link_closure_tests.map")
@@ -1813,55 +1823,6 @@ if(BUILD_TESTING)
         endif()
         add_test(NAME live_hand_lane_contracts COMMAND a0_live_hand_lane_tests "${CMAKE_SOURCE_DIR}")
         set_tests_properties(live_hand_lane_contracts PROPERTIES TIMEOUT 1800)
-        # The lanes of the stage 2 Camera Agent (#351), driven through the real stage 2 dispatcher and session (with the stage 1 session under
-        # it), on fake cameras, a fake backend, a temporary settings folder with a condition v3 made by the development tool, a stand-in JPEG
-        # encoder and a synthetic S; and the sources read as files (where the folders are named, the judgement of a press, the Agent's main
-        # still without stage 2). No camera, no pipe, no window.
-        add_executable(a0_agent_stage2_host_tests tests/agent_stage2_host_tests.cpp)
-        target_include_directories(a0_agent_stage2_host_tests PRIVATE src/phase0/include src/common/include tests)
-        target_compile_definitions(a0_agent_stage2_host_tests PRIVATE UNICODE _UNICODE NOMINMAX)
-        target_link_libraries(a0_agent_stage2_host_tests PRIVATE a0_wpd_live_view_transfer a0_m2_offline_stitcher a0_m2_fixed_composite a0_m2_fixed_composite_v2 a0_m2_capture_registration a0_m2_confirmed_position a0_m2_rig_profile_v2 a0_m2_seam_blend a0_m2_content_registration a0_m2_registration_pose a0_m2_render a0_m2_fixed_composite_condition_writer advapi32 ole32 shell32 windowscodecs PortableDeviceGuids a0_live_view_map_nominal)
-        if(MSVC)
-            target_compile_options(a0_agent_stage2_host_tests PRIVATE /W4 /permissive- /EHsc /fp:precise /utf-8)
-            # The test reads its own map: the entrance of the live estimate is not in the lanes.
-            target_link_options(a0_agent_stage2_host_tests PRIVATE /MAP)
-        endif()
-        add_test(NAME agent_stage2_host_contracts COMMAND a0_agent_stage2_host_tests "${CMAKE_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/tests/fixtures/rig-profile-v2")
-        set_tests_properties(agent_stage2_host_contracts PROPERTIES TIMEOUT 1800)
-        # What the stage 2 Camera Agent says is what the development preview says (#351): the picture of C, the position after the same presses, what a
-        # capture is given, the level rows and the band's rows, a new session and the serial of the picture a press was made on, the long run of step
-        # presses, a condition that cannot be read, the names of the folder and the files, a press that sends nothing to a body, and the two stages that
-        # refuse each other. The real dispatcher and session, fake cameras, a temporary settings folder. No camera, no pipe, no window.
-        add_executable(a0_agent_stage2_agreement_tests tests/agent_stage2_agreement_tests.cpp)
-        target_include_directories(a0_agent_stage2_agreement_tests PRIVATE src/phase0/include src/common/include tests)
-        target_compile_definitions(a0_agent_stage2_agreement_tests PRIVATE UNICODE _UNICODE NOMINMAX)
-        target_link_libraries(a0_agent_stage2_agreement_tests PRIVATE a0_wpd_live_view_transfer a0_m2_offline_stitcher a0_m2_fixed_composite a0_m2_fixed_composite_v2 a0_m2_capture_registration a0_m2_confirmed_position a0_m2_rig_profile_v2 a0_m2_seam_blend a0_m2_content_registration a0_m2_registration_pose a0_m2_render a0_m2_fixed_composite_condition_writer advapi32 ole32 shell32 windowscodecs PortableDeviceGuids a0_live_view_map_nominal)
-        if(MSVC)
-            target_compile_options(a0_agent_stage2_agreement_tests PRIVATE /W4 /permissive- /EHsc /fp:precise /utf-8)
-        endif()
-        add_test(NAME agent_stage2_agreement_contracts COMMAND a0_agent_stage2_agreement_tests "${CMAKE_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/tests/fixtures/rig-profile-v2")
-        set_tests_properties(agent_stage2_agreement_contracts PROPERTIES TIMEOUT 1800)
-        # The tables that the Agent bakes for P against the JPEG maker's mapping with a made-up S, for the condition's position and after hand steps in both mount orientations and at the edge of the range in the normal one; where S
-        # comes from in the log and the band; and a canary run that looks for the numbers of S in everything that leaves the Agent. One source, two programs:
-        # the first links the made-up S (the synthetic folder of the build folder), the second the nominal S, and must fail the same comparison.
-        foreach(a0_live_capture_agreement_kind synthetic nominal)
-            if(a0_live_capture_agreement_kind STREQUAL "synthetic")
-                set(a0_live_capture_agreement_target a0_agent_stage2_live_capture_agreement_tests)
-                set(a0_live_capture_agreement_test agent_live_capture_agreement_contracts)
-            else()
-                set(a0_live_capture_agreement_target a0_agent_stage2_live_capture_agreement_control_tests)
-                set(a0_live_capture_agreement_test agent_live_capture_agreement_control_contracts)
-            endif()
-            add_executable(${a0_live_capture_agreement_target} tests/agent_stage2_live_capture_agreement_tests.cpp)
-            target_include_directories(${a0_live_capture_agreement_target} PRIVATE src/phase0/include src/common/include tests)
-            target_compile_definitions(${a0_live_capture_agreement_target} PRIVATE UNICODE _UNICODE NOMINMAX)
-            target_link_libraries(${a0_live_capture_agreement_target} PRIVATE a0_wpd_live_view_transfer a0_m2_offline_stitcher a0_m2_fixed_composite a0_m2_fixed_composite_v2 a0_m2_capture_registration a0_m2_confirmed_position a0_m2_rig_profile_v2 a0_m2_seam_blend a0_m2_content_registration a0_m2_registration_pose a0_m2_render a0_m2_fixed_composite_condition_writer advapi32 ole32 shell32 windowscodecs PortableDeviceGuids a0_live_view_map_${a0_live_capture_agreement_kind})
-            if(MSVC)
-                target_compile_options(${a0_live_capture_agreement_target} PRIVATE /W4 /permissive- /EHsc /fp:precise /utf-8)
-            endif()
-            add_test(NAME ${a0_live_capture_agreement_test} COMMAND ${a0_live_capture_agreement_target} "${CMAKE_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/tests/fixtures/rig-profile-v2")
-            set_tests_properties(${a0_live_capture_agreement_test} PROPERTIES TIMEOUT 1800)
-        endforeach()
         # The seam's top, middle and bottom at native size (#418 stage 0): the row and column decisions, the crops against
         # the composite's pixels, the PNG record, and the inspector (--export-seam-crops, --seam-crops-smoke). No camera.
         add_executable(a0_seam_crops_tests tests/seam_crops_tests.cpp)
@@ -2107,7 +2068,7 @@ if(BUILD_TESTING)
             COMMAND "${CMAKE_COMMAND}" "-DSOURCE_ROOT=${CMAKE_SOURCE_DIR}" -P "${CMAKE_SOURCE_DIR}/tests/live_capture_probe_source_tests.cmake")
         set_tests_properties(preview_live_capture_probe_source_contracts PROPERTIES TIMEOUT 30)
         # S, the Live View-to-capture correspondence of each body (#309): the cache values and the generated header are in
-        # cmake/a0_live_view_map.cmake (included above). This window links a0_live_view_map_measured; the log of the window carries a label of
+        # cmake/a0_live_view_map.cmake (included above). This window links the measured folder's target; the log of the window carries a label of
         # eight hex digits (none without values, synthetic for the made-up values of the tests), never the values.
         # A tilt against the mat is marked old when the body says near horizontal (#440): the Live worker must call the one function
         # that does it, after the frame's level is stored (reads the source; runs nothing).
@@ -2168,6 +2129,72 @@ if(BUILD_TESTING)
         if(MSVC)
             target_compile_options(A0CameraStitcher.WpdDualPreview PRIVATE /W4 /permissive- /EHsc /utf-8)
         endif()
+    endif()
+    # The stage 2 Camera Agent's tests (#351) are built in the development preview's build folder and in the Agent's own build folder (which
+    # takes no development option), with the libraries the Agent links (cmake/a0_wpd_camera_agent_isolation.cmake) and one live view map, and
+    # with what only the tests use: the condition writer (the fixtures are made by the development tool, through MakeToolCondition in
+    # tests/agent_stage2_harness.hpp; the writer is there only to make those files), the transfer library and the operating system's libraries.
+    # Not the estimator, the capture's decision or the offline stitcher (checked at the end of configure).
+    if(A0_BUILD_WPD_DUAL_PREVIEW OR A0_BUILD_WPD_CAMERA_AGENT)
+        set(a0_agent_stage2_libraries a0_m2_fixed_composite_v2 a0_m2_fixed_composite a0_m2_rig_profile_v2 a0_m2_seam_blend a0_m2_fixed_composite_maps
+            a0_m2_registration_pose a0_m2_render a0_m2_confirmed_position a0_m2_registration_components)
+        set(a0_agent_stage2_test_libraries a0_wpd_live_view_transfer a0_m2_fixed_composite_condition_writer advapi32 ole32 shell32 windowscodecs PortableDeviceGuids)
+        # The lanes of the stage 2 Camera Agent (#351), driven through the real stage 2 dispatcher and session (with the stage 1 session under
+        # it), on fake cameras, a fake backend, a temporary settings folder with a condition v3 made by the development tool, a stand-in JPEG
+        # encoder and a synthetic S; and the sources read as files (where the folders are named, the judgement of a press, the Agent's main).
+        # No camera, no pipe, no window.
+        add_executable(a0_agent_stage2_host_tests tests/agent_stage2_host_tests.cpp)
+        target_include_directories(a0_agent_stage2_host_tests PRIVATE src/phase0/include src/common/include tests)
+        target_compile_definitions(a0_agent_stage2_host_tests PRIVATE UNICODE _UNICODE NOMINMAX)
+        target_link_libraries(a0_agent_stage2_host_tests PRIVATE ${a0_agent_stage2_libraries} ${a0_agent_stage2_test_libraries} a0_live_view_map_nominal)
+        if(MSVC)
+            target_compile_options(a0_agent_stage2_host_tests PRIVATE /W4 /permissive- /EHsc /fp:precise /utf-8)
+            # The test reads its own map: the entrance of the live estimate is not in the lanes.
+            target_link_options(a0_agent_stage2_host_tests PRIVATE /MAP)
+        endif()
+        add_test(NAME agent_stage2_host_contracts COMMAND a0_agent_stage2_host_tests "${CMAKE_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/tests/fixtures/rig-profile-v2")
+        set_tests_properties(agent_stage2_host_contracts PROPERTIES TIMEOUT 1800)
+        # What the stage 2 Camera Agent says is what the development preview says (#351): the picture of C, the position after the same presses, what a
+        # capture is given, the level rows and the band's rows, a new session and the serial of the picture a press was made on, the long run of step
+        # presses, a condition that cannot be read, the names of the folder and the files, a press that sends nothing to a body, and the two stages that
+        # refuse each other. The real dispatcher and session, fake cameras, a temporary settings folder. No camera, no pipe, no window.
+        add_executable(a0_agent_stage2_agreement_tests tests/agent_stage2_agreement_tests.cpp)
+        target_include_directories(a0_agent_stage2_agreement_tests PRIVATE src/phase0/include src/common/include tests)
+        target_compile_definitions(a0_agent_stage2_agreement_tests PRIVATE UNICODE _UNICODE NOMINMAX)
+        target_link_libraries(a0_agent_stage2_agreement_tests PRIVATE ${a0_agent_stage2_libraries} ${a0_agent_stage2_test_libraries} a0_live_view_map_nominal)
+        if(MSVC)
+            target_compile_options(a0_agent_stage2_agreement_tests PRIVATE /W4 /permissive- /EHsc /fp:precise /utf-8)
+        endif()
+        add_test(NAME agent_stage2_agreement_contracts COMMAND a0_agent_stage2_agreement_tests "${CMAKE_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/tests/fixtures/rig-profile-v2")
+        set_tests_properties(agent_stage2_agreement_contracts PROPERTIES TIMEOUT 1800)
+        # The tables that the Agent bakes for P against the JPEG maker's mapping with a made-up S, for the condition's position and after hand steps in both mount orientations and at the edge of the range in the normal one; where S
+        # comes from in the log and the band; and a canary run that looks for the numbers of S in everything that leaves the Agent. One source, two programs:
+        # the first links the made-up S (the synthetic folder of the build folder), the second the nominal S, and must fail the same comparison. The
+        # third argument names the kind of S, and the program checks that it is the one it was built with.
+        foreach(a0_live_capture_agreement_kind synthetic nominal)
+            if(a0_live_capture_agreement_kind STREQUAL "synthetic")
+                set(a0_live_capture_agreement_target a0_agent_stage2_live_capture_agreement_tests)
+                set(a0_live_capture_agreement_test agent_live_capture_agreement_contracts)
+            else()
+                set(a0_live_capture_agreement_target a0_agent_stage2_live_capture_agreement_control_tests)
+                set(a0_live_capture_agreement_test agent_live_capture_agreement_control_contracts)
+            endif()
+            add_executable(${a0_live_capture_agreement_target} tests/agent_stage2_live_capture_agreement_tests.cpp)
+            target_include_directories(${a0_live_capture_agreement_target} PRIVATE src/phase0/include src/common/include tests)
+            target_compile_definitions(${a0_live_capture_agreement_target} PRIVATE UNICODE _UNICODE NOMINMAX)
+            target_link_libraries(${a0_live_capture_agreement_target} PRIVATE ${a0_agent_stage2_libraries} ${a0_agent_stage2_test_libraries} a0_live_view_map_${a0_live_capture_agreement_kind})
+            if(MSVC)
+                target_compile_options(${a0_live_capture_agreement_target} PRIVATE /W4 /permissive- /EHsc /fp:precise /utf-8)
+            endif()
+            add_test(NAME ${a0_live_capture_agreement_test} COMMAND ${a0_live_capture_agreement_target} "${CMAKE_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/tests/fixtures/rig-profile-v2"
+                ${a0_live_capture_agreement_kind})
+            set_tests_properties(${a0_live_capture_agreement_test} PROPERTIES TIMEOUT 1800)
+        endforeach()
+        foreach(a0_agent_stage2_test a0_agent_stage2_host_tests a0_agent_stage2_agreement_tests a0_agent_stage2_live_capture_agreement_tests
+                a0_agent_stage2_live_capture_agreement_control_tests)
+            a0_defer_to_end_of_configure(a0_assert_no_link_dependency ${a0_agent_stage2_test}
+                FORBIDDEN_LIBRARIES a0_m2_content_registration a0_m2_capture_registration a0_m2_offline_stitcher)
+        endforeach()
     endif()
 
     add_executable(a0_dual_bound_live_view_tests
@@ -2565,10 +2592,12 @@ if(BUILD_TESTING)
     add_executable(a0_condition_reader_closure_tests tests/condition_reader_closure_tests.cpp)
     target_link_libraries(a0_condition_reader_closure_tests PRIVATE a0_m2_fixed_composite_v2)
     a0_defer_to_end_of_configure(a0_assert_no_link_dependency a0_condition_reader_closure_tests
-        FORBIDDEN_LIBRARIES a0_m2_fixed_composite_condition_writer)
+        FORBIDDEN_LIBRARIES a0_m2_fixed_composite_condition_writer
+        FORBIDDEN_SOURCES "/fixed_composite_condition_write[a-z0-9_]*\\.cpp$")
     if(MSVC)
         target_compile_options(a0_condition_reader_closure_tests PRIVATE /W4 /permissive- /EHsc /utf-8)
-        target_link_options(a0_condition_reader_closure_tests PRIVATE "/MAP:$<TARGET_FILE_DIR:a0_condition_reader_closure_tests>/a0_condition_reader_closure_tests.map")
+        # /OPT:NOREF keeps every function of a linked object in the map, so a writer's name is seen in Release as it is in Debug.
+        target_link_options(a0_condition_reader_closure_tests PRIVATE "/MAP:$<TARGET_FILE_DIR:a0_condition_reader_closure_tests>/a0_condition_reader_closure_tests.map" /OPT:NOREF)
     endif()
     add_test(NAME condition_reader_closure
         COMMAND "${CMAKE_COMMAND}" "-DEXE=$<TARGET_FILE:a0_condition_reader_closure_tests>"
@@ -2864,6 +2893,28 @@ if(BUILD_TESTING)
             "-DISOLATION_MODULE=${CMAKE_SOURCE_DIR}/cmake/a0_link_isolation.cmake"
             "-DTEST_ROOT=${CMAKE_BINARY_DIR}/link-isolation-contracts"
             -P "${CMAKE_SOURCE_DIR}/tests/link_isolation_tests.cmake")
+    # The measured Live View map S: the check at the end of configure on small configure-only projects (an ALIAS, an IMPORTED target, a /I
+    # or /FI option, a precompiled header, the flags, a path in another case or with backslashes, a subdirectory and a value with a leading
+    # zero are refused; the window's private link and the nominal and synthetic folders pass), and where the tracked files may name it.
+    add_test(NAME m2_live_view_map_isolation_contracts
+        COMMAND "${CMAKE_COMMAND}"
+            "-DLIVE_VIEW_MAP_MODULE=${CMAKE_SOURCE_DIR}/cmake/a0_live_view_map.cmake"
+            "-DTEST_ROOT=${CMAKE_BINARY_DIR}/live-view-map-isolation-contracts"
+            -P "${CMAKE_SOURCE_DIR}/tests/live_view_map_isolation_tests.cmake")
+    set_tests_properties(m2_live_view_map_isolation_contracts PROPERTIES TIMEOUT 300)
+    find_package(Git QUIET)
+    add_test(NAME live_view_map_lexical_contracts
+        COMMAND "${CMAKE_COMMAND}" "-DSOURCE_ROOT=${CMAKE_SOURCE_DIR}" "-DGIT=${GIT_EXECUTABLE}"
+            -P "${CMAKE_SOURCE_DIR}/tests/live_view_map_lexical_tests.cmake")
+    set_tests_properties(live_view_map_lexical_contracts PROPERTIES TIMEOUT 300)
+    # The configure-time stops of the WPD Camera Agent on small configure-only projects (made-up values; nothing is compiled).
+    add_test(NAME wpd_camera_agent_isolation_contracts
+        COMMAND "${CMAKE_COMMAND}"
+            "-DAGENT_MODULE=${CMAKE_SOURCE_DIR}/cmake/a0_wpd_camera_agent_isolation.cmake"
+            "-DLIVE_VIEW_MAP_MODULE=${CMAKE_SOURCE_DIR}/cmake/a0_live_view_map.cmake"
+            "-DTEST_ROOT=${CMAKE_BINARY_DIR}/wpd-camera-agent-isolation-contracts"
+            -P "${CMAKE_SOURCE_DIR}/tests/wpd_camera_agent_isolation_tests.cmake")
+    set_tests_properties(wpd_camera_agent_isolation_contracts PROPERTIES TIMEOUT 300)
 
     find_program(A0_POWERSHELL_EXECUTABLE NAMES pwsh powershell REQUIRED)
     add_executable(a0_pc_direct_summary_v2_fixture
@@ -2906,8 +2957,10 @@ endif()
 #    options of the Agent target. They run on every build, so the text that the checks read is never older than the headers.
 #  - wpd_camera_agent_source_contracts: forbidden words, #if, environment and registry reads, and the one send port behind the gate, over all
 #    of those translation units.
-#  - wpd_camera_agent_map_contracts: the linker map of the Agent holds no development, SDK, card-deletion or environment-reading symbol.
-#  - wpd_camera_agent_entry_contracts: three options only, arguments checked before the lease; bad invocations exit with 2.
+#  - wpd_camera_agent_map_contracts: the linker map of the Agent holds no development, SDK, card-deletion or environment-reading symbol, no
+#    entrance of an estimate and no writer, and holds the stage 2 dispatcher.
+#  - wpd_camera_agent_entry_contracts: three options only, arguments checked before the lease, the stage 2 dispatcher and session in the
+#    main; bad invocations exit with 2.
 #  - wpd_camera_agent_session_contracts: the session source does not call a function that sends to the camera.
 if(BUILD_TESTING AND A0_BUILD_WPD_CAMERA_AGENT AND MSVC)
     set(a0_agent_check_dir "${CMAKE_BINARY_DIR}/wpd_camera_agent_source_check")
@@ -2970,11 +3023,4 @@ if(BUILD_TESTING AND A0_BUILD_WPD_CAMERA_AGENT AND MSVC)
             "-DWORK_DIR=${a0_agent_check_dir}/session_copies"
             -P "${CMAKE_SOURCE_DIR}/tests/wpd_camera_agent_session_source_tests.cmake")
     set_tests_properties(wpd_camera_agent_session_contracts PROPERTIES TIMEOUT 120)
-    # The picture of C without a window is not in the Agent yet (the change of the stage that draws C removes this test).
-    add_test(NAME wpd_camera_agent_live_composite_not_enabled
-        COMMAND "${CMAKE_COMMAND}"
-            "-DAGENT_PP=${a0_agent_check_dir}/agent_main.i"
-            "-DUNIT_PP_LIST=${a0_agent_unit_list}"
-            -P "${CMAKE_SOURCE_DIR}/tests/live_composite_frame_not_enabled.cmake")
-    set_tests_properties(wpd_camera_agent_live_composite_not_enabled PROPERTIES TIMEOUT 300)
 endif()

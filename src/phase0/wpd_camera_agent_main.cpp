@@ -2,8 +2,11 @@
 //
 // The entry checks the arguments, the parent process and the absence of the Nikon
 // SDK modules, takes COM and the process lease, and then serves the pipe until the
-// parent ends. The session (wpd_camera_agent_session.hpp) opens no camera until a
-// StartLive press arrives over the pipe; nothing in this file starts one.
+// parent ends. It speaks the stage 2 pipe agreement (a0.camera-agent.wpd-dual.v2):
+// the stage 2 session (wpd_camera_agent_v2_session.hpp) keeps the stage 1 session
+// under it, which opens no camera until a StartLive press arrives over the pipe;
+// nothing in this file starts one. The stage is fixed by this build: no argument,
+// file, setting or environment variable chooses it.
 //
 // Order of the entry (each step ends the process with its own exit code):
 //   1. arguments   exactly the three options below, in this order, nothing else
@@ -11,7 +14,7 @@
 //   3. SDK         none of the Nikon SDK modules may be loaded in this process
 //   4. COM         multithreaded apartment
 //   5. lease       the camera-control lease (production name, no waiting)
-//   6. serve       the pipe, until the parent ends (see wpd_camera_agent_dispatcher.hpp).
+//   6. serve       the pipe, until the parent ends (see wpd_camera_agent_v2_dispatcher.hpp).
 //                  The session is stopped and closed before the lease is released. When it cannot be
 //                  confirmed closed, the process ends at once with the lease still held (exit code 7 or 10).
 //
@@ -20,13 +23,18 @@
 // Nothing is read from the environment and no path or option is accepted from
 // the command line: the Agent has no other way to be configured.
 
+#include "a0/phase0/experimental/agent_stage2_condition.hpp"
+#include "a0/phase0/experimental/agent_stage2_composite.hpp"
+#include "a0/phase0/experimental/agent_stage2_hand.hpp"
+#include "a0/phase0/experimental/agent_stage2_jpeg.hpp"
+#include "a0/phase0/experimental/agent_stage2_level.hpp"
 #include "a0/phase0/experimental/d810_level_average.hpp"
 #include "a0/phase0/experimental/d810_live_frame.hpp"
 #include "a0/phase0/experimental/preview_lifecycle.hpp"
 #include "a0/phase0/experimental/preview_shutdown.hpp"
 #include "a0/phase0/experimental/wpd_agent_log_line.hpp"
 #include "a0/phase0/experimental/wpd_agent_paths.hpp"
-#include "a0/phase0/experimental/wpd_camera_agent_dispatcher.hpp"
+#include "a0/phase0/experimental/wpd_camera_agent_v2_dispatcher.hpp"
 #include "a0/phase0/experimental/wpd_live_pair.hpp"
 #include "a0/phase0/experimental/wpd_live_view_transfer.hpp"
 #include "a0/phase0/experimental/wpd_product_live_gate.hpp"
@@ -262,16 +270,29 @@ std::string SafeCategory(const std::string& category) {
     return safe;
 }
 
-// The Live worker (common core), the product camera and the session. They are read here, after the entry's own checks above, and use
-// the host's Log. The session opens no body until a StartLive press arrives; it never starts by itself.
+// The Live worker (common core), the product camera, the stage 1 session and the stage 2 session on it. They are read here, after the entry's
+// own checks above, and use the host's Log. The session opens no body until a StartLive press arrives; it never starts by itself.
 using namespace a0::phase0;
 using namespace a0::phase0::experimental;
 using Microsoft::WRL::ComPtr;
 #include "a0/phase0/experimental/wpd_live_camera_core.hpp"
 #include "a0/phase0/experimental/wpd_product_live_camera.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_session.hpp"
+#include "a0/phase0/experimental/wpd_camera_agent_v2_session.hpp"
 
-using ProductSession = WpdCameraAgentSession<ProductLiveCamera, ProductAgentBackend>;
+static_assert(WpdAgentStage2Camera<ProductLiveCamera>, "the product camera gives the stage 2 session its pixels and its level");
+
+using ProductSession = WpdCameraAgentV2Session<ProductLiveCamera, ProductAgentBackend>;
+
+// What the stage 2 session is given by the product: the settings folder of the condition and the Agent's own JPEG encoder (COM of the lane's
+// thread is started once, at its first picture). Nothing else: the S of the build (the values of this build folder, or the nominal S), the hash
+// of the condition reader, the period of C and the rest are the session's own.
+WpdAgentStage2Boundaries ProductBoundaries() {
+    WpdAgentStage2Boundaries boundaries;
+    boundaries.settings_folder = AgentSettingsFolder();
+    boundaries.encoder = [](const LiveFramePixels& frame) { return AgentCompositeJpegOnLaneThread(frame); };
+    return boundaries;
+}
 
 // The session could not be confirmed closed: a starter or a Live worker that was given up on may still hold a body. The lease is
 // not released before the process ends, so the process ends here with its exit code and no destructor runs. The operating system
@@ -289,8 +310,8 @@ using ProductSession = WpdCameraAgentSession<ProductLiveCamera, ProductAgentBack
 // returns, so the caller releases the lease only after that. When it was not confirmed
 // closed, this function does not return: the process ends with the lease still held.
 int Serve(const AgentArguments& arguments, HANDLE parent) {
-    ProductSession session;
-    WpdCameraAgentDispatcher<ProductSession> dispatcher(
+    ProductSession session(ProductBoundaries());
+    WpdCameraAgentV2Dispatcher<ProductSession> dispatcher(
         session, arguments.parent_process_id,
         [parent] { return WaitForSingleObject(parent, 0) == WAIT_TIMEOUT; },
         [](std::string_view line) { Log(line); });
