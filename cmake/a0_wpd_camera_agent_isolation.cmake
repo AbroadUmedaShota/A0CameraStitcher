@@ -23,10 +23,33 @@ set(A0_WPD_CAMERA_AGENT_ALLOWED_SOURCES
     src/phase0/transport_error.cpp
     src/phase0/sha256_hex.cpp
     src/phase0/wpd_identity.cpp)
-set(A0_WPD_CAMERA_AGENT_ALLOWED_LIBRARIES a0_wpd_live_view_transfer a0_wpd_live_view_codec)
+# The libraries of the stage 2 lanes: the reader of the condition and the drawing of C with its plan, the check of a hand step and the cover
+# check, and the components of a registration. Not the estimator (a0_m2_content_registration, a0_m2_seam_gate), the capture's decision
+# (a0_m2_capture_registration) or the writers of a condition (a0_m2_fixed_composite_condition_writer): step 7 refuses them.
+set(A0_WPD_CAMERA_AGENT_ALLOWED_LIBRARIES a0_wpd_live_view_transfer a0_wpd_live_view_codec
+    a0_m2_fixed_composite_v2 a0_m2_fixed_composite a0_m2_rig_profile_v2 a0_m2_seam_blend a0_m2_fixed_composite_maps a0_m2_registration_pose
+    a0_m2_render a0_m2_confirmed_position a0_m2_registration_components)
 set(A0_WPD_CAMERA_AGENT_ALLOWED_LIBRARY_SOURCES
     src/phase0/experimental/wpd_live_view_transfer.cpp
-    src/phase0/experimental/wpd_live_view_codec.cpp)
+    src/phase0/experimental/wpd_live_view_codec.cpp
+    src/m2/render.cpp
+    src/m2/document_render.cpp
+    src/m2/evaluation_render_conditions.cpp
+    src/m2/fixed_scale_correction.cpp
+    src/m2/fixed_composite_maps.cpp
+    src/m2/fixed_composite_condition_v2.cpp
+    src/m2/fixed_composite_creation.cpp
+    src/m2/fixed_scale_correction_v2.cpp
+    src/m2/fixed_composite_condition_v3.cpp
+    src/m2/fixed_composite_creation_v3.cpp
+    src/m2/seam_blend.cpp
+    src/m2/registration_pose.cpp
+    src/m2/rig_profile_v2.cpp
+    src/m2/registration_components.cpp
+    src/m2/confirmed_position_check.cpp)
+# The one target without sources that the Agent may link: the nominal folder of the Live View map S (the generated header of the nominal S).
+# It is let through only in the form cmake/a0_live_view_map.cmake gives it (step 6).
+set(A0_WPD_CAMERA_AGENT_ALLOWED_INTERFACE_LIBRARIES a0_live_view_map_nominal)
 
 # True when `text` contains one of the forbidden definition names (case
 # insensitive). Sets `out_var` to the name found, or to the empty string.
@@ -211,10 +234,39 @@ function(a0_wpd_camera_agent_assert_isolated target)
 
     # 6. Every source that is compiled into the Agent is on the allowlist, and so is every library target it reaches (the source checks
     #    read exactly the listed sources). A library target that is not listed, or a listed library that holds a source that is not listed,
-    #    is refused.
+    #    is refused. A target without sources is let through only when it is named in A0_WPD_CAMERA_AGENT_ALLOWED_INTERFACE_LIBRARIES and has
+    #    the form of a folder of the Live View map: an INTERFACE library with no sources, no link, no definition, no option, no link option,
+    #    and one include directory, the nominal folder of this build folder (compared after normalizing the path).
     a0_wpd_camera_agent_assert_listed_sources("${target}" "${A0_WPD_CAMERA_AGENT_ALLOWED_SOURCES}" "the Agent target")
+    file(TO_CMAKE_PATH "${CMAKE_BINARY_DIR}/generated/live-view-map/nominal" a0_nominal_folder)
+    string(TOLOWER "${a0_nominal_folder}" a0_nominal_folder)
     foreach(a0_reached IN LISTS a0_seen)
         if("${a0_reached}" STREQUAL "${target}")
+            continue()
+        endif()
+        if("${a0_reached}" IN_LIST A0_WPD_CAMERA_AGENT_ALLOWED_INTERFACE_LIBRARIES)
+            get_target_property(a0_type "${a0_reached}" TYPE)
+            if(NOT "${a0_type}" STREQUAL "INTERFACE_LIBRARY")
+                message(FATAL_ERROR "A0CameraStitcher.WpdCameraAgent reaches ${a0_reached}, which is let through only as an INTERFACE library.")
+            endif()
+            foreach(a0_property SOURCES INTERFACE_SOURCES INTERFACE_LINK_LIBRARIES INTERFACE_COMPILE_DEFINITIONS INTERFACE_COMPILE_OPTIONS
+                    INTERFACE_LINK_OPTIONS INTERFACE_SYSTEM_INCLUDE_DIRECTORIES INTERFACE_PRECOMPILE_HEADERS)
+                get_target_property(a0_entries "${a0_reached}" ${a0_property})
+                if(NOT "${a0_entries}" STREQUAL "" AND NOT "${a0_entries}" MATCHES "NOTFOUND$")
+                    message(FATAL_ERROR "A0CameraStitcher.WpdCameraAgent reaches ${a0_reached}, which must have no ${a0_property}.")
+                endif()
+            endforeach()
+            get_target_property(a0_entries "${a0_reached}" INTERFACE_INCLUDE_DIRECTORIES)
+            list(LENGTH a0_entries a0_count)
+            file(TO_CMAKE_PATH "${a0_entries}" a0_entry)
+            string(TOLOWER "${a0_entry}" a0_entry)
+            string(REGEX REPLACE "/+" "/" a0_entry "${a0_entry}")
+            string(REPLACE "/./" "/" a0_entry "${a0_entry}")
+            string(REGEX REPLACE "/$" "" a0_entry "${a0_entry}")
+            if(NOT a0_count EQUAL 1 OR NOT "${a0_entry}" STREQUAL "${a0_nominal_folder}")
+                message(FATAL_ERROR "A0CameraStitcher.WpdCameraAgent reaches ${a0_reached}, whose include directory must be the nominal folder of the "
+                    "Live View map and nothing else.")
+            endif()
             continue()
         endif()
         if(NOT "${a0_reached}" IN_LIST A0_WPD_CAMERA_AGENT_ALLOWED_LIBRARIES)
@@ -224,10 +276,42 @@ function(a0_wpd_camera_agent_assert_isolated target)
         a0_wpd_camera_agent_assert_listed_sources("${a0_reached}" "${A0_WPD_CAMERA_AGENT_ALLOWED_LIBRARY_SOURCES}" "the library ${a0_reached}")
     endforeach()
 
-    # 7. No development library and no development source is linked or compiled in.
+    # 6b. The include directories of the Agent and of everything it reaches name no folder of the Live View map but the nominal one: not the
+    #     measured folder (S of a body) and not the synthetic one (the made-up S of the tests), in any spelling.
+    foreach(a0_current IN LISTS a0_seen)
+        if("${a0_current}" STREQUAL "${target}")
+            set(a0_properties INCLUDE_DIRECTORIES INTERFACE_INCLUDE_DIRECTORIES INTERFACE_SYSTEM_INCLUDE_DIRECTORIES COMPILE_OPTIONS INTERFACE_COMPILE_OPTIONS)
+        else()
+            set(a0_properties INTERFACE_INCLUDE_DIRECTORIES INTERFACE_SYSTEM_INCLUDE_DIRECTORIES INTERFACE_COMPILE_OPTIONS)
+        endif()
+        foreach(a0_property IN LISTS a0_properties)
+            get_target_property(a0_entries "${a0_current}" ${a0_property})
+            if("${a0_entries}" STREQUAL "" OR "${a0_entries}" MATCHES "NOTFOUND$")
+                continue()
+            endif()
+            string(REPLACE "\\" "/" a0_entries "${a0_entries}")
+            string(TOLOWER "${a0_entries}" a0_entries)
+            while(a0_entries MATCHES "/[.]/")
+                string(REPLACE "/./" "/" a0_entries "${a0_entries}")
+            endwhile()
+            if(a0_entries MATCHES "live-view-map/+(measured|synthetic)" OR a0_entries MATCHES "live-view-map/*($|;)"
+                    OR (a0_entries MATCHES "live-view-map" AND a0_entries MATCHES "/[.][.](/|$|;)"))
+                message(FATAL_ERROR "A0CameraStitcher.WpdCameraAgent reaches a folder of the Live View map other than the nominal one (${a0_property} of ${a0_current}).")
+            endif()
+        endforeach()
+    endforeach()
+
+    # 6c. The Agent's build folder has no values of S: the measured folder of this build folder holds the nominal S (its label is "none").
+    if(NOT "${a0_live_view_map_measured_label}" STREQUAL "none")
+        message(FATAL_ERROR "A0CameraStitcher.WpdCameraAgent: the measured folder of the Live View map of this build folder does not hold the nominal S.")
+    endif()
+
+    # 7. No development library and no development source is linked or compiled in: nor the estimator, the capture's decision or a writer of a
+    #    condition.
     a0_assert_no_link_dependency("${target}"
         FORBIDDEN_LIBRARIES a0_m2_offline_stitcher a0_m2_fixed_composite_recalibration a0_recalibration_grid_reading a0_m2_capture_registration a0_phase0_core
+            a0_m2_content_registration a0_m2_fixed_composite_condition_writer a0_m2_seam_gate
         FORBIDDEN_SOURCES "/experimental/wpd_dual_preview_" "/experimental/wpd_settings_" "/experimental/wpd_recalibration_"
             "/experimental/still_review_main" "/nikon_.*\\.cpp$"
-            "/wpd_transport\\.cpp$" "/phase0\\.cpp$")
+            "/wpd_transport\\.cpp$" "/phase0\\.cpp$" "/fixed_composite_condition_write[a-z0-9_]*\\.cpp$")
 endfunction()

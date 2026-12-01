@@ -245,9 +245,14 @@ if(A0_BUILD_WPD_CAMERA_AGENT)
     target_include_directories(A0CameraStitcher.WpdCameraAgent PRIVATE src/phase0/include src/common/include)
     target_compile_definitions(A0CameraStitcher.WpdCameraAgent PRIVATE UNICODE _UNICODE NOMINMAX)
     target_link_libraries(A0CameraStitcher.WpdCameraAgent PRIVATE a0_wpd_live_view_transfer advapi32 bcrypt ole32 shell32 windowscodecs PortableDeviceGuids)
+    # The libraries of the stage 2 lanes (the allowlist of cmake/a0_wpd_camera_agent_isolation.cmake; src/m2/include comes with them) and the
+    # nominal folder of the Live View map S.
+    target_link_libraries(A0CameraStitcher.WpdCameraAgent PRIVATE a0_m2_fixed_composite_v2 a0_m2_fixed_composite a0_m2_rig_profile_v2 a0_m2_seam_blend
+        a0_m2_fixed_composite_maps a0_m2_registration_pose a0_m2_render a0_m2_confirmed_position a0_m2_registration_components a0_live_view_map_nominal)
     if(MSVC)
-        # /utf-8: the Live worker's sentences are Japanese.
-        target_compile_options(A0CameraStitcher.WpdCameraAgent PRIVATE /W4 /permissive- /EHsc /utf-8)
+        # /utf-8: the Live worker's sentences are Japanese. /fp:precise (the compiler's default, written out): the header-only arithmetic of the
+        # lanes is compiled with the option of the window, the host tests and the m2 libraries.
+        target_compile_options(A0CameraStitcher.WpdCameraAgent PRIVATE /W4 /permissive- /EHsc /fp:precise /utf-8)
         # The map of the linked executable is read after the build to check that no development symbol is present.
         target_link_options(A0CameraStitcher.WpdCameraAgent PRIVATE /MAP)
     else()
@@ -1652,9 +1657,9 @@ if(BUILD_TESTING)
     add_executable(a0_agent_stage2_link_closure_tests tests/agent_stage2_link_closure_tests.cpp)
     target_include_directories(a0_agent_stage2_link_closure_tests PRIVATE src/phase0/include src/common/include)
     target_link_libraries(a0_agent_stage2_link_closure_tests PRIVATE a0_m2_confirmed_position a0_m2_fixed_composite_v2 a0_m2_fixed_composite a0_m2_seam_blend
-        a0_m2_seam_gate a0_m2_fixed_composite_maps a0_m2_registration_pose a0_m2_registration_components a0_m2_render a0_live_view_map_nominal)
+        a0_m2_fixed_composite_maps a0_m2_registration_pose a0_m2_registration_components a0_m2_render a0_live_view_map_nominal)
     a0_defer_to_end_of_configure(a0_assert_no_link_dependency a0_agent_stage2_link_closure_tests
-        FORBIDDEN_LIBRARIES a0_m2_content_registration a0_m2_capture_registration a0_m2_fixed_composite_condition_writer
+        FORBIDDEN_LIBRARIES a0_m2_content_registration a0_m2_capture_registration a0_m2_fixed_composite_condition_writer a0_m2_seam_gate
         FORBIDDEN_SOURCES "/fixed_composite_condition_write[a-z0-9_]*\\.cpp$")
     if(MSVC)
         target_compile_options(a0_agent_stage2_link_closure_tests PRIVATE /W4 /permissive- /EHsc /fp:precise /utf-8)

@@ -1,5 +1,5 @@
 # Runs the program of agent_stage2_link_closure and reads the map of its link (-DEXE=<exe> -DMAP=<map file>).
-# The program is linked without a0_m2_content_registration and a0_m2_capture_registration (the estimator and the capture's decision) and without
+# The program is linked without a0_m2_content_registration, a0_m2_seam_gate and a0_m2_capture_registration (the estimator and the capture's decision) and without
 # a0_m2_fixed_composite_condition_writer (the camera program reads conditions and writes none); the map must hold no object of those libraries and no
 # name of a writer. The objects that must be in it are the control: they show that the map was read and that the libraries the closure is made of
 # were linked. The check must also fail on copies of the map with such an object or name added.
@@ -22,7 +22,7 @@ function(a0_check_stage2_closure_map a0_map out_var)
             list(APPEND a0_violations "the map has no object ${a0_object}.obj: the closure is not what this test expects")
         endif()
     endforeach()
-    foreach(a0_object content_registration capture_registration)
+    foreach(a0_object content_registration capture_registration seam_gate seam_gate_decision)
         if(a0_map MATCHES "[ :\\/]${a0_object}([.]cpp)?[.]obj")
             list(APPEND a0_violations "the map has an object of ${a0_object}: the closure reaches the estimator or the capture's decision")
         endif()
@@ -49,6 +49,7 @@ endif()
 foreach(a0_case
         "content_registration.obj|an object of content_registration"
         "capture_registration.obj|an object of capture_registration"
+        "a0_m2_seam_gate:seam_gate.obj|an object of seam_gate"
         "a0_m2_fixed_composite_condition_writer:fixed_composite_condition_write_v3.obj|an object of the condition writers")
     string(REPLACE "|" ";" a0_parts "${a0_case}")
     list(GET a0_parts 0 a0_object)
@@ -64,4 +65,4 @@ foreach(a0_name WriteFixedCompositeConditionV3 CopyFixedCompositeProfile)
         message(FATAL_ERROR "link closure: blind, a copy of the map with ${a0_name} added is not reported")
     endif()
 endforeach()
-message(STATUS "link closure: no object of content_registration, capture_registration or a condition writer and no name of a writer in the map")
+message(STATUS "link closure: no object of content_registration, seam_gate, capture_registration or a condition writer and no name of a writer in the map")
