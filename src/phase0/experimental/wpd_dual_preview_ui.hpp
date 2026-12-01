@@ -2159,6 +2159,12 @@ void StartCaptureWorker(int index){
     // Only a pair capture is given the position that C was drawn with (a calibration's pair is not: it is a sample for the condition).
     std::optional<a0::m2::experimental::ConfirmedPosition> confirmed=index==2?pending_confirmed:std::nullopt;
 #if defined(A0_ENABLE_WPD_RECALIBRATION)
+    if(calibration_record){
+        // The pair of a calibration is given no position, but the pair of its drawing is composed after the decision as any pair capture is, with
+        // the geometry and the position that C was drawn with when this shot was asked for: both are kept with the pair (ComposeDecidedRecalibrationPair).
+        calibration_record->geometry=pending_geometry;
+        calibration_record->position=confirmed;
+    }
     if(calibration_record)confirmed.reset();
     if(calibration_record || index!=2)EndLiveCaptureHold();
 #else

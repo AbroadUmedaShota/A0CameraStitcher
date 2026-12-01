@@ -127,7 +127,12 @@ int RunRecalibrationUiSmoke(const std::filesystem::path& fixtures,const std::fil
         const auto seen_count=[&]{std::lock_guard lock(seen_mutex);return seen.size();};
         // The decided pair (the flow's compose_pair): a stand-in for the composite that returns at once and counts how many were asked for.
         std::atomic<unsigned> composer_calls{0};
+        // What the last decided pair was given in its record: the geometry and the position that its shot was asked for with.
+        std::mutex composer_mutex;
+        std::optional<ReviewGeometry> composer_geometry;
+        std::optional<m2e::ConfirmedPosition> composer_position;
         recal_ui.decided_composer=[&](const RecalibrationCaptureRecord& record){
+            {std::lock_guard lock(composer_mutex);composer_geometry=record.geometry;composer_position=record.position;}
             ++composer_calls;
             CaptureUiOutcome outcome;
             outcome.originals=record.originals;
@@ -356,6 +361,7 @@ int RunRecalibrationUiSmoke(const std::filesystem::path& fixtures,const std::fil
             set_gate(false);                                   // the job waits, so that the screen of the computation can be looked at
             fresh();press(kRecalStart);
             check(phase()==RecalPhase::capturing && capture_pending.has_value() && *capture_pending==2 && stopping,"shot: the same request as the pair capture, Live is asked to stop");
+            const auto shot_geometry=pending_geometry;   // what the pair capture of this shot is given as its geometry
             check(backend_calls==0 && !CanFocus(*cameras[0]) && !CanFocus(*cameras[1]),"shot: nothing is taken until Live has stopped");
             tick();check(!IsWindowEnabled(recal_enter_button) && !shown(kRecalStart),"shot: no button while the pair is taken");
             check(lit_pixels(12,mid()+120,988,mid()+300)>300,"shot: the screen says that the pair is being taken");
@@ -440,6 +446,39 @@ int RunRecalibrationUiSmoke(const std::filesystem::path& fixtures,const std::fil
                 recal_ui.decided_mark->row==a0::phase0::experimental::RecalibrationComposedOnUncheckedRow(RecalibrationMarkState::unchecked),
                 "confirm: the decided pair was begun with the mark that the confirmation wrote (unchecked) and the shared sentence");
             check(has(capture_status,L"decided-pair.jpg") && has(capture_status,L"未確認の校正として更新しました"),"confirm: the decided pair is shown under the status of the decision");
+            {   // The pair of the drawing keeps what its shot was asked for with, and the composite of the decision is given it (the same geometry as a pair capture's).
+                const auto same_geometry=[](const ReviewGeometry& a,const ReviewGeometry& b){
+                    return a.width==b.width && a.height==b.height && a.overlap==b.overlap && a.vertical==b.vertical && a.revision==b.revision && a.orientation==b.orientation;
+                };
+                std::lock_guard lock(composer_mutex);
+                check(composer_geometry && same_geometry(*composer_geometry,shot_geometry),"confirm: the decided pair is given the geometry that its shot was asked for with");
+                check(!composer_position,"confirm: no position was drawn at the shot, so the record holds none");
+            }
+            {   // The position of the decided pair: kept while the condition in force is the one it belongs to, dropped when the condition was replaced.
+                const auto& in_force=selection;   // the selection of the condition in force that the capture's reader made above
+                const auto* loaded=now_in_force;
+                check(loaded!=nullptr,"decided position: the condition in force is a v3");
+                if(loaded){
+                    RecalibrationCaptureRecord held;
+                    m2e::ConfirmedPosition given;given.source=m2e::ConfirmedPositionSource::fixed_condition;given.serial=7;given.condition_sha256=loaded->file_sha256;
+                    held.position=given;
+                    const auto kept=RecalibrationDecidedPosition(held,in_force);
+                    check(kept && kept->serial==7 && kept->source==m2e::ConfirmedPositionSource::fixed_condition && kept->condition_sha256==loaded->file_sha256,
+                        "decided position: a position of the condition in force is given as it was");
+                    held.position->source=m2e::ConfirmedPositionSource::manual;
+                    held.position->base_source=m2e::ConfirmedPositionSource::fixed_condition;
+                    held.position->manual_entered=m2e::HandCounts{1,0,0};
+                    const auto by_hand=RecalibrationDecidedPosition(held,in_force);
+                    check(by_hand && by_hand->source==m2e::ConfirmedPositionSource::manual && by_hand->manual_entered && *by_hand->manual_entered==m2e::HandCounts{1,0,0},
+                        "decided position: a position set by hand is given as it was while the condition is the same");
+                    held.position->condition_sha256=std::string(64,'f')==loaded->file_sha256?std::string(64,'e'):std::string(64,'f');
+                    check(!RecalibrationDecidedPosition(held,in_force),"decided position: a position of another condition (the condition was replaced) is dropped, a hand position with it");
+                    held.position.reset();
+                    check(!RecalibrationDecidedPosition(held,in_force),"decided position: no position at the shot, none is given");
+                    held.position=given;
+                    check(!RecalibrationDecidedPosition(held,m2e::FixedCompositeSelection{}),"decided position: no condition in force, no position");
+                }
+            }
             const auto staging=canned?canned->staging_folder:fs::path{};
             check(fs::exists(staging/"confirmation.json") && ps::ReadText(staging/"confirmation.json").find("\"unverified\":true")!=std::string::npos,"confirm: the record says it is unchecked");
             shot("5-after-unchecked-use-1000",true);
@@ -511,6 +550,7 @@ int RunRecalibrationUiSmoke(const std::filesystem::path& fixtures,const std::fil
             check(has(capture_status,L"前の校正のまま"),"quit: the status line says the earlier calibration stays");
             check(wait_until([&]{return composer_calls==composed_before+1 && !recal_ui.composing.valid();},5000),"quit: the pair of the drawing is composed with the earlier calibration, once");
             check(recal_ui.decided_mark && !recal_ui.decided_mark->row,"quit: the earlier calibration carries no unchecked mark, so the decided pair says nothing of one");
+            {std::lock_guard lock(composer_mutex);check(composer_geometry.has_value(),"quit: the decided pair is given the geometry of its shot");}
             // The same result, used: a checked calibration carries no mark.
             click(kRecalEnterId,recal_enter_button);tick();fresh();press(kRecalStart);finish_workers();
             check(wait_until([&]{return phase()==RecalPhase::result;},60000),"checked 2: the result arrives");
