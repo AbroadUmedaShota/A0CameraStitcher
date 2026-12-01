@@ -6,23 +6,32 @@
 // measurement before it; a measuring that fails leaves nothing "measuring"; a body that says near horizontal marks the value old; the
 // words say how long ago, never the time of day; the log lines hold no path.
 //
-// -DSOURCE_ROOT is given as the first argument (the repository root), for the checks of the source text.
+// Part 2, the session (wpd_camera_agent_v3_session.hpp): what a capture hands the session, what the level row of each camera says, and that
+// nothing that decides reads it.
+//
+// The repository root is given as the first argument, for the checks of the source text.
 
+#include "a0/phase0/experimental/wpd_camera_agent_v3_dispatcher.hpp"
 #include "a0/phase0/experimental/mat_tilt_board.hpp"
+#include "record_root_test_seam.hpp"
 
 #include <atomic>
 #include <chrono>
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <memory>
 #include <sstream>
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <tuple>
+#include <variant>
 #include <vector>
 
 namespace {
 namespace fs = std::filesystem;
+namespace records = a0::phase0::record_store;
 namespace mtd = a0::m2::experimental::grid_sheet_tilt_display;
 namespace gst = a0::m2::experimental::grid_sheet_tilt;
 namespace mr = a0::m2::render;
@@ -401,6 +410,553 @@ void TestBoardHeaderReadsNoDecision(const fs::path& root) {
         Check(text.find(name) == std::string::npos, std::string("the board does not include ") + name);
     Check(text.find("#if") == std::string::npos && text.find("_override") == std::string::npos, "the board holds no #if and no name ending in _override");
 }
+// ---------------------------------------------------------------------------------------------------------------------------
+// Part 2, the session (wpd_camera_agent_v3_session.hpp): what a capture hands the session, what the level row says, and that no
+// decision reads it. The stage 2 session is a fake that gives the newest level of each camera and walks the Live states a capture goes
+// through; the measuring is the made-up function again.
+
+const std::vector<std::string> kAliases{"CAM-A", "CAM-B"};
+const std::string kRegistration(64, 'a');
+using Code = WpdAgentV3PressCode;
+using Press = WpdAgentV3Press;
+
+class Sandbox final {
+public:
+    Sandbox() : parent_(fs::temp_directory_path().lexically_normal()) {
+        if (parent_.filename().empty()) parent_ = parent_.parent_path();
+        const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+        directory_ = parent_ / ("a0-agent-photo-tilt-" + std::to_string(stamp));
+        Check(fs::create_directory(directory_), "test storage is exclusive");
+        records::test_seam::SetKnownFolderBase(directory_ / "A0CameraStitcher");
+        records::test_seam::SetDriveType(DRIVE_FIXED);
+    }
+    ~Sandbox() {
+        if (directory_.parent_path() == parent_ && directory_.filename().native().starts_with(L"a0-agent-photo-tilt-")) {
+            std::error_code ignored;
+            fs::remove_all(directory_, ignored);
+        }
+    }
+    Sandbox(const Sandbox&) = delete;
+    Sandbox& operator=(const Sandbox&) = delete;
+
+private:
+    fs::path parent_;
+    fs::path directory_;
+};
+
+struct FakeLive {
+    WpdAgentCameraState camera{WpdAgentCameraState::Stopped};
+    WpdAgentV2Placement placement;
+    bool start_allowed{true};
+    bool finish_live_close{};
+    // A restart leaves the cameras on their way up (Starting) until the test says they run.
+    bool restart_stays_starting{};
+    std::vector<std::pair<std::string, std::optional<D810LevelSample>>> levels{{"CAM-A", std::nullopt}, {"CAM-B", std::nullopt}};
+};
+
+class FakeStage2 final {
+public:
+    explicit FakeStage2(FakeLive& live) : live_(live) {}
+    std::vector<std::string> RegisteredAliases() { return kAliases; }
+    std::vector<WpdAgentV2StepSizeText> StepSizes() {
+        return {{WpdAgentV2StepSize::Fine, "4 px"}, {WpdAgentV2StepSize::Coarse, "12 px"}};
+    }
+    std::variant<WpdAgentV2StatePayload, WpdAgentV2Rejection> State() {
+        WpdAgentV2StatePayload state;
+        for (const auto& alias : kAliases) {
+            WpdAgentCameraStatus camera;
+            camera.alias = alias;
+            camera.state = live_.camera;
+            state.cameras.push_back(camera);
+            state.level.push_back({alias, "カメラ", WpdAgentV2LevelMark::None, "水準器"});
+        }
+        const bool running = live_.camera == WpdAgentCameraState::Live;
+        state.presses = {{WpdAgentV2Press::StartLive, live_.start_allowed, live_.start_allowed ? "" : "ライブを開始できません"},
+            {WpdAgentV2Press::StopLive, running, running ? "" : "ライブは止まっています"},
+            {WpdAgentV2Press::StepPosition, running, running ? "" : "ライブは止まっています"}};
+        state.composite.rows = {{"unconfirmed", "未確認"}};
+        state.placement = live_.placement;
+        state.step_cameras = {{"CAM-B", "右の映像"}};
+        return state;
+    }
+    bool Press(const WpdAgentV2Request& request) {
+        if (request.press == WpdAgentV2Press::StopLive && live_.camera == WpdAgentCameraState::Live) {
+            live_.camera = WpdAgentCameraState::Stopping;
+            live_.start_allowed = false;
+            return true;
+        }
+        if (request.press == WpdAgentV2Press::StartLive && live_.start_allowed) {
+            live_.camera = live_.restart_stays_starting ? WpdAgentCameraState::Starting : WpdAgentCameraState::Live;
+            live_.start_allowed = false;
+            return true;
+        }
+        return false;
+    }
+    std::variant<WpdAgentFramePayload, WpdAgentV2Rejection> Frame(const std::string&) { return WpdAgentV2Rejection::LiveViewFrameUnavailable; }
+    std::variant<WpdAgentV2CompositeFramePayload, WpdAgentV2Rejection> CompositeFrame() { return WpdAgentV2Rejection::CompositeFrameUnavailable; }
+    std::vector<std::pair<std::string, std::optional<D810LevelSample>>> NewestLevelSamples() { return live_.levels; }
+    void Tick() {
+        if (live_.finish_live_close && live_.camera == WpdAgentCameraState::Stopping) {
+            live_.camera = WpdAgentCameraState::Stopped;
+            live_.start_allowed = true;
+        }
+    }
+    void RequestStop() {}
+    void StopAndClose() {}
+
+    FakeLive& live_;
+};
+
+using Session = WpdCameraAgentV3Session<FakeStage2>;
+
+// The two originals of a pair as a capture would hand them over: the profile is made up (the measuring is a function of the test).
+std::vector<MatTiltSource> PairSources(bool with_profile = true) { return TwoSources(Clock::now(), with_profile); }
+
+class Rig {
+public:
+    // `measure` empty: the session is given no measuring (the dormant form).
+    explicit Rig(MatTiltMeasureOne measure = {}, MatTiltLowPriority low = {}) : root_(records::TrustedRecordRoot::ForKnownFolder()) {
+        boundaries_ = std::make_unique<WpdAgentStage3Boundaries<FakeStage2>>(WpdAgentStage3Boundaries<FakeStage2>{root_, [] { return kRegistration; }});
+        auto& b = *boundaries_;
+        b.settings_write_hold = [] { return SettingsWriteHoldsCapture(std::nullopt, true); };
+        b.capture_ready = [](FakeStage2&) { return true; };
+        b.capture_lifetime_permits = [] { return true; };
+        b.freeze_capture = [this](FakeStage2&, const records::RunId& id, const std::vector<std::string>&, std::string_view,
+            WpdAgentStillClock::time_point, std::uint32_t) {
+            WpdAgentStillCaptureJob job;
+            job.run = [this, run = id.Str()](CameraHoldSession&, WpdAgentStillCaptureControl&) {
+                ++captures_run;
+                WpdAgentStillCaptureCompletion completion;
+                completion.result.run_id = run;
+                completion.result.kind = WpdAgentV3ResultKind::OriginalsOnly;
+                completion.result.camera_side = WpdAgentV3CameraSide::Complete;
+                completion.result.choices = {WpdAgentV3Choice::Retake, WpdAgentV3Choice::Calibrate};
+                completion.result.rows = {{"result", "原画像を保存しました"}};
+                completion.result.images = {{WpdAgentV3ImageRole::Original, "CAM-A", std::string(64, 'c'), 30},
+                    {WpdAgentV3ImageRole::Original, "CAM-B", std::string(64, 'd'), 40}};
+                completion.may_restart = true;
+                completion.mat_tilt_sources = sources_of_the_capture;
+                return completion;
+            };
+            job.finish = [](const WpdAgentStillCaptureCompletion&) {};
+            return std::optional{std::move(job)};
+        };
+        b.before_capture_restart = [] {};
+        b.measure_mat_tilt = std::move(measure);
+        b.mat_tilt_low_priority = std::move(low);
+        b.mat_tilt_log = lines_.Sink();
+        session_ = std::make_unique<Session>(*boundaries_, live);
+        // The first root asks for the acknowledgement of its hold; the cameras run.
+        const auto state = StatePayload();
+        Check(state.holds.size() == 1, "the new root holds once");
+        WpdAgentV3Request release;
+        release.operation = WpdAgentV3Operation::Press;
+        release.press = Press::ReleaseCameraHold;
+        release.seen_hold_serial = state.holds.front().hold_serial;
+        Check(!session_->Press(release), "the hold of the new root is released");
+        live.camera = WpdAgentCameraState::Live;
+        live.start_allowed = false;
+        Check(StatePayload().capture.allowed.allowed, "a capture is allowed");
+    }
+    ~Rig() {
+        try { session_->StopAndClose(); } catch (...) {}
+    }
+
+    WpdAgentV3StatePayload StatePayload() {
+        auto answer = session_->State();
+        const auto* state = std::get_if<WpdAgentV3StatePayload>(&answer);
+        Check(state != nullptr, "the session says its state (the pipe agreement accepts it)");
+        return *state;
+    }
+    std::optional<Code> PressNow(Press press, std::uint32_t seen = 0) {
+        WpdAgentV3Request request;
+        request.operation = WpdAgentV3Operation::Press;
+        request.press = press;
+        request.seen_serial = seen;
+        return session_->Press(request);
+    }
+    // Ticks until `done` holds (at most two seconds).
+    template <class Done>
+    bool TickUntil(Done&& done) {
+        for (const auto end = std::chrono::steady_clock::now() + std::chrono::seconds{2}; std::chrono::steady_clock::now() < end;) {
+            session_->Tick();
+            if (done()) return true;
+            std::this_thread::sleep_for(std::chrono::milliseconds{1});
+        }
+        return done();
+    }
+    // A capture from the press to its end: the cameras close, the worker gives its completion, the session restarts the cameras.
+    void CaptureToItsEnd(std::vector<MatTiltSource> sources) {
+        sources_of_the_capture = std::move(sources);
+        const auto before = captures_run.load();
+        Check(!PressNow(Press::CapturePair), "the capture press is taken");
+        live.finish_live_close = true;
+        Check(TickUntil([&] { return captures_run.load() > before && StatePayload().capture.status == WpdAgentV3CaptureStatus::Ended; }),
+            "the capture ends");
+        live.finish_live_close = false;
+    }
+
+    FakeLive live;
+    std::atomic<unsigned> captures_run{};
+    std::vector<MatTiltSource> sources_of_the_capture;
+    Lines lines_;
+    Session& session() { return *session_; }
+
+private:
+    Sandbox sandbox_;
+    records::TrustedRecordRoot root_;
+    std::unique_ptr<WpdAgentStage3Boundaries<FakeStage2>> boundaries_;
+    std::unique_ptr<Session> session_;
+};
+
+WpdAgentV3PhotoTilt TiltOf(Rig& rig, const char* alias) {
+    for (const auto& entry : rig.StatePayload().level)
+        if (entry.alias == alias) return entry.photo_tilt;
+    throw std::runtime_error("no level row");
+}
+
+bool HasTimeOfDay(const std::string& text) {
+    for (std::size_t i = 1; i + 2 < text.size(); ++i)
+        if (text[i] == ':' && text[i - 1] >= '0' && text[i - 1] <= '9' && text[i + 1] >= '0' && text[i + 1] <= '9' && text[i + 2] >= '0' && text[i + 2] <= '9') return true;
+    return false;
+}
+
+// The mapping from a record to the level row: every state, the eight arrows, the words, and what the pipe allows.
+void TestRowOfARecord() {
+    using Figure = WpdAgentV3PhotoTiltFigure;
+    using State = WpdAgentV3PhotoTiltState;
+    namespace detail = a0::phase0::experimental::wpd_agent_v3_session_detail;
+    const auto record_of = [](const mtd::MatTiltResult& result, bool stale = false) {
+        mtd::MatTiltRecord record;
+        const auto token = mtd::BeginMatTilt(record);
+        mtd::SettleMatTilt(record, result, kTaken, token);
+        if (stale) mtd::MarkMatTiltMoved(record);
+        return record;
+    };
+    // None: never measured; measuring with no value before it.
+    {
+        mtd::MatTiltRecord never;
+        const auto row = detail::PhotoTiltOf(never, kNow);
+        Check(row.state == State::None && row.figure == Figure::None && !row.old && row.text.empty(), "never measured: none, no words");
+        mtd::MatTiltRecord measuring;
+        (void)mtd::BeginMatTilt(measuring);
+        const auto running = detail::PhotoTiltOf(measuring, kNow);
+        Check(running.state == State::None && running.text.empty(), "measuring with no value before: none, no words");
+    }
+    // Refused: no settings, and the other reasons; one line or two.
+    {
+        mtd::MatTiltRecord none;
+        const auto token = mtd::BeginMatTilt(none);
+        mtd::SettleMatTilt(none, mtd::MatTiltRefused(mtd::MatTiltReason::no_settings), kTaken, token);
+        const auto row = detail::PhotoTiltOf(none, kNow);
+        Check(row.state == State::Refused && row.figure == Figure::None && !row.old && row.text.size() == 1 &&
+            row.text[0] == "傾き: 校正の設定が無いので測れません", "no settings: refused, one line");
+        mtd::MatTiltRecord small;
+        const auto token2 = mtd::BeginMatTilt(small);
+        mtd::SettleMatTilt(small, mtd::MatTiltRefused(mtd::MatTiltReason::mat_too_small), kTaken, token2);
+        const auto row2 = detail::PhotoTiltOf(small, kNow);
+        Check(row2.state == State::Refused && row2.text.size() == 2 && row2.text[0] == "傾き: この写真では測れませんでした", "mat too small: refused, two lines");
+    }
+    // Parallel: a dot. Tilted and beyond: the arrow of the side the lens leans to, for the eight sides.
+    {
+        const auto row = detail::PhotoTiltOf(record_of(Value(0.25, 0.25, 0.0).result), kNow);
+        Check(row.state == State::Parallel && row.figure == Figure::Dot && !row.old && row.text.size() == 2, "parallel: a dot");
+    }
+    struct Lean {double x, y; Figure figure;};
+    const std::vector<Lean> leans{{0, -1, Figure::ArrowUp}, {1, -1, Figure::ArrowUpRight}, {1, 0, Figure::ArrowRight}, {1, 1, Figure::ArrowDownRight},
+        {0, 1, Figure::ArrowDown}, {-1, 1, Figure::ArrowDownLeft}, {-1, 0, Figure::ArrowLeft}, {-1, -1, Figure::ArrowUpLeft}};
+    for (const auto& lean : leans) {
+        const auto tilted = detail::PhotoTiltOf(record_of(Value(2.0, lean.x * 2.0, lean.y * 2.0).result), kNow);
+        Check(tilted.state == State::Tilted && tilted.figure == lean.figure && !tilted.old, "tilted: the arrow of its side");
+        const auto beyond = detail::PhotoTiltOf(record_of(Value(5.0, lean.x * 5.0, lean.y * 5.0).result), kNow);
+        Check(beyond.state == State::Beyond && beyond.figure == lean.figure, "beyond: the arrow of its side");
+    }
+    // Old: the mark of the body, and nothing else; a measured value that is old keeps its state and its arrow.
+    {
+        const auto row = detail::PhotoTiltOf(record_of(Value(2.0, 0.0, 2.0).result, true), kNow);
+        Check(row.old && row.state == State::Tilted && row.figure == Figure::ArrowDown && row.text[0].rfind("傾き（古い）: ", 0) == 0, "old: the body's mark");
+        const auto late = detail::PhotoTiltOf(record_of(Value(2.0, 0.0, 2.0).result), kTaken + std::chrono::hours{5});
+        Check(!late.old && late.text[1].find("1 時間より前の写真で測りました") != std::string::npos, "the passing of time alone does not make a value old");
+    }
+    // A refusal after a value: the value stays, with the words that say why.
+    {
+        auto record = record_of(Value(2.0, 0.0, 2.0).result);
+        const auto token = mtd::BeginMatTilt(record);
+        mtd::SettleMatTilt(record, mtd::MatTiltRefused(mtd::MatTiltReason::lines_unreadable), kNow, token);
+        const auto row = detail::PhotoTiltOf(record, kNow);
+        Check(row.state == State::Tilted && row.figure == Figure::ArrowDown && row.text.size() == 2 &&
+            row.text[1].find("前の値（12 分前の写真）のままです") != std::string::npos, "a refusal after a value keeps the value");
+    }
+    // What the pipe allows: every row of every state is a sentence of the display (no time of day, no camera alias, no path).
+    for (int minutes = 0; minutes <= 130; minutes += 13) {
+        for (const auto& lean : leans) {
+            for (const double tilt : {0.25, 0.53, 2.0, 3.54, 5.0}) {
+                auto record = record_of(Value(tilt, lean.x * tilt, lean.y * tilt).result);
+                mtd::NoteMatTiltCapture(record);
+                for (int kind = 0; kind < 3; ++kind) {
+                    auto shown = record;
+                    if (kind == 1) mtd::MarkMatTiltMoved(shown);
+                    if (kind == 2) (void)mtd::BeginMatTilt(shown);
+                    const auto row = detail::PhotoTiltOf(shown, kTaken + std::chrono::minutes{minutes});
+                    Check(!row.text.empty() && row.text.size() <= kWpdAgentV3MaxPhotoTiltLines, "a value has one or two lines");
+                    for (const auto& line : row.text) {
+                        Check(IsWpdAgentV3DisplayText(line) && !HasTimeOfDay(line), "a line is a sentence of the display and holds no time of day");
+                    }
+                }
+            }
+        }
+    }
+}
+
+void TestDormantWithoutAMeasuring() {
+    Rig rig;
+    rig.CaptureToItsEnd(PairSources());
+    for (int i = 0; i < 20; ++i) rig.session().Tick();
+    for (const char* alias : {"CAM-A", "CAM-B"}) {
+        const auto row = TiltOf(rig, alias);
+        Check(row.state == WpdAgentV3PhotoTiltState::None && row.figure == WpdAgentV3PhotoTiltFigure::None && !row.old && row.text.empty(),
+            "no measuring from the boundaries: every row is none with no words");
+    }
+    Check(rig.lines_.Taken().empty(), "nothing is measured and nothing is logged");
+}
+
+void TestOnePairOneMeasurement() {
+    FakeMeasure measure;
+    measure.tilt = 2.0;
+    Rig rig(measure.Function());
+    Check(TiltOf(rig, "CAM-A").state == WpdAgentV3PhotoTiltState::None, "before any capture: none");
+    rig.CaptureToItsEnd(PairSources());
+    Check(rig.TickUntil([&] { return TiltOf(rig, "CAM-B").state != WpdAgentV3PhotoTiltState::None; }), "the pair is measured after the capture");
+    for (const char* alias : {"CAM-A", "CAM-B"}) {
+        const auto row = TiltOf(rig, alias);
+        Check(row.state == WpdAgentV3PhotoTiltState::Tilted && row.figure == WpdAgentV3PhotoTiltFigure::ArrowDown && !row.old && row.text.size() == 2 &&
+            row.text[0] == "傾き: 映像の下の方へ 約 2.0°" && row.text[1] == "補正できる範囲（3.5°）の内です。1 分以内の写真で測りました",
+            "the row says the value, the direction and how long ago");
+    }
+    Check(measure.calls == 2, "each original is measured once");
+    // Never again for the same pair, however long the session runs.
+    for (int i = 0; i < 200; ++i) rig.session().Tick();
+    Check(measure.calls == 2, "no measurement on a timer");
+    // The next pair is measured once more.
+    rig.live.camera = WpdAgentCameraState::Live;
+    rig.live.start_allowed = false;
+    rig.CaptureToItsEnd(PairSources());
+    Check(rig.TickUntil([&] { return measure.calls == 4; }), "the next pair is measured");
+    for (int i = 0; i < 100; ++i) rig.session().Tick();
+    Check(measure.calls == 4, "again once per pair");
+    // Every line of the log holds no path.
+    for (const auto& line : rig.lines_.Taken()) Check(line.find('\\') == std::string::npos && line.find('/') == std::string::npos, "no path in the log: " + line);
+}
+
+void TestHeldBackWhileTheHostIsNotReady() {
+    FakeMeasure measure;
+    unsigned low_steps = 0;
+    Rig rig(measure.Function(), [&](const std::function<void()>& run) {
+        ++low_steps;
+        run();
+    });
+    rig.live.restart_stays_starting = true;
+    rig.CaptureToItsEnd(PairSources());
+    // The cameras are on their way up: nothing is measured, however many ticks pass; the rows stay none.
+    for (int i = 0; i < 50; ++i) rig.session().Tick();
+    Check(measure.calls == 0 && TiltOf(rig, "CAM-A").state == WpdAgentV3PhotoTiltState::None, "no measurement while a Live view is on its way up");
+    // A second capture runs while the first pair waits: still nothing, and the second pair replaces the first.
+    rig.live.camera = WpdAgentCameraState::Live;
+    rig.live.start_allowed = false;
+    rig.live.restart_stays_starting = false;
+    rig.sources_of_the_capture = PairSources();
+    Check(!rig.PressNow(Press::CapturePair), "a second capture is taken");
+    for (int i = 0; i < 20; ++i) rig.session().Tick();
+    Check(measure.calls == 0, "no measurement while a capture waits or runs");
+    rig.live.finish_live_close = true;
+    Check(rig.TickUntil([&] { return rig.StatePayload().capture.status == WpdAgentV3CaptureStatus::Ended; }), "the second capture ends");
+    Check(rig.TickUntil([&] { return measure.calls >= 2; }), "the waiting pair is measured once the cameras run");
+    for (int i = 0; i < 100; ++i) rig.session().Tick();
+    Check(measure.calls == 2 && low_steps == 1, "the second pair replaced the first: two originals measured, through the host's step once");
+}
+
+void TestNoSettingsAndRefusals() {
+    {
+        FakeMeasure measure;
+        Rig rig(measure.Function());
+        rig.CaptureToItsEnd(PairSources(false));
+        const auto row = TiltOf(rig, "CAM-A");
+        Check(row.state == WpdAgentV3PhotoTiltState::Refused && row.text.size() == 1 && row.text[0] == "傾き: 校正の設定が無いので測れません",
+            "a pair without settings says why at once");
+        for (int i = 0; i < 30; ++i) rig.session().Tick();
+        Check(measure.calls == 0, "a pair without settings is not measured");
+    }
+    {
+        FakeMeasure measure;
+        measure.throws = true;
+        Rig rig(measure.Function());
+        rig.CaptureToItsEnd(PairSources());
+        Check(rig.TickUntil([&] { return TiltOf(rig, "CAM-A").state == WpdAgentV3PhotoTiltState::Refused; }), "a measuring that fails says its picture could not be read");
+        const auto row = TiltOf(rig, "CAM-A");
+        Check(row.text.size() == 2 && row.text[0] == "傾き: この写真では測れませんでした", "the words of a picture that could not be read");
+    }
+}
+
+// The measured value is shown and decides nothing: with a value far beyond the range, the state, the answer to a capture press, the rows
+// of the presses and the placement are what they are with no value.
+struct Decisions {
+    bool allowed{};
+    std::optional<Code> code;
+    std::string reason;
+    std::vector<std::tuple<Press, bool, std::string>> presses;
+    WpdAgentV3PlacementSource source{};
+    std::uint32_t serial{};
+    std::size_t holds{};
+    WpdAgentV3SettingsStatus settings{};
+    bool operator==(const Decisions&) const = default;
+};
+
+Decisions DecisionsOf(Rig& rig) {
+    const auto state = rig.StatePayload();
+    Decisions d;
+    d.allowed = state.capture.allowed.allowed;
+    d.code = state.capture.allowed.code;
+    d.reason = state.capture.allowed.reason;
+    for (const auto& press : state.presses) d.presses.emplace_back(press.press, press.allowed, press.reason);
+    d.source = state.placement.source;
+    d.serial = state.placement.serial;
+    d.holds = state.holds.size();
+    d.settings = state.settings.status;
+    return d;
+}
+
+struct Outcome {
+    Decisions decisions;
+    WpdAgentV3PhotoTiltState tilt_state{};
+    std::optional<Code> answer_to_a_capture_press;
+};
+
+// One rig at a time: the root of the records is one per process in a test.
+Outcome RunWithTilt(bool measuring, double tilt) {
+    FakeMeasure with;
+    with.tilt = tilt;
+    Rig rig(measuring ? with.Function() : MatTiltMeasureOne{});
+    rig.CaptureToItsEnd(PairSources());
+    if (measuring) Check(rig.TickUntil([&] { return TiltOf(rig, "CAM-A").state != WpdAgentV3PhotoTiltState::None; }), "the value is shown");
+    for (int i = 0; i < 20; ++i) rig.session().Tick();
+    Outcome outcome;
+    outcome.decisions = DecisionsOf(rig);
+    outcome.tilt_state = TiltOf(rig, "CAM-A").state;
+    // A capture press with a stale serial: the answer is the same whatever the picture says.
+    outcome.answer_to_a_capture_press = rig.PressNow(Press::CapturePair, 7);
+    return outcome;
+}
+
+void TestTheValueDecidesNothing() {
+    const auto dormant = RunWithTilt(false, 0.0);
+    Check(dormant.tilt_state == WpdAgentV3PhotoTiltState::None, "the session with no measuring says none");
+    for (const double tilt : {0.1, 2.0, 80.0}) {
+        const auto measured = RunWithTilt(true, tilt);
+        Check(measured.tilt_state != WpdAgentV3PhotoTiltState::None, "the value is in the row");
+        Check(measured.decisions == dormant.decisions,
+            "the value decides nothing: the answer to a capture, the presses and the placement are those of a session with no value");
+        Check(measured.answer_to_a_capture_press == dormant.answer_to_a_capture_press, "a capture press is answered the same");
+    }
+}
+
+void TestBodyLevelMarksTheRowOld() {
+    FakeMeasure measure;
+    Rig rig(measure.Function());
+    rig.CaptureToItsEnd(PairSources());
+    Check(rig.TickUntil([&] { return TiltOf(rig, "CAM-A").state == WpdAgentV3PhotoTiltState::Tilted; }), "the value is shown");
+    Check(!TiltOf(rig, "CAM-A").old && !TiltOf(rig, "CAM-B").old, "a fresh value is not old");
+    // A body that does not say near horizontal changes nothing.
+    rig.live.levels = {{"CAM-A", Sample(true, false)}, {"CAM-B", std::nullopt}};
+    for (int i = 0; i < 5; ++i) rig.session().Tick();
+    Check(!TiltOf(rig, "CAM-A").old, "a body that points down does not mark old");
+    // A body that says near horizontal marks its own camera's row old.
+    rig.live.levels = {{"CAM-A", Sample(true, true)}, {"CAM-B", std::nullopt}};
+    rig.session().Tick();
+    const auto a = TiltOf(rig, "CAM-A");
+    Check(a.old && a.state == WpdAgentV3PhotoTiltState::Tilted && a.figure == WpdAgentV3PhotoTiltFigure::ArrowDown && a.text[0].rfind("傾き（古い）: ", 0) == 0,
+        "the row of that camera is old, with its value");
+    Check(!TiltOf(rig, "CAM-B").old, "the other camera's row is not");
+    // The old mark stays after the body points down again, until the next measurement.
+    rig.live.levels = {{"CAM-A", Sample(true, false)}, {"CAM-B", std::nullopt}};
+    for (int i = 0; i < 5; ++i) rig.session().Tick();
+    Check(TiltOf(rig, "CAM-A").old, "the mark stays until the next measurement");
+}
+
+// The text of a function (its braces balanced) that starts at `signature` in `text`; empty when it is not there.
+std::string FunctionText(const std::string& text, const std::string& signature) {
+    const auto at = text.find(signature);
+    if (at == std::string::npos) return {};
+    const auto open = text.find('{', at);
+    if (open == std::string::npos) return {};
+    int depth = 0;
+    for (std::size_t i = open; i < text.size(); ++i) {
+        if (text[i] == '{') ++depth;
+        if (text[i] == '}' && --depth == 0) return text.substr(at, i - at + 1);
+    }
+    return {};
+}
+
+bool MentionsTheTilt(const std::string& text) {
+    for (const char* word : {"mat_tilt", "MatTilt", "PhotoTilt", "photo_tilt", "grid_sheet_tilt"})
+        if (text.find(word) != std::string::npos) return true;
+    return false;
+}
+
+// The measurement is shown, never used: the functions that decide (the capture press, the presses, the holds, the settings, the
+// composite and the position) do not name it. A function of the session that does must be one that only shows it or runs its steps.
+void TestSourceKeepsTheValueApartFromEveryDecision(const fs::path& root) {
+    const fs::path headers = root / "src/phase0/include/a0/phase0/experimental";
+    const auto text_of = [&](const char* name) { return ReadText(headers / name); };
+    const auto session = text_of("wpd_camera_agent_v3_session.hpp");
+    for (const char* signature : {"std::optional<Code> CaptureRefusal(", "bool CanStopCapture()", "std::optional<Code> BeginCapture(", "WpdAgentCaptureCloseProgress CaptureClosed()",
+            "void AdvanceCapture()", "std::optional<Code> ReturnRefusal(", "static std::optional<Code> ReleaseAvailability(", "bool SettingsWriteBlocked()",
+            "static std::optional<Code> ApprovalAvailability(", "std::optional<Code> Approve(", "WpdAgentV3Settings Settings(", "std::optional<WpdAgentV3PressCode> Press(",
+            "void ObservePreflightSettings("}) {
+        const auto body = FunctionText(session, signature);
+        Check(!body.empty(), std::string("the session still has ") + signature);
+        Check(!MentionsTheTilt(body), std::string("a decision of the session does not name the tilt: ") + signature);
+    }
+    // State: the tilt is named on one line only, the line that makes the level rows.
+    const auto state = FunctionText(session, "std::variant<WpdAgentV3StatePayload, WpdAgentV3Rejection> State()");
+    Check(!state.empty(), "the session still has State");
+    std::istringstream lines(state);
+    unsigned named = 0;
+    for (std::string line; std::getline(lines, line);) {
+        if (!MentionsTheTilt(line)) continue;
+        ++named;
+        Check(line.find("state.level.push_back") != std::string::npos, "State names the tilt only where it makes the level rows");
+    }
+    Check(named == 1, "State names the tilt once");
+    // FinishCapture: the sources go to the board and nowhere else; the result of the capture does not read them.
+    const auto finish = FunctionText(session, "void FinishCapture(");
+    Check(!finish.empty(), "the session still has FinishCapture");
+    std::istringstream finish_lines(finish);
+    for (std::string line; std::getline(finish_lines, line);) {
+        if (!MentionsTheTilt(line)) continue;
+        Check(line.find("mat_tilt_sources") != std::string::npos || line.find("measure_mat_tilt") != std::string::npos || line.find("mat_tilt_.Queue") != std::string::npos,
+            "FinishCapture only hands the sources to the board: " + line);
+    }
+    // The capture: only the end of RunWpdAgentStillCapture, inside the branch of a complete and published pair, makes the sources; the
+    // composite, its record, the capture of the pair and the refusals never name the tilt.
+    const auto capture = text_of("wpd_camera_agent_v3_capture.hpp");
+    for (const char* signature : {"inline void AddComposite(", "inline void Compose(", "inline VerifiedStillPair CapturePair(", "inline ResultReason CompositionRefusal("}) {
+        const auto body = FunctionText(capture, signature);
+        Check(!body.empty(), std::string("the capture still has ") + signature);
+        Check(!MentionsTheTilt(body), std::string("the capture of the pair does not name the tilt: ") + signature);
+    }
+    const auto run = FunctionText(capture, "inline WpdAgentStillCaptureCompletion RunWpdAgentStillCapture(");
+    const std::string made_by = "completion.mat_tilt_sources = MatTiltSourcesOf(";
+    const std::string branch = "if (pair.complete && pair.published) {";
+    const auto made = run.find(made_by);
+    Check(made != std::string::npos && run.find(made_by, made + 1) == std::string::npos, "the sources are made once, at the end of the capture");
+    const auto branch_at = run.rfind(branch, made);
+    Check(branch_at != std::string::npos && made - branch_at < 400, "the sources are made only for a pair that is complete and published");
+    // The parts that decide the composite, the position, the registration, the hold and the settings do not know the board.
+    for (const char* name : {"live_registration_runtime.hpp", "live_placement.hpp", "agent_stage2_composite.hpp", "agent_stage2_condition.hpp", "agent_stage2_hand.hpp",
+            "pair_review_registration.hpp", "wpd_product_capture_gate.hpp", "camera_hold.hpp", "capture_hold_signals.hpp", "wpd_camera_agent_v3_press_judge.hpp",
+            "wpd_agent_paths.hpp", "capture_stage_text.hpp"})
+        Check(!MentionsTheTilt(text_of(name)), std::string(name) + " does not name the tilt");
+}
 }   // namespace
 
 int main(int argc, char** argv) {
@@ -413,7 +969,17 @@ int main(int argc, char** argv) {
         TestBodyLevelMarksOld();
         TestWordsSayHowLongAgoNeverTheTime();
         TestSourcesOfAPairAndTheLog();
-        if (argc > 1) TestBoardHeaderReadsNoDecision(fs::path(argv[1]));
+        TestRowOfARecord();
+        TestDormantWithoutAMeasuring();
+        TestOnePairOneMeasurement();
+        TestHeldBackWhileTheHostIsNotReady();
+        TestNoSettingsAndRefusals();
+        TestTheValueDecidesNothing();
+        TestBodyLevelMarksTheRowOld();
+        if (argc > 1) {
+            TestBoardHeaderReadsNoDecision(fs::path(argv[1]));
+            TestSourceKeepsTheValueApartFromEveryDecision(fs::path(argv[1]));
+        }
         std::cout << "agent stage 3 photo tilt checks passed: " << checks << '\n';
         return 0;
     } catch (const std::exception& error) {

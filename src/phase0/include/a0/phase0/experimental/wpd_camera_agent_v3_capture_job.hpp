@@ -1,6 +1,7 @@
 #pragma once
 
 #include "a0/phase0/experimental/camera_hold.hpp"
+#include "a0/phase0/experimental/mat_tilt_board.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_protocol_v3.hpp"
 #include "a0/phase0/experimental/wpd_product_capture_gate.hpp"
 
@@ -11,6 +12,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace a0::phase0::experimental {
 
@@ -55,6 +57,9 @@ struct WpdAgentStillCaptureCompletion {
     WpdAgentV3Result result;
     std::optional<WpdAgentStillSettingsObservation> settings;
     bool may_restart{};
+    // The two verified originals of a pair capture that was complete and published, for the tilt against the mat (display only). Empty for
+    // every other end of a capture.
+    std::vector<MatTiltSource> mat_tilt_sources;
 };
 
 // Once a press freezes the displayed position, the worker owns the capture

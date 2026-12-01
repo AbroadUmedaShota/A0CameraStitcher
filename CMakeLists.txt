@@ -1245,7 +1245,8 @@ if(BUILD_TESTING)
     add_test(NAME preview_capture_hold_contracts COMMAND a0_preview_capture_hold_tests "${CMAKE_CURRENT_SOURCE_DIR}")
 
     add_executable(a0_agent_stage3_session_tests tests/agent_stage3_session_tests.cpp)
-    target_include_directories(a0_agent_stage3_session_tests PRIVATE src/common/include)
+    # src/m2/include: the session holds the tilt against the mat (mat_tilt_board.hpp), whose headers are the m2 ones; no library of m2 is linked.
+    target_include_directories(a0_agent_stage3_session_tests PRIVATE src/common/include src/m2/include)
     target_link_libraries(a0_agent_stage3_session_tests PRIVATE a0_phase0_record_store_test_root shell32 ole32)
     target_compile_definitions(a0_agent_stage3_session_tests PRIVATE UNICODE _UNICODE NOMINMAX)
     add_test(NAME agent_stage3_session_contracts COMMAND a0_agent_stage3_session_tests "${CMAKE_CURRENT_SOURCE_DIR}")
@@ -1255,7 +1256,7 @@ if(BUILD_TESTING)
     # only the targets of A0_GRID_SHEET_TILT_ALLOWED_USERS may reach).
     add_executable(a0_agent_stage3_photo_tilt_tests tests/agent_stage3_photo_tilt_tests.cpp)
     target_include_directories(a0_agent_stage3_photo_tilt_tests PRIVATE src/phase0/include src/m2/include src/common/include)
-    target_link_libraries(a0_agent_stage3_photo_tilt_tests PRIVATE a0_m2_render)
+    target_link_libraries(a0_agent_stage3_photo_tilt_tests PRIVATE a0_phase0_record_store_test_root a0_m2_render shell32 ole32)
     target_compile_definitions(a0_agent_stage3_photo_tilt_tests PRIVATE UNICODE _UNICODE NOMINMAX)
     if(MSVC)
         target_compile_options(a0_agent_stage3_photo_tilt_tests PRIVATE /W4 /permissive- /EHsc /utf-8)
