@@ -83,12 +83,22 @@ add_library(a0_phase0_record_store_caller STATIC
 target_compile_definitions(a0_phase0_record_store_caller PRIVATE UNICODE _UNICODE NOMINMAX)
 target_link_libraries(a0_phase0_record_store_caller PUBLIC a0_phase0_record_store)
 
+# The entrance into the settings folder (agent_settings.hpp): the root of that folder and the three functions that place a new revision of
+# the condition, the copy of its profile and the mark of the calibration. The camera agent does not link it until the change that
+# enables the calibration in the operator app (the isolation check lists the libraries and sources the agent may use).
+add_library(a0_phase0_record_store_settings STATIC
+    src/phase0/record_store/settings_root.cpp
+    src/phase0/record_store/settings_publish.cpp
+)
+target_compile_definitions(a0_phase0_record_store_settings PRIVATE UNICODE _UNICODE NOMINMAX)
+target_link_libraries(a0_phase0_record_store_settings PUBLIC a0_phase0_record_store)
+
 if(MSVC)
-    foreach(a0_record_store_target a0_phase0_base a0_phase0_record_store a0_phase0_record_store_system_root a0_phase0_record_store_caller)
+    foreach(a0_record_store_target a0_phase0_base a0_phase0_record_store a0_phase0_record_store_system_root a0_phase0_record_store_caller a0_phase0_record_store_settings)
         target_compile_options(${a0_record_store_target} PRIVATE /W4 /permissive- /EHsc /utf-8)
     endforeach()
 else()
-    foreach(a0_record_store_target a0_phase0_base a0_phase0_record_store a0_phase0_record_store_system_root a0_phase0_record_store_caller)
+    foreach(a0_record_store_target a0_phase0_base a0_phase0_record_store a0_phase0_record_store_system_root a0_phase0_record_store_caller a0_phase0_record_store_settings)
         target_compile_options(${a0_record_store_target} PRIVATE -Wall -Wextra -Wpedantic)
     endforeach()
 endif()
@@ -1233,7 +1243,7 @@ if(BUILD_TESTING)
     target_link_libraries(a0_phase0_record_store_test_root PUBLIC a0_phase0_record_store)
 
     add_executable(a0_phase0_record_store_tests tests/record_store_contract_tests.cpp)
-    target_link_libraries(a0_phase0_record_store_tests PRIVATE a0_phase0_record_store_test_root a0_phase0_record_store_caller ole32 windowscodecs)
+    target_link_libraries(a0_phase0_record_store_tests PRIVATE a0_phase0_record_store_test_root a0_phase0_record_store_settings a0_phase0_record_store_caller ole32 windowscodecs)
     # The contract tests call the private path functions directly (detail/path_ops.hpp), to see that they refuse a path that leaves the root.
     target_include_directories(a0_phase0_record_store_tests PRIVATE src/phase0/record_store)
     target_compile_definitions(a0_phase0_record_store_tests PRIVATE UNICODE _UNICODE NOMINMAX)
@@ -1313,6 +1323,27 @@ if(BUILD_TESTING)
             message(STATUS "a0_agent_stage3_capture_agreement_tests is not made: it calls the still review writer and is not named in A0_M2_STILL_REVIEW_ALLOWED_USERS")
         endif()
     endif()
+
+    # The entrance into the settings folder and the camera agent's sinks of the recalibration (#434): the sinks called directly on a record root and
+    # a settings folder inside a temporary folder (the store's test answers for the known folder). The target reads the product's boundary header
+    # (wpd_agent_product_recalibration.hpp), which includes the recalibration desk's header, so it is made with the Agent's build only.
+    # The source check reads the entrance and the sinks as files and runs nothing.
+    if(A0_BUILD_WPD_CAMERA_AGENT)
+        add_executable(a0_agent_recalibration_sinks_tests tests/agent_recalibration_sinks_tests.cpp)
+        target_include_directories(a0_agent_recalibration_sinks_tests PRIVATE src/phase0/include src/m2/include src/common/include tests)
+        target_compile_definitions(a0_agent_recalibration_sinks_tests PRIVATE UNICODE _UNICODE NOMINMAX)
+        target_link_libraries(a0_agent_recalibration_sinks_tests PRIVATE a0_phase0_record_store_test_root a0_phase0_record_store_settings
+            a0_m2_fixed_composite_v2 a0_m2_fixed_composite a0_m2_rig_profile_v2 a0_m2_seam_blend a0_m2_fixed_composite_maps
+            a0_m2_registration_pose a0_m2_render a0_m2_confirmed_position a0_m2_registration_components advapi32 ole32 shell32 windowscodecs)
+        if(MSVC)
+            target_compile_options(a0_agent_recalibration_sinks_tests PRIVATE /W4 /permissive- /EHsc /fp:precise /utf-8)
+        endif()
+        add_test(NAME agent_recalibration_sinks_contracts COMMAND a0_agent_recalibration_sinks_tests)
+        set_tests_properties(agent_recalibration_sinks_contracts PROPERTIES TIMEOUT 300)
+    endif()
+    add_test(NAME recalibration_sinks_source_contracts
+        COMMAND "${CMAKE_COMMAND}" "-DSOURCE_ROOT=${CMAKE_SOURCE_DIR}" -P "${CMAKE_SOURCE_DIR}/tests/recalibration_sinks_source_tests.cmake")
+    set_tests_properties(recalibration_sinks_source_contracts PROPERTIES TIMEOUT 60)
 
     add_executable(a0_phase0_record_store_root_parity_tests tests/record_store_root_parity_tests.cpp)
     target_link_libraries(a0_phase0_record_store_root_parity_tests PRIVATE a0_phase0_record_store_test_root a0_phase0_core ole32 windowscodecs)
@@ -2104,6 +2135,11 @@ if(BUILD_TESTING)
         add_test(NAME recalibration_confirm_core_source_contracts
             COMMAND "${CMAKE_COMMAND}" "-DSOURCE_ROOT=${CMAKE_SOURCE_DIR}" -P "${CMAKE_SOURCE_DIR}/tests/recalibration_confirm_core_source_tests.cmake")
         set_tests_properties(recalibration_confirm_core_source_contracts PROPERTIES TIMEOUT 60)
+        # The window's side of the mark of the calibration in force (the shared reader, the shared words, no memory of a press) and of the decided pair
+        # (composed through the window's one function). Reads the sources and runs nothing.
+        add_test(NAME recalibration_window_mark_source_contracts
+            COMMAND "${CMAKE_COMMAND}" "-DSOURCE_ROOT=${CMAKE_SOURCE_DIR}" -P "${CMAKE_SOURCE_DIR}/tests/recalibration_window_mark_source_tests.cmake")
+        set_tests_properties(recalibration_window_mark_source_contracts PROPERTIES TIMEOUT 60)
 
         # The flow of the recalibration (recalibration_flow.hpp), called directly: the stages, the choices, the order of refusals against the index of the v4
         # fixtures, every move with its serials and effects, and a read of the header's text for the words of a window, a camera, a file and a clock.

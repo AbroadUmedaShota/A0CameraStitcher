@@ -43,7 +43,7 @@ bool IsDeviceName(std::wstring_view component) {
 }
 
 // The text checks. None of them touches the file system, so a network or device name is refused before it is looked at.
-void CheckRootText(const fs::path& root) {
+void CheckRootTextOf(const fs::path& root, std::size_t max_chars) {
     const std::wstring native = root.native();
     if (native.empty() || !root.is_absolute()) Refuse("it is not an absolute path");
     if (native.find(L'\0') != std::wstring::npos) Refuse("it contains a NUL character");
@@ -72,10 +72,10 @@ void CheckRootText(const fs::path& root) {
         if (text.back() == L'.' || text.back() == L' ') Refuse("a folder name ends in a dot or a space");
         if (IsDeviceName(text)) Refuse("a folder name is a device name");
     }
-    if (native.size() > detail::kMaxRootChars) Refuse("it is too long");
+    if (native.size() > max_chars) Refuse("it is too long");
 }
 
-void CheckRootPlace(const fs::path& root) {
+void CheckRootPlaceOf(const fs::path& root) {
     const std::wstring native = root.native();
     const std::wstring drive_root{native[0], L':', L'\\'};
     if (detail::DriveTypeOf(drive_root) != DRIVE_FIXED) Refuse("it is not on a fixed local drive");
@@ -87,10 +87,18 @@ void CheckRootPlace(const fs::path& root) {
 TrustedRecordRoot TrustedRecordRoot::ForKnownFolder() {
     return detail::Guarded([] {
         const fs::path root = detail::KnownFolderBase() / kRootFolderName;
-        CheckRootText(root);
-        CheckRootPlace(root);
+        CheckRootTextOf(root, detail::kMaxRootChars);
+        CheckRootPlaceOf(root);
         return TrustedRecordRoot(root);
     });
 }
+
+namespace detail {
+
+void CheckRootText(const fs::path& root, std::size_t max_chars) { CheckRootTextOf(root, max_chars); }
+
+void CheckRootPlace(const fs::path& root) { CheckRootPlaceOf(root); }
+
+} // namespace detail
 
 } // namespace a0::phase0::record_store

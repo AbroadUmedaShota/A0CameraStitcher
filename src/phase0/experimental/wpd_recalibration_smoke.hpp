@@ -125,6 +125,15 @@ int RunRecalibrationUiSmoke(const std::filesystem::path& fixtures,const std::fil
             return copy;
         };
         const auto seen_count=[&]{std::lock_guard lock(seen_mutex);return seen.size();};
+        // The decided pair (the flow's compose_pair): a stand-in for the composite that returns at once and counts how many were asked for.
+        std::atomic<unsigned> composer_calls{0};
+        recal_ui.decided_composer=[&](const RecalibrationCaptureRecord& record){
+            ++composer_calls;
+            CaptureUiOutcome outcome;
+            outcome.originals=record.originals;
+            outcome.capture={true,true,record.run_root/"review"/"decided-pair.jpg",0,std::string{},{}};
+            return outcome;
+        };
 
         // ---- The window: 1000 pixels of client width ----
         auto instance=GetModuleHandleW(nullptr);WNDCLASSW wc{};wc.lpfnWndProc=WindowProc;wc.hInstance=instance;wc.lpszClassName=L"A0RecalibrationUiSmoke";
@@ -199,12 +208,13 @@ int RunRecalibrationUiSmoke(const std::filesystem::path& fixtures,const std::fil
         };
         // A fresh scenario: a copy of the base settings, Live "running" with fresh frames, every state of the button at rest.
         const auto scenario=[&](const std::string& name){
+            wait_until([&]{return !recal_ui.composing.valid();},5000);   // the decided pair of the scenario before is shown first
             const auto folder=work/name;
             fs::copy(base_settings,folder,fs::copy_options::recursive);
             recalibration_settings_override=folder;
             recal_ui.phase=RecalPhase::idle;recal_ui.action=RecalAction::none;recal_ui.capture.reset();recal_ui.outcome.reset();recal_ui.note.clear();
             recal_ui.mat.reset();recal_ui.capturing_mat=false;
-            recal_ui.abort_requested=false;recal_ui.shown_signature.clear();recal_ui.confirmed_unchecked_sha.clear();recal_ui.scanned_sha.clear();recal_ui.scanned_unchecked=false;
+            recal_ui.abort_requested=false;recal_ui.shown_signature.clear();recal_ui.mark_sha.clear();recal_ui.mark_state=RecalibrationMarkState::not_calibrated;recal_ui.drawing.reset();
             recal_ui.thumbnail={};recal_ui.crops={};
             closing=false;stopping=false;preview_joined=false;capture_pending.reset();capture_restart_blocked=false;settings_close_failed=false;
             backend_fails=false;set_gate(true);
@@ -409,6 +419,8 @@ int RunRecalibrationUiSmoke(const std::filesystem::path& fixtures,const std::fil
             check(has(caption(),L"改訂 2") && has(caption(),L"未確認の校正"),"confirm: the caption names the revision and the unchecked mark");
             check(RecalibrationUncheckedInForce(),"confirm: the unchecked mark is on");
             check(has(capture_status,L"未確認の校正として更新しました"),"confirm: the status line says it");
+            check(wait_until([&]{return composer_calls==1 && !recal_ui.composing.valid();},5000),"confirm: the pair of the drawing is composed once, after the decision");
+            check(has(capture_status,L"decided-pair.jpg") && has(capture_status,L"未確認の校正として更新しました"),"confirm: the decided pair is shown under the status of the decision");
             const auto staging=canned?canned->staging_folder:fs::path{};
             check(fs::exists(staging/"confirmation.json") && ps::ReadText(staging/"confirmation.json").find("\"unverified\":true")!=std::string::npos,"confirm: the record says it is unchecked");
             shot("5-after-unchecked-use-1000",true);
@@ -429,28 +441,33 @@ int RunRecalibrationUiSmoke(const std::filesystem::path& fixtures,const std::fil
                 const auto sample_jpeg=staging/"review"/"uncalibrated-review.jpg";
                 check(composed.review && fs::exists(sample_jpeg) && ps::Sha(composed.review->jpeg)==ps::Sha(sample_jpeg),"same: that composite is the sample, byte for byte");
             }
-            // After a restart of the program: the mark is read back from the record.
-            recal_ui.confirmed_unchecked_sha.clear();recal_ui.scanned_sha.clear();recal_ui.scanned_unchecked=false;
-            LoadFixedSource();
-            check(RecalibrationUncheckedInForce() && has(caption(),L"未確認の校正"),"restart: the mark comes back from the record");
-            // No record to read (or one for another revision): nothing is shown.
-            std::error_code ec;fs::rename(staging/"confirmation.json",staging/"confirmation.json.moved",ec);
-            recal_ui.scanned_sha.clear();recal_ui.scanned_unchecked=false;
-            LoadFixedSource();
-            check(!RecalibrationUncheckedInForce() && !has(caption(),L"未確認の校正"),"restart: without the record no mark is shown");
+            // After a restart of the program: the mark is read back from the mark's own record (the camera program's reader).
+            const std::string profile_sha=canned && canned->candidate?canned->candidate->condition.source.profile_file_sha256:std::string{};
+            const auto mark_file=settings/std::string(kRecalibrationMarkFolderName)/RecalibrationMarkFileName(profile_sha).value_or(std::string{});
+            const auto reread=[&]{recal_ui.mark_sha.clear();LoadFixedSource();return recal_ui.mark_state;};
+            check(fs::exists(mark_file) && ps::ReadText(mark_file)==FormatRecalibrationMark(profile_sha,RecalibrationUnverifiedKind::unchecked),"restart: the confirmation kept the mark of the calibration");
+            check(reread()==RecalibrationMarkState::unchecked && RecalibrationUncheckedInForce() && has(caption(),L"未確認の校正"),"restart: the mark comes back from the mark's record");
+            // No mark and no earlier record: unknown, which is shown as an unchecked calibration and never as a checked one.
+            std::error_code ec;
+            fs::rename(mark_file,fs::path(mark_file).concat(".moved"),ec);
+            fs::rename(staging/"confirmation.json",staging/"confirmation.json.moved",ec);
+            check(reread()==RecalibrationMarkState::unknown && RecalibrationUncheckedInForce() && has(caption(),L"未確認の校正"),"restart: without the mark and the earlier record the answer is unknown and the mark is shown");
+            check(has(RecalibrationMarkStatusPrefix(),WidenUtf8(a0::phase0::experimental::RecalibrationUncheckedChipText()).c_str()),"restart: the state row's words come from the shared chip");
+            // Only the earlier record of the window (a calibration that was confirmed before marks were kept) is read as it says.
             fs::rename(staging/"confirmation.json.moved",staging/"confirmation.json",ec);
-            {   // A record that cannot be trusted is not shown either: not JSON, the wrong schema, a larger file.
-                const auto text=ps::ReadText(staging/"confirmation.json");
-                const auto bad=[&](const std::string& content){
-                    ps::WriteText(staging/"confirmation.json",content);recal_ui.scanned_sha.clear();recal_ui.scanned_unchecked=false;LoadFixedSource();return RecalibrationUncheckedInForce();};
-                check(!bad("not json"),"restart: a record that is not JSON shows nothing");
-                std::string wrong=text;wrong.replace(wrong.find("a0.pair-recalibration-confirmation.v1"),std::string("a0.pair-recalibration-confirmation.v1").size(),"a0.other.v1");
-                check(!bad(wrong),"restart: a record of another schema shows nothing");
-                check(!bad(text+std::string(5000,' ')),"restart: a record that is too large shows nothing");
-                check(bad(text),"restart: the record, put back, shows the mark again");
+            check(reread()==RecalibrationMarkState::unchecked,"restart: the earlier record of the window is read when there is no mark");
+            fs::rename(staging/"confirmation.json",staging/"confirmation.json.moved",ec);
+            {   // A mark that cannot be trusted is not taken: not JSON, another schema, a larger file. Each is unknown, and is shown.
+                const auto text=FormatRecalibrationMark(profile_sha,RecalibrationUnverifiedKind::unchecked);
+                const auto answer=[&](const std::string& content){ps::WriteText(mark_file,content);return reread();};
+                check(answer("not json")==RecalibrationMarkState::unknown && RecalibrationUncheckedInForce(),"restart: a mark that is not JSON is unknown and shown");
+                std::string wrong=text;wrong.replace(wrong.find("a0.pair-recalibration-mark.v1"),std::string("a0.pair-recalibration-mark.v1").size(),"a0.other.v1");
+                check(answer(wrong)==RecalibrationMarkState::unknown,"restart: a mark of another schema is unknown");
+                check(answer(text+std::string(2000,' '))==RecalibrationMarkState::unknown,"restart: a mark that is too large is unknown");
+                check(answer(text)==RecalibrationMarkState::unchecked,"restart: the mark, put back, is read again");
             }
-            // The earlier revision, if it came back, would not carry the mark (the mark follows the SHA-256 of the revision in force).
-            check(recal_ui.scanned_sha==fixed_source.loaded_v3->file_sha256,"restart: the mark is kept for the revision it was looked up for");
+            fs::rename(staging/"confirmation.json.moved",staging/"confirmation.json",ec);
+            check(recal_ui.mark_sha==fixed_source.loaded_v3->file_sha256,"restart: the mark is kept for the revision it was looked up for");
         }
 
         // ================= 4. A checked result: the plain button; quit changes nothing =================
@@ -461,7 +478,7 @@ int RunRecalibrationUiSmoke(const std::filesystem::path& fixtures,const std::fil
             checked.verdict=RecalibrationVerdict::usable;checked.ready=true;checked.findings.clear();
             checked.screen_lines=RecalibrationScreenLines(checked.verdict,checked.findings,checked.facts);
             canned=checked;
-            const unsigned calls_before=backend_calls,restarts_before=restarts,confirmed_before=recal_ui.confirmations_written;
+            const unsigned calls_before=backend_calls,restarts_before=restarts,confirmed_before=recal_ui.confirmations_written,composed_before=composer_calls;
             click(kRecalEnterId,recal_enter_button);tick();fresh();press(kRecalStart);finish_workers();
             check(wait_until([&]{return phase()==RecalPhase::result;},60000),"checked: the result arrives");
             tick();tick();
@@ -473,6 +490,7 @@ int RunRecalibrationUiSmoke(const std::filesystem::path& fixtures,const std::fil
             press(kRecalQuit);tick();
             check(phase()==RecalPhase::idle && restarts==restarts_before+1 && snapshot(settings)==before && recal_ui.confirmations_written==confirmed_before,"quit: nothing is written and Live is started again");
             check(has(capture_status,L"前の校正のまま"),"quit: the status line says the earlier calibration stays");
+            check(wait_until([&]{return composer_calls==composed_before+1 && !recal_ui.composing.valid();},5000),"quit: the pair of the drawing is composed with the earlier calibration, once");
             // The same result, used: a checked calibration carries no mark.
             click(kRecalEnterId,recal_enter_button);tick();fresh();press(kRecalStart);finish_workers();
             check(wait_until([&]{return phase()==RecalPhase::result;},60000),"checked 2: the result arrives");
@@ -527,12 +545,14 @@ int RunRecalibrationUiSmoke(const std::filesystem::path& fixtures,const std::fil
         {
             settings=scenario("s6");
             canned=*base_unchecked;
+            const unsigned composed_before_retake=composer_calls;
             const unsigned calls_before=backend_calls,restarts_before=restarts,confirmed_before=recal_ui.confirmations_written;
             const auto before=snapshot(settings);
             click(kRecalEnterId,recal_enter_button);tick();fresh();press(kRecalStart);finish_workers();
             check(wait_until([&]{return phase()==RecalPhase::result;},60000),"retake: the first result arrives");
             tick();press(kRecalRetake);tick();
             check(phase()==RecalPhase::guide && restarts==restarts_before+1 && snapshot(settings)==before,"retake: Live again and the guide is back, nothing written");
+            check(composer_calls==composed_before_retake && !recal_ui.composing.valid() && !recal_ui.drawing,"retake: no pair is composed, and the pair of the result is let go");
             check(has(capture_status,L"もう一度「撮影して校正する」を押してください") && !has(capture_status,L"置き直") && !has(capture_status,L"マットで校正"),"retake: the one-shot path's line asks for the shot again, and says nothing of the paper or the mat");
             tick();check(shown(kRecalStart) && enabled(kRecalStart),"retake: the shot is offered again");
             fresh();press(kRecalStart);finish_workers();
@@ -548,7 +568,7 @@ int RunRecalibrationUiSmoke(const std::filesystem::path& fixtures,const std::fil
             const auto after_other=snapshot(settings);
             const std::string pressed_candidate=recal_ui.outcome && recal_ui.outcome->candidate?recal_ui.outcome->candidate->sha256:std::string{};
             press(kRecalUseUnchecked);tick();
-            check(!pressed_candidate.empty() && recal_ui.confirmed_unchecked_sha==pressed_candidate && !RecalibrationUncheckedInForce(),"changed: the unchecked mark is remembered from the press, and is not shown for a revision that is not that candidate");
+            check(!pressed_candidate.empty() && recal_ui.mark_state==RecalibrationMarkState::not_calibrated && !RecalibrationUncheckedInForce(),"changed: nothing is remembered from the press, and the revision in force carries no mark");
             check(recal_ui.confirmations_written==confirmed_before && snapshot(settings)==after_other,"changed: nothing is written over a revision that appeared meanwhile");
             check(phase()==RecalPhase::idle && has(capture_status,L"条件が変わっています") && has(capture_status,L"いま有効な校正は改訂 2 です"),"changed: the status says so and names the revision in force");
             check(fixed_source.loaded_v3 && fixed_source.loaded_v3->condition.revision.sequence==2,"changed: Live read the revision that is in force");

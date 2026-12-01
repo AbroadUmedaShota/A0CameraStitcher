@@ -1798,9 +1798,13 @@ void WholeJob(const Pair& pair) {
             if (it == b.end()) added.push_back(name);
             else CHECK(it->second == bytes);
         }
-        CHECK(after.size() == b.size() + 2 && added.size() == 2);
+        // The window keeps the mark of the calibration as well (RecalibrationMarkWrite::keep): a profile copy, a revision and the mark.
+        const std::string window_mark = std::string(kRecalibrationMarkFolderName) + "/" + *RecalibrationMarkFileName(o.candidate->condition.source.profile_file_sha256);
+        CHECK(after.size() == b.size() + 3 && added.size() == 3);
         CHECK(std::find(added.begin(), added.end(), "wpd-fixed-composite-revisions/r000002.json") != added.end());
         CHECK(std::find(added.begin(), added.end(), o.candidate->profile_name) != added.end());
+        CHECK(std::find(added.begin(), added.end(), window_mark) != added.end());
+        CHECK(after.at(window_mark) == FormatRecalibrationMark(o.candidate->condition.source.profile_file_sha256, RecalibrationUnverifiedKindOf(o.verdict, o.findings)));
         // The revision in force is the candidate, read the way a capture reads it (by the setup's condition name), with the new profile.
         const auto selection = m2e::SelectFixedComposite(confirmed / m2e::kFixedCompositeConditionName, kHash);
         const auto* v3 = selection.loaded ? std::get_if<m2e::LoadedFixedCompositeConditionV3>(&*selection.loaded) : nullptr;
@@ -1845,8 +1849,11 @@ void WholeJob(const Pair& pair) {
     {   // A file of the profile's name with other bytes is never replaced; no revision is written.
         const auto copy = fresh("confirm-collision");
         { std::ofstream(copy / o.candidate->profile_name, std::ios::binary) << "other bytes"; }
-        const auto b = Snapshot(copy);
+        auto b = Snapshot(copy);
         const auto r = ConfirmRecalibration(o, copy, kHash, {true});
+        // The mark is placed before the profile copy, so it stays when the copy is refused (named by the profile, it does no harm); nothing else changes.
+        b[std::string(kRecalibrationMarkFolderName) + "/" + *RecalibrationMarkFileName(o.candidate->condition.source.profile_file_sha256)] =
+            FormatRecalibrationMark(o.candidate->condition.source.profile_file_sha256, RecalibrationUnverifiedKindOf(o.verdict, o.findings));
         CHECK(!r.written && r.reason == "write-failed" && Snapshot(copy) == b && Active(copy)->condition.revision.sequence == 1);
     }
     {   // What is written is what was checked: an outcome whose bytes were altered is not written.
@@ -2894,14 +2901,16 @@ void ConfirmCore(const Pair& pair) {
     const auto skip = RunRecalibrationConfirmCore(with_staging(skip_staging), kHash, {true}, RecalibrationMarkWrite::skip, skip_sink);
     CHECK(window.written && skip.written && window.reason == skip.reason && window.message == skip.message && window.log_lines == skip.log_lines);
     CHECK(window.revision_sha256 == skip.revision_sha256 && window.sequence == skip.sequence && window.unverified == skip.unverified);
-    const auto window_files = Snapshot(window_settings);
+    const auto window_all = Snapshot(window_settings);
+    CHECK(window_all.count(mark_relative) == 1 && window_all.at(mark_relative) == FormatRecalibrationMark(profile_sha, RecalibrationUnverifiedKind::unchecked));   // the window keeps the mark
+    auto window_files = window_all;
+    window_files.erase(mark_relative);   // what the window wrote before it kept the mark
     CHECK(window_files == Snapshot(skip_settings) && window_files.size() == before.size() + 2);   // a profile copy and a revision, as ever
     CHECK(!ReadAll(window_staging / "confirmation.json").empty() && ReadAll(window_staging / "confirmation.json") == ReadAll(skip_staging / "confirmation.json"));
-    CHECK(!fs::exists(window_settings / std::string(kRecalibrationMarkFolderName)));   // the window writes no mark
     {   // A confirmation with no record folder keeps no record and says nothing about it.
         const auto bare = fresh("confirm-bare", settings);
         const auto result = ConfirmRecalibration(with_staging(fs::path{}), bare, kHash, {true});
-        CHECK(result.written && !HasLine(result.log_lines, "recalibration_confirmation_record_written=0") && Snapshot(bare) == window_files);
+        CHECK(result.written && !HasLine(result.log_lines, "recalibration_confirmation_record_written=0") && Snapshot(bare) == window_all);
     }
     const auto keep_settings = fresh("confirm-keep", settings);
     const auto keep_staging = staging("confirm-record-keep");
@@ -2950,7 +2959,8 @@ void ConfirmCore(const Pair& pair) {
         const auto absent = ReadRecalibrationMarkFromFolders(root / "no-such-settings", {}, kHash);
         CHECK(absent == RecalibrationMarkState::not_calibrated);
         CHECK(ReadRecalibrationMarkFromFolders(settings, {}, kHash) == RecalibrationMarkState::not_calibrated);   // r000001 of a technician
-        CHECK(ReadRecalibrationMarkFromFolders(window_settings, {}, kHash) == RecalibrationMarkState::unknown);   // recalibrated by the window, no mark
+        CHECK(ReadRecalibrationMarkFromFolders(skip_settings, {}, kHash) == RecalibrationMarkState::unknown);   // recalibrated with no mark (the window before it kept one)
+        CHECK(ReadRecalibrationMarkFromFolders(window_settings, {}, kHash) == RecalibrationMarkState::unchecked);   // recalibrated by the window, which keeps the mark
         CHECK(ReadRecalibrationMarkFromFolders(keep_settings, {}, kHash) == RecalibrationMarkState::unchecked);
         // The other two kinds, made by the confirmation itself.
         auto line = o;
@@ -3038,7 +3048,7 @@ void ConfirmCore(const Pair& pair) {
             fs::create_directories(earlier / run / "recalibration");
             std::ofstream(earlier / run / "recalibration" / "confirmation.json", std::ios::binary) << text;
         };
-        const auto old_settings = fresh("confirm-old", window_settings);   // recalibrated by the window, no mark
+        const auto old_settings = fresh("confirm-old", skip_settings);   // recalibrated before the window kept the mark: no mark
         CHECK(ReadRecalibrationMarkFromFolders(old_settings, earlier, kHash) == RecalibrationMarkState::unknown);   // no record yet
         put("run-0001", written);
         CHECK(Has(written, "\"unverified\":true") && ReadRecalibrationMarkFromFolders(old_settings, earlier, kHash) == RecalibrationMarkState::unchecked);

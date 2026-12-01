@@ -119,11 +119,12 @@ private:
 // parent, (2) the profile copy, (3) the revision, (4) read it back. What is written is the candidate in memory; the staging folder is not
 // read. Nothing is removed on a failure: a profile copy that stays is named by its content and does no harm, a revision that was not made
 // leaves the earlier one in force. A second call with the same outcome stops at (1): the revision in force is no longer the parent.
-// The decisions are RunRecalibrationConfirmCore's. This window writes no mark yet (RecalibrationMarkWrite::skip), so what it writes into the
-// settings folder and into the record is what it wrote before the core was split out.
+// The decisions are RunRecalibrationConfirmCore's. The confirmation keeps the mark (RecalibrationMarkWrite::keep): it is placed first, and a
+// revision is never written without it. What else it writes into the settings folder and into the record is what it wrote before the core was
+// split out.
 [[nodiscard]] inline RecalibrationConfirmResult ConfirmRecalibration(const RecalibrationJobOutcome& outcome,const std::filesystem::path& settings_folder,
     const a0::m2::experimental::FixedCompositeSha256& hash,const RecalibrationConfirmOptions& options={}){
     RecalibrationFolderConfirmSink sink(settings_folder,outcome.staging_folder,hash);
-    return RunRecalibrationConfirmCore(outcome,hash,options,RecalibrationMarkWrite::skip,sink);
+    return RunRecalibrationConfirmCore(outcome,hash,options,RecalibrationMarkWrite::keep,sink);
 }
 }
