@@ -66,4 +66,26 @@ struct SeamCropsExported {
     std::array<std::uint32_t,3> top{},seam_column{},width{};
     std::uint32_t height{};
 };
+
+// Reads the saved review of `folder` and cuts the three crops into one sheet (top, middle, bottom from the left). Nothing is written. Throws
+// when the report cannot be read or has no seam column or no valid rows.
+inline SeamCropsExported CutSeamCropsSheet(const std::filesystem::path& folder){
+    namespace m2=a0::m2::experimental;
+    const auto record=m2::LoadSavedStillReview(ResolveSeamCropsReport(folder));
+    const auto image=m2::LoadStillReviewImage(record);
+    const auto crops=m2::ExtractSeamCrops(record,image,kSeamCropExportWidth,kSeamCropExportHeight);
+    if(!crops)throw std::invalid_argument("the saved review has no seam column or no valid rows");
+    auto sheet=m2::ComposeSeamCropSheet(*crops,kSeamCropExportGap,kSeamCropExportGapBgr);
+    SeamCropsExported result;result.height=crops->crop[0].image.height;
+    for(size_t i=0;i<3;++i){result.top[i]=crops->crop[i].top;result.seam_column[i]=crops->crop[i].seam_column;result.width[i]=crops->crop[i].image.width;}
+    result.sheet=std::move(sheet.image);
+    return result;
+}
+
+// The PNG bytes of the sheet that CutSeamCropsSheet made, for a caller that hands them to its own record writer. Throws on an invalid image.
+inline std::vector<std::uint8_t> EncodeSeamCropsSheetPng(const SeamCropsExported& cut){
+    const auto& image=cut.sheet;
+    if(!image.width || !image.height || image.bgr.size()!=a0::m2::render::PixelCount(image.width,image.height)*3)throw std::invalid_argument("invalid image");
+    return seam_crops_detail::EncodePng(image);
+}
 }

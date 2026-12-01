@@ -69,16 +69,8 @@ inline void WriteBgrPngNoOverwrite(const std::filesystem::path& file,const a0::m
 // `output` (top, middle, bottom from the left). Throws when the report cannot be read, has no
 // seam column, or the output cannot be written without overwriting.
 inline SeamCropsExported ExportSeamCrops(const std::filesystem::path& folder,const std::filesystem::path& output){
-    namespace m2=a0::m2::experimental;
-    const auto record=m2::LoadSavedStillReview(ResolveSeamCropsReport(folder));
-    const auto image=m2::LoadStillReviewImage(record);
-    const auto crops=m2::ExtractSeamCrops(record,image,kSeamCropExportWidth,kSeamCropExportHeight);
-    if(!crops)throw std::invalid_argument("the saved review has no seam column or no valid rows");
-    auto sheet=m2::ComposeSeamCropSheet(*crops,kSeamCropExportGap,kSeamCropExportGapBgr);
-    WriteBgrPngNoOverwrite(output,sheet.image);
-    SeamCropsExported result;result.height=crops->crop[0].image.height;
-    for(size_t i=0;i<3;++i){result.top[i]=crops->crop[i].top;result.seam_column[i]=crops->crop[i].seam_column;result.width[i]=crops->crop[i].image.width;}
-    result.sheet=std::move(sheet.image);
+    auto result=CutSeamCropsSheet(folder);
+    WriteBgrPngNoOverwrite(output,result.sheet);
     return result;
 }
 }
