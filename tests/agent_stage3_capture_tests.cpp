@@ -6,14 +6,18 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <initializer_list>
 #include <iostream>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
 #include <system_error>
+#include <thread>
+#include <variant>
 #include <vector>
 
 namespace {
@@ -80,6 +84,191 @@ public:
 private:
     fs::path parent_, path_;
 };
+
+// A stage 2 for the restart after a capture: Live runs, stops when asked, and starts again when asked. No camera.
+struct RestartCounts {
+    WpdAgentCameraState camera{WpdAgentCameraState::Stopped};
+    bool start_allowed{true};
+    unsigned starts{}, stops{}, restart_logs{};
+};
+class RestartStage final {
+public:
+    explicit RestartStage(RestartCounts& counts) : counts_(counts) {}
+    std::vector<std::string> RegisteredAliases() { return {"CAM-A", "CAM-B"}; }
+    std::vector<WpdAgentV2StepSizeText> StepSizes() { return {{WpdAgentV2StepSize::Fine, "4 px"}, {WpdAgentV2StepSize::Coarse, "12 px"}}; }
+    std::variant<WpdAgentV2StatePayload, WpdAgentV2Rejection> State() {
+        WpdAgentV2StatePayload state;
+        for (const auto* alias : {"CAM-A", "CAM-B"}) {
+            WpdAgentCameraStatus camera;
+            camera.alias = alias;
+            camera.state = counts_.camera;
+            state.cameras.push_back(camera);
+            state.level.push_back({alias, "カメラ", WpdAgentV2LevelMark::None, "水準器"});
+        }
+        const bool running = counts_.camera == WpdAgentCameraState::Live;
+        state.presses = {{WpdAgentV2Press::StartLive, counts_.start_allowed, counts_.start_allowed ? "" : "ライブを開始できません"},
+            {WpdAgentV2Press::StopLive, running, running ? "" : "ライブは止まっています"},
+            {WpdAgentV2Press::StepPosition, running, running ? "" : "ライブは止まっています"}};
+        state.composite.rows = {{"unconfirmed", "未確認"}};
+        state.step_cameras = {{"CAM-B", "右の映像"}};
+        return state;
+    }
+    bool Press(const WpdAgentV2Request& request) {
+        if (request.press == WpdAgentV2Press::StopLive && counts_.camera == WpdAgentCameraState::Live) {
+            ++counts_.stops;
+            counts_.camera = WpdAgentCameraState::Stopping;
+            counts_.start_allowed = false;
+            return true;
+        }
+        if (request.press == WpdAgentV2Press::StartLive && counts_.start_allowed) {
+            ++counts_.starts;
+            counts_.camera = WpdAgentCameraState::Live;
+            counts_.start_allowed = false;
+            return true;
+        }
+        return false;
+    }
+    std::variant<WpdAgentFramePayload, WpdAgentV2Rejection> Frame(const std::string&) { return WpdAgentV2Rejection::LiveViewFrameUnavailable; }
+    std::variant<WpdAgentV2CompositeFramePayload, WpdAgentV2Rejection> CompositeFrame() {
+        return WpdAgentV2Rejection::CompositeFrameUnavailable;
+    }
+    void Tick() {
+        if (counts_.camera == WpdAgentCameraState::Stopping) {
+            counts_.camera = WpdAgentCameraState::Stopped;
+            counts_.start_allowed = true;
+        }
+    }
+    void RequestStop() {}
+    void StopAndClose() {}
+
+private:
+    RestartCounts& counts_;
+};
+
+// A capture whose verified record is at the level photo-corrected: the record's position is handed to the live view of the frozen session
+// by the product's ApplyVerifiedReview (it waits to be drawn in the session after the capture), the capture's finish does not throw, and
+// the stage 3 session starts Live again once. A position set by hand is not moved by such a record, and Live starts again as well.
+void PhotoCorrectedCaptureRestartsLive() {
+    const CaptureSandbox sandbox;
+    const auto fixture = fs::path(__FILE__).parent_path() / "fixtures" / "rig-profile-v2" / "calibrated-draft.json";
+    const auto profile = synthetic::ReadText(fixture);
+    Check(!profile.empty(), "the synthetic rig profile fixture is available");
+    const auto settings = synthetic::MakeSettings(sandbox.Path() / "settings", synthetic::ProfileText(profile, false),
+        m2::MountOrientation::normal, synthetic::TallRaster());
+    const auto condition = ReadAgentCondition(settings.folder);
+    Check(condition.Read(), "the product condition reader loaded the generated revision");
+    const auto& loaded = *condition.source.loaded_v3;
+    const auto make_runtime = [&](std::optional<LivePlacementMachine> carry) {
+        LiveRegistrationRuntime::Config config;
+        config.base_pose = loaded.condition.base_pose;
+        config.condition_sha256 = condition.sha256;
+        config.placement = std::move(carry);
+        return std::make_shared<LiveRegistrationRuntime>(std::move(config), loaded.profile.parameters);
+    };
+    // The record of a capture that was given P (serial `given`) and remade its JPEG with a position corrected from the photos.
+    const auto corrected_record = [&](std::uint64_t given) {
+        m2::SavedFixedCompositeRegistration record;
+        record.condition_sha256 = condition.sha256;
+        auto pose = loaded.condition.base_pose;
+        pose.tx_mm += 0.5;
+        record.registration.level.level = m2::GeometryLevel::photo_corrected;
+        record.registration.level.mapping = m2::RegisteredMapping{pose, m2::SurfacePlane{}, std::nullopt};
+        m2::ConfirmedPosition position;
+        position.mapping = m2::RegisteredMapping{loaded.condition.base_pose, m2::SurfacePlane{}, std::nullopt};
+        position.serial = given;
+        position.condition_sha256 = condition.sha256;
+        record.registration.confirmed_position = position;
+        record.registration.confirmed_check = m2::ConfirmedPositionCheck{false, 2.0};
+        return record;
+    };
+    // A machine of this condition whose P was set by hand.
+    const auto by_hand = [&] {
+        LivePlacementMachine machine;
+        machine.BeginSession(condition.sha256, loaded.condition.base_pose, false);
+        auto pose = loaded.condition.base_pose;
+        pose.ty_mm += 0.25;
+        const m2::RegisteredMapping stepped{pose, m2::SurfacePlane{}, std::nullopt};
+        const auto step = machine.HandStep(m2::HandCounts{0, 3, 0}, LiveHandContext{true, true},
+            [&](const m2::RegisteredMapping&, const m2::HandCounts&) {
+                LiveHandCheck check;
+                check.status = LiveHandCheck::Status::accepted;
+                check.mapping = stepped;
+                return check;
+            });
+        Check(step.outcome == LiveHandOutcome::accepted, "the synthetic hand step was taken");
+        machine.Committed();
+        return machine;
+    };
+
+    for (const bool hand : {false, true}) {
+        const auto runtime = make_runtime(hand ? std::optional{by_hand()} : std::nullopt);
+        const auto before = runtime->Status().placement;
+        Check(before.source == (hand ? LivePlacementSource::manual : LivePlacementSource::fixed_condition), "P is as the case says");
+        const auto record = corrected_record(before.serial);
+
+        RestartCounts counts;
+        const CaptureSandbox records_sandbox;   // a new record root for each case: its first hold is acknowledged below
+        const auto root = records::TrustedRecordRoot::ForKnownFolder();
+        const std::string digest(64, 'a');
+        WpdAgentStage3Boundaries<RestartStage> boundaries{root, [digest] { return digest; }};
+        boundaries.settings_write_hold = [] { return SettingsWriteHoldsCapture(std::nullopt, true); };
+        boundaries.capture_ready = [](RestartStage&) { return true; };
+        boundaries.capture_lifetime_permits = [] { return true; };
+        boundaries.before_capture_restart = [&counts] { ++counts.restart_logs; };
+        bool finished = false;
+        boundaries.freeze_capture = [&](RestartStage&, const records::RunId& id, const std::vector<std::string>&, std::string_view,
+            WpdAgentStillClock::time_point, std::uint32_t) -> std::optional<WpdAgentStillCaptureJob> {
+            WpdAgentStillCaptureJob job;
+            job.run = [run = id.Str()](CameraHoldSession&, WpdAgentStillCaptureControl&) {
+                WpdAgentStillCaptureCompletion completion;
+                completion.result.run_id = run;
+                completion.result.kind = WpdAgentV3ResultKind::OriginalsOnly;
+                completion.result.camera_side = WpdAgentV3CameraSide::Complete;
+                completion.result.choices = {WpdAgentV3Choice::Retake, WpdAgentV3Choice::Calibrate};
+                completion.result.rows = {{"result", "原画像を保存しました"}};
+                completion.result.images = {{WpdAgentV3ImageRole::Original, "CAM-A", std::string(64, 'c'), 30},
+                    {WpdAgentV3ImageRole::Original, "CAM-B", std::string(64, 'd'), 40}};
+                completion.may_restart = true;
+                return completion;
+            };
+            // The product's finish: the verified record goes to the frozen session's live view (a throw here keeps Live stopped).
+            job.finish = [&, runtime](const WpdAgentStillCaptureCompletion&) {
+                wpd_agent_product_still_detail::ApplyVerifiedReview(*runtime, record);
+                finished = true;
+            };
+            return std::optional{std::move(job)};
+        };
+        WpdCameraAgentV3Session<RestartStage> session(boundaries, counts);
+        const auto first = session.State();
+        const auto* state = std::get_if<WpdAgentV3StatePayload>(&first);
+        Check(state && state->holds.size() == 1, "the new root has its first hold");
+        WpdAgentV3Request release;
+        release.press = WpdAgentV3Press::ReleaseCameraHold;
+        release.seen_hold_serial = state->holds.front().hold_serial;
+        Check(!session.Press(release), "the synthetic root is acknowledged before the capture");
+        counts.camera = WpdAgentCameraState::Live;
+        counts.start_allowed = false;
+        WpdAgentV3Request capture;
+        capture.press = WpdAgentV3Press::CapturePair;
+        capture.seen_serial = 0;
+        Check(!session.Press(capture) && counts.stops == 1, "the capture is taken and Live is stopped for it");
+        for (const auto end = WpdAgentStillClock::now() + std::chrono::seconds{5}; counts.starts == 0 && WpdAgentStillClock::now() < end;) {
+            session.Tick();
+            std::this_thread::sleep_for(std::chrono::milliseconds{1});
+        }
+        const auto after = runtime->Status().placement;
+        Check(finished && counts.starts == 1 && counts.restart_logs == 1 && counts.camera == WpdAgentCameraState::Live,
+            "the capture's finish did not throw and Live started again once");
+        if (hand) {
+            Check(!after.photo_corrected_wanted && after.source == LivePlacementSource::manual && after.serial == before.serial,
+                "a position set by hand is not moved by a record corrected from the photos");
+        } else {
+            Check(after.photo_corrected_wanted && LivePlacementSameMapping(*after.photo_corrected_wanted, record.registration.level.mapping) &&
+                after.serial == before.serial && after.source == before.source,
+                "the corrected position waits to be drawn in the session after the capture; P stays until then");
+        }
+    }
+}
 
 void PreflightApprovalAndVerifiedCapture() {
     const CaptureSandbox sandbox;
@@ -474,6 +663,7 @@ void FitPipeTextKeepsTheRules() {
 int main() {
     try {
         const wpd_agent_still_capture_detail::CaptureApartment apartment;
+        PhotoCorrectedCaptureRestartsLive();
         PreflightApprovalAndVerifiedCapture();
         ProjectVerifiedComposite();
         EveryWarningOfTheRecordReachesTheResult();

@@ -120,23 +120,8 @@ void AdvanceLiveHand(){live_hand.Advance();}
 unsigned DrainLiveHand(){return live_hand.Drain();}
 
 // ---- The capture ----------------------------------------------------------------------------------------------------------------------
-// The report's word for where a position came from: the same code as the live log's (a code that the report does not know is a mistake of the build).
-a0::m2::experimental::ConfirmedPositionSource ConfirmedSourceOf(LivePlacementSource source){
-    const auto parsed=a0::m2::experimental::ParseConfirmedPositionSource(LivePlacementSourceCode(source));
-    if(!parsed)throw std::logic_error("a position source that the report does not know");
-    return *parsed;
-}
-a0::m2::experimental::ConfirmedPosition ConfirmedPositionOfGrant(const LivePlacementGrant& grant){
-    namespace m2x=a0::m2::experimental;
-    m2x::ConfirmedPosition position;
-    position.mapping=grant.mapping;
-    position.source=ConfirmedSourceOf(grant.source);
-    position.serial=grant.serial;
-    position.condition_sha256=grant.condition_sha256;
-    if(grant.base_source)position.base_source=ConfirmedSourceOf(*grant.base_source);
-    position.manual_entered=grant.hand_entered;
-    return position;
-}
+// What a capture is given (ConfirmedPositionOfGrant, ConfirmedSourceOf) is made by live_capture_handoff.hpp, which the operator app's capture
+// calls too.
 // The capture is over (with no JPEG that applies, or the shot never started): the position is free again.
 void EndLiveCaptureHold(){
     if(!live_capture_held)return;

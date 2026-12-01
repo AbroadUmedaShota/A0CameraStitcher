@@ -259,17 +259,14 @@ void ApplyCaptureToLivePlacement(const a0::m2::experimental::StillReviewResult& 
     if(!review.fixed_composite_registration)return;
     const auto& record=*review.fixed_composite_registration;
     const auto& level=record.registration.level;
-    const std::string code(a0::m2::experimental::GeometryLevelCode(level.level));
-    const auto layer_two_max=LivePlacementLayerTwoMaxPx(level.mapping,record.registration.parallax.summary.max_shift_px);
-    static_assert(a0::m2::experimental::GeometryLevelCode(a0::m2::experimental::GeometryLevel::confirmed)==kLiveCaptureConfirmedLevel);
-    static_assert(a0::m2::experimental::GeometryLevelCode(a0::m2::experimental::GeometryLevel::photo_corrected)==kLiveCapturePhotoCorrectedLevel);
-    // A capture that was given a position says which one; P (and its source and serial) stays as it is.
+    // The record goes to the live view through the one function that the operator app's capture calls too (live_capture_handoff.hpp): the
+    // level, the serial of the position the capture was given, layer 2 and the seam difference are made there. A capture that was given a
+    // position says which one; P (and its source and serial) stays as it is.
+    const auto handoff=ApplyCaptureRecordToLive(live_runtime.get(),record);
+    const std::string& code=handoff.level;
+    const auto& layer_two_max=handoff.layer_two_max_px;
+    const bool applied=handoff.applied;
     const auto& given=record.registration.confirmed_position;
-    const std::optional<std::uint64_t> given_serial=given?std::optional<std::uint64_t>(given->serial):std::nullopt;
-    // The difference, the pitch of the JPEG's pixels and the estimate's range flag come from the one function that the record's own sentence uses.
-    const auto seam=ConfirmedSeamDifferenceOf(record);
-    const bool applied=live_runtime && live_runtime->ApplyCapture(level.mapping,code,record.condition_sha256,layer_two_max,given_serial,seam.px,seam.pitch_mm,
-        seam.beyond_range);
     live_capture_held=false;pending_confirmed.reset(); // the result ends the hold of the position, whatever the answer
     // What the window did with the result. The capture's own lines (pair_review_*) are written from the report that was read back, not from here.
     const std::string source=given?std::string(a0::m2::experimental::ConfirmedPositionSourceCode(given->source)):std::string("none");

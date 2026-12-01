@@ -275,6 +275,12 @@ public:
 
     // ---- read by a camera-free test ----
     [[nodiscard]] std::shared_ptr<LiveRegistrationRuntime> PositionRuntime() const {return runtime_;}
+    // P as the machine of this session says it (source, serial, what waits). Empty: no runtime. The stage 3 session says the source
+    // after-capture from here, which the v2 placement cannot.
+    [[nodiscard]] std::optional<LivePlacementView> PlacementView() const {
+        if(!runtime_)return std::nullopt;
+        return runtime_->Status().placement;
+    }
     // The stage 1 session's own answer for a frame (what Frame passes on).
     [[nodiscard]] WpdAgentAnswer<WpdAgentFramePayload> StageOneFrame(const std::string& alias){return base_.Frame(alias);}
     // A check runs, presses wait, or a position that a check accepted is not drawn yet.
@@ -312,6 +318,14 @@ private:
         try{
             BeginLanesOrThrow();
         }catch(...){
+            // Nothing will draw a position corrected from the photos that waits in this session: it is dropped as when it could not be
+            // drawn (the window does the same when the worker of its session cannot start), and the machine is kept for the next session.
+            if(runtime_){
+                try{
+                    runtime_->DropWaitingCorrection("worker-start-failed");
+                    placement_carry_=runtime_->PlacementMachine();
+                }catch(...){}
+            }
             lane_.reset();
             runtime_.reset();
             try{
