@@ -431,17 +431,28 @@ void PreflightApprovalAndVerifiedCapture() {
             sources[0].profile->projection.document_to_image != sources[1].profile->projection.document_to_image,
             "camera A is measured with A's profile and camera B with B's");
 
-        // The product's measuring reads each verified original again as stored and measures it with the component; the synthetic originals
-        // are not the size of the profile's pictures, so the component refuses them as such. A file that does not match its record is not read.
+        // The product's measuring reads each verified original again as stored and measures it with the component. The synthetic originals
+        // are of the profile's picture size (7360 x 4912) and flat: the component runs on them, finds no lines of a mat, and refuses them in the
+        // group of a mat too small to measure. The same original against a profile of another picture size is refused as not matching the
+        // settings. A file that does not match its record is not read.
         WpdAgentStage3Boundaries<FactoryStage> tilt_boundaries{root};
         std::vector<std::string> logged;
         wpd_agent_product_still_detail::AddMatTiltBoundaries(tilt_boundaries, [&](std::string_view line) { logged.emplace_back(line); });
         Check(tilt_boundaries.measure_mat_tilt && tilt_boundaries.mat_tilt_low_priority && tilt_boundaries.mat_tilt_log,
             "the product gives the three boundaries of the tilt against the mat");
+        namespace tilt_display = a0::m2::experimental::grid_sheet_tilt_display;
         for (const auto& source : sources) {
             const auto measurement = tilt_boundaries.measure_mat_tilt(source);
-            Check(measurement.result.state == a0::m2::experimental::grid_sheet_tilt_display::MatTiltState::not_measured &&
-                measurement.result.reason == a0::m2::experimental::grid_sheet_tilt_display::MatTiltReason::picture_settings_mismatch,
+            Check(measurement.outcome.has_value() && !measurement.refusal_code.empty() && measurement.result.state == tilt_display::MatTiltState::not_measured &&
+                measurement.result.reason == tilt_display::MatTiltReason::mat_too_small,
+                "a verified original of the profile's size is measured, and a flat picture is refused as showing no mat");
+            if (!source.profile) continue;   // said above: each source has its camera's profile
+            auto smaller_profile = source;
+            smaller_profile.profile->picture_width /= 2;
+            smaller_profile.profile->picture_height /= 2;
+            const auto mismatch = tilt_boundaries.measure_mat_tilt(smaller_profile);
+            Check(mismatch.result.state == tilt_display::MatTiltState::not_measured &&
+                mismatch.result.reason == tilt_display::MatTiltReason::picture_settings_mismatch,
                 "a verified original of another size than the profile's is refused as not matching the settings");
         }
         const auto refused = [&](MatTiltSource source) {
