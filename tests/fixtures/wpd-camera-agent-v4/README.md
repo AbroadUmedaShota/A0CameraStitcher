@@ -60,7 +60,7 @@
 
 - 受ける押下: `press-recal-open`・`-shoot-mat`・`-shoot-drawing`・`-abort`・`-decide-use`・`-decide-use-unchecked`・`-decide-retake`・`-decide-quit`・`-leave`（`seen…` の札は、前提の `state-cal-*` の札と同じ）
 - `PressNotAllowed` の新しい 11 個の符号: `refuse-recal-*`（押下ごと）。`calibrating` は `refuse-capture-calibrating`・`refuse-start-live-calibrating`・`refuse-step-calibrating`・`refuse-return-calibrating`・`refuse-release-calibrating`・`refuse-approve-calibrating`。撮影の途中の `captureRunning` は `refuse-capture-running-recal-leave`・`refuse-recal-shoot-capture-running`・`refuse-recal-open-capture-running`
-- 項目の誤り: `refuse-recal-*-unknown-field`・`-missing-*`・`-seen-flow-zero`・`-seen-flow-type`・`-unknown-shot`・`-unknown-decision`・`-outcome-zero`（表に無い `shot`・`decision` と 0 の札は `InvalidFieldType`）
+- 項目の誤り: `refuse-recal-*-unknown-field`・`-missing-*`・`-seen-flow-zero`・`-seen-flow-type`・`-unknown-shot`・`-unknown-decision`・`-outcome-zero`（表に無い `shot`・`decision` と 0 の札は `InvalidFieldType`。`-unknown-shot-bad-press-id` は `pressId` の形も誤りだが、表の中身の誤りが先に当たるので `InvalidFieldType`）
 - `refuse-recal-shoot-condition-changed`・`-registration-changed`: 断った後、Agent はマットの組を捨てて流れを `guide` に戻す（文書の D9。見本の `state` は 1 回の答えなので、その戻りは Agent の試験が見る）
 
 ## 組になっている見本

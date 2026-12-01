@@ -1946,6 +1946,16 @@
       "note": "seenOutcomeId 0 is out of range"
     },
     {
+      "id": "refuse-recal-shoot-unknown-shot-bad-press-id",
+      "operation": "press",
+      "kind": "refuse",
+      "precondition": "calGuide",
+      "request": "refuse-recal-shoot-unknown-shot-bad-press-id.request.json",
+      "response": "refuse-recal-shoot-unknown-shot-bad-press-id.response.json",
+      "resultCode": "InvalidFieldType",
+      "note": "a shot that is not in the table and a pressId of the wrong form: the table check comes first (step 9 before step 10)"
+    },
+    {
       "id": "v2-envelope-refusal-read-as-invalid",
       "operation": "hello",
       "kind": "reader",
