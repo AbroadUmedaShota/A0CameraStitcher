@@ -218,6 +218,56 @@ template<class View>
     placement.serial = static_cast<std::uint32_t>((std::min<std::uint64_t>)(view->serial, kWpdAgentV3MaxCounter));
     return placement;
 }
+
+// What the level row of a camera says about its tilt against the mat, from the camera's record. For display only: nothing that decides
+// reads it. A value gives its state (parallel, tilted, beyond) and the arrow of its direction, in the picture's own up, down, left
+// and right; a measurement that gave no value gives refused and its words; no measurement yet, or one that runs with no value before it,
+// gives none with no words (the agreement says none has no sentence). The words are the display part's, which says how long ago the
+// pictures were taken and never a time of day.
+inline WpdAgentV3PhotoTilt PhotoTiltOf(const a0::m2::experimental::grid_sheet_tilt_display::MatTiltRecord& record,
+    a0::m2::experimental::grid_sheet_tilt_display::MatTiltClock::time_point now) {
+    namespace display = a0::m2::experimental::grid_sheet_tilt_display;
+    WpdAgentV3PhotoTilt tilt;
+    if (!record.last && (record.measuring || !record.refused)) return tilt;
+    const auto words = display::MatTiltTextOf(record, now);
+    for (const auto* line : {&words.first, &words.second})
+        if (!line->empty()) tilt.text.push_back(*line);
+    if (!record.last) {
+        tilt.state = WpdAgentV3PhotoTiltState::Refused;
+    } else {
+        const auto& value = record.last->result;
+        tilt.old = record.stale;
+        switch (value.state) {
+        case display::MatTiltState::parallel:
+            tilt.state = WpdAgentV3PhotoTiltState::Parallel;
+            tilt.figure = WpdAgentV3PhotoTiltFigure::Dot;
+            break;
+        case display::MatTiltState::tilted:
+        case display::MatTiltState::beyond_range:
+            tilt.state = value.state == display::MatTiltState::tilted ? WpdAgentV3PhotoTiltState::Tilted : WpdAgentV3PhotoTiltState::Beyond;
+            if (value.direction) {
+                switch (*value.direction) {
+                case display::MatTiltDirection::up: tilt.figure = WpdAgentV3PhotoTiltFigure::ArrowUp; break;
+                case display::MatTiltDirection::up_right: tilt.figure = WpdAgentV3PhotoTiltFigure::ArrowUpRight; break;
+                case display::MatTiltDirection::right: tilt.figure = WpdAgentV3PhotoTiltFigure::ArrowRight; break;
+                case display::MatTiltDirection::down_right: tilt.figure = WpdAgentV3PhotoTiltFigure::ArrowDownRight; break;
+                case display::MatTiltDirection::down: tilt.figure = WpdAgentV3PhotoTiltFigure::ArrowDown; break;
+                case display::MatTiltDirection::down_left: tilt.figure = WpdAgentV3PhotoTiltFigure::ArrowDownLeft; break;
+                case display::MatTiltDirection::left: tilt.figure = WpdAgentV3PhotoTiltFigure::ArrowLeft; break;
+                case display::MatTiltDirection::up_left: tilt.figure = WpdAgentV3PhotoTiltFigure::ArrowUpLeft; break;
+                }
+            }
+            break;
+        case display::MatTiltState::not_measured:
+            return {};
+        }
+    }
+    // A sentence the pipe does not allow would make the whole state unreadable: the row says nothing instead.
+    if (tilt.text.empty() || tilt.text.size() > kWpdAgentV3MaxPhotoTiltLines ||
+        std::ranges::any_of(tilt.text, [](const std::string& line) { return !IsWpdAgentV3DisplayText(line); }))
+        return {};
+    return tilt;
+}
 } // namespace wpd_agent_v3_session_detail
 
 template<class Stage2Session>
@@ -235,6 +285,12 @@ struct WpdAgentStage3Boundaries {
     std::function<void()> before_capture_restart;
     std::function<bool(Stage2Session&)> request_capture_stop;
     std::function<WpdAgentCaptureCloseProgress(Stage2Session&)> capture_closed;
+    // The tilt against the mat (display only; nothing that decides reads it). Empty `measure_mat_tilt`: nothing is measured and every
+    // photoTilt is none. The measuring reads one verified original and measures it; the step runs the measuring at the priority the host
+    // wants (empty: as it is); the log takes one line of numbers and codes.
+    MatTiltMeasureOne measure_mat_tilt;
+    MatTiltLowPriority mat_tilt_low_priority;
+    std::function<void(const std::string&)> mat_tilt_log;
 };
 
 template<class Stage2Session>
@@ -243,7 +299,7 @@ public:
     template<class... Stage2Args>
     explicit WpdCameraAgentV3Session(WpdAgentStage3Boundaries<Stage2Session> boundaries, Stage2Args&&... stage2_args)
         : boundaries_(std::move(boundaries)), holds_location_(record_store::HoldsLocation::From(boundaries_.root)),
-          stage2_(std::forward<Stage2Args>(stage2_args)...) {
+          stage2_(std::forward<Stage2Args>(stage2_args)...), mat_tilt_(boundaries_.mat_tilt_log) {
         try {
             (void)record_store::EnsureRootFolders(boundaries_.root);
         } catch (const record_store::RecordStoreError&) {
@@ -258,6 +314,7 @@ public:
     void Tick() {
         stage2_.Tick();
         AdvanceCapture();
+        AdvanceMatTilt();
     }
     void RequestStop() {
         if (capture_) capture_->control->ending.store(true);
@@ -280,6 +337,7 @@ public:
             }
             FinishCapture(std::move(completion), false);
         }
+        mat_tilt_.Wait();
         stage2_.StopAndClose();
         if (capture_close_unconfirmed_) throw std::runtime_error("capture session close was not confirmed");
     }
@@ -299,7 +357,7 @@ public:
         state.placement = CurrentPlacement(*live);
         state.step_cameras = live->step_cameras;
         for (const auto& level : live->level)
-            state.level.push_back({level.alias, level.position, level.mark, level.text, {}});
+            state.level.push_back({level.alias, level.position, level.mark, level.text, PhotoTiltFor(level.alias)});
         state.holds_readable = holds.holds_readable;
         for (const auto& hold : holds.holds) state.holds.push_back(DescribeHold(hold));
         state.settings = Settings(digest);
@@ -615,6 +673,12 @@ private:
             try { ObservePreflightSettings(settings.digest, settings.bodies[0], settings.bodies[1]); }
             catch (...) { settings_ = {}; }
         }
+        // The tilt against the mat is measured once for this pair, after the capture is over. A capture that was not complete and published
+        // has no sources; nothing here reads the measurement back into the capture.
+        if (!completion.mat_tilt_sources.empty() && boundaries_.measure_mat_tilt) {
+            try { mat_tilt_.Queue(std::move(completion.mat_tilt_sources)); }
+            catch (...) {}
+        }
         capture_result_ = std::move(completion.result);
         capture_.reset();
         if (!permit_restart || stopped || capture_close_unconfirmed_ || !completion.may_restart || !boundaries_.before_capture_restart) return;
@@ -679,6 +743,36 @@ private:
         }
     }
 
+    // The tilt against the mat of a camera, for its level row. Display only.
+    WpdAgentV3PhotoTilt PhotoTiltFor(const std::string& alias) {
+        return wpd_agent_v3_session_detail::PhotoTiltOf(mat_tilt_.Snapshot(alias), MatTiltBoard::Clock::now());
+    }
+
+    // The steps of the tilt against the mat that the timer makes: the body saying near horizontal marks a value old (the stage 2 session
+    // gives the newest level of each camera), and a waiting pair is measured once the host may let it start. Nothing is done without a
+    // measuring from the boundaries.
+    void AdvanceMatTilt() {
+        if (!boundaries_.measure_mat_tilt) return;
+        if constexpr (requires(Stage2Session& stage) { stage.NewestLevelSamples(); }) {
+            for (const auto& [alias, level] : stage2_.NewestLevelSamples()) mat_tilt_.NoteBodyLevel(alias, level);
+        }
+        if (!mat_tilt_.waiting && !mat_tilt_.future.valid()) return;
+        mat_tilt_.Advance(MatTiltMayStart(), boundaries_.measure_mat_tilt, boundaries_.mat_tilt_low_priority);
+    }
+
+    // The measurement of a pair does not start while a capture runs or its close is not confirmed, nor while a Live view is on its way up
+    // or down: only when every camera runs, is stopped or failed (the originals are saved either way).
+    bool MatTiltMayStart() {
+        if (capture_ || capture_close_unconfirmed_) return false;
+        const auto base = stage2_.State();
+        const auto* live = std::get_if<WpdAgentV2StatePayload>(&base);
+        if (!live || live->cameras.empty()) return false;
+        return std::ranges::all_of(live->cameras, [](const auto& camera) {
+            return camera.state == WpdAgentCameraState::Live || camera.state == WpdAgentCameraState::Stopped ||
+                camera.state == WpdAgentCameraState::Failed;
+        });
+    }
+
     WpdAgentStage3Boundaries<Stage2Session> boundaries_;
     record_store::HoldsLocation holds_location_;
     Stage2Session stage2_;
@@ -690,6 +784,7 @@ private:
     SettingsRead settings_;
     std::random_device random_;
     std::unordered_set<std::uint32_t> settings_serials_;
+    MatTiltBoard mat_tilt_;
 };
 
 } // namespace a0::phase0::experimental

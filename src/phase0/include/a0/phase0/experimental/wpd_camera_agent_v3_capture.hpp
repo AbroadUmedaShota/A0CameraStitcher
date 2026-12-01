@@ -458,6 +458,19 @@ inline WpdAgentStillCaptureCompletion RunWpdAgentStillCapture(
                     static_cast<std::uint32_t>(original.bytes)});
         }
         if (!result.images.empty()) result.kind = WpdAgentV3ResultKind::OriginalsOnly;
+        if (pair.complete && pair.published) {
+            // For the tilt against the mat, which is shown and never decides: a failure here changes nothing of the capture.
+            try {
+                completion.mat_tilt_sources = MatTiltSourcesOf(request.setup.selection,
+                    {pair.originals[0].path, pair.originals[1].path}, a0::m2::experimental::grid_sheet_tilt_display::MatTiltClock::now());
+                for (std::size_t i = 0; i < completion.mat_tilt_sources.size(); ++i) {
+                    completion.mat_tilt_sources[i].sha256 = pair.originals[i].sha256;
+                    completion.mat_tilt_sources[i].bytes = pair.originals[i].bytes;
+                }
+            } catch (...) {
+                completion.mat_tilt_sources.clear();
+            }
+        }
         if (pair.published) {
             control.stage.store(WpdAgentV3CaptureStatus::Composing);
             Compose(request, run, pair, result, io);

@@ -731,6 +731,8 @@ set(expected_main_headers
     src/m2/include/a0/m2/experimental/fixed_composite_profile_common.hpp
     src/m2/include/a0/m2/experimental/fixed_composite_selection.hpp
     src/m2/include/a0/m2/experimental/fixed_scale_correction.hpp
+    src/m2/include/a0/m2/experimental/grid_sheet_tilt.hpp
+    src/m2/include/a0/m2/experimental/grid_sheet_tilt_display.hpp
     src/m2/include/a0/m2/experimental/mount_orientation.hpp
     src/m2/include/a0/m2/experimental/overlap_estimation.hpp
     src/m2/include/a0/m2/experimental/parallax_correction.hpp
@@ -773,6 +775,7 @@ set(expected_main_headers
     src/phase0/include/a0/phase0/experimental/live_registration_runtime.hpp
     src/phase0/include/a0/phase0/experimental/live_registration_tracker.hpp
     src/phase0/include/a0/phase0/experimental/live_view_frame_map.hpp
+    src/phase0/include/a0/phase0/experimental/mat_tilt_board.hpp
     src/phase0/include/a0/phase0/experimental/pair_review_registration.hpp
     src/phase0/include/a0/phase0/experimental/preview_lifecycle.hpp
     src/phase0/include/a0/phase0/experimental/preview_mount_settings.hpp

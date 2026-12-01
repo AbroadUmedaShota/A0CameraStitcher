@@ -288,6 +288,18 @@ public:
     [[nodiscard]] std::optional<AgentCompositePicture> LastPicture() const {return lane_?lane_->Picture():std::nullopt;}
     // The loop of C and the bake run and were not asked to stop.
     [[nodiscard]] bool LanesRunning() const {return lane_ && lane_->Running();}
+    // The newest level sample of each registered camera with its alias, in the order of the aliases (the host lock's thread). Empty for
+    // a camera of no running session. The stage 3 session marks a tilt against the mat old by it; it makes no number.
+    [[nodiscard]] std::vector<std::pair<std::string,std::optional<D810LevelSample>>> NewestLevelSamples(){
+        std::vector<std::pair<std::string,std::optional<D810LevelSample>>> samples;
+        for(const auto& alias:base_.RegisteredAliases())samples.emplace_back(alias,std::nullopt);
+        (void)base_.VisitRunningCameras([&](std::size_t index,Camera& camera){
+            if(index>=samples.size())return;
+            std::lock_guard lock(camera.mutex);
+            samples[index].second=camera.level;
+        });
+        return samples;
+    }
 
 private:
     bool RequestLiveStop(){return !base_.Press(WpdAgentPress::StopLive);}
