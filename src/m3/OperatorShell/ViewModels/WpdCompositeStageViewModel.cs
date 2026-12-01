@@ -837,8 +837,7 @@ public sealed class WpdCompositeStageViewModel : ObservableObject
 
             if (reply.Value is not { } frame)
             {
-                // The refusal for "no frame yet" has the same text in both agreements.
-                if (reply.Refusal?.ResultCode != WpdCameraAgentProtocol.RefusalCodes.FrameUnavailable)
+                if (reply.Refusal?.ResultCode != WpdCameraAgentProtocolV2.RefusalCodes.FrameUnavailable)
                 {
                     RecordFailure();
                     return false;
@@ -887,6 +886,10 @@ public sealed class WpdCompositeStageViewModel : ObservableObject
         }
     }
 
+    // The longest time the screen goes without an answer before it says contact is lost: the failure limit times the wait for
+    // one request and the pause between readings. By the defaults in the code, 5 x (5 s + 100 ms) = 25.5 s
+    // (WpdLiveStageOptions.MaxConsecutiveFailures, WpdCameraAgentClientV2.DefaultRequestTimeout, WpdLiveStageOptions.ActivePollInterval).
+    // These are the defaults as written, not measured values.
     private void RecordFailure()
     {
         _consecutiveFailures++;

@@ -53,6 +53,7 @@ internal static class WpdCompositeStageContracts
         await AStopThatGotNoAnswerThenNotAllowedReadsTheStateAsync();
         await AFullPressTableOnStartLiveAsksToReopenTheAppAsync();
         await ANewAgentDropsThePictureTheSerialAndTheOldPressIdsAsync();
+        TheScriptedClientCannotMakeAStateTheCodecRefuses();
         SourcesKeepToTheirPlaces();
     }
 
@@ -507,7 +508,7 @@ internal static class WpdCompositeStageContracts
         scripted.Stage.ApplyAvailability(Availability(true));
         Check.True(scripted.Stage.Status is not null, "the first state is read");
 
-        scripted.Client.StateAt = _ => scripted.Client.GoodState with { Level = [] };
+        scripted.Client.SayAStateTheCodecRefuses(scripted.Client.GoodState with { Level = [] });
         await scripted.Stage.PollOnceAsync();
         Check.True(scripted.Stage.Status is null, "a state of another Agent gives no status");
         Check.False(scripted.Stage.PositionStep.Allowed, "no hand step");
@@ -592,7 +593,7 @@ internal static class WpdCompositeStageContracts
         // A state of another Agent: its level lines are not the cameras of the hello. The codec of the pipe refuses such a
         // state before it gets this far (it reads every line against the same cameras), so only a client at the interface can
         // hand it over: this is the one place where the screen's own handling of an unreadable state is tested alone.
-        rig.Client.StateAt = _ => rig.Client.LiveState with { Level = [] };
+        rig.Client.SayAStateTheCodecRefuses(rig.Client.LiveState with { Level = [] });
         await rig.Stage.PollOnceAsync();
         await AssertNoWordOfTheAgentStaysAsync(rig.Stage, bound, WpdLiveStageText.AlertDistrustedAgreement, "an unreadable state");
         Check.True(rig.Stage.Table is null, "the Agent is not used any more, so its table is dropped");
@@ -618,7 +619,7 @@ internal static class WpdCompositeStageContracts
     {
         using var rig = new ScriptedRig();
         var bound = new Bound(rig.Stage);
-        rig.Client.StateAt = _ => rig.Client.GoodState with { Level = [] };
+        rig.Client.SayAStateTheCodecRefuses(rig.Client.GoodState with { Level = [] });
         await rig.Stage.InitializeAsync();
         rig.Stage.ApplyAvailability(Availability(true));
         await AssertNoWordOfTheAgentStaysAsync(rig.Stage, bound, WpdLiveStageText.AlertDistrustedAgreement, "an unreadable first state");
@@ -638,7 +639,7 @@ internal static class WpdCompositeStageContracts
                 false,
                 async rig =>
                 {
-                    rig.Client.StateAt = _ => rig.Client.LiveState with { Level = [] };
+                    rig.Client.SayAStateTheCodecRefuses(rig.Client.LiveState with { Level = [] });
                     await rig.Stage.PollOnceAsync();
                 }),
             (
@@ -1396,6 +1397,42 @@ internal static class WpdCompositeStageContracts
         Check.Equal(0, rig.Agents[1].Steps.Count);
     }
 
+    // The scripted client stands in for the pipe's client. It must not be a way to make a state the codec never lets through: a state
+    // whose level lines are not the hello's cameras is refused by the codec, and so by the scripted client unless a test says it wants it.
+    private static void TheScriptedClientCannotMakeAStateTheCodecRefuses()
+    {
+        using var rig = new ScriptedRig();
+        var client = rig.Client;
+        var readable = new[]
+        {
+            client.GoodState, client.LiveState, client.FailedState,
+            client.LiveState with { Level = ChangedLevel(client.LiveState, "試験の水準器の文") },
+        };
+        foreach (var state in readable)
+        {
+            Check.False(client.CodecWouldRefuse(state), "a state read by the codec is handed over");
+        }
+
+        // The same change in the Agent's own JSON (no level lines) is refused by the real codec.
+        var json = Sample("state-live.response.json");
+        json["payload"]!["level"] = new JsonArray();
+        Check.Throws<HardwareProtocolViolationException>(() =>
+            WpdCameraAgentProtocolV2Codec.DeserializeStateResponse(json.ToJsonString(), json["requestId"]!.GetValue<string>(), client.RegisteredAliases));
+
+        // And the scripted client does not hand it over.
+        var unreadable = client.LiveState with { Level = [] };
+        Check.True(client.CodecWouldRefuse(unreadable), "a state with no level lines is one the codec refuses");
+        client.StateAt = _ => unreadable;
+        Check.Throws<InvalidOperationException>(() => _ = client.GetStateAsync());
+        Check.False(client.AllowStatesTheCodecRefuses, "nothing allowed it");
+        Check.Equal(0, client.StateCalls);
+
+        // A test that wants the screen's own handling of such a state says so by name, and only then is it handed over.
+        client.SayAStateTheCodecRefuses(unreadable);
+        Check.True(client.AllowStatesTheCodecRefuses, "allowed by name");
+        Check.True(client.GetStateAsync().Result.Value is not null, "handed over once it was asked for by name");
+    }
+
     private static void SourcesKeepToTheirPlaces()
     {
         var stage = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "sources", "WpdCompositeStageViewModel.cs"));
@@ -1435,8 +1472,10 @@ internal static class WpdCompositeStageContracts
         Check.True(Regex.IsMatch(stage, @"try\s*\{\s*reply = await client\.GetCompositeFrameAsync\("), "the joined picture is awaited inside a try");
         Check.False(stage.Contains("_unreadable", StringComparison.Ordinal), "a state that cannot be read has no flag of its own: it is the not-trusted path");
 
-        // The words "no frame yet" are the same in both agreements, so the screen may use the one constant it already has.
+        // The screen takes the stage 2 constant for "no frame yet" and the other refusals it reads, and no constant of the stage 1 agreement.
         Check.Equal(WpdCameraAgentProtocolV2.RefusalCodes.FrameUnavailable, WpdCameraAgentProtocol.RefusalCodes.FrameUnavailable);
+        Check.Equal(0, Count(stage, "WpdCameraAgentProtocol.RefusalCodes"));
+        Check.Equal(1, Count(stage, "WpdCameraAgentProtocolV2.RefusalCodes.FrameUnavailable"));
 
         // The view is kept nowhere: the stage holds it in a field and nothing reads or writes a setting.
         Check.Equal(0, Count(stage, "Settings"));
@@ -2104,6 +2143,31 @@ internal static class WpdCompositeStageContracts
 
         public Func<int, WpdV2StateResult> StateAt { get; set; }
 
+        /// <summary>
+        /// False (the default): the scripted Agent hands over only a state the real codec would have read, so a script cannot make
+        /// the screen meet a state that the pipe's codec refuses before it gets that far. A test that wants the screen's own handling
+        /// of such a state alone says so by <see cref="SayAStateTheCodecRefuses"/>.
+        /// </summary>
+        public bool AllowStatesTheCodecRefuses { get; private set; }
+
+        /// <summary>Hands over this state from now on, though the codec of the pipe would refuse it. For the screen's own handling of an unreadable state only.</summary>
+        public void SayAStateTheCodecRefuses(WpdV2StateResult state)
+        {
+            Check.True(CodecWouldRefuse(state), "the state is one the codec reads: say it through StateAt");
+            AllowStatesTheCodecRefuses = true;
+            StateAt = _ => state;
+        }
+
+        /// <summary>The cameras, the level lines and the movable cameras of a state are the hello's cameras, in its order, and there are the three presses: what the codec reads a state against.</summary>
+        public bool CodecWouldRefuse(WpdV2StateResult state)
+        {
+            var aliases = _hello.Cameras;
+            return !state.Cameras.Select(camera => camera.Alias).SequenceEqual(aliases, StringComparer.Ordinal) ||
+                !state.Level.Select(entry => entry.Alias).SequenceEqual(aliases, StringComparer.Ordinal) ||
+                !state.StepCameras.Select(camera => camera.Alias).SequenceEqual(aliases.Skip(1), StringComparer.Ordinal) ||
+                state.Presses.Count != WpdCameraAgentProtocolV2.PressNames.Required.Count;
+        }
+
         public Func<WpdCameraAgentReply<WpdV2CompositeFrameResult>> CompositeFrameAt { get; set; }
 
         public List<string> Presses { get; } = [];
@@ -2131,6 +2195,11 @@ internal static class WpdCompositeStageContracts
         public Task<WpdCameraAgentReply<WpdV2StateResult>> GetStateAsync(CancellationToken cancellationToken = default)
         {
             var state = StateAt(StateCalls);
+            if (!AllowStatesTheCodecRefuses && CodecWouldRefuse(state))
+            {
+                throw new InvalidOperationException("The scripted Agent cannot say a state the codec of the pipe refuses.");
+            }
+
             StateCalls++;
             return Task.FromResult(WpdCameraAgentReply<WpdV2StateResult>.Accepted(state));
         }

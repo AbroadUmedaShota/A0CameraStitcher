@@ -727,6 +727,25 @@ try {
     Assert-Condition ($bandNode.Count -eq 1 -and $bandNode[0].GetAttribute('Visibility').StartsWith('{Binding WpdCompositeStage.IsBandVisible')) 'The band must show only through the stage''s own decision (issue #351).'
     $panesNode = @(Get-CompositeNode 'WpdCompositeStage_Panes')
     Assert-Condition ($panesNode.Count -eq 1 -and $panesNode[0].GetAttribute('ItemsSource') -eq '{Binding WpdCompositeStage.Panes}' -and $panesNode[0].GetAttribute('Visibility').StartsWith('{Binding WpdCompositeStage.IsPerCameraViewSelected')) 'The cameras one by one must show only in the per-camera view (issue #351).'
+    # The cameras one by one use a copy of the stage 1 frame, badge and pane templates (the stage 1 markup is left as it is). The copy
+    # must not drift: with the key names set aside and the comments and white space dropped, each pair is the same markup.
+    $templateKeyNames = [ordered]@{
+        'WpdLiveFrameStyle' = '#Frame'; 'WpdCompositeStage_FrameStyle' = '#Frame'
+        'WpdLiveBadgeStyle' = '#Badge'; 'WpdCompositeStage_BadgeStyle' = '#Badge'
+        'WpdLivePaneTemplate' = '#Pane'; 'WpdCompositeStage_PaneTemplate' = '#Pane'
+    }
+    function Get-TemplateMarkup([string]$key) {
+        $resourceNodes = @($windowXml.SelectNodes("//*[@*[local-name()='Key' and .='$key']]"))
+        Assert-Condition ($resourceNodes.Count -eq 1) "MainWindow.xaml must have exactly one resource keyed $key (issue #351)."
+        $copy = $resourceNodes[0].CloneNode($true)
+        foreach ($commentNode in @($copy.SelectNodes('.//comment()'))) { [void]$commentNode.ParentNode.RemoveChild($commentNode) }
+        $markup = $copy.OuterXml
+        foreach ($keyName in $templateKeyNames.Keys) { $markup = $markup.Replace($keyName, $templateKeyNames[$keyName]) }
+        return ($markup -replace '\s+', ' ')
+    }
+    foreach ($templatePair in @(@('WpdLiveFrameStyle', 'WpdCompositeStage_FrameStyle'), @('WpdLiveBadgeStyle', 'WpdCompositeStage_BadgeStyle'), @('WpdLivePaneTemplate', 'WpdCompositeStage_PaneTemplate'))) {
+        Assert-Condition ((Get-TemplateMarkup $templatePair[0]) -ceq (Get-TemplateMarkup $templatePair[1])) "$($templatePair[1]) must be the same markup as $($templatePair[0]) apart from its name (issue #351)."
+    }
     $stepDirections = @()
     foreach ($compositeElement in @($compositeRoot[0].SelectNodes('descendant-or-self::*'))) {
         Assert-Condition ($compositeElement.LocalName -notmatch '(^|\.)(InputBindings|KeyBinding|MouseBinding|EventSetter|EventTrigger|Behaviors)$') "The joined video stage element <$($compositeElement.LocalName)> must not carry an input binding, event setter or behavior (issue #351)."
