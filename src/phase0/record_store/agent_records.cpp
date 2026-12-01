@@ -101,6 +101,14 @@ std::string SuffixText(FileSuffix suffix) {
     throw RecordStoreError("unknown file suffix");
 }
 
+// The name of a file in a part: .png is for the record of a calibration job (recalibration) and for no other part of a run.
+std::string FileNameIn(RunPart part, const SafeName& name, FileSuffix suffix) {
+    if (suffix == FileSuffix::png && part != RunPart::recalibration) {
+        throw RecordStoreError("this part of a run takes no .png file");
+    }
+    return name.Str() + SuffixText(suffix);
+}
+
 std::optional<WIN32_FILE_ATTRIBUTE_DATA> HoldAttributes(const fs::path& path) {
     detail::CheckPathLength(path);
     WIN32_FILE_ATTRIBUTE_DATA attributes{};
@@ -474,7 +482,7 @@ void WriteRunFileExclusive(
     const std::vector<unsigned char>& bytes) {
     detail::Guarded([&] {
         const fs::path directory = PartDirectory(run, part, alias);
-        const fs::path file = directory / (name.Str() + SuffixText(suffix));
+        const fs::path file = directory / FileNameIn(part, name, suffix);
         detail::CheckPathLength(file);
         detail::RequireReparseFreeDirectory(run.Path(), directory);
         detail::WriteBytesExclusive(file, bytes);
@@ -489,7 +497,7 @@ std::unique_ptr<ExclusiveStream> OpenExclusiveStream(
     FileSuffix suffix) {
     return detail::Guarded([&] {
         const fs::path directory = PartDirectory(run, part, alias);
-        const fs::path file = directory / (name.Str() + SuffixText(suffix));
+        const fs::path file = directory / FileNameIn(part, name, suffix);
         detail::CheckPathLength(file);
         detail::RequireReparseFreeDirectory(run.Path(), directory);
         return detail::OpenExclusiveFile(file);

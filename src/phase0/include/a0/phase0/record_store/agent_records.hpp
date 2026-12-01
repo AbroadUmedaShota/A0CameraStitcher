@@ -209,7 +209,7 @@ enum class FileSuffix {
     json,        // .json
     bin,         // .bin
     jpg_partial, // .jpg.partial
-    png,         // .png
+    png,         // .png (only in the recalibration part; any other part refuses it)
 };
 
 // Makes the folder of a part (and its parents). Checks the chain from the volume down again before and after.

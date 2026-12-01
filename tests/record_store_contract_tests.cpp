@@ -510,6 +510,34 @@ void TestRecalibrationParts() {
         WriteRunFileExclusive(run, RunPart::recalibration, none, Name("seam-crops"), FileSuffix::png, Bytes("other"));
     }), "the second write of a name is refused");
     Check(ReadAll(folder / "seam-crops.png") == png, "the first file stays");
+
+    // .png is for the recalibration part only: every other part of a run, with its folder there, refuses it and makes no file.
+    {
+        const RecordRun other = RecordRun::CreateExclusive(root, Id("run-1700000000000-3"));
+        const SafeName cam_a = Name("CAM-A");
+        CreateRunPart(other, RunPart::transport);
+        CreateRunPart(other, RunPart::state);
+        CreateRunPart(other, RunPart::review);
+        CreateRunPart(other, RunPart::review_fallback);
+        CreateRunPart(other, RunPart::capture, cam_a);
+        CreateRunPart(other, RunPart::quarantine_capture, cam_a);
+        Check(CreateRunPartExclusive(other, RunPart::recalibration), "recalibration is made in the other run");
+        Check(CreateRunPartExclusive(other, RunPart::recalibration_review), "and so is its review folder");
+        const auto png_before = Snapshot(other.Path());
+        for (const RunPart part : {RunPart::transport, RunPart::state, RunPart::review, RunPart::review_fallback, RunPart::recalibration_review}) {
+            Check(Throws([&] { WriteRunFileExclusive(other, part, none, Name("seam-crops"), FileSuffix::png, png); }),
+                "a .png in a part other than recalibration is refused");
+            Check(Throws([&] { (void)OpenExclusiveStream(other, part, none, Name("seam-crops"), FileSuffix::png); }),
+                "a .png stream in a part other than recalibration is refused");
+        }
+        for (const RunPart part : {RunPart::capture, RunPart::quarantine_capture}) {
+            Check(Throws([&] { WriteRunFileExclusive(other, part, cam_a, Name("seam-crops"), FileSuffix::png, png); }),
+                "a .png in a capture part is refused");
+        }
+        Check(Snapshot(other.Path()) == png_before, "and no file or folder is made by those refusals");
+        WriteRunFileExclusive(other, RunPart::recalibration, none, Name("seam-crops"), FileSuffix::png, png);
+        Check(ReadAll(other.Path() / "recalibration" / "seam-crops.png") == png, "while the recalibration part still takes a .png");
+    }
     Check(Throws([&] {
         WriteRunFileExclusive(run, RunPart::recalibration, Name("CAM-A"), Name("x"), FileSuffix::json, report);
     }), "a file in recalibration given an alias is refused");
