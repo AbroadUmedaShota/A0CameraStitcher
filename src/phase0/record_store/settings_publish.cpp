@@ -89,15 +89,15 @@ SettingsPublished PlaceNew(const fs::path& root, const fs::path& folder, const s
 SettingsPublished PublishRevisionExclusive(const TrustedSettingsRoot& root, const RevisionNumber& number,
     const std::vector<unsigned char>& bytes) {
     return detail::Guarded([&] {
+        // The first revision is not made here: it is there before the agent writes anything.
+        if (number.Value() < 2) throw RecordStoreError("the first revision is not made here");
         const fs::path folder = root.Path() / std::string(kRevisionFolder);
-        if (number.Value() > 1) {
-            // A revision is written after the one before it, so a number is never skipped.
-            const fs::path before = folder / RevisionName(number.Value() - 1);
-            detail::CheckPathLength(before);
-            std::error_code status_error;
-            const auto status = fs::symlink_status(before, status_error);
-            if (status.type() != fs::file_type::regular) throw RecordStoreError("the revision before this one is not there");
-        }
+        // A revision is written after the one before it, so a number is never skipped.
+        const fs::path before = folder / RevisionName(number.Value() - 1);
+        detail::CheckPathLength(before);
+        std::error_code status_error;
+        const auto status = fs::symlink_status(before, status_error);
+        if (status.type() != fs::file_type::regular) throw RecordStoreError("the revision before this one is not there");
         return PlaceNew(root.Path(), folder, RevisionName(number.Value()), bytes, kMaximumRevisionBytes);
     });
 }

@@ -77,8 +77,8 @@ enum class SettingsPublished { placed, same_bytes };
 // RecordStoreError and write nothing. A partial file that a failure leaves is left as it is; the readers skip it. Nothing is removed.
 // Every failure, of the place, the length, the name or the system, comes out as a RecordStoreError with a fixed text.
 
-// r<6 digits>.json in wpd-fixed-composite-revisions (the folder must be there; a revision after the first needs the one before it, so a
-// number is never skipped). 1 byte to 16 KiB.
+// r<6 digits>.json in wpd-fixed-composite-revisions (the folder must be there). The first revision is not made here: number 1 is refused,
+// and a revision from the second on needs the one before it, so a number is never skipped. 1 byte to 16 KiB.
 SettingsPublished PublishRevisionExclusive(const TrustedSettingsRoot& root, const RevisionNumber& number, const std::vector<unsigned char>& bytes);
 
 // wpd-fixed-composite-profile-<first 16 digits of the SHA-256 of bytes>.json under the settings folder. Returns that name. 1 byte to

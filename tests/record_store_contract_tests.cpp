@@ -1278,6 +1278,15 @@ void TestSettingsRevision() {
     Check(Throws([&] { (void)PublishRevisionExclusive(root, number(4), second); }), "a number is never skipped");
     Check(!Exists(revisions / "r000004.json"), "a skipped number makes no file");
 
+    // The first revision is not made here, whether or not a file is under that name.
+    {
+        const auto before_first = Snapshot(phase0);
+        Check(Throws([&] { (void)PublishRevisionExclusive(root, number(1), second); }), "revision 1 with other bytes under the name is refused");
+        Check(Throws([&] { (void)PublishRevisionExclusive(root, number(1), Bytes("first")); }), "revision 1 with the same bytes is refused too");
+        Check(Snapshot(phase0) == before_first, "and nothing is written for revision 1");
+        Check(ReadAll(revisions / "r000001.json") == Bytes("first"), "and the first revision stays as it was");
+    }
+
     // A partial file that an earlier failure left does not stand in the way, and stays.
     PlaceFile(revisions / "r000003.json.0000000000000000.partial", "left over");
     Check(PublishRevisionExclusive(root, number(3), second) == SettingsPublished::placed, "a left-over partial file does not stop a revision");
@@ -1299,7 +1308,7 @@ void TestSettingsRevision() {
         RecordFixture bare;
         (void)MakeSettingsFolder(bare, false);
         const TrustedSettingsRoot bare_root = SettingsRootOf(bare);
-        Check(Throws([&] { (void)PublishRevisionExclusive(bare_root, number(1), second); }), "the revisions folder is not made");
+        Check(Throws([&] { (void)PublishRevisionExclusive(bare_root, number(2), second); }), "the revisions folder is not made");
         Check(!Exists(bare.Base() / "phase0" / std::string(kRevisions)), "and it is not there");
     }
     // The revisions folder is a junction: nothing is written through it.
