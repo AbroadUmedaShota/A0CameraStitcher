@@ -151,7 +151,7 @@ foreach(object fixed_composite_condition_write_v3 wpd_identity_write)
     a0_expect_blind("an object of ${object} added" "${base}\n 0001:00000000       ?Other@@YAXXZ 0000000140000000 f   a0_lib:${object}.obj\n" "object of a condition or identity writer")
 endforeach()
 string(REGEX REPLACE "WpdCameraAgentV3Dispatcher" "WpdCameraAgentV3Dispatche" without_v3 "${base}")
-a0_expect_blind("the stage 3 dispatcher removed" "${without_v3}" "stage 2 dispatcher is not in the map")
+a0_expect_blind("the stage 3 dispatcher removed" "${without_v3}" "stage 3 dispatcher is not in the map")
 foreach(object caller_paths record_root_test_seam still_review_folder_reserve still_review_test_hooks offline_stitcher)
     a0_expect_blind("forbidden object ${object} added"
         "${base}\n 0001:00000000       ?Other@@YAXXZ 0000000140000000 f   ${object}.obj\n" "object of a development or SDK source")
