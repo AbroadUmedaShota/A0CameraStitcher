@@ -674,6 +674,11 @@ std::vector<Probe> AgentProbes(const TrustedRecordRoot& root, const RecordRun& r
     const std::vector<unsigned char> garbage = Bytes("zzz");
     std::vector<Probe> probes;
     probes.push_back({root.Path(), "EnsureRootFolders", [=] { (void)EnsureRootFolders(root); }});
+    const auto approvals = root.Path() / "approved-settings";
+    probes.push_back({approvals, "read the current settings approval", [=] { (void)ReadApprovedSettings(root); }});
+    probes.push_back({approvals, "publish a settings approval", [=] {
+        WriteApprovedSettingsExclusive(root, garbage, std::chrono::steady_clock::now() + std::chrono::seconds{5});
+    }});
     probes.push_back({pairs_for_new_run, "make a second run", [=] {
         (void)RecordRun::CreateExclusive(root, Id("run-1700000000000-99"));
     }});
@@ -771,6 +776,7 @@ void TestJunctionAtEveryStep() {
         {"the known folder base", [](const Layout&, const fs::path&, const fs::path& base) { return base; }},
         {"the root", [](const Layout& l, const fs::path&, const fs::path&) { return l.root; }},
         {"pairs", [](const Layout& l, const fs::path&, const fs::path&) { return l.root / "pairs"; }},
+        {"approved-settings", [](const Layout& l, const fs::path&, const fs::path&) { return l.root / "approved-settings"; }},
         {"the run", [](const Layout& l, const fs::path&, const fs::path&) { return l.run; }},
         {"capture (the transaction)", [](const Layout& l, const fs::path&, const fs::path&) { return l.capture; }},
         {"capture\\CAM-A (the alias)", [](const Layout& l, const fs::path&, const fs::path&) { return l.capture_alias; }},
