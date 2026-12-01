@@ -10,8 +10,7 @@
 //   - the level rows: the body's level of each camera from the header of its frames, in the words of d810_level_text.hpp, renewed at most
 //     once a second, with the mark spelled by the pipe agreement (agent_stage2_level.hpp);
 //   - the rows of the band and the answer of compositeFrame.
-// It is not read by the Agent's main yet: the change that turns stage 2 on includes it. Until then a camera-free host test drives it with the
-// stage 2 dispatcher (wpd_camera_agent_v2_dispatcher.hpp).
+// The Agent's main serves it with the stage 2 dispatcher (wpd_camera_agent_v2_dispatcher.hpp); a camera-free host test drives it the same way.
 //
 // Included inside the anonymous namespace of the host's main file, after wpd_camera_agent_session.hpp, with the host having included at file
 // scope: agent_stage2_condition.hpp, agent_stage2_composite.hpp, agent_stage2_hand.hpp, agent_stage2_level.hpp and
@@ -57,7 +56,7 @@ public:
     explicit WpdCameraAgentV2Session(WpdAgentStage2Boundaries boundaries,Backend backend=Backend{},
         std::chrono::milliseconds close_budget=kAgentCloseBudget):
         boundaries_(std::move(boundaries)),base_(std::move(backend),close_budget){
-        gate_.hold=boundaries_.check_hold;
+        cover_gate_.hold=boundaries_.check_hold;
         LiveHandHost host;
         // The lane calls these from the host lock only (its check's thread takes copies of `log` and `redact`, which point at nothing of this
         // object).
@@ -246,7 +245,7 @@ private:
         }
         config.log=&WpdCameraAgentV2Session::LaneLog;
         // The check of a hand step: the checks of a capture on the condition's profile (CheckHandStep), one at a time through the gate.
-        config.hand_check=MakeLiveHandChecker(loaded,gate_);
+        config.hand_check=MakeLiveHandChecker(loaded,cover_gate_);
         try{
             runtime_=std::make_shared<LiveRegistrationRuntime>(std::move(config),loaded.profile.parameters);
         }catch(...){
@@ -395,7 +394,7 @@ private:
 
     WpdAgentStage2Boundaries boundaries_;
     // First: the checks of every runtime refer to it, and a check that runs is waited for before it goes.
-    LiveCoverGate gate_;
+    LiveCoverGate cover_gate_;
     WpdCameraAgentSession<Camera,Backend> base_;
     std::optional<AgentCondition> condition_;
     std::shared_ptr<LiveRegistrationRuntime> runtime_;

@@ -721,7 +721,7 @@ void NamesAreThePreviewsNames(const fs::path& root_of_repository, const fs::path
     const auto controls = Source(root_of_repository, "src/phase0/experimental/live_placement_controls_ui.hpp");
     CHECK(Count(controls, "return MakeLiveHandChecker(loaded,cover_gate,scan_threads);") == 1);
     const auto session = Source(root_of_repository, "src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v2_session.hpp");
-    CHECK(Count(session, "config.hand_check=MakeLiveHandChecker(loaded,gate_);") == 1);
+    CHECK(Count(session, "config.hand_check=MakeLiveHandChecker(loaded,cover_gate_);") == 1);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

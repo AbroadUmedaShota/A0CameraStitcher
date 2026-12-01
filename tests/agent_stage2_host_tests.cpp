@@ -996,7 +996,7 @@ void Sources(const fs::path& root) {
         CHECK(call != std::string::npos && opened != std::string::npos && call - opened < 40);
     }
     // The test boundary that holds a check reaches the gate in one place, from the boundaries only.
-    CHECK(Count(session_source, ".hold") == 1 && Count(session_source, "gate_.hold=boundaries_.check_hold;") == 1);
+    CHECK(Count(session_source, ".hold") == 1 && Count(session_source, "cover_gate_.hold=boundaries_.check_hold;") == 1);
     CHECK(Count(hand, "lane.Drain()") == 1 && Count(hand, "lane.SetNotice(dropped ? LiveHandQueueLostText(dropped) : std::string());") == 1);
     // The spelling of a level mark is written in the pipe agreement only, not in the part.
     CHECK(Count(Source(root, inc + "d810_level_text.hpp"), "\"bodyUnverified\"") == 0);
