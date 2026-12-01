@@ -3,8 +3,10 @@
 // of the result screen with their numbers and directions, the verdict lines (checked, unchecked, not usable) and what is said after the decision.
 // No camera, no file, no window. Every number below is a value of this test.
 #include "a0/phase0/experimental/recalibration_text.hpp"
+#include "a0/phase0/experimental/wpd_camera_agent_v3_text.hpp"
 #include <iostream>
 #include <limits>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -832,6 +834,67 @@ void MatPath() {
     }
 }
 
+// The sentences that the Camera Agent also sends: they pass the rule for a sentence of a display (valid UTF-8, within the size, no path, no
+// time or date, no run id, no camera alias) and carry none of the judgements that the screens never make.
+bool Sendable(const std::string& text) {
+    if (!a0::phase0::experimental::IsWpdAgentV3DisplayText(text)) return false;
+    for (const char* word : {"合格", "通った", "成功", "良い"}) if (Has(text, word)) return false;
+    return Plain(text);
+}
+
+// The mark of the calibration in force and the words around it: when each sentence is said, and that it is said only then.
+void MarkWords() {
+    using S = RecalibrationMarkState;
+    const S all[] = {S::not_calibrated, S::checked, S::unchecked, S::line_not_met, S::unknown};
+    // Which states count as an unchecked calibration: `unknown` is on the side of unchecked.
+    CHECK(!RecalibrationMarkIsUnchecked(S::not_calibrated) && !RecalibrationMarkIsUnchecked(S::checked));
+    CHECK(RecalibrationMarkIsUnchecked(S::unchecked) && RecalibrationMarkIsUnchecked(S::line_not_met) && RecalibrationMarkIsUnchecked(S::unknown));
+
+    // The record of the check is not found: only `unknown` says so, and it says that the calibration is treated as unchecked.
+    for (const S state : all) CHECK(RecalibrationRecordMissingRow(state).has_value() == (state == S::unknown));
+    const auto missing = RecalibrationRecordMissingRow(S::unknown);
+    CHECK(missing && *missing == "この校正の確かめの記録が見つかりません。未確認として扱います");
+    CHECK(missing && Sendable(*missing) && Has(*missing, "見つかりません") && Has(*missing, "未確認として扱います") && !Has(*missing, "B を動かした"));
+
+    // A composite made on an unchecked calibration says so: the same sentence for the three states, nothing for the other two.
+    for (const S state : all) CHECK(RecalibrationComposedOnUncheckedRow(state).has_value() == RecalibrationMarkIsUnchecked(state));
+    for (const S state : {S::unchecked, S::line_not_met, S::unknown}) {
+        const auto row = RecalibrationComposedOnUncheckedRow(state);
+        CHECK(row && *row == "未確認の校正で合成しました" && Sendable(*row));
+    }
+    CHECK(!RecalibrationComposedOnUncheckedRow(S::checked) && !RecalibrationComposedOnUncheckedRow(S::not_calibrated));
+
+    // The shot of the drawing refused for a stop: "leave" comes first in the way out, then the stop, then the start again from the mat.
+    {
+        const auto s = RecalibrationDrawingShotHeldSentence();
+        CHECK(s.reason == "撮影の止めが残っているため、図面を置いて撮る（2/2）ことはできません");
+        CHECK(s.remedy == "先に「やめる」を押して、校正を終えてください（前の校正のままです）。そのあと準備の画面で止めを解き、マットだけの撮影（1/2）からやり直してください");
+        const auto leave = s.remedy.find("「やめる」"), release = s.remedy.find("止めを解き"), again = s.remedy.find("（1/2）からやり直");
+        CHECK(leave != std::string::npos && release != std::string::npos && again != std::string::npos && leave < release && release < again);
+        CHECK(!Has(s.reason, "やめる") && !Has(s.reason, "撮り直") && !Has(s.remedy, "撮り直す"));   // the choice that is named first is the one to leave
+        CHECK(Has(s.remedy, "前の校正のまま") && Sendable(s.reason) && Sendable(s.remedy) && Sendable(s.reason + "。" + s.remedy));
+    }
+
+    // The level right after a calibration: said with the confirmation, and only when the calibration was written.
+    CHECK(RecalibrationLevelStaleText() == "校正の直後の水準器は前の値のままです。新しくするには、図面を外してマットだけで 1 回撮ってください");
+    CHECK(Sendable(RecalibrationLevelStaleText()) && Has(RecalibrationLevelStaleText(), "前の値のまま") && Has(RecalibrationLevelStaleText(), "マットだけで 1 回"));
+    for (const auto kind : {RecalibrationUnverifiedKind::none, RecalibrationUnverifiedKind::unchecked, RecalibrationUnverifiedKind::line_not_met}) {
+        const auto lines = RecalibrationConfirmedLines(7, kind);
+        CHECK(lines.size() == 2 && lines[0] == RecalibrationConfirmedText(7, kind) && lines[1] == RecalibrationLevelStaleText());
+        CHECK(!Has(lines[0], "水準器"));   // the confirmation's own sentence is unchanged
+        for (const auto& l : lines) CHECK(Sendable(l));
+    }
+    // Nothing is said about the level when nothing was written, and not on the screen before the person decides.
+    for (const char* reason : {"condition-changed", "not-usable", "not-acknowledged", "write-failed", "readback-failed", "a-reason-nobody-knows"})
+        CHECK(!Has(RecalibrationNotConfirmedText(reason), "水準器"));
+    for (const auto verdict : {RecalibrationVerdict::usable, RecalibrationVerdict::usable_unverified, RecalibrationVerdict::unusable}) {
+        RecalibrationResultFacts facts;
+        facts.display = SampleDisplay();
+        facts.gate = Gate(gate::GateState::pass);
+        CHECK(!HasLine(RecalibrationScreenLines(verdict, {}, facts), "水準器") && !Has(RecalibrationVerdictLine(verdict), "水準器"));
+    }
+}
+
 void Nudge() {
     CHECK(Has(RecalibrationNudgeText(), "カメラの間隔を変えた時") && Has(RecalibrationNudgeText(), "校正をやり直す") && !Has(RecalibrationNudgeText(), "B を動かした"));
     CHECK(!RecalibrationNudgeApplies({}));
@@ -852,6 +915,7 @@ int main() {
         AfterTheDecision();
         LineUnconfirmed();
         MatPath();
+        MarkWords();
         Nudge();
     } catch (const std::exception& e) {
         std::cerr << "FAILED: an exception: " << e.what() << '\n';
