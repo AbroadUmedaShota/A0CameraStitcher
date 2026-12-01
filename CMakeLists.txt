@@ -1324,6 +1324,27 @@ if(BUILD_TESTING)
         endif()
     endif()
 
+    # The entrance into the settings folder and the camera agent's sinks of the recalibration (#434): the sinks called directly on a record root and
+    # a settings folder inside a temporary folder (the store's test answers for the known folder). The target reads the product's boundary header
+    # (wpd_agent_product_recalibration.hpp), which includes the recalibration desk's header, so it is made with the Agent's build only.
+    # The source check reads the entrance and the sinks as files and runs nothing.
+    if(A0_BUILD_WPD_CAMERA_AGENT)
+        add_executable(a0_agent_recalibration_sinks_tests tests/agent_recalibration_sinks_tests.cpp)
+        target_include_directories(a0_agent_recalibration_sinks_tests PRIVATE src/phase0/include src/m2/include src/common/include tests)
+        target_compile_definitions(a0_agent_recalibration_sinks_tests PRIVATE UNICODE _UNICODE NOMINMAX)
+        target_link_libraries(a0_agent_recalibration_sinks_tests PRIVATE a0_phase0_record_store_test_root a0_phase0_record_store_settings
+            a0_m2_fixed_composite_v2 a0_m2_fixed_composite a0_m2_rig_profile_v2 a0_m2_seam_blend a0_m2_fixed_composite_maps
+            a0_m2_registration_pose a0_m2_render a0_m2_confirmed_position a0_m2_registration_components advapi32 ole32 shell32 windowscodecs)
+        if(MSVC)
+            target_compile_options(a0_agent_recalibration_sinks_tests PRIVATE /W4 /permissive- /EHsc /fp:precise /utf-8)
+        endif()
+        add_test(NAME agent_recalibration_sinks_contracts COMMAND a0_agent_recalibration_sinks_tests)
+        set_tests_properties(agent_recalibration_sinks_contracts PROPERTIES TIMEOUT 300)
+    endif()
+    add_test(NAME recalibration_sinks_source_contracts
+        COMMAND "${CMAKE_COMMAND}" "-DSOURCE_ROOT=${CMAKE_SOURCE_DIR}" -P "${CMAKE_SOURCE_DIR}/tests/recalibration_sinks_source_tests.cmake")
+    set_tests_properties(recalibration_sinks_source_contracts PROPERTIES TIMEOUT 60)
+
     add_executable(a0_phase0_record_store_root_parity_tests tests/record_store_root_parity_tests.cpp)
     target_link_libraries(a0_phase0_record_store_root_parity_tests PRIVATE a0_phase0_record_store_test_root a0_phase0_core ole32 windowscodecs)
     target_compile_definitions(a0_phase0_record_store_root_parity_tests PRIVATE UNICODE _UNICODE NOMINMAX)
