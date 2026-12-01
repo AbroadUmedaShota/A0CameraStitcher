@@ -431,21 +431,23 @@ CAM-Aの露出の5項目（露出モード・ISO感度自動制御・ISO・シ�
 
 **値の出どころ**: `LiveViewMapsFor(view_width, view_height)`（`live_view_frame_map.hpp`）だけ。ライブの枠が 640x424 で、値の入った build の時だけ、その値（`measured`）。値の無い build と 640x424 以外の枠は、名目の S（倍率 = 枠の大きさ / 7360 と 4912、ずれ 0。測る前の仮定そのもの、`nominal`）。計画（`FixedPreviewPlan::view_maps`）が、表を作った S と出どころを持つ。
 
-**値の入れ方**: 開発用プレビューの build の CMake の cache 値 2 つ。それぞれ `scale_x,scale_y,offset_x,offset_y`（カンマ区切り、空白なし）。2 つとも空（既定）か、2 つとも入っているか。
+**値の入れ方**: 操作 PC の build の CMake の cache 値 2 つ（開発用プレビューと、撮影用アプリの Camera Agent。Agent を値ありで作る時は、横で使う開発用プレビューと同じ値を入れる）。それぞれ `scale_x,scale_y,offset_x,offset_y`（カンマ区切り、空白なし）。2 つとも空（既定）か、2 つとも入っているか。
 - 数の形（符号・整数部・小数部・指数）は configure が確かめ、違えば止まる。止まる時も値は表示しない。
 - 数 8 つは、configure が組み立ての置き場（`build/` の下）に書く生成ヘッダ `a0_live_view_map_values.hpp` で受ける（`cmake/a0_live_view_map.cmake`）。リポジトリのヘッダ `live_view_frame_map.hpp` はこの名前を include するだけで、`#if` を持たない。生成ヘッダは中身の違う 3 つのフォルダ（`generated/live-view-map/` の `measured`・`nominal`・`synthetic`）に書かれ、target はフォルダごとの INTERFACE target（`a0_live_view_map_measured`・`a0_live_view_map_nominal`・`a0_live_view_map_synthetic`）を link して読む。
-  - `measured`: cache の値があればその数と、2 つの文字列の SHA-256 の頭 8 桁の札。無ければ名目の数と札 `none`。読んでよいのは `A0CameraStitcher.WpdDualPreview` だけで、private で link する。configure の終わりに全 target を調べ、許した名前のほかが読んでいたら止める。撮影用アプリの置き場には値を入れられない（`cmake/a0_wpd_camera_agent_isolation.cmake` の 3 番）。
+  - `measured`: cache の値があればその数と、2 つの文字列の SHA-256 の頭 8 桁の札。無ければ名目の数と札 `none`。読んでよいのは開発用プレビュー（`A0CameraStitcher.WpdDualPreview`）と、撮影用アプリの Camera Agent（Nikon SDK を読まない物）とその組み立ての時の検査だけで、private で link する。試験の binary と library は読まない。configure の終わりに全 target を調べ、許した名前のほかが読んでいたら止める。撮影用アプリの置き場が値を受ける形は、`cmake/a0_wpd_camera_agent_isolation.cmake` の 3 番が決める。
   - `nominal`: いつも名目の数と札 `none`。S のヘッダを読むそのほかの target（試験の binary を含む）が link する。
   - `synthetic`: 試験の作り物の値と札 `synthetic`。S の出どころを調べる小さな試験（`preview_live_view_frame_map_contracts`）だけが link する。
   - cache の値が試験の作り物と同じ文字列の時は、`measured` のフォルダの札も `synthetic` になる。
   - 生成ヘッダは `.gitignore` に名前で入れてある。`build/reference` では、値を入れた configure は止まる。
 - configure の出力は「値あり（値は出さない）」と 8 桁の札だけ。
-- 値はこのリポジトリに書かない（コード・試験・文書・commit・Issue のどこにも）。操作 PC で configure する時のコマンドラインの値としてだけ持つ。試験は合成の値だけを使う。
+- 値はこのリポジトリに書かない（コード・試験・文書・commit・Issue のどこにも）。操作 PC で configure する時のコマンドラインの値としてだけ持つ。値を書いた生成ヘッダは、その組み立ての置き場の中に置いたまま、操作 PC の外に出さず、commit しない。8 桁の札も値と同じ扱いで、このリポジトリと Issue に書かない。試験は合成の値だけを使う。
+- 札は、実機で初めて使う前と値を変えるたびに、開発用プレビューと Camera Agent のログの札を人が見比べる。
+- 値の入った Camera Agent はこの操作 PC の中だけで使う。ほかの PC では、値を入れずに作った物を使う。
 - 入れた値の形の検査（有限、倍率が名目の ±1 %、ずれが ±3 ライブ画素）は compile の時に行い、外れると build が止まる。黙って名目に戻さない。
-- 本体を替えたら測り直す。
+- 本体を替えた時と、左右の本体を付け替えた時は、測り直して、値を入れた exe を全部作り直す。
 
-**ログ**: 描き方の決定の行（`C composite mode=fixed-composite ...`）の終わりに、`live_view_map=measured live_view_map_id=<8 桁>` か `live_view_map=nominal` を足す（v2・v3 の C のみ）。値そのものは出さない。
+**ログ**: 描き方の決定の行（`C composite mode=fixed-composite ...`）の終わりに、`live_view_map=measured live_view_map_id=<8 桁>` か `live_view_map=nominal` を足す（v2・v3 の C のみ）。値そのものは、ログ・画面・Camera Agent のパイプに出さない。名目の時、開発用プレビューはログにだけ出す。撮影用アプリは、段 2 を有効にする変更から、つないだ映像の帯の行でも出す（ADR-0050 決定 4 の追記）。
 
-**変えない物**: C の格子の刻み・継ぎ目の列・混ぜ幅は名目の倍率のまま（紙面をどれだけ細かく標本にするかで、位置の正しさには効かない）。JPEG の経路は S を使わない。推定器・範囲・`applyBeyondEnvelope`・止める線・画面の文（「未確認」の表示）は変えない。ライブの推定が S の誤りを h0 などで埋めていた分は、S を入れると写真の推定に寄る見込み（※実機での確かめは別）。
+**変えない物**: S が変えるのは C の画素の置き場所だけで、段を開く事・押下・撮影・「未確認」の札には効かない。C の格子の刻み・継ぎ目の列・混ぜ幅は名目の倍率のまま（紙面をどれだけ細かく標本にするかで、位置の正しさには効かない）。JPEG の経路は S を使わない。推定器・範囲・`applyBeyondEnvelope`・止める線・画面の文（「未確認」の表示）は変えない。ライブの推定が S の誤りを h0 などで埋めていた分は、S を入れると写真の推定に寄る見込み（※実機での確かめは別）。
 
 **試験**: `preview_fixed_composite_v2_contracts`（A と B で違う S の計画の表が、全出力画素で `LiveViewOfRaw` とビット一致・両方の取り付けの向き・値の無い build は名目で出どころが `nominal`）、`preview_fixed_composite_v3_contracts`（登録済みの B の表と焼き直しも同じ）、`preview_live_view_frame_map_contracts`（値のある build の出どころ。合成の値の生成ヘッダ（`synthetic`）だけを読む小さな試験）、`m2_live_capture_agreement_contracts`（製品の写像を通らない縮め方で、S のある枠を作り、S のある計画では写真の推定と線の内で合い、名目の計画では合わない）。
