@@ -79,11 +79,11 @@ endforeach()
 foreach(word EstimateLiveRegistration ConnectedLiveEstimatorEntrance LiveEstimateDetail)
     a0_forbid("${word}" "${word}" "void injected_${word}(){${word}(0)@SC@}")
 endforeach()
-# Stage 4 (the one-button recalibration) stays closed: the flow, the job, the confirmation, the reader of the mark and the v4 session and
-# dispatcher are in none of the Agent's translation units until the bundle that opens it changes this check.
-foreach(word RecalibrationFlowApply RunRecalibrationJobCore RunRecalibrationConfirmCore ReadRecalibrationMark WpdCameraAgentV4)
-    a0_forbid("${word}" "${word}" "void injected_${word}(){${word}(0)@SC@}")
-endforeach()
+# Stage 4 (the one-button recalibration) is open: the flow, the job, the confirmation, the reader of the mark and the v4 session and
+# dispatcher are named only in their own headers, in the desk, the v4 session and dispatcher and the sinks of the recalibration (and the v4
+# session and dispatcher in the main, which a0_check_stage4_main counts). Checked below on the main unit, section by section.
+set(stage4_words RecalibrationFlowApply RunRecalibrationJobCore RunRecalibrationConfirmCore ReadRecalibrationMark WpdCameraAgentV4)
+set(stage4_headers "/(recalibration_flow|recalibration_job_core|recalibration_confirm_core|recalibration_mark|recalibration_mark_reader|recalibration_text|wpd_agent_recalibration_desk|wpd_agent_recalibration_sinks|wpd_agent_product_recalibration|wpd_camera_agent_v4_session|wpd_camera_agent_v4_dispatcher|wpd_camera_agent_protocol_v4|wpd_camera_agent_v4_press_judge|wpd_camera_agent_v4_text)[.]hpp$")
 a0_forbid("identifier ending in _override" "[A-Za-z0-9]_override" "int injected_override@SC@")
 a0_forbid("->Delete(" "-[ \t\n]*>[ \t\n]*Delete[ \t\n]*[(]" "void injected_delete(Object* object){object->Delete(0)@SC@}")
 a0_forbid("SetValues(" "SetValues[ \t\n]*[(]" "void injected_values(Object* object){object->SetValues(0)@SC@}")
@@ -123,7 +123,7 @@ set(allowed_once
     "CreateDirectory|CreateDirectory(Ex@OR@Transacted)?[AW]?|src/phase0/hardware_process_lease.cpp|2|src/phase0/record_store/record_paths.cpp|1"
     "SetEndOfFile|SetEndOfFile|src/phase0/hardware_process_lease.cpp|2|src/m2/review_io.cpp|1"
     "SetFileInformationByHandle|SetFileInformationByHandle|src/m2/review_io.cpp|1"
-    "ifstream|ifstream|src/phase0/wpd_identity.cpp|1|src/phase0/record_store/original_persist.cpp|1|src/m2/fixed_composite_condition_v2_io.hpp|1|src/m2/fixed_composite_condition_v3.cpp|1|src/m2/include/a0/m2/experimental/fixed_composite_condition.hpp|1|src/phase0/include/a0/phase0/experimental/preview_mount_settings.hpp|1"
+    "ifstream|ifstream|src/phase0/wpd_identity.cpp|1|src/phase0/record_store/original_persist.cpp|1|src/m2/fixed_composite_condition_v2_io.hpp|1|src/m2/fixed_composite_condition_v3.cpp|1|src/m2/include/a0/m2/experimental/fixed_composite_condition.hpp|1|src/phase0/include/a0/phase0/experimental/preview_mount_settings.hpp|1|src/phase0/include/a0/phase0/experimental/recalibration_job_core.hpp|1|src/phase0/include/a0/phase0/experimental/recalibration_mark_reader.hpp|1"
     "ofstream|ofstream|<none>|0"
     "MoveFile|MoveFile(Ex@OR@WithProgress@OR@Transacted)?[AW]?|src/phase0/record_store/record_write.cpp|1"
     "fs::remove|(filesystem@OR@fs)::remove(_all)?|src/m2/review_io.cpp|1"
@@ -803,6 +803,25 @@ set(expected_main_headers
     src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v3_press_judge.hpp
     src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v3_session.hpp
     src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v3_text.hpp
+    src/m2/include/a0/m2/experimental/fixed_composite_recalibration.hpp
+    src/m2/include/a0/m2/experimental/recalibration_mat.hpp
+    src/m2/include/a0/m2/experimental/seam_crops.hpp
+    src/phase0/include/a0/phase0/experimental/recalibration_confirm_core.hpp
+    src/phase0/include/a0/phase0/experimental/recalibration_flow.hpp
+    src/phase0/include/a0/phase0/experimental/recalibration_job_core.hpp
+    src/phase0/include/a0/phase0/experimental/recalibration_mark.hpp
+    src/phase0/include/a0/phase0/experimental/recalibration_mark_reader.hpp
+    src/phase0/include/a0/phase0/experimental/recalibration_text.hpp
+    src/phase0/include/a0/phase0/experimental/seam_crops_encode.hpp
+    src/phase0/include/a0/phase0/experimental/wpd_agent_product_recalibration.hpp
+    src/phase0/include/a0/phase0/experimental/wpd_agent_recalibration_desk.hpp
+    src/phase0/include/a0/phase0/experimental/wpd_agent_recalibration_sinks.hpp
+    src/phase0/include/a0/phase0/experimental/wpd_camera_agent_protocol_v4.hpp
+    src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v4_dispatcher.hpp
+    src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v4_press_judge.hpp
+    src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v4_session.hpp
+    src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v4_text.hpp
+    src/phase0/include/a0/phase0/record_store/agent_settings.hpp
     src/phase0/include/a0/phase0/experimental/wpd_capture_registration_digest.hpp
     src/phase0/include/a0/phase0/experimental/wpd_live_camera_core.hpp
     src/phase0/include/a0/phase0/experimental/wpd_live_pair.hpp
@@ -888,6 +907,19 @@ a0_check_model(product "${agent_live}" "${agent_nongate}" "${agent_camera}" agen
 a0_check_model(product "${product_all}" "${product_nongate}" "${product_camera}" product_violations product_engaged)
 a0_check_model(product "${header_text}" "${header_text}" "${header_text}" header_violations header_engaged)
 a0_check_forbidden("${agent_all}" agent_forbidden_violations)
+# The words of stage 4 outside their own headers and the main (the main's own names are counted by a0_check_stage4_main).
+a0_join_sections(agent ".*" "${stage4_headers}|/wpd_camera_agent_main[.]cpp$" agent_outside_stage4)
+foreach(word IN LISTS stage4_words)
+    if("${agent_outside_stage4}" MATCHES "${word}")
+        list(APPEND agent_forbidden_violations "the stage 4 word ${word} is outside the headers of stage 4")
+    endif()
+endforeach()
+a0_join_sections(agent "/wpd_camera_agent_main[.]cpp$" "<none>" agent_main_section)
+foreach(word RecalibrationFlowApply RunRecalibrationJobCore RunRecalibrationConfirmCore ReadRecalibrationMark)
+    if("${agent_main_section}" MATCHES "${word}")
+        list(APPEND agent_forbidden_violations "the main names the stage 4 word ${word}")
+    endif()
+endforeach()
 a0_check_still_channel(agent agent_still_violations)
 a0_check_snapshot_opens(agent_snapshot_violations)
 a0_check_files(agent agent_file_violations)
