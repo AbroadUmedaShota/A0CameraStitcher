@@ -198,6 +198,8 @@ void RunParallel(std::size_t count, unsigned threads, Work work) {
         }
     };
     std::vector<std::thread> pool;
+    // Room for every helper before the first starts: the loop below then allocates nothing, so only a thread that cannot start can throw.
+    pool.reserve(n - 1);
     try {
         for (unsigned t = 1; t < n; ++t) pool.emplace_back(body, t);
     } catch (const std::system_error&) {
