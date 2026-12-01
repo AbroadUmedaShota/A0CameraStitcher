@@ -164,8 +164,11 @@ struct RecalibrationFlowState {
 }
 
 // ---- What the host tells the machine ----
-// The facts of the moment, all given by the host (the machine reads no camera and no file). Every field stands for "yes, it is so":
-// a default value is "not ready", so that a host that forgets a fact is refused, never admitted.
+// The facts of the moment, all given by the host (the machine reads no camera and no file). A host sets every fact that it can know. The
+// default of a field that says that something is in the way (a capture, a hold, a short lifetime) is "nothing is in the way"; the default of a
+// field that says that something can be done (Live is running, the composite is ready, the condition is there, the one-pair shot is offered) is
+// "it cannot". The refusals that these facts give are the screen's early answer: the shot's own gates (the capture hold, the settings check)
+// stay where they are and are not replaced by this.
 struct RecalibrationHostFacts {
     bool capture_running{};            // a capture that is not the flow's is in progress
     bool live_running{};               // every registered camera is live (and its picture is new)
