@@ -217,27 +217,23 @@ inline RegistrationTextContext ContextOf(const ex::SavedFixedCompositeRegistrati
     return line.str();
 }
 
-// `review` must hold a v8 or v9 record (fixed_composite_registration); an empty result otherwise. The context points into `review`.
-[[nodiscard]] inline RegistrationReviewLines DescribeRegistrationReview(const a0::m2::experimental::StillReviewResult& review){
+// The sentences of the status row of a v8 or v9 record, one per line: the level and why; the position given and what the photos did to
+// it; the pose of B and the surface; the gate and its largest displacement; the warnings and the assessment; the stages the time budget
+// dropped. The window's status row and the pair capture's result of the operator app say these lines and no others.
+[[nodiscard]] inline std::vector<std::string> RegistrationStatusLines(const a0::m2::experimental::SavedFixedCompositeRegistration& record){
     using namespace pair_review_detail;
-    RegistrationReviewLines lines;
-    if(!review.fixed_composite_registration)return lines;
-    const auto& record=*review.fixed_composite_registration;
+    std::vector<std::string> status;
     const auto& capture=record.registration;
     const auto context=ContextOf(record);
-
-    // The status row: the level and why; the pose of B and the surface; the gate and its largest displacement; the warnings and the
-    // assessment; the stages the time budget dropped.
-    lines.status.push_back(GeometryLevelText(capture.level,context.level_situation));
-    if(auto position=ConfirmedPositionText(record);!position.empty())lines.status.push_back(std::move(position));
-    if(auto photo=PhotoCorrectionText(record);!photo.empty())lines.status.push_back(std::move(photo));   // what the photos did to the position (#437)
-    lines.status.push_back(RegistrationPoseSummaryText(capture.registration,context)+"。"+SurfaceText(capture.surface));
-    lines.status.push_back(RegistrationGateStateText(capture.gate));
+    status.push_back(GeometryLevelText(capture.level,context.level_situation));
+    if(auto position=ConfirmedPositionText(record);!position.empty())status.push_back(std::move(position));
+    if(auto photo=PhotoCorrectionText(record);!photo.empty())status.push_back(std::move(photo));   // what the photos did to the position (#437)
+    status.push_back(RegistrationPoseSummaryText(capture.registration,context)+"。"+SurfaceText(capture.surface));
+    status.push_back(RegistrationGateStateText(capture.gate));
     unsigned exceeded=0,unverified=0,notices=0;
     for(const auto& warning:record.warnings){
         const auto effective=EffectiveWarningClass(warning);
         if(effective==ex::WarningClass::exceeded)++exceeded;else if(effective==ex::WarningClass::unverified)++unverified;else ++notices;
-        lines.warnings.push_back(RegistrationWarningLine(warning,context));
     }
     {
         std::string text=RegistrationAssessmentText(record.assessment.state);
@@ -248,11 +244,31 @@ inline RegistrationTextContext ContextOf(const ex::SavedFixedCompositeRegistrati
         if(!shown && !record.warnings.empty())shown=&record.warnings.front();
         if(shown)text+="。"+RegistrationWarningLine(*shown,context);
         if(record.warnings.size()>1)text+="（全件は記録とログにあります）";
-        lines.status.push_back(std::move(text));
+        status.push_back(std::move(text));
     }
     // Stages dropped for the time; a stage that threw is in the warnings of the level and the gate.
     if(std::any_of(capture.time_budget.skipped.begin(),capture.time_budget.skipped.end(),[](const ex::SkippedStage& s){return s.reason=="time-budget";}))
-        lines.status.push_back(TimeBudgetText(capture.time_budget));
+        status.push_back(TimeBudgetText(capture.time_budget));
+    return status;
+}
+
+// `review` must hold a v8 or v9 record (fixed_composite_registration); an empty result otherwise. The context points into `review`.
+[[nodiscard]] inline RegistrationReviewLines DescribeRegistrationReview(const a0::m2::experimental::StillReviewResult& review){
+    using namespace pair_review_detail;
+    RegistrationReviewLines lines;
+    if(!review.fixed_composite_registration)return lines;
+    const auto& record=*review.fixed_composite_registration;
+    const auto& capture=record.registration;
+    const auto context=ContextOf(record);
+
+    // The status row (RegistrationStatusLines), and every warning of the report.
+    lines.status=RegistrationStatusLines(record);
+    unsigned exceeded=0,unverified=0,notices=0;
+    for(const auto& warning:record.warnings){
+        const auto effective=EffectiveWarningClass(warning);
+        if(effective==ex::WarningClass::exceeded)++exceeded;else if(effective==ex::WarningClass::unverified)++unverified;else ++notices;
+        lines.warnings.push_back(RegistrationWarningLine(warning,context));
+    }
 
     // The log.
     std::ostringstream head;head.imbue(std::locale::classic());

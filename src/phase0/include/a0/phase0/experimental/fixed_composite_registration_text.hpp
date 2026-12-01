@@ -598,6 +598,15 @@ inline HeightMm HeightInMm(const ex::RegistrationWarning& w, const RegistrationT
     return text;
 }
 
+// The two sentences for the seam gate that the pair capture's result says when the record has no warning of its own for it: the
+// largest displacement is over the operator's tolerance, and the gate could not measure a largest displacement.
+[[nodiscard]] inline std::string SeamBeyondToleranceWarningText() {
+    return "継ぎ目がずれているかもしれません。表示されたずれと許容を確かめてください";
+}
+[[nodiscard]] inline std::string SeamNotMeasuredWarningText() {
+    return "継ぎ目のずれを測れませんでした";
+}
+
 // ---- The estimated pose as a line (the owner's request in #417: a level in place of the unusable one) ----
 // "B の傾き 0.4°（許容 1°）、回転 0.8°（許容 2°）、高さ +3 mm（許容 ±10 mm）、位置 2 mm（許容 5 mm）". The sizes are those against
 // the accepted setup (the components' values) and are not signed except the height; when a pose could not be estimated the
