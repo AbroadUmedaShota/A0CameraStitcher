@@ -750,7 +750,8 @@ if(A0_BUILD_WPD_DUAL_PREVIEW OR A0_BUILD_WPD_CAMERA_AGENT)
     set(A0_M2_STILL_REVIEW_ALLOWED_USERS a0_m2_still_review a0_m2_still_review_folder_reserve a0_m2_still_review_test_hooks
         A0CameraStitcher.WpdDualPreview a0_preview_settings_write_confirm_tests A0CameraStitcher.StillReview a0_still_review_tests
         a0_still_review_lens_tests a0_still_review_registration_tests a0_pair_review_registration_tests a0_confirmed_position_cover_tests
-        a0_seam_crops_tests a0_recalibration_job_tests a0_agent_stage3_capture_tests A0CameraStitcher.WpdCameraAgent)
+        a0_seam_crops_tests a0_recalibration_job_tests a0_agent_stage3_capture_tests a0_agent_stage3_capture_agreement_tests
+        A0CameraStitcher.WpdCameraAgent)
     function(a0_assert_still_review_reached_only_by)
         if(NOT TARGET a0_m2_still_review)
             message(FATAL_ERROR "a0_m2_still_review is checked but not defined")
