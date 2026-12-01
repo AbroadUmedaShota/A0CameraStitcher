@@ -1,0 +1,1576 @@
+#pragma once
+
+// Codec for the WPD dual Camera Agent protocol `a0.camera-agent.wpd-dual.v3`
+// (Issue #351, stage 3: the capture of a pair, the holds of the capture, the
+// approval of the capture settings and the photo tilt of the levels). The wire
+// format, limits, evaluation order and samples are specified in
+// docs/HARDWARE_CAMERA_AGENT_WPD_DUAL_V3.md and tests/fixtures/wpd-camera-agent-v3/.
+//
+// This header builds on the v1 and v2 headers, which it does not change: it uses
+// the v1 value shapes, the strict JSON helpers and the base64 coding, and the v2
+// types that v3 keeps as they are (the composite display, the hand step, the
+// picture of a frame). It writes its own envelope, so a v2 reader and a v3 reader
+// refuse each other's bytes at the protocol identity check.
+//
+// Like v1 and v2, this header only reads and writes bytes. It does not open a
+// camera, a pipe, a file or a process, and it does not know the state of a
+// session: whether a press is allowed (and with which code it is refused) is
+// decided by the caller, which then asks this header to word the answer. It is
+// not read by the Agent yet: the change that opens stage 3 is the one that
+// includes it.
+//
+// This header holds the types, the limits, the request reader and the writers of
+// the answers (what the Agent uses). Three more headers hold the rest:
+//   - wpd_camera_agent_v3_text.hpp: the rules for the sentences that are shown.
+//   - wpd_camera_agent_v3_press_judge.hpp: the press id ledger and the one
+//     function that judges a press, and the order of the refusals of a capture.
+//   - wpd_camera_agent_v3_response_reader.hpp: the strict reader of the answers
+//     (the checks of the client), which the client side of the pipe mirrors.
+//
+// Rules held here, besides those of v2:
+//   - A PressNotAllowed answer carries a code beside its fixed sentence, and the
+//     code is one of the codes of the press that was refused. No other refusal
+//     carries a code. `reason` stays a sentence.
+//   - The sentences are made by the caller and checked here; a value that breaks
+//     a rule is not sent: the builders throw instead.
+//   - The run id and the SHA-256 of the images are the only identifiers, and
+//     they are in their own fields only: a sentence that holds the run id of the
+//     result is refused like any other identifier.
+
+#include "a0/phase0/experimental/wpd_camera_agent_protocol.hpp"
+#include "a0/phase0/experimental/wpd_camera_agent_protocol_v2.hpp"
+#include "a0/phase0/experimental/wpd_camera_agent_v3_text.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <unordered_set>
+#include <utility>
+#include <vector>
+
+namespace a0::phase0::experimental {
+
+inline constexpr std::string_view kWpdAgentV3SchemaVersion = "a0.camera-agent.wpd-dual.v3";
+
+// The stage that a v3 hello answers with. It is not the Agent's stage constant
+// (kWpdAgentStage of the v1 header), which this header does not touch.
+inline constexpr std::uint32_t kWpdAgentV3Stage = 3;
+inline constexpr std::uint32_t kWpdAgentV3MaxCounter = kWpdAgentV2MaxCounter;
+// At most 16 rows in each list of rows (the limit of the composite rows of v2).
+inline constexpr std::size_t kWpdAgentV3MaxRows = kWpdAgentV2MaxCompositeRows;
+// A hold for each kind of hold of each camera, and one for all of them.
+inline constexpr std::size_t kWpdAgentV3MaxHolds = 2U * kWpdAgentMaxCameras + 1U;
+// The composite and one original for each camera.
+inline constexpr std::size_t kWpdAgentV3MaxImages = kWpdAgentMaxCameras + 1U;
+// The number of warning codes: a code is not given twice in one result.
+inline constexpr std::size_t kWpdAgentV3MaxWarnings = 10;
+inline constexpr std::size_t kWpdAgentV3MaxPhotoTiltLines = 2;
+inline constexpr std::uint32_t kWpdAgentV3HoldSerialBits = 31;
+// Provisional values (see the document), as in v2. The new presses are in the
+// table of the control presses.
+inline constexpr std::size_t kWpdAgentV3ControlLedgerCapacity = 1024;
+inline constexpr std::size_t kWpdAgentV3StepLedgerCapacity = 65'536;
+
+// The operations, the directions, the step sizes, the composite display and the
+// level marks are the ones of v2.
+using WpdAgentV3Operation = WpdAgentV2Operation;
+// The 21 refusal codes are the ones of v2, in the same order; only the sentence
+// of WpdDualProtocolRequired is the one of v3.
+using WpdAgentV3Rejection = WpdAgentV2Rejection;
+
+enum class WpdAgentV3Press {
+    StartLive,
+    StopLive,
+    StepPosition,
+    CapturePair,
+    ReturnToAutomatic,
+    ReleaseCameraHold,
+    ApproveCaptureSettings,
+};
+
+// The codes of PressNotAllowed, in the order of the refusal table of `hello`.
+enum class WpdAgentV3PressCode {
+    LiveNotRunning,
+    LiveRunning,
+    CaptureRunning,
+    SeenSerialChanged,
+    CompositeNotReady,
+    CameraHold,
+    HoldRecordUnreadable,
+    SettingsWriteHold,
+    SettingsMismatch,
+    SettingsSerialChanged,
+    NoSettingsToApprove,
+    HoldChanged,
+    HoldNotFound,
+    HoldMoveFailed,
+    NoManualPosition,
+};
+
+enum class WpdAgentV3PlacementSource { None, FixedCondition, Manual, AfterCapture };
+enum class WpdAgentV3CaptureStatus { None, StoppingLive, Capturing, Composing, Ended };
+enum class WpdAgentV3ResultKind { Composite, OriginalsOnly, None };
+enum class WpdAgentV3CameraSide { NotSent, Complete, Deadline, Failed, Uncertain };
+enum class WpdAgentV3Choice { Retake, Output, Calibrate };
+// The spelling of the warning codes of the record and the report, and the one
+// code of this agreement (capture-deadline).
+enum class WpdAgentV3WarningCode {
+    SeamDisplacement,
+    SeamDxUnmeasured,
+    SeamUnmeasurable,
+    PlacementUnverified,
+    PlacementMismatch,
+    GateConfiguration,
+    GateNotRun,
+    GeometryLevel,
+    TimeBudget,
+    CaptureDeadline,
+};
+// The codes of the decision on the correction from the photos, in the spelling
+// of the record. NotGiven is also what a result without a composite carries.
+enum class WpdAgentV3PhotoCorrection {
+    NotGiven,
+    KeptNotEnabled,
+    KeptByHand,
+    KeptEstimateNotVerified,
+    KeptBeyondRange,
+    KeptDifferenceWithinBand,
+    KeptGateUnmeasured,
+    KeptGateWithinLine,
+    KeptTimeBudget,
+    KeptRemadeUnmeasured,
+    KeptNoImprovement,
+    Corrected,
+};
+// The values on the pipe; they are not sentences and are not shown as they are.
+enum class WpdAgentV3RecordDecision { None, Accepted, AcceptedWithWarnings };
+enum class WpdAgentV3ImageRole { Composite, Original };
+enum class WpdAgentV3HoldKind { PowerCycle, CardCheck, RecordsMissing, RegistrationChanged, UnknownRecord };
+enum class WpdAgentV3HoldCause {
+    InFlight,
+    ImportIncomplete,
+    ShutterUncertain,
+    ObjectAfterFailure,
+    ObjectAtPreflight,
+    CardImage,
+    RecordUnreadable,
+};
+enum class WpdAgentV3SettingsStatus { Unread, NotApproved, Approved, Mismatch };
+enum class WpdAgentV3PhotoTiltState { Parallel, Tilted, Beyond, None, Refused };
+// The arrows point to the side the lens leans to, in the up, down, left and
+// right of the video of that camera. The C++ side chooses the arrow; the screen
+// only draws it.
+enum class WpdAgentV3PhotoTiltFigure {
+    None,
+    Dot,
+    ArrowUp,
+    ArrowUpRight,
+    ArrowRight,
+    ArrowDownRight,
+    ArrowDown,
+    ArrowDownLeft,
+    ArrowLeft,
+    ArrowUpLeft,
+};
+
+// ---------------------------------------------------------------------------
+// Names (the order of each table is the order of its enum)
+// ---------------------------------------------------------------------------
+
+inline constexpr std::array<std::string_view, 7> kWpdAgentV3PressNames{
+    "StartLive", "StopLive", "StepPosition", "CapturePair", "ReturnToAutomatic", "ReleaseCameraHold",
+    "ApproveCaptureSettings"};
+inline constexpr std::array<std::string_view, 15> kWpdAgentV3PressCodeNames{
+    "liveNotRunning", "liveRunning", "captureRunning", "seenSerialChanged", "compositeNotReady",
+    "cameraHold", "holdRecordUnreadable", "settingsWriteHold", "settingsMismatch",
+    "settingsSerialChanged", "noSettingsToApprove", "holdChanged", "holdNotFound", "holdMoveFailed",
+    "noManualPosition"};
+inline constexpr std::array<std::string_view, 4> kWpdAgentV3PlacementSourceNames{
+    "none", "fixed-condition", "manual", "after-capture"};
+inline constexpr std::array<std::string_view, 5> kWpdAgentV3CaptureStatusNames{
+    "none", "stoppingLive", "capturing", "composing", "ended"};
+inline constexpr std::array<std::string_view, 3> kWpdAgentV3ResultKindNames{
+    "composite", "originalsOnly", "none"};
+inline constexpr std::array<std::string_view, 5> kWpdAgentV3CameraSideNames{
+    "notSent", "complete", "deadline", "failed", "uncertain"};
+inline constexpr std::array<std::string_view, 3> kWpdAgentV3ChoiceNames{"retake", "output", "calibrate"};
+inline constexpr std::array<std::string_view, 10> kWpdAgentV3WarningCodeNames{
+    "seam-displacement", "seam-dx-unmeasured", "seam-unmeasurable", "placement-unverified",
+    "placement-mismatch", "gate-configuration", "gate-not-run", "geometry-level", "time-budget",
+    "capture-deadline"};
+inline constexpr std::array<std::string_view, 12> kWpdAgentV3PhotoCorrectionNames{
+    "not-given", "kept-not-enabled", "kept-by-hand", "kept-estimate-not-verified", "kept-beyond-range",
+    "kept-difference-within-band", "kept-gate-unmeasured", "kept-gate-within-line", "kept-time-budget",
+    "kept-remade-unmeasured", "kept-no-improvement", "corrected"};
+inline constexpr std::array<std::string_view, 3> kWpdAgentV3RecordDecisionNames{
+    "none", "accepted", "acceptedWithWarnings"};
+inline constexpr std::array<std::string_view, 2> kWpdAgentV3ImageRoleNames{"composite", "original"};
+inline constexpr std::array<std::string_view, 5> kWpdAgentV3HoldKindNames{
+    "powerCycle", "cardCheck", "recordsMissing", "registrationChanged", "unknownRecord"};
+inline constexpr std::array<std::string_view, 7> kWpdAgentV3HoldCauseNames{
+    "inFlight", "importIncomplete", "shutterUncertain", "objectAfterFailure", "objectAtPreflight",
+    "cardImage", "recordUnreadable"};
+inline constexpr std::array<std::string_view, 4> kWpdAgentV3SettingsStatusNames{
+    "unread", "notApproved", "approved", "mismatch"};
+inline constexpr std::array<std::string_view, 5> kWpdAgentV3PhotoTiltStateNames{
+    "parallel", "tilted", "beyond", "none", "refused"};
+inline constexpr std::array<std::string_view, 10> kWpdAgentV3PhotoTiltFigureNames{
+    "none", "dot", "arrowUp", "arrowUpRight", "arrowRight", "arrowDownRight", "arrowDown",
+    "arrowDownLeft", "arrowLeft", "arrowUpLeft"};
+
+namespace wpd_agent_v3_detail {
+
+template <typename Enum, std::size_t Count>
+[[nodiscard]] constexpr std::string_view NameIn(
+    const std::array<std::string_view, Count>& names, Enum value) noexcept {
+    const auto index = static_cast<std::size_t>(value);
+    return index < Count ? names[index] : std::string_view{};
+}
+
+// Case sensitive and exact: "Composite" is not "composite".
+template <typename Enum, std::size_t Count>
+[[nodiscard]] constexpr std::optional<Enum> FromNameIn(
+    const std::array<std::string_view, Count>& names, std::string_view name) noexcept {
+    for (std::size_t index = 0; index < Count; ++index) {
+        if (names[index] == name) return static_cast<Enum>(index);
+    }
+    return std::nullopt;
+}
+
+} // namespace wpd_agent_v3_detail
+
+#define A0_WPD_AGENT_V3_NAMES(Type, Table)                                                              \
+    [[nodiscard]] constexpr std::string_view Type##Name(Type value) noexcept {                         \
+        return wpd_agent_v3_detail::NameIn(Table, value);                                                \
+    }                                                                                                    \
+    [[nodiscard]] constexpr std::optional<Type> Type##FromName(std::string_view name) noexcept {      \
+        return wpd_agent_v3_detail::FromNameIn<Type>(Table, name);                                       \
+    }
+
+A0_WPD_AGENT_V3_NAMES(WpdAgentV3Press, kWpdAgentV3PressNames)
+A0_WPD_AGENT_V3_NAMES(WpdAgentV3PressCode, kWpdAgentV3PressCodeNames)
+A0_WPD_AGENT_V3_NAMES(WpdAgentV3PlacementSource, kWpdAgentV3PlacementSourceNames)
+A0_WPD_AGENT_V3_NAMES(WpdAgentV3CaptureStatus, kWpdAgentV3CaptureStatusNames)
+A0_WPD_AGENT_V3_NAMES(WpdAgentV3ResultKind, kWpdAgentV3ResultKindNames)
+A0_WPD_AGENT_V3_NAMES(WpdAgentV3CameraSide, kWpdAgentV3CameraSideNames)
+A0_WPD_AGENT_V3_NAMES(WpdAgentV3Choice, kWpdAgentV3ChoiceNames)
+A0_WPD_AGENT_V3_NAMES(WpdAgentV3WarningCode, kWpdAgentV3WarningCodeNames)
+A0_WPD_AGENT_V3_NAMES(WpdAgentV3PhotoCorrection, kWpdAgentV3PhotoCorrectionNames)
+A0_WPD_AGENT_V3_NAMES(WpdAgentV3RecordDecision, kWpdAgentV3RecordDecisionNames)
+A0_WPD_AGENT_V3_NAMES(WpdAgentV3ImageRole, kWpdAgentV3ImageRoleNames)
+A0_WPD_AGENT_V3_NAMES(WpdAgentV3HoldKind, kWpdAgentV3HoldKindNames)
+A0_WPD_AGENT_V3_NAMES(WpdAgentV3HoldCause, kWpdAgentV3HoldCauseNames)
+A0_WPD_AGENT_V3_NAMES(WpdAgentV3SettingsStatus, kWpdAgentV3SettingsStatusNames)
+A0_WPD_AGENT_V3_NAMES(WpdAgentV3PhotoTiltState, kWpdAgentV3PhotoTiltStateNames)
+A0_WPD_AGENT_V3_NAMES(WpdAgentV3PhotoTiltFigure, kWpdAgentV3PhotoTiltFigureNames)
+
+#undef A0_WPD_AGENT_V3_NAMES
+
+inline constexpr std::array<WpdAgentV3Press, 7> kWpdAgentV3Presses{
+    WpdAgentV3Press::StartLive,        WpdAgentV3Press::StopLive,
+    WpdAgentV3Press::StepPosition,     WpdAgentV3Press::CapturePair,
+    WpdAgentV3Press::ReturnToAutomatic, WpdAgentV3Press::ReleaseCameraHold,
+    WpdAgentV3Press::ApproveCaptureSettings};
+
+// The hold kinds that stand for every camera (alias null, one at most).
+[[nodiscard]] constexpr bool IsWpdAgentV3GroupHoldKind(WpdAgentV3HoldKind kind) noexcept {
+    return kind == WpdAgentV3HoldKind::RecordsMissing || kind == WpdAgentV3HoldKind::RegistrationChanged ||
+           kind == WpdAgentV3HoldKind::UnknownRecord;
+}
+
+// stoppingLive, capturing and composing: a capture is running.
+[[nodiscard]] constexpr bool IsWpdAgentV3CaptureRunning(WpdAgentV3CaptureStatus status) noexcept {
+    return status == WpdAgentV3CaptureStatus::StoppingLive || status == WpdAgentV3CaptureStatus::Capturing ||
+           status == WpdAgentV3CaptureStatus::Composing;
+}
+
+// ---------------------------------------------------------------------------
+// The codes of PressNotAllowed, per press
+// ---------------------------------------------------------------------------
+
+namespace wpd_agent_v3_detail {
+
+using C = WpdAgentV3PressCode;
+inline constexpr std::array<C, 2> kStartLiveCodes{C::LiveRunning, C::CaptureRunning};
+inline constexpr std::array<C, 1> kStopLiveCodes{C::LiveNotRunning};
+inline constexpr std::array<C, 2> kStepCodes{C::LiveNotRunning, C::CaptureRunning};
+inline constexpr std::array<C, 7> kCapturePairCodes{
+    C::LiveNotRunning, C::CaptureRunning,       C::SeenSerialChanged, C::CompositeNotReady,
+    C::CameraHold,     C::HoldRecordUnreadable, C::SettingsWriteHold};
+inline constexpr std::array<C, 3> kReturnCodes{C::LiveNotRunning, C::CaptureRunning, C::NoManualPosition};
+inline constexpr std::array<C, 6> kReleaseCodes{C::LiveRunning,  C::CaptureRunning, C::HoldRecordUnreadable,
+                                                C::HoldChanged,  C::HoldNotFound,   C::HoldMoveFailed};
+inline constexpr std::array<C, 4> kApproveCodes{C::CaptureRunning, C::SettingsMismatch, C::SettingsSerialChanged,
+                                                C::NoSettingsToApprove};
+
+} // namespace wpd_agent_v3_detail
+
+// The codes a press may be refused with, in the order of the document's table.
+[[nodiscard]] constexpr std::span<const WpdAgentV3PressCode> WpdAgentV3PressCodesOf(
+    WpdAgentV3Press press) noexcept {
+    using namespace wpd_agent_v3_detail;
+    switch (press) {
+    case WpdAgentV3Press::StartLive: return kStartLiveCodes;
+    case WpdAgentV3Press::StopLive: return kStopLiveCodes;
+    case WpdAgentV3Press::StepPosition: return kStepCodes;
+    case WpdAgentV3Press::CapturePair: return kCapturePairCodes;
+    case WpdAgentV3Press::ReturnToAutomatic: return kReturnCodes;
+    case WpdAgentV3Press::ReleaseCameraHold: return kReleaseCodes;
+    case WpdAgentV3Press::ApproveCaptureSettings: return kApproveCodes;
+    }
+    return {};
+}
+
+[[nodiscard]] constexpr bool IsWpdAgentV3PressCodeOf(WpdAgentV3Press press, WpdAgentV3PressCode code) noexcept {
+    for (const WpdAgentV3PressCode candidate : WpdAgentV3PressCodesOf(press)) {
+        if (candidate == code) return true;
+    }
+    return false;
+}
+
+// ---------------------------------------------------------------------------
+// Refusals
+// ---------------------------------------------------------------------------
+
+inline constexpr std::string_view kWpdAgentV3ProtocolRequiredDetail =
+    "the request is not the WPD dual v3 protocol for this host";
+
+// The fixed sentence of a refusal code: the one of v2, except WpdDualProtocolRequired.
+[[nodiscard]] inline std::string_view WpdAgentV3RejectionDetail(WpdAgentV3Rejection rejection) noexcept {
+    if (rejection == WpdAgentV3Rejection::WpdDualProtocolRequired) return kWpdAgentV3ProtocolRequiredDetail;
+    return WpdAgentV2RejectionDetail(rejection);
+}
+
+[[nodiscard]] inline std::string_view WpdAgentV3RejectionCode(WpdAgentV3Rejection rejection) noexcept {
+    return WpdAgentV2RejectionCode(rejection);
+}
+
+[[nodiscard]] inline std::optional<WpdAgentV3Rejection> WpdAgentV3RejectionFromCode(
+    std::string_view code) noexcept {
+    return WpdAgentV2RejectionFromCode(code);
+}
+
+// ---------------------------------------------------------------------------
+// Value shapes
+// ---------------------------------------------------------------------------
+
+// `run-<digits>-<digits>`, 1 to 20 digits each.
+[[nodiscard]] inline bool IsWpdAgentV3RunId(std::string_view value) noexcept {
+    if (value.substr(0, 4) != "run-") return false;
+    const std::string_view rest = value.substr(4);
+    const std::size_t dash = rest.find('-');
+    if (dash == std::string_view::npos) return false;
+    const auto digits = [](std::string_view part) {
+        return !part.empty() && part.size() <= 20U &&
+               std::all_of(part.begin(), part.end(), [](char c) { return c >= '0' && c <= '9'; });
+    };
+    return digits(rest.substr(0, dash)) && digits(rest.substr(dash + 1U));
+}
+
+// 64 lowercase hex characters (one spelling of one digest).
+[[nodiscard]] inline bool IsWpdAgentV3Sha256(std::string_view value) noexcept {
+    return value.size() == 64U && std::all_of(value.begin(), value.end(), [](char c) {
+               return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+           });
+}
+
+// The source of a tolerance: 1 to 32 ASCII letters, like the kind of a row.
+[[nodiscard]] inline bool IsWpdAgentV3ToleranceSource(std::string_view value) noexcept {
+    return IsWpdAgentV2RowKind(value);
+}
+
+// The last-resort code of a record: empty, or 1 to 64 of [a-z0-9-] (the form of
+// the codes of the record).
+[[nodiscard]] inline bool IsWpdAgentV3LastResort(std::string_view value) noexcept {
+    if (value.size() > 64U) return false;
+    return std::all_of(value.begin(), value.end(), [](char c) {
+        return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-';
+    });
+}
+
+// A measure in pixels (the gate's maximum and line, the tolerance). It is kept as
+// the JSON number that is written, so that what is read is written back to the
+// same bytes, and two measures are compared as decimals, not as doubles.
+struct WpdAgentV3Measure {
+    std::string lexeme;
+    friend bool operator==(const WpdAgentV3Measure&, const WpdAgentV3Measure&) = default;
+};
+
+// `0` or a whole number without a leading zero of at most 9 digits, then
+// optionally a point and 1 to 6 digits. No sign and no exponent.
+[[nodiscard]] inline bool IsWpdAgentV3MeasureLexeme(std::string_view text) noexcept {
+    const std::size_t point = text.find('.');
+    const std::string_view whole = text.substr(0, point);
+    const std::string_view fraction = point == std::string_view::npos ? std::string_view{} : text.substr(point + 1U);
+    const auto all_digits = [](std::string_view part) {
+        return std::all_of(part.begin(), part.end(), [](char c) { return c >= '0' && c <= '9'; });
+    };
+    if (whole.empty() || whole.size() > 9U || !all_digits(whole)) return false;
+    if (whole.size() > 1U && whole.front() == '0') return false;
+    if (point == std::string_view::npos) return true;
+    return !fraction.empty() && fraction.size() <= 6U && all_digits(fraction);
+}
+
+// -1, 0 or 1 as `left` is smaller than, equal to or larger than `right`. Both
+// must have the form above (a form that does not compares as equal).
+[[nodiscard]] inline int CompareWpdAgentV3Measures(std::string_view left, std::string_view right) noexcept {
+    if (!IsWpdAgentV3MeasureLexeme(left) || !IsWpdAgentV3MeasureLexeme(right)) return 0;
+    const auto split = [](std::string_view text) {
+        const std::size_t point = text.find('.');
+        return std::pair<std::string_view, std::string_view>{
+            text.substr(0, point), point == std::string_view::npos ? std::string_view{} : text.substr(point + 1U)};
+    };
+    const auto [left_whole, left_fraction] = split(left);
+    const auto [right_whole, right_fraction] = split(right);
+    if (left_whole.size() != right_whole.size()) return left_whole.size() < right_whole.size() ? -1 : 1;
+    if (const int order = left_whole.compare(right_whole); order != 0) return order < 0 ? -1 : 1;
+    const std::size_t length = std::max(left_fraction.size(), right_fraction.size());
+    for (std::size_t index = 0; index < length; ++index) {
+        const char l = index < left_fraction.size() ? left_fraction[index] : '0';
+        const char r = index < right_fraction.size() ? right_fraction[index] : '0';
+        if (l != r) return l < r ? -1 : 1;
+    }
+    return 0;
+}
+
+// A measure from a number, rounded to `fraction_digits` digits after the point
+// (1 to 6), written without the locale. Throws WpdAgentBuildError for a number
+// that is negative, not finite, or too large for the form.
+[[nodiscard]] inline WpdAgentV3Measure MakeWpdAgentV3Measure(double value, int fraction_digits = 1) {
+    if (fraction_digits < 1 || fraction_digits > 6 || !std::isfinite(value) || value < 0.0 || value >= 1.0e9) {
+        throw WpdAgentBuildError();
+    }
+    std::uint64_t scale = 1;
+    for (int index = 0; index < fraction_digits; ++index) scale *= 10U;
+    const double scaled = std::round(value * static_cast<double>(scale));
+    if (scaled >= 1.0e9 * static_cast<double>(scale)) throw WpdAgentBuildError();
+    const auto units = static_cast<std::uint64_t>(scaled);
+    std::string fraction = std::to_string(units % scale);
+    fraction.insert(0, static_cast<std::size_t>(fraction_digits) - fraction.size(), '0');
+    return WpdAgentV3Measure{std::to_string(units / scale) + "." + fraction};
+}
+
+namespace wpd_agent_v3_detail {
+
+using ::a0::common::protocol_json::JsonKind;
+using ::a0::common::protocol_json::JsonValue;
+using wpd_agent_detail::HasExactKeys;
+using wpd_agent_detail::JsonDepth;
+using wpd_agent_detail::JsonReadFailure;
+using wpd_agent_detail::Member;
+using wpd_agent_detail::Parser;
+using wpd_agent_detail::Quote;
+using wpd_agent_detail::ReadCount;
+using wpd_agent_detail::SafeRequestIdOf;
+
+[[nodiscard]] inline std::string ResponsePrefix(
+    std::string_view request_id, bool success, std::string_view result_code) {
+    std::string output;
+    output += "{\"schemaVersion\":";
+    output += Quote(kWpdAgentV3SchemaVersion);
+    output += ",\"simulation\":false,\"marker\":";
+    output += Quote(kWpdAgentMarker);
+    output += ",\"requestId\":";
+    output += Quote(request_id);
+    output += success ? ",\"success\":true" : ",\"success\":false";
+    output += ",\"resultCode\":";
+    output += Quote(result_code);
+    output += ",\"payload\":";
+    return output;
+}
+
+inline void RequireBuild(bool allowed) {
+    if (!allowed) throw WpdAgentBuildError();
+}
+
+[[nodiscard]] inline std::string Number(std::uint32_t value) { return std::to_string(value); }
+
+// The presses that carry the serial of the picture on the screen.
+[[nodiscard]] constexpr bool PressHasSeenSerial(WpdAgentV3Press press) noexcept {
+    return press == WpdAgentV3Press::StepPosition || press == WpdAgentV3Press::CapturePair ||
+           press == WpdAgentV3Press::ReturnToAutomatic;
+}
+
+} // namespace wpd_agent_v3_detail
+
+// ---------------------------------------------------------------------------
+// Requests (WPF to Agent)
+// ---------------------------------------------------------------------------
+
+struct WpdAgentV3Request {
+    std::string request_id;
+    WpdAgentV3Operation operation{WpdAgentV3Operation::Hello};
+    // press only
+    WpdAgentV3Press press{WpdAgentV3Press::StartLive};
+    std::string press_id;
+    // frame, and StepPosition
+    std::string camera_alias;
+    // StepPosition only
+    WpdAgentV2Direction direction{WpdAgentV2Direction::Left};
+    WpdAgentV2StepSize size{WpdAgentV2StepSize::Fine};
+    // StepPosition, CapturePair and ReturnToAutomatic: the serial of the picture
+    // on the screen (0 to 2,147,483,647). Whether it is stale is for the session.
+    std::uint32_t seen_serial{0};
+    // ReleaseCameraHold: the holdSerial of the row whose button was pressed (1 to 2,147,483,647).
+    std::uint32_t seen_hold_serial{0};
+    // ApproveCaptureSettings: the settingsSerial on the screen (1 to 2,147,483,647).
+    std::uint32_t seen_settings_serial{0};
+};
+
+struct WpdAgentV3RequestParse {
+    bool ok{false};
+    // Valid when ok.
+    WpdAgentV3Request request;
+    // Valid when !ok.
+    WpdAgentV3Rejection rejection{WpdAgentV3Rejection::AgentFailure};
+    // The request id to answer with when !ok: the request's own id when it was
+    // read and has the right shape, otherwise "rejected".
+    std::string request_id = std::string(kWpdAgentRejectedRequestId);
+};
+
+// ---------------------------------------------------------------------------
+// Payloads
+// ---------------------------------------------------------------------------
+
+struct WpdAgentV3PressStatus {
+    WpdAgentV3Press press{WpdAgentV3Press::StartLive};
+    bool allowed{false};
+    // Non-empty exactly when allowed is false.
+    std::string reason;
+};
+
+// A row of a list of rows: a kind (1 to 32 ASCII letters) and a sentence.
+using WpdAgentV3Row = WpdAgentV2CompositeRow;
+
+// The words of a small window that asks before a button takes effect.
+struct WpdAgentV3Confirm {
+    std::string text;
+    std::string accept;
+    std::string cancel;
+};
+
+struct WpdAgentV3PhotoTilt {
+    WpdAgentV3PhotoTiltState state{WpdAgentV3PhotoTiltState::None};
+    WpdAgentV3PhotoTiltFigure figure{WpdAgentV3PhotoTiltFigure::None};
+    // Set when the body said it is near horizontal after the photo was taken;
+    // it stays until the next measurement.
+    bool old{false};
+    // Up to two lines; none while the state is None.
+    std::vector<std::string> text;
+};
+
+struct WpdAgentV3LevelEntry {
+    std::string alias;
+    std::string position;
+    WpdAgentV2LevelMark mark{WpdAgentV2LevelMark::None};
+    std::string text;
+    WpdAgentV3PhotoTilt photo_tilt;
+};
+
+struct WpdAgentV3Placement {
+    WpdAgentV3PlacementSource source{WpdAgentV3PlacementSource::None};
+    // 0 while the source is None.
+    std::uint32_t serial{0};
+};
+
+// Whether a CapturePair is allowed: the same as the CapturePair row of the
+// press table, with the code of the refusal.
+struct WpdAgentV3CaptureAllowed {
+    bool allowed{false};
+    // Empty exactly when allowed.
+    std::optional<WpdAgentV3PressCode> code;
+    std::string reason;
+};
+
+struct WpdAgentV3Warning {
+    WpdAgentV3WarningCode code{WpdAgentV3WarningCode::SeamDisplacement};
+    std::string text;
+};
+
+struct WpdAgentV3Gate {
+    // Empty when the gate could not measure the maximum.
+    std::optional<WpdAgentV3Measure> max_px;
+    WpdAgentV3Measure line_px;
+};
+
+struct WpdAgentV3Tolerance {
+    WpdAgentV3Measure px;
+    std::string source;
+};
+
+// The source of the record of the check: codes and numbers only.
+struct WpdAgentV3Record {
+    WpdAgentV3RecordDecision decision{WpdAgentV3RecordDecision::None};
+    // Both there exactly when a composite was made.
+    std::optional<WpdAgentV3Gate> gate;
+    std::optional<WpdAgentV3Tolerance> tolerance;
+    // A code, or empty.
+    std::string last_resort;
+    WpdAgentV3PhotoCorrection photo_correction{WpdAgentV3PhotoCorrection::NotGiven};
+    bool past_deadline{false};
+    bool over_line{false};
+};
+
+struct WpdAgentV3Image {
+    WpdAgentV3ImageRole role{WpdAgentV3ImageRole::Original};
+    // Empty for the composite.
+    std::optional<std::string> camera_alias;
+    std::string sha256;
+    std::uint32_t bytes{0};
+};
+
+struct WpdAgentV3Result {
+    std::string run_id;
+    WpdAgentV3ResultKind kind{WpdAgentV3ResultKind::None};
+    WpdAgentV3CameraSide camera_side{WpdAgentV3CameraSide::NotSent};
+    std::vector<WpdAgentV3Row> rows;
+    std::vector<WpdAgentV3Choice> choices;
+    std::vector<WpdAgentV3Warning> warnings;
+    WpdAgentV3Record record;
+    std::vector<WpdAgentV3Image> images;
+    // There exactly when the kind is Composite.
+    std::optional<std::uint32_t> seam_column;
+};
+
+struct WpdAgentV3Capture {
+    WpdAgentV3CaptureStatus status{WpdAgentV3CaptureStatus::None};
+    std::vector<WpdAgentV3Row> rows;
+    WpdAgentV3CaptureAllowed allowed;
+    // There exactly when the status is Ended.
+    std::optional<WpdAgentV3Result> result;
+};
+
+struct WpdAgentV3Hold {
+    // Empty for a hold of every camera.
+    std::optional<std::string> alias;
+    WpdAgentV3HoldKind kind{WpdAgentV3HoldKind::PowerCycle};
+    // Empty for a hold of every camera.
+    std::optional<WpdAgentV3HoldCause> cause;
+    std::uint32_t hold_serial{0};
+    std::vector<WpdAgentV3Row> rows;
+    std::vector<WpdAgentV3Row> result_rows;
+    std::string action;
+    WpdAgentV3Confirm confirm;
+};
+
+struct WpdAgentV3Settings {
+    WpdAgentV3SettingsStatus status{WpdAgentV3SettingsStatus::Unread};
+    // 0 exactly while the status is Unread.
+    std::uint32_t settings_serial{0};
+    std::vector<WpdAgentV3Row> rows;
+    std::string action;
+    WpdAgentV3Confirm confirm;
+};
+
+struct WpdAgentV3StatePayload {
+    std::vector<WpdAgentCameraStatus> cameras;
+    std::vector<WpdAgentV3PressStatus> presses;
+    WpdAgentV2Composite composite;
+    WpdAgentV3Placement placement;
+    std::vector<WpdAgentV3LevelEntry> level;
+    std::vector<WpdAgentV2StepCamera> step_cameras;
+    WpdAgentV3Capture capture;
+    std::vector<WpdAgentV3Hold> holds;
+    bool holds_readable{true};
+    WpdAgentV3Settings settings;
+};
+
+// One sentence for each code of PressNotAllowed, in the order of the codes.
+struct WpdAgentV3PressRefusalText {
+    WpdAgentV3PressCode code{WpdAgentV3PressCode::LiveNotRunning};
+    std::string text;
+};
+
+// `hello` holds only what does not change while the Agent runs.
+struct WpdAgentV3HelloPayload {
+    std::uint32_t stage{kWpdAgentV3Stage};
+    std::vector<std::string> cameras;
+    std::vector<std::string> movable_cameras;
+    std::vector<WpdAgentV2StepSizeText> sizes;
+    std::vector<WpdAgentV3PressRefusalText> press_refusals;
+};
+
+// The payload of an accepted press: the request's payload, unchanged. The fields
+// of other presses are meaningless.
+struct WpdAgentV3PressPayload {
+    WpdAgentV3Press press{WpdAgentV3Press::StartLive};
+    std::string press_id;
+    std::string camera_alias;
+    WpdAgentV2Direction direction{WpdAgentV2Direction::Left};
+    WpdAgentV2StepSize size{WpdAgentV2StepSize::Fine};
+    std::uint32_t seen_serial{0};
+    std::uint32_t seen_hold_serial{0};
+    std::uint32_t seen_settings_serial{0};
+};
+
+[[nodiscard]] inline WpdAgentV3PressPayload WpdAgentV3PressPayloadOf(const WpdAgentV3Request& request) {
+    WpdAgentV3PressPayload press;
+    press.press = request.press;
+    press.press_id = request.press_id;
+    press.camera_alias = request.camera_alias;
+    press.direction = request.direction;
+    press.size = request.size;
+    press.seen_serial = request.seen_serial;
+    press.seen_hold_serial = request.seen_hold_serial;
+    press.seen_settings_serial = request.seen_settings_serial;
+    return press;
+}
+
+// A refusal as it is read. `code` is there exactly for PressNotAllowed.
+struct WpdAgentV3RefusalPayload {
+    std::string detail;
+    std::optional<WpdAgentV3PressCode> code;
+};
+
+// The hello of an Agent, made from what is fixed while the Agent runs: the
+// registered aliases (the first is the reference camera), the sentences for the
+// sizes of a step and the sentence of each refusal code.
+[[nodiscard]] inline WpdAgentV3HelloPayload MakeWpdAgentV3Hello(
+    const std::vector<std::string>& registered_aliases, const std::vector<WpdAgentV2StepSizeText>& sizes,
+    const std::vector<WpdAgentV3PressRefusalText>& press_refusals) {
+    WpdAgentV3HelloPayload hello;
+    hello.cameras = registered_aliases;
+    if (!registered_aliases.empty()) {
+        hello.movable_cameras.assign(registered_aliases.begin() + 1, registered_aliases.end());
+    }
+    hello.sizes = sizes;
+    hello.press_refusals = press_refusals;
+    return hello;
+}
+
+// ---------------------------------------------------------------------------
+// The rules of a hello and of a state (the checks of the client, shared with
+// the writers so that the Agent cannot send what the client refuses)
+// ---------------------------------------------------------------------------
+
+[[nodiscard]] inline const char* CheckWpdAgentV3Hello(const WpdAgentV3HelloPayload& hello) {
+    if (hello.stage != kWpdAgentV3Stage) return "the stage is not the supported stage";
+    if (!IsValidWpdAgentAliasList(hello.cameras)) return "the camera alias list is not allowed";
+    if (hello.movable_cameras.size() + 1U != hello.cameras.size()) {
+        return "the movable cameras are not the cameras without the first one";
+    }
+    for (std::size_t index = 0; index < hello.movable_cameras.size(); ++index) {
+        if (hello.movable_cameras[index] != hello.cameras[index + 1U]) {
+            return "the movable cameras are not the cameras without the first one";
+        }
+    }
+    if (hello.sizes.size() != kWpdAgentV2StepSizes.size()) return "the size table is not the fixed table";
+    for (std::size_t index = 0; index < hello.sizes.size(); ++index) {
+        if (hello.sizes[index].size != kWpdAgentV2StepSizes[index]) return "the size table is not the fixed table";
+        if (!IsWpdAgentV3DisplayText(hello.sizes[index].text)) return "an amount text is not allowed";
+    }
+    // Check 2: one sentence for every code, in the order of the codes.
+    if (hello.press_refusals.size() != kWpdAgentV3PressCodeNames.size()) {
+        return "the refusal table does not hold every code once in the order of the codes";
+    }
+    for (std::size_t index = 0; index < hello.press_refusals.size(); ++index) {
+        if (hello.press_refusals[index].code != static_cast<WpdAgentV3PressCode>(index)) {
+            return "the refusal table does not hold every code once in the order of the codes";
+        }
+        if (!IsWpdAgentV3DisplayText(hello.press_refusals[index].text)) return "a refusal sentence is not allowed";
+    }
+    return nullptr;
+}
+
+namespace wpd_agent_v3_detail {
+
+[[nodiscard]] inline const char* CheckRows(const std::vector<WpdAgentV3Row>& rows, bool display) {
+    if (rows.size() > kWpdAgentV3MaxRows) return "a list of rows is longer than the limit";
+    for (const auto& row : rows) {
+        if (!IsWpdAgentV2RowKind(row.kind)) return "a row kind has the wrong shape";
+        if (display ? !IsWpdAgentV3DisplayText(row.text) : !IsWpdAgentV3Text(row.text)) {
+            return "a row text is not allowed";
+        }
+    }
+    return nullptr;
+}
+
+[[nodiscard]] inline bool ConfirmAllowed(const WpdAgentV3Confirm& confirm) {
+    return IsWpdAgentV3Text(confirm.text) && IsWpdAgentV3Text(confirm.accept) && IsWpdAgentV3Text(confirm.cancel);
+}
+
+[[nodiscard]] inline const WpdAgentV3PressStatus* PressRow(const WpdAgentV3StatePayload& state, WpdAgentV3Press press) {
+    for (const auto& row : state.presses) {
+        if (row.press == press) return &row;
+    }
+    return nullptr;
+}
+
+[[nodiscard]] inline bool HasWarning(const WpdAgentV3Result& result, WpdAgentV3WarningCode code) {
+    return std::any_of(result.warnings.begin(), result.warnings.end(),
+                       [code](const WpdAgentV3Warning& warning) { return warning.code == code; });
+}
+
+[[nodiscard]] inline bool HasChoice(const WpdAgentV3Result& result, WpdAgentV3Choice choice) {
+    return std::find(result.choices.begin(), result.choices.end(), choice) != result.choices.end();
+}
+
+// Every sentence of a state, for the check that the run id is not in a sentence.
+inline void CollectSentences(const WpdAgentV3StatePayload& state, std::vector<std::string_view>& out) {
+    const auto rows = [&out](const std::vector<WpdAgentV3Row>& list) {
+        for (const auto& row : list) out.push_back(row.text);
+    };
+    const auto confirm = [&out](const WpdAgentV3Confirm& value) {
+        out.push_back(value.text);
+        out.push_back(value.accept);
+        out.push_back(value.cancel);
+    };
+    for (const auto& camera : state.cameras) out.push_back(camera.failure_text);
+    for (const auto& press : state.presses) out.push_back(press.reason);
+    rows(state.composite.rows);
+    for (const auto& entry : state.level) {
+        out.push_back(entry.position);
+        out.push_back(entry.text);
+        for (const auto& line : entry.photo_tilt.text) out.push_back(line);
+    }
+    for (const auto& camera : state.step_cameras) out.push_back(camera.text);
+    rows(state.capture.rows);
+    out.push_back(state.capture.allowed.reason);
+    if (state.capture.result.has_value()) {
+        rows(state.capture.result->rows);
+        for (const auto& warning : state.capture.result->warnings) out.push_back(warning.text);
+    }
+    for (const auto& hold : state.holds) {
+        rows(hold.rows);
+        rows(hold.result_rows);
+        out.push_back(hold.action);
+        confirm(hold.confirm);
+    }
+    rows(state.settings.rows);
+    out.push_back(state.settings.action);
+    confirm(state.settings.confirm);
+}
+
+// Checks 6, 7, 8 and 14 (the shapes) for the result of an ended capture.
+[[nodiscard]] inline const char* CheckResult(
+    const WpdAgentV3Result& result, const std::vector<WpdAgentCameraStatus>& cameras) {
+    if (!IsWpdAgentV3RunId(result.run_id)) return "the run id does not have the form run-<digits>-<digits>";
+    if (const char* reason = CheckRows(result.rows, false)) return reason;
+
+    // Check 6: the choices and the warnings.
+    const bool composite = result.kind == WpdAgentV3ResultKind::Composite;
+    {
+        std::unordered_set<int> seen;
+        for (const WpdAgentV3Choice choice : result.choices) {
+            if (!seen.insert(static_cast<int>(choice)).second) return "a choice is listed twice";
+        }
+    }
+    if (composite != HasChoice(result, WpdAgentV3Choice::Output)) {
+        return "the output choice is there exactly when the kind is composite";
+    }
+    if (!HasChoice(result, WpdAgentV3Choice::Retake)) return "the retake choice is not there";
+    if (HasChoice(result, WpdAgentV3Choice::Calibrate) && result.kind != WpdAgentV3ResultKind::OriginalsOnly) {
+        return "the calibrate choice is there although the kind is not originalsOnly";
+    }
+    if (!result.warnings.empty() && !composite) return "a result without a composite has a warning";
+    if (result.warnings.size() > kWpdAgentV3MaxWarnings) return "there are more warnings than the limit";
+    {
+        std::unordered_set<int> seen;
+        for (const auto& warning : result.warnings) {
+            if (!seen.insert(static_cast<int>(warning.code)).second) return "a warning code is given twice";
+            if (!IsWpdAgentV3Text(warning.text)) return "a warning text is not allowed";
+        }
+    }
+
+    // Check 7: the images.
+    if (result.images.size() > kWpdAgentV3MaxImages) return "there are more images than the limit";
+    std::size_t composites = 0;
+    std::unordered_set<std::string> originals;
+    for (const auto& image : result.images) {
+        if (!IsWpdAgentV3Sha256(image.sha256)) return "an image digest is not 64 lowercase hex characters";
+        if (image.bytes < 1U || image.bytes > kWpdAgentV3MaxCounter) return "an image size is out of range";
+        if (image.role == WpdAgentV3ImageRole::Composite) {
+            ++composites;
+            if (image.camera_alias.has_value()) return "the composite image names a camera";
+            continue;
+        }
+        if (!image.camera_alias.has_value()) return "an original image does not name its camera";
+        const bool listed = std::any_of(cameras.begin(), cameras.end(), [&image](const WpdAgentCameraStatus& camera) {
+            return camera.alias == *image.camera_alias;
+        });
+        if (!listed) return "an original image names a camera that is not listed";
+        if (!originals.insert(*image.camera_alias).second) return "two original images name the same camera";
+    }
+    if (composites != (composite ? 1U : 0U)) return "the composite image is there once exactly when the kind is composite";
+
+    // Check 8: the record.
+    const WpdAgentV3Record& record = result.record;
+    if ((result.camera_side == WpdAgentV3CameraSide::Deadline) != record.past_deadline) {
+        return "the deadline side and the past deadline mark disagree";
+    }
+    if (!IsWpdAgentV3LastResort(record.last_resort)) return "the last resort is not a code";
+    if (!composite) {
+        if (record.gate.has_value() || record.tolerance.has_value() || result.seam_column.has_value()) {
+            return "a result without a composite has a gate, a tolerance or a seam column";
+        }
+        return nullptr;
+    }
+    if (!record.gate.has_value() || !record.tolerance.has_value() || !result.seam_column.has_value()) {
+        return "a composite result has no gate, tolerance or seam column";
+    }
+    if (*result.seam_column > kWpdAgentV3MaxCounter) return "the seam column is out of range";
+    const WpdAgentV3Gate& gate = *record.gate;
+    const WpdAgentV3Tolerance& tolerance = *record.tolerance;
+    if (!IsWpdAgentV3MeasureLexeme(gate.line_px.lexeme) || !IsWpdAgentV3MeasureLexeme(tolerance.px.lexeme) ||
+        (gate.max_px.has_value() && !IsWpdAgentV3MeasureLexeme(gate.max_px->lexeme))) {
+        return "a measure is not a number of the allowed form";
+    }
+    if (!IsWpdAgentV3ToleranceSource(tolerance.source)) return "the tolerance source has the wrong shape";
+    const bool unmeasured_warning = HasWarning(result, WpdAgentV3WarningCode::SeamUnmeasurable) ||
+                                    HasWarning(result, WpdAgentV3WarningCode::GateNotRun);
+    const bool displacement = HasWarning(result, WpdAgentV3WarningCode::SeamDisplacement);
+    if (!gate.max_px.has_value() != unmeasured_warning) {
+        return "the gate maximum is null exactly when a warning says it could not be measured";
+    }
+    if (!gate.max_px.has_value()) {
+        if (record.over_line || displacement) return "an unmeasured gate is over the line or has a displacement warning";
+        return nullptr;
+    }
+    if (record.over_line != (CompareWpdAgentV3Measures(gate.max_px->lexeme, gate.line_px.lexeme) > 0)) {
+        return "the over line mark is not the maximum over the line of the gate";
+    }
+    if (displacement != (CompareWpdAgentV3Measures(gate.max_px->lexeme, tolerance.px.lexeme) > 0)) {
+        return "the displacement warning is not the maximum over the tolerance";
+    }
+    return nullptr;
+}
+
+} // namespace wpd_agent_v3_detail
+
+// The rules of a state payload: those of v2 read for the v3 fields, and the
+// checks 3 to 14 of the client in the document. Returns nullptr when it is
+// consistent, otherwise a fixed sentence naming the rule. `registered_aliases`,
+// when given, is the list `hello` returned: the cameras and the level entries
+// must be exactly that list in that order.
+//
+// The life of the live after a capture is not checked here (the document keeps
+// it out of the checks of the client): an ended result stays until the next
+// capture, whether the live runs or not.
+[[nodiscard]] inline const char* CheckWpdAgentV3State(
+    const WpdAgentV3StatePayload& state, const std::vector<std::string>* registered_aliases) {
+    using namespace wpd_agent_v3_detail;
+
+    // The cameras (v2).
+    if (state.cameras.empty() || state.cameras.size() > kWpdAgentMaxCameras) {
+        return "the camera list size is outside the allowed range";
+    }
+    std::unordered_set<std::string> seen;
+    for (const auto& camera : state.cameras) {
+        if (!IsWpdAgentCameraAlias(camera.alias)) return "a camera alias has the wrong shape";
+        if (!seen.insert(camera.alias).second) return "a camera alias is listed twice";
+        if (camera.frame_count > kWpdAgentV3MaxCounter) return "a frame count is out of range";
+        if (camera.frame_age_ms.has_value() != (camera.frame_count > 0)) {
+            return "the frame age and the frame count disagree";
+        }
+        if (camera.frame_age_ms.has_value() && *camera.frame_age_ms > kWpdAgentV3MaxCounter) {
+            return "a frame age is out of range";
+        }
+        const bool failed = camera.state == WpdAgentCameraState::Failed;
+        if (failed != !camera.failure_text.empty()) return "the failure text and the camera state disagree";
+        if (!IsWpdAgentV3Text(camera.failure_text, true)) return "a failure text is not allowed";
+    }
+    if (registered_aliases != nullptr) {
+        if (state.cameras.size() != registered_aliases->size()) return "the cameras differ from the registered aliases";
+        for (std::size_t index = 0; index < state.cameras.size(); ++index) {
+            if (state.cameras[index].alias != (*registered_aliases)[index]) {
+                return "the cameras differ from the registered aliases";
+            }
+        }
+    }
+    const bool live = std::all_of(state.cameras.begin(), state.cameras.end(), [](const WpdAgentCameraStatus& camera) {
+        return camera.state == WpdAgentCameraState::Live;
+    });
+
+    // The press table (v2, seven presses).
+    if (state.presses.size() != kWpdAgentV3Presses.size()) return "the press table is not the fixed table";
+    for (std::size_t index = 0; index < state.presses.size(); ++index) {
+        const auto& press = state.presses[index];
+        if (press.press != kWpdAgentV3Presses[index]) return "the press table is not the fixed table";
+        if (press.allowed != press.reason.empty()) return "the reason and the allowed flag disagree";
+        if (!IsWpdAgentV3DisplayText(press.reason, true)) return "a reason is not allowed";
+    }
+
+    // The composite display (v2).
+    const WpdAgentV2Composite& composite = state.composite;
+    if (!composite.unconfirmed) return "the composite is not marked unconfirmed";
+    if (composite.frame_number > kWpdAgentV3MaxCounter) return "a composite frame number is out of range";
+    if ((composite.frame_number == 0U) != (composite.status == WpdAgentV2CompositeStatus::Unavailable)) {
+        return "the composite frame number and the composite status disagree";
+    }
+    if (composite.rows.empty() || composite.rows.size() > kWpdAgentV2MaxCompositeRows) {
+        return "the number of composite rows is outside the allowed range";
+    }
+    if (composite.rows.front().kind != "unconfirmed") return "the first composite row is not the unconfirmed row";
+    {
+        std::unordered_set<std::string> kinds;
+        for (const auto& row : composite.rows) {
+            if (!IsWpdAgentV2RowKind(row.kind)) return "a composite row kind has the wrong shape";
+            if (!kinds.insert(row.kind).second) return "a composite row kind is listed twice";
+            if (!IsWpdAgentV3DisplayText(row.text)) return "a composite row text is not allowed";
+        }
+    }
+
+    // Check 10 (first half): the placement.
+    if (state.placement.serial > kWpdAgentV3MaxCounter) return "a placement serial is out of range";
+    if (state.placement.source == WpdAgentV3PlacementSource::None && state.placement.serial != 0U) {
+        return "the placement serial is not 0 while the source is none";
+    }
+
+    // The levels (v2) and the photo tilt (check 12).
+    if (state.level.size() != state.cameras.size()) return "the level entries differ from the cameras";
+    for (std::size_t index = 0; index < state.level.size(); ++index) {
+        const auto& entry = state.level[index];
+        if (entry.alias != state.cameras[index].alias) return "the level entries differ from the cameras";
+        if (!IsWpdAgentV3DisplayText(entry.position)) return "a level position is not allowed";
+        if (!IsWpdAgentV3DisplayText(entry.text)) return "a level text is not allowed";
+        const WpdAgentV3PhotoTilt& tilt = entry.photo_tilt;
+        if (tilt.state == WpdAgentV3PhotoTiltState::None &&
+            (tilt.figure != WpdAgentV3PhotoTiltFigure::None || !tilt.text.empty())) {
+            return "a photo tilt of the state none has a figure or a text";
+        }
+        if (tilt.old && tilt.state == WpdAgentV3PhotoTiltState::None) return "a photo tilt is old without a state";
+        if (tilt.text.size() > kWpdAgentV3MaxPhotoTiltLines) return "a photo tilt has more lines than the limit";
+        for (const auto& line : tilt.text) {
+            if (!IsWpdAgentV3DisplayText(line)) return "a photo tilt text is not allowed";
+        }
+    }
+
+    // The movable cameras (v2).
+    if (state.step_cameras.size() + 1U != state.cameras.size()) {
+        return "the movable cameras are not the cameras without the first one";
+    }
+    for (std::size_t index = 0; index < state.step_cameras.size(); ++index) {
+        if (state.step_cameras[index].alias != state.cameras[index + 1U].alias) {
+            return "the movable cameras are not the cameras without the first one";
+        }
+        if (!IsWpdAgentV3DisplayText(state.step_cameras[index].text)) return "a camera position word is not allowed";
+    }
+
+    const WpdAgentV3Capture& capture = state.capture;
+    const bool running = IsWpdAgentV3CaptureRunning(capture.status);
+    if (const char* reason = CheckRows(capture.rows, false)) return reason;
+
+    // Check 3: the CapturePair row and capture.allowed agree.
+    const WpdAgentV3PressStatus* capture_row = PressRow(state, WpdAgentV3Press::CapturePair);
+    if (capture_row == nullptr || capture.allowed.allowed != capture_row->allowed ||
+        capture.allowed.reason != capture_row->reason) {
+        return "capture.allowed is not the CapturePair row of the press table";
+    }
+    if (capture.allowed.allowed == capture.allowed.code.has_value()) {
+        return "the code of capture.allowed is empty exactly when it is allowed";
+    }
+    if (capture.allowed.code.has_value() &&
+        !IsWpdAgentV3PressCodeOf(WpdAgentV3Press::CapturePair, *capture.allowed.code)) {
+        return "the code of capture.allowed is not a code of CapturePair";
+    }
+
+    // Check 13: while a capture runs, only StopLive may be allowed.
+    if (running) {
+        for (const auto& press : state.presses) {
+            if (press.press != WpdAgentV3Press::StopLive && press.allowed) {
+                return "a press other than StopLive is allowed while a capture runs";
+            }
+        }
+    }
+
+    // Check 4: the holds and the code of a capture.
+    const WpdAgentV3PressStatus* release_row = PressRow(state, WpdAgentV3Press::ReleaseCameraHold);
+    if (running) {
+        if (!state.holds.empty()) return "a hold is listed while a capture runs";
+        if (capture.allowed.code != WpdAgentV3PressCode::CaptureRunning) {
+            return "the code of capture.allowed is not captureRunning while a capture runs";
+        }
+    } else if (!state.holds.empty() && capture.allowed.code != WpdAgentV3PressCode::CameraHold) {
+        return "the code of capture.allowed is not cameraHold while a hold is up";
+    }
+    if (!state.holds_readable) {
+        if (!state.holds.empty()) return "a hold is listed although the holds cannot be read";
+        if (!running && capture.allowed.code != WpdAgentV3PressCode::HoldRecordUnreadable) {
+            return "the code of capture.allowed is not holdRecordUnreadable although the holds cannot be read";
+        }
+        if (release_row == nullptr || release_row->allowed) {
+            return "ReleaseCameraHold is allowed although the holds cannot be read";
+        }
+    }
+
+    // Check 5: the holds.
+    if (state.holds.size() > kWpdAgentV3MaxHolds) return "there are more holds than the limit";
+    {
+        std::unordered_set<std::uint32_t> serials;
+        std::unordered_set<std::string> pairs;
+        std::size_t groups = 0;
+        bool alone = false;
+        for (const auto& hold : state.holds) {
+            if (hold.hold_serial < 1U || hold.hold_serial > kWpdAgentV3MaxCounter) return "a hold serial is out of range";
+            if (!serials.insert(hold.hold_serial).second) return "a hold serial is listed twice";
+            const bool group_kind = IsWpdAgentV3GroupHoldKind(hold.kind);
+            if (!hold.alias.has_value()) {
+                if (!group_kind || hold.cause.has_value()) {
+                    return "a hold of every camera has a kind of one camera or a cause";
+                }
+                ++groups;
+            } else {
+                if (group_kind || !hold.cause.has_value()) {
+                    return "a hold of one camera has a kind of every camera or no cause";
+                }
+                const bool listed = std::any_of(state.cameras.begin(), state.cameras.end(),
+                                                [&hold](const WpdAgentCameraStatus& camera) {
+                                                    return camera.alias == *hold.alias;
+                                                });
+                if (!listed) return "a hold names a camera that is not listed";
+            }
+            const std::string pair = hold.alias.value_or(std::string()) + "|" +
+                                     std::string(WpdAgentV3HoldKindName(hold.kind));
+            if (!pairs.insert(pair).second) return "a hold of one camera and one kind is listed twice";
+            if (hold.kind == WpdAgentV3HoldKind::RecordsMissing ||
+                hold.kind == WpdAgentV3HoldKind::RegistrationChanged) {
+                alone = true;
+            }
+            if (const char* reason = CheckRows(hold.rows, false)) return reason;
+            if (const char* reason = CheckRows(hold.result_rows, false)) return reason;
+            if (!IsWpdAgentV3Text(hold.action)) return "a hold button text is not allowed";
+            if (!ConfirmAllowed(hold.confirm)) return "a hold confirmation text is not allowed";
+        }
+        if (groups > 1U) return "more than one hold of every camera is listed";
+        if (alone && state.holds.size() != 1U) {
+            return "a hold of missing or re-registered records is listed with other holds";
+        }
+    }
+
+    // Check 9 and the result.
+    if ((capture.status == WpdAgentV3CaptureStatus::Ended) != capture.result.has_value()) {
+        return "the result is there exactly when the capture ended";
+    }
+    if (capture.result.has_value()) {
+        if (const char* reason = CheckResult(*capture.result, state.cameras)) return reason;
+    }
+
+    // Check 10 (second half): ReturnToAutomatic.
+    const WpdAgentV3PressStatus* return_row = PressRow(state, WpdAgentV3Press::ReturnToAutomatic);
+    if (return_row != nullptr && return_row->allowed &&
+        (state.placement.source != WpdAgentV3PlacementSource::Manual || !live || running)) {
+        return "ReturnToAutomatic is allowed without a hand-set position, a running live or outside a capture";
+    }
+
+    // Check 11: the settings.
+    const WpdAgentV3Settings& settings = state.settings;
+    if ((settings.status == WpdAgentV3SettingsStatus::Unread) != (settings.settings_serial == 0U)) {
+        return "the settings serial is 0 exactly while the settings are unread";
+    }
+    if (settings.settings_serial > kWpdAgentV3MaxCounter) return "the settings serial is out of range";
+    if (const char* reason = CheckRows(settings.rows, false)) return reason;
+    if (!IsWpdAgentV3Text(settings.action)) return "the settings button text is not allowed";
+    if (!ConfirmAllowed(settings.confirm)) return "the settings confirmation text is not allowed";
+
+    // Check 14: the run id is in its own field only (the digests cannot be in a
+    // sentence: a run of 32 hex characters is refused by the text rules).
+    if (capture.result.has_value()) {
+        std::vector<std::string_view> sentences;
+        CollectSentences(state, sentences);
+        for (const std::string_view sentence : sentences) {
+            if (sentence.find(capture.result->run_id) != std::string_view::npos) {
+                return "the run id is in a sentence";
+            }
+        }
+    }
+    return nullptr;
+}
+
+// The order of the holds that the Agent writes (the document's order; the reader
+// does not refuse another order): the hold of every camera first, then the
+// holds of the cameras in the order of `cameras`, and powerCycle before
+// cardCheck for one camera.
+[[nodiscard]] inline bool WpdAgentV3HoldsInOrder(const WpdAgentV3StatePayload& state) {
+    const auto rank = [&state](const WpdAgentV3Hold& hold) -> std::size_t {
+        if (!hold.alias.has_value()) return 0U;
+        std::size_t camera = state.cameras.size();
+        for (std::size_t index = 0; index < state.cameras.size(); ++index) {
+            if (state.cameras[index].alias == *hold.alias) camera = index;
+        }
+        return 1U + camera * 2U + (hold.kind == WpdAgentV3HoldKind::CardCheck ? 1U : 0U);
+    };
+    for (std::size_t index = 1; index < state.holds.size(); ++index) {
+        if (rank(state.holds[index - 1U]) >= rank(state.holds[index])) return false;
+    }
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// Builders (the writing side of both directions)
+// ---------------------------------------------------------------------------
+
+[[nodiscard]] inline std::string BuildWpdAgentV3Request(const WpdAgentV3Request& request) {
+    using namespace wpd_agent_v3_detail;
+    RequireBuild(IsWpdAgentRequestId(request.request_id));
+    std::string payload;
+    switch (request.operation) {
+    case WpdAgentV3Operation::Hello:
+    case WpdAgentV3Operation::State:
+    case WpdAgentV3Operation::CompositeFrame:
+        payload = "{}";
+        break;
+    case WpdAgentV3Operation::Press:
+        RequireBuild(IsWpdAgentPressId(request.press_id));
+        payload = "{\"press\":" + Quote(WpdAgentV3PressName(request.press)) + ",\"pressId\":" + Quote(request.press_id);
+        if (request.press == WpdAgentV3Press::StepPosition) {
+            RequireBuild(IsWpdAgentCameraAlias(request.camera_alias));
+            payload += ",\"cameraAlias\":" + Quote(request.camera_alias);
+            payload += ",\"direction\":" + Quote(WpdAgentV2DirectionName(request.direction));
+            payload += ",\"size\":" + Quote(WpdAgentV2StepSizeName(request.size));
+        }
+        if (PressHasSeenSerial(request.press)) {
+            RequireBuild(request.seen_serial <= kWpdAgentV3MaxCounter);
+            payload += ",\"seenSerial\":" + Number(request.seen_serial);
+        }
+        if (request.press == WpdAgentV3Press::ReleaseCameraHold) {
+            RequireBuild(request.seen_hold_serial >= 1U && request.seen_hold_serial <= kWpdAgentV3MaxCounter);
+            payload += ",\"seenHoldSerial\":" + Number(request.seen_hold_serial);
+        }
+        if (request.press == WpdAgentV3Press::ApproveCaptureSettings) {
+            RequireBuild(request.seen_settings_serial >= 1U && request.seen_settings_serial <= kWpdAgentV3MaxCounter);
+            payload += ",\"seenSettingsSerial\":" + Number(request.seen_settings_serial);
+        }
+        payload += "}";
+        break;
+    case WpdAgentV3Operation::Frame:
+        RequireBuild(IsWpdAgentCameraAlias(request.camera_alias));
+        payload = "{\"cameraAlias\":" + Quote(request.camera_alias) + "}";
+        break;
+    }
+    RequireBuild(!payload.empty());
+    std::string output;
+    output += "{\"schemaVersion\":" + Quote(kWpdAgentV3SchemaVersion);
+    output += ",\"simulation\":false,\"marker\":" + Quote(kWpdAgentMarker);
+    output += ",\"requestId\":" + Quote(request.request_id);
+    output += ",\"operation\":" + Quote(WpdAgentV2OperationName(request.operation));
+    output += ",\"payload\":" + payload + "}";
+    RequireBuild(output.size() <= kWpdAgentMaxRequestBytes);
+    return output;
+}
+
+// A refusal that carries only its sentence. Always succeeds: an id that has the
+// wrong shape becomes "rejected", and the sentence is the fixed one for the code.
+// PressNotAllowed needs the code of the press (BuildWpdAgentV3PressNotAllowed);
+// asked for here without it, the answer is AgentFailure, so that a refusal
+// without its code is never sent.
+[[nodiscard]] inline std::string BuildWpdAgentV3Rejection(WpdAgentV3Rejection rejection, std::string_view request_id) {
+    using namespace wpd_agent_v3_detail;
+    if (rejection == WpdAgentV3Rejection::PressNotAllowed) rejection = WpdAgentV3Rejection::AgentFailure;
+    const std::string_view safe_id = IsWpdAgentRequestId(request_id) ? request_id : kWpdAgentRejectedRequestId;
+    std::string output = ResponsePrefix(safe_id, false, WpdAgentV3RejectionCode(rejection));
+    output += "{\"detail\":" + Quote(WpdAgentV3RejectionDetail(rejection)) + "}}";
+    return output;
+}
+
+// The refusal of a press that the session does not allow now, with its code.
+// Throws WpdAgentBuildError when the code is not one of the codes of the press.
+[[nodiscard]] inline std::string BuildWpdAgentV3PressNotAllowed(
+    std::string_view request_id, WpdAgentV3Press press, WpdAgentV3PressCode code) {
+    using namespace wpd_agent_v3_detail;
+    RequireBuild(IsWpdAgentV3PressCodeOf(press, code));
+    const std::string_view safe_id = IsWpdAgentRequestId(request_id) ? request_id : kWpdAgentRejectedRequestId;
+    std::string output = ResponsePrefix(safe_id, false, WpdAgentV3RejectionCode(WpdAgentV3Rejection::PressNotAllowed));
+    output += "{\"detail\":" + Quote(WpdAgentV3RejectionDetail(WpdAgentV3Rejection::PressNotAllowed));
+    output += ",\"code\":" + Quote(WpdAgentV3PressCodeName(code)) + "}}";
+    return output;
+}
+
+namespace wpd_agent_v3_detail {
+
+inline void AppendRows(std::string& output, const std::vector<WpdAgentV3Row>& rows) {
+    output += '[';
+    for (std::size_t index = 0; index < rows.size(); ++index) {
+        if (index != 0) output += ',';
+        output += "{\"kind\":" + Quote(rows[index].kind) + ",\"text\":" + Quote(rows[index].text) + "}";
+    }
+    output += ']';
+}
+
+inline void AppendConfirm(std::string& output, const WpdAgentV3Confirm& confirm) {
+    output += "{\"text\":" + Quote(confirm.text) + ",\"accept\":" + Quote(confirm.accept) +
+              ",\"cancel\":" + Quote(confirm.cancel) + "}";
+}
+
+inline void AppendResult(std::string& output, const WpdAgentV3Result& result) {
+    output += "{\"runId\":" + Quote(result.run_id);
+    output += ",\"kind\":" + Quote(WpdAgentV3ResultKindName(result.kind));
+    output += ",\"cameraSide\":" + Quote(WpdAgentV3CameraSideName(result.camera_side));
+    output += ",\"rows\":";
+    AppendRows(output, result.rows);
+    output += ",\"choices\":[";
+    for (std::size_t index = 0; index < result.choices.size(); ++index) {
+        if (index != 0) output += ',';
+        output += Quote(WpdAgentV3ChoiceName(result.choices[index]));
+    }
+    output += "],\"warnings\":[";
+    for (std::size_t index = 0; index < result.warnings.size(); ++index) {
+        if (index != 0) output += ',';
+        output += "{\"code\":" + Quote(WpdAgentV3WarningCodeName(result.warnings[index].code)) +
+                  ",\"text\":" + Quote(result.warnings[index].text) + "}";
+    }
+    const WpdAgentV3Record& record = result.record;
+    output += "],\"record\":{\"decision\":" + Quote(WpdAgentV3RecordDecisionName(record.decision));
+    output += ",\"gate\":";
+    if (record.gate.has_value()) {
+        output += "{\"maxPx\":" + (record.gate->max_px.has_value() ? record.gate->max_px->lexeme : std::string("null"));
+        output += ",\"linePx\":" + record.gate->line_px.lexeme + "}";
+    } else {
+        output += "null";
+    }
+    output += ",\"tolerance\":";
+    if (record.tolerance.has_value()) {
+        output += "{\"px\":" + record.tolerance->px.lexeme + ",\"source\":" + Quote(record.tolerance->source) + "}";
+    } else {
+        output += "null";
+    }
+    output += ",\"lastResort\":" + Quote(record.last_resort);
+    output += ",\"photoCorrection\":" + Quote(WpdAgentV3PhotoCorrectionName(record.photo_correction));
+    output += record.past_deadline ? ",\"pastDeadline\":true" : ",\"pastDeadline\":false";
+    output += record.over_line ? ",\"overLine\":true" : ",\"overLine\":false";
+    output += "},\"images\":[";
+    for (std::size_t index = 0; index < result.images.size(); ++index) {
+        const auto& image = result.images[index];
+        if (index != 0) output += ',';
+        output += "{\"role\":" + Quote(WpdAgentV3ImageRoleName(image.role));
+        output += ",\"cameraAlias\":" + (image.camera_alias.has_value() ? Quote(*image.camera_alias) : std::string("null"));
+        output += ",\"sha256\":" + Quote(image.sha256);
+        output += ",\"bytes\":" + Number(image.bytes) + "}";
+    }
+    output += "],\"seamColumn\":" +
+              (result.seam_column.has_value() ? Number(*result.seam_column) : std::string("null")) + "}";
+}
+
+} // namespace wpd_agent_v3_detail
+
+[[nodiscard]] inline std::string BuildWpdAgentV3HelloResponse(
+    std::string_view request_id, const WpdAgentV3HelloPayload& hello) {
+    using namespace wpd_agent_v3_detail;
+    RequireBuild(IsWpdAgentRequestId(request_id));
+    RequireBuild(CheckWpdAgentV3Hello(hello) == nullptr);
+    std::string output = ResponsePrefix(request_id, true, kWpdAgentV2ResultHello);
+    output += "{\"stage\":" + Number(hello.stage) + ",\"cameras\":[";
+    for (std::size_t index = 0; index < hello.cameras.size(); ++index) {
+        if (index != 0) output += ',';
+        output += Quote(hello.cameras[index]);
+    }
+    output += "],\"presses\":[";
+    for (std::size_t index = 0; index < kWpdAgentV3Presses.size(); ++index) {
+        if (index != 0) output += ',';
+        output += Quote(WpdAgentV3PressName(kWpdAgentV3Presses[index]));
+    }
+    output += "],\"stepPosition\":{\"cameras\":[";
+    for (std::size_t index = 0; index < hello.movable_cameras.size(); ++index) {
+        if (index != 0) output += ',';
+        output += Quote(hello.movable_cameras[index]);
+    }
+    output += "],\"directions\":[";
+    for (std::size_t index = 0; index < kWpdAgentV2Directions.size(); ++index) {
+        if (index != 0) output += ',';
+        output += Quote(WpdAgentV2DirectionName(kWpdAgentV2Directions[index]));
+    }
+    output += "],\"sizes\":[";
+    for (std::size_t index = 0; index < hello.sizes.size(); ++index) {
+        if (index != 0) output += ',';
+        output += "{\"size\":" + Quote(WpdAgentV2StepSizeName(hello.sizes[index].size));
+        output += ",\"text\":" + Quote(hello.sizes[index].text) + "}";
+    }
+    output += "]},\"pressRefusals\":[";
+    for (std::size_t index = 0; index < hello.press_refusals.size(); ++index) {
+        if (index != 0) output += ',';
+        output += "{\"code\":" + Quote(WpdAgentV3PressCodeName(hello.press_refusals[index].code));
+        output += ",\"text\":" + Quote(hello.press_refusals[index].text) + "}";
+    }
+    output += "]}}";
+    return output;
+}
+
+[[nodiscard]] inline std::string BuildWpdAgentV3StateResponse(
+    std::string_view request_id, const WpdAgentV3StatePayload& state,
+    const std::vector<std::string>& registered_aliases) {
+    using namespace wpd_agent_v3_detail;
+    RequireBuild(IsWpdAgentRequestId(request_id));
+    RequireBuild(IsValidWpdAgentAliasList(registered_aliases));
+    RequireBuild(CheckWpdAgentV3State(state, &registered_aliases) == nullptr);
+    RequireBuild(WpdAgentV3HoldsInOrder(state));
+    std::string output = ResponsePrefix(request_id, true, kWpdAgentV2ResultState);
+    output += "{\"cameras\":[";
+    for (std::size_t index = 0; index < state.cameras.size(); ++index) {
+        const auto& camera = state.cameras[index];
+        if (index != 0) output += ',';
+        output += "{\"alias\":" + Quote(camera.alias);
+        output += ",\"state\":" + Quote(WpdAgentCameraStateName(camera.state));
+        output += ",\"frameCount\":" + Number(camera.frame_count);
+        output += ",\"frameAgeMs\":" +
+                  (camera.frame_age_ms.has_value() ? Number(*camera.frame_age_ms) : std::string("null"));
+        output += ",\"failureText\":" + Quote(camera.failure_text) + "}";
+    }
+    output += "],\"presses\":[";
+    for (std::size_t index = 0; index < state.presses.size(); ++index) {
+        const auto& press = state.presses[index];
+        if (index != 0) output += ',';
+        output += "{\"press\":" + Quote(WpdAgentV3PressName(press.press));
+        output += press.allowed ? ",\"allowed\":true" : ",\"allowed\":false";
+        output += ",\"reason\":" + Quote(press.reason) + "}";
+    }
+    output += "],\"composite\":{\"status\":" + Quote(WpdAgentV2CompositeStatusName(state.composite.status));
+    output += ",\"unconfirmed\":true";
+    output += ",\"frameNumber\":" + Number(state.composite.frame_number);
+    output += ",\"rows\":";
+    AppendRows(output, state.composite.rows);
+    output += "},\"placement\":{\"source\":" + Quote(WpdAgentV3PlacementSourceName(state.placement.source));
+    output += ",\"serial\":" + Number(state.placement.serial) + "},\"level\":[";
+    for (std::size_t index = 0; index < state.level.size(); ++index) {
+        const auto& entry = state.level[index];
+        if (index != 0) output += ',';
+        output += "{\"alias\":" + Quote(entry.alias);
+        output += ",\"position\":" + Quote(entry.position);
+        output += ",\"mark\":" + Quote(WpdAgentV2LevelMarkName(entry.mark));
+        output += ",\"text\":" + Quote(entry.text);
+        output += ",\"photoTilt\":{\"state\":" + Quote(WpdAgentV3PhotoTiltStateName(entry.photo_tilt.state));
+        output += ",\"figure\":" + Quote(WpdAgentV3PhotoTiltFigureName(entry.photo_tilt.figure));
+        output += entry.photo_tilt.old ? ",\"old\":true" : ",\"old\":false";
+        output += ",\"text\":[";
+        for (std::size_t line = 0; line < entry.photo_tilt.text.size(); ++line) {
+            if (line != 0) output += ',';
+            output += Quote(entry.photo_tilt.text[line]);
+        }
+        output += "]}}";
+    }
+    output += "],\"stepPosition\":{\"cameras\":[";
+    for (std::size_t index = 0; index < state.step_cameras.size(); ++index) {
+        const auto& camera = state.step_cameras[index];
+        if (index != 0) output += ',';
+        output += "{\"alias\":" + Quote(camera.alias) + ",\"text\":" + Quote(camera.text) + "}";
+    }
+    const WpdAgentV3Capture& capture = state.capture;
+    output += "]},\"capture\":{\"status\":" + Quote(WpdAgentV3CaptureStatusName(capture.status));
+    output += ",\"rows\":";
+    AppendRows(output, capture.rows);
+    output += ",\"allowed\":{\"allowed\":";
+    output += capture.allowed.allowed ? "true" : "false";
+    output += ",\"code\":" +
+              Quote(capture.allowed.code.has_value() ? WpdAgentV3PressCodeName(*capture.allowed.code) : std::string_view{});
+    output += ",\"reason\":" + Quote(capture.allowed.reason) + "},\"result\":";
+    if (capture.result.has_value()) {
+        AppendResult(output, *capture.result);
+    } else {
+        output += "null";
+    }
+    output += "},\"holds\":[";
+    for (std::size_t index = 0; index < state.holds.size(); ++index) {
+        const auto& hold = state.holds[index];
+        if (index != 0) output += ',';
+        output += "{\"alias\":" + (hold.alias.has_value() ? Quote(*hold.alias) : std::string("null"));
+        output += ",\"kind\":" + Quote(WpdAgentV3HoldKindName(hold.kind));
+        output += ",\"cause\":" +
+                  (hold.cause.has_value() ? Quote(WpdAgentV3HoldCauseName(*hold.cause)) : std::string("null"));
+        output += ",\"holdSerial\":" + Number(hold.hold_serial);
+        output += ",\"rows\":";
+        AppendRows(output, hold.rows);
+        output += ",\"resultRows\":";
+        AppendRows(output, hold.result_rows);
+        output += ",\"action\":" + Quote(hold.action);
+        output += ",\"confirm\":";
+        AppendConfirm(output, hold.confirm);
+        output += "}";
+    }
+    output += state.holds_readable ? "],\"holdsReadable\":true" : "],\"holdsReadable\":false";
+    output += ",\"settings\":{\"status\":" + Quote(WpdAgentV3SettingsStatusName(state.settings.status));
+    output += ",\"settingsSerial\":" + Number(state.settings.settings_serial);
+    output += ",\"rows\":";
+    AppendRows(output, state.settings.rows);
+    output += ",\"action\":" + Quote(state.settings.action);
+    output += ",\"confirm\":";
+    AppendConfirm(output, state.settings.confirm);
+    output += "}}}";
+    RequireBuild(output.size() <= kWpdAgentMaxResponseBytes);
+    return output;
+}
+
+// The answer to an accepted press: the request's fields, unchanged.
+[[nodiscard]] inline std::string BuildWpdAgentV3PressResponse(
+    std::string_view request_id, const WpdAgentV3PressPayload& press) {
+    using namespace wpd_agent_v3_detail;
+    RequireBuild(IsWpdAgentRequestId(request_id));
+    RequireBuild(IsWpdAgentPressId(press.press_id));
+    std::string output = ResponsePrefix(request_id, true, kWpdAgentV2ResultPress);
+    output += "{\"press\":" + Quote(WpdAgentV3PressName(press.press)) + ",\"pressId\":" + Quote(press.press_id);
+    if (press.press == WpdAgentV3Press::StepPosition) {
+        RequireBuild(IsWpdAgentCameraAlias(press.camera_alias));
+        output += ",\"cameraAlias\":" + Quote(press.camera_alias);
+        output += ",\"direction\":" + Quote(WpdAgentV2DirectionName(press.direction));
+        output += ",\"size\":" + Quote(WpdAgentV2StepSizeName(press.size));
+    }
+    if (PressHasSeenSerial(press.press)) {
+        RequireBuild(press.seen_serial <= kWpdAgentV3MaxCounter);
+        output += ",\"seenSerial\":" + Number(press.seen_serial);
+    }
+    if (press.press == WpdAgentV3Press::ReleaseCameraHold) {
+        RequireBuild(press.seen_hold_serial >= 1U && press.seen_hold_serial <= kWpdAgentV3MaxCounter);
+        output += ",\"seenHoldSerial\":" + Number(press.seen_hold_serial);
+    }
+    if (press.press == WpdAgentV3Press::ApproveCaptureSettings) {
+        RequireBuild(press.seen_settings_serial >= 1U && press.seen_settings_serial <= kWpdAgentV3MaxCounter);
+        output += ",\"seenSettingsSerial\":" + Number(press.seen_settings_serial);
+    }
+    output += "}}";
+    return output;
+}
+
+namespace wpd_agent_v3_detail {
+
+inline void RequirePicture(std::uint32_t width, std::uint32_t height, std::span<const std::uint8_t> jpeg,
+                           std::uint32_t max_dimension, std::size_t max_bytes) {
+    RequireBuild(width >= 1U && width <= max_dimension);
+    RequireBuild(height >= 1U && height <= max_dimension);
+    RequireBuild(jpeg.size() >= 4U && jpeg.size() <= max_bytes);
+    RequireBuild(jpeg[0] == 0xFFU && jpeg[1] == 0xD8U);
+    RequireBuild(jpeg[jpeg.size() - 2U] == 0xFFU && jpeg[jpeg.size() - 1U] == 0xD9U);
+}
+
+} // namespace wpd_agent_v3_detail
+
+// The same rules as v2: `jpeg` is a decoded-and-accepted frame, never truncated.
+[[nodiscard]] inline std::string BuildWpdAgentV3FrameResponse(
+    std::string_view request_id, std::string_view camera_alias, std::uint32_t frame_number, std::uint32_t width,
+    std::uint32_t height, std::span<const std::uint8_t> jpeg) {
+    using namespace wpd_agent_v3_detail;
+    RequireBuild(IsWpdAgentRequestId(request_id));
+    RequireBuild(IsWpdAgentCameraAlias(camera_alias));
+    RequireBuild(frame_number >= 1U && frame_number <= kWpdAgentV3MaxCounter);
+    RequirePicture(width, height, jpeg, kWpdAgentMaxFrameDimension, kWpdAgentMaxFrameBytes);
+    std::string output = ResponsePrefix(request_id, true, kWpdAgentV2ResultFrame);
+    output += "{\"cameraAlias\":" + Quote(camera_alias);
+    output += ",\"frameNumber\":" + Number(frame_number);
+    output += ",\"width\":" + Number(width);
+    output += ",\"height\":" + Number(height);
+    output += ",\"frameBytes\":" + std::to_string(jpeg.size());
+    output += ",\"frameBase64\":" + Quote(EncodeWpdAgentBase64(jpeg)) + "}}";
+    return output;
+}
+
+[[nodiscard]] inline std::string BuildWpdAgentV3CompositeFrameResponse(
+    std::string_view request_id, std::uint32_t frame_number, std::uint32_t placement_serial, std::uint32_t width,
+    std::uint32_t height, std::span<const std::uint8_t> jpeg) {
+    using namespace wpd_agent_v3_detail;
+    RequireBuild(IsWpdAgentRequestId(request_id));
+    RequireBuild(frame_number >= 1U && frame_number <= kWpdAgentV3MaxCounter);
+    RequireBuild(placement_serial <= kWpdAgentV3MaxCounter);
+    RequirePicture(width, height, jpeg, kWpdAgentV2MaxCompositeFrameDimension, kWpdAgentV2MaxCompositeFrameBytes);
+    std::string output = ResponsePrefix(request_id, true, kWpdAgentV2ResultCompositeFrame);
+    output += "{\"frameNumber\":" + Number(frame_number);
+    output += ",\"placementSerial\":" + Number(placement_serial);
+    output += ",\"width\":" + Number(width);
+    output += ",\"height\":" + Number(height);
+    output += ",\"frameBytes\":" + std::to_string(jpeg.size());
+    output += ",\"frameBase64\":" + Quote(EncodeWpdAgentBase64(jpeg)) + "}}";
+    return output;
+}
+
+} // namespace a0::phase0::experimental

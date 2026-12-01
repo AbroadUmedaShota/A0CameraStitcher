@@ -1,0 +1,72 @@
+#pragma once
+
+// The rules for the sentences that the stage 3 Camera Agent sends to be shown
+// (`a0.camera-agent.wpd-dual.v3`). They are used by the writers and the reader of
+// the answers and by the code that makes the sentences. This header reads and
+// writes nothing else.
+//
+// A v3 sentence follows the v1 text rules (wpd_camera_agent_protocol.hpp) and two
+// more forms of the same forbidden words, which the C# check of the samples has
+// always refused and the v1 check of this side does not see: a time with one
+// digit before the colon ("9:05") and a date whose month or day has one digit
+// ("2026-1-5"). With them, the two sides refuse the same sentences.
+//
+// Where a sentence may name a camera alias is the document's rule, not this
+// header's: the sentences of the composite display, the levels, the amounts, the
+// reasons and the refusal table do not; the sentences of a hold may (they name
+// the button of the camera). The functions below give both forms.
+
+#include "a0/phase0/experimental/wpd_camera_agent_protocol.hpp"
+#include "a0/phase0/experimental/wpd_camera_agent_v2_text.hpp"
+
+#include <cstddef>
+#include <string_view>
+
+namespace a0::phase0::experimental {
+
+// True when the text holds `\d{1,2}:\d{2}` or `\d{4}[-/]\d{1,2}[-/]\d{1,2}`.
+[[nodiscard]] inline bool WpdAgentV3TextHasTimeOrDate(std::string_view text) noexcept {
+    using wpd_agent_detail::IsDigit;
+    const std::size_t size = text.size();
+    for (std::size_t index = 0; index < size; ++index) {
+        // A time: a digit, a colon and two digits.
+        if (text[index] == ':' && index >= 1U && index + 2U < size && IsDigit(text[index - 1U]) &&
+            IsDigit(text[index + 1U]) && IsDigit(text[index + 2U])) {
+            return true;
+        }
+        // A date: four digits, a separator, one or two digits, a separator, a digit.
+        if (index + 4U < size && IsDigit(text[index]) && IsDigit(text[index + 1U]) &&
+            IsDigit(text[index + 2U]) && IsDigit(text[index + 3U]) &&
+            (text[index + 4U] == '-' || text[index + 4U] == '/')) {
+            std::size_t at = index + 5U;
+            std::size_t digits = 0;
+            while (at < size && IsDigit(text[at]) && digits < 2U) {
+                ++at;
+                ++digits;
+            }
+            if (digits >= 1U && at + 1U < size && (text[at] == '-' || text[at] == '/') &&
+                IsDigit(text[at + 1U])) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+// A sentence of v3 that may name a camera alias (a hold, a failure of a camera,
+// the rows of a capture and of its result, the warnings, the settings). It is
+// not empty unless `allow_empty`.
+[[nodiscard]] inline bool IsWpdAgentV3Text(std::string_view text, bool allow_empty = false) {
+    if (text.empty()) return allow_empty;
+    return IsValidWpdAgentText(text) && !WpdAgentV3TextHasTimeOrDate(text);
+}
+
+// A sentence of v3 that does not name a camera alias (the composite display, the
+// levels and the photo tilt, the amounts, the reasons, the refusal table). It is
+// not empty unless `allow_empty`.
+[[nodiscard]] inline bool IsWpdAgentV3DisplayText(std::string_view text, bool allow_empty = false) {
+    if (text.empty()) return allow_empty;
+    return IsWpdAgentV3Text(text) && !WpdAgentV2TextMentionsCameraAlias(text);
+}
+
+} // namespace a0::phase0::experimental
