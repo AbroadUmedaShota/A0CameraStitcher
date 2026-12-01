@@ -69,7 +69,7 @@ inline constexpr std::size_t kWpdAgentV3MaxHolds = 2U * kWpdAgentMaxCameras + 1U
 // The composite and one original for each camera.
 inline constexpr std::size_t kWpdAgentV3MaxImages = kWpdAgentMaxCameras + 1U;
 // The number of warning codes: a code is not given twice in one result.
-inline constexpr std::size_t kWpdAgentV3MaxWarnings = 10;
+inline constexpr std::size_t kWpdAgentV3MaxWarnings = 25;
 inline constexpr std::size_t kWpdAgentV3MaxPhotoTiltLines = 2;
 inline constexpr std::uint32_t kWpdAgentV3HoldSerialBits = 31;
 // Provisional values (see the document), as in v2. The new presses are in the
@@ -118,8 +118,10 @@ enum class WpdAgentV3CaptureStatus { None, StoppingLive, Capturing, Composing, E
 enum class WpdAgentV3ResultKind { Composite, OriginalsOnly, None };
 enum class WpdAgentV3CameraSide { NotSent, Complete, Deadline, Failed, Uncertain };
 enum class WpdAgentV3Choice { Retake, Output, Calibrate };
-// The spelling of the warning codes of the record and the report, and the one
-// code of this agreement (capture-deadline).
+// The spelling of the warning codes of the record and the report: every code of
+// the record has one here. The first ten are the ones this agreement had first
+// (capture-deadline, the tenth, is the one code of this agreement and not of the
+// record); the other fifteen follow in the order of the record's own list.
 enum class WpdAgentV3WarningCode {
     SeamDisplacement,
     SeamDxUnmeasured,
@@ -131,6 +133,21 @@ enum class WpdAgentV3WarningCode {
     GeometryLevel,
     TimeBudget,
     CaptureDeadline,
+    CameraPosition,
+    CameraRotation,
+    CameraTilt,
+    CameraHeight,
+    SurfaceHeight,
+    SurfaceTilt,
+    OutputEdgeUncovered,
+    SeamLift,
+    SeamLiftLimit,
+    FoldNearSeam,
+    GutterInBand,
+    SeamWideSearch,
+    PositionByHand,
+    PositionFromLive,
+    EstimateBeyondEnvelope,
 };
 // The codes of the decision on the correction from the photos, in the spelling
 // of the record. NotGiven is also what a result without a composite carries.
@@ -200,10 +217,13 @@ inline constexpr std::array<std::string_view, 3> kWpdAgentV3ResultKindNames{
 inline constexpr std::array<std::string_view, 5> kWpdAgentV3CameraSideNames{
     "notSent", "complete", "deadline", "failed", "uncertain"};
 inline constexpr std::array<std::string_view, 3> kWpdAgentV3ChoiceNames{"retake", "output", "calibrate"};
-inline constexpr std::array<std::string_view, 10> kWpdAgentV3WarningCodeNames{
+inline constexpr std::array<std::string_view, 25> kWpdAgentV3WarningCodeNames{
     "seam-displacement", "seam-dx-unmeasured", "seam-unmeasurable", "placement-unverified",
     "placement-mismatch", "gate-configuration", "gate-not-run", "geometry-level", "time-budget",
-    "capture-deadline"};
+    "capture-deadline", "camera-position", "camera-rotation", "camera-tilt", "camera-height",
+    "surface-height", "surface-tilt", "output-edge-uncovered", "seam-lift", "seam-lift-limit",
+    "fold-near-seam", "gutter-in-band", "seam-wide-search", "position-by-hand", "position-from-live",
+    "estimate-beyond-envelope"};
 inline constexpr std::array<std::string_view, 12> kWpdAgentV3PhotoCorrectionNames{
     "not-given", "kept-not-enabled", "kept-by-hand", "kept-estimate-not-verified", "kept-beyond-range",
     "kept-difference-within-band", "kept-gate-unmeasured", "kept-gate-within-line", "kept-time-budget",
