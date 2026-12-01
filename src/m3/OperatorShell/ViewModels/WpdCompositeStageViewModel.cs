@@ -1305,8 +1305,18 @@ public sealed class WpdCompositeStageViewModel : ObservableObject
             return new(WpdPrimaryActionKind.StopLive, stopText, allowed.Allowed && !_pressInFlight, reason);
         }
 
-        var startText = _hasBeenLive ? WpdLiveStageText.ResumeLiveButton : WpdLiveStageText.StartLiveButton;
         var start = PressStatus(state, WpdV2Press.StartLive);
+
+        // After a failure the camera program keeps the failed camera on the screen until a stop is pressed (the stop is the
+        // acknowledgement), and it starts nothing before that. No camera runs then, but the program allows a stop and not a start:
+        // the one button offers the stop, with the program's own sentence beside it (it tells the person to press stop). Without
+        // this the button would read "resume", could not be pressed, and no other button could clear the failure.
+        if (!start.Allowed && PressStatus(state, WpdV2Press.StopLive).Allowed)
+        {
+            return new(WpdPrimaryActionKind.StopLive, stopText, !_pressInFlight, _pressInFlight ? WpdLiveStageText.ReasonBusy : start.Reason);
+        }
+
+        var startText = _hasBeenLive ? WpdLiveStageText.ResumeLiveButton : WpdLiveStageText.StartLiveButton;
         string startReason;
         if (_pressInFlight)
         {

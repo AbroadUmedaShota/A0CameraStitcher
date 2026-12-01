@@ -49,6 +49,7 @@ internal static class WpdCompositeStageContracts
         await ThePerCameraViewNeverSwitchesByItselfAsync();
         await NoWordOfTheAgentStaysInThePanesWhenAnAnswerDoesNotComeAsync();
         await TheTechnicalDetailShowsTheV2AgentLinesAsync();
+        await AFailureThatClosedBothCamerasCanBeClearedAndTheLiveViewStartedAgainAsync();
         await APressIsNeverSentAgainWithTheSameIdAsync();
         await AStopThatGotNoAnswerThenNotAllowedReadsTheStateAsync();
         await AFullPressTableOnStartLiveAsksToReopenTheAppAsync();
@@ -1478,6 +1479,46 @@ internal static class WpdCompositeStageContracts
         Check.Equal(rig.House.DiagnosticText, text);
     }
 
+    // One camera fails during the live view and the Agent closes both. Until a stop is pressed (the acknowledgement) the Agent allows
+    // no start, and no camera runs: the one button must then offer the stop, in step with the Agent's sentence that says to press stop.
+    // Once the Agent has cleared the failure the button reads resume, can be pressed, and the press is a start. Without this a person
+    // would have no button that works and would have to open the app again.
+    private static async Task AFailureThatClosedBothCamerasCanBeClearedAndTheLiveViewStartedAgainAsync()
+    {
+        using var rig = new Rig();
+        await rig.Stage.InitializeAsync();
+        rig.Stage.ApplyAvailability(Availability(true));
+        await PressPrimaryAsync(rig.Stage);
+        await rig.Stage.PollOnceAsync();
+        Check.True(rig.Stage.HasPicture, "the live view runs");
+
+        // One camera fails and the Agent closes both.
+        rig.Agent.Live = false;
+        rig.Agent.ClosedAfterFailure = true;
+        await rig.Stage.PollOnceAsync();
+        Check.False(rig.Stage.HasPicture, "no picture of a live view that ended");
+        Check.Equal(WpdLiveStageText.StopLiveButton, rig.Stage.PrimaryActionText);
+        Check.True(rig.Stage.CanUsePrimaryAction, "the button can be pressed: " + rig.Stage.PrimaryActionDisabledReason);
+        Check.Equal(FakeV2Agent.AcknowledgeReason, rig.Stage.PrimaryActionDisabledReason);
+        Check.True(rig.Stage.IsPrimaryActionReasonVisible, "the Agent's sentence that says to press stop is shown beside the button");
+        Check.False(rig.Stage.PositionStep.Allowed, "no hand step without a picture");
+
+        // The press is the stop, the acknowledgement. Then the button reads resume and can be pressed.
+        await PressPrimaryAsync(rig.Stage);
+        Check.Equal(2, rig.Agent.Presses.Count);
+        Check.Equal("StopLive", rig.Agent.Presses[^1]);
+        Check.False(rig.Agent.ClosedAfterFailure, "the Agent cleared the failure");
+        Check.Equal(WpdLiveStageText.ResumeLiveButton, rig.Stage.PrimaryActionText);
+        Check.True(rig.Stage.CanUsePrimaryAction, "the resume can be pressed: " + rig.Stage.PrimaryActionDisabledReason);
+        Check.Equal(string.Empty, rig.Stage.PrimaryActionDisabledReason);
+
+        await PressPrimaryAsync(rig.Stage);
+        Check.Equal(3, rig.Agent.Presses.Count);
+        Check.Equal("StartLive", rig.Agent.Presses[^1]);
+        Check.True(rig.Agent.Live, "the live view started again without opening the app again");
+        Check.Equal(0, rig.Agent.UnexpectedOperations.Count);
+    }
+
     // A press ID is used once. A person's press whose answer never came is not sent again by the screen, and every new press
     // (a start, a stop, a hand step) carries an ID the Agent has not seen.
     private static async Task APressIsNeverSentAgainWithTheSameIdAsync()
@@ -2018,6 +2059,15 @@ internal static class WpdCompositeStageContracts
         /// <summary>The ID of every press and hand step that reached the Agent, in order.</summary>
         public List<string> PressIds { get; } = [];
 
+        /// <summary>
+        /// One camera failed and the Agent closed both: the failed camera stays on its list until a stop is pressed (the stop is the
+        /// acknowledgement), no camera runs, and the Agent allows a stop but not a start. A start sent now is not allowed and is recorded.
+        /// </summary>
+        public bool ClosedAfterFailure { get; set; }
+
+        /// <summary>The sentence the Agent gives for the start it does not allow after a failure.</summary>
+        public const string AcknowledgeReason = "前の失敗の表示が残っています。停止を押して消してから、もう一度開始してください";
+
         /// <summary>The Agent refuses the next press with this code (the press is not carried out). Cleared after one press.</summary>
         public string? RefuseNextPressWith { get; set; }
 
@@ -2095,6 +2145,17 @@ internal static class WpdCompositeStageContracts
                 return "not json";
             }
 
+            if (ClosedAfterFailure)
+            {
+                var closed = Sample("state-failed.response.json");
+                closed["requestId"] = requestId;
+                var closedPayload = closed["payload"]!;
+                closedPayload["cameras"]![1] = Sample("state-idle.response.json")["payload"]!["cameras"]![1]!.DeepClone();
+                closedPayload["presses"]![0]!["reason"] = AcknowledgeReason;
+                MutatePayload?.Invoke(closedPayload);
+                return closed.ToJsonString();
+            }
+
             var name = !Live
                 ? (_everLive ? "state-idle.response.json" : "state-initial.response.json")
                 : HandNoticeOnNextState
@@ -2168,6 +2229,12 @@ internal static class WpdCompositeStageContracts
             switch (press)
             {
                 case "StartLive":
+                    if (ClosedAfterFailure)
+                    {
+                        UnexpectedOperations.Add("StartLive while the failure is not acknowledged");
+                        throw new InvalidOperationException("The screen sent a start the Agent does not allow.");
+                    }
+
                     Live = true;
                     _everLive = true;
                     Presses.Add(press);
@@ -2175,6 +2242,7 @@ internal static class WpdCompositeStageContracts
                     break;
                 case "StopLive":
                     Live = false;
+                    ClosedAfterFailure = false;
                     Presses.Add(press);
                     node = Sample("press-stop.response.json");
                     break;
