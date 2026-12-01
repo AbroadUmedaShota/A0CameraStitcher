@@ -79,6 +79,13 @@ struct RecordName {
     return result;
 }
 
+// True when the revision in force (the SHA-256 of its file and its number) is the parent that the candidate names and the candidate's number
+// is the next one. The confirmation core asks the same of the sink's own reading before it writes; the sink asks it again at the write.
+[[nodiscard]] inline bool FollowsRevisionInForce(const std::optional<std::string>& candidate_parent_sha256, std::uint32_t candidate_sequence,
+    std::string_view active_sha256, std::uint32_t active_sequence) {
+    return candidate_parent_sha256.has_value() && *candidate_parent_sha256 == active_sha256 && active_sequence + 1 == candidate_sequence;
+}
+
 }   // namespace wpd_agent_recalibration_sinks_detail
 
 // The record of one job. `drawing_run` is the run of the drawing's pair (the second shot of the calibration).
@@ -135,11 +142,13 @@ public:
             settings_.Path() / std::string(a0::m2::experimental::kFixedCompositeRevisionFolderName), hash_);
     }
 
-    // The mark of the candidate's profile. The name is the one that the mark has for that profile; any other name is refused. The same
-    // bytes already there are done; other bytes make the store refuse.
+    // The mark of the candidate's profile. The name is the one that the mark has for that profile; any other name is refused, and so are bytes
+    // that the reader of the mark would not read for that profile. The same bytes already there are done; other bytes make the store refuse.
     void PublishMark(std::string_view name, const std::vector<std::uint8_t>& bytes) override {
         const auto expected = RecalibrationMarkFileName(profile_.Str());
         if (!expected || name != *expected) throw std::invalid_argument("not the mark of the candidate's profile");
+        if (!ReadRecalibrationMarkRecord(std::string(bytes.begin(), bytes.end()), profile_.Str()))
+            throw std::invalid_argument("not a mark that the reader would read for the candidate's profile");
         (void)record_store::PublishRecalibrationMarkExclusive(settings_, profile_, bytes);
     }
 
@@ -149,7 +158,8 @@ public:
     }
 
     // The revision, written as the window's writer writes it: the text is the condition formatted (which validates it) and a newline, and it
-    // must read back as the same text. The store places it as a new revision file; one that is there is never replaced.
+    // must read back as the same text. The revision in force must be the one that the condition names as its parent, and the condition's
+    // number the next one (asked again here, at the write). The store places it as a new revision file; one that is there is never replaced.
     void PublishRevision(const a0::m2::experimental::FixedCompositeConditionV3& condition) override {
         namespace m2e = a0::m2::experimental;
         const std::string text = m2e::FormatFixedCompositeConditionV3(condition) + "\n";
@@ -157,6 +167,10 @@ public:
             throw std::runtime_error("the revision does not read back as the same text");
         const auto number = record_store::RevisionNumber::Check(condition.revision.sequence);
         if (!number) throw std::invalid_argument("the revision number is outside 1..999999");
+        const auto active = ReadActiveRevision();
+        if (!active || !wpd_agent_recalibration_sinks_detail::FollowsRevisionInForce(condition.revision.parent_sha256, condition.revision.sequence,
+                active->file_sha256, active->condition.revision.sequence))
+            throw std::runtime_error("the revision in force is not the parent of this revision");
         if (record_store::PublishRevisionExclusive(settings_, *number, std::vector<unsigned char>(text.begin(), text.end())) !=
             record_store::SettingsPublished::placed)
             throw std::runtime_error("the revision is there already");
