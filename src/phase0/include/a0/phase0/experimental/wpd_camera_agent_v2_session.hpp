@@ -265,8 +265,22 @@ public:
 
     void EndStillClose() noexcept {still_closing_=false;still_stop_sent_=false;}
 
+    // "自動に戻す" from the pipe (stage 3). False: not allowed now (no runtime or no lanes, or Live is not running); nothing was changed. True: taken, and what it
+    // came to is said in the handNotice row (AgentHandReturnPress: the development preview's sentences, a stale picture judged as a hand step's is).
+    [[nodiscard]] bool ReturnToAutomatic(std::uint32_t seen_serial){
+        if(!base_.LiveRunning() || !runtime_ || !lane_)return false;
+        AgentHandReturnPress(*hand_,seen_serial,runtime_->Status().placement.serial);
+        return true;
+    }
+
     // ---- read by a camera-free test ----
     [[nodiscard]] std::shared_ptr<LiveRegistrationRuntime> PositionRuntime() const {return runtime_;}
+    // P as the machine of this session says it (source, serial, what waits). Empty: no runtime. The stage 3 session says the source
+    // after-capture from here, which the v2 placement cannot.
+    [[nodiscard]] std::optional<LivePlacementView> PlacementView() const {
+        if(!runtime_)return std::nullopt;
+        return runtime_->Status().placement;
+    }
     // The stage 1 session's own answer for a frame (what Frame passes on).
     [[nodiscard]] WpdAgentAnswer<WpdAgentFramePayload> StageOneFrame(const std::string& alias){return base_.Frame(alias);}
     // A check runs, presses wait, or a position that a check accepted is not drawn yet.
@@ -304,6 +318,14 @@ private:
         try{
             BeginLanesOrThrow();
         }catch(...){
+            // Nothing will draw a position corrected from the photos that waits in this session: it is dropped as when it could not be
+            // drawn (the window does the same when the worker of its session cannot start), and the machine is kept for the next session.
+            if(runtime_){
+                try{
+                    runtime_->DropWaitingCorrection("worker-start-failed");
+                    placement_carry_=runtime_->PlacementMachine();
+                }catch(...){}
+            }
             lane_.reset();
             runtime_.reset();
             try{
@@ -466,7 +488,17 @@ private:
             composite.frame_number=view.frame_number;
         }
         const bool read=condition_ && condition_->Read();
-        if(read && runtime_)composite.rows.push_back({"position",AgentPositionRowText(runtime_->Status().placement)});
+        if(read && runtime_){
+            const auto live_status=runtime_->Status();
+            composite.rows.push_back({"position",AgentPositionRowText(live_status.placement)});
+            // What happened to P that the person is told, in the development preview's words: a hand or corrected position that waits, a shot that left its
+            // note, the way back to the position before the hand steps. Nothing is said while P is simply the condition's or a settled hand position.
+            const auto note=LivePlacementEventText(live_status.placement,live_status.bake_failed);
+            if(!note.empty()){
+                if(IsWpdAgentV2NonEmptyText(note))composite.rows.push_back({"placementNote",note});
+                else LaneLog("C agent_placement_note_withheld=1 quality_accepted=0");
+            }
+        }
         if(out)composite.rows.push_back({"seamVideo",AgentSeamVideoRowText()});
         if(read){
             const auto& condition=condition_->source.loaded_v3->condition;

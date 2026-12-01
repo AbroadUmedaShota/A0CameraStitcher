@@ -94,8 +94,13 @@ internal static partial class WindowsDurableFilePublisher
             {
                 foreach (var directory in directories)
                 {
-                    // Listing access makes the handle participate in sharing checks.
-                    var handle = CreateFile(directory, FileListDirectory | FileReadAttributes, FileShare.Read,
+                    // Listing access makes the handle participate in sharing checks. Only DELETE is
+                    // withheld from other openers: renaming or removing a pinned directory needs it,
+                    // so the pin still blocks a swap. Write sharing stays on because publishing renames
+                    // the staged file inside a pinned directory, and an open on that directory for
+                    // writing (the rename target, or another process that has the root or a parent
+                    // open for writing) must not be refused by this handle.
+                    var handle = CreateFile(directory, FileListDirectory | FileReadAttributes, FileShare.ReadWrite,
                         IntPtr.Zero, OpenExisting, FileFlagBackupSemantics | FileFlagOpenReparsePoint, IntPtr.Zero);
                     if (handle.IsInvalid)
                     {

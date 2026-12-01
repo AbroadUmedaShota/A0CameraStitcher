@@ -1,6 +1,7 @@
 #pragma once
 
 #include "a0/phase0/experimental/agent_stage2_condition.hpp"
+#include "a0/phase0/experimental/live_capture_handoff.hpp"
 #include "a0/phase0/experimental/live_registration_runtime.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_capture.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_session.hpp"
@@ -178,13 +179,9 @@ private:
     std::jthread watchdog_;
 };
 
+// What the capture is given: the same conversion as the development preview's window (live_capture_handoff.hpp).
 inline a0::m2::experimental::ConfirmedPosition Confirmed(const LivePlacementGrant& grant) {
-    namespace review = a0::m2::experimental;
-    const auto source = [&](LivePlacementSource value) {
-        return review::ParseConfirmedPositionSource(LivePlacementSourceCode(value)).value();
-    };
-    return {grant.mapping, source(grant.source), grant.serial, grant.condition_sha256,
-        grant.base_source ? std::optional{source(*grant.base_source)} : std::nullopt, grant.hand_entered};
+    return ConfirmedPositionOfGrant(grant);
 }
 
 inline WpdAgentStillCaptureSetup CaptureSetupFromFrozenView(const AgentCondition& condition,
@@ -205,17 +202,13 @@ inline WpdAgentStillCaptureSetup CaptureSetupFromFrozenView(const AgentCondition
     return setup;
 }
 
+// The verified report's record goes to the live view of the session the capture froze, as in the development preview's window
+// (live_capture_handoff.hpp). A record at the level photo-corrected is taken as the position machine says (never over a position set by
+// hand) and waits to be drawn in the session that starts after the capture; a record that the machine refuses changes nothing. The
+// capture is over either way, and nothing here throws for a level, so the live view starts again after the capture.
 inline void ApplyVerifiedReview(LiveRegistrationRuntime& runtime,
     const a0::m2::experimental::SavedFixedCompositeRegistration& record) {
-    const auto& capture = record.registration;
-    if (capture.level.level == a0::m2::experimental::GeometryLevel::photo_corrected)
-        throw std::runtime_error("photo-corrected placement is not enabled");
-    const auto& given = capture.confirmed_position;
-    const auto seam = ConfirmedSeamDifferenceOf(record);
-    const auto layer_two = LivePlacementLayerTwoMaxPx(capture.level.mapping, capture.parallax.summary.max_shift_px);
-    (void)runtime.ApplyCapture(capture.level.mapping, std::string(a0::m2::experimental::GeometryLevelCode(capture.level.level)),
-        record.condition_sha256, layer_two, given ? std::optional{given->serial} : std::nullopt,
-        seam.px, seam.pitch_mm, seam.beyond_range);
+    (void)ApplyCaptureRecordToLive(&runtime, record);
 }
 
 } // namespace wpd_agent_product_still_detail
@@ -238,6 +231,7 @@ WpdAgentStage3Boundaries<Stage2Session> MakeWpdAgentProductStillBoundaries(
             std::chrono::seconds{180} + kWpdAgentStillCloseBudget;
     };
     boundaries.request_capture_stop = [](Stage2Session& stage) { return stage.BeginStillClose(); };
+    boundaries.return_to_automatic = [](Stage2Session& stage, std::uint32_t seen_serial) { return stage.ReturnToAutomatic(seen_serial); };
     boundaries.capture_closed = [](Stage2Session& stage) {
         using Progress = typename Stage2Session::StillCloseProgress;
         switch (stage.PollStillClose()) {

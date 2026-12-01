@@ -197,9 +197,9 @@
       "choices": [
         {
           "action": "open",
-          "label": "校正を始める",
+          "label": "校正をやり直す",
           "enabled": false,
-          "reason": "撮影の途中です",
+          "reason": "撮影中は押せません",
           "safe": false
         }
       ],

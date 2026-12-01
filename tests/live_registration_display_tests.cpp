@@ -832,6 +832,17 @@ void PhotoCorrectionTexts(){
         CHECK(LiveReturnToAutomaticText(answer(LiveHandOutcome::refused_stopped))=="ライブを止めている間は自動に戻せません。「ライブ再開」を押してから押してください");
         CHECK(LiveReturnToAutomaticText(answer(LiveHandOutcome::refused_not_drawn))=="位置を画面に描いている途中です。描き終わるまで少し待ってから押してください");
         CHECK(Contains(LiveReturnToAutomaticText(answer(LiveHandOutcome::refused_not_drawn),false,false,true),"「自動調整」を押すか、ライブを止めて再開してください"));
+        // A host without the button "自動調整" is not told to press it; the sentence still says what to do, and nothing else changes with the argument.
+        {
+            const auto no_button=LiveReturnToAutomaticText(answer(LiveHandOutcome::refused_not_drawn),false,false,true,false);
+            CHECK(no_button=="ライブの合成がまだ確定した位置で描けていないので、自動に戻せません。ライブを止めて再開してください" && !Contains(no_button,"自動調整"));
+            said.push_back(no_button);
+            for(const auto outcome:{LiveHandOutcome::accepted,LiveHandOutcome::refused_capturing,LiveHandOutcome::refused_stopped,LiveHandOutcome::refused_not_drawn,
+                    LiveHandOutcome::refused_not_configured,LiveHandOutcome::refused_zero,LiveHandOutcome::refused_range}){
+                CHECK(LiveReturnToAutomaticText(answer(outcome),false,false,false,false)==LiveReturnToAutomaticText(answer(outcome)));
+                CHECK(LiveReturnToAutomaticText(answer(outcome),true,true,false,false)==LiveReturnToAutomaticText(answer(outcome),true,true,false,true));
+            }
+        }
         CHECK(LiveReturnToAutomaticText(answer(LiveHandOutcome::refused_not_configured))=="ライブが始まっていないので、自動に戻せません");
         CHECK(LiveReturnToAutomaticText(answer(LiveHandOutcome::refused_zero))=="手で動かした位置ではないので、自動に戻すものはありません。位置は変えていません");
         CHECK(LiveEstimateRefusedByHandText()=="手で動かしている途中です。動き終わってから押してください");   // a hand check runs or presses wait
@@ -861,6 +872,118 @@ void PhotoCorrectionTexts(){
     }
 }
 
+// The sentence of an event of P (#437), for a host that makes no estimate: made from the machine's own view, it is the state row's sentence when something
+// happened to P (a shot holds it, a hand or a corrected position waits, the bake failed, a corrected position was not drawn, a shot left its note, the hand
+// sum came back to 0, the condition dropped the hand position), and empty for every other state (the condition's position, a settled hand position, an
+// estimate's position, the position after a shot) whose sentence the state row keeps saying for a window that has the estimate.
+void PlacementEventTexts(){
+    const std::string sha(64,'a'),other(64,'b');
+    const ex::content_registration::PoseParameters base{0.1,-0.2,0.3,1.0,-2.0,0.4};
+    const LiveHandChecker checker=[](const ex::RegisteredMapping& hand_base,const ex::HandCounts& total){
+        LiveHandCheck check;check.status=LiveHandCheck::Status::accepted;check.mapping=hand_base;
+        check.mapping.pose.tx_mm+=0.05*total.seam_dx;check.mapping.pose.ty_mm+=0.05*total.seam_dy;check.mapping.pose.rz_deg+=0.01*total.rotation;
+        return check;
+    };
+    const auto started=[&](bool live){LivePlacementMachine machine;machine.BeginSession(sha,base,live);return machine;};
+    const auto state_of=[](const LivePlacementMachine& machine,bool bake_failed=false){return LivePlacementStateText(machine.View(),bake_failed);};
+    const auto event_of=[](const LivePlacementMachine& machine,bool bake_failed=false){return LivePlacementEventText(machine.View(),bake_failed);};
+    const auto press=[&](LivePlacementMachine& machine,LiveHandButton button,bool settle=true){
+        const auto result=machine.HandStep(LiveHandCountsOf(button,false),LiveHandContext{true,true},checker);
+        CHECK(result.outcome==LiveHandOutcome::accepted);
+        if(settle)machine.Committed();
+    };
+    const auto placed_by_estimate=[&](LivePlacementMachine& machine){
+        const auto job=machine.BeginJob();
+        CHECK(job.has_value());
+        LiveEstimateOutcome outcome;outcome.usable=true;outcome.pose=base;outcome.pose.tx_mm+=0.3;
+        if(job){machine.Accept(*job,outcome);machine.Committed();}
+    };
+    // An event says what the state row says, word for word; a state that is no event says nothing.
+    const auto says=[&](const LivePlacementMachine& machine,const char* what,bool bake_failed=false){
+        const auto event=event_of(machine,bake_failed);
+        Check(!event.empty() && event==state_of(machine,bake_failed) && event.find('\n')==std::string::npos,(std::string("the event is the state row's sentence: ")+what).c_str());
+    };
+    const auto silent=[&](const LivePlacementMachine& machine,const char* what){
+        Check(event_of(machine).empty() && !state_of(machine).empty(),(std::string("no event, and the state row still has its sentence: ")+what).c_str());
+    };
+    // The position that nothing happened to: the condition's (with and without a live estimate), an estimate's, a settled hand position.
+    silent(started(false),"the condition's position without an estimate");
+    silent(started(true),"the condition's position with an estimate in the condition");
+    {
+        auto machine=started(true);
+        placed_by_estimate(machine);
+        silent(machine,"an estimate's position");
+    }
+    // A hand position: while it waits to be drawn it is said, once it is drawn it is not (the position row says the amounts).
+    {
+        auto machine=started(false);
+        press(machine,LiveHandButton::right,false);
+        CHECK(machine.View().hand_wanted.has_value());
+        says(machine,"a hand position waits");
+        CHECK(event_of(machine)=="手で直した位置を描いています…");
+        says(machine,"the bake of a hand position failed",true);
+        machine.Committed();
+        silent(machine,"a settled hand position");
+        // a shot holds P
+        const auto begin=machine.BeginCapture(true);
+        CHECK(begin.admission==LiveCaptureAdmission::accepted && begin.grant);
+        says(machine,"a shot holds P");
+        // the shot left its note on the hand position
+        CHECK(begin.grant && machine.ApplyCapture(machine.Placement(),"confirmed",sha,std::nullopt,begin.grant->serial));
+        says(machine,"a shot left its note on a hand position");
+        CHECK(event_of(machine).find("手で直した位置で JPEG を作りました")!=std::string::npos);
+    }
+    // The condition changed and dropped the hand position: the sentence in front is said, and the sentence of the condition's position that follows it is not.
+    {
+        auto machine=started(false);
+        press(machine,LiveHandButton::right);
+        machine.BeginSession(other,base,false);
+        const auto view=machine.View();
+        CHECK(view.hand_discarded_by_condition && view.source==LivePlacementSource::fixed_condition && !view.capture && !view.hand_wanted);
+        const auto dropped=event_of(machine);
+        CHECK(dropped=="固定の合成条件が変わったので、手で直した位置を捨て、新しい条件の位置に戻しました。");
+        CHECK(state_of(machine).find(dropped)==0 && state_of(machine).size()>dropped.size());
+    }
+    // The sum comes back to 0, by the buttons and by "back to automatic": said, with no word of the estimate button when the condition has none.
+    {
+        auto machine=started(false);
+        press(machine,LiveHandButton::right);
+        press(machine,LiveHandButton::left);
+        CHECK(machine.View().hand_returned);
+        says(machine,"the sum came back to 0 by the buttons");
+        CHECK(event_of(machine)=="手で動かした量が 0 に戻ったので、手で直す前の位置に戻しました");
+        auto back=started(false);
+        press(back,LiveHandButton::up);
+        CHECK(back.ReturnToAutomatic(LiveHandContext{true,true}).outcome==LiveHandOutcome::accepted);
+        CHECK(back.View().hand_wanted && back.View().hand_wanted->IsZero());
+        says(back,"the way back waits to be drawn");
+        back.Committed();
+        CHECK(back.View().hand_returned && !back.View().hand_entered);
+        CHECK(event_of(back)=="手で動かした量が 0 に戻ったので、手で直す前の位置に戻しました");
+    }
+    // A position corrected from the photos: said while it waits and when it could not be drawn, not once it is drawn (the position after a shot is no event).
+    {
+        auto machine=started(true);
+        placed_by_estimate(machine);
+        const std::string hint="。紙を替えた時は「自動調整」を押してください";
+        ex::RegisteredMapping corrected{base,{},std::nullopt};corrected.pose.tx_mm+=0.7;
+        const auto begin=machine.BeginCapture(true);
+        CHECK(begin.admission==LiveCaptureAdmission::accepted && begin.grant);
+        CHECK(begin.grant && machine.ApplyCapture(corrected,std::string(kLiveCapturePhotoCorrectedLevel),sha,std::nullopt,begin.grant->serial));
+        CHECK(machine.View().photo_corrected_wanted.has_value());
+        says(machine,"a corrected position waits");
+        CHECK(event_of(machine)==LivePhotoCorrectionWaitingText());
+        auto drawn=machine;
+        drawn.Committed();
+        silent(drawn,"a corrected position was drawn");
+        auto failed=machine;
+        failed.DrawFailed("bake-failed");
+        CHECK(failed.View().photo_corrected_not_drawn);
+        says(failed,"a corrected position was not drawn");
+        CHECK(event_of(failed)==LivePhotoCorrectionNotDrawnText()+hint);
+    }
+}
+
 int main(){
     try{
         SourceCodes();
@@ -878,6 +1001,7 @@ int main(){
         HandTexts();
         StateTextFollowsMachine();
         PhotoCorrectionTexts();
+        PlacementEventTexts();
     }catch(const std::exception& e){++failures;std::cerr<<"unexpected exception: "<<e.what()<<'\n';}
     std::cout<<checks<<" checks, "<<failures<<" failures\n";
     return failures?1:0;

@@ -765,6 +765,7 @@ set(expected_main_headers
     src/phase0/include/a0/phase0/experimental/d810_settings.hpp
     src/phase0/include/a0/phase0/experimental/fixed_composite_preview.hpp
     src/phase0/include/a0/phase0/experimental/fixed_composite_registration_text.hpp
+    src/phase0/include/a0/phase0/experimental/live_capture_handoff.hpp
     src/phase0/include/a0/phase0/experimental/live_composite_frame.hpp
     src/phase0/include/a0/phase0/experimental/live_hand_lane.hpp
     src/phase0/include/a0/phase0/experimental/live_placement.hpp

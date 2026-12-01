@@ -582,6 +582,32 @@ void CheckPressLedger(const std::vector<std::string>& aliases) {
         "StopLive does not reuse an old id");
 }
 
+// The warning codes are the 24 codes of the registration record and the code of the deadline: 25 names, each name once and in the
+// order of the enum, and the limit of warnings of one result is the number of codes. The first ten keep their place.
+void CheckWarningCodes() {
+    constexpr std::size_t count = kWpdAgentV3WarningCodeNames.size();
+    Check(count == 25U && kWpdAgentV3MaxWarnings == count, "the limit of warnings is the number of codes");
+    Check(static_cast<std::size_t>(WpdAgentV3WarningCode::EstimateBeyondEnvelope) + 1U == count &&
+        WpdAgentV3WarningCodeName(WpdAgentV3WarningCode::EstimateBeyondEnvelope) == "estimate-beyond-envelope",
+        "the last code of the enum is the last name");
+    constexpr std::array<std::string_view, 10> first_ten{"seam-displacement", "seam-dx-unmeasured", "seam-unmeasurable",
+        "placement-unverified", "placement-mismatch", "gate-configuration", "gate-not-run", "geometry-level", "time-budget",
+        "capture-deadline"};
+    for (std::size_t i = 0; i < first_ten.size(); ++i) {
+        Check(kWpdAgentV3WarningCodeNames[i] == first_ten[i], "a warning code of the first ten keeps its place", first_ten[i]);
+    }
+    std::set<std::string_view> seen;
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto code = static_cast<WpdAgentV3WarningCode>(i);
+        const auto name = WpdAgentV3WarningCodeName(code);
+        Check(!name.empty() && WpdAgentV3WarningCodeFromName(name) == code && seen.insert(name).second,
+            "a warning code has its own spelling that reads back", name);
+    }
+    Check(WpdAgentV3WarningCodeName(static_cast<WpdAgentV3WarningCode>(count)).empty() &&
+        !WpdAgentV3WarningCodeFromName("seam-wobble") && !WpdAgentV3WarningCodeFromName("Camera-Tilt"),
+        "no code past the last, and a spelling is exact");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -594,6 +620,7 @@ int main(int argc, char** argv) {
         const auto index = Parse(ReadFile(fixtures / "index.json"));
         const auto aliases = Strings(index.object.at("registeredAliases"));
         CheckIndex(index, fixtures);
+        CheckWarningCodes();
         CheckCases(index, fixtures, aliases);
         CheckVersions(index, fixtures, fs::path(argv[2]), aliases);
         CheckClientValidation(fixtures, aliases);

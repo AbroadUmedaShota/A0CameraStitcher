@@ -1197,6 +1197,59 @@ static class WpdCameraAgentProtocolV3Tests
         Check.Throws<ArgumentException>(() => WpdCameraAgentProtocolV3Codec.DeserializeStateResponse(Read("state-live.response.json"), "wd-0002", []));
     }
 
+    // ---- the warning codes: every code of the registration record is a code of the agreement ------
+
+    private static JsonArray WarningsOf(IEnumerable<string> codes) =>
+        new(codes.Select((code, index) => (JsonNode)new JsonObject
+        {
+            ["code"] = code,
+            ["text"] = $"warning {index + 1} of the result",
+        }).ToArray());
+
+    public static Task EveryWarningCodeOfTheRecordIsReadAsync()
+    {
+        var codes = WpdCameraAgentProtocolV3.WarningCodes;
+        string[] firstTen =
+        [
+            "seam-displacement", "seam-dx-unmeasured", "seam-unmeasurable", "placement-unverified", "placement-mismatch",
+            "gate-configuration", "gate-not-run", "geometry-level", "time-budget", "capture-deadline",
+        ];
+        string[] added =
+        [
+            "camera-position", "camera-rotation", "camera-tilt", "camera-height", "surface-height", "surface-tilt",
+            "output-edge-uncovered", "seam-lift", "seam-lift-limit", "fold-near-seam", "gutter-in-band", "seam-wide-search",
+            "position-by-hand", "position-from-live", "estimate-beyond-envelope",
+        ];
+        Check.Equal(25, codes.Count);
+        Check.Equal(codes.Count, WpdCameraAgentProtocolV3.MaximumWarnings);
+        Check.Equal(codes.Count, codes.Distinct(StringComparer.Ordinal).Count());
+        Check.SequenceEqual(firstTen, codes.Take(firstTen.Length));
+        Check.SequenceEqual(added, codes.Skip(firstTen.Length));
+
+        // Over the tolerance (the displacement warning is there, the two "not measured" warnings are not): every other code is read.
+        var overTolerance = codes.Where(code => code is not ("seam-unmeasurable" or "gate-not-run")).ToList();
+        var over = ReadState(Mutate("state-capture-composite-warning.response.json", root =>
+            Put(root, "capture.result.warnings", WarningsOf(overTolerance))));
+        Check.True(over.Succeeded, "A result with every code the rules let in over the tolerance is read.");
+        Check.SequenceEqual(overTolerance, over.Value!.Capture.Result!.Warnings.Select(warning => warning.Code));
+
+        // Not measured (a "not measured" warning is there, the displacement warning is not): every other code is read.
+        var notMeasured = codes.Where(code => code != "seam-displacement").ToList();
+        var unmeasured = ReadState(Mutate("state-capture-composite-unmeasured.response.json", root =>
+            Put(root, "capture.result.warnings", WarningsOf(notMeasured))));
+        Check.True(unmeasured.Succeeded, "A result with every code the rules let in when nothing was measured is read.");
+        Check.SequenceEqual(notMeasured, unmeasured.Value!.Capture.Result!.Warnings.Select(warning => warning.Code));
+
+        // The rules of the gate stay: the three codes that the record's largest value rules out are refused where they do not belong.
+        var all = ReadState(Mutate("state-capture-composite-warning.response.json", root =>
+            Put(root, "capture.result.warnings", WarningsOf(codes))));
+        Check.False(all.Succeeded, "All 25 codes in one result break the rules of the gate, which are not loosened.");
+        Check.False(ReadState(Mutate("state-capture-composite-warning.response.json", root =>
+            Put(root, "capture.result.warnings", WarningsOf(overTolerance.Append("seam-unmeasurable"))))).Succeeded,
+            "A 'not measured' warning with a largest value is refused.");
+        return Task.CompletedTask;
+    }
+
     // ---- states that are right are not refused ----------------------------------------------------
 
     public static Task CorrectStatesAreNotRefusedAsync()

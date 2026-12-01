@@ -15,8 +15,10 @@
 #include <future>
 #include <memory>
 #include <numeric>
+#include <optional>
 #include <random>
 #include <ranges>
+#include <type_traits>
 #include <unordered_set>
 #include <variant>
 
@@ -197,6 +199,25 @@ inline std::optional<WpdAgentV3PressCode> ReleaseRefusal(ReleaseCameraHoldResult
 inline std::string_view StateReason(text::StateReason reason) {
     return text::DescribeStateReason(reason);
 }
+
+// The pipe's placement from the machine's view (LivePlacementView): fixed-condition, manual, after-capture; none for no view, and for
+// auto-start and auto-button (the operator app never makes them; the stage 2 session logs them once). The serial is capped at
+// kWpdAgentV3MaxCounter, and is 0 with none. A template of the view, so that this header does not read the headers of the live position
+// (a host of a stage 2 session without a position machine never calls it).
+template<class View>
+[[nodiscard]] inline WpdAgentV3Placement PlacementOf(const std::optional<View>& view) {
+    if (!view) return {};
+    using Source = std::remove_cvref_t<decltype(view->source)>;
+    WpdAgentV3Placement placement;
+    switch (view->source) {
+    case Source::fixed_condition: placement.source = WpdAgentV3PlacementSource::FixedCondition; break;
+    case Source::manual: placement.source = WpdAgentV3PlacementSource::Manual; break;
+    case Source::after_capture: placement.source = WpdAgentV3PlacementSource::AfterCapture; break;
+    default: return {};
+    }
+    placement.serial = static_cast<std::uint32_t>((std::min<std::uint64_t>)(view->serial, kWpdAgentV3MaxCounter));
+    return placement;
+}
 } // namespace wpd_agent_v3_session_detail
 
 template<class Stage2Session>
@@ -275,14 +296,14 @@ public:
         WpdAgentV3StatePayload state;
         state.cameras = live->cameras;
         state.composite = live->composite;
-        state.placement = {static_cast<WpdAgentV3PlacementSource>(live->placement.source), live->placement.serial};
+        state.placement = CurrentPlacement(*live);
         state.step_cameras = live->step_cameras;
         for (const auto& level : live->level)
             state.level.push_back({level.alias, level.position, level.mark, level.text, {}});
         state.holds_readable = holds.holds_readable;
         for (const auto& hold : holds.holds) state.holds.push_back(DescribeHold(hold));
         state.settings = Settings(digest);
-        const auto capture = CaptureRefusal(*live, holds, live->placement.serial);
+        const auto capture = CaptureRefusal(*live, holds, state.placement.serial, state.placement);
         const auto capture_reason = capture == Code::LiveNotRunning
             ? StateReason(text::StateReason::LiveRequiredForCapture)
             : capture ? RefusalText(*capture) : std::string_view{};
@@ -315,7 +336,7 @@ public:
                         "カメラが閉じたことを確認できませんでした。撮影用のアプリを閉じてください"});
                 else state.presses.push_back({static_cast<WpdAgentV3Press>(press.press), press.allowed, press.reason});
             state.presses.push_back({WpdAgentV3Press::CapturePair, !capture, std::string(capture_reason)});
-            add(WpdAgentV3Press::ReturnToAutomatic, ReturnRefusal(*live));
+            add(WpdAgentV3Press::ReturnToAutomatic, ReturnRefusal(*live, state.placement));
             add(WpdAgentV3Press::ReleaseCameraHold, capture_close_unconfirmed_?std::optional{Code::LiveRunning}:ReleaseAvailability(*live, holds));
             add(WpdAgentV3Press::ApproveCaptureSettings, ApprovalAvailability(state.settings.status));
         }
@@ -376,8 +397,9 @@ public:
         const auto base = stage2_.State();
         const auto* live = std::get_if<WpdAgentV2StatePayload>(&base);
         if (!live) throw std::runtime_error("camera state cannot be read");
+        const auto placement = CurrentPlacement(*live);
         if (request.press == Press::ReturnToAutomatic) {
-            if (const auto refusal = ReturnRefusal(*live)) return refusal;
+            if (const auto refusal = ReturnRefusal(*live, placement)) return refusal;
             if (boundaries_.return_to_automatic(stage2_, request.seen_serial)) return std::nullopt;
             return Code::NoManualPosition;
         }
@@ -386,7 +408,7 @@ public:
         const auto aliases = RegisteredAliases();
         const auto holds = ReadCameraHolds(holds_, holds_location_, aliases, digest);
         if (request.press == Press::CapturePair) {
-            if (const auto refusal = CaptureRefusal(*live, holds, request.seen_serial)) return refusal;
+            if (const auto refusal = CaptureRefusal(*live, holds, request.seen_serial, placement)) return refusal;
             return BeginCapture(aliases, digest, request.seen_serial);
         }
         if (request.press == Press::ReleaseCameraHold) {
@@ -453,11 +475,22 @@ private:
         return std::nullopt;
     }
 
-    std::optional<Code> ReturnRefusal(const WpdAgentV2StatePayload& state) const {
+    std::optional<Code> ReturnRefusal(const WpdAgentV2StatePayload& state, const WpdAgentV3Placement& placement) const {
         if (!Live(state)) return Code::LiveNotRunning;
-        if (state.placement.source != WpdAgentV2PlacementSource::Manual || !boundaries_.return_to_automatic)
+        if (placement.source != WpdAgentV3PlacementSource::Manual || !boundaries_.return_to_automatic)
             return Code::NoManualPosition;
         return std::nullopt;
+    }
+
+    // The placement that the state says and the presses are judged by: the machine's view when the stage 2 session has one (the product),
+    // which can say after-capture; else the stage 2 placement as it is (a camera-free stage 2 of a test).
+    WpdAgentV3Placement CurrentPlacement(const WpdAgentV2StatePayload& live) {
+        if constexpr (requires(Stage2Session& stage) { stage.PlacementView(); }) {
+            (void)live;
+            return wpd_agent_v3_session_detail::PlacementOf(stage2_.PlacementView());
+        } else {
+            return {static_cast<WpdAgentV3PlacementSource>(live.placement.source), live.placement.serial};
+        }
     }
 
     bool SettingsWriteBlocked() const {
@@ -468,9 +501,10 @@ private:
         }
     }
 
-    std::optional<Code> CaptureRefusal(const WpdAgentV2StatePayload& state, const CameraHolds& holds, std::uint32_t serial) {
+    std::optional<Code> CaptureRefusal(const WpdAgentV2StatePayload& state, const CameraHolds& holds, std::uint32_t serial,
+        const WpdAgentV3Placement& placement) {
         if (capture_) return Code::CaptureRunning;
-        const bool composite_ready = state.placement.source == WpdAgentV2PlacementSource::None ||
+        const bool composite_ready = placement.source == WpdAgentV3PlacementSource::None ||
             state.composite.status != WpdAgentV2CompositeStatus::Unavailable;
         const bool live = !capture_close_unconfirmed_ && Live(state);
         const bool connected = boundaries_.capture_ready && boundaries_.freeze_capture && boundaries_.capture_lifetime_permits;
@@ -478,7 +512,7 @@ private:
             boundaries_.capture_ready(stage2_)));
         const bool checked_settings = holds.holds_readable && holds.holds.empty() && live && ready;
         const auto refusal = WpdAgentV3CapturePairRefusal({false, !holds.holds_readable, !holds.holds.empty(),
-            live, ready, checked_settings && SettingsWriteBlocked(), state.placement.serial == serial});
+            live, ready, checked_settings && SettingsWriteBlocked(), placement.serial == serial});
         return refusal || connected ? refusal : std::optional{Code::CompositeNotReady};
     }
 

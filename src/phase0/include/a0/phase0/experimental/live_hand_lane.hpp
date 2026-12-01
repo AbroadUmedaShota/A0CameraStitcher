@@ -180,6 +180,17 @@ enum class LiveHandPressResult {
     started                 // a check began
 };
 
+// What the button "back to automatic" came to (LiveHandLane::PressReturnToAutomatic). `result` is the runtime's answer when `kind` is `answered`.
+enum class LiveReturnPressResult {
+    no_session,   // no runtime: nothing was done
+    hand_busy,    // a check of a hand press runs or presses wait: not pressed through
+    answered      // the runtime answered (accepted or refused, with its own outcome)
+};
+struct LiveReturnPress {
+    LiveReturnPressResult kind{LiveReturnPressResult::no_session};
+    LiveHandResult result;
+};
+
 class LiveHandLane {
 public:
     using Clock=std::chrono::steady_clock;
@@ -489,6 +500,35 @@ public:
         if(!queued_presses)return;
         LogPressesDropped("capture",queued_presses);
         queued={};queued_presses=0;run_waits=false;stale_retries=0;
+    }
+    // The button "back to automatic" (#437), for every host: P goes back to the position before the first hand press, bit for bit, once drawn (the
+    // runtime's ReturnToAutomatic; nothing is checked). It does not go through the hand queue: while a check of a hand press runs or presses wait, it is
+    // not pressed through and LiveEstimateRefusedByHandText says why (what was pressed goes in first). One log line says what it came to, and the notice
+    // says the answer. `estimate_button`: the host has the button "自動調整" (the window); a host without it (the operator app) gets sentences that do
+    // not name it.
+    LiveReturnPress PressReturnToAutomatic(bool estimate_button=true){
+        LiveReturnPress press;
+        const auto runtime=Runtime();
+        if(!runtime){
+            if(host_.log)host_.log("C ui_live_return_to_automatic result=no-session quality_accepted=0");
+            press.kind=LiveReturnPressResult::no_session;
+            return press;
+        }
+        if(Busy() || queued_presses){
+            Log("C ui_live_return_to_automatic result=hand-busy presses_waiting="+std::to_string(queued_presses)+" quality_accepted=0");
+            if(notice!=LiveEstimateRefusedByHandText())SetNotice(LiveEstimateRefusedByHandText());
+            press.kind=LiveReturnPressResult::hand_busy;
+            return press;
+        }
+        const auto before=runtime->Status();
+        press.result=runtime->ReturnToAutomatic(DrawnPlan(),!Stopping() && !Closing());
+        press.kind=LiveReturnPressResult::answered;
+        Log(std::string("C ui_live_return_to_automatic result=")+std::string(LiveHandOutcomeCode(press.result.outcome))+" quality_accepted=0");
+        const bool returning=before.placement.hand_wanted && before.placement.hand_wanted->IsZero();
+        const bool photo_waiting=before.placement.photo_corrected_wanted.has_value();
+        SetNotice(LiveReturnToAutomaticText(press.result,photo_waiting,returning,before.bake_failed,estimate_button),
+            press.result.outcome==LiveHandOutcome::accepted || (press.result.outcome==LiveHandOutcome::refused_not_drawn && !before.bake_failed));
+        return press;
     }
 
 private:

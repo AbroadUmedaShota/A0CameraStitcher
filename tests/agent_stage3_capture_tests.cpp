@@ -4,11 +4,21 @@
 #include "record_root_test_seam.hpp"
 #include "wpd_still_fake.hpp"
 
+#include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdlib>
 #include <filesystem>
+#include <initializer_list>
 #include <iostream>
+#include <memory>
+#include <optional>
+#include <stdexcept>
+#include <string>
 #include <system_error>
+#include <thread>
+#include <variant>
+#include <vector>
 
 namespace {
 
@@ -32,6 +42,7 @@ struct FactoryStage {
     bool BeginStillClose() { return false; }
     StillCloseProgress PollStillClose() { return StillCloseProgress::failed; }
     std::optional<View> FreezeStillView(std::uint32_t) { return std::nullopt; }
+    bool ReturnToAutomatic(std::uint32_t) { return false; }
     void EndStillClose() {}
 };
 
@@ -73,6 +84,191 @@ public:
 private:
     fs::path parent_, path_;
 };
+
+// A stage 2 for the restart after a capture: Live runs, stops when asked, and starts again when asked. No camera.
+struct RestartCounts {
+    WpdAgentCameraState camera{WpdAgentCameraState::Stopped};
+    bool start_allowed{true};
+    unsigned starts{}, stops{}, restart_logs{};
+};
+class RestartStage final {
+public:
+    explicit RestartStage(RestartCounts& counts) : counts_(counts) {}
+    std::vector<std::string> RegisteredAliases() { return {"CAM-A", "CAM-B"}; }
+    std::vector<WpdAgentV2StepSizeText> StepSizes() { return {{WpdAgentV2StepSize::Fine, "4 px"}, {WpdAgentV2StepSize::Coarse, "12 px"}}; }
+    std::variant<WpdAgentV2StatePayload, WpdAgentV2Rejection> State() {
+        WpdAgentV2StatePayload state;
+        for (const auto* alias : {"CAM-A", "CAM-B"}) {
+            WpdAgentCameraStatus camera;
+            camera.alias = alias;
+            camera.state = counts_.camera;
+            state.cameras.push_back(camera);
+            state.level.push_back({alias, "カメラ", WpdAgentV2LevelMark::None, "水準器"});
+        }
+        const bool running = counts_.camera == WpdAgentCameraState::Live;
+        state.presses = {{WpdAgentV2Press::StartLive, counts_.start_allowed, counts_.start_allowed ? "" : "ライブを開始できません"},
+            {WpdAgentV2Press::StopLive, running, running ? "" : "ライブは止まっています"},
+            {WpdAgentV2Press::StepPosition, running, running ? "" : "ライブは止まっています"}};
+        state.composite.rows = {{"unconfirmed", "未確認"}};
+        state.step_cameras = {{"CAM-B", "右の映像"}};
+        return state;
+    }
+    bool Press(const WpdAgentV2Request& request) {
+        if (request.press == WpdAgentV2Press::StopLive && counts_.camera == WpdAgentCameraState::Live) {
+            ++counts_.stops;
+            counts_.camera = WpdAgentCameraState::Stopping;
+            counts_.start_allowed = false;
+            return true;
+        }
+        if (request.press == WpdAgentV2Press::StartLive && counts_.start_allowed) {
+            ++counts_.starts;
+            counts_.camera = WpdAgentCameraState::Live;
+            counts_.start_allowed = false;
+            return true;
+        }
+        return false;
+    }
+    std::variant<WpdAgentFramePayload, WpdAgentV2Rejection> Frame(const std::string&) { return WpdAgentV2Rejection::LiveViewFrameUnavailable; }
+    std::variant<WpdAgentV2CompositeFramePayload, WpdAgentV2Rejection> CompositeFrame() {
+        return WpdAgentV2Rejection::CompositeFrameUnavailable;
+    }
+    void Tick() {
+        if (counts_.camera == WpdAgentCameraState::Stopping) {
+            counts_.camera = WpdAgentCameraState::Stopped;
+            counts_.start_allowed = true;
+        }
+    }
+    void RequestStop() {}
+    void StopAndClose() {}
+
+private:
+    RestartCounts& counts_;
+};
+
+// A capture whose verified record is at the level photo-corrected: the record's position is handed to the live view of the frozen session
+// by the product's ApplyVerifiedReview (it waits to be drawn in the session after the capture), the capture's finish does not throw, and
+// the stage 3 session starts Live again once. A position set by hand is not moved by such a record, and Live starts again as well.
+void PhotoCorrectedCaptureRestartsLive() {
+    const CaptureSandbox sandbox;
+    const auto fixture = fs::path(__FILE__).parent_path() / "fixtures" / "rig-profile-v2" / "calibrated-draft.json";
+    const auto profile = synthetic::ReadText(fixture);
+    Check(!profile.empty(), "the synthetic rig profile fixture is available");
+    const auto settings = synthetic::MakeSettings(sandbox.Path() / "settings", synthetic::ProfileText(profile, false),
+        m2::MountOrientation::normal, synthetic::TallRaster());
+    const auto condition = ReadAgentCondition(settings.folder);
+    Check(condition.Read(), "the product condition reader loaded the generated revision");
+    const auto& loaded = *condition.source.loaded_v3;
+    const auto make_runtime = [&](std::optional<LivePlacementMachine> carry) {
+        LiveRegistrationRuntime::Config config;
+        config.base_pose = loaded.condition.base_pose;
+        config.condition_sha256 = condition.sha256;
+        config.placement = std::move(carry);
+        return std::make_shared<LiveRegistrationRuntime>(std::move(config), loaded.profile.parameters);
+    };
+    // The record of a capture that was given P (serial `given`) and remade its JPEG with a position corrected from the photos.
+    const auto corrected_record = [&](std::uint64_t given) {
+        m2::SavedFixedCompositeRegistration record;
+        record.condition_sha256 = condition.sha256;
+        auto pose = loaded.condition.base_pose;
+        pose.tx_mm += 0.5;
+        record.registration.level.level = m2::GeometryLevel::photo_corrected;
+        record.registration.level.mapping = m2::RegisteredMapping{pose, m2::SurfacePlane{}, std::nullopt};
+        m2::ConfirmedPosition position;
+        position.mapping = m2::RegisteredMapping{loaded.condition.base_pose, m2::SurfacePlane{}, std::nullopt};
+        position.serial = given;
+        position.condition_sha256 = condition.sha256;
+        record.registration.confirmed_position = position;
+        record.registration.confirmed_check = m2::ConfirmedPositionCheck{false, 2.0};
+        return record;
+    };
+    // A machine of this condition whose P was set by hand.
+    const auto by_hand = [&] {
+        LivePlacementMachine machine;
+        machine.BeginSession(condition.sha256, loaded.condition.base_pose, false);
+        auto pose = loaded.condition.base_pose;
+        pose.ty_mm += 0.25;
+        const m2::RegisteredMapping stepped{pose, m2::SurfacePlane{}, std::nullopt};
+        const auto step = machine.HandStep(m2::HandCounts{0, 3, 0}, LiveHandContext{true, true},
+            [&](const m2::RegisteredMapping&, const m2::HandCounts&) {
+                LiveHandCheck check;
+                check.status = LiveHandCheck::Status::accepted;
+                check.mapping = stepped;
+                return check;
+            });
+        Check(step.outcome == LiveHandOutcome::accepted, "the synthetic hand step was taken");
+        machine.Committed();
+        return machine;
+    };
+
+    for (const bool hand : {false, true}) {
+        const auto runtime = make_runtime(hand ? std::optional{by_hand()} : std::nullopt);
+        const auto before = runtime->Status().placement;
+        Check(before.source == (hand ? LivePlacementSource::manual : LivePlacementSource::fixed_condition), "P is as the case says");
+        const auto record = corrected_record(before.serial);
+
+        RestartCounts counts;
+        const CaptureSandbox records_sandbox;   // a new record root for each case: its first hold is acknowledged below
+        const auto root = records::TrustedRecordRoot::ForKnownFolder();
+        const std::string digest(64, 'a');
+        WpdAgentStage3Boundaries<RestartStage> boundaries{root, [digest] { return digest; }};
+        boundaries.settings_write_hold = [] { return SettingsWriteHoldsCapture(std::nullopt, true); };
+        boundaries.capture_ready = [](RestartStage&) { return true; };
+        boundaries.capture_lifetime_permits = [] { return true; };
+        boundaries.before_capture_restart = [&counts] { ++counts.restart_logs; };
+        bool finished = false;
+        boundaries.freeze_capture = [&](RestartStage&, const records::RunId& id, const std::vector<std::string>&, std::string_view,
+            WpdAgentStillClock::time_point, std::uint32_t) -> std::optional<WpdAgentStillCaptureJob> {
+            WpdAgentStillCaptureJob job;
+            job.run = [run = id.Str()](CameraHoldSession&, WpdAgentStillCaptureControl&) {
+                WpdAgentStillCaptureCompletion completion;
+                completion.result.run_id = run;
+                completion.result.kind = WpdAgentV3ResultKind::OriginalsOnly;
+                completion.result.camera_side = WpdAgentV3CameraSide::Complete;
+                completion.result.choices = {WpdAgentV3Choice::Retake, WpdAgentV3Choice::Calibrate};
+                completion.result.rows = {{"result", "原画像を保存しました"}};
+                completion.result.images = {{WpdAgentV3ImageRole::Original, "CAM-A", std::string(64, 'c'), 30},
+                    {WpdAgentV3ImageRole::Original, "CAM-B", std::string(64, 'd'), 40}};
+                completion.may_restart = true;
+                return completion;
+            };
+            // The product's finish: the verified record goes to the frozen session's live view (a throw here keeps Live stopped).
+            job.finish = [&, runtime](const WpdAgentStillCaptureCompletion&) {
+                wpd_agent_product_still_detail::ApplyVerifiedReview(*runtime, record);
+                finished = true;
+            };
+            return std::optional{std::move(job)};
+        };
+        WpdCameraAgentV3Session<RestartStage> session(boundaries, counts);
+        const auto first = session.State();
+        const auto* state = std::get_if<WpdAgentV3StatePayload>(&first);
+        Check(state && state->holds.size() == 1, "the new root has its first hold");
+        WpdAgentV3Request release;
+        release.press = WpdAgentV3Press::ReleaseCameraHold;
+        release.seen_hold_serial = state->holds.front().hold_serial;
+        Check(!session.Press(release), "the synthetic root is acknowledged before the capture");
+        counts.camera = WpdAgentCameraState::Live;
+        counts.start_allowed = false;
+        WpdAgentV3Request capture;
+        capture.press = WpdAgentV3Press::CapturePair;
+        capture.seen_serial = 0;
+        Check(!session.Press(capture) && counts.stops == 1, "the capture is taken and Live is stopped for it");
+        for (const auto end = WpdAgentStillClock::now() + std::chrono::seconds{5}; counts.starts == 0 && WpdAgentStillClock::now() < end;) {
+            session.Tick();
+            std::this_thread::sleep_for(std::chrono::milliseconds{1});
+        }
+        const auto after = runtime->Status().placement;
+        Check(finished && counts.starts == 1 && counts.restart_logs == 1 && counts.camera == WpdAgentCameraState::Live,
+            "the capture's finish did not throw and Live started again once");
+        if (hand) {
+            Check(!after.photo_corrected_wanted && after.source == LivePlacementSource::manual && after.serial == before.serial,
+                "a position set by hand is not moved by a record corrected from the photos");
+        } else {
+            Check(after.photo_corrected_wanted && LivePlacementSameMapping(*after.photo_corrected_wanted, record.registration.level.mapping) &&
+                after.serial == before.serial && after.source == before.source,
+                "the corrected position waits to be drawn in the session after the capture; P stays until then");
+        }
+    }
+}
 
 void PreflightApprovalAndVerifiedCapture() {
     const CaptureSandbox sandbox;
@@ -249,13 +445,229 @@ void ProjectVerifiedComposite() {
         result.seam_column == 200U, "verified composite remains available with over-line and deadline warnings");
 }
 
+// ---- Every warning of the registration record reaches the capture result ----
+
+// The seam gate of a saved review: its largest displacement against the tolerance of the warnings (the line of the gate is 3.1).
+enum class GateCase { under_tolerance, not_measured, over_tolerance };
+
+void Require(bool value, std::string_view what, std::string_view detail) {
+    if (!value) throw std::runtime_error(std::string(what) + ": " + std::string(detail));
+}
+
+m2::SavedStillReview SavedReview(GateCase gate, const std::vector<m2::WarningCode>& codes, const char* outcome = "kept-by-hand") {
+    m2::SavedStillReview saved;
+    saved.jpeg_sha256 = std::string(64, 'd');
+    saved.jpeg_bytes = 141;
+    saved.fixed_composite_registration.emplace();
+    auto& record = *saved.fixed_composite_registration;
+    record.registration.photo_correction.emplace();
+    record.registration.photo_correction->outcome = outcome;
+    record.limits.seam_limit_px = 3.1;
+    record.registration.gate.after.maximum_px = gate == GateCase::not_measured ? std::optional<double>{} :
+        gate == GateCase::under_tolerance ? std::optional<double>{0.5} : std::optional<double>{4.2};
+    record.registration.warning_tolerance = m2::WarningToleranceRecord{gate == GateCase::under_tolerance ? 1.0 : 3.1, "seam-line"};
+    record.seam_column = 200;
+    for (const auto code : codes) {
+        m2::RegistrationWarning warning;
+        warning.code = code;
+        record.warnings.push_back(warning);
+    }
+    return saved;
+}
+
+WpdAgentV3Result NewResult(bool past_deadline = false) {
+    WpdAgentV3Result result;
+    result.run_id = "run-100-2";
+    result.choices = {WpdAgentV3Choice::Retake};
+    if (past_deadline) {
+        result.camera_side = WpdAgentV3CameraSide::Deadline;
+        result.record.past_deadline = true;
+    }
+    return result;
+}
+
+// Whether the agreement's rules let a code into the warnings of a result with this gate (the rest are said in rows of the kind warningNote).
+bool InWarnings(WpdAgentV3WarningCode code, GateCase gate) {
+    switch (code) {
+    case WpdAgentV3WarningCode::SeamDisplacement: return gate == GateCase::over_tolerance;
+    case WpdAgentV3WarningCode::SeamUnmeasurable:
+    case WpdAgentV3WarningCode::GateNotRun: return gate == GateCase::not_measured;
+    default: return true;
+    }
+}
+
+std::vector<std::string> RowTexts(const WpdAgentV3Result& result, std::string_view kind) {
+    std::vector<std::string> texts;
+    for (const auto& row : result.rows) {
+        if (row.kind == kind) texts.push_back(row.text);
+    }
+    return texts;
+}
+
+// The sentence of the window for one warning of a record, as the pipe says it.
+std::string PipeSentenceOf(const m2::SavedFixedCompositeRegistration& record, std::size_t index) {
+    return wpd_agent_still_capture_detail::FitPipeText(
+        RegistrationWarningLine(record.warnings.at(index), pair_review_detail::ContextOf(record)));
+}
+
+void CheckResultRules(const WpdAgentV3Result& result, std::string_view what) {
+    const char* refusal = wpd_agent_v3_detail::CheckResult(result, {});
+    Require(refusal == nullptr, what, refusal ? refusal : "");
+}
+
+void EveryWarningOfTheRecordReachesTheResult() {
+    namespace capture_detail = wpd_agent_still_capture_detail;
+    // Every code of the record, from its own tables: a code added there with no code in the agreement fails here and in AddComposite.
+    std::vector<m2::WarningCode> codes;
+    for (std::size_t i = 0; !m2::WarningCodeText(static_cast<m2::WarningCode>(i)).empty(); ++i) {
+        codes.push_back(static_cast<m2::WarningCode>(i));
+    }
+    Check(codes.size() == m2::kWarningCodeTexts.size() + m2::kWarningCodeTextsV9.size(), "the codes of the record are the codes of its tables");
+    Check(kWpdAgentV3WarningCodeNames.size() == codes.size() + 1U && kWpdAgentV3MaxWarnings == codes.size() + 1U,
+        "the agreement has every code of the record and the code of the deadline");
+    for (const auto code : codes) {
+        const auto name = m2::WarningCodeText(code);
+        Require(capture_detail::PipeWarningCodeOf(code) == WpdAgentV3WarningCodeFromName(name).value(), "a code of the record has its own code in the agreement", name);
+    }
+
+    for (const auto gate : {GateCase::under_tolerance, GateCase::not_measured, GateCase::over_tolerance}) {
+        // Each code alone: in the warnings with the sentence of the window, or in a warningNote row with the same sentence.
+        for (const auto code : codes) {
+            const auto name = m2::WarningCodeText(code);
+            const auto saved = SavedReview(gate, {code});
+            const auto& record = *saved.fixed_composite_registration;
+            auto result = NewResult();
+            capture_detail::AddComposite(result, saved);
+            const auto sentence = PipeSentenceOf(record, 0);
+            Require(sentence != capture_detail::kUnshowableText, "the sentence of the window passes the rules of the pipe", name);
+            const auto pipe = capture_detail::PipeWarningCodeOf(code);
+            const auto found = std::ranges::find(result.warnings, pipe, &WpdAgentV3Warning::code);
+            const auto notes = RowTexts(result, "warningNote");
+            if (InWarnings(pipe, gate)) {
+                Require(found != result.warnings.end() && found->text == sentence && notes.empty(), "the warning is in the warnings with the sentence of the window", name);
+            } else {
+                Require(found == result.warnings.end() && notes == std::vector<std::string>{sentence}, "the warning is in a warningNote row with the sentence of the window", name);
+            }
+            Require(result.record.decision == WpdAgentV3RecordDecision::AcceptedWithWarnings, "a warning of the record is never accepted without warnings", name);
+            CheckResultRules(result, name);
+        }
+
+        // All of them in one record: none is dropped, and the result keeps the agreement's rules.
+        const auto saved = SavedReview(gate, codes);
+        auto result = NewResult();
+        capture_detail::AddComposite(result, saved);
+        const auto in_warnings = static_cast<std::size_t>(std::ranges::count_if(codes, [&](auto code) {
+            return InWarnings(capture_detail::PipeWarningCodeOf(code), gate);
+        }));
+        Check(result.warnings.size() == in_warnings && RowTexts(result, "warningNote").size() == codes.size() - in_warnings,
+            "every warning of the record is in the warnings or in a warningNote row");
+        Check(result.record.decision == WpdAgentV3RecordDecision::AcceptedWithWarnings, "all the warnings: accepted with warnings");
+        CheckResultRules(result, "a result with every warning of the record");
+
+        // ...and with the deadline of the capture besides, which is a code of the agreement only.
+        auto late = NewResult(true);
+        capture_detail::AddComposite(late, saved);
+        Check(late.warnings.size() == in_warnings + 1U && late.warnings.size() <= kWpdAgentV3MaxWarnings &&
+            std::ranges::any_of(late.warnings, [](const auto& warning) { return warning.code == WpdAgentV3WarningCode::CaptureDeadline; }),
+            "the deadline is one more warning");
+        CheckResultRules(late, "a late result with every warning of the record");
+
+        // The rows: the status lines of the window, the tolerance, the notes. The result rows fit the limit.
+        std::vector<std::string> status;
+        for (auto& line : RegistrationStatusLines(*saved.fixed_composite_registration)) {
+            auto fitted = capture_detail::FitPipeTextOrEmpty(std::move(line));
+            if (!fitted.empty()) status.push_back(std::move(fitted));
+        }
+        Check(RowTexts(result, "registration") == status && !status.empty() && RowTexts(result, "tolerance").size() == 1U &&
+            result.rows.size() <= kWpdAgentV3MaxRows, "the rows say the status lines of the window");
+    }
+
+    // Without a warning of the record: accepted, and the seam sentences of the gate come from the shared text when the gate asks for them.
+    {
+        auto none = NewResult();
+        capture_detail::AddComposite(none, SavedReview(GateCase::under_tolerance, {}));
+        Check(none.warnings.empty() && RowTexts(none, "warningNote").empty() && none.record.decision == WpdAgentV3RecordDecision::Accepted,
+            "no warning in the record and none made: accepted");
+        auto over = NewResult();
+        capture_detail::AddComposite(over, SavedReview(GateCase::over_tolerance, {}));
+        Check(over.warnings.size() == 1U && over.warnings.front().code == WpdAgentV3WarningCode::SeamDisplacement &&
+            over.warnings.front().text == SeamBeyondToleranceWarningText() && over.record.decision == WpdAgentV3RecordDecision::AcceptedWithWarnings,
+            "over the tolerance: the displacement warning with the shared sentence");
+        auto unmeasured = NewResult();
+        capture_detail::AddComposite(unmeasured, SavedReview(GateCase::not_measured, {}));
+        Check(unmeasured.warnings.size() == 1U && unmeasured.warnings.front().code == WpdAgentV3WarningCode::SeamUnmeasurable &&
+            unmeasured.warnings.front().text == SeamNotMeasuredWarningText(), "not measured: the warning with the shared sentence");
+        CheckResultRules(over, "over the tolerance");
+        CheckResultRules(unmeasured, "not measured");
+    }
+
+    // A warning that only a warningNote row carries still makes the decision acceptedWithWarnings.
+    {
+        auto note_only = NewResult();
+        capture_detail::AddComposite(note_only, SavedReview(GateCase::under_tolerance, {m2::WarningCode::seam_displacement}));
+        Check(note_only.warnings.empty() && RowTexts(note_only, "warningNote").size() == 1U &&
+            note_only.record.decision == WpdAgentV3RecordDecision::AcceptedWithWarnings, "a note only: accepted with warnings");
+    }
+
+    // The same code twice in the record: one warning, the two sentences joined.
+    {
+        auto saved = SavedReview(GateCase::under_tolerance, {m2::WarningCode::camera_tilt, m2::WarningCode::camera_tilt});
+        saved.fixed_composite_registration->warnings[1].value = 2.0;
+        const auto& record = *saved.fixed_composite_registration;
+        auto twice = NewResult();
+        capture_detail::AddComposite(twice, saved);
+        Check(twice.warnings.size() == 1U && twice.warnings.front().text ==
+            capture_detail::FitPipeText(RegistrationWarningLine(record.warnings[0], pair_review_detail::ContextOf(record)) + "\xE3\x80\x82" +
+                RegistrationWarningLine(record.warnings[1], pair_review_detail::ContextOf(record))), "one code twice: one warning with both sentences");
+        CheckResultRules(twice, "one code twice");
+    }
+
+    // The first row says a corrected composite when the photos corrected the position.
+    {
+        auto corrected = NewResult();
+        capture_detail::AddComposite(corrected, SavedReview(GateCase::under_tolerance, {}, "corrected"));
+        auto kept = NewResult();
+        capture_detail::AddComposite(kept, SavedReview(GateCase::under_tolerance, {}, "kept-by-hand"));
+        Check(!corrected.rows.empty() && corrected.rows.front().kind == "result" &&
+            corrected.rows.front().text == capture_stage_text::DescribeResult(capture_stage_text::ResultReason::CorrectedComposite).front().text &&
+            kept.rows.front().text == capture_stage_text::DescribeResult(capture_stage_text::ResultReason::Composite).front().text,
+            "the first row says whether the photos corrected the position");
+    }
+}
+
+void FitPipeTextKeepsTheRules() {
+    namespace capture_detail = wpd_agent_still_capture_detail;
+    const std::string letter = "\xE3\x81\x82";
+    std::string long_text;
+    for (int i = 0; i < 300; ++i) long_text += letter;
+    // 300 characters of 3 bytes: cut at the last character boundary that leaves room for the 3 bytes of the ellipsis.
+    const auto cut = capture_detail::FitPipeText(long_text);
+    Check(cut.size() == 510U && cut.ends_with("\xE2\x80\xA6") && IsWpdAgentV3DisplayText(cut), "a long sentence is cut at a character boundary");
+    std::string exact;
+    for (int i = 0; i < 170; ++i) exact += letter;
+    exact += "ab";
+    Check(exact.size() == kWpdAgentMaxTextBytes && capture_detail::FitPipeText(exact) == exact, "a sentence of the limit is kept as it is");
+    const auto one_over = capture_detail::FitPipeText(exact + "c");
+    Check(one_over.size() <= kWpdAgentMaxTextBytes && one_over.ends_with("\xE2\x80\xA6") && IsWpdAgentV3DisplayText(one_over),
+        "a sentence one byte over the limit is cut");
+    const std::string fixed(capture_detail::kUnshowableText);
+    Check(IsWpdAgentV3DisplayText(fixed), "the fixed sentence passes the rules");
+    Check(capture_detail::FitPipeText("look at CAM-A") == fixed && capture_detail::FitPipeText("at 12:30") == fixed && capture_detail::FitPipeText("") == fixed,
+        "a sentence the rules refuse becomes the fixed sentence");
+    Check(capture_detail::FitPipeTextOrEmpty("look at CAM-B").empty() && capture_detail::FitPipeTextOrEmpty("a plain sentence") == "a plain sentence",
+        "the same without the fixed sentence");
+}
+
 } // namespace
 
 int main() {
     try {
         const wpd_agent_still_capture_detail::CaptureApartment apartment;
+        PhotoCorrectedCaptureRestartsLive();
         PreflightApprovalAndVerifiedCapture();
         ProjectVerifiedComposite();
+        EveryWarningOfTheRecordReachesTheResult();
+        FitPipeTextKeepsTheRules();
     } catch (const std::exception& error) {
         std::cerr << "Stage 3 capture contracts: " << error.what() << '\n';
         return EXIT_FAILURE;

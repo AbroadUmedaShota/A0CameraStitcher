@@ -289,6 +289,21 @@ public static class WpdCameraAgentProtocolV3
         "geometry-level",
         "time-budget",
         "capture-deadline",
+        "camera-position",
+        "camera-rotation",
+        "camera-tilt",
+        "camera-height",
+        "surface-height",
+        "surface-tilt",
+        "output-edge-uncovered",
+        "seam-lift",
+        "seam-lift-limit",
+        "fold-near-seam",
+        "gutter-in-band",
+        "seam-wide-search",
+        "position-by-hand",
+        "position-from-live",
+        "estimate-beyond-envelope",
     ]);
 
     /// <summary>The limit of warnings in one result: one per code, since a code is not listed twice.</summary>

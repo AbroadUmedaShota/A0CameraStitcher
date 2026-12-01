@@ -4,18 +4,28 @@
 #include "a0/phase0/experimental/wpd_camera_agent_v3_session.hpp"
 
 #include <atomic>
+#include <concepts>
+#include <cstdint>
+#include <functional>
 #include <mutex>
+#include <string>
+#include <string_view>
+#include <utility>
 
 namespace a0::phase0::experimental {
 
-// The v3 codec, press ledger, and host lock.
+// The v3 codec, press ledger, and host lock. The log function (optional) gets the same fixed lines as the stage 2 dispatcher: the count of
+// refused peers, a session fault in the tick, the beginning and the end of the shutdown, and a full table of control presses.
 template<class Session>
 class WpdCameraAgentV3Dispatcher final {
 public:
+    using LogFunction = std::function<void(std::string_view)>;
     using ParentAliveFunction = std::function<bool()>;
 
-    WpdCameraAgentV3Dispatcher(Session& session, std::uint32_t parent_process_id, ParentAliveFunction parent_alive)
-        : session_(session), parent_process_id_(parent_process_id), parent_alive_(std::move(parent_alive)) {}
+    WpdCameraAgentV3Dispatcher(
+        Session& session, std::uint32_t parent_process_id, ParentAliveFunction parent_alive, LogFunction log = {})
+        : session_(session), parent_process_id_(parent_process_id), parent_alive_(std::move(parent_alive)),
+          log_(std::move(log)) {}
 
     [[nodiscard]] bool PeerAllowed(std::uint32_t process_id) const noexcept {
         return parent_process_id_ != 0 && process_id == parent_process_id_;
@@ -23,7 +33,14 @@ public:
 
     [[nodiscard]] bool ShouldStop() const noexcept { return stop_.load(); }
     void OnIdle() noexcept { (void)ObserveParent(); }
-    void PeerRefused() const noexcept {}
+    // A client that is not the parent is dropped. The count is written at 1, 10, 100 and so on, so a flood cannot fill the log.
+    void PeerRefused() noexcept {
+        const unsigned count = peer_refused_.fetch_add(1) + 1U;
+        unsigned power = 1;
+        while (power < count && power <= 1'000'000'000U / 10U) power *= 10U;
+        if (count == power) Log("agent_peer_refused=" + std::to_string(count));
+    }
+    [[nodiscard]] unsigned PeerRefusedCount() const noexcept { return peer_refused_.load(); }
 
     [[nodiscard]] std::string Handle(std::string_view request) {
         try {
@@ -52,6 +69,7 @@ public:
             }
         } catch (...) {
             session_faulted_.store(true);
+            Log("agent_session_fault=tick");
         }
         (void)Shutdown();
     }
@@ -68,6 +86,7 @@ public:
         } catch (...) {
             closed = false;
         }
+        Log("agent_shutdown=begin");
         try {
             session_.StopAndClose();
         } catch (...) {
@@ -76,6 +95,7 @@ public:
         if (!closed) session_faulted_.store(true);
         session_closed_ = closed;
         shutdown_done_ = true;
+        Log(closed ? "agent_shutdown=closed" : "agent_shutdown=failed");
         return session_closed_;
     }
 
@@ -83,6 +103,13 @@ public:
     [[nodiscard]] bool SessionFaulted() const noexcept { return session_faulted_.load(); }
 
 private:
+    void Log(const std::string& line) noexcept {
+        try {
+            if (log_) log_(line);
+        } catch (...) {
+        }
+    }
+
     bool ObserveParent() noexcept {
         if (parent_ended_.load()) return true;
         try {
@@ -112,9 +139,13 @@ private:
             if (const auto* refusal = std::get_if<WpdAgentV3Rejection>(&state)) return reject(*refusal);
             return BuildWpdAgentV3StateResponse(request.request_id, std::get<WpdAgentV3StatePayload>(state), aliases);
         }
-        case WpdAgentV3Operation::Press:
-            return BuildWpdAgentV3PressAnswer(request, WpdAgentV3JudgePress(request, ledger_, aliases,
-                [&] { return session_.Press(request); }));
+        case WpdAgentV3Operation::Press: {
+            const auto judgment = WpdAgentV3JudgePress(request, ledger_, aliases, [&] { return session_.Press(request); });
+            if (judgment.ledger_outcome == WpdAgentV3PressLedger::Outcome::FreshNotRemembered) {
+                Log("agent_press_ledger=control-full press=StopLive remembered=0");
+            }
+            return BuildWpdAgentV3PressAnswer(request, judgment);
+        }
         case WpdAgentV3Operation::Frame: {
             const auto frame = session_.Frame(request.camera_alias);
             if (const auto* refusal = std::get_if<WpdAgentV3Rejection>(&frame)) return reject(*refusal);
@@ -142,8 +173,10 @@ private:
     Session& session_;
     std::uint32_t parent_process_id_;
     ParentAliveFunction parent_alive_;
+    LogFunction log_;
     std::mutex host_mutex_;
     std::mutex shutdown_mutex_;
+    std::atomic<unsigned> peer_refused_{0};
     std::atomic_bool stop_{false};
     std::atomic_bool parent_ended_{false};
     std::atomic_bool session_faulted_{false};
@@ -156,6 +189,12 @@ private:
 template<class Session>
 [[nodiscard]] WpdAgentServeResult RunWpdCameraAgentNamedPipeServer(
     std::string_view pipe_name, WpdCameraAgentV3Dispatcher<Session>& dispatcher, AgentHostLifetime& lifetime) {
+    // The pipe loop asks for the peer check only when the dispatcher has PeerAllowed (an `if constexpr` on its shape), so a dispatcher that
+    // lost it or changed its type would silently serve every client. Fixed here: both calls exist and PeerAllowed answers a bool.
+    static_assert(requires(WpdCameraAgentV3Dispatcher<Session>& checked) {
+        { checked.PeerAllowed(std::uint32_t{}) } -> std::same_as<bool>;
+        checked.PeerRefused();
+    }, "the pipe loop must be able to ask the dispatcher which peer is allowed and to tell it that a peer was refused");
     return wpd_agent_serve_detail::ServeWithLifetime(pipe_name, dispatcher,
         std::chrono::duration_cast<std::chrono::milliseconds>(kWpdAgentServeLifetime), &lifetime);
 }

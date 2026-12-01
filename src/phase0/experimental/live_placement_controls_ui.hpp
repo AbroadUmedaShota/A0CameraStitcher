@@ -110,24 +110,9 @@ void LiveEstimateRefusalEndsWhenStill(){live_hand.EstimateRefusalEndsWhenStill()
 void StartLiveHand(const a0::m2::experimental::HandCounts& delta,unsigned presses=1){live_hand.Start(live_runtime,delta,presses);}
 // One press of a hand button (the UI thread). The check is never run here (LiveHandLane::Press).
 void PressLiveHand(LiveHandButton button){(void)live_hand.Press(button);}
-// The button "自動に戻す" (#437): P goes back to the position before the first hand press, bit for bit, once drawn (the runtime's ReturnToAutomatic; nothing
-// is checked). It does not go through the hand lane: while a check of a hand press runs or presses wait, it is not pressed through and the sentence of
-// the estimate button says why (what was pressed goes in first). One line says what it came to; the state row says the answer when it was refused.
-void PressReturnToAutomatic(){
-    if(!live_runtime){Log("C ui_live_return_to_automatic result=no-session quality_accepted=0");return;}
-    if(LiveHandBusy() || hand_queued_presses){
-        LiveHandLog("C ui_live_return_to_automatic result=hand-busy presses_waiting="+std::to_string(hand_queued_presses)+" quality_accepted=0");
-        if(live_notice!=LiveEstimateRefusedByHandText())SetLiveNotice(LiveEstimateRefusedByHandText());
-        return;
-    }
-    const auto before=live_runtime->Status();
-    const auto result=live_runtime->ReturnToAutomatic(DrawnPlanSnapshot(),!stopping && !closing);
-    LiveHandLog(std::string("C ui_live_return_to_automatic result=")+std::string(LiveHandOutcomeCode(result.outcome))+" quality_accepted=0");
-    const bool returning=before.placement.hand_wanted && before.placement.hand_wanted->IsZero();
-    const bool photo_waiting=before.placement.photo_corrected_wanted.has_value();
-    SetLiveNotice(LiveReturnToAutomaticText(result,photo_waiting,returning,before.bake_failed),
-        result.outcome==LiveHandOutcome::accepted || (result.outcome==LiveHandOutcome::refused_not_drawn && !before.bake_failed));
-}
+// The button "自動に戻す" (#437): P goes back to the position before the first hand press, bit for bit, once drawn. What the press does, when it is refused
+// and what it says is live_hand_lane.hpp (LiveHandLane::PressReturnToAutomatic), the one place that the operator app's button goes through as well.
+void PressReturnToAutomatic(){(void)live_hand.PressReturnToAutomatic();}
 // The result of the check that ran (the UI thread, from the timer and before the capture's own steps).
 void AdvanceLiveHand(){live_hand.Advance();}
 // A session begins or the window closes: the check that is running is waited for, and then what waited is dropped. Returns how many presses were
@@ -135,23 +120,8 @@ void AdvanceLiveHand(){live_hand.Advance();}
 unsigned DrainLiveHand(){return live_hand.Drain();}
 
 // ---- The capture ----------------------------------------------------------------------------------------------------------------------
-// The report's word for where a position came from: the same code as the live log's (a code that the report does not know is a mistake of the build).
-a0::m2::experimental::ConfirmedPositionSource ConfirmedSourceOf(LivePlacementSource source){
-    const auto parsed=a0::m2::experimental::ParseConfirmedPositionSource(LivePlacementSourceCode(source));
-    if(!parsed)throw std::logic_error("a position source that the report does not know");
-    return *parsed;
-}
-a0::m2::experimental::ConfirmedPosition ConfirmedPositionOfGrant(const LivePlacementGrant& grant){
-    namespace m2x=a0::m2::experimental;
-    m2x::ConfirmedPosition position;
-    position.mapping=grant.mapping;
-    position.source=ConfirmedSourceOf(grant.source);
-    position.serial=grant.serial;
-    position.condition_sha256=grant.condition_sha256;
-    if(grant.base_source)position.base_source=ConfirmedSourceOf(*grant.base_source);
-    position.manual_entered=grant.hand_entered;
-    return position;
-}
+// What a capture is given (ConfirmedPositionOfGrant, ConfirmedSourceOf) is made by live_capture_handoff.hpp, which the operator app's capture
+// calls too.
 // The capture is over (with no JPEG that applies, or the shot never started): the position is free again.
 void EndLiveCaptureHold(){
     if(!live_capture_held)return;

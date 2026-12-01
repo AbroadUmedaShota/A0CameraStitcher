@@ -47,6 +47,9 @@ struct WpdAgentStillCaptureBoundaries {
     std::function<void(const a0::m2::experimental::SavedFixedCompositeRegistration&)> verified_review;
 };
 
+// #437: the operator app's pair capture declares that its live view takes a position corrected from the photos. A constant of the code.
+inline constexpr bool agent_live_takes_photo_correction = true;
+
 namespace wpd_agent_still_capture_detail {
 
 namespace m2 = a0::m2::experimental;
@@ -230,9 +233,54 @@ inline WpdAgentV3Measure Measure(double value) {
     return {std::move(result)};
 }
 
+// The pipe's code for a code of the record. Every code of the record has one; a code without one is a mistake of the build.
+[[nodiscard]] inline WpdAgentV3WarningCode PipeWarningCodeOf(m2::WarningCode code) {
+    if (const auto pipe = WpdAgentV3WarningCodeFromName(m2::WarningCodeText(code))) return *pipe;
+    throw std::logic_error("a warning code of the record has no code in the pipe agreement");
+}
+
+// Said in place of a sentence that the pipe's rules do not let through (a camera name, a time of day, a path in it).
+inline constexpr std::string_view kUnshowableText = "この文は表示できませんでした。記録を確かめてください";
+
+// A sentence fitted to the pipe's rule for a text (kWpdAgentMaxTextBytes, UTF-8): cut at a character boundary with "…" when longer.
+// A sentence that the rules for a displayed text still refuse is empty.
+[[nodiscard]] inline std::string FitPipeTextOrEmpty(std::string text) {
+    constexpr std::string_view ellipsis = "\xE2\x80\xA6";
+    if (text.size() > kWpdAgentMaxTextBytes) {
+        auto cut = kWpdAgentMaxTextBytes - ellipsis.size();
+        while (cut > 0 && (static_cast<unsigned char>(text[cut]) & 0xC0U) == 0x80U) --cut;
+        text.resize(cut);
+        text += ellipsis;
+    }
+    return IsWpdAgentV3DisplayText(text) ? text : std::string{};
+}
+
+// The same, and a fixed sentence in place of one the rules refuse, so that a warning is never lost.
+[[nodiscard]] inline std::string FitPipeText(std::string text) {
+    auto fitted = FitPipeTextOrEmpty(std::move(text));
+    return fitted.empty() ? std::string(kUnshowableText) : fitted;
+}
+
 inline void AddWarning(WpdAgentV3Result& result, WpdAgentV3WarningCode code, std::string text) {
     if (!std::ranges::any_of(result.warnings, [&](const auto& item) { return item.code == code; }))
-        result.warnings.push_back({code, std::move(text)});
+        result.warnings.push_back({code, FitPipeText(std::move(text))});
+}
+
+// A row of the result. A sentence the rules refuse is left out (the other rows say the rest); the list of rows has a limit.
+inline void AddRow(WpdAgentV3Result& result, std::string_view kind, std::string text) {
+    auto fitted = FitPipeTextOrEmpty(std::move(text));
+    if (fitted.empty() || result.rows.size() >= kWpdAgentV3MaxRows) return;
+    result.rows.push_back({std::string(kind), std::move(fitted)});
+}
+
+using PipeSentence = std::pair<WpdAgentV3WarningCode, std::string>;
+
+// One sentence for each code: a second sentence of the same code goes after the first, joined with "。" (the agreement does not give
+// a code twice).
+inline void JoinSentence(std::vector<PipeSentence>& list, WpdAgentV3WarningCode code, std::string sentence) {
+    const auto found = std::ranges::find(list, code, &PipeSentence::first);
+    if (found == list.end()) list.emplace_back(code, std::move(sentence));
+    else found->second += "。" + sentence;
 }
 
 inline void AddComposite(WpdAgentV3Result& result, const m2::SavedStillReview& saved) {
@@ -253,30 +301,46 @@ inline void AddComposite(WpdAgentV3Result& result, const m2::SavedStillReview& s
         result.record.gate->max_px->lexeme, result.record.gate->line_px.lexeme) > 0;
     const auto over_tolerance = max && CompareWpdAgentV3Measures(
         result.record.gate->max_px->lexeme, result.record.tolerance->px.lexeme) > 0;
-    const auto lines = pair_review_detail::ContextOf(record);
+    // No warning of the record is dropped. A code the agreement's rules do not let into the warnings of this result (the displacement
+    // warning exactly when the largest displacement is over the tolerance, the two "not measured" warnings exactly when there is no
+    // largest displacement) goes to a row of its own kind.
+    using Code = WpdAgentV3WarningCode;
+    const auto context = pair_review_detail::ContextOf(record);
+    const auto in_warnings = [&](Code code) {
+        switch (code) {
+        case Code::SeamDisplacement: return over_tolerance;
+        case Code::SeamUnmeasurable:
+        case Code::GateNotRun: return !max;
+        default: return true;
+        }
+    };
+    std::vector<PipeSentence> sentences, notes;
     for (const auto& warning : record.warnings) {
-        const auto code = WpdAgentV3WarningCodeFromName(m2::WarningCodeText(warning.code));
-        if (!code || *code == WpdAgentV3WarningCode::SeamDisplacement) continue;
-        if (max && (*code == WpdAgentV3WarningCode::SeamUnmeasurable || *code == WpdAgentV3WarningCode::GateNotRun)) continue;
-        AddWarning(result, *code, RegistrationWarningText(warning, lines));
+        const auto code = PipeWarningCodeOf(warning.code);
+        JoinSentence(in_warnings(code) ? sentences : notes, code, RegistrationWarningLine(warning, context));
     }
-    if (over_tolerance) AddWarning(result, WpdAgentV3WarningCode::SeamDisplacement, "継ぎ目がずれているかもしれません。表示されたずれと許容を確かめてください");
-    if (!max && !std::ranges::any_of(result.warnings, [](const auto& warning) {
-            return warning.code == WpdAgentV3WarningCode::SeamUnmeasurable || warning.code == WpdAgentV3WarningCode::GateNotRun;
-        })) AddWarning(result, WpdAgentV3WarningCode::SeamUnmeasurable, "継ぎ目のずれを測れませんでした");
-    if (result.record.past_deadline) AddWarning(result, WpdAgentV3WarningCode::CaptureDeadline, std::string(text::kDeadlineWarning.text));
-    if (!result.record.last_resort.empty())
-        AddWarning(result, WpdAgentV3WarningCode::GeometryLevel, GeometryLevelText(capture.level, lines.level_situation));
-    result.record.decision = result.warnings.empty() ? WpdAgentV3RecordDecision::Accepted : WpdAgentV3RecordDecision::AcceptedWithWarnings;
+    const auto has = [&](Code code) {
+        return std::ranges::any_of(sentences, [&](const auto& item) { return item.first == code; });
+    };
+    if (over_tolerance && !has(Code::SeamDisplacement)) sentences.emplace_back(Code::SeamDisplacement, SeamBeyondToleranceWarningText());
+    if (!max && !has(Code::SeamUnmeasurable) && !has(Code::GateNotRun))
+        sentences.emplace_back(Code::SeamUnmeasurable, SeamNotMeasuredWarningText());
+    if (result.record.past_deadline && !has(Code::CaptureDeadline))
+        sentences.emplace_back(Code::CaptureDeadline, std::string(text::kDeadlineWarning.text));
+    if (!result.record.last_resort.empty() && !has(Code::GeometryLevel))
+        sentences.emplace_back(Code::GeometryLevel, GeometryLevelText(capture.level, context.level_situation));
+    for (auto& [code, sentence] : sentences) AddWarning(result, code, std::move(sentence));
+    result.record.decision = (!result.warnings.empty() || !record.warnings.empty())
+        ? WpdAgentV3RecordDecision::AcceptedWithWarnings : WpdAgentV3RecordDecision::Accepted;
     result.kind = WpdAgentV3ResultKind::Composite;
     result.choices.push_back(WpdAgentV3Choice::Output);
     result.images.push_back({WpdAgentV3ImageRole::Composite, std::nullopt, saved.jpeg_sha256,
         static_cast<std::uint32_t>(saved.jpeg_bytes)});
     result.seam_column = record.seam_column;
-    AppendRows(result, ResultReason::Composite);
-    result.rows.push_back({"gate", RegistrationGateStateText(capture.gate)});
-    result.rows.push_back({"tolerance", WarningToleranceText(record)});
-    result.rows.push_back({"correction", PhotoCorrectionText(record)});
+    AppendRows(result, *photo == WpdAgentV3PhotoCorrection::Corrected ? ResultReason::CorrectedComposite : ResultReason::Composite);
+    for (auto& line : RegistrationStatusLines(record)) AddRow(result, "registration", std::move(line));
+    AddRow(result, "tolerance", WarningToleranceText(record));
+    for (auto& [code, sentence] : notes) AddRow(result, "warningNote", FitPipeText(std::move(sentence)));
 }
 
 inline ResultReason CompositionRefusal(const std::optional<m2::FixedCompositeSkip>& skip) {
@@ -306,7 +370,7 @@ inline void Compose(const WpdAgentStillCaptureRequest& request, const records::R
     parameters.deadline = request.deadline;
     try {
         const auto review = ComposePairWithSelection(request.setup.selection, parameters, std::nullopt,
-            request.setup.position, true);
+            request.setup.position, true, agent_live_takes_photo_correction);
         if (!review.review) {
             const auto reason = CompositionRefusal(review.skip);
             AppendRows(result, reason);
