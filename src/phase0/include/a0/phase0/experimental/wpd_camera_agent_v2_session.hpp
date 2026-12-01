@@ -126,7 +126,7 @@ public:
             BeginLanes();
             return true;
         case WpdAgentV2Press::StopLive:
-            if(base_.Press(WpdAgentPress::StopLive))return false;
+            if(!RequestLiveStop())return false;
             if(lane_)lane_->RequestStop();
             return true;
         case WpdAgentV2Press::StepPosition:
@@ -187,6 +187,82 @@ public:
         base_.StopAndClose();
     }
 
+    struct StillView {
+        std::array<std::wstring,2> ids;
+        AgentCondition condition;
+        std::optional<LivePlacementGrant> grant;
+        std::shared_ptr<LiveRegistrationRuntime> runtime;
+        unsigned unentered_presses{};
+    };
+    enum class StillCloseProgress { waiting, closed, failed };
+
+    // Stage 3's future host calls these under its host lock. The displayed
+    // plan and frame times are read from one composite publication.
+    [[nodiscard]] bool CanFreezeStillView(){
+        if(!StillTargets())return false;
+        if(!condition_ || !condition_->Read())return true;
+        const auto picture=lane_?lane_->CapturePicture(Clock::now()):std::nullopt;
+        return picture && runtime_ && runtime_->DrawnWithPlacement(picture->plan);
+    }
+
+    [[nodiscard]] std::optional<StillView> FreezeStillView(std::uint32_t seen_serial){
+        auto ids=StillTargets();
+        if(!ids)return std::nullopt;
+        StillView view;
+        view.ids=std::move(*ids);
+        if(condition_)view.condition=*condition_;
+        if(!view.condition.Read())return seen_serial==0?std::optional{std::move(view)}:std::nullopt;
+        const auto picture=lane_?lane_->CapturePicture(Clock::now()):std::nullopt;
+        if(!picture || !runtime_ || picture->serial!=seen_serial)return std::nullopt;
+        const auto hand_waited=runtime_->Status().placement.hand_wanted.has_value();
+        auto begin=runtime_->BeginCapture(picture->plan,seen_serial);
+        if(!begin.grant)return std::nullopt;
+        try{
+            view.grant=std::move(begin.grant);
+            view.runtime=runtime_;
+            hand_->OnPairCaptureTaken(begin.dropped_pending,hand_waited);
+            view.unentered_presses=hand_->capture_unentered_presses;
+            return view;
+        }catch(...){
+            runtime_->EndCapture();
+            throw;
+        }
+    }
+
+    [[nodiscard]] bool BeginStillClose(){
+        if(still_closing_ || !base_.LiveRunning())return false;
+        still_closing_=true;
+        still_stop_sent_=false;
+        if(lane_)lane_->RequestStop();
+        return true;
+    }
+
+    [[nodiscard]] StillCloseProgress PollStillClose(){
+        if(!still_closing_)return StillCloseProgress::failed;
+        if(!still_stop_sent_){
+            if(lane_ && !lane_->Quiescent())return StillCloseProgress::waiting;
+            if(hand_->future.valid() &&
+                hand_->future.wait_for(std::chrono::seconds{0})!=std::future_status::ready)
+                return StillCloseProgress::waiting;
+            if(lane_)lane_->Join();
+            hand_->Advance();
+            if(!RequestLiveStop())return StillCloseProgress::failed;
+            still_stop_sent_=true;
+        }
+        const auto reply=base_.State();
+        const auto* state=std::get_if<WpdAgentStatePayload>(&reply);
+        if(!state || std::ranges::any_of(state->cameras,[](const auto& camera){return camera.state==WpdAgentCameraState::Failed;}))
+            return StillCloseProgress::failed;
+        const bool stopped=state->cameras.size()==2 &&
+            std::ranges::all_of(state->cameras,[](const auto& camera){return camera.state==WpdAgentCameraState::Stopped;});
+        const bool closed=stopped && std::ranges::any_of(state->presses,[](const auto& press){
+            return press.press==WpdAgentPress::StartLive && press.allowed;
+        });
+        return closed?StillCloseProgress::closed:StillCloseProgress::waiting;
+    }
+
+    void EndStillClose() noexcept {still_closing_=false;still_stop_sent_=false;}
+
     // ---- read by a camera-free test ----
     [[nodiscard]] std::shared_ptr<LiveRegistrationRuntime> PositionRuntime() const {return runtime_;}
     // The stage 1 session's own answer for a frame (what Frame passes on).
@@ -198,6 +274,25 @@ public:
     [[nodiscard]] bool LanesRunning() const {return lane_ && lane_->Running();}
 
 private:
+    bool RequestLiveStop(){return !base_.Press(WpdAgentPress::StopLive);}
+
+    std::optional<std::array<std::wstring,2>> StillTargets(){
+        std::array<std::wstring,2> ids;
+        std::array<Clock::time_point,2> frames;
+        const bool live=base_.VisitRunningCameras([&](std::size_t index,Camera& camera){
+            if(index>=ids.size())return;
+            std::lock_guard lock(camera.mutex);
+            const auto alias=index==0?"CAM-A":"CAM-B";
+            if(camera.alias!=alias || camera.frames==0 || camera.pixels.bytes.empty() ||
+                !camera.opened || camera.done.load() || camera.failed.load())return;
+            ids[index]=camera.id;
+            frames[index]=camera.last;
+        });
+        if(!live || ids[0].empty() || ids[1].empty() || ids[0]==ids[1] ||
+            !PreviewPairFresh(Clock::now(),frames[0],frames[1]))return std::nullopt;
+        return ids;
+    }
+
     static void LaneLog(const std::string& line){Log(AgentShortHashes(line));}
 
     // An allowed StartLive (stage 1 has taken it): the lanes of the session before are ended and the lanes of this session begin. Whatever
@@ -409,5 +504,6 @@ private:
     std::optional<LivePlacementMachine> placement_carry_;
     std::vector<AgentLevelRow> level_rows_;
     bool closing_{false};
+    bool still_closing_{false},still_stop_sent_{false};
     bool placement_source_logged_{false};
 };

@@ -92,6 +92,30 @@ void LanesStopWhenTheStartEnds(const fs::path& folder) {
     world.discover_ms = 0;
 }
 
+void FreezesTheDrawnPairBeforeStill(const fs::path& folder) {
+    Agent agent(Boundaries(folder));
+    const auto drawn = StartAndDraw(agent);
+    CHECK(drawn.has_value());
+    if (!drawn) return;
+    const auto serial = drawn->placement_serial;
+    CHECK(agent.session.CanFreezeStillView());
+    CHECK(!agent.session.FreezeStillView(serial+1));
+    auto view = agent.session.FreezeStillView(serial);
+    CHECK(view && view->grant && view->grant->serial==serial && view->ids[0]!=view->ids[1]);
+    if (!view) return;
+    CHECK(agent.session.BeginStillClose());
+    auto closed = Session::StillCloseProgress::waiting;
+    for (const auto end = Clock::now()+std::chrono::seconds{3}; closed == Session::StillCloseProgress::waiting && Clock::now()<end;) {
+        agent.dispatcher.Tick();
+        closed = agent.session.PollStillClose();
+        std::this_thread::sleep_for(std::chrono::milliseconds{1});
+    }
+    CHECK(closed == Session::StillCloseProgress::closed);
+    CHECK(!agent.session.CanFreezeStillView());
+    agent.session.EndStillClose();
+    if (view->runtime) view->runtime->EndCapture();
+}
+
 void DrawsWithP(const fs::path& folder, const fs::path& rotated_folder) {
     for (const bool rotated : {false, true}) {
         for (const bool synthetic : {false, true}) {
@@ -1093,6 +1117,8 @@ int main(int argc, char* argv[]) {
         LanesStopWhenTheStartEnds(normal);
         step("draws with P");
         DrawsWithP(normal, rotated);
+        step("freezes the drawn pair before still");
+        FreezesTheDrawnPairBeforeStill(normal);
         step("log lines");
         LogLines();
         step("placement goes on");

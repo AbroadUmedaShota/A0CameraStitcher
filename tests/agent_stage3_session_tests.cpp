@@ -287,7 +287,7 @@ void TestCaptureDispatch() {
     const auto root = records::TrustedRecordRoot::ForKnownFolder();
     FakeLive live;
     live.capture_transitions = true;
-    bool frozen{}, finished{};
+    bool frozen{}, finished{}, close_unconfirmed{};
     unsigned restart_log{};
     std::atomic<unsigned> workers{};
     WpdAgentStage3Boundaries<FakeStage2> boundaries{root, [] { return kRegistration; }};
@@ -300,8 +300,9 @@ void TestCaptureDispatch() {
             deadline > WpdAgentStillClock::now(), "capture freezes the accepted view and registered pair");
         frozen = true;
         WpdAgentStillCaptureJob job;
-        job.run = [&, run=id.Str()](CameraHoldSession&, WpdAgentStillCaptureControl&) {
+        job.run = [&, run=id.Str()](CameraHoldSession&, WpdAgentStillCaptureControl& control) {
             ++workers;
+            control.close_unconfirmed.store(close_unconfirmed);
             WpdAgentStillCaptureCompletion result;
             result.result.run_id = run;
             result.result.kind = WpdAgentV3ResultKind::OriginalsOnly;
@@ -343,6 +344,32 @@ void TestCaptureDispatch() {
     Check(finished && workers.load() == 1 && restart_log == 1 && live.start_count == 1 &&
         result.status == WpdAgentV3CaptureStatus::Ended && result.result && result.result->images.size() == 2,
         "worker runs once, publishes its terminal result, and restarts once after finishing");
+
+    frozen = finished = false;
+    live.finish_live_close = false;
+    Check(SendPress(dispatcher, Press::CapturePair, 0, 5).success, "a second press can freeze after restart");
+    Check(SendPress(dispatcher, Press::StopLive, 0, 6).success, "operator can stop before the shutters");
+    dispatcher.Tick();
+    Check(!finished && State(dispatcher).capture.status == WpdAgentV3CaptureStatus::StoppingLive && workers.load() == 1,
+        "early cancellation preserves the waiting live close");
+    live.finish_live_close = true;
+    dispatcher.Tick();
+    const auto stopped = State(dispatcher).capture;
+    Check(finished && stopped.status == WpdAgentV3CaptureStatus::Ended &&
+        stopped.result && stopped.result->camera_side == WpdAgentV3CameraSide::NotSent && workers.load() == 1,
+        "cancellation completes only after closure proof and never starts the still worker");
+
+    Check(SendPress(dispatcher, Press::StartLive, 0, 7).success, "a verified close permits an explicit return to live");
+    frozen = finished = false;
+    close_unconfirmed = true;
+    Check(SendPress(dispatcher, Press::CapturePair, 0, 8).success, "synthetic unconfirmed still close begins");
+    for (const auto end = WpdAgentStillClock::now() + std::chrono::seconds{2}; !finished && WpdAgentStillClock::now() < end;) {
+        dispatcher.Tick();
+        std::this_thread::sleep_for(std::chrono::milliseconds{1});
+    }
+    Check(finished && workers.load() == 2 && live.start_count == 2 && restart_log == 1 &&
+        SendPress(dispatcher, Press::StartLive, 0, 9).result_code == "AgentFailure" &&
+        !dispatcher.Shutdown(), "an unconfirmed still close refuses automatic and explicit reopen and reports unsafe shutdown");
 }
 
 void TestSourceBoundaries(const fs::path& source) {

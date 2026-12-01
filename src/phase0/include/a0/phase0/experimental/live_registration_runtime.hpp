@@ -414,11 +414,13 @@ public:
     }
     // The request of a pair capture: P is frozen (nothing changes it, and no estimate begins) until ApplyCapture or EndCapture. What it is given
     // is P as it is drawn. Refused (nothing changes) unless the screen was drawn with P.
-    LiveCaptureBegin BeginCapture(const std::shared_ptr<const FixedPreviewPlan>& drawn){
+    LiveCaptureBegin BeginCapture(const std::shared_ptr<const FixedPreviewPlan>& drawn,
+        std::optional<std::uint64_t> expected_serial=std::nullopt){
         LiveCaptureBegin begin;
         {
             std::lock_guard lock(mutex_);
-            begin=machine_.BeginCapture(DrawnWithPlacementLocked(drawn));
+            begin=machine_.BeginCapture((!expected_serial || machine_.Serial()==*expected_serial) &&
+                DrawnWithPlacementLocked(drawn));
             PublishStatusLocked();
         }
         std::ostringstream line;line.imbue(std::locale::classic());
