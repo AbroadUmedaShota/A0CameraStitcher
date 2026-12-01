@@ -1261,6 +1261,33 @@ if(BUILD_TESTING)
         endif()
         add_test(NAME agent_stage3_capture_contracts COMMAND a0_agent_stage3_capture_tests)
         set_tests_properties(agent_stage3_capture_contracts PROPERTIES TIMEOUT 300)
+
+        # What the live C of the stage 2 session was drawn with is what the capture's JPEG is made with, through the product functions: the real
+        # stage 2 session (fake cameras, a condition v3 of the shared rig profile), a hand position, the frozen view, the setup of the capture, the
+        # capture on two fake bodies with full-size originals that hold a pattern, the answer given back to the frozen runtime, and the next
+        # StartLive; and the JPEG of the development window's assembly of the same originals. The libraries are those of the stage 2 tests
+        # (a0_agent_stage2_libraries and a0_agent_stage2_test_libraries, which are set further down in this file) and those of the capture
+        # test above. Built in the Agent's own build folder only. No camera, no pipe, no window.
+        # The target calls the still review writer, so it has to be named in A0_M2_STILL_REVIEW_ALLOWED_USERS (above); the allow-list is
+        # not changed here, and until the name is in it the target is not made (and the configure step says so).
+        if("a0_agent_stage3_capture_agreement_tests" IN_LIST A0_M2_STILL_REVIEW_ALLOWED_USERS)
+            add_executable(a0_agent_stage3_capture_agreement_tests tests/agent_stage3_capture_agreement_tests.cpp)
+            target_include_directories(a0_agent_stage3_capture_agreement_tests PRIVATE src/phase0/include src/common/include tests)
+            target_compile_definitions(a0_agent_stage3_capture_agreement_tests PRIVATE UNICODE _UNICODE NOMINMAX)
+            target_link_libraries(a0_agent_stage3_capture_agreement_tests PRIVATE
+                a0_m2_fixed_composite_v2 a0_m2_fixed_composite a0_m2_rig_profile_v2 a0_m2_seam_blend a0_m2_fixed_composite_maps
+                a0_m2_registration_pose a0_m2_render a0_m2_confirmed_position a0_m2_registration_components
+                a0_wpd_live_view_transfer a0_m2_fixed_composite_condition_writer advapi32 ole32 shell32 windowscodecs PortableDeviceGuids
+                a0_phase0_record_store_test_root a0_m2_still_review a0_m2_still_review_folder_existing a0_live_view_map_nominal)
+            if(MSVC)
+                target_compile_options(a0_agent_stage3_capture_agreement_tests PRIVATE /W4 /permissive- /EHsc /fp:precise /utf-8)
+            endif()
+            add_test(NAME agent_stage3_capture_agreement_contracts COMMAND a0_agent_stage3_capture_agreement_tests "${CMAKE_SOURCE_DIR}"
+                "${CMAKE_SOURCE_DIR}/tests/fixtures/rig-profile-v2")
+            set_tests_properties(agent_stage3_capture_agreement_contracts PROPERTIES TIMEOUT 1800)
+        else()
+            message(STATUS "a0_agent_stage3_capture_agreement_tests is not made: it calls the still review writer and is not named in A0_M2_STILL_REVIEW_ALLOWED_USERS")
+        endif()
     endif()
 
     add_executable(a0_phase0_record_store_root_parity_tests tests/record_store_root_parity_tests.cpp)
