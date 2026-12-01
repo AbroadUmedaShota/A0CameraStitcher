@@ -316,9 +316,12 @@ public:
             }
             FinishCapture(std::move(completion), false);
         }
-        mat_tilt_.Wait();
         stage2_.StopAndClose();
         if (capture_close_unconfirmed_) throw std::runtime_error("capture session close was not confirmed");
+        // The cameras are closed and confirmed before the measuring is waited for: the measuring only reads a saved original and never
+        // uses a camera or stage 2, so a long measuring must not delay the close of the cameras or the count of their close budget.
+        // When the close was not confirmed, the host ends the process without running destructors and the wait is not made.
+        mat_tilt_.Wait();
     }
 
     std::variant<WpdAgentV3StatePayload, WpdAgentV3Rejection> State() {
