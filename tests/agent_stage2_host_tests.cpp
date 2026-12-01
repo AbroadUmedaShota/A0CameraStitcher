@@ -1144,6 +1144,8 @@ void Sources(const fs::path& root) {
     CHECK(Count(hand, "lane.Press(") == 1 && Count(hand, "std::uint64_t seen_serial)") == 1 && Count(hand, "std::optional<std::uint64_t> seen_serial") == 0);
     const auto session_source = Source(root, inc + "wpd_camera_agent_v2_session.hpp");
     CHECK(Count(session_source, "AgentHandPress(") == 1 && Count(session_source, "->Press(") == 0 && Count(session_source, ".Press(") == 2);
+    // The hand lane of the Agent is told that the Agent has no button "自動調整", so that its refusals do not name it.
+    CHECK(Count(session_source, "host.estimate_button=false;") == 1);
     CHECK(Count(session_source, "AgentHandSessionBegins(") == 1 && Count(session_source, "NoteNonHandPlacementChange") == 0);
     CHECK(Count(session_source, "AgentHandSessionEnds(") == 1 && Count(session_source, ".Drain(") == 0 && Count(session_source, "SetNotice(") == 0);
     // The order of the development preview's session start: the hand lane ends the session before (the check that runs is waited for, what

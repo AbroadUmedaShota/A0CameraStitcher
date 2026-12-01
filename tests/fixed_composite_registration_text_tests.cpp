@@ -1235,6 +1235,49 @@ int main() {
             Check(Contains(ConfirmedPositionText(record), "ライブは手で直した位置のままです" + again), "the request follows the sentence of a refused position");
             record.registration = ex::CaptureRegistration{};
         }
+        // A host without the button "自動調整" (the operator app): the request names only what that host can press, and no sentence says that an estimate
+        // is made. Every other part of the sentence is the window's.
+        {
+            const std::string window_request = "。合わせ直してください（「自動調整」を押す）";
+            const std::string automatic_request = "。合わせ直してください（位置を手で直すか、撮り直す）";
+            const std::string hand_request = "。合わせ直してください（位置を手で直すか、「自動に戻す」を押すか、撮り直す）";
+            const auto request = [&](const std::string& what, const std::string& tail) {
+                const auto window = ConfirmedPositionText(record);
+                const auto cut = window.find(window_request);
+                Check(cut != std::string::npos && cut + window_request.size() == window.size(), what + ": the window's request ends its sentence");
+                const auto operator_app = ConfirmedPositionText(record, false);
+                CheckText(operator_app, window.substr(0, cut) + tail, what);
+                Check(!Contains(operator_app, "自動調整"), what + ": the sentence does not name the button");
+                CheckSentence(operator_app, what);
+            };
+            set(S::auto_button, L::confirmed, true, 1.5, sha, {});
+            Check(ConfirmedPositionText(record, false) == ConfirmedPositionText(record), "a position that needs nothing: the same sentence for both hosts");
+            record.registration.gate.state = rg::GateState::fail;
+            request("the gate failed, a position of the live view", automatic_request);
+            set(S::manual, L::confirmed, true, 1.5, sha, {});
+            request("the gate failed, a hand position", hand_request);
+            set(S::manual, L::g4, false, std::nullopt, sha, {"seam-outside-overlap-at-level"});
+            request("the gate failed, a hand position that was refused", hand_request);
+            set(S::auto_start, L::g4, false, std::nullopt, sha, {"output-uncovered-at-level"});
+            request("the gate failed, a position of the live view that was refused", automatic_request);
+            record.registration.gate.state = rg::GateState::pass;
+            record.registration.registration.has_estimate = true;
+            record.registration.registration.state = cr::RegistrationState::verified;
+            record.registration.registration.exceeded = {cr::EnvelopeComponent::position};
+            set(S::auto_button, L::confirmed, true, 1.5, sha, {});
+            request("the estimate is beyond a range", automatic_request);
+            record.registration = ex::CaptureRegistration{};
+            // The condition changed before the shot: no estimate is made again by the operator app, so the sentence says only where the live view goes.
+            const std::string changed = "撮影の前に固定の合成条件が変わったので、ライブの位置を使わずに、新しい条件で JPEG を作りました。";
+            set(S::auto_button, L::g3, false, std::nullopt, std::string(64, '8'), {});
+            CheckText(ConfirmedPositionText(record, false), changed + "ライブは新しい条件の位置に戻します", "another condition, a position of the live view, no button");
+            set(S::manual, L::g4, false, std::nullopt, std::string(64, '8'), {});
+            CheckText(ConfirmedPositionText(record, false), changed + "手で直した位置を捨て、ライブは新しい条件の位置に戻します", "another condition, a hand position, no button");
+            Check(!Contains(ConfirmedPositionText(record, false), "自動調整") && Contains(ConfirmedPositionText(record), "自動調整を 1 回行います"),
+                "the window's sentence of a changed condition still says the estimate");
+            CheckSentence(ConfirmedPositionText(record, false), "another condition, no button");
+            record.registration = ex::CaptureRegistration{};
+        }
     }
     SurfaceRuleFailedText();
     PhotoCorrectionTexts();
