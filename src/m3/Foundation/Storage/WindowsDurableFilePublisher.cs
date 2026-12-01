@@ -108,7 +108,8 @@ internal static partial class WindowsDurableFilePublisher
                     if (!GetFileInformationByHandleEx(handle, FileAttributeTagInfo, out var information, 2 * sizeof(uint)))
                         throw new IOException("The export directory attributes are unavailable.",
                             new Win32Exception(Marshal.GetLastPInvokeError()));
-                    if ((information.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != FileAttributes.Directory)
+                    var attributes = (FileAttributes)information.Attributes;
+                    if ((attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != FileAttributes.Directory)
                         throw new IOException("The export directory must be a regular directory.");
                 }
             }
@@ -258,7 +259,7 @@ internal static partial class WindowsDurableFilePublisher
     [StructLayout(LayoutKind.Sequential)]
     private struct FileAttributeTagInformation
     {
-        public FileAttributes Attributes;
+        public uint Attributes;
         public uint ReparseTag;
     }
 
