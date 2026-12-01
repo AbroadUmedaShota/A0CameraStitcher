@@ -4,11 +4,17 @@
 #include "record_root_test_seam.hpp"
 #include "wpd_still_fake.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstdlib>
 #include <filesystem>
+#include <initializer_list>
 #include <iostream>
+#include <optional>
+#include <stdexcept>
+#include <string>
 #include <system_error>
+#include <vector>
 
 namespace {
 
@@ -249,6 +255,219 @@ void ProjectVerifiedComposite() {
         result.seam_column == 200U, "verified composite remains available with over-line and deadline warnings");
 }
 
+// ---- Every warning of the registration record reaches the capture result ----
+
+// The seam gate of a saved review: its largest displacement against the tolerance of the warnings (the line of the gate is 3.1).
+enum class GateCase { under_tolerance, not_measured, over_tolerance };
+
+void Require(bool value, std::string_view what, std::string_view detail) {
+    if (!value) throw std::runtime_error(std::string(what) + ": " + std::string(detail));
+}
+
+m2::SavedStillReview SavedReview(GateCase gate, const std::vector<m2::WarningCode>& codes, const char* outcome = "kept-by-hand") {
+    m2::SavedStillReview saved;
+    saved.jpeg_sha256 = std::string(64, 'd');
+    saved.jpeg_bytes = 141;
+    saved.fixed_composite_registration.emplace();
+    auto& record = *saved.fixed_composite_registration;
+    record.registration.photo_correction.emplace();
+    record.registration.photo_correction->outcome = outcome;
+    record.limits.seam_limit_px = 3.1;
+    record.registration.gate.after.maximum_px = gate == GateCase::not_measured ? std::optional<double>{} :
+        gate == GateCase::under_tolerance ? std::optional<double>{0.5} : std::optional<double>{4.2};
+    record.registration.warning_tolerance = m2::WarningToleranceRecord{gate == GateCase::under_tolerance ? 1.0 : 3.1, "seam-line"};
+    record.seam_column = 200;
+    for (const auto code : codes) {
+        m2::RegistrationWarning warning;
+        warning.code = code;
+        record.warnings.push_back(warning);
+    }
+    return saved;
+}
+
+WpdAgentV3Result NewResult(bool past_deadline = false) {
+    WpdAgentV3Result result;
+    result.run_id = "run-100-2";
+    result.choices = {WpdAgentV3Choice::Retake};
+    if (past_deadline) {
+        result.camera_side = WpdAgentV3CameraSide::Deadline;
+        result.record.past_deadline = true;
+    }
+    return result;
+}
+
+// Whether the agreement's rules let a code into the warnings of a result with this gate (the rest are said in rows of the kind warningNote).
+bool InWarnings(WpdAgentV3WarningCode code, GateCase gate) {
+    switch (code) {
+    case WpdAgentV3WarningCode::SeamDisplacement: return gate == GateCase::over_tolerance;
+    case WpdAgentV3WarningCode::SeamUnmeasurable:
+    case WpdAgentV3WarningCode::GateNotRun: return gate == GateCase::not_measured;
+    default: return true;
+    }
+}
+
+std::vector<std::string> RowTexts(const WpdAgentV3Result& result, std::string_view kind) {
+    std::vector<std::string> texts;
+    for (const auto& row : result.rows) {
+        if (row.kind == kind) texts.push_back(row.text);
+    }
+    return texts;
+}
+
+// The sentence of the window for one warning of a record, as the pipe says it.
+std::string PipeSentenceOf(const m2::SavedFixedCompositeRegistration& record, std::size_t index) {
+    return wpd_agent_still_capture_detail::FitPipeText(
+        RegistrationWarningLine(record.warnings.at(index), pair_review_detail::ContextOf(record)));
+}
+
+void CheckResultRules(const WpdAgentV3Result& result, std::string_view what) {
+    const char* refusal = wpd_agent_v3_detail::CheckResult(result, {});
+    Require(refusal == nullptr, what, refusal ? refusal : "");
+}
+
+void EveryWarningOfTheRecordReachesTheResult() {
+    namespace capture_detail = wpd_agent_still_capture_detail;
+    // Every code of the record, from its own tables: a code added there with no code in the agreement fails here and in AddComposite.
+    std::vector<m2::WarningCode> codes;
+    for (std::size_t i = 0; !m2::WarningCodeText(static_cast<m2::WarningCode>(i)).empty(); ++i) {
+        codes.push_back(static_cast<m2::WarningCode>(i));
+    }
+    Check(codes.size() == m2::kWarningCodeTexts.size() + m2::kWarningCodeTextsV9.size(), "the codes of the record are the codes of its tables");
+    Check(kWpdAgentV3WarningCodeNames.size() == codes.size() + 1U && kWpdAgentV3MaxWarnings == codes.size() + 1U,
+        "the agreement has every code of the record and the code of the deadline");
+    for (const auto code : codes) {
+        const auto name = m2::WarningCodeText(code);
+        Require(capture_detail::PipeWarningCodeOf(code) == WpdAgentV3WarningCodeFromName(name).value(), "a code of the record has its own code in the agreement", name);
+    }
+
+    for (const auto gate : {GateCase::under_tolerance, GateCase::not_measured, GateCase::over_tolerance}) {
+        // Each code alone: in the warnings with the sentence of the window, or in a warningNote row with the same sentence.
+        for (const auto code : codes) {
+            const auto name = m2::WarningCodeText(code);
+            const auto saved = SavedReview(gate, {code});
+            const auto& record = *saved.fixed_composite_registration;
+            auto result = NewResult();
+            capture_detail::AddComposite(result, saved);
+            const auto sentence = PipeSentenceOf(record, 0);
+            Require(sentence != capture_detail::kUnshowableText, "the sentence of the window passes the rules of the pipe", name);
+            const auto pipe = capture_detail::PipeWarningCodeOf(code);
+            const auto found = std::ranges::find(result.warnings, pipe, &WpdAgentV3Warning::code);
+            const auto notes = RowTexts(result, "warningNote");
+            if (InWarnings(pipe, gate)) {
+                Require(found != result.warnings.end() && found->text == sentence && notes.empty(), "the warning is in the warnings with the sentence of the window", name);
+            } else {
+                Require(found == result.warnings.end() && notes == std::vector<std::string>{sentence}, "the warning is in a warningNote row with the sentence of the window", name);
+            }
+            Require(result.record.decision == WpdAgentV3RecordDecision::AcceptedWithWarnings, "a warning of the record is never accepted without warnings", name);
+            CheckResultRules(result, name);
+        }
+
+        // All of them in one record: none is dropped, and the result keeps the agreement's rules.
+        const auto saved = SavedReview(gate, codes);
+        auto result = NewResult();
+        capture_detail::AddComposite(result, saved);
+        const auto in_warnings = static_cast<std::size_t>(std::ranges::count_if(codes, [&](auto code) {
+            return InWarnings(capture_detail::PipeWarningCodeOf(code), gate);
+        }));
+        Check(result.warnings.size() == in_warnings && RowTexts(result, "warningNote").size() == codes.size() - in_warnings,
+            "every warning of the record is in the warnings or in a warningNote row");
+        Check(result.record.decision == WpdAgentV3RecordDecision::AcceptedWithWarnings, "all the warnings: accepted with warnings");
+        CheckResultRules(result, "a result with every warning of the record");
+
+        // ...and with the deadline of the capture besides, which is a code of the agreement only.
+        auto late = NewResult(true);
+        capture_detail::AddComposite(late, saved);
+        Check(late.warnings.size() == in_warnings + 1U && late.warnings.size() <= kWpdAgentV3MaxWarnings &&
+            std::ranges::any_of(late.warnings, [](const auto& warning) { return warning.code == WpdAgentV3WarningCode::CaptureDeadline; }),
+            "the deadline is one more warning");
+        CheckResultRules(late, "a late result with every warning of the record");
+
+        // The rows: the status lines of the window, the tolerance, the notes. The result rows fit the limit.
+        std::vector<std::string> status;
+        for (auto& line : RegistrationStatusLines(*saved.fixed_composite_registration)) {
+            auto fitted = capture_detail::FitPipeTextOrEmpty(std::move(line));
+            if (!fitted.empty()) status.push_back(std::move(fitted));
+        }
+        Check(RowTexts(result, "registration") == status && !status.empty() && RowTexts(result, "tolerance").size() == 1U &&
+            result.rows.size() <= kWpdAgentV3MaxRows, "the rows say the status lines of the window");
+    }
+
+    // Without a warning of the record: accepted, and the seam sentences of the gate come from the shared text when the gate asks for them.
+    {
+        auto none = NewResult();
+        capture_detail::AddComposite(none, SavedReview(GateCase::under_tolerance, {}));
+        Check(none.warnings.empty() && RowTexts(none, "warningNote").empty() && none.record.decision == WpdAgentV3RecordDecision::Accepted,
+            "no warning in the record and none made: accepted");
+        auto over = NewResult();
+        capture_detail::AddComposite(over, SavedReview(GateCase::over_tolerance, {}));
+        Check(over.warnings.size() == 1U && over.warnings.front().code == WpdAgentV3WarningCode::SeamDisplacement &&
+            over.warnings.front().text == SeamBeyondToleranceWarningText() && over.record.decision == WpdAgentV3RecordDecision::AcceptedWithWarnings,
+            "over the tolerance: the displacement warning with the shared sentence");
+        auto unmeasured = NewResult();
+        capture_detail::AddComposite(unmeasured, SavedReview(GateCase::not_measured, {}));
+        Check(unmeasured.warnings.size() == 1U && unmeasured.warnings.front().code == WpdAgentV3WarningCode::SeamUnmeasurable &&
+            unmeasured.warnings.front().text == SeamNotMeasuredWarningText(), "not measured: the warning with the shared sentence");
+        CheckResultRules(over, "over the tolerance");
+        CheckResultRules(unmeasured, "not measured");
+    }
+
+    // A warning that only a warningNote row carries still makes the decision acceptedWithWarnings.
+    {
+        auto note_only = NewResult();
+        capture_detail::AddComposite(note_only, SavedReview(GateCase::under_tolerance, {m2::WarningCode::seam_displacement}));
+        Check(note_only.warnings.empty() && RowTexts(note_only, "warningNote").size() == 1U &&
+            note_only.record.decision == WpdAgentV3RecordDecision::AcceptedWithWarnings, "a note only: accepted with warnings");
+    }
+
+    // The same code twice in the record: one warning, the two sentences joined.
+    {
+        auto saved = SavedReview(GateCase::under_tolerance, {m2::WarningCode::camera_tilt, m2::WarningCode::camera_tilt});
+        saved.fixed_composite_registration->warnings[1].value = 2.0;
+        const auto& record = *saved.fixed_composite_registration;
+        auto twice = NewResult();
+        capture_detail::AddComposite(twice, saved);
+        Check(twice.warnings.size() == 1U && twice.warnings.front().text ==
+            capture_detail::FitPipeText(RegistrationWarningLine(record.warnings[0], pair_review_detail::ContextOf(record)) + "\xE3\x80\x82" +
+                RegistrationWarningLine(record.warnings[1], pair_review_detail::ContextOf(record))), "one code twice: one warning with both sentences");
+        CheckResultRules(twice, "one code twice");
+    }
+
+    // The first row says a corrected composite when the photos corrected the position.
+    {
+        auto corrected = NewResult();
+        capture_detail::AddComposite(corrected, SavedReview(GateCase::under_tolerance, {}, "corrected"));
+        auto kept = NewResult();
+        capture_detail::AddComposite(kept, SavedReview(GateCase::under_tolerance, {}, "kept-by-hand"));
+        Check(!corrected.rows.empty() && corrected.rows.front().kind == "result" &&
+            corrected.rows.front().text == capture_stage_text::DescribeResult(capture_stage_text::ResultReason::CorrectedComposite).front().text &&
+            kept.rows.front().text == capture_stage_text::DescribeResult(capture_stage_text::ResultReason::Composite).front().text,
+            "the first row says whether the photos corrected the position");
+    }
+}
+
+void FitPipeTextKeepsTheRules() {
+    namespace capture_detail = wpd_agent_still_capture_detail;
+    const std::string letter = "\xE3\x81\x82";
+    std::string long_text;
+    for (int i = 0; i < 300; ++i) long_text += letter;
+    // 300 characters of 3 bytes: cut at the last character boundary that leaves room for the 3 bytes of the ellipsis.
+    const auto cut = capture_detail::FitPipeText(long_text);
+    Check(cut.size() == 510U && cut.ends_with("\xE2\x80\xA6") && IsWpdAgentV3DisplayText(cut), "a long sentence is cut at a character boundary");
+    std::string exact;
+    for (int i = 0; i < 170; ++i) exact += letter;
+    exact += "ab";
+    Check(exact.size() == kWpdAgentMaxTextBytes && capture_detail::FitPipeText(exact) == exact, "a sentence of the limit is kept as it is");
+    const auto one_over = capture_detail::FitPipeText(exact + "c");
+    Check(one_over.size() <= kWpdAgentMaxTextBytes && one_over.ends_with("\xE2\x80\xA6") && IsWpdAgentV3DisplayText(one_over),
+        "a sentence one byte over the limit is cut");
+    const std::string fixed(capture_detail::kUnshowableText);
+    Check(IsWpdAgentV3DisplayText(fixed), "the fixed sentence passes the rules");
+    Check(capture_detail::FitPipeText("look at CAM-A") == fixed && capture_detail::FitPipeText("at 12:30") == fixed && capture_detail::FitPipeText("") == fixed,
+        "a sentence the rules refuse becomes the fixed sentence");
+    Check(capture_detail::FitPipeTextOrEmpty("look at CAM-B").empty() && capture_detail::FitPipeTextOrEmpty("a plain sentence") == "a plain sentence",
+        "the same without the fixed sentence");
+}
+
 } // namespace
 
 int main() {
@@ -256,6 +475,8 @@ int main() {
         const wpd_agent_still_capture_detail::CaptureApartment apartment;
         PreflightApprovalAndVerifiedCapture();
         ProjectVerifiedComposite();
+        EveryWarningOfTheRecordReachesTheResult();
+        FitPipeTextKeepsTheRules();
     } catch (const std::exception& error) {
         std::cerr << "Stage 3 capture contracts: " << error.what() << '\n';
         return EXIT_FAILURE;
