@@ -467,6 +467,10 @@ void TestProductFocusEntrance() {
     state = State(dispatcher);
     Check(state.focus[1].status == Status::Running && allowed(state.focus[1]) == 0 && allowed(state.focus[0]) == 3,
         "the busy camera says it runs and takes nothing more; the other camera stays free");
+    const auto running_sentence = ProductLiveFocusSentence(LiveFocusRunningText(LiveFocusAction::Far));
+    Check(!state.capture.allowed.allowed && state.capture.allowed.code == Code::CompositeNotReady &&
+        state.capture.allowed.reason == running_sentence && state.focus[1].text == running_sentence,
+        "while a press owns a camera the capture is refused with the sentence of the press that runs");
     camera_b.turn.Retire();
     state = State(dispatcher);
     Check(state.focus[1].status == Status::Uncertain && allowed(state.focus[1]) == 0, "a retired turn says the result is not known");

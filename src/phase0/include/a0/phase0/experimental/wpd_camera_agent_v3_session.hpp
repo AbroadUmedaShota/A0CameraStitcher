@@ -412,9 +412,14 @@ public:
         for (const auto& hold : holds.holds) state.holds.push_back(DescribeHold(hold));
         state.settings = Settings(digest);
         const auto capture = CaptureRefusal(*live, holds, state.placement.serial, state.placement);
-        const auto capture_reason = capture == Code::LiveNotRunning
+        std::string capture_reason(capture == Code::LiveNotRunning
             ? StateReason(text::StateReason::LiveRequiredForCapture)
-            : capture ? RefusalText(*capture) : std::string_view{};
+            : capture ? RefusalText(*capture) : std::string_view{});
+        // A focus press that is reserved or runs keeps the capture away with compositeNotReady (CapturePair has no code of its own for
+        // it). The reason then says what runs, in the sentence of the focus row ("AF 実行中…", "ピント微調整中…").
+        if (capture == Code::CompositeNotReady) {
+            if (const auto running = RunningFocusText(*live)) capture_reason = *running;
+        }
         state.capture.allowed = {!capture, capture, std::string(capture_reason)};
         if (capture_) {
             state.capture.status = capture_->control->stage.load();
@@ -727,6 +732,17 @@ private:
             row.focus_far = {Press::FocusFar, false, reason};
         }
         return row;
+    }
+
+    // The sentence of the focus row of a camera whose press is reserved or runs ("AF 実行中…" or "ピント微調整中…"), or nothing when no
+    // press owns a camera.
+    std::optional<std::string> RunningFocusText(const WpdAgentV2StatePayload& state) {
+        if (!FocusConnected() || !boundaries_.focus_busy(stage2_)) return std::nullopt;
+        for (const auto& camera : state.cameras) {
+            const auto row = boundaries_.focus_view(stage2_, camera.alias);
+            if (row.status == WpdAgentV3FocusStatus::Running && !row.text.empty()) return row.text;
+        }
+        return std::nullopt;
     }
 
     bool SettingsWriteBlocked() const {
