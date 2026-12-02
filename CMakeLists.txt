@@ -1993,8 +1993,10 @@ if(BUILD_TESTING)
         if(MSVC)
             target_compile_options(A0CameraStitcher.WpdRecordingDestinationProbe PRIVATE /W4 /permissive- /EHsc /utf-8)
         endif()
+        # The measured Live View map is refused to this probe by the end-of-configure check of cmake/a0_live_view_map.cmake (it is not in
+        # A0_LIVE_VIEW_MAP_MEASURED_USERS); its name stays off this line because only the linking lines of the users may spell it.
         a0_defer_to_end_of_configure(a0_assert_no_link_dependency A0CameraStitcher.WpdRecordingDestinationProbe
-            FORBIDDEN_LIBRARIES a0_phase0_core a0_phase0_record_store_test_root a0_live_view_map_measured)
+            FORBIDDEN_LIBRARIES a0_phase0_core a0_phase0_record_store_test_root)
     endif()
     if(A0_BUILD_WPD_RECORDING_DESTINATION_PROBE OR A0_BUILD_WPD_CAMERA_AGENT_RECORDING_DESTINATION)
         add_executable(a0_wpd_recording_destination_probe_port_tests tests/wpd_recording_destination_probe_port_tests.cpp)
