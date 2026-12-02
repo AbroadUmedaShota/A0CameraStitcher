@@ -64,7 +64,13 @@ internal sealed class WpdAgentTalkV3(
     WpdAgentAnswerTimes answerTimes) : IWpdAgentTalk<IWpdCameraAgentClientV3>
 {
     public IWpdCameraAgentClientV3 CreateClient(WpdAgentRun<IWpdCameraAgentClientV3> run,
-        IHardwareCameraAgentTransport transport) => new PressTrackingClient(run, createClient(transport), answerTimes);
+        IHardwareCameraAgentTransport transport)
+    {
+        var client = createClient(transport);
+        return client is IWpdRecordingDestinationPreparationClient preparation
+            ? new RecordingDestinationPressTrackingClient(run, client, preparation, answerTimes)
+            : new PressTrackingClient(run, client, answerTimes);
+    }
 
     public bool IsDistrusted(IWpdCameraAgentClientV3 client) => client.IsDistrusted;
 
@@ -120,6 +126,7 @@ internal sealed class WpdAgentTalkV3(
                     continue;
                 // Stopping the live view does not end a capture whose shutter may already
                 // have fired. Keep waiting for completion and any automatic live restart.
+                // While preparation can still own a settings connection, the Agent disables StartLive.
                 if (state.Capture.Status is WpdV3CaptureStatus.None or WpdV3CaptureStatus.Ended &&
                     state.Cameras.All(camera => camera.State == WpdCameraState.Stopped) &&
                     state.Presses.Any(press => press.Press == WpdV3Press.StartLive && press.Allowed))
@@ -154,7 +161,7 @@ internal sealed class WpdAgentTalkV3(
     private static bool IsReadFailure(Exception exception) =>
         exception is IOException or TimeoutException or HardwareProtocolViolationException or InvalidOperationException;
 
-    private sealed class PressTrackingClient(WpdAgentRun<IWpdCameraAgentClientV3> run,
+    private class PressTrackingClient(WpdAgentRun<IWpdCameraAgentClientV3> run,
         IWpdCameraAgentClientV3 inner, WpdAgentAnswerTimes times) : IWpdCameraAgentClientV3
     {
         public IReadOnlyList<string> RegisteredAliases => inner.RegisteredAliases;
@@ -196,7 +203,7 @@ internal sealed class WpdAgentTalkV3(
         public Task<WpdV3Reply<WpdV3PressResult>> ApproveCaptureSettingsAsync(int seenSettingsSerial, CancellationToken cancellationToken = default) =>
             SendAsync(WpdV3Press.ApproveCaptureSettings, () => inner.ApproveCaptureSettingsAsync(seenSettingsSerial, cancellationToken));
 
-        private async Task<WpdV3Reply<WpdV3PressResult>> SendAsync(WpdV3Press press, Func<Task<WpdV3Reply<WpdV3PressResult>>> send)
+        protected async Task<WpdV3Reply<WpdV3PressResult>> SendAsync(WpdV3Press press, Func<Task<WpdV3Reply<WpdV3PressResult>>> send)
         {
             if (!run.TryMarkPressAttempted())
                 throw new InvalidOperationException("The Agent is being ended; nothing is pressed on it.");
@@ -205,5 +212,17 @@ internal sealed class WpdAgentTalkV3(
             times.Record(press.ToString(), (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds);
             return reply;
         }
+    }
+
+    private sealed class RecordingDestinationPressTrackingClient(WpdAgentRun<IWpdCameraAgentClientV3> run,
+        IWpdCameraAgentClientV3 inner, IWpdRecordingDestinationPreparationClient preparation, WpdAgentAnswerTimes times)
+        : PressTrackingClient(run, inner, times), IWpdRecordingDestinationPreparationClient
+    {
+        public Task<WpdV3Reply<WpdV3RecordingDestinationPreparation>> ReadRecordingDestinationPreparationAsync(
+            CancellationToken cancellationToken = default) =>
+            preparation.ReadRecordingDestinationPreparationAsync(cancellationToken);
+
+        public Task<WpdV3Reply<WpdV3PressResult>> PrepareRecordingDestinationAsync(CancellationToken cancellationToken = default) =>
+            SendAsync(WpdV3Press.PrepareRecordingDestination, () => preparation.PrepareRecordingDestinationAsync(cancellationToken));
     }
 }

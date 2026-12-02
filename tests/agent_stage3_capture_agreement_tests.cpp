@@ -20,9 +20,7 @@
 //  - A freeze with a serial that is not the one of the picture on the screen (older or not yet reached) gives nothing and holds nothing. A press
 //    that has not entered when the capture asks for the position is not in it: the position is the drawn one, the press is counted as not entered,
 //    and what the check of that press finds afterwards does not move P.
-//  - A position that the cheap cover check of the capture refuses (made here by moving the pose of the position that the frozen view gave, within
-//    the envelope of a condition whose range of the position is wider than the harness's, as only such a range reaches the edge of the overlap;
-//    the live view's own checks never let a hand step reach such a position) gives a composite of the condition's mapping at the
+//  - A hand position with a carried paper height that moves the seam outside camera B's image gives a composite of the condition's mapping at the
 //    level G4, with the position kept in the report as given, the check saying it was not used, the reasons of the level in the result's warning,
 //    and the window's assembly agrees. P in the live runtime is kept.
 //
@@ -397,37 +395,6 @@ private:
 };
 
 // ---------------------------------------------------------------------------------------------------------------------
-// A position that the capture's cheap cover check refuses and that its entrance still lets through: within the condition's envelope (0.9 of each
-// limit, the two-component limits shared), found with the check that the capture's decision calls (CheckRegisteredMappingCover; a check that throws
-// refuses, as the decision treats it). The pose is moved on every component the envelope has, in every combination of the three signs.
-// ---------------------------------------------------------------------------------------------------------------------
-std::optional<m2::RegisteredMapping> FindMappingTheCoverCheckRefuses(const m2::LoadedFixedCompositeConditionV3& loaded) {
-    const auto& envelope = loaded.condition.registration.envelope;
-    const double position = 0.9 * envelope.position_mm / std::sqrt(2.0), rotation = 0.9 * envelope.rotation_deg;
-    const double tilt = 0.9 * envelope.tilt_deg / std::sqrt(2.0), height = 0.9 * envelope.height_percent;
-    for (int code = 0; code < 729; ++code) {
-        std::array<int, 6> sign{};
-        for (int rest = code, i = 0; i < 6; ++i, rest /= 3) sign[static_cast<std::size_t>(i)] = rest % 3 - 1;
-        m2::RegisteredMapping mapping;
-        mapping.pose = loaded.condition.base_pose;
-        mapping.pose.tx_mm += sign[0] * position;
-        mapping.pose.ty_mm += sign[1] * position;
-        mapping.pose.rz_deg += sign[2] * rotation;
-        mapping.pose.rx_deg += sign[3] * tilt;
-        mapping.pose.ry_deg += sign[4] * tilt;
-        mapping.pose.tz_percent += sign[5] * height;
-        bool covered = false;
-        try {
-            const auto cover = m2::CheckRegisteredMappingCover(loaded.profile.parameters, mapping, loaded.condition.seam.column, m2::kSeamBlendDesign, 1);
-            covered = cover.seam_covered && cover.output_covered;
-        } catch (const std::invalid_argument&) {
-            covered = false;
-        }
-        if (!covered) return mapping;
-    }
-    return std::nullopt;
-}
-
 // ---------------------------------------------------------------------------------------------------------------------
 // One capture of the Agent from the picture that is on the screen, and everything that it has to agree with.
 // ---------------------------------------------------------------------------------------------------------------------
@@ -606,11 +573,15 @@ CaptureAgreement CaptureHere(Agent& agent, StillRig& rig, const std::string& lab
     if (!setup.position || !view->condition.source.loaded_v3) { release(); return agreement; }
     LivePlacementGrant window_grant = grant;
     if (options.refuse) {
-        const auto refused = FindMappingTheCoverCheckRefuses(*view->condition.source.loaded_v3);
-        Expect(refused.has_value(), label + ": a position within the envelope that the cover check refuses exists for this condition");
-        if (!refused) { release(); return agreement; }
-        setup.position->mapping = *refused;
-        window_grant.mapping = *refused;
+        // A hand step changes the pose and keeps the paper surface it inherited. The fixture policy admits
+        // heights beyond its surface range. With this synthetic rig a flat surface at 100 mm moves B's
+        // projection by about 50 mm on the document, taking the seam out of B while A still covers the output.
+        setup.position->mapping.surface.h0_mm = 100.0;
+        window_grant.mapping = setup.position->mapping;
+        const auto& loaded = *view->condition.source.loaded_v3;
+        const auto cover = m2::CheckRegisteredMappingCover(loaded.profile.parameters, setup.position->mapping,
+            loaded.condition.seam.column, m2::kSeamBlendDesign, 1);
+        Expect(!cover.seam_covered && cover.output_covered, label + ": only the seam loses cover at the supplied paper height");
     }
 
     auto captured = rig.Capture(setup, label);
@@ -920,32 +891,6 @@ void StaleSerialsAndAPressOnItsWay(const fs::path& folder, StillRig& rig) {
     StopAndWait(agent);
 }
 
-// The settings of the scene below: the condition of the normal mount (the shared profile, the region kRegion, the harness's policy) with a wider
-// range of the position (positionMm). With the harness's range no position within the envelope is refused: camera A alone covers the whole
-// region (it sees the document up to 600.5 mm along x, the region ends at 598 mm), so only a seam that camera B no longer covers is refused,
-// and camera B's edge (561.5 mm) lies more than 18 mm left of the region, while 0.9 of the harness's 5 mm moves B by about 3.2 mm along x.
-// 0.9 of 80 mm moves it by about 51 mm, past the region's right edge. The other ranges, the limits and the lines are the harness's.
-fs::path MakeWideRangeSettings(const std::string& name) {
-    const auto root = NewFolder(name);
-    auto policy = Policy();
-    const std::string narrow = "\"positionMm\":5,", wide = "\"positionMm\":80,";
-    const auto at = policy.find(narrow);
-    Must(at != std::string::npos && policy.find(narrow, at + 1) == std::string::npos, "the harness's policy has its range of the position once");
-    policy.replace(at, narrow.size(), wide);
-    WriteAll(root / "wpd-registration-policy.json", policy);
-    FixedConditionV3Request request;
-    request.settings_folder = root;
-    request.kind = m2::FixedCompositeRevisionKind::created;
-    request.profile = profile_path;
-    request.region_um = kRegion;
-    request.dpi = 1016;
-    request.layer_two = m2::LayerTwoStrainDesignV3{64.0, 0.5};
-    const auto made = MakeToolCondition(request);
-    Expect(made.made, name + ": the tool made the condition v3 with the wider range of the position: " + made.message);
-    return root;
-}
-
-// A position that the cheap cover check of the capture refuses (the settings of MakeWideRangeSettings).
 void APositionTheCoverCheckRefuses(const fs::path& folder, StillRig& rig) {
     Agent agent(Boundaries(folder));
     Expect(StartAndDrawOnThePipe(agent).has_value(), "refused: a picture of the condition's position");
@@ -1188,7 +1133,6 @@ int main(int argc, char* argv[]) {
         AgentPassesItsDeclaration(root);
         const auto normal = MakeSettings("capture-normal", false, kRegion);
         const auto rotated = MakeSettings("capture-rotated", true, kRegion);
-        const auto wide = MakeWideRangeSettings("capture-wide-range");
         {
             // The first half: originals that hold no scene (blocks of levels), a rig of its own that is gone before the photo scenes make theirs.
             const auto scratch = NewFolder("capture-originals");
@@ -1202,9 +1146,9 @@ int main(int argc, char* argv[]) {
             step("stale serials and a press on its way");
             StaleSerialsAndAPressOnItsWay(normal, rig);
             step("a position that the cover check refuses");
-            APositionTheCoverCheckRefuses(wide, rig);
+            APositionTheCoverCheckRefuses(normal, rig);
         }
-        for (const auto& folder : {normal, rotated, wide}) RemoveAll(folder);
+        for (const auto& folder : {normal, rotated}) RemoveAll(folder);
         step("a position corrected from the photos");
         PhotoCorrectedPositionAfterCapture();
     } catch (const std::exception& e) {

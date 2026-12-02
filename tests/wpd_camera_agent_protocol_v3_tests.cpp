@@ -280,6 +280,7 @@ std::optional<Code> RefusalOf(const SessionFacts& facts, const WpdAgentV3Request
         if (request.seen_settings_serial != facts.settings) return Code::SettingsSerialChanged;
         break;
     case Press::CapturePair:
+    case Press::PrepareRecordingDestination:
         break;
     }
     return std::nullopt;
@@ -292,6 +293,8 @@ Expectation Expect(const WpdAgentV3Request& request, const std::vector<std::stri
     case Operation::Press: return Expectation::ForPress(request.request_id, WpdAgentV3PressPayloadOf(request));
     case Operation::Frame: return Expectation::ForFrame(request.request_id, request.camera_alias, aliases);
     case Operation::CompositeFrame: return Expectation::ForCompositeFrame(request.request_id);
+    case Operation::RecordingDestinationPreparation:
+        return Expectation::ForRecordingDestinationPreparation(request.request_id, aliases);
     }
     throw std::logic_error("unknown fixture operation");
 }
@@ -381,7 +384,7 @@ void CheckCases(const JsonValue& index, const fs::path& fixtures, const std::vec
                 continue;
             }
 
-            Check(WpdAgentV2OperationName(parsed.request.operation) == fields.at("operation").string, id, "request operation");
+            Check(WpdAgentV3OperationName(parsed.request.operation) == fields.at("operation").string, id, "request operation");
             Check(BuildWpdAgentV3Request(parsed.request) == Compact(request), id, "request byte round trip");
             if (parsed.request.operation == Operation::Press) {
                 WpdAgentV3PressLedger ledger;
@@ -592,6 +595,9 @@ void CheckPressLedger(const std::vector<std::string>& aliases) {
     press.press = Press::StartLive;
     Check(WpdAgentV3JudgePress(press, ledger, aliases, refuse).rejection == Rejection::PressIdTableFull,
         "full control ledger rejects new controls");
+    press.press = Press::PrepareRecordingDestination;
+    Check(WpdAgentV3JudgePress(press, ledger, aliases, refuse).rejection == Rejection::PressIdTableFull,
+        "full control ledger rejects preparation before the session is called");
     press.press = Press::StopLive;
     const auto stop = [&]() -> std::optional<Code> { ++callbacks; return std::nullopt; };
     const auto judged_stop = WpdAgentV3JudgePress(press, ledger, aliases, stop);
@@ -600,6 +606,83 @@ void CheckPressLedger(const std::vector<std::string>& aliases) {
     press.press_id = PressId(1);
     Check(WpdAgentV3JudgePress(press, ledger, aliases, stop).rejection == Rejection::PressAlreadySeen && callbacks == 2,
         "StopLive does not reuse an old id");
+}
+
+void CheckRecordingDestinationPreparation(const std::vector<std::string>& aliases) {
+    using Status = WpdAgentV3RecordingDestinationPreparationStatus;
+    WpdAgentV3Request query;
+    query.request_id = "wd-7100";
+    query.operation = Operation::RecordingDestinationPreparation;
+    const auto request = BuildWpdAgentV3Request(query);
+    Check(request.ends_with(R"("operation":"recordingDestinationPreparation","payload":{}})"),
+        "the preparation query has an empty payload");
+    const auto disabled = ParseWpdAgentV3Request(request, aliases);
+    Check(!disabled.ok && disabled.rejection == Rejection::UnsupportedOperation,
+        "the legacy stage 3 parser refuses preparation queries");
+    const auto expectation = Expect(query, aliases);
+    const auto unsupported = BuildWpdAgentV3Rejection(disabled.rejection, disabled.request_id);
+    Check(unsupported.ends_with(R"("resultCode":"UnsupportedOperation","payload":{"detail":"the operation is not supported"}})"),
+        "the capability probe receives the legacy refusal");
+    Check(ParseWpdAgentV3Response(unsupported, expectation).ok, "the preparation reader accepts the legacy refusal");
+    const auto wrong_refusal = BuildWpdAgentV3Rejection(Rejection::UnknownDirection, query.request_id);
+    Check(!ParseWpdAgentV3Response(wrong_refusal, expectation).ok, "the preparation reader rejects unrelated refusals");
+
+    const auto enabled = ParseWpdAgentV3Request(request, aliases, true);
+    Check(enabled.ok && enabled.request.operation == query.operation, "the enabled parser accepts the query");
+    auto extra_query = Parse(request);
+    At(extra_query, {"payload"}).object.emplace("alias", Value(JsonKind::string, "CAM-B"));
+    Check(ParseWpdAgentV3Request(Write(extra_query), aliases, true).rejection == Rejection::UnexpectedField,
+        "the preparation query rejects a camera selector");
+
+    const WpdAgentV3RecordingDestinationPreparation idle{
+        Status::Idle, true, {}, {{"CAM-A", "Waiting"}, {"CAM-B", "Waiting"}}};
+    const auto status = BuildWpdAgentV3RecordingDestinationPreparationResponse(query.request_id, idle, aliases);
+    Check(status.ends_with(
+        R"("resultCode":"RecordingDestinationPreparation","payload":{"status":"idle","allowed":true,"reason":"","rows":[{"alias":"CAM-A","text":"Waiting"},{"alias":"CAM-B","text":"Waiting"}]}})"),
+        "the preparation status has the agreed fields and registered order");
+    const auto parsed_status = ParseWpdAgentV3Response(status, expectation);
+    Check(parsed_status.ok &&
+        std::get<WpdAgentV3RecordingDestinationPreparation>(parsed_status.response.payload).allowed,
+        "the preparation response reports the registered pair");
+    const auto corrupt_status = [&](std::initializer_list<std::string_view> path, JsonValue value, const char* name) {
+        auto json = Parse(status);
+        At(json, path) = std::move(value);
+        Check(!ParseWpdAgentV3Response(Write(json), expectation).ok, name);
+    };
+    corrupt_status({"payload", "status"}, Value(JsonKind::string, "running"), "preparation cannot be allowed while running");
+    corrupt_status({"payload", "allowed"}, Value(JsonKind::boolean, {}, false), "blocked preparation requires a reason");
+    corrupt_status({"payload", "rows", "0", "alias"}, Value(JsonKind::string, "CAM-B"), "preparation rejects repeat aliases");
+    corrupt_status({"payload", "rows", "1", "text"}, Value(JsonKind::string, "CAM-B"), "preparation rejects aliases in text");
+
+    WpdAgentV3Request press;
+    press.request_id = "wd-7101";
+    press.operation = Operation::Press;
+    press.press = Press::PrepareRecordingDestination;
+    press.press_id = PressId(1);
+    const auto command = BuildWpdAgentV3Request(press);
+    Check(ParseWpdAgentV3Request(command, aliases).rejection == Rejection::UnknownPress,
+        "the legacy stage 3 parser refuses the preparation press");
+    const auto parsed_press = ParseWpdAgentV3Request(command, aliases, true);
+    Check(parsed_press.ok && parsed_press.request.press == press.press, "the enabled parser accepts the preparation press");
+    auto extra_press = Parse(command);
+    At(extra_press, {"payload"}).object.emplace("value", Value(JsonKind::number, "1"));
+    Check(ParseWpdAgentV3Request(Write(extra_press), aliases, true).rejection == Rejection::UnexpectedField,
+        "the preparation press rejects a destination value");
+
+    WpdAgentV3PressLedger ledger;
+    int callbacks = 0;
+    const auto accept = [&]() -> std::optional<Code> { ++callbacks; return std::nullopt; };
+    const auto judgment = WpdAgentV3JudgePress(parsed_press.request, ledger, aliases, accept);
+    auto ack = BuildWpdAgentV3PressAnswer(press, judgment);
+    const auto press_expectation = Expect(press, aliases);
+    Check(judgment.IdRemembered() && ParseWpdAgentV3Response(ack, press_expectation).ok,
+        "the preparation press uses the normal ledger and acknowledgement");
+    auto wrong_ack = Parse(ack);
+    At(wrong_ack, {"payload", "pressId"}) = Value(JsonKind::string, PressId(2));
+    Check(!ParseWpdAgentV3Response(Write(wrong_ack), press_expectation).ok, "preparation acknowledgement must echo its press id");
+    press.press = Press::StartLive;
+    Check(WpdAgentV3JudgePress(press, ledger, aliases, accept).rejection == Rejection::PressAlreadySeen && callbacks == 1,
+        "a preparation press id is single use across control presses");
 }
 
 // The warning codes are the 24 codes of the registration record and the code of the deadline: 25 names, each name once and in the
@@ -645,6 +728,7 @@ int main(int argc, char** argv) {
         CheckVersions(index, fixtures, fs::path(argv[2]), aliases);
         CheckClientValidation(fixtures, aliases);
         CheckPressLedger(aliases);
+        CheckRecordingDestinationPreparation(aliases);
     } catch (const std::exception& error) {
         Check(false, "unexpected exception", error.what());
     }

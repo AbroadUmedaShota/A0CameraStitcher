@@ -1193,8 +1193,7 @@ static class WpdCameraAgentProtocolV2Tests
     // lifetime, nor the concrete client; and it never says "hello" to the client (the first hello is the lifecycle's). The
     // screen reaches the stage 2 Agent only through that file.
     //
-    // The window's file (MainWindow.xaml.cs) names the stage three times (the product's constructor, the constructor for a test
-    // root and the private one) and the stage 2 lifecycle once, in the one place that makes both.
+    // Only the isolated test constructor and the private constructor still receive the joined video stage.
     // A change that names a stage 2 type in a file other than these six (the connecting change, or another part of
     // the code that maps the stage 2 types to the screen's display types) removes the names it uses from the list
     // below, in the same commit, and adds a check of its own for the files that may name them, as the two files
@@ -1343,26 +1342,38 @@ static class WpdCameraAgentProtocolV2Tests
             // constructor and property. A file that names it more (to make it, to hold it) changes a count here.
             var stageNameCount = Regex.Matches(text, @"\bWpdCompositeStageViewModel\b").Count;
             var isWindowFile = string.Equals(Path.GetFullPath(file), Path.GetFullPath(windowFile), StringComparison.OrdinalIgnoreCase);
-            var stageNameAllowed = isWindowFile ? 3 : Path.GetFileName(file) == "OperatorShellViewModel.cs" ? 2 : 0;
+            var stageNameAllowed = isWindowFile ? 2 : Path.GetFileName(file) == "OperatorShellViewModel.cs" ? 2 : 0;
             Check.True(
                 stageNameCount == stageNameAllowed,
                 $"The source file '{relative}' names the joined video stage {stageNameCount} times; it may name it {stageNameAllowed} times.");
 
-            // The window's file names the stage 2 lifecycle once, where it makes it; every other name is held to none.
+            // Exclude only the two documentation references and the shutdown bound shared with the capture route.
+            var reference = relative.Replace(Path.DirectorySeparatorChar, '/') switch
+            {
+                "m3/Foundation/Hardware/WpdCameraAgentProtocolV3.cs" => "<see cref=\"WpdCameraAgentProtocolV2Codec\"/>",
+                "m3/Foundation/Hardware/WpdCameraAgentClientV3.cs" => "<see cref=\"WpdCameraAgentClientV2\"/>",
+                "m3/OperatorShell/Hardware/WpdCameraAgentLifecycleV3.cs" =>
+                    "Math.Min(options.MaxStopPresses, WpdCameraAgentLifetimeV2.MaximumStopPressesPerShutdown)",
+                _ => null,
+            };
+            if (reference is not null)
+            {
+                Check.Equal(1, Regex.Matches(text, Regex.Escape(reference)).Count);
+                text = text.Replace(reference, string.Empty, StringComparison.Ordinal);
+            }
             foreach (var name in names)
             {
-                var allowedNames = isWindowFile && name == "WpdCameraAgentLifecycleV2" ? 1 : 0;
                 var namedTimes = Regex.Matches(text, Regex.Escape(name)).Count;
                 Check.True(
-                    namedTimes == allowedNames,
-                    $"The source file '{relative}' mentions '{name}' {namedTimes} times; it may mention it {allowedNames} times. The stage 2 types are named only where they are made.");
+                    namedTimes == 0,
+                    $"The source file '{relative}' unexpectedly mentions '{name}' {namedTimes} times.");
             }
 
-            // One place makes the stage 2 lifecycle and the stage that shows it: the product's constructor of the window.
+            // The product window now constructs the capture route.
             var makers = Regex.Matches(text, @"new\s+(WpdCameraAgentLifecycleV2|WpdCompositeStageViewModel)\s*\(").Count;
             Check.True(
-                makers == (isWindowFile ? 2 : 0),
-                $"The source file '{relative}' makes the stage 2 lifecycle or the joined video stage {makers} times; only the window's file may, once each.");
+                makers == 0,
+                $"The source file '{relative}' constructs the earlier stage {makers} times.");
         }
 
         // The operator app and the other projects of the solution are among the files that were scanned.
@@ -1404,6 +1415,12 @@ static class WpdCameraAgentProtocolV2Tests
             // Any file that names the stage 2 client in any spelling (its interface, the concrete client), the lifetime, the
             // Agent's life for stage 2 is counted, so a screen that holds the client through "var" and names only the life is not
             // missed.
+            // The capture route references only the earlier shutdown bound. Its hellos use the capture client.
+            if (Path.GetRelativePath(source, file).Replace(Path.DirectorySeparatorChar, '/') ==
+                "m3/OperatorShell/Hardware/WpdCameraAgentLifecycleV3.cs")
+            {
+                text = text.Replace("WpdCameraAgentLifetimeV2.MaximumStopPressesPerShutdown", string.Empty, StringComparison.Ordinal);
+            }
             if (!text.Contains("IWpdCameraAgentClientV2", StringComparison.Ordinal) &&
                 !text.Contains("WpdCameraAgentClientV2", StringComparison.Ordinal) &&
                 !text.Contains("WpdCameraAgentLifetimeV2", StringComparison.Ordinal) &&

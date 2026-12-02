@@ -47,7 +47,7 @@ public:
             std::lock_guard lock(host_mutex_);
             const bool stopping = ObserveParent() || closing_;
             const auto aliases = stopping ? std::vector<std::string>{} : session_.RegisteredAliases();
-            const auto parsed = ParseWpdAgentV3Request(request, aliases);
+            const auto parsed = ParseWpdAgentV3Request(request, aliases, !stopping && PreparationEnabled());
             if (!parsed.ok) return BuildWpdAgentV3Rejection(parsed.rejection, parsed.request_id);
             if (stopping) return Failure(parsed.request.request_id);
             try {
@@ -103,6 +103,18 @@ public:
     [[nodiscard]] bool SessionFaulted() const noexcept { return session_faulted_.load(); }
 
 private:
+    static constexpr bool kSessionSupportsPreparation = requires(Session& session) {
+        { session.SupportsRecordingDestinationPreparation() } -> std::same_as<bool>;
+        { session.RecordingDestinationPreparation() } -> std::same_as<WpdAgentV3RecordingDestinationPreparation>;
+    };
+
+    bool PreparationEnabled() {
+        if constexpr (kSessionSupportsPreparation) {
+            return session_.SupportsRecordingDestinationPreparation();
+        }
+        return false;
+    }
+
     void Log(const std::string& line) noexcept {
         try {
             if (log_) log_(line);
@@ -166,6 +178,12 @@ private:
             return BuildWpdAgentV3CompositeFrameResponse(request.request_id, payload.frame_number, payload.placement_serial,
                 payload.width, payload.height, payload.jpeg);
         }
+        case WpdAgentV3Operation::RecordingDestinationPreparation:
+            if constexpr (kSessionSupportsPreparation) {
+                return BuildWpdAgentV3RecordingDestinationPreparationResponse(
+                    request.request_id, session_.RecordingDestinationPreparation(), aliases);
+            }
+            return reject(WpdAgentV3Rejection::UnsupportedOperation);
         }
         return Failure(request.request_id);
     }

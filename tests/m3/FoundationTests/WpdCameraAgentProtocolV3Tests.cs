@@ -391,7 +391,9 @@ static class WpdCameraAgentProtocolV3Tests
         Check.True(used.All(code => WpdCameraAgentProtocolV3.PressNotAllowedCodes.Contains(code)), "Every press code is in the list.");
 
         // The enums keep the order of the wire names, so that an index can be turned into the enum.
-        AssertEnumFollows<WpdV3Press>(WpdCameraAgentProtocolV3.PressNames.Required);
+        // The preparation press is an opt-in extension outside the seven required wire names.
+        AssertEnumFollows<WpdV3Press>(WpdCameraAgentProtocolV3.PressNames.Required
+            .Append(nameof(WpdV3Press.PrepareRecordingDestination)).ToArray());
         AssertEnumFollows<WpdV3StepDirection>(WpdCameraAgentProtocolV3.DirectionNames);
         AssertEnumFollows<WpdV3StepSize>(WpdCameraAgentProtocolV3.StepSizeNames);
         AssertEnumFollows<WpdV3CompositeStatus>(WpdCameraAgentProtocolV3.CompositeStatuses);
@@ -1132,7 +1134,7 @@ static class WpdCameraAgentProtocolV3Tests
 
         // The code is read against the press that was sent: every code of the list is refused for the presses that
         // do not have it, and taken for the presses that do.
-        foreach (var press in Enum.GetValues<WpdV3Press>())
+        foreach (var press in Enum.GetValues<WpdV3Press>().Take(WpdCameraAgentProtocolV3.PressNames.Required.Count))
         {
             var sent = new WpdV3PressResult
             {
@@ -1252,12 +1254,10 @@ static class WpdCameraAgentProtocolV3Tests
         Check.SequenceEqual(notMeasured, unmeasured.Value!.Capture.Result!.Warnings.Select(warning => warning.Code));
 
         // The rules of the gate stay: the three codes that the record's largest value rules out are refused where they do not belong.
-        var all = ReadState(Mutate("state-capture-composite-warning.response.json", root =>
-            Put(root, "capture.result.warnings", WarningsOf(codes))));
-        Check.False(all.Succeeded, "All 25 codes in one result break the rules of the gate, which are not loosened.");
-        Check.False(ReadState(Mutate("state-capture-composite-warning.response.json", root =>
-            Put(root, "capture.result.warnings", WarningsOf(overTolerance.Append("seam-unmeasurable"))))).Succeeded,
-            "A 'not measured' warning with a largest value is refused.");
+        Violates("InvalidPayload", () => State(Mutate("state-capture-composite-warning.response.json", root =>
+            Put(root, "capture.result.warnings", WarningsOf(codes)))));
+        Violates("InvalidPayload", () => State(Mutate("state-capture-composite-warning.response.json", root =>
+            Put(root, "capture.result.warnings", WarningsOf(overTolerance.Append("seam-unmeasurable"))))));
         return Task.CompletedTask;
     }
 
@@ -1560,7 +1560,7 @@ static class WpdCameraAgentProtocolV3Tests
 
         // Each code of each press: the answer is read with the sentence of the hello table for that code, word for word.
         var seen = new HashSet<string>();
-        foreach (var press in Enum.GetValues<WpdV3Press>())
+        foreach (var press in Enum.GetValues<WpdV3Press>().Take(WpdCameraAgentProtocolV3.PressNames.Required.Count))
         {
             var sent = new WpdV3PressResult
             {
@@ -1683,9 +1683,19 @@ static class WpdCameraAgentProtocolV3Tests
         {
             var json = Read(sample.Response);
             var requestId = Node(sample.Response)["requestId"]!.GetValue<string>();
-            Violates("WpdDualProtocolRequired", () => WpdCameraAgentProtocolV2Codec.DeserializeHelloResponse(json, requestId));
-            Violates("WpdDualProtocolRequired", () => WpdCameraAgentProtocolV2Codec.DeserializeStateResponse(json, requestId, Registered));
-            Violates("WpdDualProtocolRequired", () => WpdCameraAgentProtocolV2Codec.DeserializeCompositeFrameResponse(json, requestId));
+            if (sample.Id == "v2-envelope-refusal-read-as-version-mismatch")
+            {
+                // This reply comes from the v2 host. Its own readers must recognize the refusal.
+                Check.Equal("WpdDualProtocolRequired", WpdCameraAgentProtocolV2Codec.DeserializeHelloResponse(json, requestId).Refusal!.ResultCode);
+                Check.Equal("WpdDualProtocolRequired", WpdCameraAgentProtocolV2Codec.DeserializeStateResponse(json, requestId, Registered).Refusal!.ResultCode);
+                Check.Equal("WpdDualProtocolRequired", WpdCameraAgentProtocolV2Codec.DeserializeCompositeFrameResponse(json, requestId).Refusal!.ResultCode);
+            }
+            else
+            {
+                Violates("WpdDualProtocolRequired", () => WpdCameraAgentProtocolV2Codec.DeserializeHelloResponse(json, requestId));
+                Violates("WpdDualProtocolRequired", () => WpdCameraAgentProtocolV2Codec.DeserializeStateResponse(json, requestId, Registered));
+                Violates("WpdDualProtocolRequired", () => WpdCameraAgentProtocolV2Codec.DeserializeCompositeFrameResponse(json, requestId));
+            }
             Violates("WpdDualProtocolRequired", () => WpdCameraAgentProtocolCodec.DeserializeHelloResponse(json, requestId));
             Violates("WpdDualProtocolRequired", () => WpdCameraAgentProtocolCodec.DeserializeStateResponse(json, requestId, Registered));
         }
@@ -1795,7 +1805,73 @@ static class WpdCameraAgentProtocolV3Tests
 
         Check.True(WpdCameraAgentProtocolV3Codec.CreateCompositeFrameRequest("r-1").EndsWith("\"operation\":\"compositeFrame\",\"payload\":{}}", StringComparison.Ordinal), "compositeFrame is written with an empty payload.");
         Violates("UnknownCameraAlias", () => WpdCameraAgentProtocolV3Codec.CreateFrameRequest("r-1", "CAM-C", hello.Cameras));
+        Check.Equal(
+            Head + "\"press\":\"PrepareRecordingDestination\",\"pressId\":\"" + id + "\"}}",
+            WpdCameraAgentProtocolV3Codec.CreatePrepareRecordingDestinationRequest("r-1", id));
+        Check.True(WpdCameraAgentProtocolV3Codec.CreateRecordingDestinationPreparationRequest("r-1").EndsWith(
+            "\"operation\":\"recordingDestinationPreparation\",\"payload\":{}}", StringComparison.Ordinal),
+            "The recording destination state request has an empty payload.");
+        Violates("InvalidPressId", () => WpdCameraAgentProtocolV3Codec.CreatePrepareRecordingDestinationRequest("r-1", new string('0', 32)));
+        CheckRecordingDestinationPreparationResponses();
         return Task.CompletedTask;
+    }
+
+    internal static string RecordingDestinationPreparationResponse(string requestId, Action<JsonObject>? edit = null) =>
+        Mutate("hello.response.json", root =>
+        {
+            root["requestId"] = requestId;
+            root["resultCode"] = "RecordingDestinationPreparation";
+            root["payload"] = JsonNode.Parse("""
+                {"status":"idle","allowed":true,"reason":"","rows":[
+                    {"alias":"CAM-A","text":"確認待ち"},{"alias":"CAM-B","text":"確認待ち"}
+                ]}
+                """);
+            edit?.Invoke(root);
+        });
+
+    private static void CheckRecordingDestinationPreparationResponses()
+    {
+        const string requestId = "wd-0100";
+        WpdV3Reply<WpdV3RecordingDestinationPreparation> ReadPreparation(string json) =>
+            WpdCameraAgentProtocolV3Codec.DeserializeRecordingDestinationPreparationResponse(json, requestId, Registered);
+
+        var idle = ReadPreparation(RecordingDestinationPreparationResponse(requestId)).Value!;
+        Check.Equal(WpdV3RecordingDestinationPreparationStatus.Idle, idle.Status);
+        Check.True(idle.Allowed, "The registered pair can be prepared.");
+        Check.SequenceEqual(Registered, idle.Rows.Select(row => row.Alias));
+
+        var running = ReadPreparation(RecordingDestinationPreparationResponse(requestId, root =>
+        {
+            Put(root, "status", "running");
+            Put(root, "allowed", false);
+            Put(root, "reason", "確認中");
+        })).Value!;
+        Check.Equal(WpdV3RecordingDestinationPreparationStatus.Running, running.Status);
+        Check.Equal("確認中", running.Reason);
+
+        Violates("InvalidPayload", () => ReadPreparation(RecordingDestinationPreparationResponse(requestId, root => Put(root, "status", "running"))));
+        Violates("InvalidPayload", () => ReadPreparation(RecordingDestinationPreparationResponse(requestId, root => Put(root, "status", "unknown"))));
+        Violates("InvalidPayload", () => ReadPreparation(RecordingDestinationPreparationResponse(requestId, root => Put(root, "allowed", false))));
+        Violates("InvalidPayload", () => ReadPreparation(RecordingDestinationPreparationResponse(requestId, root => Put(root, "rows[0].alias", "CAM-B"))));
+        Violates("InvalidPayload", () => ReadPreparation(RecordingDestinationPreparationResponse(requestId, root => Drop(root, "rows[1]"))));
+        Violates("InvalidPayload", () => ReadPreparation(RecordingDestinationPreparationResponse(requestId, root => Put(root, "rows[0].text", @"C:\private\capture.jpg"))));
+        Violates("UnexpectedField", () => ReadPreparation(RecordingDestinationPreparationResponse(requestId, root => Put(root, "rows[0].property", "memory"))));
+
+        var hello = Hello();
+        var sent = new WpdV3PressResult { Press = WpdV3Press.PrepareRecordingDestination, PressId = new string('c', 32) };
+        foreach (var code in WpdCameraAgentProtocolV3.PressNotAllowedCodes)
+        {
+            var json = Mutate("refuse-capture-live-not-running.response.json", root => Put(root, "code", code));
+            if (code is "liveRunning" or "captureRunning" or "cameraHold" or "holdRecordUnreadable" or "settingsWriteHold")
+            {
+                var refusal = WpdCameraAgentProtocolV3Codec.DeserializePressResponse(json, requestId, sent, hello).Refusal!;
+                Check.Equal(hello.PressRefusals.Single(row => row.Code == code).Text, refusal.Text);
+            }
+            else
+            {
+                Violates("InvalidPayload", () => WpdCameraAgentProtocolV3Codec.DeserializePressResponse(json, requestId, sent, hello));
+            }
+        }
     }
 
     // ---- envelope and fields: what the earlier versions refuse, this one refuses -------------------
@@ -1831,7 +1907,12 @@ static class WpdCameraAgentProtocolV3Tests
 
         // A refusal that is not defined for the operation, or that carries a sentence of its own.
         Violates("UnexpectedResultCode", () => Hello(Mutate("refuse-capture-live-not-running.response.json", root => root["requestId"] = helloId)));
-        Violates("UnexpectedResultCode", () => Hello(Mutate("refuse-too-large.response.json", root => root["resultCode"] = "PressIdTableFull")));
+        Violates("RequestIdMismatch", () => Hello(Mutate("refuse-too-large.response.json", root => root["resultCode"] = "PressIdTableFull")));
+        Violates("UnexpectedResultCode", () => Hello(Mutate("refuse-too-large.response.json", root =>
+        {
+            root["requestId"] = helloId;
+            root["resultCode"] = "PressIdTableFull";
+        })));
         Violates("InvalidPayload", () => Hello(Mutate("refuse-too-large.response.json", root => Put(root, "detail", "the request is larger than 65536 bytes"))));
         Violates("UnexpectedField", () => Hello(Mutate("refuse-too-large.response.json", root => Put(root, "code", "x"))));
 

@@ -80,6 +80,7 @@ public static class WpdCameraAgentProtocolV3
         public const string Press = "press";
         public const string Frame = "frame";
         public const string CompositeFrame = "compositeFrame";
+        public const string RecordingDestinationPreparation = "recordingDestinationPreparation";
     }
 
     public static class PressNames
@@ -94,6 +95,9 @@ public static class WpdCameraAgentProtocolV3
         public const string AutoFocus = "AutoFocus";
         public const string FocusNear = "FocusNear";
         public const string FocusFar = "FocusFar";
+
+        /// <summary>Optional and not in <see cref="Required"/>: <c>hello</c> and <c>state</c> do not report it.</summary>
+        public const string PrepareRecordingDestination = "PrepareRecordingDestination";
 
         /// <summary>The press table, in the order <c>hello</c> and <c>state</c> report it.</summary>
         public static IReadOnlyList<string> Required { get; } = Array.AsReadOnly(
@@ -125,6 +129,7 @@ public static class WpdCameraAgentProtocolV3
         public const string PressAccepted = "PressAccepted";
         public const string LiveFrame = "LiveFrame";
         public const string CompositeFrame = "CompositeFrame";
+        public const string RecordingDestinationPreparation = "RecordingDestinationPreparation";
     }
 
     /// <summary>Refusal codes the document defines. Any other code in an answer is a violation.</summary>
@@ -362,7 +367,7 @@ public static class WpdCameraAgentProtocolV3
     ]);
 }
 
-/// <summary>The presses of stage 3, in the order of <c>hello</c>'s press table.</summary>
+/// <summary>The presses of stage 3. The ten presses of the table are in the order of the <c>hello</c> table.</summary>
 public enum WpdV3Press
 {
     StartLive,
@@ -375,6 +380,16 @@ public enum WpdV3Press
     AutoFocus,
     FocusNear,
     FocusFar,
+
+    // Not in the hello table; it stays after the ten presses of the table.
+    PrepareRecordingDestination,
+}
+
+public enum WpdV3RecordingDestinationPreparationStatus
+{
+    Idle,
+    Running,
+    Finished,
 }
 
 /// <summary>The direction table of <c>hello</c>, in its order.</summary>
@@ -856,6 +871,20 @@ public sealed record WpdV3PressResult
     public int? SeenSettingsSerial { get; init; }
 }
 
+public sealed record WpdV3RecordingDestinationPreparationRow
+{
+    public required string Alias { get; init; }
+    public required string Text { get; init; }
+}
+
+public sealed record WpdV3RecordingDestinationPreparation
+{
+    public required WpdV3RecordingDestinationPreparationStatus Status { get; init; }
+    public required bool Allowed { get; init; }
+    public required string Reason { get; init; }
+    public required IReadOnlyList<WpdV3RecordingDestinationPreparationRow> Rows { get; init; }
+}
+
 public sealed record WpdV3CompositeFrameResult
 {
     public required int FrameNumber { get; init; }
@@ -906,6 +935,25 @@ public static partial class WpdCameraAgentProtocolV3Codec
         WpdCameraAgentProtocolV3.RefusalCodes.PressIdTableFull,
         WpdCameraAgentProtocolV3.RefusalCodes.CameraNotMovable,
         WpdCameraAgentProtocolV3.RefusalCodes.PressNotAllowed,
+    ];
+
+    private static readonly string[] PreparationPressRefusalCodes =
+    [
+        .. CommonRefusalCodes,
+        WpdCameraAgentProtocolV3.RefusalCodes.UnknownPress,
+        WpdCameraAgentProtocolV3.RefusalCodes.InvalidPressId,
+        WpdCameraAgentProtocolV3.RefusalCodes.PressAlreadySeen,
+        WpdCameraAgentProtocolV3.RefusalCodes.PressIdTableFull,
+        WpdCameraAgentProtocolV3.RefusalCodes.PressNotAllowed,
+    ];
+
+    private static readonly string[] PreparationPressNotAllowedCodes =
+    [
+        "liveRunning",
+        "captureRunning",
+        "cameraHold",
+        "holdRecordUnreadable",
+        "settingsWriteHold",
     ];
 
     private static readonly string[] FrameRefusalCodes =
@@ -987,15 +1035,26 @@ public static partial class WpdCameraAgentProtocolV3Codec
     public static string CreateCompositeFrameRequest(string requestId) =>
         Serialize(requestId, WpdCameraAgentProtocolV3.Operations.CompositeFrame, static _ => { });
 
+    public static string CreateRecordingDestinationPreparationRequest(string requestId) =>
+        Serialize(requestId, WpdCameraAgentProtocolV3.Operations.RecordingDestinationPreparation, static _ => { });
+
+    public static string CreatePrepareRecordingDestinationRequest(string requestId, string pressId) =>
+        CreateSimplePressRequest(requestId, WpdCameraAgentProtocolV3.PressNames.PrepareRecordingDestination, pressId);
+
     /// <summary>StartLive or StopLive. The other presses are written by the call of their own name.</summary>
     public static string CreatePressRequest(string requestId, WpdV3Press press, string pressId)
     {
+        var name = PressName(press);
         if (press is not (WpdV3Press.StartLive or WpdV3Press.StopLive))
         {
             throw Violation(WpdCameraAgentProtocolV3.RefusalCodes.UnexpectedField, "This press carries more fields than this call writes.");
         }
 
-        var name = PressName(press);
+        return CreateSimplePressRequest(requestId, name, pressId);
+    }
+
+    private static string CreateSimplePressRequest(string requestId, string name, string pressId)
+    {
         RequirePressId(pressId);
         return Serialize(requestId, WpdCameraAgentProtocolV3.Operations.Press, writer =>
         {
@@ -1453,6 +1512,63 @@ public static partial class WpdCameraAgentProtocolV3Codec
         return WpdV3Reply<WpdV3StateResult>.Accepted(state);
     }
 
+    /// <summary>Reads the optional preparation status for the registered D810 pair in registration order.</summary>
+    public static WpdV3Reply<WpdV3RecordingDestinationPreparation> DeserializeRecordingDestinationPreparationResponse(
+        string json,
+        string expectedRequestId,
+        IReadOnlyList<string> registeredAliases)
+    {
+        RequireRegisteredAliases(registeredAliases);
+        using var envelope = ParseEnvelope(json, expectedRequestId);
+        if (!envelope.Success)
+        {
+            return WpdV3Reply<WpdV3RecordingDestinationPreparation>.Refused(ReadRefusal(envelope, CommonRefusalCodes, null, null));
+        }
+
+        RequireResultCode(envelope, WpdCameraAgentProtocolV3.ResultCodes.RecordingDestinationPreparation);
+        var fields = ReadExactObject(envelope.Payload, "status", "allowed", "reason", "rows");
+        var status = (WpdV3RecordingDestinationPreparationStatus)ReadChoice(
+            fields["status"], "status", ["idle", "running", "finished"]);
+        var allowed = ReadBool(fields["allowed"], "allowed");
+        var reason = ReadDisplayText(fields["reason"], "reason", allowEmpty: true);
+        if (allowed == (reason.Length > 0) || (allowed && status == WpdV3RecordingDestinationPreparationStatus.Running))
+        {
+            throw Violation("InvalidPayload", "The preparation status, allowance and reason disagree.");
+        }
+
+        var rowElements = ReadArray(fields["rows"], "rows");
+        if (rowElements.Count != 2 || registeredAliases.Count != 2 ||
+            registeredAliases[0] != "CAM-A" || registeredAliases[1] != "CAM-B")
+        {
+            throw Violation("InvalidPayload", "The preparation must report the registered pair CAM-A and CAM-B.");
+        }
+
+        var rows = new WpdV3RecordingDestinationPreparationRow[rowElements.Count];
+        for (var index = 0; index < rows.Length; index++)
+        {
+            var row = ReadExactObject(rowElements[index], "alias", "text");
+            var alias = ReadString(row["alias"], "alias");
+            if (!string.Equals(alias, registeredAliases[index], StringComparison.Ordinal))
+            {
+                throw Violation("InvalidPayload", "The preparation cameras are not in registration order.");
+            }
+
+            rows[index] = new WpdV3RecordingDestinationPreparationRow
+            {
+                Alias = alias,
+                Text = ReadDisplayText(row["text"], "text", allowEmpty: false),
+            };
+        }
+
+        return WpdV3Reply<WpdV3RecordingDestinationPreparation>.Accepted(new WpdV3RecordingDestinationPreparation
+        {
+            Status = status,
+            Allowed = allowed,
+            Reason = reason,
+            Rows = Array.AsReadOnly(rows),
+        });
+    }
+
     /// <summary>
     /// Reads the answer to a press. <paramref name="sent"/> is the press that was sent; the answer must repeat it.
     /// <paramref name="hello"/> is the accepted <c>hello</c>: a <c>PressNotAllowed</c> refusal is given the
@@ -1471,7 +1587,8 @@ public static partial class WpdCameraAgentProtocolV3Codec
         using var envelope = ParseEnvelope(json, expectedRequestId);
         if (!envelope.Success)
         {
-            return WpdV3Reply<WpdV3PressResult>.Refused(ReadRefusal(envelope, PressRefusalCodes, sent.Press, hello));
+            var codes = sent.Press == WpdV3Press.PrepareRecordingDestination ? PreparationPressRefusalCodes : PressRefusalCodes;
+            return WpdV3Reply<WpdV3PressResult>.Refused(ReadRefusal(envelope, codes, sent.Press, hello));
         }
 
         RequireResultCode(envelope, WpdCameraAgentProtocolV3.ResultCodes.PressAccepted);
@@ -1612,6 +1729,9 @@ public static partial class WpdCameraAgentProtocolV3Codec
         {
             WpdV3Press.StartLive or WpdV3Press.StopLive => true,
             WpdV3Press.AutoFocus or WpdV3Press.FocusNear or WpdV3Press.FocusFar => sent.CameraAlias is not null && IsValidAlias(sent.CameraAlias),
+            WpdV3Press.PrepareRecordingDestination =>
+                sent.CameraAlias is null && sent.Direction is null && sent.Size is null &&
+                sent.SeenSerial is null && sent.SeenHoldSerial is null && sent.SeenSettingsSerial is null,
             WpdV3Press.StepPosition =>
                 sent.CameraAlias is not null && IsValidAlias(sent.CameraAlias) && sent.SeenSerial is >= 0 &&
                 sent.Direction is { } sentDirection && Enum.IsDefined(sentDirection) &&
@@ -1630,7 +1750,7 @@ public static partial class WpdCameraAgentProtocolV3Codec
     // The fields of the payload of an acceptance: the ones of the request, in its order.
     private static string[] AcceptedFieldNames(WpdV3Press press) => press switch
     {
-        WpdV3Press.StartLive or WpdV3Press.StopLive => ["press", "pressId"],
+        WpdV3Press.StartLive or WpdV3Press.StopLive or WpdV3Press.PrepareRecordingDestination => ["press", "pressId"],
         WpdV3Press.AutoFocus or WpdV3Press.FocusNear or WpdV3Press.FocusFar => ["press", "pressId", "cameraAlias"],
         WpdV3Press.StepPosition => ["press", "pressId", "cameraAlias", "direction", "size", "seenSerial"],
         WpdV3Press.CapturePair or WpdV3Press.ReturnToAutomatic => ["press", "pressId", "seenSerial"],
@@ -1824,7 +1944,10 @@ public static partial class WpdCameraAgentProtocolV3Codec
         }
 
         var code = ReadString(fields["code"], "code");
-        if (!WpdCameraAgentProtocolV3.PressCodes[PressName(sentPress.Value)].Contains(code, StringComparer.Ordinal))
+        var pressCodes = sentPress.Value == WpdV3Press.PrepareRecordingDestination
+            ? PreparationPressNotAllowedCodes
+            : WpdCameraAgentProtocolV3.PressCodes[PressName(sentPress.Value)];
+        if (!pressCodes.Contains(code, StringComparer.Ordinal))
         {
             throw Violation("InvalidPayload", "The reason code is not one of the codes of the press that was sent.");
         }
@@ -2721,10 +2844,12 @@ public static partial class WpdCameraAgentProtocolV3Codec
         }
     }
 
-    private static string PressName(WpdV3Press press) =>
-        Enum.IsDefined(press)
-            ? WpdCameraAgentProtocolV3.PressNames.Required[(int)press]
-            : throw Violation(WpdCameraAgentProtocolV3.RefusalCodes.UnknownPress, "The press is not in the stage 3 table.");
+    private static string PressName(WpdV3Press press) => press switch
+    {
+        WpdV3Press.PrepareRecordingDestination => WpdCameraAgentProtocolV3.PressNames.PrepareRecordingDestination,
+        _ when Enum.IsDefined(press) => WpdCameraAgentProtocolV3.PressNames.Required[(int)press],
+        _ => throw Violation(WpdCameraAgentProtocolV3.RefusalCodes.UnknownPress, "The press is not in the stage 3 table."),
+    };
 
     private static string DirectionName(WpdV3StepDirection direction) =>
         Enum.IsDefined(direction)

@@ -15,8 +15,10 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <thread>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -290,7 +292,13 @@ void PreflightApprovalAndVerifiedCapture() {
     std::array<Fake, 2> body;
     std::array<unsigned, 2> closed{};
     std::array<bool, 2> opened{};
+    std::array<ProductCaptureSession, 2> sessions{};
+    std::optional<std::pair<std::size_t, ProductCaptureSession>> media_refusal;
+    std::vector<std::string> diagnostic_lines;
     bool approved = false;
+    const auto logged = [&](std::string_view expected) {
+        return std::ranges::count_if(diagnostic_lines, [&](const std::string& line) { return line == expected; }) == 1;
+    };
     for (auto& camera : body) {
         camera.capture_setting = [](DWORD code) -> std::vector<unsigned char> {
             switch (code) {
@@ -308,12 +316,15 @@ void PreflightApprovalAndVerifiedCapture() {
     WpdAgentStillCaptureBoundaries io;
     io.current_registration_digest = [&] { return digest; };
     io.settings_write_hold = [] { return false; };
+    io.log = [&](std::string_view line) { diagnostic_lines.emplace_back(line); };
     io.open = [&](std::string_view alias, ProductCaptureSession phase) {
         Check(approved || phase == ProductCaptureSession::Preflight, "unapproved settings never open an exposure session");
         Check(alias == "CAM-A" || alias == "CAM-B", "camera opening uses a registered alias");
         const std::size_t index = alias == "CAM-A" ? 0 : 1;
         Check(!opened[index], "each camera has only one active session");
         opened[index] = true;
+        sessions[index] = phase;
+        body[index].recording_media.front() = media_refusal == std::pair{index, phase} ? 0 : 1;
         return WpdAgentStillPort{
             [&, index](auto* command) {
                 auto reply = body[index].Emulate(command);
@@ -338,11 +349,44 @@ void PreflightApprovalAndVerifiedCapture() {
         "unapproved settings close both cameras and send no shutter");
     Check(ReadCameraHolds(holds, location, aliases, digest).holds.empty(), "fully observed nonshooting preflight clears its marks");
     Check(result.mat_tilt_sources.empty(), "a capture that sent no shutter hands no originals to the tilt against the mat");
+    Check(logged("capture_pair stage=worker outcome=started") &&
+        logged("capture_pair stage=preflight outcome=refused camera=CAM-B reason=settings_not_approved") &&
+        logged("capture_pair stage=shutter outcome=not_sent camera=CAM-A") &&
+        logged("capture_pair stage=shutter outcome=not_sent camera=CAM-B"),
+        "unapproved settings name the stopping stage and show that neither shutter was sent");
 
     const auto approval = WpdAgentCaptureApprovalRecord(digest, result.settings->bodies[0]);
+    Check(approval == WpdAgentCaptureApprovalRecord(digest, result.settings->bodies[0], result.settings->bodies[1]) &&
+        approval.starts_with("{\"schemaVersion\":\"a0.camera-agent.wpd-capture-approved-settings.v1\",\"mapSha256\":\""),
+        "matching pairs retain the existing approval format");
     records::WriteApprovedSettingsExclusive(root, std::vector<unsigned char>(approval.begin(), approval.end()),
         WpdAgentStillClock::now() + std::chrono::seconds{5});
     approved = true;
+
+    const auto check_media_refusal = [&](std::string_view run_name, std::size_t lane, ProductCaptureSession phase,
+        const char* expected_line) {
+        media_refusal = std::pair{lane, phase};
+        diagnostic_lines.clear();
+        WpdAgentStillCaptureRequest refused_request{records::RunId::Check(run_name).value(), {"CAM-A", "CAM-B"}, digest,
+            WpdAgentStillClock::now() + std::chrono::seconds{10}, {}};
+        WpdAgentStillCaptureControl refused_control;
+        const auto refused = RunWpdAgentStillCapture(refused_request, io, root, holds, refused_control);
+        Check(logged(expected_line) &&
+            logged("capture_pair stage=shutter outcome=not_sent camera=CAM-A") &&
+            logged("capture_pair stage=shutter outcome=not_sent camera=CAM-B"),
+            "the diagnostic reports the refused camera alias and check stage without attributing a shutter");
+        Check(refused.result.camera_side == WpdAgentV3CameraSide::NotSent && body[0].shutters == 0 &&
+            body[1].shutters == 0 && !opened[0] && !opened[1] && !refused.may_restart,
+            "a recording media refusal closes both cameras without a shutter");
+        Check(ReadCameraHolds(holds, location, aliases, digest).holds.empty(), "a known nonshooting refusal clears its marks");
+    };
+    check_media_refusal("run-100-3", 0, ProductCaptureSession::Preflight,
+        "capture_recording_media_refused camera=CAM-A stage=check");
+    check_media_refusal("run-100-4", 1, ProductCaptureSession::Capture,
+        "capture_recording_media_refused camera=CAM-B stage=recheck");
+    media_refusal.reset();
+    diagnostic_lines.clear();
+    const auto closed_before_capture = closed;
 
     const auto fixture = fs::path(__FILE__).parent_path() / "fixtures" / "rig-profile-v2" / "calibrated-draft.json";
     const auto profile = synthetic::ReadText(fixture);
@@ -387,8 +431,20 @@ void PreflightApprovalAndVerifiedCapture() {
     const auto completed = RunWpdAgentStillCapture(capture, io, root, holds, capture_control);
     Check(shutter_order == std::vector<std::size_t>{0, 1} && body[0].shutters == 1 && body[1].shutters == 1,
         "approved capture sent one shutter to each camera in A/B order");
-    Check(body[0].object_reads == 1 && body[1].object_reads == 1 && closed == std::array<unsigned, 2>{3, 3} &&
+    Check(body[0].object_reads == 1 && body[1].object_reads == 1 &&
+        closed[0] == closed_before_capture[0] + 2 && closed[1] == closed_before_capture[1] + 2 &&
         !opened[0] && !opened[1], "both originals were downloaded once and all preflight and capture sessions closed");
+    Check(logged("capture_pair stage=preflight outcome=confirmed camera=CAM-A") &&
+        logged("capture_pair stage=recheck outcome=confirmed camera=CAM-B") &&
+        logged("capture_pair stage=shutter outcome=acknowledged camera=CAM-A") &&
+        logged("capture_pair stage=shutter outcome=acknowledged camera=CAM-B") &&
+        logged("capture_pair stage=original camera=CAM-A outcome=saved close=confirmed") &&
+        logged("capture_pair stage=original camera=CAM-B outcome=saved close=confirmed") &&
+        logged("capture_pair stage=merge outcome=saved"), "successful capture traces each stage without repeating a line");
+    Check(std::ranges::none_of(diagnostic_lines, [&](const std::string& line) {
+        return line.find(digest) != std::string::npos || line.find(capture_id.Str()) != std::string::npos ||
+            line.find("shutter_gap") != std::string::npos || line.find("capture_recording_media_refused") != std::string::npos;
+    }), "successful capture diagnostics carry neither identifiers nor measurements nor a media refusal");
     Check(completed.result.camera_side == WpdAgentV3CameraSide::Complete && completed.may_restart &&
         ReadCameraHolds(holds, location, aliases, digest).holds.empty(), "verified capture cleared both prospective holds");
     Check(completed.result.kind == WpdAgentV3ResultKind::Composite && completed.result.images.size() == 3 &&
@@ -480,6 +536,78 @@ void PreflightApprovalAndVerifiedCapture() {
         composite.role == WpdAgentV3ImageRole::Composite && !composite.camera_alias &&
         composite.bytes == receipt.jpeg_bytes && composite.sha256 == receipt.jpeg_sha256,
         "composite file, receipt and image identity agree");
+
+    const auto property_index = [](std::uint32_t code) {
+        return static_cast<std::size_t>(FindProductCaptureProperty(code) - kProductCaptureProperties.data());
+    };
+    const auto& left = result.settings->bodies[0];
+    auto right = left;
+    right[property_index(0x500fu)] = {200, 0};
+    right[property_index(0x500du)] = {250, 0, 0, 0};
+    right[property_index(0x5007u)] = {118, 2};
+    right[property_index(0x5005u)] = {4, 0};
+    right[property_index(0x500bu)] = {3, 0};
+    Check(WpdAgentCaptureSettingsPairAllowed(left, right), "all five variable settings can differ between readable bodies");
+    auto blocked = right;
+    blocked[property_index(0x5004u)].push_back(0);
+    Check(ProductCapturePropertyDataAllowed(0x5004u, blocked[property_index(0x5004u)]) &&
+        !WpdAgentCaptureSettingsPairAllowed(left, blocked), "a fixed-field difference in length cannot be approved");
+    blocked = right;
+    blocked[property_index(0x5005u)].pop_back();
+    Check(!WpdAgentCaptureSettingsPairAllowed(left, blocked), "allowed differences still require exact individual field lengths");
+
+    std::array readback{left, right};
+    bool settings_changed_at_recheck = false;
+    for (std::size_t i = 0; i < body.size(); ++i) {
+        body[i].shutters = 0;
+        body[i].event_sent = false;
+        body[i].capture_setting = [&, i](DWORD code) {
+            const auto index = property_index(code);
+            if (i == 1 && code == 0x5005u && settings_changed_at_recheck && sessions[i] == ProductCaptureSession::Capture)
+                return left[index];
+            return readback[i][index];
+        };
+    }
+    shutter_order.clear();
+    const auto run_readback = [&](std::string_view name) {
+        diagnostic_lines.clear();
+        WpdAgentStillCaptureControl try_control;
+        return RunWpdAgentStillCapture(
+            {records::RunId::Check(name).value(), {"CAM-A", "CAM-B"}, digest,
+                WpdAgentStillClock::now() + std::chrono::seconds{30}, {}}, io, root, holds, try_control);
+    };
+    const auto did_not_shoot = [&](const WpdAgentStillCaptureCompletion& attempt) {
+        return attempt.result.camera_side == WpdAgentV3CameraSide::NotSent && shutter_order.empty() &&
+            !opened[0] && !opened[1] && ReadCameraHolds(holds, location, aliases, digest).holds.empty();
+    };
+    approved = false;
+    const auto needs_pair_approval = run_readback("run-100-5");
+    Check(did_not_shoot(needs_pair_approval) && needs_pair_approval.settings &&
+        needs_pair_approval.settings->bodies == readback &&
+        logged("capture_pair stage=preflight outcome=refused camera=CAM-B reason=settings_not_approved"),
+        "a matching v1 approval for the left body alone cannot approve an observed differing pair");
+    const auto pair_approval = WpdAgentCaptureApprovalRecord(digest, left, right);
+    Check(pair_approval.starts_with("{\"schemaVersion\":\"a0.camera-agent.wpd-capture-approved-settings.v2\",\"mapSha256\":\"") &&
+        pair_approval != WpdAgentCaptureApprovalRecord(digest, right, left), "the new record binds both sides in order");
+    records::WriteApprovedSettingsExclusive(root, std::vector<unsigned char>(pair_approval.begin(), pair_approval.end()),
+        WpdAgentStillClock::now() + std::chrono::seconds{5});
+    std::swap(readback[0], readback[1]);
+    Check(did_not_shoot(run_readback("run-100-6")) &&
+        logged("capture_pair stage=preflight outcome=refused camera=CAM-B reason=settings_not_approved"),
+        "an approval is invalid if the bodies swap their values");
+    std::swap(readback[0], readback[1]);
+
+    approved = true;
+    settings_changed_at_recheck = true;
+    Check(did_not_shoot(run_readback("run-100-7")) &&
+        logged("capture_pair stage=recheck outcome=refused camera=CAM-B reason=settings_mismatch"),
+        "even a permitted property cannot change between preflight and a body's pre-shutter recheck");
+    settings_changed_at_recheck = false;
+    const auto approved_pair = run_readback("run-100-8");
+    Check(shutter_order == std::vector<std::size_t>{0, 1} && body[0].shutters == 1 && body[1].shutters == 1 &&
+        approved_pair.result.camera_side == WpdAgentV3CameraSide::Complete && approved_pair.result.images.size() == 2 &&
+        !opened[0] && !opened[1] && ReadCameraHolds(holds, location, aliases, digest).holds.empty(),
+        "the ordered approved pair with differing settings captures both originals and closes both bodies");
 }
 
 void ProjectVerifiedComposite() {
@@ -766,7 +894,8 @@ void NoRowNamesTheEstimateButton() {
             }
             const auto lines = RowTexts(result, "registration");
             Require(!lines.empty() && lines == expected, "the registration rows are the status lines of the operator app", what);
-            Require(std::ranges::any_of(lines, [](const auto& line) { return line.find("JPEG") != std::string::npos; }),
+            const auto position_line = capture_detail::FitPipeTextOrEmpty(ConfirmedPositionText(record, false));
+            Require(!position_line.empty() && std::ranges::find(lines, position_line) != lines.end(),
                 "the sentence of the position is in the registration rows", what);
             if (item.gate_failed || item.beyond) {
                 Require(std::ranges::any_of(lines, [](const auto& line) { return line.find("合わせ直してください") != std::string::npos; }),

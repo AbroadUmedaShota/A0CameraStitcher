@@ -16,6 +16,8 @@ internal static class WpdCaptureStageContracts
         PhotoTiltFigureContracts.RunGeometry();
         PhotoTiltFigureContracts.RunRender();
         await ShutdownWaitsForCaptureAsync();
+        await ShutdownWaitsForRecordingDestinationPreparationAsync();
+        await RecordingDestinationPreparationWindowAsync();
         var root = Directory.CreateTempSubdirectory("a0-wpd-capture-screen-");
         var client = new FakeClient();
         var stage = new WpdCaptureStageViewModel(client, root.FullName, _ =>
@@ -32,7 +34,19 @@ internal static class WpdCaptureStageContracts
             await System.Windows.Threading.Dispatcher.Yield();
             var shell = (OperatorShellViewModel)window.DataContext;
             var canvas = (Grid)window.FindName("RootCanvas");
-            var ready = State("state-live-ready");
+            var pairWarning = new WpdV3Row
+            {
+                Kind = "settingsWarning",
+                Text = "警告　左右でホワイトバランスが違います。色や明るさが異なる場合があります。",
+            };
+            var readyState = State("state-live-ready");
+            var ready = readyState with
+            {
+                Capture = readyState.Capture with
+                {
+                    Rows = readyState.Capture.Rows.Append(pairWarning).ToArray(),
+                },
+            };
             var frame = new WpdV3CompositeFrameResult
             {
                 FrameNumber = ready.Composite.FrameNumber, PlacementSerial = ready.Placement.Serial,
@@ -41,6 +55,8 @@ internal static class WpdCaptureStageContracts
             };
             await stage.ApplyStateAsync(ready, frame);
             Check.False(stage.CaptureCommand.CanExecute(null), "Capture is disabled before an accepted hello and screen consent.");
+            Check.True(window.BuildTechnicalDetail().Contains("capture=unavailable", StringComparison.Ordinal),
+                "The technical dialog distinguishes an unavailable Stage 3 state from no capture.");
             client.AcceptHello();
             await stage.ApplyStateAsync(ready, frame);
             Check.False(stage.CaptureCommand.CanExecute(null), "Stage 3 cannot bypass screen consent.");
@@ -49,12 +65,17 @@ internal static class WpdCaptureStageContracts
             shell.AcceptSafetyCommand.Execute(null);
 
             await stage.ApplyStateAsync(State("state-initial"));
+            Check.True(window.BuildTechnicalDetail().Contains("WPD stage=3 / capture=none", StringComparison.Ordinal),
+                "The dialog uses the confirmed Stage 3 state instead of the common shell's initial text.");
             await ((AsyncRelayCommand)stage.LiveCommand).ExecuteAsync(null);
             Check.Equal((WpdV3Press.StartLive, -1), client.Calls.Single());
 
             var pendingSettings = State("state-live-settings-pending");
             await stage.ApplyStateAsync(pendingSettings);
             Reach(window, canvas, "WpdOpenCaptureSettings").Command.Execute(null);
+            client.States.Enqueue(pendingSettings);
+            await stage.PollOnceAsync();
+            Check.False(stage.ShowRecordingDestinationPreparation, "An older Agent has no recording destination button.");
             var approve = Reach(window, canvas, "WpdApproveCaptureSettings");
             stage.Confirm = proposed =>
             {
@@ -81,7 +102,11 @@ internal static class WpdCaptureStageContracts
             Check.False(stage.CaptureCommand.CanExecute(null), "Polling a later placement must not move the shown token.");
             await stage.ApplyStateAsync(ready with { }, frame);
             Check.False(stage.ShowReturnToAutomatic, "An Agent that disallows returning to automatic placement has no button for it.");
+            window.UpdateLayout();
+            Check.True(VisualDescendants<TextBlock>(window).Any(text => text.IsVisible && text.Text == pairWarning.Text),
+                "The approved pair warning is visible on the capture screen.");
             var capture = Reach(window, canvas, "WpdCapturePair");
+            Check.True(capture.IsEnabled, "An approved pair warning does not disable capture.");
             await ((AsyncRelayCommand)capture.Command).ExecuteAsync(null);
             (WpdV3Press Press, int Serial)[] capturePresses =
             [
@@ -91,21 +116,42 @@ internal static class WpdCaptureStageContracts
             ];
             Check.True(client.Calls.SequenceEqual(capturePresses), "The only presses so far are live, approval, and one capture.");
             Check.False(stage.CaptureCommand.CanExecute(null), "Capture acknowledgement does not reopen the capture gate.");
+            Check.True(window.BuildTechnicalDetail().Contains("CapturePair request accepted", StringComparison.Ordinal),
+                "The reply confirms acceptance of the request.");
 
-            foreach (var progress in new[] { "state-capture-stopping-live", "state-capture-capturing", "state-capture-composing" })
+            foreach (var (fixture, phase) in new[]
             {
-                await stage.ApplyStateAsync(State(progress));
+                ("state-capture-stopping-live", "stoppingLive"),
+                ("state-capture-capturing", "capturing"),
+                ("state-capture-composing", "composing"),
+            })
+            {
+                await stage.ApplyStateAsync(State(fixture));
                 Check.False(stage.CaptureCommand.CanExecute(null), "Capture progress cannot start a second capture.");
                 Check.False(stage.IsResultVisible || stage.ExportCommand.CanExecute(null), "No capture result is offered during progress.");
+                Check.True(window.BuildTechnicalDetail().Contains($"capture={phase}", StringComparison.Ordinal),
+                    "The technical dialog follows the trusted capture phase.");
             }
 
             var ended = WriteEvidence(root.FullName, State("state-capture-composite-warning"), out var jpeg);
             var displayedResult = ended.Capture.Result!;
             await stage.ApplyStateAsync(ended);
+            var finishedDetail = window.BuildTechnicalDetail();
+            Check.True(finishedDetail.Contains("capture=ended / result=composite / camera side=complete", StringComparison.Ordinal),
+                "The technical dialog includes the verified Agent result category.");
+            Check.False(finishedDetail.Contains(displayedResult.RunId, StringComparison.Ordinal) ||
+                displayedResult.Images.Any(image => finishedDetail.Contains(image.Sha256, StringComparison.Ordinal)),
+                "Snapshot diagnostics exclude the run ID and file digests.");
             Check.True(stage.ResultImage is not null, "The checked capture composite can be shown.");
             Check.True(stage.ResultRows.SequenceEqual(displayedResult.Rows), "All result rows are carried without rewriting.");
             Check.True(stage.ResultWarnings.SequenceEqual(displayedResult.Warnings), "All native warnings are carried without rewriting.");
             var output = Reach(window, canvas, "WpdOutput");
+            var firstResultRow = displayedResult.Rows[0];
+            var resultText = VisualDescendants<TextBlock>(window).First(text =>
+                text.IsVisible && Equals(text.DataContext, firstResultRow) && text.Text == firstResultRow.Text);
+            var primaryText = (SolidColorBrush)window.FindResource("TextPrimaryBrush");
+            Check.True(resultText.Foreground is SolidColorBrush foreground && foreground.Color == primaryText.Color,
+                "The capture result uses the light text color of the dark theme.");
             Reach(window, canvas, "WpdRetake");
             Check.False(stage.ExportCommand.CanExecute(null), "Opening a result does not allow export.");
             var destination = Path.Combine(root.FullName, "operator-copy.jpg");
@@ -144,7 +190,12 @@ internal static class WpdCaptureStageContracts
             var hold = holdState.Holds.Single();
             Check.Equal("CameraInspectionRequired", stage.CaptureBlocker ?? string.Empty);
             Check.False(stage.CaptureCommand.CanExecute(null), "A camera hold blocks another capture.");
+            Check.True(stage.IsResultVisible, "An uncertain shutter first shows the result and its hold.");
+            Reach(window, canvas, "WpdRetake").Command.Execute(null);
+            Check.True(stage.IsPreparationVisible && stage.Holds.Single() == hold,
+                "Returning to preparation keeps the hold until its own confirmed action.");
             var release = Reach(window, canvas, "WpdReleaseCameraHold");
+            Check.True(release.IsEnabled && release.Command == stage.ReleaseCommand, "The hold action reaches the capture stage.");
             stage.Confirm = proposed =>
             {
                 Check.Equal(hold.Confirm, proposed);
@@ -163,14 +214,14 @@ internal static class WpdCaptureStageContracts
             stage.FocusAlias = "CAM-B";
             var autoFocus = Reach(window, canvas, "WpdAutoFocus");
             var laterState = new TaskCompletionSource<WpdV3Reply<WpdV3StateResult>>(TaskCreationOptions.RunContinuationsAsynchronously);
-            client.ReadStateAsync = () => laterState.Task;
+            client.StateReplyOverride = () => laterState.Task;
             var poll = stage.PollOnceAsync();
             autoFocus.Command.Execute(autoFocus.CommandParameter);
             autoFocus.Command.Execute(autoFocus.CommandParameter);
             laterState.SetResult(WpdV3Reply<WpdV3StateResult>.Accepted(holdState));
             await poll;
             await System.Windows.Threading.Dispatcher.Yield();
-            client.ReadStateAsync = null;
+            client.StateReplyOverride = null;
             Check.Equal(beforeFocus, client.Calls.Count);
             Check.False(autoFocus.IsEnabled, "A focus press waiting for a state read cannot use a stale permission.");
             Check.Equal(holdState.Focus.Single(row => row.Alias == "CAM-B").AutoFocus.Reason, stage.FocusReason);
@@ -188,6 +239,32 @@ internal static class WpdCaptureStageContracts
                 Check.False(focus.IsEnabled, "A focus acknowledgment still needs a new state.");
             }
             Check.Equal(beforeFocus + 3, client.Calls.Count);
+
+            // The diagnostic checks below read the last confirmed capture of the hold state (ended).
+            await stage.ApplyStateAsync(holdState with { });
+            client.StateReplyOverride = () => Task.FromResult(WpdV3Reply<WpdV3StateResult>.Refused(new WpdV3Refusal
+            {
+                ResultCode = WpdCameraAgentProtocolV3.RefusalCodes.AgentFailure,
+                Detail = "a detail that must stay out of the diagnostic snapshot",
+            }));
+            await stage.PollOnceAsync();
+            var refusedDetail = window.BuildTechnicalDetail();
+            Check.True(refusedDetail.Contains("capture=unavailable", StringComparison.Ordinal) &&
+                refusedDetail.Contains("last confirmed capture=ended", StringComparison.Ordinal) &&
+                refusedDetail.Contains("read state refused code=AgentFailure", StringComparison.Ordinal),
+                "The technical dialog preserves the last confirmed capture when the current state is refused.");
+            Check.False(refusedDetail.Contains("must stay out", StringComparison.Ordinal),
+                "The diagnostic snapshot uses fixed refusal codes rather than diagnostic input strings.");
+            client.StateReplyOverride = () => Task.FromException<WpdV3Reply<WpdV3StateResult>>(
+                new IOException("a message that must stay out of the diagnostic snapshot"));
+            await stage.PollOnceAsync();
+            var failedDetail = window.BuildTechnicalDetail();
+            Check.True(failedDetail.Contains("read state I/O failure", StringComparison.Ordinal) &&
+                failedDetail.Contains("last confirmed capture=ended", StringComparison.Ordinal),
+                "An I/O failure keeps the last confirmed result available to the diagnostic dialog.");
+            Check.False(failedDetail.Contains("must stay out", StringComparison.Ordinal),
+                "The diagnostic snapshot excludes exception messages.");
+
         }
         finally
         {
@@ -197,6 +274,159 @@ internal static class WpdCaptureStageContracts
             root.Delete(recursive: true);
         }
     }
+
+    private static async Task RecordingDestinationPreparationWindowAsync()
+    {
+        var root = Directory.CreateTempSubdirectory("a0-wpd-recording-destination-screen-");
+        var client = new FakeClient();
+        var stage = new WpdCaptureStageViewModel(client, root.FullName);
+        var window = new MainWindow(root.FullName, stage);
+        try
+        {
+            window.Show();
+            await System.Windows.Threading.Dispatcher.Yield();
+            var shell = (OperatorShellViewModel)window.DataContext;
+            var canvas = (Grid)window.FindName("RootCanvas");
+            var stopped = State("state-initial");
+            var ready = Preparation(WpdV3RecordingDestinationPreparationStatus.Idle, allowed: true);
+            client.AcceptHello();
+            await stage.ApplyStateAsync(stopped);
+            stage.OpenSettingsCommand.Execute(null);
+            await PollAsync(stopped, ready);
+            Check.False(stage.PrepareRecordingDestinationCommand.CanExecute(null), "The preparation requires screen consent.");
+
+            shell.IsPhysicalShutterAckAccepted = true;
+            shell.IsExclusiveUseAckAccepted = true;
+            shell.AcceptSafetyCommand.Execute(null);
+            await PollAsync(State("state-live-ready"), ready);
+            Check.False(stage.PrepareRecordingDestinationCommand.CanExecute(null), "Preparation is refused while either live camera is active.");
+            Check.True(stage.RecordingDestinationPreparationReason.Contains("ライブを止めてください", StringComparison.Ordinal),
+                "The setup screen explains how to make the action available.");
+            await PollAsync(State("state-capture-composing"), ready);
+            Check.False(stage.PrepareRecordingDestinationCommand.CanExecute(null), "Preparation is refused while capture is composing.");
+            await PollAsync(stopped with { HoldsReadable = false }, ready);
+            Check.False(stage.PrepareRecordingDestinationCommand.CanExecute(null), "Unreadable holds block preparation.");
+            await PollAsync(stopped with { Holds = State("state-hold-power-cycle").Holds }, ready);
+            Check.False(stage.PrepareRecordingDestinationCommand.CanExecute(null), "An unresolved hold blocks preparation.");
+            await PollAsync(stopped, ready with { Allowed = false });
+            Check.False(stage.PrepareRecordingDestinationCommand.CanExecute(null), "The Agent must allow the operation.");
+
+            await PollAsync(stopped, ready);
+            var button = Reach(window, canvas, "WpdPrepareRecordingDestination");
+            Check.Equal("PCへ取り込む準備", button.Content?.ToString() ?? string.Empty);
+            stage.Confirm = confirmation =>
+            {
+                Check.True(confirmation.Text.Contains("カメラ内メモリー", StringComparison.Ordinal),
+                    "The confirmation explains the camera setting before any press.");
+                return false;
+            };
+            await ((AsyncRelayCommand)button.Command).ExecuteAsync(null);
+            Check.Equal(0, client.Calls.Count);
+            stage.Confirm = _ =>
+            {
+                stage.SetScreenAllowsActions(false);
+                return true;
+            };
+            await ((AsyncRelayCommand)button.Command).ExecuteAsync(null);
+            Check.Equal(0, client.Calls.Count);
+
+            stage.SetScreenAllowsActions(true);
+            stage.Confirm = _ => true;
+            await ((AsyncRelayCommand)button.Command).ExecuteAsync(null);
+            Check.Equal((WpdV3Press.PrepareRecordingDestination, -1), client.Calls.Single());
+            Check.False(stage.PrepareRecordingDestinationCommand.CanExecute(null), "An acknowledgement cannot enable another press.");
+            Check.Equal(0, stage.RecordingDestinationPreparationRows.Count);
+            stage.CloseSettingsCommand.Execute(null);
+            Check.False(stage.LiveCommand.CanExecute(null), "An acknowledged preparation blocks Live View until it settles.");
+            stage.OpenSettingsCommand.Execute(null);
+
+            await PollAsync(stopped, Preparation(WpdV3RecordingDestinationPreparationStatus.Running));
+            Check.False(stage.PrepareRecordingDestinationCommand.CanExecute(null), "An active preparation has no second press.");
+            Check.Equal(0, stage.RecordingDestinationPreparationRows.Count);
+            Check.True(stage.RecordingDestinationPreparationReason.Contains("準備しています", StringComparison.Ordinal),
+                "The setup screen distinguishes preparation in progress from completion.");
+
+            await PollAsync(stopped, Preparation(WpdV3RecordingDestinationPreparationStatus.Finished, rows:
+            [
+                new() { Alias = "CAM-A", Text = "カメラ内メモリーを確認しました" },
+                new() { Alias = "CAM-B", Text = "設定を確認できませんでした" },
+            ]));
+            window.UpdateLayout();
+            var rowText = VisualDescendants<TextBlock>(window)
+                .Where(text => text.IsVisible && text.DataContext is WpdV3RecordingDestinationPreparationRow).ToArray();
+            var primaryText = (SolidColorBrush)window.FindResource("TextPrimaryBrush");
+            foreach (var row in stage.RecordingDestinationPreparationRows)
+            {
+                foreach (var sentence in new[] { row.Alias, row.Text })
+                    Check.True(rowText.Any(text => text.Text == sentence &&
+                        text.Foreground is SolidColorBrush foreground && foreground.Color == primaryText.Color),
+                        "Each fixed camera alias and its own result use the light text color.");
+            }
+            Check.Equal(2, stage.RecordingDestinationPreparationRows.Count);
+            Check.False(stage.PrepareRecordingDestinationCommand.CanExecute(null), "Completed preparation is not repeated.");
+            stage.CloseSettingsCommand.Execute(null);
+            Check.True(stage.LiveCommand.CanExecute(null), "A confirmed close returns control to the usual live gate.");
+            Check.Equal(1, client.Calls.Count);
+        }
+        finally
+        {
+            window.Close();
+            await System.Windows.Threading.Dispatcher.Yield();
+            stage.Close();
+            root.Delete(recursive: true);
+        }
+
+        async Task PollAsync(WpdV3StateResult state, WpdV3RecordingDestinationPreparation preparation)
+        {
+            client.States.Enqueue(state with { });
+            client.PreparationStates.Enqueue(preparation);
+            await stage.PollOnceAsync();
+        }
+    }
+
+    private static async Task ShutdownWaitsForRecordingDestinationPreparationAsync()
+    {
+        var client = new FakeClient();
+        client.AcceptHello();
+        using var process = new FakeProcess();
+        var run = new WpdAgentRun<IWpdCameraAgentClientV3>(process);
+        var options = new WpdAgentLifecycleOptions { StopPollAttempts = 1, MaxStopPresses = 1 };
+        var talk = new WpdAgentTalkV3(_ => client, options, (_, _) => Task.CompletedTask, new WpdAgentAnswerTimes());
+        run.Attach(talk.CreateClient(run, new UnusedTransport()));
+        var preparation = (IWpdRecordingDestinationPreparationClient)run.Client;
+        await preparation.PrepareRecordingDestinationAsync(CancellationToken.None);
+        Check.True(run.PressAttempted && !run.TryBeginEnding(), "A preparation press prevents force-ending the Agent.");
+
+        var stopped = State("state-initial");
+        client.IsDistrusted = true;
+        client.StopLiveRefused = true;
+        foreach (var reason in new[] { "2台の記録先を準備しています。", "カメラとの接続が閉じたことを確認できませんでした。" })
+        {
+            // The Agent's regular state covers both cases even when the trusted extension cannot be read.
+            client.States.Enqueue(stopped with
+            {
+                Presses = stopped.Presses.Select(press => press with { Allowed = false, Reason = reason }).ToArray(),
+            });
+            var before = client.Calls.Count;
+            Check.False(await talk.StopAndWaitAsync(run, CancellationToken.None), "Stopped Live View does not confirm the settings connection closed.");
+            Check.Equal((WpdV3Press.StopLive, -1), client.Calls.Skip(before).Single());
+        }
+
+        client.States.Enqueue(stopped);
+        Check.True(await talk.StopAndWaitAsync(run, CancellationToken.None), "The regular state confirms shutdown after the connection closes, even when the Agent is distrusted.");
+        Check.Equal((WpdV3Press.StopLive, -1), client.Calls[^1]);
+        Check.Equal(4, client.Calls.Count);
+    }
+
+    private static WpdV3RecordingDestinationPreparation Preparation(WpdV3RecordingDestinationPreparationStatus status,
+        bool allowed = false, IReadOnlyList<WpdV3RecordingDestinationPreparationRow>? rows = null) =>
+        new()
+        {
+            Status = status,
+            Allowed = allowed,
+            Reason = allowed ? string.Empty : "この操作は受け付けられません",
+            Rows = rows ?? [],
+        };
 
     private static async Task ShutdownWaitsForCaptureAsync()
     {
@@ -234,21 +464,21 @@ internal static class WpdCaptureStageContracts
     private static Button Reach(MainWindow window, Grid canvas, string id)
     {
         window.UpdateLayout();
-        var button = VisualButtons(window).Single(candidate => AutomationProperties.GetAutomationId(candidate) == id && candidate.IsVisible);
+        var button = VisualDescendants<Button>(window).Single(candidate => AutomationProperties.GetAutomationId(candidate) == id && candidate.IsVisible);
         button.BringIntoView();
         window.UpdateLayout();
         OverlayReach.Require(canvas, button, id);
         return button;
     }
 
-    private static IEnumerable<Button> VisualButtons(DependencyObject element)
+    private static IEnumerable<T> VisualDescendants<T>(DependencyObject element) where T : DependencyObject
     {
         for (var index = 0; index < VisualTreeHelper.GetChildrenCount(element); index++)
         {
             var child = VisualTreeHelper.GetChild(element, index);
-            if (child is Button button)
-                yield return button;
-            foreach (var descendant in VisualButtons(child))
+            if (child is T match)
+                yield return match;
+            foreach (var descendant in VisualDescendants<T>(child))
                 yield return descendant;
         }
     }
@@ -280,15 +510,17 @@ internal static class WpdCaptureStageContracts
         return state with { Capture = state.Capture with { Result = result with { Images = images } } };
     }
 
-    private sealed class FakeClient : IWpdCameraAgentClientV3
+    private sealed class FakeClient : IWpdCameraAgentClientV3, IWpdRecordingDestinationPreparationClient
     {
         public List<(WpdV3Press Press, int Serial)> Calls { get; } = [];
         public Queue<WpdV3StateResult> States { get; } = new();
-        public Func<Task<WpdV3Reply<WpdV3StateResult>>>? ReadStateAsync { get; set; }
+        public Func<Task<WpdV3Reply<WpdV3StateResult>>>? StateReplyOverride { get; set; }
+        public Queue<WpdV3RecordingDestinationPreparation> PreparationStates { get; } = new();
         public WpdV3HelloResult? AcceptedHello { get; private set; }
         public IReadOnlyList<string> RegisteredAliases => AcceptedHello?.Cameras ?? [];
-        public bool IsDistrusted => false;
+        public bool IsDistrusted { get; set; }
         public bool IsVersionMismatch => false;
+        public bool StopLiveRefused { get; set; }
 
         public void AcceptHello() => AcceptedHello =
             WpdCameraAgentProtocolV3Codec.DeserializeHelloResponse(Fixture("hello"), "wd-0001").Value;
@@ -299,6 +531,21 @@ internal static class WpdCaptureStageContracts
             Record(WpdV3Press.ReleaseCameraHold, seenHoldSerial);
         public Task<WpdV3Reply<WpdV3PressResult>> ApproveCaptureSettingsAsync(int seenSettingsSerial, CancellationToken cancellationToken = default) =>
             Record(WpdV3Press.ApproveCaptureSettings, seenSettingsSerial);
+        public Task<WpdV3Reply<WpdV3PressResult>> PrepareRecordingDestinationAsync(CancellationToken cancellationToken = default) =>
+            Record(WpdV3Press.PrepareRecordingDestination, -1);
+        public Task<WpdV3Reply<WpdV3RecordingDestinationPreparation>> ReadRecordingDestinationPreparationAsync(
+            CancellationToken cancellationToken = default)
+        {
+            if (IsDistrusted)
+                throw new InvalidOperationException("The distrusted Agent cannot answer the extension.");
+            return Task.FromResult(PreparationStates.TryDequeue(out var state)
+                ? WpdV3Reply<WpdV3RecordingDestinationPreparation>.Accepted(state)
+                : WpdV3Reply<WpdV3RecordingDestinationPreparation>.Refused(new WpdV3Refusal
+                {
+                    ResultCode = WpdCameraAgentProtocolV3.RefusalCodes.UnsupportedOperation,
+                    Detail = WpdCameraAgentProtocolV3.RefusalDetails[WpdCameraAgentProtocolV3.RefusalCodes.UnsupportedOperation],
+                }));
+        }
 
         private Task<WpdV3Reply<WpdV3PressResult>> Record(WpdV3Press press, int serial)
         {
@@ -308,9 +555,19 @@ internal static class WpdCaptureStageContracts
 
         public Task<WpdV3Reply<WpdV3HelloResult>> HelloAsync(CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<WpdV3Reply<WpdV3StateResult>> GetStateAsync(CancellationToken cancellationToken = default) =>
-            ReadStateAsync?.Invoke() ?? Task.FromResult(WpdV3Reply<WpdV3StateResult>.Accepted(States.Dequeue()));
-        public Task<WpdV3Reply<WpdV3PressResult>> PressAsync(WpdV3Press press, CancellationToken cancellationToken = default) =>
-            Record(press, -1);
+            StateReplyOverride?.Invoke() ?? Task.FromResult(WpdV3Reply<WpdV3StateResult>.Accepted(States.Dequeue()));
+        public Task<WpdV3Reply<WpdV3PressResult>> PressAsync(WpdV3Press press, CancellationToken cancellationToken = default)
+        {
+            if (press != WpdV3Press.StopLive || !StopLiveRefused)
+                return Record(press, -1);
+            Calls.Add((press, -1));
+            return Task.FromResult(WpdV3Reply<WpdV3PressResult>.Refused(new WpdV3Refusal
+            {
+                ResultCode = WpdCameraAgentProtocolV3.RefusalCodes.PressNotAllowed,
+                Detail = WpdCameraAgentProtocolV3.RefusalDetails[WpdCameraAgentProtocolV3.RefusalCodes.PressNotAllowed],
+                Code = "liveNotRunning",
+            }));
+        }
         public Task<WpdV3Reply<WpdV3PressResult>> StepPositionAsync(string cameraAlias, WpdV3StepDirection direction,
             WpdV3StepSize size, int seenSerial, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public string? LastFocusAlias { get; private set; }

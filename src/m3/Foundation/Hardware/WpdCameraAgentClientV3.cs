@@ -67,6 +67,15 @@ public interface IWpdCameraAgentClientV3
     Task<WpdV3Reply<WpdV3CompositeFrameResult>> GetCompositeFrameAsync(CancellationToken cancellationToken = default);
 }
 
+/// <summary>Optional preparation of the fixed recording destination in a stage 3 internal candidate.</summary>
+public interface IWpdRecordingDestinationPreparationClient
+{
+    Task<WpdV3Reply<WpdV3RecordingDestinationPreparation>> ReadRecordingDestinationPreparationAsync(
+        CancellationToken cancellationToken = default);
+
+    Task<WpdV3Reply<WpdV3PressResult>> PrepareRecordingDestinationAsync(CancellationToken cancellationToken = default);
+}
+
 /// <summary>
 /// Typed client for <c>a0.camera-agent.wpd-dual.v3</c> (Issue #351, stage 3). One call sends exactly one request.
 /// Nothing here retries and nothing sends a press again: a press whose answer did not come is read from
@@ -98,7 +107,7 @@ public interface IWpdCameraAgentClientV3
 /// earlier versions and are not changed.
 /// </para>
 /// </remarks>
-public sealed class WpdCameraAgentClientV3 : IWpdCameraAgentClientV3
+public sealed class WpdCameraAgentClientV3 : IWpdCameraAgentClientV3, IWpdRecordingDestinationPreparationClient
 {
     /// <summary>Longest wait for hello, state, a frame, a hand step and a return to the automatic position. A frame is already in the Agent's memory.</summary>
     public static readonly TimeSpan DefaultRequestTimeout = TimeSpan.FromSeconds(5);
@@ -354,6 +363,30 @@ public sealed class WpdCameraAgentClientV3 : IWpdCameraAgentClientV3
             SeenSettingsSerial = seenSettingsSerial,
         };
         return await ExchangePressAsync(request, _stage3PressTimeout, requestId, sent, hello, cancellationToken).ConfigureAwait(false);
+    }
+
+    public Task<WpdV3Reply<WpdV3RecordingDestinationPreparation>> ReadRecordingDestinationPreparationAsync(
+        CancellationToken cancellationToken = default)
+    {
+        var aliases = RequireTrustedHello().Cameras;
+        var requestId = _requestIdFactory();
+        var request = WpdCameraAgentProtocolV3Codec.CreateRecordingDestinationPreparationRequest(requestId);
+        return ExchangeAsync(
+            request,
+            _requestTimeout,
+            json => WpdCameraAgentProtocolV3Codec.DeserializeRecordingDestinationPreparationResponse(json, requestId, aliases),
+            cancellationToken);
+    }
+
+    /// <summary>The Agent acknowledges the press. Read the preparation status for progress and completion.</summary>
+    public Task<WpdV3Reply<WpdV3PressResult>> PrepareRecordingDestinationAsync(CancellationToken cancellationToken = default)
+    {
+        var hello = RequireTrustedHello();
+        var requestId = _requestIdFactory();
+        var pressId = NewUnusedPressId();
+        var request = WpdCameraAgentProtocolV3Codec.CreatePrepareRecordingDestinationRequest(requestId, pressId);
+        var sent = new WpdV3PressResult { Press = WpdV3Press.PrepareRecordingDestination, PressId = pressId };
+        return ExchangePressAsync(request, _stage3PressTimeout, requestId, sent, hello, cancellationToken);
     }
 
     public async Task<WpdV3Reply<WpdFrameResult>> GetFrameAsync(

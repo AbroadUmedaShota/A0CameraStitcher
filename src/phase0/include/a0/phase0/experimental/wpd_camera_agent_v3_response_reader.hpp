@@ -44,7 +44,8 @@ struct WpdAgentV3Response {
     std::string request_id;
     std::string result_code;
     std::variant<std::monostate, WpdAgentV3HelloPayload, WpdAgentV3StatePayload, WpdAgentV3PressPayload,
-                 WpdAgentFramePayload, WpdAgentV2CompositeFramePayload, WpdAgentV3RefusalPayload>
+                 WpdAgentFramePayload, WpdAgentV2CompositeFramePayload, WpdAgentV3RefusalPayload,
+                 WpdAgentV3RecordingDestinationPreparation>
         payload;
 };
 
@@ -93,6 +94,14 @@ struct WpdAgentV3ResponseExpectation {
 
     [[nodiscard]] static WpdAgentV3ResponseExpectation ForCompositeFrame(std::string request_id) {
         return WpdAgentV3ResponseExpectation(WpdAgentV3Operation::CompositeFrame, std::move(request_id));
+    }
+
+    [[nodiscard]] static WpdAgentV3ResponseExpectation ForRecordingDestinationPreparation(
+        std::string request_id, std::vector<std::string> registered_aliases) {
+        WpdAgentV3ResponseExpectation expectation(
+            WpdAgentV3Operation::RecordingDestinationPreparation, std::move(request_id));
+        expectation.registered_aliases = std::move(registered_aliases);
+        return expectation;
     }
 
     // Only a refusal is read. Without the press, a PressNotAllowed cannot be
@@ -696,6 +705,7 @@ namespace wpd_agent_v3_detail {
     switch (left.press) {
     case WpdAgentV3Press::StartLive:
     case WpdAgentV3Press::StopLive:
+    case WpdAgentV3Press::PrepareRecordingDestination:
         return true;
     case WpdAgentV3Press::AutoFocus:
     case WpdAgentV3Press::FocusNear:
@@ -713,6 +723,55 @@ namespace wpd_agent_v3_detail {
         return left.seen_settings_serial == right.seen_settings_serial;
     }
     return false;
+}
+
+[[nodiscard]] inline const char* ReadRecordingDestinationPreparation(
+    const JsonValue& payload, WpdAgentV3RecordingDestinationPreparation& out) {
+    if (!HasExactKeys(payload, {"status", "allowed", "reason", "rows"})) {
+        return "the preparation fields are not the documented fields";
+    }
+    const JsonValue* status = Member(payload, "status", JsonKind::string);
+    const JsonValue* allowed = Member(payload, "allowed", JsonKind::boolean);
+    const JsonValue* reason = Member(payload, "reason", JsonKind::string);
+    const JsonValue* rows = Member(payload, "rows", JsonKind::array);
+    if (!status || !allowed || !reason || !rows) return "a preparation field has the wrong type";
+    const auto known_status = WpdAgentV3RecordingDestinationPreparationStatusFromName(status->string);
+    if (!known_status) return "the preparation status is unknown";
+    if (rows->array.size() != 2U) return "the preparation must report two rows";
+    out.status = *known_status;
+    out.allowed = allowed->boolean;
+    out.reason = reason->string;
+    for (const auto& value : rows->array) {
+        if (!HasExactKeys(value, {"alias", "text"})) return "the preparation row fields are not the documented fields";
+        const JsonValue* alias = Member(value, "alias", JsonKind::string);
+        const JsonValue* text = Member(value, "text", JsonKind::string);
+        if (!alias || !text) return "a preparation row has the wrong type";
+        out.rows.push_back({alias->string, text->string});
+    }
+    return nullptr;
+}
+
+[[nodiscard]] constexpr bool IsRecordingDestinationPreparationRefusal(
+    WpdAgentV3Rejection refusal, bool is_press) noexcept {
+    switch (refusal) {
+    case WpdAgentV3Rejection::RequestTooLarge:
+    case WpdAgentV3Rejection::MalformedEnvelope:
+    case WpdAgentV3Rejection::UnexpectedField:
+    case WpdAgentV3Rejection::InvalidFieldType:
+    case WpdAgentV3Rejection::WpdDualProtocolRequired:
+    case WpdAgentV3Rejection::InvalidRequestId:
+    case WpdAgentV3Rejection::UnsupportedOperation:
+    case WpdAgentV3Rejection::AgentFailure:
+        return true;
+    case WpdAgentV3Rejection::UnknownPress:
+    case WpdAgentV3Rejection::InvalidPressId:
+    case WpdAgentV3Rejection::PressAlreadySeen:
+    case WpdAgentV3Rejection::PressIdTableFull:
+    case WpdAgentV3Rejection::PressNotAllowed:
+        return is_press;
+    default:
+        return false;
+    }
 }
 
 } // namespace wpd_agent_v3_detail
@@ -801,6 +860,11 @@ namespace wpd_agent_v3_detail {
         // Check 1.
         const std::optional<WpdAgentV3Rejection> rejection = WpdAgentV3RejectionFromCode(result_code->string);
         if (!rejection.has_value()) return violation("the refusal code is not a known code");
+        const bool preparation_press = expectation.refused_press == WpdAgentV3Press::PrepareRecordingDestination;
+        if ((preparation_press || expectation.operation == WpdAgentV3Operation::RecordingDestinationPreparation) &&
+            !IsRecordingDestinationPreparationRefusal(*rejection, preparation_press)) {
+            return violation("the refusal code is not a code of this preparation operation");
+        }
         const bool not_allowed = *rejection == WpdAgentV3Rejection::PressNotAllowed;
         const bool fields = not_allowed ? HasExactKeys(*payload, {"detail", "code"}) : HasExactKeys(*payload, {"detail"});
         if (!fields) return violation("the refusal payload fields are not the documented fields");
@@ -838,8 +902,9 @@ namespace wpd_agent_v3_detail {
     const std::optional<WpdAgentV3Operation> operation = [&]() -> std::optional<WpdAgentV3Operation> {
         for (const WpdAgentV3Operation candidate :
              {WpdAgentV3Operation::Hello, WpdAgentV3Operation::State, WpdAgentV3Operation::Press,
-              WpdAgentV3Operation::Frame, WpdAgentV3Operation::CompositeFrame}) {
-            if (WpdAgentV2SuccessCode(candidate) == result_code->string) return candidate;
+              WpdAgentV3Operation::Frame, WpdAgentV3Operation::CompositeFrame,
+              WpdAgentV3Operation::RecordingDestinationPreparation}) {
+            if (WpdAgentV3SuccessCode(candidate) == result_code->string) return candidate;
         }
         return std::nullopt;
     }();
@@ -904,6 +969,15 @@ namespace wpd_agent_v3_detail {
             return violation(reason);
         }
         response.payload = std::move(composite);
+        break;
+    }
+    case WpdAgentV3Operation::RecordingDestinationPreparation: {
+        WpdAgentV3RecordingDestinationPreparation preparation;
+        if (const char* reason = ReadRecordingDestinationPreparation(*payload, preparation)) return violation(reason);
+        if (const char* reason = CheckWpdAgentV3RecordingDestinationPreparation(preparation, expectation.registered_aliases)) {
+            return violation(reason);
+        }
+        response.payload = std::move(preparation);
         break;
     }
     }

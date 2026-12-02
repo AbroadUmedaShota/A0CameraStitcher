@@ -4,6 +4,7 @@
 #include "a0/phase0/experimental/camera_hold.hpp"
 #include "a0/phase0/experimental/capture_stage_text.hpp"
 #include "a0/phase0/experimental/d810_capture_block_reader.hpp"
+#include "a0/phase0/experimental/recording_destination_preparation.hpp"
 #include "a0/phase0/experimental/wpd_agent_paths.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_capture_job.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_press_judge.hpp"
@@ -18,6 +19,7 @@
 #include <optional>
 #include <random>
 #include <ranges>
+#include <stop_token>
 #include <type_traits>
 #include <unordered_set>
 #include <variant>
@@ -71,13 +73,6 @@ inline bool ValidMapDigest(std::string_view digest) {
     });
 }
 
-inline bool ValidSettingsValues(const WpdAgentCaptureSettingsValues& values) {
-    for (std::size_t i = 0; i < values.size(); ++i) {
-        if (!ProductCapturePropertyDataAllowed(kProductCaptureProperties[i].code, values[i])) return false;
-    }
-    return true;
-}
-
 inline bool ValidSettingsLengths(const WpdAgentCaptureSettingsValues& values) {
     for (std::size_t i = 0; i < values.size(); ++i) {
         const auto& property = kProductCaptureProperties[i];
@@ -98,11 +93,14 @@ inline text::SettingsSummary SummarizeSettings(const WpdAgentCaptureSettingsValu
     const auto shutter = SettingNumber(values, 0x500du);
     constexpr std::uint32_t units_per_second = 10000;
     const auto divisor = std::gcd(shutter, units_per_second);
+    const auto& white_balance = D810SettingOf(D810SettingId::WhiteBalance);
+    const auto& metering = D810SettingOf(D810SettingId::Metering);
     return {SettingNumber(values, 0x500fu), shutter / divisor, units_per_second / divisor,
-        SettingNumber(values, 0x5007u)};
+        SettingNumber(values, 0x5007u), FormatD810Setting(white_balance, SettingNumber(values, white_balance.code)),
+        FormatD810Setting(metering, SettingNumber(values, metering.code))};
 }
 
-inline std::optional<text::SettingDifference> SettingDifference(
+inline std::vector<text::SettingDifference> SettingDifferences(
     const WpdAgentCaptureSettingsValues& first, const WpdAgentCaptureSettingsValues& second) {
     constexpr std::array differences{
         std::pair{0x500eu, text::SettingDifference::ExposureMode},
@@ -112,17 +110,40 @@ inline std::optional<text::SettingDifference> SettingDifference(
         std::pair{0x5007u, text::SettingDifference::Aperture},
         std::pair{0x5005u, text::SettingDifference::WhiteBalance},
         std::pair{0x500bu, text::SettingDifference::Metering}};
+    std::vector<text::SettingDifference> changed;
     for (const auto& [property, difference] : differences) {
         const auto index = static_cast<std::size_t>(FindProductCaptureProperty(property) - kProductCaptureProperties.data());
-        if (first[index] != second[index]) return difference;
+        if (first[index] != second[index]) changed.push_back(difference);
     }
-    return std::nullopt;
+    return changed;
 }
 
 inline std::string_view RefusalText(WpdAgentV3PressCode code) {
     const auto name = WpdAgentV3PressCodeName(code);
     const auto found = std::ranges::find(text::kPressRefusals, name, &text::Refusal::code);
     return found == text::kPressRefusals.end() ? std::string_view{} : found->text;
+}
+
+inline std::string PreparationResultText(const std::optional<RecordingDestinationPreparationResult>& result) {
+    using Status = RecordingDestinationPreparationStatus;
+    if (!result) return "未実施です。";
+    switch (result->status) {
+    case Status::PreparedCameraMemory: return "本体メモリーへ変更し、記録先を確認しました。";
+    case Status::AlreadyCameraMemory: return "記録先はすでに本体メモリーです。";
+    case Status::OpenFailed: return "登録済みカメラとの接続を確認できませんでした。";
+    case Status::LiveStateReadFailed: return "ライブビューの状態を確認できませんでした。";
+    case Status::LiveActive: return "ライブビューが動作中のため中止しました。";
+    case Status::DestinationReadFailed: return "記録先を読み取れませんでした。";
+    case Status::UnknownDestination: return "記録先の値を確認できませんでした。";
+    case Status::WriteUnsupported: return "本体メモリーへ変更できることを確認できませんでした。";
+    case Status::WriteUnconfirmed: return "記録先の変更結果を確認できませんでした。";
+    case Status::ReadbackMismatch: return "変更後の記録先が本体メモリーと一致しませんでした。";
+    case Status::CloseUnconfirmed: return "カメラとの接続が閉じたことを確認できませんでした。";
+    case Status::InvalidBoundary:
+    case Status::Retained:
+    case Status::ReturnedToCard: return "準備の結果を確認できませんでした。";
+    }
+    return "準備の結果を確認できませんでした。";
 }
 
 inline std::vector<WpdAgentV3PressRefusalText> PressRefusals() {
@@ -285,6 +306,7 @@ struct WpdAgentStage3Boundaries {
     std::function<void()> before_capture_restart;
     std::function<bool(Stage2Session&)> request_capture_stop;
     std::function<WpdAgentCaptureCloseProgress(Stage2Session&)> capture_closed;
+    std::function<void(std::string_view)> capture_log;
     // The tilt against the mat (display only; nothing that decides reads it). Empty `measure_mat_tilt`: nothing is measured and every
     // photoTilt is none. The measuring reads one verified original and measures it; the step runs the measuring at the priority the host
     // wants (empty: as it is); the log takes one line of numbers and codes.
@@ -297,6 +319,11 @@ struct WpdAgentStage3Boundaries {
     std::function<WpdAgentV3FocusRow(Stage2Session&, const std::string&)> focus_view;
     std::function<bool(Stage2Session&, const std::string&, WpdAgentV3Press)> reserve_focus;
     std::function<bool(Stage2Session&)> focus_busy;
+    // Empty in the standard Agent. An injected worker owns its connections until
+    // it returns. It rechecks registration and holds before touching either body,
+    // and stops new work on the supplied stop signal or deadline.
+    std::function<RecordingDestinationPreparationPairResult(
+        std::string_view, std::stop_token, WpdAgentStillClock::time_point)> prepare_recording_destination;
 };
 
 template<class Stage2Session>
@@ -320,15 +347,18 @@ public:
     void Tick() {
         stage2_.Tick();
         AdvanceCapture();
+        AdvancePreparation();
         AdvanceMatTilt();
     }
     void RequestStop() {
         if (capture_) capture_->control->ending.store(true);
+        if (preparation_worker_.valid()) preparation_stop_.request_stop();
         stage2_.RequestStop();
     }
     void StopAndClose() {
         if (capture_) {
             capture_->control->ending.store(true);
+            LogWpdCapture(boundaries_.capture_log, {{"stage", "shutdown"}, {"outcome", "stopping"}});
             auto completion = StopCompletion(capture_->id);
             if (capture_->worker.valid()) {
                 const auto wait = capture_close_unconfirmed_?std::chrono::seconds{0}:kWpdAgentStillCloseBudget;
@@ -336,15 +366,26 @@ public:
                     // The host exits retaining its process lease. The future
                     // and its session stay alive until that exit.
                     capture_close_unconfirmed_ = true;
+                    LogWpdCapture(boundaries_.capture_log, {{"stage", "shutdown"}, {"outcome", "timeout"}});
                     throw std::runtime_error("capture worker did not close");
                 }
                 try { completion = capture_->worker.get(); }
-                catch (...) {}
+                catch (...) { LogWpdCapture(boundaries_.capture_log, {{"stage", "worker"}, {"outcome", "failed"}}); }
             }
             FinishCapture(std::move(completion), false);
         }
+        if (preparation_worker_.valid()) {
+            preparation_stop_.request_stop();
+            const auto wait = preparation_close_unconfirmed_ ? std::chrono::seconds{0} : kWpdAgentStillCloseBudget;
+            if (preparation_worker_.wait_for(wait) != std::future_status::ready) {
+                preparation_close_unconfirmed_ = true;
+                throw std::runtime_error("recording destination worker did not close");
+            }
+            FinishPreparation();
+        }
         stage2_.StopAndClose();
         if (capture_close_unconfirmed_) throw std::runtime_error("capture session close was not confirmed");
+        if (preparation_close_unconfirmed_) throw std::runtime_error("recording destination session close was not confirmed");
         // The cameras are closed and confirmed before the measuring is waited for: the measuring only reads a saved original and never
         // uses a camera or stage 2, so a long measuring must not delay the close of the cameras or the count of their close budget.
         // When the close was not confirmed, the host ends the process without running destructors and the wait is not made.
@@ -386,10 +427,22 @@ public:
             state.capture.status = WpdAgentV3CaptureStatus::Ended;
             state.capture.result = capture_result_;
         }
+        const auto warning = std::ranges::find_if(state.settings.rows, [](const WpdAgentV3Row& row) {
+            return row.kind == "settingsWarning";
+        });
+        if (warning != state.settings.rows.end()) state.capture.rows.push_back(*warning);
         const auto add = [&](WpdAgentV3Press press, std::optional<WpdAgentV3PressCode> code) {
             state.presses.push_back({press, !code, code ? std::string(RefusalText(*code)) : std::string{}});
         };
-        if (capture_) {
+        if (PreparationBlocksControls()) {
+            for (const auto press : kWpdAgentV3Presses) {
+                if (press == WpdAgentV3Press::CapturePair) {
+                    state.presses.push_back({press, false, std::string(capture_reason)});
+                } else {
+                    state.presses.push_back({press, false, std::string(PreparationControlReason())});
+                }
+            }
+        } else if (capture_) {
             for (const auto press : kWpdAgentV3Presses) {
                 if (press == WpdAgentV3Press::CapturePair) {
                     state.presses.push_back({press, !capture, std::string(capture_reason)});
@@ -411,7 +464,8 @@ public:
         const bool pair_live = Live(*live);
         const bool write_blocked = FocusConnected() && !capture_ && pair_live && SettingsWriteBlocked();
         for (const auto& camera : state.cameras) state.focus.push_back(FocusRow(camera, pair_live, write_blocked));
-        if (!capture_) {
+        // The capture and the recording destination branches above already wrote the whole fixed table.
+        if (!capture_ && !PreparationBlocksControls()) {
             for (const auto press : {WpdAgentV3Press::AutoFocus, WpdAgentV3Press::FocusNear, WpdAgentV3Press::FocusFar}) {
                 const bool allowed = std::ranges::any_of(state.focus, [press](const auto& row) { return FocusAction(row, press).allowed; });
                 add(press, allowed ? std::nullopt : std::optional{Code::FocusUnavailable});
@@ -423,26 +477,70 @@ public:
         return state;
     }
 
+    bool SupportsRecordingDestinationPreparation() const noexcept {
+        return static_cast<bool>(boundaries_.prepare_recording_destination);
+    }
+
+    WpdAgentV3RecordingDestinationPreparation RecordingDestinationPreparation() {
+        using Status = WpdAgentV3RecordingDestinationPreparationStatus;
+        using wpd_agent_v3_session_detail::PreparationResultText;
+        if (preparation_worker_.valid())
+            return {Status::Running, false, std::string(PreparationControlReason()),
+                {{"CAM-A", "右のカメラが閉じたことを確認してから準備します。"}, {"CAM-B", "右から順に準備しています。"}}};
+        if (preparation_attempted_) {
+            std::string_view reason = "2台分の準備が完了しませんでした。";
+            if (preparation_close_unconfirmed_) reason = PreparationControlReason();
+            else if (preparation_result_ && preparation_result_->Ready()) reason = "2台とも本体メモリーへの準備ができました。";
+            if (preparation_result_)
+                return {Status::Finished, false, std::string(reason),
+                    {{"CAM-A", PreparationResultText(preparation_result_->camera_a)},
+                     {"CAM-B", PreparationResultText(preparation_result_->camera_b)}}};
+            const auto row = preparation_close_unconfirmed_ ? std::string(reason) : PreparationResultText(std::nullopt);
+            return {Status::Finished, false, std::string(reason), {{"CAM-A", row}, {"CAM-B", row}}};
+        }
+
+        const auto idle = [](std::string reason) {
+            return WpdAgentV3RecordingDestinationPreparation{Status::Idle, reason.empty(), std::move(reason),
+                {{"CAM-A", "未実施です。"}, {"CAM-B", "未実施です。"}}};
+        };
+        if (!SupportsRecordingDestinationPreparation())
+            return idle("この撮影用アプリでは記録先を準備できません。");
+        const auto state = stage2_.State();
+        const auto* live = std::get_if<WpdAgentV2StatePayload>(&state);
+        if (!live) return idle("カメラの状態を確認できませんでした。");
+        const auto refusal = PreparationRefusal(*live, RegisteredAliases(), MapDigest());
+        return idle(refusal ? std::string(wpd_agent_v3_session_detail::RefusalText(*refusal)) : std::string{});
+    }
+
     // Called only by the future non-shooting preflight while the host lock is held. Pipe input never supplies these values.
     void ObservePreflightSettings(std::string_view digest, const WpdAgentCaptureSettingsValues& first,
         const WpdAgentCaptureSettingsValues& second) {
         using namespace wpd_agent_v3_session_detail;
         settings_ = {};
         if (!ValidMapDigest(digest) || digest != MapDigest() || !ValidSettingsLengths(first) || !ValidSettingsLengths(second)) return;
-        if (first != second) {
+        const bool different = first != second;
+        if (!WpdAgentCaptureSettingsPairAllowed(first, second)) {
+            if (!different) return;
             settings_.map_digest = digest;
             settings_.serial = NewSettingsSerial();
             settings_.status = WpdAgentV3SettingsStatus::Mismatch;
-            settings_.difference = SettingDifference(first, second);
+            const auto differences = SettingDifferences(first, second);
+            if (!differences.empty()) settings_.difference = differences.front();
             return;
         }
-        if (!ValidSettingsValues(first)) return;
-        const auto summary = SummarizeSettings(first);
-        if (summary.iso == 0 || summary.shutter_seconds_numerator == 0 || summary.aperture_hundredths == 0) return;
+        auto left = SummarizeSettings(first);
+        if (!left.Valid()) return;
+        if (different) {
+            auto right = SummarizeSettings(second);
+            auto differences = SettingDifferences(first, second);
+            if (!right.Valid() || differences.empty()) return;
+            settings_.pair = text::SettingsPairSummary{std::move(left), std::move(right), std::move(differences)};
+        } else {
+            settings_.summary = std::move(left);
+        }
         settings_.map_digest = digest;
         settings_.serial = NewSettingsSerial();
-        settings_.summary = summary;
-        const auto record = WpdAgentCaptureApprovalRecord(digest, first);
+        const auto record = WpdAgentCaptureApprovalRecord(digest, first, second);
         settings_.record.assign(record.begin(), record.end());
         settings_.status = MatchesApprovedRecord() ? WpdAgentV3SettingsStatus::Approved : WpdAgentV3SettingsStatus::NotApproved;
     }
@@ -450,6 +548,11 @@ public:
     std::optional<WpdAgentV3PressCode> Press(const WpdAgentV3Request& request) {
         using Press = WpdAgentV3Press;
         using Code = WpdAgentV3PressCode;
+        if (PreparationBlocksControls()) {
+            if (request.press == Press::PrepareRecordingDestination && preparation_worker_.valid()) return Code::CaptureRunning;
+            if (request.press == Press::StopLive) return Code::LiveNotRunning;
+            throw std::runtime_error("recording destination transaction still owns the camera boundary");
+        }
         if (capture_) {
             if (request.press != Press::StopLive) return Code::CaptureRunning;
             if (!CanStopCapture()) return Code::LiveNotRunning;
@@ -473,6 +576,15 @@ public:
         const auto base = stage2_.State();
         const auto* live = std::get_if<WpdAgentV2StatePayload>(&base);
         if (!live) throw std::runtime_error("camera state cannot be read");
+        if (request.press == Press::PrepareRecordingDestination) {
+            if (!SupportsRecordingDestinationPreparation() || preparation_attempted_)
+                throw std::runtime_error("recording destination preparation is unavailable");
+            auto digest = MapDigest();
+            if (const auto refusal = PreparationRefusal(*live, RegisteredAliases(), digest)) return refusal;
+            BeginPreparation(std::move(digest));
+            return std::nullopt;
+        }
+        // A recording destination transaction never reaches here: the check at the top refuses every press.
         if (request.press == Press::AutoFocus || request.press == Press::FocusNear || request.press == Press::FocusFar) {
             if (!Live(*live) || capture_close_unconfirmed_) return Code::LiveNotRunning;
             const auto camera = std::ranges::find(live->cameras, request.camera_alias, &WpdAgentCameraStatus::alias);
@@ -493,7 +605,11 @@ public:
         const auto aliases = RegisteredAliases();
         const auto holds = ReadCameraHolds(holds_, holds_location_, aliases, digest);
         if (request.press == Press::CapturePair) {
-            if (const auto refusal = CaptureRefusal(*live, holds, request.seen_serial, placement)) return refusal;
+            if (const auto refusal = CaptureRefusal(*live, holds, request.seen_serial, placement)) {
+                LogWpdCapture(boundaries_.capture_log,
+                    {{"stage", "request"}, {"outcome", "refused"}, {"reason", WpdAgentV3PressCodeName(*refusal)}});
+                return refusal;
+            }
             return BeginCapture(aliases, digest, request.seen_serial);
         }
         if (request.press == Press::ReleaseCameraHold) {
@@ -524,6 +640,7 @@ private:
         std::uint32_t serial{};
         std::string map_digest;
         std::optional<capture_stage_text::SettingsSummary> summary;
+        std::optional<capture_stage_text::SettingsPairSummary> pair;
         std::optional<capture_stage_text::SettingDifference> difference;
         std::vector<unsigned char> record;
     };
@@ -599,6 +716,7 @@ private:
         if (row.alias != camera.alias) throw std::logic_error("focus state belongs to another camera");
         std::string reason;
         if (capture_) reason = "撮影中です";
+        else if (PreparationBlocksControls()) reason = std::string(PreparationControlReason());
         else if (capture_close_unconfirmed_ || !live_pair) reason = "ライブが停止しています";
         else if (write_blocked) reason = "設定の書き込みの確認を待っています";
         else if (!camera.frame_age_ms || *camera.frame_age_ms >= 2000U) reason = "映像を待っています";
@@ -624,7 +742,7 @@ private:
         if (capture_) return Code::CaptureRunning;
         const bool composite_ready = placement.source == WpdAgentV3PlacementSource::None ||
             state.composite.status != WpdAgentV2CompositeStatus::Unavailable;
-        const bool live = !capture_close_unconfirmed_ && Live(state);
+        const bool live = !capture_close_unconfirmed_ && !PreparationBlocksControls() && Live(state);
         const bool connected = boundaries_.capture_ready && boundaries_.freeze_capture && boundaries_.capture_lifetime_permits;
         const bool focus_busy = FocusConnected() && boundaries_.focus_busy(stage2_);
         const bool ready = !focus_busy && composite_ready && (!connected || (live && boundaries_.capture_lifetime_permits() &&
@@ -640,6 +758,71 @@ private:
             capture_->control->stage.load() != WpdAgentV3CaptureStatus::Composing;
     }
 
+    std::optional<Code> PreparationRefusal(const WpdAgentV2StatePayload& state,
+        const std::vector<std::string>& aliases, std::string_view digest) {
+        if (capture_) return Code::CaptureRunning;
+        if (capture_close_unconfirmed_ || !SessionsClosed(state)) return Code::LiveRunning;
+        // A focus operation still owns a camera of the Live view: the preparation waits for it like for the Live view.
+        if (FocusConnected() && boundaries_.focus_busy(stage2_)) return Code::LiveRunning;
+        if (aliases != std::vector<std::string>{"CAM-A", "CAM-B"} || digest.empty()) return Code::HoldRecordUnreadable;
+        const auto holds = ReadCameraHolds(holds_, holds_location_, aliases, digest);
+        if (!holds.holds_readable) return Code::HoldRecordUnreadable;
+        if (!holds.holds.empty()) return Code::CameraHold;
+        if (SettingsWriteBlocked()) return Code::SettingsWriteHold;
+        return std::nullopt;
+    }
+
+    bool PreparationBlocksControls() const noexcept {
+        return preparation_worker_.valid() || preparation_close_unconfirmed_;
+    }
+
+    std::string_view PreparationControlReason() const noexcept {
+        return preparation_close_unconfirmed_ ? "カメラとの接続が閉じたことを確認できませんでした。"
+            : "2台の記録先を準備しています。";
+    }
+
+    void BeginPreparation(std::string digest) {
+        preparation_attempted_ = true;
+        preparation_deadline_ = WpdAgentStillClock::now() + std::chrono::seconds{30};
+        try {
+            preparation_worker_ = std::async(std::launch::async,
+                [run = boundaries_.prepare_recording_destination, digest = std::move(digest),
+                    token = preparation_stop_.get_token(), deadline = preparation_deadline_] {
+                    return run(digest, token, deadline);
+                });
+        } catch (...) {
+            // No worker started. The accepted press still has a final result and cannot run again.
+        }
+    }
+
+    void AdvancePreparation() {
+        if (!preparation_worker_.valid()) return;
+        if (preparation_worker_.wait_for(std::chrono::seconds{0}) == std::future_status::ready) {
+            FinishPreparation();
+            return;
+        }
+        const auto now = WpdAgentStillClock::now();
+        if (now >= preparation_deadline_) preparation_stop_.request_stop();
+        if (now >= preparation_deadline_ + kWpdAgentStillCloseBudget) {
+            preparation_close_unconfirmed_ = true;
+            throw std::runtime_error("recording destination worker exceeded its shutdown budget");
+        }
+    }
+
+    void FinishPreparation() noexcept {
+        const auto unconfirmed = [](const auto& body) {
+            return body && body->status == RecordingDestinationPreparationStatus::CloseUnconfirmed;
+        };
+        try {
+            preparation_result_ = preparation_worker_.get();
+            preparation_close_unconfirmed_ = preparation_close_unconfirmed_ || unconfirmed(preparation_result_->camera_a) ||
+                unconfirmed(preparation_result_->camera_b);
+        } catch (...) {
+            // A worker that cannot attest to its close leaves the hardware boundary closed to new work.
+            preparation_close_unconfirmed_ = true;
+        }
+    }
+
     static WpdAgentStillCaptureCompletion StopCompletion(const record_store::RunId& id) {
         WpdAgentStillCaptureCompletion completion;
         completion.result.run_id = id.Str();
@@ -651,11 +834,19 @@ private:
 
     std::optional<Code> BeginCapture(const std::vector<std::string>& aliases, const std::string& digest, std::uint32_t serial) {
         const auto id = record_store::RunId::Check(record_store::NewRunId());
-        if (!id || digest.empty()) return Code::CompositeNotReady;
+        if (!id || digest.empty()) {
+            LogWpdCapture(boundaries_.capture_log, {{"stage", "request"}, {"outcome", "refused"}, {"reason", "transaction_context"}});
+            return Code::CompositeNotReady;
+        }
         const auto deadline = WpdAgentStillClock::now() + std::chrono::seconds{180};
         auto job = boundaries_.freeze_capture(stage2_, *id, aliases, digest, deadline, serial);
-        if (!job || !job->run || !job->finish) return Code::CompositeNotReady;
+        if (!job || !job->run || !job->finish) {
+            LogWpdCapture(boundaries_.capture_log, {{"stage", "request"}, {"outcome", "refused"}, {"reason", "freeze_failed"}});
+            return Code::CompositeNotReady;
+        }
         capture_.emplace(ActiveCapture{*id, deadline, WpdAgentStillClock::now() + kWpdAgentStillCloseBudget, std::move(*job)});
+        LogWpdCapture(boundaries_.capture_log, {{"stage", "request"}, {"outcome", "accepted"}});
+        LogWpdCapture(boundaries_.capture_log, {{"stage", "live_stop"}, {"outcome", "requested"}});
         WpdAgentV2Request stop;
         stop.operation = WpdAgentV2Operation::Press;
         stop.press = WpdAgentV2Press::StopLive;
@@ -666,6 +857,7 @@ private:
                 return std::nullopt;
             }
         } catch (...) {}
+        LogWpdCapture(boundaries_.capture_log, {{"stage", "live_stop"}, {"outcome", "failed"}});
         FinishCapture(StopCompletion(*id), false);
         return std::nullopt;
     }
@@ -689,12 +881,14 @@ private:
                     WpdAgentStillClock::now() >= active.deadline + kWpdAgentStillCloseBudget) {
                     active.control->ending.store(true);
                     capture_close_unconfirmed_ = true;
+                    LogWpdCapture(boundaries_.capture_log, {{"stage", "worker"}, {"outcome", "timeout"}});
                     throw std::runtime_error("capture worker exceeded its shutdown budget");
                 }
                 return;
             }
             auto completion = StopCompletion(active.id);
-            try { completion = active.worker.get(); } catch (...) {}
+            try { completion = active.worker.get(); }
+            catch (...) { LogWpdCapture(boundaries_.capture_log, {{"stage", "worker"}, {"outcome", "failed"}}); }
             FinishCapture(std::move(completion), true);
             return;
         }
@@ -703,10 +897,14 @@ private:
         if (closed == WpdAgentCaptureCloseProgress::Waiting && WpdAgentStillClock::now() < active.live_close_deadline) return;
         if (closed != WpdAgentCaptureCloseProgress::Closed) {
             capture_close_unconfirmed_ = true;
+            LogWpdCapture(boundaries_.capture_log, {{"stage", "live_close"},
+                {"outcome", closed == WpdAgentCaptureCloseProgress::Waiting ? "timeout" : "failed"}});
             FinishCapture(StopCompletion(active.id), false);
             return;
         }
+        LogWpdCapture(boundaries_.capture_log, {{"stage", "live_close"}, {"outcome", "confirmed"}});
         if (active.control->stop_requested.load() || active.control->ending.load() || WpdAgentStillClock::now() >= active.deadline) {
+            LogWpdCapture(boundaries_.capture_log, {{"stage", "worker"}, {"outcome", "skipped"}, {"reason", "stop_or_deadline"}});
             FinishCapture(StopCompletion(active.id), false);
             return;
         }
@@ -718,6 +916,7 @@ private:
                 return frozen(holds_, *control);
             });
         } catch (...) {
+            LogWpdCapture(boundaries_.capture_log, {{"stage", "worker"}, {"outcome", "failed"}, {"reason", "launch"}});
             FinishCapture(StopCompletion(active.id), false);
         }
     }
@@ -731,7 +930,14 @@ private:
         catch (...) { permit_restart = false; }
         if (completion.settings) {
             const auto& settings = *completion.settings;
-            try { ObservePreflightSettings(settings.digest, settings.bodies[0], settings.bodies[1]); }
+            try {
+                ObservePreflightSettings(settings.digest, settings.bodies[0], settings.bodies[1]);
+                if (settings_.status == WpdAgentV3SettingsStatus::Approved && settings_.pair &&
+                    completion.result.rows.size() < kWpdAgentV3MaxRows) {
+                    if (auto warning = capture_stage_text::DescribeSettingsWarning(*settings_.pair))
+                        completion.result.rows.push_back({std::string(warning->kind), std::move(warning->text)});
+                }
+            }
             catch (...) { settings_ = {}; }
         }
         // The tilt against the mat is measured once for this pair, after the capture is over. A capture that was not complete and published
@@ -742,6 +948,10 @@ private:
         }
         capture_result_ = std::move(completion.result);
         capture_.reset();
+        LogWpdCapture(boundaries_.capture_log, {{"stage", "finish"},
+            {"camera_side", WpdAgentV3CameraSideName(capture_result_->camera_side)},
+            {"result", WpdAgentV3ResultKindName(capture_result_->kind)},
+            {"close_unconfirmed", capture_close_unconfirmed_ ? "1" : "0"}});
         if (!permit_restart || stopped || capture_close_unconfirmed_ || !completion.may_restart || !boundaries_.before_capture_restart) return;
         try {
             const auto current = ReadCameraHolds(holds_, holds_location_, RegisteredAliases(), MapDigest());
@@ -790,7 +1000,8 @@ private:
         if (settings_.status == WpdAgentV3SettingsStatus::Approved && !MatchesApprovedRecord())
             settings_.status = WpdAgentV3SettingsStatus::NotApproved;
         const auto described = capture_stage_text::DescribeSettings(
-            static_cast<capture_stage_text::SettingsStatus>(settings_.status), settings_.summary, settings_.difference);
+            static_cast<capture_stage_text::SettingsStatus>(settings_.status), settings_.summary, settings_.difference,
+            settings_.pair ? &*settings_.pair : nullptr);
         if (!described) throw std::logic_error("capture settings have no display text");
         return {settings_.status, settings_.serial, session::Rows(described->rows), std::string(described->action),
             session::Confirm(described->confirm)};
@@ -824,7 +1035,7 @@ private:
     // The measurement of a pair does not start while a capture runs or its close is not confirmed, nor while a Live view is on its way up
     // or down: only when every camera runs, is stopped or failed (the originals are saved either way).
     bool MatTiltMayStart() {
-        if (capture_ || capture_close_unconfirmed_) return false;
+        if (capture_ || capture_close_unconfirmed_ || PreparationBlocksControls()) return false;
         const auto base = stage2_.State();
         const auto* live = std::get_if<WpdAgentV2StatePayload>(&base);
         if (!live || live->cameras.empty()) return false;
@@ -841,6 +1052,12 @@ private:
     std::optional<ActiveCapture> capture_;
     std::optional<WpdAgentV3Result> capture_result_;
     bool capture_close_unconfirmed_{false};
+    bool preparation_attempted_{};
+    bool preparation_close_unconfirmed_{};
+    WpdAgentStillClock::time_point preparation_deadline_;
+    std::stop_source preparation_stop_;
+    std::optional<RecordingDestinationPreparationPairResult> preparation_result_;
+    std::future<RecordingDestinationPreparationPairResult> preparation_worker_;
     std::vector<CameraHold> visible_holds_;
     SettingsRead settings_;
     std::random_device random_;

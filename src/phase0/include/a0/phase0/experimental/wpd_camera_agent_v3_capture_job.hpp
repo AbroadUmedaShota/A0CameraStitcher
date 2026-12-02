@@ -9,9 +9,11 @@
 #include <atomic>
 #include <chrono>
 #include <functional>
+#include <initializer_list>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace a0::phase0::experimental {
@@ -21,12 +23,49 @@ inline constexpr std::chrono::seconds kWpdAgentStillCloseBudget{45};
 using WpdAgentCaptureSettingsValues =
     std::array<std::vector<unsigned char>, kProductCaptureProperties.size()>;
 
-inline std::string WpdAgentCaptureApprovalRecord(std::string_view digest, const WpdAgentCaptureSettingsValues& values) {
-    std::string record = "{\"schemaVersion\":\"a0.camera-agent.wpd-capture-approved-settings.v1\",\"mapSha256\":\"";
-    record += digest;
-    record += "\",\"values\":[";
+// Capture diagnostics consist of fixed state tokens and registered aliases.
+// A logger failure may never interrupt the camera transaction or its cleanup.
+inline void LogWpdCapture(const std::function<void(std::string_view)>& log,
+    std::initializer_list<std::pair<std::string_view, std::string_view>> fields) noexcept {
+    if (!log) return;
+    try {
+        std::string line{"capture_pair"};
+        for (const auto& [name, value] : fields) {
+            line += ' ';
+            line += name;
+            line += '=';
+            line += value;
+        }
+        log(line);
+    } catch (...) {}
+}
+
+[[nodiscard]] inline bool WpdAgentCaptureSettingsPairAllowed(
+    const WpdAgentCaptureSettingsValues& left, const WpdAgentCaptureSettingsValues& right) {
+    for (std::size_t i = 0; i < kProductCaptureProperties.size(); ++i) {
+        const auto code = kProductCaptureProperties[i].code;
+        if (!ProductCapturePropertyDataAllowed(code, left[i]) || !ProductCapturePropertyDataAllowed(code, right[i])) return false;
+        if (left[i] == right[i]) continue;
+        switch (code) {
+        case 0x500fu: // ISO
+        case 0x500du: // Shutter speed
+        case 0x5007u: // Aperture
+        case 0x5005u: // White balance
+        case 0x500bu: // Metering
+            break;
+        default:
+            return false;
+        }
+    }
+    return true;
+}
+
+namespace wpd_agent_capture_approval_detail {
+
+inline void AppendValues(std::string& record, const WpdAgentCaptureSettingsValues& values) {
+    record += '[';
     constexpr auto hex = "0123456789abcdef";
-    // The v1 schema uses the fixed capture-property order. Exact bytes include each field's length.
+    // Both schemas use fixed property order and preserve every field's bytes and length.
     for (std::size_t i = 0; i < values.size(); ++i) {
         if (i != 0) record += ',';
         record += '"';
@@ -36,7 +75,32 @@ inline std::string WpdAgentCaptureApprovalRecord(std::string_view digest, const 
         }
         record += '"';
     }
-    return record + "]}";
+    record += ']';
+}
+
+} // namespace wpd_agent_capture_approval_detail
+
+inline std::string WpdAgentCaptureApprovalRecord(std::string_view digest, const WpdAgentCaptureSettingsValues& values) {
+    std::string record = "{\"schemaVersion\":\"a0.camera-agent.wpd-capture-approved-settings.v1\",\"mapSha256\":\"";
+    record += digest;
+    record += "\",\"values\":";
+    wpd_agent_capture_approval_detail::AppendValues(record, values);
+    record += '}';
+    return record;
+}
+
+inline std::string WpdAgentCaptureApprovalRecord(std::string_view digest,
+    const WpdAgentCaptureSettingsValues& left, const WpdAgentCaptureSettingsValues& right) {
+    // Equal pairs continue to use their existing v1 approvals. A v2 approval binds each camera's values to its own side.
+    if (left == right) return WpdAgentCaptureApprovalRecord(digest, left);
+    std::string record = "{\"schemaVersion\":\"a0.camera-agent.wpd-capture-approved-settings.v2\",\"mapSha256\":\"";
+    record += digest;
+    record += "\",\"cameraAValues\":";
+    wpd_agent_capture_approval_detail::AppendValues(record, left);
+    record += ",\"cameraBValues\":";
+    wpd_agent_capture_approval_detail::AppendValues(record, right);
+    record += '}';
+    return record;
 }
 
 struct WpdAgentStillCaptureControl {

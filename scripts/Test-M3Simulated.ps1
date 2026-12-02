@@ -376,9 +376,15 @@ try {
     }
     # Issue #242: the main capture button is shown only while the action zone is in its preparing state. During a run
     # the progress strip replaces it, which is why the re-check wording cannot flash on it when the stored ID is set mid-run.
+    $wpdCaptureButtons = @($windowXml.SelectNodes("//*[local-name()='Button'][@Command='{Binding CaptureCommand}'][ancestor::*[@Content='{Binding WpdCaptureStage}']]"))
+    Assert-Condition ($wpdCaptureButtons.Count -eq 1) 'MainWindow.xaml must have exactly one capture button in the WPD capture route (issue #351).'
+    $wpdCaptureButton = $wpdCaptureButtons[0]
+    Assert-Condition ($wpdCaptureButton.GetAttribute('AutomationProperties.AutomationId') -eq 'WpdCapturePair' -and
+        $wpdCaptureButton.SelectSingleNode("ancestor::*[starts-with(@Visibility, '{Binding IsPreparationVisible,')]") -ne $null) 'The WPD capture button must sit in the preparation panel (issue #351).'
     foreach ($commandName in @('CaptureCommand', 'CaptureWithAutoFocusCommand')) {
-        $captureButtons = @($windowXml.SelectNodes("//*[local-name()='Button'][@Command='{Binding $commandName}']"))
-        Assert-Condition ($captureButtons.Count -eq 1) "MainWindow.xaml must have exactly one button bound to $commandName, found $($captureButtons.Count) (issue #242)."
+        $captureButtons = @($windowXml.SelectNodes("//*[local-name()='Button'][@Command='{Binding $commandName}']") |
+            Where-Object { -not [object]::ReferenceEquals($_, $wpdCaptureButton) })
+        Assert-Condition ($captureButtons.Count -eq 1) "MainWindow.xaml must have exactly one button bound to $commandName outside the WPD capture route, found $($captureButtons.Count) (issue #242)."
         $ancestor = $captureButtons[0].ParentNode
         $underPreparingZone = $false
         while ($null -ne $ancestor -and $ancestor.NodeType -eq 'Element') {
@@ -671,7 +677,7 @@ try {
     Assert-Condition ($mainWindowCodeText.Contains('internal MainWindow(string syntheticTestRoot, IWpdAgentHost wpdAgentHost, WpdLiveStageOptions? wpdLiveStageOptions)')) 'The window built for tests on a fake Agent life must stay internal (issue #351).'
     Assert-Condition ($mainWindowCodeText -match 'environment == DualCameraExecutionEnvironment\.HardwareDual && syntheticTestRoot is null\s*\?\s*HardwareSingleAppSessionLease\.Acquire\(\)') 'Only a window without a test root may take the exclusive session lease (issue #351).'
     Assert-Condition ($mainWindowCodeText.Contains('wpdAgentHost is WpdCameraAgentLifecycle')) 'A window on a test root must refuse the real Agent life (issue #351).'
-    Assert-Condition ($mainWindowCodeText -match '_wpdAgentHost is null && compositeStage is null &&\s*syntheticTestRoot is null\)') 'The SDK Agent life must not be made for a window on a test root, nor for one with a WPD stage (issue #351).'
+    Assert-Condition ($mainWindowCodeText -match 'environment == DualCameraExecutionEnvironment\.HardwareDual && captureStage is null && _wpdAgentHost is null && compositeStage is null &&\s*syntheticTestRoot is null\)') 'The SDK Agent life must not be made for a window on a test root, nor for one with a WPD stage (issue #351).'
     foreach ($testWindowWord in @('syntheticTestRoot', 'IWpdAgentHost', 'WpdLiveStageOptions')) {
         Assert-Condition (-not $appStartupTextEarly.Contains($testWindowWord)) "App.xaml.cs must not reach the window built for tests ('$testWindowWord') (issue #351)."
     }

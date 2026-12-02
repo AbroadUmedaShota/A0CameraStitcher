@@ -115,7 +115,7 @@ static class WpdCameraAgentClientV3Tests
 
     // A press, with arguments that the client accepts, by the call of its own name.
     private static Task<WpdV3Reply<WpdV3PressResult>> CallAsync(
-        IWpdCameraAgentClientV3 client,
+        WpdCameraAgentClientV3 client,
         WpdV3Press press,
         CancellationToken cancellationToken = default) =>
         press switch
@@ -127,6 +127,7 @@ static class WpdCameraAgentClientV3Tests
             WpdV3Press.ReturnToAutomatic => client.ReturnToAutomaticAsync(0, cancellationToken),
             WpdV3Press.ReleaseCameraHold => client.ReleaseCameraHoldAsync(1, cancellationToken),
             WpdV3Press.ApproveCaptureSettings => client.ApproveCaptureSettingsAsync(1, cancellationToken),
+            WpdV3Press.PrepareRecordingDestination => client.PrepareRecordingDestinationAsync(cancellationToken),
             _ => throw new InvalidOperationException("No such press."),
         };
 
@@ -238,6 +239,72 @@ static class WpdCameraAgentClientV3Tests
             Check.False(client.IsVersionMismatch, $"{sample.Id}: an accepted answer is not a version mismatch.");
             Console.WriteLine($"  wpd-v3-client {sample.Id}: written as sampled, accepted");
         }
+
+        await RecordingDestinationPreparationIsOptionalAsync();
+    }
+
+    private static async Task RecordingDestinationPreparationIsOptionalAsync()
+    {
+        var supported = false;
+        var corruptStatus = false;
+        var pressIds = new CountingPressIds();
+        var transport = new ScriptedTransport(requestJson =>
+        {
+            var request = JsonNode.Parse(requestJson)!.AsObject();
+            var requestId = request["requestId"]!.GetValue<string>();
+            switch (OperationOf(requestJson))
+            {
+                case "recordingDestinationPreparation" when !supported:
+                    return WpdCameraAgentProtocolV3Tests.Mutate("refuse-capture-live-not-running.response.json", root =>
+                    {
+                        root["requestId"] = requestId;
+                        root["resultCode"] = "UnsupportedOperation";
+                        root["payload"] = new JsonObject { ["detail"] = "the operation is not supported" };
+                    });
+                case "recordingDestinationPreparation":
+                    return WpdCameraAgentProtocolV3Tests.RecordingDestinationPreparationResponse(requestId, root =>
+                    {
+                        if (corruptStatus)
+                        {
+                            WpdCameraAgentProtocolV3Tests.Put(root, "rows[1].alias", "CAM-A");
+                        }
+                    });
+                default:
+                    return AnswerLikeAnAgent(requestJson);
+            }
+        });
+
+        var legacy = new WpdCameraAgentClientV3(transport, pressIdFactory: pressIds.Next);
+        await Check.ThrowsAsync<InvalidOperationException>(() => legacy.ReadRecordingDestinationPreparationAsync());
+        await Check.ThrowsAsync<InvalidOperationException>(() => legacy.PrepareRecordingDestinationAsync());
+        Check.Equal(0, transport.Requests.Count);
+        Check.True((await legacy.HelloAsync()).Succeeded, "The old Agent is still accepted.");
+        var unavailable = await legacy.ReadRecordingDestinationPreparationAsync();
+        Check.Equal(WpdCameraAgentProtocolV3.RefusalCodes.UnsupportedOperation, unavailable.Refusal!.ResultCode);
+        Check.Equal(2, transport.Requests.Count);
+        Check.Equal(0, pressIds.Count);
+        Check.False(legacy.IsDistrusted, "An unsupported extension leaves the baseline connection trusted.");
+        Check.True((await legacy.GetStateAsync()).Succeeded, "Baseline state remains available.");
+
+        supported = true;
+        var capable = await AcceptedClientAsync(transport, pressIdFactory: pressIds.Next);
+        Check.Equal(WpdCameraAgentProtocolV3.PressNames.Required.Count, capable.AcceptedHello!.Presses.Count);
+        IWpdRecordingDestinationPreparationClient extension = capable;
+        Check.True((await extension.ReadRecordingDestinationPreparationAsync()).Value!.Allowed, "The extension reports readiness.");
+        var press = await extension.PrepareRecordingDestinationAsync();
+        Check.Equal(WpdV3Press.PrepareRecordingDestination, press.Value!.Press);
+        Check.Equal(1, pressIds.Count);
+        Check.SequenceEqual(
+            ["hello", "recordingDestinationPreparation", "state", "hello", "recordingDestinationPreparation", "press"],
+            transport.Requests.Select(OperationOf).ToArray());
+
+        corruptStatus = true;
+        await Check.ThrowsAsync<HardwareProtocolViolationException>(() => extension.ReadRecordingDestinationPreparationAsync());
+        Check.True(capable.IsDistrusted, "An invalid extension response distrusts the Agent.");
+        var before = transport.Requests.Count;
+        await Check.ThrowsAsync<InvalidOperationException>(() => extension.PrepareRecordingDestinationAsync());
+        Check.Equal(before, transport.Requests.Count);
+        Check.Equal(1, pressIds.Count);
     }
 
     public static async Task ClientReadsEveryRefusalSampleAsTypedAsync()
@@ -609,7 +676,7 @@ static class WpdCameraAgentClientV3Tests
     {
         var helloTable = WpdCameraAgentProtocolV3Tests.Hello().PressRefusals;
         var seen = new HashSet<string>();
-        foreach (var press in Enum.GetValues<WpdV3Press>())
+        foreach (var press in Enum.GetValues<WpdV3Press>().Take(WpdCameraAgentProtocolV3.PressNames.Required.Count))
         {
             var codes = WpdCameraAgentProtocolV3.PressCodes[WpdCameraAgentProtocolV3.PressNames.Required[(int)press]];
             foreach (var code in codes)

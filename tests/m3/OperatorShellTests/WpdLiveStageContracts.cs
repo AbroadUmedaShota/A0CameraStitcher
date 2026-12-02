@@ -1518,14 +1518,14 @@ internal static class WpdLiveStageContracts
             var rig = Rig.Create("CAM-A", "CAM-B");
             var windowConstructor = typeof(MainWindow)
                 .GetConstructors(BindingFlags.NonPublic | BindingFlags.Instance)
-                .Single(candidate => candidate.GetParameters().Length == 11);
+                .Single(candidate => candidate.IsPrivate && candidate.GetParameters().Length == 12);
 
             void Rejects(string what, params object?[] arguments)
             {
                 try
                 {
-                    // The last parameter, the joined video stage, is none on the stage 1 route.
-                    var built = (MainWindow)windowConstructor.Invoke([.. arguments, null]);
+                    // Neither later stage is injected into the live-only route.
+                    var built = (MainWindow)windowConstructor.Invoke([.. arguments, null, null]);
                     built.Close();
                 }
                 catch (TargetInvocationException error) when (error.InnerException is ArgumentException)
@@ -1536,13 +1536,13 @@ internal static class WpdLiveStageContracts
                 throw new InvalidOperationException($"{what}: the window must not be built.");
             }
 
-            // The same with the joined video stage (on a fake Agent life) as the last parameter. Every one of these is refused before the
+            // Inject only the joined video stage (on a fake Agent life). Every one of these is refused before the
             // exclusive lease is taken, so none of them touches the operating system's lease.
             void RejectsJoined(string what, WpdCompositeStageViewModel stage, params object?[] arguments)
             {
                 try
                 {
-                    var built = (MainWindow)windowConstructor.Invoke([.. arguments, stage]);
+                    var built = (MainWindow)windowConstructor.Invoke([.. arguments, stage, null]);
                     built.Close();
                 }
                 catch (TargetInvocationException error) when (error.InnerException is ArgumentException)

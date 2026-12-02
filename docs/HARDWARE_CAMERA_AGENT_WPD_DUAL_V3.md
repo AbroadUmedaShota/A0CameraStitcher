@@ -61,6 +61,15 @@ Issue: #351（ADR-0050 の段 3）· 土台: `docs/HARDWARE_CAMERA_AGENT_WPD_DUA
 
 `StopLive` は撮影の途中（`stoppingLive`・`capturing`・`composing`）でも受ける。この時の `StopLive` は「まだ送っていないシャッターを止める頼み」で、送ったシャッターと取り込みは止めない（見本 `press-stop-during-capture`）。ほかの押下は、撮影の途中は全部 `captureRunning` で断る。
 
+### 記録先の準備（任意の操作）
+
+操作 `recordingDestinationPreparation` と押下 `PrepareRecordingDestination` は、記録先の準備を組み込んだ Agent（既定 OFF の `A0_BUILD_WPD_CAMERA_AGENT_RECORDING_DESTINATION`）だけが受ける。組み込んでいない Agent は、操作を `UnsupportedOperation`、押下を `UnknownPress` で断る。どちらも `hello` の押下の表と `state.presses[]` に入らない（表は上の 10 個のまま）。
+
+- `recordingDestinationPreparation` の `payload` は `{}`。答えの `resultCode` は `RecordingDestinationPreparation` で、`payload` は `status`（`idle`・`running`・`finished`）・`allowed`・`reason`・`rows`（`alias`・`text` を登録順に CAM-A、CAM-B の 2 行）。`allowed` は `reason` が空の時だけ真で、`running` の間は偽
+- `PrepareRecordingDestination` の項目は `press`・`pressId`。受けた答えは準備の始まりだけを示し、進みと結果は `recordingDestinationPreparation` で読む。Agent のプロセスの間に受けるのは 1 回まで
+- 準備が動いている間と、接続の終了を確かめられなかった後は、`state.presses[]` の全部の行が `allowed` 偽になり、`focus` の 3 欄も偽になる
+- 準備はライブが両台とも止まっている時だけ始まり、フォーカスはライブ中だけ受けるので、両者は同時に動かない。フォーカスの操作がまだ残っている間（フォーカスの境界がある Agent だけ）は、準備を `liveRunning` で断る
+
 ### `PressNotAllowed` の `code`
 
 `PressNotAllowed` の答えだけは、固定の文 `detail` のほかに `code`（符号）を持つ。ほかの拒否は `detail` だけ。`reason` は v3 でも文の欄の名前で、符号を入れない（`presses[].reason`・`capture.allowed.reason`）。符号の欄は `code`（`capture.allowed.code` と同じ名）と、止めの `cause`。
@@ -77,6 +86,7 @@ Issue: #351（ADR-0050 の段 3）· 土台: `docs/HARDWARE_CAMERA_AGENT_WPD_DUA
 | `ReturnToAutomatic` | `liveNotRunning`・`captureRunning`・`noManualPosition` |
 | `ReleaseCameraHold` | `liveRunning`・`captureRunning`・`holdRecordUnreadable`・`holdChanged`・`holdNotFound`・`holdMoveFailed` |
 | `ApproveCaptureSettings` | `captureRunning`・`settingsMismatch`・`settingsSerialChanged`・`noSettingsToApprove` |
+| `PrepareRecordingDestination`（任意・表の外） | `liveRunning`・`captureRunning`・`cameraHold`・`holdRecordUnreadable`・`settingsWriteHold` |
 
 | `code` | いつ |
 | --- | --- |
