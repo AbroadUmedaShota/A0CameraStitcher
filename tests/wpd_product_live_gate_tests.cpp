@@ -777,6 +777,34 @@ void MalformedFocusDrives() {
             }, [] { check(false, "an unsent request has a known result"); });
         check(result && result->result == LiveFocusResult::Stopped, "local refusal sends nothing");
     }
+    // The same for a press of AF: every request but the exact AF drive (0x90C1 without arguments, without a data phase) is refused,
+    // so the comparison of the AF code is tested on its own and not only through the fine drive's.
+    for (int variant = 0; variant < 6; ++variant) {
+        WpdProductLiveGate gate;
+        StartUp(gate);
+        ProductLiveFocusTurn turn(gate);
+        const auto now = Clock::now();
+        check(turn.BeginFrame(), "fresh frame");
+        turn.EndFrame(now);
+        check(turn.Reserve(LiveFocusAction::AutoFocus, false, false, now), "one AF drive");
+        const auto result = turn.RunReserved(
+            [](Time) -> std::optional<DWORD> { return 0x2001; }, [](Time) { return 0U; },
+            [&](const WpdValues& valid, Time) -> std::optional<WpdLiveViewCommandResult> {
+                auto changed = Exec(Kind::WithoutData, 0x90c1, {});
+                switch (variant) {
+                case 0: changed = Exec(Kind::WithoutData, 0x90c0, {}); break;      // AF and capture
+                case 1: changed = Exec(Kind::WithoutData, 0x9201, {}); break;      // another code without arguments
+                case 2: changed = Exec(Kind::WithoutData, 0x90c1, {1}); break;     // one argument
+                case 3: changed = Exec(Kind::WithoutData, 0x9204, {1, 10}); break; // the fine drive on an AF press
+                case 4: changed = Exec(Kind::WithoutData, (1U << 16) | 0x90c1U, {}); break; // other upper bits
+                case 5: changed = Exec(Kind::ToWrite, 0x90c1, {}); break;          // a command with a data phase
+                }
+                check(!gate.AdmitFocus(turn, changed.Get(), now), "a request other than the exact AF drive is refused on an AF press");
+                check(!gate.AdmitFocus(turn, valid.Get(), now), "a failed AF admission cannot arm a second drive");
+                return {};
+            }, [] { check(false, "an unsent AF request has a known result"); });
+        check(result && result->result == LiveFocusResult::Stopped, "local refusal of an AF press sends nothing");
+    }
 }
 
 void FocusAdmissionRequiresChecksAndOwningWorker() {

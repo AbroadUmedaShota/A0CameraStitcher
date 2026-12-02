@@ -25,17 +25,19 @@ inline bool ValidLiveFocusAction(LiveFocusAction action){
 }
 // Numbers/directions from public MIT NikonBase at the fixed commit in NOTICE.
 // AF-only is NOT the AF-and-capture operation. Fine drive has one fixed small step.
+// The source check of the focus build (tests/wpd_camera_agent_source_tests.cmake) compares the whole body of this function, as the
+// compiler sees it, with a fixed text. The body therefore uses no macro: HRESULT{} is S_OK. Change the body and that text together.
 inline WpdValues BuildLiveFocusRequest(LiveFocusAction action){
     if(!ValidLiveFocusAction(action))throw std::invalid_argument("invalid focus action");
     auto request=BuildWpdLiveViewOperation(WpdLiveViewOperation::Start);
     if(request->SetUnsignedIntegerValue(WPD_PROPERTY_MTP_EXT_OPERATION_CODE,
-        action==LiveFocusAction::AutoFocus?0x90c1:0x9204)!=S_OK)throw std::runtime_error("focus opcode");
+        action==LiveFocusAction::AutoFocus?0x90c1:0x9204)!=HRESULT{})throw std::runtime_error("focus opcode");
     if(action!=LiveFocusAction::AutoFocus){
         Microsoft::WRL::ComPtr<IPortableDevicePropVariantCollection> args;
-        if(request->GetIPortableDevicePropVariantCollectionValue(WPD_PROPERTY_MTP_EXT_OPERATION_PARAMS,&args)!=S_OK)throw std::runtime_error("focus args");
+        if(request->GetIPortableDevicePropVariantCollectionValue(WPD_PROPERTY_MTP_EXT_OPERATION_PARAMS,&args)!=HRESULT{})throw std::runtime_error("focus args");
         PROPVARIANT value{};value.vt=VT_UI4;value.ulVal=action==LiveFocusAction::Near?1:2;
-        if(args->Add(&value)!=S_OK)throw std::runtime_error("focus direction");
-        value.ulVal=LiveFineFocusSteps;if(args->Add(&value)!=S_OK)throw std::runtime_error("focus step");
+        if(args->Add(&value)!=HRESULT{})throw std::runtime_error("focus direction");
+        value.ulVal=LiveFineFocusSteps;if(args->Add(&value)!=HRESULT{})throw std::runtime_error("focus step");
     }
     return request;
 }

@@ -191,6 +191,9 @@ bool ProductLiveFocusBetweenFrames(ProductLiveFocusTurn& turn, Worker& worker) {
 
 // This is the only focus command comparison at the product send boundary. Every field is read
 // at its actual type. A malformed request also spends this press. No pipe field supplies a number.
+// The source check of the focus build (tests/wpd_camera_agent_source_tests.cmake) compares the whole body of this function, as the
+// compiler sees it, with a fixed text. The body therefore uses no macro: HRESULT{} is S_OK, and the command key is compared field by
+// field instead of through IsEqualPropertyKey. Change the body and that text together.
 inline bool WpdProductLiveGate::AdmitFocus(ProductLiveFocusTurn& turn, IPortableDeviceValues* request, Clock::time_point now) {
     const auto refuse = [this] { ++rejected_; return false; };
     std::lock_guard lock(turn.mutex_);
@@ -201,13 +204,14 @@ inline bool WpdProductLiveGate::AdmitFocus(ProductLiveFocusTurn& turn, IPortable
     DWORD fields{}, id{}, opcode{}, count{};
     GUID category{};
     Microsoft::WRL::ComPtr<IPortableDevicePropVariantCollection> args;
-    if (request->GetCount(&fields) != S_OK || fields != 4 ||
+    if (request->GetCount(&fields) != HRESULT{} || fields != 4 ||
         !ProductLiveGuid(request, WPD_PROPERTY_COMMON_COMMAND_CATEGORY, category) ||
         !ProductLiveUnsigned32(request, WPD_PROPERTY_COMMON_COMMAND_ID, id) ||
-        !IsEqualPropertyKey((PROPERTYKEY{category, id}), WPD_COMMAND_MTP_EXT_EXECUTE_COMMAND_WITHOUT_DATA_PHASE) ||
+        category != WPD_COMMAND_MTP_EXT_EXECUTE_COMMAND_WITHOUT_DATA_PHASE.fmtid ||
+        id != WPD_COMMAND_MTP_EXT_EXECUTE_COMMAND_WITHOUT_DATA_PHASE.pid ||
         !ProductLiveUnsigned32(request, WPD_PROPERTY_MTP_EXT_OPERATION_CODE, opcode) ||
-        request->GetIPortableDevicePropVariantCollectionValue(WPD_PROPERTY_MTP_EXT_OPERATION_PARAMS, &args) != S_OK ||
-        !args || args->GetCount(&count) != S_OK) return refuse();
+        request->GetIPortableDevicePropVariantCollectionValue(WPD_PROPERTY_MTP_EXT_OPERATION_PARAMS, &args) != HRESULT{} ||
+        !args || args->GetCount(&count) != HRESULT{}) return refuse();
     if (turn.action_ == LiveFocusAction::AutoFocus) {
         if (opcode != 0x90c1 || count != 0) return refuse();
     } else {
@@ -215,7 +219,7 @@ inline bool WpdProductLiveGate::AdmitFocus(ProductLiveFocusTurn& turn, IPortable
         const DWORD expected[]{turn.action_ == LiveFocusAction::Near ? 1U : 2U, LiveFineFocusSteps};
         for (DWORD i = 0; i < 2; ++i) {
             PROPVARIANT arg{};
-            const bool ok = args->GetAt(i, &arg) == S_OK && arg.vt == VT_UI4 && arg.ulVal == expected[i];
+            const bool ok = args->GetAt(i, &arg) == HRESULT{} && arg.vt == VT_UI4 && arg.ulVal == expected[i];
             PropVariantClear(&arg);
             if (!ok) return refuse();
         }
