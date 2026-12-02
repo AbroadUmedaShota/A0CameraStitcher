@@ -500,7 +500,7 @@ struct DevPreviewCamera final:LiveCameraCore<DevPreviewCamera> {
     void FocusStatus(std::wstring text){std::lock_guard lock(mutex);focus_status=std::move(text);}
     void ApplyFocus(PreviewFocusAction action){
         struct Complete {PreviewFocusMailbox& mailbox;~Complete(){mailbox.Complete();}} complete{focus_mailbox};
-        FocusStatus(action==PreviewFocusAction::AutoFocus?L"AF 実行中…":L"ピント微調整中…");
+        FocusStatus(LiveFocusRunningText(action));
         const auto deadline=Clock::now()+std::chrono::seconds(10);
         send_deadline=deadline;
         bool initial_ready=true;

@@ -113,6 +113,9 @@ class HardwareProcessLease final {
     HardwareProcessLease &operator=(HardwareProcessLease &&) = delete;
 
     [[nodiscard]] bool RecoveredAbandonedOwner() const noexcept;
+    // This process owns the lease and did not take it over from an owner that ended while it held it. A camera settings write of the
+    // development window runs only under this lease, so while this is true no such write runs or is half way.
+    [[nodiscard]] bool HeldByThisProcess() const noexcept { return owned_ && !recovered_abandoned_owner_; }
     void ArmDualDelegation();
     // Call once after spawning, before granting SDK access. Keeps non-inherited duplicates.
     void RegisterDualWorkers(void *camera_a_process, void *camera_b_process);

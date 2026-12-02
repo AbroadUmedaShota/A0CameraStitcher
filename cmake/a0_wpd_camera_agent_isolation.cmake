@@ -25,6 +25,17 @@ if(A0_BUILD_WPD_CAMERA_AGENT_RECORDING_DESTINATION)
 else()
     set(A0_WPD_CAMERA_AGENT_RECORDING_DESTINATION_SOURCE src/phase0/wpd_agent_recording_destination_disabled.cpp)
 endif()
+# The focus press (A0_BUILD_WPD_CAMERA_AGENT_LIVE_FOCUS). No source and no definition: one of two folders is put on the Agent's include
+# path, and the main reads its two headers (an empty one and the product camera in the standard build; the focus turn, the session's focus
+# entrance and the product camera with its turn in the other). Step 8 below checks that the Agent has exactly the folder of its option.
+if(A0_BUILD_WPD_CAMERA_AGENT_LIVE_FOCUS)
+    set(A0_WPD_CAMERA_AGENT_LIVE_FOCUS_FOLDER src/phase0/agent_live_focus/on)
+    set(A0_WPD_CAMERA_AGENT_CAMERA_HEADER src/phase0/include/a0/phase0/experimental/wpd_product_live_focus_camera.hpp)
+else()
+    set(A0_WPD_CAMERA_AGENT_LIVE_FOCUS_FOLDER src/phase0/agent_live_focus/off)
+    set(A0_WPD_CAMERA_AGENT_CAMERA_HEADER src/phase0/include/a0/phase0/experimental/wpd_product_live_camera.hpp)
+endif()
+set(A0_WPD_CAMERA_AGENT_LIVE_FOCUS_INCLUDE "${CMAKE_SOURCE_DIR}/${A0_WPD_CAMERA_AGENT_LIVE_FOCUS_FOLDER}")
 set(A0_WPD_CAMERA_AGENT_ALLOWED_SOURCES
     src/phase0/wpd_camera_agent_main.cpp
     src/phase0/hardware_process_lease.cpp
@@ -366,6 +377,35 @@ function(a0_wpd_camera_agent_assert_isolated target)
             endif()
         endforeach()
     endforeach()
+
+    # 8. The focus press: the Agent's own include directories name exactly one folder of src/phase0/agent_live_focus, the one of its
+    #    option, and nothing it reaches names either folder. The two folders hold headers of the same names, so a second folder or the
+    #    wrong one would change the camera that is compiled without changing a source.
+    set(a0_focus_folders "")
+    foreach(a0_current IN LISTS a0_seen)
+        foreach(a0_property INCLUDE_DIRECTORIES INTERFACE_INCLUDE_DIRECTORIES INTERFACE_SYSTEM_INCLUDE_DIRECTORIES)
+            get_target_property(a0_entries "${a0_current}" ${a0_property})
+            if("${a0_entries}" STREQUAL "" OR "${a0_entries}" MATCHES "NOTFOUND$")
+                continue()
+            endif()
+            foreach(a0_entry IN LISTS a0_entries)
+                file(TO_CMAKE_PATH "${a0_entry}" a0_entry)
+                string(TOLOWER "${a0_entry}" a0_entry)
+                if(a0_entry MATCHES "agent_live_focus")
+                    if(NOT "${a0_current}" STREQUAL "${target}" OR NOT a0_property STREQUAL "INCLUDE_DIRECTORIES")
+                        message(FATAL_ERROR "A0CameraStitcher.WpdCameraAgent reaches a folder of the focus press other than through its own include "
+                            "directories (${a0_property} of ${a0_current}).")
+                    endif()
+                    list(APPEND a0_focus_folders "${a0_entry}")
+                endif()
+            endforeach()
+        endforeach()
+    endforeach()
+    file(TO_CMAKE_PATH "${CMAKE_SOURCE_DIR}/${A0_WPD_CAMERA_AGENT_LIVE_FOCUS_FOLDER}" a0_expected_focus_folder)
+    string(TOLOWER "${a0_expected_focus_folder}" a0_expected_focus_folder)
+    if(NOT "${a0_focus_folders}" STREQUAL "${a0_expected_focus_folder}")
+        message(FATAL_ERROR "A0CameraStitcher.WpdCameraAgent must have exactly the focus folder of A0_BUILD_WPD_CAMERA_AGENT_LIVE_FOCUS on its include path.")
+    endif()
 
     # 7. The product review uses the pinned existing-folder reservation and the system record root.
     a0_assert_no_link_dependency("${target}"

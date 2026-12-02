@@ -66,6 +66,20 @@ inline std::wstring LiveFocusText(LiveFocusAction action, LiveFocusOutcome outco
     }
     return L"未対応のフォーカス設定です";
 }
+// The sentence while one press runs. The development window and the operator screen show the same words.
+inline std::wstring LiveFocusRunningText(LiveFocusAction action) {
+    return action == LiveFocusAction::AutoFocus ? L"AF 実行中…" : L"ピント微調整中…";
+}
+// The sentence of a mode that the worker would refuse, so that a button can say it before it is pressed.
+inline LiveFocusResult LiveFocusRefusalOf(LiveFocusAdmission admission) {
+    switch (admission) {
+    case LiveFocusAdmission::NeedsAfSwitch: return LiveFocusResult::NeedsAfSwitch;
+    case LiveFocusAdmission::NeedsAfS: return LiveFocusResult::NeedsAfS;
+    case LiveFocusAdmission::UnsupportedMode: return LiveFocusResult::UnsupportedMode;
+    case LiveFocusAdmission::Allow: break;
+    }
+    return LiveFocusResult::Completed;
+}
 
 // The worker has exclusive access to the target between frames. A drive whose reply or final readiness
 // cannot be established is uncertain. The caller stops the pair on that result or a transport exception.

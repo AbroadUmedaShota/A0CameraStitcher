@@ -17,6 +17,7 @@
 # the main unit must show the gate type.
 #
 # -DMAP=<A0CameraStitcher.WpdCameraAgent.map> -DAGENT_PP=<the preprocessed main unit> -DWORK_DIR=<temporary folder>
+# -DRECORDING_DESTINATION_ENABLED, -DLIVE_FOCUS_ENABLED: the two opt-in parts of the dedicated Agent build (both OFF in the standard build).
 foreach(required MAP AGENT_PP WORK_DIR)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "wpd camera agent map check: ${required} is not given")
@@ -75,6 +76,11 @@ function(a0_check_map text engaged out)
         endif()
     elseif(lower MATCHES "${recording_destination_object}" OR lower MATCHES "wpdrecordingdestinationport|recordingdestinationcameraaccess")
         list(APPEND violations "the standard build links recording destination preparation hardware access")
+    endif()
+    # The focus press is linked only in the build with A0_BUILD_WPD_CAMERA_AGENT_LIVE_FOCUS=ON. Its functions are inline, so the focus
+    # build is not asked to show them (the source checks read that build's text); the standard build must not show any of them.
+    if(NOT LIVE_FOCUS_ENABLED AND "${text}" MATCHES "AdmitFocus|ProductLiveFocusTurn|ProductLiveFocusBetweenFrames|BuildLiveFocusRequest|RunLiveFocus|InstallProductLiveFocus")
+        list(APPEND violations "the standard build links the focus press")
     endif()
     string(REGEX MATCHALL "${line_start}${forbidden_object_regex}" development_lines "${lower}")
     if(development_lines)
@@ -176,6 +182,16 @@ string(REGEX REPLACE "HardwareProcessLease" "HardwareProcessLeas" without_lease 
 a0_expect_blind("the lease symbols removed" "${without_lease}" "process lease is not in the map")
 string(REGEX REPLACE "wmain" "wmai" without_entry "${base}")
 a0_expect_blind("the entry removed" "${without_entry}" "entry function is not in the map")
+if(NOT LIVE_FOCUS_ENABLED)
+    foreach(a0_focus_symbol "?AdmitFocus@WpdProductLiveGate@experimental@phase0@a0@@QEAA_NXZ"
+            "??$RunReserved@V<lambda_1>@@@ProductLiveFocusTurn@experimental@phase0@a0@@QEAAXXZ"
+            "?BuildLiveFocusRequest@experimental@phase0@a0@@YAXXZ")
+        a0_expect_blind("a focus symbol added to the standard build"
+            "${base}
+ 0001:00000000       ${a0_focus_symbol} 0000000140000000 f   wpd_camera_agent_main.obj
+" "links the focus press")
+    endforeach()
+endif()
 # The gate symbol is required: a copy of the map without it is reported.
 string(REGEX REPLACE "WpdProductLiveGate" "WpdProductLiveGat" without_gate "${base}")
 a0_expect_blind("the gate symbols removed" "${without_gate}" "no symbol of the product gate")

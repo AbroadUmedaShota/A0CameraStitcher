@@ -238,6 +238,14 @@ option(A0_BUILD_WPD_CAMERA_AGENT_RECORDING_DESTINATION "Enable the operator-conf
 if(A0_BUILD_WPD_CAMERA_AGENT_RECORDING_DESTINATION AND NOT A0_BUILD_WPD_CAMERA_AGENT)
     message(FATAL_ERROR "Recording destination preparation requires the WPD Camera Agent build.")
 endif()
+# The focus press of the operator screen (AF, and one fixed fine step near or far, on the camera the operator chose; ADR-0036 decision 2,
+# ADR-0050 decision 9). OFF by default: the standard Agent reads src/phase0/agent_live_focus/off and has no focus drive at all, and its
+# source checks forbid the two focus operation codes everywhere. ON reads src/phase0/agent_live_focus/on, whose camera sends the drive of a
+# press through the one send port; its source checks allow the two codes at two fixed expressions only (tests/wpd_camera_agent_source_tests.cmake).
+option(A0_BUILD_WPD_CAMERA_AGENT_LIVE_FOCUS "Enable the operator focus press (AF and one fixed fine step) in the dedicated WPD Agent build" OFF)
+if(A0_BUILD_WPD_CAMERA_AGENT_LIVE_FOCUS AND NOT A0_BUILD_WPD_CAMERA_AGENT)
+    message(FATAL_ERROR "The operator focus press requires the WPD Camera Agent build.")
+endif()
 if(A0_BUILD_WPD_CAMERA_AGENT)
     include(cmake/a0_wpd_camera_agent_isolation.cmake)
     add_executable(A0CameraStitcher.WpdCameraAgent
@@ -245,7 +253,8 @@ if(A0_BUILD_WPD_CAMERA_AGENT)
         src/phase0/hardware_process_lease.cpp
         src/phase0/wpd_identity.cpp
         ${A0_WPD_CAMERA_AGENT_RECORDING_DESTINATION_SOURCE})
-    target_include_directories(A0CameraStitcher.WpdCameraAgent PRIVATE src/phase0/include src/common/include)
+    target_include_directories(A0CameraStitcher.WpdCameraAgent PRIVATE src/phase0/include src/common/include
+        ${A0_WPD_CAMERA_AGENT_LIVE_FOCUS_INCLUDE})
     target_compile_definitions(A0CameraStitcher.WpdCameraAgent PRIVATE UNICODE _UNICODE NOMINMAX)
     target_link_libraries(A0CameraStitcher.WpdCameraAgent PRIVATE a0_wpd_live_view_transfer advapi32 bcrypt ole32 shell32 windowscodecs PortableDeviceGuids)
     # The libraries of the stage 2 lanes (the allowlist of cmake/a0_wpd_camera_agent_isolation.cmake; src/m2/include comes with them).
@@ -3301,9 +3310,10 @@ if(BUILD_TESTING AND A0_BUILD_WPD_CAMERA_AGENT AND MSVC)
             "-DUNIT_PP_LIST=${a0_agent_unit_list}"
             "-DUNIT_COUNT=${a0_agent_unit_count}"
             "-DRECORDING_DESTINATION_ENABLED=${A0_BUILD_WPD_CAMERA_AGENT_RECORDING_DESTINATION}"
+            "-DLIVE_FOCUS_ENABLED=${A0_BUILD_WPD_CAMERA_AGENT_LIVE_FOCUS}"
             "-DBINARY_ROOT=${CMAKE_BINARY_DIR}"
             "-DPRODUCT_PP=${a0_agent_check_dir}/product_path.i"
-            "-DCAMERA_HEADER=${CMAKE_SOURCE_DIR}/src/phase0/include/a0/phase0/experimental/wpd_product_live_camera.hpp"
+            "-DCAMERA_HEADER=${CMAKE_SOURCE_DIR}/${A0_WPD_CAMERA_AGENT_CAMERA_HEADER}"
             "-DWORK_DIR=${a0_agent_check_dir}/source_copies"
             -P "${CMAKE_SOURCE_DIR}/tests/wpd_camera_agent_source_tests.cmake")
     set_tests_properties(wpd_camera_agent_source_contracts PROPERTIES TIMEOUT 900)
@@ -3312,6 +3322,7 @@ if(BUILD_TESTING AND A0_BUILD_WPD_CAMERA_AGENT AND MSVC)
             "-DMAP=$<TARGET_FILE_DIR:A0CameraStitcher.WpdCameraAgent>/$<TARGET_FILE_BASE_NAME:A0CameraStitcher.WpdCameraAgent>.map"
             "-DAGENT_PP=${a0_agent_check_dir}/agent_main.i"
             "-DRECORDING_DESTINATION_ENABLED=${A0_BUILD_WPD_CAMERA_AGENT_RECORDING_DESTINATION}"
+            "-DLIVE_FOCUS_ENABLED=${A0_BUILD_WPD_CAMERA_AGENT_LIVE_FOCUS}"
             "-DWORK_DIR=${a0_agent_check_dir}/map_copies"
             -P "${CMAKE_SOURCE_DIR}/tests/wpd_camera_agent_map_tests.cmake")
     # The check reads the whole map once and again for every blindness copy, so its time follows the size of the map: the map of a Debug build

@@ -11,6 +11,8 @@
 #include "a0/phase0/hardware_process_lease.hpp"
 #include "a0/phase0/experimental/wpd_product_live_gate.hpp"
 #include "a0/phase0/experimental/wpd_agent_paths.hpp"
+// The focus press: the folder of the build (off: an empty header; on: the focus turn and the session's focus entrance).
+#include "a0/phase0/agent_live_focus/wpd_agent_live_focus_scope.hpp"
 #include <wincodec.h>
 #include <algorithm>
 #include <array>
@@ -31,5 +33,6 @@ using namespace a0::phase0::experimental;
 using Microsoft::WRL::ComPtr;
 namespace {
 #include "a0/phase0/experimental/wpd_live_camera_core.hpp"
-#include "a0/phase0/experimental/wpd_product_live_camera.hpp"
+// The product camera of the build: wpd_product_live_camera.hpp, or the same camera with its focus turn.
+#include "a0/phase0/agent_live_focus/wpd_agent_live_focus_camera.hpp"
 }

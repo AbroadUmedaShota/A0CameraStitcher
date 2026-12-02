@@ -42,6 +42,9 @@
 #include "a0/phase0/hardware_process_lease.hpp"
 #include "a0/phase0/transport_error.hpp"
 #include "a0/phase0/wpd_identity.hpp"
+// The focus press: the build puts one of two folders on the include path (A0_BUILD_WPD_CAMERA_AGENT_LIVE_FOCUS). The standard build's
+// header is empty; the other reads the focus turn and the session's focus entrance.
+#include "a0/phase0/agent_live_focus/wpd_agent_live_focus_scope.hpp"
 
 #include <Windows.h>
 #include <objbase.h>
@@ -277,7 +280,8 @@ using namespace a0::phase0;
 using namespace a0::phase0::experimental;
 using Microsoft::WRL::ComPtr;
 #include "a0/phase0/experimental/wpd_live_camera_core.hpp"
-#include "a0/phase0/experimental/wpd_product_live_camera.hpp"
+// The product camera: wpd_product_live_camera.hpp in the standard build, the same camera with its focus turn in the build with the focus press.
+#include "a0/phase0/agent_live_focus/wpd_agent_live_focus_camera.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_session.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v2_session.hpp"
 
@@ -338,6 +342,8 @@ int Serve(const AgentArguments& arguments, HANDLE parent, const HardwareProcessL
                 return std::nullopt;
             }
         });
+    // The focus entrance (nothing in the standard build). The settings write of the development window needs the lease this process holds.
+    InstallAgentLiveFocus(boundaries, [&lease] { return lease.HeldByThisProcess(); });
     ProductSession session(std::move(boundaries), ProductBoundaries());
     WpdCameraAgentV3Dispatcher<ProductSession> dispatcher(
         session, arguments.parent_process_id, parent_alive, [](std::string_view line) { Log(line); });

@@ -275,6 +275,12 @@ public:
         return true;
     }
 
+    // The cameras of a running Live session that was not asked to stop, with the stage 1 session's lock held (the stage 1 session's
+    // VisitRunningCameras). Opens nothing and sends nothing. The focus entrance of the stage 3 session reads and reserves a camera's
+    // turn through it; the camera's own worker sends.
+    template<class Visit>
+    bool VisitRunningCameras(Visit&& visit){return base_.VisitRunningCameras(std::forward<Visit>(visit));}
+
     // ---- read by a camera-free test ----
     [[nodiscard]] std::shared_ptr<LiveRegistrationRuntime> PositionRuntime() const {return runtime_;}
     // P as the machine of this session says it (source, serial, what waits). Empty: no runtime. The stage 3 session says the source

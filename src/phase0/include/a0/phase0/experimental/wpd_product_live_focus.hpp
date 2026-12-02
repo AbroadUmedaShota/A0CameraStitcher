@@ -1,17 +1,43 @@
 #pragma once
-// Camera-local worker state for the focus candidate. The product's live send port stays closed
-// until the restricted command sites, worker integration and agreement tests have passed review.
+// Camera-local worker state of the focus press on the product Live View path. Read by the product Agent only in the build with
+// A0_BUILD_WPD_CAMERA_AGENT_LIVE_FOCUS=ON (cmake/a0_wpd_camera_agent_isolation.cmake). In the standard build no file of the Agent reads it.
+//
+// One turn belongs to one opened camera whose identity was checked: it is a member of that camera and ends with it. A new Live View run
+// makes new cameras and new turns; a camera of a run that ended is retired and never reached again.
+//
+// The order of one press:
+//   the pipe thread, under the session's lock:  Reserve (fresh frame, no frame transfer, nothing else pending, no capture, no writer)
+//   the camera's worker, between two frames:    RunReserved: recheck, DeviceReady, focus mode, arm, send, DeviceReady
+//   the camera's one send port, under its I/O lock, immediately before its one SendCommand:  WpdProductLiveGate::AdmitFocus
+// The worker holds the turn from before the BEGIN of a frame to its END (BeginFrame / EndFrame), so a press never runs inside a transfer.
 #include "a0/phase0/experimental/live_focus_operation.hpp"
 #include "a0/phase0/experimental/wpd_product_live_gate.hpp"
+#include <concepts>
 #include <mutex>
+#include <optional>
 #include <thread>
 #include <utility>
 
 namespace a0::phase0::experimental {
+inline constexpr std::chrono::seconds kProductLiveFocusFreshFrame{2};
+inline constexpr std::chrono::seconds kProductLiveFocusDeadline{10};
+
+// What the state of one camera says about its turn, read under the turn's lock in one piece.
+struct ProductLiveFocusSnapshot {
+    bool fresh{};    // a frame was decoded less than kProductLiveFocusFreshFrame ago
+    bool busy{};     // a press is reserved or running, or the turn was retired
+    bool running{};  // a press is reserved or running
+    bool retired{};
+    std::optional<LiveFocusAction> action;   // the press that runs, or the last one
+    std::optional<LiveFocusOutcome> outcome; // the result of the last press of this turn
+};
+
 class ProductLiveFocusTurn final {
 public:
     using Clock = WpdProductLiveGate::Clock;
     explicit ProductLiveFocusTurn(WpdProductLiveGate& gate) : gate_(gate) {}
+    ProductLiveFocusTurn(const ProductLiveFocusTurn&) = delete;
+    ProductLiveFocusTurn& operator=(const ProductLiveFocusTurn&) = delete;
     // The worker holds this lane across the entire frame transfer, including END.
     bool BeginFrame() {
         std::lock_guard lock(mutex_);
@@ -28,18 +54,34 @@ public:
     // Called under the same session lock as the capture and settings decisions. Stop is sticky.
     bool Reserve(LiveFocusAction action, bool capture, bool writing, Clock::time_point now) {
         std::lock_guard lock(mutex_);
-        if (phase_ != Phase::Idle || capture || writing || !ValidLiveFocusAction(action) ||
-            !last_frame_ || now < *last_frame_ || now - *last_frame_ >= std::chrono::seconds(2)) return false;
+        if (phase_ != Phase::Idle || capture || writing || !ValidLiveFocusAction(action) || !FreshLocked(now)) return false;
         phase_ = Phase::Pending;
         action_ = action;
-        deadline_ = now + std::chrono::seconds(10);
+        last_action_ = action;
+        last_.reset();
+        deadline_ = now + kProductLiveFocusDeadline;
         return true;
     }
     bool Busy() const {
         std::lock_guard lock(mutex_);
-        return phase_ == Phase::Pending || phase_ == Phase::Checking || phase_ == Phase::Armed ||
-            phase_ == Phase::Consumed || phase_ == Phase::Retired;
+        return BusyLocked();
     }
+    bool Retired() const {
+        std::lock_guard lock(mutex_);
+        return phase_ == Phase::Retired;
+    }
+    ProductLiveFocusSnapshot View(Clock::time_point now) const {
+        std::lock_guard lock(mutex_);
+        ProductLiveFocusSnapshot snapshot;
+        snapshot.fresh = FreshLocked(now);
+        snapshot.busy = BusyLocked();
+        snapshot.retired = phase_ == Phase::Retired;
+        snapshot.running = snapshot.busy && !snapshot.retired;
+        snapshot.action = last_action_;
+        snapshot.outcome = last_;
+        return snapshot;
+    }
+    // Camera switch, stop and end: the turn is discarded. A press that waits is dropped and nothing is reserved again.
     void Retire() {
         std::lock_guard lock(mutex_);
         phase_ = Phase::Retired;
@@ -54,9 +96,10 @@ public:
             std::lock_guard lock(mutex_);
             if (phase_ != Phase::Pending) return {};
             const auto now = Clock::now();
-            if (!last_frame_ || now < *last_frame_ || now >= deadline_ || now - *last_frame_ >= std::chrono::seconds(2)) {
+            if (now >= deadline_ || !FreshLocked(now)) {
                 phase_ = Phase::Idle;
-                return LiveFocusOutcome{LiveFocusResult::Stopped};
+                last_ = LiveFocusOutcome{LiveFocusResult::Stopped};
+                return last_;
             }
             phase_ = Phase::Checking;
             worker_ = std::this_thread::get_id();
@@ -87,6 +130,7 @@ public:
         {
             std::lock_guard lock(mutex_);
             worker_ = {};
+            last_ = result;
             if (result.result == LiveFocusResult::Uncertain) phase_ = Phase::Retired;
             else if (phase_ != Phase::Retired) phase_ = Phase::Idle;
         }
@@ -95,14 +139,55 @@ public:
 private:
     friend class WpdProductLiveGate;
     enum class Phase { Idle, Frame, Pending, Checking, Armed, Consumed, Retired };
+    bool BusyLocked() const {
+        return phase_ == Phase::Pending || phase_ == Phase::Checking || phase_ == Phase::Armed ||
+            phase_ == Phase::Consumed || phase_ == Phase::Retired;
+    }
+    bool FreshLocked(Clock::time_point now) const {
+        return last_frame_ && now >= *last_frame_ && now - *last_frame_ < kProductLiveFocusFreshFrame;
+    }
     mutable std::mutex mutex_;
     WpdProductLiveGate& gate_;
     Phase phase_{Phase::Idle};
     LiveFocusAction action_{LiveFocusAction::AutoFocus};
+    std::optional<LiveFocusAction> last_action_;
+    std::optional<LiveFocusOutcome> last_;
     std::optional<Clock::time_point> last_frame_;
     Clock::time_point deadline_{};
     std::thread::id worker_;
 };
+
+// What the camera's worker gives the turn. A camera of the product Agent and the camera-free tests implement it alike.
+//   Ready(deadline)            DeviceReady until it is not busy; empty when stopping or the deadline passed (throws when it fails)
+//   ReadMode(deadline)         reads the focus mode word (0xD061) through the ordinary property read of the gate
+//   Drive(request, deadline)   the one send port with the turn: empty when the port refused before sending, else the reply
+//   StopPair()                 the common stop flag of both cameras, and the failure of this one; nothing restarts by itself
+template<class Worker>
+concept ProductLiveFocusWorker = requires(Worker& worker, WpdValues request, WpdProductLiveGate::Clock::time_point deadline) {
+    { worker.FocusReady(deadline) } -> std::same_as<std::optional<DWORD>>;
+    { worker.FocusMode(deadline) } -> std::convertible_to<DWORD>;
+    { worker.FocusDrive(std::move(request), deadline) } -> std::same_as<std::optional<WpdLiveViewCommandResult>>;
+    worker.FocusStopPair();
+    { worker.FocusStopping() } -> std::convertible_to<bool>;
+};
+
+// The whole work of a camera between two frames: a press that was reserved runs, then the worker takes the turn for the next frame
+// before its BEGIN. A press reserved after the run and before the frame runs first (the frame waits). The loop ends when the frame was
+// taken, when the pair stops, or when the turn was retired. It is bounded: a press can only be reserved while the last frame is fresh.
+template<ProductLiveFocusWorker Worker>
+bool ProductLiveFocusBetweenFrames(ProductLiveFocusTurn& turn, Worker& worker) {
+    for (;;) {
+        (void)turn.RunReserved(
+            [&](WpdProductLiveGate::Clock::time_point deadline) { return worker.FocusReady(deadline); },
+            [&](WpdProductLiveGate::Clock::time_point deadline) { return static_cast<DWORD>(worker.FocusMode(deadline)); },
+            [&](WpdValues request, WpdProductLiveGate::Clock::time_point deadline) {
+                return worker.FocusDrive(std::move(request), deadline);
+            },
+            [&] { worker.FocusStopPair(); });
+        if (worker.FocusStopping() || turn.Retired()) return false;
+        if (turn.BeginFrame()) return true;
+    }
+}
 
 // This is the only focus command comparison at the product send boundary. Every field is read
 // at its actual type. A malformed request also spends this press. No pipe field supplies a number.
