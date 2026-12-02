@@ -1,0 +1,417 @@
+// Contracts of the camera of the product camera agent in the build with the focus press (wpd_product_live_focus_camera.hpp), on its real
+// send port. The body is a fake IPortableDevice that implements SendCommand only: no device is opened, no camera is used, and the test is
+// not linked into any product or agent binary. The fake answers in the shapes of the bodies' replies (see wpd_product_live_gate_tests.cpp).
+//
+// Fixed here, for one press reserved on the camera's turn and run by the camera's own BetweenFrames:
+//   - the order on the body: DeviceReady, the focus mode read, one drive, DeviceReady; the drive is the request the development window
+//     sends for the same action, and the sentence is the one the development window shows;
+//   - AF-S: AF, near and far; AF-F: AF only; MF, an unknown mode: no drive;
+//   - no press during a frame transfer, one press at a time, a press past its deadline sends nothing, a stop before the drive sends nothing;
+//   - a refusal of the body and an out-of-focus answer are not a success, and are not retried;
+//   - an answer that does not say whether the drive was done stops both cameras through their shared flag, fails this camera and retires
+//     its turn; nothing is sent again;
+//   - the press is spent by the one drive: a second drive, a drive with another camera's turn, a drive through the ordinary port, and a
+//     camera that was started or opened again send nothing.
+#include "a0/phase0/phase0.hpp"
+#include "a0/phase0/experimental/d810_level_average.hpp"
+#include "a0/phase0/experimental/d810_live_frame.hpp"
+#include "a0/phase0/experimental/wpd_live_view_transfer.hpp"
+#include "a0/phase0/experimental/preview_shutdown.hpp"
+#include "a0/phase0/experimental/preview_lifecycle.hpp"
+#include "a0/phase0/hardware_process_lease.hpp"
+#include "a0/phase0/wpd_transport.hpp"
+#include "a0/phase0/experimental/wpd_product_live_gate.hpp"
+#include "a0/phase0/experimental/wpd_product_live_focus.hpp"
+#include "a0/phase0/experimental/preview_focus.hpp"
+#include "a0/phase0/experimental/wpd_agent_paths.hpp"
+#include <wincodec.h>
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <filesystem>
+#include <functional>
+#include <initializer_list>
+#include <iostream>
+#include <mutex>
+#include <optional>
+#include <span>
+#include <sstream>
+#include <string>
+#include <thread>
+#include <utility>
+#include <vector>
+
+using namespace a0::phase0;
+using namespace a0::phase0::experimental;
+using Microsoft::WRL::ComPtr;
+// The core keeps functions that this test does not call (it opens no device).
+#pragma warning(disable : 4505)
+namespace {
+std::mutex log_mutex;
+std::vector<std::string> log_lines;
+void Log(const std::string& value) {
+    std::lock_guard lock(log_mutex);
+    log_lines.push_back(value);
+}
+#include "a0/phase0/experimental/wpd_live_camera_core.hpp"
+#include "a0/phase0/experimental/wpd_product_live_focus_camera.hpp"
+
+int failures = 0, checks = 0;
+void check(bool value, const char* what = "") {
+    ++checks;
+    if (!value) {
+        ++failures;
+        std::cerr << "FAILED check " << checks << " " << what << "\n";
+    }
+}
+
+// One request as the body saw it.
+struct Seen {
+    std::string what;           // ready, start, stop, frame, property, read, end, or drive (anything else the gate does not classify)
+    DWORD opcode{};
+    std::vector<DWORD> arguments;
+    bool operator==(const Seen&) const = default;
+};
+Seen Read(IPortableDeviceValues* request) {
+    Seen seen;
+    const auto shape = ClassifyProductLiveRequest(request);
+    if (!shape) seen.what = "drive";
+    else switch (shape->operation) {
+    case ProductLiveOperation::DeviceReady: seen.what = "ready"; break;
+    case ProductLiveOperation::Start: seen.what = "start"; break;
+    case ProductLiveOperation::Stop: seen.what = "stop"; break;
+    case ProductLiveOperation::Frame: seen.what = "frame"; break;
+    case ProductLiveOperation::ReadProperty: seen.what = "property"; break;
+    case ProductLiveOperation::ReadData: seen.what = "read"; break;
+    case ProductLiveOperation::EndTransfer: seen.what = "end"; break;
+    }
+    PROPVARIANT value{};
+    if (request->GetValue(WPD_PROPERTY_MTP_EXT_OPERATION_CODE, &value) == S_OK && value.vt == VT_UI4) seen.opcode = value.ulVal;
+    PropVariantClear(&value);
+    ComPtr<IPortableDevicePropVariantCollection> parameters;
+    DWORD count{};
+    if (request->GetIPortableDevicePropVariantCollectionValue(WPD_PROPERTY_MTP_EXT_OPERATION_PARAMS, &parameters) == S_OK && parameters &&
+        parameters->GetCount(&count) == S_OK) {
+        for (DWORD index = 0; index < count; ++index) {
+            PROPVARIANT argument{};
+            if (parameters->GetAt(index, &argument) == S_OK) seen.arguments.push_back(argument.vt == VT_UI4 ? argument.ulVal : 0xffffffffU);
+            PropVariantClear(&argument);
+        }
+    }
+    return seen;
+}
+
+WpdValues ResultValues(bool final_reply = false, DWORD mtp = 0x2001) {
+    WpdValues result;
+    CoCreateInstance(CLSID_PortableDeviceValues, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&result));
+    result->SetErrorValue(WPD_PROPERTY_COMMON_HRESULT, S_OK);
+    if (final_reply) result->SetUnsignedIntegerValue(WPD_PROPERTY_MTP_EXT_RESPONSE_CODE, mtp);
+    return result;
+}
+WpdLiveViewExchange FinalReply(DWORD mtp = 0x2001) { return {S_OK, ResultValues(true, mtp)}; }
+// The begin of a one-byte property read (the focus mode word 0xD061 is one byte).
+WpdLiveViewExchange PropertyBegin() {
+    auto result = ResultValues();
+    result->SetStringValue(WPD_PROPERTY_MTP_EXT_TRANSFER_CONTEXT, L"ctx-mode");
+    result->SetUnsignedLargeIntegerValue(WPD_PROPERTY_MTP_EXT_TRANSFER_TOTAL_DATA_SIZE, 1);
+    result->SetUnsignedIntegerValue(WPD_PROPERTY_MTP_EXT_OPTIMAL_TRANSFER_BUFFER_SIZE, 64);
+    return {S_OK, result};
+}
+WpdLiveViewExchange PropertyRead(unsigned char mode) {
+    static unsigned char byte{};
+    byte = mode;
+    auto result = ResultValues();
+    result->SetUnsignedIntegerValue(WPD_PROPERTY_MTP_EXT_TRANSFER_NUM_BYTES_READ, 1);
+    result->SetBufferValue(WPD_PROPERTY_MTP_EXT_TRANSFER_DATA, &byte, 1);
+    return {S_OK, result};
+}
+WpdLiveViewExchange CommandFailedReply() {
+    auto result = ResultValues();
+    result->SetErrorValue(WPD_PROPERTY_COMMON_HRESULT, E_FAIL);
+    return {S_OK, result};
+}
+
+// What the body answers to the drive and to the DeviceReady that follows it.
+enum class Answer { Done, Refused, OutOfFocus, Unclear, Threw };
+
+// A body that has SendCommand only. Every other method answers E_NOTIMPL, so a camera that used any of them would show.
+class FakeDevice final : public IPortableDevice {
+public:
+    std::vector<Seen> sent;
+    unsigned char mode{};
+    Answer answer{Answer::Done};
+    std::function<void(const Seen&)> on_send;   // runs before the body answers
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** out) override {
+        if (!out) return E_POINTER;
+        if (iid == __uuidof(IUnknown) || iid == __uuidof(IPortableDevice)) {
+            *out = static_cast<IPortableDevice*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *out = nullptr;
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return ++references_; }
+    ULONG STDMETHODCALLTYPE Release() override {
+        const ULONG left = --references_;
+        if (left == 0) delete this;
+        return left;
+    }
+    HRESULT STDMETHODCALLTYPE Open(LPCWSTR, IPortableDeviceValues*) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE SendCommand(const DWORD, IPortableDeviceValues* request, IPortableDeviceValues** results) override {
+        const auto seen = Read(request);
+        sent.push_back(seen);
+        if (on_send) on_send(seen);
+        WpdLiveViewExchange reply = FinalReply();
+        if (seen.what == "property") reply = PropertyBegin();
+        else if (seen.what == "read") reply = PropertyRead(mode);
+        else if (seen.what == "drive") {
+            if (answer == Answer::Refused) reply = FinalReply(0x2019);
+            else if (answer == Answer::Unclear) reply = CommandFailedReply();
+            else if (answer == Answer::Threw) throw std::runtime_error("injected transport failure");
+            drove_ = true;
+        } else if (seen.what == "ready" && drove_ && answer == Answer::OutOfFocus) {
+            reply = FinalReply(0xa002);
+        }
+        if (results) {
+            *results = reply.results.Get();
+            if (*results) (*results)->AddRef();
+        }
+        return reply.status;
+    }
+    HRESULT STDMETHODCALLTYPE Content(IPortableDeviceContent**) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE Capabilities(IPortableDeviceCapabilities**) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE Cancel() override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE Close() override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE Advise(const DWORD, IPortableDeviceEventCallback*, IPortableDeviceValues*, LPWSTR*) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE Unadvise(LPCWSTR) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE GetPnPDeviceID(LPWSTR*) override { return E_NOTIMPL; }
+private:
+    std::atomic<ULONG> references_{1};
+    bool drove_{};
+};
+
+// The shared flags of a pair, as the session's Run holds them.
+struct Pair {
+    std::atomic<bool> stop_flag{}, end_observed{};
+    std::atomic<unsigned> ready{};
+    std::mutex io;
+    PreviewShutdownStages stages;
+    LivePairShared shared{stop_flag, end_observed, ready, 2, io, stages};
+};
+
+// One opened camera of a pair, with a fake body, its Live View started and one decoded frame.
+struct Rig {
+    ProductLiveCamera camera;
+    FakeDevice* fake{};
+    ComPtr<IPortableDevice> keep;
+    Rig(Pair& pair, const char* alias) : camera(pair.shared, alias, L"fake-body") {
+        fake = new FakeDevice;
+        keep.Attach(fake);
+        camera.device = keep;
+        camera.opened = true;
+        camera.Send(BuildWpdLiveViewOperation(WpdLiveViewOperation::Start).Get());
+        fake->sent.clear();
+    }
+    // The worker's turn of one frame: BetweenFrames (a reserved press runs, then the turn is taken before the BEGIN), then the end of the
+    // decoded frame. True when the frame was taken.
+    bool Frame() {
+        camera.BetweenFrames();
+        auto& turn = camera.FocusTurn();
+        if (turn.Retired()) return false;
+        if (turn.BeginFrame()) {   // BetweenFrames did not take it
+            turn.EndFrame(std::nullopt);
+            return false;
+        }
+        camera.OnFrameStored(std::nullopt);
+        return true;
+    }
+    bool Press(LiveFocusAction action) { return camera.FocusTurn().Reserve(action, false, false, Clock::now()); }
+    std::vector<Seen> Drives() const {
+        std::vector<Seen> drives;
+        for (const auto& seen : fake->sent) if (seen.what == "drive") drives.push_back(seen);
+        return drives;
+    }
+    std::vector<std::string> Order() const {
+        std::vector<std::string> order;
+        for (const auto& seen : fake->sent)
+            if (seen.what == "ready" || seen.what == "property" || seen.what == "drive") order.push_back(seen.what);
+        return order;
+    }
+};
+int LogCount(const char* needle) {
+    std::lock_guard lock(log_mutex);
+    int count = 0;
+    for (const auto& line : log_lines) if (line.find(needle) != std::string::npos) ++count;
+    return count;
+}
+
+// The development window's request for the same action.
+Seen PreviewDrive(LiveFocusAction action) { return Read(BuildPreviewFocusRequest(action).Get()); }
+
+// AF-S: the three actions; AF-F: AF only; MF and an unknown mode: nothing. The order on the body, the request and the sentence are the
+// development window's.
+void ModesAndOrder() {
+    using Action = LiveFocusAction;
+    for (const auto action : {Action::AutoFocus, Action::Near, Action::Far}) {
+        for (const unsigned mode : {0U, 2U, 3U, 4U, 99U}) {
+            Pair pair;
+            Rig r(pair, "CAM-B");
+            r.fake->mode = static_cast<unsigned char>(mode);
+            check(r.Frame(), "the first frame is taken");
+            check(r.Press(action), "a press on a fresh frame is reserved");
+            check(r.Frame(), "the press runs between frames and the next frame is taken after it");
+            const bool allowed = mode == 0 || (mode == 2 && action == Action::AutoFocus);
+            const auto drives = r.Drives();
+            check(drives.size() == (allowed ? 1U : 0U), "one drive when the mode allows the action, none otherwise");
+            if (allowed && !drives.empty()) check(drives.front() == PreviewDrive(action), "the drive is the development window's request");
+            const std::vector<std::string> expected_order = allowed ? std::vector<std::string>{"ready", "property", "drive", "ready"}
+                : std::vector<std::string>{"ready", "property"};
+            check(r.Order() == expected_order, "DeviceReady, the mode read, one drive, DeviceReady");
+            const auto preview = RunLiveFocus(action, []() -> std::optional<DWORD> { return 0x2001; },
+                [&] { return static_cast<DWORD>(mode); }, [] { return true; },
+                [](Action) -> std::optional<WpdLiveViewCommandResult> {
+                    return InspectWpdLiveViewCommand(S_OK, FinalReply().results.Get(), true);
+                });
+            const auto view = r.camera.FocusTurn().View(Clock::now());
+            check(view.outcome && LiveFocusText(action, *view.outcome) == LiveFocusText(action, preview),
+                "the operator screen shows the development window's sentence");
+            check(view.outcome && (view.outcome->result == LiveFocusResult::Completed) == allowed, "only an allowed mode completes");
+            check(!view.busy && !pair.stop_flag.load() && !r.camera.failed.load(), "the turn is free again and the pair runs on");
+        }
+    }
+}
+
+// No press before the first frame or during a frame transfer, and one press at a time.
+void NoPressDuringATransferOrTwice() {
+    Pair pair;
+    Rig r(pair, "CAM-A");
+    check(!r.Press(LiveFocusAction::AutoFocus), "no press before the first decoded frame");
+    r.camera.BetweenFrames();
+    check(!r.Press(LiveFocusAction::AutoFocus), "no press while the worker holds the turn for a frame transfer");
+    r.camera.OnFrameStored(std::nullopt);
+    check(r.Press(LiveFocusAction::AutoFocus), "a press after the frame");
+    check(!r.Press(LiveFocusAction::AutoFocus) && !r.Press(LiveFocusAction::Near) && !r.Press(LiveFocusAction::Far),
+        "a second press, of any action, is refused: nothing waits behind the first");
+    check(r.camera.FocusTurn().Busy(), "the camera is busy while the press waits");
+    check(r.Frame() && r.Drives().size() == 1, "one press, one drive");
+    check(r.Frame() && r.Frame() && r.Drives().size() == 1, "nothing is sent again at the next frames");
+}
+
+// A press reserved at the time of a frame that is now too old to send: nothing is sent, not even DeviceReady.
+void ExpiredPress() {
+    Pair pair;
+    Rig r(pair, "CAM-A");
+    auto& turn = r.camera.FocusTurn();
+    const auto old = Clock::now() - std::chrono::seconds(11);
+    check(turn.BeginFrame(), "a frame");
+    turn.EndFrame(old);
+    check(turn.Reserve(LiveFocusAction::AutoFocus, false, false, old), "a press at the time of that frame");
+    r.camera.BetweenFrames();
+    check(r.fake->sent.empty(), "a press past its deadline sends nothing");
+    const auto view = turn.View(Clock::now());
+    check(view.outcome && view.outcome->result == LiveFocusResult::Stopped && !view.busy, "it ends as cancelled");
+}
+
+// A stop before the press runs, and a stop between the mode read and the drive: no drive, and the stop is not an uncertain result.
+void StopAndSend() {
+    {
+        Pair pair;
+        Rig r(pair, "CAM-A");
+        check(r.Frame() && r.Press(LiveFocusAction::AutoFocus), "reserved");
+        pair.stop_flag = true;
+        r.camera.BetweenFrames();
+        check(r.Drives().empty() && r.fake->sent.empty(), "a stop before the press runs sends nothing");
+        const auto view = r.camera.FocusTurn().View(Clock::now());
+        check(view.outcome && view.outcome->result == LiveFocusResult::Stopped && !r.camera.failed.load(), "the press ends as cancelled");
+    }
+    {
+        Pair pair;
+        Rig r(pair, "CAM-A");
+        check(r.Frame() && r.Press(LiveFocusAction::Far), "reserved");
+        r.fake->on_send = [&](const Seen& seen) { if (seen.what == "end") pair.stop_flag = true; };
+        r.camera.BetweenFrames();
+        check(r.Drives().empty(), "a stop that comes after the mode read and before the drive sends no drive");
+        check(LogCount("focus_dispatch_refused=1") >= 1, "the send port refused the drive");
+        const auto view = r.camera.FocusTurn().View(Clock::now());
+        check(view.outcome && view.outcome->result == LiveFocusResult::Stopped && !r.camera.failed.load(),
+            "stop and send: the stop wins, nothing is uncertain");
+    }
+}
+
+// What the body answers. A refusal and an out-of-focus answer are results of their own, not a success, and the pair runs on. An answer
+// that does not say whether the drive was done stops both cameras through the flag they share; nothing is retried or restarted.
+void AnswersOfTheBody() {
+    struct Case { Answer answer; LiveFocusResult result; DWORD code; bool stops; const char* what; };
+    const Case cases[]{
+        {Answer::Done, LiveFocusResult::Completed, 0, false, "a done drive completes"},
+        {Answer::Refused, LiveFocusResult::CameraRefused, 0x2019, false, "an explicit refusal is shown with its code"},
+        {Answer::OutOfFocus, LiveFocusResult::CameraRefused, 0xa002, false, "out of focus is not a success"},
+        {Answer::Unclear, LiveFocusResult::Uncertain, 0, true, "an answer that does not say whether it was done is uncertain"},
+        {Answer::Threw, LiveFocusResult::Uncertain, 0, true, "a transport failure during the drive is uncertain"}};
+    for (const auto& c : cases) {
+        Pair pair;
+        Rig a(pair, "CAM-A"), b(pair, "CAM-B");
+        a.fake->answer = c.answer;
+        check(a.Frame() && b.Frame() && a.Press(LiveFocusAction::Near), "near reserved on CAM-A");
+        a.camera.BetweenFrames();
+        const auto view = a.camera.FocusTurn().View(Clock::now());
+        check(a.Drives().size() == 1, "one drive, never retried");
+        check(view.outcome && view.outcome->result == c.result && (c.code == 0 || view.outcome->response == c.code), c.what);
+        check(pair.stop_flag.load() == c.stops && a.camera.failed.load() == c.stops && view.retired == c.stops,
+            "only an uncertain drive stops the pair, fails the camera and retires its turn");
+        if (!c.stops) continue;
+        {
+            std::lock_guard lock(a.camera.mutex);
+            check(a.camera.failure_status == LiveFocusText(LiveFocusAction::AutoFocus, {LiveFocusResult::Uncertain}),
+                "the camera says that both Live views were stopped because the result is not known");
+        }
+        check(!a.Press(LiveFocusAction::AutoFocus), "a retired turn takes no press");
+        a.camera.BetweenFrames();
+        check(a.Drives().size() == 1, "nothing is sent again by the camera whose drive was uncertain");
+        (void)b.Press(LiveFocusAction::AutoFocus);
+        b.camera.BetweenFrames();
+        check(b.Drives().empty(), "the other camera sends no drive once the pair is stopping");
+        check(LogCount("focus_uncertain=1 pair_stopping=1") >= 1, "the stop of the pair is logged");
+    }
+}
+
+// The press is spent by its one drive, belongs to one camera, never goes through the ordinary port, and a camera that is opened again starts
+// with nothing pending.
+void SpentAndBound() {
+    Pair pair;
+    Rig a(pair, "CAM-A"), b(pair, "CAM-B");
+    check(a.Frame() && b.Frame() && a.Press(LiveFocusAction::AutoFocus), "AF reserved on CAM-A");
+    check(a.Frame() && a.Drives().size() == 1, "one drive");
+    const auto deadline = Clock::now() + std::chrono::seconds(5);
+    check(!a.camera.FocusDrive(BuildLiveFocusRequest(LiveFocusAction::AutoFocus), deadline).has_value(),
+        "a drive right after the spent press is refused");
+    check(a.Drives().size() == 1, "and sends nothing");
+    bool threw = false;
+    try { b.camera.Send(BuildLiveFocusRequest(LiveFocusAction::AutoFocus).Get(), &a.camera.FocusTurn()); } catch (...) { threw = true; }
+    check(threw && b.Drives().empty(), "a press of CAM-A cannot be sent by CAM-B");
+    threw = false;
+    try { a.camera.Send(BuildLiveFocusRequest(LiveFocusAction::AutoFocus).Get()); } catch (const std::runtime_error&) { threw = true; }
+    check(threw && a.Drives().size() == 1, "the ordinary send port refuses a focus drive");
+    a.camera.OnLoopEnd();
+    check(!a.Press(LiveFocusAction::AutoFocus) && !a.camera.FocusTurn().BeginFrame(), "the turn of a camera that ended is discarded");
+    Pair again;
+    Rig reopened(again, "CAM-A");
+    reopened.camera.BetweenFrames();
+    check(reopened.Drives().empty() && !reopened.Press(LiveFocusAction::AutoFocus), "a camera opened again drives nothing and has no fresh frame");
+}
+} // namespace
+
+int main() {
+    if (FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) return 2;
+    ModesAndOrder();
+    NoPressDuringATransferOrTwice();
+    ExpiredPress();
+    StopAndSend();
+    AnswersOfTheBody();
+    SpentAndBound();
+    std::cout << "wpd_product_live_focus_camera_tests: " << (checks - failures) << "/" << checks << " checks passed\n";
+    CoUninitialize();
+    return failures == 0 ? 0 : 1;
+}

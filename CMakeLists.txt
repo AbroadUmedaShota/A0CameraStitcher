@@ -1601,6 +1601,16 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME wpd_product_live_camera_contracts COMMAND a0_wpd_product_live_camera_tests)
     set_tests_properties(wpd_product_live_camera_contracts PROPERTIES TIMEOUT 60)
+    # The same camera in the Agent build with the focus press (wpd_product_live_focus_camera.hpp) on the same kind of fake body: one press
+    # reserved on the camera's turn and run by its BetweenFrames, through the real send port. No device, no camera, not linked into any
+    # product or agent binary.
+    add_executable(a0_wpd_product_live_focus_camera_tests tests/wpd_product_live_focus_camera_tests.cpp)
+    target_link_libraries(a0_wpd_product_live_focus_camera_tests PRIVATE a0_wpd_live_view_transfer ole32 shell32 windowscodecs PortableDeviceGuids)
+    if(MSVC)
+        target_compile_options(a0_wpd_product_live_focus_camera_tests PRIVATE /W4 /permissive- /EHsc /utf-8)
+    endif()
+    add_test(NAME wpd_product_live_focus_camera_contracts COMMAND a0_wpd_product_live_focus_camera_tests)
+    set_tests_properties(wpd_product_live_focus_camera_contracts PROPERTIES TIMEOUT 60)
     # Read-only camera settings (#416 stage A): table, property description parser, display, comparison,
     # the read-only gate and the read flow against synthetic bodies. No device, no camera, and independent of
     # A0_BUILD_WPD_DUAL_PREVIEW.

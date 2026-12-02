@@ -1,6 +1,7 @@
 #include "a0/phase0/experimental/live_placement.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_dispatcher.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_response_reader.hpp"
+#include "a0/phase0/experimental/wpd_product_live_focus_session.hpp"
 #include "record_root_test_seam.hpp"
 
 #include <algorithm>
@@ -55,7 +56,32 @@ private:
     fs::path directory_;
 };
 
+// A camera of the running Live session as the focus entrance sees it: its alias, its lock, its frame count, the focus mode it read and its
+// turn (the product camera's, with its own gate). No body: the turn is never run here (wpd_product_live_focus_camera_tests.cpp runs it).
+struct FakeFocusCamera {
+    explicit FakeFocusCamera(std::string name) : alias(std::move(name)) {}
+    std::string alias;
+    std::mutex mutex;
+    std::uint64_t frames{};
+    DWORD focus_mode{};
+    WpdProductLiveGate gate;
+    ProductLiveFocusTurn turn{gate};
+    ProductLiveFocusTurn& FocusTurn() { return turn; }
+    // The worker decoded a frame: the count, and the turn given back with the time of the frame.
+    void Decoded() {
+        {
+            std::lock_guard lock(mutex);
+            ++frames;
+        }
+        Check(turn.BeginFrame(), "the worker takes the turn for a frame");
+        turn.EndFrame(ProductLiveFocusTurn::Clock::now());
+    }
+};
+
 struct FakeLive {
+    // The cameras that VisitRunningCameras gives while Live runs (or, for a test of what is left behind, while it is stopped).
+    std::vector<FakeFocusCamera*> focus_cameras;
+    bool focus_visible_when_stopped{};
     WpdAgentCameraState camera{WpdAgentCameraState::Stopped};
     WpdAgentV2Placement placement;
     bool start_allowed{true};
@@ -125,6 +151,12 @@ public:
     }
     void RequestStop() {}
     void StopAndClose() {}
+    template<class Visit>
+    bool VisitRunningCameras(Visit&& visit) {
+        if (live_.camera != WpdAgentCameraState::Live && !live_.focus_visible_when_stopped) return false;
+        for (std::size_t index = 0; index < live_.focus_cameras.size(); ++index) visit(index, *live_.focus_cameras[index]);
+        return true;
+    }
 
     FakeLive& live_;
 };
@@ -206,6 +238,8 @@ void TestRecordingDestinationPreparation() {
             RecordingDestinationPreparationResult{Result::PreparedCameraMemory},
             RecordingDestinationPreparationResult{Result::AlreadyCameraMemory}};
     };
+    // The focus entrance is connected, with no camera of a running Live session: the preparation is judged as without it.
+    InstallProductLiveFocus(boundaries, [] { return true; });
     Session session(boundaries, live);
     Dispatcher dispatcher(session, 1, [] { return true; });
     Check(!Preparation(dispatcher).allowed, "an unacknowledged hold disables preparation");
@@ -223,6 +257,17 @@ void TestRecordingDestinationPreparation() {
         Preparation(dispatcher).status == Status::Running, "an accepted press starts exactly one asynchronous job");
     Check(std::ranges::none_of(State(dispatcher).presses, &WpdAgentV3PressStatus::allowed),
         "all regular controls are disabled while a preparation may hold a connection");
+    {
+        const auto preparing = State(dispatcher);
+        Check(preparing.presses.size() == kWpdAgentV3Presses.size() && preparing.focus.size() == kAliases.size() &&
+            std::ranges::all_of(preparing.focus, [](const WpdAgentV3FocusRow& row) {
+                return !row.auto_focus.allowed && !row.focus_near.allowed && !row.focus_far.allowed &&
+                    row.auto_focus.reason == "2台の記録先を準備しています。" && row.focus_near.reason == row.auto_focus.reason &&
+                    row.focus_far.reason == row.auto_focus.reason;
+            }), "while the recording destination is prepared, the three focus actions of every camera are refused with its reason");
+        Check(SendPress(dispatcher, Press::AutoFocus, 0, 9, "CAM-B").result_code == "AgentFailure",
+            "a focus press cannot interrupt the preparation");
+    }
     Check(SendPress(dispatcher, Press::StartLive, 0, 6).result_code == "AgentFailure" &&
         SendPress(dispatcher, Press::CapturePair, 0, 7).result_code == "AgentFailure" &&
         SendPress(dispatcher, Press::ApproveCaptureSettings, 1, 8).result_code == "AgentFailure",
@@ -337,6 +382,117 @@ void TestFocusSession() {
     Check(!SendPress(dispatcher, Press::FocusFar, 0, 5, kAliases.back()).success, "same press not repeated");
     Refused(SendPress(dispatcher, Press::AutoFocus, 0, 6, kAliases.back()), Code::FocusUnavailable);
     Check(reserves == 1 && !State(dispatcher).focus.back().auto_focus.allowed, "busy body has no queue");
+}
+
+// The focus entrance of the product Agent (InstallProductLiveFocus) on cameras without a body: the row of each camera, the one reservation
+// of a press on the chosen camera, and what a press refuses.
+void TestProductFocusEntrance() {
+    using Status = WpdAgentV3FocusStatus;
+    const Sandbox sandbox;
+    FakeLive live;
+    FakeFocusCamera camera_a("CAM-A"), camera_b("CAM-B");
+    live.focus_cameras = {&camera_a, &camera_b};
+    bool lease = true;
+    WpdAgentStage3Boundaries<FakeStage2> boundaries{records::TrustedRecordRoot::ForKnownFolder(), [] { return kRegistration; }};
+    boundaries.settings_write_hold = [] { return SettingsWriteHoldsCapture(std::nullopt, true); };
+    InstallProductLiveFocus(boundaries, [&] { return lease; });
+    Session session(boundaries, live);
+    Dispatcher dispatcher(session, 1, [] { return true; });
+    const auto allowed = [](const WpdAgentV3FocusRow& row) {
+        return static_cast<int>(row.auto_focus.allowed) + static_cast<int>(row.focus_near.allowed) + static_cast<int>(row.focus_far.allowed);
+    };
+    unsigned sequence = 0;
+    const auto refused_everywhere = [&](const char* what) {
+        for (const auto press : {Press::AutoFocus, Press::FocusNear, Press::FocusFar})
+            Refused(SendPress(dispatcher, press, 0, ++sequence, "CAM-B"), Code::FocusUnavailable);
+        Check(!camera_a.turn.Busy() && !camera_b.turn.Busy(), what);
+    };
+    live.camera = WpdAgentCameraState::Live;
+    live.start_allowed = false;
+    live.frame_age_ms = 12;
+
+    auto state = State(dispatcher);
+    Check(allowed(state.focus[0]) == 0 && allowed(state.focus[1]) == 0 &&
+        state.focus[1].auto_focus.reason == kProductLiveFocusWaitingForFrame, "no focus before the turn has a decoded frame");
+    refused_everywhere("a start drives nothing: no press is reserved before the first frame");
+    camera_a.Decoded();
+    camera_b.Decoded();
+    state = State(dispatcher);
+    Check(allowed(state.focus[0]) == 3 && allowed(state.focus[1]) == 3, "AF-S: AF, near and far on each camera");
+
+    camera_b.focus_mode = 2;
+    state = State(dispatcher);
+    Check(state.focus[1].auto_focus.allowed && !state.focus[1].focus_near.allowed && !state.focus[1].focus_far.allowed &&
+        state.focus[1].focus_near.reason == ProductLiveFocusSentence(LiveFocusText(LiveFocusAction::Near, {LiveFocusResult::NeedsAfS})),
+        "AF-F: AF only, the fine drive asks for AF-S");
+    Refused(SendPress(dispatcher, Press::FocusNear, 0, ++sequence, "CAM-B"), Code::FocusUnavailable);
+    Check(!camera_b.turn.Busy(), "AF-F reserves no fine drive");
+    for (const DWORD mode : {3U, 4U, 99U, 0xffffffffU}) {
+        camera_b.focus_mode = mode;
+        camera_a.Decoded();
+        camera_b.Decoded();
+        state = State(dispatcher);
+        Check(allowed(state.focus[1]) == 0 && allowed(state.focus[0]) == 3, "MF, an unknown and an unread mode drive nothing on that camera only");
+        refused_everywhere("MF, an unknown and an unread mode reserve nothing");
+    }
+    camera_b.focus_mode = 0;
+
+    Check(camera_b.turn.BeginFrame(), "the worker of CAM-B holds the turn for a frame transfer");
+    refused_everywhere("no press during a frame transfer");
+    camera_b.turn.EndFrame(ProductLiveFocusTurn::Clock::now());
+    // A press needs a frame younger than two seconds: the worker decodes frames all the time.
+    camera_a.Decoded();
+    camera_b.Decoded();
+
+    lease = false;
+    state = State(dispatcher);
+    Check(allowed(state.focus[0]) == 0 && allowed(state.focus[1]) == 0 && state.focus[1].auto_focus.reason == kProductLiveFocusWriterUnknown,
+        "without the camera-control lease a settings write cannot be ruled out: no focus");
+    refused_everywhere("without the lease nothing is reserved");
+    lease = true;
+
+    camera_a.Decoded();
+    camera_b.Decoded();
+    const auto pressed = ++sequence;
+    Check(SendPress(dispatcher, Press::FocusFar, 0, pressed, "CAM-B").success && camera_b.turn.Busy() && !camera_a.turn.Busy(),
+        "one press reserves the chosen camera only");
+    Check(!SendPress(dispatcher, Press::FocusFar, 0, pressed, "CAM-B").success, "the same press id is not taken twice");
+    Refused(SendPress(dispatcher, Press::AutoFocus, 0, ++sequence, "CAM-B"), Code::FocusUnavailable);
+    state = State(dispatcher);
+    Check(state.focus[1].status == Status::Running && allowed(state.focus[1]) == 0 && allowed(state.focus[0]) == 3,
+        "the busy camera says it runs and takes nothing more; the other camera stays free");
+    camera_b.turn.Retire();
+    state = State(dispatcher);
+    Check(state.focus[1].status == Status::Uncertain && allowed(state.focus[1]) == 0, "a retired turn says the result is not known");
+}
+
+// A press that still owns a camera keeps the recording destination preparation away (liveRunning), and only that.
+void TestPreparationWaitsForFocus() {
+    const Sandbox sandbox;
+    FakeLive live;
+    FakeFocusCamera camera_b("CAM-B");
+    std::atomic<unsigned> calls{0};
+    WpdAgentStage3Boundaries<FakeStage2> boundaries{records::TrustedRecordRoot::ForKnownFolder(), [] { return kRegistration; }};
+    boundaries.settings_write_hold = [] { return SettingsWriteHoldsCapture(std::nullopt, true); };
+    boundaries.prepare_recording_destination = [&](std::string_view, std::stop_token, WpdAgentStillClock::time_point) {
+        ++calls;
+        return RecordingDestinationPreparationPairResult{};
+    };
+    InstallProductLiveFocus(boundaries, [] { return true; });
+    Session session(boundaries, live);
+    Dispatcher dispatcher(session, 1, [] { return true; });
+    Check(SendPress(dispatcher, Press::ReleaseCameraHold, State(dispatcher).holds.front().hold_serial, 1).success,
+        "the operator acknowledges the test root before preparing");
+    Check(Preparation(dispatcher).allowed, "two closed cameras without a press can prepare");
+    camera_b.Decoded();
+    Check(camera_b.turn.Reserve(LiveFocusAction::AutoFocus, false, false, ProductLiveFocusTurn::Clock::now()), "a press owns CAM-B");
+    live.focus_cameras = {&camera_b};
+    live.focus_visible_when_stopped = true;
+    Check(!Preparation(dispatcher).allowed, "the preparation is not offered while a press owns a camera");
+    Refused(SendPress(dispatcher, Press::PrepareRecordingDestination, 0, 2), Code::LiveRunning);
+    Check(calls.load() == 0, "the preparation worker did not start");
+    live.focus_cameras.clear();
+    Check(Preparation(dispatcher).allowed, "once no press owns a camera the preparation is offered again");
 }
 
 void TestSession() {
@@ -801,6 +957,8 @@ int main(int argc, char** argv) {
         Check(argc == 2, "expected the source folder");
         TestSession();
         TestFocusSession();
+    TestProductFocusEntrance();
+    TestPreparationWaitsForFocus();
         TestSettingsPairApproval();
         TestRecordingDestinationPreparation();
         TestRecordingDestinationShutdown();
