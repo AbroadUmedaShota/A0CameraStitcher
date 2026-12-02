@@ -20,10 +20,16 @@ include("${CMAKE_CURRENT_LIST_DIR}/a0_link_isolation.cmake")
 # is refused at configure time (a0_wpd_camera_agent_assert_isolated) instead of being left unread. Paths are relative to the
 # repository root. Adding an entry is a decision about what the Agent may contain; do it together with the source checks.
 set(A0_WPD_CAMERA_AGENT_MAIN_SOURCE "src/phase0/wpd_camera_agent_main.cpp")
+if(A0_BUILD_WPD_CAMERA_AGENT_RECORDING_DESTINATION)
+    set(A0_WPD_CAMERA_AGENT_RECORDING_DESTINATION_SOURCE src/phase0/wpd_agent_recording_destination.cpp)
+else()
+    set(A0_WPD_CAMERA_AGENT_RECORDING_DESTINATION_SOURCE src/phase0/wpd_agent_recording_destination_disabled.cpp)
+endif()
 set(A0_WPD_CAMERA_AGENT_ALLOWED_SOURCES
     src/phase0/wpd_camera_agent_main.cpp
     src/phase0/hardware_process_lease.cpp
-    src/phase0/wpd_identity.cpp)
+    src/phase0/wpd_identity.cpp
+    ${A0_WPD_CAMERA_AGENT_RECORDING_DESTINATION_SOURCE})
 # The Live View lanes and the capture-only review, geometry and trusted record store libraries.
 set(A0_WPD_CAMERA_AGENT_ALLOWED_LIBRARIES a0_wpd_live_view_transfer a0_wpd_live_view_codec
     a0_m2_fixed_composite_v2 a0_m2_fixed_composite a0_m2_rig_profile_v2 a0_m2_seam_blend a0_m2_fixed_composite_maps a0_m2_registration_pose
@@ -157,6 +163,7 @@ function(a0_wpd_camera_agent_assert_isolated target)
             A0_BUILD_WPD_SETTINGS_WRITE
             A0_BUILD_WPD_LIVE_CAPTURE_PROBE
             A0_BUILD_WPD_RECALIBRATION
+            A0_BUILD_WPD_RECORDING_DESTINATION_PROBE
             A0_BUILD_WPD_LIVE_FRAME_RECORD)
         if(${a0_development_option})
             message(FATAL_ERROR "A0_BUILD_WPD_CAMERA_AGENT=ON must not be configured in the same build folder as ${a0_development_option}=ON. "

@@ -4,10 +4,12 @@
 #include "record_root_test_seam.hpp"
 
 #include <algorithm>
+#include <condition_variable>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <mutex>
 #include <optional>
 #include <thread>
 
@@ -144,7 +146,8 @@ WpdAgentV3Response SendPress(Dispatcher& dispatcher, Press press, std::uint32_t 
     request.press_id = std::string(32 - id.size(), '0') + id;
     if (press == Press::ReleaseCameraHold) request.seen_hold_serial = serial;
     else if (press == Press::ApproveCaptureSettings) request.seen_settings_serial = serial;
-    else request.seen_serial = serial;
+    else if (press == Press::CapturePair || press == Press::ReturnToAutomatic || press == Press::StepPosition)
+        request.seen_serial = serial;
     const auto wire = dispatcher.Handle(BuildWpdAgentV3Request(request));
     Check(wire.find("do-not-return-this-path") == std::string::npos, "callback error does not enter the pipe");
     Check(wire.find(kRegistration) == std::string::npos && wire.find(kNewRegistration) == std::string::npos,
@@ -157,6 +160,122 @@ WpdAgentV3Response SendPress(Dispatcher& dispatcher, Press press, std::uint32_t 
 void Refused(const WpdAgentV3Response& response, Code code) {
     const auto* refusal = std::get_if<WpdAgentV3RefusalPayload>(&response.payload);
     Check(!response.success && refusal && refusal->code == code, "press has the specified refusal");
+}
+
+WpdAgentV3RecordingDestinationPreparation Preparation(Dispatcher& dispatcher) {
+    WpdAgentV3Request request;
+    request.request_id = "preparation-state";
+    request.operation = WpdAgentV3Operation::RecordingDestinationPreparation;
+    const auto response = ParseWpdAgentV3Response(dispatcher.Handle(BuildWpdAgentV3Request(request)),
+        Expect::ForRecordingDestinationPreparation(request.request_id, kAliases));
+    Check(response.ok && response.response.success, "dispatcher returned the preparation state");
+    return std::get<WpdAgentV3RecordingDestinationPreparation>(response.response.payload);
+}
+
+void TestRecordingDestinationPreparation() {
+    using Status = WpdAgentV3RecordingDestinationPreparationStatus;
+    using Result = RecordingDestinationPreparationStatus;
+    const Sandbox sandbox;
+    const auto root = records::TrustedRecordRoot::ForKnownFolder();
+    FakeLive live;
+    live.capture_transitions = true;
+    bool journal_blocked = false;
+    std::mutex mutex;
+    std::condition_variable_any worker_gate;
+    bool finish_worker = false;
+    std::atomic<unsigned> calls{0};
+    WpdAgentStage3Boundaries<FakeStage2> boundaries{root, [] { return kRegistration; }};
+    boundaries.settings_write_hold = [&] {
+        return SettingsWriteHoldsCapture(journal_blocked ? std::optional<std::string_view>("incomplete") : std::nullopt, true);
+    };
+    Session standard(boundaries, live);
+    Check(!standard.SupportsRecordingDestinationPreparation(), "the standard session has no recording destination worker");
+    boundaries.prepare_recording_destination = [&](std::string_view digest, std::stop_token stop, WpdAgentStillClock::time_point deadline) {
+        Check(digest == kRegistration && deadline > WpdAgentStillClock::now(), "the worker receives a pinned digest and expires");
+        ++calls;
+        std::unique_lock lock(mutex);
+        Check(worker_gate.wait_for(lock, stop, std::chrono::seconds{3}, [&] { return finish_worker; }),
+            "this worker completes only when released by the test");
+        return RecordingDestinationPreparationPairResult{
+            RecordingDestinationPreparationResult{Result::PreparedCameraMemory},
+            RecordingDestinationPreparationResult{Result::AlreadyCameraMemory}};
+    };
+    Session session(boundaries, live);
+    Dispatcher dispatcher(session, 1, [] { return true; });
+    Check(!Preparation(dispatcher).allowed, "an unacknowledged hold disables preparation");
+    Refused(SendPress(dispatcher, Press::PrepareRecordingDestination, 0, 1), Code::CameraHold);
+    Check(SendPress(dispatcher, Press::ReleaseCameraHold, State(dispatcher).holds.front().hold_serial, 2).success,
+        "the operator acknowledges the test root before enabling preparation");
+    live.start_allowed = false;
+    Refused(SendPress(dispatcher, Press::PrepareRecordingDestination, 0, 3), Code::LiveRunning);
+    live.start_allowed = true;
+    journal_blocked = true;
+    Refused(SendPress(dispatcher, Press::PrepareRecordingDestination, 0, 4), Code::SettingsWriteHold);
+    journal_blocked = false;
+    Check(calls.load() == 0 && Preparation(dispatcher).allowed, "only two fully closed and unheld cameras can prepare");
+    Check(SendPress(dispatcher, Press::PrepareRecordingDestination, 0, 5).success &&
+        Preparation(dispatcher).status == Status::Running, "an accepted press starts exactly one asynchronous job");
+    Check(std::ranges::none_of(State(dispatcher).presses, &WpdAgentV3PressStatus::allowed),
+        "all regular controls are disabled while a preparation may hold a connection");
+    Check(SendPress(dispatcher, Press::StartLive, 0, 6).result_code == "AgentFailure" &&
+        SendPress(dispatcher, Press::CapturePair, 0, 7).result_code == "AgentFailure" &&
+        SendPress(dispatcher, Press::ApproveCaptureSettings, 1, 8).result_code == "AgentFailure",
+        "regular controls cannot interrupt the job");
+    Refused(SendPress(dispatcher, Press::PrepareRecordingDestination, 0, 20), Code::CaptureRunning);
+    {
+        std::lock_guard lock(mutex);
+        finish_worker = true;
+    }
+    worker_gate.notify_all();
+    const auto finish_by = WpdAgentStillClock::now() + std::chrono::seconds{2};
+    auto prepared = Preparation(dispatcher);
+    while (prepared.status == Status::Running && WpdAgentStillClock::now() < finish_by) {
+        dispatcher.Tick();
+        prepared = Preparation(dispatcher);
+        std::this_thread::yield();
+    }
+    Check(prepared.status == Status::Finished && !prepared.allowed && calls.load() == 1 && prepared.rows.size() == 2 &&
+        prepared.rows[0].alias == "CAM-A" && prepared.rows[1].alias == "CAM-B" && !prepared.rows[0].text.empty() &&
+        !prepared.rows[1].text.empty() && live.start_count == 0, "only the completed result is shown and Live View does not restart");
+    Check(!SendPress(dispatcher, Press::PrepareRecordingDestination, 0, 21).success,
+        "even a new press id cannot prepare a second time in one agent run");
+    Check(SendPress(dispatcher, Press::StartLive, 0, 22).success && live.start_count == 1,
+        "confirmed close allows a normal Live View start after preparation");
+}
+
+void TestRecordingDestinationShutdown() {
+    using Status = WpdAgentV3RecordingDestinationPreparationStatus;
+    using Result = RecordingDestinationPreparationStatus;
+    const Sandbox sandbox;
+    const auto root = records::TrustedRecordRoot::ForKnownFolder();
+    FakeLive live;
+    std::atomic<bool> stop_seen{false};
+    std::mutex mutex;
+    std::condition_variable_any worker_gate;
+    WpdAgentStage3Boundaries<FakeStage2> boundaries{root, [] { return kRegistration; }};
+    boundaries.settings_write_hold = [] { return SettingsWriteHoldsCapture(std::nullopt, true); };
+    boundaries.prepare_recording_destination = [&](std::string_view, std::stop_token stop, WpdAgentStillClock::time_point) {
+        std::unique_lock lock(mutex);
+        worker_gate.wait_for(lock, stop, std::chrono::seconds{2}, [] { return false; });
+        stop_seen.store(stop.stop_requested());
+        return RecordingDestinationPreparationPairResult{std::nullopt,
+            RecordingDestinationPreparationResult{Result::CloseUnconfirmed}};
+    };
+    Session session(boundaries, live);
+    Dispatcher dispatcher(session, 1, [] { return true; });
+    Check(SendPress(dispatcher, Press::ReleaseCameraHold, State(dispatcher).holds.front().hold_serial, 1).success,
+        "the synthetic root is acknowledged before shutdown testing");
+    Check(SendPress(dispatcher, Press::PrepareRecordingDestination, 0, 2).success,
+        "the worker may own a connection before shutdown");
+    Check(!dispatcher.Shutdown() && dispatcher.SessionFaulted() && stop_seen.load(),
+        "shutdown requests stop and waits, but an unconfirmed close cannot release the process lease");
+    const auto prepared = session.RecordingDestinationPreparation();
+    Check(prepared.status == Status::Finished && !prepared.allowed &&
+        prepared.rows[0].text == "未実施です。" && prepared.rows[1].text == "カメラとの接続が閉じたことを確認できませんでした。",
+        "the unconfirmed close and the untouched other camera remain visible by alias");
+    const auto state = std::get<WpdAgentV3StatePayload>(session.State());
+    Check(std::ranges::none_of(state.presses, &WpdAgentV3PressStatus::allowed),
+        "no regular control can be re-enabled by an unconfirmed close");
 }
 
 WpdAgentCaptureSettingsValues KnownSettings() {
@@ -223,9 +342,11 @@ void TestSession() {
     auto first = KnownSettings();
     auto changed = first;
     changed[6] = {200, 0};
-    session.ObservePreflightSettings(map, first, changed);
+    auto required_changed = first;
+    required_changed[4] = {2, 0};
+    session.ObservePreflightSettings(map, first, required_changed);
     state = State(dispatcher);
-    Check(state.settings.status == WpdAgentV3SettingsStatus::Mismatch, "different read-back values are shown as a mismatch");
+    Check(state.settings.status == WpdAgentV3SettingsStatus::Mismatch, "a differing required value is shown as a blocking mismatch");
     Refused(SendPress(dispatcher, Press::ApproveCaptureSettings, state.settings.settings_serial, 9), Code::SettingsMismatch);
     session.ObservePreflightSettings(map, first, first);
     state = State(dispatcher);
@@ -274,6 +395,53 @@ void TestSession() {
     live.camera = WpdAgentCameraState::Live;
 }
 
+void TestSettingsPairApproval() {
+    const Sandbox sandbox;
+    const auto root = records::TrustedRecordRoot::ForKnownFolder();
+    FakeLive live;
+    WpdAgentStage3Boundaries<FakeStage2> boundaries{root, [] { return kRegistration; }};
+    Session session(boundaries, live);
+    Dispatcher dispatcher(session, 1, [] { return true; });
+    const auto left = KnownSettings();
+    auto right = left;
+    right[6] = {200, 0};
+    right[7] = {250, 0, 0, 0};
+    right[8] = {88, 2};
+    right[9] = {4, 0};
+    right[10] = {3, 0};
+
+    const auto legacy = WpdAgentCaptureApprovalRecord(kRegistration, left);
+    records::WriteApprovedSettingsExclusive(root, std::vector<unsigned char>(legacy.begin(), legacy.end()),
+        WpdAgentStillClock::now() + std::chrono::seconds{5});
+    session.ObservePreflightSettings(kRegistration, left, left);
+    auto state = State(dispatcher);
+    Check(state.settings.status == WpdAgentV3SettingsStatus::Approved && state.settings.rows.size() == 2 &&
+        state.capture.rows.empty(), "a legacy equal pair retains its old approval, display, and lack of warning");
+
+    session.ObservePreflightSettings(kRegistration, left, right);
+    state = State(dispatcher);
+    Check(state.settings.status == WpdAgentV3SettingsStatus::NotApproved && state.settings.rows.size() == 4,
+        "an allowed distinct pair needs approval for this pair");
+    const std::string left_text = "左（ISO 100・シャッター 1/80・絞り f/8・ホワイトバランス Automatic・測光 Center-weighted）";
+    const std::string right_text = "右（ISO 200・シャッター 1/40・絞り f/6・ホワイトバランス Daylight・測光 Multi-pattern）";
+    Check(state.settings.rows[0].text == left_text && state.settings.rows[1].text == right_text &&
+        state.settings.confirm.text.find(left_text) != std::string::npos &&
+        state.settings.confirm.text.find(right_text) != std::string::npos,
+        "settings rows and the existing approval prompt show both complete summaries in camera order");
+    const auto& warning = state.settings.rows[2];
+    Check(warning.kind == "settingsWarning" && warning.text.find("ISO・シャッター・絞り・ホワイトバランス・測光") != std::string::npos &&
+        state.capture.rows.size() == 1 && state.capture.rows[0].text == warning.text,
+        "all five differences are visible as one warning in the settings and capture panels");
+    Check(SendPress(dispatcher, Press::ApproveCaptureSettings, state.settings.settings_serial, 1).success,
+        "the existing confirmation accepts the observed distinct pair");
+    session.ObservePreflightSettings(kRegistration, left, right);
+    Check(State(dispatcher).settings.status == WpdAgentV3SettingsStatus::Approved,
+        "the same distinct pair keeps its approval across observations");
+    session.ObservePreflightSettings(kRegistration, right, left);
+    Check(State(dispatcher).settings.status == WpdAgentV3SettingsStatus::NotApproved,
+        "swapping the sides of distinct settings requires a new approval");
+}
+
 void TestImmutableRecords() {
     const Sandbox sandbox;
     const auto root = records::TrustedRecordRoot::ForKnownFolder();
@@ -311,7 +479,12 @@ void TestCaptureDispatch() {
     bool frozen{}, finished{}, close_unconfirmed{};
     unsigned restart_log{};
     std::atomic<unsigned> workers{};
+    std::vector<std::string> diagnostics;
+    const auto left = KnownSettings();
+    auto right = left;
+    right[9] = {4, 0};
     WpdAgentStage3Boundaries<FakeStage2> boundaries{root, [] { return kRegistration; }};
+    boundaries.capture_log = [&](std::string_view line) { diagnostics.emplace_back(line); };
     boundaries.settings_write_hold = [] { return SettingsWriteHoldsCapture(std::nullopt, true); };
     boundaries.capture_ready = [](FakeStage2&) { return true; };
     boundaries.capture_lifetime_permits = [] { return true; };
@@ -332,6 +505,7 @@ void TestCaptureDispatch() {
             result.result.rows = {{"result", "原画像を保存しました"}};
             result.result.images = {{WpdAgentV3ImageRole::Original, "CAM-A", std::string(64, 'c'), 30},
                 {WpdAgentV3ImageRole::Original, "CAM-B", std::string(64, 'd'), 40}};
+            result.settings = WpdAgentStillSettingsObservation{kRegistration, {left, right}};
             result.may_restart = true;
             return result;
         };
@@ -344,6 +518,9 @@ void TestCaptureDispatch() {
     };
     Session session(boundaries, live);
     Dispatcher dispatcher(session, 1, [] { return true; });
+    const auto approved = WpdAgentCaptureApprovalRecord(kRegistration, left, right);
+    records::WriteApprovedSettingsExclusive(root, std::vector<unsigned char>(approved.begin(), approved.end()),
+        WpdAgentStillClock::now() + std::chrono::seconds{5});
     const auto initial = State(dispatcher);
     Check(SendPress(dispatcher, Press::ReleaseCameraHold, initial.holds.front().hold_serial, 1).success,
         "the synthetic root is acknowledged before capture");
@@ -355,6 +532,10 @@ void TestCaptureDispatch() {
         State(dispatcher).capture.status == WpdAgentV3CaptureStatus::StoppingLive, "press accepts before camera work");
     dispatcher.Tick();
     Check(workers.load() == 0, "capture waits for verified closure");
+    Check(diagnostics.size() == 3 &&
+        diagnostics[1] == "capture_pair stage=request outcome=accepted" &&
+        diagnostics.back() == "capture_pair stage=live_stop outcome=requested",
+        "the refusal, request and live stop are logged once while closure is pending");
     Refused(SendPress(dispatcher, Press::CapturePair, 0, 4), Code::CaptureRunning);
     live.finish_live_close = true;
     for (const auto end = WpdAgentStillClock::now() + std::chrono::seconds{2}; !finished && WpdAgentStillClock::now() < end;) {
@@ -365,6 +546,12 @@ void TestCaptureDispatch() {
     Check(finished && workers.load() == 1 && restart_log == 1 && live.start_count == 1 &&
         result.status == WpdAgentV3CaptureStatus::Ended && result.result && result.result->images.size() == 2,
         "worker runs once, publishes its terminal result, and restarts once after finishing");
+    Check(result.result->rows.size() == 2 && result.result->rows.back().kind == "settingsWarning" &&
+        result.result->rows.back().text.find("ホワイトバランス") != std::string::npos,
+        "the result retains an approved settings warning even when the approved pair was first read during this capture");
+    Check(diagnostics.size() == 5 && diagnostics[3] == "capture_pair stage=live_close outcome=confirmed" &&
+        diagnostics.back().starts_with("capture_pair stage=finish camera_side="),
+        "confirmed close and the terminal result are logged once");
 
     frozen = finished = false;
     live.finish_live_close = false;
@@ -379,6 +566,9 @@ void TestCaptureDispatch() {
     Check(finished && stopped.status == WpdAgentV3CaptureStatus::Ended &&
         stopped.result && stopped.result->camera_side == WpdAgentV3CameraSide::NotSent && workers.load() == 1,
         "cancellation completes only after closure proof and never starts the still worker");
+    Check(diagnostics.size() == 10 &&
+        diagnostics[8] == "capture_pair stage=worker outcome=skipped reason=stop_or_deadline",
+        "a stopped capture logs why the still worker did not start");
 
     Check(SendPress(dispatcher, Press::StartLive, 0, 7).success, "a verified close permits an explicit return to live");
     frozen = finished = false;
@@ -554,6 +744,9 @@ int main(int argc, char** argv) {
     try {
         Check(argc == 2, "expected the source folder");
         TestSession();
+        TestSettingsPairApproval();
+        TestRecordingDestinationPreparation();
+        TestRecordingDestinationShutdown();
         TestCaptureDispatch();
         TestImmutableRecords();
         TestSourceBoundaries(argv[1]);

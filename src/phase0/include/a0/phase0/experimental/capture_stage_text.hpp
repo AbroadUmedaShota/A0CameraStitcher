@@ -152,10 +152,22 @@ enum class SettingsStatus { Unread, NotApproved, Approved, Mismatch };
 enum class SettingDifference { ExposureMode, IsoAuto, Iso, ShutterSpeed, Aperture, WhiteBalance, Metering };
 
 struct SettingsSummary {
-    std::uint32_t iso;
-    std::uint32_t shutter_seconds_numerator;
-    std::uint32_t shutter_seconds_denominator;
-    std::uint32_t aperture_hundredths;
+    std::uint32_t iso{};
+    std::uint32_t shutter_seconds_numerator{};
+    std::uint32_t shutter_seconds_denominator{};
+    std::uint32_t aperture_hundredths{};
+    std::string white_balance{};
+    std::string metering{};
+
+    [[nodiscard]] bool Valid() const noexcept {
+        return iso != 0 && shutter_seconds_numerator != 0 && shutter_seconds_denominator != 0 && aperture_hundredths != 0;
+    }
+};
+
+struct SettingsPairSummary {
+    SettingsSummary left;
+    SettingsSummary right;
+    std::vector<SettingDifference> differences;
 };
 
 struct SettingsText {
@@ -189,11 +201,39 @@ namespace detail {
     return text;
 }
 
+[[nodiscard]] inline std::string ExposureSummaryText(const SettingsSummary& summary) {
+    auto shutter = std::to_string(summary.shutter_seconds_numerator);
+    if (summary.shutter_seconds_denominator != 1) {
+        shutter += '/';
+        shutter += std::to_string(summary.shutter_seconds_denominator);
+    }
+    return "ISO " + std::to_string(summary.iso) + "・シャッター " + shutter +
+        "・絞り f/" + ApertureText(summary.aperture_hundredths);
+}
+
+[[nodiscard]] inline std::string CameraSettingsText(std::string_view side, const SettingsSummary& summary) {
+    return std::string(side) + "（" + ExposureSummaryText(summary) + "・ホワイトバランス " +
+        summary.white_balance + "・測光 " + summary.metering + "）";
+}
+
 } // namespace detail
+
+[[nodiscard]] inline std::optional<Row> DescribeSettingsWarning(const SettingsPairSummary& pair) {
+    std::string names;
+    for (const auto item : pair.differences) {
+        const auto name = detail::DifferenceName(item);
+        if (name.empty()) return std::nullopt;
+        if (!names.empty()) names += "・";
+        names += name;
+    }
+    if (names.empty()) return std::nullopt;
+    return Row{"settingsWarning", "警告　左右で " + names + " が違います。色や明るさが異なる場合があります。"};
+}
 
 [[nodiscard]] inline std::optional<SettingsText> DescribeSettings(SettingsStatus status,
     std::optional<SettingsSummary> summary = std::nullopt,
-    std::optional<SettingDifference> difference = std::nullopt) {
+    std::optional<SettingDifference> difference = std::nullopt,
+    const SettingsPairSummary* pair = nullptr) {
     SettingsText result{{}, "この設定で承認",
         {"読んだ撮影の設定を承認しますか。承認すると、次の撮影からこの設定で撮ります。設定が変わった時は、もう一度承認が要ります。",
             "承認する", "やめる"}};
@@ -215,15 +255,22 @@ namespace detail {
     case SettingsStatus::Approved: break;
     default: return std::nullopt;
     }
-    if (!summary || summary->iso == 0 || summary->shutter_seconds_numerator == 0 ||
-        summary->shutter_seconds_denominator == 0 || summary->aperture_hundredths == 0) return std::nullopt;
-    auto shutter = std::to_string(summary->shutter_seconds_numerator);
-    if (summary->shutter_seconds_denominator != 1) {
-        shutter += '/';
-        shutter += std::to_string(summary->shutter_seconds_denominator);
+    if (pair) {
+        if (!pair->left.Valid() || !pair->right.Valid() ||
+            pair->left.white_balance.empty() || pair->left.metering.empty() ||
+            pair->right.white_balance.empty() || pair->right.metering.empty()) return std::nullopt;
+        auto warning = DescribeSettingsWarning(*pair);
+        if (!warning) return std::nullopt;
+        const auto left = detail::CameraSettingsText("左", pair->left);
+        const auto right = detail::CameraSettingsText("右", pair->right);
+        result.rows.push_back({"settingsRead", left});
+        result.rows.push_back({"settingsRead", right});
+        result.rows.push_back(std::move(*warning));
+        result.confirm.text = left + "　" + right + "。左右の設定が違います。この組み合わせを承認しますか。";
+    } else {
+        if (!summary || !summary->Valid()) return std::nullopt;
+        result.rows.push_back({"settingsRead", "撮影の設定: 両方のカメラで同じです（" + detail::ExposureSummaryText(*summary) + "）"});
     }
-    result.rows.push_back({"settingsRead", "撮影の設定: 両方のカメラで同じです（ISO " + std::to_string(summary->iso) +
-        "・シャッター " + shutter + "・絞り f/" + detail::ApertureText(summary->aperture_hundredths) + "）"});
     result.rows.push_back({"settingsNotice", status == SettingsStatus::Approved ? "この設定で承認済みです。" :
         "この設定での撮影はまだ承認されていません。設置・校正の画面で『この設定で承認』を押してください。"});
     return result;

@@ -294,6 +294,40 @@ function(a0_join_sections prefix include exclude out)
     set(${out} "${joined}" PARENT_SCOPE)
 endfunction()
 
+# Only the opt-in unit may contain the fixed recording-destination opcode and
+# its native exchange. Check both by exact source path and count before masking
+# those two tokens for the unchanged checks on every other part of the unit.
+function(a0_check_recording_destination_unit prefix out out_violations)
+    set(body "")
+    set(opcodes 0)
+    set(sends 0)
+    set(properties 0)
+    set(fixed_write "BuildPropertyCommand(WpdLiveViewOperation::Start, 0x1016, kRecordingDestination)")
+    set(owned_send "device_->SendCommand(0, request, &reply.results)")
+    foreach(section RANGE 1 ${${prefix}_COUNT})
+        set(path "${${prefix}_PATH_${section}}")
+        set(content "${${prefix}_TEXT_${section}}")
+        if(path STREQUAL "${root_lower}/src/phase0/include/a0/phase0/experimental/wpd_recording_destination_port.hpp")
+            a0_count("${content}" "BuildPropertyCommand[(]WpdLiveViewOperation::Start, 0x1016, kRecordingDestination[)]" hits)
+            math(EXPR opcodes "${opcodes}+${hits}")
+            a0_count("${content}" "kRecordingDestination = 0xd10b[ \t]*[;]" hits)
+            math(EXPR properties "${properties}+${hits}")
+            string(REPLACE "${fixed_write}" "permitted_recording_destination_write" content "${content}")
+        elseif(path STREQUAL "${root_lower}/src/phase0/include/a0/phase0/experimental/wpd_recording_destination_camera_access.hpp")
+            a0_count("${content}" "device_->SendCommand[(]0, request, &reply[.]results[)]" hits)
+            math(EXPR sends "${sends}+${hits}")
+            string(REPLACE "${owned_send}" "permitted_recording_destination_send" content "${content}")
+        endif()
+        string(APPEND body "\n${content}")
+    endforeach()
+    set(violations "")
+    if(NOT opcodes EQUAL 1 OR NOT sends EQUAL 1 OR NOT properties EQUAL 1)
+        list(APPEND violations "the recording destination unit must contain one fixed opcode and one dedicated send at their allowed paths")
+    endif()
+    set(${out} "${body}" PARENT_SCOPE)
+    set(${out_violations} "${violations}" PARENT_SCOPE)
+endfunction()
+
 # Distinct repository paths of the sections (as written), one per entry.
 function(a0_section_files prefix out)
     set(files "")
@@ -779,6 +813,8 @@ set(expected_main_headers
     src/phase0/include/a0/phase0/experimental/pair_review_registration.hpp
     src/phase0/include/a0/phase0/experimental/preview_lifecycle.hpp
     src/phase0/include/a0/phase0/experimental/preview_mount_settings.hpp
+    src/phase0/include/a0/phase0/experimental/recording_destination_preparation.hpp
+    src/phase0/include/a0/phase0/experimental/wpd_agent_recording_destination.hpp
     src/phase0/include/a0/phase0/experimental/preview_pair_fresh.hpp
     src/phase0/include/a0/phase0/experimental/preview_shutdown.hpp
     src/phase0/include/a0/phase0/experimental/still_pair.hpp
@@ -832,13 +868,22 @@ endforeach()
 # The other translation units of the Agent: the sections of each, and the text of the repository lines of each.
 set(unit_names "")
 set(unit_index 0)
+if(RECORDING_DESTINATION_ENABLED)
+    list(TRANSFORM allowed_once APPEND "|src/phase0/include/a0/phase0/experimental/wpd_recording_destination_camera_access.hpp|1"
+        REGEX "^SendCommand[|]")
+endif()
 foreach(unit_file IN LISTS unit_pp_files)
     math(EXPR unit_index "${unit_index}+1")
     get_filename_component(unit_name "${unit_file}" NAME_WE)
     string(REGEX REPLACE "^unit_" "" unit_name "${unit_name}")
     list(APPEND unit_names "${unit_name}")
     a0_load_sections("${unit_file}" unit_${unit_index})
-    a0_join_sections(unit_${unit_index} ".*" "<none>" unit_${unit_index}_all)
+    if(RECORDING_DESTINATION_ENABLED AND unit_name STREQUAL "wpd_agent_recording_destination")
+        a0_check_recording_destination_unit(unit_${unit_index} unit_${unit_index}_all recording_destination_violations)
+        list(APPEND failures ${recording_destination_violations})
+    else()
+        a0_join_sections(unit_${unit_index} ".*" "<none>" unit_${unit_index}_all)
+    endif()
     # The unit must have read its own source: the section of the file that was compiled is there.
     set(unit_own FALSE)
     foreach(section RANGE 1 ${unit_${unit_index}_COUNT})
@@ -850,6 +895,9 @@ foreach(unit_file IN LISTS unit_pp_files)
         message(FATAL_ERROR "wpd camera agent source check: the translation unit ${unit_name} does not contain ${unit_name}.cpp; the check may be blind")
     endif()
 endforeach()
+if(RECORDING_DESTINATION_ENABLED AND NOT "wpd_agent_recording_destination" IN_LIST unit_names)
+    list(APPEND failures "the opt-in recording destination unit must be preprocessed for the source checks")
+endif()
 list(LENGTH unit_names unit_total)
 if(unit_total LESS 1)
     message(FATAL_ERROR "wpd camera agent source check: no other translation unit of the Agent is given; the check may be blind")

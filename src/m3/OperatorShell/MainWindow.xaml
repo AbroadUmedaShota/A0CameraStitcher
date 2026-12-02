@@ -1401,6 +1401,23 @@
                                                         <TextBlock Text="設置・校正" Style="{StaticResource SectionTitleStyle}" />
                                                         <ItemsControl Margin="0,8,0,0" ItemsSource="{Binding SettingsRows}"
                                                                       ItemTemplate="{StaticResource WpdCaptureRowTemplate}" />
+                                                        <ItemsControl Margin="0,8,0,0" ItemsSource="{Binding RecordingDestinationPreparationRows}"
+                                                                      Visibility="{Binding ShowRecordingDestinationPreparation, Converter={StaticResource BoolToVisibilityConverter}}">
+                                                            <ItemsControl.ItemTemplate>
+                                                                <DataTemplate>
+                                                                    <Grid Margin="0,2,0,2">
+                                                                        <Grid.ColumnDefinitions>
+                                                                            <ColumnDefinition Width="Auto" />
+                                                                            <ColumnDefinition Width="*" />
+                                                                        </Grid.ColumnDefinitions>
+                                                                        <TextBlock Text="{Binding Alias}" Margin="0,0,8,0"
+                                                                                   Foreground="{StaticResource TextPrimaryBrush}" />
+                                                                        <TextBlock Grid.Column="1" Text="{Binding Text}" TextWrapping="Wrap"
+                                                                                   Foreground="{StaticResource TextPrimaryBrush}" />
+                                                                    </Grid>
+                                                                </DataTemplate>
+                                                            </ItemsControl.ItemTemplate>
+                                                        </ItemsControl>
                                                     </StackPanel>
                                                 </ScrollViewer>
                                             </Grid>
@@ -2182,6 +2199,14 @@
                                                                 <Button Content="{Binding SettingsAction}" Command="{Binding ApproveCommand}"
                                                                         AutomationProperties.AutomationId="WpdApproveCaptureSettings"
                                                                         Visibility="{Binding HasSettingsAction, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                                <StackPanel Margin="0,8,0,0"
+                                                                            Visibility="{Binding ShowRecordingDestinationPreparation, Converter={StaticResource BoolToVisibilityConverter}}">
+                                                                    <Button Content="PCへ取り込む準備" Command="{Binding PrepareRecordingDestinationCommand}"
+                                                                            AutomationProperties.AutomationId="WpdPrepareRecordingDestination" />
+                                                                    <TextBlock Text="{Binding RecordingDestinationPreparationReason}" TextWrapping="Wrap" Margin="0,6,0,0"
+                                                                               Foreground="{StaticResource TextPrimaryBrush}"
+                                                                               AutomationProperties.LiveSetting="Polite" controls:LiveRegion.Announce="True" />
+                                                                </StackPanel>
                                                                 <Button Content="撮影の準備に戻る" Command="{Binding CloseSettingsCommand}" Margin="0,8,0,0" />
                                                             </StackPanel>
                                                             <StackPanel Visibility="{Binding IsResultVisible, Converter={StaticResource BoolToVisibilityConverter}}">

@@ -253,6 +253,7 @@ WpdAgentStage3Boundaries<Stage2Session> MakeWpdAgentProductStillBoundaries(
             std::chrono::seconds{180} + kWpdAgentStillCloseBudget;
     };
     boundaries.request_capture_stop = [](Stage2Session& stage) { return stage.BeginStillClose(); };
+    boundaries.capture_log = host.log;
     boundaries.return_to_automatic = [](Stage2Session& stage, std::uint32_t seen_serial) { return stage.ReturnToAutomatic(seen_serial); };
     boundaries.capture_closed = [](Stage2Session& stage) {
         using Progress = typename Stage2Session::StillCloseProgress;

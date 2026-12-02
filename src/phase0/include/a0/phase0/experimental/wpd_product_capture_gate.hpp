@@ -48,8 +48,8 @@ inline constexpr std::array<ProductCaptureProperty, 11> kProductCapturePropertie
     return nullptr;
 }
 
-// Values without a fixed value still need to match both cameras and the
-// approved capture settings. The caller performs those comparisons.
+// The caller compares the two bodies under the pair rules and checks each
+// body's values against its own approved capture settings.
 [[nodiscard]] inline bool ProductCapturePropertyDataAllowed(
     std::uint32_t code, std::span<const unsigned char> bytes) {
     const auto* property = FindProductCaptureProperty(code);

@@ -22,6 +22,7 @@ enum class RecordingDestinationPreparationStatus {
     CloseUnconfirmed,
     Retained,
     ReturnedToCard,
+    PreparedCameraMemory,
 };
 
 struct RecordingDestinationPreparationResult {
@@ -29,6 +30,21 @@ struct RecordingDestinationPreparationResult {
     RecordingDestinationPreparationStage stage{RecordingDestinationPreparationStage::Preparation};
     // The setter has been called. A failed reply may leave its effect unknown.
     bool write_attempted{};
+
+    bool Ready() const noexcept {
+        return status == RecordingDestinationPreparationStatus::AlreadyCameraMemory ||
+            status == RecordingDestinationPreparationStatus::PreparedCameraMemory;
+    }
+};
+
+struct RecordingDestinationPreparationPairResult {
+    // A camera without a result has not been contacted by this operation.
+    std::optional<RecordingDestinationPreparationResult> camera_a;
+    std::optional<RecordingDestinationPreparationResult> camera_b;
+
+    bool Ready() const noexcept {
+        return camera_a && camera_a->Ready() && camera_b && camera_b->Ready();
+    }
 };
 
 // The boundary owns an exclusive lease and binds both opens to the same registered
@@ -47,6 +63,11 @@ struct RecordingDestinationPreparationBoundary {
 };
 
 namespace recording_destination_detail {
+
+inline bool IsComplete(const RecordingDestinationPreparationBoundary& boundary) noexcept {
+    return boundary.open_verified && boundary.read_live_active && boundary.read_destination &&
+        boundary.supports_camera_memory_write && boundary.set_camera_memory_once && boundary.close;
+}
 
 inline std::optional<RecordingDestination> ReadKnownDestination(
     const RecordingDestinationPreparationBoundary& boundary,
@@ -124,13 +145,35 @@ inline bool ObserveAndCloseSession(
 
 } // namespace recording_destination_detail
 
+inline RecordingDestinationPreparationResult PrepareRecordingDestination(
+    const RecordingDestinationPreparationBoundary& boundary) noexcept {
+    RecordingDestinationPreparationResult result;
+    if (recording_destination_detail::IsComplete(boundary) &&
+        recording_destination_detail::ObserveAndCloseSession(boundary, RecordingDestinationSessionMode::Prepare, result)) {
+        result.status = RecordingDestinationPreparationStatus::PreparedCameraMemory;
+    }
+    return result;
+}
+
+// The caller holds one exclusive lease across both boundaries and binds them to
+// distinct registered CAM-A and CAM-B bodies before either open can be attempted.
+inline RecordingDestinationPreparationPairResult PrepareRecordingDestinationPair(
+    const RecordingDestinationPreparationBoundary& camera_a,
+    const RecordingDestinationPreparationBoundary& camera_b) noexcept {
+    RecordingDestinationPreparationPairResult result;
+    if (!recording_destination_detail::IsComplete(camera_a)) result.camera_a.emplace();
+    if (!recording_destination_detail::IsComplete(camera_b)) result.camera_b.emplace();
+    if (result.camera_a || result.camera_b) return result;
+
+    result.camera_b = PrepareRecordingDestination(camera_b);
+    if (result.camera_b->Ready()) result.camera_a = PrepareRecordingDestination(camera_a);
+    return result;
+}
+
 inline RecordingDestinationPreparationResult CheckRecordingDestinationRetention(
     const RecordingDestinationPreparationBoundary& boundary) noexcept {
     RecordingDestinationPreparationResult result;
-    if (!boundary.open_verified || !boundary.read_live_active || !boundary.read_destination ||
-        !boundary.supports_camera_memory_write || !boundary.set_camera_memory_once || !boundary.close) {
-        return result;
-    }
+    if (!recording_destination_detail::IsComplete(boundary)) return result;
 
     using recording_destination_detail::ObserveAndCloseSession;
     if (ObserveAndCloseSession(boundary, RecordingDestinationSessionMode::Prepare, result)) {

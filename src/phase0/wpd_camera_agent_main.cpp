@@ -33,6 +33,7 @@
 #include "a0/phase0/experimental/wpd_agent_log_line.hpp"
 #include "a0/phase0/experimental/wpd_agent_paths.hpp"
 #include "a0/phase0/experimental/wpd_agent_product_still.hpp"
+#include "a0/phase0/experimental/wpd_agent_recording_destination.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_dispatcher.hpp"
 #include "a0/phase0/experimental/wpd_capture_registration_digest.hpp"
 #include "a0/phase0/experimental/wpd_live_pair.hpp"
@@ -316,11 +317,28 @@ int Serve(const AgentArguments& arguments, HANDLE parent, const HardwareProcessL
     const auto budget = std::chrono::duration_cast<std::chrono::milliseconds>(kWpdAgentServeLifetime);
     AgentHostLifetime lifetime(budget, start);
     const auto parent_alive = [parent] { return WaitForSingleObject(parent, 0) == WAIT_TIMEOUT; };
-    ProductSession session(MakeWpdAgentProductStillBoundaries<ProductLiveSession>(
-        record_store::TrustedRecordRoot::ForKnownFolder(),
-        {lease, start + budget, parent_alive, [](IPortableDevice* device) { return Identity(device); },
+    const auto root = record_store::TrustedRecordRoot::ForKnownFolder();
+    const auto read_identity = [](IPortableDevice* device) { return Identity(device); };
+    auto boundaries = MakeWpdAgentProductStillBoundaries<ProductLiveSession>(
+        root,
+        {lease, start + budget, parent_alive, read_identity,
             [](std::string_view line) { Log(line); }},
-        ReadCaptureRegistrationSnapshot), ProductBoundaries());
+        ReadCaptureRegistrationSnapshot);
+    boundaries.prepare_recording_destination = MakeWpdAgentRecordingDestinationPreparation(
+        lease, start + budget, parent_alive, read_identity, [root](std::string_view digest) -> std::optional<std::array<std::string, 2>> {
+            try {
+                const auto registration = ReadCaptureRegistrationSnapshot();
+                if (!registration || registration->map_sha256 != digest) return std::nullopt;
+                CameraHoldSession hold_session;
+                const auto holds = ReadCameraHolds(hold_session, record_store::HoldsLocation::From(root), {"CAM-A", "CAM-B"}, digest);
+                if (!holds.holds_readable || !holds.holds.empty() || wpd_agent_v3_session_detail::ReadKnownSettingsWriteHold().BlocksCapture())
+                    return std::nullopt;
+                return registration->identities;
+            } catch (...) {
+                return std::nullopt;
+            }
+        });
+    ProductSession session(std::move(boundaries), ProductBoundaries());
     WpdCameraAgentV3Dispatcher<ProductSession> dispatcher(
         session, arguments.parent_process_id, parent_alive, [](std::string_view line) { Log(line); });
     WpdAgentServeResult result;

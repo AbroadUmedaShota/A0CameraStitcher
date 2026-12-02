@@ -17,6 +17,13 @@ public sealed class WpdCaptureStageViewModel : ObservableObject
     private const string OperationRefused = "この操作は受け付けられませんでした";
     private const string ReviewUnavailable = "合成画像を確かめられませんでした";
     private const string SaveUnavailable = "書き出しを完了できませんでした";
+    private const string PreparingRecordingDestination = "左右のカメラの記録先を準備しています";
+    private static readonly WpdV3Confirm RecordingDestinationConfirmation = new()
+    {
+        Text = "記録先をPCに取り込むためのカメラ内メモリーに切り替えます。設定の確認が終わったら、左右それぞれの結果を表示します。",
+        Accept = "準備する",
+        Cancel = "戻る",
+    };
 
     private IWpdCameraAgentClientV3? _client;
     private readonly WpdCameraAgentLifecycleV3? _host;
@@ -30,6 +37,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject
     private readonly AsyncRelayCommand _export;
     private readonly AsyncRelayCommand<WpdV3Hold> _release;
     private readonly AsyncRelayCommand _approve;
+    private readonly AsyncRelayCommand _prepareRecordingDestination;
     private readonly AsyncRelayCommand _live;
     private readonly AsyncRelayCommand<string> _step;
     private readonly AsyncRelayCommand _automatic;
@@ -45,6 +53,10 @@ public sealed class WpdCaptureStageViewModel : ObservableObject
     private bool _closing;
     private WpdV3StateResult? _state;
     private WpdV3StateResult? _sentAgainst;
+    private WpdV3RecordingDestinationPreparation? _recordingDestinationPreparation;
+    private bool? _supportsRecordingDestinationPreparation;
+    private bool _recordingDestinationPreparationRequested;
+    private bool _waitingForRecordingDestinationPreparation;
     private WpdV3CompositeFrameResult? _liveFrame;
     private int? _displayedPlacementSerial;
     private ImageSource? _liveImage;
@@ -63,6 +75,9 @@ public sealed class WpdCaptureStageViewModel : ObservableObject
     private bool _waitingForCapture;
     private bool _closed;
     private string _notice = string.Empty;
+    private WpdV3Capture? _lastConfirmedCapture;
+    private string _capturePressDiagnostic = "not-requested";
+    private string? _lastStateCommunicationIssue;
 
     internal WpdCaptureStageViewModel(WpdCameraAgentLifecycleV3 host)
         : this(null, host, host.StartsRealAgent ? WpdPairReviewService.ForKnownFolder()
@@ -99,6 +114,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject
         _export = new AsyncRelayCommand(ExportAsync, () => CanExport);
         _release = new AsyncRelayCommand<WpdV3Hold>(ReleaseAsync, CanRelease);
         _approve = new AsyncRelayCommand(ApproveAsync, () => CanApprove);
+        _prepareRecordingDestination = new AsyncRelayCommand(PrepareRecordingDestinationAsync, () => CanPrepareRecordingDestination);
         _live = new AsyncRelayCommand(LiveAsync, () => IsPreparationVisible && ReadyForAgentPress && AgentAllows(LivePress));
         _step = new AsyncRelayCommand<string>(StepAsync, direction => ParseDirection(direction) is not null && CanStep);
         _automatic = new AsyncRelayCommand(ReturnToAutomaticAsync,
@@ -116,13 +132,56 @@ public sealed class WpdCaptureStageViewModel : ObservableObject
     internal Func<WpdV3Confirm, bool>? Confirm { get; set; }
     internal Func<string?>? ChooseExportFile { get; set; }
     internal bool StartsRealAgent => _host?.StartsRealAgent == true;
-    internal string DiagnosticText => _host?.DiagnosticText ?? string.Empty;
+    internal string DiagnosticText
+    {
+        get
+        {
+            var current = TrustedStage && !_closing && CurrentAgentIsRunning() ? _state?.Capture : null;
+            var detail = $"execution=HardwareDual / WPD stage=3 / capture={DescribeCapture(current)}" +
+                $"\napp: CapturePair {_capturePressDiagnostic}";
+            if (current is null && _lastConfirmedCapture is { } previous)
+                detail += $"\napp: State last confirmed capture={DescribeCapture(previous)}";
+            if (_lastStateCommunicationIssue is { } issue)
+                detail += $"\napp: State last communication issue={issue}";
+            return _host?.DiagnosticText is { Length: > 0 } agent ? detail + "\n\n" + agent : detail;
+        }
+    }
+
+    private static string DescribeCapture(WpdV3Capture? capture)
+    {
+        if (capture is null)
+            return "unavailable";
+        var phase = WpdCameraAgentProtocolV3.CaptureStatuses[(int)capture.Status];
+        return capture.Result is { } result
+            ? $"{phase} / result={WpdCameraAgentProtocolV3.ResultKinds[(int)result.Kind]}" +
+                $" / camera side={WpdCameraAgentProtocolV3.CameraSides[(int)result.CameraSide]}"
+            : phase;
+    }
+
+    private static string DescribeRefusal(WpdV3Refusal refusal)
+    {
+        var code = WpdCameraAgentProtocolV3.RefusalDetails.ContainsKey(refusal.ResultCode) ? refusal.ResultCode : "unknown";
+        return refusal.Code is { } reason && WpdCameraAgentProtocolV3.PressNotAllowedCodes.Contains(reason, StringComparer.Ordinal)
+            ? $"refused code={code} reason={reason}"
+            : $"refused code={code}";
+    }
+
+    private static string DescribeCommunicationFailure(Exception exception) => exception switch
+    {
+        HardwareCameraAgentServerIdentityException => "peer not verified",
+        HardwareProtocolViolationException => "protocol reply rejected",
+        TimeoutException => "timed out",
+        IOException => "I/O failure",
+        OperationCanceledException => "canceled",
+        _ => "unconfirmed",
+    };
 
     public ICommand CaptureCommand => _capture;
     public ICommand OutputCommand => _output;
     public ICommand ExportCommand => _export;
     public ICommand ReleaseCommand => _release;
     public ICommand ApproveCommand => _approve;
+    public ICommand PrepareRecordingDestinationCommand => _prepareRecordingDestination;
     public ICommand LiveCommand => _live;
     public ICommand StepCommand => _step;
     public ICommand AutomaticCommand => _automatic;
@@ -183,6 +242,33 @@ public sealed class WpdCaptureStageViewModel : ObservableObject
     public IReadOnlyList<WpdV3Row> SettingsRows => _state?.Settings.Rows ?? [];
     public string SettingsAction => _state?.Settings.Action ?? string.Empty;
     public bool HasSettingsAction => SettingsAction.Length > 0;
+    public bool ShowRecordingDestinationPreparation => TrustedStage && _supportsRecordingDestinationPreparation == true;
+    public IReadOnlyList<WpdV3RecordingDestinationPreparationRow> RecordingDestinationPreparationRows =>
+        _recordingDestinationPreparation is { Status: WpdV3RecordingDestinationPreparationStatus.Finished } result
+            ? result.Rows : [];
+    public string RecordingDestinationPreparationReason
+    {
+        get
+        {
+            if (!ShowRecordingDestinationPreparation || !_screenAllowsActions)
+                return string.Empty;
+            if (_state is not { } state || _recordingDestinationPreparation is not { } preparation)
+                return WaitingForState;
+            if (RecordingDestinationPreparationActive)
+                return PreparingRecordingDestination;
+            if (preparation.Status == WpdV3RecordingDestinationPreparationStatus.Finished)
+                return preparation.Reason;
+            if (_recordingDestinationPreparationRequested)
+                return UnconfirmedOperation;
+            if (_waitingForCapture || state.Capture.Status is not (WpdV3CaptureStatus.None or WpdV3CaptureStatus.Ended))
+                return "撮影処理が終わるまでお待ちください";
+            if (!state.HoldsReadable || state.Holds.Count > 0)
+                return "カメラの状態を確認し、撮影の準備画面で保留を解消してください";
+            if (state.Cameras.Any(camera => camera.State is WpdCameraState.Live or WpdCameraState.Starting or WpdCameraState.Stopping))
+                return "撮影の準備に戻り、左右のライブを止めてください";
+            return preparation.Reason;
+        }
+    }
     public IReadOnlyList<WpdV3Row> ResultRows => _result?.Rows ?? [];
     public IReadOnlyList<WpdV3Warning> ResultWarnings => _result?.Warnings ?? [];
     public bool HasResultWarnings => ResultWarnings.Count > 0;
@@ -226,7 +312,16 @@ public sealed class WpdCaptureStageViewModel : ObservableObject
     private bool TrustedStage => !_closed && !_trustLost &&
         _client is { IsDistrusted: false, IsVersionMismatch: false, AcceptedHello.Stage: WpdCameraAgentProtocolV3.Stage };
     private bool ReadyForAgentPress => !_closing && TrustedStage && _state is not null &&
-        _sentAgainst is null && !_busy && _screenAllowsActions;
+        _sentAgainst is null && !_busy && _screenAllowsActions && !RecordingDestinationPreparationActive;
+    private bool RecordingDestinationPreparationActive => _waitingForRecordingDestinationPreparation ||
+        _recordingDestinationPreparation?.Status == WpdV3RecordingDestinationPreparationStatus.Running;
+    private bool CanPrepareRecordingDestination => ReadyForAgentPress && CanStartRecordingDestinationPreparation;
+    private bool CanStartRecordingDestinationPreparation =>
+        IsSettingsVisible && _screenAllowsActions && _sentAgainst is null && ShowRecordingDestinationPreparation &&
+        !_waitingForCapture && !_recordingDestinationPreparationRequested &&
+        _recordingDestinationPreparation is { Status: WpdV3RecordingDestinationPreparationStatus.Idle, Allowed: true } &&
+        _state is { HoldsReadable: true, Holds.Count: 0, Capture.Status: WpdV3CaptureStatus.None or WpdV3CaptureStatus.Ended } state &&
+        state.Cameras.Count == 2 && state.Cameras.All(camera => camera.State == WpdCameraState.Stopped);
     private bool CanMoveDisplayedPosition => IsPreparationVisible && IsJoinedView && _liveFrame is not null && ReadyForAgentPress;
     private bool CanStep => CanMoveDisplayedPosition && AgentAllows(WpdV3Press.StepPosition) &&
         MovableCameras.Any(camera => camera.Alias == MovableAlias) && StepSizes.Any(option => option.Size == StepSize);
@@ -257,30 +352,55 @@ public sealed class WpdCaptureStageViewModel : ObservableObject
         if (_client is not { } client || _closing || _closed || _trustLost)
             return;
         await _agentIo.WaitAsync(token).ConfigureAwait(true);
+        var checkpoint = "read state";
         try
         {
             if (!CurrentAgentIsRunning() || _closing)
             {
+                _lastStateCommunicationIssue = "agent unavailable";
                 await ApplyStateAsync(null).ConfigureAwait(true);
                 return;
             }
 
-            var state = (await client.GetStateAsync(token).ConfigureAwait(true)).Value;
+            var reply = await client.GetStateAsync(token).ConfigureAwait(true);
+            var state = reply.Value;
+            if (state is not null && TrustedStage && CurrentAgentIsRunning() && !_closing)
+                _lastConfirmedCapture = state.Capture;
+            else if (reply.Refusal is { } refusal)
+                _lastStateCommunicationIssue = $"{checkpoint} {DescribeRefusal(refusal)}";
+            if (state is not null && (IsSettingsVisible || RecordingDestinationPreparationActive))
+            {
+                checkpoint = "read recording destination preparation";
+                await ReadRecordingDestinationPreparationAsync(client, token).ConfigureAwait(true);
+            }
             WpdV3CompositeFrameResult? frame = null;
             if (state is not null && IsPreparationVisible)
             {
                 if (IsJoinedView && state.Composite.Status != WpdV3CompositeStatus.Unavailable &&
                     state.Cameras.Any(camera => camera.State == WpdCameraState.Live) &&
                     _liveFrame?.FrameNumber != state.Composite.FrameNumber)
+                {
+                    checkpoint = "read composite frame";
                     frame = (await client.GetCompositeFrameAsync(token).ConfigureAwait(true)).Value;
+                }
                 else if (IsPerCameraView)
+                {
+                    checkpoint = "read camera frame";
                     await ReadCameraPanesAsync(client, state, token).ConfigureAwait(true);
+                }
             }
             if (!CurrentAgentIsRunning() || _closing)
+            {
+                _lastStateCommunicationIssue = "agent unavailable";
                 state = null;
+            }
+            checkpoint = "apply state";
             await ApplyStateAsync(state, frame).ConfigureAwait(true);
             if (_trustLost)
+            {
+                _lastStateCommunicationIssue = "composite frame image rejected";
                 await StopAfterDistrustAsync(WpdLiveStageText.AlertDistrustedFrame).ConfigureAwait(true);
+            }
             if (state is not null && !_trustLost)
             {
                 _failedReads = 0;
@@ -293,10 +413,12 @@ public sealed class WpdCaptureStageViewModel : ObservableObject
         }
         catch (Exception exception) when (exception is HardwareProtocolViolationException or HardwareCameraAgentServerIdentityException)
         {
+            _lastStateCommunicationIssue = $"{checkpoint} {DescribeCommunicationFailure(exception)}";
             await StopAfterDistrustAsync(WpdLiveStageText.AlertDistrustedAgreement).ConfigureAwait(true);
         }
         catch (Exception exception) when (exception is IOException or TimeoutException)
         {
+            _lastStateCommunicationIssue = $"{checkpoint} {DescribeCommunicationFailure(exception)}";
             await ApplyStateAsync(null).ConfigureAwait(true);
             _failedReads++;
             if (_failedReads >= _options.MaxConsecutiveFailures)
@@ -313,6 +435,31 @@ public sealed class WpdCaptureStageViewModel : ObservableObject
 
     private bool CurrentAgentIsRunning() => _host is null ||
         _host.Snapshot is { Phase: WpdAgentLifecyclePhase.Running } snapshot && snapshot.Generation == _generation;
+
+    private async Task ReadRecordingDestinationPreparationAsync(IWpdCameraAgentClientV3 client, CancellationToken token)
+    {
+        if (_supportsRecordingDestinationPreparation == false || client is not IWpdRecordingDestinationPreparationClient preparation)
+            return;
+
+        var reply = await preparation.ReadRecordingDestinationPreparationAsync(token).ConfigureAwait(true);
+        if (reply.Value is not { } state)
+        {
+            _recordingDestinationPreparation = null;
+            if (!_recordingDestinationPreparationRequested && reply.Refusal?.ResultCode == WpdCameraAgentProtocolV3.RefusalCodes.UnsupportedOperation)
+                _supportsRecordingDestinationPreparation = false;
+            return;
+        }
+
+        _supportsRecordingDestinationPreparation = true;
+        _recordingDestinationPreparation = state;
+        if (!_waitingForRecordingDestinationPreparation || state.Status == WpdV3RecordingDestinationPreparationStatus.Running)
+            return;
+        _waitingForRecordingDestinationPreparation = false;
+        if (state.Status == WpdV3RecordingDestinationPreparationStatus.Finished)
+            _notice = string.Empty;
+        else
+            _notice = UnconfirmedOperation;
+    }
 
     private async Task ReadCameraPanesAsync(IWpdCameraAgentClientV3 client, WpdV3StateResult state, CancellationToken token)
     {
@@ -378,11 +525,16 @@ public sealed class WpdCaptureStageViewModel : ObservableObject
     internal async Task ApplyStateAsync(WpdV3StateResult? state, WpdV3CompositeFrameResult? frame = null)
     {
         _state = TrustedStage ? state : null;
+        if (_state is not null)
+            _lastConfirmedCapture = _state.Capture;
         if (_state is null || !ReferenceEquals(_state, _sentAgainst))
             _sentAgainst = null;
 
         if (_state is null)
+        {
             ClearLiveImages();
+            _recordingDestinationPreparation = null;
+        }
         if (!IsJoinedView || _state is null || _state.Composite.Status == WpdV3CompositeStatus.Unavailable)
         {
             _liveFrame = null;
@@ -521,9 +673,20 @@ public sealed class WpdCaptureStageViewModel : ObservableObject
         return SendAsync((client, token) => client.ApproveCaptureSettingsAsync(shown.SettingsSerial, token));
     }
 
-    private async Task SendAsync(Func<IWpdCameraAgentClientV3, CancellationToken, Task<WpdV3Reply<WpdV3PressResult>>> send,
-        bool capture = false)
+    private Task PrepareRecordingDestinationAsync()
     {
+        if (!CanPrepareRecordingDestination || _client is not IWpdRecordingDestinationPreparationClient preparation ||
+            Confirm?.Invoke(RecordingDestinationConfirmation) != true || !CanPrepareRecordingDestination ||
+            !ReferenceEquals(preparation, _client) || !CurrentAgentIsRunning())
+            return Task.CompletedTask;
+        return SendAsync((_, token) => preparation.PrepareRecordingDestinationAsync(token), recordingDestinationPreparation: true);
+    }
+
+    private async Task SendAsync(Func<IWpdCameraAgentClientV3, CancellationToken, Task<WpdV3Reply<WpdV3PressResult>>> send,
+        bool capture = false, bool recordingDestinationPreparation = false)
+    {
+        if (capture)
+            _capturePressDiagnostic = "not-sent";
         _busy = true;
         _notice = string.Empty;
         NotifyControls();
@@ -537,18 +700,37 @@ public sealed class WpdCaptureStageViewModel : ObservableObject
                     await ApplyStateAsync(null).ConfigureAwait(true);
                     return;
                 }
+                if (recordingDestinationPreparation && !CanStartRecordingDestinationPreparation)
+                    return;
                 _sentAgainst = _state;
+                if (recordingDestinationPreparation)
+                {
+                    _recordingDestinationPreparationRequested = true;
+                    _waitingForRecordingDestinationPreparation = true;
+                }
+                if (capture)
+                    _capturePressDiagnostic = "waiting for reply";
                 var reply = await send(active, _lifetime.Token).ConfigureAwait(true);
+                if (capture)
+                    _capturePressDiagnostic = reply.Refusal is { } captureRefusal ? DescribeRefusal(captureRefusal) :
+                        reply.Succeeded ? "request accepted" : "reply unavailable";
                 if (reply.Refusal is { } refusal)
                 {
                     _notice = refusal.Text ?? (refusal.ResultCode == WpdCameraAgentProtocolV3.RefusalCodes.PressIdTableFull
                         ? WpdCompositeStageText.PressTableFull : OperationRefused);
                     if (capture)
                         _waitingForCapture = false;
+                    if (recordingDestinationPreparation)
+                    {
+                        _recordingDestinationPreparationRequested = false;
+                        _waitingForRecordingDestinationPreparation = false;
+                    }
                 }
             }
             catch (Exception exception) when (exception is HardwareProtocolViolationException or HardwareCameraAgentServerIdentityException)
             {
+                if (capture)
+                    _capturePressDiagnostic = DescribeCommunicationFailure(exception);
                 await StopAfterDistrustAsync(WpdLiveStageText.AlertDistrustedAgreement).ConfigureAwait(true);
             }
             finally
@@ -559,6 +741,8 @@ public sealed class WpdCaptureStageViewModel : ObservableObject
         catch (Exception exception) when (exception is not OutOfMemoryException)
         {
             // A later state read can settle an unanswered press. This surface never resends it.
+            if (capture)
+                _capturePressDiagnostic = DescribeCommunicationFailure(exception);
             await ApplyStateAsync(null).ConfigureAwait(true);
             _notice = UnconfirmedOperation;
         }
@@ -626,6 +810,8 @@ public sealed class WpdCaptureStageViewModel : ObservableObject
     private void SetSettings(bool show)
     {
         _showSettings = show;
+        if (show && _recordingDestinationPreparation?.Status == WpdV3RecordingDestinationPreparationStatus.Idle)
+            _recordingDestinationPreparation = null;
         NotifyControls();
     }
 
@@ -668,6 +854,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject
         _export.NotifyCanExecuteChanged();
         _release.NotifyCanExecuteChanged();
         _approve.NotifyCanExecuteChanged();
+        _prepareRecordingDestination.NotifyCanExecuteChanged();
         _live.NotifyCanExecuteChanged();
         _step.NotifyCanExecuteChanged();
         _automatic.NotifyCanExecuteChanged();

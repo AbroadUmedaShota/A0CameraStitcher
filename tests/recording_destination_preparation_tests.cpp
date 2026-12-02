@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdlib>
+#include <functional>
 #include <iostream>
 #include <optional>
 #include <stdexcept>
@@ -35,6 +36,7 @@ struct Fake {
     bool close_confirmed{true};
     bool reopen_close_confirmed{true};
     std::optional<std::size_t> throw_on_call;
+    std::function<void(Action)> on_action;
     std::vector<Action> actions;
     Mode mode{Mode::Prepare};
     bool opened{};
@@ -43,6 +45,7 @@ struct Fake {
     void Record(Action action) {
         actions.push_back(action);
         if (throw_on_call == actions.size()) throw std::runtime_error("synthetic connection failure");
+        if (on_action) on_action(action);
     }
 
     RecordingDestinationPreparationBoundary Boundary() {
@@ -91,6 +94,86 @@ const std::vector<Action> kPrepareThenReconnect{
     Action::Write, Action::ReadDestination, Action::Close,
     Action::OpenReadOnly, Action::ReadLive, Action::ReadDestination, Action::Close,
 };
+
+const std::vector<Action> kPrepareOneSession{
+    Action::OpenPrepare, Action::ReadLive, Action::ReadDestination, Action::CheckWriteSupport,
+    Action::Write, Action::ReadDestination, Action::Close,
+};
+
+void VerifyPairPreparationOrder() {
+    Fake camera_a;
+    Fake camera_b;
+    camera_b.on_action = [&](Action) {
+        Check(camera_a.actions.empty(), "CAM-A must stay untouched while CAM-B is being prepared");
+    };
+    camera_a.on_action = [&](Action) {
+        Check(camera_b.actions == kPrepareOneSession && !camera_b.opened, "CAM-B must be closed before CAM-A opens");
+    };
+
+    const auto result = PrepareRecordingDestinationPair(camera_a.Boundary(), camera_b.Boundary());
+    Check(result.Ready(), "both idle cameras are ready after same-connection readback and close");
+    Check(result.camera_a->status == Status::PreparedCameraMemory && result.camera_b->status == Status::PreparedCameraMemory &&
+        result.camera_a->stage == Stage::Readback && result.camera_b->stage == Stage::Readback &&
+        result.camera_a->write_attempted && result.camera_b->write_attempted,
+        "the results identify the two confirmed changes by camera");
+    Check(camera_a.actions == kPrepareOneSession && camera_b.actions == kPrepareOneSession &&
+        !camera_a.opened && !camera_b.opened, "each camera is written once and closed without reopening");
+}
+
+void VerifyPairAlreadyUsesCameraMemory() {
+    Fake camera_a;
+    Fake camera_b;
+    camera_a.original = camera_b.original = Destination::CameraMemory;
+    const auto result = PrepareRecordingDestinationPair(camera_a.Boundary(), camera_b.Boundary());
+    Check(result.Ready() && result.camera_a->status == Status::AlreadyCameraMemory &&
+        result.camera_b->status == Status::AlreadyCameraMemory && !result.camera_a->write_attempted &&
+        !result.camera_b->write_attempted, "existing camera memory settings satisfy preparation without changes");
+    const std::vector<Action> expected{Action::OpenPrepare, Action::ReadLive, Action::ReadDestination, Action::Close};
+    Check(camera_a.actions == expected && camera_b.actions == expected && !camera_a.opened && !camera_b.opened,
+        "preparation only observes and closes cameras already using camera memory");
+}
+
+void VerifyPairStopsOnFailure() {
+    Fake camera_a;
+    Fake camera_b;
+    camera_b.write_confirmed = false;
+    auto result = PrepareRecordingDestinationPair(camera_a.Boundary(), camera_b.Boundary());
+    Check(!result.Ready() && !result.camera_a && result.camera_b &&
+        result.camera_b->status == Status::WriteUnconfirmed && result.camera_b->write_attempted,
+        "an unconfirmed CAM-B write leaves CAM-A unattempted");
+    const std::vector<Action> unconfirmed_write{Action::OpenPrepare, Action::ReadLive, Action::ReadDestination,
+        Action::CheckWriteSupport, Action::Write, Action::Close};
+    Check(camera_a.actions.empty() && camera_b.actions == unconfirmed_write && !camera_b.opened,
+        "an unconfirmed write closes once and prevents retry or reopening");
+
+    camera_b = Fake{};
+    camera_b.close_confirmed = false;
+    result = PrepareRecordingDestinationPair(camera_a.Boundary(), camera_b.Boundary());
+    Check(!result.Ready() && !result.camera_a && result.camera_b && result.camera_b->status == Status::CloseUnconfirmed &&
+        result.camera_b->write_attempted && camera_a.actions.empty() && camera_b.actions == kPrepareOneSession,
+        "an unconfirmed CAM-B close prevents CAM-A even after successful readback");
+
+    camera_b = Fake{};
+    camera_a.live_active = true;
+    result = PrepareRecordingDestinationPair(camera_a.Boundary(), camera_b.Boundary());
+    Check(!result.Ready() && result.camera_a && result.camera_a->status == Status::LiveActive &&
+        !result.camera_a->write_attempted && result.camera_b && result.camera_b->Ready(),
+        "CAM-A must be idle and its failure preserves the recorded CAM-B change");
+    const std::vector<Action> live_active{Action::OpenPrepare, Action::ReadLive, Action::Close};
+    Check(camera_a.actions == live_active && camera_b.actions == kPrepareOneSession &&
+        !camera_a.opened && !camera_b.opened, "a CAM-A failure neither retries nor tries to restore CAM-B");
+}
+
+void VerifyPairValidatesBothBoundariesBeforeOpening() {
+    Fake camera_a;
+    Fake camera_b;
+    auto invalid_a = camera_a.Boundary();
+    invalid_a.close = {};
+    const auto result = PrepareRecordingDestinationPair(invalid_a, camera_b.Boundary());
+    Check(!result.Ready() && result.camera_a && result.camera_a->status == Status::InvalidBoundary &&
+        !result.camera_b && camera_a.actions.empty() && camera_b.actions.empty(),
+        "a missing CAM-A close operation prevents even the first CAM-B open");
+}
 
 void VerifyWriteAndReconnect() {
     Fake fake;
@@ -216,6 +299,10 @@ int main() {
         RejectUnsafePreparation();
         StopOnUnconfirmedResult();
         VerifyExceptionAndReconnectStops();
+        VerifyPairPreparationOrder();
+        VerifyPairAlreadyUsesCameraMemory();
+        VerifyPairStopsOnFailure();
+        VerifyPairValidatesBothBoundariesBeforeOpening();
     } catch (const std::exception& error) {
         std::cerr << "Recording destination preparation contracts: " << error.what() << '\n';
         return EXIT_FAILURE;

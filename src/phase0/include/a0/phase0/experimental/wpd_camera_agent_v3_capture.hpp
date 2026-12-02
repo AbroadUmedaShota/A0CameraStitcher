@@ -60,6 +60,24 @@ namespace records = record_store;
 using ResultReason = text::ResultReason;
 using CameraSide = WpdAgentV3CameraSide;
 
+inline std::string_view CaptureFailureCode(ResultReason reason) noexcept {
+    switch (reason) {
+    case ResultReason::NoPhotograph: return "no_photograph";
+    case ResultReason::SaveUnavailable: return "save_unavailable";
+    case ResultReason::SettingsMismatch: return "settings_mismatch";
+    case ResultReason::SettingsNotApproved: return "settings_not_approved";
+    case ResultReason::RecordingDestination: return "recording_media";
+    case ResultReason::CaptureUncertain: return "capture_uncertain";
+    case ResultReason::Deadline: return "deadline";
+    case ResultReason::StoppedBeforeCapture: return "stopped_or_preflight_failed";
+    default: return "unclassified";
+    }
+}
+
+inline std::string_view CaptureCameraAlias(int lane) noexcept {
+    return lane == 0 ? "CAM-A" : "CAM-B";
+}
+
 inline void AppendRows(WpdAgentV3Result& result, ResultReason reason) {
     for (auto& row : text::DescribeResult(reason)) result.rows.push_back({std::string(row.kind), std::move(row.text)});
 }
@@ -128,13 +146,27 @@ inline VerifiedStillPair CapturePair(const WpdAgentStillCaptureRequest& request,
     const auto same_registration = [&] {
         return io.current_registration_digest() == request.registration_digest && !io.settings_write_hold();
     };
-    if (!same_registration()) return {};
+    if (!same_registration()) {
+        LogWpdCapture(io.log, {{"stage", "preflight"}, {"outcome", "skipped"}, {"reason", "registration_or_settings_hold"}});
+        return {};
+    }
+    const auto open = [&](int lane, ProductCaptureSession session) {
+        const auto stage = session == ProductCaptureSession::Preflight ? "preflight_open" : "recheck_open";
+        try {
+            auto port = io.open(request.aliases[lane], session);
+            LogWpdCapture(io.log, {{"stage", stage}, {"outcome", "confirmed"}, {"camera", CaptureCameraAlias(lane)}});
+            return port;
+        } catch (...) {
+            LogWpdCapture(io.log, {{"stage", stage}, {"outcome", "failed"}, {"camera", CaptureCameraAlias(lane)}});
+            throw;
+        }
+    };
 
     WpdAgentStillSettingsObservation baseline{request.registration_digest};
     const auto approved = [&] {
         try {
             const auto record = records::ReadApprovedSettings(root);
-            const auto expected = WpdAgentCaptureApprovalRecord(baseline.digest, baseline.bodies[0]);
+            const auto expected = WpdAgentCaptureApprovalRecord(baseline.digest, baseline.bodies[0], baseline.bodies[1]);
             return record && std::ranges::equal(*record, expected);
         } catch (...) {
             return false;
@@ -145,7 +177,7 @@ inline VerifiedStillPair CapturePair(const WpdAgentStillCaptureRequest& request,
     StillPairSteps steps;
     steps.preflight = [&](int i, Clock::time_point) {
         VerifiedStillPreflight result;
-        auto port = io.open(request.aliases[i], ProductCaptureSession::Preflight);
+        auto port = open(i, ProductCaptureSession::Preflight);
         auto& report = baseline_reports[i];
         try {
             const auto active = [&] {
@@ -169,21 +201,29 @@ inline VerifiedStillPair CapturePair(const WpdAgentStillCaptureRequest& request,
         }
         result.closed = Close(port);
         result.holds = report.holds;
+        auto reason = std::string_view{StillPreflightKindText(result.kind)};
+        if (!result.closed) reason = "close_unconfirmed";
         if (i == 1 && result.ready && result.closed && !baseline_reports[0].recording_media.empty()) {
             observed = baseline;
-            if (baseline.bodies[0] != baseline.bodies[1]) {
+            if (!WpdAgentCaptureSettingsPairAllowed(baseline.bodies[0], baseline.bodies[1])) {
                 failure = ResultReason::SettingsMismatch;
                 result.ready = false;
+                reason = "settings_mismatch";
             } else if (!same_registration() || !approved()) {
                 failure = ResultReason::SettingsNotApproved;
                 result.ready = false;
+                reason = "settings_not_approved";
             }
         }
+        if (result.ready && result.closed)
+            LogWpdCapture(io.log, {{"stage", "preflight"}, {"outcome", "confirmed"}, {"camera", CaptureCameraAlias(i)}});
+        else
+            LogWpdCapture(io.log, {{"stage", "preflight"}, {"outcome", "refused"}, {"camera", CaptureCameraAlias(i)}, {"reason", reason}});
         return result;
     };
     steps.prepare = [&](int i, Clock::time_point deadline) {
         auto& lane = lanes[i];
-        lane.port = io.open(request.aliases[i], ProductCaptureSession::Capture);
+        lane.port = open(i, ProductCaptureSession::Capture);
         const auto active = [&, i, deadline] {
             const auto& body = lanes[i];
             const bool started = body.channel && body.channel->CaptureAttempted();
@@ -204,16 +244,31 @@ inline VerifiedStillPair CapturePair(const WpdAgentStillCaptureRequest& request,
                 failure = ResultReason::RecordingDestination;
                 LogRecordingMediaRefused(io, i, ProductCaptureSession::Capture);
             }
+            LogWpdCapture(io.log, {{"stage", "recheck"}, {"outcome", "refused"}, {"camera", CaptureCameraAlias(i)},
+                {"reason", StillPreflightKindText(refusal.kind)}});
             return prepared;
         }
-        if (ReadSettings(*lane.channel, report) != baseline.bodies[i]) {
+        bool settings_match{};
+        try {
+            settings_match = ReadSettings(*lane.channel, report) == baseline.bodies[i];
+        } catch (...) {
+            LogWpdCapture(io.log, {{"stage", "recheck"}, {"outcome", "failed"}, {"camera", CaptureCameraAlias(i)},
+                {"reason", "read_settings"}});
+            throw;
+        }
+        if (!settings_match) {
             failure = ResultReason::SettingsMismatch;
+            LogWpdCapture(io.log, {{"stage", "recheck"}, {"outcome", "refused"}, {"camera", CaptureCameraAlias(i)},
+                {"reason", "settings_mismatch"}});
             return StillPairPrepared{false, {}};
         }
         if (!same_registration() || !approved()) {
             failure = ResultReason::SettingsNotApproved;
+            LogWpdCapture(io.log, {{"stage", "recheck"}, {"outcome", "refused"}, {"camera", CaptureCameraAlias(i)},
+                {"reason", "settings_not_approved"}});
             return StillPairPrepared{false, {}};
         }
+        LogWpdCapture(io.log, {{"stage", "recheck"}, {"outcome", "confirmed"}, {"camera", CaptureCameraAlias(i)}});
         return prepared;
     };
     steps.shutter = [&](int i) {
@@ -237,7 +292,17 @@ inline VerifiedStillPair CapturePair(const WpdAgentStillCaptureRequest& request,
         if (!original.closed) original.success = false;
     };
     // No caller callback runs between the two shutter attempts.
-    return CaptureStillPairShutterFirstOnce(steps, admission, request.deadline);
+    auto pair = CaptureStillPairShutterFirstOnce(steps, admission, request.deadline);
+    for (int i = 0; i < 2; ++i) {
+        const auto shutter = pair.holds[i].shutter_uncertain ? "uncertain"
+            : pair.shutter_dispatched[i] ? "acknowledged" : "not_sent";
+        LogWpdCapture(io.log, {{"stage", "shutter"}, {"outcome", shutter}, {"camera", CaptureCameraAlias(i)}});
+        if (pair.shutter_dispatched[i])
+            LogWpdCapture(io.log, {{"stage", "original"}, {"camera", CaptureCameraAlias(i)},
+                {"outcome", pair.originals[i].published ? "saved" : "not_saved"},
+                {"close", pair.originals[i].closed ? "confirmed" : "unconfirmed"}});
+    }
+    return pair;
 }
 
 inline WpdAgentV3Measure Measure(double value) {
@@ -377,10 +442,12 @@ inline void Compose(const WpdAgentStillCaptureRequest& request, const records::R
     const VerifiedStillPair& pair, WpdAgentV3Result& result, const WpdAgentStillCaptureBoundaries& io) {
     if (!request.setup.selection.loaded ||
         !std::holds_alternative<m2::LoadedFixedCompositeConditionV3>(*request.setup.selection.loaded)) {
+        LogWpdCapture(io.log, {{"stage", "merge"}, {"outcome", "skipped"}, {"reason", "no_condition"}});
         AppendRows(result, ResultReason::NoCondition);
         result.choices.push_back(WpdAgentV3Choice::Calibrate);
         return;
     }
+    LogWpdCapture(io.log, {{"stage", "merge"}, {"outcome", "started"}});
     records::CreateRunPart(run, records::RunPart::review);
     m2::StillReviewRequest parameters;
     parameters.camera_a_original = pair.originals[0].path;
@@ -396,6 +463,8 @@ inline void Compose(const WpdAgentStillCaptureRequest& request, const records::R
             request.setup.position, true, agent_live_takes_photo_correction);
         if (!review.review) {
             const auto reason = CompositionRefusal(review.skip);
+            LogWpdCapture(io.log, {{"stage", "merge"}, {"outcome", "skipped"},
+                {"reason", reason == ResultReason::NoCondition ? "no_condition" : "coverage_short"}});
             AppendRows(result, reason);
             if (reason == ResultReason::NoCondition) result.choices.push_back(WpdAgentV3Choice::Calibrate);
             return;
@@ -415,7 +484,9 @@ inline void Compose(const WpdAgentStillCaptureRequest& request, const records::R
         AddComposite(next, saved);
         result = std::move(next);
         if (io.verified_review) io.verified_review(*saved.fixed_composite_registration);
+        LogWpdCapture(io.log, {{"stage", "merge"}, {"outcome", "saved"}});
     } catch (...) {
+        LogWpdCapture(io.log, {{"stage", "merge"}, {"outcome", "failed"}, {"reason", "save_unavailable"}});
         try { (void)RemoveReportlessComposite(parameters.output_directory); } catch (...) {}
         AppendRows(result, ResultReason::SaveUnavailable);
     }
@@ -430,7 +501,11 @@ inline WpdAgentStillCaptureCompletion RunWpdAgentStillCapture(
     WpdAgentStillCaptureCompletion completion;
     completion.result = EmptyResult(request.id, ResultReason::StoppedBeforeCapture);
     if (request.aliases != std::array<std::string, 2>{"CAM-A", "CAM-B"} || control.stop_requested.load() ||
-        control.ending.load() || WpdAgentStillClock::now() >= request.deadline) return completion;
+        control.ending.load() || WpdAgentStillClock::now() >= request.deadline) {
+        LogWpdCapture(io.log, {{"stage", "worker"}, {"outcome", "skipped"}, {"reason", "initial_admission"}});
+        return completion;
+    }
+    LogWpdCapture(io.log, {{"stage", "worker"}, {"outcome", "started"}});
     auto failure = ResultReason::StoppedBeforeCapture;
     try {
         CaptureApartment apartment;
@@ -452,7 +527,9 @@ inline WpdAgentStillCaptureCompletion RunWpdAgentStillCapture(
                 }
                 return std::vector<CaptureHoldSignals>(pair.holds.begin(), pair.holds.end());
             });
-        } catch (...) {}
+        } catch (...) {
+            LogWpdCapture(io.log, {{"stage", "worker"}, {"outcome", "failed"}, {"reason", "held_capture_exception"}});
+        }
         bool hold_up = true;
         try {
             const auto current = ReadCameraHolds(holds, location, aliases, request.registration_digest);
@@ -498,13 +575,19 @@ inline WpdAgentStillCaptureCompletion RunWpdAgentStillCapture(
             control.stage.store(WpdAgentV3CaptureStatus::Composing);
             Compose(request, run, pair, result, io);
         } else {
-            if (held == HeldPairCaptureResult::record_unwritable) failure = ResultReason::SaveUnavailable;
-            AppendRows(result, result.record.past_deadline ? ResultReason::Deadline : failure);
+            if (held == HeldPairCaptureResult::record_unwritable) {
+                failure = ResultReason::SaveUnavailable;
+                LogWpdCapture(io.log, {{"stage", "worker"}, {"outcome", "refused"}, {"reason", "hold_record_unwritable"}});
+            }
+            const auto reason = result.record.past_deadline ? ResultReason::Deadline : failure;
+            LogWpdCapture(io.log, {{"stage", "worker"}, {"outcome", "incomplete"}, {"reason", CaptureFailureCode(reason)}});
+            AppendRows(result, reason);
         }
         if (hold_up) AppendRows(result, ResultReason::HoldNotice);
         completion.may_restart = result.camera_side == CameraSide::Complete && !hold_up && !control.stop_requested.load() &&
             !control.ending.load();
     } catch (...) {
+        LogWpdCapture(io.log, {{"stage", "worker"}, {"outcome", "failed"}, {"reason", "session_or_storage"}});
         if (completion.result.rows.empty()) AppendRows(completion.result, ResultReason::SaveUnavailable);
     }
     return completion;

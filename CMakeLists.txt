@@ -234,12 +234,17 @@ include(cmake/a0_live_view_map.cmake)
 # It compiles the lease and read-only identity map, and links the Live View and product capture libraries. The stops (SDK, development options, S, build/reference, development definitions, development
 # libraries and sources) are in cmake/a0_wpd_camera_agent_isolation.cmake and run at the end of configure.
 option(A0_BUILD_WPD_CAMERA_AGENT "Build the production WPD Camera Agent (SDK-free; own build folder, never with the development options)" OFF)
+option(A0_BUILD_WPD_CAMERA_AGENT_RECORDING_DESTINATION "Enable the operator-confirmed recording destination preparation in the dedicated WPD Agent build" OFF)
+if(A0_BUILD_WPD_CAMERA_AGENT_RECORDING_DESTINATION AND NOT A0_BUILD_WPD_CAMERA_AGENT)
+    message(FATAL_ERROR "Recording destination preparation requires the WPD Camera Agent build.")
+endif()
 if(A0_BUILD_WPD_CAMERA_AGENT)
     include(cmake/a0_wpd_camera_agent_isolation.cmake)
     add_executable(A0CameraStitcher.WpdCameraAgent
         src/phase0/wpd_camera_agent_main.cpp
         src/phase0/hardware_process_lease.cpp
-        src/phase0/wpd_identity.cpp)
+        src/phase0/wpd_identity.cpp
+        ${A0_WPD_CAMERA_AGENT_RECORDING_DESTINATION_SOURCE})
     target_include_directories(A0CameraStitcher.WpdCameraAgent PRIVATE src/phase0/include src/common/include)
     target_compile_definitions(A0CameraStitcher.WpdCameraAgent PRIVATE UNICODE _UNICODE NOMINMAX)
     target_link_libraries(A0CameraStitcher.WpdCameraAgent PRIVATE a0_wpd_live_view_transfer advapi32 bcrypt ole32 shell32 windowscodecs PortableDeviceGuids)
@@ -1958,7 +1963,8 @@ if(BUILD_TESTING)
         endif()
         a0_defer_to_end_of_configure(a0_assert_no_link_dependency A0CameraStitcher.WpdRecordingDestinationProbe
             FORBIDDEN_LIBRARIES a0_phase0_core a0_phase0_record_store_test_root a0_live_view_map_measured)
-
+    endif()
+    if(A0_BUILD_WPD_RECORDING_DESTINATION_PROBE OR A0_BUILD_WPD_CAMERA_AGENT_RECORDING_DESTINATION)
         add_executable(a0_wpd_recording_destination_probe_port_tests tests/wpd_recording_destination_probe_port_tests.cpp)
         target_link_libraries(a0_wpd_recording_destination_probe_port_tests PRIVATE
             a0_wpd_live_view_transfer ole32 PortableDeviceGuids)
@@ -3294,6 +3300,7 @@ if(BUILD_TESTING AND A0_BUILD_WPD_CAMERA_AGENT AND MSVC)
             "-DAGENT_PP=${a0_agent_check_dir}/agent_main.i"
             "-DUNIT_PP_LIST=${a0_agent_unit_list}"
             "-DUNIT_COUNT=${a0_agent_unit_count}"
+            "-DRECORDING_DESTINATION_ENABLED=${A0_BUILD_WPD_CAMERA_AGENT_RECORDING_DESTINATION}"
             "-DBINARY_ROOT=${CMAKE_BINARY_DIR}"
             "-DPRODUCT_PP=${a0_agent_check_dir}/product_path.i"
             "-DCAMERA_HEADER=${CMAKE_SOURCE_DIR}/src/phase0/include/a0/phase0/experimental/wpd_product_live_camera.hpp"
@@ -3304,6 +3311,7 @@ if(BUILD_TESTING AND A0_BUILD_WPD_CAMERA_AGENT AND MSVC)
         COMMAND "${CMAKE_COMMAND}"
             "-DMAP=$<TARGET_FILE_DIR:A0CameraStitcher.WpdCameraAgent>/$<TARGET_FILE_BASE_NAME:A0CameraStitcher.WpdCameraAgent>.map"
             "-DAGENT_PP=${a0_agent_check_dir}/agent_main.i"
+            "-DRECORDING_DESTINATION_ENABLED=${A0_BUILD_WPD_CAMERA_AGENT_RECORDING_DESTINATION}"
             "-DWORK_DIR=${a0_agent_check_dir}/map_copies"
             -P "${CMAKE_SOURCE_DIR}/tests/wpd_camera_agent_map_tests.cmake")
     # The check reads the whole map once and again for every blindness copy, so its time follows the size of the map: the map of a Debug build

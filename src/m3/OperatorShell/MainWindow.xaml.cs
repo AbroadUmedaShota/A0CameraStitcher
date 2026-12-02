@@ -639,13 +639,14 @@ public partial class MainWindow : Window
     private void ShowTechnicalDetail_Click(object sender, RoutedEventArgs eventArgs) =>
         MessageBox.Show(this, BuildTechnicalDetail(), "技術情報（error code・ログ位置）", MessageBoxButton.OK, MessageBoxImage.Information);
 
-    // The technical information: the shell's own text, then the lines of the WPD route's Agent life (the stage 1 life or the
-    // stage 2 one, whichever this window has).
+    // Stage 3 reports the state from its own Agent. Earlier routes still use the shell's summary.
     internal string BuildTechnicalDetail()
     {
+        if (_viewModel.WpdCaptureStage is { } capture)
+            return capture.DiagnosticText;
+
         var detail = _viewModel.TechnicalDetail;
-        var agentDiagnostics = _wpdAgentHost?.DiagnosticText ?? _viewModel.WpdCompositeStage?.DiagnosticText ??
-            _viewModel.WpdCaptureStage?.DiagnosticText ?? string.Empty;
+        var agentDiagnostics = _wpdAgentHost?.DiagnosticText ?? _viewModel.WpdCompositeStage?.DiagnosticText ?? string.Empty;
         if (agentDiagnostics.Length > 0)
         {
             detail = $"{detail}\n\n{agentDiagnostics}";

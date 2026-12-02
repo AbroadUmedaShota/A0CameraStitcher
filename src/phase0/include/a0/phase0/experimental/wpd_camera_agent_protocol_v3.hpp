@@ -77,9 +77,8 @@ inline constexpr std::uint32_t kWpdAgentV3HoldSerialBits = 31;
 inline constexpr std::size_t kWpdAgentV3ControlLedgerCapacity = 1024;
 inline constexpr std::size_t kWpdAgentV3StepLedgerCapacity = 65'536;
 
-// The operations, the directions, the step sizes, the composite display and the
-// level marks are the ones of v2.
-using WpdAgentV3Operation = WpdAgentV2Operation;
+// The base operations follow v2. Recording destination preparation is optional.
+enum class WpdAgentV3Operation { Hello, State, Press, Frame, CompositeFrame, RecordingDestinationPreparation };
 // The 21 refusal codes are the ones of v2, in the same order; only the sentence
 // of WpdDualProtocolRequired is the one of v3.
 using WpdAgentV3Rejection = WpdAgentV2Rejection;
@@ -92,6 +91,7 @@ enum class WpdAgentV3Press {
     ReturnToAutomatic,
     ReleaseCameraHold,
     ApproveCaptureSettings,
+    PrepareRecordingDestination,
 };
 
 // The codes of PressNotAllowed, in the order of the refusal table of `hello`.
@@ -114,6 +114,7 @@ enum class WpdAgentV3PressCode {
 };
 
 enum class WpdAgentV3PlacementSource { None, FixedCondition, Manual, AfterCapture };
+enum class WpdAgentV3RecordingDestinationPreparationStatus { Idle, Running, Finished };
 enum class WpdAgentV3CaptureStatus { None, StoppingLive, Capturing, Composing, Ended };
 enum class WpdAgentV3ResultKind { Composite, OriginalsOnly, None };
 enum class WpdAgentV3CameraSide { NotSent, Complete, Deadline, Failed, Uncertain };
@@ -200,6 +201,14 @@ enum class WpdAgentV3PhotoTiltFigure {
 // Names (the order of each table is the order of its enum)
 // ---------------------------------------------------------------------------
 
+inline constexpr std::array<std::string_view, 6> kWpdAgentV3OperationNames{
+    "hello", "state", "press", "frame", "compositeFrame", "recordingDestinationPreparation"};
+inline constexpr std::array<std::string_view, 3> kWpdAgentV3RecordingDestinationPreparationStatusNames{
+    "idle", "running", "finished"};
+inline constexpr std::string_view kWpdAgentV3ResultRecordingDestinationPreparation =
+    "RecordingDestinationPreparation";
+inline constexpr std::string_view kWpdAgentV3PrepareRecordingDestinationPressName =
+    "PrepareRecordingDestination";
 inline constexpr std::array<std::string_view, 7> kWpdAgentV3PressNames{
     "StartLive", "StopLive", "StepPosition", "CapturePair", "ReturnToAutomatic", "ReleaseCameraHold",
     "ApproveCaptureSettings"};
@@ -273,7 +282,8 @@ template <typename Enum, std::size_t Count>
         return wpd_agent_v3_detail::FromNameIn<Type>(Table, name);                                       \
     }
 
-A0_WPD_AGENT_V3_NAMES(WpdAgentV3Press, kWpdAgentV3PressNames)
+A0_WPD_AGENT_V3_NAMES(WpdAgentV3Operation, kWpdAgentV3OperationNames)
+A0_WPD_AGENT_V3_NAMES(WpdAgentV3RecordingDestinationPreparationStatus, kWpdAgentV3RecordingDestinationPreparationStatusNames)
 A0_WPD_AGENT_V3_NAMES(WpdAgentV3PressCode, kWpdAgentV3PressCodeNames)
 A0_WPD_AGENT_V3_NAMES(WpdAgentV3PlacementSource, kWpdAgentV3PlacementSourceNames)
 A0_WPD_AGENT_V3_NAMES(WpdAgentV3CaptureStatus, kWpdAgentV3CaptureStatusNames)
@@ -291,6 +301,28 @@ A0_WPD_AGENT_V3_NAMES(WpdAgentV3PhotoTiltState, kWpdAgentV3PhotoTiltStateNames)
 A0_WPD_AGENT_V3_NAMES(WpdAgentV3PhotoTiltFigure, kWpdAgentV3PhotoTiltFigureNames)
 
 #undef A0_WPD_AGENT_V3_NAMES
+
+[[nodiscard]] constexpr std::string_view WpdAgentV3PressName(WpdAgentV3Press press) noexcept {
+    if (press == WpdAgentV3Press::PrepareRecordingDestination) return kWpdAgentV3PrepareRecordingDestinationPressName;
+    return wpd_agent_v3_detail::NameIn(kWpdAgentV3PressNames, press);
+}
+
+[[nodiscard]] constexpr std::optional<WpdAgentV3Press> WpdAgentV3PressFromName(std::string_view name) noexcept {
+    if (name == kWpdAgentV3PrepareRecordingDestinationPressName) return WpdAgentV3Press::PrepareRecordingDestination;
+    return wpd_agent_v3_detail::FromNameIn<WpdAgentV3Press>(kWpdAgentV3PressNames, name);
+}
+
+[[nodiscard]] constexpr std::string_view WpdAgentV3SuccessCode(WpdAgentV3Operation operation) noexcept {
+    switch (operation) {
+    case WpdAgentV3Operation::Hello: return kWpdAgentV2ResultHello;
+    case WpdAgentV3Operation::State: return kWpdAgentV2ResultState;
+    case WpdAgentV3Operation::Press: return kWpdAgentV2ResultPress;
+    case WpdAgentV3Operation::Frame: return kWpdAgentV2ResultFrame;
+    case WpdAgentV3Operation::CompositeFrame: return kWpdAgentV2ResultCompositeFrame;
+    case WpdAgentV3Operation::RecordingDestinationPreparation: return kWpdAgentV3ResultRecordingDestinationPreparation;
+    }
+    return {};
+}
 
 inline constexpr std::array<WpdAgentV3Press, 7> kWpdAgentV3Presses{
     WpdAgentV3Press::StartLive,        WpdAgentV3Press::StopLive,
@@ -328,6 +360,8 @@ inline constexpr std::array<C, 6> kReleaseCodes{C::LiveRunning,  C::CaptureRunni
                                                 C::HoldChanged,  C::HoldNotFound,   C::HoldMoveFailed};
 inline constexpr std::array<C, 4> kApproveCodes{C::CaptureRunning, C::SettingsMismatch, C::SettingsSerialChanged,
                                                 C::NoSettingsToApprove};
+inline constexpr std::array<C, 5> kPrepareRecordingDestinationCodes{
+    C::LiveRunning, C::CaptureRunning, C::CameraHold, C::HoldRecordUnreadable, C::SettingsWriteHold};
 
 } // namespace wpd_agent_v3_detail
 
@@ -343,6 +377,7 @@ inline constexpr std::array<C, 4> kApproveCodes{C::CaptureRunning, C::SettingsMi
     case WpdAgentV3Press::ReturnToAutomatic: return kReturnCodes;
     case WpdAgentV3Press::ReleaseCameraHold: return kReleaseCodes;
     case WpdAgentV3Press::ApproveCaptureSettings: return kApproveCodes;
+    case WpdAgentV3Press::PrepareRecordingDestination: return kPrepareRecordingDestinationCodes;
     }
     return {};
 }
@@ -580,6 +615,7 @@ namespace wpd_agent_v3_detail {
     switch (press) {
     case WpdAgentV3Press::StartLive:
     case WpdAgentV3Press::StopLive:
+    case WpdAgentV3Press::PrepareRecordingDestination:
         return HasExactKeys(payload, {"press", "pressId"});
     case WpdAgentV3Press::StepPosition:
         return HasExactKeys(payload, {"press", "pressId", "cameraAlias", "direction", "size", "seenSerial"});
@@ -595,7 +631,8 @@ namespace wpd_agent_v3_detail {
 }
 
 [[nodiscard]] inline WpdAgentV3RequestParse ParseRequestChecked(
-    std::string_view json, const std::vector<std::string>& registered_aliases) {
+    std::string_view json, const std::vector<std::string>& registered_aliases,
+    bool allow_recording_destination_preparation) {
     // 0. Too large: not parsed at all.
     if (json.size() > kWpdAgentMaxRequestBytes) return RefuseRequest(WpdAgentV3Rejection::RequestTooLarge);
 
@@ -637,8 +674,9 @@ namespace wpd_agent_v3_detail {
     if (!IsWpdAgentRequestId(request_id->string)) return RefuseRequest(WpdAgentV3Rejection::InvalidRequestId);
 
     // 6. Operation (the payload is not looked at yet).
-    const std::optional<WpdAgentV3Operation> known_operation = WpdAgentV2OperationFromName(operation->string);
-    if (!known_operation.has_value()) {
+    const auto known_operation = WpdAgentV3OperationFromName(operation->string);
+    if (!known_operation.has_value() ||
+        (*known_operation == WpdAgentV3Operation::RecordingDestinationPreparation && !allow_recording_destination_preparation)) {
         return RefuseRequest(WpdAgentV3Rejection::UnsupportedOperation, request_id->string);
     }
 
@@ -652,6 +690,7 @@ namespace wpd_agent_v3_detail {
     case WpdAgentV3Operation::Hello:
     case WpdAgentV3Operation::State:
     case WpdAgentV3Operation::CompositeFrame:
+    case WpdAgentV3Operation::RecordingDestinationPreparation:
         if (!payload->object.empty()) return RefuseRequest(WpdAgentV3Rejection::UnexpectedField, id);
         break;
     case WpdAgentV3Operation::Frame: {
@@ -671,7 +710,10 @@ namespace wpd_agent_v3_detail {
         if (press == nullptr) return RefuseRequest(WpdAgentV3Rejection::InvalidFieldType, id);
         // 8. The press table.
         const std::optional<WpdAgentV3Press> known_press = WpdAgentV3PressFromName(press->string);
-        if (!known_press.has_value()) return RefuseRequest(WpdAgentV3Rejection::UnknownPress, id);
+        if (!known_press.has_value() ||
+            (*known_press == WpdAgentV3Press::PrepareRecordingDestination && !allow_recording_destination_preparation)) {
+            return RefuseRequest(WpdAgentV3Rejection::UnknownPress, id);
+        }
         // 9. The fields of this press (a missing or an extra field), then their
         // types and ranges (a serial of the wrong type, or 0 where 1 is the least).
         if (!PressFieldsMatch(*payload, *known_press)) return RefuseRequest(WpdAgentV3Rejection::UnexpectedField, id);
@@ -739,9 +781,10 @@ namespace wpd_agent_v3_detail {
 // its code, which WpdAgentV3JudgePress (wpd_camera_agent_v3_press_judge.hpp)
 // decides in that order; and the unavailable and too large pictures.
 [[nodiscard]] inline WpdAgentV3RequestParse ParseWpdAgentV3Request(
-    std::string_view json, const std::vector<std::string>& registered_aliases) noexcept {
+    std::string_view json, const std::vector<std::string>& registered_aliases,
+    bool allow_recording_destination_preparation = false) noexcept {
     try {
-        return wpd_agent_v3_detail::ParseRequestChecked(json, registered_aliases);
+        return wpd_agent_v3_detail::ParseRequestChecked(json, registered_aliases, allow_recording_destination_preparation);
     } catch (...) {
         return wpd_agent_v3_detail::RefuseRequest(WpdAgentV3Rejection::AgentFailure);
     }
@@ -757,6 +800,39 @@ struct WpdAgentV3PressStatus {
     // Non-empty exactly when allowed is false.
     std::string reason;
 };
+
+struct WpdAgentV3RecordingDestinationPreparationRow {
+    std::string alias;
+    std::string text;
+};
+
+struct WpdAgentV3RecordingDestinationPreparation {
+    WpdAgentV3RecordingDestinationPreparationStatus status{WpdAgentV3RecordingDestinationPreparationStatus::Idle};
+    bool allowed{false};
+    std::string reason;
+    std::vector<WpdAgentV3RecordingDestinationPreparationRow> rows;
+};
+
+[[nodiscard]] inline const char* CheckWpdAgentV3RecordingDestinationPreparation(
+    const WpdAgentV3RecordingDestinationPreparation& preparation, const std::vector<std::string>& registered_aliases) {
+    if (WpdAgentV3RecordingDestinationPreparationStatusName(preparation.status).empty()) {
+        return "the preparation status is unknown";
+    }
+    if (!IsWpdAgentV3DisplayText(preparation.reason, true) || preparation.allowed != preparation.reason.empty() ||
+        (preparation.allowed && preparation.status == WpdAgentV3RecordingDestinationPreparationStatus::Running)) {
+        return "the preparation status, allowance and reason disagree";
+    }
+    if (registered_aliases.size() != 2U || registered_aliases[0] != "CAM-A" || registered_aliases[1] != "CAM-B" ||
+        preparation.rows.size() != registered_aliases.size()) {
+        return "the preparation must report the registered pair CAM-A and CAM-B";
+    }
+    for (std::size_t index = 0; index < preparation.rows.size(); ++index) {
+        const auto& row = preparation.rows[index];
+        if (row.alias != registered_aliases[index]) return "the preparation cameras are not in registration order";
+        if (!IsWpdAgentV3DisplayText(row.text)) return "a preparation sentence is not allowed";
+    }
+    return nullptr;
+}
 
 // A row of a list of rows: a kind (1 to 32 ASCII letters) and a sentence.
 using WpdAgentV3Row = WpdAgentV2CompositeRow;
@@ -1383,6 +1459,7 @@ namespace wpd_agent_v3_detail {
     case WpdAgentV3Operation::Hello:
     case WpdAgentV3Operation::State:
     case WpdAgentV3Operation::CompositeFrame:
+    case WpdAgentV3Operation::RecordingDestinationPreparation:
         payload = "{}";
         break;
     case WpdAgentV3Operation::Press:
@@ -1418,7 +1495,7 @@ namespace wpd_agent_v3_detail {
     output += "{\"schemaVersion\":" + Quote(kWpdAgentV3SchemaVersion);
     output += ",\"simulation\":false,\"marker\":" + Quote(kWpdAgentMarker);
     output += ",\"requestId\":" + Quote(request.request_id);
-    output += ",\"operation\":" + Quote(WpdAgentV2OperationName(request.operation));
+    output += ",\"operation\":" + Quote(WpdAgentV3OperationName(request.operation));
     output += ",\"payload\":" + payload + "}";
     RequireBuild(output.size() <= kWpdAgentMaxRequestBytes);
     return output;
@@ -1660,6 +1737,25 @@ inline void AppendResult(std::string& output, const WpdAgentV3Result& result) {
     AppendConfirm(output, state.settings.confirm);
     output += "}}}";
     RequireBuild(output.size() <= kWpdAgentMaxResponseBytes);
+    return output;
+}
+
+[[nodiscard]] inline std::string BuildWpdAgentV3RecordingDestinationPreparationResponse(
+    std::string_view request_id, const WpdAgentV3RecordingDestinationPreparation& preparation,
+    const std::vector<std::string>& registered_aliases) {
+    using namespace wpd_agent_v3_detail;
+    RequireBuild(IsWpdAgentRequestId(request_id));
+    RequireBuild(CheckWpdAgentV3RecordingDestinationPreparation(preparation, registered_aliases) == nullptr);
+    std::string output = ResponsePrefix(request_id, true, kWpdAgentV3ResultRecordingDestinationPreparation);
+    output += "{\"status\":" + Quote(WpdAgentV3RecordingDestinationPreparationStatusName(preparation.status));
+    output += preparation.allowed ? ",\"allowed\":true" : ",\"allowed\":false";
+    output += ",\"reason\":" + Quote(preparation.reason) + ",\"rows\":[";
+    for (std::size_t index = 0; index < preparation.rows.size(); ++index) {
+        if (index != 0) output += ',';
+        const auto& row = preparation.rows[index];
+        output += "{\"alias\":" + Quote(row.alias) + ",\"text\":" + Quote(row.text) + "}";
+    }
+    output += "]}}";
     return output;
 }
 

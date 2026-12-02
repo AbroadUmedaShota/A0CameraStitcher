@@ -6,6 +6,7 @@
 #include "a0/phase0/experimental/preview_shutdown.hpp"
 #include "a0/phase0/experimental/wpd_agent_paths.hpp"
 #include "a0/phase0/experimental/wpd_live_view_transfer.hpp"
+#include "a0/phase0/experimental/wpd_recording_destination_camera_access.hpp"
 #include "a0/phase0/experimental/wpd_recording_destination_probe_port.hpp"
 #include "a0/phase0/hardware_process_lease.hpp"
 #include "a0/phase0/wpd_identity.hpp"
