@@ -250,6 +250,18 @@ public:
         }
         return true;
     }
+    // Calls `visit(index, camera)` for each camera of the present session, whether it runs, stops or has ended: the cameras stay until the
+    // end is acknowledged (StopLive) or a new session starts. With the session's mutex held. Opens nothing and sends nothing. The focus row
+    // reads through it the result of a press that stopped both cameras, after they stopped. False when there is no session.
+    template<class Visit>
+    bool VisitPresentCameras(Visit&& visit){
+        std::lock_guard lock(shared_->mutex);
+        if(!shared_->run)return false;
+        for(std::size_t index=0;index<shared_->run->cameras.size();++index){
+            if(shared_->run->cameras[index])visit(index,*shared_->run->cameras[index]);
+        }
+        return true;
+    }
 
 private:
     // Called with the mutex held.

@@ -157,6 +157,12 @@ public:
         for (std::size_t index = 0; index < live_.focus_cameras.size(); ++index) visit(index, *live_.focus_cameras[index]);
         return true;
     }
+    // The cameras of the present session, also after they stopped (until the end is acknowledged).
+    template<class Visit>
+    bool VisitPresentCameras(Visit&& visit) {
+        for (std::size_t index = 0; index < live_.focus_cameras.size(); ++index) visit(index, *live_.focus_cameras[index]);
+        return !live_.focus_cameras.empty();
+    }
 
     FakeLive& live_;
 };
@@ -464,6 +470,13 @@ void TestProductFocusEntrance() {
     camera_b.turn.Retire();
     state = State(dispatcher);
     Check(state.focus[1].status == Status::Uncertain && allowed(state.focus[1]) == 0, "a retired turn says the result is not known");
+    // After the cameras stopped, only a press whose result is not known keeps its row (ProductLiveFocusUncertainView, run on a real camera
+    // in wpd_product_live_focus_camera_tests.cpp); a turn that the stop retired says nothing of the kind.
+    live.camera = WpdAgentCameraState::Stopped;
+    live.start_allowed = true;
+    state = State(dispatcher);
+    Check(state.focus[1].status != Status::Uncertain && allowed(state.focus[1]) == 0,
+        "after the stop a turn retired without an unknown result does not say that the result is unknown");
 }
 
 // A press that still owns a camera keeps the recording destination preparation away (liveRunning), and only that.

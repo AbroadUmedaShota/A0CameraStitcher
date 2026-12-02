@@ -522,6 +522,9 @@ void AnswersOfTheBody() {
         check(view.outcome && view.outcome->result == c.result && (c.code == 0 || view.outcome->response == c.code), c.what);
         check(pair.stop_flag.load() == c.stops && a.camera.failed.load() == c.stops && view.retired == c.stops,
             "only an uncertain drive stops the pair, fails the camera and retires its turn");
+        check(ProductLiveFocusUncertainView(a.camera.FocusTurn(), Clock::now()).has_value() == c.stops &&
+            !ProductLiveFocusUncertainView(b.camera.FocusTurn(), Clock::now()).has_value(),
+            "after the stop, the row of the camera whose drive was uncertain still says so, and only that row");
         if (!c.stops) continue;
         {
             std::lock_guard lock(a.camera.mutex);
@@ -579,6 +582,8 @@ void SpentAndBound() {
     check(threw && a.Drives().size() == 1, "the ordinary send port refuses a focus drive");
     a.camera.OnLoopEnd();
     check(!a.Press(LiveFocusAction::AutoFocus) && !a.camera.FocusTurn().BeginFrame(), "the turn of a camera that ended is discarded");
+    check(!ProductLiveFocusUncertainView(a.camera.FocusTurn(), Clock::now()).has_value(),
+        "a turn that the end retired after a completed press does not say that a result is unknown");
     Pair again;
     Rig reopened(again, "CAM-A");
     reopened.camera.BetweenFrames();

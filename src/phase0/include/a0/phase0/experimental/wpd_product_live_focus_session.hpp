@@ -118,10 +118,19 @@ void InstallProductLiveFocus(WpdAgentStage3Boundaries<Stage2>& boundaries, std::
     boundaries.focus_view = [owns](Stage2& stage2, const std::string& alias) {
         std::optional<ProductLiveFocusSnapshot> snapshot;
         DWORD mode{0xffffffff};
-        (void)VisitProductLiveFocusCamera(stage2, alias, [&](ProductLiveFocusTurn& turn, DWORD read_mode) {
+        const bool running = VisitProductLiveFocusCamera(stage2, alias, [&](ProductLiveFocusTurn& turn, DWORD read_mode) {
             snapshot = turn.View(ProductLiveFocusTurn::Clock::now());
             mode = read_mode;
         });
+        // A press whose result is not known stops both cameras at once (their shared stop flag), so the running cameras are gone before
+        // the row could say so. The row of that camera keeps saying it (uncertain, "結果が分からないため両方のライブを停止しました") from
+        // the cameras that stopped, until the end is acknowledged or a new Live view starts.
+        if (!running) {
+            (void)stage2.VisitPresentCameras([&](std::size_t, auto& camera) {
+                if (!snapshot && camera.alias == alias)
+                    snapshot = ProductLiveFocusUncertainView(camera.FocusTurn(), ProductLiveFocusTurn::Clock::now());
+            });
+        }
         return DescribeProductLiveFocus(alias, snapshot, mode, owns());
     };
     boundaries.reserve_focus = [owns](Stage2& stage2, const std::string& alias, WpdAgentV3Press press) {

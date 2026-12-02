@@ -167,6 +167,16 @@ private:
     std::thread::id worker_;
 };
 
+// The view of a turn whose last press ended with a result that is not known (which retired the turn and stopped both cameras), or nothing.
+// The focus row shows it after the cameras stopped, until the end is acknowledged or a new Live view starts, so that the operator sees
+// why both stopped. A turn that a stop or the end retired, or whose press ended otherwise, gives nothing.
+inline std::optional<ProductLiveFocusSnapshot> ProductLiveFocusUncertainView(const ProductLiveFocusTurn& turn,
+    ProductLiveFocusTurn::Clock::time_point now) {
+    auto view = turn.View(now);
+    if (!view.retired || !view.outcome || view.outcome->result != LiveFocusResult::Uncertain) return std::nullopt;
+    return view;
+}
+
 // What the camera's worker gives the turn. A camera of the product Agent and the camera-free tests implement it alike.
 //   Ready(deadline)            DeviceReady until it is not busy; empty when stopping or the deadline passed (throws when it fails)
 //   ReadMode(deadline)         reads the focus mode word (0xD061) through the ordinary property read of the gate
