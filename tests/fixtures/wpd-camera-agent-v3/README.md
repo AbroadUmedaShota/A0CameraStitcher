@@ -37,6 +37,7 @@
 - 設定は撮影の前の確かめで止める（`state-capture-stopped-settings`・`-stopped-settings-mismatch`）。`CapturePair` の押下では断らない。設定を読む前（`state-live`）は `settingsSerial` が 0
 - 止めの見本（`state-hold-*`）は、準備の画面に出す行 `rows` と、結果の画面に出す行 `resultRows` を両方持つ。結果の画面の行は、押すボタンを「準備の画面の『…』」と名指す。全部の台の止め（`recordsMissing`・`registrationChanged`・`unknownRecord`）は `alias` が `null` の 1 件で、押下 1 回で全部の台の止めを解く。`unknownRecord` は台の止めを並べて出し、解く押下は台の止めを動かさない
 - 止めを解く押下は `ReleaseCameraHold` だけ（`seenHoldSerial`）。知らない記録の止めも同じ押下で、Agent が知らない物を脇へ移す
+- フォーカスの理由は、Agent のセッション（`wpd_camera_agent_v3_session.hpp`）が書く文と同じにしてある。撮影の途中（`state-capture-capturing`・`-composing`・`-stopping-live`）は、押下の表の 3 つが `captureRunning` の文、`focus` の行が「撮影中です」。撮影の途中でなく両台のライブが止まっている見本は、押下の表が `focusUnavailable` の文、`focus` の行が「ライブが停止しています」。ライブ中で断る見本の `focus` の行は、フォーカスを組み込んだ Agent ではカメラごとの状態で文が決まるため `focusUnavailable` の文を置いたままで、C++ の出力とはまだ突き合わせていない
 - `state.capture.result.cameraSide` は、合成の結果の `kind` とは別の欄。期限を過ぎた時は `kind` が `composite` のまま `cameraSide` が `deadline` になり、カメラ側は成功と言わない
 - 水準器の写真の傾きの印 `photoTilt` は、時刻を持たない。経過で言う（`12 分前の写真で測りました`・`1 時間より前の写真で測りました`・`（その後 1 回撮影しました）`）。`old` は本体が水平に近いと言った時だけ真（`state-live` の CAM-A）。75 分たっても本体が言わなければ `old` は偽、一度付いた `old` は次の測りまで残る（`state-live-ready` の CAM-A と CAM-B）
 

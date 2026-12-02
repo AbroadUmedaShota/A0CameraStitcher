@@ -135,6 +135,13 @@ void CheckSettings(const JsonValue& state) {
     CheckConfirm(actual->confirm, Field(settings, "confirm"));
 }
 
+std::string_view PressRefusalText(std::string_view code) {
+    for (const auto& entry : text::kPressRefusals) {
+        if (entry.code == code) return entry.text;
+    }
+    throw std::runtime_error("unknown press refusal code");
+}
+
 bool CaptureInProgress(std::string_view status) {
     return status == "stoppingLive" || status == "capturing" || status == "composing";
 }
@@ -167,6 +174,12 @@ void CheckPresses(const JsonValue& state) {
         }
         if (name == "CapturePair") {
             CheckText(CaptureRefusalReason(capture), expected);
+            continue;
+        }
+        if (name == "AutoFocus" || name == "FocusNear" || name == "FocusFar") {
+            // The session writes a refused focus press with the text of its code: captureRunning during a capture,
+            // focusUnavailable when no camera offers the action.
+            CheckText(PressRefusalText(CaptureInProgress(status) ? "captureRunning" : "focusUnavailable"), expected);
             continue;
         }
         using Reason = text::StateReason;
