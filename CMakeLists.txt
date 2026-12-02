@@ -1687,6 +1687,13 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME wpd_still_core_contracts COMMAND a0_wpd_still_core_tests)
     set_tests_properties(wpd_still_core_contracts PROPERTIES TIMEOUT 60)
+
+    add_executable(a0_recording_destination_preparation_tests tests/recording_destination_preparation_tests.cpp)
+    target_include_directories(a0_recording_destination_preparation_tests PRIVATE src/phase0/include)
+    if(MSVC)
+        target_compile_options(a0_recording_destination_preparation_tests PRIVATE /W4 /permissive- /EHsc)
+    endif()
+    add_test(NAME recording_destination_preparation_contracts COMMAND a0_recording_destination_preparation_tests)
     # Pair transaction (#389): both shutters before either import, original
     # handling on every stop point, completion events per body (#381). Synthetic
     # channels only.
@@ -1931,6 +1938,37 @@ if(BUILD_TESTING)
             "${CMAKE_SOURCE_DIR}/scripts/Test-DualLiveObservationContracts.ps1"
             -EvidenceParent "${CMAKE_BINARY_DIR}")
     set_tests_properties(dual_live_observation_contracts PROPERTIES TIMEOUT 60)
+    option(A0_BUILD_WPD_RECORDING_DESTINATION_PROBE "Build the separate development recording destination check" OFF)
+    if(A0_BUILD_WPD_RECORDING_DESTINATION_PROBE)
+        string(TOLOWER "${CMAKE_BINARY_DIR}" a0_recording_probe_binary_dir)
+        if(a0_recording_probe_binary_dir MATCHES "(^|/)build/reference(/|$)")
+            message(FATAL_ERROR "Build the recording destination check outside build/reference")
+        endif()
+        add_executable(A0CameraStitcher.WpdRecordingDestinationProbe EXCLUDE_FROM_ALL
+            src/phase0/experimental/wpd_recording_destination_probe_main.cpp
+            src/phase0/hardware_process_lease.cpp
+            src/phase0/wpd_identity.cpp)
+        target_include_directories(A0CameraStitcher.WpdRecordingDestinationProbe PRIVATE src/phase0/include src/common/include)
+        target_link_libraries(A0CameraStitcher.WpdRecordingDestinationProbe PRIVATE
+            a0_phase0_base a0_wpd_live_view_transfer user32 advapi32 bcrypt ole32 shell32 windowscodecs PortableDeviceGuids)
+        target_compile_definitions(A0CameraStitcher.WpdRecordingDestinationProbe PRIVATE
+            UNICODE _UNICODE NOMINMAX A0_ENABLE_WPD_RECORDING_DESTINATION_PROBE=1)
+        if(MSVC)
+            target_compile_options(A0CameraStitcher.WpdRecordingDestinationProbe PRIVATE /W4 /permissive- /EHsc /utf-8)
+        endif()
+        a0_defer_to_end_of_configure(a0_assert_no_link_dependency A0CameraStitcher.WpdRecordingDestinationProbe
+            FORBIDDEN_LIBRARIES a0_phase0_core a0_phase0_record_store_test_root a0_live_view_map_measured)
+
+        add_executable(a0_wpd_recording_destination_probe_port_tests tests/wpd_recording_destination_probe_port_tests.cpp)
+        target_link_libraries(a0_wpd_recording_destination_probe_port_tests PRIVATE
+            a0_wpd_live_view_transfer ole32 PortableDeviceGuids)
+        target_compile_definitions(a0_wpd_recording_destination_probe_port_tests PRIVATE
+            UNICODE _UNICODE NOMINMAX A0_ENABLE_WPD_RECORDING_DESTINATION_PROBE=1)
+        if(MSVC)
+            target_compile_options(a0_wpd_recording_destination_probe_port_tests PRIVATE /W4 /permissive- /EHsc)
+        endif()
+        add_test(NAME wpd_recording_destination_probe_port_contracts COMMAND a0_wpd_recording_destination_probe_port_tests)
+    endif()
     option(A0_BUILD_WPD_DUAL_PREVIEW "Build development-only real WPD A/B Live View window (#330)" OFF)
     if(A0_BUILD_WPD_DUAL_PREVIEW)
         if(A0_NIKON_SDK_AVAILABLE)
