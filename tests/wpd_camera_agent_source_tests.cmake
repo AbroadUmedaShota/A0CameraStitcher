@@ -452,6 +452,21 @@ function(a0_focus_site_violations operation gate camera all out)
     a0_focus_expect_count("${all}" "${focus_camera_admission}" 1 "the focus admission in the unit")
     a0_focus_expect_count("${camera}" "${focus_camera_turn}" 1 "the camera's turn")
     a0_focus_expect_count("${all}" "focus_turn_{gate_}" 1 "a turn made with the gate")
+    # One turn in the unit, whatever its name: the type followed by a name stands for the head of the class (`ProductLiveFocusTurn final`) and
+    # the camera's turn only; the type followed by a bracket for the two constructors of the class only (a turn made without a name); and the
+    # type is no template argument (a turn made by make_unique, optional or a container).
+    a0_count("${all}" "ProductLiveFocusTurn[ \t\n]+[A-Za-z_][A-Za-z0-9_]*" turn_declarations)
+    if(NOT turn_declarations EQUAL 2)
+        list(APPEND violations "the turn type is followed by a name ${turn_declarations} times (the class and the camera's turn only)")
+    endif()
+    a0_count("${all}" "ProductLiveFocusTurn[ \t\n]*[{(]" turn_constructions)
+    if(NOT turn_constructions EQUAL 2)
+        list(APPEND violations "the turn type is followed by a bracket ${turn_constructions} times (the two constructors of the class only)")
+    endif()
+    a0_count("${all}" "[<,][ \t\n]*ProductLiveFocusTurn[ \t\n]*[>,]" turn_arguments)
+    if(NOT turn_arguments EQUAL 0)
+        list(APPEND violations "the turn type is a template argument ${turn_arguments} times (none allowed)")
+    endif()
     a0_focus_expect_count("${camera}" "${focus_camera_between}" 1 "BetweenFrames as the shared worker step")
     a0_focus_expect_count("${camera}" "${focus_camera_drive}" 1 "the drive through the one send port")
     a0_count("${all}" "RunReserved[ \t\n]*[(]" runs)
@@ -2043,6 +2058,8 @@ if(LIVE_FOCUS_ENABLED)
             "BetweenFrames emptied|camera|void BetweenFrames(){(void)ProductLiveFocusBetweenFrames(focus_turn_,*this)@SC@}|void BetweenFrames(){}"
             "the turn run from the camera|camera||void injected_run(){focus_turn_.RunReserved(0,0,0,0)@SC@}"
             "a second turn on the gate|camera||ProductLiveFocusTurn injected_turn{gate_}@SC@"
+            "a turn made without a name|camera||void injected_temporary(){(void)ProductLiveFocusTurn{gate_}@SC@}"
+            "a turn made by make_unique|camera||auto injected_owned(){return std::make_unique<ProductLiveFocusTurn>(gate_)@SC@}"
             "the AF comparison switched off by a word before it|gate|if (opcode != 0x90c1|if (false && opcode != 0x90c1"
             "a code hidden right after the AF comparison|gate|count != 0) return refuse()@SC@|count != 0x9204 * 0) return refuse()@SC@"
             "an offset added after the generation|operation|?0x90c1:0x9204)|?0x90c1:0x9204+3)")
