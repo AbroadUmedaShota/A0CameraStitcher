@@ -204,7 +204,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject
             if (SelectedFocus is not { } focus || !ReadyForAgentPress || _waitingForCapture)
                 return WaitingForState;
 
-            return string.Join(Environment.NewLine,
+            return string.Join("\n",
                 new[] { focus.AutoFocus.Reason, focus.Near.Reason, focus.Far.Reason }
                     .Where(reason => reason.Length > 0 && reason != focus.Text)
                     .Distinct(StringComparer.Ordinal));
