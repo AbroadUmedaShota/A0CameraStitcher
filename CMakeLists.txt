@@ -1563,6 +1563,10 @@ if(BUILD_TESTING)
 
     add_executable(a0_d810_preview_tests tests/d810_preview_tests.cpp)
     target_link_libraries(a0_d810_preview_tests PRIVATE a0_wpd_live_view_codec ole32 PortableDeviceGuids)
+    if(MSVC)
+        # /utf-8: the focus sentences (live_focus_operation.hpp, through preview_focus.hpp) are Japanese.
+        target_compile_options(a0_d810_preview_tests PRIVATE /utf-8)
+    endif()
     add_test(NAME d810_preview_contracts COMMAND a0_d810_preview_tests)
     set_tests_properties(d810_preview_contracts PROPERTIES TIMEOUT 15)
     # The body's level values over about one second (#440): circular mean, spread, pose. No device, no clock.
@@ -1587,7 +1591,8 @@ if(BUILD_TESTING)
     add_executable(a0_wpd_product_live_gate_tests tests/wpd_product_live_gate_tests.cpp)
     target_link_libraries(a0_wpd_product_live_gate_tests PRIVATE a0_wpd_live_view_codec ole32 PortableDeviceGuids)
     if(MSVC)
-        target_compile_options(a0_wpd_product_live_gate_tests PRIVATE /W4 /permissive- /EHsc)
+        # /utf-8: the focus sentences (live_focus_operation.hpp, through wpd_product_live_focus.hpp) are Japanese.
+        target_compile_options(a0_wpd_product_live_gate_tests PRIVATE /W4 /permissive- /EHsc /utf-8)
     endif()
     add_test(NAME wpd_product_live_gate_contracts COMMAND a0_wpd_product_live_gate_tests)
     set_tests_properties(wpd_product_live_gate_contracts PROPERTIES TIMEOUT 60)
@@ -1667,6 +1672,10 @@ if(BUILD_TESTING)
     set_tests_properties(preview_back_buffer_contracts PROPERTIES TIMEOUT 15)
     add_executable(a0_preview_focus_mailbox_tests tests/preview_focus_mailbox_tests.cpp)
     target_link_libraries(a0_preview_focus_mailbox_tests PRIVATE a0_wpd_live_view_codec)
+    if(MSVC)
+        # /utf-8: the focus sentences (live_focus_operation.hpp, through preview_focus.hpp) are Japanese.
+        target_compile_options(a0_preview_focus_mailbox_tests PRIVATE /utf-8)
+    endif()
     add_test(NAME preview_focus_mailbox_contracts COMMAND a0_preview_focus_mailbox_tests)
     set_tests_properties(preview_focus_mailbox_contracts PROPERTIES TIMEOUT 15)
     # Where the buttons of the development preview stand (#437): pure arithmetic, no window.
@@ -1677,6 +1686,10 @@ if(BUILD_TESTING)
     # AF frame of the development preview (#426): header words, validity, display mapping, log throttle; no device.
     add_executable(a0_preview_af_point_tests tests/preview_af_point_tests.cpp)
     target_link_libraries(a0_preview_af_point_tests PRIVATE a0_wpd_live_view_codec ole32 PortableDeviceGuids)
+    if(MSVC)
+        # /utf-8: the focus sentences (live_focus_operation.hpp, through preview_af_point.hpp) are Japanese.
+        target_compile_options(a0_preview_af_point_tests PRIVATE /utf-8)
+    endif()
     add_test(NAME preview_af_point_contracts COMMAND a0_preview_af_point_tests)
     set_tests_properties(preview_af_point_contracts PROPERTIES TIMEOUT 30)
     add_executable(a0_preview_shutdown_tests tests/preview_shutdown_tests.cpp)
