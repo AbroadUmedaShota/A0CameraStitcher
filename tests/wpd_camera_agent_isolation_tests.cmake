@@ -20,6 +20,8 @@ set(a0_marker "A0_AGENT_ISOLATION_CASE_ACCEPTED")
 # The Agent and the libraries it may link, as the top-level CMakeLists.txt makes them (sources only; nothing is compiled).
 set(a0_agent_project [==[
 add_executable(A0CameraStitcher.WpdCameraAgent ${A0_WPD_CAMERA_AGENT_ALLOWED_SOURCES})
+# The one folder of the focus press of the option (A0_BUILD_WPD_CAMERA_AGENT_LIVE_FOCUS), as the top-level CMakeLists.txt puts it.
+target_include_directories(A0CameraStitcher.WpdCameraAgent PRIVATE ${A0_WPD_CAMERA_AGENT_LIVE_FOCUS_INCLUDE})
 target_compile_definitions(A0CameraStitcher.WpdCameraAgent PRIVATE UNICODE _UNICODE NOMINMAX)
 add_library(a0_wpd_live_view_codec STATIC src/phase0/experimental/wpd_live_view_codec.cpp)
 add_library(a0_wpd_live_view_transfer STATIC src/phase0/experimental/wpd_live_view_transfer.cpp)
@@ -79,8 +81,17 @@ function(check_case name expected arguments body)
     if(NOT DEFINED A0_CASE_LIVE_VIEW_MAP)
         set(A0_CASE_LIVE_VIEW_MAP "@MEASURED@")
     endif()
-    set(a0_source_dir "${TEST_ROOT}/${name}/source")
-    file(REMOVE_RECURSE "${TEST_ROOT}/${name}")
+    # Each case runs in a folder named by its number: the Visual Studio generator writes files about 140 characters below the build folder,
+    # and a folder named after a long case passes the 260 characters of a Windows path (the configure then fails before the checks run).
+    get_property(a0_case_number GLOBAL PROPERTY A0_ISOLATION_CASE_NUMBER)
+    if("${a0_case_number}" STREQUAL "")
+        set(a0_case_number 0)
+    endif()
+    math(EXPR a0_case_number "${a0_case_number}+1")
+    set_property(GLOBAL PROPERTY A0_ISOLATION_CASE_NUMBER ${a0_case_number})
+    set(a0_case_dir "${TEST_ROOT}/c${a0_case_number}")
+    set(a0_source_dir "${a0_case_dir}/source")
+    file(REMOVE_RECURSE "${a0_case_dir}")
     file(MAKE_DIRECTORY "${a0_source_dir}")
     include("${AGENT_MODULE}")
     foreach(a0_file IN LISTS A0_WPD_CAMERA_AGENT_ALLOWED_SOURCES A0_WPD_CAMERA_AGENT_ALLOWED_LIBRARY_SOURCES)
@@ -103,7 +114,7 @@ function(check_case name expected arguments body)
         "${a0_project}\n${a0_body}\n"
         "function(a0_case_marker)\n    message(FATAL_ERROR \"${a0_marker}\")\nendfunction()\n"
         "cmake_language(DEFER CALL a0_case_marker)\n")
-    execute_process(COMMAND "${CMAKE_COMMAND}" -S "${a0_source_dir}" -B "${TEST_ROOT}/${name}/build" ${arguments}
+    execute_process(COMMAND "${CMAKE_COMMAND}" -S "${a0_source_dir}" -B "${a0_case_dir}/build" ${arguments}
         RESULT_VARIABLE a0_result OUTPUT_VARIABLE a0_output ERROR_VARIABLE a0_errors)
     set(a0_all "${a0_output}${a0_errors}")
     # cmake wraps a long message at a space, so a phrase of the expected pattern can be split by a line break: read every run of white space as one space.
@@ -115,7 +126,7 @@ function(check_case name expected arguments body)
     elseif(a0_all MATCHES "${a0_marker}" OR NOT a0_all MATCHES "${expected}")
         message(FATAL_ERROR "${name}: expected a refusal (${expected}), got ${a0_result}: ${a0_all}")
     endif()
-    file(REMOVE_RECURSE "${TEST_ROOT}/${name}")
+    file(REMOVE_RECURSE "${a0_case_dir}")
     message(STATUS "${name}: passed")
 endfunction()
 
@@ -175,6 +186,24 @@ check_case(destination_enabled_in_standard "wpd_agent_recording_destination[.]cp
     "file(WRITE \"\${CMAKE_SOURCE_DIR}/src/phase0/wpd_agent_recording_destination.cpp\" \"\")
 target_sources(A0CameraStitcher.WpdCameraAgent PRIVATE src/phase0/wpd_agent_recording_destination.cpp)")
 check_case(destination_probe_option "same build folder as A0_BUILD_WPD_RECORDING_DESTINATION_PROBE" "-DA0_BUILD_WPD_RECORDING_DESTINATION_PROBE=ON" "")
+# The focus press: the Agent has exactly the one folder of its option on its own include path. The focus build is accepted with its folder;
+# no folder, both folders, the folder of the other option, and a folder reached through a library are refused.
+set(a0_focus_refused "exactly the focus folder of A0_BUILD_WPD_CAMERA_AGENT_LIVE_FOCUS")
+check_case(focus_build ACCEPT "-DA0_BUILD_WPD_CAMERA_AGENT_LIVE_FOCUS=ON" "")
+check_case(focus_folder_missing "${a0_focus_refused}" ""
+    "set_property(TARGET A0CameraStitcher.WpdCameraAgent PROPERTY INCLUDE_DIRECTORIES \"\")")
+check_case(focus_folder_missing_in_focus_build "${a0_focus_refused}" "-DA0_BUILD_WPD_CAMERA_AGENT_LIVE_FOCUS=ON"
+    "set_property(TARGET A0CameraStitcher.WpdCameraAgent PROPERTY INCLUDE_DIRECTORIES \"\")")
+check_case(focus_two_folders "${a0_focus_refused}" ""
+    "target_include_directories(A0CameraStitcher.WpdCameraAgent PRIVATE \"\${CMAKE_SOURCE_DIR}/src/phase0/agent_live_focus/on\")")
+check_case(focus_two_folders_in_focus_build "${a0_focus_refused}" "-DA0_BUILD_WPD_CAMERA_AGENT_LIVE_FOCUS=ON"
+    "target_include_directories(A0CameraStitcher.WpdCameraAgent PRIVATE \"\${CMAKE_SOURCE_DIR}/src/phase0/agent_live_focus/off\")")
+check_case(focus_other_folder "${a0_focus_refused}" ""
+    "set_property(TARGET A0CameraStitcher.WpdCameraAgent PROPERTY INCLUDE_DIRECTORIES \"\${CMAKE_SOURCE_DIR}/src/phase0/agent_live_focus/on\")")
+check_case(focus_other_folder_in_focus_build "${a0_focus_refused}" "-DA0_BUILD_WPD_CAMERA_AGENT_LIVE_FOCUS=ON"
+    "set_property(TARGET A0CameraStitcher.WpdCameraAgent PROPERTY INCLUDE_DIRECTORIES \"\${CMAKE_SOURCE_DIR}/src/phase0/agent_live_focus/off\")")
+check_case(focus_folder_through_library "folder of the focus press other than through its own include" ""
+    "target_include_directories(a0_m2_render INTERFACE \"\${CMAKE_SOURCE_DIR}/src/phase0/agent_live_focus/off\")")
 # The bridge from the grid reading to the calibration stays out: it links the tilt component and the recalibration of the fixed composite, and
 # the Agent may link neither it nor that recalibration.
 check_case(recal_bridge "allowlist|must not link" ""
