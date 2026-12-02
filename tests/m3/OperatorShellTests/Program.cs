@@ -65,6 +65,24 @@ if (args is ["--wpd-window-reach"])
         return 1;
     }
 }
+if (args is ["--wpd-window-guards"])
+{
+    try
+    {
+        RunOnStaRenderThread(WpdLiveStageContracts.RunWindowGuardsAsync);
+        Console.WriteLine("PASS WPD window rejects invalid route combinations");
+        RunOnStaRenderThread(WpdLiveStageContracts.RunWindowTextAsync);
+        Console.WriteLine("PASS WPD window text matches the route");
+        await HardwareDualSingleModeContracts.RunAsync();
+        Console.WriteLine("PASS hardware dual window rejects single-camera mode; hardwareOperations=0");
+        return 0;
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine($"FAIL WPD window guards: {error}");
+        return 1;
+    }
+}
 if (args is ["--wpd-live-stage-shot", _])
 {
     try

@@ -766,7 +766,8 @@ void NoRowNamesTheEstimateButton() {
             }
             const auto lines = RowTexts(result, "registration");
             Require(!lines.empty() && lines == expected, "the registration rows are the status lines of the operator app", what);
-            Require(std::ranges::any_of(lines, [](const auto& line) { return line.find("JPEG") != std::string::npos; }),
+            const auto position_line = capture_detail::FitPipeTextOrEmpty(ConfirmedPositionText(record, false));
+            Require(!position_line.empty() && std::ranges::find(lines, position_line) != lines.end(),
                 "the sentence of the position is in the registration rows", what);
             if (item.gate_failed || item.beyond) {
                 Require(std::ranges::any_of(lines, [](const auto& line) { return line.find("合わせ直してください") != std::string::npos; }),

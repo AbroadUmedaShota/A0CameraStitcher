@@ -144,7 +144,12 @@ internal static class WpdCaptureStageContracts
             var hold = holdState.Holds.Single();
             Check.Equal("CameraInspectionRequired", stage.CaptureBlocker ?? string.Empty);
             Check.False(stage.CaptureCommand.CanExecute(null), "A camera hold blocks another capture.");
+            Check.True(stage.IsResultVisible, "An uncertain shutter first shows the result and its hold.");
+            Reach(window, canvas, "WpdRetake").Command.Execute(null);
+            Check.True(stage.IsPreparationVisible && stage.Holds.Single() == hold,
+                "Returning to preparation keeps the hold until its own confirmed action.");
             var release = Reach(window, canvas, "WpdReleaseCameraHold");
+            Check.True(release.IsEnabled && release.Command == stage.ReleaseCommand, "The hold action reaches the capture stage.");
             stage.Confirm = proposed =>
             {
                 Check.Equal(hold.Confirm, proposed);

@@ -2158,7 +2158,7 @@
                                                                                     <ItemsControl ItemsSource="{Binding Rows}"
                                                                                                   ItemTemplate="{StaticResource WpdCaptureRowTemplate}" />
                                                                                     <Button Content="{Binding Action}" Margin="0,6,0,0"
-                                                                                            Command="{Binding DataContext.ReleaseCommand, RelativeSource={RelativeSource AncestorType=ContentControl}}"
+                                                                                            Command="{Binding DataContext.ReleaseCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
                                                                                             CommandParameter="{Binding}" AutomationProperties.AutomationId="WpdReleaseCameraHold"
                                                                                             AutomationProperties.Name="{Binding Action}" />
                                                                                 </StackPanel>

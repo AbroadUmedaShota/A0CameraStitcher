@@ -1241,12 +1241,10 @@ static class WpdCameraAgentProtocolV3Tests
         Check.SequenceEqual(notMeasured, unmeasured.Value!.Capture.Result!.Warnings.Select(warning => warning.Code));
 
         // The rules of the gate stay: the three codes that the record's largest value rules out are refused where they do not belong.
-        var all = ReadState(Mutate("state-capture-composite-warning.response.json", root =>
-            Put(root, "capture.result.warnings", WarningsOf(codes))));
-        Check.False(all.Succeeded, "All 25 codes in one result break the rules of the gate, which are not loosened.");
-        Check.False(ReadState(Mutate("state-capture-composite-warning.response.json", root =>
-            Put(root, "capture.result.warnings", WarningsOf(overTolerance.Append("seam-unmeasurable"))))).Succeeded,
-            "A 'not measured' warning with a largest value is refused.");
+        Violates("InvalidPayload", () => State(Mutate("state-capture-composite-warning.response.json", root =>
+            Put(root, "capture.result.warnings", WarningsOf(codes)))));
+        Violates("InvalidPayload", () => State(Mutate("state-capture-composite-warning.response.json", root =>
+            Put(root, "capture.result.warnings", WarningsOf(overTolerance.Append("seam-unmeasurable"))))));
         return Task.CompletedTask;
     }
 
@@ -1672,9 +1670,19 @@ static class WpdCameraAgentProtocolV3Tests
         {
             var json = Read(sample.Response);
             var requestId = Node(sample.Response)["requestId"]!.GetValue<string>();
-            Violates("WpdDualProtocolRequired", () => WpdCameraAgentProtocolV2Codec.DeserializeHelloResponse(json, requestId));
-            Violates("WpdDualProtocolRequired", () => WpdCameraAgentProtocolV2Codec.DeserializeStateResponse(json, requestId, Registered));
-            Violates("WpdDualProtocolRequired", () => WpdCameraAgentProtocolV2Codec.DeserializeCompositeFrameResponse(json, requestId));
+            if (sample.Id == "v2-envelope-refusal-read-as-version-mismatch")
+            {
+                // This reply comes from the v2 host. Its own readers must recognize the refusal.
+                Check.Equal("WpdDualProtocolRequired", WpdCameraAgentProtocolV2Codec.DeserializeHelloResponse(json, requestId).Refusal!.ResultCode);
+                Check.Equal("WpdDualProtocolRequired", WpdCameraAgentProtocolV2Codec.DeserializeStateResponse(json, requestId, Registered).Refusal!.ResultCode);
+                Check.Equal("WpdDualProtocolRequired", WpdCameraAgentProtocolV2Codec.DeserializeCompositeFrameResponse(json, requestId).Refusal!.ResultCode);
+            }
+            else
+            {
+                Violates("WpdDualProtocolRequired", () => WpdCameraAgentProtocolV2Codec.DeserializeHelloResponse(json, requestId));
+                Violates("WpdDualProtocolRequired", () => WpdCameraAgentProtocolV2Codec.DeserializeStateResponse(json, requestId, Registered));
+                Violates("WpdDualProtocolRequired", () => WpdCameraAgentProtocolV2Codec.DeserializeCompositeFrameResponse(json, requestId));
+            }
             Violates("WpdDualProtocolRequired", () => WpdCameraAgentProtocolCodec.DeserializeHelloResponse(json, requestId));
             Violates("WpdDualProtocolRequired", () => WpdCameraAgentProtocolCodec.DeserializeStateResponse(json, requestId, Registered));
         }
@@ -1820,7 +1828,12 @@ static class WpdCameraAgentProtocolV3Tests
 
         // A refusal that is not defined for the operation, or that carries a sentence of its own.
         Violates("UnexpectedResultCode", () => Hello(Mutate("refuse-capture-live-not-running.response.json", root => root["requestId"] = helloId)));
-        Violates("UnexpectedResultCode", () => Hello(Mutate("refuse-too-large.response.json", root => root["resultCode"] = "PressIdTableFull")));
+        Violates("RequestIdMismatch", () => Hello(Mutate("refuse-too-large.response.json", root => root["resultCode"] = "PressIdTableFull")));
+        Violates("UnexpectedResultCode", () => Hello(Mutate("refuse-too-large.response.json", root =>
+        {
+            root["requestId"] = helloId;
+            root["resultCode"] = "PressIdTableFull";
+        })));
         Violates("InvalidPayload", () => Hello(Mutate("refuse-too-large.response.json", root => Put(root, "detail", "the request is larger than 65536 bytes"))));
         Violates("UnexpectedField", () => Hello(Mutate("refuse-too-large.response.json", root => Put(root, "code", "x"))));
 

@@ -948,12 +948,12 @@ public static partial class WpdCameraAgentProtocolV3Codec
     /// <summary>StartLive or StopLive. The other presses are written by the call of their own name.</summary>
     public static string CreatePressRequest(string requestId, WpdV3Press press, string pressId)
     {
+        var name = PressName(press);
         if (press is not (WpdV3Press.StartLive or WpdV3Press.StopLive))
         {
             throw Violation(WpdCameraAgentProtocolV3.RefusalCodes.UnexpectedField, "This press carries more fields than this call writes.");
         }
 
-        var name = PressName(press);
         RequirePressId(pressId);
         return Serialize(requestId, WpdCameraAgentProtocolV3.Operations.Press, writer =>
         {
