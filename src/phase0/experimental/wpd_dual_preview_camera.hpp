@@ -438,6 +438,7 @@ struct DevPreviewCamera final:LiveCameraCore<DevPreviewCamera> {
         (void)result;
 #endif
     }
+    void OnTransferEnded(){}
     void OnFrame(std::span<const unsigned char> payload,const Pixels& next){
         UpdateAfFrame(payload,next.width,next.height);
 #if defined(A0_ENABLE_WPD_LIVE_CAPTURE_PROBE)

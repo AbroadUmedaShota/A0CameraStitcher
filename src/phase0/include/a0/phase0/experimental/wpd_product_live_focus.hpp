@@ -10,6 +10,8 @@
 //   the camera's worker, between two frames:    RunReserved: recheck, DeviceReady, focus mode, arm, send, DeviceReady
 //   the camera's one send port, under its I/O lock, immediately before its one SendCommand:  WpdProductLiveGate::AdmitFocus
 // The worker holds the turn from before the BEGIN of a frame to its END (BeginFrame / EndFrame), so a press never runs inside a transfer.
+// It gives the turn back as soon as the END is confirmed, before the decode: a press made while the frame is decoded is reserved, and runs
+// between this frame and the next.
 #include "a0/phase0/experimental/live_focus_operation.hpp"
 #include "a0/phase0/experimental/wpd_product_live_gate.hpp"
 #include <concepts>
@@ -45,11 +47,18 @@ public:
         phase_ = Phase::Frame;
         return true;
     }
+    // The worker gives the lane back: right after the END of the frame was confirmed (before the decode, which sends nothing), or when
+    // the transfer failed. `decoded` is the time of a frame that was decoded, when there is one.
     void EndFrame(std::optional<Clock::time_point> decoded) {
         std::lock_guard lock(mutex_);
         if (phase_ != Phase::Frame) return;
         if (decoded) last_frame_ = *decoded;
         phase_ = Phase::Idle;
+    }
+    // The frame whose transfer ended was decoded at `decoded`: a press can be reserved while the newest decoded frame is fresh.
+    void FrameDecoded(Clock::time_point decoded) {
+        std::lock_guard lock(mutex_);
+        if (phase_ != Phase::Retired) last_frame_ = decoded;
     }
     // Called under the same session lock as the capture and settings decisions. Stop is sticky.
     bool Reserve(LiveFocusAction action, bool capture, bool writing, Clock::time_point now) {

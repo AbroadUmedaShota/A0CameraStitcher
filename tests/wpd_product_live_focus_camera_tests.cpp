@@ -222,8 +222,8 @@ struct Rig {
         camera.Send(BuildWpdLiveViewOperation(WpdLiveViewOperation::Start).Get());
         fake->sent.clear();
     }
-    // The worker's turn of one frame: BetweenFrames (a reserved press runs, then the turn is taken before the BEGIN), then the end of the
-    // decoded frame. True when the frame was taken.
+    // The worker's turn of one frame, in the order of the core's loop: BetweenFrames (a reserved press runs, then the turn is taken before
+    // the BEGIN), the END of the transfer (the turn is given back), then the decoded frame. True when the frame was taken.
     bool Frame() {
         camera.BetweenFrames();
         auto& turn = camera.FocusTurn();
@@ -232,6 +232,7 @@ struct Rig {
             turn.EndFrame(std::nullopt);
             return false;
         }
+        camera.OnTransferEnded();
         camera.OnFrameStored(std::nullopt);
         return true;
     }
@@ -282,6 +283,7 @@ struct PreviewCamera final : LiveCameraCore<PreviewCamera> {
         }
     }
     void OnTransferFailed(const WpdLiveViewTransferResult&) {}
+    void OnTransferEnded() {}
     void OnFrame(std::span<const unsigned char>, const Pixels&) {}
     void OnFirstFrameLocked() {}
     void OnFrameStored(const std::optional<D810LevelSample>&) {}
@@ -429,6 +431,8 @@ void NoPressDuringATransferOrTwice() {
     check(!r.Press(LiveFocusAction::AutoFocus), "no press before the first decoded frame");
     r.camera.BetweenFrames();
     check(!r.Press(LiveFocusAction::AutoFocus), "no press while the worker holds the turn for a frame transfer");
+    r.camera.OnTransferEnded();
+    check(!r.Press(LiveFocusAction::AutoFocus), "the first frame is not decoded yet: no press");
     r.camera.OnFrameStored(std::nullopt);
     check(r.Press(LiveFocusAction::AutoFocus), "a press after the frame");
     check(!r.Press(LiveFocusAction::AutoFocus) && !r.Press(LiveFocusAction::Near) && !r.Press(LiveFocusAction::Far),
@@ -436,6 +440,22 @@ void NoPressDuringATransferOrTwice() {
     check(r.camera.FocusTurn().Busy(), "the camera is busy while the press waits");
     check(r.Frame() && r.Drives().size() == 1, "one press, one drive");
     check(r.Frame() && r.Frame() && r.Drives().size() == 1, "nothing is sent again at the next frames");
+}
+
+// The turn is given back as soon as the END of a frame is confirmed: a press made while that frame is decoded is reserved (the frame
+// before it is fresh) and runs once, between this frame and the next. Nothing is sent before the END.
+void PressDuringTheDecode() {
+    Pair pair;
+    Rig r(pair, "CAM-A");
+    check(r.Frame(), "the first frame");
+    r.camera.BetweenFrames();
+    check(!r.Press(LiveFocusAction::Near), "no press during the transfer of the second frame");
+    r.camera.OnTransferEnded();
+    check(r.Press(LiveFocusAction::Near), "a press while the second frame is decoded is reserved");
+    check(r.Drives().empty(), "nothing is sent while the frame is decoded");
+    r.camera.OnFrameStored(std::nullopt);
+    check(r.Frame() && r.Drives().size() == 1, "the press runs once, before the next frame");
+    check(r.Frame() && r.Drives().size() == 1, "and is not sent again");
 }
 
 // A press reserved at the time of a frame that is now too old to send: nothing is sent, not even DeviceReady.
@@ -547,6 +567,7 @@ int main() {
     DevelopmentWindowAndOperatorScreenAgree();
     ModesAndOrder();
     NoPressDuringATransferOrTwice();
+    PressDuringTheDecode();
     ExpiredPress();
     StopAndSend();
     AnswersOfTheBody();
