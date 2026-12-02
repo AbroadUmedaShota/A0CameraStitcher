@@ -3,7 +3,7 @@
 // The strict reader of the answers of the stage 3 Camera Agent
 // (`a0.camera-agent.wpd-dual.v3`), and what it expects of the request it is
 // answering. The Agent does not read answers; this is the model of the client
-// side of the pipe (the checks 1 to 14 of the document), used by the tests of
+// side of the pipe (the checks 1 to 15 of the document), used by the tests of
 // the codec and by the later tests that hold the Agent's answers to the rules.
 //
 // Besides a valid answer and a violation, the reader knows one more outcome: an
@@ -774,11 +774,28 @@ namespace wpd_agent_v3_detail {
     }
 }
 
+[[nodiscard]] inline const char* ReadCompositeFramePayload(const JsonValue& payload, WpdAgentV2CompositeFramePayload& out) {
+    if (!HasExactKeys(payload, {"frameNumber", "placementSerial", "width", "height", "seamColumn", "frameBytes", "frameBase64"}))
+        return "the composite frame payload fields are not the documented fields";
+    const auto number = ReadCount(payload.object.at("frameNumber"), 1U, kWpdAgentV3MaxCounter);
+    const auto serial = ReadCount(payload.object.at("placementSerial"), 0U, kWpdAgentV3MaxCounter);
+    const auto seam = ReadCount(payload.object.at("seamColumn"), 0U, kWpdAgentV2MaxCompositeFrameDimension - 1U);
+    if (!number || !serial) return "the frame number or placement serial is out of range";
+    if (!seam) return "the seam column is out of range";
+    if (const char* reason = wpd_agent_v2_detail::ReadPicture(payload, kWpdAgentV2MaxCompositeFrameBytes,
+            kWpdAgentV2MaxCompositeFrameDimension, out.width, out.height, out.jpeg)) return reason;
+    if (*seam >= out.width) return "the seam column is outside the picture";
+    out.frame_number = *number;
+    out.placement_serial = *serial;
+    out.seam_column = *seam;
+    return nullptr;
+}
+
 } // namespace wpd_agent_v3_detail
 
 // Reads one response the way the WPF client must. A field the document does not
 // name, a field that is missing, a value outside its range, a sentence that
-// breaks the text rules or any of the checks 1 to 14 of the document makes the
+// breaks the text rules or any of the checks 1 to 15 of the document makes the
 // whole response a violation. A refusal must carry exactly the fixed sentence
 // of its code, and a PressNotAllowed a code of the press it answers.
 //
@@ -965,7 +982,7 @@ namespace wpd_agent_v3_detail {
     }
     case WpdAgentV3Operation::CompositeFrame: {
         WpdAgentV2CompositeFramePayload composite;
-        if (const char* reason = wpd_agent_v2_detail::ReadCompositeFramePayload(*payload, composite)) {
+        if (const char* reason = wpd_agent_v3_detail::ReadCompositeFramePayload(*payload, composite)) {
             return violation(reason);
         }
         response.payload = std::move(composite);

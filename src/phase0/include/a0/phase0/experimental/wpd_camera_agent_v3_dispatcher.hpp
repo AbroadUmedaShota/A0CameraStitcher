@@ -176,7 +176,7 @@ private:
                 return reject(WpdAgentV3Rejection::CompositeFrameTooLarge);
             }
             return BuildWpdAgentV3CompositeFrameResponse(request.request_id, payload.frame_number, payload.placement_serial,
-                payload.width, payload.height, payload.jpeg);
+                payload.width, payload.height, payload.seam_column, payload.jpeg);
         }
         case WpdAgentV3Operation::RecordingDestinationPreparation:
             if constexpr (kSessionSupportsPreparation) {

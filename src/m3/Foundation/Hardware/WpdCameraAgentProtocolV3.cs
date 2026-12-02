@@ -894,6 +894,7 @@ public sealed record WpdV3CompositeFrameResult
 
     public required int Width { get; init; }
     public required int Height { get; init; }
+    public required int SeamColumn { get; init; }
 
     /// <summary>Held only long enough to display. Never written anywhere. Starts with FF D8 and ends with FF D9.</summary>
     public required byte[] Jpeg { get; init; }
@@ -1691,7 +1692,7 @@ public static partial class WpdCameraAgentProtocolV3Codec
 
         RequireResultCode(envelope, WpdCameraAgentProtocolV3.ResultCodes.CompositeFrame);
         var fields = ReadExactObject(
-            envelope.Payload, "frameNumber", "placementSerial", "width", "height", "frameBytes", "frameBase64");
+            envelope.Payload, "frameNumber", "placementSerial", "width", "height", "seamColumn", "frameBytes", "frameBase64");
         var placementSerial = ReadInt(fields["placementSerial"], "placementSerial");
         if (placementSerial < 0)
         {
@@ -1705,10 +1706,14 @@ public static partial class WpdCameraAgentProtocolV3Codec
             out var frameNumber,
             out var width,
             out var height);
+        var seamColumn = ReadInt(fields["seamColumn"], "seamColumn");
+        if (seamColumn < 0 || seamColumn >= width)
+            throw Violation("InvalidPayload", "The seam column is outside the composite picture.");
         return WpdV3Reply<WpdV3CompositeFrameResult>.Accepted(new WpdV3CompositeFrameResult
         {
             FrameNumber = frameNumber,
             PlacementSerial = placementSerial,
+            SeamColumn = seamColumn,
             Width = width,
             Height = height,
             Jpeg = jpeg,

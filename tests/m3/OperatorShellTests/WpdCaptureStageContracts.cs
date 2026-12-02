@@ -4,6 +4,8 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Media;
+using Line = System.Windows.Shapes.Line;
+using A0CameraStitcher.M3.Foundation;
 using A0CameraStitcher.M3.Foundation.Hardware;
 using A0CameraStitcher.M3.OperatorShell;
 using A0CameraStitcher.M3.OperatorShell.Hardware;
@@ -50,7 +52,7 @@ internal static class WpdCaptureStageContracts
             var frame = new WpdV3CompositeFrameResult
             {
                 FrameNumber = ready.Composite.FrameNumber, PlacementSerial = ready.Placement.Serial,
-                Width = 4, Height = 3,
+                Width = 4, Height = 3, SeamColumn = 1,
                 Jpeg = [0xff, 0xd8, 0xff, 0xc0, 0, 8, 8, 0, 3, 0, 4, 0, 0xff, 0xda, 0xff, 0xd9],
             };
             await stage.ApplyStateAsync(ready, frame);
@@ -67,6 +69,8 @@ internal static class WpdCaptureStageContracts
             await stage.ApplyStateAsync(State("state-initial"));
             Check.True(window.BuildTechnicalDetail().Contains("WPD stage=3 / capture=none", StringComparison.Ordinal),
                 "The dialog uses the confirmed Stage 3 state instead of the common shell's initial text.");
+            Check.False(stage.CanShowSeamLine, "A stopped live view has no seam overlay.");
+            Check.Equal(OperatorIntegrationSlots.SeamLineLiveStopped, stage.SeamLineDisabledReason);
             await ((AsyncRelayCommand)stage.LiveCommand).ExecuteAsync(null);
             Check.Equal((WpdV3Press.StartLive, -1), client.Calls.Single());
 
@@ -93,11 +97,38 @@ internal static class WpdCaptureStageContracts
             stage.CloseSettingsCommand.Execute(null);
 
             stage.SelectedViewMode = WpdCompositeViewMode.PerCamera;
+            Check.False(stage.CanShowSeamLine, "The individual cameras have no composite seam.");
+            Check.Equal(OperatorIntegrationSlots.SeamLineDisabledReason, stage.SeamLineDisabledReason);
             Check.False(stage.CaptureCommand.CanExecute(null), "Capture may not use a hidden composite's placement.");
             Check.False(stage.StepCommand.CanExecute("Left"), "Hand steps may not use a hidden composite's placement.");
             stage.SelectedViewMode = WpdCompositeViewMode.Joined;
+            Check.False(stage.CanShowSeamLine, "Returning to the joined view waits for its picture.");
+            Check.Equal(OperatorIntegrationSlots.SeamLineWaitingForPicture, stage.SeamLineDisabledReason);
+            await stage.ApplyStateAsync(ready, frame);
+            var seam = (Line)window.FindName("WpdCaptureStage_SeamLine");
+            var seamMenu = (MenuItem)window.FindName("WpdCaptureStage_SeamMenu");
+            Check.True(seamMenu.IsEnabled && seamMenu.IsChecked, "The live seam menu starts enabled and checked with a picture.");
+            Check.True(seam.IsVisible && !seam.IsHitTestVisible, "The overlay is shown without intercepting input.");
+            Check.Equal(1.5, seam.X1);
+            Check.Equal(seam.X1, seam.X2);
+            Check.Equal(3.0, seam.Y2);
+            var picture = stage.LiveImage;
+            seamMenu.SetCurrentValue(MenuItem.IsCheckedProperty, false);
+            Check.False(stage.IsSeamLineSelected || seam.IsVisible, "Switching the menu off hides the line.");
+            Check.True(ReferenceEquals(picture, stage.LiveImage), "The toggle keeps the displayed picture.");
+            seamMenu.SetCurrentValue(MenuItem.IsCheckedProperty, true);
+            client.States.Enqueue(ready);
+            await stage.PollOnceAsync();
+            Check.True(ReferenceEquals(picture, stage.LiveImage) && stage.IsSeamLineVisible, "Polling the displayed frame keeps the picture and its line.");
+            Check.Equal(0, client.CompositeReads);
+            client.States.Enqueue(ready with { Composite = ready.Composite with { FrameNumber = frame.FrameNumber + 1 } });
+            await stage.PollOnceAsync();
+            Check.Equal(1, client.CompositeReads);
+            Check.True(stage.LiveImage is null && !stage.IsSeamLineVisible && !stage.CanCapture, "A refused new frame clears the picture, line and placement token.");
+            Check.Equal(OperatorIntegrationSlots.SeamLineWaitingForPicture, stage.SeamLineDisabledReason);
             await stage.ApplyStateAsync(ready, frame);
             await stage.ApplyStateAsync(State("state-live-manual"));
+            Check.Equal(1.5, seam.X1);
             Check.True(stage.ShowReturnToAutomatic, "The fake Agent explicitly permits returning to automatic placement.");
             Check.False(stage.CaptureCommand.CanExecute(null), "Polling a later placement must not move the shown token.");
             await stage.ApplyStateAsync(ready with { }, frame);
@@ -142,6 +173,7 @@ internal static class WpdCaptureStageContracts
             Check.False(finishedDetail.Contains(displayedResult.RunId, StringComparison.Ordinal) ||
                 displayedResult.Images.Any(image => finishedDetail.Contains(image.Sha256, StringComparison.Ordinal)),
                 "Snapshot diagnostics exclude the run ID and file digests.");
+            Check.False(seam.IsVisible || seamMenu.IsEnabled, "The live overlay and its toggle are unavailable on a capture result.");
             Check.True(stage.ResultImage is not null, "The checked capture composite can be shown.");
             Check.True(stage.ResultRows.SequenceEqual(displayedResult.Rows), "All result rows are carried without rewriting.");
             Check.True(stage.ResultWarnings.SequenceEqual(displayedResult.Warnings), "All native warnings are carried without rewriting.");
@@ -516,6 +548,7 @@ internal static class WpdCaptureStageContracts
         public Queue<WpdV3StateResult> States { get; } = new();
         public Func<Task<WpdV3Reply<WpdV3StateResult>>>? StateReplyOverride { get; set; }
         public Queue<WpdV3RecordingDestinationPreparation> PreparationStates { get; } = new();
+        public int CompositeReads { get; private set; }
         public WpdV3HelloResult? AcceptedHello { get; private set; }
         public IReadOnlyList<string> RegisteredAliases => AcceptedHello?.Cameras ?? [];
         public bool IsDistrusted { get; set; }
@@ -580,8 +613,14 @@ internal static class WpdCaptureStageContracts
             throw new NotSupportedException();
         public Task<WpdV3Reply<WpdFrameResult>> GetFrameAsync(string cameraAlias, CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();
-        public Task<WpdV3Reply<WpdV3CompositeFrameResult>> GetCompositeFrameAsync(CancellationToken cancellationToken = default) =>
-            throw new NotSupportedException();
+        public Task<WpdV3Reply<WpdV3CompositeFrameResult>> GetCompositeFrameAsync(CancellationToken cancellationToken = default)
+        {
+            CompositeReads++;
+            return Task.FromResult(WpdV3Reply<WpdV3CompositeFrameResult>.Refused(new WpdV3Refusal
+            {
+                ResultCode = "CompositeFrameUnavailable", Detail = "no composite frame is available",
+            }));
+        }
     }
 
     private sealed class FakeProcess : IWpdAgentProcess

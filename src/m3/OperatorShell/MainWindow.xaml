@@ -225,6 +225,15 @@
                                 <MenuItem Header="傾き読み値の表示" IsCheckable="True" IsChecked="{Binding IsTiltReadingVisible, Mode=TwoWay}"
                                           AutomationProperties.Name="表示 傾き読み値の表示切替" />
                             </MenuItem>
+                            <MenuItem Header="表示(_V)" AutomationProperties.Name="表示メニュー"
+                                      Visibility="{Binding IsWpdCaptureStageVisible, Converter={StaticResource BoolToVisibilityConverter}}">
+                                <MenuItem x:Name="WpdCaptureStage_SeamMenu" Header="継ぎ目の線" IsCheckable="True"
+                                          IsEnabled="{Binding WpdCaptureStage.CanShowSeamLine, FallbackValue=False}"
+                                          IsChecked="{Binding WpdCaptureStage.IsSeamLineSelected, Mode=TwoWay}"
+                                          ToolTip="{Binding WpdCaptureStage.SeamLineDisabledReason}" ToolTipService.ShowOnDisabled="True"
+                                          AutomationProperties.HelpText="{Binding WpdCaptureStage.SeamLineDisabledReason}"
+                                          AutomationProperties.Name="表示 継ぎ目の線表示切替" />
+                            </MenuItem>
                             <MenuItem Header="ツール(_T)" AutomationProperties.Name="ツールメニュー 設置校正 再合成別job 保存診断"
                                       Visibility="{Binding IsStandardStageVisible, Converter={StaticResource BoolToVisibilityConverter}}">
                                 <MenuItem Header="設置・校正(_S)" Command="{Binding ShowSetupCommand}" IsEnabled="{Binding CanOpenMaintenance}"
@@ -1290,9 +1299,17 @@
                                                              Style="{StaticResource MonoSegmentListStyle}" ItemsSource="{Binding ViewModeOptions}"
                                                              DisplayMemberPath="Text" SelectedValuePath="Mode" SelectedValue="{Binding SelectedViewMode, Mode=TwoWay}"
                                                              AutomationProperties.Name="表示の切り替え" />
-                                                    <Image x:Name="WpdCaptureStage_LiveImage" Grid.Row="1" Source="{Binding LiveImage}" Stretch="Uniform"
-                                                           Visibility="{Binding IsJoinedView, Converter={StaticResource BoolToVisibilityConverter}}"
-                                                           AutomationProperties.Name="つないだ映像" />
+                                                    <Viewbox Grid.Row="1" Stretch="Uniform"
+                                                             Visibility="{Binding IsJoinedView, Converter={StaticResource BoolToVisibilityConverter}}">
+                                                        <Grid Width="{Binding LivePictureWidth}" Height="{Binding LivePictureHeight}" ClipToBounds="True" UseLayoutRounding="False">
+                                                            <Image x:Name="WpdCaptureStage_LiveImage" Source="{Binding LiveImage}" Stretch="Fill"
+                                                                   AutomationProperties.Name="つないだ映像" />
+                                                            <Line x:Name="WpdCaptureStage_SeamLine" IsHitTestVisible="False" Stroke="#FF00FF" StrokeThickness="1"
+                                                                  X1="{Binding SeamLineCenter}" X2="{Binding SeamLineCenter}"
+                                                                  Y1="0" Y2="{Binding LivePictureHeight}"
+                                                                  Visibility="{Binding IsSeamLineVisible, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                        </Grid>
+                                                    </Viewbox>
                                                     <ItemsControl Grid.Row="1" ItemsSource="{Binding Panes}"
                                                                   Visibility="{Binding IsPerCameraView, Converter={StaticResource BoolToVisibilityConverter}}">
                                                         <ItemsControl.ItemsPanel>

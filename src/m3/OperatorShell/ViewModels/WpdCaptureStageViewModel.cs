@@ -60,6 +60,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject
     private bool _recordingDestinationPreparationRequested;
     private bool _waitingForRecordingDestinationPreparation;
     private WpdV3CompositeFrameResult? _liveFrame;
+    private bool _seamLineSelected = true;
     private int? _displayedPlacementSerial;
     private ImageSource? _liveImage;
     private IReadOnlyList<WpdLivePaneViewModel> _panes = [];
@@ -249,6 +250,24 @@ public sealed class WpdCaptureStageViewModel : ObservableObject
     public bool IsSettingsVisible => _result is null && _showSettings;
     public bool IsResultVisible => _result is not null;
     public ImageSource? LiveImage => _liveImage;
+    public int LivePictureWidth => _liveFrame?.Width ?? 0;
+    public int LivePictureHeight => _liveFrame?.Height ?? 0;
+    public double SeamLineCenter => (_liveFrame?.SeamColumn ?? 0) + 0.5;
+    public string SeamLineDisabledReason =>
+        !IsPreparationVisible || IsPerCameraView ? OperatorIntegrationSlots.SeamLineDisabledReason :
+        _state?.Cameras.Any(camera => camera.State == WpdCameraState.Live) != true ? OperatorIntegrationSlots.SeamLineLiveStopped :
+        _liveFrame is null ? OperatorIntegrationSlots.SeamLineWaitingForPicture : string.Empty;
+    public bool CanShowSeamLine => SeamLineDisabledReason.Length == 0;
+    public bool IsSeamLineVisible => _seamLineSelected && CanShowSeamLine;
+    public bool IsSeamLineSelected
+    {
+        get => _seamLineSelected;
+        set
+        {
+            if (SetProperty(ref _seamLineSelected, value))
+                OnPropertyChanged(nameof(IsSeamLineVisible));
+        }
+    }
     public ImageSource? ResultImage => _resultImage;
     public IReadOnlyList<WpdCompositeViewOption> ViewModeOptions { get; } =
         [new(WpdCompositeViewMode.Joined, WpdCompositeStageText.ViewJoinedText),
@@ -436,7 +455,10 @@ public sealed class WpdCaptureStageViewModel : ObservableObject
                     _liveFrame?.FrameNumber != state.Composite.FrameNumber)
                 {
                     checkpoint = "read composite frame";
-                    frame = (await client.GetCompositeFrameAsync(token).ConfigureAwait(true)).Value;
+                    var compositeReply = await client.GetCompositeFrameAsync(token).ConfigureAwait(true);
+                    if (!compositeReply.Succeeded)
+                        ClearLiveImages();
+                    frame = compositeReply.Value;
                 }
                 else if (IsPerCameraView)
                 {
@@ -601,7 +623,8 @@ public sealed class WpdCaptureStageViewModel : ObservableObject
 
         if (_state is not null && !MovableCameras.Any(camera => camera.Alias == _movableAlias))
             _movableAlias = MovableCameras.FirstOrDefault()?.Alias ?? string.Empty;
-        else if (frame is not null && (_liveFrame is not { } displayed || displayed.FrameNumber != frame.FrameNumber ||
+        if (IsJoinedView && _state is not null && _state.Composite.Status != WpdV3CompositeStatus.Unavailable &&
+            frame is not null && (_liveFrame is not { } displayed || displayed.FrameNumber != frame.FrameNumber ||
                      displayed.PlacementSerial != frame.PlacementSerial))
         {
             var sizeIsConsistent = frame.Width is > 0 and <= WpdCameraAgentProtocolV3.MaximumFrameDimension &&

@@ -159,6 +159,7 @@ public:
         payload.placement_serial=picture->placement_serial;
         payload.width=picture->width;
         payload.height=picture->height;
+        payload.seam_column=picture->seam_column;
         payload.jpeg=picture->jpeg;
         return payload;
     }

@@ -262,6 +262,12 @@
       }
     ]
   },
+  "compositeFrameReader": {
+    "cases": [
+      { "response": "composite-frame-seam-missing.response.json", "readerVerdict": "violation" },
+      { "response": "composite-frame-seam-outside.response.json", "readerVerdict": "violation" }
+    ]
+  },
   "refusalDetails": "refusal-details.json",
   "cases": [
     {

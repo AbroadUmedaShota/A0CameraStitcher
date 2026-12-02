@@ -788,6 +788,7 @@ struct WpdAgentV2CompositeFramePayload {
     std::uint32_t width{0};
     std::uint32_t height{0};
     std::vector<std::uint8_t> jpeg;
+    std::uint32_t seam_column{0}; // Sent with the composite picture in v3 only.
 };
 
 // The hello of an Agent, made from what is fixed while the Agent runs: the

@@ -528,6 +528,7 @@ static class WpdCameraAgentProtocolV3Tests
                     Check.Equal(expected["frameBytes"]!.GetValue<int>(), composite.Jpeg.Length);
                     Check.Equal(expected["frameNumber"]!.GetValue<int>(), composite.FrameNumber);
                     Check.Equal(expected["placementSerial"]!.GetValue<int>(), composite.PlacementSerial);
+                    Check.Equal(16, composite.SeamColumn);
                     compositeJpeg = composite.Jpeg;
                     break;
                 }
@@ -1926,6 +1927,15 @@ static class WpdCameraAgentProtocolV3Tests
         Violates("InvalidPayload", () => Frame(Mutate("frame.response.json", root => Put(root, "frameBytes", 643))));
         Violates("InvalidPayload", () => Composite(Mutate("composite-frame.response.json", root => Put(root, "placementSerial", -1))));
         Violates("InvalidFieldType", () => Composite(Mutate("composite-frame.response.json", root => Put(root, "placementSerial", "0"))));
+        Violates("UnexpectedField", () => Composite(Read("composite-frame-seam-missing.response.json")));
+        Violates("InvalidPayload", () => Composite(Read("composite-frame-seam-outside.response.json")));
+        Violates("InvalidPayload", () => Composite(Mutate("composite-frame.response.json", root => Put(root, "seamColumn", -1))));
+        Violates("InvalidFieldType", () => Composite(Mutate("composite-frame.response.json", root => Put(root, "seamColumn", "16"))));
+        foreach (var column in new[] { 0, 31 })
+        {
+            var json = Mutate("composite-frame.response.json", root => Put(root, "seamColumn", column));
+            Check.Equal(column, WpdCameraAgentProtocolV3Codec.DeserializeCompositeFrameResponse(json, compositeId).Value!.SeamColumn);
+        }
         Violates("UnexpectedField", () => Composite(Mutate("composite-frame.response.json", root => Put(root, "extra", 1))));
 
         // The request ID that an answer is read against is a fault of the caller when it is malformed.

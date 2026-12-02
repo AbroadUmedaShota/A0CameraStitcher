@@ -1898,17 +1898,19 @@ inline void RequirePicture(std::uint32_t width, std::uint32_t height, std::span<
 
 [[nodiscard]] inline std::string BuildWpdAgentV3CompositeFrameResponse(
     std::string_view request_id, std::uint32_t frame_number, std::uint32_t placement_serial, std::uint32_t width,
-    std::uint32_t height, std::span<const std::uint8_t> jpeg) {
+    std::uint32_t height, std::uint32_t seam_column, std::span<const std::uint8_t> jpeg) {
     using namespace wpd_agent_v3_detail;
     RequireBuild(IsWpdAgentRequestId(request_id));
     RequireBuild(frame_number >= 1U && frame_number <= kWpdAgentV3MaxCounter);
     RequireBuild(placement_serial <= kWpdAgentV3MaxCounter);
+    RequireBuild(seam_column < width);
     RequirePicture(width, height, jpeg, kWpdAgentV2MaxCompositeFrameDimension, kWpdAgentV2MaxCompositeFrameBytes);
     std::string output = ResponsePrefix(request_id, true, kWpdAgentV2ResultCompositeFrame);
     output += "{\"frameNumber\":" + Number(frame_number);
     output += ",\"placementSerial\":" + Number(placement_serial);
     output += ",\"width\":" + Number(width);
     output += ",\"height\":" + Number(height);
+    output += ",\"seamColumn\":" + Number(seam_column);
     output += ",\"frameBytes\":" + std::to_string(jpeg.size());
     output += ",\"frameBase64\":" + Quote(EncodeWpdAgentBase64(jpeg)) + "}}";
     return output;
