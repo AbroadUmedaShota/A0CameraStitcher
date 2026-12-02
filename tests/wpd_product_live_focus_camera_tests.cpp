@@ -380,6 +380,8 @@ void DevelopmentWindowAndOperatorScreenAgree() {
         cases.push_back({"a transport failure during the drive", action, 0, Answer::Threw});
         cases.push_back({"a stop before the press runs", action, 0, Answer::Done, 0x2001, false, Stop::BeforeThePress});
         cases.push_back({"a stop after the mode read", action, 0, Answer::Done, 0x2001, false, Stop::AfterTheModeRead});
+        cases.push_back({"a body that answers DeviceReady with an error before the drive", action, 0, Answer::Done, 0x2005});
+        cases.push_back({"a focus mode that cannot be read", action, 0, Answer::Done, 0x2001, true});
     }
     for (const auto& c : cases) {
         const auto operator_screen = RunOperatorScreen(c);
@@ -536,6 +538,28 @@ void AnswersOfTheBody() {
     }
 }
 
+// Before the drive nothing was sent. A DeviceReady that is answered with an error, or a focus mode that cannot be read, ends the press as
+// not sent (the sentence of a cancelled press): no drive, the pair runs on, the camera has not failed and the turn takes a press again.
+// Only a drive whose result is not known stops the pair (AnswersOfTheBody).
+void NothingSentBeforeTheDrive() {
+    for (const bool mode_unreadable : {false, true}) {
+        Pair pair;
+        Rig a(pair, "CAM-A"), b(pair, "CAM-B");
+        if (mode_unreadable) a.fake->mode_unreadable = true;
+        else a.fake->ready_before_drive = 0x2005;
+        check(a.Frame() && b.Frame() && a.Press(LiveFocusAction::AutoFocus), "AF reserved on CAM-A");
+        a.camera.BetweenFrames();
+        const auto view = a.camera.FocusTurn().View(Clock::now());
+        check(a.Drives().empty(), "no drive when the readiness or the mode cannot be read");
+        check(view.outcome && view.outcome->result == LiveFocusResult::Stopped && !view.retired,
+            "the press ends as not sent, and the turn is not retired");
+        check(!pair.stop_flag.load() && !a.camera.failed.load() && !b.camera.failed.load(),
+            "the pair runs on and no camera failed");
+        check(view.outcome && LiveFocusText(LiveFocusAction::AutoFocus, *view.outcome) == L"操作を取り消しました",
+            "the sentence says the press was cancelled, not that both Live views were stopped");
+    }
+}
+
 // The press is spent by its one drive, belongs to one camera, never goes through the ordinary port, and a camera that is opened again starts
 // with nothing pending.
 void SpentAndBound() {
@@ -571,6 +595,7 @@ int main() {
     ExpiredPress();
     StopAndSend();
     AnswersOfTheBody();
+    NothingSentBeforeTheDrive();
     SpentAndBound();
     std::cout << "wpd_product_live_focus_camera_tests: " << (checks - failures) << "/" << checks << " checks passed\n";
     CoUninitialize();

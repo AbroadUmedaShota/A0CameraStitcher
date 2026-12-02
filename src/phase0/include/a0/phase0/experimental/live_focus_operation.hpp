@@ -84,12 +84,22 @@ inline LiveFocusResult LiveFocusRefusalOf(LiveFocusAdmission admission) {
 }
 
 // The worker has exclusive access to the target between frames. A drive whose reply or final readiness
-// cannot be established is uncertain. The caller stops the pair on that result or a transport exception.
+// cannot be established is uncertain. The caller stops the pair on that result.
+// Before the drive nothing has been sent: when the readiness or the focus mode cannot be read (the body stays
+// busy until the deadline, answers DeviceReady with an error, or the mode read fails), the press ends as
+// Stopped (not sent), drives nothing and does not stop the pair. A transfer that such a failure left open is
+// the send gate's matter: it refuses what follows, and the frame loop fails as it would without a press.
 template<class Ready, class ReadMode, class MaySend, class Drive>
 LiveFocusOutcome RunLiveFocus(LiveFocusAction action, Ready ready, ReadMode read_mode, MaySend may_send, Drive drive) {
     if (!ValidLiveFocusAction(action)) return {LiveFocusResult::UnsupportedMode};
-    if (!ready()) return {LiveFocusResult::Stopped};
-    switch (AdmitLiveFocusMode(action, read_mode())) {
+    LiveFocusAdmission admission{LiveFocusAdmission::UnsupportedMode};
+    try {
+        if (!ready()) return {LiveFocusResult::Stopped};
+        admission = AdmitLiveFocusMode(action, read_mode());
+    } catch (...) {
+        return {LiveFocusResult::Stopped};
+    }
+    switch (admission) {
     case LiveFocusAdmission::NeedsAfSwitch: return {LiveFocusResult::NeedsAfSwitch};
     case LiveFocusAdmission::NeedsAfS: return {LiveFocusResult::NeedsAfS};
     case LiveFocusAdmission::UnsupportedMode: return {LiveFocusResult::UnsupportedMode};

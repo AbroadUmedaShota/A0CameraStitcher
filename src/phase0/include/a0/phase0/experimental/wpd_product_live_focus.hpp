@@ -132,7 +132,8 @@ public:
             }, [&] { return read_mode(deadline); },
                 arm, [&](LiveFocusAction fixed) { return send(BuildLiveFocusRequest(fixed), deadline); });
         } catch (...) {
-            // A preflight transport error can leave a live transfer uncertain even before a drive.
+            // RunLiveFocus ends a failure before the drive as Stopped and a failure after it as Uncertain; anything that still escapes
+            // is not known to be before the drive, and is uncertain.
             result = {LiveFocusResult::Uncertain};
         }
         if (result.result == LiveFocusResult::Uncertain) stop_pair();
