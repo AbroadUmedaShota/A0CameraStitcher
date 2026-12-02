@@ -234,7 +234,7 @@ struct Refusal {
     std::string_view text;
 };
 
-inline constexpr std::array<Refusal, 15> kPressRefusals{{
+inline constexpr std::array<Refusal, 16> kPressRefusals{{
     {"liveNotRunning", "ライブは動いていません"},
     {"liveRunning", "ライブを止めてから押してください"},
     {"captureRunning", "撮影中は押せません"},
@@ -250,6 +250,7 @@ inline constexpr std::array<Refusal, 15> kPressRefusals{{
     {"holdNotFound", "解く止めがありません"},
     {"holdMoveFailed", "記録を動かせませんでした。止めたままにします"},
     {"noManualPosition", "手で直した位置はありません"},
+    {"focusUnavailable", "今はピントを合わせられません。フォーカス欄の理由を確認してください"},
 }};
 
 enum class StateReason {

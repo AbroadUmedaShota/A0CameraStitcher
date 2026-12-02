@@ -423,7 +423,7 @@ namespace wpd_agent_v3_detail {
 }
 
 [[nodiscard]] inline const char* ReadStatePayload(const JsonValue& payload, WpdAgentV3StatePayload& out) {
-    if (!HasExactKeys(payload, {"cameras", "presses", "composite", "placement", "level", "stepPosition", "capture",
+    if (!HasExactKeys(payload, {"cameras", "presses", "focus", "composite", "placement", "level", "stepPosition", "capture",
                                 "holds", "holdsReadable", "settings"})) {
         return "the state payload fields are not the documented fields";
     }
@@ -469,6 +469,36 @@ namespace wpd_agent_v3_detail {
             camera.frame_age_ms = *read_age;
         }
         out.cameras.push_back(std::move(camera));
+    }
+
+    const auto* focus = Member(payload, "focus", JsonKind::array);
+    if (!focus || focus->array.size() != out.cameras.size()) return "invalid focus rows";
+    for (const auto& element : focus->array) {
+        if (!HasExactKeys(element, {"alias", "autoFocus", "near", "far", "status", "text"})) return "invalid focus fields";
+        const auto* alias = Member(element, "alias", JsonKind::string);
+        const auto* status = Member(element, "status", JsonKind::string);
+        const auto* text = Member(element, "text", JsonKind::string);
+        if (!alias || !status || !text) return "invalid focus field type";
+        const auto parsed = WpdAgentV3FocusStatusFromName(status->string);
+        if (!parsed) return "unknown focus status";
+        WpdAgentV3FocusRow row;
+        row.alias = alias->string;
+        row.status = *parsed;
+        row.text = text->string;
+        auto read_action = [&](const char* key, WpdAgentV3Press expected, WpdAgentV3PressStatus& action) {
+            const auto* obj = Member(element, key, JsonKind::object);
+            if (!obj || !HasExactKeys(*obj, {"press", "allowed", "reason"})) return false;
+            const auto* press = Member(*obj, "press", JsonKind::string);
+            const auto* allowed = Member(*obj, "allowed", JsonKind::boolean);
+            const auto* reason = Member(*obj, "reason", JsonKind::string);
+            if (!press || !allowed || !reason || press->string != WpdAgentV3PressName(expected)) return false;
+            action = {expected, allowed->boolean, reason->string};
+            return true;
+        };
+        if (!read_action("autoFocus", WpdAgentV3Press::AutoFocus, row.auto_focus) ||
+            !read_action("near", WpdAgentV3Press::FocusNear, row.focus_near) ||
+            !read_action("far", WpdAgentV3Press::FocusFar, row.focus_far)) return "invalid focus permission fields";
+        out.focus.push_back(std::move(row));
     }
 
     // presses
@@ -624,6 +654,11 @@ namespace wpd_agent_v3_detail {
     out = WpdAgentV3PressPayload{};
     out.press = *known_press;
     out.press_id = press_id->string;
+    if (IsFocusPress(*known_press)) {
+        const auto* alias = Member(payload, "cameraAlias", JsonKind::string);
+        if (!alias || !IsWpdAgentCameraAlias(alias->string)) return "invalid focus camera";
+        out.camera_alias = alias->string;
+    }
     if (*known_press == WpdAgentV3Press::StepPosition) {
         const JsonValue* alias = Member(payload, "cameraAlias", JsonKind::string);
         const JsonValue* direction = Member(payload, "direction", JsonKind::string);
@@ -662,6 +697,10 @@ namespace wpd_agent_v3_detail {
     case WpdAgentV3Press::StartLive:
     case WpdAgentV3Press::StopLive:
         return true;
+    case WpdAgentV3Press::AutoFocus:
+    case WpdAgentV3Press::FocusNear:
+    case WpdAgentV3Press::FocusFar:
+        return left.camera_alias == right.camera_alias;
     case WpdAgentV3Press::StepPosition:
         return left.camera_alias == right.camera_alias && left.direction == right.direction &&
                left.size == right.size && left.seen_serial == right.seen_serial;

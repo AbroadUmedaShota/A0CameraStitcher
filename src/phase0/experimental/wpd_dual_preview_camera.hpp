@@ -396,6 +396,7 @@ struct DevPreviewCamera final:LiveCameraCore<DevPreviewCamera> {
     std::optional<D810AfHeader> af_words_last;D810AfReject af_reject_last{}; // latest frame header words; guarded by `mutex`
     void HoldAtFrameBoundary(); // wpd_dual_preview_live_probe.hpp
 #endif
+    struct FocusDispatchStopped {};
     // The send port of the development Live path: the development allowlist and admission, then the one SendCommand of this camera.
     WpdLiveViewExchange Send(IPortableDeviceValues* request){
         if(!AllowedD810PreviewRequest(request))throw std::runtime_error("request rejected by allowlist");
@@ -404,8 +405,12 @@ struct DevPreviewCamera final:LiveCameraCore<DevPreviewCamera> {
 #endif
         std::lock_guard io_lock(wpd_io_mutex);
         DWORD operation{};request->GetUnsignedIntegerValue(WPD_PROPERTY_MTP_EXT_OPERATION_CODE,&operation);
-        if(!AdmitD810PreviewDispatch(request,opened && !closed,stopping,Clock::now()>=send_deadline)){
-            if(stopping)admission_cancelled=true;
+        const bool stop_requested=stopping;
+        const bool deadline_passed=Clock::now()>=send_deadline;
+        if(!AdmitD810PreviewDispatch(request,opened && !closed,stop_requested,deadline_passed)){
+            if(stop_requested)admission_cancelled=true;
+            if((stop_requested || deadline_passed) && (operation==0x90c1 || operation==0x9204))
+                throw FocusDispatchStopped{};
             throw std::runtime_error("WPD request not admitted after I/O wait");
         }
         ComPtr<IPortableDevice> current;
@@ -498,37 +503,37 @@ struct DevPreviewCamera final:LiveCameraCore<DevPreviewCamera> {
         FocusStatus(action==PreviewFocusAction::AutoFocus?L"AF 実行中…":L"ピント微調整中…");
         const auto deadline=Clock::now()+std::chrono::seconds(10);
         send_deadline=deadline;
-        if(!WaitReady(deadline))return;
-        const auto mode=ReadPreviewProperty(0xd061,false,deadline);
-        send_deadline=deadline;
-        const auto admission=AdmitPreviewFocusMode(action,mode);
-        if(admission!=PreviewFocusAdmission::Allow){
-            FocusStatus(admission==PreviewFocusAdmission::NeedsAfSwitch?L"本体・レンズのAF/MスイッチをAF側にしてください":
-                admission==PreviewFocusAdmission::NeedsAfS?L"微調整にはライブビューのAF-S設定が必要です":L"未対応のフォーカス設定です");
-            Log(alias+" focus_blocked mode="+std::to_string(mode));return;
-        }
-        auto request=BuildPreviewFocusRequest(action);
-        if(stopping)return; // Never dispatch a queued drive after close/timeout.
-        auto reply=Dispatch(request.Get());
-        auto result=InspectWpdLiveViewCommand(reply.status,reply.results.Get(),true);
-        {std::lock_guard lock(mutex);++focus_requests;}
-        std::ostringstream log;log<<alias<<" focus="<<static_cast<int>(action)<<" error="<<static_cast<int>(result.error)
-            <<" dispatch=0x"<<std::hex<<static_cast<unsigned long>(result.dispatch_status)<<" command=0x"
-            <<static_cast<unsigned long>(result.command_status)<<" mtp=0x"<<result.mtp_response;Log(log.str());
-        if(!result.Ok() && result.error!=WpdLiveViewResultError::MtpRejected)
-            throw std::runtime_error("focus command completion uncertain; not retried");
-        DWORD completion{};if(!WaitReady(deadline,&completion))return;
-        if(result.Ok() && action==PreviewFocusAction::AutoFocus && completion==0xa002){
-            result.error=WpdLiveViewResultError::MtpRejected;result.mtp_response=completion;
-        }
-        std::ostringstream readiness;readiness<<alias<<" focus_ready=0x"<<std::hex<<completion;Log(readiness.str());
-        if(result.Ok()){
-            {std::lock_guard lock(mutex);++focus_success[static_cast<size_t>(action)];}
-            FocusStatus(action==PreviewFocusAction::AutoFocus?L"AFコマンド完了（合焦は映像で確認）":
-                action==PreviewFocusAction::Near?L"近くへ微調整しました":L"遠くへ微調整しました");
-        }else{
-            std::wostringstream text;text<<L"カメラが操作を拒否: 0x"<<std::hex<<std::uppercase<<result.mtp_response<<L"（AF設定・レンズを確認）";
-            FocusStatus(text.str());
-        }
+        bool initial_ready=true;
+        const auto outcome=RunLiveFocus(action,
+            [&]() -> std::optional<DWORD> {
+                DWORD completion{};
+                if(!WaitReady(deadline,&completion))return {};
+                if(!initial_ready){std::ostringstream line;line<<alias<<" focus_ready=0x"<<std::hex<<completion;Log(line.str());}
+                initial_ready=false;
+                return completion;
+            },
+            [&]{
+                const auto mode=ReadPreviewProperty(0xd061,false,deadline);
+                if(AdmitPreviewFocusMode(action,mode)!=PreviewFocusAdmission::Allow)
+                    Log(alias+" focus_blocked mode="+std::to_string(mode));
+                return mode;
+            },
+            [&]{return !stopping && Clock::now()<deadline;},
+            [&](LiveFocusAction drive) -> std::optional<WpdLiveViewCommandResult> {
+                if(stopping || Clock::now()>=deadline)return {};
+                auto request=BuildPreviewFocusRequest(drive);
+                WpdLiveViewExchange reply;
+                try{reply=Dispatch(request.Get());}
+                catch(const FocusDispatchStopped&){return {};}
+                const auto result=InspectWpdLiveViewCommand(reply.status,reply.results.Get(),true);
+                {std::lock_guard lock(mutex);++focus_requests;}
+                std::ostringstream log;log<<alias<<" focus="<<static_cast<int>(action)<<" error="<<static_cast<int>(result.error)
+                    <<" dispatch=0x"<<std::hex<<static_cast<unsigned long>(result.dispatch_status)<<" command=0x"
+                    <<static_cast<unsigned long>(result.command_status)<<" mtp=0x"<<result.mtp_response;Log(log.str());
+                return result;
+            });
+        FocusStatus(LiveFocusText(action,outcome));
+        if(outcome.result==LiveFocusResult::Uncertain)throw std::runtime_error("focus command completion uncertain; not retried");
+        if(outcome.result==LiveFocusResult::Completed){std::lock_guard lock(mutex);++focus_success[static_cast<size_t>(action)];}
     }
 };

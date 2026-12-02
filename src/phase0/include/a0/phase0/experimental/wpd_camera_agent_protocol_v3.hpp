@@ -92,6 +92,9 @@ enum class WpdAgentV3Press {
     ReturnToAutomatic,
     ReleaseCameraHold,
     ApproveCaptureSettings,
+    AutoFocus,
+    FocusNear,
+    FocusFar,
 };
 
 // The codes of PressNotAllowed, in the order of the refusal table of `hello`.
@@ -111,7 +114,10 @@ enum class WpdAgentV3PressCode {
     HoldNotFound,
     HoldMoveFailed,
     NoManualPosition,
+    FocusUnavailable,
 };
+
+enum class WpdAgentV3FocusStatus { Idle, Running, Completed, Refused, Uncertain };
 
 enum class WpdAgentV3PlacementSource { None, FixedCondition, Manual, AfterCapture };
 enum class WpdAgentV3CaptureStatus { None, StoppingLive, Capturing, Composing, Ended };
@@ -200,14 +206,15 @@ enum class WpdAgentV3PhotoTiltFigure {
 // Names (the order of each table is the order of its enum)
 // ---------------------------------------------------------------------------
 
-inline constexpr std::array<std::string_view, 7> kWpdAgentV3PressNames{
+inline constexpr std::array<std::string_view, 10> kWpdAgentV3PressNames{
     "StartLive", "StopLive", "StepPosition", "CapturePair", "ReturnToAutomatic", "ReleaseCameraHold",
-    "ApproveCaptureSettings"};
-inline constexpr std::array<std::string_view, 15> kWpdAgentV3PressCodeNames{
+    "ApproveCaptureSettings", "AutoFocus", "FocusNear", "FocusFar"};
+inline constexpr std::array<std::string_view, 16> kWpdAgentV3PressCodeNames{
     "liveNotRunning", "liveRunning", "captureRunning", "seenSerialChanged", "compositeNotReady",
     "cameraHold", "holdRecordUnreadable", "settingsWriteHold", "settingsMismatch",
     "settingsSerialChanged", "noSettingsToApprove", "holdChanged", "holdNotFound", "holdMoveFailed",
-    "noManualPosition"};
+    "noManualPosition", "focusUnavailable"};
+inline constexpr std::array<std::string_view, 5> kWpdAgentV3FocusStatusNames{"idle", "running", "completed", "refused", "uncertain"};
 inline constexpr std::array<std::string_view, 4> kWpdAgentV3PlacementSourceNames{
     "none", "fixed-condition", "manual", "after-capture"};
 inline constexpr std::array<std::string_view, 5> kWpdAgentV3CaptureStatusNames{
@@ -273,6 +280,7 @@ template <typename Enum, std::size_t Count>
         return wpd_agent_v3_detail::FromNameIn<Type>(Table, name);                                       \
     }
 
+A0_WPD_AGENT_V3_NAMES(WpdAgentV3FocusStatus, kWpdAgentV3FocusStatusNames)
 A0_WPD_AGENT_V3_NAMES(WpdAgentV3Press, kWpdAgentV3PressNames)
 A0_WPD_AGENT_V3_NAMES(WpdAgentV3PressCode, kWpdAgentV3PressCodeNames)
 A0_WPD_AGENT_V3_NAMES(WpdAgentV3PlacementSource, kWpdAgentV3PlacementSourceNames)
@@ -292,11 +300,11 @@ A0_WPD_AGENT_V3_NAMES(WpdAgentV3PhotoTiltFigure, kWpdAgentV3PhotoTiltFigureNames
 
 #undef A0_WPD_AGENT_V3_NAMES
 
-inline constexpr std::array<WpdAgentV3Press, 7> kWpdAgentV3Presses{
+inline constexpr std::array<WpdAgentV3Press, 10> kWpdAgentV3Presses{
     WpdAgentV3Press::StartLive,        WpdAgentV3Press::StopLive,
     WpdAgentV3Press::StepPosition,     WpdAgentV3Press::CapturePair,
     WpdAgentV3Press::ReturnToAutomatic, WpdAgentV3Press::ReleaseCameraHold,
-    WpdAgentV3Press::ApproveCaptureSettings};
+    WpdAgentV3Press::ApproveCaptureSettings, WpdAgentV3Press::AutoFocus, WpdAgentV3Press::FocusNear, WpdAgentV3Press::FocusFar};
 
 // The hold kinds that stand for every camera (alias null, one at most).
 [[nodiscard]] constexpr bool IsWpdAgentV3GroupHoldKind(WpdAgentV3HoldKind kind) noexcept {
@@ -323,6 +331,7 @@ inline constexpr std::array<C, 2> kStepCodes{C::LiveNotRunning, C::CaptureRunnin
 inline constexpr std::array<C, 7> kCapturePairCodes{
     C::LiveNotRunning, C::CaptureRunning,       C::SeenSerialChanged, C::CompositeNotReady,
     C::CameraHold,     C::HoldRecordUnreadable, C::SettingsWriteHold};
+inline constexpr std::array<C, 4> kFocusCodes{C::LiveNotRunning, C::CaptureRunning, C::SettingsWriteHold, C::FocusUnavailable};
 inline constexpr std::array<C, 3> kReturnCodes{C::LiveNotRunning, C::CaptureRunning, C::NoManualPosition};
 inline constexpr std::array<C, 6> kReleaseCodes{C::LiveRunning,  C::CaptureRunning, C::HoldRecordUnreadable,
                                                 C::HoldChanged,  C::HoldNotFound,   C::HoldMoveFailed};
@@ -340,6 +349,9 @@ inline constexpr std::array<C, 4> kApproveCodes{C::CaptureRunning, C::SettingsMi
     case WpdAgentV3Press::StopLive: return kStopLiveCodes;
     case WpdAgentV3Press::StepPosition: return kStepCodes;
     case WpdAgentV3Press::CapturePair: return kCapturePairCodes;
+    case WpdAgentV3Press::AutoFocus:
+    case WpdAgentV3Press::FocusNear:
+    case WpdAgentV3Press::FocusFar: return kFocusCodes;
     case WpdAgentV3Press::ReturnToAutomatic: return kReturnCodes;
     case WpdAgentV3Press::ReleaseCameraHold: return kReleaseCodes;
     case WpdAgentV3Press::ApproveCaptureSettings: return kApproveCodes;
@@ -512,6 +524,10 @@ inline void RequireBuild(bool allowed) {
 
 [[nodiscard]] inline std::string Number(std::uint32_t value) { return std::to_string(value); }
 
+[[nodiscard]] constexpr bool IsFocusPress(WpdAgentV3Press press) noexcept {
+    return press == WpdAgentV3Press::AutoFocus || press == WpdAgentV3Press::FocusNear || press == WpdAgentV3Press::FocusFar;
+}
+
 // The presses that carry the serial of the picture on the screen.
 [[nodiscard]] constexpr bool PressHasSeenSerial(WpdAgentV3Press press) noexcept {
     return press == WpdAgentV3Press::StepPosition || press == WpdAgentV3Press::CapturePair ||
@@ -581,6 +597,10 @@ namespace wpd_agent_v3_detail {
     case WpdAgentV3Press::StartLive:
     case WpdAgentV3Press::StopLive:
         return HasExactKeys(payload, {"press", "pressId"});
+    case WpdAgentV3Press::AutoFocus:
+    case WpdAgentV3Press::FocusNear:
+    case WpdAgentV3Press::FocusFar:
+        return HasExactKeys(payload, {"press", "pressId", "cameraAlias"});
     case WpdAgentV3Press::StepPosition:
         return HasExactKeys(payload, {"press", "pressId", "cameraAlias", "direction", "size", "seenSerial"});
     case WpdAgentV3Press::CapturePair:
@@ -681,8 +701,11 @@ namespace wpd_agent_v3_detail {
         const JsonValue* alias = nullptr;
         const JsonValue* direction = nullptr;
         const JsonValue* size = nullptr;
-        if (step) {
+        if (step || IsFocusPress(*known_press)) {
             alias = Member(*payload, "cameraAlias", JsonKind::string);
+            if (!alias) return RefuseRequest(WpdAgentV3Rejection::InvalidFieldType, id);
+        }
+        if (step) {
             direction = Member(*payload, "direction", JsonKind::string);
             size = Member(*payload, "size", JsonKind::string);
             if (alias == nullptr || direction == nullptr || size == nullptr) {
@@ -708,15 +731,17 @@ namespace wpd_agent_v3_detail {
         if (!IsWpdAgentPressId(press_id->string)) return RefuseRequest(WpdAgentV3Rejection::InvalidPressId, id);
         request.press = *known_press;
         request.press_id = press_id->string;
-        if (step) {
+        if (alias) {
             if (!IsRegisteredAlias(alias->string, registered_aliases)) {
                 return RefuseRequest(WpdAgentV3Rejection::UnknownCameraAlias, id);
             }
+            request.camera_alias = alias->string;
+        }
+        if (step) {
             const auto known_direction = WpdAgentV2DirectionFromName(direction->string);
             if (!known_direction.has_value()) return RefuseRequest(WpdAgentV3Rejection::UnknownDirection, id);
             const auto known_size = WpdAgentV2StepSizeFromName(size->string);
             if (!known_size.has_value()) return RefuseRequest(WpdAgentV3Rejection::UnknownStepSize, id);
-            request.camera_alias = alias->string;
             request.direction = *known_direction;
             request.size = *known_size;
         }
@@ -881,7 +906,15 @@ struct WpdAgentV3Settings {
     WpdAgentV3Confirm confirm;
 };
 
+struct WpdAgentV3FocusRow {
+    std::string alias;
+    WpdAgentV3PressStatus auto_focus, focus_near, focus_far;
+    WpdAgentV3FocusStatus status{WpdAgentV3FocusStatus::Idle};
+    std::string text;
+};
+
 struct WpdAgentV3StatePayload {
+    std::vector<WpdAgentV3FocusRow> focus;
     std::vector<WpdAgentCameraStatus> cameras;
     std::vector<WpdAgentV3PressStatus> presses;
     WpdAgentV2Composite composite;
@@ -1167,7 +1200,7 @@ namespace wpd_agent_v3_detail {
         return camera.state == WpdAgentCameraState::Live;
     });
 
-    // The press table (v2, seven presses).
+    // The press table follows the order of hello.
     if (state.presses.size() != kWpdAgentV3Presses.size()) return "the press table is not the fixed table";
     for (std::size_t index = 0; index < state.presses.size(); ++index) {
         const auto& press = state.presses[index];
@@ -1176,6 +1209,25 @@ namespace wpd_agent_v3_detail {
         if (!IsWpdAgentV3DisplayText(press.reason, true)) return "a reason is not allowed";
     }
 
+    if (state.focus.size() != state.cameras.size()) return "one focus row per camera is required";
+    for (std::size_t index = 0; index < state.focus.size(); ++index) {
+        const auto& row = state.focus[index];
+        if (row.alias != state.cameras[index].alias || WpdAgentV3FocusStatusName(row.status).empty() ||
+            !IsWpdAgentV3DisplayText(row.text, true)) return "invalid focus row";
+        if (row.auto_focus.press != WpdAgentV3Press::AutoFocus || row.focus_near.press != WpdAgentV3Press::FocusNear ||
+            row.focus_far.press != WpdAgentV3Press::FocusFar) return "invalid focus action";
+        for (const auto* action : {&row.auto_focus, &row.focus_near, &row.focus_far}) {
+            if (action->allowed != action->reason.empty() || !IsWpdAgentV3DisplayText(action->reason, true))
+                return "invalid focus permission";
+            if (action->allowed && (state.cameras[index].state != WpdAgentCameraState::Live ||
+                IsWpdAgentV3CaptureRunning(state.capture.status) || row.status == WpdAgentV3FocusStatus::Running ||
+                row.status == WpdAgentV3FocusStatus::Uncertain)) return "focus is not available";
+        }
+    }
+    if (PressRow(state, WpdAgentV3Press::AutoFocus)->allowed != std::ranges::any_of(state.focus, [](const auto& row) { return row.auto_focus.allowed; }) ||
+        PressRow(state, WpdAgentV3Press::FocusNear)->allowed != std::ranges::any_of(state.focus, [](const auto& row) { return row.focus_near.allowed; }) ||
+        PressRow(state, WpdAgentV3Press::FocusFar)->allowed != std::ranges::any_of(state.focus, [](const auto& row) { return row.focus_far.allowed; }))
+        return "focus permissions disagree with the press table";
     // The composite display (v2).
     const WpdAgentV2Composite& composite = state.composite;
     if (!composite.unconfirmed) return "the composite is not marked unconfirmed";
@@ -1388,9 +1440,11 @@ namespace wpd_agent_v3_detail {
     case WpdAgentV3Operation::Press:
         RequireBuild(IsWpdAgentPressId(request.press_id));
         payload = "{\"press\":" + Quote(WpdAgentV3PressName(request.press)) + ",\"pressId\":" + Quote(request.press_id);
-        if (request.press == WpdAgentV3Press::StepPosition) {
+        if (request.press == WpdAgentV3Press::StepPosition || IsFocusPress(request.press)) {
             RequireBuild(IsWpdAgentCameraAlias(request.camera_alias));
             payload += ",\"cameraAlias\":" + Quote(request.camera_alias);
+        }
+        if (request.press == WpdAgentV3Press::StepPosition) {
             payload += ",\"direction\":" + Quote(WpdAgentV2DirectionName(request.direction));
             payload += ",\"size\":" + Quote(WpdAgentV2StepSizeName(request.size));
         }
@@ -1588,6 +1642,21 @@ inline void AppendResult(std::string& output, const WpdAgentV3Result& result) {
         output += press.allowed ? ",\"allowed\":true" : ",\"allowed\":false";
         output += ",\"reason\":" + Quote(press.reason) + "}";
     }
+    output += "],\"focus\":[";
+    for (std::size_t index = 0; index < state.focus.size(); ++index) {
+        const auto& row = state.focus[index];
+        if (index != 0) output += ',';
+        output += "{\"alias\":" + Quote(row.alias);
+        const auto append = [&](const char* key, const WpdAgentV3PressStatus& press) {
+            output += ",\"" + std::string(key) + "\":{\"press\":" + Quote(WpdAgentV3PressName(press.press));
+            output += press.allowed ? ",\"allowed\":true" : ",\"allowed\":false";
+            output += ",\"reason\":" + Quote(press.reason) + "}";
+        };
+        append("autoFocus", row.auto_focus);
+        append("near", row.focus_near);
+        append("far", row.focus_far);
+        output += ",\"status\":" + Quote(WpdAgentV3FocusStatusName(row.status)) + ",\"text\":" + Quote(row.text) + "}";
+    }
     output += "],\"composite\":{\"status\":" + Quote(WpdAgentV2CompositeStatusName(state.composite.status));
     output += ",\"unconfirmed\":true";
     output += ",\"frameNumber\":" + Number(state.composite.frame_number);
@@ -1671,9 +1740,11 @@ inline void AppendResult(std::string& output, const WpdAgentV3Result& result) {
     RequireBuild(IsWpdAgentPressId(press.press_id));
     std::string output = ResponsePrefix(request_id, true, kWpdAgentV2ResultPress);
     output += "{\"press\":" + Quote(WpdAgentV3PressName(press.press)) + ",\"pressId\":" + Quote(press.press_id);
-    if (press.press == WpdAgentV3Press::StepPosition) {
+    if (press.press == WpdAgentV3Press::StepPosition || IsFocusPress(press.press)) {
         RequireBuild(IsWpdAgentCameraAlias(press.camera_alias));
         output += ",\"cameraAlias\":" + Quote(press.camera_alias);
+    }
+    if (press.press == WpdAgentV3Press::StepPosition) {
         output += ",\"direction\":" + Quote(WpdAgentV2DirectionName(press.direction));
         output += ",\"size\":" + Quote(WpdAgentV2StepSizeName(press.size));
     }

@@ -156,7 +156,38 @@ internal static class WpdCaptureStageContracts
             release.Command.Execute(release.CommandParameter);
             Check.Equal((WpdV3Press.ReleaseCameraHold, hold.HoldSerial), client.Calls.Last());
             Check.Equal("CameraInspectionRequired", stage.CaptureBlocker ?? string.Empty);
+            Check.False(stage.FocusCommand.CanExecute("AutoFocus"), "No focus is sent from a stopped camera.");
+            var beforeFocus = client.Calls.Count;
 
+            await stage.ApplyStateAsync(ready with { });
+            stage.FocusAlias = "CAM-B";
+            var autoFocus = Reach(window, canvas, "WpdAutoFocus");
+            var laterState = new TaskCompletionSource<WpdV3Reply<WpdV3StateResult>>(TaskCreationOptions.RunContinuationsAsynchronously);
+            client.ReadStateAsync = () => laterState.Task;
+            var poll = stage.PollOnceAsync();
+            autoFocus.Command.Execute(autoFocus.CommandParameter);
+            autoFocus.Command.Execute(autoFocus.CommandParameter);
+            laterState.SetResult(WpdV3Reply<WpdV3StateResult>.Accepted(holdState));
+            await poll;
+            await System.Windows.Threading.Dispatcher.Yield();
+            client.ReadStateAsync = null;
+            Check.Equal(beforeFocus, client.Calls.Count);
+            Check.False(autoFocus.IsEnabled, "A focus press waiting for a state read cannot use a stale permission.");
+            Check.Equal(holdState.Focus.Single(row => row.Alias == "CAM-B").AutoFocus.Reason, stage.FocusReason);
+
+            foreach (var action in new[] { WpdV3Press.AutoFocus, WpdV3Press.FocusNear, WpdV3Press.FocusFar })
+            {
+                await stage.ApplyStateAsync(ready with { });
+                var focus = Reach(window, canvas, "Wpd" + action);
+                Check.True(focus.IsEnabled, "The selected camera offers this focus action.");
+                focus.Command.Execute(focus.CommandParameter);
+                focus.Command.Execute(focus.CommandParameter);
+                await System.Windows.Threading.Dispatcher.Yield();
+                Check.Equal("CAM-B", client.LastFocusAlias);
+                Check.Equal((action, -1), client.Calls.Last());
+                Check.False(focus.IsEnabled, "A focus acknowledgment still needs a new state.");
+            }
+            Check.Equal(beforeFocus + 3, client.Calls.Count);
         }
         finally
         {
@@ -253,6 +284,7 @@ internal static class WpdCaptureStageContracts
     {
         public List<(WpdV3Press Press, int Serial)> Calls { get; } = [];
         public Queue<WpdV3StateResult> States { get; } = new();
+        public Func<Task<WpdV3Reply<WpdV3StateResult>>>? ReadStateAsync { get; set; }
         public WpdV3HelloResult? AcceptedHello { get; private set; }
         public IReadOnlyList<string> RegisteredAliases => AcceptedHello?.Cameras ?? [];
         public bool IsDistrusted => false;
@@ -276,11 +308,17 @@ internal static class WpdCaptureStageContracts
 
         public Task<WpdV3Reply<WpdV3HelloResult>> HelloAsync(CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<WpdV3Reply<WpdV3StateResult>> GetStateAsync(CancellationToken cancellationToken = default) =>
-            Task.FromResult(WpdV3Reply<WpdV3StateResult>.Accepted(States.Dequeue()));
+            ReadStateAsync?.Invoke() ?? Task.FromResult(WpdV3Reply<WpdV3StateResult>.Accepted(States.Dequeue()));
         public Task<WpdV3Reply<WpdV3PressResult>> PressAsync(WpdV3Press press, CancellationToken cancellationToken = default) =>
             Record(press, -1);
         public Task<WpdV3Reply<WpdV3PressResult>> StepPositionAsync(string cameraAlias, WpdV3StepDirection direction,
             WpdV3StepSize size, int seenSerial, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public string? LastFocusAlias { get; private set; }
+        public Task<WpdV3Reply<WpdV3PressResult>> FocusAsync(WpdV3Press action, string alias, CancellationToken cancellationToken = default)
+        {
+            LastFocusAlias = alias;
+            return Record(action, -1);
+        }
         public Task<WpdV3Reply<WpdV3PressResult>> ReturnToAutomaticAsync(int seenSerial, CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();
         public Task<WpdV3Reply<WpdFrameResult>> GetFrameAsync(string cameraAlias, CancellationToken cancellationToken = default) =>

@@ -20,9 +20,9 @@ Issue: #351（ADR-0050 の段 3）· 土台: `docs/HARDWARE_CAMERA_AGENT_WPD_DUA
 
 | 操作 | v2 からの差 |
 | --- | --- |
-| `hello` | `stage` が 3。押下の表が 7 つになり、断りの文の表（`pressRefusals`）が付く |
-| `state` | `capture`・`holds`・`holdsReadable`・`settings` が増える。`placement.source` に `after-capture` が増える。`level[]` の各要素に `photoTilt` が増える |
-| `press` | `CapturePair`・`ReturnToAutomatic`・`ReleaseCameraHold`・`ApproveCaptureSettings` が増える |
+| `hello` | `stage` が 3。押下の表が 10 個になり、断りの文の表（`pressRefusals`）が付く |
+| `state` | `capture`・`holds`・`holdsReadable`・`settings`・`focus` が増える。`placement.source` に `after-capture` が増える。`level[]` の各要素に `photoTilt` が増える |
+| `press` | `CapturePair`・`ReturnToAutomatic`・`ReleaseCameraHold`・`ApproveCaptureSettings`・`AutoFocus`・`FocusNear`・`FocusFar` が増える |
 | `frame`・`compositeFrame` | 変更なし（封筒の版だけ v3） |
 
 画像はパイプで運ばない。結果の画像（合成と原画像）は Agent が決まりの置き場に書き、`state` はその `runId` と、画像ごとの SHA-256 と大きさだけを渡す。パスは載せない。WPF は `runId` から置き場のパスを自分の決まりで作り、SHA-256 と大きさで確かめてから開く。
@@ -33,7 +33,7 @@ Issue: #351（ADR-0050 の段 3）· 土台: `docs/HARDWARE_CAMERA_AGENT_WPD_DUA
 {
   "stage": 3,
   "cameras": ["CAM-A", "CAM-B"],
-  "presses": ["StartLive", "StopLive", "StepPosition", "CapturePair", "ReturnToAutomatic", "ReleaseCameraHold", "ApproveCaptureSettings"],
+  "presses": ["StartLive", "StopLive", "StepPosition", "CapturePair", "ReturnToAutomatic", "ReleaseCameraHold", "ApproveCaptureSettings", "AutoFocus", "FocusNear", "FocusFar"],
   "stepPosition": { "cameras": ["CAM-B"], "directions": ["left", "right", "up", "down", "rotateCcw", "rotateCw"], "sizes": [{ "size": "fine", "text": "4 px・0.05°" }, { "size": "coarse", "text": "12 px・0.2°" }] },
   "pressRefusals": [{ "code": "liveNotRunning", "text": "ライブは動いていません" }, "…"]
 }
@@ -43,7 +43,7 @@ Issue: #351（ADR-0050 の段 3）· 土台: `docs/HARDWARE_CAMERA_AGENT_WPD_DUA
 
 ## 押下
 
-押下の表は `hello` が持つ（順も固定）: `StartLive`・`StopLive`・`StepPosition`・`CapturePair`・`ReturnToAutomatic`・`ReleaseCameraHold`・`ApproveCaptureSettings`。押下ごとに `payload` の項目の組が決まり、足りない・余分な項目は `UnexpectedField`、型が違えば `InvalidFieldType`。
+押下の表は `hello` が持つ（順も固定）: `StartLive`・`StopLive`・`StepPosition`・`CapturePair`・`ReturnToAutomatic`・`ReleaseCameraHold`・`ApproveCaptureSettings`・`AutoFocus`・`FocusNear`・`FocusFar`。押下ごとに `payload` の項目の組が決まり、足りない・余分な項目は `UnexpectedField`、型が違えば `InvalidFieldType`。
 
 | 押下 | 項目（この順） | 意味 |
 | --- | --- | --- |
@@ -53,6 +53,9 @@ Issue: #351（ADR-0050 の段 3）· 土台: `docs/HARDWARE_CAMERA_AGENT_WPD_DUA
 | `ReturnToAutomatic` | `press`・`pressId`・`seenSerial` | 手で直した位置をやめ、最初の手の刻みの前の位置に、ビットまで同じに戻す（その位置の出どころは `fixed-condition` か `after-capture`）。`seenSerial` の扱いは `StepPosition` と同じ（v2 の手の係の規則。古い絵に対する押下は、位置を変えずに受け、`handNotice` の行で言う）。`CapturePair` の「等しい時だけ」にはしない |
 | `ReleaseCameraHold` | `press`・`pressId`・`seenHoldSerial` | 止めを解く。`seenHoldSerial` は `state.holds[]` のその止めの `holdSerial`。人がボタンを押した時だけ送る。止めの種類で押下を分けない（下の「止め」） |
 | `ApproveCaptureSettings` | `press`・`pressId`・`seenSettingsSerial` | 読んだ撮影の設定を承認する。`seenSettingsSerial` は `state.settings.settingsSerial`（1 以上）。承認は人が押した時だけで、画面を自動操作する担当は押さない |
+| `AutoFocus`・`FocusNear`・`FocusFar` | `press`・`pressId`・`cameraAlias` | 登録カメラ1台のライブ中にピントを合わせる。画面から値や命令番号は送らない。 |
+
+フォーカス押下の受理は操作の完了を示さない。状態の `focus` は登録順に1台1行で、`alias`、`autoFocus`、`near`、`far`、`status`、`text` を持つ。操作3欄は各々対応する `press`、`allowed`、`reason` を持つ。許可時は理由が空で、拒否時は理由を表示する。全体の押下表は、その操作を許すカメラが1台以上ある時に許可。状態は `idle`・`running`・`completed`・`refused`・`uncertain`、文はカメラ側が返したものを表示する。完了が不明なら両台のライブを停止する。光学的な合焦は人が映像で確認する。
 
 受けた押下の答えは `PressAccepted` で、頼みの項目をそのまま返す。受けなかった時は `PressNotAllowed`。
 
@@ -70,6 +73,7 @@ Issue: #351（ADR-0050 の段 3）· 土台: `docs/HARDWARE_CAMERA_AGENT_WPD_DUA
 | `StopLive` | `liveNotRunning` |
 | `StepPosition` | `liveNotRunning`・`captureRunning` |
 | `CapturePair` | `liveNotRunning`・`captureRunning`・`seenSerialChanged`・`compositeNotReady`・`cameraHold`・`holdRecordUnreadable`・`settingsWriteHold` |
+| `AutoFocus`・`FocusNear`・`FocusFar` | `liveNotRunning`・`captureRunning`・`settingsWriteHold`・`focusUnavailable` |
 | `ReturnToAutomatic` | `liveNotRunning`・`captureRunning`・`noManualPosition` |
 | `ReleaseCameraHold` | `liveRunning`・`captureRunning`・`holdRecordUnreadable`・`holdChanged`・`holdNotFound`・`holdMoveFailed` |
 | `ApproveCaptureSettings` | `captureRunning`・`settingsMismatch`・`settingsSerialChanged`・`noSettingsToApprove` |
@@ -85,6 +89,7 @@ Issue: #351（ADR-0050 の段 3）· 土台: `docs/HARDWARE_CAMERA_AGENT_WPD_DUA
 | `settingsWriteHold` | 開発用の窓の設定の書き込みの止めが効いている |
 | `settingsMismatch`・`settingsSerialChanged`・`noSettingsToApprove` | `ApproveCaptureSettings` の断り（2 台で違う・札が今と違う・承認する物が無い）。`noSettingsToApprove` は設定が `unread` か `approved` の時 |
 | `holdChanged`・`holdNotFound`・`holdMoveFailed` | `ReleaseCameraHold` の断り（札が今の止めと違う・その止めが無い・止めの記録を動かせなかった） |
+| `focusUnavailable` | 対象カメラがピント操作を受け付けない。フォーカス欄に理由を表示する |
 | `noManualPosition` | `ReturnToAutomatic` の対象が無い |
 
 - 撮影の設定が承認されていない・2 台で違う事は、`CapturePair` の押下では断らない。撮影の前の確かめ（`capture` の節）で止める
@@ -306,4 +311,4 @@ client は応答を受けたら、封筒と `payload` の項目の過不足に�
 
 ## この schema に無い物
 
-ライブの映像からの位置の推定、校正の実行、AF・設定の書き込み、画像そのものの受け渡し、撮影用アプリの設定ファイルの書き込み。写真から位置を直す事（撮影の中で、条件がそろった時だけ）は、ここにある（`placement.source` の `after-capture`）。
+ライブの映像からの位置の推定、校正の実行、撮影とAFの一体操作、AF枠の移動、設定の書き込み、画像そのものの受け渡し、撮影用アプリの設定ファイルの書き込み。写真から位置を直す事（撮影の中で、条件がそろった時だけ）は、ここにある（`placement.source` の `after-capture`）。

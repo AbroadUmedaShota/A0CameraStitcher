@@ -247,6 +247,8 @@ static class WpdCameraAgentProtocolV3Tests
         var pressId = payload["pressId"]!.GetValue<string>();
         return press switch
         {
+            WpdV3Press.AutoFocus or WpdV3Press.FocusNear or WpdV3Press.FocusFar => new WpdV3PressResult
+            { Press = press, PressId = pressId, CameraAlias = payload["cameraAlias"]!.GetValue<string>() },
             WpdV3Press.StepPosition => new WpdV3PressResult
             {
                 Press = press,
@@ -307,6 +309,8 @@ static class WpdCameraAgentProtocolV3Tests
             case "StartLive":
             case "StopLive":
                 return WpdCameraAgentProtocolV3Codec.CreatePressRequest(requestId, name == "StartLive" ? WpdV3Press.StartLive : WpdV3Press.StopLive, pressId);
+            case "AutoFocus" or "FocusNear" or "FocusFar":
+                return WpdCameraAgentProtocolV3Codec.CreateFocusRequest(requestId, pressId, Enum.Parse<WpdV3Press>(name), payload["cameraAlias"]!.GetValue<string>(), Hello());
             case "StepPosition":
             {
                 var sent = SentOf(requestFile);
@@ -439,7 +443,7 @@ static class WpdCameraAgentProtocolV3Tests
     {
         var cases = LoadCases();
         var accepted = cases.Where(sample => sample.Accept).ToList();
-        Check.Equal(43, accepted.Count);
+        Check.Equal(46, accepted.Count);
         Check.Equal(30, accepted.Count(sample => sample.Operation == "state"));
 
         byte[]? frameJpeg = null;
@@ -798,6 +802,13 @@ static class WpdCameraAgentProtocolV3Tests
         var groupHold = Copy("state-hold-records-missing.response.json", "holds[0]");
         var resultFromComposite = Copy("state-capture-composite.response.json", "capture.result");
         const string Bad = "InvalidPayload";
+        yield return new(0, "state-live-ready", "focus targets the wrong body", Bad, root => Put(root, "focus[0].alias", "CAM-B"));
+        yield return new(0, "state-live-ready", "a running focus still allows a press", Bad, root => Put(root, "focus[0].status", "running"));
+        yield return new(0, "state-live-ready", "a focus press table disagrees with its cameras", Bad, root =>
+        {
+            Put(root, "presses[7].allowed", false);
+            Put(root, "presses[7].reason", "準備中です");
+        });
 
         // check 3: the capture permission is the CapturePair row of the presses
         yield return new(3, "state-live", "the permission has a reason while allowed", Bad, root => Put(root, "capture.allowed.reason", "x"));
@@ -1026,7 +1037,7 @@ static class WpdCameraAgentProtocolV3Tests
         yield return new(0, "state-live", "a missing field of the state", "UnexpectedField", root => Drop(root, "settings"));
         yield return new(0, "state-live", "holdsReadable that is not a boolean", "InvalidFieldType", root => Put(root, "holdsReadable", "true"));
         yield return new(0, "state-live", "a press row in another order", Bad, root => Put(root, "presses[3].press", "StopLive"));
-        yield return new(0, "state-live", "six presses instead of seven", Bad, root => Drop(root, "presses[6]"));
+        yield return new(0, "state-live", "a missing press", Bad, root => Drop(root, "presses[6]"));
         yield return new(0, "state-live", "a level entry in another order", Bad, root => Put(root, "level[0].alias", "CAM-B"));
         yield return new(0, "state-live", "a camera of the state that is not the registered one", Bad, root => Put(root, "cameras[1].alias", "CAM-C"));
         yield return new(0, "state-live", "a reason of an allowed press", Bad, root => Put(root, "presses[1].reason", "x"));
@@ -1073,7 +1084,7 @@ static class WpdCameraAgentProtocolV3Tests
         Violates(Bad, () => Hello(Mutate("hello.response.json", root => Drop(root, "pressRefusals[14]"))));
         Violates(Bad, () => Hello(Mutate("hello.response.json", root => Put(root, "pressRefusals", new JsonArray()))));
         Violates(Bad, () => Hello(Mutate("hello.response.json", root =>
-            Put(root, "pressRefusals[15]", new JsonObject { ["code"] = "noManualPosition", ["text"] = "x" }))));
+            Put(root, "pressRefusals[16]", new JsonObject { ["code"] = "noManualPosition", ["text"] = "x" }))));
         Violates(Bad, () => Hello(Mutate("hello.response.json", root =>
         {
             // Two sentences swapped: the table is in the order of the list.
@@ -1545,7 +1556,7 @@ static class WpdCameraAgentProtocolV3Tests
     public static Task RefusalSentencesComeFromHelloAndNotFromTheSourceAsync()
     {
         var hello = Hello();
-        Check.Equal(15, hello.PressRefusals.Count);
+        Check.Equal(16, hello.PressRefusals.Count);
 
         // Each code of each press: the answer is read with the sentence of the hello table for that code, word for word.
         var seen = new HashSet<string>();
@@ -1572,7 +1583,7 @@ static class WpdCameraAgentProtocolV3Tests
             }
         }
 
-        Check.Equal(15, seen.Count);
+        Check.Equal(16, seen.Count);
 
         // Another Agent's table gives another sentence for the same code: the client shows the table it was given.
         var other = hello with

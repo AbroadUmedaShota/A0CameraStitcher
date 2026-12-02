@@ -254,6 +254,12 @@ std::optional<Code> RefusalOf(const SessionFacts& facts, const WpdAgentV3Request
     case Press::StopLive:
         if (!facts.live && !facts.capturing) return Code::LiveNotRunning;
         break;
+    case Press::AutoFocus:
+    case Press::FocusNear:
+    case Press::FocusFar:
+        if (facts.settings_write_hold) return Code::SettingsWriteHold;
+        if (!facts.live) return Code::LiveNotRunning;
+        break;
     case Press::StepPosition:
         if (!facts.live) return Code::LiveNotRunning;
         break;
@@ -401,7 +407,7 @@ void CheckCases(const JsonValue& index, const fs::path& fixtures, const std::vec
             Check(false, id, error.what());
         }
     }
-    Check(accepts == 43 && refusals == 28 && reader_cases == 2, "fixture case counts");
+    Check(accepts == 46 && refusals == 28 && reader_cases == 2, "fixture case counts");
 }
 
 void CheckVersions(const JsonValue& index, const fs::path& fixtures, const fs::path& old_fixtures,
@@ -436,6 +442,16 @@ void CheckMutation(const fs::path& fixtures, const char* file, const Expectation
 
 void CheckClientValidation(const fs::path& fixtures, const std::vector<std::string>& aliases) {
     const auto state = Expectation::ForState("wd-0002", aliases);
+    for (const char* file : {"press-focus-auto.request.json", "press-focus-near.request.json", "press-focus-far.request.json"}) {
+        auto request = Parse(ReadFile(fixtures / file));
+        At(request, {"payload"}).object["step"] = Value(JsonKind::number, "10");
+        const auto extra = ParseWpdAgentV3Request(Write(request), aliases);
+        Check(!extra.ok && extra.rejection == Rejection::UnexpectedField, file, "no step parameter from the client");
+        At(request, {"payload"}).object.erase("step");
+        At(request, {"payload", "cameraAlias"}) = Value(JsonKind::string, "CAM-Z");
+        const auto unknown = ParseWpdAgentV3Request(Write(request), aliases);
+        Check(!unknown.ok && unknown.rejection == Rejection::UnknownCameraAlias, file, "registered cameras only");
+    }
     const auto hello_request = ParseWpdAgentV3Request(ReadFile(fixtures / "hello.request.json"), aliases);
     const auto hello = Expect(hello_request.request, aliases);
     const auto capture_request = ParseWpdAgentV3Request(ReadFile(fixtures / "refuse-capture-live-not-running.request.json"), aliases);
@@ -445,6 +461,10 @@ void CheckClientValidation(const fs::path& fixtures, const std::vector<std::stri
         CheckMutation(fixtures, sample, expect, name, [&](JsonValue& root) { At(root, path) = std::move(replacement); });
     };
 
+    mutate("state-live-ready.response.json", state, "running focus cannot accept another action",
+        {"payload", "focus", "0", "status"}, Value(JsonKind::string, "running"));
+    mutate("state-live-ready.response.json", state, "focus camera order",
+        {"payload", "focus", "0", "alias"}, Value(JsonKind::string, "CAM-B"));
     mutate("refuse-capture-live-not-running.response.json", capture, "1 PressNotAllowed code belongs to the press",
         {"payload", "code"}, Value(JsonKind::string, "holdChanged"));
     CheckMutation(fixtures, "refuse-capture-live-not-running.response.json", capture, "1 PressNotAllowed needs a code",

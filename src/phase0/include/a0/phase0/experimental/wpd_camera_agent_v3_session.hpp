@@ -291,6 +291,12 @@ struct WpdAgentStage3Boundaries {
     MatTiltMeasureOne measure_mat_tilt;
     MatTiltLowPriority mat_tilt_low_priority;
     std::function<void(const std::string&)> mat_tilt_log;
+    // Installed together by the host. The real camera has no focus entrance until its send path is reviewed.
+    // Reservation and capture admission are serialized by the session host; reservation must also recheck
+    // the target worker's frame transfer, readiness and outstanding operation under its lock.
+    std::function<WpdAgentV3FocusRow(Stage2Session&, const std::string&)> focus_view;
+    std::function<bool(Stage2Session&, const std::string&, WpdAgentV3Press)> reserve_focus;
+    std::function<bool(Stage2Session&)> focus_busy;
 };
 
 template<class Stage2Session>
@@ -402,6 +408,15 @@ public:
             add(WpdAgentV3Press::ApproveCaptureSettings, ApprovalAvailability(state.settings.status));
         }
 
+        const bool pair_live = Live(*live);
+        const bool write_blocked = FocusConnected() && !capture_ && pair_live && SettingsWriteBlocked();
+        for (const auto& camera : state.cameras) state.focus.push_back(FocusRow(camera, pair_live, write_blocked));
+        if (!capture_) {
+            for (const auto press : {WpdAgentV3Press::AutoFocus, WpdAgentV3Press::FocusNear, WpdAgentV3Press::FocusFar}) {
+                const bool allowed = std::ranges::any_of(state.focus, [press](const auto& row) { return FocusAction(row, press).allowed; });
+                add(press, allowed ? std::nullopt : std::optional{Code::FocusUnavailable});
+            }
+        }
         if (CheckWpdAgentV3State(state, &aliases)) return WpdAgentV3Rejection::AgentFailure;
         if (!WpdAgentV3HoldsInOrder(state)) return WpdAgentV3Rejection::AgentFailure;
         visible_holds_ = holds.holds;
@@ -458,6 +473,15 @@ public:
         const auto base = stage2_.State();
         const auto* live = std::get_if<WpdAgentV2StatePayload>(&base);
         if (!live) throw std::runtime_error("camera state cannot be read");
+        if (request.press == Press::AutoFocus || request.press == Press::FocusNear || request.press == Press::FocusFar) {
+            if (!Live(*live) || capture_close_unconfirmed_) return Code::LiveNotRunning;
+            const auto camera = std::ranges::find(live->cameras, request.camera_alias, &WpdAgentCameraStatus::alias);
+            if (camera == live->cameras.end() || !FocusConnected()) return Code::FocusUnavailable;
+            if (SettingsWriteBlocked()) return Code::SettingsWriteHold;
+            if (!FocusAction(FocusRow(*camera, true, false), request.press).allowed ||
+                !boundaries_.reserve_focus(stage2_, camera->alias, request.press)) return Code::FocusUnavailable;
+            return std::nullopt;
+        }
         const auto placement = CurrentPlacement(*live);
         if (request.press == Press::ReturnToAutomatic) {
             if (const auto refusal = ReturnRefusal(*live, placement)) return refusal;
@@ -554,6 +578,39 @@ private:
         }
     }
 
+    bool FocusConnected() const {
+        return boundaries_.focus_view && boundaries_.reserve_focus && boundaries_.focus_busy;
+    }
+
+    static const WpdAgentV3PressStatus& FocusAction(const WpdAgentV3FocusRow& row, WpdAgentV3Press press) {
+        switch (press) {
+        case WpdAgentV3Press::AutoFocus: return row.auto_focus;
+        case WpdAgentV3Press::FocusNear: return row.focus_near;
+        case WpdAgentV3Press::FocusFar: return row.focus_far;
+        default: throw std::logic_error("invalid focus action");
+        }
+    }
+
+    WpdAgentV3FocusRow FocusRow(const WpdAgentCameraStatus& camera, bool live_pair, bool write_blocked) {
+        using Press = WpdAgentV3Press;
+        WpdAgentV3FocusRow row;
+        row.alias = camera.alias;
+        if (FocusConnected()) row = boundaries_.focus_view(stage2_, camera.alias);
+        if (row.alias != camera.alias) throw std::logic_error("focus state belongs to another camera");
+        std::string reason;
+        if (capture_) reason = "撮影中です";
+        else if (capture_close_unconfirmed_ || !live_pair) reason = "ライブが停止しています";
+        else if (write_blocked) reason = "設定の書き込みの確認を待っています";
+        else if (!camera.frame_age_ms || *camera.frame_age_ms >= 2000U) reason = "映像を待っています";
+        else if (!FocusConnected()) reason = "この版ではピント合わせを使えません";
+        if (!reason.empty()) {
+            row.auto_focus = {Press::AutoFocus, false, reason};
+            row.focus_near = {Press::FocusNear, false, reason};
+            row.focus_far = {Press::FocusFar, false, reason};
+        }
+        return row;
+    }
+
     bool SettingsWriteBlocked() const {
         try {
             return boundaries_.settings_write_hold().BlocksCapture();
@@ -569,7 +626,8 @@ private:
             state.composite.status != WpdAgentV2CompositeStatus::Unavailable;
         const bool live = !capture_close_unconfirmed_ && Live(state);
         const bool connected = boundaries_.capture_ready && boundaries_.freeze_capture && boundaries_.capture_lifetime_permits;
-        const bool ready = composite_ready && (!connected || (live && boundaries_.capture_lifetime_permits() &&
+        const bool focus_busy = FocusConnected() && boundaries_.focus_busy(stage2_);
+        const bool ready = !focus_busy && composite_ready && (!connected || (live && boundaries_.capture_lifetime_permits() &&
             boundaries_.capture_ready(stage2_)));
         const bool checked_settings = holds.holds_readable && holds.holds.empty() && live && ready;
         const auto refusal = WpdAgentV3CapturePairRefusal({false, !holds.holds_readable, !holds.holds.empty(),

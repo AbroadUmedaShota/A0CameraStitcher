@@ -1,5 +1,5 @@
 #pragma once
-#include "a0/phase0/experimental/wpd_live_view_codec.hpp"
+#include "a0/phase0/experimental/live_focus_operation.hpp"
 #include "a0/phase0/experimental/d810_live_frame.hpp"
 #include <PortableDevice.h>
 #include <WpdMtpExtensions.h>
@@ -9,36 +9,12 @@
 #include <stdexcept>
 
 namespace a0::phase0::experimental {
-enum class PreviewFocusAction { AutoFocus, Near, Far };
-enum class PreviewFocusAdmission { Allow, NeedsAfSwitch, NeedsAfS, UnsupportedMode };
-inline PreviewFocusAdmission AdmitPreviewFocusMode(PreviewFocusAction action,DWORD mode){
-    if(action!=PreviewFocusAction::AutoFocus && action!=PreviewFocusAction::Near && action!=PreviewFocusAction::Far)
-        return PreviewFocusAdmission::UnsupportedMode;
-    if(mode==3 || mode==4)return PreviewFocusAdmission::NeedsAfSwitch;
-    if(mode==0)return PreviewFocusAdmission::Allow;
-    if(mode==2)return action==PreviewFocusAction::AutoFocus?PreviewFocusAdmission::Allow:PreviewFocusAdmission::NeedsAfS;
-    return PreviewFocusAdmission::UnsupportedMode;
-}
-inline constexpr DWORD PreviewFineFocusSteps=10;
-inline bool ValidPreviewFocusAction(PreviewFocusAction action){
-    return action==PreviewFocusAction::AutoFocus || action==PreviewFocusAction::Near || action==PreviewFocusAction::Far;
-}
-// Numbers/directions from public MIT NikonBase at the fixed commit in NOTICE.
-// AF-only is NOT the AF-and-capture operation. Fine drive has one fixed small step.
-inline WpdValues BuildPreviewFocusRequest(PreviewFocusAction action){
-    if(!ValidPreviewFocusAction(action))throw std::invalid_argument("invalid focus action");
-    auto request=BuildWpdLiveViewOperation(WpdLiveViewOperation::Start);
-    if(request->SetUnsignedIntegerValue(WPD_PROPERTY_MTP_EXT_OPERATION_CODE,
-        action==PreviewFocusAction::AutoFocus?0x90c1:0x9204)!=S_OK)throw std::runtime_error("focus opcode");
-    if(action!=PreviewFocusAction::AutoFocus){
-        Microsoft::WRL::ComPtr<IPortableDevicePropVariantCollection> args;
-        if(request->GetIPortableDevicePropVariantCollectionValue(WPD_PROPERTY_MTP_EXT_OPERATION_PARAMS,&args)!=S_OK)throw std::runtime_error("focus args");
-        PROPVARIANT value{};value.vt=VT_UI4;value.ulVal=action==PreviewFocusAction::Near?1:2;
-        if(args->Add(&value)!=S_OK)throw std::runtime_error("focus direction");
-        value.ulVal=PreviewFineFocusSteps;if(args->Add(&value)!=S_OK)throw std::runtime_error("focus step");
-    }
-    return request;
-}
+using PreviewFocusAction = LiveFocusAction;
+using PreviewFocusAdmission = LiveFocusAdmission;
+inline PreviewFocusAdmission AdmitPreviewFocusMode(PreviewFocusAction action,DWORD mode){return AdmitLiveFocusMode(action,mode);}
+inline constexpr DWORD PreviewFineFocusSteps=LiveFineFocusSteps;
+inline bool ValidPreviewFocusAction(PreviewFocusAction action){return ValidLiveFocusAction(action);}
+inline WpdValues BuildPreviewFocusRequest(PreviewFocusAction action){return BuildLiveFocusRequest(action);}
 // One AF frame position (#426), in the coordinate space of the frame header. The size of that space
 // travels with the position, so the worker can refuse it when the header changed after the click.
 struct PreviewAfPointRequest {

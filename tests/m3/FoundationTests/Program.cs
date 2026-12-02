@@ -96,7 +96,7 @@ var tests = new (string Name, Func<Task> Run)[]
     ("WPD dual v3 refusal sentences are the Agent's own from hello and the source holds none (#351)", WpdCameraAgentProtocolV3Tests.RefusalSentencesComeFromHelloAndNotFromTheSourceAsync),
     ("WPD dual v3 types hold the answer and make no comparison (#351)", WpdCameraAgentProtocolV3Tests.TypesHoldTheAnswerAndMakeNoComparisonAsync),
     ("WPD dual v1, v2 and v3 codecs refuse each other's answers (#351)", WpdCameraAgentProtocolV3Tests.CodecsOfTheThreeVersionsRefuseEachOthersAnswersAsync),
-    ("WPD dual v3 codec writes the requests of the seven presses field for field (#351)", WpdCameraAgentProtocolV3Tests.PressRequestsAreWrittenFieldForFieldAsync),
+    ("WPD dual v3 codec writes the requests of the press table field for field (#351)", WpdCameraAgentProtocolV3Tests.PressRequestsAreWrittenFieldForFieldAsync),
     ("WPD dual v3 codec treats broken envelopes, fields and pictures as violations (#351)", WpdCameraAgentProtocolV3Tests.BrokenAnswersAreViolationsAsync),
     ("WPD dual v3 client writes and reads every sample, and the hello comes first (#351)", WpdCameraAgentClientV3Tests.ClientWritesAndReadsEverySampleAsync),
     ("WPD dual v3 client reads every refusal sample as a typed refusal with the sentence of hello's table (#351)", WpdCameraAgentClientV3Tests.ClientReadsEveryRefusalSampleAsTypedAsync),

@@ -18,7 +18,10 @@
       "CapturePair",
       "ReturnToAutomatic",
       "ReleaseCameraHold",
-      "ApproveCaptureSettings"
+      "ApproveCaptureSettings",
+      "AutoFocus",
+      "FocusNear",
+      "FocusFar"
     ],
     "stepPosition": {
       "cameras": [
@@ -103,6 +106,10 @@
       {
         "code": "noManualPosition",
         "text": "手で直した位置はありません"
+      },
+      {
+        "code": "focusUnavailable",
+        "text": "今はピントを合わせられません。フォーカス欄の理由を確認してください"
       }
     ]
   }

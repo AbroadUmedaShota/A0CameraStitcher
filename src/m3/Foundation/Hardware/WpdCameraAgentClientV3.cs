@@ -50,6 +50,9 @@ public interface IWpdCameraAgentClientV3
     /// </summary>
     Task<WpdV3Reply<WpdV3PressResult>> CapturePairAsync(int seenSerial, CancellationToken cancellationToken = default);
 
+    /// <summary>Send one focus press for the registered camera selected by the operator.</summary>
+    Task<WpdV3Reply<WpdV3PressResult>> FocusAsync(WpdV3Press action, string alias, CancellationToken cancellationToken = default);
+
     /// <summary>The return to the position before the first hand step. <paramref name="seenSerial"/> is read as a hand step reads it.</summary>
     Task<WpdV3Reply<WpdV3PressResult>> ReturnToAutomaticAsync(int seenSerial, CancellationToken cancellationToken = default);
 
@@ -295,6 +298,17 @@ public sealed class WpdCameraAgentClientV3 : IWpdCameraAgentClientV3
         var request = WpdCameraAgentProtocolV3Codec.CreateCapturePairRequest(requestId, pressId, seenSerial);
         var sent = new WpdV3PressResult { Press = WpdV3Press.CapturePair, PressId = pressId, SeenSerial = seenSerial };
         return await ExchangePressAsync(request, _stage3PressTimeout, requestId, sent, hello, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<WpdV3Reply<WpdV3PressResult>> FocusAsync(WpdV3Press action, string alias, CancellationToken cancellationToken = default)
+    {
+        var hello = RequireTrustedHello();
+        WpdCameraAgentProtocolV3Codec.ValidateFocus(action, alias, hello);
+        var requestId = _requestIdFactory();
+        var pressId = NewUnusedPressId();
+        var request = WpdCameraAgentProtocolV3Codec.CreateFocusRequest(requestId, pressId, action, alias, hello);
+        var sent = new WpdV3PressResult { Press = action, CameraAlias = alias, PressId = pressId };
+        return await ExchangePressAsync(request, _requestTimeout, requestId, sent, hello, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>The return to the automatic position is waited on as a hand step is: it is the same kind of press.</summary>

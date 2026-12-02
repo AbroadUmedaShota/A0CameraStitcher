@@ -18,7 +18,7 @@
 // Operation numbers and arguments are compared as full 32 bit values. Each
 // operation is tied to one command kind. Not admitted among others: SetDevicePropValue
 // 0x1016, the "with data to write" kind, WRITE_DATA, 0x90C0, 0x9204, 0x9205, 0x9207,
-// 0x90C1 (AF is not in the product Live View gate until its own decision is made),
+// 0x90C1 (the ordinary live entrance cannot send a focus drive),
 // 0x90C2 and 0x90CB.
 //
 // Order inside one session: DeviceReady and property reads at any time before Stop,
@@ -164,6 +164,7 @@ inline std::optional<ProductLiveRequestShape> ClassifyProductLiveRequest(IPortab
 // the Live View stopped) and Closed (after a transport failure, a reply that does not say
 // whether the body did what was asked, a begin reply that does not name a transfer, or an
 // END that did not close the transfer cleanly: cleanup only, see the top of this file).
+class ProductLiveFocusTurn;
 class WpdProductLiveGate {
 public:
     using Clock = std::chrono::steady_clock;
@@ -172,6 +173,9 @@ public:
         ++(admitted ? admitted_ : rejected_);
         return admitted;
     }
+    // Defined alongside the focus candidate's one-press state. The ordinary live send port
+    // never calls this entrance. State and transfer ownership still belong to this gate.
+    bool AdmitFocus(ProductLiveFocusTurn& turn, IPortableDeviceValues* request, Clock::time_point now);
     // The reply to the request that Admit let through.
     void Observe(const WpdLiveViewExchange& reply) {
         switch (state_) {

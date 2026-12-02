@@ -57,6 +57,63 @@
         "press": "ApproveCaptureSettings",
         "allowed": false,
         "reason": "撮影の設定は承認済みです"
+      },
+      {
+        "press": "AutoFocus",
+        "allowed": true,
+        "reason": ""
+      },
+      {
+        "press": "FocusNear",
+        "allowed": true,
+        "reason": ""
+      },
+      {
+        "press": "FocusFar",
+        "allowed": true,
+        "reason": ""
+      }
+    ],
+    "focus": [
+      {
+        "alias": "CAM-A",
+        "autoFocus": {
+          "press": "AutoFocus",
+          "allowed": true,
+          "reason": ""
+        },
+        "near": {
+          "press": "FocusNear",
+          "allowed": true,
+          "reason": ""
+        },
+        "far": {
+          "press": "FocusFar",
+          "allowed": true,
+          "reason": ""
+        },
+        "status": "idle",
+        "text": ""
+      },
+      {
+        "alias": "CAM-B",
+        "autoFocus": {
+          "press": "AutoFocus",
+          "allowed": true,
+          "reason": ""
+        },
+        "near": {
+          "press": "FocusNear",
+          "allowed": true,
+          "reason": ""
+        },
+        "far": {
+          "press": "FocusFar",
+          "allowed": true,
+          "reason": ""
+        },
+        "status": "idle",
+        "text": ""
       }
     ],
     "composite": {

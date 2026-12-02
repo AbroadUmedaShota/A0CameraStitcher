@@ -45,7 +45,10 @@
     "CapturePair",
     "ReturnToAutomatic",
     "ReleaseCameraHold",
-    "ApproveCaptureSettings"
+    "ApproveCaptureSettings",
+    "AutoFocus",
+    "FocusNear",
+    "FocusFar"
   ],
   "holdKinds": [
     "powerCycle",
@@ -170,7 +173,8 @@
     "holdChanged",
     "holdNotFound",
     "holdMoveFailed",
-    "noManualPosition"
+    "noManualPosition",
+    "focusUnavailable"
   ],
   "pressCodes": {
     "StartLive": [
@@ -211,6 +215,24 @@
       "settingsMismatch",
       "settingsSerialChanged",
       "noSettingsToApprove"
+    ],
+    "AutoFocus": [
+      "liveNotRunning",
+      "captureRunning",
+      "settingsWriteHold",
+      "focusUnavailable"
+    ],
+    "FocusNear": [
+      "liveNotRunning",
+      "captureRunning",
+      "settingsWriteHold",
+      "focusUnavailable"
+    ],
+    "FocusFar": [
+      "liveNotRunning",
+      "captureRunning",
+      "settingsWriteHold",
+      "focusUnavailable"
     ]
   },
   "preconditions": {
@@ -979,6 +1001,33 @@
       "response": "composite-frame.response.json",
       "resultCode": "CompositeFrame",
       "note": "frameNumber and placementSerial match state-live"
+    },
+    {
+      "id": "press-focus-auto",
+      "operation": "press",
+      "kind": "accept",
+      "precondition": "live",
+      "request": "press-focus-auto.request.json",
+      "response": "press-focus-auto.response.json",
+      "resultCode": "PressAccepted"
+    },
+    {
+      "id": "press-focus-near",
+      "operation": "press",
+      "kind": "accept",
+      "precondition": "live",
+      "request": "press-focus-near.request.json",
+      "response": "press-focus-near.response.json",
+      "resultCode": "PressAccepted"
+    },
+    {
+      "id": "press-focus-far",
+      "operation": "press",
+      "kind": "accept",
+      "precondition": "live",
+      "request": "press-focus-far.request.json",
+      "response": "press-focus-far.response.json",
+      "resultCode": "PressAccepted"
     }
   ]
 }

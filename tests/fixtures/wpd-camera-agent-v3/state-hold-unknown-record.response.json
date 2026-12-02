@@ -57,6 +57,63 @@
         "press": "ApproveCaptureSettings",
         "allowed": false,
         "reason": "撮影の設定をまだ読んでいません"
+      },
+      {
+        "press": "AutoFocus",
+        "allowed": false,
+        "reason": "今はピントを合わせられません。フォーカス欄の理由を確認してください"
+      },
+      {
+        "press": "FocusNear",
+        "allowed": false,
+        "reason": "今はピントを合わせられません。フォーカス欄の理由を確認してください"
+      },
+      {
+        "press": "FocusFar",
+        "allowed": false,
+        "reason": "今はピントを合わせられません。フォーカス欄の理由を確認してください"
+      }
+    ],
+    "focus": [
+      {
+        "alias": "CAM-A",
+        "autoFocus": {
+          "press": "AutoFocus",
+          "allowed": false,
+          "reason": "今はピントを合わせられません。フォーカス欄の理由を確認してください"
+        },
+        "near": {
+          "press": "FocusNear",
+          "allowed": false,
+          "reason": "今はピントを合わせられません。フォーカス欄の理由を確認してください"
+        },
+        "far": {
+          "press": "FocusFar",
+          "allowed": false,
+          "reason": "今はピントを合わせられません。フォーカス欄の理由を確認してください"
+        },
+        "status": "idle",
+        "text": ""
+      },
+      {
+        "alias": "CAM-B",
+        "autoFocus": {
+          "press": "AutoFocus",
+          "allowed": false,
+          "reason": "今はピントを合わせられません。フォーカス欄の理由を確認してください"
+        },
+        "near": {
+          "press": "FocusNear",
+          "allowed": false,
+          "reason": "今はピントを合わせられません。フォーカス欄の理由を確認してください"
+        },
+        "far": {
+          "press": "FocusFar",
+          "allowed": false,
+          "reason": "今はピントを合わせられません。フォーカス欄の理由を確認してください"
+        },
+        "status": "idle",
+        "text": ""
       }
     ],
     "composite": {

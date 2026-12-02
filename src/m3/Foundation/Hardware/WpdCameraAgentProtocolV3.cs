@@ -91,6 +91,9 @@ public static class WpdCameraAgentProtocolV3
         public const string ReturnToAutomatic = "ReturnToAutomatic";
         public const string ReleaseCameraHold = "ReleaseCameraHold";
         public const string ApproveCaptureSettings = "ApproveCaptureSettings";
+        public const string AutoFocus = "AutoFocus";
+        public const string FocusNear = "FocusNear";
+        public const string FocusFar = "FocusFar";
 
         /// <summary>The press table, in the order <c>hello</c> and <c>state</c> report it.</summary>
         public static IReadOnlyList<string> Required { get; } = Array.AsReadOnly(
@@ -102,6 +105,9 @@ public static class WpdCameraAgentProtocolV3
             ReturnToAutomatic,
             ReleaseCameraHold,
             ApproveCaptureSettings,
+            AutoFocus,
+            FocusNear,
+            FocusFar,
         ]);
     }
 
@@ -197,12 +203,19 @@ public static class WpdCameraAgentProtocolV3
         "holdNotFound",
         "holdMoveFailed",
         "noManualPosition",
+        "focusUnavailable",
     ]);
+
+    private static readonly IReadOnlyList<string> FocusCodes =
+        Array.AsReadOnly(["liveNotRunning", "captureRunning", "settingsWriteHold", "focusUnavailable"]);
 
     /// <summary>The codes each press may be refused with. A code that is not in its press's row is a violation.</summary>
     public static IReadOnlyDictionary<string, IReadOnlyList<string>> PressCodes { get; } =
         new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal)
         {
+            [PressNames.AutoFocus] = FocusCodes,
+            [PressNames.FocusNear] = FocusCodes,
+            [PressNames.FocusFar] = FocusCodes,
             [PressNames.StartLive] = Array.AsReadOnly(["liveRunning", "captureRunning"]),
             [PressNames.StopLive] = Array.AsReadOnly(["liveNotRunning"]),
             [PressNames.StepPosition] = Array.AsReadOnly(["liveNotRunning", "captureRunning"]),
@@ -359,6 +372,9 @@ public enum WpdV3Press
     ReturnToAutomatic,
     ReleaseCameraHold,
     ApproveCaptureSettings,
+    AutoFocus,
+    FocusNear,
+    FocusFar,
 }
 
 /// <summary>The direction table of <c>hello</c>, in its order.</summary>
@@ -783,8 +799,14 @@ public sealed record WpdV3Settings
     public required WpdV3Confirm Confirm { get; init; }
 }
 
+public enum WpdV3FocusStatus { Idle, Running, Completed, Refused, Uncertain }
+
+public sealed record WpdV3FocusRow(string Alias, WpdV3PressStatus AutoFocus, WpdV3PressStatus Near,
+    WpdV3PressStatus Far, WpdV3FocusStatus Status, string Text);
+
 public sealed record WpdV3StateResult
 {
+    public required IReadOnlyList<WpdV3FocusRow> Focus { get; init; }
     public required IReadOnlyList<WpdCameraStatus> Cameras { get; init; }
     public required IReadOnlyList<WpdV3PressStatus> Presses { get; init; }
     public required WpdV3Composite Composite { get; init; }
@@ -941,6 +963,26 @@ public static partial class WpdCameraAgentProtocolV3Codec
 
     public static string CreateStateRequest(string requestId) =>
         Serialize(requestId, WpdCameraAgentProtocolV3.Operations.State, static _ => { });
+
+    internal static void ValidateFocus(WpdV3Press press, string alias, WpdV3HelloResult hello)
+    {
+        if (press is not (WpdV3Press.AutoFocus or WpdV3Press.FocusNear or WpdV3Press.FocusFar))
+            throw Violation(WpdCameraAgentProtocolV3.RefusalCodes.UnknownPress, "A focus action was expected.");
+        if (!IsValidAlias(alias) || !hello.Cameras.Contains(alias, StringComparer.Ordinal))
+            throw Violation(WpdCameraAgentProtocolV3.RefusalCodes.UnknownCameraAlias, "The camera is not registered.");
+    }
+
+    public static string CreateFocusRequest(string requestId, string pressId, WpdV3Press press, string alias, WpdV3HelloResult hello)
+    {
+        ValidateFocus(press, alias, hello);
+        RequirePressId(pressId);
+        return Serialize(requestId, WpdCameraAgentProtocolV3.Operations.Press, writer =>
+        {
+            writer.WriteString("press", PressName(press));
+            writer.WriteString("pressId", pressId);
+            writer.WriteString("cameraAlias", alias);
+        });
+    }
 
     public static string CreateCompositeFrameRequest(string requestId) =>
         Serialize(requestId, WpdCameraAgentProtocolV3.Operations.CompositeFrame, static _ => { });
@@ -1307,6 +1349,7 @@ public static partial class WpdCameraAgentProtocolV3Codec
             "capture",
             "holds",
             "holdsReadable",
+            "focus",
             "settings");
 
         var cameraElements = ReadArray(fields["cameras"], "cameras");
@@ -1333,6 +1376,22 @@ public static partial class WpdCameraAgentProtocolV3Codec
             presses.Add(ReadPressStatus(pressElements[index], index));
         }
 
+        var focusElements = ReadArray(fields["focus"], "focus");
+        if (focusElements.Count != registeredAliases.Count)
+            throw Violation("InvalidPayload", "One focus row is required per camera.");
+        var focus = focusElements.Select((element, index) =>
+        {
+            var row = ReadExactObject(element, "alias", "autoFocus", "near", "far", "status", "text");
+            var alias = ReadString(row["alias"], "alias");
+            if (alias != registeredAliases[index])
+                throw Violation("InvalidPayload", "The focus camera does not match the registered order.");
+            var status = (WpdV3FocusStatus)ReadChoice(row["status"], "status", ["idle", "running", "completed", "refused", "uncertain"]);
+            return new WpdV3FocusRow(alias,
+                ReadPressStatus(row["autoFocus"], (int)WpdV3Press.AutoFocus),
+                ReadPressStatus(row["near"], (int)WpdV3Press.FocusNear),
+                ReadPressStatus(row["far"], (int)WpdV3Press.FocusFar),
+                status, ReadDisplayText(row["text"], "text", allowEmpty: true));
+        }).ToArray();
         var composite = ReadComposite(fields["composite"]);
         var placement = ReadPlacement(fields["placement"]);
 
@@ -1380,6 +1439,7 @@ public static partial class WpdCameraAgentProtocolV3Codec
         {
             Cameras = cameras,
             Presses = presses,
+            Focus = focus,
             Composite = composite,
             Placement = placement,
             Level = level,
@@ -1420,6 +1480,11 @@ public static partial class WpdCameraAgentProtocolV3Codec
             !string.Equals(ReadString(fields["pressId"], "pressId"), sent.PressId, StringComparison.Ordinal);
         switch (sent.Press)
         {
+            case WpdV3Press.AutoFocus:
+            case WpdV3Press.FocusNear:
+            case WpdV3Press.FocusFar:
+                mismatch |= ReadString(fields["cameraAlias"], "cameraAlias") != sent.CameraAlias;
+                break;
             case WpdV3Press.StepPosition:
                 mismatch |= !string.Equals(ReadString(fields["cameraAlias"], "cameraAlias"), sent.CameraAlias, StringComparison.Ordinal) ||
                     !string.Equals(ReadString(fields["direction"], "direction"), sent.Direction is { } direction ? DirectionName(direction) : null, StringComparison.Ordinal) ||
@@ -1546,6 +1611,7 @@ public static partial class WpdCameraAgentProtocolV3Codec
         var valid = sent.Press switch
         {
             WpdV3Press.StartLive or WpdV3Press.StopLive => true,
+            WpdV3Press.AutoFocus or WpdV3Press.FocusNear or WpdV3Press.FocusFar => sent.CameraAlias is not null && IsValidAlias(sent.CameraAlias),
             WpdV3Press.StepPosition =>
                 sent.CameraAlias is not null && IsValidAlias(sent.CameraAlias) && sent.SeenSerial is >= 0 &&
                 sent.Direction is { } sentDirection && Enum.IsDefined(sentDirection) &&
@@ -1565,6 +1631,7 @@ public static partial class WpdCameraAgentProtocolV3Codec
     private static string[] AcceptedFieldNames(WpdV3Press press) => press switch
     {
         WpdV3Press.StartLive or WpdV3Press.StopLive => ["press", "pressId"],
+        WpdV3Press.AutoFocus or WpdV3Press.FocusNear or WpdV3Press.FocusFar => ["press", "pressId", "cameraAlias"],
         WpdV3Press.StepPosition => ["press", "pressId", "cameraAlias", "direction", "size", "seenSerial"],
         WpdV3Press.CapturePair or WpdV3Press.ReturnToAutomatic => ["press", "pressId", "seenSerial"],
         WpdV3Press.ReleaseCameraHold => ["press", "pressId", "seenHoldSerial"],
@@ -2284,6 +2351,16 @@ public static partial class WpdCameraAgentProtocolV3Codec
     {
         var capturePress = state.Presses[(int)WpdV3Press.CapturePair];
         var captureRunning = IsCaptureRunning(state.Capture.Status);
+        foreach (var (row, camera) in state.Focus.Zip(state.Cameras))
+        {
+            if ((row.AutoFocus.Allowed || row.Near.Allowed || row.Far.Allowed) &&
+                (camera.State != WpdCameraState.Live || captureRunning || row.Status is WpdV3FocusStatus.Running or WpdV3FocusStatus.Uncertain))
+                throw Violation("InvalidPayload", "The focus permissions conflict with the camera state.");
+        }
+        if (state.Presses[(int)WpdV3Press.AutoFocus].Allowed != state.Focus.Any(row => row.AutoFocus.Allowed) ||
+            state.Presses[(int)WpdV3Press.FocusNear].Allowed != state.Focus.Any(row => row.Near.Allowed) ||
+            state.Presses[(int)WpdV3Press.FocusFar].Allowed != state.Focus.Any(row => row.Far.Allowed))
+            throw Violation("InvalidPayload", "The focus permissions disagree with the press table.");
 
         // Check 3: the permission of the capture is the CapturePair row of the presses.
         if (state.Capture.Allowed.Allowed != capturePress.Allowed ||

@@ -184,6 +184,9 @@ internal sealed class WpdAgentTalkV3(
         public Task<WpdV3Reply<WpdV3PressResult>> CapturePairAsync(int seenSerial, CancellationToken cancellationToken = default) =>
             SendAsync(WpdV3Press.CapturePair, () => inner.CapturePairAsync(seenSerial, cancellationToken));
 
+        public Task<WpdV3Reply<WpdV3PressResult>> FocusAsync(WpdV3Press action, string alias, CancellationToken cancellationToken = default) =>
+            SendAsync(action, () => inner.FocusAsync(action, alias, cancellationToken));
+
         public Task<WpdV3Reply<WpdV3PressResult>> ReturnToAutomaticAsync(int seenSerial, CancellationToken cancellationToken = default) =>
             SendAsync(WpdV3Press.ReturnToAutomatic, () => inner.ReturnToAutomaticAsync(seenSerial, cancellationToken));
 

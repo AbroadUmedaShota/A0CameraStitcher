@@ -122,6 +122,7 @@ static class WpdCameraAgentClientV3Tests
         {
             WpdV3Press.StartLive or WpdV3Press.StopLive => client.PressAsync(press, cancellationToken),
             WpdV3Press.StepPosition => client.StepPositionAsync("CAM-B", WpdV3StepDirection.Left, WpdV3StepSize.Fine, 0, cancellationToken),
+            WpdV3Press.AutoFocus or WpdV3Press.FocusNear or WpdV3Press.FocusFar => client.FocusAsync(press, "CAM-A", cancellationToken),
             WpdV3Press.CapturePair => client.CapturePairAsync(0, cancellationToken),
             WpdV3Press.ReturnToAutomatic => client.ReturnToAutomaticAsync(0, cancellationToken),
             WpdV3Press.ReleaseCameraHold => client.ReleaseCameraHoldAsync(1, cancellationToken),
@@ -137,6 +138,7 @@ static class WpdCameraAgentClientV3Tests
         {
             WpdV3Press.StartLive or WpdV3Press.StopLive => client.PressAsync(sent.Press),
             WpdV3Press.StepPosition => client.StepPositionAsync(sent.CameraAlias!, sent.Direction!.Value, sent.Size!.Value, sent.SeenSerial!.Value),
+            WpdV3Press.AutoFocus or WpdV3Press.FocusNear or WpdV3Press.FocusFar => client.FocusAsync(sent.Press, sent.CameraAlias!),
             WpdV3Press.CapturePair => client.CapturePairAsync(sent.SeenSerial!.Value),
             WpdV3Press.ReturnToAutomatic => client.ReturnToAutomaticAsync(sent.SeenSerial!.Value),
             WpdV3Press.ReleaseCameraHold => client.ReleaseCameraHoldAsync(sent.SeenHoldSerial!.Value),
@@ -156,6 +158,8 @@ static class WpdCameraAgentClientV3Tests
         yield return ("ReturnToAutomatic", client => client.ReturnToAutomaticAsync(0));
         yield return ("ReleaseCameraHold", client => client.ReleaseCameraHoldAsync(1));
         yield return ("ApproveCaptureSettings", client => client.ApproveCaptureSettingsAsync(1));
+        foreach (var press in new[] { WpdV3Press.AutoFocus, WpdV3Press.FocusNear, WpdV3Press.FocusFar })
+            yield return (press.ToString(), client => client.FocusAsync(press, "CAM-B"));
         yield return ("frame", client => client.GetFrameAsync("CAM-A"));
         yield return ("compositeFrame", client => client.GetCompositeFrameAsync());
     }
@@ -165,7 +169,7 @@ static class WpdCameraAgentClientV3Tests
     public static async Task ClientWritesAndReadsEverySampleAsync()
     {
         var accepted = WpdCameraAgentProtocolV3Tests.LoadCases().Where(sample => sample.Accept && sample.Request is not null).ToList();
-        Check.Equal(42, accepted.Count);
+        Check.Equal(45, accepted.Count);
 
         foreach (var sample in accepted)
         {
@@ -344,7 +348,7 @@ static class WpdCameraAgentClientV3Tests
         Check.Equal(1, transport.Requests.Count);
         Check.Equal("hello", OperationOf(transport.Requests[0]));
         Check.Equal(WpdCameraAgentProtocolV3.Stage, client.AcceptedHello!.Stage);
-        Check.Equal(15, client.AcceptedHello.PressRefusals.Count);
+        Check.Equal(16, client.AcceptedHello.PressRefusals.Count);
     }
 
     public static async Task AnAgentOfAnotherVersionStopsTheClientAndIsNotDistrustedAsync()
@@ -568,6 +572,8 @@ static class WpdCameraAgentClientV3Tests
             Check.False(client.IsDistrusted, "A request that the client refused to write is not the Agent's fault.");
         }
 
+        await Refused("UnknownCameraAlias", () => client.FocusAsync(WpdV3Press.FocusNear, "CAM-Z"));
+        await Refused("UnknownPress", () => client.FocusAsync(WpdV3Press.CapturePair, "CAM-A"));
         await Refused("UnknownCameraAlias", () => client.StepPositionAsync("CAM-Z", WpdV3StepDirection.Left, WpdV3StepSize.Fine, 0));
         await Refused("UnknownCameraAlias", () => client.StepPositionAsync("cam-b", WpdV3StepDirection.Left, WpdV3StepSize.Fine, 0));
         await Refused("CameraNotMovable", () => client.StepPositionAsync("CAM-A", WpdV3StepDirection.Left, WpdV3StepSize.Fine, 0));
@@ -683,7 +689,7 @@ static class WpdCameraAgentClientV3Tests
             requestTimeout: quick,
             pressTimeout: long5,
             stage3PressTimeout: long5,
-            quickCalls: ["state", "StepPosition", "ReturnToAutomatic", "frame", "compositeFrame"]);
+            quickCalls: ["state", "StepPosition", "ReturnToAutomatic", "AutoFocus", "FocusNear", "FocusFar", "frame", "compositeFrame"]);
         await CheckWaitsAsync(
             "start and stop",
             requestTimeout: long5,
@@ -755,6 +761,7 @@ static class WpdCameraAgentClientV3Tests
         "ReturnToAutomatic" => client.ReturnToAutomaticAsync(0, token),
         "ReleaseCameraHold" => client.ReleaseCameraHoldAsync(1, token),
         "ApproveCaptureSettings" => client.ApproveCaptureSettingsAsync(1, token),
+        "AutoFocus" or "FocusNear" or "FocusFar" => client.FocusAsync(Enum.Parse<WpdV3Press>(name), "CAM-B", token),
         "frame" => client.GetFrameAsync("CAM-A", token),
         "compositeFrame" => client.GetCompositeFrameAsync(token),
         _ => throw new InvalidOperationException("No such call."),

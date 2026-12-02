@@ -1899,11 +1899,8 @@ public sealed class OperatorShellViewModel : ObservableObject
     public bool IsFocusPanelAvailable =>
         _dualCameraFlow?.ExecutionEnvironment != DualCameraExecutionEnvironment.HardwareDual;
 
-    /// <summary>Inverse of <see cref="IsFocusPanelAvailable"/>, so XAML can bind both branches
-    /// (disabled-reason panel vs. interactive panel) through the one shared
-    /// <c>BoolToVisibilityConverter</c> already used everywhere else in this window, instead of
-    /// introducing a second inverse converter.</summary>
-    public bool IsFocusPanelUnavailable => !IsFocusPanelAvailable;
+    /// <summary>Show the placeholder on hardware routes without the capture-stage focus panel.</summary>
+    public bool IsFocusPanelUnavailable => !IsFocusPanelAvailable && !IsWpdCaptureStageVisible;
 
     public string FocusPanelUnavailableReason => IsWpdRoute
         ? WpdFocusUnavailableText

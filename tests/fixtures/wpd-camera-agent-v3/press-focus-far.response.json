@@ -1,0 +1,13 @@
+{
+  "schemaVersion": "a0.camera-agent.wpd-dual.v3",
+  "simulation": false,
+  "marker": "WpdDual",
+  "requestId": "focus-3",
+  "success": true,
+  "resultCode": "PressAccepted",
+  "payload": {
+    "press": "FocusFar",
+    "pressId": "cccccccccccccccccccccccccccccccc",
+    "cameraAlias": "CAM-A"
+  }
+}

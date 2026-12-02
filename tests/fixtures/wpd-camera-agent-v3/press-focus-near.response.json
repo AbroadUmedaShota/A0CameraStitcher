@@ -1,0 +1,13 @@
+{
+  "schemaVersion": "a0.camera-agent.wpd-dual.v3",
+  "simulation": false,
+  "marker": "WpdDual",
+  "requestId": "focus-2",
+  "success": true,
+  "resultCode": "PressAccepted",
+  "payload": {
+    "press": "FocusNear",
+    "pressId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "cameraAlias": "CAM-B"
+  }
+}

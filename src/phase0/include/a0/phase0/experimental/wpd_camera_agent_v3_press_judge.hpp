@@ -140,7 +140,7 @@ template <typename RefusalNow>
         judgment.rejection = WpdAgentV3Rejection::AgentFailure;
         return judgment;
     }
-    if (request.press == WpdAgentV3Press::StepPosition &&
+    if ((request.press == WpdAgentV3Press::StepPosition || wpd_agent_v3_detail::IsFocusPress(request.press)) &&
         std::find(registered_aliases.begin(), registered_aliases.end(), request.camera_alias) ==
             registered_aliases.end()) {
         judgment.rejection = WpdAgentV3Rejection::UnknownCameraAlias;

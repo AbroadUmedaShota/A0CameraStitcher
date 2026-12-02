@@ -33,6 +33,8 @@ public sealed class WpdCaptureStageViewModel : ObservableObject
     private readonly AsyncRelayCommand _live;
     private readonly AsyncRelayCommand<string> _step;
     private readonly AsyncRelayCommand _automatic;
+    private readonly AsyncRelayCommand<string> _focus;
+    private string? _focusAlias;
     private readonly RelayCommand _retake;
     private readonly RelayCommand _calibration;
     private readonly RelayCommand _openSettings;
@@ -94,6 +96,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject
         ArgumentOutOfRangeException.ThrowIfLessThan(options.MaxConsecutiveFailures, 1);
         _delay = options.Delay ?? Task.Delay;
         _decode = options.FrameDecoder ?? DecodeJpeg;
+        _focus = new AsyncRelayCommand<string>(FocusAsync, action => ReadyForAgentPress && CanSendFocus(action, FocusAlias));
         _capture = new AsyncRelayCommand(CaptureAsync, () => CanCapture);
         _output = new AsyncRelayCommand(OutputAsync, () => CanOutput);
         _export = new AsyncRelayCommand(ExportAsync, () => CanExport);
@@ -117,6 +120,58 @@ public sealed class WpdCaptureStageViewModel : ObservableObject
     internal Func<string?>? ChooseExportFile { get; set; }
     internal bool StartsRealAgent => _host?.StartsRealAgent == true;
     internal string DiagnosticText => _host?.DiagnosticText ?? string.Empty;
+
+    public IReadOnlyList<string> FocusCameras => TrustedStage ? _client!.RegisteredAliases : [];
+    public string? FocusAlias
+    {
+        get => _focusAlias;
+        set
+        {
+            if (value is not null && FocusCameras.Contains(value, StringComparer.Ordinal) && SetProperty(ref _focusAlias, value))
+            {
+                OnPropertyChanged(nameof(SelectedFocus));
+                OnPropertyChanged(nameof(FocusReason));
+                _focus.NotifyCanExecuteChanged();
+            }
+        }
+    }
+    public WpdV3FocusRow? SelectedFocus => _state?.Focus.FirstOrDefault(row => row.Alias == FocusAlias);
+    public string FocusReason
+    {
+        get
+        {
+            if (!IsPreparationVisible)
+                return "撮影準備画面でフォーカスを操作できます";
+            if (SelectedFocus is not { } focus || !ReadyForAgentPress || _waitingForCapture)
+                return WaitingForState;
+
+            return string.Join(Environment.NewLine,
+                new[] { focus.AutoFocus.Reason, focus.Near.Reason, focus.Far.Reason }
+                    .Where(reason => reason.Length > 0 && reason != focus.Text)
+                    .Distinct(StringComparer.Ordinal));
+        }
+    }
+    public ICommand FocusCommand => _focus;
+    private WpdV3PressStatus? FocusAction(string? action) => action switch
+    {
+        "AutoFocus" => SelectedFocus?.AutoFocus,
+        "FocusNear" => SelectedFocus?.Near,
+        "FocusFar" => SelectedFocus?.Far,
+        _ => null,
+    };
+
+    private bool CanSendFocus(string? action, string? alias) =>
+        alias is not null && alias == FocusAlias && _screenAllowsActions &&
+        IsPreparationVisible && !_waitingForCapture && FocusAction(action) is { Allowed: true };
+
+    private Task FocusAsync(string? action)
+    {
+        if (!ReadyForAgentPress || FocusAlias is not { } alias || !CanSendFocus(action, alias) ||
+            FocusAction(action) is not { } press)
+            return Task.CompletedTask;
+        return SendAsync((client, token) => client.FocusAsync(press.Press, alias, token),
+            canSend: () => CanSendFocus(action, alias));
+    }
 
     public ICommand CaptureCommand => _capture;
     public ICommand OutputCommand => _output;
@@ -378,6 +433,8 @@ public sealed class WpdCaptureStageViewModel : ObservableObject
     internal async Task ApplyStateAsync(WpdV3StateResult? state, WpdV3CompositeFrameResult? frame = null)
     {
         _state = TrustedStage ? state : null;
+        if (_state is not null && (_focusAlias is not { } alias || !FocusCameras.Contains(alias, StringComparer.Ordinal)))
+            _focusAlias = FocusCameras.FirstOrDefault();
         if (_state is null || !ReferenceEquals(_state, _sentAgainst))
             _sentAgainst = null;
 
@@ -522,7 +579,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject
     }
 
     private async Task SendAsync(Func<IWpdCameraAgentClientV3, CancellationToken, Task<WpdV3Reply<WpdV3PressResult>>> send,
-        bool capture = false)
+        bool capture = false, Func<bool>? canSend = null)
     {
         _busy = true;
         _notice = string.Empty;
@@ -537,6 +594,8 @@ public sealed class WpdCaptureStageViewModel : ObservableObject
                     await ApplyStateAsync(null).ConfigureAwait(true);
                     return;
                 }
+                if (canSend is not null && !canSend())
+                    return;
                 _sentAgainst = _state;
                 var reply = await send(active, _lifetime.Token).ConfigureAwait(true);
                 if (reply.Refusal is { } refusal)
@@ -662,6 +721,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject
     private void NotifyControls()
     {
         OnPropertyChanged(string.Empty);
+        _focus.NotifyCanExecuteChanged();
         _capture.NotifyCanExecuteChanged();
         _retake.NotifyCanExecuteChanged();
         _output.NotifyCanExecuteChanged();

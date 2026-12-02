@@ -57,6 +57,7 @@ struct FakeLive {
     WpdAgentCameraState camera{WpdAgentCameraState::Stopped};
     WpdAgentV2Placement placement;
     bool start_allowed{true};
+    std::optional<std::uint32_t> frame_age_ms;
     std::uint32_t returned_serial{};
     bool capture_transitions{};
     bool finish_live_close{};
@@ -76,6 +77,10 @@ public:
             WpdAgentCameraStatus camera;
             camera.alias = alias;
             camera.state = live_.camera;
+            if (live_.frame_age_ms) {
+                camera.frame_count = 1;
+                camera.frame_age_ms = live_.frame_age_ms;
+            }
             state.cameras.push_back(camera);
             state.level.push_back({alias, "カメラ", WpdAgentV2LevelMark::None, "水準器"});
         }
@@ -135,13 +140,14 @@ WpdAgentV3StatePayload State(Dispatcher& dispatcher) {
     return std::get<WpdAgentV3StatePayload>(response.response.payload);
 }
 
-WpdAgentV3Response SendPress(Dispatcher& dispatcher, Press press, std::uint32_t serial, unsigned sequence) {
+WpdAgentV3Response SendPress(Dispatcher& dispatcher, Press press, std::uint32_t serial, unsigned sequence, std::string alias = {}) {
     WpdAgentV3Request request;
     request.request_id = "test-press";
     request.operation = WpdAgentV3Operation::Press;
     request.press = press;
     const auto id = std::to_string(sequence);
     request.press_id = std::string(32 - id.size(), '0') + id;
+    request.camera_alias = std::move(alias);
     if (press == Press::ReleaseCameraHold) request.seen_hold_serial = serial;
     else if (press == Press::ApproveCaptureSettings) request.seen_settings_serial = serial;
     else request.seen_serial = serial;
@@ -163,6 +169,55 @@ WpdAgentCaptureSettingsValues KnownSettings() {
     // All data is synthetic. The fixed-order arrays include each PTP property's actual encoded length.
     return {{{0}, {2}, {10, '7', 0, '3', 0, '6', 0, '0', 0, 'x', 0, '4', 0, '9', 0, '1', 0, '2', 0, 0, 0}, {1},
         {1, 0}, {0}, {100, 0}, {125, 0, 0, 0}, {32, 3}, {2, 0}, {2, 0}}};
+}
+
+void TestFocusSession() {
+    const Sandbox sandbox;
+    FakeLive live;
+    bool writing = false, reserved = false;
+    unsigned reserves = 0;
+    WpdAgentStage3Boundaries<FakeStage2> boundaries{records::TrustedRecordRoot::ForKnownFolder(), [] { return kRegistration; }};
+    boundaries.settings_write_hold = [&] {
+        return SettingsWriteHoldsCapture(writing ? std::optional<std::string_view>("incomplete synthetic record") : std::nullopt, true);
+    };
+    boundaries.focus_busy = [&](FakeStage2&) { return reserved; };
+    boundaries.focus_view = [&](FakeStage2&, const std::string& alias) {
+        WpdAgentV3FocusRow row;
+        row.alias = alias;
+        const bool running = alias == kAliases.back() && reserved;
+        const bool allowed = alias == kAliases.back() && !running;
+        const std::string why = allowed ? "" : "前の操作が終わるまで待ってください";
+        row.auto_focus = {Press::AutoFocus, allowed, why};
+        row.focus_near = {Press::FocusNear, allowed, why};
+        row.focus_far = {Press::FocusFar, allowed, why};
+        row.status = running ? WpdAgentV3FocusStatus::Running : WpdAgentV3FocusStatus::Idle;
+        return row;
+    };
+    boundaries.reserve_focus = [&](FakeStage2&, const std::string& alias, Press press) {
+        Check(alias == kAliases.back() && press == Press::FocusFar && !reserved, "one pending drive for the selected body");
+        ++reserves;
+        return reserved = true;
+    };
+    Session session(boundaries, live);
+    Dispatcher dispatcher(session, 1, [] { return true; });
+    Refused(SendPress(dispatcher, Press::FocusFar, 0, 1, kAliases.back()), Code::LiveNotRunning);
+    live.camera = WpdAgentCameraState::Live;
+    live.start_allowed = false;
+    live.frame_age_ms = 2000;
+    Refused(SendPress(dispatcher, Press::FocusFar, 0, 2, kAliases.back()), Code::FocusUnavailable);
+    live.frame_age_ms = 12;
+    writing = true;
+    Refused(SendPress(dispatcher, Press::FocusFar, 0, 3, kAliases.back()), Code::SettingsWriteHold);
+    writing = false;
+    const auto state = State(dispatcher);
+    Check(state.focus.size() == kAliases.size() && !state.focus.front().focus_far.allowed && state.focus.back().focus_far.allowed,
+        "a focus button describes its own body");
+    Refused(SendPress(dispatcher, Press::FocusFar, 0, 4, kAliases.front()), Code::FocusUnavailable);
+    Check(reserves == 0, "startup and rejected presses drive neither body");
+    Check(SendPress(dispatcher, Press::FocusFar, 0, 5, kAliases.back()).success, "target press accepted");
+    Check(!SendPress(dispatcher, Press::FocusFar, 0, 5, kAliases.back()).success, "same press not repeated");
+    Refused(SendPress(dispatcher, Press::AutoFocus, 0, 6, kAliases.back()), Code::FocusUnavailable);
+    Check(reserves == 1 && !State(dispatcher).focus.back().auto_focus.allowed, "busy body has no queue");
 }
 
 void TestSession() {
@@ -356,6 +411,7 @@ void TestCaptureDispatch() {
     dispatcher.Tick();
     Check(workers.load() == 0, "capture waits for verified closure");
     Refused(SendPress(dispatcher, Press::CapturePair, 0, 4), Code::CaptureRunning);
+    Refused(SendPress(dispatcher, Press::FocusNear, 0, 100, kAliases.front()), Code::CaptureRunning);
     live.finish_live_close = true;
     for (const auto end = WpdAgentStillClock::now() + std::chrono::seconds{2}; !finished && WpdAgentStillClock::now() < end;) {
         dispatcher.Tick();
@@ -554,6 +610,7 @@ int main(int argc, char** argv) {
     try {
         Check(argc == 2, "expected the source folder");
         TestSession();
+        TestFocusSession();
         TestCaptureDispatch();
         TestImmutableRecords();
         TestSourceBoundaries(argv[1]);

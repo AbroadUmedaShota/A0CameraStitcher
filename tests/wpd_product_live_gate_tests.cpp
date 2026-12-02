@@ -1,11 +1,13 @@
 // Contracts of the product Live View send gate (ADR-0036 decision 2, item 1-a).
 // In-process WPD value objects only: no device, no camera, no transport.
-#include "a0/phase0/experimental/wpd_product_live_gate.hpp"
+#include "a0/phase0/experimental/wpd_product_live_focus.hpp"
 #include "a0/phase0/experimental/d810_preview.hpp"
+#include "a0/phase0/experimental/preview_focus.hpp"
 #include <chrono>
 #include <initializer_list>
 #include <iostream>
 #include <string>
+#include <thread>
 #include <vector>
 
 using namespace a0::phase0::experimental;
@@ -746,10 +748,159 @@ void Cleanup() {
     }
 }
 
+void MalformedFocusDrives() {
+    for (int variant = 0; variant < 8; ++variant) {
+        WpdProductLiveGate gate;
+        StartUp(gate);
+        ProductLiveFocusTurn turn(gate);
+        const auto now = Clock::now();
+        check(turn.BeginFrame(), "fresh frame");
+        turn.EndFrame(now);
+        check(turn.Reserve(LiveFocusAction::Near, false, false, now), "one near drive");
+        const auto result = turn.RunReserved(
+            [](Time) -> std::optional<DWORD> { return 0x2001; }, [](Time) { return 0U; },
+            [&](const WpdValues& valid, Time deadline) -> std::optional<WpdLiveViewCommandResult> {
+                auto changed = Exec(Kind::WithoutData, 0x9204, {1, 10});
+                switch (variant) {
+                case 0: changed = Exec(Kind::WithoutData, 0x9204, {2, 10}); break;
+                case 1: changed = Exec(Kind::WithoutData, 0x9204, {1, 11}); break;
+                case 2: changed = Exec(Kind::WithoutData, 0x9204, {1, 10, 0}); break;
+                case 3: changed = Exec(Kind::ToWrite, 0x9204, {1, 10}); break;
+                case 4: changed = Exec(Kind::WithoutData, 0x90c1, {}); break;
+                case 5: changed = Exec(Kind::WithoutData, (1U << 16) | 0x9204U, {1, 10}); break;
+                case 6: changed->SetUnsignedIntegerValue(WPD_PROPERTY_MTP_EXT_TRANSFER_NUM_BYTES_TO_READ, 10); break;
+                case 7: break; // the exact drive at its deadline
+                }
+                check(!gate.AdmitFocus(turn, changed.Get(), variant == 7 ? deadline : now), "malformed or expired drive is refused");
+                check(!gate.AdmitFocus(turn, valid.Get(), now), "a failed admission cannot arm a second drive");
+                return {};
+            }, [] { check(false, "an unsent request has a known result"); });
+        check(result && result->result == LiveFocusResult::Stopped, "local refusal sends nothing");
+    }
+}
+
+void FocusAdmissionRequiresChecksAndOwningWorker() {
+    WpdProductLiveGate gate;
+    StartUp(gate);
+    ProductLiveFocusTurn turn(gate);
+    const auto now = Clock::now();
+    check(turn.BeginFrame(), "fresh frame");
+    turn.EndFrame(now);
+    check(turn.Reserve(LiveFocusAction::AutoFocus, false, false, now), "autofocus reserved");
+    const auto drive = Exec(Kind::WithoutData, 0x90c1, {});
+    const auto result = turn.RunReserved(
+        [&](Time) -> std::optional<DWORD> {
+            check(!gate.AdmitFocus(turn, drive.Get(), Clock::now()), "readiness does not arm the drive");
+            return 0x2001;
+        },
+        [&](Time) {
+            check(!gate.AdmitFocus(turn, drive.Get(), Clock::now()), "mode has not been approved");
+            return 0U;
+        },
+        [&](const WpdValues&, Time) -> std::optional<WpdLiveViewCommandResult> {
+            bool other_admitted = true;
+            std::thread other([&] { other_admitted = gate.AdmitFocus(turn, drive.Get(), Clock::now()); });
+            other.join();
+            check(!other_admitted, "another thread cannot spend the worker's press");
+            turn.Retire();
+            check(!gate.AdmitFocus(turn, drive.Get(), Clock::now()), "stop before dispatch spends the press");
+            return {};
+        },
+        [] { check(false, "stopping before dispatch leaves no uncertain drive"); });
+    check(result && result->result == LiveFocusResult::Stopped, "stop between arming and dispatch sends nothing");
+    check(!turn.BeginFrame() && !turn.Reserve(LiveFocusAction::AutoFocus, false, false, Clock::now()),
+        "a retired lane does not reopen");
+}
+
+void FocusBetweenFrames() {
+    using Action = LiveFocusAction;
+    using Result = LiveFocusResult;
+    for (const auto action : {Action::AutoFocus, Action::Near, Action::Far}) {
+        for (const DWORD mode : {0U, 2U, 3U, 4U, 99U}) {
+            WpdProductLiveGate gate, other;
+            StartUp(gate);
+            StartUp(other);
+            ProductLiveFocusTurn turn(gate);
+            const auto now = Clock::now();
+            check(!turn.Reserve(action, false, false, now), "no first frame");
+            check(turn.BeginFrame() && !turn.Reserve(action, false, false, now), "no focus during a frame");
+            turn.EndFrame(now);
+            check(!turn.Reserve(action, true, false, now) && !turn.Reserve(action, false, true, now), "capture and writing block focus");
+            check(!turn.Reserve(action, false, false, now + std::chrono::seconds(2)), "a stale frame blocks focus");
+            check(turn.Reserve(action, false, false, now) && !turn.Reserve(action, false, false, now), "one press only");
+            std::string order;
+            int stops = 0;
+            const auto result = turn.RunReserved(
+                [&](Time) -> std::optional<DWORD> { order += "R"; return 0x2001; },
+                [&](Time) { order += "M"; return mode; },
+                [&](const WpdValues& request, Time) {
+                    order += "D";
+                    check(!other.AdmitFocus(turn, request.Get(), now), "a press belongs to one camera");
+                    check(!gate.Admit(request.Get(), now), "the normal live port is closed");
+                    check(gate.AdmitFocus(turn, request.Get(), now), "the armed command is admitted");
+                    gate.Observe(FinalReply());
+                    check(!gate.AdmitFocus(turn, request.Get(), now), "authorization was spent");
+                    return InspectWpdLiveViewCommand(S_OK, FinalReply().results.Get(), true);
+                }, [&] { ++stops; });
+            const bool allowed = mode == 0 || (mode == 2 && action == Action::AutoFocus);
+            check(result && order == (allowed ? "RMDR" : "RM"), "ready, mode, one drive, ready");
+            check(result && (result->result == Result::Completed) == allowed && stops == 0, "only an allowed mode can complete");
+            std::string preview_order;
+            const auto preview = RunLiveFocus(action,
+                [&]() -> std::optional<DWORD> { preview_order += "R"; return 0x2001; },
+                [&] { preview_order += "M"; return mode; }, [] { return true; },
+                [&](Action drive) {
+                    preview_order += "D";
+                    check(AllowedD810PreviewRequest(BuildPreviewFocusRequest(drive).Get()), "the preview admits the same fixed drive");
+                    return InspectWpdLiveViewCommand(S_OK, FinalReply().results.Get(), true);
+                });
+            check(result && order == preview_order && LiveFocusText(action,*result) == LiveFocusText(action,preview),
+                "the two workers agree on the order and the displayed result");
+        }
+    }
+    for (int scenario = 0; scenario < 5; ++scenario) {
+        WpdProductLiveGate gate, peer_gate;
+        StartUp(gate);
+        StartUp(peer_gate);
+        ProductLiveFocusTurn turn(gate), peer(peer_gate);
+        const auto now = Clock::now();
+        check(turn.BeginFrame(), "frame starts"); turn.EndFrame(now);
+        check(turn.Reserve(Action::Near, false, false, now), "near is reserved");
+        check(peer.BeginFrame(), "the peer can continue frame transfers during a focus press");
+        peer.EndFrame(now);
+        int sends = 0, stops = 0, reads = 0;
+        const auto result = turn.RunReserved(
+            [&](Time) -> std::optional<DWORD> {
+                if (++reads == 2 && scenario == 1) return {};
+                return reads == 2 && scenario == 2 ? 0xa002U : 0x2001U;
+            },
+            [&](Time) { if (scenario == 3) turn.Retire(); return 0U; },
+            [&](const WpdValues& request, Time) {
+                check(gate.AdmitFocus(turn, request.Get(), now), "fixed fine step");
+                ++sends;
+                if (scenario == 0) {
+                    gate.TransportFailed();
+                    throw std::runtime_error("unknown completion");
+                }
+                const auto reply = FinalReply(scenario == 4 ? 0x2005U : 0x2001U);
+                gate.Observe(reply);
+                return InspectWpdLiveViewCommand(reply.status, reply.results.Get(), true);
+            }, [&] { ++stops; turn.Retire(); peer.Retire(); });
+        check(sends == (scenario == 3 ? 0 : 1), "no retry after refusal, stop or lost reply");
+        check(result && result->result == (scenario < 2 ? Result::Uncertain : scenario == 3 ? Result::Stopped : Result::CameraRefused),
+            "unknown, out of focus and stopped have distinct results");
+        check(stops == (scenario < 2 ? 1 : 0), "unknown completion stops the pair");
+        check(peer.BeginFrame() == (scenario >= 2), "the peer stops only when completion is uncertain");
+    }
+}
+
 } // namespace
 
 int main() {
     if (FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) return 2;
+    MalformedFocusDrives();
+    FocusAdmissionRequiresChecksAndOwningWorker();
+    FocusBetweenFrames();
     AdmittedShapes();
     RefusedOperations();
     KindAndArguments();

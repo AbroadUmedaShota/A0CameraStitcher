@@ -249,7 +249,7 @@ void CheckPressRefusals(const fs::path& root) {
     const auto index = ReadFixture(root / "index.json");
     const auto& codes = Field(index, "pressNotAllowedCodes").array;
     const auto& refusals = Field(Field(hello, "payload"), "pressRefusals").array;
-    Require(codes.size() == 15 && refusals.size() == codes.size(), "wrong fixture refusal count");
+    Require(codes.size() == 16 && refusals.size() == codes.size(), "wrong fixture refusal count");
     Require(text::kPressRefusals.size() == codes.size(), "wrong generated refusal count");
     for (std::size_t i = 0; i < codes.size(); ++i) {
         const auto& entry = text::kPressRefusals[i];
