@@ -320,6 +320,14 @@ endfunction()
 # Every integer literal of `text` whose low 32 bits are one of the two focus codes.
 function(a0_focus_opcode_literals text out)
     string(TOLOWER "${text}" lower)
+    # The match keeps the one character before the number. A CMake list reads `[` and `]` as a bracket that holds the separators up to its
+    # close, and `;` and `\` as list syntax: a token such as `[6` would swallow every later token into one element, and the numbers after it
+    # would not be read. The four characters are none of the characters of a number and all of them stand before one only as that one
+    # character, so a space in their place gives the same tokens.
+    string(REPLACE "[" " " lower "${lower}")
+    string(REPLACE "]" " " lower "${lower}")
+    string(REPLACE ";" " " lower "${lower}")
+    string(REPLACE "\\" " " lower "${lower}")
     string(REGEX MATCHALL "(^|[^0-9a-z_.'])(0x[0-9a-f']+|0b[01']+|[0-9][0-9']*)[ulz]*" tokens "${lower}")
     list(TRANSFORM tokens REPLACE "^[^0-9]" "")
     list(REMOVE_DUPLICATES tokens)
@@ -2085,6 +2093,11 @@ endif()
 a0_focus_opcode_literals("${agent_all}\nconst unsigned injected_code=37380;\n" agent_literal_copy)
 if(NOT agent_literal_copy)
     list(APPEND failures "blind: the literal check of the Agent's unit does not see a focus code in decimal")
+endif()
+# A short text with the list syntax of CMake before the code: an index in brackets and a backslash. The check reads every number after them.
+a0_focus_opcode_literals("int a[6];int b[7]={1,2};const char* c=\"\\\\\";const unsigned injected_code=37380;" bracket_literal_copy)
+if(NOT bracket_literal_copy)
+    list(APPEND failures "blind: the literal check does not see a focus code after an index in brackets")
 endif()
 a0_focus_opcode_literals("const unsigned not_a_code=0x9205;const unsigned also_not=37381;" unit_literal_copy)
 if(unit_literal_copy)
