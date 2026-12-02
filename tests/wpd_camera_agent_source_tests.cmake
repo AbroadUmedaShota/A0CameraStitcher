@@ -94,13 +94,13 @@ endforeach()
 # Includes that must not be read by the Agent's translation unit: the card deletion and the development map; the reader of the answers; the
 # estimate of the live C; the development tool of a condition (v1 to v3 and its command line), the made-up S and the made-up pair of the tests,
 # and the job of a recalibration; the parts of the development window (its preview, settings and recalibration files, the controls of the
-# placement and the record of the live frames).
+# placement, the record of the live frames, and its focus send port and press, which the tests share with it).
 set(forbidden_includes "/phase0/phase0.hpp" "/phase0/wpd_transport.hpp"
     "/experimental/wpd_camera_agent_v2_response_reader.hpp" "/experimental/wpd_camera_agent_v3_response_reader.hpp"
     "/experimental/wpd_still_capture.hpp" "/record_store/caller_paths.hpp" "/record_root_test_seam"
     "/live_registration_estimate.hpp" "/fixed_composite_tool" "/synthetic_live_view_maps.hpp" "/pair_review_synthetic.hpp"
     "/recalibration_job.hpp" "/experimental/wpd_dual_preview_" "/experimental/wpd_settings_" "/experimental/wpd_recalibration_"
-    "/live_placement_controls_ui.hpp" "/live_frame_record.hpp")
+    "/live_placement_controls_ui.hpp" "/live_frame_record.hpp" "/experimental/preview_live_focus_camera.hpp")
 # Restricted names have exact repository path and count pairs (label|regex|path|maximum...). Encode regex alternation as @OR@ to leave
 # the field delimiter unambiguous. The condition writers may be declared by the condition headers, and the link map checks their absence.
 set(a0_name_boundary_start "(^|[^A-Za-z0-9_])")
@@ -137,6 +137,9 @@ set(allowed_once
 # root). Its only effect is to refuse more when the Nikon SDK definition is present, and the isolation stops configure when it is.
 set(allowed_conditional_file "src/phase0/hardware_process_lease.cpp")
 set(allowed_conditional_line "#if defined(A0_NIKON_SDK_AVAILABLE)")
+# What follows the start of a line in a line marker or a hidden directive (a0_check_files): # or %:, then line, a digit, a comment or a
+# backslash. No file that a unit reads has one.
+set(line_marker_tail "[ \t]*(#|%:)[ \t]*(line([^A-Za-z0-9_]|$)|[0-9]|/|\\\\)")
 
 # ---------------------------------------------------------------------------------------------------------------------------
 # The focus press (LIVE_FOCUS_ENABLED, from A0_BUILD_WPD_CAMERA_AGENT_LIVE_FOCUS). In the standard build the two focus operation codes stay
@@ -160,6 +163,11 @@ set(allowed_conditional_line "#if defined(A0_NIKON_SDK_AVAILABLE)")
 # (hexadecimal, decimal, octal and binary, any case, leading zeros, digit separators and suffixes) and its low 32 bits must not be either
 # code: a code written another way, or with other upper bits, is refused anywhere. A value that is computed (0x9203+1) is not a literal
 # and is not seen by that part; the last guard against it is the comparison at the send port.
+# What the fixed bodies stand on is not fixed here: the functions they call (ProductLiveUnsigned32 and ProductLiveGuid of
+# wpd_product_live_gate.hpp, BuildWpdLiveViewOperation of wpd_live_view_codec.cpp) and the != of two GUIDs (guiddef.h of the SDK). A change
+# there changes what the two bodies do without changing their text. Those functions are not replaced by neutral words, so the forbidden
+# words and the literal check still read them, and the tests run the two bodies with them (tests/wpd_product_live_gate_tests.cpp and
+# tests/wpd_product_live_focus_camera_tests.cpp).
 if(NOT DEFINED LIVE_FOCUS_ENABLED)
     set(LIVE_FOCUS_ENABLED OFF)
 endif()
@@ -896,6 +904,19 @@ function(a0_check_files prefix out)
                 get_filename_component(name "${file}" NAME)
                 list(APPEND violations "${name} has ${number} preprocessor conditional(s)")
             endif()
+            # A line marker written by hand (#line, or # and a number as a preprocessor writes it) would make the lines after it look like
+            # lines of another file, which a0_load_sections leaves unread although they are compiled. None is allowed in a file that the unit
+            # reads, and neither is a directive whose name is hidden behind a comment or a line continuation, or spelled with the digraph %:.
+            # The whole file is read (file(STRINGS) reads strings of ASCII and may start a new one after a byte that is not ASCII, so that the
+            # # of a Japanese sentence such as "(#309)" would look like the start of a line); only a # at the start of a line counts, and on
+            # the first line also after bytes that are not printable ASCII (a byte order mark).
+            file(READ "${read_file}" whole_file)
+            # A carriage return ends a line as well (a lone one too); an empty line more changes nothing here.
+            string(REPLACE "\r" "\n" whole_file "${whole_file}")
+            if("\n${whole_file}" MATCHES "\n${line_marker_tail}" OR "${whole_file}" MATCHES "^[^ -~\t\n]+${line_marker_tail}")
+                get_filename_component(name "${file}" NAME)
+                list(APPEND violations "${name} has a line marker or a hidden directive written by hand (#line, # and a number, a comment or a line continuation after #, %:)")
+            endif()
         else()
             list(APPEND violations "a file that the translation unit reads cannot be opened for the #if check")
         endif()
@@ -1516,6 +1537,42 @@ endif()
 set(conditional_probe_RAW_1 "${root_path}/src/phase0/include/a0/phase0/phase0.hpp")
 a0_check_files(conditional_probe conditional_violations)
 a0_expect("an include of phase0.hpp" conditional_violations "reads /phase0/phase0.hpp")
+# The development window's focus send port and press, shared with the tests: a unit that reads them is reported by their path.
+set(conditional_probe_RAW_1 "${root_path}/src/phase0/include/a0/phase0/experimental/preview_live_focus_camera.hpp")
+a0_check_files(conditional_probe conditional_violations)
+a0_expect("an include of preview_live_focus_camera.hpp" conditional_violations "reads /experimental/preview_live_focus_camera[.]hpp")
+
+# A line marker written by hand: each spelling in a file that the unit reads is reported. The text is written as it is (the first copy of
+# the list starts the file with a byte that is not printable ASCII, as a byte order mark would).
+function(a0_line_marker_violations name text out)
+    file(WRITE "${WORK_DIR}/${name}.hpp" "${text}")
+    set(marker_probe_COUNT 1)
+    set(marker_probe_RAW_1 "${WORK_DIR}/${name}.hpp")
+    a0_check_files(marker_probe result)
+    set(${out} "${result}" PARENT_SCOPE)
+endfunction()
+string(ASCII 1 not_printable)
+a0_line_marker_violations(marker_first_line "${not_printable}#line 1 \"C:/outside/injected.hpp\"\nint hidden = 1\n" marker_result)
+a0_expect("#line after a byte that is not printable on the first line" marker_result "line marker or a hidden directive")
+a0_line_marker_violations(marker_line "int shown = 1\n#line 1 \"C:/outside/injected.hpp\"\nint hidden = 1\n" marker_result)
+a0_expect("#line written by hand" marker_result "line marker or a hidden directive")
+a0_line_marker_violations(marker_number "int shown = 1\n  #  12 \"C:/outside/injected.hpp\"\nint hidden = 1\n" marker_result)
+a0_expect("# and a number written by hand" marker_result "line marker or a hidden directive")
+a0_line_marker_violations(marker_comment "int shown = 1\n#/**/line 3\nint hidden = 1\n" marker_result)
+a0_expect("#line with a comment after #" marker_result "line marker or a hidden directive")
+a0_line_marker_violations(marker_continued "int shown = 1\n#\\\nline 4\nint hidden = 1\n" marker_result)
+a0_expect("#line with a line continuation after #" marker_result "line marker or a hidden directive")
+a0_line_marker_violations(marker_digraph "int shown = 1\n%:line 5\nint hidden = 1\n" marker_result)
+a0_expect("#line spelled with the digraph" marker_result "line marker or a hidden directive")
+a0_line_marker_violations(marker_carriage "int shown = 1\r#line 6\rint hidden = 1\r" marker_result)
+a0_expect("#line after a lone carriage return" marker_result "line marker or a hidden directive")
+# Not a line marker: a # in the middle of a line or in a string, the ordinary directives, and a word that starts with line.
+a0_line_marker_violations(marker_none
+    "#pragma once\n#include <windows.h>\n#define A0_SAMPLE 1\n#undef A0_SAMPLE\n// A sentence with (#309) and #line 7 in it\nconst char* text = \"# 8\"\nint a = b # 9\n#lineup\n"
+    marker_result)
+if(marker_result)
+    list(APPEND failures "the line marker check reports a file without a line marker (${marker_result})")
+endif()
 
 # The one allowed conditional: this exact line, once, in this one file. Copies of that file with one change made on purpose are read
 # through the same path (the copy is read; the path that is judged is the one of the real file).
