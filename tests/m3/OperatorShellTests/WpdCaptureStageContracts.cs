@@ -252,7 +252,10 @@ internal static class WpdCaptureStageContracts
             autoFocus.Command.Execute(autoFocus.CommandParameter);
             laterState.SetResult(WpdV3Reply<WpdV3StateResult>.Accepted(holdState));
             await poll;
-            await System.Windows.Threading.Dispatcher.Yield();
+            // The waiting press resumes on the dispatcher after the read, and the command clears its own running
+            // flag in a later dispatcher step still. A single Background yield can return between the two, so the
+            // queue is drained below every pending step before the press is judged.
+            await window.Dispatcher.InvokeAsync(static () => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
             client.StateReplyOverride = null;
             Check.Equal(beforeFocus, client.Calls.Count);
             Check.False(autoFocus.IsEnabled, "A focus press waiting for a state read cannot use a stale permission.");
