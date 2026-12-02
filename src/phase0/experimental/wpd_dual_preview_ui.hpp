@@ -61,6 +61,9 @@ struct CaptureUiOutcome {StillCaptureOutcome capture;std::optional<a0::m2::exper
     // (recalibration_text.hpp, UTF-8), which the status row shows under the composite. Empty: the calibration was checked, had no mark, or
     // the build does not read the mark.
     std::string composed_on_unchecked;
+    // The row of the calibration's flow under a composite that the flow made without calibrating (a drawing pair that only the deadline or a hold
+    // stopped): the shared sentence (recalibration_text.hpp, UTF-8), as the camera program's row `calibration`. Empty for every other capture.
+    std::string calibration_note;
     std::wstring hold_status;};
 // The state of the mark of the calibration in force, fixed on the UI thread when a composite is about to be made and handed to the worker that
 // makes it. `row` is the shared sentence for a composite on an unchecked calibration, or none; `state_code` is the spelling of the state that the
@@ -2130,6 +2133,7 @@ std::wstring SavedCaptureStatus(const CaptureUiOutcome& result){
     if(result.review && result.review->fixed_composite_registration)
         for(const auto& line:DescribeRegistrationReview(*result.review).status)status+=std::wstring(L"\n")+WidenUtf8(line);
     if(result.review && result.review->automatic)status+=L" / "+StillAlignmentLine(*result.review->automatic);
+    if(!result.calibration_note.empty())status+=L"\n"+WidenUtf8(result.calibration_note);
     if(result.review && !result.composed_on_unchecked.empty())status+=L"\n"+WidenUtf8(result.composed_on_unchecked);
     if(result.camera_deadline_passed)status+=L"\n"+WidenUtf8(std::string(capture_stage_text::kDeadlineWarning.text));
     else if((result.pair_originals_published || result.capture.published) && !result.capture.success && result.capture.closed)
