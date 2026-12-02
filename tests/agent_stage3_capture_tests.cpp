@@ -15,8 +15,10 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <thread>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -290,6 +292,8 @@ void PreflightApprovalAndVerifiedCapture() {
     std::array<Fake, 2> body;
     std::array<unsigned, 2> closed{};
     std::array<bool, 2> opened{};
+    std::optional<std::pair<std::size_t, ProductCaptureSession>> media_refusal;
+    std::vector<std::string> diagnostic_lines;
     bool approved = false;
     for (auto& camera : body) {
         camera.capture_setting = [](DWORD code) -> std::vector<unsigned char> {
@@ -308,12 +312,14 @@ void PreflightApprovalAndVerifiedCapture() {
     WpdAgentStillCaptureBoundaries io;
     io.current_registration_digest = [&] { return digest; };
     io.settings_write_hold = [] { return false; };
+    io.log = [&](std::string_view line) { diagnostic_lines.emplace_back(line); };
     io.open = [&](std::string_view alias, ProductCaptureSession phase) {
         Check(approved || phase == ProductCaptureSession::Preflight, "unapproved settings never open an exposure session");
         Check(alias == "CAM-A" || alias == "CAM-B", "camera opening uses a registered alias");
         const std::size_t index = alias == "CAM-A" ? 0 : 1;
         Check(!opened[index], "each camera has only one active session");
         opened[index] = true;
+        body[index].recording_media.front() = media_refusal == std::pair{index, phase} ? 0 : 1;
         return WpdAgentStillPort{
             [&, index](auto* command) {
                 auto reply = body[index].Emulate(command);
@@ -338,11 +344,35 @@ void PreflightApprovalAndVerifiedCapture() {
         "unapproved settings close both cameras and send no shutter");
     Check(ReadCameraHolds(holds, location, aliases, digest).holds.empty(), "fully observed nonshooting preflight clears its marks");
     Check(result.mat_tilt_sources.empty(), "a capture that sent no shutter hands no originals to the tilt against the mat");
+    Check(diagnostic_lines.empty(), "a stop for unapproved settings is not a recording media refusal");
 
     const auto approval = WpdAgentCaptureApprovalRecord(digest, result.settings->bodies[0]);
     records::WriteApprovedSettingsExclusive(root, std::vector<unsigned char>(approval.begin(), approval.end()),
         WpdAgentStillClock::now() + std::chrono::seconds{5});
     approved = true;
+
+    const auto check_media_refusal = [&](std::string_view run_name, std::size_t lane, ProductCaptureSession phase,
+        const char* expected_line) {
+        media_refusal = std::pair{lane, phase};
+        diagnostic_lines.clear();
+        WpdAgentStillCaptureRequest refused_request{records::RunId::Check(run_name).value(), {"CAM-A", "CAM-B"}, digest,
+            WpdAgentStillClock::now() + std::chrono::seconds{10}, {}};
+        WpdAgentStillCaptureControl refused_control;
+        const auto refused = RunWpdAgentStillCapture(refused_request, io, root, holds, refused_control);
+        Check(diagnostic_lines == std::vector<std::string>{expected_line},
+            "the diagnostic reports only the refused camera alias and check stage");
+        Check(refused.result.camera_side == WpdAgentV3CameraSide::NotSent && body[0].shutters == 0 &&
+            body[1].shutters == 0 && !opened[0] && !opened[1] && !refused.may_restart,
+            "a recording media refusal closes both cameras without a shutter");
+        Check(ReadCameraHolds(holds, location, aliases, digest).holds.empty(), "a known nonshooting refusal clears its marks");
+    };
+    check_media_refusal("run-100-3", 0, ProductCaptureSession::Preflight,
+        "capture_recording_media_refused camera=CAM-A stage=check");
+    check_media_refusal("run-100-4", 1, ProductCaptureSession::Capture,
+        "capture_recording_media_refused camera=CAM-B stage=recheck");
+    media_refusal.reset();
+    diagnostic_lines.clear();
+    const auto closed_before_capture = closed;
 
     const auto fixture = fs::path(__FILE__).parent_path() / "fixtures" / "rig-profile-v2" / "calibrated-draft.json";
     const auto profile = synthetic::ReadText(fixture);
@@ -387,8 +417,10 @@ void PreflightApprovalAndVerifiedCapture() {
     const auto completed = RunWpdAgentStillCapture(capture, io, root, holds, capture_control);
     Check(shutter_order == std::vector<std::size_t>{0, 1} && body[0].shutters == 1 && body[1].shutters == 1,
         "approved capture sent one shutter to each camera in A/B order");
-    Check(body[0].object_reads == 1 && body[1].object_reads == 1 && closed == std::array<unsigned, 2>{3, 3} &&
+    Check(body[0].object_reads == 1 && body[1].object_reads == 1 &&
+        closed[0] == closed_before_capture[0] + 2 && closed[1] == closed_before_capture[1] + 2 &&
         !opened[0] && !opened[1], "both originals were downloaded once and all preflight and capture sessions closed");
+    Check(diagnostic_lines.empty(), "matching recording media is not logged as a refusal");
     Check(completed.result.camera_side == WpdAgentV3CameraSide::Complete && completed.may_restart &&
         ReadCameraHolds(holds, location, aliases, digest).holds.empty(), "verified capture cleared both prospective holds");
     Check(completed.result.kind == WpdAgentV3ResultKind::Composite && completed.result.images.size() == 3 &&

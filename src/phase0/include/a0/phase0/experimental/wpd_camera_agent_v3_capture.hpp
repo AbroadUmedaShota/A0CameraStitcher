@@ -13,6 +13,7 @@
 #include <functional>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 
 namespace a0::phase0::experimental {
@@ -45,6 +46,7 @@ struct WpdAgentStillCaptureBoundaries {
     std::function<std::string()> current_registration_digest;
     std::function<bool()> settings_write_hold;
     std::function<void(const a0::m2::experimental::SavedFixedCompositeRegistration&)> verified_review;
+    std::function<void(std::string_view)> log;
 };
 
 // #437: the operator app's pair capture declares that its live view takes a position corrected from the photos. A constant of the code.
@@ -73,6 +75,20 @@ inline WpdAgentV3Result EmptyResult(const records::RunId& id, ResultReason reaso
 inline bool Close(WpdAgentStillPort& port) noexcept {
     try { return port.close && port.close(); }
     catch (...) { return false; }
+}
+
+inline void LogRecordingMediaRefused(const WpdAgentStillCaptureBoundaries& io, int lane,
+    ProductCaptureSession session) noexcept {
+    constexpr std::array<std::string_view, 2> check{
+        "capture_recording_media_refused camera=CAM-A stage=check",
+        "capture_recording_media_refused camera=CAM-B stage=check"};
+    constexpr std::array<std::string_view, 2> recheck{
+        "capture_recording_media_refused camera=CAM-A stage=recheck",
+        "capture_recording_media_refused camera=CAM-B stage=recheck"};
+    // Only fixed aliases and stages are logged. Failure to log cannot interrupt camera cleanup.
+    try {
+        if (io.log) io.log((session == ProductCaptureSession::Preflight ? check : recheck)[lane]);
+    } catch (...) {}
 }
 
 inline WpdAgentCaptureSettingsValues ReadSettings(WpdProductStillChannel& channel, const WpdStillPreflightRecord& preflight) {
@@ -144,7 +160,10 @@ inline VerifiedStillPair CapturePair(const WpdAgentStillCaptureRequest& request,
             result.kind = refusal.kind;
             result.event_code = refusal.event_code;
             result.out_of_focus = refusal.kind == StillPreflightKind::OutOfFocus;
-            if (refusal.kind == StillPreflightKind::RecordingMedia) failure = ResultReason::RecordingDestination;
+            if (refusal.kind == StillPreflightKind::RecordingMedia) {
+                failure = ResultReason::RecordingDestination;
+                LogRecordingMediaRefused(io, i, ProductCaptureSession::Preflight);
+            }
         } catch (...) {
             result.kind = StillPreflightKind::Transport;
         }
@@ -181,7 +200,10 @@ inline VerifiedStillPair CapturePair(const WpdAgentStillCaptureRequest& request,
         WpdStillRefusal refusal;
         auto prepared = lane.acquisition->Prepare(&report, &refusal);
         if (!prepared.ready) {
-            if (refusal.kind == StillPreflightKind::RecordingMedia) failure = ResultReason::RecordingDestination;
+            if (refusal.kind == StillPreflightKind::RecordingMedia) {
+                failure = ResultReason::RecordingDestination;
+                LogRecordingMediaRefused(io, i, ProductCaptureSession::Capture);
+            }
             return prepared;
         }
         if (ReadSettings(*lane.channel, report) != baseline.bodies[i]) {

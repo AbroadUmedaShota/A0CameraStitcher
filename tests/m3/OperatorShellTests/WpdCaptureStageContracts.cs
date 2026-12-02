@@ -106,6 +106,12 @@ internal static class WpdCaptureStageContracts
             Check.True(stage.ResultRows.SequenceEqual(displayedResult.Rows), "All result rows are carried without rewriting.");
             Check.True(stage.ResultWarnings.SequenceEqual(displayedResult.Warnings), "All native warnings are carried without rewriting.");
             var output = Reach(window, canvas, "WpdOutput");
+            var firstResultRow = displayedResult.Rows[0];
+            var resultText = VisualDescendants<TextBlock>(window).First(text =>
+                text.IsVisible && Equals(text.DataContext, firstResultRow) && text.Text == firstResultRow.Text);
+            var primaryText = (SolidColorBrush)window.FindResource("TextPrimaryBrush");
+            Check.True(resultText.Foreground is SolidColorBrush foreground && foreground.Color == primaryText.Color,
+                "The capture result uses the light text color of the dark theme.");
             Reach(window, canvas, "WpdRetake");
             Check.False(stage.ExportCommand.CanExecute(null), "Opening a result does not allow export.");
             var destination = Path.Combine(root.FullName, "operator-copy.jpg");
@@ -208,21 +214,21 @@ internal static class WpdCaptureStageContracts
     private static Button Reach(MainWindow window, Grid canvas, string id)
     {
         window.UpdateLayout();
-        var button = VisualButtons(window).Single(candidate => AutomationProperties.GetAutomationId(candidate) == id && candidate.IsVisible);
+        var button = VisualDescendants<Button>(window).Single(candidate => AutomationProperties.GetAutomationId(candidate) == id && candidate.IsVisible);
         button.BringIntoView();
         window.UpdateLayout();
         OverlayReach.Require(canvas, button, id);
         return button;
     }
 
-    private static IEnumerable<Button> VisualButtons(DependencyObject element)
+    private static IEnumerable<T> VisualDescendants<T>(DependencyObject element) where T : DependencyObject
     {
         for (var index = 0; index < VisualTreeHelper.GetChildrenCount(element); index++)
         {
             var child = VisualTreeHelper.GetChild(element, index);
-            if (child is Button button)
-                yield return button;
-            foreach (var descendant in VisualButtons(child))
+            if (child is T match)
+                yield return match;
+            foreach (var descendant in VisualDescendants<T>(child))
                 yield return descendant;
         }
     }

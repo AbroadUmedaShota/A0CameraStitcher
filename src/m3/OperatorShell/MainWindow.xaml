@@ -33,7 +33,8 @@
 
             <BooleanToVisibilityConverter x:Key="BoolToVisibilityConverter" />
             <DataTemplate x:Key="WpdCaptureRowTemplate">
-                <TextBlock Text="{Binding Text}" TextWrapping="Wrap" Margin="0,2,0,2" />
+                <TextBlock Text="{Binding Text}" TextWrapping="Wrap" Margin="0,2,0,2"
+                           Foreground="{StaticResource TextPrimaryBrush}" />
             </DataTemplate>
             <converters:FractionToMarginConverter x:Key="FractionToMarginConverter" />
             <converters:StringEqualsVisibilityConverter x:Key="StringEqualsVisibilityConverter" />
@@ -2210,6 +2211,7 @@
                                                                         Visibility="{Binding ShowCalibration, Converter={StaticResource BoolToVisibilityConverter}}" />
                                                             </StackPanel>
                                                             <TextBlock Text="{Binding Notice}" TextWrapping="Wrap" Margin="0,6,0,0"
+                                                                       Foreground="{StaticResource TextPrimaryBrush}"
                                                                        AutomationProperties.LiveSetting="Polite" controls:LiveRegion.Announce="True" />
                                                         </StackPanel>
                                                     </DataTemplate>

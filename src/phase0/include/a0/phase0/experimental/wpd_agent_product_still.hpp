@@ -283,6 +283,7 @@ WpdAgentStage3Boundaries<Stage2Session> MakeWpdAgentProductStillBoundaries(
                 WpdAgentStillCaptureBoundaries io;
                 io.current_registration_digest = map_digest;
                 io.settings_write_hold = [] { return wpd_agent_v3_session_detail::ReadKnownSettingsWriteHold().BlocksCapture(); };
+                io.log = host.log;
                 bool result_transfer_failed = false;
                 io.verified_review = [&](const Review& report) {
                     try { verified_review->emplace(report); }
