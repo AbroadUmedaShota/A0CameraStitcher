@@ -153,12 +153,13 @@ Issue: #351（ADR-0050 の段 3）· 土台: `docs/HARDWARE_CAMERA_AGENT_WPD_DUA
 
 ## 押下の印の表
 
-Agent が受けた `pressId` を覚える表は v2 のとおり 2 つに分ける。どの `pressId` も、どちらの表でも、どの押下でも、2 度は使えない（`PressAlreadySeen`）。
+Agent が受けた `pressId` を覚える表は、v2 の 2 つにピント合わせの表を足して 3 つに分ける。どの `pressId` も、どの表でも、どの押下でも、2 度は使えない（`PressAlreadySeen`）。
 
 | 表 | 入れる押下 | 満杯の時 |
 | --- | --- | --- |
 | 制御の表（1,024 件。※仮の値） | `StartLive`・`StopLive`・`CapturePair`・`ReturnToAutomatic`・`ReleaseCameraHold`・`ApproveCaptureSettings` | 新しい押下は `PressIdTableFull` で断る（fail closed）。`StopLive` は v2 のとおり、印を覚えずに断らず次の判断へ進む |
 | 手の刻みの表（65,536 件。※仮の値） | `StepPosition` | `StepPosition` だけを `PressIdTableFull` で断る |
+| ピント合わせの表（65,536 件。※仮の値） | `AutoFocus`・`FocusNear`・`FocusFar` | ピント合わせの押下だけを `PressIdTableFull` で断る。断られたピント合わせの押下が多くても、制御の表は埋まらず、撮影とライブの開始は断られない |
 
 断った押下の `pressId` も、形が正しく新しい物は覚える（同じ要求を 2 回送って違う答えを返さないため。v2 と同じ）。
 

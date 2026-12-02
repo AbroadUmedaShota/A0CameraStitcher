@@ -73,9 +73,12 @@ inline constexpr std::size_t kWpdAgentV3MaxWarnings = 25;
 inline constexpr std::size_t kWpdAgentV3MaxPhotoTiltLines = 2;
 inline constexpr std::uint32_t kWpdAgentV3HoldSerialBits = 31;
 // Provisional values (see the document), as in v2. The new presses are in the
-// table of the control presses.
+// table of the control presses, but the three focus presses, which have a
+// table of their own: a press of focus that is refused keeps its id, and many
+// of them must not fill the table that a capture and a start need.
 inline constexpr std::size_t kWpdAgentV3ControlLedgerCapacity = 1024;
 inline constexpr std::size_t kWpdAgentV3StepLedgerCapacity = 65'536;
+inline constexpr std::size_t kWpdAgentV3FocusLedgerCapacity = 65'536;
 
 // The base operations follow v2. Recording destination preparation is optional.
 enum class WpdAgentV3Operation { Hello, State, Press, Frame, CompositeFrame, RecordingDestinationPreparation };

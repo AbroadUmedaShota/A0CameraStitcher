@@ -637,6 +637,48 @@ void CheckPressLedger(const std::vector<std::string>& aliases) {
         "StopLive does not reuse an old id");
 }
 
+// The focus presses have a table of their own: refused focus presses, however many, do not refuse a capture or a start, and an id is
+// still single-use across the tables.
+void CheckFocusPressLedger(const std::vector<std::string>& aliases) {
+    using Outcome = WpdAgentV3PressLedger::Outcome;
+    WpdAgentV3PressLedger ledger;
+    WpdAgentV3Request press;
+    press.operation = Operation::Press;
+    press.camera_alias = aliases.at(1);
+    const auto busy = []() -> std::optional<Code> { return Code::FocusUnavailable; };
+    const auto allowed = []() -> std::optional<Code> { return std::nullopt; };
+    std::uint32_t refused = 0;
+    for (std::uint32_t i = 0; i < kWpdAgentV3ControlLedgerCapacity + 8U; ++i) {
+        press.press = i % 3 == 0 ? Press::AutoFocus : i % 3 == 1 ? Press::FocusNear : Press::FocusFar;
+        press.press_id = PressId(0x100000U + i);
+        const auto judged = WpdAgentV3JudgePress(press, ledger, aliases, busy);
+        if (judged.rejection == Rejection::PressNotAllowed && judged.IdRemembered()) ++refused;
+    }
+    Check(refused == kWpdAgentV3ControlLedgerCapacity + 8U && ledger.FocusSize() == refused && ledger.ControlSize() == 0U,
+        "refused focus presses are remembered in the focus table only");
+    press.press = Press::CapturePair;
+    press.press_id = PressId(1);
+    Check(!WpdAgentV3JudgePress(press, ledger, aliases, allowed).rejection, "a capture is judged after many refused focus presses");
+    press.press = Press::StartLive;
+    press.press_id = PressId(2);
+    Check(!WpdAgentV3JudgePress(press, ledger, aliases, allowed).rejection, "a start is judged after many refused focus presses");
+    Check(ledger.Remember(Press::AutoFocus, PressId(1)) == Outcome::AlreadySeen &&
+        ledger.Remember(Press::StartLive, PressId(0x100000U)) == Outcome::AlreadySeen &&
+        ledger.Remember(Press::StepPosition, PressId(0x100001U)) == Outcome::AlreadySeen,
+        "an id is single-use across the focus, control and step tables");
+    for (std::uint32_t i = static_cast<std::uint32_t>(ledger.FocusSize()); i < kWpdAgentV3FocusLedgerCapacity; ++i) {
+        Check(ledger.Remember(Press::FocusNear, PressId(0x200000U + i)) == Outcome::Fresh, "fill focus ledger");
+    }
+    Check(ledger.FocusSize() == 65536U, "focus ledger capacity");
+    press.press = Press::FocusFar;
+    press.press_id = PressId(3);
+    Check(WpdAgentV3JudgePress(press, ledger, aliases, busy).rejection == Rejection::PressIdTableFull,
+        "a full focus ledger refuses a new focus press");
+    press.press = Press::CapturePair;
+    press.press_id = PressId(4);
+    Check(!WpdAgentV3JudgePress(press, ledger, aliases, allowed).rejection, "a full focus ledger does not refuse a capture");
+}
+
 void CheckRecordingDestinationPreparation(const std::vector<std::string>& aliases) {
     using Status = WpdAgentV3RecordingDestinationPreparationStatus;
     WpdAgentV3Request query;
@@ -757,6 +799,7 @@ int main(int argc, char** argv) {
         CheckVersions(index, fixtures, fs::path(argv[2]), aliases);
         CheckClientValidation(fixtures, aliases);
         CheckPressLedger(aliases);
+        CheckFocusPressLedger(aliases);
         CheckRecordingDestinationPreparation(aliases);
     } catch (const std::exception& error) {
         Check(false, "unexpected exception", error.what());

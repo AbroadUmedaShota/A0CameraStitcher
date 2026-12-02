@@ -47,7 +47,7 @@ namespace a0::phase0::experimental {
 // press that carried it is then refused (a new id of the right form), so that
 // sending the same request twice cannot give two different answers.
 //
-// Two tables, as in v2:
+// Three tables, the first two as in v2:
 //   - the control presses (StartLive, StopLive, CapturePair, ReturnToAutomatic,
 //     ReleaseCameraHold, ApproveCaptureSettings): at most
 //     kWpdAgentV3ControlLedgerCapacity. When it is full a new press is refused
@@ -56,7 +56,13 @@ namespace a0::phase0::experimental {
 //     were not sent yet from being stopped.
 //   - StepPosition: at most kWpdAgentV3StepLedgerCapacity, in a table of its
 //     own. When it is full a StepPosition is refused and nothing is forgotten.
-// An id is single-use across both tables and across the kinds of press.
+//   - the focus presses (AutoFocus, FocusNear, FocusFar): at most
+//     kWpdAgentV3FocusLedgerCapacity, in a table of their own, like
+//     StepPosition. A focus press can be refused often (a frame in transfer,
+//     a press that runs), and its refused ids must not fill the control table
+//     and so refuse a capture or a start. When it is full only a focus press is
+//     refused.
+// An id is single-use across the tables and across the kinds of press.
 class WpdAgentV3PressLedger {
 public:
     enum class Outcome {
@@ -76,10 +82,15 @@ public:
     [[nodiscard]] Outcome Remember(WpdAgentV3Press press, std::string_view press_id) {
         if (!IsWpdAgentPressId(press_id)) return Outcome::Invalid;
         std::string key(press_id);
-        if (control_.contains(key) || step_.contains(key)) return Outcome::AlreadySeen;
+        if (control_.contains(key) || step_.contains(key) || focus_.contains(key)) return Outcome::AlreadySeen;
         if (press == WpdAgentV3Press::StepPosition) {
             if (step_.size() >= kWpdAgentV3StepLedgerCapacity) return Outcome::TableFull;
             step_.insert(std::move(key));
+            return Outcome::Fresh;
+        }
+        if (wpd_agent_v3_detail::IsFocusPress(press)) {
+            if (focus_.size() >= kWpdAgentV3FocusLedgerCapacity) return Outcome::TableFull;
+            focus_.insert(std::move(key));
             return Outcome::Fresh;
         }
         if (control_.size() >= kWpdAgentV3ControlLedgerCapacity) {
@@ -91,10 +102,12 @@ public:
 
     [[nodiscard]] std::size_t ControlSize() const noexcept { return control_.size(); }
     [[nodiscard]] std::size_t StepSize() const noexcept { return step_.size(); }
+    [[nodiscard]] std::size_t FocusSize() const noexcept { return focus_.size(); }
 
 private:
     std::unordered_set<std::string> control_;
     std::unordered_set<std::string> step_;
+    std::unordered_set<std::string> focus_;
 };
 
 // ---------------------------------------------------------------------------
