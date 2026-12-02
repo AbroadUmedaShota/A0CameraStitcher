@@ -54,9 +54,16 @@ using Microsoft::WRL::ComPtr;
 namespace {
 std::mutex log_mutex;
 std::vector<std::string> log_lines;
+// Runs after a line was kept, outside the lock (a test sets it to act at a point that only the log marks).
+std::function<void(const std::string&)> on_log;
 void Log(const std::string& value) {
-    std::lock_guard lock(log_mutex);
-    log_lines.push_back(value);
+    std::function<void(const std::string&)> hook;
+    {
+        std::lock_guard lock(log_mutex);
+        log_lines.push_back(value);
+        hook = on_log;
+    }
+    if (hook) hook(value);
 }
 #include "a0/phase0/experimental/wpd_live_camera_core.hpp"
 #include "a0/phase0/experimental/wpd_product_live_focus_camera.hpp"
@@ -475,7 +482,10 @@ void ExpiredPress() {
     check(view.outcome && view.outcome->result == LiveFocusResult::Stopped && !view.busy, "it ends as cancelled");
 }
 
-// A stop before the press runs, and a stop between the mode read and the drive: no drive, and the stop is not an uncertain result.
+// A stop before the press runs, a stop at the END of the mode read, and a stop between the mode read and the drive: no drive, and the stop
+// is not an uncertain result. A stop at the END of the mode read fails the read itself (the transfer checks the stop once more after the
+// END and keeps no payload), so the press ends before the send port. Only a stop after the mode was read reaches the send port, which
+// refuses the drive.
 void StopAndSend() {
     {
         Pair pair;
@@ -492,9 +502,28 @@ void StopAndSend() {
         Rig r(pair, "CAM-A");
         check(r.Frame() && r.Press(LiveFocusAction::Far), "reserved");
         r.fake->on_send = [&](const Seen& seen) { if (seen.what == "end") pair.stop_flag = true; };
+        const int refused_before = LogCount("focus_dispatch_refused=1");
         r.camera.BetweenFrames();
+        check(r.Drives().empty(), "a stop at the END of the mode read sends no drive");
+        check(LogCount("focus_dispatch_refused=1") == refused_before, "a stop at the END of the mode read ends the press before the send port");
+        const auto view = r.camera.FocusTurn().View(Clock::now());
+        check(view.outcome && view.outcome->result == LiveFocusResult::Stopped && !r.camera.failed.load(),
+            "a stop during the mode read: the stop wins, nothing is uncertain");
+    }
+    {
+        Pair pair;
+        Rig r(pair, "CAM-A");
+        check(r.Frame() && r.Press(LiveFocusAction::Far), "reserved");
+        // The camera logs the mode it read right before it returns it: the stop comes after the mode read and before the drive.
+        on_log = [&](const std::string& line) {
+            if (line.find("CAM-A property=0xd061") != std::string::npos) pair.stop_flag = true;
+        };
+        const int refused_before = LogCount("focus_dispatch_refused=1");
+        r.camera.BetweenFrames();
+        on_log = nullptr;
+        check(pair.stop_flag.load(), "the mode was read");
         check(r.Drives().empty(), "a stop that comes after the mode read and before the drive sends no drive");
-        check(LogCount("focus_dispatch_refused=1") >= 1, "the send port refused the drive");
+        check(LogCount("focus_dispatch_refused=1") == refused_before + 1, "the send port refused the drive");
         const auto view = r.camera.FocusTurn().View(Clock::now());
         check(view.outcome && view.outcome->result == LiveFocusResult::Stopped && !r.camera.failed.load(),
             "stop and send: the stop wins, nothing is uncertain");
