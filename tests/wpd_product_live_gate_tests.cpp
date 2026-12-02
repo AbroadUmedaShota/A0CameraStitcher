@@ -851,8 +851,13 @@ void FocusBetweenFrames() {
             ProductLiveFocusTurn turn(gate);
             const auto now = Clock::now();
             check(!turn.Reserve(action, false, false, now), "no first frame");
-            check(turn.BeginFrame() && !turn.Reserve(action, false, false, now), "no focus during a frame");
+            check(turn.BeginFrame() && !turn.Reserve(action, false, false, now), "no focus during the first frame: nothing decoded yet");
             turn.EndFrame(now);
+            // A press during a later frame waits for its end; a failed transfer drops it.
+            check(turn.BeginFrame() && turn.Reserve(action, false, false, now) && turn.Busy() &&
+                !turn.Reserve(action, false, false, now), "a press during a frame waits for its end, and only one");
+            turn.EndFrame(std::nullopt);
+            check(!turn.Busy(), "a failed transfer drops the press that waited");
             check(!turn.Reserve(action, true, false, now) && !turn.Reserve(action, false, true, now), "capture and writing block focus");
             check(!turn.Reserve(action, false, false, now + std::chrono::seconds(2)), "a stale frame blocks focus");
             check(turn.Reserve(action, false, false, now) && !turn.Reserve(action, false, false, now), "one press only");

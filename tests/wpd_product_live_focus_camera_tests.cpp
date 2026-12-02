@@ -318,6 +318,7 @@ struct AgreementCase {
     bool mode_unreadable{};
     enum class Stop { None, BeforeThePress, AfterTheModeRead };
     Stop stop{Stop::None};
+    bool during_transfer{};   // the press is made while CAM-B's frame is in transfer
 };
 // What one screen's camera did in a case: every request each body of the pair saw, the sentence the screen shows for the result of the
 // press, and whether the pair stopped.
@@ -340,7 +341,15 @@ AgreementSeen RunOperatorScreen(const AgreementCase& c) {
     Pair pair;
     Rig a(pair, "CAM-A"), b(pair, "CAM-B");
     Configure(*b.fake, c, pair);
-    check(a.Frame() && b.Frame() && b.Press(c.action), c.name);
+    check(a.Frame() && b.Frame(), c.name);
+    if (c.during_transfer) {
+        b.camera.BetweenFrames();              // the worker takes the turn for the next frame
+        check(b.Press(c.action), c.name);      // pressed during its transfer: it waits for the END
+        b.camera.OnTransferEnded();
+        b.camera.OnFrameStored(std::nullopt);
+    } else {
+        check(b.Press(c.action), c.name);
+    }
     if (c.stop == AgreementCase::Stop::BeforeThePress) pair.stop_flag = true;
     b.camera.BetweenFrames();
     AgreementSeen seen{a.fake->sent, b.fake->sent, {}, pair.stop_flag.load()};
@@ -382,6 +391,13 @@ void DevelopmentWindowAndOperatorScreenAgree() {
         cases.push_back({"a stop after the mode read", action, 0, Answer::Done, 0x2001, false, Stop::AfterTheModeRead});
         cases.push_back({"a body that answers DeviceReady with an error before the drive", action, 0, Answer::Done, 0x2005});
         cases.push_back({"a focus mode that cannot be read", action, 0, Answer::Done, 0x2001, true});
+        // The development window takes a press while a frame is in transfer and sends it between that frame and the next; the operator
+        // screen does the same.
+        for (const int mode : {0, 2}) {
+            AgreementCase during{"a press during a frame transfer", action, static_cast<unsigned char>(mode)};
+            during.during_transfer = true;
+            cases.push_back(during);
+        }
     }
     for (const auto& c : cases) {
         const auto operator_screen = RunOperatorScreen(c);
@@ -426,13 +442,13 @@ void ModesAndOrder() {
     }
 }
 
-// No press before the first frame or during a frame transfer, and one press at a time.
-void NoPressDuringATransferOrTwice() {
+// No press before the first frame (not even during the first transfer), and one press at a time.
+void NoPressBeforeTheFirstFrameOrTwice() {
     Pair pair;
     Rig r(pair, "CAM-A");
     check(!r.Press(LiveFocusAction::AutoFocus), "no press before the first decoded frame");
     r.camera.BetweenFrames();
-    check(!r.Press(LiveFocusAction::AutoFocus), "no press while the worker holds the turn for a frame transfer");
+    check(!r.Press(LiveFocusAction::AutoFocus), "no press during the first frame transfer: no frame was decoded yet");
     r.camera.OnTransferEnded();
     check(!r.Press(LiveFocusAction::AutoFocus), "the first frame is not decoded yet: no press");
     r.camera.OnFrameStored(std::nullopt);
@@ -451,13 +467,74 @@ void PressDuringTheDecode() {
     Rig r(pair, "CAM-A");
     check(r.Frame(), "the first frame");
     r.camera.BetweenFrames();
-    check(!r.Press(LiveFocusAction::Near), "no press during the transfer of the second frame");
     r.camera.OnTransferEnded();
     check(r.Press(LiveFocusAction::Near), "a press while the second frame is decoded is reserved");
     check(r.Drives().empty(), "nothing is sent while the frame is decoded");
     r.camera.OnFrameStored(std::nullopt);
     check(r.Frame() && r.Drives().size() == 1, "the press runs once, before the next frame");
     check(r.Frame() && r.Drives().size() == 1, "and is not sent again");
+}
+
+// A press made while a frame is in transfer (the development window's flow, ADR-0036 decision 2, 2-a as the owner answered it): it is
+// taken at once and waits for the END of that frame only. It is sent once, between that frame and the next, when the frame ended with its
+// END confirmed within 0.3 s of the press; it is dropped, with nothing sent and nothing carried to a later frame, when the transfer failed,
+// the pair stopped, the turn was retired or the wait was longer. While it waits the camera is busy and a second press is refused.
+void PressDuringATransfer() {
+    using Action = LiveFocusAction;
+    {
+        Pair pair;
+        Rig r(pair, "CAM-A");
+        check(r.Frame(), "the first frame");
+        r.camera.BetweenFrames();
+        check(r.Press(Action::Near), "a press during the transfer is taken at once");
+        check(r.camera.FocusTurn().Busy() && r.Drives().empty(), "it waits, busy, and nothing is sent during the transfer");
+        check(!r.Press(Action::Near) && !r.Press(Action::AutoFocus) && !r.Press(Action::Far), "a second press while it waits is refused");
+        const auto waiting = r.camera.FocusTurn().View(Clock::now());
+        check(waiting.running && !waiting.retired, "the row says the press runs while it waits");
+        r.camera.OnTransferEnded();
+        check(r.Drives().empty(), "nothing is sent at the END itself");
+        r.camera.OnFrameStored(std::nullopt);
+        check(r.Frame() && r.Drives().size() == 1 && r.Drives().front() == PreviewDrive(Action::Near),
+            "the press is sent once, between that frame and the next");
+        check(r.Frame() && r.Frame() && r.Drives().size() == 1, "and not again");
+    }
+    {
+        Pair pair;
+        Rig r(pair, "CAM-A");
+        check(r.Frame(), "the first frame");
+        r.camera.BetweenFrames();
+        check(r.Press(Action::Far), "a press during the transfer");
+        r.camera.OnTransferFailed(WpdLiveViewTransferResult{});
+        const auto view = r.camera.FocusTurn().View(Clock::now());
+        check(!view.busy && view.outcome && view.outcome->result == LiveFocusResult::Stopped, "a failed transfer drops the waiting press");
+        check(r.Frame() && r.Frame() && r.Drives().empty(), "nothing is sent, not at a later frame either");
+    }
+    for (const bool after_the_end : {false, true}) {
+        Pair pair;
+        Rig r(pair, "CAM-A");
+        check(r.Frame(), "the first frame");
+        r.camera.BetweenFrames();
+        check(r.Press(Action::AutoFocus), "a press during the transfer");
+        pair.stop_flag = true;                       // StopLive while the press waits
+        if (after_the_end) r.camera.OnTransferEnded();  // the core gives the turn back at the END, then sees the stop and leaves its loop
+        r.camera.OnLoopEnd();
+        r.camera.BetweenFrames();
+        check(r.fake->sent.empty(), "a stop while the press waits sends nothing");
+    }
+    {
+        Pair pair;
+        Rig r(pair, "CAM-A");
+        check(r.Frame(), "the first frame");
+        r.camera.BetweenFrames();
+        check(r.Press(Action::AutoFocus), "a press during the transfer");
+        std::this_thread::sleep_for(kProductLiveFocusFrameWait + std::chrono::milliseconds(50));
+        r.camera.OnTransferEnded();
+        r.camera.OnFrameStored(std::nullopt);
+        const auto view = r.camera.FocusTurn().View(Clock::now());
+        check(!view.busy && view.outcome && view.outcome->result == LiveFocusResult::Stopped,
+            "a frame that ends more than 0.3 s after the press drops it");
+        check(r.Frame() && r.Drives().empty(), "nothing is sent");
+    }
 }
 
 // A press reserved at the time of a frame that is now too old to send: nothing is sent, not even DeviceReady.
@@ -595,8 +672,9 @@ int main() {
     if (FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) return 2;
     DevelopmentWindowAndOperatorScreenAgree();
     ModesAndOrder();
-    NoPressDuringATransferOrTwice();
+    NoPressBeforeTheFirstFrameOrTwice();
     PressDuringTheDecode();
+    PressDuringATransfer();
     ExpiredPress();
     StopAndSend();
     AnswersOfTheBody();

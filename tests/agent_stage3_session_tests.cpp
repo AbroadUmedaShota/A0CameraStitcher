@@ -450,8 +450,15 @@ void TestProductFocusEntrance() {
     camera_b.focus_mode = 0;
 
     Check(camera_b.turn.BeginFrame(), "the worker of CAM-B holds the turn for a frame transfer");
-    refused_everywhere("no press during a frame transfer");
-    camera_b.turn.EndFrame(ProductLiveFocusTurn::Clock::now());
+    Check(SendPress(dispatcher, Press::FocusNear, 0, ++sequence, "CAM-B").success && camera_b.turn.Busy() && !camera_a.turn.Busy(),
+        "a press during a frame transfer is taken at once and waits for the end of that frame");
+    Refused(SendPress(dispatcher, Press::AutoFocus, 0, ++sequence, "CAM-B"), Code::FocusUnavailable);
+    state = State(dispatcher);
+    Check(state.focus[1].status == Status::Running && allowed(state.focus[1]) == 0 && !state.capture.allowed.allowed &&
+        state.capture.allowed.reason == ProductLiveFocusSentence(LiveFocusRunningText(LiveFocusAction::Near)),
+        "while it waits the camera is busy, a second press is refused, and so is the capture");
+    camera_b.turn.EndFrame(std::nullopt);
+    Check(!camera_b.turn.Busy(), "a failed transfer drops the press that waited: nothing is sent");
     // A press needs a frame younger than two seconds: the worker decodes frames all the time.
     camera_a.Decoded();
     camera_b.Decoded();
