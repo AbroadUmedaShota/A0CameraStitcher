@@ -413,6 +413,12 @@ void TestProductFocusEntrance() {
             Refused(SendPress(dispatcher, press, 0, ++sequence, "CAM-B"), Code::FocusUnavailable);
         Check(!camera_a.turn.Busy() && !camera_b.turn.Busy(), what);
     };
+    // The test root starts with a hold; with it up the capture would be refused for the hold first (cameraHold), before the focus.
+    const auto initial = State(dispatcher);
+    if (!initial.holds.empty()) {
+        Check(SendPress(dispatcher, Press::ReleaseCameraHold, initial.holds.front().hold_serial, 900).success,
+            "the operator acknowledges the test root before the Live view");
+    }
     live.camera = WpdAgentCameraState::Live;
     live.start_allowed = false;
     live.frame_age_ms = 12;
