@@ -258,6 +258,8 @@ if(A0_BUILD_WPD_CAMERA_AGENT)
         # /utf-8: the Live worker's sentences are Japanese. /fp:precise (the compiler's default, written out): the header-only arithmetic of the
         # lanes is compiled with the option of the window, the host tests and the m2 libraries.
         target_compile_options(A0CameraStitcher.WpdCameraAgent PRIVATE /W4 /permissive- /EHsc /fp:precise /utf-8)
+        # The Debug camera entry point exceeds the standard COFF section limit.
+        target_compile_options(A0CameraStitcher.WpdCameraAgent PRIVATE "$<$<CONFIG:Debug>:/bigobj>")
         # The map of the linked executable is read after the build to check that no development symbol is present.
         target_link_options(A0CameraStitcher.WpdCameraAgent PRIVATE /MAP)
     else()
