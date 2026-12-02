@@ -14,6 +14,7 @@
 #include "a0/phase0/experimental/recalibration_mark.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_protocol_v4.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_capture.hpp"
+#include "a0/phase0/record_store/agent_records.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -254,6 +255,41 @@ inline void AddResultRow(WpdAgentV3Result& result, std::string_view kind, std::s
     result.rows.push_back({std::string(kind), std::move(fitted)});
 }
 
+// ---- A composite made while the calibration in force was unchecked (ADR-0048, using it in the camera app, 4) ----
+// The development window says it on the row of the result, in the capture's record (events.jsonl: the state ComposedOnUncheckedCalibration with
+// the state's code) and in the log; the camera program says it in the same three places, with the same judgement: a composite was made, and the
+// mark fixed when the composing began is on the side of "unchecked" (RecalibrationComposedOnUncheckedRow gives its sentence).
+inline constexpr std::string_view kComposedOnUncheckedRecordStem = "composed-on-unchecked-calibration";
+
+// The record: one file in the folder `state` of the capture's run, with the window's state and code.
+[[nodiscard]] inline std::string ComposedOnUncheckedRecordText(RecalibrationMarkState mark) {
+    return "{\"state\":\"ComposedOnUncheckedCalibration\",\"errorDetail\":\"" + std::string(RecalibrationMarkStateCode(mark)) + "\"}\n";
+}
+
+// True: the composite in `result` carries the mark, and its row was given (when the list had room for it).
+[[nodiscard]] inline bool AddComposedOnUncheckedRow(WpdAgentV3Result& result, RecalibrationMarkState mark) {
+    if (result.kind != WpdAgentV3ResultKind::Composite) return false;
+    const auto row = RecalibrationComposedOnUncheckedRow(mark);
+    if (!row) return false;
+    AddResultRow(result, "calibrationMark", *row);
+    return true;
+}
+
+// Writes the record in the run, once (the store refuses a name that is there). False when it could not be written; nothing is thrown.
+[[nodiscard]] inline bool WriteComposedOnUncheckedRecord(const record_store::RecordRun& run, RecalibrationMarkState mark) noexcept {
+    try {
+        const auto stem = record_store::SafeName::Check(kComposedOnUncheckedRecordStem);
+        if (!stem) return false;
+        const auto text = ComposedOnUncheckedRecordText(mark);
+        record_store::CreateRunPart(run, record_store::RunPart::state);
+        record_store::WriteRunFileExclusive(run, record_store::RunPart::state, std::nullopt, *stem, record_store::FileSuffix::json,
+            std::vector<unsigned char>(text.begin(), text.end()));
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
 // An outcome that the job did not make (it could not start, or its pairs were not all verified): unusable, with the finding `job-failed`.
 [[nodiscard]] inline RecalibrationJobOutcome FailedOutcome(const std::string& pair_id) {
     RecalibrationJobOutcome outcome;
@@ -456,8 +492,12 @@ public:
                 auto result = std::move(*work.composed);
                 if (compose_purpose_ == WpdAgentCapturePurpose::calibration_drawing)
                     wpd_agent_recalibration_desk_detail::AddResultRow(result, "calibration", RecalibrationNotCalibratedText(false));
-                if (const auto row = RecalibrationComposedOnUncheckedRow(compose_mark_))
-                    wpd_agent_recalibration_desk_detail::AddResultRow(result, "calibrationMark", *row);
+                // Only a composite that was made carries the mark (the window's judgement); the worker wrote its record in the run.
+                if (wpd_agent_recalibration_desk_detail::AddComposedOnUncheckedRow(result, compose_mark_)) {
+                    Log("recalibration_decided_composite composed_on_unchecked=1 mark_state=" + std::string(RecalibrationMarkStateCode(compose_mark_)) +
+                        " camera_operations=0");
+                    if (!work.mark_recorded) Log("recalibration_decided_composite composed_on_unchecked_record=0");
+                }
                 tick.composed.emplace(std::move(result), compose_purpose_);
             }
             tick.verified_review = std::move(work.verified_review);
@@ -530,6 +570,7 @@ private:
         std::optional<RecalibrationConfirmResult> confirm;
         std::optional<WpdAgentV3Result> composed;
         std::optional<a0::m2::experimental::SavedFixedCompositeRegistration> verified_review;
+        bool mark_recorded{};   // the record of a composite made on an unchecked calibration was written in the run
     };
 
     void Log(std::string_view line) const {
@@ -744,7 +785,7 @@ private:
         }
         const bool use_written = purpose == WpdAgentCapturePurpose::calibration_decided && state_.commit_written;
         StartWorker(WorkKind::compose, [shot = *drawing_shot_, use_written, read_condition = boundaries_.read_condition,
-            deadline = WpdAgentStillClock::now() + kRecalibrationSampleWindow](Work& work) {
+            deadline = WpdAgentStillClock::now() + kRecalibrationSampleWindow, mark = compose_mark_](Work& work) {
             std::optional<a0::m2::experimental::LoadedFixedCompositeConditionV3> used;
             if (use_written && read_condition) {
                 try { used = read_condition(); }
@@ -755,6 +796,9 @@ private:
                 work.verified_review.emplace(record);
             };
             work.composed = ComposeCalibrationPair(shot, DecidedComposeSetup(shot.setup, used), deadline, io);
+            // The record of a composite made on an unchecked calibration, in the run of the drawing's pair (the row is given on the host thread).
+            if (work.composed->kind == WpdAgentV3ResultKind::Composite && RecalibrationComposedOnUncheckedRow(mark) && shot.run)
+                work.mark_recorded = wpd_agent_recalibration_desk_detail::WriteComposedOnUncheckedRecord(*shot.run, mark);
         });
         return false;
     }

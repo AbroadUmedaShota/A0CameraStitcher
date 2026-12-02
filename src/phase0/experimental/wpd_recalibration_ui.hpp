@@ -935,9 +935,14 @@ CaptureUiOutcome ComposeDecidedRecalibrationPair(const RecalibrationCaptureRecor
         }
         result.pair_originals_published=true;
         result.capture={true,true,result.review->jpeg,std::filesystem::file_size(result.review->jpeg),result.review->sha256,{}};
-        // A composite made on an unchecked calibration says so: on the row of its result and in the log.
+        // A composite made on an unchecked calibration says so: on the row of its result, in the record of its run (the same state as a pair
+        // capture's, ComposedOnUncheckedCalibration with the state's code) and in the log.
         if(survives_deadline && compose_mark && compose_mark->row){
             result.composed_on_unchecked=*compose_mark->row;
+            if(!record.pair_id.empty() && record.run_root.filename()==std::filesystem::path(record.pair_id))try{
+                EvidenceWriter evidence(record.run_root.parent_path(),record.pair_id,"wpd-recalibration-pair");
+                evidence.RecordState("pair","ComposedOnUncheckedCalibration",{},compose_mark->state_code);
+            }catch(const std::exception&){}
             Log("recalibration_decided_composite composed_on_unchecked=1 mark_state="+compose_mark->state_code+" camera_operations=0");
         }
         Log("recalibration_decided_composite saved=1 camera_operations=0");
