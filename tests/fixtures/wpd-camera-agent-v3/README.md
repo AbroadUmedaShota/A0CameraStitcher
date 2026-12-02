@@ -10,6 +10,7 @@
 
 | 項目 | 意味 |
 | --- | --- |
+| `compositeFrameReader` | ライブ合成の列は正常例で左から数えて 16（左端は 0）。項目を欠く見本と、幅と同じ列を指定した見本は、どちらも読み手が拒む |
 | `presses` | `hello` の押下の表（順も固定）。v2 の 3 つに `CapturePair`・`ReturnToAutomatic`・`ReleaseCameraHold`・`ApproveCaptureSettings` が増える |
 | `pressNotAllowedCodes`・`pressCodes` | `PressNotAllowed` の答えが運ぶ `code` の一覧（`hello` の `pressRefusals` と同じ順）と、押下ごとに断れる `code`。見本は全部の `code` に 1 つずつある |
 | `holdKinds`・`groupHoldKinds`・`holdCauses` | `state.holds[]` の `kind`、全部の台の止め（`alias` が `null`）の `kind`、台の止めの `cause` |

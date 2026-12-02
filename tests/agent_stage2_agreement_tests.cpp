@@ -18,6 +18,7 @@
 //    Live for the other.
 // Argument 1 is the repository root, argument 2 the shared rig profile v2 fixture folder.
 #include "agent_stage2_harness.hpp"
+#include "a0/phase0/experimental/wpd_camera_agent_v3_response_reader.hpp"
 #include "live_hand_lane_reference.hpp"
 
 #include <map>
@@ -174,6 +175,19 @@ std::string FolderCopy(const fs::path& folder, const std::string& name) {
 // ---------------------------------------------------------------------------------------------------------------------
 // The composite C: the pixels, the size.
 // ---------------------------------------------------------------------------------------------------------------------
+void CheckCompositeSeam(Agent& agent, std::uint32_t reference_column, const FixedPreviewPlan& plan) {
+    const auto answer = agent.session.CompositeFrame();
+    const auto* frame = std::get_if<WpdAgentV2CompositeFramePayload>(&answer);
+    CHECK(frame != nullptr);
+    if (!frame) return;
+    CHECK(frame->seam_column == plan.view.seam_column && frame->seam_column == reference_column);
+    const auto packet = BuildWpdAgentV3CompositeFrameResponse("wd-0007", frame->frame_number, frame->placement_serial,
+        frame->width, frame->height, frame->seam_column, frame->jpeg);
+    const auto parsed = ParseWpdAgentV3Response(packet, WpdAgentV3ResponseExpectation::ForCompositeFrame("wd-0007"));
+    const auto* received = std::get_if<WpdAgentV2CompositeFramePayload>(&parsed.response.payload);
+    CHECK(parsed.ok && received && received->seam_column == reference_column && received->jpeg == frame->jpeg);
+}
+
 void CompositePixelsAgree(const fs::path& normal, const fs::path& rotated) {
     const LiveViewMaps synthetic = synthetic_live_view_maps::SyntheticD810Maps(kFrameWidth, kFrameHeight);
     std::map<std::string, std::string> shas;   // what each of the four scenes drew
@@ -190,7 +204,10 @@ void CompositePixelsAgree(const fs::path& normal, const fs::path& rotated) {
             Expect(last.has_value(), "the lane keeps its picture: " + label);
             if (!last) continue;
             // The window's functions on the same two frames.
-            const auto reference = ReferencePicture(root, mount, given ? &synthetic : nullptr);
+            const auto preview = ReferenceFrame(root, mount, given ? &synthetic : nullptr);
+            const auto& reference = preview.pixels;
+            CHECK(preview.outcome == LiveCompositeOutcome::drawn && last->plan != nullptr);
+            if (last->plan) CheckCompositeSeam(agent, preview.seam_column, *last->plan);
             Expect(!reference.bytes.empty(), "the preview draws C: " + label);
             Expect(last->pixels.bytes == reference.bytes, "the BGRA bytes of C are the preview's: " + label);
             Expect(PixelsSha(last->pixels) == PixelsSha(reference), "the SHA-256 of C's pixels is the preview's: " + label);
@@ -351,6 +368,7 @@ void CaptureIsGivenTheDrawnP(const fs::path& folder) {
     // The pixels of the picture are the shared drawing function's drawing of the plan the picture carries (the plan that P was baked into), and
     // not of the condition's plan that was in force before the step; and the JPEG on the pipe was made of exactly these pixels.
     const auto of_plan = PictureOfPlan(*drawn->plan, m2::MountOrientation::normal);
+    CheckCompositeSeam(agent, drawn->seam_column, *drawn->plan);
     const auto of_old_plan = PictureOfPlan(*old_plan, m2::MountOrientation::normal);
     CHECK(!of_plan.bytes.empty() && !of_old_plan.bytes.empty());
     CHECK(PixelsSha(drawn->pixels) == PixelsSha(of_plan) && drawn->pixels.bytes == of_plan.bytes);

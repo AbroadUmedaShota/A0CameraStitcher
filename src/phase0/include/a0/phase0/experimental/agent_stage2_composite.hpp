@@ -114,7 +114,7 @@ enum class AgentCompositeState {
 
 // The newest picture: the JPEG, its size, its number, the serial of the P it was drawn with, the plan it was drawn with and its pixels.
 struct AgentCompositePicture {
-    std::uint32_t frame_number{}, placement_serial{}, width{}, height{};
+    std::uint32_t frame_number{}, placement_serial{}, width{}, height{}, seam_column{};
     std::vector<std::uint8_t> jpeg;
     std::shared_ptr<const FixedPreviewPlan> plan;
     LiveFramePixels pixels;
@@ -335,6 +335,7 @@ public:
         next.placement_serial = static_cast<std::uint32_t>((std::min<std::uint64_t>)(serial_before, 2'147'483'647ULL));
         next.width = frame.pixels.width;
         next.height = frame.pixels.height;
+        next.seam_column = frame.seam_column;
         next.jpeg = std::move(jpeg);
         next.plan = plan;
         next.pixels = frame.pixels;

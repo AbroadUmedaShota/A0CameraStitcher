@@ -313,7 +313,7 @@ std::string Rewrite(const WpdAgentV3Response& response, const Expectation& expec
     }
     const auto& frame = std::get<WpdAgentV2CompositeFramePayload>(response.payload);
     return BuildWpdAgentV3CompositeFrameResponse(response.request_id, frame.frame_number, frame.placement_serial,
-        frame.width, frame.height, frame.jpeg);
+        frame.width, frame.height, frame.seam_column, frame.jpeg);
 }
 
 std::string ReadRequest(const JsonValue& item, const fs::path& fixtures) {
@@ -444,6 +444,35 @@ void CheckClientValidation(const fs::path& fixtures, const std::vector<std::stri
                             std::initializer_list<std::string_view> path, JsonValue replacement) {
         CheckMutation(fixtures, sample, expect, name, [&](JsonValue& root) { At(root, path) = std::move(replacement); });
     };
+
+    const auto composite = Expectation::ForCompositeFrame("wd-0007");
+    const auto sample = "composite-frame.response.json";
+    const auto parsed = ParseWpdAgentV3Response(ReadFile(fixtures / sample), composite);
+    const auto* frame = std::get_if<WpdAgentV2CompositeFramePayload>(&parsed.response.payload);
+    Check(parsed.ok && frame && frame->seam_column == 16U, "the composite picture carries its seam column");
+    if (frame) {
+        for (const auto column : {0U, frame->width - 1U}) {
+            const auto packet = BuildWpdAgentV3CompositeFrameResponse("wd-0007", frame->frame_number, frame->placement_serial,
+                frame->width, frame->height, column, frame->jpeg);
+            const auto reply = ParseWpdAgentV3Response(packet, composite);
+            const auto* read = std::get_if<WpdAgentV2CompositeFramePayload>(&reply.response.payload);
+            Check(reply.ok && read && read->seam_column == column, "the first and last columns are valid");
+        }
+        bool rejected = false;
+        try {
+            (void)BuildWpdAgentV3CompositeFrameResponse("wd-0007", frame->frame_number, frame->placement_serial,
+                frame->width, frame->height, frame->width, frame->jpeg);
+        } catch (const WpdAgentBuildError&) {
+            rejected = true;
+        }
+        Check(rejected, "a writer cannot send a column outside the picture");
+    }
+    mutate(sample, composite, "a negative seam column is invalid", {"payload", "seamColumn"}, Value(JsonKind::number, "-1"));
+    mutate(sample, composite, "the seam column is a number", {"payload", "seamColumn"}, Value(JsonKind::string, "16"));
+    for (const char* file : {"composite-frame-seam-missing.response.json", "composite-frame-seam-outside.response.json"}) {
+        const auto invalid = ParseWpdAgentV3Response(ReadFile(fixtures / file), composite);
+        Check(!invalid.ok && invalid.verdict == WpdAgentV3ReaderVerdict::Violation, file);
+    }
 
     mutate("refuse-capture-live-not-running.response.json", capture, "1 PressNotAllowed code belongs to the press",
         {"payload", "code"}, Value(JsonKind::string, "holdChanged"));

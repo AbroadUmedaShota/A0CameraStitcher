@@ -1386,6 +1386,8 @@ static Task OperatorIntegrationSlotsStayBlockedAsync()
         OperatorIntegrationSlots.LevelIndicatorReason,
         OperatorIntegrationSlots.SettingsDifferenceReason,
         OperatorIntegrationSlots.SeamLineDisabledReason,
+        OperatorIntegrationSlots.SeamLineLiveStopped,
+        OperatorIntegrationSlots.SeamLineWaitingForPicture,
     };
     var forbidden = new[] { "承認待ち", "合格", "原因は紙", "平らな紙", "紙を押さえ", "折り目", "置き方を変え", "作業の後", "human gate" };
     foreach (var reason in reasons)

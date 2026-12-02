@@ -164,7 +164,7 @@ private:
                 return reject(WpdAgentV3Rejection::CompositeFrameTooLarge);
             }
             return BuildWpdAgentV3CompositeFrameResponse(request.request_id, payload.frame_number, payload.placement_serial,
-                payload.width, payload.height, payload.jpeg);
+                payload.width, payload.height, payload.seam_column, payload.jpeg);
         }
         }
         return Failure(request.request_id);

@@ -23,9 +23,14 @@ Issue: #351（ADR-0050 の段 3）· 土台: `docs/HARDWARE_CAMERA_AGENT_WPD_DUA
 | `hello` | `stage` が 3。押下の表が 7 つになり、断りの文の表（`pressRefusals`）が付く |
 | `state` | `capture`・`holds`・`holdsReadable`・`settings` が増える。`placement.source` に `after-capture` が増える。`level[]` の各要素に `photoTilt` が増える |
 | `press` | `CapturePair`・`ReturnToAutomatic`・`ReleaseCameraHold`・`ApproveCaptureSettings` が増える |
-| `frame`・`compositeFrame` | 変更なし（封筒の版だけ v3） |
+| `frame` | 封筒の版は v3。画像の項目は v2 と同じ |
+| `compositeFrame` | 合成ライブ画像に、その画像の継ぎ目の列 `seamColumn` を追加 |
 
 画像はパイプで運ばない。結果の画像（合成と原画像）は Agent が決まりの置き場に書き、`state` はその `runId` と、画像ごとの SHA-256 と大きさだけを渡す。パスは載せない。WPF は `runId` から置き場のパスを自分の決まりで作り、SHA-256 と大きさで確かめてから開く。
+
+## `compositeFrame`
+
+成功時の `payload` は `frameNumber`、`placementSerial`、`width`、`height`、`seamColumn`、`frameBytes`、`frameBase64` の7項目。`seamColumn` は同じ答えの JPEG を描いた計画の継ぎ目の列で、左端を 0 とする整数。`0 ≤ seamColumn < width` を満たす。位置を更新中に以前の画像を返す場合も、その画像を描いた時の列を返す。撮影結果の `seamColumn` は撮影した合成画像上の列で、単位となる画像が異なる。
 
 ## `hello`
 
@@ -288,6 +293,7 @@ client は応答を受けたら、封筒と `payload` の項目の過不足に�
 12. `photoTilt.state` が `none` ⇒ `figure` も `none`、`text` は空。`old` が真 ⇒ `state` は `none` でない（`old` は付いたら次の測りまで残るので、`mark` との組は確かめない）
 13. 撮影の途中は、`StopLive` 以外の押下は全部不可
 14. `runId` は `run-<数字>-<数字>`。`sha256` は 64 桁の 16 進で、文の欄に現れない
+15. `compositeFrame` の成功応答は `seamColumn` を必ず持つ。整数以外と、同じ画像の列の範囲から外れた値を拒む
 
 ライブの動きは、client の検証に入れない。`ended` は次の `CapturePair` まで続き、その間に人が `StartLive` を押せば、失敗の結果のままライブが動く。本体の上限でライブが止まる事もある。読み手は「撮影の直後」を知らないので、結果の `cameraSide` と止めの有無からライブの動きを確かめない。「`complete` で止めが無ければ戻り、ほかは戻らない」は、Agent の試験が、撮影が終わった直後の `state` の移りで見る。見本の撮影後の `state` は、その直後の形。
 

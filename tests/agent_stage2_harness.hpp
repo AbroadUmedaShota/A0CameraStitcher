@@ -387,7 +387,7 @@ void RemoveAll(const fs::path& path) {
 
 // The picture that the development preview's functions draw from the same frames with the condition's own plan (the reference).
 // `maps` is a synthetic S to draw with, or null for the build's own S (LiveViewMapsFor, as the window).
-LiveFramePixels ReferencePicture(const fs::path& folder, m2::MountOrientation mount, const LiveViewMaps* maps) {
+LiveCompositeFrame ReferenceFrame(const fs::path& folder, m2::MountOrientation mount, const LiveViewMaps* maps) {
     const auto source = LoadFixedPreviewSource(AgentConditionFile(folder), kHash);
     LiveFramePixels a{kFrameWidth, kFrameHeight, {}}, b{kFrameWidth, kFrameHeight, {}};
     {
@@ -398,9 +398,10 @@ LiveFramePixels ReferencePicture(const fs::path& folder, m2::MountOrientation mo
     const auto reduced = ReduceLivePair(a, b, mount);
     const auto choice = ChooseLiveComposite(source, mount, reduced.a.width, reduced.a.height, maps);
     if (choice.mode != PreviewCMode::fixed_composite) return {};
-    const auto frame = DrawLiveComposite(choice, reduced.a, reduced.b);
-    if (frame.outcome != LiveCompositeOutcome::drawn) return {};
-    return frame.pixels;
+    return DrawLiveComposite(choice, reduced.a, reduced.b);
+}
+LiveFramePixels ReferencePicture(const fs::path& folder, m2::MountOrientation mount, const LiveViewMaps* maps) {
+    return ReferenceFrame(folder, mount, maps).pixels;
 }
 // The picture that the preview's shared drawing function makes of the two frames of the world with a given plan (the plan's table and seam, as
 // the merge loop of the window draws them). Nothing here chooses a plan: the plan is the one that is given.
