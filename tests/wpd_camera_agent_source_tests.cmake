@@ -35,7 +35,11 @@ cmake_minimum_required(VERSION 3.25)
 #   Blindness  each check is run again on copies with one change made on purpose (a word, a second send, a gate by pointer ...) and must
 #        fail on every copy; copies of the preprocessed files and of the header are written to a temporary folder and removed afterwards.
 #
+#   The focus press  in the standard build the two focus operation codes are forbidden everywhere (above). In the build with the focus press
+#        (-DLIVE_FOCUS_ENABLED=ON) they are allowed at two fixed expressions of two fixed functions only, and every other spelling of their
+#        values is refused in every unit (see "The focus press" below).
 # -DSOURCE_ROOT=<repo> -DAGENT_PP=<file> -DUNIT_PP_LIST=<files> -DUNIT_COUNT=<number of the other units on the allowlists>
+# -DRECORDING_DESTINATION_ENABLED, -DLIVE_FOCUS_ENABLED: the two opt-in parts of the dedicated Agent build
 # -DBINARY_ROOT=<the build folder> -DPRODUCT_PP=<file> -DCAMERA_HEADER=<file> -DWORK_DIR=<temporary folder>
 foreach(required SOURCE_ROOT AGENT_PP UNIT_PP_LIST UNIT_COUNT BINARY_ROOT PRODUCT_PP CAMERA_HEADER WORK_DIR)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
@@ -133,6 +137,236 @@ set(allowed_once
 # root). Its only effect is to refuse more when the Nikon SDK definition is present, and the isolation stops configure when it is.
 set(allowed_conditional_file "src/phase0/hardware_process_lease.cpp")
 set(allowed_conditional_line "#if defined(A0_NIKON_SDK_AVAILABLE)")
+
+# ---------------------------------------------------------------------------------------------------------------------------
+# The focus press (LIVE_FOCUS_ENABLED, from A0_BUILD_WPD_CAMERA_AGENT_LIVE_FOCUS). In the standard build none of this is used: the two
+# focus operation codes stay forbidden everywhere by the list above, and two more checks hold (the product camera's BetweenFrames is empty and
+# the gate's focus entrance is declared and never called or defined).
+# In the focus build the two codes are allowed at exactly two fixed places and nowhere else, and only after every part below holds:
+#   generation  live_focus_operation.hpp, inside BuildLiveFocusRequest: the one choice between the two codes (once in the whole unit), the
+#               one direction (near 1, far 2), the one step (the constant, fixed at 10) and exactly two arguments added;
+#   comparison  wpd_product_live_focus.hpp, inside WpdProductLiveGate::AdmitFocus: the one comparison of each code with its argument count
+#               (once each in the whole unit), the expected direction and step, four fields and two arguments read;
+#   send port   the product camera calls AdmitFocus once, in Send, in the same statement as the ordinary Admit and before the send guard and
+#               the one SendCommand; the turn is made with the camera's gate once; BetweenFrames is the one call of the shared worker step;
+#               RunReserved stands only in wpd_product_live_focus.hpp.
+# These exact texts are then replaced by neutral words, and every check above (forbidden words with the two codes, one send port, gate
+# held by value, Admit with one argument) runs unchanged on what remains. On top of that, every integer literal of every unit of the
+# focus build is read as a number (hexadecimal, decimal, octal and binary, any case, leading zeros, digit separators and suffixes) and
+# its low 32 bits must not be either code: a code written another way, or with other upper bits, is refused anywhere.
+if(NOT DEFINED LIVE_FOCUS_ENABLED)
+    set(LIVE_FOCUS_ENABLED OFF)
+endif()
+set(focus_build_signature "inline WpdValues BuildLiveFocusRequest(LiveFocusAction action){")
+set(focus_generation "action==LiveFocusAction::AutoFocus?0x90c1:0x9204")
+set(focus_direction "value.ulVal=action==LiveFocusAction::Near?1:2;")
+set(focus_step "value.ulVal=LiveFineFocusSteps;")
+set(focus_step_constant "inline constexpr DWORD LiveFineFocusSteps=10;")
+set(focus_opcode_set "SetUnsignedIntegerValue(WPD_PROPERTY_MTP_EXT_OPERATION_CODE,")
+set(focus_admit_signature "inline bool WpdProductLiveGate::AdmitFocus(ProductLiveFocusTurn& turn, IPortableDeviceValues* request, Clock::time_point now) {")
+set(focus_compare_af "opcode != 0x90c1 || count != 0")
+set(focus_compare_fine "opcode != 0x9204 || count != 2")
+set(focus_expected "const DWORD expected[]{turn.action_ == LiveFocusAction::Near ? 1U : 2U, LiveFineFocusSteps};")
+set(focus_fields "fields != 4")
+set(focus_argument_loop "for (DWORD i = 0; i < 2; ++i)")
+set(focus_camera_admission "gate_.AdmitFocus(*focus,request,Clock::now())")
+set(focus_camera_turn "ProductLiveFocusTurn focus_turn_{gate_};")
+set(focus_camera_between "void BetweenFrames(){(void)ProductLiveFocusBetweenFrames(focus_turn_,*this);}")
+set(focus_camera_drive "reply=Send(request.Get(),&focus_turn_);")
+# 0x90C1 and 0x9204 as decimal numbers.
+set(focus_opcode_values 37057 37380)
+
+# How often `literal` stands in `text` (no regular expression).
+function(a0_count_literal text literal out)
+    set(number 0)
+    string(LENGTH "${literal}" length)
+    while(TRUE)
+        string(FIND "${text}" "${literal}" at)
+        if(at EQUAL -1)
+            break()
+        endif()
+        math(EXPR number "${number}+1")
+        math(EXPR next "${at}+${length}")
+        string(SUBSTRING "${text}" ${next} -1 text)
+    endwhile()
+    set(${out} ${number} PARENT_SCOPE)
+endfunction()
+
+# The body of the function whose definition starts with `signature` (empty when it is not found).
+function(a0_body_of text signature out)
+    string(FIND "${text}" "${signature}" at)
+    if(at EQUAL -1)
+        set(${out} "" PARENT_SCOPE)
+        return()
+    endif()
+    string(LENGTH "${signature}" length)
+    math(EXPR start "${at}+${length}")
+    a0_balanced("${text}" ${start} "{" "}" body)
+    set(${out} "${body}" PARENT_SCOPE)
+endfunction()
+
+# Appends to the caller's `violations` unless `literal` stands exactly `expected` times in `text`. (A function, not a macro: the texts hold
+# backslashes and quotes that a macro would read again.)
+function(a0_focus_expect_count text literal expected label)
+    a0_count_literal("${text}" "${literal}" number)
+    if(NOT number EQUAL ${expected})
+        set(updated "${violations}")
+        list(APPEND updated "${label} stands ${number} times (${expected} allowed)")
+        set(violations "${updated}" PARENT_SCOPE)
+    endif()
+endfunction()
+
+# The low 32 bits of a C++ integer literal (lower case), or empty when it is not one.
+function(a0_literal_low32 token out)
+    string(REPLACE "'" "" digits "${token}")
+    string(REGEX REPLACE "[ulz]+$" "" digits "${digits}")
+    set(base 10)
+    if(digits MATCHES "^0x")
+        set(base 16)
+        string(SUBSTRING "${digits}" 2 -1 digits)
+    elseif(digits MATCHES "^0b")
+        set(base 2)
+        string(SUBSTRING "${digits}" 2 -1 digits)
+    elseif(digits MATCHES "^0[0-9]")
+        set(base 8)
+        string(SUBSTRING "${digits}" 1 -1 digits)
+    endif()
+    string(LENGTH "${digits}" length)
+    if(length EQUAL 0)
+        set(${out} "" PARENT_SCOPE)
+        return()
+    endif()
+    set(value 0)
+    set(index 0)
+    while(index LESS length)
+        string(SUBSTRING "${digits}" ${index} 1 character)
+        string(FIND "0123456789abcdef" "${character}" digit)
+        if(digit EQUAL -1 OR NOT digit LESS base)
+            set(${out} "" PARENT_SCOPE)
+            return()
+        endif()
+        math(EXPR value "(${value}*${base}+${digit})%4294967296")
+        math(EXPR index "${index}+1")
+    endwhile()
+    set(${out} ${value} PARENT_SCOPE)
+endfunction()
+
+# Every integer literal of `text` whose low 32 bits are one of the two focus codes.
+function(a0_focus_opcode_literals text out)
+    string(TOLOWER "${text}" lower)
+    string(REGEX MATCHALL "(^|[^0-9a-z_.'])(0x[0-9a-f']+|0b[01']+|[0-9][0-9']*)[ulz]*" tokens "${lower}")
+    list(TRANSFORM tokens REPLACE "^[^0-9]" "")
+    list(REMOVE_DUPLICATES tokens)
+    set(violations "")
+    foreach(token IN LISTS tokens)
+        string(REGEX REPLACE "^(0x|0b)" "" significant "${token}")
+        string(REGEX REPLACE "['ulz]" "" significant "${significant}")
+        string(LENGTH "${significant}" significant_length)
+        # 0x90C1 and 0x9204 need at least four hexadecimal, five decimal, six octal or sixteen binary digits.
+        if(significant_length LESS 4)
+            continue()
+        endif()
+        a0_literal_low32("${token}" value)
+        if(NOT "${value}" STREQUAL "" AND "${value}" IN_LIST focus_opcode_values)
+            list(APPEND violations "an integer literal (${token}) has the value of a focus operation code")
+        endif()
+    endforeach()
+    set(${out} "${violations}" PARENT_SCOPE)
+endfunction()
+
+# The exact texts of the two places and of the send port, replaced by neutral words.
+function(a0_focus_mask text out)
+    string(REPLACE "${focus_generation}" "permitted_focus_generation" text "${text}")
+    string(REPLACE "${focus_compare_af}" "permitted_focus_comparison_af" text "${text}")
+    string(REPLACE "${focus_compare_fine}" "permitted_focus_comparison_fine" text "${text}")
+    string(REPLACE "${focus_camera_admission}" "permitted_focus_admission(*focus,request,Clock::now())" text "${text}")
+    string(REPLACE "${focus_camera_turn}" "ProductLiveFocusTurn focus_turn_{permitted_focus_gate};" text "${text}")
+    set(${out} "${text}" PARENT_SCOPE)
+endfunction()
+
+# The two places and the send port of the focus build. operation: the text of live_focus_operation.hpp; gate: the text of
+# wpd_product_live_focus.hpp; camera: the text of the product camera; all: every repository line of the unit.
+function(a0_focus_site_violations operation gate camera all out)
+    set(violations "")
+    a0_body_of("${operation}" "${focus_build_signature}" build)
+    a0_body_of("${gate}" "${focus_admit_signature}" admit)
+    if("${build}" STREQUAL "" OR "${admit}" STREQUAL "")
+        list(APPEND violations "BuildLiveFocusRequest or WpdProductLiveGate::AdmitFocus is not found: the check may be blind")
+    endif()
+    # Generation: one choice, one direction, one step, two arguments, all inside BuildLiveFocusRequest.
+    a0_focus_expect_count("${all}" "${focus_generation}" 1 "the focus generation in the unit")
+    a0_focus_expect_count("${build}" "${focus_generation}" 1 "the focus generation in BuildLiveFocusRequest")
+    a0_focus_expect_count("${all}" "${focus_direction}" 1 "the focus direction in the unit")
+    a0_focus_expect_count("${build}" "${focus_direction}" 1 "the focus direction in BuildLiveFocusRequest")
+    a0_focus_expect_count("${all}" "${focus_step}" 1 "the focus step in the unit")
+    a0_focus_expect_count("${build}" "${focus_step}" 1 "the focus step in BuildLiveFocusRequest")
+    a0_focus_expect_count("${all}" "${focus_step_constant}" 1 "the fixed focus step of 10")
+    a0_focus_expect_count("${build}" "${focus_opcode_set}" 1 "the operation code set in BuildLiveFocusRequest")
+    a0_count("${build}" "args->Add[ \t\n]*[(]" added)
+    a0_count("${operation}" "->Add[ \t\n]*[(]" added_in_file)
+    if(NOT added EQUAL 2 OR NOT added_in_file EQUAL 2)
+        list(APPEND violations "BuildLiveFocusRequest adds ${added} arguments (${added_in_file} in its file); two are allowed")
+    endif()
+    # Comparison: one of each code, inside AdmitFocus, with the expected direction and step and the shape of the request.
+    a0_focus_expect_count("${all}" "${focus_compare_af}" 1 "the AF comparison in the unit")
+    a0_focus_expect_count("${admit}" "${focus_compare_af}" 1 "the AF comparison in AdmitFocus")
+    a0_focus_expect_count("${all}" "${focus_compare_fine}" 1 "the fine drive comparison in the unit")
+    a0_focus_expect_count("${admit}" "${focus_compare_fine}" 1 "the fine drive comparison in AdmitFocus")
+    a0_focus_expect_count("${admit}" "${focus_expected}" 1 "the expected direction and step in AdmitFocus")
+    a0_focus_expect_count("${admit}" "${focus_fields}" 1 "the four fields of the request in AdmitFocus")
+    a0_focus_expect_count("${admit}" "${focus_argument_loop}" 1 "the two arguments read in AdmitFocus")
+    # The send port: AdmitFocus is declared by the gate, defined beside the turn and called once, by the camera's Send.
+    a0_count("${all}" "AdmitFocus[ \t\n]*[(]" admissions)
+    if(NOT admissions EQUAL 3)
+        list(APPEND violations "AdmitFocus stands ${admissions} times (its declaration, its definition and one call)")
+    endif()
+    a0_focus_expect_count("${camera}" "${focus_camera_admission}" 1 "the camera's focus admission")
+    a0_focus_expect_count("${all}" "${focus_camera_admission}" 1 "the focus admission in the unit")
+    a0_focus_expect_count("${camera}" "${focus_camera_turn}" 1 "the camera's turn")
+    a0_focus_expect_count("${all}" "focus_turn_{gate_}" 1 "a turn made with the gate")
+    a0_focus_expect_count("${camera}" "${focus_camera_between}" 1 "BetweenFrames as the shared worker step")
+    a0_focus_expect_count("${camera}" "${focus_camera_drive}" 1 "the drive through the one send port")
+    a0_count("${all}" "RunReserved[ \t\n]*[(]" runs)
+    a0_count("${gate}" "RunReserved[ \t\n]*[(]" runs_in_turn)
+    if(NOT runs EQUAL 2 OR NOT runs_in_turn EQUAL 2)
+        list(APPEND violations "RunReserved stands ${runs} times (${runs_in_turn} in wpd_product_live_focus.hpp); its definition and the shared worker step only")
+    endif()
+    a0_count("${all}" "ProductLiveFocusBetweenFrames[ \t\n]*[(]" steps)
+    if(NOT steps EQUAL 2)
+        list(APPEND violations "ProductLiveFocusBetweenFrames stands ${steps} times (its definition and BetweenFrames)")
+    endif()
+    # The admission of a press, the ordinary admission, the send guard and the send, in this order; the two admissions in one statement.
+    string(REGEX MATCH "WpdLiveViewExchange[ \t]+Send[ \t]*[(][^)]*[)][ \t\n]*[{]" signature "${camera}")
+    set(send "")
+    if(NOT "${signature}" STREQUAL "")
+        a0_body_of("${camera}" "${signature}" send)
+    endif()
+    string(FIND "${send}" "${focus_camera_admission}" at_focus)
+    string(FIND "${send}" "gate_.Admit(request)" at_admit)
+    string(FIND "${send}" "ProductLiveSendGuard guard{" at_guard)
+    a0_position("${send}" "SendCommand[ \t\n]*[(]" at_send)
+    if(at_focus EQUAL -1 OR at_admit EQUAL -1 OR NOT at_focus LESS at_admit OR NOT at_admit LESS at_guard OR NOT at_guard LESS at_send)
+        list(APPEND violations "the focus admission is not in Send before the ordinary Admit, the send guard and the one SendCommand")
+    else()
+        math(EXPR between_length "${at_admit}-${at_focus}")
+        string(SUBSTRING "${send}" ${at_focus} ${between_length} between)
+        string(FIND "${between}" ";" statement_end)
+        if(NOT statement_end EQUAL -1)
+            list(APPEND violations "the focus admission and the ordinary Admit are not one statement")
+        endif()
+    endif()
+    set(${out} "${violations}" PARENT_SCOPE)
+endfunction()
+
+# Everything the focus build asks of one unit's text: the two places, then the unchanged forbidden words and the literals on what remains.
+function(a0_focus_all_violations operation gate camera all out)
+    a0_focus_site_violations("${operation}" "${gate}" "${camera}" "${all}" violations)
+    a0_focus_mask("${all}" masked)
+    a0_check_forbidden("${masked}" forbidden)
+    a0_focus_opcode_literals("${masked}" literals)
+    list(APPEND violations ${forbidden} ${literals})
+    set(${out} "${violations}" PARENT_SCOPE)
+endfunction()
 
 # ---------------------------------------------------------------------------------------------------------------------------
 function(a0_count text regex out)
@@ -851,6 +1085,22 @@ set(expected_main_headers
     src/phase0/include/a0/phase0/transport_error.hpp
     src/phase0/include/a0/phase0/wpd_identity.hpp
     src/phase0/wpd_camera_agent_main.cpp)
+# The two headers of the focus folder of the build, and in the focus build the focus turn, its operation, the session's focus entrance and the
+# camera with its turn in place of the standard camera.
+if(LIVE_FOCUS_ENABLED)
+    set(focus_folder on)
+    list(REMOVE_ITEM expected_main_headers src/phase0/include/a0/phase0/experimental/wpd_product_live_camera.hpp)
+    list(APPEND expected_main_headers
+        src/phase0/include/a0/phase0/experimental/live_focus_operation.hpp
+        src/phase0/include/a0/phase0/experimental/wpd_product_live_focus.hpp
+        src/phase0/include/a0/phase0/experimental/wpd_product_live_focus_camera.hpp
+        src/phase0/include/a0/phase0/experimental/wpd_product_live_focus_session.hpp)
+else()
+    set(focus_folder off)
+endif()
+list(APPEND expected_main_headers
+    src/phase0/agent_live_focus/${focus_folder}/a0/phase0/agent_live_focus/wpd_agent_live_focus_camera.hpp
+    src/phase0/agent_live_focus/${focus_folder}/a0/phase0/agent_live_focus/wpd_agent_live_focus_scope.hpp)
 
 # ---------------------------------------------------------------------------------------------------------------------------
 set(failures "")
@@ -871,6 +1121,11 @@ set(unit_index 0)
 if(RECORDING_DESTINATION_ENABLED)
     list(TRANSFORM allowed_once APPEND "|src/phase0/include/a0/phase0/experimental/wpd_recording_destination_camera_access.hpp|1"
         REGEX "^SendCommand[|]")
+endif()
+# In the focus build the one send port of the product camera stands in the camera with its turn.
+if(LIVE_FOCUS_ENABLED)
+    list(TRANSFORM allowed_once REPLACE "^(SendCommand[|]SendCommand[|])src/phase0/include/a0/phase0/experimental/wpd_product_live_camera[.]hpp"
+        "\\1src/phase0/include/a0/phase0/experimental/wpd_product_live_focus_camera.hpp")
 endif()
 foreach(unit_file IN LISTS unit_pp_files)
     math(EXPR unit_index "${unit_index}+1")
@@ -902,8 +1157,14 @@ list(LENGTH unit_names unit_total)
 if(unit_total LESS 1)
     message(FATAL_ERROR "wpd camera agent source check: no other translation unit of the Agent is given; the check may be blind")
 endif()
-set(gate_header "/wpd_product_live_gate[.]hpp$")
-set(camera_header "/wpd_product_live_camera[.]hpp$")
+if(LIVE_FOCUS_ENABLED)
+    # The focus turn's header defines the gate's focus entrance (WpdProductLiveGate::AdmitFocus): it is read as a part of the gate.
+    set(gate_header "/wpd_product_live_(gate|focus)[.]hpp$")
+    set(camera_header "/wpd_product_live_focus_camera[.]hpp$")
+else()
+    set(gate_header "/wpd_product_live_gate[.]hpp$")
+    set(camera_header "/wpd_product_live_camera[.]hpp$")
+endif()
 set(still_headers "/(wpd_agent_product_still|wpd_still_pair|wpd_product_capture_gate)[.]hpp$")
 a0_join_sections(agent ".*" "<none>" agent_all)
 a0_join_sections(agent ".*" "${still_headers}" agent_live)
@@ -914,6 +1175,45 @@ a0_join_sections(product ".*" "${gate_header}" product_nongate)
 a0_join_sections(product "${camera_header}" "<none>" product_camera)
 file(READ "${CAMERA_HEADER}" header_raw)
 a0_strip_comments("${header_raw}" header_text)
+# The focus press. Focus build: the two places and the send port are checked, their exact texts are replaced by neutral words for every
+# check below, and the literals of what remains are read as numbers. Standard build: no focus turn, no worker step and no call of the
+# gate's focus entrance, and the product camera does nothing between frames.
+if(LIVE_FOCUS_ENABLED)
+    foreach(prefix agent product)
+        a0_join_sections(${prefix} "/live_focus_operation[.]hpp$" "<none>" focus_operation_text)
+        a0_join_sections(${prefix} "/wpd_product_live_focus[.]hpp$" "<none>" focus_gate_text)
+        a0_focus_site_violations("${focus_operation_text}" "${focus_gate_text}" "${${prefix}_camera}" "${${prefix}_all}" focus_violations)
+        foreach(violation IN LISTS focus_violations)
+            list(APPEND failures "[${prefix} focus] ${violation}")
+        endforeach()
+    endforeach()
+    a0_join_sections(agent "/live_focus_operation[.]hpp$" "<none>" agent_focus_operation)
+    a0_join_sections(agent "/wpd_product_live_focus[.]hpp$" "<none>" agent_focus_gate)
+    set(agent_focus_camera "${agent_camera}")
+    set(agent_focus_all "${agent_all}")
+    foreach(text agent_all agent_live agent_nongate agent_camera product_all product_nongate product_camera header_text)
+        a0_focus_mask("${${text}}" ${text})
+    endforeach()
+    foreach(text agent_all product_all header_text)
+        a0_focus_opcode_literals("${${text}}" literal_violations)
+        foreach(violation IN LISTS literal_violations)
+            list(APPEND failures "[${text}] ${violation}")
+        endforeach()
+    endforeach()
+else()
+    if(NOT "${header_text}" MATCHES "void BetweenFrames[(][)][{][}]")
+        list(APPEND failures "[header] the product camera of the standard build does something between frames")
+    endif()
+    a0_count("${agent_all}" "AdmitFocus[ \t\n]*[(]" standard_admissions)
+    a0_join_sections(agent "${gate_header}" "<none>" standard_gate)
+    a0_count("${standard_gate}" "AdmitFocus[ \t\n]*[(]" standard_declarations)
+    if(NOT standard_admissions EQUAL 1 OR NOT standard_declarations EQUAL 1)
+        list(APPEND failures "[agent] the gate's focus entrance stands ${standard_admissions} times in the standard build (its declaration only)")
+    endif()
+    if("${agent_all}" MATCHES "ProductLiveFocusTurn[ \t]+[A-Za-z_]+[ \t]*[{(;]|RunReserved|BuildLiveFocusRequest|ProductLiveFocusBetweenFrames")
+        list(APPEND failures "[agent] the standard build holds a focus turn or the focus worker step")
+    endif()
+endif()
 string(LENGTH "${agent_all}" agent_length)
 string(LENGTH "${product_all}" product_length)
 a0_note("read ${agent_COUNT} repository sections of the Agent unit (${agent_length} characters), ${product_COUNT} of the product path (${product_length}) and the ${unit_total} other units of the Agent (${unit_names})")
@@ -944,6 +1244,10 @@ set(unit_index 0)
 foreach(unit_name IN LISTS unit_names)
     math(EXPR unit_index "${unit_index}+1")
     a0_check_model(unit "${unit_${unit_index}_all}" "" "" unit_violations unit_engaged)
+    if(LIVE_FOCUS_ENABLED)
+        a0_focus_opcode_literals("${unit_${unit_index}_all}" unit_literal_violations)
+        list(APPEND unit_violations ${unit_literal_violations})
+    endif()
     a0_check_files(unit_${unit_index} unit_file_violations)
     a0_check_allowed_once(unit_${unit_index} unit_once_violations)
     a0_check_record_boundary(unit_${unit_index} unit_record_violations)
@@ -1025,6 +1329,11 @@ function(a0_violations_of_copy file mode out)
     a0_join_sections(copy ".*" "${still_headers}" copy_all)
     a0_join_sections(copy ".*" "${gate_header}|${still_headers}" copy_nongate)
     a0_join_sections(copy "${camera_header}" "<none>" copy_camera)
+    if(LIVE_FOCUS_ENABLED)
+        foreach(text copy_all copy_nongate copy_camera)
+            a0_focus_mask("${${text}}" ${text})
+        endforeach()
+    endif()
     a0_check_model(${mode} "${copy_all}" "${copy_nongate}" "${copy_camera}" copy_violations copy_engaged)
     set(${out} "${copy_violations}" PARENT_SCOPE)
 endfunction()
@@ -1363,6 +1672,97 @@ endif()
 file(APPEND "${WORK_DIR}/a0_live_view_map_values.hpp" "#if 1\n#endif\n")
 a0_check_files(conditional_probe pragma_violations)
 a0_expect("an #if in the generated header" pragma_violations "a0_live_view_map_values[.]hpp has 1 preprocessor conditional")
+
+# 4. The focus press (focus build only). The unchanged unit passes; each copy below has one change made on purpose (a code written
+#    elsewhere or in another spelling, the direction or the step changed, an extra argument, a second generation or comparison, the
+#    admission taken apart from the send) and must fail.
+if(LIVE_FOCUS_ENABLED)
+    a0_focus_all_violations("${agent_focus_operation}" "${agent_focus_gate}" "${agent_focus_camera}" "${agent_focus_all}" focus_clean)
+    if(focus_clean)
+        list(APPEND failures "the focus check reports the unchanged unit (${focus_clean})")
+    endif()
+    # part: operation, gate, camera or all. An empty `from` appends `to` to the part (and to the whole unit); otherwise `from` is replaced
+    # by `to` in the part and in the whole unit. Sets a0_focus_blind_failure in the caller (empty when the copy was refused).
+    function(a0_focus_blind name part from to)
+        set(operation "${agent_focus_operation}")
+        set(gate "${agent_focus_gate}")
+        set(camera "${agent_focus_camera}")
+        set(all "${agent_focus_all}")
+        if("${from}" STREQUAL "")
+            if(NOT part STREQUAL "all")
+                string(APPEND ${part} "\n${to}\n")
+            endif()
+            string(APPEND all "\n${to}\n")
+        else()
+            string(REPLACE "${from}" "${to}" changed "${${part}}")
+            string(REPLACE "${from}" "${to}" all "${all}")
+            if("${changed}" STREQUAL "${${part}}")
+                set(a0_focus_blind_failure "the focus change '${name}' did not apply: the check of it is not exercised" PARENT_SCOPE)
+                return()
+            endif()
+            set(${part} "${changed}")
+        endif()
+        a0_focus_all_violations("${operation}" "${gate}" "${camera}" "${all}" violations)
+        if(violations)
+            set(a0_focus_blind_failure "" PARENT_SCOPE)
+        else()
+            set(a0_focus_blind_failure "blind: the focus check does not see '${name}'" PARENT_SCOPE)
+        endif()
+    endfunction()
+    set(focus_send_statement "if(drive?!gate_.AdmitFocus(*focus,request,Clock::now()):!gate_.Admit(request))")
+    set(focus_split_statement "if(drive && !gate_.AdmitFocus(*focus,request,Clock::now()))Refuse(\"x\",drive);if(!drive && !gate_.Admit(request))")
+    foreach(copy
+            "a code elsewhere|all||const unsigned injected_code=0x9204@SC@"
+            "a code with a leading zero and a suffix|all||const unsigned injected_code=0x09204u@SC@"
+            "a code in upper case with a suffix|all||const unsigned injected_code=0X90C1UL@SC@"
+            "a code in decimal|all||const unsigned injected_code=37380@SC@"
+            "a code in octal|all||const unsigned injected_code=0110301@SC@"
+            "a code in binary|all||const unsigned injected_code=0b1001001000000100@SC@"
+            "a code with a digit separator|all||const unsigned injected_code=0x90'c1@SC@"
+            "a code with other upper 32 bits|all||const unsigned long long injected_code=0x100009204ull@SC@"
+            "the generation at a second place|camera||auto injected_choice(LiveFocusAction action){return action==LiveFocusAction::AutoFocus?0x90c1:0x9204@SC@}"
+            "the generation outside its function|operation||inline auto injected_choice(LiveFocusAction action){return action==LiveFocusAction::AutoFocus?0x90c1:0x9204@SC@}"
+            "the direction swapped|operation|value.ulVal=action==LiveFocusAction::Near?1:2@SC@|value.ulVal=action==LiveFocusAction::Near?2:1@SC@"
+            "the step changed|operation|inline constexpr DWORD LiveFineFocusSteps=10@SC@|inline constexpr DWORD LiveFineFocusSteps=11@SC@"
+            "the step written as a number|operation|value.ulVal=LiveFineFocusSteps@SC@|value.ulVal=10@SC@"
+            "an extra argument|operation|value.ulVal=LiveFineFocusSteps@SC@|value.ulVal=LiveFineFocusSteps@SC@args->Add(&value)@SC@"
+            "the fine comparison with another count|gate|opcode != 0x9204 @OR@@OR@ count != 2|opcode != 0x9204 @OR@@OR@ count != 3"
+            "the AF comparison with other upper bits|gate|opcode != 0x90c1 @OR@@OR@ count != 0|opcode != 0x100090c1 @OR@@OR@ count != 0"
+            "the expected direction swapped|gate|Near ? 1U : 2U, LiveFineFocusSteps|Near ? 2U : 1U, LiveFineFocusSteps"
+            "a second comparison|gate||inline bool injected_compare(DWORD opcode, DWORD count){return opcode != 0x90c1 @OR@@OR@ count != 0@SC@}"
+            "a second focus admission|camera||void injected_admit(){gate_.AdmitFocus(*focus,request,Clock::now())@SC@}"
+            "BetweenFrames emptied|camera|void BetweenFrames(){(void)ProductLiveFocusBetweenFrames(focus_turn_,*this)@SC@}|void BetweenFrames(){}"
+            "the turn run from the camera|camera||void injected_run(){focus_turn_.RunReserved(0,0,0,0)@SC@}"
+            "a second turn on the gate|camera||ProductLiveFocusTurn injected_turn{gate_}@SC@")
+        string(REPLACE "|" ";" fields "${copy}")
+        list(GET fields 0 name)
+        list(GET fields 1 part)
+        list(GET fields 2 from)
+        list(GET fields 3 to)
+        foreach(field from to)
+            string(REPLACE "@SC@" ";" ${field} "${${field}}")
+            string(REPLACE "@OR@" "|" ${field} "${${field}}")
+        endforeach()
+        a0_focus_blind("${name}" "${part}" "${from}" "${to}")
+        if(a0_focus_blind_failure)
+            list(APPEND failures "${a0_focus_blind_failure}")
+        endif()
+    endforeach()
+    a0_focus_blind("the focus admission apart from the ordinary Admit" camera "${focus_send_statement}" "${focus_split_statement}")
+    if(a0_focus_blind_failure)
+        list(APPEND failures "${a0_focus_blind_failure}")
+    endif()
+    # A code in another spelling in another unit is refused as well.
+    list(GET unit_names 0 first_unit)
+    a0_focus_opcode_literals("${unit_1_all}\nconst unsigned injected_code=0x0000090C1ul;\n" unit_literal_copy)
+    if(NOT unit_literal_copy)
+        list(APPEND failures "blind: the literal check of the unit ${first_unit} does not see a focus code in another spelling")
+    endif()
+    a0_focus_opcode_literals("const unsigned not_a_code=0x9205;const unsigned also_not=37381;" unit_literal_copy)
+    if(unit_literal_copy)
+        list(APPEND failures "the literal check reports numbers that are not focus codes (${unit_literal_copy})")
+    endif()
+endif()
 
 file(REMOVE_RECURSE "${WORK_DIR}")
 if(failures)
