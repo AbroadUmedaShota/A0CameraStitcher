@@ -113,8 +113,12 @@ class HardwareProcessLease final {
     HardwareProcessLease &operator=(HardwareProcessLease &&) = delete;
 
     [[nodiscard]] bool RecoveredAbandonedOwner() const noexcept;
-    // This process owns the lease and did not take it over from an owner that ended while it held it. A camera settings write of the
-    // development window runs only under this lease, so while this is true no such write runs or is half way.
+    // This process owns the lease and did not take it over from an owner that ended while it held it. It reads two members set by the
+    // constructor and is not a check made at the time of the call: what it says about others rests on an invariant, not on a lookup.
+    // The invariant: the development window holds this same lease (the same name) for its whole life, and a camera settings write of
+    // the window runs only while the window lives; the camera agent takes the lease before it serves, ends without serving when it took
+    // it over from an abandoned owner (wpd_camera_agent_main.cpp, checked by tests/wpd_camera_agent_source_tests.cmake), and holds it
+    // until it ends. So in the agent's Serve this is always true, and while it is true no settings write of the window runs or is half way.
     [[nodiscard]] bool HeldByThisProcess() const noexcept { return owned_ && !recovered_abandoned_owner_; }
     void ArmDualDelegation();
     // Call once after spawning, before granting SDK access. Keeps non-inherited duplicates.

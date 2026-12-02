@@ -11,9 +11,10 @@
 // preparation, so the start of a press and the start of a capture or a preparation are serialized.
 //
 // The settings write: the development window writes camera settings only while it holds the camera-control lease of this PC
-// (HardwareProcessLease, the same name), for its whole life. `owns_writer_lease` says that this process holds that lease now, so no
-// write can run or be half way. The session reads the record of an unfinished write as well (SettingsWriteBlocked); the record alone
-// is not taken as the answer.
+// (HardwareProcessLease, the same name), for its whole life. `owns_writer_lease` says that this process holds that lease, so no write can
+// run or be half way. It is an invariant of the Agent (it serves only with a lease it took itself, and holds it until it ends), not a
+// lookup made at the time of a press; when it is false, every row waits (fail closed). The session reads the record of an unfinished
+// write as well (SettingsWriteBlocked); the record alone is not taken as the answer.
 #include "a0/phase0/experimental/wpd_camera_agent_v3_session.hpp"
 #include "a0/phase0/experimental/wpd_live_pair.hpp"
 #include "a0/phase0/experimental/wpd_product_live_focus.hpp"

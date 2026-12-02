@@ -1079,6 +1079,15 @@ function(a0_check_stage3_main text out)
             list(APPEND violations "the main names ${call}")
         endif()
     endforeach()
+    # The Agent serves only while it holds the camera-control lease that it took itself: a lease taken over from an owner that ended while
+    # it held it ends the Agent before it serves. The focus entrance relies on this (HeldByThisProcess is then true for the whole Serve, and
+    # the development window's settings write, which runs only under the same lease, cannot run or be half way).
+    a0_position("${text}" "lease->RecoveredAbandonedOwner[(][)]" at_abandoned)
+    a0_position("${text}" "EndWithoutReleasingLease[(]kExitLeaseFailed[)]" at_end)
+    a0_position("${text}" "return Serve[(]" at_serve)
+    if(at_abandoned EQUAL -1 OR at_end EQUAL -1 OR at_serve EQUAL -1 OR NOT at_abandoned LESS at_end OR NOT at_end LESS at_serve)
+        list(APPEND violations "the main does not end before it serves when the lease was taken over from an abandoned owner")
+    endif()
     set(${out} "${violations}" PARENT_SCOPE)
 endfunction()
 # The violations of the text of one part of the stage 2 lanes.
@@ -1739,7 +1748,8 @@ foreach(change
         "view_maps|boundaries.encoder =|boundaries.view_maps = {}@SC@\n    boundaries.encoder =|gives the stage 2 session view_maps"
         "check_hold|boundaries.encoder =|boundaries.check_hold = {}@SC@\n    boundaries.encoder =|gives the stage 2 session check_hold"
         "second_boundaries|WpdAgentStage2Boundaries boundaries@SC@|WpdAgentStage2Boundaries boundaries@SC@\n    WpdAgentStage2Boundaries other@SC@|made 2 times"
-        "capture|return boundaries@SC@|session.ApplyCapture()@SC@\n    return boundaries@SC@|names ApplyCapture")
+        "capture|return boundaries@SC@|session.ApplyCapture()@SC@\n    return boundaries@SC@|names ApplyCapture"
+        "abandoned_served|EndWithoutReleasingLease(kExitLeaseFailed)@SC@|Log(\"lease=abandoned\")@SC@|ends before it serves")
     string(REPLACE "|" ";" fields "${change}")
     list(GET fields 0 name)
     list(GET fields 1 from)

@@ -342,7 +342,9 @@ int Serve(const AgentArguments& arguments, HANDLE parent, const HardwareProcessL
                 return std::nullopt;
             }
         });
-    // The focus entrance (nothing in the standard build). The settings write of the development window needs the lease this process holds.
+    // The focus entrance (nothing in the standard build). The settings write of the development window runs only under the lease this
+    // process holds for its whole life; wmain does not reach Serve with a lease taken over from an abandoned owner, so this is true here
+    // (the invariant of HeldByThisProcess, not a lookup at the time of the press).
     InstallAgentLiveFocus(boundaries, [&lease] { return lease.HeldByThisProcess(); });
     ProductSession session(std::move(boundaries), ProductBoundaries());
     WpdCameraAgentV3Dispatcher<ProductSession> dispatcher(
