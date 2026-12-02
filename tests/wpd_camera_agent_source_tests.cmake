@@ -36,8 +36,8 @@ cmake_minimum_required(VERSION 3.25)
 #        fail on every copy; copies of the preprocessed files and of the header are written to a temporary folder and removed afterwards.
 #
 #   The focus press  in the standard build the two focus operation codes are forbidden everywhere (above). In the build with the focus press
-#        (-DLIVE_FOCUS_ENABLED=ON) they are allowed at two fixed expressions of two fixed functions only, and every other spelling of their
-#        values is refused in every unit (see "The focus press" below).
+#        (-DLIVE_FOCUS_ENABLED=ON) they are allowed in the whole bodies of two fixed functions only. In both builds every other spelling of
+#        their values (decimal, octal, binary, leading zeros, suffixes, other upper bits) is refused in every unit (see "The focus press" below).
 # -DSOURCE_ROOT=<repo> -DAGENT_PP=<file> -DUNIT_PP_LIST=<files> -DUNIT_COUNT=<number of the other units on the allowlists>
 # -DRECORDING_DESTINATION_ENABLED, -DLIVE_FOCUS_ENABLED: the two opt-in parts of the dedicated Agent build
 # -DBINARY_ROOT=<the build folder> -DPRODUCT_PP=<file> -DCAMERA_HEADER=<file> -DWORK_DIR=<temporary folder>
@@ -139,9 +139,10 @@ set(allowed_conditional_file "src/phase0/hardware_process_lease.cpp")
 set(allowed_conditional_line "#if defined(A0_NIKON_SDK_AVAILABLE)")
 
 # ---------------------------------------------------------------------------------------------------------------------------
-# The focus press (LIVE_FOCUS_ENABLED, from A0_BUILD_WPD_CAMERA_AGENT_LIVE_FOCUS). In the standard build none of this is used: the two
-# focus operation codes stay forbidden everywhere by the list above, and two more checks hold (the product camera's BetweenFrames is empty and
-# the gate's focus entrance is declared and never called or defined).
+# The focus press (LIVE_FOCUS_ENABLED, from A0_BUILD_WPD_CAMERA_AGENT_LIVE_FOCUS). In the standard build the two focus operation codes stay
+# forbidden everywhere by the list above, every integer literal is read as a number and must not be either code (the literal check below),
+# and two more checks hold (the product camera's BetweenFrames is empty and the gate's focus entrance is declared and never called or
+# defined).
 # In the focus build the two codes are allowed in exactly two fixed functions and nowhere else, and only after every part below holds:
 #   generation  live_focus_operation.hpp, BuildLiveFocusRequest: defined once, and its whole body is the fixed text focus_build_body (the
 #               one choice between the two codes, the one direction, near 1 and far 2, the one step and exactly two arguments added);
@@ -1314,12 +1315,6 @@ if(LIVE_FOCUS_ENABLED)
     foreach(text agent_all agent_live agent_nongate agent_camera product_all product_nongate product_camera header_text)
         a0_focus_mask("${${text}}" ${text})
     endforeach()
-    foreach(text agent_all product_all header_text)
-        a0_focus_opcode_literals("${${text}}" literal_violations)
-        foreach(violation IN LISTS literal_violations)
-            list(APPEND failures "[${text}] ${violation}")
-        endforeach()
-    endforeach()
 else()
     if(NOT "${header_text}" MATCHES "void BetweenFrames[(][)][{][}]")
         list(APPEND failures "[header] the product camera of the standard build does something between frames")
@@ -1334,6 +1329,15 @@ else()
         list(APPEND failures "[agent] the standard build holds a focus turn or the focus worker step")
     endif()
 endif()
+# Every integer literal is read as a number in both builds: a focus code in another spelling (decimal, octal, binary, leading zeros,
+# suffixes, other upper bits) is refused in the standard build as well, where the forbidden words see only the hexadecimal spelling. In the
+# focus build this runs on the texts after the two permitted definitions were replaced.
+foreach(text agent_all product_all header_text)
+    a0_focus_opcode_literals("${${text}}" literal_violations)
+    foreach(violation IN LISTS literal_violations)
+        list(APPEND failures "[${text}] ${violation}")
+    endforeach()
+endforeach()
 string(LENGTH "${agent_all}" agent_length)
 string(LENGTH "${product_all}" product_length)
 a0_note("read ${agent_COUNT} repository sections of the Agent unit (${agent_length} characters), ${product_COUNT} of the product path (${product_length}) and the ${unit_total} other units of the Agent (${unit_names})")
@@ -1364,10 +1368,9 @@ set(unit_index 0)
 foreach(unit_name IN LISTS unit_names)
     math(EXPR unit_index "${unit_index}+1")
     a0_check_model(unit "${unit_${unit_index}_all}" "" "" unit_violations unit_engaged)
-    if(LIVE_FOCUS_ENABLED)
-        a0_focus_opcode_literals("${unit_${unit_index}_all}" unit_literal_violations)
-        list(APPEND unit_violations ${unit_literal_violations})
-    endif()
+    # Both builds: no other unit may hold a focus code in any spelling.
+    a0_focus_opcode_literals("${unit_${unit_index}_all}" unit_literal_violations)
+    list(APPEND unit_violations ${unit_literal_violations})
     a0_check_files(unit_${unit_index} unit_file_violations)
     a0_check_allowed_once(unit_${unit_index} unit_once_violations)
     a0_check_record_boundary(unit_${unit_index} unit_record_violations)
@@ -1876,16 +1879,6 @@ if(LIVE_FOCUS_ENABLED)
     if(a0_focus_blind_failure)
         list(APPEND failures "${a0_focus_blind_failure}")
     endif()
-    # A code in another spelling in another unit is refused as well.
-    list(GET unit_names 0 first_unit)
-    a0_focus_opcode_literals("${unit_1_all}\nconst unsigned injected_code=0x0000090C1ul;\n" unit_literal_copy)
-    if(NOT unit_literal_copy)
-        list(APPEND failures "blind: the literal check of the unit ${first_unit} does not see a focus code in another spelling")
-    endif()
-    a0_focus_opcode_literals("const unsigned not_a_code=0x9205;const unsigned also_not=37381;" unit_literal_copy)
-    if(unit_literal_copy)
-        list(APPEND failures "the literal check reports numbers that are not focus codes (${unit_literal_copy})")
-    endif()
     # The canonical form keeps tokens apart and ignores only the amount of white space.
     foreach(pair "if (a  ==  b)@TO@if(a==b)@TO@same" "return a b@TO@return ab@TO@different" "x = + +i@TO@x = ++i@TO@different"
             "count != 0)@TO@count != 0 * 0)@TO@different" "f(a,\n    b)@TO@f(a, b)@TO@same")
@@ -1904,6 +1897,21 @@ if(LIVE_FOCUS_ENABLED)
             list(APPEND failures "the canonical form of the focus bodies finds '${first}' and '${second}' ${relation}")
         endif()
     endforeach()
+endif()
+# 5. The literal check of both builds: a code in another spelling in another unit, or in the Agent's unit, is refused, and numbers that are
+#    not focus codes are not.
+list(GET unit_names 0 first_unit)
+a0_focus_opcode_literals("${unit_1_all}\nconst unsigned injected_code=0x0000090C1ul;\n" unit_literal_copy)
+if(NOT unit_literal_copy)
+    list(APPEND failures "blind: the literal check of the unit ${first_unit} does not see a focus code in another spelling")
+endif()
+a0_focus_opcode_literals("${agent_all}\nconst unsigned injected_code=37380;\n" agent_literal_copy)
+if(NOT agent_literal_copy)
+    list(APPEND failures "blind: the literal check of the Agent's unit does not see a focus code in decimal")
+endif()
+a0_focus_opcode_literals("const unsigned not_a_code=0x9205;const unsigned also_not=37381;" unit_literal_copy)
+if(unit_literal_copy)
+    list(APPEND failures "the literal check reports numbers that are not focus codes (${unit_literal_copy})")
 endif()
 
 file(REMOVE_RECURSE "${WORK_DIR}")
