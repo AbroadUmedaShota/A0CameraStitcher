@@ -4,7 +4,9 @@
 //  - with empty boundaries of the calibration, every press of the calibration is refused and the flow never opens;
 //  - the facts of the flow: each of the eight fields that says something is in the way, set alone, gives its own refusal;
 //  - the presses during a calibration (the table of the v4 document), the choices of each stage, and when Live is started again;
-//  - every state on the way is one that the v4 reader accepts (the session checks each state with the v4 rules before it is sent).
+//  - every state on the way is one that the v4 reader accepts (the session checks each state with the v4 rules before it is sent);
+//  - a composite of an ordinary pair capture made while the calibration in force is unchecked carries the row, the record and the log line of the
+//    development window's pair capture, with the mark fixed when the capture was pressed.
 #include "a0/phase0/experimental/wpd_camera_agent_v3_dispatcher.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_response_reader.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v4_dispatcher.hpp"
@@ -17,8 +19,10 @@
 #include <deque>
 #include <filesystem>
 #include <format>
+#include <fstream>
 #include <functional>
 #include <iostream>
+#include <iterator>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -486,6 +490,82 @@ void TestPairMatchesStage3() {
     Check(shots.load() == 0, "a pair capture never freezes a calibration shot");
 }
 
+// ---- the mark of a composite of an ordinary pair capture (ADR-0048, using it in the camera app, 4) ----
+// The pair capture of the stage 4 session is begun with the mark of the calibration in force when it was pressed: a composite made while that mark
+// is on the side of "unchecked" carries the row of the development window's pair capture (the shared sentence), one record in its run and the
+// window's log line; a checked mark adds nothing. The made-up composite is not a v3 result that the state would send, so the state is not read
+// here: the result, the record and the log are looked at as the capture's finish leaves them.
+void TestPairCompositeCarriesTheMark() {
+    for (const auto mark : {RecalibrationMarkState::unchecked, RecalibrationMarkState::unknown, RecalibrationMarkState::line_not_met,
+             RecalibrationMarkState::checked}) {
+        ShotScript script;
+        std::atomic<unsigned> shots{};
+        bool blocked = false;
+        DeskFakes fakes;
+        const Sandbox sandbox;
+        const auto root = records::TrustedRecordRoot::ForKnownFolder();
+        FakeLive live;
+        live.condition = ConditionOf(kCondition, 3);
+        auto stage3 = Stage3Boundaries(root, script, shots, blocked);
+        std::atomic<bool> finished{false};
+        std::optional<WpdAgentV3Result> finished_result;
+        std::optional<fs::path> run_path;
+        stage3.freeze_capture = [root, &finished, &finished_result, &run_path](FakeStage2&, const records::RunId& id, const std::vector<std::string>&,
+            std::string_view, WpdAgentStillClock::time_point, std::uint32_t) -> std::optional<WpdAgentStillCaptureJob> {
+            WpdAgentStillCaptureJob job;
+            job.run = [root, id](CameraHoldSession&, WpdAgentStillCaptureControl&) {
+                auto completion = PairCompletion(id);
+                completion.run = records::RecordRun::CreateExclusive(root, id);
+                completion.result.kind = WpdAgentV3ResultKind::Composite;
+                return completion;
+            };
+            job.finish = [&finished, &finished_result, &run_path](const WpdAgentStillCaptureCompletion& completion) {
+                finished_result = completion.result;
+                if (completion.run) run_path = completion.run->Path();
+                finished = true;
+            };
+            return job;
+        };
+        auto desk = DeskBoundaries(fakes, sandbox.Path() / "settings");
+        desk.read_mark = [mark] { return mark; };
+        std::vector<std::string> log;
+        desk.log = [&log](std::string_view line) { log.emplace_back(line); };
+        V4Session session(std::move(stage3), std::move(desk), live);
+        V4Dispatcher dispatcher(session, 1, [] { return true; });
+        unsigned sequence = 0;
+        ReleaseFirstHoldAndStart<V4Dispatcher, WpdAgentV4Request>(dispatcher, live, sequence);
+        Check(!Send(dispatcher, PressOf(Press::CapturePair), sequence), "the pair capture is accepted");
+        TickUntil(dispatcher, [&] { return finished.load(); }, "the pair capture is finished");
+
+        const auto code = std::string(RecalibrationMarkStateCode(mark));
+        const auto sentence = RecalibrationComposedOnUncheckedRow(mark);
+        const bool unchecked = RecalibrationMarkIsUnchecked(mark);
+        Check(sentence.has_value() == unchecked, "the shared sentence is there for a mark on the side of unchecked only");
+        std::size_t mark_rows = 0;
+        bool same_words = true;
+        for (const auto& row : finished_result->rows) {
+            if (row.kind != "calibrationMark") continue;
+            ++mark_rows;
+            same_words = same_words && sentence && row.text == *sentence;
+        }
+        Check(mark_rows == (unchecked ? 1U : 0U) && same_words, "the composite carries the row of the mark once, in the shared sentence, only when unchecked");
+        Check(run_path.has_value(), "the capture's run was made");
+        const auto record = *run_path / "state" / "composed-on-unchecked-calibration.json";
+        std::error_code ignored;
+        Check(fs::exists(record, ignored) == unchecked, "the record of the mark is in the capture's run only when unchecked");
+        if (unchecked) {
+            std::ifstream in(record, std::ios::binary);
+            const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            Check(text.find("\"state\":\"ComposedOnUncheckedCalibration\"") != std::string::npos && text.find("\"errorDetail\":\"" + code + "\"") != std::string::npos,
+                "the record holds the window's state and the state's code");
+        }
+        const auto lines = std::count(log.begin(), log.end(), "pair_composed_on_unchecked=1 mark_state=" + code);
+        Check(lines == (unchecked ? 1 : 0), "the log has the window's line once, only when unchecked");
+        Check(std::none_of(log.begin(), log.end(), [](const std::string& line) { return line == "pair_composed_on_unchecked_record=0"; }),
+            "the record was written");
+    }
+}
+
 // ---- empty boundaries: the calibration never opens ----
 
 void TestEmptyBoundariesRefuseEveryPress() {
@@ -811,6 +891,7 @@ int main() {
         TestFactsEachObstacle();
         TestEmptyBoundariesRefuseEveryPress();
         TestPairMatchesStage3();
+        TestPairCompositeCarriesTheMark();
         TestFlowThroughTheSession();
         TestEntryRowsByPosition();
     } catch (const std::exception& error) {

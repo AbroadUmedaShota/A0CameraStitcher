@@ -9,7 +9,9 @@
 //   idle       the entrance button "校正をやり直す" (offered while Live runs and the pair capture is offered).
 //   guide      Live keeps running; the C area holds the guide (when to use it, how to move the cameras, which paper) and two buttons.
 //   capturing  the pair capture of the preview (RequestCapture(2): the same admission, the same 180 seconds, the same failure handling);
-//              the originals are saved and no composite is made.
+//              the originals are saved and no composite is made. How the shot ended is RecalibrationCaptureEndOf (shared with the camera
+//              program): a drawing pair whose two originals are verified and that only the deadline or a hold stopped is not calculated; it is
+//              composed as the decided pair is, with the warnings, and the flow is back at rest (ADR-0050 (d)).
 //   computing  Live stays stopped (no session is opened). The job runs on its own thread; the screen names the stage and the seconds.
 //   result     the verdict, the reasons, the numbers, the sample; the buttons depend on the verdict:
 //                usable             "この校正を使う" / "撮り直す" / "やめる（前の校正のまま）"
@@ -58,6 +60,14 @@ struct RecalibrationCaptureRecord {
     // with when the shot was asked for (pending_confirmed; none when no position is drawn).
     std::optional<ReviewGeometry> geometry;
     std::optional<a0::m2::experimental::ConfirmedPosition> position;
+    // How the shot ended, for the judgement that the two screens share (RecalibrationCaptureEndOf): `drawing` is set on the UI thread when the
+    // shot is asked for (RecalibrationCaptureFor), the facts of the capture by the worker (SaveRecalibrationPair), `stopped` by the UI thread
+    // when the outcome is taken (RecalibrationTakeCapture).
+    a0::phase0::experimental::RecalibrationShotEndFacts shot_end;
+    // The words of a capture hold that stood after the shot (empty: none), for the composite of a drawing pair that a hold stopped.
+    std::wstring hold_status;
+    // The drawing pair is composed because only the deadline or a hold stopped it (ADR-0050 (d)): no calibration, the composite says so.
+    bool stopped_after_originals{};
 };
 
 struct RecalibrationUi {
@@ -539,7 +549,11 @@ bool DrawRecalibrationScreen(HDC dc,const RECT& client){
 
 // ---- The pair capture for a calibration ----
 // Same admission as the pair capture (RequestCapture(2)), same pair_capture_backend and same deadline. After the originals are saved nothing
-// is composed: the originals and the record go to the job. A failure is handled by the code of the pair capture (no retry).
+// is composed here: the originals and the record go to the job, or, for a drawing pair that only the deadline or a hold stopped, to the composite
+// of the flow (RecalibrationTakeCapture). A failure is handled by the code of the pair capture (no retry).
+// The facts of the end are read from the pair as the camera program reads them (wpd_camera_agent_v3_capture.hpp, the camera side and
+// EndCalibrationShot): the originals published and verified, a shutter sent and the deadline passed, a shutter that may have gone without an
+// answer, the pair complete, and a hold that stands after the shot.
 CaptureUiOutcome SaveRecalibrationPair(const std::array<std::wstring,2>& ids,Clock::time_point deadline,const std::shared_ptr<RecalibrationCaptureRecord>& record){
     CaptureUiOutcome result;
     try{
@@ -549,12 +563,37 @@ CaptureUiOutcome SaveRecalibrationPair(const std::array<std::wstring,2>& ids,Clo
         SetWindowCaptureHoldStatus(result,held);
         if(!held.capture)return result;
         const auto& pair=*held.capture;
-        if(!pair.complete){RecordIncompletePair(result,pair);throw std::runtime_error(pair.error);}
-        if(!result.hold_status.empty())return result;
         const auto& a=pair.originals[0];const auto& b=pair.originals[1];
-        result.capture={true,true,a.path,a.bytes,a.sha256,{}};result.originals={a.path,b.path};
+        const auto verified=[](const VerifiedStillOriginal& original){return original.success && original.published && !original.sha256.empty() && original.bytes>0;};
+        auto& shot_facts=record->shot_end;
+        shot_facts.originals_verified=pair.published && verified(a) && verified(b);
+        shot_facts.past_deadline=(pair.shutter_dispatched[0] || pair.shutter_dispatched[1]) && Clock::now()>=deadline;
+        shot_facts.camera_complete=!shot_facts.past_deadline && !pair.holds[0].shutter_uncertain && !pair.holds[1].shutter_uncertain && pair.complete;
+        shot_facts.hold_up=!result.hold_status.empty();
+        record->hold_status=result.hold_status;
+        if(!shot_facts.originals_verified){RecordIncompletePair(result,pair);throw std::runtime_error(pair.error);}
+        // Both originals are saved and verified: the record is kept whatever the end, so that a drawing pair that only the deadline or a hold
+        // stopped can be composed.
         record->run_root=evidence.RunRoot();record->originals={a.path,b.path};record->sha={a.sha256,b.sha256};record->measured_at_utc=RecalibrationUtcNow();
         record->pair_id=evidence.RunId();
+        result.originals={a.path,b.path};
+        const auto shot_end=a0::phase0::experimental::RecalibrationCaptureEndOf(shot_facts);
+        if(shot_end==a0::phase0::experimental::RecalibrationCaptureEnd::stopped_after_originals){
+            result.capture.closed=a.closed && b.closed;result.pair_originals_published=true;result.camera_deadline_passed=shot_facts.past_deadline;
+            try{evidence.RecordState("pair","OriginalsSavedStoppedAfterOriginals");}catch(const std::exception&){}
+            Log(std::string("recalibration_capture_saved=1 originals_saved=2 composite=0 settings_written=0 stopped_after_originals=1 deadline=")+
+                (shot_facts.past_deadline?"1":"0")+" hold="+(shot_facts.hold_up?"1":"0"));
+            return result;
+        }
+        if(shot_end!=a0::phase0::experimental::RecalibrationCaptureEnd::complete){
+            // Not a pair to calibrate from: a pair that is not complete fails as it always did; a pair on the mat that the deadline or a hold
+            // stopped, or a pair whose shutter may have gone without an answer, ends as a capture that is not complete (no job, no composite).
+            if(!pair.complete){RecordIncompletePair(result,pair);throw std::runtime_error(pair.error);}
+            Log(std::string("recalibration_capture_saved=0 originals_saved=2 composite=0 settings_written=0 deadline=")+(shot_facts.past_deadline?"1":"0")+
+                " hold="+(shot_facts.hold_up?"1":"0"));
+            return result;
+        }
+        result.capture={true,true,a.path,a.bytes,a.sha256,{}};
         try{evidence.RecordState("pair","OriginalsSavedForRecalibration");}catch(const std::exception&){}
         Log("recalibration_capture_saved=1 originals_saved=2 composite=0 settings_written=0");
     }catch(const std::exception& error){
@@ -568,6 +607,7 @@ CaptureUiOutcome SaveRecalibrationPair(const std::array<std::wstring,2>& ids,Clo
 std::shared_ptr<RecalibrationCaptureRecord> RecalibrationCaptureFor(int index){
     if(index!=2 || recal_ui.phase!=RecalPhase::capturing || !recal_ui.capture)return nullptr;
     capture_status=WidenUtf8(a0::phase0::experimental::RecalibrationCaptureRunningStatus());
+    recal_ui.capture->shot_end.drawing=!recal_ui.capturing_mat;   // the one-pair shot is the drawing's (the flow's capturing_drawing)
     return recal_ui.capture;
 }
 
@@ -631,9 +671,11 @@ void StartRecalibrationJob(const std::shared_ptr<RecalibrationCaptureRecord>& re
     });
 }
 void RecalibrationResumeLive();
+void RecalibrationStartDecidedComposite();
 // Called from AdvanceCapture when a capture ended. Returns true when it was the calibration's capture and the job was started (or, for the first
-// shot of the mat's calibration, kept and the guide is back); false
-// leaves the capture to the code of the pair capture (a failure keeps its handling: no retry, no restart).
+// shot of the mat's calibration, kept and the guide is back; or, for a drawing pair that only the deadline or a hold stopped, its composite was
+// started); false leaves the capture to the code of the pair capture (a failure keeps its handling: no retry, no restart).
+// How the shot ended is the judgement that the camera program makes too (RecalibrationCaptureEndOf), on the facts the worker read from the pair.
 bool RecalibrationTakeCapture(const CaptureUiOutcome& result){
     namespace rflow=a0::phase0::experimental;
     auto& r=recal_ui;
@@ -644,12 +686,16 @@ bool RecalibrationTakeCapture(const CaptureUiOutcome& result){
     const auto ended=[&](rflow::RecalibrationCaptureEnd end){
         return rflow::RecalibrationFlowApply(state,rflow::RecalibrationFlowEvent::CaptureFinished(end),no_facts);
     };
-    if(!(result.capture.success && result.capture.closed)){
+    auto facts=record->shot_end;
+    facts.stopped=closing;
+    const auto shot_end=rflow::RecalibrationCaptureEndOf(facts);
+    if(closing){RecalibrationAdoptFlowState(ended(rflow::RecalibrationCaptureEnd::failed).next);return false;}
+    if(shot_end==rflow::RecalibrationCaptureEnd::failed ||
+        (shot_end==rflow::RecalibrationCaptureEnd::complete && !(result.capture.success && result.capture.closed))){
         RecalibrationAdoptFlowState(ended(rflow::RecalibrationCaptureEnd::failed).next);r.note.clear();
         Log("recalibration_ui capture_failed=1 job_started=0 settings_written=0");
         return false;
     }
-    if(closing){RecalibrationAdoptFlowState(ended(rflow::RecalibrationCaptureEnd::failed).next);return false;}
     review_visible=false;
     if(a0::phase0::experimental::recalibration_job_detail::IsInsideFolder(record->run_root,RecalibrationSettingsFolder())){
         // The record of a run must not stand among the settings (a reader of the revisions would refuse the whole chain). Nothing is run.
@@ -658,6 +704,24 @@ bool RecalibrationTakeCapture(const CaptureUiOutcome& result){
         r.capturing_mat=false;r.phase=RecalPhase::result;
         capture_status=WidenUtf8(rflow::RecalibrationInsideSettingsText());
         Log("recalibration_ui staging_inside_settings=1 job_started=0 settings_written=0");
+        return true;
+    }
+    if(shot_end==rflow::RecalibrationCaptureEnd::stopped_after_originals){
+        // ADR-0050 (d), as the camera program does it: both originals of the drawing's pair are verified and only the deadline or a hold stands.
+        // Nothing is calculated; the pair is composed with the condition in force (the decided pair's composite) and shown with the warnings of a
+        // pair capture. The flow rests in `composing`, which this window does not rest in: it is back at rest while the composite is made, and
+        // Live is not started again (the person starts it, as after a pair capture that a deadline or a hold stopped).
+        const auto step=ended(rflow::RecalibrationCaptureEnd::stopped_after_originals);
+        RecalibrationAdoptFlowState(step.next);   // the pair on the mat is dropped
+        r.phase=RecalPhase::idle;r.capturing_mat=false;r.mat.reset();r.note.clear();r.action=RecalAction::none;r.outcome.reset();
+        if(!result.capture.closed){capture_restart_blocked=true;all_sessions_passed=false;}
+        record->stopped_after_originals=true;
+        r.drawing=record;
+        capture_status=WidenUtf8(rflow::RecalibrationNotCalibratedText(true));
+        Log(std::string("recalibration_ui stopped_after_originals=1 job_started=0 settings_written=0 deadline=")+(facts.past_deadline?"1":"0")+
+            " hold="+(facts.hold_up?"1":"0"));
+        if(step.effects.compose_pair)RecalibrationStartDecidedComposite();
+        if(step.effects.resume_live)RecalibrationResumeLive();
         return true;
     }
     const auto step=ended(rflow::RecalibrationCaptureEnd::complete);
@@ -845,6 +909,13 @@ CaptureUiOutcome ComposeDecidedRecalibrationPair(const RecalibrationCaptureRecor
     namespace m2e=a0::m2::experimental;
     CaptureUiOutcome result;
     result.originals=record.originals;
+    if(record.stopped_after_originals){
+        // A drawing pair that only the deadline or a hold stopped: the row of the calibration that was not made, the deadline's warning and the
+        // words of the hold, as the camera program's composite of such a pair says them (the rows `calibration`, capture-deadline, the hold notice).
+        result.calibration_note=a0::phase0::experimental::RecalibrationNotCalibratedText(false);
+        result.camera_deadline_passed=record.shot_end.past_deadline;
+        result.hold_status=record.hold_status;
+    }
     const auto review_directory=record.run_root/"review";
     try{
         const auto selection=m2e::SelectFixedComposite(condition_file,[](const std::vector<unsigned char>& bytes){return a0::phase0::Sha256Hex(bytes);});
@@ -864,9 +935,14 @@ CaptureUiOutcome ComposeDecidedRecalibrationPair(const RecalibrationCaptureRecor
         }
         result.pair_originals_published=true;
         result.capture={true,true,result.review->jpeg,std::filesystem::file_size(result.review->jpeg),result.review->sha256,{}};
-        // A composite made on an unchecked calibration says so: on the row of its result and in the log.
+        // A composite made on an unchecked calibration says so: on the row of its result, in the record of its run (the same state as a pair
+        // capture's, ComposedOnUncheckedCalibration with the state's code) and in the log.
         if(survives_deadline && compose_mark && compose_mark->row){
             result.composed_on_unchecked=*compose_mark->row;
+            if(!record.pair_id.empty() && record.run_root.filename()==std::filesystem::path(record.pair_id))try{
+                EvidenceWriter evidence(record.run_root.parent_path(),record.pair_id,"wpd-recalibration-pair");
+                evidence.RecordState("pair","ComposedOnUncheckedCalibration",{},compose_mark->state_code);
+            }catch(const std::exception&){}
             Log("recalibration_decided_composite composed_on_unchecked=1 mark_state="+compose_mark->state_code+" camera_operations=0");
         }
         Log("recalibration_decided_composite saved=1 camera_operations=0");

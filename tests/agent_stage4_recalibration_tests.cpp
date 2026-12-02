@@ -20,8 +20,10 @@
 //    only while that condition is the one it belongs to: a calibration that was used drops it, a position set by hand with it); a flow
 //    that ends without a decision to use leaves the settings as they were. The window's assembly is a copy in this file
 //    (RecalibrationDecidedPosition, WindowDecidedComposite); settings_root_source_tests.cmake holds that copy against the window's own text.
-//    A drawing shot that only a deadline stopped is composed by the agent and has no counterpart in the window (it fails the pair that is not
-//    complete), so that way is not compared here.
+//    A drawing shot that only a deadline stopped is composed by both screens through the same assembly, and compared the same way.
+//  - What the two screens judge alike: how a shot ended (the shared RecalibrationCaptureEndOf against the agent's EndCalibrationShot, every
+//    combination), and the row, the record and the log line of a composite made while the calibration in force is unchecked (the agent's pair
+//    capture and its decided composite against what the window's pair capture and decided pair say).
 // Arguments: 1 the repository root, 2 the shared rig profile v2 fixture folder, 3 (optional) a folder to write the summary of the scenes
 // to, for the comparison of two builds.
 #include "a0/common/protocol_json.hpp"
@@ -1843,6 +1845,15 @@ void TestDeskUse(std::vector<std::string>& summary) {
             if (row.kind == "calibrationMark") mark_row = row.text == *RecalibrationComposedOnUncheckedRow(RecalibrationMarkState::unchecked);
         Check(mark_row, "use: a composite made on an unchecked calibration says so, in the sentence of the part");
     }
+    // ... and in the record of the drawing's run and in the log, as the window's decided pair says it (the state and its code; the window's line).
+    {
+        const auto record = world.DrawingRun().Path() / "state" / "composed-on-unchecked-calibration.json";
+        Check(Exists(record) && ReadAll(record).find("\"state\":\"ComposedOnUncheckedCalibration\"") != std::string::npos &&
+            ReadAll(record).find("\"errorDetail\":\"unchecked\"") != std::string::npos, "use: the record of the drawing's run says that the composite was made on an unchecked calibration");
+        const auto log = world.LogCopy();
+        Check(std::count(log.begin(), log.end(), std::string("recalibration_decided_composite composed_on_unchecked=1 mark_state=unchecked camera_operations=0")) == 1,
+            "use: the log says it once, in the window's line");
+    }
     // No position was drawn when the shots were asked for, so none reaches either composite.
     std::string agent_sha;
     CheckDecidedAgainstWindow(world, "use", false, &agent_sha);
@@ -1866,6 +1877,7 @@ void TestDeskQuit(std::vector<std::string>& summary) {
         for (const auto& row : world.ticks.composed->first.rows) mark_row = mark_row || row.kind == "calibrationMark";
         Check(!mark_row, "quit: a calibration that no one marked says nothing of a check");
     }
+    Check(!Exists(world.DrawingRun().Path() / "state" / "composed-on-unchecked-calibration.json"), "quit: and keeps no record of one");
     std::string agent_sha;
     CheckDecidedAgainstWindow(world, "quit", false, &agent_sha);
     summary.push_back("desk quit composite=" + agent_sha);
@@ -1873,8 +1885,8 @@ void TestDeskQuit(std::vector<std::string>& summary) {
 
 // The same two decisions with C drawn at a position set by hand when the shots were asked for. "Quit" leaves the condition as it was, so the
 // position of the shot reaches the composite of both screens; "use unchecked" writes a new revision, so the condition that the position belongs to is
-// replaced and neither screen gives it (the hand position is dropped with it). A drawing shot that only a deadline stopped is not here: the window
-// has no way to compose a pair that is not complete.
+// replaced and neither screen gives it (the hand position is dropped with it). A drawing shot that only a deadline stopped is
+// TestDeskStoppedDrawing (no hand position) and, at a hand position, agent_stage4_live_agreement_calibrated_tests.cpp.
 void TestDeskDecidedAtAHandPosition(std::vector<std::string>& summary) {
     {
         DriveWorld world(800, true);
@@ -1932,6 +1944,156 @@ void TestDeskAbort() {
     Check(world.ticks.resume_live == 2, "abort: Live is asked for once more, after the job was stopped");
     Check(Snapshot(world.Settings()) == world.Initial(), "abort: the settings folder is as it was");
     Check(!world.ticks.composed.has_value() && !Exists(world.DrawingRun().Path() / "review"), "abort: nothing is composed");
+}
+
+// A drawing shot that only the deadline stopped (ADR-0050 (d)): the desk composes the pair with the frozen view of the shot, calculates nothing and
+// writes nothing to the settings; its result says that nothing was calibrated. The development window judges such a shot the same way
+// (RecalibrationCaptureEndOf) and composes it through its decided pair, so the two composites are the same JPEG.
+void TestDeskStoppedDrawing(std::vector<std::string>& summary) {
+    DriveWorld world(1000);
+    Check(world.PressOpen() && world.PressShoot(RecalibrationShot::mat), "stopped drawing: the first shot is asked for");
+    world.EndShot(WpdAgentCapturePurpose::calibration_mat);
+    Check(world.PressShoot(RecalibrationShot::drawing), "stopped drawing: the second shot is asked for");
+    auto shot = world.Shot(WpdAgentCapturePurpose::calibration_drawing);
+    shot.end = WpdAgentCalibrationShotEnd::stopped_after_originals;
+    shot.past_deadline = true;
+    if (world.desk->ShotEnded(shot, world.facts)) ++world.ticks.resume_live;
+    Check(world.desk->Phase() == RecalibrationPhase::composing, "stopped drawing: the pair is composed, not calculated");
+    Check(world.Pump([&] { return world.desk->Phase() == RecalibrationPhase::idle; }, std::chrono::seconds(600)), "stopped drawing: the flow ends after the composite");
+    Check(world.ticks.resume_live == 1, "stopped drawing: Live is asked for after the first shot only");
+    Check(Snapshot(world.Settings()) == world.Initial() && !world.ticks.condition_written, "stopped drawing: the settings folder is as it was");
+    Check(!Exists(world.DrawingRun().Path() / "recalibration"), "stopped drawing: no job ran on the pair");
+    Check(world.ticks.composed.has_value() && world.ticks.composed->second == WpdAgentCapturePurpose::calibration_drawing &&
+        world.ticks.composed->first.kind == WpdAgentV3ResultKind::Composite, "stopped drawing: a composite is made, for the purpose calibration_drawing");
+    if (world.ticks.composed) {
+        bool not_calibrated = false;
+        for (const auto& row : world.ticks.composed->first.rows)
+            not_calibrated = not_calibrated || (row.kind == "calibration" && row.text == RecalibrationNotCalibratedText(false));
+        Check(not_calibrated, "stopped drawing: the result says that nothing was calibrated, in the sentence that the window shows under its composite");
+    }
+    std::string agent_sha;
+    CheckDecidedAgainstWindow(world, "stopped-drawing", false, &agent_sha);
+    summary.push_back("desk stopped drawing composite=" + agent_sha);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// 8. What the two screens judge alike
+// ---------------------------------------------------------------------------------------------------------------------------------
+// How a calibration shot ended is one judgement: the shared RecalibrationCaptureEndOf, which the development window calls on the facts that it reads
+// from its pair (SaveRecalibrationPair), gives what the camera program's own end of a shot (EndCalibrationShot) gives for the same facts, in every
+// combination of the shot (mat or drawing), the originals (verified or not), a stop, a hold and the camera side.
+void TestShotEndIsJudgedAlike() {
+    namespace capture = a0::phase0::experimental::wpd_agent_still_capture_detail;
+    Sandbox sandbox;
+    const auto run = MakeRun(sandbox, 1100);
+    const auto id = rs::RunId::Check(run.Path().filename().string());
+    Check(id.has_value(), "shot end: the run has an id");
+    if (!id) return;
+    using Side = WpdAgentV3CameraSide;
+    unsigned compared = 0;
+    for (const bool drawing : {false, true})
+        for (const bool verified : {false, true})
+            for (const bool stopped : {false, true})
+                for (const bool hold : {false, true})
+                    for (const auto side : {Side::NotSent, Side::Complete, Side::Deadline, Side::Failed, Side::Uncertain}) {
+                        WpdAgentStillCaptureRequest request{*id, {"CAM-A", "CAM-B"}, std::string(64, '7'), WpdAgentStillClock::now(),
+                            WpdAgentStillCaptureSetup{}, drawing ? WpdAgentCapturePurpose::calibration_drawing : WpdAgentCapturePurpose::calibration_mat};
+                        VerifiedStillPair pair;
+                        pair.published = verified;
+                        pair.complete = side == Side::Complete;
+                        for (auto& original : pair.originals) {
+                            original.success = verified;
+                            original.published = verified;
+                            original.sha256 = verified ? std::string(64, 'c') : std::string{};
+                            original.bytes = verified ? 100U : 0U;
+                        }
+                        WpdAgentStillCaptureControl control;
+                        control.stop_requested.store(stopped);
+                        WpdAgentStillCaptureCompletion completion;
+                        completion.result.camera_side = side;
+                        completion.result.record.past_deadline = side == Side::Deadline;
+                        capture::EndCalibrationShot(request, run, pair, hold, control, completion);
+
+                        RecalibrationShotEndFacts facts;
+                        facts.drawing = drawing;
+                        facts.originals_verified = verified;
+                        facts.stopped = stopped;
+                        facts.hold_up = hold;
+                        facts.past_deadline = side == Side::Deadline;
+                        facts.camera_complete = side == Side::Complete;
+                        const auto shared = RecalibrationCaptureEndOf(facts);
+                        const auto agent = completion.calibration ? wpd_agent_recalibration_desk_detail::FlowEndOf(completion.calibration->end) :
+                            RecalibrationCaptureEnd::failed;
+                        Check(completion.calibration.has_value() && shared == agent,
+                            std::string("shot end: the same end for drawing=") + (drawing ? "1" : "0") + " verified=" + (verified ? "1" : "0") +
+                                " stopped=" + (stopped ? "1" : "0") + " hold=" + (hold ? "1" : "0") + " side=" + std::to_string(static_cast<int>(side)));
+                        ++compared;
+                    }
+    Check(compared == 160, "shot end: every combination was compared");
+    // The three ends that the design names, by their facts.
+    Check(RecalibrationCaptureEndOf({true, true, false, false, false, true}) == RecalibrationCaptureEnd::complete, "shot end: a whole drawing pair is calibrated from");
+    Check(RecalibrationCaptureEndOf({true, true, false, false, true, false}) == RecalibrationCaptureEnd::stopped_after_originals,
+        "shot end: a drawing pair that the deadline stopped is composed");
+    Check(RecalibrationCaptureEndOf({true, true, false, true, false, true}) == RecalibrationCaptureEnd::stopped_after_originals,
+        "shot end: a drawing pair that a hold stopped is composed");
+    Check(RecalibrationCaptureEndOf({false, true, false, false, true, false}) == RecalibrationCaptureEnd::failed,
+        "shot end: a pair on the mat that the deadline stopped is not composed");
+}
+
+// The composite of an ordinary pair capture made while the calibration in force is unchecked: the camera program's job (WithComposedOnUncheckedMark,
+// what the stage 4 session wraps the pair capture's job with) gives the row, the record and the log line that the development window's pair capture
+// gives (SavePairReview: the shared sentence of RecalibrationComposedOnUncheckedRow, the state ComposedOnUncheckedCalibration with the state's code in
+// the capture's record, and the line "pair_composed_on_unchecked=1 mark_state=<code>"), with the same judgement: a composite was made and the mark is
+// on the side of "unchecked". Every other result, and every other mark, is left as it was.
+void TestPairCaptureMarkIsTheWindows() {
+    Sandbox sandbox;
+    unsigned number = 1200;
+    for (const auto state : {RecalibrationMarkState::checked, RecalibrationMarkState::unchecked, RecalibrationMarkState::line_not_met,
+             RecalibrationMarkState::unknown, RecalibrationMarkState::not_calibrated})
+        for (const bool composite : {true, false}) {
+            const auto run = MakeRun(sandbox, number++);
+            const std::string code(RecalibrationMarkStateCode(state));
+            const std::string label = std::string("pair capture mark ") + code + (composite ? " composite" : " originals only");
+            std::vector<std::string> log;
+            unsigned finished = 0;
+            WpdAgentStillCaptureJob job;
+            job.run = [&run, composite](CameraHoldSession&, WpdAgentStillCaptureControl&) {
+                WpdAgentStillCaptureCompletion completion;
+                completion.run = run;
+                completion.result.run_id = run.Path().filename().string();
+                completion.result.kind = composite ? WpdAgentV3ResultKind::Composite : WpdAgentV3ResultKind::OriginalsOnly;
+                completion.result.rows.push_back({"result", "made"});
+                return completion;
+            };
+            job.finish = [&finished](const WpdAgentStillCaptureCompletion&) { ++finished; };
+            const auto marked = names::WithComposedOnUncheckedMark(std::move(job), state, [&log](std::string_view line) { log.emplace_back(line); });
+            CameraHoldSession holds;
+            WpdAgentStillCaptureControl control;
+            const auto completion = marked.run(holds, control);
+            marked.finish(completion);
+
+            const bool expected = composite && RecalibrationMarkIsUnchecked(state);
+            const auto sentence = RecalibrationComposedOnUncheckedRow(state);
+            std::size_t mark_rows = 0;
+            bool same_words = true;
+            for (const auto& row : completion.result.rows) {
+                if (row.kind != "calibrationMark") continue;
+                ++mark_rows;
+                same_words = same_words && sentence && row.text == *sentence;
+            }
+            Check(finished == 1, label + ": the capture's own finish runs once");
+            Check(mark_rows == (expected ? 1U : 0U) && same_words, label + ": the row of the mark, in the window's sentence, only for a composite on an unchecked calibration");
+            Check(completion.result.rows.front().kind == "result", label + ": the rows of the composite stay first");
+            const auto record = run.Path() / "state" / "composed-on-unchecked-calibration.json";
+            Check(Exists(record) == expected, label + ": the record is in the capture's run only for a composite on an unchecked calibration");
+            if (expected) {
+                const auto text = ReadAll(record);
+                Check(text.find("\"state\":\"ComposedOnUncheckedCalibration\"") != std::string::npos && text.find("\"errorDetail\":\"" + code + "\"") != std::string::npos,
+                    label + ": the record holds the window's state and the state's code");
+            }
+            const auto lines = std::count(log.begin(), log.end(), "pair_composed_on_unchecked=1 mark_state=" + code);
+            Check(lines == (expected ? 1 : 0) && log.size() == static_cast<std::size_t>(lines), label + ": the window's log line, once, and nothing else");
+        }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------
@@ -2034,6 +2196,8 @@ int main(int argc, char* argv[]) {
     Run("TestDeskSentencesAgainstSamples", TestDeskSentencesAgainstSamples);
     Run("TestEntryRowsAgainstSamples", TestEntryRowsAgainstSamples);
     Run("TestComposedOnUncheckedRowIsShared", TestComposedOnUncheckedRowIsShared);
+    Run("TestShotEndIsJudgedAlike", TestShotEndIsJudgedAlike);
+    Run("TestPairCaptureMarkIsTheWindows", TestPairCaptureMarkIsTheWindows);
     Run("TestSettingsPlaceAgrees", TestSettingsPlaceAgrees);
     Run("TestShaImplementationsAgree", TestShaImplementationsAgree);
     Run("TestEntranceLimitsAgreeWithReaders", TestEntranceLimitsAgreeWithReaders);
@@ -2050,6 +2214,7 @@ int main(int argc, char* argv[]) {
         TestDeskDecidedAtAHandPosition(summary);
         TestDeskRetake();
         TestDeskAbort();
+        TestDeskStoppedDrawing(summary);
     } catch (const std::exception& error) {
         ++failures;
         std::cerr << "FAIL: a scene stopped with an exception: " << error.what() << '\n';

@@ -18,8 +18,8 @@
 //    written, a drawing shot that only a deadline stopped), and with the new revision's own position when it is used. It is also the JPEG of
 //    the development window's decided pair of the same originals (a copy of the window's assembly in this file, held to the window's text by
 //    settings_root_source_tests.cmake): the same JPEG and the same position in the report, with the hand position of the shots when the
-//    calibration is not used and with none when it is used. The window has no way to compose a drawing shot that only a deadline stopped, so
-//    that way is compared with the ordinary capture only.
+//    calibration is not used and with none when it is used. A drawing shot that only a deadline stopped is judged the same way by the two screens
+//    (RecalibrationCaptureEndOf) and the window composes it through the same decided pair, so that way is compared with the window too.
 //  - Whether the composite after a calibration that was used must be made with no position or with the condition's own position (what an ordinary
 //    capture right after the condition changed is given) is the design's open point: the scenes print, for the same originals, whether the two
 //    forms give the same JPEG and how they differ (a line that starts with NOTE), and the check that holds them equal stays as it was.
@@ -1253,12 +1253,10 @@ void TestDecidedCompositeAtAHandPosition(const Cases& cases) {
             label + ": the composite after the decision is the JPEG of an ordinary pair capture of the same originals at the position of the shot");
 
         // The window's decided pair of the same originals: the position of the shot reaches it too, because the condition is the one it belongs to
-        // (nothing was written). A drawing shot that only a deadline stopped is not compared: the window has no way to compose a pair that is not
-        // complete (it fails it), so that way exists in the camera program only.
-        if (round.way != Way::deadline) {
-            Expect(drawing.grant.has_value(), label + ": the second shot has the grant of the position it was taken at");
-            if (drawing.grant) CheckDecidedAgainstTheWindow(house, shot, ConfirmedPositionOfGrant(*drawing.grant), true, label);
-        }
+        // (nothing was written). A drawing shot that only a deadline stopped is composed by the window through the same decided pair
+        // (wpd_recalibration_ui.hpp, RecalibrationTakeCapture), so it is compared as well.
+        Expect(drawing.grant.has_value(), label + ": the second shot has the grant of the position it was taken at");
+        if (drawing.grant) CheckDecidedAgainstTheWindow(house, shot, ConfirmedPositionOfGrant(*drawing.grant), true, label);
     }
     StopAndWait(agent);
 }

@@ -78,6 +78,7 @@ int RunRecalibrationUiSmoke(const std::filesystem::path& fixtures,const std::fil
         const auto frames_mat=ps::WriteFrames(work/"pair-mat",ps::Flat(90),ps::Flat(95));   // the pair on the mat alone (another file, so that the two pairs can be told apart)
         pair_review_root_override=work/"reviews";
         unsigned backend_calls{};bool backend_fails=false,backend_preflight_stop=false,backend_late_image=false;
+        bool backend_published_incomplete=false;   // on: both originals are published and verified, and the camera side did not complete (a late cleanup)
         unsigned mat_alternation{};bool backend_alternates=false;   // on: the first pair taken is the mat's, the second the drawing's, and so on
         pair_capture_backend=[&](const std::array<std::wstring,2>&,Clock::time_point)->VerifiedStillPair{
             ++backend_calls;
@@ -89,10 +90,11 @@ int RunRecalibrationUiSmoke(const std::filesystem::path& fixtures,const std::fil
                 return pair;
             }
             if(backend_late_image){pair.complete=false;pair.shutter_dispatched={true,true};pair.error="synthetic late image";pair.originals[1].late_object_event=true;return pair;}
-            pair.complete=true;pair.preflight_complete=true;pair.shutter_dispatched={true,true};
+            pair.complete=!backend_published_incomplete;pair.preflight_complete=true;pair.shutter_dispatched={true,true};pair.published=true;
             const bool on_mat=backend_alternates && (mat_alternation++%2)==0;
             const std::array<fs::path,2> paths=on_mat?std::array<fs::path,2>{frames_mat.a,frames_mat.b}:std::array<fs::path,2>{frames.a,frames.b};
-            for(size_t i=0;i<2;++i){auto& o=pair.originals[i];o.success=true;o.closed=true;o.path=paths[i];o.bytes=fs::file_size(paths[i]);o.sha256=ps::Sha(paths[i]);}
+            for(size_t i=0;i<2;++i){auto& o=pair.originals[i];o.success=true;o.closed=true;o.published=true;o.path=paths[i];o.bytes=fs::file_size(paths[i]);o.sha256=ps::Sha(paths[i]);}
+            if(backend_published_incomplete)pair.error="synthetic camera cleanup deadline";
             return pair;
         };
         // A settings read that must never be asked for (it would open the cameras): a stand-in that counts.
@@ -131,8 +133,10 @@ int RunRecalibrationUiSmoke(const std::filesystem::path& fixtures,const std::fil
         std::mutex composer_mutex;
         std::optional<ReviewGeometry> composer_geometry;
         std::optional<m2e::ConfirmedPosition> composer_position;
+        bool composer_stopped{},composer_past_deadline{};   // the last decided pair was a drawing pair that only the deadline or a hold stopped
         recal_ui.decided_composer=[&](const RecalibrationCaptureRecord& record){
-            {std::lock_guard lock(composer_mutex);composer_geometry=record.geometry;composer_position=record.position;}
+            {std::lock_guard lock(composer_mutex);composer_geometry=record.geometry;composer_position=record.position;
+                composer_stopped=record.stopped_after_originals;composer_past_deadline=record.shot_end.past_deadline;}
             ++composer_calls;
             CaptureUiOutcome outcome;
             outcome.originals=record.originals;
@@ -228,7 +232,7 @@ int RunRecalibrationUiSmoke(const std::filesystem::path& fixtures,const std::fil
             recal_ui.abort_requested=false;recal_ui.shown_signature.clear();recal_ui.mark_sha.clear();recal_ui.mark_state=RecalibrationMarkState::not_calibrated;recal_ui.drawing.reset();
             recal_ui.thumbnail={};recal_ui.crops={};
             closing=false;stopping=false;preview_joined=false;capture_pending.reset();capture_restart_blocked=false;settings_close_failed=false;
-            backend_fails=false;set_gate(true);
+            backend_fails=false;backend_published_incomplete=false;set_gate(true);
             make_cameras();ClearMerge();LoadFixedSource();fresh();tick();
             return folder;
         };
@@ -708,6 +712,40 @@ int RunRecalibrationUiSmoke(const std::filesystem::path& fixtures,const std::fil
             check(wait_until([&]{return phase()==RecalPhase::idle && !capture_future.valid() && capture_restart_blocked;},20000),"mat failing: the second shot fails and the calibration ends");
             check(!recal_ui.mat && recal_ui.jobs_started==jobs_failing && has(capture_status,L"再撮影せず停止中"),"mat failing: the first pair is dropped, no job, the capture's own words");
             backend_fails=false;backend_alternates=false;
+        }
+
+        // ================= 6c. A drawing pair that only the deadline stopped: composed, not calculated (ADR-0050 (d)) =================
+        // How the shot ended is the camera program's judgement (RecalibrationCaptureEndOf). The shot's deadline is made to have passed when the pair
+        // comes in; the pair is complete, or its camera side did not complete (a late cleanup), with both originals published and verified.
+        for(const bool incomplete:{false,true}){
+            settings=scenario(incomplete?"s6e":"s6d");
+            canned=*base_unchecked;
+            const auto before=snapshot(settings);
+            const unsigned calls_before=backend_calls,restarts_before=restarts,jobs_before=recal_ui.jobs_started,composed_before=composer_calls;
+            backend_published_incomplete=incomplete;
+            click(kRecalEnterId,recal_enter_button);tick();fresh();press(kRecalStart);
+            check(phase()==RecalPhase::capturing && capture_pending.has_value(),"deadline: the one-pair shot is asked for");
+            capture_deadline=Clock::now()-std::chrono::seconds(1);   // the shot's 180 seconds have passed when the pair comes in
+            finish_workers();
+            check(wait_until([&]{return composer_calls==composed_before+1 && !recal_ui.composing.valid() && !capture_future.valid();},20000),
+                "deadline: the drawing pair is composed, once");
+            check(backend_calls==calls_before+1 && recal_ui.jobs_started==jobs_before && !recal_ui.job.valid(),"deadline: one pair taken, nothing calculated");
+            check(phase()==RecalPhase::idle && !recal_ui.drawing && snapshot(settings)==before,"deadline: back at rest, nothing written");
+            check(restarts==restarts_before,"deadline: Live is not started again by itself");
+            {std::lock_guard lock(composer_mutex);check(composer_stopped && composer_past_deadline,"deadline: the composite is the one of a pair that only the deadline stopped");}
+            check(has(capture_status,WidenUtf8(a0::phase0::experimental::RecalibrationNotCalibratedText(true)).c_str()),"deadline: the status says that nothing was calibrated");
+            backend_published_incomplete=false;
+        }
+        {   // The same on the mat's first shot: a pair without the drawing is not composed, and the calibration ends (the camera program's failed shot).
+            settings=scenario("s6f");
+            backend_alternates=true;mat_alternation=0;
+            const unsigned composed_before=composer_calls,jobs_before=recal_ui.jobs_started;
+            click(kRecalEnterId,recal_enter_button);tick();fresh();press(kRecalMatFirst);
+            capture_deadline=Clock::now()-std::chrono::seconds(1);
+            finish_workers();
+            check(wait_until([&]{return phase()==RecalPhase::idle && !capture_future.valid();},20000),"deadline on the mat: the calibration ends");
+            check(!recal_ui.mat && composer_calls==composed_before && recal_ui.jobs_started==jobs_before,"deadline on the mat: no pair kept, nothing composed, nothing calculated");
+            backend_alternates=false;
         }
 
         // ================= 7. Stop during the computation; a shot that fails; a shot that does not start; closing the window =================

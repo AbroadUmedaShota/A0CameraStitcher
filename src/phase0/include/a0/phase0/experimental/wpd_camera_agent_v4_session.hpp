@@ -10,10 +10,14 @@
 #include "a0/phase0/experimental/wpd_camera_agent_v4_press_judge.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
+#include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -193,6 +197,50 @@ namespace wpd_agent_v4_session_detail {
     return forwarded;
 }
 
+// The job of a pair capture with the mark of the calibration in force when it was pressed (ADR-0048, using it in the camera app, 4): a composite
+// made while that mark is on the side of "unchecked" gets the row `calibrationMark` (the shared sentence) and one record in its run, on the worker,
+// and the host's log says it once when the capture is finished, on the host thread. The line of the log is the development window's for its pair
+// capture. Any other result, or a mark that is not on that side, leaves the job as it was.
+[[nodiscard]] inline WpdAgentStillCaptureJob WithComposedOnUncheckedMark(WpdAgentStillCaptureJob job, RecalibrationMarkState mark,
+    std::function<void(std::string_view)> log) {
+    if (!RecalibrationComposedOnUncheckedRow(mark) || !job.run || !job.finish) return job;
+    auto recorded = std::make_shared<std::atomic<bool>>(false);
+    job.run = [run = std::move(job.run), mark, recorded](CameraHoldSession& holds, WpdAgentStillCaptureControl& control) {
+        auto completion = run(holds, control);
+        try {
+            if (wpd_agent_recalibration_desk_detail::AddComposedOnUncheckedRow(completion.result, mark) && completion.run)
+                recorded->store(wpd_agent_recalibration_desk_detail::WriteComposedOnUncheckedRecord(*completion.run, mark));
+        } catch (...) {}
+        return completion;
+    };
+    job.finish = [finish = std::move(job.finish), mark, recorded, log = std::move(log)](const WpdAgentStillCaptureCompletion& completion) {
+        if (log && completion.result.kind == WpdAgentV3ResultKind::Composite) {
+            try {
+                log("pair_composed_on_unchecked=1 mark_state=" + std::string(RecalibrationMarkStateCode(mark)));
+                if (!recorded->load()) log("pair_composed_on_unchecked_record=0");
+            } catch (...) {}
+        }
+        finish(completion);
+    };
+    return job;
+}
+
+// The stage 3 boundaries with the pair capture's freezing wrapped: the job it makes carries the mark that the session put in `mark_at_press` just
+// before it forwarded the press (WithComposedOnUncheckedMark). Empty: the job as it was (no press of the session is in progress).
+template<class Stage2Session>
+[[nodiscard]] WpdAgentStage3Boundaries<Stage2Session> WithPairCaptureMark(WpdAgentStage3Boundaries<Stage2Session> stage3,
+    std::shared_ptr<const std::optional<RecalibrationMarkState>> mark_at_press, std::function<void(std::string_view)> log) {
+    if (!stage3.freeze_capture) return stage3;
+    stage3.freeze_capture = [freeze = std::move(stage3.freeze_capture), mark_at_press = std::move(mark_at_press), log = std::move(log)](
+        Stage2Session& stage, const record_store::RunId& id, const std::vector<std::string>& aliases, std::string_view digest,
+        WpdAgentStillClock::time_point deadline, std::uint32_t seen_serial) -> std::optional<WpdAgentStillCaptureJob> {
+        auto job = freeze(stage, id, aliases, digest, deadline, seen_serial);
+        if (!job || !mark_at_press || !mark_at_press->has_value()) return job;
+        return WithComposedOnUncheckedMark(std::move(*job), **mark_at_press, log);
+    };
+    return stage3;
+}
+
 // The press of the calibration as an event of the flow.
 [[nodiscard]] inline RecalibrationFlowEvent FlowEventOf(const WpdAgentV4Request& request) {
     switch (request.press) {
@@ -226,7 +274,11 @@ public:
     WpdCameraAgentV4Session(WpdAgentStage3Boundaries<Stage2Session> stage3, WpdAgentRecalibrationBoundaries recalibration,
         Stage2Args&&... stage2_args)
         : connected_(WpdAgentRecalibrationConnected(recalibration)), lifetime_permits_(recalibration.lifetime_permits),
-          stage3_(std::move(stage3), std::forward<Stage2Args>(stage2_args)...), desk_(std::move(recalibration)) {}
+          pair_mark_(std::make_shared<std::optional<RecalibrationMarkState>>()),
+          stage3_(wpd_agent_v4_session_detail::WithPairCaptureMark(std::move(stage3),
+              std::shared_ptr<const std::optional<RecalibrationMarkState>>(pair_mark_), recalibration.log),
+              std::forward<Stage2Args>(stage2_args)...),
+          desk_(std::move(recalibration)) {}
 
     std::vector<std::string> RegisteredAliases() { return stage3_.RegisteredAliases(); }
     std::vector<WpdAgentV2StepSizeText> StepSizes() { return stage3_.StepSizes(); }
@@ -292,7 +344,16 @@ public:
                 if (const auto code = detail::PressCodeOf(RecalibrationJudgeOtherPress(phase, detail::OtherPressOf(request.press))))
                     return code;
             }
-            const auto refused = stage3_.Press(detail::V3RequestOf(request));
+            // A pair capture is begun with the mark of the calibration in force now (the mark that the state shows), fixed for its composite.
+            if (request.press == WpdAgentV4Press::CapturePair) *pair_mark_ = desk_.MarkInForce();
+            std::optional<WpdAgentV3PressCode> refused;
+            try {
+                refused = stage3_.Press(detail::V3RequestOf(request));
+            } catch (...) {
+                pair_mark_->reset();
+                throw;
+            }
+            pair_mark_->reset();
             if (!refused) return std::nullopt;
             return static_cast<WpdAgentV4PressCode>(*refused);
         }
@@ -365,6 +426,9 @@ private:
 
     bool connected_;
     std::function<bool()> lifetime_permits_;
+    // The mark of the calibration in force while a CapturePair press is forwarded (empty otherwise); read by the freezing of the capture's job
+    // (WithPairCaptureMark). Declared before stage3_, which is made with it.
+    std::shared_ptr<std::optional<RecalibrationMarkState>> pair_mark_;
     WpdCameraAgentV3Session<Stage2Session> stage3_;
     WpdAgentRecalibrationDesk desk_;
     std::string condition_seen_;

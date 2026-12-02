@@ -21,6 +21,7 @@
 //
 // What this file does not hold: sentences (they are recalibration_text.hpp; RecalibrationRefusalSentence and RecalibrationActionLabel only
 // look them up by the codes of this file), the rows of the screen, the job, the writing of a revision, the record of an unchecked calibration.
+// It does hold how a shot ended (RecalibrationCaptureEndOf), on facts that each host reads from its own capture.
 #include "a0/phase0/experimental/recalibration_text.hpp"
 #include <cstddef>
 #include <cstdint>
@@ -237,6 +238,32 @@ struct RecalibrationFlowEvent {
         RecalibrationFlowEvent event;event.kind=RecalibrationEventKind::mat_pair_outdated;return event;
     }
 };
+
+// ---- How a shot of the calibration ended (one judgement for the two hosts: the development window and the camera program) ----
+// What the capture of a shot came to, in plain facts that each host reads from its own capture (ADR-0050 (d)):
+//   drawing             the shot of the drawing (the second shot on the mat, or the development window's one-pair shot)
+//   originals_verified  the pair was published and both originals are verified (saved, with their SHA-256 and a size above zero)
+//   stopped             a stop of the capture, or the end of the program, was asked for
+//   hold_up             a capture hold stands after the shot (or the holds cannot be read)
+//   past_deadline       a shutter was sent and the capture's deadline had passed when the capture ended
+//   camera_complete     the camera side completed: no deadline, no shutter that may have gone without an answer, the pair complete
+struct RecalibrationShotEndFacts {
+    bool drawing{};
+    bool originals_verified{};
+    bool stopped{};
+    bool hold_up{};
+    bool past_deadline{};
+    bool camera_complete{};
+};
+// complete: a pair to calibrate from. stopped_after_originals: the drawing's pair with both originals verified, where only the deadline or a hold
+// stands; it is composed with the condition in force and shown with the warning, and nothing is calibrated. Anything else: failed (a pair on the
+// mat alone that a deadline or a hold stopped is not composed: a pair without the drawing is nothing to give out).
+[[nodiscard]] inline RecalibrationCaptureEnd RecalibrationCaptureEndOf(const RecalibrationShotEndFacts& facts){
+    if(facts.originals_verified && !facts.stopped && !facts.hold_up && facts.camera_complete)return RecalibrationCaptureEnd::complete;
+    if(facts.originals_verified && !facts.stopped && facts.drawing && (facts.past_deadline || (facts.hold_up && facts.camera_complete)))
+        return RecalibrationCaptureEnd::stopped_after_originals;
+    return RecalibrationCaptureEnd::failed;
+}
 
 // What the host must do after a step. Several may be set; the order is: keep or drop the mat pair, then the rest.
 struct RecalibrationFlowEffects {

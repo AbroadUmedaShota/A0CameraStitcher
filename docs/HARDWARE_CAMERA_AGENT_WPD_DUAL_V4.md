@@ -214,7 +214,7 @@ v3 の規則のうち、次の 3 つを v4 では直す。
 
 1. `retake` は必ず入る（v3）→ 「`purpose` が `calibrationMat` か `calibrationDrawing` で `kind` が `none` の結果だけ、`choices` は空（`[]`）にする。校正の失敗は校正の画面が言い、準備の画面へ戻る選びは出さない」。WPF が結果の画面（撮り直す・出力する）を出すのは `choices` が空でない時だけ。`purpose` で出す・出さないを決めない
 2. 「`calibrate` は `kind` が `originalsOnly` の時だけ」（v3）は変えない。選ぶと設置・校正の頁へ移る（「校正は開発用の画面で行ってください」という v3 の文は、v4 の結果の行から消す）
-3. 結果の `rows` の合成の行は v3 の「結果の行」の順（`result`・`registration`・`tolerance`・`warningNote`。`gate`・`correction` の行は無い）のままで、そのあとに校正に関わる行の `kind` が増える。`calibration`（校正の流れが言う一言。例: 校正はしなかった事）・`calibrationMark`（未確認の校正が有効な間に作った合成である事。下の `inForce` の `mark` が `unchecked`・`lineNotMet`・`unknown` の時に、合成を作る時の `mark` で 1 行置く）。行の `kind` は列挙ではない（v2 と同じ。英字 1〜32 文字）
+3. 結果の `rows` の合成の行は v3 の「結果の行」の順（`result`・`registration`・`tolerance`・`warningNote`。`gate`・`correction` の行は無い）のままで、そのあとに校正に関わる行の `kind` が増える。`calibration`（校正の流れが言う一言。例: 校正はしなかった事）・`calibrationMark`（未確認の校正が有効な間に作った合成である事。下の `inForce` の `mark` が `unchecked`・`lineNotMet`・`unknown` の時に、合成を作る時の `mark` で 1 行置く）。行の `kind` は列挙ではない（v2 と同じ。英字 1〜32 文字）。`calibrationMark` は `kind` が `composite` の結果にだけ置き、`purpose` が `pair` の撮影（押した時の `mark` で固める）にも、校正の流れの合成にも置く。Agent は同じ合成を、その撮影の記録（記録の置き場の run の `state` に 1 件。状態 `ComposedOnUncheckedCalibration` と `mark` の綴り）とログにも残す。開発用の画面の両台撮影・決めた後の合成と同じ判定と文。パイプの形は変えない
 
 #### 結果の警告と帯の行（v3 の今の決めに合わせる）
 
