@@ -1797,7 +1797,9 @@ if(BUILD_TESTING)
             target_compile_options(a0_pair_review_registration_tests PRIVATE /W4 /permissive- /EHsc /utf-8)
         endif()
         add_test(NAME pair_review_registration_contracts COMMAND a0_pair_review_registration_tests "${CMAKE_SOURCE_DIR}/tests/fixtures/rig-profile-v2")
-        set_tests_properties(pair_review_registration_contracts PROPERTIES TIMEOUT 3000)
+        # The contract sets a short window on a clock (45 s and 70 s) and expects the stages that the time holds to run: it must run alone. With
+        # another heavy check beside it a composite takes longer, the plan finds no time for the gate and the expectation of the late checks fails.
+        set_tests_properties(pair_review_registration_contracts PROPERTIES TIMEOUT 3000 RUN_SERIAL TRUE)
         # The cheap check of a hand step of the confirmed position and the one a capture makes on the same mapping (#437 stage 2): both are
         # CheckRegisteredMappingCover, and near the edges of the output, on mappings that pass and mappings that fail, they answer alike and as the
         # check made before on full-size blank frames did. No camera, no window.
@@ -2901,7 +2903,9 @@ if(BUILD_TESTING)
             "-DLIVE_VIEW_MAP_MODULE=${CMAKE_SOURCE_DIR}/cmake/a0_live_view_map.cmake"
             "-DTEST_ROOT=${CMAKE_BINARY_DIR}/live-view-map-isolation-contracts"
             -P "${CMAKE_SOURCE_DIR}/tests/live_view_map_isolation_tests.cmake")
-    set_tests_properties(m2_live_view_map_isolation_contracts PROPERTIES TIMEOUT 300)
+    # The check configures a series of small projects, one after another, and takes minutes while another heavy check runs beside it, so the
+    # limit leaves room for that. The same holds for the Agent's one below.
+    set_tests_properties(m2_live_view_map_isolation_contracts PROPERTIES TIMEOUT 900)
     find_package(Git QUIET)
     add_test(NAME live_view_map_lexical_contracts
         COMMAND "${CMAKE_COMMAND}" "-DSOURCE_ROOT=${CMAKE_SOURCE_DIR}" "-DGIT=${GIT_EXECUTABLE}"
@@ -2914,7 +2918,7 @@ if(BUILD_TESTING)
             "-DLIVE_VIEW_MAP_MODULE=${CMAKE_SOURCE_DIR}/cmake/a0_live_view_map.cmake"
             "-DTEST_ROOT=${CMAKE_BINARY_DIR}/wpd-camera-agent-isolation-contracts"
             -P "${CMAKE_SOURCE_DIR}/tests/wpd_camera_agent_isolation_tests.cmake")
-    set_tests_properties(wpd_camera_agent_isolation_contracts PROPERTIES TIMEOUT 300)
+    set_tests_properties(wpd_camera_agent_isolation_contracts PROPERTIES TIMEOUT 900)
 
     find_program(A0_POWERSHELL_EXECUTABLE NAMES pwsh powershell REQUIRED)
     add_executable(a0_pc_direct_summary_v2_fixture
@@ -3012,7 +3016,10 @@ if(BUILD_TESTING AND A0_BUILD_WPD_CAMERA_AGENT AND MSVC)
             "-DAGENT_PP=${a0_agent_check_dir}/agent_main.i"
             "-DWORK_DIR=${a0_agent_check_dir}/map_copies"
             -P "${CMAKE_SOURCE_DIR}/tests/wpd_camera_agent_map_tests.cmake")
-    set_tests_properties(wpd_camera_agent_map_contracts PROPERTIES TIMEOUT 300)
+    # The check reads the whole map once and again for every blindness copy, so its time follows the size of the map: the map of a Debug build
+    # is about five times the size of a Release one, which takes minutes. It runs alone: the checks that configure small projects would
+    # otherwise share the time with it and reach their limits.
+    set_tests_properties(wpd_camera_agent_map_contracts PROPERTIES TIMEOUT 1800 RUN_SERIAL TRUE)
     add_test(NAME wpd_camera_agent_entry_contracts
         COMMAND "${CMAKE_COMMAND}"
             "-DAGENT_MAIN=${CMAKE_SOURCE_DIR}/src/phase0/wpd_camera_agent_main.cpp"
