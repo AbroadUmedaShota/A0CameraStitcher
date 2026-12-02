@@ -266,7 +266,7 @@ internal static class WpdCaptureStageContracts
                 focus.Command.Execute(focus.CommandParameter);
                 focus.Command.Execute(focus.CommandParameter);
                 await System.Windows.Threading.Dispatcher.Yield();
-                Check.Equal("CAM-B", client.LastFocusAlias);
+                Check.Equal("CAM-B", client.LastFocusAlias!);
                 Check.Equal((action, -1), client.Calls.Last());
                 Check.False(focus.IsEnabled, "A focus acknowledgment still needs a new state.");
             }
