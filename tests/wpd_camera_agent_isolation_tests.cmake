@@ -168,6 +168,13 @@ check_case(replaced_root_source "not on the allowlist" ""
 check_case(external_link "unlisted link entry" ""
     "target_link_libraries(A0CameraStitcher.WpdCameraAgent PRIVATE outside.lib)")
 check_case(condition_writer "allowlist|must not link" "" "target_link_libraries(A0CameraStitcher.WpdCameraAgent PRIVATE a0_m2_fixed_composite_condition_writer)")
+# The recording destination (the write of a camera setting) is compiled only in the opt-in build. The standard build (these cases) has the
+# disabled source on its allowlist: the enabled source added to it is refused, and so is the development check of the recording destination
+# in the Agent's build folder.
+check_case(destination_enabled_in_standard "wpd_agent_recording_destination[.]cpp, which is not on the allowlist" ""
+    "file(WRITE \"\${CMAKE_SOURCE_DIR}/src/phase0/wpd_agent_recording_destination.cpp\" \"\")
+target_sources(A0CameraStitcher.WpdCameraAgent PRIVATE src/phase0/wpd_agent_recording_destination.cpp)")
+check_case(destination_probe_option "same build folder as A0_BUILD_WPD_RECORDING_DESTINATION_PROBE" "-DA0_BUILD_WPD_RECORDING_DESTINATION_PROBE=ON" "")
 # The bridge from the grid reading to the calibration stays out: it links the tilt component and the recalibration of the fixed composite, and
 # the Agent may link neither it nor that recalibration.
 check_case(recal_bridge "allowlist|must not link" ""

@@ -182,6 +182,24 @@ string(REGEX REPLACE "HardwareProcessLease" "HardwareProcessLeas" without_lease 
 a0_expect_blind("the lease symbols removed" "${without_lease}" "process lease is not in the map")
 string(REGEX REPLACE "wmain" "wmai" without_entry "${base}")
 a0_expect_blind("the entry removed" "${without_entry}" "entry function is not in the map")
+# The recording destination (the write of a camera setting): the standard build links neither the enabled object nor a symbol of its port
+# or of its camera access; the opt-in build links the enabled object and not the disabled one.
+if(RECORDING_DESTINATION_ENABLED)
+    a0_expect_blind("the disabled recording destination object added to the opt-in build"
+        "${base}\n 0001:00000000       ?Other@@YAXXZ 0000000140000000 f   wpd_agent_recording_destination_disabled.obj\n" "only its enabled implementation")
+    string(REGEX REPLACE "wpd_agent_recording_destination([.]cpp)?[.]obj" "wpd_agent_recording_other.obj" without_destination "${base}")
+    a0_expect_blind("the enabled recording destination object removed from the opt-in build" "${without_destination}" "only its enabled implementation")
+else()
+    a0_expect_blind("the enabled recording destination object added to the standard build"
+        "${base}\n 0001:00000000       ?Other@@YAXXZ 0000000140000000 f   wpd_agent_recording_destination.obj\n"
+        "links recording destination preparation hardware access")
+    foreach(a0_destination_symbol "?Prepare@WpdRecordingDestinationPort@experimental@phase0@a0@@QEAAXXZ"
+            "?Discover@RecordingDestinationCameraAccess@experimental@phase0@a0@@QEAAXXZ")
+        a0_expect_blind("a recording destination symbol added to the standard build (${a0_destination_symbol})"
+            "${base}\n 0001:00000000       ${a0_destination_symbol} 0000000140000000 f   wpd_camera_agent_main.obj\n"
+            "links recording destination preparation hardware access")
+    endforeach()
+endif()
 if(NOT LIVE_FOCUS_ENABLED)
     foreach(a0_focus_symbol "?AdmitFocus@WpdProductLiveGate@experimental@phase0@a0@@QEAA_NXZ"
             "??$RunReserved@V<lambda_1>@@@ProductLiveFocusTurn@experimental@phase0@a0@@QEAAXXZ"
