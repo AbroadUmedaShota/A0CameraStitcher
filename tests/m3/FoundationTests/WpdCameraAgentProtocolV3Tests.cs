@@ -1279,11 +1279,13 @@ static class WpdCameraAgentProtocolV3Tests
         }
 
         // The live view started again by a person while the result of the capture stays ("ended" lasts until the next
-        // capture): the deadline sample, with the cameras and the presses of a running live view.
+        // capture): the deadline sample, with the cameras, the presses and the focus rows of a running live view (the
+        // focus rows and the focus presses of the press table agree, so they are taken together).
         var running = Mutate("state-capture-deadline.response.json", root =>
         {
             Put(root, "cameras", Copy("state-live-ready.response.json", "cameras"));
             Put(root, "presses", Copy("state-live-ready.response.json", "presses"));
+            Put(root, "focus", Copy("state-live-ready.response.json", "focus"));
             Put(root, "capture.allowed", Copy("state-live-ready.response.json", "capture.allowed"));
         });
         var runningState = ReadState(running).Value!;
@@ -1298,6 +1300,7 @@ static class WpdCameraAgentProtocolV3Tests
             {
                 Put(root, "cameras", Copy("state-live-ready.response.json", "cameras"));
                 Put(root, "presses", Copy("state-live-ready.response.json", "presses"));
+                Put(root, "focus", Copy("state-live-ready.response.json", "focus"));
                 Put(root, "capture.allowed", Copy("state-live-ready.response.json", "capture.allowed"));
             });
             Check.True(ReadState(again).Succeeded, $"{name}: the live view started again after the end of the capture is read.");
