@@ -10,6 +10,8 @@
 //   the camera's worker, between two frames:    RunReserved: recheck, DeviceReady, focus mode, arm, send, DeviceReady
 //   the camera's one send port, under its I/O lock, immediately before its one SendCommand:  WpdProductLiveGate::AdmitFocus
 // The worker holds the turn from before the BEGIN of a frame to its END (BeginFrame / EndFrame), so a press never runs inside a transfer.
+// It gives the turn back as soon as the END is confirmed, before the decode: a press made while the frame is decoded is reserved, and runs
+// between this frame and the next.
 #include "a0/phase0/experimental/live_focus_operation.hpp"
 #include "a0/phase0/experimental/wpd_product_live_gate.hpp"
 #include <concepts>
@@ -45,11 +47,18 @@ public:
         phase_ = Phase::Frame;
         return true;
     }
+    // The worker gives the lane back: right after the END of the frame was confirmed (before the decode, which sends nothing), or when
+    // the transfer failed. `decoded` is the time of a frame that was decoded, when there is one.
     void EndFrame(std::optional<Clock::time_point> decoded) {
         std::lock_guard lock(mutex_);
         if (phase_ != Phase::Frame) return;
         if (decoded) last_frame_ = *decoded;
         phase_ = Phase::Idle;
+    }
+    // The frame whose transfer ended was decoded at `decoded`: a press can be reserved while the newest decoded frame is fresh.
+    void FrameDecoded(Clock::time_point decoded) {
+        std::lock_guard lock(mutex_);
+        if (phase_ != Phase::Retired) last_frame_ = decoded;
     }
     // Called under the same session lock as the capture and settings decisions. Stop is sticky.
     bool Reserve(LiveFocusAction action, bool capture, bool writing, Clock::time_point now) {
@@ -123,7 +132,8 @@ public:
             }, [&] { return read_mode(deadline); },
                 arm, [&](LiveFocusAction fixed) { return send(BuildLiveFocusRequest(fixed), deadline); });
         } catch (...) {
-            // A preflight transport error can leave a live transfer uncertain even before a drive.
+            // RunLiveFocus ends a failure before the drive as Stopped and a failure after it as Uncertain; anything that still escapes
+            // is not known to be before the drive, and is uncertain.
             result = {LiveFocusResult::Uncertain};
         }
         if (result.result == LiveFocusResult::Uncertain) stop_pair();
@@ -156,6 +166,16 @@ private:
     Clock::time_point deadline_{};
     std::thread::id worker_;
 };
+
+// The view of a turn whose last press ended with a result that is not known (which retired the turn and stopped both cameras), or nothing.
+// The focus row shows it after the cameras stopped, until the end is acknowledged or a new Live view starts, so that the operator sees
+// why both stopped. A turn that a stop or the end retired, or whose press ended otherwise, gives nothing.
+inline std::optional<ProductLiveFocusSnapshot> ProductLiveFocusUncertainView(const ProductLiveFocusTurn& turn,
+    ProductLiveFocusTurn::Clock::time_point now) {
+    auto view = turn.View(now);
+    if (!view.retired || !view.outcome || view.outcome->result != LiveFocusResult::Uncertain) return std::nullopt;
+    return view;
+}
 
 // What the camera's worker gives the turn. A camera of the product Agent and the camera-free tests implement it alike.
 //   Ready(deadline)            DeviceReady until it is not busy; empty when stopping or the deadline passed (throws when it fails)
@@ -191,6 +211,9 @@ bool ProductLiveFocusBetweenFrames(ProductLiveFocusTurn& turn, Worker& worker) {
 
 // This is the only focus command comparison at the product send boundary. Every field is read
 // at its actual type. A malformed request also spends this press. No pipe field supplies a number.
+// The source check of the focus build (tests/wpd_camera_agent_source_tests.cmake) compares the whole body of this function, as the
+// compiler sees it, with a fixed text. The body therefore uses no macro: HRESULT{} is S_OK, and the command key is compared field by
+// field instead of through IsEqualPropertyKey. Change the body and that text together.
 inline bool WpdProductLiveGate::AdmitFocus(ProductLiveFocusTurn& turn, IPortableDeviceValues* request, Clock::time_point now) {
     const auto refuse = [this] { ++rejected_; return false; };
     std::lock_guard lock(turn.mutex_);
@@ -201,13 +224,14 @@ inline bool WpdProductLiveGate::AdmitFocus(ProductLiveFocusTurn& turn, IPortable
     DWORD fields{}, id{}, opcode{}, count{};
     GUID category{};
     Microsoft::WRL::ComPtr<IPortableDevicePropVariantCollection> args;
-    if (request->GetCount(&fields) != S_OK || fields != 4 ||
+    if (request->GetCount(&fields) != HRESULT{} || fields != 4 ||
         !ProductLiveGuid(request, WPD_PROPERTY_COMMON_COMMAND_CATEGORY, category) ||
         !ProductLiveUnsigned32(request, WPD_PROPERTY_COMMON_COMMAND_ID, id) ||
-        !IsEqualPropertyKey((PROPERTYKEY{category, id}), WPD_COMMAND_MTP_EXT_EXECUTE_COMMAND_WITHOUT_DATA_PHASE) ||
+        category != WPD_COMMAND_MTP_EXT_EXECUTE_COMMAND_WITHOUT_DATA_PHASE.fmtid ||
+        id != WPD_COMMAND_MTP_EXT_EXECUTE_COMMAND_WITHOUT_DATA_PHASE.pid ||
         !ProductLiveUnsigned32(request, WPD_PROPERTY_MTP_EXT_OPERATION_CODE, opcode) ||
-        request->GetIPortableDevicePropVariantCollectionValue(WPD_PROPERTY_MTP_EXT_OPERATION_PARAMS, &args) != S_OK ||
-        !args || args->GetCount(&count) != S_OK) return refuse();
+        request->GetIPortableDevicePropVariantCollectionValue(WPD_PROPERTY_MTP_EXT_OPERATION_PARAMS, &args) != HRESULT{} ||
+        !args || args->GetCount(&count) != HRESULT{}) return refuse();
     if (turn.action_ == LiveFocusAction::AutoFocus) {
         if (opcode != 0x90c1 || count != 0) return refuse();
     } else {
@@ -215,7 +239,7 @@ inline bool WpdProductLiveGate::AdmitFocus(ProductLiveFocusTurn& turn, IPortable
         const DWORD expected[]{turn.action_ == LiveFocusAction::Near ? 1U : 2U, LiveFineFocusSteps};
         for (DWORD i = 0; i < 2; ++i) {
             PROPVARIANT arg{};
-            const bool ok = args->GetAt(i, &arg) == S_OK && arg.vt == VT_UI4 && arg.ulVal == expected[i];
+            const bool ok = args->GetAt(i, &arg) == HRESULT{} && arg.vt == VT_UI4 && arg.ulVal == expected[i];
             PropVariantClear(&arg);
             if (!ok) return refuse();
         }

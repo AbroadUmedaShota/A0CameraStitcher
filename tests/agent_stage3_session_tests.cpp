@@ -157,6 +157,12 @@ public:
         for (std::size_t index = 0; index < live_.focus_cameras.size(); ++index) visit(index, *live_.focus_cameras[index]);
         return true;
     }
+    // The cameras of the present session, also after they stopped (until the end is acknowledged).
+    template<class Visit>
+    bool VisitPresentCameras(Visit&& visit) {
+        for (std::size_t index = 0; index < live_.focus_cameras.size(); ++index) visit(index, *live_.focus_cameras[index]);
+        return !live_.focus_cameras.empty();
+    }
 
     FakeLive& live_;
 };
@@ -407,6 +413,12 @@ void TestProductFocusEntrance() {
             Refused(SendPress(dispatcher, press, 0, ++sequence, "CAM-B"), Code::FocusUnavailable);
         Check(!camera_a.turn.Busy() && !camera_b.turn.Busy(), what);
     };
+    // The test root starts with a hold; with it up the capture would be refused for the hold first (cameraHold), before the focus.
+    const auto initial = State(dispatcher);
+    if (!initial.holds.empty()) {
+        Check(SendPress(dispatcher, Press::ReleaseCameraHold, initial.holds.front().hold_serial, 900).success,
+            "the operator acknowledges the test root before the Live view");
+    }
     live.camera = WpdAgentCameraState::Live;
     live.start_allowed = false;
     live.frame_age_ms = 12;
@@ -461,9 +473,20 @@ void TestProductFocusEntrance() {
     state = State(dispatcher);
     Check(state.focus[1].status == Status::Running && allowed(state.focus[1]) == 0 && allowed(state.focus[0]) == 3,
         "the busy camera says it runs and takes nothing more; the other camera stays free");
+    const auto running_sentence = ProductLiveFocusSentence(LiveFocusRunningText(LiveFocusAction::Far));
+    Check(!state.capture.allowed.allowed && state.capture.allowed.code == Code::CompositeNotReady &&
+        state.capture.allowed.reason == running_sentence && state.focus[1].text == running_sentence,
+        "while a press owns a camera the capture is refused with the sentence of the press that runs");
     camera_b.turn.Retire();
     state = State(dispatcher);
     Check(state.focus[1].status == Status::Uncertain && allowed(state.focus[1]) == 0, "a retired turn says the result is not known");
+    // After the cameras stopped, only a press whose result is not known keeps its row (ProductLiveFocusUncertainView, run on a real camera
+    // in wpd_product_live_focus_camera_tests.cpp); a turn that the stop retired says nothing of the kind.
+    live.camera = WpdAgentCameraState::Stopped;
+    live.start_allowed = true;
+    state = State(dispatcher);
+    Check(state.focus[1].status != Status::Uncertain && allowed(state.focus[1]) == 0,
+        "after the stop a turn retired without an unknown result does not say that the result is unknown");
 }
 
 // A press that still owns a camera keeps the recording destination preparation away (liveRunning), and only that.

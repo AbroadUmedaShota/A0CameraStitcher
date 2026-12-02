@@ -67,6 +67,8 @@ struct ProductLiveCamera final:LiveCameraCore<ProductLiveCamera> {
     // Between two frames: a reserved press runs, then the turn is taken for the next frame before its BEGIN.
     void BetweenFrames(){(void)ProductLiveFocusBetweenFrames(focus_turn_,*this);}
     void OnTransferFailed(const WpdLiveViewTransferResult&){focus_turn_.EndFrame(std::nullopt);}
+    // The END of the frame was confirmed: the turn is given back before the decode, so a press can be reserved while the frame is decoded.
+    void OnTransferEnded(){focus_turn_.EndFrame(std::nullopt);}
     // Called by the worker after the decode of this frame succeeded: keeps the bytes that were decoded (the worker's own copy).
     void OnFrame(std::span<const unsigned char> payload,const Pixels& decoded){
         const auto jpeg=D810PreviewJpeg(payload);
@@ -74,13 +76,13 @@ struct ProductLiveCamera final:LiveCameraCore<ProductLiveCamera> {
     }
     void OnFirstFrameLocked(){}
     // Called by the worker after the frame was counted: publishes the kept bytes together with the number that the count reached. The
-    // turn is given back with the time of this decoded frame: a press is reserved only while it is fresh.
+    // turn learns the time of this decoded frame: a press is reserved only while the newest decoded frame is fresh.
     void OnFrameStored(const std::optional<D810LevelSample>&){
         {
             std::lock_guard lock(mutex);
             pending_.number=frames;latest_=std::move(pending_);pending_=DecodedJpeg{};
         }
-        focus_turn_.EndFrame(Clock::now());
+        focus_turn_.FrameDecoded(Clock::now());
     }
     // The worker leaves its loop (a stop, a failure, the end): the turn is discarded before the Live View is stopped.
     void OnLoopEnd(){focus_turn_.Retire();}

@@ -777,6 +777,34 @@ void MalformedFocusDrives() {
             }, [] { check(false, "an unsent request has a known result"); });
         check(result && result->result == LiveFocusResult::Stopped, "local refusal sends nothing");
     }
+    // The same for a press of AF: every request but the exact AF drive (0x90C1 without arguments, without a data phase) is refused,
+    // so the comparison of the AF code is tested on its own and not only through the fine drive's.
+    for (int variant = 0; variant < 6; ++variant) {
+        WpdProductLiveGate gate;
+        StartUp(gate);
+        ProductLiveFocusTurn turn(gate);
+        const auto now = Clock::now();
+        check(turn.BeginFrame(), "fresh frame");
+        turn.EndFrame(now);
+        check(turn.Reserve(LiveFocusAction::AutoFocus, false, false, now), "one AF drive");
+        const auto result = turn.RunReserved(
+            [](Time) -> std::optional<DWORD> { return 0x2001; }, [](Time) { return 0U; },
+            [&](const WpdValues& valid, Time) -> std::optional<WpdLiveViewCommandResult> {
+                auto changed = Exec(Kind::WithoutData, 0x90c1, {});
+                switch (variant) {
+                case 0: changed = Exec(Kind::WithoutData, 0x90c0, {}); break;      // AF and capture
+                case 1: changed = Exec(Kind::WithoutData, 0x9201, {}); break;      // another code without arguments
+                case 2: changed = Exec(Kind::WithoutData, 0x90c1, {1}); break;     // one argument
+                case 3: changed = Exec(Kind::WithoutData, 0x9204, {1, 10}); break; // the fine drive on an AF press
+                case 4: changed = Exec(Kind::WithoutData, (1U << 16) | 0x90c1U, {}); break; // other upper bits
+                case 5: changed = Exec(Kind::ToWrite, 0x90c1, {}); break;          // a command with a data phase
+                }
+                check(!gate.AdmitFocus(turn, changed.Get(), now), "a request other than the exact AF drive is refused on an AF press");
+                check(!gate.AdmitFocus(turn, valid.Get(), now), "a failed AF admission cannot arm a second drive");
+                return {};
+            }, [] { check(false, "an unsent AF request has a known result"); });
+        check(result && result->result == LiveFocusResult::Stopped, "local refusal of an AF press sends nothing");
+    }
 }
 
 void FocusAdmissionRequiresChecksAndOwningWorker() {
@@ -845,17 +873,21 @@ void FocusBetweenFrames() {
             const bool allowed = mode == 0 || (mode == 2 && action == Action::AutoFocus);
             check(result && order == (allowed ? "RMDR" : "RM"), "ready, mode, one drive, ready");
             check(result && (result->result == Result::Completed) == allowed && stops == 0, "only an allowed mode can complete");
-            std::string preview_order;
-            const auto preview = RunLiveFocus(action,
-                [&]() -> std::optional<DWORD> { preview_order += "R"; return 0x2001; },
-                [&] { preview_order += "M"; return mode; }, [] { return true; },
+            // The turn runs the shared flow of a press (RunLiveFocus) and nothing else around it. This compares the turn with that flow
+            // run alone, not with the development window: the two windows are compared on the same fake body in
+            // wpd_product_live_focus_camera_tests.cpp (DevelopmentWindowAndOperatorScreenAgree).
+            std::string flow_order;
+            const auto flow = RunLiveFocus(action,
+                [&]() -> std::optional<DWORD> { flow_order += "R"; return 0x2001; },
+                [&] { flow_order += "M"; return mode; }, [] { return true; },
                 [&](Action drive) {
-                    preview_order += "D";
-                    check(AllowedD810PreviewRequest(BuildPreviewFocusRequest(drive).Get()), "the preview admits the same fixed drive");
+                    flow_order += "D";
+                    check(AllowedD810PreviewRequest(BuildPreviewFocusRequest(drive).Get()),
+                        "the development allowlist admits the fixed drive that the turn sends");
                     return InspectWpdLiveViewCommand(S_OK, FinalReply().results.Get(), true);
                 });
-            check(result && order == preview_order && LiveFocusText(action,*result) == LiveFocusText(action,preview),
-                "the two workers agree on the order and the displayed result");
+            check(result && order == flow_order && LiveFocusText(action,*result) == LiveFocusText(action,flow),
+                "the turn adds nothing to the shared flow of a press: the same order and the same result");
         }
     }
     for (int scenario = 0; scenario < 5; ++scenario) {

@@ -280,6 +280,10 @@ public:
     // turn through it; the camera's own worker sends.
     template<class Visit>
     bool VisitRunningCameras(Visit&& visit){return base_.VisitRunningCameras(std::forward<Visit>(visit));}
+    // The cameras of the present session, running, stopping or ended until the end is acknowledged (the stage 1 session's
+    // VisitPresentCameras). Read only: the focus row reads the result of a press that stopped both cameras through it.
+    template<class Visit>
+    bool VisitPresentCameras(Visit&& visit){return base_.VisitPresentCameras(std::forward<Visit>(visit));}
 
     // ---- read by a camera-free test ----
     [[nodiscard]] std::shared_ptr<LiveRegistrationRuntime> PositionRuntime() const {return runtime_;}

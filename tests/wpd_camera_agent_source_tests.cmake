@@ -36,8 +36,8 @@ cmake_minimum_required(VERSION 3.25)
 #        fail on every copy; copies of the preprocessed files and of the header are written to a temporary folder and removed afterwards.
 #
 #   The focus press  in the standard build the two focus operation codes are forbidden everywhere (above). In the build with the focus press
-#        (-DLIVE_FOCUS_ENABLED=ON) they are allowed at two fixed expressions of two fixed functions only, and every other spelling of their
-#        values is refused in every unit (see "The focus press" below).
+#        (-DLIVE_FOCUS_ENABLED=ON) they are allowed in the whole bodies of two fixed functions only. In both builds every other spelling of
+#        their values (decimal, octal, binary, leading zeros, suffixes, other upper bits) is refused in every unit (see "The focus press" below).
 # -DSOURCE_ROOT=<repo> -DAGENT_PP=<file> -DUNIT_PP_LIST=<files> -DUNIT_COUNT=<number of the other units on the allowlists>
 # -DRECORDING_DESTINATION_ENABLED, -DLIVE_FOCUS_ENABLED: the two opt-in parts of the dedicated Agent build
 # -DBINARY_ROOT=<the build folder> -DPRODUCT_PP=<file> -DCAMERA_HEADER=<file> -DWORK_DIR=<temporary folder>
@@ -139,21 +139,27 @@ set(allowed_conditional_file "src/phase0/hardware_process_lease.cpp")
 set(allowed_conditional_line "#if defined(A0_NIKON_SDK_AVAILABLE)")
 
 # ---------------------------------------------------------------------------------------------------------------------------
-# The focus press (LIVE_FOCUS_ENABLED, from A0_BUILD_WPD_CAMERA_AGENT_LIVE_FOCUS). In the standard build none of this is used: the two
-# focus operation codes stay forbidden everywhere by the list above, and two more checks hold (the product camera's BetweenFrames is empty and
-# the gate's focus entrance is declared and never called or defined).
-# In the focus build the two codes are allowed at exactly two fixed places and nowhere else, and only after every part below holds:
-#   generation  live_focus_operation.hpp, inside BuildLiveFocusRequest: the one choice between the two codes (once in the whole unit), the
-#               one direction (near 1, far 2), the one step (the constant, fixed at 10) and exactly two arguments added;
-#   comparison  wpd_product_live_focus.hpp, inside WpdProductLiveGate::AdmitFocus: the one comparison of each code with its argument count
-#               (once each in the whole unit), the expected direction and step, four fields and two arguments read;
+# The focus press (LIVE_FOCUS_ENABLED, from A0_BUILD_WPD_CAMERA_AGENT_LIVE_FOCUS). In the standard build the two focus operation codes stay
+# forbidden everywhere by the list above, every integer literal is read as a number and must not be either code (the literal check below),
+# and two more checks hold (the product camera's BetweenFrames is empty and the gate's focus entrance is declared and never called or
+# defined).
+# In the focus build the two codes are allowed in exactly two fixed functions and nowhere else, and only after every part below holds:
+#   generation  live_focus_operation.hpp, BuildLiveFocusRequest: defined once, and its whole body is the fixed text focus_build_body (the
+#               one choice between the two codes, the one direction, near 1 and far 2, the one step and exactly two arguments added);
+#               the step constant is fixed at 10;
+#   comparison  wpd_product_live_focus.hpp, WpdProductLiveGate::AdmitFocus: defined once, and its whole body is the fixed text
+#               focus_admit_body (the one comparison of each code with its argument count, the expected direction and step, four fields
+#               and two arguments read);
 #   send port   the product camera calls AdmitFocus once, in Send, in the same statement as the ordinary Admit and before the send guard and
 #               the one SendCommand; the turn is made with the camera's gate once; BetweenFrames is the one call of the shared worker step;
 #               RunReserved stands only in wpd_product_live_focus.hpp.
-# These exact texts are then replaced by neutral words, and every check above (forbidden words with the two codes, one send port, gate
-# held by value, Admit with one argument) runs unchanged on what remains. On top of that, every integer literal of every unit of the
-# focus build is read as a number (hexadecimal, decimal, octal and binary, any case, leading zeros, digit separators and suffixes) and
-# its low 32 bits must not be either code: a code written another way, or with other upper bits, is refused anywhere.
+# The two bodies are compared token by token (a0_focus_canonical), not expression by expression: a word put before an allowed comparison
+# or a number put after it changes the body and is refused. The two whole definitions (and the send port's texts) are then replaced by
+# neutral words, and every check above (forbidden words with the two codes, one send port, gate held by value, Admit with one argument)
+# runs unchanged on what remains. On top of that, every integer literal of every unit of the focus build is read as a number
+# (hexadecimal, decimal, octal and binary, any case, leading zeros, digit separators and suffixes) and its low 32 bits must not be either
+# code: a code written another way, or with other upper bits, is refused anywhere. A value that is computed (0x9203+1) is not a literal
+# and is not seen by that part; the last guard against it is the comparison at the send port.
 if(NOT DEFINED LIVE_FOCUS_ENABLED)
     set(LIVE_FOCUS_ENABLED OFF)
 endif()
@@ -169,6 +175,58 @@ set(focus_compare_fine "opcode != 0x9204 || count != 2")
 set(focus_expected "const DWORD expected[]{turn.action_ == LiveFocusAction::Near ? 1U : 2U, LiveFineFocusSteps};")
 set(focus_fields "fields != 4")
 set(focus_argument_loop "for (DWORD i = 0; i < 2; ++i)")
+# The whole bodies of the two functions, as the compiler sees them (the text between the braces of the definition). They are compared
+# in the canonical form of a0_focus_canonical: a change of any token (a word put before a comparison, a number added after it, an
+# offset added to the generation) is refused, a change of the spaces only is not. The two bodies use no macro on purpose (HRESULT{} is
+# S_OK), so the text after the preprocessor is the text of the source. Change a body, its source and this text together.
+set(focus_build_body [==[
+    if(!ValidLiveFocusAction(action))throw std::invalid_argument("invalid focus action");
+    auto request=BuildWpdLiveViewOperation(WpdLiveViewOperation::Start);
+    if(request->SetUnsignedIntegerValue(WPD_PROPERTY_MTP_EXT_OPERATION_CODE,
+        action==LiveFocusAction::AutoFocus?0x90c1:0x9204)!=HRESULT{})throw std::runtime_error("focus opcode");
+    if(action!=LiveFocusAction::AutoFocus){
+        Microsoft::WRL::ComPtr<IPortableDevicePropVariantCollection> args;
+        if(request->GetIPortableDevicePropVariantCollectionValue(WPD_PROPERTY_MTP_EXT_OPERATION_PARAMS,&args)!=HRESULT{})throw std::runtime_error("focus args");
+        PROPVARIANT value{};value.vt=VT_UI4;value.ulVal=action==LiveFocusAction::Near?1:2;
+        if(args->Add(&value)!=HRESULT{})throw std::runtime_error("focus direction");
+        value.ulVal=LiveFineFocusSteps;if(args->Add(&value)!=HRESULT{})throw std::runtime_error("focus step");
+    }
+    return request;
+]==])
+set(focus_admit_body [==[
+    const auto refuse = [this] { ++rejected_; return false; };
+    std::lock_guard lock(turn.mutex_);
+    if (&turn.gate_ != this || turn.phase_ != ProductLiveFocusTurn::Phase::Armed ||
+        turn.worker_ != std::this_thread::get_id()) return refuse();
+    turn.phase_ = ProductLiveFocusTurn::Phase::Consumed;
+    if (state_ != State::Idle || !started_ || stopped_ || failed_ || now >= turn.deadline_ || !request) return refuse();
+    DWORD fields{}, id{}, opcode{}, count{};
+    GUID category{};
+    Microsoft::WRL::ComPtr<IPortableDevicePropVariantCollection> args;
+    if (request->GetCount(&fields) != HRESULT{} || fields != 4 ||
+        !ProductLiveGuid(request, WPD_PROPERTY_COMMON_COMMAND_CATEGORY, category) ||
+        !ProductLiveUnsigned32(request, WPD_PROPERTY_COMMON_COMMAND_ID, id) ||
+        category != WPD_COMMAND_MTP_EXT_EXECUTE_COMMAND_WITHOUT_DATA_PHASE.fmtid ||
+        id != WPD_COMMAND_MTP_EXT_EXECUTE_COMMAND_WITHOUT_DATA_PHASE.pid ||
+        !ProductLiveUnsigned32(request, WPD_PROPERTY_MTP_EXT_OPERATION_CODE, opcode) ||
+        request->GetIPortableDevicePropVariantCollectionValue(WPD_PROPERTY_MTP_EXT_OPERATION_PARAMS, &args) != HRESULT{} ||
+        !args || args->GetCount(&count) != HRESULT{}) return refuse();
+    if (turn.action_ == LiveFocusAction::AutoFocus) {
+        if (opcode != 0x90c1 || count != 0) return refuse();
+    } else {
+        if (opcode != 0x9204 || count != 2) return refuse();
+        const DWORD expected[]{turn.action_ == LiveFocusAction::Near ? 1U : 2U, LiveFineFocusSteps};
+        for (DWORD i = 0; i < 2; ++i) {
+            PROPVARIANT arg{};
+            const bool ok = args->GetAt(i, &arg) == HRESULT{} && arg.vt == VT_UI4 && arg.ulVal == expected[i];
+            PropVariantClear(&arg);
+            if (!ok) return refuse();
+        }
+    }
+    ++admitted_;
+    state_ = State::ExecutePending;
+    return true;
+]==])
 set(focus_camera_admission "gate_.AdmitFocus(*focus,request,Clock::now())")
 set(focus_camera_turn "ProductLiveFocusTurn focus_turn_{gate_};")
 set(focus_camera_between "void BetweenFrames(){(void)ProductLiveFocusBetweenFrames(focus_turn_,*this);}")
@@ -274,11 +332,54 @@ function(a0_focus_opcode_literals text out)
     set(${out} "${violations}" PARENT_SCOPE)
 endfunction()
 
-# The exact texts of the two places and of the send port, replaced by neutral words.
+# The canonical form of a text for the whole-body comparison. Every run of white space becomes one space; the space then stays only
+# between two characters of words (letters, digits, _) or between two characters of operators, where taking it away would join two
+# tokens into another one (`+ +i` is not `++i`), and is taken away everywhere else. Two texts with the same canonical form have the same
+# tokens in the same order.
+function(a0_focus_canonical text out)
+    string(REGEX REPLACE "[ \t\r\n]+" " " text "${text}")
+    string(STRIP "${text}" text)
+    # Two passes: a match takes the character after the space, so the next space of `a b c` is only seen by the second pass.
+    foreach(pass 1 2)
+        string(REGEX REPLACE "([A-Za-z0-9_]) ([A-Za-z0-9_])" "\\1@KEEP@\\2" text "${text}")
+        string(REGEX REPLACE "([-+*/%^&|<>=!:.~?]) ([-+*/%^&|<>=!:.~?])" "\\1@KEEP@\\2" text "${text}")
+    endforeach()
+    string(REPLACE " " "" text "${text}")
+    string(REPLACE "@KEEP@" " " text "${text}")
+    set(${out} "${text}" PARENT_SCOPE)
+endfunction()
+
+# The whole definition (the signature, the body and its closing brace) of the function whose definition starts with `signature` in
+# `text`, and whether its body has the canonical form of `fixed`. The definition is empty when the signature is not in the text.
+function(a0_focus_definition text signature fixed out_definition out_matches)
+    set(${out_definition} "" PARENT_SCOPE)
+    set(${out_matches} FALSE PARENT_SCOPE)
+    string(FIND "${text}" "${signature}" at)
+    if(at EQUAL -1)
+        return()
+    endif()
+    a0_body_of("${text}" "${signature}" body)
+    set(${out_definition} "${signature}${body}}" PARENT_SCOPE)
+    if("${body}" STREQUAL "")
+        return()
+    endif()
+    a0_focus_canonical("${body}" seen)
+    a0_focus_canonical("${fixed}" wanted)
+    if("${seen}" STREQUAL "${wanted}")
+        set(${out_matches} TRUE PARENT_SCOPE)
+    endif()
+endfunction()
+
+# The two places and the send port, replaced by neutral words. The two places are replaced as whole definitions, and only when their
+# bodies are the fixed ones: nothing written next to an allowed expression can hide behind the replacement, and a body that was changed
+# stays in the text, where the forbidden codes and the literal check see it.
 function(a0_focus_mask text out)
-    string(REPLACE "${focus_generation}" "permitted_focus_generation" text "${text}")
-    string(REPLACE "${focus_compare_af}" "permitted_focus_comparison_af" text "${text}")
-    string(REPLACE "${focus_compare_fine}" "permitted_focus_comparison_fine" text "${text}")
+    foreach(kind build admit)
+        a0_focus_definition("${text}" "${focus_${kind}_signature}" "${focus_${kind}_body}" definition matches)
+        if(matches)
+            string(REPLACE "${definition}" "permitted_focus_${kind}_definition" text "${text}")
+        endif()
+    endforeach()
     string(REPLACE "${focus_camera_admission}" "permitted_focus_admission(*focus,request,Clock::now())" text "${text}")
     string(REPLACE "${focus_camera_turn}" "ProductLiveFocusTurn focus_turn_{permitted_focus_gate};" text "${text}")
     set(${out} "${text}" PARENT_SCOPE)
@@ -292,6 +393,17 @@ function(a0_focus_site_violations operation gate camera all out)
     a0_body_of("${gate}" "${focus_admit_signature}" admit)
     if("${build}" STREQUAL "" OR "${admit}" STREQUAL "")
         list(APPEND violations "BuildLiveFocusRequest or WpdProductLiveGate::AdmitFocus is not found: the check may be blind")
+    endif()
+    # The unit of permission is the whole function: each of the two is defined once, and its body is the fixed one, token by token.
+    a0_focus_expect_count("${all}" "${focus_build_signature}" 1 "the definition of BuildLiveFocusRequest in the unit")
+    a0_focus_expect_count("${all}" "${focus_admit_signature}" 1 "the definition of WpdProductLiveGate::AdmitFocus in the unit")
+    a0_focus_definition("${operation}" "${focus_build_signature}" "${focus_build_body}" build_definition build_fixed)
+    a0_focus_definition("${gate}" "${focus_admit_signature}" "${focus_admit_body}" admit_definition admit_fixed)
+    if(NOT build_fixed)
+        list(APPEND violations "the body of BuildLiveFocusRequest is not the fixed one (tests/wpd_camera_agent_source_tests.cmake focus_build_body)")
+    endif()
+    if(NOT admit_fixed)
+        list(APPEND violations "the body of WpdProductLiveGate::AdmitFocus is not the fixed one (tests/wpd_camera_agent_source_tests.cmake focus_admit_body)")
     endif()
     # Generation: one choice, one direction, one step, two arguments, all inside BuildLiveFocusRequest.
     a0_focus_expect_count("${all}" "${focus_generation}" 1 "the focus generation in the unit")
@@ -968,6 +1080,15 @@ function(a0_check_stage3_main text out)
             list(APPEND violations "the main names ${call}")
         endif()
     endforeach()
+    # The Agent serves only while it holds the camera-control lease that it took itself: a lease taken over from an owner that ended while
+    # it held it ends the Agent before it serves. The focus entrance relies on this (HeldByThisProcess is then true for the whole Serve, and
+    # the development window's settings write, which runs only under the same lease, cannot run or be half way).
+    a0_position("${text}" "lease->RecoveredAbandonedOwner[(][)]" at_abandoned)
+    a0_position("${text}" "EndWithoutReleasingLease[(]kExitLeaseFailed[)]" at_end)
+    a0_position("${text}" "return Serve[(]" at_serve)
+    if(at_abandoned EQUAL -1 OR at_end EQUAL -1 OR at_serve EQUAL -1 OR NOT at_abandoned LESS at_end OR NOT at_end LESS at_serve)
+        list(APPEND violations "the main does not end before it serves when the lease was taken over from an abandoned owner")
+    endif()
     set(${out} "${violations}" PARENT_SCOPE)
 endfunction()
 # The violations of the text of one part of the stage 2 lanes.
@@ -1194,12 +1315,6 @@ if(LIVE_FOCUS_ENABLED)
     foreach(text agent_all agent_live agent_nongate agent_camera product_all product_nongate product_camera header_text)
         a0_focus_mask("${${text}}" ${text})
     endforeach()
-    foreach(text agent_all product_all header_text)
-        a0_focus_opcode_literals("${${text}}" literal_violations)
-        foreach(violation IN LISTS literal_violations)
-            list(APPEND failures "[${text}] ${violation}")
-        endforeach()
-    endforeach()
 else()
     if(NOT "${header_text}" MATCHES "void BetweenFrames[(][)][{][}]")
         list(APPEND failures "[header] the product camera of the standard build does something between frames")
@@ -1214,6 +1329,15 @@ else()
         list(APPEND failures "[agent] the standard build holds a focus turn or the focus worker step")
     endif()
 endif()
+# Every integer literal is read as a number in both builds: a focus code in another spelling (decimal, octal, binary, leading zeros,
+# suffixes, other upper bits) is refused in the standard build as well, where the forbidden words see only the hexadecimal spelling. In the
+# focus build this runs on the texts after the two permitted definitions were replaced.
+foreach(text agent_all product_all header_text)
+    a0_focus_opcode_literals("${${text}}" literal_violations)
+    foreach(violation IN LISTS literal_violations)
+        list(APPEND failures "[${text}] ${violation}")
+    endforeach()
+endforeach()
 string(LENGTH "${agent_all}" agent_length)
 string(LENGTH "${product_all}" product_length)
 a0_note("read ${agent_COUNT} repository sections of the Agent unit (${agent_length} characters), ${product_COUNT} of the product path (${product_length}) and the ${unit_total} other units of the Agent (${unit_names})")
@@ -1244,10 +1368,9 @@ set(unit_index 0)
 foreach(unit_name IN LISTS unit_names)
     math(EXPR unit_index "${unit_index}+1")
     a0_check_model(unit "${unit_${unit_index}_all}" "" "" unit_violations unit_engaged)
-    if(LIVE_FOCUS_ENABLED)
-        a0_focus_opcode_literals("${unit_${unit_index}_all}" unit_literal_violations)
-        list(APPEND unit_violations ${unit_literal_violations})
-    endif()
+    # Both builds: no other unit may hold a focus code in any spelling.
+    a0_focus_opcode_literals("${unit_${unit_index}_all}" unit_literal_violations)
+    list(APPEND unit_violations ${unit_literal_violations})
     a0_check_files(unit_${unit_index} unit_file_violations)
     a0_check_allowed_once(unit_${unit_index} unit_once_violations)
     a0_check_record_boundary(unit_${unit_index} unit_record_violations)
@@ -1628,7 +1751,8 @@ foreach(change
         "view_maps|boundaries.encoder =|boundaries.view_maps = {}@SC@\n    boundaries.encoder =|gives the stage 2 session view_maps"
         "check_hold|boundaries.encoder =|boundaries.check_hold = {}@SC@\n    boundaries.encoder =|gives the stage 2 session check_hold"
         "second_boundaries|WpdAgentStage2Boundaries boundaries@SC@|WpdAgentStage2Boundaries boundaries@SC@\n    WpdAgentStage2Boundaries other@SC@|made 2 times"
-        "capture|return boundaries@SC@|session.ApplyCapture()@SC@\n    return boundaries@SC@|names ApplyCapture")
+        "capture|return boundaries@SC@|session.ApplyCapture()@SC@\n    return boundaries@SC@|names ApplyCapture"
+        "abandoned_served|EndWithoutReleasingLease(kExitLeaseFailed)@SC@|Log(\"lease=abandoned\")@SC@|ends before it serves")
     string(REPLACE "|" ";" fields "${change}")
     list(GET fields 0 name)
     list(GET fields 1 from)
@@ -1733,7 +1857,10 @@ if(LIVE_FOCUS_ENABLED)
             "a second focus admission|camera||void injected_admit(){gate_.AdmitFocus(*focus,request,Clock::now())@SC@}"
             "BetweenFrames emptied|camera|void BetweenFrames(){(void)ProductLiveFocusBetweenFrames(focus_turn_,*this)@SC@}|void BetweenFrames(){}"
             "the turn run from the camera|camera||void injected_run(){focus_turn_.RunReserved(0,0,0,0)@SC@}"
-            "a second turn on the gate|camera||ProductLiveFocusTurn injected_turn{gate_}@SC@")
+            "a second turn on the gate|camera||ProductLiveFocusTurn injected_turn{gate_}@SC@"
+            "the AF comparison switched off by a word before it|gate|if (opcode != 0x90c1|if (false && opcode != 0x90c1"
+            "a code hidden right after the AF comparison|gate|count != 0) return refuse()@SC@|count != 0x9204 * 0) return refuse()@SC@"
+            "an offset added after the generation|operation|?0x90c1:0x9204)|?0x90c1:0x9204+3)")
         string(REPLACE "|" ";" fields "${copy}")
         list(GET fields 0 name)
         list(GET fields 1 part)
@@ -1752,16 +1879,39 @@ if(LIVE_FOCUS_ENABLED)
     if(a0_focus_blind_failure)
         list(APPEND failures "${a0_focus_blind_failure}")
     endif()
-    # A code in another spelling in another unit is refused as well.
-    list(GET unit_names 0 first_unit)
-    a0_focus_opcode_literals("${unit_1_all}\nconst unsigned injected_code=0x0000090C1ul;\n" unit_literal_copy)
-    if(NOT unit_literal_copy)
-        list(APPEND failures "blind: the literal check of the unit ${first_unit} does not see a focus code in another spelling")
-    endif()
-    a0_focus_opcode_literals("const unsigned not_a_code=0x9205;const unsigned also_not=37381;" unit_literal_copy)
-    if(unit_literal_copy)
-        list(APPEND failures "the literal check reports numbers that are not focus codes (${unit_literal_copy})")
-    endif()
+    # The canonical form keeps tokens apart and ignores only the amount of white space.
+    foreach(pair "if (a  ==  b)@TO@if(a==b)@TO@same" "return a b@TO@return ab@TO@different" "x = + +i@TO@x = ++i@TO@different"
+            "count != 0)@TO@count != 0 * 0)@TO@different" "f(a,\n    b)@TO@f(a, b)@TO@same")
+        string(REPLACE "@TO@" ";" pair_fields "${pair}")
+        list(GET pair_fields 0 first)
+        list(GET pair_fields 1 second)
+        list(GET pair_fields 2 expected_relation)
+        a0_focus_canonical("${first}" first_canonical)
+        a0_focus_canonical("${second}" second_canonical)
+        if("${first_canonical}" STREQUAL "${second_canonical}")
+            set(relation same)
+        else()
+            set(relation different)
+        endif()
+        if(NOT relation STREQUAL expected_relation)
+            list(APPEND failures "the canonical form of the focus bodies finds '${first}' and '${second}' ${relation}")
+        endif()
+    endforeach()
+endif()
+# 5. The literal check of both builds: a code in another spelling in another unit, or in the Agent's unit, is refused, and numbers that are
+#    not focus codes are not.
+list(GET unit_names 0 first_unit)
+a0_focus_opcode_literals("${unit_1_all}\nconst unsigned injected_code=0x0000090C1ul;\n" unit_literal_copy)
+if(NOT unit_literal_copy)
+    list(APPEND failures "blind: the literal check of the unit ${first_unit} does not see a focus code in another spelling")
+endif()
+a0_focus_opcode_literals("${agent_all}\nconst unsigned injected_code=37380;\n" agent_literal_copy)
+if(NOT agent_literal_copy)
+    list(APPEND failures "blind: the literal check of the Agent's unit does not see a focus code in decimal")
+endif()
+a0_focus_opcode_literals("const unsigned not_a_code=0x9205;const unsigned also_not=37381;" unit_literal_copy)
+if(unit_literal_copy)
+    list(APPEND failures "the literal check reports numbers that are not focus codes (${unit_literal_copy})")
 endif()
 
 file(REMOVE_RECURSE "${WORK_DIR}")
