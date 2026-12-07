@@ -82,7 +82,11 @@ struct WpdAgentSettingsWriteBoundary {
     std::function<bool(std::chrono::milliseconds budget)> wait_closed;
 
     // An empty boundary has no operation and no press.
-    [[nodiscard]] bool supported() const noexcept { return static_cast<bool>(state) && static_cast<bool>(press); }
+    [[nodiscard]] bool supported() const noexcept {
+        return static_cast<bool>(state) && static_cast<bool>(press) && static_cast<bool>(live_stop_taken) && static_cast<bool>(advance) &&
+            static_cast<bool>(clear_view) && static_cast<bool>(busy) && static_cast<bool>(holds_capture) && static_cast<bool>(close_failed) &&
+            static_cast<bool>(busy_text) && static_cast<bool>(lifetime_permits) && static_cast<bool>(stop) && static_cast<bool>(wait_closed);
+    }
 };
 
 // The registered identities of CAM-A and CAM-B in that order, as the registration of the Agent holds them now. Empty (nullopt) when the

@@ -493,7 +493,7 @@ public:
                 state.presses.push_back({press, false, press == WpdAgentV3Press::CapturePair ? capture_reason : busy_reason});
         } else {
             for (const auto& press : live->presses)
-                if (capture_close_unconfirmed_ && press.press == WpdAgentV2Press::StartLive)
+                if (LiveRestartBlocked() && press.press == WpdAgentV2Press::StartLive)
                     state.presses.push_back({WpdAgentV3Press::StartLive, false,
                         "カメラが閉じたことを確認できませんでした。撮影用のアプリを閉じてください"});
                 else state.presses.push_back({static_cast<WpdAgentV3Press>(press.press), press.allowed, press.reason});
@@ -614,7 +614,7 @@ public:
         }
         if (SettingsBusy()) return SettingsBusyRefusal(request.press);
         if (request.press == Press::StartLive || request.press == Press::StopLive || request.press == Press::StepPosition) {
-            if (capture_close_unconfirmed_ && request.press == Press::StartLive)
+            if (LiveRestartBlocked() && request.press == Press::StartLive)
                 throw std::runtime_error("capture session close was not confirmed");
             WpdAgentV2Request forwarded;
             forwarded.operation = WpdAgentV2Operation::Press;
@@ -881,16 +881,16 @@ private:
         WpdAgentSettingsWriteConditions conditions;
         conditions.closing = settings_stopping_;
         conditions.capture_running = capture_.has_value();
-        conditions.capture_failed = capture_close_unconfirmed_;
+        conditions.capture_failed = LiveRestartBlocked();
         const auto base = stage2_.State();
         const auto* live = std::get_if<WpdAgentV2StatePayload>(&base);
         if (!live) return conditions;
         const bool closed = SessionsClosed(*live);
         conditions.live_stopped_and_closed = closed;
         conditions.shown = closed && !settings_stopping_;
-        conditions.live_stoppable = Live(*live) && !capture_close_unconfirmed_;
+        conditions.live_stoppable = Live(*live) && !LiveRestartBlocked();
         const bool focus_busy = FocusConnected() && boundaries_.focus_busy(stage2_);
-        conditions.ready = closed && !capture_ && !capture_close_unconfirmed_ && !PreparationBlocksControls() && !focus_busy &&
+        conditions.ready = closed && !capture_ && !LiveRestartBlocked() && !PreparationBlocksControls() && !focus_busy &&
             !settings_stopping_ && boundaries_.settings_write.lifetime_permits(kWpdAgentStillCloseBudget);
         return conditions;
     }
@@ -898,7 +898,12 @@ private:
     void AdvanceSettingsWrite() {
         if (!boundaries_.settings_write.supported()) return;
         boundaries_.settings_write.advance(SettingsConditions(), WpdAgentStillClock::now());
+        // A camera of the settings screen that could not be closed: Live is not started again and the process ends keeping its lease.
+        if (boundaries_.settings_write.close_failed()) settings_close_unconfirmed_ = true;
     }
+
+    // A capture or the settings screen left a camera whose close was not confirmed: Live does not start again.
+    bool LiveRestartBlocked() const { return capture_close_unconfirmed_ || settings_close_unconfirmed_; }
 
     void ClearSettingsView() {
         if (boundaries_.settings_write.supported()) boundaries_.settings_write.clear_view();
@@ -906,7 +911,7 @@ private:
 
     // Live of both cameras by the control of stage 2 that the Live buttons use (the screen asks for it; the press carries no id here).
     bool SendLive(WpdAgentV2Press press) {
-        if (press == WpdAgentV2Press::StartLive && capture_close_unconfirmed_) return false;
+        if (press == WpdAgentV2Press::StartLive && LiveRestartBlocked()) return false;
         WpdAgentV2Request forwarded;
         forwarded.operation = WpdAgentV2Operation::Press;
         forwarded.press = press;
