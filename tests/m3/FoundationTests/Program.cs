@@ -129,6 +129,7 @@ var tests = new (string Name, Func<Task> Run)[]
     ("WPD dual v3 Agent without the recalibration refuses the read as unknown (#351, #439)", WpdCameraAgentProtocolV3Tests.AnAgentWithoutTheRecalibrationRefusesTheReadAsUnknownAsync),
     ("WPD dual v3 calibration answer broken in one place is a violation (#351, #439)", WpdCameraAgentProtocolV3Tests.BrokenCalibrationAnswersAreViolationsAsync),
     ("WPD dual v3 recalibration sources hold no sentence (#351, #439)", WpdCameraAgentProtocolV3Tests.TheRecalibrationSourcesHoldNoSentenceAsync),
+    ("WPD dual v3 calibration samples are read and their press requests written byte for byte (#351, #439)", WpdCameraAgentProtocolV3Tests.CalibrationSamplesAreReadAndWrittenAsync),
     ("WPD dual v3 client reads the calibration, or the refusal of an Agent without it (#351, #439)", WpdCameraAgentClientV3Tests.CalibrationIsReadOrRefusedAsUnsupportedAsync),
     ("WPD dual v3 client presses the recalibration with the serials of the answer (#351, #439)", WpdCameraAgentClientV3Tests.RecalibrationIsPressedWithTheSerialsOfTheAnswerAsync),
     ("WPD calibration pictures are read after the length and SHA-256 of the outcome match, and nothing is written (#351, #434)", WpdCalibrationImageFilesTests.APictureThatCheckedOutIsReadAndNothingIsWrittenAsync),
