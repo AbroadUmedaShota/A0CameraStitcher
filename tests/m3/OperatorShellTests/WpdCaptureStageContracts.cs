@@ -25,6 +25,8 @@ internal static partial class WpdCaptureStageContracts
         await CameraSettingsPanelModelAsync();
         await CameraSettingsWindowAsync();
         await CameraSettingsShutdownAsync();
+        SeamReviewModel();
+        await SeamReviewEntranceAsync();
         var root = Directory.CreateTempSubdirectory("a0-wpd-capture-screen-");
         var client = new FakeClient();
         var stage = new WpdCaptureStageViewModel(client, root.FullName, _ =>
@@ -736,8 +738,28 @@ internal static partial class WpdCaptureStageContracts
         return state with { Capture = state.Capture with { Result = result with { Images = images } } };
     }
 
-    private sealed class FakeClient : IWpdCameraAgentClientV3, IWpdRecordingDestinationPreparationClient, IWpdCameraSettingsClient
+    private sealed class FakeClient : IWpdCameraAgentClientV3, IWpdRecordingDestinationPreparationClient, IWpdCameraSettingsClient,
+        IWpdSeamViewClient
     {
+        // The seam review (#418). Nothing set: the Agent has no seam view and refuses the read as unsupported.
+        public WpdV3SeamView? SeamViewAnswer { get; set; }
+        public Func<Task<WpdV3Reply<WpdV3SeamView>>>? SeamViewReplyOverride { get; set; }
+        public int SeamViewReads { get; private set; }
+
+        public Task<WpdV3Reply<WpdV3SeamView>> ReadSeamViewAsync(CancellationToken cancellationToken = default)
+        {
+            SeamViewReads++;
+            if (SeamViewReplyOverride is { } custom)
+                return custom();
+            return Task.FromResult(SeamViewAnswer is { } answer
+                ? WpdV3Reply<WpdV3SeamView>.Accepted(answer)
+                : WpdV3Reply<WpdV3SeamView>.Refused(new WpdV3Refusal
+                {
+                    ResultCode = WpdCameraAgentProtocolV3.RefusalCodes.UnsupportedOperation,
+                    Detail = WpdCameraAgentProtocolV3.RefusalDetails[WpdCameraAgentProtocolV3.RefusalCodes.UnsupportedOperation],
+                }));
+        }
+
         // The settings screen (#416). Nothing set: the Agent has no settings screen and refuses the read as unsupported.
         public WpdV3CameraSettings? CurrentSettings { get; set; }
         public Func<int, WpdV3CameraSettings?>? SettingsByRead { get; set; }

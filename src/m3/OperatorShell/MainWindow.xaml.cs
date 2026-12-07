@@ -223,6 +223,7 @@ public partial class MainWindow : Window
             {
                 captureStage.Confirm ??= ConfirmWpdCaptureOperation;
                 captureStage.ChooseExportFile ??= ChooseWpdExportFile;
+                captureStage.ShowSeamReview ??= ShowWpdSeamReview;
             }
             _viewModel = new OperatorShellViewModel(
                 new SimulationFoundationService(simulatedRoot),
@@ -556,6 +557,10 @@ public partial class MainWindow : Window
         dialog.Content = content;
         return dialog.ShowDialog() == true;
     }
+
+    // The window owns nothing of the picture: it shows the model the stage made from the checked bytes of the result.
+    private void ShowWpdSeamReview(WpdSeamReviewViewModel model) =>
+        new WpdSeamReviewWindow(model) { Owner = this }.ShowDialog();
 
     private string? ChooseWpdExportFile()
     {

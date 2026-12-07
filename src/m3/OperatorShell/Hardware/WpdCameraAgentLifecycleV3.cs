@@ -68,11 +68,20 @@ internal sealed class WpdAgentTalkV3(
     {
         var client = createClient(transport);
         // The optional parts of the client stay reachable through the wrapper that counts the presses, each only when the client has it.
-        return (client as IWpdRecordingDestinationPreparationClient, client as IWpdCameraSettingsClient) switch
+        // Three optional parts make eight shapes; reading the seam view is not a press and is passed through as the settings read is.
+        return (client as IWpdRecordingDestinationPreparationClient, client as IWpdCameraSettingsClient, client as IWpdSeamViewClient) switch
         {
-            ({ } preparation, { } settings) => new PreparationAndCameraSettingsPressTrackingClient(run, client, preparation, settings, answerTimes),
-            ({ } preparation, null) => new RecordingDestinationPressTrackingClient(run, client, preparation, answerTimes),
-            (null, { } settings) => new CameraSettingsPressTrackingClient(run, client, settings, answerTimes),
+            ({ } preparation, { } settings, { } seamView) =>
+                new PreparationCameraSettingsAndSeamViewPressTrackingClient(run, client, preparation, settings, seamView, answerTimes),
+            ({ } preparation, { } settings, null) =>
+                new PreparationAndCameraSettingsPressTrackingClient(run, client, preparation, settings, answerTimes),
+            ({ } preparation, null, { } seamView) =>
+                new RecordingDestinationAndSeamViewPressTrackingClient(run, client, preparation, seamView, answerTimes),
+            ({ } preparation, null, null) => new RecordingDestinationPressTrackingClient(run, client, preparation, answerTimes),
+            (null, { } settings, { } seamView) =>
+                new CameraSettingsAndSeamViewPressTrackingClient(run, client, settings, seamView, answerTimes),
+            (null, { } settings, null) => new CameraSettingsPressTrackingClient(run, client, settings, answerTimes),
+            (null, null, { } seamView) => new SeamViewPressTrackingClient(run, client, seamView, answerTimes),
             _ => new PressTrackingClient(run, client, answerTimes),
         };
     }
@@ -234,7 +243,7 @@ internal sealed class WpdAgentTalkV3(
             SendAsync(WpdV3Press.PrepareRecordingDestination, () => preparation.PrepareRecordingDestinationAsync(cancellationToken));
     }
 
-    private sealed class CameraSettingsPressTrackingClient(WpdAgentRun<IWpdCameraAgentClientV3> run,
+    private class CameraSettingsPressTrackingClient(WpdAgentRun<IWpdCameraAgentClientV3> run,
         IWpdCameraAgentClientV3 inner, IWpdCameraSettingsClient settings, WpdAgentAnswerTimes times)
         : PressTrackingClient(run, inner, times), IWpdCameraSettingsClient
     {
@@ -245,7 +254,7 @@ internal sealed class WpdAgentTalkV3(
             SendAsync(WpdV3Press.CameraSettings, () => settings.CameraSettingsAsync(press, cancellationToken));
     }
 
-    private sealed class PreparationAndCameraSettingsPressTrackingClient(WpdAgentRun<IWpdCameraAgentClientV3> run,
+    private class PreparationAndCameraSettingsPressTrackingClient(WpdAgentRun<IWpdCameraAgentClientV3> run,
         IWpdCameraAgentClientV3 inner, IWpdRecordingDestinationPreparationClient preparation, IWpdCameraSettingsClient settings,
         WpdAgentAnswerTimes times)
         : RecordingDestinationPressTrackingClient(run, inner, preparation, times), IWpdCameraSettingsClient
@@ -255,5 +264,39 @@ internal sealed class WpdAgentTalkV3(
 
         public Task<WpdV3Reply<WpdV3PressResult>> CameraSettingsAsync(WpdV3CameraSettingsPress press, CancellationToken cancellationToken = default) =>
             SendAsync(WpdV3Press.CameraSettings, () => settings.CameraSettingsAsync(press, cancellationToken));
+    }
+
+    private sealed class SeamViewPressTrackingClient(WpdAgentRun<IWpdCameraAgentClientV3> run,
+        IWpdCameraAgentClientV3 inner, IWpdSeamViewClient seamView, WpdAgentAnswerTimes times)
+        : PressTrackingClient(run, inner, times), IWpdSeamViewClient
+    {
+        public Task<WpdV3Reply<WpdV3SeamView>> ReadSeamViewAsync(CancellationToken cancellationToken = default) =>
+            seamView.ReadSeamViewAsync(cancellationToken);
+    }
+
+    private sealed class RecordingDestinationAndSeamViewPressTrackingClient(WpdAgentRun<IWpdCameraAgentClientV3> run,
+        IWpdCameraAgentClientV3 inner, IWpdRecordingDestinationPreparationClient preparation, IWpdSeamViewClient seamView,
+        WpdAgentAnswerTimes times)
+        : RecordingDestinationPressTrackingClient(run, inner, preparation, times), IWpdSeamViewClient
+    {
+        public Task<WpdV3Reply<WpdV3SeamView>> ReadSeamViewAsync(CancellationToken cancellationToken = default) =>
+            seamView.ReadSeamViewAsync(cancellationToken);
+    }
+
+    private sealed class CameraSettingsAndSeamViewPressTrackingClient(WpdAgentRun<IWpdCameraAgentClientV3> run,
+        IWpdCameraAgentClientV3 inner, IWpdCameraSettingsClient settings, IWpdSeamViewClient seamView, WpdAgentAnswerTimes times)
+        : CameraSettingsPressTrackingClient(run, inner, settings, times), IWpdSeamViewClient
+    {
+        public Task<WpdV3Reply<WpdV3SeamView>> ReadSeamViewAsync(CancellationToken cancellationToken = default) =>
+            seamView.ReadSeamViewAsync(cancellationToken);
+    }
+
+    private sealed class PreparationCameraSettingsAndSeamViewPressTrackingClient(WpdAgentRun<IWpdCameraAgentClientV3> run,
+        IWpdCameraAgentClientV3 inner, IWpdRecordingDestinationPreparationClient preparation, IWpdCameraSettingsClient settings,
+        IWpdSeamViewClient seamView, WpdAgentAnswerTimes times)
+        : PreparationAndCameraSettingsPressTrackingClient(run, inner, preparation, settings, times), IWpdSeamViewClient
+    {
+        public Task<WpdV3Reply<WpdV3SeamView>> ReadSeamViewAsync(CancellationToken cancellationToken = default) =>
+            seamView.ReadSeamViewAsync(cancellationToken);
     }
 }
