@@ -292,6 +292,9 @@ std::optional<Code> RefusalOf(const SessionFacts& facts, const WpdAgentV3Request
     case Press::CapturePair:
     case Press::PrepareRecordingDestination:
     case Press::CameraSettings:
+    case Press::MoveAfArea:
+    case Press::Recalibration:
+    case Press::CaptureOne:
         break;
     }
     return std::nullopt;
@@ -310,6 +313,11 @@ Expectation Expect(const WpdAgentV3Request& request, const std::vector<std::stri
         return Expectation::ForCameraSettings(request.request_id, aliases);
     case Operation::SeamView:
         return Expectation::ForSeamView(request.request_id);
+    case Operation::Calibration:
+        return Expectation::ForCalibration(request.request_id);
+    case Operation::AfArea:
+    case Operation::OneCameraCapture:
+        break;
     }
     throw std::logic_error("unknown fixture operation");
 }
@@ -336,6 +344,9 @@ std::string Rewrite(const WpdAgentV3Response& response, const Expectation& expec
     }
     if (const auto* seam_view = std::get_if<WpdAgentV3SeamView>(&response.payload)) {
         return BuildWpdAgentV3SeamViewResponse(response.request_id, *seam_view);
+    }
+    if (const auto* calibration = std::get_if<WpdAgentV3Calibration>(&response.payload)) {
+        return BuildWpdAgentV3CalibrationResponse(response.request_id, *calibration);
     }
     if (const auto* frame = std::get_if<WpdAgentFramePayload>(&response.payload)) {
         return BuildWpdAgentV3FrameResponse(response.request_id, frame->camera_alias, frame->frame_number,
@@ -1574,6 +1585,734 @@ void CheckWarningCodes() {
         "no code past the last, and a spelling is exact");
 }
 
+// ---------------------------------------------------------------------------
+// The one-button recalibration (optional, #351, #439): the frame of the three optional parts, the Recalibration press and the
+// answer to `calibration`. The expectations come from the document, not from fixtures.
+// ---------------------------------------------------------------------------
+
+using RecalAction = WpdAgentV3RecalibrationAction;
+using CalPhase = WpdAgentV3CalibrationPhase;
+
+struct RecalCase {
+    std::string_view name;
+    RecalAction action;
+    // The fields the action carries besides press, pressId and action.
+    bool flow;
+    bool outcome;
+};
+
+// The nine actions in the order and the spelling of the document, with the fields of each.
+std::vector<RecalCase> RecalCases() {
+    return {
+        {"open", RecalAction::Open, false, false},
+        {"shootMat", RecalAction::ShootMat, true, false},
+        {"shootDrawing", RecalAction::ShootDrawing, true, false},
+        {"abort", RecalAction::Abort, true, false},
+        {"use", RecalAction::Use, true, true},
+        {"useUnchecked", RecalAction::UseUnchecked, true, true},
+        {"retake", RecalAction::Retake, true, true},
+        {"quit", RecalAction::Quit, true, true},
+        {"leave", RecalAction::Leave, true, false},
+    };
+}
+
+bool CalThrows(const std::function<void()>& work) {
+    try {
+        work();
+    } catch (...) {
+        return true;
+    }
+    return false;
+}
+
+// A request of `operation` whose payload is `payload` as it is.
+std::string RecalOperationRequest(std::string_view operation, std::string_view payload, std::string_view request_id = "wd-8001") {
+    std::string text = "{\"schemaVersion\":\"" + std::string(kWpdAgentV3SchemaVersion) + "\",\"simulation\":false,\"marker\":\"" +
+                       std::string(kWpdAgentMarker) + "\",\"requestId\":\"" + std::string(request_id) + "\",\"operation\":\"" +
+                       std::string(operation) + "\",\"payload\":" + std::string(payload) + "}";
+    return text;
+}
+
+// A press whose fields follow the press name and id as they are (the caller says what to leave out or add).
+std::string RecalPressRequest(std::string_view press, std::string_view press_id, std::string_view more_fields = {}) {
+    return RecalOperationRequest("press",
+        "{\"press\":\"" + std::string(press) + "\",\"pressId\":\"" + std::string(press_id) + "\"" + std::string(more_fields) + "}");
+}
+
+std::string RecalFields(const RecalCase& item, std::uint32_t flow = 481259U, std::uint32_t outcome = 733140U) {
+    std::string fields = ",\"action\":\"" + std::string(item.name) + "\"";
+    if (item.flow) fields += ",\"seenFlowSerial\":" + std::to_string(flow);
+    if (item.outcome) fields += ",\"seenOutcomeId\":" + std::to_string(outcome);
+    return fields;
+}
+
+std::optional<Rejection> RecalRefusal(const std::string& request, const std::vector<std::string>& aliases) {
+    const auto parsed = ParseWpdAgentV3Request(request, aliases, false, false, false, WpdAgentV3OptionalParts{.calibration = true});
+    if (parsed.ok) return std::nullopt;
+    return parsed.rejection;
+}
+
+void CheckOptionalPartsFrame(const std::vector<std::string>& aliases) {
+    // The names: the three new operations follow the seam view, the three new presses follow the camera settings.
+    Check(WpdAgentV3OperationName(Operation::AfArea) == "afArea" && WpdAgentV3OperationName(Operation::Calibration) == "calibration" &&
+        WpdAgentV3OperationName(Operation::OneCameraCapture) == "oneCameraCapture", "the new operation names");
+    Check(WpdAgentV3OperationFromName("afArea") == Operation::AfArea && WpdAgentV3OperationFromName("calibration") == Operation::Calibration &&
+        WpdAgentV3OperationFromName("oneCameraCapture") == Operation::OneCameraCapture, "the new operation names read back");
+    Check(!WpdAgentV3OperationFromName("Calibration") && !WpdAgentV3OperationFromName("AfArea") &&
+        !WpdAgentV3OperationFromName("onecameracapture"), "an operation name is exact");
+    Check(WpdAgentV3SuccessCode(Operation::Calibration) == "Calibration" && kWpdAgentV3ResultCalibration == "Calibration",
+        "the answer to calibration is named Calibration");
+    Check(WpdAgentV3PressName(Press::MoveAfArea) == "MoveAfArea" && WpdAgentV3PressName(Press::Recalibration) == "Recalibration" &&
+        WpdAgentV3PressName(Press::CaptureOne) == "CaptureOne", "the new press names");
+    Check(WpdAgentV3PressFromName("MoveAfArea") == Press::MoveAfArea && WpdAgentV3PressFromName("Recalibration") == Press::Recalibration &&
+        WpdAgentV3PressFromName("CaptureOne") == Press::CaptureOne && !WpdAgentV3PressFromName("recalibration") &&
+        !WpdAgentV3PressFromName("moveAfArea"), "the new press names read back and are exact");
+
+    // They are outside the fixed press table of hello, and the 17 refusal codes are not added to.
+    for (const std::string_view name : {"MoveAfArea", "Recalibration", "CaptureOne"}) {
+        Check(std::ranges::find(kWpdAgentV3PressNames, name) == kWpdAgentV3PressNames.end(),
+            "a new press is not in the fixed press table", name);
+    }
+    Check(kWpdAgentV3PressNames.size() == 11U && kWpdAgentV3PressCodeNames.size() == 17U, "the press table and the codes keep their size");
+    Check(std::ranges::equal(WpdAgentV3PressCodesOf(Press::Recalibration), WpdAgentV3PressCodesOf(Press::CapturePair)) &&
+        std::ranges::equal(WpdAgentV3PressCodesOf(Press::CaptureOne), WpdAgentV3PressCodesOf(Press::CapturePair)) &&
+        WpdAgentV3PressCodesOf(Press::Recalibration).size() == 7U,
+        "Recalibration and CaptureOne are refused with the seven codes of CapturePair");
+    Check(std::ranges::equal(WpdAgentV3PressCodesOf(Press::MoveAfArea), WpdAgentV3PressCodesOf(Press::AutoFocus)),
+        "MoveAfArea is refused with the codes of the focus presses");
+
+    // An Agent that does not offer a part refuses its operation as UnsupportedOperation and its press as UnknownPress, and one part
+    // does not open another.
+    const std::string id = PressId(41);
+    const WpdAgentV3OptionalParts only_af{.af_area = true};
+    const WpdAgentV3OptionalParts only_calibration{.calibration = true};
+    const WpdAgentV3OptionalParts only_one_camera{.one_camera_capture = true};
+    const std::array<std::pair<std::string_view, WpdAgentV3OptionalParts>, 3> operations{{
+        {"afArea", only_af}, {"calibration", only_calibration}, {"oneCameraCapture", only_one_camera}}};
+    for (const auto& [name, offered] : operations) {
+        const auto request = RecalOperationRequest(name, "{}");
+        const auto refused = ParseWpdAgentV3Request(request, aliases);
+        Check(!refused.ok && refused.rejection == Rejection::UnsupportedOperation && refused.request_id == "wd-8001",
+            "an operation that is not offered is refused", name);
+        const auto flags_only = ParseWpdAgentV3Request(request, aliases, true, true, true);
+        Check(!flags_only.ok && flags_only.rejection == Rejection::UnsupportedOperation,
+            "the other optional parts do not open it", name);
+        for (const auto& other : operations) {
+            if (other.first == name) continue;
+            const auto wrong = ParseWpdAgentV3Request(request, aliases, false, false, false, other.second);
+            Check(!wrong.ok && wrong.rejection == Rejection::UnsupportedOperation, "another part does not open it", name);
+        }
+        const auto accepted = ParseWpdAgentV3Request(request, aliases, false, false, false, offered);
+        Check(accepted.ok && WpdAgentV3OperationName(accepted.request.operation) == name, "an operation that is offered is read", name);
+        Check(accepted.ok && BuildWpdAgentV3Request(accepted.request) == request, "the operation round trips to the same bytes", name);
+        const auto extra = ParseWpdAgentV3Request(
+            RecalOperationRequest(name, "{\"x\":1}"), aliases, false, false, false, offered);
+        Check(!extra.ok && extra.rejection == Rejection::UnexpectedField, "the operation has no field", name);
+    }
+    const auto camera_settings = ParseWpdAgentV3Request(RecalOperationRequest("cameraSettings", "{}"), aliases, false, false, false,
+        WpdAgentV3OptionalParts{.af_area = true, .calibration = true, .one_camera_capture = true});
+    Check(!camera_settings.ok && camera_settings.rejection == Rejection::UnsupportedOperation,
+        "the new parts do not open the camera settings");
+
+    const std::array<std::pair<std::string_view, WpdAgentV3OptionalParts>, 3> presses{{
+        {"MoveAfArea", only_af}, {"Recalibration", only_calibration}, {"CaptureOne", only_one_camera}}};
+    for (const auto& [name, offered] : presses) {
+        static_cast<void>(offered);
+        const auto request = RecalPressRequest(name, id, ",\"action\":\"open\"");
+        const auto refused = ParseWpdAgentV3Request(request, aliases);
+        Check(!refused.ok && refused.rejection == Rejection::UnknownPress, "a press that is not offered is refused", name);
+        const auto flags_only = ParseWpdAgentV3Request(request, aliases, true, true, true);
+        Check(!flags_only.ok && flags_only.rejection == Rejection::UnknownPress, "the other optional parts do not open it", name);
+        for (const auto& other : presses) {
+            if (other.first == name) continue;
+            const auto wrong = ParseWpdAgentV3Request(request, aliases, false, false, false, other.second);
+            Check(!wrong.ok && wrong.rejection == Rejection::UnknownPress, "another part does not open it", name);
+        }
+    }
+
+    // The two presses that are a frame only have no field set yet: a request for one is refused, and no writer writes one, so no
+    // answer can carry one either.
+    const std::array<std::pair<std::string_view, WpdAgentV3OptionalParts>, 2> frame_only{{
+        {"MoveAfArea", only_af}, {"CaptureOne", only_one_camera}}};
+    for (const auto& [name, offered] : frame_only) {
+        const auto refused = ParseWpdAgentV3Request(RecalPressRequest(name, id), aliases, false, false, false, offered);
+        Check(!refused.ok && refused.rejection == Rejection::UnexpectedField, "a frame-only press has no set of fields", name);
+        WpdAgentV3Request built;
+        built.request_id = "wd-8001";
+        built.operation = Operation::Press;
+        built.press = *WpdAgentV3PressFromName(name);
+        built.press_id = id;
+        Check(CalThrows([&] { static_cast<void>(BuildWpdAgentV3Request(built)); }), "a frame-only press is not written", name);
+        const auto payload = WpdAgentV3PressPayloadOf(built);
+        Check(CalThrows([&] { static_cast<void>(BuildWpdAgentV3PressResponse("wd-8001", payload)); }),
+            "a frame-only press is not answered", name);
+    }
+}
+
+// The control ledger holds the Recalibration press with the other control presses, whatever its action.
+void CheckRecalibrationLedger(const std::vector<std::string>& aliases) {
+    using Outcome = WpdAgentV3PressLedger::Outcome;
+    WpdAgentV3PressLedger ledger;
+    Check(ledger.Remember(Press::Recalibration, PressId(1)) == Outcome::Fresh && ledger.ControlSize() == 1U &&
+        ledger.StepSize() == 0U && ledger.FocusSize() == 0U && ledger.SettingsSize() == 0U,
+        "a Recalibration press id goes to the control table");
+    Check(ledger.Remember(Press::StartLive, PressId(1)) == Outcome::AlreadySeen &&
+        ledger.Remember(Press::Recalibration, PressId(1)) == Outcome::AlreadySeen, "an id is single-use across the presses");
+    Check(ledger.Remember(Press::StepPosition, PressId(2)) == Outcome::Fresh &&
+        ledger.Remember(Press::Recalibration, PressId(2)) == Outcome::AlreadySeen, "an id of another table is not reused");
+    for (std::uint32_t i = 0; ledger.ControlSize() < kWpdAgentV3ControlLedgerCapacity; ++i) {
+        if (ledger.Remember(Press::Recalibration, PressId(1000U + i)) != Outcome::Fresh) break;
+    }
+    Check(ledger.ControlSize() == kWpdAgentV3ControlLedgerCapacity &&
+        ledger.Remember(Press::Recalibration, PressId(5000)) == Outcome::TableFull,
+        "a full control table refuses a Recalibration press");
+    Check(ledger.Remember(Press::StopLive, PressId(5001)) == Outcome::FreshNotRemembered,
+        "a full control table still lets a StopLive through");
+
+    // The judgement: a refusal of the press is one of its seven codes, and another code is a failure that is never sent.
+    WpdAgentV3PressLedger fresh;
+    WpdAgentV3Request request;
+    request.operation = Operation::Press;
+    request.press = Press::Recalibration;
+    request.press_id = PressId(7);
+    request.recalibration_action = RecalAction::ShootMat;
+    request.seen_flow_serial = 5;
+    const auto held = WpdAgentV3JudgePress(request, fresh, aliases, [] { return std::optional<Code>(Code::CameraHold); });
+    Check(held.rejection == Rejection::PressNotAllowed && held.code == Code::CameraHold, "a code of the press is sent");
+    request.press_id = PressId(8);
+    const auto wrong = WpdAgentV3JudgePress(request, fresh, aliases, [] { return std::optional<Code>(Code::LiveRunning); });
+    Check(wrong.rejection == Rejection::AgentFailure && !wrong.code.has_value(), "a code that is not of the press is not sent");
+    request.press_id = PressId(9);
+    const auto taken = WpdAgentV3JudgePress(request, fresh, aliases, [] { return std::optional<Code>(); });
+    Check(!taken.rejection.has_value() && taken.IdRemembered(), "an accepted Recalibration press is remembered");
+}
+
+void CheckRecalibrationPress(const std::vector<std::string>& aliases) {
+    const std::string id = PressId(51);
+    const auto cases = RecalCases();
+    const WpdAgentV3OptionalParts offered{.calibration = true};
+
+    // The nine words, in order and spelling, read back; a spelling is exact.
+    for (const auto& item : cases) {
+        Check(WpdAgentV3RecalibrationActionName(item.action) == item.name && WpdAgentV3RecalibrationActionFromName(item.name) == item.action,
+            "an action name reads back", item.name);
+    }
+    Check(!WpdAgentV3RecalibrationActionFromName("Open") && !WpdAgentV3RecalibrationActionFromName("shoot_mat") &&
+        !WpdAgentV3RecalibrationActionFromName("") &&
+        WpdAgentV3RecalibrationActionName(static_cast<RecalAction>(99)).empty(), "an action name is exact");
+
+    // Each action: the fields it carries are read and written back to the same bytes, and the answer repeats them.
+    for (const auto& item : cases) {
+        const auto request = RecalPressRequest("Recalibration", id, RecalFields(item));
+        const auto parsed = ParseWpdAgentV3Request(request, aliases, false, false, false, offered);
+        Check(parsed.ok, "a Recalibration press is read", item.name);
+        if (!parsed.ok) continue;
+        Check(parsed.request.operation == Operation::Press && parsed.request.press == Press::Recalibration &&
+            parsed.request.press_id == id && parsed.request.recalibration_action == item.action &&
+            parsed.request.seen_flow_serial == (item.flow ? 481259U : 0U) &&
+            parsed.request.seen_outcome_id == (item.outcome ? 733140U : 0U),
+            "the fields of the press are read", item.name);
+        Check(BuildWpdAgentV3Request(parsed.request) == request, "the press round trips to the same bytes", item.name);
+
+        const auto payload = WpdAgentV3PressPayloadOf(parsed.request);
+        const auto answer = BuildWpdAgentV3PressResponse(parsed.request.request_id, payload);
+        const auto read = ParseWpdAgentV3Response(answer, Expectation::ForPress(parsed.request.request_id, payload));
+        Check(read.ok, "the answer to the press is read", read.violation);
+        const auto* repeated = read.ok ? std::get_if<WpdAgentV3PressPayload>(&read.response.payload) : nullptr;
+        Check(repeated != nullptr && repeated->press == Press::Recalibration && repeated->recalibration_action == item.action &&
+            repeated->seen_flow_serial == payload.seen_flow_serial && repeated->seen_outcome_id == payload.seen_outcome_id,
+            "the answer repeats the press", item.name);
+
+        // Another action, or another number, is not the press that was sent.
+        auto other = payload;
+        other.recalibration_action = item.action == RecalAction::Leave ? RecalAction::Abort : RecalAction::Leave;
+        Check(!ParseWpdAgentV3Response(answer, Expectation::ForPress(parsed.request.request_id, other)).ok,
+            "an answer for another action is refused", item.name);
+        if (item.flow) {
+            other = payload;
+            other.seen_flow_serial += 1U;
+            Check(!ParseWpdAgentV3Response(answer, Expectation::ForPress(parsed.request.request_id, other)).ok,
+                "an answer for another flow serial is refused", item.name);
+        }
+        if (item.outcome) {
+            other = payload;
+            other.seen_outcome_id += 1U;
+            Check(!ParseWpdAgentV3Response(answer, Expectation::ForPress(parsed.request.request_id, other)).ok,
+                "an answer for another outcome id is refused", item.name);
+        }
+    }
+
+    // The ends of the numbers: 1 and 2,147,483,647 are read.
+    for (const std::uint32_t number : {1U, 2147483647U}) {
+        const auto request = RecalPressRequest("Recalibration", id, RecalFields(cases[4], number, number));
+        const auto parsed = ParseWpdAgentV3Request(request, aliases, false, false, false, offered);
+        Check(parsed.ok && parsed.request.seen_flow_serial == number && parsed.request.seen_outcome_id == number,
+            "an end of the range is read", std::to_string(number));
+    }
+
+    // The order of the refusals (the order of the camera settings press): the action, the fields of the action, the types and
+    // ranges of the numbers, then the press id.
+    const auto refusal = [&](const std::string& request) { return RecalRefusal(request, aliases); };
+    Check(refusal(RecalPressRequest("Recalibration", id)) == Rejection::UnexpectedField, "a press without an action");
+    Check(refusal(RecalPressRequest("Recalibration", id, ",\"action\":3")) == Rejection::InvalidFieldType,
+        "an action that is not a string");
+    Check(refusal(RecalPressRequest("Recalibration", id, ",\"action\":null")) == Rejection::InvalidFieldType,
+        "an action that is null");
+    for (const std::string_view word : {"Open", "ShootMat", "calibrate", "shoot_mat", "use ", ""}) {
+        Check(refusal(RecalPressRequest("Recalibration", id, ",\"action\":\"" + std::string(word) + "\",\"seenFlowSerial\":1")) ==
+                  Rejection::UnknownPress,
+            "an action that is not one of the nine is an unknown press", word);
+    }
+    // A missing and an extra field.
+    Check(refusal(RecalPressRequest("Recalibration", id, ",\"action\":\"open\",\"seenFlowSerial\":1")) == Rejection::UnexpectedField,
+        "open carries no flow serial");
+    Check(refusal(RecalPressRequest("Recalibration", id, ",\"action\":\"shootMat\"")) == Rejection::UnexpectedField,
+        "shootMat carries a flow serial");
+    Check(refusal(RecalPressRequest("Recalibration", id, ",\"action\":\"shootMat\",\"seenFlowSerial\":1,\"seenOutcomeId\":1")) ==
+              Rejection::UnexpectedField, "shootMat carries no outcome id");
+    Check(refusal(RecalPressRequest("Recalibration", id, ",\"action\":\"leave\",\"seenFlowSerial\":1,\"seenOutcomeId\":1")) ==
+              Rejection::UnexpectedField, "leave carries no outcome id");
+    Check(refusal(RecalPressRequest("Recalibration", id, ",\"action\":\"use\",\"seenFlowSerial\":1")) == Rejection::UnexpectedField,
+        "use carries an outcome id");
+    Check(refusal(RecalPressRequest("Recalibration", id, ",\"action\":\"use\",\"seenOutcomeId\":1")) == Rejection::UnexpectedField,
+        "use carries a flow serial");
+    Check(refusal(RecalPressRequest("Recalibration", id, ",\"action\":\"abort\",\"seenFlowSerial\":1,\"x\":1")) ==
+              Rejection::UnexpectedField, "a field that is not documented");
+    Check(refusal(RecalPressRequest("Recalibration", id,
+              ",\"action\":\"retake\",\"seenFlowSerial\":1,\"seenOutcomeId\":1,\"value\":5")) == Rejection::UnexpectedField,
+        "a value has no field");
+    // The numbers: 0, past the end, negative and not a number are the wrong type.
+    for (const std::string_view text : {"0", "2147483648", "-1", "\"5\"", "null", "true"}) {
+        Check(refusal(RecalPressRequest("Recalibration", id, ",\"action\":\"shootMat\",\"seenFlowSerial\":" + std::string(text))) ==
+                  Rejection::InvalidFieldType, "a flow serial of the wrong kind or range", text);
+        Check(refusal(RecalPressRequest("Recalibration", id,
+                  ",\"action\":\"quit\",\"seenFlowSerial\":1,\"seenOutcomeId\":" + std::string(text))) ==
+                  Rejection::InvalidFieldType, "an outcome id of the wrong kind or range", text);
+    }
+    // The press id is last: a bad id is refused only when the rest is right, and the rest is refused before it.
+    for (const std::string_view bad : {"short", "0000000000000000000000000000000", "00000000000000000000000000000000",
+             "ABCDEF0123456789ABCDEF0123456789", "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"}) {
+        Check(refusal(RecalPressRequest("Recalibration", bad, RecalFields(cases[0]))) == Rejection::InvalidPressId,
+            "a press id of the wrong form", bad);
+    }
+    Check(refusal(RecalPressRequest("Recalibration", "short", ",\"action\":\"nonsense\"")) == Rejection::UnknownPress,
+        "the action is refused before the press id");
+    Check(refusal(RecalPressRequest("Recalibration", "short", ",\"action\":\"shootMat\"")) == Rejection::UnexpectedField,
+        "the fields are refused before the press id");
+    Check(refusal(RecalPressRequest("Recalibration", "short", ",\"action\":\"shootMat\",\"seenFlowSerial\":0")) ==
+              Rejection::InvalidFieldType, "the numbers are refused before the press id");
+    Check(refusal(RecalOperationRequest("press", "{\"press\":\"Recalibration\",\"pressId\":7,\"action\":\"open\"}")) ==
+              Rejection::InvalidFieldType, "a press id that is not a string");
+
+    // The refusals the reader on the client side reads for this press: those of the form of the request, the press id and a code of
+    // the press, and UnknownPress and UnsupportedOperation for an Agent built without it; none of a camera.
+    const auto sent = WpdAgentV3PressPayloadOf(
+        ParseWpdAgentV3Request(RecalPressRequest("Recalibration", id, RecalFields(cases[1])), aliases, false, false, false, offered)
+            .request);
+    const auto expectation = Expectation::ForPress("wd-8001", sent);
+    for (const auto code : WpdAgentV3PressCodesOf(Press::Recalibration)) {
+        Check(ParseWpdAgentV3Response(BuildWpdAgentV3PressNotAllowed("wd-8001", Press::Recalibration, code), expectation).ok,
+            "a refusal with a code of the press is read", WpdAgentV3PressCodeName(code));
+    }
+    for (const auto code : {Rejection::RequestTooLarge, Rejection::MalformedEnvelope, Rejection::UnexpectedField,
+             Rejection::InvalidFieldType, Rejection::WpdDualProtocolRequired, Rejection::InvalidRequestId,
+             Rejection::UnsupportedOperation, Rejection::AgentFailure, Rejection::UnknownPress, Rejection::InvalidPressId,
+             Rejection::PressAlreadySeen, Rejection::PressIdTableFull}) {
+        Check(ParseWpdAgentV3Response(BuildWpdAgentV3Rejection(code, "wd-8001"), expectation).ok,
+            "a refusal of the press is read", WpdAgentV3RejectionCode(code));
+    }
+    for (const auto code : {Rejection::UnknownCameraAlias, Rejection::UnknownDirection, Rejection::CameraNotMovable,
+             Rejection::LiveViewFrameUnavailable, Rejection::CompositeFrameUnavailable}) {
+        Check(!ParseWpdAgentV3Response(BuildWpdAgentV3Rejection(code, "wd-8001"), expectation).ok,
+            "a refusal of another operation is refused", WpdAgentV3RejectionCode(code));
+    }
+    // A code of another press is not read, and the writer does not write a code that is not of the press.
+    Check(!ParseWpdAgentV3Response(
+              BuildWpdAgentV3PressNotAllowed("wd-8001", Press::AutoAdjust, Code::AutoAdjustUnavailable), expectation).ok,
+        "a code of another press is refused");
+    Check(CalThrows([] { static_cast<void>(BuildWpdAgentV3PressNotAllowed("wd-8001", Press::Recalibration, Code::LiveRunning)); }),
+        "the writer does not write a code that is not of the press");
+
+    // The writer does not write a number or an action that the reader would refuse.
+    WpdAgentV3Request bad;
+    bad.request_id = "wd-8001";
+    bad.operation = Operation::Press;
+    bad.press = Press::Recalibration;
+    bad.press_id = id;
+    bad.recalibration_action = RecalAction::ShootMat;
+    bad.seen_flow_serial = 0;
+    Check(CalThrows([&] { static_cast<void>(BuildWpdAgentV3Request(bad)); }), "a flow serial of 0 is not written");
+    bad.recalibration_action = RecalAction::Use;
+    bad.seen_flow_serial = 1;
+    bad.seen_outcome_id = 0;
+    Check(CalThrows([&] { static_cast<void>(BuildWpdAgentV3Request(bad)); }), "an outcome id of 0 is not written");
+    bad.recalibration_action = static_cast<RecalAction>(99);
+    Check(CalThrows([&] { static_cast<void>(BuildWpdAgentV3Request(bad)); }), "an action that is not one of the nine is not written");
+}
+
+// ---------------------------------------------------------------------------
+// The answer to `calibration`
+// ---------------------------------------------------------------------------
+
+WpdAgentV3Row CalRow(std::string_view kind, std::string_view text) { return WpdAgentV3Row{std::string(kind), std::string(text)}; }
+
+WpdAgentV3CalibrationChoice CalChoice(
+    RecalAction action, std::string label, bool enabled = true, std::string reason = {}, bool safe = false) {
+    return WpdAgentV3CalibrationChoice{action, std::move(label), enabled, std::move(reason), safe};
+}
+
+WpdAgentV3CalibrationOutcome CalOutcome(WpdAgentV3Verdict verdict) {
+    WpdAgentV3CalibrationOutcome outcome;
+    outcome.outcome_id = 733140U;
+    outcome.verdict = verdict;
+    outcome.unverified_kind = verdict == WpdAgentV3Verdict::UsableUnverified ? WpdAgentV3UnverifiedKind::LineNotMet
+                                                                              : WpdAgentV3UnverifiedKind::None;
+    outcome.run_id = "run-222-2";
+    if (verdict != WpdAgentV3Verdict::Unusable) {
+        outcome.images = {WpdAgentV3CalibrationImage{WpdAgentV3ImagePart::Sample, std::string(64, 'a'), 644U},
+                          WpdAgentV3CalibrationImage{WpdAgentV3ImagePart::SeamCrops, std::string(64, 'b'), 1024U}};
+        outcome.seam_columns = WpdAgentV3SeamColumns{16U, std::optional<std::uint32_t>(17U)};
+    }
+    return outcome;
+}
+
+// A valid answer for each step, as the document lists them.
+WpdAgentV3Calibration CalAnswer(CalPhase phase, WpdAgentV3Verdict verdict = WpdAgentV3Verdict::Usable) {
+    WpdAgentV3Calibration calibration;
+    calibration.phase = phase;
+    calibration.flow_serial = 481259U;
+    calibration.entry_rows = {CalRow("text", "Place the mat, then press the button.")};
+    switch (phase) {
+    case CalPhase::Idle:
+        calibration.choices = {CalChoice(RecalAction::Open, "Start the calibration")};
+        break;
+    case CalPhase::Guide:
+        calibration.rows = {CalRow("head", "Put the mat on the table.")};
+        calibration.choices = {CalChoice(RecalAction::ShootMat, "Shoot the mat"), CalChoice(RecalAction::Leave, "Leave")};
+        break;
+    case CalPhase::CapturingMat:
+    case CalPhase::CapturingDrawing:
+    case CalPhase::Composing:
+        calibration.rows = {CalRow("progress", "Working.")};
+        calibration.busy = true;
+        break;
+    case CalPhase::AwaitingDrawing:
+        calibration.rows = {CalRow("text", "Put the drawing on the mat.")};
+        calibration.choices = {CalChoice(RecalAction::ShootDrawing, "Shoot the drawing"), CalChoice(RecalAction::Leave, "Leave")};
+        break;
+    case CalPhase::Computing:
+        calibration.rows = {CalRow("progress", "Computing.")};
+        calibration.busy = true;
+        calibration.choices = {CalChoice(RecalAction::Abort, "Stop")};
+        break;
+    case CalPhase::Result:
+        calibration.rows = {CalRow("head", "The result."), CalRow("number", "Seam moved by 1 pixel.")};
+        calibration.outcome = CalOutcome(verdict);
+        if (verdict == WpdAgentV3Verdict::Usable) {
+            calibration.choices = {CalChoice(RecalAction::Use, "Use"), CalChoice(RecalAction::Retake, "Retake"),
+                                   CalChoice(RecalAction::Quit, "Quit", true, {}, true)};
+        } else if (verdict == WpdAgentV3Verdict::UsableUnverified) {
+            calibration.choices = {CalChoice(RecalAction::UseUnchecked, "Use unchecked"), CalChoice(RecalAction::Retake, "Retake"),
+                                   CalChoice(RecalAction::Quit, "Quit", true, {}, true)};
+        } else {
+            calibration.choices = {CalChoice(RecalAction::Retake, "Retake"), CalChoice(RecalAction::Quit, "Quit", true, {}, true)};
+        }
+        break;
+    case CalPhase::Committing:
+        calibration.rows = {CalRow("progress", "Writing.")};
+        calibration.busy = true;
+        calibration.outcome = CalOutcome(WpdAgentV3Verdict::Usable);
+        break;
+    }
+    return calibration;
+}
+
+bool CalWriterRefuses(const WpdAgentV3Calibration& calibration) {
+    return CalThrows([&] { static_cast<void>(BuildWpdAgentV3CalibrationResponse("wd-8101", calibration)); });
+}
+
+void CheckCalibrationAnswer() {
+    const std::string id = "wd-8101";
+    const auto expectation = Expectation::ForCalibration(id);
+
+    // The names of the steps and of the other values, as the document spells them.
+    const std::array<std::string_view, 9> phase_names{"idle", "guide", "capturingMat", "awaitingDrawing", "capturingDrawing",
+        "computing", "result", "committing", "composing"};
+    for (std::size_t index = 0; index < phase_names.size(); ++index) {
+        const auto phase = static_cast<CalPhase>(index);
+        Check(WpdAgentV3CalibrationPhaseName(phase) == phase_names[index] &&
+            WpdAgentV3CalibrationPhaseFromName(phase_names[index]) == phase, "a step name reads back", phase_names[index]);
+    }
+    Check(!WpdAgentV3CalibrationPhaseFromName("Idle") && !WpdAgentV3CalibrationPhaseFromName("capturing"), "a step name is exact");
+    Check(WpdAgentV3VerdictFromName("usableUnverified") == WpdAgentV3Verdict::UsableUnverified && !WpdAgentV3VerdictFromName("Usable") &&
+        WpdAgentV3UnverifiedKindFromName("lineNotMet") == WpdAgentV3UnverifiedKind::LineNotMet &&
+        !WpdAgentV3UnverifiedKindFromName("line-not-met") &&
+        WpdAgentV3ImagePartFromName("seamCrops") == WpdAgentV3ImagePart::SeamCrops && !WpdAgentV3ImagePartFromName("seam-crops") &&
+        WpdAgentV3MarkFromName("notCalibrated") == WpdAgentV3Mark::NotCalibrated && !WpdAgentV3MarkFromName("Checked"),
+        "the other names are exact");
+
+    // A valid answer of each step is written, read, and written again to the same bytes.
+    std::vector<std::pair<std::string, WpdAgentV3Calibration>> valid;
+    for (std::size_t index = 0; index < phase_names.size(); ++index) {
+        valid.emplace_back(std::string(phase_names[index]), CalAnswer(static_cast<CalPhase>(index)));
+    }
+    valid.emplace_back("result-usable-unverified", CalAnswer(CalPhase::Result, WpdAgentV3Verdict::UsableUnverified));
+    valid.emplace_back("result-unusable", CalAnswer(CalPhase::Result, WpdAgentV3Verdict::Unusable));
+    {
+        auto with_suggest = CalAnswer(CalPhase::Idle);
+        with_suggest.suggest = std::vector<WpdAgentV3Row>{CalRow("text", "Calibrate before the next shoot.")};
+        valid.emplace_back("idle-suggest", std::move(with_suggest));
+        auto unchecked = CalAnswer(CalPhase::Idle);
+        unchecked.in_force.sequence = 4U;
+        unchecked.in_force.mark = WpdAgentV3Mark::Unchecked;
+        unchecked.in_force.chip = "Unchecked calibration";
+        unchecked.in_force.rows = {CalRow("mark", "The calibration in use was not checked.")};
+        valid.emplace_back("idle-unchecked", std::move(unchecked));
+        auto checked = CalAnswer(CalPhase::Idle);
+        checked.in_force.sequence = 999'999U;
+        checked.in_force.mark = WpdAgentV3Mark::Checked;
+        valid.emplace_back("idle-checked", std::move(checked));
+        auto no_previous = CalAnswer(CalPhase::Result);
+        no_previous.outcome->seam_columns->previous_px.reset();
+        valid.emplace_back("result-no-previous-seam", std::move(no_previous));
+        auto full = CalAnswer(CalPhase::Idle);
+        full.entry_rows.assign(kWpdAgentV3MaxCalibrationRows, CalRow("text", "A row."));
+        full.rows.assign(kWpdAgentV3MaxCalibrationRows, CalRow("notice", "A row."));
+        valid.emplace_back("idle-sixteen-rows", std::move(full));
+        auto disabled = CalAnswer(CalPhase::Idle);
+        disabled.choices = {CalChoice(RecalAction::Open, "Start the calibration", false, "A hold is up.")};
+        valid.emplace_back("idle-open-disabled", std::move(disabled));
+    }
+    for (const auto& item : valid) {
+        const std::string& name = item.first;
+        const WpdAgentV3Calibration& calibration = item.second;
+        Check(CheckWpdAgentV3Calibration(calibration) == nullptr, "a valid answer passes its own check", name);
+        std::string text;
+        try {
+            text = BuildWpdAgentV3CalibrationResponse(id, calibration);
+        } catch (...) {
+            Check(false, "a valid answer is written", name);
+            continue;
+        }
+        const auto read = ParseWpdAgentV3Response(text, expectation);
+        Check(read.ok && read.response.success && read.response.result_code == "Calibration", "a valid answer is read",
+            name + ": " + read.violation);
+        const auto* got = read.ok ? std::get_if<WpdAgentV3Calibration>(&read.response.payload) : nullptr;
+        Check(got != nullptr && BuildWpdAgentV3CalibrationResponse(id, *got) == text, "an answer round trips to the same bytes", name);
+        Check(got != nullptr && got->phase == calibration.phase && got->flow_serial == calibration.flow_serial &&
+            got->busy == calibration.busy && got->choices.size() == calibration.choices.size() &&
+            got->outcome.has_value() == calibration.outcome.has_value() && got->suggest.has_value() == calibration.suggest.has_value(),
+            "the read answer is the answer written", name);
+        // The answer is not the answer of another operation.
+        Check(!ParseWpdAgentV3Response(text, Expectation::ForSeamView(id)).ok, "the answer is not the answer of another operation", name);
+    }
+
+    // Each rule that the answer decides alone: the check refuses it and the writer does not write it.
+    using Edit = std::function<void(WpdAgentV3Calibration&)>;
+    const auto broken = [&](std::string_view name, CalPhase phase, const Edit& edit) {
+        auto calibration = CalAnswer(phase);
+        edit(calibration);
+        Check(CheckWpdAgentV3Calibration(calibration) != nullptr, "a broken answer is refused by the check", name);
+        Check(CalWriterRefuses(calibration), "a broken answer is not written", name);
+    };
+    broken("flow serial 0", CalPhase::Idle, [](auto& c) { c.flow_serial = 0U; });
+    broken("flow serial past the end", CalPhase::Idle, [](auto& c) { c.flow_serial = 2147483648U; });
+    broken("no entry rows", CalPhase::Idle, [](auto& c) { c.entry_rows.clear(); });
+    broken("too many entry rows", CalPhase::Idle,
+        [](auto& c) { c.entry_rows.assign(kWpdAgentV3MaxCalibrationRows + 1U, CalRow("text", "A row.")); });
+    broken("too many rows", CalPhase::Idle,
+        [](auto& c) { c.rows.assign(kWpdAgentV3MaxCalibrationRows + 1U, CalRow("text", "A row.")); });
+    broken("no rows outside idle", CalPhase::Guide, [](auto& c) { c.rows.clear(); });
+    broken("row kind of the wrong shape", CalPhase::Idle, [](auto& c) { c.rows = {CalRow("a kind", "A row.")}; });
+    broken("empty row text", CalPhase::Idle, [](auto& c) { c.rows = {CalRow("text", "")}; });
+    broken("busy in a step that waits", CalPhase::Guide, [](auto& c) { c.busy = true; });
+    broken("not busy in a step that works", CalPhase::Computing, [](auto& c) { c.busy = false; });
+    broken("choices of another step", CalPhase::Guide, [](auto& c) { c.choices = {CalChoice(RecalAction::Open, "Open")}; });
+    broken("choices in another order", CalPhase::Guide, [](auto& c) { std::swap(c.choices[0], c.choices[1]); });
+    broken("a choice missing", CalPhase::Guide, [](auto& c) { c.choices.pop_back(); });
+    broken("choices in a step that works", CalPhase::CapturingMat,
+        [](auto& c) { c.choices = {CalChoice(RecalAction::Abort, "Stop")}; });
+    broken("more choices than the limit", CalPhase::Result,
+        [](auto& c) { c.choices.assign(kWpdAgentV3MaxCalibrationChoices + 1U, CalChoice(RecalAction::Quit, "Quit")); });
+    broken("use for a verdict that is unverified", CalPhase::Result,
+        [](auto& c) { c.outcome = CalOutcome(WpdAgentV3Verdict::UsableUnverified); });
+    broken("useUnchecked for a verdict that is usable", CalPhase::Result,
+        [](auto& c) { c.choices[0] = CalChoice(RecalAction::UseUnchecked, "Use unchecked"); });
+    broken("empty label", CalPhase::Idle, [](auto& c) { c.choices[0].label.clear(); });
+    broken("reason on an enabled choice", CalPhase::Idle, [](auto& c) { c.choices[0].reason = "A reason."; });
+    broken("disabled choice without a reason", CalPhase::Idle, [](auto& c) { c.choices[0].enabled = false; });
+    broken("a choice that cannot be disabled is disabled", CalPhase::Result, [](auto& c) {
+        c.choices[0].enabled = false;
+        c.choices[0].reason = "A reason.";
+    });
+    broken("leave disabled", CalPhase::Guide, [](auto& c) {
+        c.choices[1].enabled = false;
+        c.choices[1].reason = "A reason.";
+    });
+    broken("the safe mark on a choice that is not quit", CalPhase::Idle, [](auto& c) { c.choices[0].safe = true; });
+    broken("outcome in a step without one", CalPhase::Idle, [](auto& c) { c.outcome = CalOutcome(WpdAgentV3Verdict::Usable); });
+    broken("no outcome in the result", CalPhase::Result, [](auto& c) {
+        c.outcome.reset();
+        c.choices.clear();
+    });
+    broken("outcome id 0", CalPhase::Result, [](auto& c) { c.outcome->outcome_id = 0U; });
+    broken("outcome id past the end", CalPhase::Result, [](auto& c) { c.outcome->outcome_id = 2147483648U; });
+    broken("run id of the wrong form", CalPhase::Result, [](auto& c) { c.outcome->run_id = "run-1"; });
+    broken("unverified kind on a usable verdict", CalPhase::Result,
+        [](auto& c) { c.outcome->unverified_kind = WpdAgentV3UnverifiedKind::Unchecked; });
+    broken("unverified verdict without a kind", CalPhase::Result, [](auto& c) {
+        c.outcome = CalOutcome(WpdAgentV3Verdict::UsableUnverified);
+        c.outcome->unverified_kind = WpdAgentV3UnverifiedKind::None;
+        c.choices[0] = CalChoice(RecalAction::UseUnchecked, "Use unchecked");
+    });
+    broken("an image part twice", CalPhase::Result, [](auto& c) { c.outcome->images[1].part = WpdAgentV3ImagePart::Sample; });
+    broken("more images than the limit", CalPhase::Result, [](auto& c) {
+        c.outcome->images.push_back(WpdAgentV3CalibrationImage{WpdAgentV3ImagePart::Sample, std::string(64, 'c'), 1U});
+    });
+    broken("digest of the wrong form", CalPhase::Result, [](auto& c) { c.outcome->images[0].sha256 = "abc"; });
+    broken("image size 0", CalPhase::Result, [](auto& c) { c.outcome->images[0].bytes = 0U; });
+    broken("seam columns without a sample image", CalPhase::Result,
+        [](auto& c) { c.outcome->images.erase(c.outcome->images.begin()); });
+    broken("a sample image without seam columns", CalPhase::Result, [](auto& c) { c.outcome->seam_columns.reset(); });
+    broken("a usable verdict without a sample", CalPhase::Result, [](auto& c) {
+        c.outcome->images.clear();
+        c.outcome->seam_columns.reset();
+    });
+    broken("sequence 0", CalPhase::Idle, [](auto& c) { c.in_force.sequence = 0U; });
+    broken("sequence past the end", CalPhase::Idle, [](auto& c) { c.in_force.sequence = 1'000'000U; });
+    broken("chip with a mark that has none", CalPhase::Idle, [](auto& c) {
+        c.in_force.sequence = 3U;
+        c.in_force.mark = WpdAgentV3Mark::Checked;
+        c.in_force.chip = "A chip.";
+    });
+    broken("a mark that needs a chip, without one", CalPhase::Idle, [](auto& c) {
+        c.in_force.sequence = 3U;
+        c.in_force.mark = WpdAgentV3Mark::LineNotMet;
+        c.in_force.rows = {CalRow("mark", "A row.")};
+    });
+    broken("rows of the condition in force without a chip", CalPhase::Idle, [](auto& c) {
+        c.in_force.sequence = 3U;
+        c.in_force.mark = WpdAgentV3Mark::Checked;
+        c.in_force.rows = {CalRow("mark", "A row.")};
+    });
+    broken("a chip without its row", CalPhase::Idle, [](auto& c) {
+        c.in_force.sequence = 3U;
+        c.in_force.mark = WpdAgentV3Mark::Unknown;
+        c.in_force.chip = "A chip.";
+    });
+    broken("no sequence and a mark that is not notCalibrated", CalPhase::Idle,
+        [](auto& c) { c.in_force.mark = WpdAgentV3Mark::Checked; });
+    broken("a suggestion outside the idle step", CalPhase::Guide,
+        [](auto& c) { c.suggest = std::vector<WpdAgentV3Row>{CalRow("text", "A row.")}; });
+    broken("a suggestion without a row", CalPhase::Idle, [](auto& c) { c.suggest = std::vector<WpdAgentV3Row>{}; });
+    broken("a camera alias in a row", CalPhase::Idle, [](auto& c) { c.rows = {CalRow("text", "Move CAM-B to the left.")}; });
+    broken("a camera alias in a choice", CalPhase::Idle, [](auto& c) { c.choices[0].label = "Start with CAM-A"; });
+    broken("a time in a row", CalPhase::Idle, [](auto& c) { c.rows = {CalRow("text", "Finished at 12:30.")}; });
+    broken("a date in a row", CalPhase::Idle, [](auto& c) { c.rows = {CalRow("text", "Done on 2026-12-08.")}; });
+    broken("a run id in a row", CalPhase::Idle, [](auto& c) { c.rows = {CalRow("text", "See run-123-4.")}; });
+    broken("a path in a row", CalPhase::Idle, [](auto& c) { c.rows = {CalRow("text", "Saved to C:\\data\\calibration.")}; });
+    broken("a sentence past 512 bytes", CalPhase::Idle, [](auto& c) { c.rows = {CalRow("text", std::string(513, 'x'))}; });
+    {
+        auto at_limit = CalAnswer(CalPhase::Idle);
+        at_limit.rows = {CalRow("text", std::string(kWpdAgentMaxTextBytes, 'x'))};
+        Check(CheckWpdAgentV3Calibration(at_limit) == nullptr, "a sentence of 512 bytes is allowed");
+    }
+    {
+        auto unknown_action = CalAnswer(CalPhase::Idle);
+        unknown_action.choices[0].action = static_cast<RecalAction>(99);
+        Check(CalWriterRefuses(unknown_action), "an action that is not one of the nine is not written");
+    }
+    Check(CalThrows([] { static_cast<void>(BuildWpdAgentV3CalibrationResponse("not an id", CalAnswer(CalPhase::Idle))); }),
+        "the writer does not write an answer for a request id that is not one");
+
+    // The reader holds the documented fields only, each of its type and range. A change that breaks a rule of the answer is the
+    // check's, which the reader applies after reading.
+    const std::string text = BuildWpdAgentV3CalibrationResponse(id, CalAnswer(CalPhase::Result));
+    const auto mutate = [&](std::string_view name, const std::function<void(JsonValue&)>& edit) {
+        auto json = Parse(text);
+        edit(json);
+        const auto read = ParseWpdAgentV3Response(Write(json), expectation);
+        Check(!read.ok && read.verdict == WpdAgentV3ReaderVerdict::Violation, "a change of the answer is refused by the reader", name);
+    };
+    mutate("a field that is not documented",
+        [](JsonValue& json) { At(json, {"payload"}).object.emplace("extra", Value(JsonKind::string, "x")); });
+    mutate("the cameras in the answer", [](JsonValue& json) { At(json, {"payload"}).object.emplace("cameras", Parse("[]")); });
+    for (const std::string_view field : {"phase", "flowSerial", "entryRows", "rows", "busy", "choices", "outcome", "inForce", "suggest"}) {
+        mutate("a field missing: " + std::string(field), [field](JsonValue& json) { At(json, {"payload"}).object.erase(std::string(field)); });
+    }
+    mutate("a step that is not one", [](JsonValue& json) { At(json, {"payload", "phase"}) = Value(JsonKind::string, "Result"); });
+    mutate("a step that is not a string", [](JsonValue& json) { At(json, {"payload", "phase"}) = Value(JsonKind::number, "6"); });
+    for (const std::string_view bad : {"0", "2147483648", "-1"}) {
+        mutate("a flow serial of " + std::string(bad), [bad](JsonValue& json) {
+            At(json, {"payload", "flowSerial"}) = Value(JsonKind::number, std::string(bad));
+        });
+    }
+    mutate("a flow serial that is a string",
+        [](JsonValue& json) { At(json, {"payload", "flowSerial"}) = Value(JsonKind::string, "7"); });
+    mutate("busy that is not a boolean", [](JsonValue& json) { At(json, {"payload", "busy"}) = Value(JsonKind::string, "false"); });
+    mutate("a row with a field that is not documented", [](JsonValue& json) {
+        At(json, {"payload", "rows", "0"}).object.emplace("extra", Value(JsonKind::string, "x"));
+    });
+    mutate("a choice action of another spelling",
+        [](JsonValue& json) { At(json, {"payload", "choices", "0", "action"}) = Value(JsonKind::string, "Use"); });
+    mutate("a choice field missing", [](JsonValue& json) { At(json, {"payload", "choices", "0"}).object.erase("safe"); });
+    mutate("a choice flag that is not a boolean",
+        [](JsonValue& json) { At(json, {"payload", "choices", "0", "enabled"}) = Value(JsonKind::string, "true"); });
+    mutate("a verdict of another spelling",
+        [](JsonValue& json) { At(json, {"payload", "outcome", "verdict"}) = Value(JsonKind::string, "Usable"); });
+    mutate("an unverified kind of the record's spelling", [](JsonValue& json) {
+        At(json, {"payload", "outcome", "unverifiedKind"}) = Value(JsonKind::string, "line-not-met");
+    });
+    mutate("an outcome id of 0",
+        [](JsonValue& json) { At(json, {"payload", "outcome", "outcomeId"}) = Value(JsonKind::number, "0"); });
+    mutate("an image part of another spelling", [](JsonValue& json) {
+        At(json, {"payload", "outcome", "images", "1", "part"}) = Value(JsonKind::string, "seam-crops");
+    });
+    mutate("an image size of 0",
+        [](JsonValue& json) { At(json, {"payload", "outcome", "images", "0", "bytes"}) = Value(JsonKind::number, "0"); });
+    mutate("a digest that is not hex", [](JsonValue& json) {
+        At(json, {"payload", "outcome", "images", "0", "sha256"}) = Value(JsonKind::string, std::string(64, 'g'));
+    });
+    mutate("a seam column that is negative",
+        [](JsonValue& json) { At(json, {"payload", "outcome", "seamColumns", "newPx"}) = Value(JsonKind::number, "-1"); });
+    mutate("seam columns that are neither an object nor null",
+        [](JsonValue& json) { At(json, {"payload", "outcome", "seamColumns"}) = Value(JsonKind::string, "x"); });
+    mutate("an outcome that is neither an object nor null",
+        [](JsonValue& json) { At(json, {"payload", "outcome"}) = Value(JsonKind::boolean, {}, true); });
+    mutate("a mark of another spelling",
+        [](JsonValue& json) { At(json, {"payload", "inForce", "mark"}) = Value(JsonKind::string, "Checked"); });
+    mutate("a sequence of 0", [](JsonValue& json) { At(json, {"payload", "inForce", "sequence"}) = Value(JsonKind::number, "0"); });
+    mutate("a sequence past the end",
+        [](JsonValue& json) { At(json, {"payload", "inForce", "sequence"}) = Value(JsonKind::number, "1000000"); });
+    mutate("a condition in force field missing", [](JsonValue& json) { At(json, {"payload", "inForce"}).object.erase("chip"); });
+    mutate("a suggestion in the result step", [](JsonValue& json) {
+        At(json, {"payload", "suggest"}) = Parse("{\"rows\":[{\"kind\":\"text\",\"text\":\"Try again.\"}]}");
+    });
+    mutate("a suggestion with a field that is not documented",
+        [](JsonValue& json) { At(json, {"payload", "suggest"}) = Parse("{\"rows\":[],\"x\":1}"); });
+    mutate("a camera alias in a row", [](JsonValue& json) {
+        At(json, {"payload", "rows", "0", "text"}) = Value(JsonKind::string, "Move CAM-B to the left.");
+    });
+    mutate("a choice that does not fit the step",
+        [](JsonValue& json) { At(json, {"payload", "choices", "0", "action"}) = Value(JsonKind::string, "open"); });
+
+    // The refusals that the reader reads for this operation: those of the form of the request, UnsupportedOperation and
+    // AgentFailure. The operation has no press and no camera, so another refusal is not its own.
+    for (const auto code : {Rejection::RequestTooLarge, Rejection::MalformedEnvelope, Rejection::UnexpectedField,
+             Rejection::InvalidFieldType, Rejection::WpdDualProtocolRequired, Rejection::InvalidRequestId,
+             Rejection::UnsupportedOperation, Rejection::AgentFailure}) {
+        const auto read = ParseWpdAgentV3Response(BuildWpdAgentV3Rejection(code, id), expectation);
+        Check(read.ok && !read.response.success && read.response.result_code == WpdAgentV3RejectionCode(code),
+            "a refusal of the form of the request is read", WpdAgentV3RejectionCode(code));
+    }
+    for (const auto code : {Rejection::UnknownPress, Rejection::InvalidPressId, Rejection::PressAlreadySeen,
+             Rejection::PressIdTableFull, Rejection::UnknownCameraAlias, Rejection::LiveViewFrameUnavailable,
+             Rejection::CompositeFrameUnavailable}) {
+        Check(!ParseWpdAgentV3Response(BuildWpdAgentV3Rejection(code, id), expectation).ok,
+            "a refusal of another operation is refused", WpdAgentV3RejectionCode(code));
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1595,6 +2334,10 @@ int main(int argc, char** argv) {
         CheckRecordingDestinationPreparation(aliases);
         CheckCameraSettings(index, fixtures, aliases);
         CheckSeamView(index, fixtures, aliases);
+        CheckOptionalPartsFrame(aliases);
+        CheckRecalibrationLedger(aliases);
+        CheckRecalibrationPress(aliases);
+        CheckCalibrationAnswer();
     } catch (const std::exception& error) {
         Check(false, "unexpected exception", error.what());
     }
