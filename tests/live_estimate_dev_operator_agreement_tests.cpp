@@ -435,6 +435,22 @@ void WindowCallsTheSharedFunctions(const fs::path& root) {
 // ---------------------------------------------------------------------------------------------------------------------
 // The scenes with the scripted entrance.
 // ---------------------------------------------------------------------------------------------------------------------
+// A settings folder as MakeSettings makes it (with registration.live), plus a second revision written by the development tool's manual adjustment: the
+// base pose of a first revision is the zero pose for every region, so this is how a condition gets a base pose of its own. The entered displacement
+// is small (a few pixels of the output raster), so that the new base pose stays inside the condition's range and the live C uses it.
+fs::path MakeSettingsWithMovedBase(const std::string& name, std::array<long long, 4> region) {
+    const auto root = MakeSettings(name, false, region, true);
+    FixedConditionV3Request request;
+    request.settings_folder = root;
+    request.kind = m2::FixedCompositeRevisionKind::manual_adjustment;
+    request.entered = m2::FixedCompositeRevisionChangeV3::Entered{8.0, -6.0, 0.0};
+    request.layer_two = m2::LayerTwoStrainDesignV3{64.0, 0.5};
+    const auto made = MakeToolCondition(request);
+    Expect(made.made, name + ": the tool made the manual adjustment that moves the base pose: " + made.message);
+    Expect(made.message.find("範囲の外") == std::string::npos, name + ": the moved base pose is inside the condition's range: " + made.message);
+    return root;
+}
+
 void ScriptedAgreement() {
     const auto folder = MakeSettings("agree-scripted", false, kRegion, true);
     const auto base = BasePoseOf(folder);
@@ -544,10 +560,11 @@ void ScriptedAgreement() {
     ExpectSameSaid(window, agent, "scripted, the second session after the stop");
     ExpectSameLines(window, "scripted, a stop while the estimate runs");
 
-    // 6. Another condition: its first session asks for one estimate (condition changed), from its own base pose.
+    // 6. Another condition: its first session asks for one estimate (condition changed), from its own base pose. The tool writes the base pose of a
+    // first revision as the zero pose whatever the region is, so the other condition has a second revision (a manual adjustment) that moves it.
     ClearBothLogs(window);
     StopBoth(window, agent);
-    const auto other = MakeSettings("agree-scripted-other", false, kOtherRegion, true);
+    const auto other = MakeSettingsWithMovedBase("agree-scripted-other", kOtherRegion);
     RemoveAll(folder);
     CopyFolder(other, folder);
     const auto other_base = BasePoseOf(folder);
