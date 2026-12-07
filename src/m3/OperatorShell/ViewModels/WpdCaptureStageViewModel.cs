@@ -136,8 +136,10 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         _release = new AsyncRelayCommand<WpdV3Hold>(ReleaseAsync, CanRelease);
         _approve = new AsyncRelayCommand(ApproveAsync, () => CanApprove);
         _prepareRecordingDestination = new AsyncRelayCommand(PrepareRecordingDestinationAsync, () => CanPrepareRecordingDestination);
+        // The calibration does not decide the live view: while the flow waits for a person (guide, awaitingDrawing) the Agent still allows
+        // StartLive and StopLive, and the person is the one who starts it again after the body's limit stopped it.
         _live = new AsyncRelayCommand(LiveAsync,
-            () => IsPreparationVisible && !_calibrationPage.IsActive && ReadyForAgentPress && AgentAllows(LivePress));
+            () => IsPreparationVisible && ReadyForAgentPress && AgentAllows(LivePress));
         _step = new AsyncRelayCommand<string>(StepAsync, direction => ParseDirection(direction) is not null && CanStep);
         _automatic = new AsyncRelayCommand(ReturnToAutomaticAsync,
             () => CanMoveDisplayedPosition && AgentAllows(WpdV3Press.ReturnToAutomatic));

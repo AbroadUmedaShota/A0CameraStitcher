@@ -185,6 +185,12 @@ internal static partial class WpdCaptureStageContracts
         return state with { Capture = state.Capture with { Result = state.Capture.Result! with { RunId = runId } } };
     }
 
+    private static WpdV3StateResult WithoutLiveStart(WpdV3StateResult state) => state with
+    {
+        Presses = [.. state.Presses.Select(press => press.Press == WpdV3Press.StartLive
+            ? press with { Allowed = false, Reason = "start-not-offered" } : press)],
+    };
+
     private static WpdV3Refusal NotAllowed() => new()
     {
         ResultCode = WpdCameraAgentProtocolV3.RefusalCodes.PressNotAllowed,
@@ -246,8 +252,16 @@ internal static partial class WpdCaptureStageContracts
             Check.Equal(Open, client.Recalibrations.Single().Action);
             Check.Equal(4, client.CalibrationReads);
             Check.True(stage.Calibration.IsActive, "The answer after the press is what the screen shows.");
-            Check.True(!stage.IsCaptureControlsVisible && !stage.CaptureCommand.CanExecute(null) && !stage.OpenSettingsCommand.CanExecute(null) &&
-                       !stage.LiveCommand.CanExecute(null), "The capture buttons give way while the flow is open.");
+            Check.True(!stage.IsCaptureControlsVisible && !stage.CaptureCommand.CanExecute(null) && !stage.OpenSettingsCommand.CanExecute(null),
+                "The capture buttons give way while the flow is open.");
+
+            // The live button stays: the Agent allows StartLive while the flow waits for a person, and the person starts it again after the
+            // body's limit stopped it. The Agent's own list decides whether it can be pressed, as it does without the calibration.
+            Check.True(stage.LiveCommand.CanExecute(null), "While the flow is open the live button can be pressed when the Agent allows it.");
+            await stage.ApplyStateAsync(WithoutLiveStart(quiet));
+            Check.False(stage.LiveCommand.CanExecute(null), "The Agent's refusal of the live start is respected while the flow is open.");
+            await stage.ApplyStateAsync(quiet with { });
+            Check.True(stage.LiveCommand.CanExecute(null), "The live button is back when the Agent allows it again.");
             await PollAsync();
             await PollAsync();
             Check.Equal(6, client.CalibrationReads);
@@ -437,6 +451,8 @@ internal static partial class WpdCaptureStageContracts
             Check.False(VisualDescendants<Button>(window).Any(button =>
                     AutomationProperties.GetAutomationId(button) is "WpdCapturePair" or "WpdOpenCaptureSettings" && button.IsVisible),
                 "The capture buttons are not shown while the flow is open.");
+            Check.True(VisualDescendants<Button>(window).Any(button => button.IsVisible && ReferenceEquals(button.Command, stage.LiveCommand)),
+                "The live button is shown while the flow is open.");
 
             // The result's calibration button goes to the setup page.
             client.Current = idle;
