@@ -7,20 +7,26 @@
 //     each press written out below with the shared call it makes), over the synthetic bodies of tests/settings_write_fake_bodies.hpp;
 //   - the script catalog (a script is a list of presses and, for the cameras, a hook on the synthetic world; the same script goes to both sides);
 //   - the operator side (RunOperator): the same script, as the pipe's JSON, through the real v3 dispatcher and session over the same world,
-//     returning the same Outcome. The one thing it needs from the product is a boundary of the settings write that takes the world's record
-//     and the world's access (MakeOperatorBoundary, the slot): the product's own factory builds its record and its access from the real
-//     settings folder and the real cameras, and no product code is changed by this ticket. While the slot returns nothing the agreement test
-//     and the pipe checks FAIL. A missing operator side is never read as an agreement;
+//     returning the same Outcome. The boundary of the settings write that the session is given is the product's own, made over the world's
+//     record and the world's access by its entrance MakeWpdAgentSettingsWriteOver (MakeOperatorBoundary): the Agent's translation unit is
+//     compiled into this test, and the factory that opens the real settings folder and finds the real cameras is never called here;
 //   - the tests that need no operator side: what the development side says and sends in each scene (written out by hand, not read from the
 //     product), the rules of the write as checks of the writes that reached the bodies and of the record, the sentences' limits, the entry of a
 //     drop-down and its value, the control that shows the comparison is not blind, and the source of the window (it calls the shared functions
-//     and has no judgement of its own).
+//     and has no judgement of its own);
+//   - the checks of the pipe over the operator side (a stale serial, a record that changes behind the screen, a close that waits), and the
+//     one known gap that is kept as a test that fails on purpose (mode "gap").
+//
+// Where the development side here is the preview's window: the window's own code (src/phase0/experimental/wpd_settings_write_ui.hpp) is the
+// authority. A press, a tick and a close of DevHost are written out from HandleSettingsWriteCommand, SettingsWriteTimer and
+// SettingsWriteHoldsWindow, and DevWindowSource reads the window to hold each of those facts. Where DevHost and the window differ, DevHost is wrong.
 //
 // Everything is synthetic: in-process WPD value objects and a record in memory. No device, no camera, no window, no pipe, and no file of the
 // settings folder (the operator side's record store root is a folder of its own under the temporary folder). Argument 1 is the repository
 // root; argument 2 is "dev" (everything that needs no operator side), "agreement" (the comparison with the operator side), "pipe" (the checks
-// of the pipe over the operator side) or nothing (all three).
+// of the pipe over the operator side), "gap" (the known gap, which fails on purpose) or nothing (all four).
 #include "a0/phase0/experimental/d810_settings_write_screen.hpp"
+#include "a0/phase0/experimental/wpd_agent_settings_write.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_dispatcher.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_response_reader.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_text.hpp"
@@ -31,6 +37,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -40,11 +47,13 @@
 #include <iostream>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <regex>
 #include <set>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <type_traits>
 #include <utility>
@@ -112,6 +121,17 @@ struct World {
     FakeAccess access;
     // "open A", "close B", "A 1016(500f)": the opens and closes and every request that reached a body.
     std::vector<std::string> tape;
+    // The lines the operator side's boundary logs (the screen's worker may log too, so a lock): kept for the checks that read them.
+    std::mutex log_mutex;
+    std::vector<std::string> agent_log;
+    void AgentSays(std::string_view line) {
+        const std::lock_guard<std::mutex> lock(log_mutex);
+        agent_log.emplace_back(line);
+    }
+    std::vector<std::string> AgentLog() {
+        const std::lock_guard<std::mutex> lock(log_mutex);
+        return agent_log;
+    }
 
     explicit World(int journal_appends_ok = -1) {
         D810SettingsJournal* used = &memory;
@@ -276,7 +296,8 @@ std::string EntriesText(const std::vector<EntryView>& entries) {
 // The scripts. A script is the same for both sides: the presses (the operator's side names an entry of a drop-down, never a value; the
 // harness looks the entry up from the value in the list the side itself shows) and hooks on the world (what the cameras do from then on).
 // ---------------------------------------------------------------------------------------------------------------------
-enum class Kind { OpenPanel, ClosePanel, Pick, PickSameAsA, CancelPicks, WriteChosen, Copy, Confirm, Discard, Reread, World };
+// OpenPanelTwice: the open control pressed twice with nothing between (the second press meets the read the first one started).
+enum class Kind { OpenPanel, OpenPanelTwice, ClosePanel, Pick, PickSameAsA, CancelPicks, WriteChosen, Copy, Confirm, Discard, Reread, World };
 struct Act {
     Kind kind{Kind::OpenPanel};
     D810Camera camera{D810Camera::B};
@@ -465,10 +486,11 @@ std::vector<Scenario> Scenarios() {
     return all;
 }
 
-// The scenes after the ten (design 5(b), the Agent's side of the block), run on both sides like the ten. Written from the rules that
-// tests/d810_settings_write_tests.cpp holds for the controller (ChosenRelease, RereadReleases): a write that did not take blocks capture as a
+// The scenes after the ten, run on both sides like the ten. The first two are design 5(b), the Agent's side of the block, written from the rules
+// that tests/d810_settings_write_tests.cpp holds for the controller (ChosenRelease, RereadReleases): a write that did not take blocks capture as a
 // mismatch; a reread that reads every planned value on its camera releases it; a reread that cannot read an item changes nothing; a new plan
-// may be made while a mismatch holds (only an unknown, unconfirmed or unreadable block refuses one).
+// may be made while a mismatch holds (only an unknown, unconfirmed or unreadable block refuses one). The other two hold what the Agent has to
+// say as the preview's window does: the first line when a block was left by an earlier run, and the open control pressed while a read runs.
 std::vector<Scenario> FollowUps() {
     using Item = D810ChoiceItem;
     const auto A = D810Camera::A, B = D810Camera::B;
@@ -523,6 +545,50 @@ std::vector<Scenario> FollowUps() {
         s.wanted.a_values = {{0x500f, 200}};
         all.push_back(std::move(s));
     }
+    {
+        // A block left by an earlier run holds capture from the start and the first line says why (the preview: InstallSettingsWriteHost,
+        // wpd_settings_write_ui.hpp, `if(!status.capture_allowed)capture_status=D810CaptureBlockText(...)`). The record is an operation that ended
+        // with a mismatch, written with the shared formatters, so that no line of it is unreadable. Nothing is written in this scene: the panel
+        // is opened and closed, and the block is the one the record had.
+        Scenario s;
+        s.name = "starts_with_a_block_in_the_record";
+        s.setup = [](World& w) {
+            D810WritePlan plan;
+            plan.source = D810PlanSource::Chosen;
+            w.memory.Append(FormatD810JournalPlan(1, "2000-01-01T00:00:00Z", plan));
+            w.memory.Append(FormatD810JournalEnd(1, "2000-01-01T00:00:00Z", D810WriteVerdict::Mismatch, 0, "stopped"));
+        };
+        s.acts = {Press(Kind::OpenPanel, "open the panel"), Press(Kind::ClosePanel, "close the panel")};
+        s.wanted.block = "mismatch";
+        all.push_back(std::move(s));
+    }
+    {
+        // The open control pressed again while the read the first press started still runs: the screen is not ready then (the preview's
+        // CanReadSettings is false while SettingsWriteBusy), so the shared Live hold refuses with its own sentence. The second press is taken
+        // and says that sentence; it starts nothing.
+        Scenario s;
+        s.name = "open_pressed_again_while_the_read_runs";
+        s.acts = {Press(Kind::OpenPanelTwice, "open the panel twice"), Press(Kind::ClosePanel, "close the panel")};
+        s.wanted.block = "none";
+        all.push_back(std::move(s));
+    }
+    return all;
+}
+
+// The presses that the preview's handler takes with no plan standing, kept apart from the scenes above because the Agent does not take one of
+// them yet (see GapDiscardWithNoPlan): the handler of the discard button calls DiscardPlan() and says StatusLine() (wpd_settings_write_ui.hpp,
+// `screen.DiscardPlan();capture_status=screen.StatusLine();`), and DiscardPlan() does nothing while no confirmation stands.
+std::vector<Scenario> NoPlanPresses() {
+    using Item = D810ChoiceItem;
+    std::vector<Scenario> all;
+    Scenario s;
+    s.name = "discard_with_no_plan";
+    // The pick comes first so that the line the press leaves is told from the line the pick left (the summary).
+    s.acts = {Press(Kind::OpenPanel, "open the panel"), PickValue(D810Camera::B, Item::Iso, 200), Press(Kind::Discard, "discard with no plan"),
+        Press(Kind::ClosePanel, "close the panel")};
+    s.wanted.block = "none";
+    s.wanted.b_values = {{0x500f, 100}};
+    all.push_back(std::move(s));
     return all;
 }
 
@@ -560,6 +626,11 @@ struct DevHost {
     std::vector<std::string> log;
     std::unique_ptr<D810SettingsWriteScreen> screen;
     D810SettingsPanelLiveHold::Clock::time_point now{};
+    // The window's count of idle ticks (settings_write_refresh_ticks) and its close wait (settings_write_close_wait), and whether it was asked
+    // to close (`closing`).
+    unsigned refresh_ticks{};
+    D810SettingsCloseWait close_wait;
+    bool closing{};
 
     explicit DevHost(World& w): world(w) {
         // Live is stopped and closed (nothing runs but the screen); no capture; nothing failed.
@@ -571,15 +642,24 @@ struct DevHost {
         options.now = [] { return std::string("2000-01-01T00:00:00Z"); };
         screen = std::make_unique<D810SettingsWriteScreen>(*world.controller, [this] { return std::make_unique<TapAccess>(world); }, options);
         UpdateHost();
-        status = screen->StatusLine();
+        // InstallSettingsWriteHost (wpd_settings_write_ui.hpp:123): a block left by an earlier run holds capture from the start and the line says why;
+        // with none, nothing is said (the screen's own status line is empty at its start, and the window's first line is the preview's own hint of its
+        // capture buttons, which the settings write has no part in).
+        const auto& first = screen->Status();
+        if (!first.capture_allowed) status = D810CaptureBlockText(first.block, first.chosen_history, first.history_damaged);
     }
     // CanReadSettings: nothing else holds the cameras, and no camera failed to close.
     void UpdateHost() { host.ready = !screen->Busy() && !host.close_failed; }
 
     void Tick() {
+        if (closing) screen->Stop(); // Only set. The worker ends and closes its camera.
         if (screen->Poll()) {
             status = screen->StatusLine();
             if (screen->CloseFailed()) host.close_failed = true;
+        } else if (!screen->Busy() && ++refresh_ticks >= 40U) {
+            // SettingsWriteTimer (wpd_settings_write_ui.hpp:462): an idle screen reads the record again at its fortieth idle tick.
+            refresh_ticks = 0;
+            screen->Refresh();
         }
         UpdateHost();
         const bool ready = host.ready;
@@ -600,6 +680,21 @@ struct DevHost {
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         }
         Expect(false, "the screen's worker did not finish");
+    }
+    // The window asked to close (wpd_dual_preview_ui.hpp:2226 and SettingsWriteHoldsWindow): `closing` is set, every tick stops the screen first and
+    // takes a finished result, and the window stays while the screen is busy, by the shared close wait asked once for each tick with the clock. The
+    // window's own sentences of the wait (its status line and title) have no place here; the line a wait that is too long logs is kept in `log`.
+    void Close() {
+        closing = true;
+        host.closing = true;
+        for (int i = 0; i < 4000; ++i) {
+            const auto step = close_wait.Hold(screen->Busy(), D810SettingsCloseWait::Clock::now());
+            if (!step.log.empty()) log.push_back(step.log);
+            if (!step.holds) return;
+            Tick();
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        Expect(false, "the screen's worker did not end after the window asked to close");
     }
 
     // The place of the entry that stands for `value` in the drop-down the screen shows; one past the end when no entry does.
@@ -622,6 +717,15 @@ struct DevHost {
                 status = s.OfferText(ready);
             } else if (press.action == D810SettingsPanelLiveHold::OpenAction::Refused) status = press.text;
             // StopLive: the window sends the Live stop by its own button. Live does not run in this host, so it is never offered.
+            break;
+        }
+        case Kind::OpenPanelTwice: {
+            // Two presses of the open control with no tick between: the second one is made while the screen's worker of the first still stands
+            // (Busy() holds until Poll takes it), so the host is not ready at its head.
+            Act once = act;
+            once.kind = Kind::OpenPanel;
+            PressAct(once, picks);
+            PressAct(once, picks);
             break;
         }
         case Kind::ClosePanel: {
@@ -661,7 +765,11 @@ struct DevHost {
             status = s.OfferText(ready);
             break;
         case Kind::Confirm:
-            if (s.ConfirmShownPlan(ready)) status = D810ConfirmStartedText(s, ready);
+            // The confirm button is pressable only while a confirmation stands drawn whole (SettingsWriteConfirmPressable; this host draws it whole).
+            // With none standing the handler (wpd_settings_write_ui.hpp:383-392) calls nothing of the screen's and says the shared
+            // D810StatusOrOfferText line; with one standing it asks the screen to confirm it.
+            if (!s.ConfirmationShown()) status = D810StatusOrOfferText(s, ready);
+            else if (s.ConfirmShownPlan(ready)) status = D810ConfirmStartedText(s, ready);
             else status = D810StatusOrOfferText(s, ready);
             break;
         case Kind::Discard:
@@ -778,6 +886,7 @@ Outcome RunDev(const Scenario& scenario) {
         }
         out.close_failed = dev.screen->CloseFailed();
         out.capture_held = !dev.screen->Status().capture_allowed;
+        dev.Close();
         dev.screen->Wait();
     }
     TakeWorld(world, out);
@@ -797,21 +906,17 @@ Outcome RunDev(const Scenario& scenario) {
 // idle, then the frame "<n> <label> / settled" is taken. A frame is the answer's text in the fields of Said.
 // ---------------------------------------------------------------------------------------------------------------------
 
-// THE SLOT: the boundary of the settings write that the session is given, built over this scene's world: the world's record
-// (world.Journal()), the world's access (MakeTapAccess(world), one for each worker), an end of life that outlasts the scene, and a parent that
-// is alive. The product's factory (MakeWpdAgentSettingsWrite, src/phase0/wpd_agent_settings_write.cpp) has no such entrance: it opens the
-// record in the real settings folder and finds the real cameras through the lease, and the class behind it is local to that translation unit.
-// This ticket changes no product code, so the slot returns nothing and every test that needs it FAILS by name. What the next ticket has to give,
-// as one function declared next to MakeWpdAgentSettingsWrite in wpd_agent_settings_write.hpp (forward declarations only), defined beside the
-// factory (which then calls it), and linked here:
-//     WpdAgentSettingsWriteBoundary MakeWpdAgentSettingsWriteOver(D810SettingsJournal& journal,
-//         std::function<std::unique_ptr<D810SettingsCameraAccess>()> access, std::chrono::steady_clock::time_point expires,
-//         std::function<bool()> parent_alive, std::function<void(std::string_view)> log);
-// Linking that translation unit needs the hardware lease and the camera access of the Agent; the isolation lists that name who may link
-// them belong to the ticket after this one (I2).
-std::optional<WpdAgentSettingsWriteBoundary> MakeOperatorBoundary(World& world) {
-    (void)world;
-    return std::nullopt;
+// The boundary of the settings write that the session is given, built over this scene's world by the product's own entrance
+// (MakeWpdAgentSettingsWriteOver, src/phase0/wpd_agent_settings_write.cpp): the world's record (world.Journal(), which the development side's
+// controller reads too), the world's access (MakeTapAccess(world), one for each worker of the screen), an end of life that outlasts the scene,
+// a parent that is alive, and a log that the world keeps. The product's factory (MakeWpdAgentSettingsWrite) is not called: it opens the record in
+// the real settings folder and finds the real cameras. The world outlives the boundary in every caller (the host that holds the boundary is
+// destroyed first).
+WpdAgentSettingsWriteBoundary MakeOperatorBoundary(World& world) {
+    auto boundary = MakeWpdAgentSettingsWriteOver(world.Journal(), [&world] { return MakeTapAccess(world); },
+        std::chrono::steady_clock::now() + std::chrono::hours(24), [] { return true; }, [&world](std::string_view line) { world.AgentSays(line); });
+    Expect(boundary.supported(), "the product's boundary over the world's record and access has every function");
+    return boundary;
 }
 
 const std::vector<std::string> kHostAliases{"CAM-A", "CAM-B"};
@@ -983,7 +1088,7 @@ Said FrameOf(const WpdAgentV3CameraSettings& settings, const std::string& frame)
     return said;
 }
 
-// The real v3 dispatcher and session over the boundary of the slot, in a record store root of its own.
+// The real v3 dispatcher and session over the boundary of the Agent, in a record store root of its own.
 class OperatorHost {
 public:
     using Stage3 = WpdAgentStage3Boundaries<StoppedStage2>;
@@ -1050,6 +1155,9 @@ public:
         Expect(false, "the screen's worker did not finish (operator side)");
     }
     bool CloseFailed() const { return boundary_.close_failed(); }
+    // The boundary's own wait for its worker to end and its cameras to close (what the session's close calls), asked directly. One caller at a
+    // time, as the boundary is used: nothing else runs on the session meanwhile.
+    bool WaitClosed(std::chrono::milliseconds budget) { return boundary_.wait_closed(budget); }
 
     // The session's own view of the capture, once Live runs again: the code its capture press is refused with, or "allowed".
     std::string CaptureRefusal() {
@@ -1118,7 +1226,8 @@ WpdAgentV3Request RequestFor(const Act& act, const WpdAgentV3CameraSettings& see
     request.seen_view_serial = seen.view ? seen.view->serial : 1U;
     request.settings_item = static_cast<WpdAgentV3CameraSettingsItem>(act.item);
     switch (act.kind) {
-    case Kind::OpenPanel: request.settings_action = Action::OpenPanel; break;
+    case Kind::OpenPanel:
+    case Kind::OpenPanelTwice: request.settings_action = Action::OpenPanel; break;
     case Kind::ClosePanel: request.settings_action = Action::ClosePanel; break;
     case Kind::Pick:
         request.settings_action = Action::Pick;
@@ -1154,22 +1263,25 @@ std::string PickLine(const Act& act, const WpdAgentV3CameraSettings& seen, const
     return std::string("same as A ") + D810WriteItemOf(D810ChoiceWriteItem(act.item)).name + " accepted=" + std::to_string(accepted);
 }
 
-std::optional<Outcome> RunOperator(const Scenario& scenario) {
+Outcome RunOperator(const Scenario& scenario) {
     World world(scenario.journal_appends_ok);
     if (scenario.setup) scenario.setup(world);
-    auto boundary = MakeOperatorBoundary(world);
-    if (!boundary) return std::nullopt;
     Outcome out;
     out.origin = "operator";
     out.scenario = scenario.name;
     {
-        OperatorHost host(std::move(*boundary));
+        OperatorHost host(MakeOperatorBoundary(world));
         out.frames.push_back(FrameOf(host.Query(), "start"));
         for (std::size_t i = 0; i < scenario.acts.size(); ++i) {
             const auto& act = scenario.acts[i];
             const auto name = std::to_string(i) + " " + act.label;
             if (act.kind == Kind::World) {
                 act.world(world);
+            } else if (act.kind == Kind::OpenPanelTwice) {
+                // The same request twice with nothing between: the second meets the read the first one started.
+                const auto request = RequestFor(act, host.Query());
+                (void)host.Press(request);
+                (void)host.Press(request);
             } else {
                 const auto seen = host.Query();
                 const auto request = RequestFor(act, seen);
@@ -1195,10 +1307,8 @@ std::optional<Outcome> RunOperator(const Scenario& scenario) {
     out.block = RecordStateOf(world).block;
     if (out.block_after_run.empty()) out.block_after_run = out.block;
     // The Agent is made again over the same record: the block is still held, and the session still refuses the capture for it.
-    auto again = MakeOperatorBoundary(world);
-    if (!again) return std::nullopt;
     {
-        OperatorHost rebuilt(std::move(*again));
+        OperatorHost rebuilt(MakeOperatorBoundary(world));
         out.capture_held_after_restart = rebuilt.Query().capture_held;
         out.capture_refusal_after_restart = rebuilt.CaptureRefusal();
         (void)rebuilt.Shutdown();
@@ -1292,7 +1402,7 @@ const std::vector<Outcome>& FollowUpOutcomes() {
 void DevFollowUps() {
     const auto scenarios = FollowUps();
     const auto& outcomes = FollowUpOutcomes();
-    Expect(scenarios.size() == outcomes.size() && scenarios.size() == 2, "follow-ups: the catalog has its two scenes");
+    Expect(scenarios.size() == outcomes.size() && scenarios.size() == 4, "follow-ups: the catalog has its four scenes");
     for (std::size_t i = 0; i < scenarios.size() && i < outcomes.size(); ++i) {
         const auto& want = scenarios[i].wanted;
         const auto& out = outcomes[i];
@@ -1536,6 +1646,22 @@ std::string ReadFile(const fs::path& path) {
     buffer << in.rdbuf();
     return buffer.str();
 }
+// The source without its comments (a comment names the same words as the code does).
+std::string WithoutComments(const std::string& text) {
+    std::string out;
+    for (std::size_t i = 0; i < text.size();) {
+        if (text.compare(i, 2, "//") == 0) {
+            while (i < text.size() && text[i] != '
+') ++i;
+        } else if (text.compare(i, 2, "/*") == 0) {
+            const auto end = text.find("*/", i + 2);
+            i = end == std::string::npos ? text.size() : end + 2;
+        } else {
+            out += text[i++];
+        }
+    }
+    return out;
+}
 std::string Region(const std::string& flat, const std::string& head, const std::string& end) {
     const auto at = flat.find(head);
     if (at == std::string::npos || flat.find(head, at + 1) != std::string::npos) return {};
@@ -1581,10 +1707,54 @@ void DevWindowSource(const fs::path& root) {
     Expect(Count(timer, "D810SettingsControls(") == 1 && Count(timer, ".PendingTick(") == 1 && Count(timer, ".Settle(") == 1 && Count(timer, "Clock::now()") == 1,
         "window source: the timer takes the controls, the pending tick, the settle and the clock from the shared parts, once each");
     Expect(Count(handler, "Clock::now()") == 1, "window source: the press handler reads the clock once (the Live stop)");
+    // The facts that DevHost follows where the Agent could differ (each is the window's, read here so that DevHost stays the window's):
+    // the first line (a block left by an earlier run says why, and nothing else is said), when the record is read again (no press reads it by
+    // itself; the screen's own requests do; the idle timer does at its fortieth tick), what a discard press says, and the stop of the close.
+    Expect(Count(flat, "if(!status.capture_allowed)capture_status=D810CaptureBlockText(status.block,status.chosen_history,status.history_damaged);") == 1,
+        "window source: the first line is the shared sentence of the block, only when the record holds capture");
+    Expect(Count(handler, ".Refresh(") == 0, "window source: no press of the handler reads the record again by itself");
+    Expect(Count(timer, "screen.Refresh()") == 1 && Count(timer, "elseif(!screen.Busy()&&++settings_write_refresh_ticks>=40){settings_write_refresh_ticks=0;screen.Refresh();}") == 1,
+        "window source: the timer reads the record again at the fortieth idle tick, and only when no result was taken");
+    Expect(Count(handler, "screen.DiscardPlan();capture_status=screen.StatusLine();") == 1, "window source: the discard press calls DiscardPlan() and says the screen's line");
+    Expect(Count(handler, "capture_status=screen.ConfirmationShown()?L\"") == 1 && Count(handler, ":D810StatusOrOfferText(screen,ready);") == 1,
+        "window source: a confirm press with no confirmation standing says the shared status-or-offer line");
+    Expect(Count(timer, "if(closing)screen.Stop();") == 1, "window source: every tick of a closing window stops the screen");
+}
+
+// The Agent's own source, for the one thing no run can reach: the wait of its close for a read or a write that does not end is decided by the
+// shared close wait (150 seconds, the preview's), asked once for each lap, and its line is logged. A run cannot wait 150 seconds. The shared decision
+// itself (its limit, its sentences and its line) is held by CloseWaitLimitAndBoundaries in tests/d810_settings_write_tests.cpp, and the wait's
+// answer (false at its budget, true once the worker ends) by the pipe check of this file.
+void AgentCloseWaitSource(const fs::path& root) {
+    const auto path = root / "src" / "phase0" / "wpd_agent_settings_write.cpp";
+    const auto text = ReadFile(path);
+    Expect(!text.empty(), "agent source: the settings write of the Agent is found");
+    if (text.empty()) return;
+    const auto flat = WithoutSpaces(WithoutComments(text));
+    const auto wait = Region(flat, "boolWaitClosed(std::chrono::millisecondsbudget){", "boolLifetimePermits(");
+    Expect(!wait.empty(), "agent source: the close wait is found, once");
+    if (wait.empty()) return;
+    Expect(Count(wait, "D810SettingsCloseWaitclose_wait;") == 1 && Count(wait, "close_wait.Hold(true,now)") == 1, "agent source: the close wait is the shared one, asked once for each lap");
+    Expect(Count(wait, "shared_->Say(step.log)") == 1, "agent source: the line of a wait that is too long is logged");
+    Expect(Count(wait, "stuck_limit") == 0, "agent source: the limit is the shared one (it is not set here)");
+    Expect(Count(flat, "D810SettingsCloseWait") == 1, "agent source: the shared close wait is named once in the Agent's source");
+}
+
+// The window's rule written out for the Agent, on the development side: an idle screen reads the record again at its fortieth tick, and not before.
+void DevTickRefresh() {
+    World world;
+    DevHost dev(world);
+    Expect(dev.screen->Status().capture_allowed, "tick refresh: the record holds no block at the start");
+    // The record changes behind the screen's back (a line that is not a record line holds capture as unconfirmed).
+    world.memory.Append("a line that is not a record line");
+    for (int tick = 1; tick <= 39; ++tick) dev.Tick();
+    Expect(dev.screen->Status().capture_allowed, "tick refresh: thirty-nine idle ticks do not read the record again");
+    dev.Tick();
+    Expect(!dev.screen->Status().capture_allowed, "tick refresh: the fortieth idle tick reads the record again");
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// The agreement: the same script on both sides gives the same said, sent and recorded. Fails while the operator side is not wired.
+// The agreement: the same script on both sides gives the same said, sent and recorded.
 // ---------------------------------------------------------------------------------------------------------------------
 // The block that a scene's rules say is held at its end: the last block the scene names, else the block after the run.
 std::optional<std::string> FinalBlockWanted(const Wanted& wanted) {
@@ -1606,19 +1776,17 @@ void CheckOperatorCapture(const Scenario& scene, const Outcome& dev, const Outco
 
 void AgreeOn(const std::vector<Scenario>& scenarios, const std::vector<Outcome>& dev) {
     for (std::size_t i = 0; i < scenarios.size(); ++i) {
-        std::optional<Outcome> operator_side;
+        Outcome operator_side;
         try {
             operator_side = RunOperator(scenarios[i]);
         } catch (const std::exception& error) {
             Expect(false, scenarios[i].name + ": the operator side stopped with an exception: " + error.what());
             continue;
         }
-        Expect(operator_side.has_value(), scenarios[i].name + ": the operator side is not wired (MakeOperatorBoundary returns nothing): the agreement is NOT proven");
-        if (!operator_side) continue;
-        Expect(operator_side->origin == "operator" && operator_side->scenario == scenarios[i].name, scenarios[i].name + ": the outcome is the operator side's, of this scene");
-        const auto difference = FirstDifference(dev[i], *operator_side);
+        Expect(operator_side.origin == "operator" && operator_side.scenario == scenarios[i].name, scenarios[i].name + ": the outcome is the operator side's, of this scene");
+        const auto difference = FirstDifference(dev[i], operator_side);
         Expect(difference.empty(), scenarios[i].name + ": the two sides agree: " + difference);
-        CheckOperatorCapture(scenarios[i], dev[i], *operator_side);
+        CheckOperatorCapture(scenarios[i], dev[i], operator_side);
     }
 }
 
@@ -1629,7 +1797,7 @@ void Agreement() {
 
 // ---------------------------------------------------------------------------------------------------------------------
 // The checks of the pipe over the operator side (design 5(c)): what a press of the operator app may and may not do to the screen. Each press is
-// the JSON of the pipe through the real dispatcher and session; the cameras are the synthetic bodies. Fails while the slot is empty.
+// the JSON of the pipe through the real dispatcher and session; the cameras are the synthetic bodies.
 // ---------------------------------------------------------------------------------------------------------------------
 struct PipeCase {
     std::string name;
@@ -1757,19 +1925,126 @@ void PipeChecks() {
         host.Settle();
         Expect(world.b.write_begins == 1, "pipe: the confirmation of this view wrote the one pick to CAM-B");
     }});
+    // The record changes behind the screen's back (a line that is not a record line holds capture as unconfirmed). The Agent reads it again only
+    // where the preview does: inside the screen's own requests, at the idle timer's fortieth tick, and, for a copy and a plan of picks only, just
+    // before the refusal that the record's block gives (the preview has no such refusal; the Agent says it with the record it reads for it).
+    cases.push_back({"a press reads the record again only before the hold refusal of a copy or a plan of picks", {}, [](OperatorHost& host, World& world) {
+        const auto panel = OpenedPanel(host);
+        if (!panel.panel) return;
+        Expect(!host.Query().capture_held, "pipe: the record holds no block before it changes");
+        world.memory.Append("a line that is not a record line");
+        Expect(host.Press(PickPress(B, Item::Iso, EntryOfValue(panel, B, Item::Iso, 200), panel.panel->serial)).success, "pipe: a pick is taken");
+        host.Settle();
+        Expect(!host.Query().capture_held, "pipe: a pick did not read the record again (the screen still holds what it read before)");
+        Expect(host.Press(PanelPress(Action::CancelPicks, panel.panel->serial)).success, "pipe: the cancel is taken");
+        host.Settle();
+        Expect(!host.Query().capture_held, "pipe: a cancel did not read the record again");
+        Expect(host.Press(PickPress(B, Item::Iso, EntryOfValue(panel, B, Item::Iso, 200), panel.panel->serial)).success, "pipe: a pick is taken again");
+        const auto refused = host.Press(PanelPress(Action::PlanPicks, panel.panel->serial));
+        Expect(!refused.success && refused.code == OperatorHost::HoldCodeName(), "pipe: the plan of picks is refused with " + OperatorHost::HoldCodeName() + " by the record's block (was: " + refused.code + ")");
+        Expect(host.Query().capture_held, "pipe: the record that the refusal read is what the screen holds now");
+        Expect(world.a.write_begins + world.b.write_begins == 0, "pipe: nothing was sent to a camera");
+    }});
+    cases.push_back({"an idle screen reads the record again at its fortieth tick and not before", {}, [](OperatorHost& host, World& world) {
+        Expect(!host.Query().capture_held, "pipe: the record holds no block before it changes");
+        world.memory.Append("a line that is not a record line");
+        for (int tick = 1; tick <= 39; ++tick) host.Tick();
+        Expect(!host.Query().capture_held, "pipe: thirty-nine idle ticks did not read the record again");
+        host.Tick();
+        Expect(host.Query().capture_held, "pipe: the fortieth idle tick read the record again");
+    }});
+    // Design 2.5: a press that cannot do anything now is taken and the line says what the screen says; only a confirmation that stands and was not
+    // the one the operator saw is refused. With none standing, the number the press carries is of no matter.
+    cases.push_back({"a confirm press with no confirmation standing is taken, writes nothing and says what the screen says", {}, [](OperatorHost& host, World& world) {
+        const auto reply = host.Press(PanelPress(Action::ConfirmWrite, 1));
+        Expect(reply.success && reply.code.empty(), "pipe: a confirm with no confirmation standing is taken (refused with: " + reply.code + ")");
+        host.Settle();
+        const auto settings = host.Query();
+        // The screen has said nothing yet, so the shared line is the screen's own offer.
+        Expect(!settings.notice.empty() && settings.notice == settings.offer, "pipe: the line is what the screen offers now (notice [" + settings.notice + "], offer [" + settings.offer + "])");
+        Expect(!settings.view.has_value(), "pipe: no view came of it");
+        Expect(world.a.write_begins + world.b.write_begins == 0, "pipe: nothing was sent to a camera");
+    }});
+    // The boundary's wait for a worker that does not end (what the session's close calls): false at its budget, no line of the long wait (that is
+    // for 150 seconds, decided by the shared close wait: see AgentCloseWaitSource), true once the worker has ended and closed its camera.
+    {
+        struct Gate {
+            std::atomic<bool> armed{false}, reached{false}, released{false};
+        };
+        const auto gate = std::make_shared<Gate>();
+        cases.push_back({"a close that waits for a read that does not end gives up at its budget, and finishes once the read ends",
+            [gate](World& world) {
+                // The first request that reaches CAM-A after the gate is armed holds there until it is released.
+                world.a.after = [&world, gate](const std::string& entry) {
+                    world.tape.push_back("A " + entry);
+                    if (gate->armed.exchange(false)) {
+                        gate->reached.store(true);
+                        while (!gate->released.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                    }
+                };
+            },
+            [gate](OperatorHost& host, World& world) {
+                // Whatever happens below, the worker is let go before the host is destroyed (its destructor waits for the worker).
+                struct Release {
+                    Gate& gate;
+                    ~Release() { gate.released.store(true); }
+                } release{*gate};
+                gate->armed.store(true);
+                Expect(host.Press(PanelPress(Action::Reread, 1)).success, "pipe: a reread is taken");
+                for (int i = 0; i < 5000 && !gate->reached.load(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                Expect(gate->reached.load(), "pipe: the read reached CAM-A and holds there");
+                Expect(host.Query().busy, "pipe: the screen is busy while its read holds");
+                Expect(!host.WaitClosed(std::chrono::milliseconds(60)), "pipe: a close that waits 60 ms for a read that does not end gives up (false)");
+                for (const auto& line : world.AgentLog()) Expect(!Has(line, "settings_write_window_stuck"), "pipe: a wait of 60 ms logs no line of the long wait: " + line);
+                gate->released.store(true);
+                Expect(host.WaitClosed(std::chrono::seconds(30)), "pipe: once the read has ended and closed its camera the close finishes (true)");
+                Expect(!host.CloseFailed(), "pipe: no camera was left open");
+            }});
+    }
     for (const auto& one : cases) {
         World world;
         if (one.setup) one.setup(world);
-        auto boundary = MakeOperatorBoundary(world);
-        Expect(boundary.has_value(), "pipe: " + one.name + ": the operator side is not wired (MakeOperatorBoundary returns nothing): NOT proven");
-        if (!boundary) continue;
         try {
-            OperatorHost host(std::move(*boundary));
+            OperatorHost host(MakeOperatorBoundary(world));
             one.run(host, world);
             (void)host.Shutdown();
         } catch (const std::exception& error) {
             Expect(false, "pipe: " + one.name + ": the operator side stopped with an exception: " + error.what());
         }
+    }
+}
+
+// THE KNOWN GAP (fails on purpose; mode "gap"). A discard press while no confirmation stands: the preview's handler of the discard button calls
+// DiscardPlan(), which does nothing while no confirmation stands, and says the screen's status line (wpd_settings_write_ui.hpp, read by
+// DevWindowSource). Design 2.5 says a press that cannot do anything now is taken and the line says what the window says; only a stale
+// confirmation is refused. The Agent (Press, Action::DiscardPlan in src/phase0/wpd_agent_settings_write.cpp) refuses it with seenSerialChanged
+// whenever no view stands or the number is not the view's, so the operator's line stays what it was. The refusal never writes, so it is the safe
+// way to differ; whether the Agent should take the press is for the owner of the product's design to say, and this test then goes green or is
+// changed with that answer. The preview's button is shown only while a confirmation stands, so a human cannot reach this press in the window.
+void GapDiscardWithNoPlan() {
+    for (const auto& scene : NoPlanPresses()) {
+        const auto dev = RunDev(scene);
+        Expect(BeginsOf(dev).empty() && dev.block_after_run == "none", scene.name + ": the development side writes nothing and holds no block");
+        Outcome operator_side;
+        try {
+            operator_side = RunOperator(scene);
+        } catch (const std::exception& error) {
+            Expect(false, scene.name + ": the operator side stopped with an exception: " + error.what());
+            continue;
+        }
+        const auto difference = FirstDifference(dev, operator_side);
+        Expect(difference.empty(), "KNOWN GAP, " + scene.name + ": the two sides agree: " + difference);
+    }
+    World world;
+    try {
+        OperatorHost host(MakeOperatorBoundary(world));
+        const auto reply = host.Press(PanelPress(WpdAgentV3CameraSettingsAction::DiscardPlan, 1));
+        Expect(reply.success && reply.code.empty(), "KNOWN GAP, a discard press with no confirmation standing is taken (refused with: " + reply.code + ")");
+        host.Settle();
+        Expect(world.a.write_begins + world.b.write_begins == 0, "a discard press with no confirmation standing sent nothing to a camera");
+        (void)host.Shutdown();
+    } catch (const std::exception& error) {
+        Expect(false, std::string("the operator side stopped with an exception: ") + error.what());
     }
 }
 
@@ -1782,8 +2057,9 @@ int main(int argc, char** argv) {
     const bool dev = mode == "all" || mode == "dev";
     const bool agreement = mode == "all" || mode == "agreement";
     const bool pipe = mode == "all" || mode == "pipe";
-    if (!dev && !agreement && !pipe) {
-        std::cerr << "mode must be dev, agreement, pipe or empty\n";
+    const bool gap = mode == "all" || mode == "gap";
+    if (!dev && !agreement && !pipe && !gap) {
+        std::cerr << "mode must be dev, agreement, pipe, gap or empty\n";
         return 2;
     }
     try {
@@ -1796,9 +2072,12 @@ int main(int argc, char** argv) {
             DevEntries();
             DevOversightControl();
             DevWindowSource(root);
+            AgentCloseWaitSource(root);
+            DevTickRefresh();
         }
         if (agreement) Agreement();
         if (pipe) PipeChecks();
+        if (gap) GapDiscardWithNoPlan();
     } catch (const std::exception& error) {
         std::cerr << "FAILED with an exception: " << error.what() << "\n";
         return 1;
