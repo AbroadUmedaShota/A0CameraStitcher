@@ -179,18 +179,16 @@ void PrepareLiveRuntime(){
     if(!fixed_source.loaded_v3)return;
     const auto& loaded=*fixed_source.loaded_v3;
     try{
-        LiveRegistrationRuntime::Config config;
-        if(live_design_override)config.design=*live_design_override;
-        config.base_pose=loaded.condition.base_pose;
-        config.live_enabled=loaded.condition.registration.live.has_value();
-        config.mount=mount_orientation;
-        config.condition_sha256=loaded.file_sha256;
-        config.placement=live_placement_carry;
-        config.hand_check=CountedHandChecker(live_hand_check_override?live_hand_check_override:MakeWindowHandChecker(loaded));
-        config.mapping_check=live_mapping_check_override?live_mapping_check_override:MakeWindowMappingChecker(loaded);
-        // A condition that has a live estimate is never given an estimate that goes unchecked: a missing check is a mistake of the setup, not a pass.
-        if(config.live_enabled && (!config.mapping_check || !config.hand_check))throw std::logic_error("the live registration needs its position checks");
-        config.log=[](const std::string& line){Log(line);};
+        // The configuration is made by live_hand_lane.hpp (LiveRuntimeConfigFor), the one place that the operator app's camera agent makes it as well: a
+        // condition that has a live estimate is never given an estimate that goes unchecked (a missing check throws there).
+        LiveRuntimeSetup setup;
+        setup.design=live_design_override;
+        setup.mount=mount_orientation;
+        setup.placement=live_placement_carry;
+        setup.hand_check=CountedHandChecker(live_hand_check_override?live_hand_check_override:MakeWindowHandChecker(loaded));
+        setup.mapping_check=live_mapping_check_override?live_mapping_check_override:MakeWindowMappingChecker(loaded);
+        setup.log=[](const std::string& line){Log(line);};
+        const auto config=LiveRuntimeConfigFor(loaded,std::move(setup));
         const char* reason=!live_placement_carry.Configured()?"start":live_placement_carry.ConditionSha256()!=loaded.file_sha256?"condition-changed":"resumed";
         auto runtime=std::make_shared<LiveRegistrationRuntime>(config,loaded.profile.parameters);
         live_placement_carry=runtime->PlacementMachine();
@@ -207,42 +205,12 @@ void PrepareLiveRuntime(){
 }
 // The button "自動調整" (the estimate button, named so with a condition v3; #437): one estimate is asked for, and the state row says so. False when there is no live
 // estimate to ask for (no runtime, or the condition has no registration.live): the request is ignored like any other position request.
-// A request while an estimate is asked for or running is taken as given: the state row already says "合成中".
+// What the press does, when it is not pressed through and what it says is live_hand_lane.hpp (LiveHandLane::PressEstimate), the one place that the operator
+// app's button goes through as well.
 // `drawn`: the plan that the picture on the screen was drawn with. The window procedure calls this under merged.mutex and gives merged.drawn_plan, so nothing
-// here may take that lock (DrawnPlanSnapshot, UpdateHandUndrawnMark): the window's mark is read as it is, with the plan that is given.
+// here may take that lock (DrawnPlanSnapshot, UpdateHandUndrawnMark): the lane reads its mark as it is, with the plan that is given.
 bool AskLiveEstimate(const std::shared_ptr<const FixedPreviewPlan>& drawn){
-    if(!live_runtime || !live_runtime->Enabled())return false;
-    // While a check of a hand press runs, presses wait for it, or the position that a check of the window was given is not on the screen yet (it waits to be
-    // drawn, or it is P and the picture was not drawn with it), the button is not accepted: the presses go in first (all of them), and the button is pressed
-    // again once the position has stopped moving. Nothing is dropped, and no estimate is asked for. The sentence stays until the hand has stopped moving
-    // (LiveEstimateRefusalEndsWhenStill); the button pressed again meanwhile is only logged, so that what is said after it is kept. The window's mark may come
-    // down a tick late; it holds the button only while the picture is not drawn with P. A position that cannot be drawn (its bake failed) does not hold the
-    // button: the sentence of that failure asks for it. (A capture that holds P says its own sentence.)
-    {
-        const auto status=live_runtime->Status();
-        // A position corrected from the photos waits to be drawn (#437): the machine would refuse the button as busy and say nothing. The sentence says why
-        // and goes once the screen is drawn with the position in force; what waits is not changed.
-        if(status.placement.photo_corrected_wanted){
-            LiveHandLog("C ui_live_estimate_requested=1 result=photo-correction-drawing quality_accepted=0");
-            SetLiveNotice(LiveEstimateRefusedByPhotoCorrectionText(),true);
-            return true;
-        }
-        const bool awaiting_draw=(status.placement.hand_wanted.has_value() || (hand_undrawn && !live_runtime->DrawnWithPlacement(drawn))) && !status.bake_failed;
-        if((LiveHandBusy() || hand_queued_presses || awaiting_draw) && !status.placement.capturing){
-            LiveHandLog("C ui_live_estimate_requested=1 result=hand-busy presses_waiting="+std::to_string(hand_queued_presses)+" awaiting_draw="+(awaiting_draw?"1":"0")+" quality_accepted=0");
-            if(live_notice!=LiveEstimateRefusedByHandText())SetLiveNotice(LiveEstimateRefusedByHandText());
-            return true;
-        }
-    }
-    const auto result=live_runtime->RequestEstimate(LiveEstimateAsk::button);
-    LiveHandLog(std::string("C ui_live_estimate_requested=1 result=")+(result==LiveAskResult::accepted?"accepted":result==LiveAskResult::capturing?"capturing":"busy")+" quality_accepted=0");
-    // Empty when the estimate is asked for. A press while one is asked for or running says nothing more: the state row says so already, and a
-    // notice would stay after the estimate ended.
-    if(result!=LiveAskResult::busy)SetLiveNotice(LiveEstimateRefusedText(result));
-    // The estimate is the position from now on: a press that comes after it is not waited for on the picture of a position that it replaces. (The mark is
-    // up here only when the picture is drawn with P already, or when the bake of P failed.)
-    if(result==LiveAskResult::accepted)hand_undrawn=false;
-    return true;
+    return live_hand.PressEstimate(drawn).Taken();
 }
 // A shot that ended with a JPEG made with the registered composite (#437): the JPEG was made with the position the live C drew (or, when the
 // cheap check refused it, with the condition's own), and the live C keeps that position, its source and its serial. A JPEG remade with a position
@@ -412,20 +380,18 @@ void PublishFixedC(const FixedPreviewChoice& choice,const a0::m2::render::BgrIma
     }catch(const std::exception&){not_drawn(LiveCompositeDrawFailedText());}
 }
 // The frames that the worker of the live registration estimates from (#417 LC): the same reduced and oriented pair that C is drawn
-// from. LivePairReady is cheap (timestamps only); SnapshotLivePair copies and reduces. Neither holds a camera lock longer than a copy.
+// from. LivePairReady is cheap (timestamps only); SnapshotLivePair copies and reduces. Neither holds a camera lock longer than a copy. When a pair is
+// fresh and how it is reduced is live_composite_frame.hpp (LiveEstimatePairReady, SnapshotReducedLivePair), which the operator app's camera agent calls too.
 bool LivePairReady(){
     std::array<Clock::time_point,2> time{};std::array<bool,2> present{};
     for(int i=0;i<2;++i){auto& c=*cameras[i];std::lock_guard lock(c.mutex);time[i]=c.last;present[i]=!c.pixels.bytes.empty();}
-    return !stopping && present[0] && present[1] && PreviewPairFresh(Clock::now(),time[0],time[1]);
+    return !stopping && LiveEstimatePairReady(present[0],present[1],time[0],time[1],Clock::now());
 }
 bool SnapshotLivePair(a0::m2::render::BgrImage& small_a,a0::m2::render::BgrImage& small_b){
     Pixels a,b;Clock::time_point time_a{},time_b{};
     for(int i=0;i<2;++i){auto& c=*cameras[i];std::lock_guard lock(c.mutex);
         if(i==0){a=c.pixels;time_a=c.last;}else{b=c.pixels;time_b=c.last;}}
-    if(a.bytes.empty() || b.bytes.empty() || !PreviewPairFresh(Clock::now(),time_a,time_b))return false;
-    auto pair=ReduceLivePair(a,b,mount_orientation);
-    small_a=std::move(pair.a);small_b=std::move(pair.b);
-    return true;
+    return SnapshotReducedLivePair(a,b,time_a,time_b,Clock::now(),mount_orientation,small_a,small_b);
 }
 // The loop of C. With a live registration (condition v3) a second thread runs for as long as this loop does: the worker that
 // estimates, bakes camera B's table again and swaps the plan. This loop only reads the plan in force (a shared_ptr under a mutex), so
@@ -439,11 +405,14 @@ void MergeLoop(std::stop_token stop){
         try{
             // The estimator is made here, before the worker exists: what making it throws is logged below and C stays on the fixed
             // mapping. Inside the worker's own function nothing would catch it. The condition's ranges go with it (the plan does not
-            // carry them); fixed_source is only read while this loop runs.
+            // carry them); fixed_source is only read while this loop runs. How the estimator is connected (the base plan, the entrance, the
+            // ranges) is live_registration_runtime.hpp (MakeRuntimeLiveEstimator), the one place that the operator app's camera agent connects it.
             const LiveEstimator estimator=live_estimator_override?live_estimator_override:
-                MakeLiveEstimator([runtime]{return runtime->BasePlan();},runtime->Design(),ConnectedLiveEstimatorEntrance(),
-                    fixed_source.loaded_v3?std::optional<LiveRegistrationRanges>(LiveRegistrationRangesOf(fixed_source.loaded_v3->condition.registration)):std::nullopt);
+                MakeRuntimeLiveEstimator(runtime,ConnectedLiveEstimatorEntrance(),LiveRegistrationRangesOfSource(fixed_source));
             live_worker=std::jthread([runtime,estimator](std::stop_token live_stop){
+                // The worker's priority is the one place of every host (kLiveRegistrationWorkerPriority): as it was started, unless it says one step lower.
+                std::optional<ScopedThreadPriority> lowered;
+                if constexpr(kLiveRegistrationWorkerPriority==LiveWorkerPriority::below_normal)lowered.emplace(THREAD_PRIORITY_BELOW_NORMAL);
                 LiveFrameSource frames;
                 frames.ready=[]{return LivePairReady();};
                 frames.snapshot=[](a0::m2::render::BgrImage& a,a0::m2::render::BgrImage& b){return SnapshotLivePair(a,b);};

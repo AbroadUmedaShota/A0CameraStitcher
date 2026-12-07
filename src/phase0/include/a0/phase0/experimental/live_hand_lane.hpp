@@ -1,6 +1,7 @@
 #pragma once
 // The hand steps of the live C without a window: how a press of a hand button is taken, how presses that come while a check runs are added up,
-// when the sum is checked, what is checked again, what is dropped and what the sentence says, and the checks that the runtime is given. The
+// when the sum is checked, what is checked again, what is dropped and what the sentence says, the checks that the runtime is given, the
+// configuration of the runtime of a session (LiveRuntimeConfigFor) and the buttons "自動に戻す" and "自動調整" (PressEstimate). The
 // development preview calls these functions from its buttons and its timer and keeps the buttons, the layout and the capture's own rows to
 // itself; any other host that lets a person move C by hand calls the same functions, so that a hand step is taken in one place of C++.
 //
@@ -150,6 +151,38 @@ struct LiveHandCheckCounters {std::atomic<int> running{0},peak{0},total{0};};
     };
 }
 
+// ---- The runtime of a session (the same for every host) -----------------------------------------------------------------------------
+// What a host gives the runtime of a session besides the condition. The checks are made by the host (MakeLiveHandChecker, MakeLiveMappingChecker,
+// through its own gate), so that it can count them or give a test's own.
+struct LiveRuntimeSetup {
+    a0::m2::experimental::MountOrientation mount{a0::m2::experimental::MountOrientation::normal};
+    std::optional<LivePlacementMachine> placement;   // the machine of the sessions before: P is carried across them (empty: none)
+    LiveHandChecker hand_check;                      // the check of a hand step
+    LiveMappingChecker mapping_check;                // the check of an estimate's position before it is drawn
+    std::function<void(const std::string&)> log;     // one line per event; may be empty
+    std::optional<LiveTrackerDesign> design;         // empty: the runtime's own (kLiveTrackerDesignDraft)
+    // The host has an entrance of the estimate to give the worker. False: the machine is told that the condition has no live estimate, so that no
+    // estimate is ever asked for (at the start of a session or by a button), whatever the condition says.
+    bool estimate_connected{true};
+};
+// The configuration of the runtime of a session for a condition v3, as the development preview has always made it: the condition's base pose and file,
+// a live estimate when the condition has registration.live (and the host has the entrance), and the position of the sessions before. A condition that has
+// a live estimate is never given an estimate that goes unchecked: a missing check is a mistake of the setup, not a pass (std::logic_error).
+[[nodiscard]] inline LiveRegistrationRuntime::Config LiveRuntimeConfigFor(const a0::m2::experimental::LoadedFixedCompositeConditionV3& loaded,LiveRuntimeSetup setup){
+    LiveRegistrationRuntime::Config config;
+    if(setup.design)config.design=*setup.design;
+    config.base_pose=loaded.condition.base_pose;
+    config.live_enabled=loaded.condition.registration.live.has_value() && setup.estimate_connected;
+    config.mount=setup.mount;
+    config.condition_sha256=loaded.file_sha256;
+    config.placement=std::move(setup.placement);
+    config.hand_check=std::move(setup.hand_check);
+    config.mapping_check=std::move(setup.mapping_check);
+    if(config.live_enabled && (!config.mapping_check || !config.hand_check))throw std::logic_error("the live registration needs its position checks");
+    config.log=std::move(setup.log);
+    return config;
+}
+
 // ---- What the lane reads of its host ----------------------------------------------------------------------------------------------------
 // `log` and `redact` are copied when a check starts and are called from the check's thread until ~LiveHandLane returns: whatever they point at
 // must live longer than the lane. The others are called by the thread that calls the lane.
@@ -191,6 +224,21 @@ enum class LiveReturnPressResult {
 struct LiveReturnPress {
     LiveReturnPressResult kind{LiveReturnPressResult::no_session};
     LiveHandResult result;
+};
+
+// What the button "自動調整" came to (LiveHandLane::PressEstimate). `answer` is the runtime's answer when `kind` is `answered`.
+enum class LiveEstimatePressResult {
+    no_session,                 // no runtime: nothing was done and nothing is said
+    disabled,                   // the runtime has no live estimate (the condition has no registration.live): nothing was done and nothing is said
+    photo_correction_drawing,   // a position corrected from the photos waits to be drawn: not pressed through, and the sentence says why
+    hand_busy,                  // a check of a hand press runs, presses wait, or a hand position is not on the screen yet: not pressed through
+    answered                    // the runtime was asked for one estimate (accepted, busy: one is asked for or runs, capturing: a capture holds P)
+};
+struct LiveEstimatePress {
+    LiveEstimatePressResult kind{LiveEstimatePressResult::no_session};
+    LiveAskResult answer{LiveAskResult::busy};
+    // Whether the press was taken as a press of the button at all (every kind but no_session and disabled): the window's answer to its button.
+    [[nodiscard]] bool Taken() const {return kind!=LiveEstimatePressResult::no_session && kind!=LiveEstimatePressResult::disabled;}
 };
 
 class LiveHandLane {
@@ -530,6 +578,52 @@ public:
         const bool photo_waiting=before.placement.photo_corrected_wanted.has_value();
         SetNotice(LiveReturnToAutomaticText(press.result,photo_waiting,returning,before.bake_failed,estimate_button),
             press.result.outcome==LiveHandOutcome::accepted || (press.result.outcome==LiveHandOutcome::refused_not_drawn && !before.bake_failed));
+        return press;
+    }
+    // The button "自動調整" (#437), for every host: one estimate is asked for, and the state row says so. Nothing is done and nothing is said when there is
+    // no live estimate to ask for (no runtime, or the condition has no registration.live). A press while an estimate is asked for or running is taken as
+    // given: the state row already says "合成中". These are the statements of the development preview's button as they were (AskLiveEstimate).
+    //  - While a check of a hand press runs, presses wait for it, or the position that a check of this lane was given is not on the screen yet (it waits to
+    //    be drawn, or it is P and the picture was not drawn with it), the button is not accepted: the presses go in first (all of them), and the button is
+    //    pressed again once the position has stopped moving. Nothing is dropped, and no estimate is asked for. The sentence stays until the hand has
+    //    stopped moving (EstimateRefusalEndsWhenStill); the button pressed again meanwhile is only logged, so that what is said after it is kept. A
+    //    position that cannot be drawn (its bake failed) does not hold the button: the sentence of that failure asks for it. (A capture that holds P says
+    //    its own sentence.)
+    //  - A position corrected from the photos waits to be drawn: the machine would refuse the button as busy and say nothing. The sentence says why and
+    //    goes once the screen is drawn with the position in force; what waits is not changed.
+    // `drawn`: the plan that the picture on the screen was drawn with, given by the caller. The development preview calls this under the lock of its
+    // picture, so nothing here reads the host's plan that is drawn (DrawnPlan, UpdateUndrawnMark): the mark is read as it is, with the plan that is given.
+    LiveEstimatePress PressEstimate(const std::shared_ptr<const FixedPreviewPlan>& drawn){
+        LiveEstimatePress press;
+        const auto runtime=Runtime();
+        if(!runtime){press.kind=LiveEstimatePressResult::no_session;return press;}
+        if(!runtime->Enabled()){press.kind=LiveEstimatePressResult::disabled;return press;}
+        {
+            const auto status=runtime->Status();
+            if(status.placement.photo_corrected_wanted){
+                Log("C ui_live_estimate_requested=1 result=photo-correction-drawing quality_accepted=0");
+                SetNotice(LiveEstimateRefusedByPhotoCorrectionText(),true);
+                press.kind=LiveEstimatePressResult::photo_correction_drawing;
+                return press;
+            }
+            const bool awaiting_draw=(status.placement.hand_wanted.has_value() || (undrawn && !runtime->DrawnWithPlacement(drawn))) && !status.bake_failed;
+            if((Busy() || queued_presses || awaiting_draw) && !status.placement.capturing){
+                Log("C ui_live_estimate_requested=1 result=hand-busy presses_waiting="+std::to_string(queued_presses)+" awaiting_draw="+(awaiting_draw?"1":"0")+" quality_accepted=0");
+                if(notice!=LiveEstimateRefusedByHandText())SetNotice(LiveEstimateRefusedByHandText());
+                press.kind=LiveEstimatePressResult::hand_busy;
+                return press;
+            }
+        }
+        const auto result=runtime->RequestEstimate(LiveEstimateAsk::button);
+        Log(std::string("C ui_live_estimate_requested=1 result=")+(result==LiveAskResult::accepted?"accepted":result==LiveAskResult::capturing?"capturing":"busy")+" quality_accepted=0");
+        // Empty when the estimate is asked for. A press while one is asked for or running says nothing more: the state row says so already, and a
+        // notice would stay after the estimate ended.
+        if(result!=LiveAskResult::busy)SetNotice(LiveEstimateRefusedText(result));
+        // The estimate is the position from now on: a press that comes after it is not waited for on the picture of a position that it replaces. (The mark is
+        // up here only when the picture is drawn with P already, or when the bake of P failed.)
+        if(result==LiveAskResult::accepted)undrawn=false;
+        press.kind=LiveEstimatePressResult::answered;
+        press.answer=result;
         return press;
     }
 
