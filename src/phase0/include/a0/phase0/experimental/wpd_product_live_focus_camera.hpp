@@ -67,8 +67,9 @@ struct ProductLiveCamera final:LiveCameraCore<ProductLiveCamera> {
     // Between two frames: a reserved press runs, then the turn is taken for the next frame before its BEGIN.
     void BetweenFrames(){(void)ProductLiveFocusBetweenFrames(focus_turn_,*this);}
     void OnTransferFailed(const WpdLiveViewTransferResult&){focus_turn_.EndFrame(std::nullopt);}
-    // The END of the frame was confirmed: the turn is given back before the decode, so a press can be reserved while the frame is decoded.
-    void OnTransferEnded(){focus_turn_.EndFrame(std::nullopt);}
+    // The END of the frame was confirmed: the turn is given back before the decode, so a press can be reserved while the frame is decoded,
+    // and a press made during this transfer becomes pending for the next BetweenFrames.
+    void OnTransferEnded(){focus_turn_.TransferEnded();}
     // Called by the worker after the decode of this frame succeeded: keeps the bytes that were decoded (the worker's own copy).
     void OnFrame(std::span<const unsigned char> payload,const Pixels& decoded){
         const auto jpeg=D810PreviewJpeg(payload);
