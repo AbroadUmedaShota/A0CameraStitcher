@@ -33,6 +33,9 @@ internal static partial class WpdCaptureStageContracts
         await CalibrationClientShapesAsync();
         await CalibrationStageAsync();
         await CalibrationFlowAndLostStateAsync();
+        await CalibrationFlowGivesBackTheHeldResultAndItsOutputAsync();
+        await CalibrationOfAnAgentThatRefusesChangesNothingAsync();
+        await CalibrationHeldResultIsGivenBackWhenTheAgentIsGoneAsync();
         await CalibrationWindowAsync();
         var root = Directory.CreateTempSubdirectory("a0-wpd-capture-screen-");
         var client = new FakeClient();
@@ -173,7 +176,7 @@ internal static partial class WpdCaptureStageContracts
             {
                 await stage.ApplyStateAsync(State(fixture));
                 Check.False(stage.CaptureCommand.CanExecute(null), "Capture progress cannot start a second capture.");
-                Check.False(stage.IsResultVisible || stage.ExportCommand.CanExecute(null), "No capture result is offered during progress.");
+                Check.False(stage.HasHeldResult || stage.ExportCommand.CanExecute(null), "No capture result is offered during progress.");
                 Check.True(window.BuildTechnicalDetail().Contains($"capture={phase}", StringComparison.Ordinal),
                     "The technical dialog follows the trusted capture phase.");
             }
@@ -222,7 +225,7 @@ internal static partial class WpdCaptureStageContracts
             Check.True(client.Calls.SequenceEqual(capturePresses), "Retake sends neither a new capture nor a hold release.");
             Check.True(File.ReadAllBytes(destination).SequenceEqual(jpeg), "Retake leaves the exported composite intact.");
             await stage.ApplyStateAsync(ended with { });
-            Check.False(stage.IsResultVisible, "Polling the dismissed result stays in preparation.");
+            Check.False(stage.HasHeldResult, "Polling the dismissed result stays in preparation.");
 
             var noCondition = State("state-capture-no-condition");
             await stage.ApplyStateAsync(noCondition with
@@ -240,7 +243,7 @@ internal static partial class WpdCaptureStageContracts
             var hold = holdState.Holds.Single();
             Check.Equal("CameraInspectionRequired", stage.CaptureBlocker ?? string.Empty);
             Check.False(stage.CaptureCommand.CanExecute(null), "A camera hold blocks another capture.");
-            Check.True(stage.IsResultVisible, "An uncertain shutter first shows the result and its hold.");
+            Check.True(stage.HasHeldResult, "An uncertain shutter first shows the result and its hold.");
             Reach(window, canvas, "WpdRetake").Command.Execute(null);
             Check.True(stage.IsPreparationVisible && stage.Holds.Single() == hold,
                 "Returning to preparation keeps the hold until its own confirmed action.");
@@ -581,7 +584,7 @@ internal static partial class WpdCaptureStageContracts
             // The capture result and the settings screen have no AutoAdjust.
             var callsBeforeScreens = client.Calls.Count;
             await stage.ApplyStateAsync(State("state-capture-no-condition"));
-            Check.True(stage.IsResultVisible && Shown(window, "WpdAutoAdjust") is null,
+            Check.True(stage.HasHeldResult && Shown(window, "WpdAutoAdjust") is null,
                 "The capture result screen has no AutoAdjust.");
             Check.False(stage.AutoAdjustCommand.CanExecute(null), "AutoAdjust cannot be pressed from the result screen.");
             Reach(window, canvas, "WpdRetake").Command.Execute(null);

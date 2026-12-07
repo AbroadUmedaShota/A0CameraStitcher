@@ -310,6 +310,22 @@ public sealed class WpdCalibrationViewModel : ObservableObject
     }
 
     /// <summary>
+    /// The Agent is gone and nothing will be read from it again, so a flow that was open when its state was lost can no longer be taken as
+    /// open. What the screen holds of the calibration was already dropped by <see cref="Reset"/>; this only forgets that the last answer was
+    /// not idle. A state that is merely missed while the Agent runs is not this.
+    /// </summary>
+    internal void OnAgentGone()
+    {
+        if (_closed || !_lastReadActive)
+        {
+            return;
+        }
+
+        _lastReadActive = false;
+        Notify();
+    }
+
+    /// <summary>
     /// Reads the calibration once. The caller holds the lock of the Agent. A read is not a press. A read that gets no answer changes
     /// nothing on the screen and is asked again by the next read of the state; a violation of the agreement is the caller's to handle.
     /// </summary>

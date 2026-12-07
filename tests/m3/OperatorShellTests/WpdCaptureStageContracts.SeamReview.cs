@@ -202,7 +202,7 @@ internal static partial class WpdCaptureStageContracts
             client.AcceptHello();
             // An Agent that says it has no seam view: asked once, never again, and there is no entrance.
             await stage.ApplyStateAsync(EndedWithRun(root.FullName, "run-111-1", out _));
-            Check.True(stage.ResultImage is not null && stage.IsResultVisible, "The checked composite is shown.");
+            Check.True(stage.ResultImage is not null && stage.HasHeldResult, "The checked composite is shown.");
             Check.Equal(1, client.SeamViewReads);
             Check.False(stage.HasSeamReview, "An Agent without the operation has no entrance.");
             stage.RetakeCommand.Execute(null);

@@ -162,7 +162,11 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         {
             ProblemReported = OnCalibrationProblemAsync,
         };
-        _calibrationPage.PropertyChanged += (_, _) => NotifyControls();
+        _calibrationPage.PropertyChanged += (_, _) =>
+        {
+            HoldResultThroughFlow();
+            NotifyControls();
+        };
         _calibrationPage.FlowStarted += OnCalibrationFlowStarted;
     }
 
@@ -191,13 +195,17 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
     public WpdCalibrationViewModel Calibration => _calibrationPage;
 
     /// <summary>
-    /// False while the calibration flow is open, and while an Agent that has the calibration has no answer of it on the screen (the state
-    /// was lost, or it came back and the answer is not read yet): the capture button, its reason and the settings entrance are not shown then.
-    /// The live button is not among them.
+    /// False while the calibration flow is open, while an Agent that has the calibration has no answer of it on the screen (the state
+    /// was lost, or it came back and the answer is not read yet), and while a result that was held through the flow has not yet been compared
+    /// with the Agent's state: the capture button, its reason and the settings entrance are not shown then. The live button is not among them.
     /// </summary>
     public bool IsCaptureControlsVisible => !CalibrationHoldsCaptureControls;
 
-    private bool CalibrationHoldsCaptureControls => _calibrationPage.IsActive || _calibrationPage.IsAnswerPending;
+    // The last term keeps the capture button away from the moment the flow has closed until the state is read: a new capture there would
+    // replace a result that nobody chose to retake. It is true only after a result was held while the flow was open (an Agent without the
+    // calibration never has one).
+    private bool CalibrationHoldsCaptureControls =>
+        _calibrationPage.IsActive || _calibrationPage.IsAnswerPending || _resultSpansFlow;
 
     /// <summary>
     /// The result is on the screen. It is hidden while the calibration flow is open (the flow's page takes the place), and after the flow it
@@ -364,7 +372,9 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
     // ResultOnScreen is the same as having a result, so these are what they were.
     public bool IsPreparationVisible => !ResultOnScreen && !_showSettings;
     public bool IsSettingsVisible => !ResultOnScreen && _showSettings;
-    public bool IsResultVisible => _result is not null;
+    // Whether a result is held, not whether it is on the screen (it is hidden while the calibration flow is open): what is shown is
+    // IsResultPanelVisible, and no XAML binds this.
+    internal bool HasHeldResult => _result is not null;
     public ImageSource? LiveImage => _liveImage;
     public int LivePictureWidth => _liveFrame?.Width ?? 0;
     public int LivePictureHeight => _liveFrame?.Height ?? 0;
@@ -646,8 +656,8 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         }
     }
 
-    private bool CurrentAgentIsRunning() => _host is null ||
-        _host.Snapshot is { Phase: WpdAgentLifecyclePhase.Running } snapshot && snapshot.Generation == _generation;
+    private bool CurrentAgentIsRunning() => _options.AgentIsRunning?.Invoke() ?? (_host is null ||
+        _host.Snapshot is { Phase: WpdAgentLifecyclePhase.Running } snapshot && snapshot.Generation == _generation);
 
     private async Task ReadRecordingDestinationPreparationAsync(IWpdCameraAgentClientV3 client, CancellationToken token)
     {
@@ -804,6 +814,14 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         if (_state?.Capture.Status is null or WpdV3CaptureStatus.StoppingLive or WpdV3CaptureStatus.Capturing or WpdV3CaptureStatus.Composing)
             _waitingForCapture = false;
 
+        // An Agent that is gone sends no state again, so a result held through a flow would stay hidden for good and could not be output. It is
+        // shown as it was held. A state that is only missed while the Agent still runs is not this, and the result stays hidden.
+        if (_state is null && !_closing && !CurrentAgentIsRunning())
+        {
+            _calibrationPage.OnAgentGone();
+            _resultSpansFlow = false;
+        }
+
         ReconcileResultAfterCalibration();
         var ended = _state?.Capture.Result;
         if (ended is not null && ended.RunId != _dismissedRunId && _result is null)
@@ -813,6 +831,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
             _resultHoldRows = _state!.Holds.SelectMany(hold => hold.ResultRows).ToArray();
             _notice = string.Empty;
             ClearSeamReview();
+            HoldResultThroughFlow();
             NotifyControls();
             if (ended.Kind == WpdV3ResultKind.Composite && ShowOutput)
                 await VerifyResultAsync(ended).ConfigureAwait(true);
@@ -1117,7 +1136,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
 
         if (_calibrationPage.IsFlowOpen)
         {
-            _resultSpansFlow = true;
+            HoldResultThroughFlow();
             return;
         }
 
@@ -1126,7 +1145,18 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         _resultSpansFlow = false;
         if (_state.Capture.Result is { } held && held.RunId == _result.RunId)
             return;
+        // The sentence that the flow left in the notice (a refused press) is not about this result and stays.
+        var notice = _notice;
         ClearResult();
+        _notice = notice;
+    }
+
+    // A result that is held while the flow is open stays hidden until the flow has ended and the Agent's state has been compared with it.
+    // This is told by the flow's change and by a result that arrives, besides the comparison above.
+    private void HoldResultThroughFlow()
+    {
+        if (_result is not null && _calibrationPage.IsFlowOpen)
+            _resultSpansFlow = true;
     }
 
     // A flow that starts while the settings screen is shown takes its place beside the preparation screen. The settings screen is closed
@@ -1285,8 +1315,6 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
 
     private void NotifyControls()
     {
-        if (_result is not null && _calibrationPage.IsFlowOpen)
-            _resultSpansFlow = true;
         OnPropertyChanged(string.Empty);
         _focus.NotifyCanExecuteChanged();
         _capture.NotifyCanExecuteChanged();

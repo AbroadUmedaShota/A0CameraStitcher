@@ -53,12 +53,15 @@ internal static class WpdCalibrationContracts
         Rows = chip.Length > 0 ? new[] { Row("chip", chip) } : [],
     };
 
+    // The verdict and the kind go together as the agreement says: a kind other than none exactly when the verdict is usableUnverified.
     internal static WpdV3CalibrationOutcome Outcome(int outcomeId = 7, string runId = "run-1-1",
-        IReadOnlyList<WpdV3OutcomeImage>? images = null, WpdV3SeamColumns? seam = null) => new()
+        IReadOnlyList<WpdV3OutcomeImage>? images = null, WpdV3SeamColumns? seam = null,
+        WpdV3OutcomeVerdict verdict = WpdV3OutcomeVerdict.Usable,
+        WpdV3UnverifiedKind unverifiedKind = WpdV3UnverifiedKind.None) => new()
     {
         OutcomeId = outcomeId,
-        Verdict = WpdV3OutcomeVerdict.Usable,
-        UnverifiedKind = WpdV3UnverifiedKind.None,
+        Verdict = verdict,
+        UnverifiedKind = unverifiedKind,
         RunId = runId,
         Images = images ?? [],
         SeamColumns = seam,
@@ -98,7 +101,8 @@ internal static class WpdCalibrationContracts
         yield return ("computing", Make(WpdV3CalibrationPhase.Computing, 4, busy: true, choices: [Choice(WpdV3RecalibrationAction.Abort)]));
         yield return ("result", Make(WpdV3CalibrationPhase.Result, 4, outcome: Outcome(),
             choices: [Choice(WpdV3RecalibrationAction.Use), Choice(WpdV3RecalibrationAction.Retake), Choice(WpdV3RecalibrationAction.Quit, safe: true)]));
-        yield return ("result-unchecked", Make(WpdV3CalibrationPhase.Result, 5, outcome: Outcome(9),
+        yield return ("result-unchecked", Make(WpdV3CalibrationPhase.Result, 5,
+            outcome: Outcome(9, verdict: WpdV3OutcomeVerdict.UsableUnverified, unverifiedKind: WpdV3UnverifiedKind.Unchecked),
             choices: [Choice(WpdV3RecalibrationAction.UseUnchecked), Choice(WpdV3RecalibrationAction.Retake), Choice(WpdV3RecalibrationAction.Quit, safe: true)]));
         yield return ("committing", Make(WpdV3CalibrationPhase.Committing, 5, busy: true, outcome: Outcome(9)));
         yield return ("composing", Make(WpdV3CalibrationPhase.Composing, 5, busy: true));
@@ -669,7 +673,8 @@ internal static class WpdCalibrationContracts
             }
 
             var result = Make(WpdV3CalibrationPhase.Result, 4,
-                choices: [Choice(WpdV3RecalibrationAction.Use), Choice(WpdV3RecalibrationAction.Quit, safe: true)],
+                choices: [Choice(WpdV3RecalibrationAction.Use), Choice(WpdV3RecalibrationAction.Retake),
+                    Choice(WpdV3RecalibrationAction.Quit, safe: true)],
                 outcome: Outcome(7, RunId,
                     [Named(WpdV3OutcomePart.Sample, sampleBytes), Named(WpdV3OutcomePart.SeamCrops, cropsBytes)],
                     new WpdV3SeamColumns { NewPx = 250, PreviousPx = 500 }));
@@ -877,6 +882,20 @@ internal static class WpdCalibrationContracts
             var other = File.ReadAllText(Path.Combine(root!.FullName, "src", "m3", "OperatorShell", name));
             Check.Equal(0, other.Split("RecalibrationAsync(").Length - 1);
             Check.Equal(0, other.Split("PressCommand.Execute").Length - 1);
+        }
+
+        // Having a result is not being shown: no XAML binds the stage's "is a result held" (the picture and the rows of a result are shown by
+        // IsResultPanelVisible alone, so the picture is never shown without its unconfirmed row). The old name of it is gone as well.
+        var xamlFiles = Directory.EnumerateFiles(Path.Combine(root!.FullName, "src", "m3"), "*.xaml", SearchOption.AllDirectories)
+            .Where(path => !path.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase) &&
+                           !path.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase))
+            .ToArray();
+        Check.True(xamlFiles.Length > 0, "The XAML files of the app were found.");
+        foreach (var xaml in xamlFiles)
+        {
+            var markup = File.ReadAllText(xaml);
+            Check.False(markup.Contains("IsResultVisible", StringComparison.Ordinal) || markup.Contains("HasHeldResult", StringComparison.Ordinal),
+                $"No XAML binds whether a result is held ({Path.GetFileName(xaml)}).");
         }
 
         // It judges nothing: no verdict, no mark, no measured number is read, and nothing reads a file, a setting or the environment on its own.
