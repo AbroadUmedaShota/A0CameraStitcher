@@ -2382,6 +2382,10 @@
                                                                     <TextBlock x:Name="WpdCaptureStage_CameraSettingsNotice" Text="{Binding Notice}" TextWrapping="Wrap" Margin="0,6,0,0"
                                                                                Foreground="{StaticResource TextPrimaryBrush}"
                                                                                AutomationProperties.LiveSetting="Polite" controls:LiveRegion.Announce="True" />
+                                                                    <TextBlock x:Name="WpdCaptureStage_CameraSettingsStopNotice" Text="{Binding StopNotice}" TextWrapping="Wrap" Margin="0,6,0,0"
+                                                                               Foreground="{StaticResource TextPrimaryBrush}"
+                                                                               AutomationProperties.LiveSetting="Polite" controls:LiveRegion.Announce="True"
+                                                                               Visibility="{Binding HasStopNotice, Converter={StaticResource BoolToVisibilityConverter}}" />
                                                                 </StackPanel>
                                                                 <Button Content="撮影の準備に戻る" Command="{Binding CloseSettingsCommand}" Margin="0,8,0,0"
                                                                         ToolTip="{Binding ReturnToPreparationReason}" ToolTipService.ShowOnDisabled="True"

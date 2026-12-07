@@ -508,7 +508,7 @@ static class WpdCameraAgentProtocolV3Tests
             }
         }
 
-        Check.Equal(15, cases);
+        Check.Equal(16, cases);
         return Task.CompletedTask;
     }
 
@@ -620,12 +620,32 @@ static class WpdCameraAgentProtocolV3Tests
         Broken("a view serial of 0", root => Put(root, "view.serial", 0));
         Broken("a time in the notice", root => Put(root, "notice", "12:30"));
         Broken("a path in a line", root => Put(root, "view.lines[0]", "C:/Users/a"));
+        Broken("a time in the stop notice", root => Put(root, "stopNotice", "12:30"));
+        Broken("a stop notice that is not a string", root => Put(root, "stopNotice", 1));
+        Broken("no stop notice field", root => Drop(root, "stopNotice"));
         Broken("a sentence of 513 bytes", root => Put(root, "notice", new string('\u3042', 171)));
+        Broken("a stop sentence of 513 bytes", root => Put(root, "stopNotice", new string('\u3042', 171)));
         Broken("an empty offer", root => Put(root, "offer", string.Empty));
         Check.True(WpdCameraAgentProtocolV3Codec.DeserializeCameraSettingsResponse(
             Mutate(Sample, root => Put(root, "notice", new string('\u3042', 170) + "aa")), "wd-0901", Registered).Succeeded,
             "A sentence of 512 bytes is read.");
+        Check.True(WpdCameraAgentProtocolV3Codec.DeserializeCameraSettingsResponse(
+            Mutate(Sample, root =>
+            {
+                Put(root, "notice", new string('\u3042', 170) + "aa");
+                Put(root, "stopNotice", new string('\u3042', 170) + "aa");
+            }), "wd-0901", Registered).Succeeded,
+            "A line and a stop sentence of 512 bytes each are read, one in each field.");
         var state = WpdCameraAgentProtocolV3Codec.DeserializeCameraSettingsResponse(Read(Sample), "wd-0901", Registered).Value!;
+        Check.Equal(string.Empty, state.StopNotice);
+        // The panel that opens while a mismatch of a copy holds the capture and a record is damaged: the line and the stop sentence
+        // are two fields, and both are read whole (joined with a space they would be over 512 bytes, 557, each alone is not).
+        var held = WpdCameraAgentProtocolV3Codec.DeserializeCameraSettingsResponse(
+            Read("camera-settings-panel-opened-held.response.json"), "wd-0901", Registered).Value!;
+        var utf8 = System.Text.Encoding.UTF8;
+        Check.True(held.CaptureHeld && held.Notice.Length != 0 && held.StopNotice.Length != 0, "The held sample carries the line and the stop sentence.");
+        Check.True(utf8.GetByteCount(held.Notice) <= 512 && utf8.GetByteCount(held.StopNotice) <= 512, "Each of the two is at most 512 bytes.");
+        Check.Equal(557, utf8.GetByteCount(held.Notice) + 1 + utf8.GetByteCount(held.StopNotice));
         Check.True(state.Panel!.Headers[1].StartsWith("CAM-A", StringComparison.Ordinal), "A sentence of the panel names the camera.");
         Check.Equal(state.View!.Serial, WpdCameraSettingsPresses.Of(WpdV3CameraSettingsControl.ConfirmWrite, state).SeenViewSerial!.Value);
         return Task.CompletedTask;

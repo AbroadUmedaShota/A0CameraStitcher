@@ -123,6 +123,8 @@ internal static partial class WpdCaptureStageContracts
         Check.Equal(opened.Panel.Summary, panel.Summary);
         Check.Equal(opened.Offer, panel.Offer);
         Check.Equal(opened.Notice, panel.Notice);
+        Check.Equal(opened.StopNotice, panel.StopNotice);
+        Check.False(panel.HasStopNotice, "A line without a stop sentence shows none.");
         Check.Equal(7, panel.Rows.Count);
         foreach (var (row, agentRow) in panel.Rows.Zip(opened.Panel.Rows))
         {
@@ -149,6 +151,15 @@ internal static partial class WpdCaptureStageContracts
             Check.Equal(agentButton.State.Shown, button.IsShown);
             Check.Equal(agentButton.State.Shown && agentButton.State.Enabled, button.Command.CanExecute(null));
         }
+
+        // The panel opened while the capture is held: the line and the stop sentence are the Agent's two fields, both shown.
+        var held = Settings("camera-settings-panel-opened-held");
+        panel.ApplyRead(WpdV3Reply<WpdV3CameraSettings>.Accepted(held));
+        Check.Equal(held.Notice, panel.Notice);
+        Check.Equal(held.StopNotice, panel.StopNotice);
+        Check.True(panel.HasStopNotice && panel.CaptureHeld, "A stop sentence is shown when the Agent gives one.");
+        panel.ApplyRead(WpdV3Reply<WpdV3CameraSettings>.Accepted(opened));
+        Check.False(panel.HasStopNotice, "The stop sentence goes with the line that had it.");
 
         host.CanPress = false;
         panel.NotifyHostChanged();
@@ -347,6 +358,23 @@ internal static partial class WpdCaptureStageContracts
                 Check.True(AutomationProperties.GetName(combo).EndsWith(cell.Alias, StringComparison.Ordinal),
                     "A drop-down is read out with the Agent's row label and camera name.");
             }
+
+            // The stop sentence has a place of its own right under the line, and shows only when the Agent gives one.
+            var noticeBlock = Named<TextBlock>(window, "WpdCaptureStage_CameraSettingsNotice");
+            var stopBlock = Named<TextBlock>(window, "WpdCaptureStage_CameraSettingsStopNotice");
+            Check.False(stopBlock.IsVisible, "No stop sentence is shown when the Agent gives none.");
+            var held = Settings("camera-settings-panel-opened-held");
+            client.CurrentSettings = held;
+            await rig.PollAsync();
+            window.UpdateLayout();
+            Check.True(noticeBlock.IsVisible && noticeBlock.Text == held.Notice, "The line is shown as the Agent said it.");
+            Check.True(stopBlock.IsVisible && stopBlock.Text == held.StopNotice, "The stop sentence is shown as the Agent said it, under the line.");
+            Check.True(stopBlock.TranslatePoint(new Point(0, 0), window).Y > noticeBlock.TranslatePoint(new Point(0, 0), window).Y,
+                "The stop sentence is under the line.");
+            client.CurrentSettings = opened;
+            await rig.PollAsync();
+            window.UpdateLayout();
+            Check.False(stopBlock.IsVisible, "The stop sentence goes when the line that had it is replaced.");
 
             // A button press names only the control: one press, read again afterwards.
             var reads = client.SettingsReads;

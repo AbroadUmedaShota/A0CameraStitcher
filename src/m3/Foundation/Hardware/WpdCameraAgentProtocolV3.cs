@@ -1203,6 +1203,13 @@ public sealed record WpdV3CameraSettings
     /// <summary>The line said after the last press or the last end of a read or a write. May be empty.</summary>
     public required string Notice { get; init; }
 
+    /// <summary>
+    /// The stop sentence that follows <see cref="Notice"/> when it is the line said as the panel opened with the capture held (the
+    /// record that holds it, with the advice on a damaged record), in a field of its own so that neither sentence is cut or left out.
+    /// Empty when the line said has none. The app shows it right under the notice, as it is.
+    /// </summary>
+    public required string StopNotice { get; init; }
+
     /// <summary>The eight buttons, in the order of <see cref="WpdCameraAgentProtocolV3.CameraSettingsControls"/>.</summary>
     public required IReadOnlyList<WpdV3CameraSettingsButton> Controls { get; init; }
 
@@ -2052,7 +2059,7 @@ public static partial class WpdCameraAgentProtocolV3Codec
         }
 
         RequireResultCode(envelope, WpdCameraAgentProtocolV3.ResultCodes.CameraSettings);
-        var fields = ReadExactObject(envelope.Payload, "step", "busy", "captureHeld", "offer", "notice", "controls", "panel", "view");
+        var fields = ReadExactObject(envelope.Payload, "step", "busy", "captureHeld", "offer", "notice", "stopNotice", "controls", "panel", "view");
         var step = (WpdV3CameraSettingsStep)ReadChoice(fields["step"], "step", WpdCameraAgentProtocolV3.CameraSettingsSteps);
         var busy = ReadBool(fields["busy"], "busy");
         var busyStep = step is WpdV3CameraSettingsStep.ReadingForPlan or WpdV3CameraSettingsStep.Writing or
@@ -2118,6 +2125,7 @@ public static partial class WpdCameraAgentProtocolV3Codec
             CaptureHeld = ReadBool(fields["captureHeld"], "captureHeld"),
             Offer = ReadSettingsText(fields["offer"], "offer", allowEmpty: false),
             Notice = ReadSettingsText(fields["notice"], "notice", allowEmpty: true),
+            StopNotice = ReadSettingsText(fields["stopNotice"], "stopNotice", allowEmpty: true),
             Controls = Array.AsReadOnly(controls),
             Panel = panel,
             View = view,
