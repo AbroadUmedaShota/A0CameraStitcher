@@ -1,10 +1,14 @@
 #include "a0/phase0/experimental/capture_stage_text.hpp"
 
+#include <algorithm>
+#include <array>
+#include <cstddef>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <optional>
 #include <regex>
 #include <stdexcept>
 #include <string>
@@ -82,6 +86,15 @@ void CheckConfirm(const text::Confirmation& actual, const JsonValue& expected, b
     CheckText(actual.cancel, StringField(expected, "cancel"), allow_alias);
 }
 
+// The recovery that the hold record and the session's memory give a hold (camera_hold.hpp ReadSnapshot and Refresh): a registration
+// that changed always asks for both the power cycle and the card check; a card check is its own; a mark of unknown records asks for the
+// power cycle (the fixtures' unknown records are no camera marks). A power cycle asks for both unless the Agent confirmed that body's
+// outcome in a capture of this run and kept a card image; the fixtures have no such hold, so each of their power cycles asks for both.
+text::HoldRecovery RecoveryOf(text::HoldKind kind) {
+    return kind == text::HoldKind::RegistrationChanged || kind == text::HoldKind::PowerCycle
+        ? text::HoldRecovery::PowerCycleAndCardCheck : text::HoldRecovery::Standard;
+}
+
 void CheckHolds(const JsonValue& state) {
     for (const auto& hold : Field(state, "holds").array) {
         const auto kind_token = StringField(hold, "kind");
@@ -108,7 +121,7 @@ void CheckHolds(const JsonValue& state) {
         }
         const auto& alias_field = Field(hold, "alias");
         const std::string_view alias = alias_field.kind == JsonKind::null_value ? "" : StringField(hold, "alias");
-        const auto actual = text::DescribeHold(kind, cause, alias);
+        const auto actual = text::DescribeHold(kind, cause, alias, RecoveryOf(kind));
         Require(actual.has_value(), "hold did not produce text");
         CheckRows(actual->rows, Field(hold, "rows").array, !alias.empty());
         CheckRows(actual->result_rows, Field(hold, "resultRows").array, !alias.empty());
@@ -146,72 +159,171 @@ bool CaptureInProgress(std::string_view status) {
     return status == "stoppingLive" || status == "capturing" || status == "composing";
 }
 
-std::string_view CaptureRefusalReason(const JsonValue& capture) {
-    const auto& allowed = Field(capture, "allowed");
-    if (Field(allowed, "allowed").boolean) return {};
-    const auto code = StringField(allowed, "code");
-    using Reason = text::StateReason;
-    if (code == "liveNotRunning") return text::DescribeStateReason(Reason::LiveRequiredForCapture);
-    if (code == "captureRunning") return text::DescribeStateReason(Reason::CaptureRunning);
-    if (code == "cameraHold") return text::DescribeStateReason(Reason::CameraHeld);
-    if (code == "holdRecordUnreadable") return text::DescribeStateReason(Reason::HoldRecordUnreadable);
-    throw std::runtime_error("unknown capture refusal code in fixture");
+bool AllCameras(const JsonValue& state, std::string_view camera_state) {
+    const auto& cameras = Field(state, "cameras").array;
+    if (cameras.empty()) return false;
+    for (const auto& camera : cameras) {
+        if (StringField(camera, "state") != camera_state) return false;
+    }
+    return true;
 }
 
-void CheckPresses(const JsonValue& state) {
-    const auto& capture = Field(state, "capture");
-    const auto status = StringField(capture, "status");
-    const auto settings = StringField(Field(state, "settings"), "status");
-    const auto& cameras = Field(state, "cameras").array;
-    bool live = false;
-    for (const auto& camera : cameras) live = live || StringField(camera, "state") == "live";
+const JsonValue& PressOf(const JsonValue& state, std::string_view name) {
     for (const auto& press : Field(state, "presses").array) {
-        const auto name = StringField(press, "press");
-        const auto expected = StringField(press, "reason");
-        if (Field(press, "allowed").boolean) {
-            CheckText({}, expected);
+        if (StringField(press, "press") == name) return press;
+    }
+    throw std::runtime_error("press missing from fixture");
+}
+
+const JsonValue& CameraOf(const JsonValue& state, std::string_view alias) {
+    for (const auto& camera : Field(state, "cameras").array) {
+        if (StringField(camera, "alias") == alias) return camera;
+    }
+    throw std::runtime_error("focus row of a camera that is not listed");
+}
+
+// The reason the stage 3 session writes for a refused CapturePair (WpdCameraAgentV3Session::State): the sentence of its code, except
+// that a capture refused for a stopped live says how to start one, and a capture kept away by a focus press says that press's sentence.
+std::string_view CaptureRefusalReason(const JsonValue& state) {
+    const auto& allowed = Field(Field(state, "capture"), "allowed");
+    if (Field(allowed, "allowed").boolean) return {};
+    const auto code = StringField(allowed, "code");
+    if (code == "liveNotRunning") return text::DescribeStateReason(text::StateReason::LiveRequiredForCapture);
+    if (code == "compositeNotReady") {
+        for (const auto& row : Field(state, "focus").array) {
+            if (StringField(row, "status") == "running") return StringField(row, "text");
+        }
+    }
+    return PressRefusalText(code);
+}
+
+// What the stage 3 session writes in a row of the press table, from the fixture's state, in the order the session decides it
+// (WpdCameraAgentV3Session::State): empty when the press is allowed. Nothing for StartLive, StopLive and StepPosition outside a
+// capture: the stage 2 session writes those rows (wpd_camera_agent_session.hpp and wpd_camera_agent_v2_session.hpp), and this test
+// does not read its headers. A recording destination preparation and an unconfirmed capture close are not in any state fixture.
+std::optional<std::string_view> ExpectedPressReason(const JsonValue& state, std::string_view name) {
+    const auto status = StringField(Field(state, "capture"), "status");
+    if (name == "CapturePair") return CaptureRefusalReason(state);
+    if (CaptureInProgress(status)) {
+        if (name != "StopLive") return PressRefusalText("captureRunning");
+        // CanStopCapture: a stop is taken until composing begins (no fixture has asked for a stop yet).
+        return status == "composing" ? PressRefusalText("liveNotRunning") : std::string_view{};
+    }
+    if (name == "StartLive" || name == "StopLive" || name == "StepPosition") return std::nullopt;
+    if (name == "ReturnToAutomatic") {
+        // ReturnRefusal, with the product's boundary for the return installed.
+        if (!AllCameras(state, "live")) return PressRefusalText("liveNotRunning");
+        if (StringField(Field(state, "placement"), "source") != "manual") return PressRefusalText("noManualPosition");
+        return std::string_view{};
+    }
+    if (name == "ReleaseCameraHold") {
+        // ReleaseAvailability: both sessions closed (every camera stopped and StartLive allowed), the holds readable, a hold up.
+        const bool closed = AllCameras(state, "stopped") && Field(PressOf(state, "StartLive"), "allowed").boolean;
+        if (!closed) return PressRefusalText("liveRunning");
+        if (!Field(state, "holdsReadable").boolean) return PressRefusalText("holdRecordUnreadable");
+        if (Field(state, "holds").array.empty()) return PressRefusalText("holdNotFound");
+        return std::string_view{};
+    }
+    if (name == "ApproveCaptureSettings") {
+        // ApprovalAvailability.
+        const auto settings = StringField(Field(state, "settings"), "status");
+        if (settings == "mismatch") return PressRefusalText("settingsMismatch");
+        if (settings != "notApproved") return PressRefusalText("noSettingsToApprove");
+        return std::string_view{};
+    }
+    if (name == "AutoFocus" || name == "FocusNear" || name == "FocusFar") {
+        // Allowed when a camera's focus row offers the action, else focusUnavailable.
+        const char* key = name == "AutoFocus" ? "autoFocus" : name == "FocusNear" ? "near" : "far";
+        for (const auto& row : Field(state, "focus").array) {
+            if (Field(Field(row, key), "allowed").boolean) return std::string_view{};
+        }
+        return PressRefusalText("focusUnavailable");
+    }
+    if (name == "AutoAdjust") {
+        // The estimate button, in the session's order after a capture: a stopped live, then no estimate to ask for. In the fixtures
+        // every read condition has a live estimate and the Agent has the estimate, so no estimate is "no condition read" (placement
+        // none). An estimate that runs, a position from the photos that waits to be drawn and a hand that moves do not refuse the
+        // row: the press is taken and the composite rows say it, as in the development preview.
+        if (!AllCameras(state, "live")) return PressRefusalText("liveNotRunning");
+        if (StringField(Field(state, "placement"), "source") == "none") return PressRefusalText("autoAdjustUnavailable");
+        return std::string_view{};
+    }
+    throw std::runtime_error("unknown press in fixture");
+}
+
+std::size_t stage2_presses = 0;
+
+void CheckPresses(const JsonValue& state) {
+    for (const auto& press : Field(state, "presses").array) {
+        const auto expected = ExpectedPressReason(state, StringField(press, "press"));
+        if (!expected) {
+            ++stage2_presses;
             continue;
         }
-        if (name == "CapturePair") {
-            CheckText(CaptureRefusalReason(capture), expected);
-            continue;
+        Require(Field(press, "allowed").boolean == expected->empty(), "press allowance differs from the session's");
+        CheckText(*expected, StringField(press, "reason"));
+    }
+}
+
+// The fixtures of a live pair whose focus rows the state does not decide: in the Agent built without the focus entrance (the default)
+// the session says that this build has no focus, and in the Agent built with it the entrance gives each camera's reason from its focus
+// mode, its turn and the lease. Their rows keep the sentence of focusUnavailable and are not compared (README of the fixtures).
+constexpr std::array<std::string_view, 10> kUndecidedLiveFocusRows{
+    "state-capture-composite.response.json", "state-capture-composite-unmeasured.response.json",
+    "state-capture-composite-warning.response.json", "state-capture-corrected.response.json",
+    "state-capture-kept-by-hand.response.json", "state-capture-no-condition.response.json",
+    "state-capture-originals-only.response.json", "state-live.response.json", "state-live-manual.response.json",
+    "state-live-settings-pending.response.json"};
+
+std::size_t undecided_focus_actions = 0;
+
+// The reason the session gives all three actions of a focus row before it asks the focus entrance (WpdCameraAgentV3Session::FocusRow),
+// in its order. A settings write that is not confirmed is not in any state fixture. Nothing when the entrance decides.
+std::optional<text::FocusReason> SessionFocusReason(const JsonValue& state, const JsonValue& row) {
+    using Why = text::FocusReason;
+    if (CaptureInProgress(StringField(Field(state, "capture"), "status"))) return Why::CaptureRunning;
+    if (!AllCameras(state, "live")) return Why::LiveStopped;
+    const auto& age = Field(CameraOf(state, StringField(row, "alias")), "frameAgeMs");
+    if (age.kind == JsonKind::null_value || std::stoul(age.string) >= 2000U) return Why::WaitingForFrame;
+    return std::nullopt;
+}
+
+void CheckFocus(const JsonValue& state, std::string_view fixture) {
+    const bool undecided = std::find(kUndecidedLiveFocusRows.begin(), kUndecidedLiveFocusRows.end(), fixture) !=
+        kUndecidedLiveFocusRows.end();
+    for (const auto& row : Field(state, "focus").array) {
+        const auto reason = SessionFocusReason(state, row);
+        Require(!undecided || !reason, "a fixture listed as undecided has a focus row that the session decides");
+        for (const char* key : {"autoFocus", "near", "far"}) {
+            const auto& action = Field(row, key);
+            if (reason) {
+                Require(!Field(action, "allowed").boolean, "the session refuses this focus action");
+                CheckText(text::DescribeFocusReason(*reason), StringField(action, "reason"));
+            } else if (undecided) {
+                ++undecided_focus_actions;
+            } else {
+                // The entrance offered the action and the session left it as it was.
+                Require(Field(action, "allowed").boolean, "a focus action refused by the entrance is not in a decided fixture");
+                CheckText({}, StringField(action, "reason"));
+            }
         }
-        if (name == "AutoFocus" || name == "FocusNear" || name == "FocusFar") {
-            // The session writes a refused focus press with the text of its code: captureRunning during a capture,
-            // focusUnavailable when no camera offers the action.
-            CheckText(PressRefusalText(CaptureInProgress(status) ? "captureRunning" : "focusUnavailable"), expected);
-            continue;
-        }
-        using Reason = text::StateReason;
-        Reason reason;
-        if (CaptureInProgress(status) && name != "StopLive") reason = Reason::CaptureRunning;
-        else if (name == "StartLive") reason = Reason::LiveRunning;
-        else if (name == "StopLive") reason = Reason::LiveStopped;
-        else if (name == "StepPosition") reason = Reason::LiveRequiredForStep;
-        else if (name == "ReturnToAutomatic") reason = Reason::NoManualPosition;
-        else if (name == "ApproveCaptureSettings") {
-            if (settings == "mismatch") reason = Reason::SettingsMismatch;
-            else if (settings == "approved") reason = Reason::SettingsApproved;
-            else reason = Reason::SettingsUnread;
-        } else if (name == "ReleaseCameraHold") {
-            if (!Field(state, "holdsReadable").boolean) reason = Reason::HoldRecordUnreadable;
-            else if (live) reason = Reason::LiveRunning;
-            else reason = Reason::HoldNotFound;
-        } else throw std::runtime_error("unknown press in fixture");
-        CheckText(text::DescribeStateReason(reason), expected);
     }
 }
 
 void CheckCapture(const JsonValue& state) {
     const auto& capture = Field(state, "capture");
     const auto status = StringField(capture, "status");
-    std::vector<text::Row> progress;
-    if (status == "stoppingLive") progress.push_back(text::DescribeProgress(text::Progress::StoppingLive));
-    else if (status == "capturing") progress.push_back(text::DescribeProgress(text::Progress::Capturing));
-    else if (status == "composing") progress.push_back(text::DescribeProgress(text::Progress::Composing));
-    else if (!Field(state, "holdsReadable").boolean) progress.push_back(text::DescribeProgress(text::Progress::HoldRecordUnreadable));
-    CheckRows(progress, Field(capture, "rows").array);
-    CheckText(CaptureRefusalReason(capture), StringField(Field(capture, "allowed"), "reason"));
+    // The session writes the progress row of a capture that runs, then the settings warning of the settings panel. Nothing else.
+    std::vector<text::Row> expected_rows;
+    if (status == "stoppingLive") expected_rows.push_back(text::DescribeProgress(text::Progress::StoppingLive));
+    else if (status == "capturing") expected_rows.push_back(text::DescribeProgress(text::Progress::Capturing));
+    else if (status == "composing") expected_rows.push_back(text::DescribeProgress(text::Progress::Composing));
+    for (const auto& row : Field(Field(state, "settings"), "rows").array) {
+        if (StringField(row, "kind") != "settingsWarning") continue;
+        expected_rows.push_back({"settingsWarning", std::string(StringField(row, "text"))});
+    }
+    CheckRows(expected_rows, Field(capture, "rows").array);
+    CheckText(CaptureRefusalReason(state), StringField(Field(capture, "allowed"), "reason"));
 
     const auto& result = Field(capture, "result");
     if (result.kind == JsonKind::null_value) return;
@@ -262,7 +374,7 @@ void CheckPressRefusals(const fs::path& root) {
     const auto index = ReadFixture(root / "index.json");
     const auto& codes = Field(index, "pressNotAllowedCodes").array;
     const auto& refusals = Field(Field(hello, "payload"), "pressRefusals").array;
-    Require(codes.size() == 16 && refusals.size() == codes.size(), "wrong fixture refusal count");
+    Require(codes.size() == 17 && refusals.size() == codes.size(), "wrong fixture refusal count");
     Require(text::kPressRefusals.size() == codes.size(), "wrong generated refusal count");
     for (std::size_t i = 0; i < codes.size(); ++i) {
         const auto& entry = text::kPressRefusals[i];
@@ -375,6 +487,7 @@ int main(int argc, char** argv) {
                 CheckHolds(state);
                 CheckSettings(state);
                 CheckPresses(state);
+                CheckFocus(state, name);
                 CheckCapture(state);
             } catch (const std::exception& error) {
                 throw std::runtime_error(name + ": " + error.what());
@@ -382,7 +495,11 @@ int main(int argc, char** argv) {
             ++state_fixtures;
         }
         Require(state_fixtures > 0, "no states in fixture set");
-        std::cout << "Verified " << checked_texts << " display fields in " << state_fixtures << " state fixtures\n";
+        // Every listed fixture exists and is still undecided: three actions of two cameras each.
+        Require(undecided_focus_actions == kUndecidedLiveFocusRows.size() * 6U, "an undecided focus fixture is missing");
+        std::cout << "Verified " << checked_texts << " display fields in " << state_fixtures << " state fixtures; not compared here: "
+                  << stage2_presses << " press rows of the stage 2 session, " << undecided_focus_actions
+                  << " focus actions of live fixtures that the state does not decide\n";
         return EXIT_SUCCESS;
     } catch (const std::exception& error) {
         std::cerr << "Capture stage text: " << error.what() << '\n';

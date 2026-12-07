@@ -258,7 +258,7 @@ static class WpdCameraAgentProtocolV3Tests
                 Size = (WpdV3StepSize)WpdCameraAgentProtocolV3.StepSizeNames.ToList().IndexOf(payload["size"]!.GetValue<string>()),
                 SeenSerial = IntOr(payload, "seenSerial", 0),
             },
-            WpdV3Press.CapturePair or WpdV3Press.ReturnToAutomatic => new WpdV3PressResult
+            WpdV3Press.CapturePair or WpdV3Press.ReturnToAutomatic or WpdV3Press.AutoAdjust => new WpdV3PressResult
             {
                 Press = press,
                 PressId = pressId,
@@ -322,6 +322,8 @@ static class WpdCameraAgentProtocolV3Tests
                 return WpdCameraAgentProtocolV3Codec.CreateCapturePairRequest(requestId, pressId, payload["seenSerial"]!.GetValue<int>());
             case "ReturnToAutomatic":
                 return WpdCameraAgentProtocolV3Codec.CreateReturnToAutomaticRequest(requestId, pressId, payload["seenSerial"]!.GetValue<int>());
+            case "AutoAdjust":
+                return WpdCameraAgentProtocolV3Codec.CreateAutoAdjustRequest(requestId, pressId, payload["seenSerial"]!.GetValue<int>());
             case "ReleaseCameraHold":
                 return WpdCameraAgentProtocolV3Codec.CreateReleaseCameraHoldRequest(requestId, pressId, payload["seenHoldSerial"]!.GetValue<int>());
             case "ApproveCaptureSettings":
@@ -445,8 +447,8 @@ static class WpdCameraAgentProtocolV3Tests
     {
         var cases = LoadCases();
         var accepted = cases.Where(sample => sample.Accept).ToList();
-        Check.Equal(46, accepted.Count);
-        Check.Equal(30, accepted.Count(sample => sample.Operation == "state"));
+        Check.Equal(48, accepted.Count);
+        Check.Equal(31, accepted.Count(sample => sample.Operation == "state"));
 
         byte[]? frameJpeg = null;
         byte[]? compositeJpeg = null;
@@ -642,7 +644,7 @@ static class WpdCameraAgentProtocolV3Tests
     {
         var cases = LoadCases();
         var refused = cases.Where(sample => sample.Kind == "refuse").ToList();
-        Check.Equal(28, refused.Count);
+        Check.Equal(30, refused.Count);
         var hello = Hello();
 
         // The client can write these as sampled; it is the Agent that refuses them.
@@ -663,6 +665,8 @@ static class WpdCameraAgentProtocolV3Tests
             "refuse-approve-serial-changed",
             "refuse-approve-no-settings",
             "refuse-return-no-manual-position",
+            "refuse-auto-adjust-unavailable",
+            "refuse-auto-adjust-live-not-running",
             "refuse-press-reuse",
         ];
 
@@ -745,6 +749,8 @@ static class WpdCameraAgentProtocolV3Tests
         Violates("InvalidFieldType", () => WpdCameraAgentProtocolV3Codec.CreateApproveCaptureSettingsRequest("r-1", id, 0));
         Violates("InvalidFieldType", () => WpdCameraAgentProtocolV3Codec.CreateCapturePairRequest("r-1", id, -1));
         Violates("InvalidFieldType", () => WpdCameraAgentProtocolV3Codec.CreateReturnToAutomaticRequest("r-1", id, -1));
+        Violates("InvalidFieldType", () => WpdCameraAgentProtocolV3Codec.CreateAutoAdjustRequest("r-1", id, -1));
+        Violates("UnexpectedField", () => WpdCameraAgentProtocolV3Codec.CreatePressRequest("r-1", WpdV3Press.AutoAdjust, id));
         Violates("UnexpectedField", () => WpdCameraAgentProtocolV3Codec.CreatePressRequest("r-1", WpdV3Press.CapturePair, id));
         Violates("UnexpectedField", () => WpdCameraAgentProtocolV3Codec.CreatePressRequest("r-1", WpdV3Press.StepPosition, id));
         Violates("UnknownPress", () => WpdCameraAgentProtocolV3Codec.CreatePressRequest("r-1", (WpdV3Press)(-1), id));
@@ -949,6 +955,12 @@ static class WpdCameraAgentProtocolV3Tests
         // check 10: the placement
         yield return new(10, "state-initial", "a placement that was never read has a serial", Bad, root => Put(root, "placement.serial", 1));
         yield return new(10, "state-initial", "a placement source that is not agreed", Bad, root => Put(root, "placement.source", "automatic"));
+        yield return new(10, "state-live-auto-adjusted", "an estimated position spelled another way", Bad, root => Put(root, "placement.source", "auto"));
+        yield return new(10, "state-live-auto-adjusted", "the return allowed with a position from the estimate", Bad, root =>
+        {
+            Put(root, "presses[4].allowed", true);
+            Put(root, "presses[4].reason", string.Empty);
+        });
         yield return new(10, "state-live", "the return allowed with a position from the condition", Bad, root =>
         {
             Put(root, "presses[4].allowed", true);
@@ -973,6 +985,24 @@ static class WpdCameraAgentProtocolV3Tests
                 Put(root, "cameras[0].frameAgeMs", null);
             });
         }
+
+        // check 16: the estimate button is for a running live, outside a capture
+        yield return new(16, "state-initial", "the estimate allowed with the live stopped", Bad, root =>
+        {
+            Put(root, "presses[10].allowed", true);
+            Put(root, "presses[10].reason", string.Empty);
+        });
+        yield return new(16, "state-live", "the estimate allowed while one camera is stopping", Bad, root =>
+        {
+            Put(root, "cameras[0].state", "stopping");
+            Put(root, "cameras[0].frameCount", 0);
+            Put(root, "cameras[0].frameAgeMs", null);
+        });
+        yield return new(16, "state-capture-capturing", "the estimate allowed while a capture runs", Bad, root =>
+        {
+            Put(root, "presses[10].allowed", true);
+            Put(root, "presses[10].reason", string.Empty);
+        });
 
         // check 11: the serial of the settings
         yield return new(11, "state-initial", "settings that were not read have a serial", Bad, root => Put(root, "settings.settingsSerial", 5));
@@ -1087,7 +1117,11 @@ static class WpdCameraAgentProtocolV3Tests
         Violates(Bad, () => Hello(Mutate("hello.response.json", root => Drop(root, "pressRefusals[14]"))));
         Violates(Bad, () => Hello(Mutate("hello.response.json", root => Put(root, "pressRefusals", new JsonArray()))));
         Violates(Bad, () => Hello(Mutate("hello.response.json", root =>
-            Put(root, "pressRefusals[16]", new JsonObject { ["code"] = "noManualPosition", ["text"] = "x" }))));
+            Put(root, "pressRefusals[17]", new JsonObject { ["code"] = "noManualPosition", ["text"] = "x" }))));
+        // An Agent of the table of ten presses and sixteen codes (before AutoAdjust) is not this agreement: its hello is
+        // refused, so the client stops there and sends it nothing else.
+        Violates(Bad, () => Hello(Mutate("hello.response.json", root => Drop(root, "presses[10]"))));
+        Violates(Bad, () => Hello(Mutate("hello.response.json", root => Drop(root, "pressRefusals[16]"))));
         Violates(Bad, () => Hello(Mutate("hello.response.json", root =>
         {
             // Two sentences swapped: the table is in the order of the list.
@@ -1560,7 +1594,7 @@ static class WpdCameraAgentProtocolV3Tests
     public static Task RefusalSentencesComeFromHelloAndNotFromTheSourceAsync()
     {
         var hello = Hello();
-        Check.Equal(16, hello.PressRefusals.Count);
+        Check.Equal(17, hello.PressRefusals.Count);
 
         // Each code of each press: the answer is read with the sentence of the hello table for that code, word for word.
         var seen = new HashSet<string>();
@@ -1587,7 +1621,7 @@ static class WpdCameraAgentProtocolV3Tests
             }
         }
 
-        Check.Equal(16, seen.Count);
+        Check.Equal(17, seen.Count);
 
         // Another Agent's table gives another sentence for the same code: the client shows the table it was given.
         var other = hello with

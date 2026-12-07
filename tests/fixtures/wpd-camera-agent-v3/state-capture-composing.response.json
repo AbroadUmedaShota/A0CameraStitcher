@@ -26,37 +26,37 @@
       {
         "press": "StartLive",
         "allowed": false,
-        "reason": "撮影の途中です"
+        "reason": "撮影中は押せません"
       },
       {
         "press": "StopLive",
-        "allowed": true,
-        "reason": ""
+        "allowed": false,
+        "reason": "ライブは動いていません"
       },
       {
         "press": "StepPosition",
         "allowed": false,
-        "reason": "撮影の途中です"
+        "reason": "撮影中は押せません"
       },
       {
         "press": "CapturePair",
         "allowed": false,
-        "reason": "撮影の途中です"
+        "reason": "撮影中は押せません"
       },
       {
         "press": "ReturnToAutomatic",
         "allowed": false,
-        "reason": "撮影の途中です"
+        "reason": "撮影中は押せません"
       },
       {
         "press": "ReleaseCameraHold",
         "allowed": false,
-        "reason": "撮影の途中です"
+        "reason": "撮影中は押せません"
       },
       {
         "press": "ApproveCaptureSettings",
         "allowed": false,
-        "reason": "撮影の途中です"
+        "reason": "撮影中は押せません"
       },
       {
         "press": "AutoFocus",
@@ -70,6 +70,11 @@
       },
       {
         "press": "FocusFar",
+        "allowed": false,
+        "reason": "撮影中は押せません"
+      },
+      {
+        "press": "AutoAdjust",
         "allowed": false,
         "reason": "撮影中は押せません"
       }
@@ -180,7 +185,7 @@
       "allowed": {
         "allowed": false,
         "code": "captureRunning",
-        "reason": "撮影の途中です"
+        "reason": "撮影中は押せません"
       },
       "result": null
     },

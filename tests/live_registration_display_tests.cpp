@@ -3,6 +3,8 @@
 // the live C. The projections are built from known rotations, so the expected values are known without any measured rig.
 // Camera and display free.
 #include "a0/phase0/experimental/live_registration_display.hpp"
+#include "a0/phase0/experimental/capture_stage_text.hpp"
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <iostream>
@@ -544,6 +546,13 @@ void HandTexts(){
     CHECK(Contains(LiveHandBecameConditionText(),"条件の位置に戻った"));
     CHECK(LiveEstimateRefusedText(LiveAskResult::accepted).empty() && Contains(LiveEstimateRefusedText(LiveAskResult::capturing),"撮影中は「自動調整」を押せません") &&
         !LiveEstimateRefusedText(LiveAskResult::busy).empty() && !LiveEstimateRefusedText(LiveAskResult::disabled).empty());
+    // The operator app's refusal of its estimate button when no estimate can be asked for (the v3 pipe's autoAdjustUnavailable) is the
+    // development preview's sentence for a button that its condition turns off, byte for byte.
+    {
+        const auto& refusals=capture_stage_text::kPressRefusals;
+        const auto found=std::find_if(refusals.begin(),refusals.end(),[](const capture_stage_text::Refusal& r){return r.code=="autoAdjustUnavailable";});
+        CHECK(found!=refusals.end() && std::string(found->text)==LiveEstimateRefusedText(LiveAskResult::disabled));
+    }
     // A capture that was not started.
     CHECK(LiveCaptureRefusalText(LiveCaptureAdmission::accepted).empty());
     CHECK(Contains(LiveCaptureRefusalText(LiveCaptureAdmission::not_drawn),"ライブの合成がまだ確定した位置で描けていないので、撮影できません") && !Contains(LiveCaptureRefusalText(LiveCaptureAdmission::not_drawn),"ライブを止めて再開"));

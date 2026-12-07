@@ -719,13 +719,15 @@ private:
         row.alias = camera.alias;
         if (FocusConnected()) row = boundaries_.focus_view(stage2_, camera.alias);
         if (row.alias != camera.alias) throw std::logic_error("focus state belongs to another camera");
+        using Why = capture_stage_text::FocusReason;
+        const auto said = [](Why why) { return std::string(capture_stage_text::DescribeFocusReason(why)); };
         std::string reason;
-        if (capture_) reason = "撮影中です";
+        if (capture_) reason = said(Why::CaptureRunning);
         else if (PreparationBlocksControls()) reason = std::string(PreparationControlReason());
-        else if (capture_close_unconfirmed_ || !live_pair) reason = "ライブが停止しています";
-        else if (write_blocked) reason = "設定の書き込みの確認を待っています";
-        else if (!camera.frame_age_ms || *camera.frame_age_ms >= 2000U) reason = "映像を待っています";
-        else if (!FocusConnected()) reason = "この版ではピント合わせを使えません";
+        else if (capture_close_unconfirmed_ || !live_pair) reason = said(Why::LiveStopped);
+        else if (write_blocked) reason = said(Why::SettingsWriteUnconfirmed);
+        else if (!camera.frame_age_ms || *camera.frame_age_ms >= 2000U) reason = said(Why::WaitingForFrame);
+        else if (!FocusConnected()) reason = said(Why::NotInThisBuild);
         if (!reason.empty()) {
             row.auto_focus = {Press::AutoFocus, false, reason};
             row.focus_near = {Press::FocusNear, false, reason};
@@ -793,8 +795,8 @@ private:
     }
 
     std::string_view PreparationControlReason() const noexcept {
-        return preparation_close_unconfirmed_ ? "カメラとの接続が閉じたことを確認できませんでした。"
-            : "2台の記録先を準備しています。";
+        using Block = capture_stage_text::PreparationBlock;
+        return capture_stage_text::DescribePreparationBlock(preparation_close_unconfirmed_ ? Block::CloseUnconfirmed : Block::Running);
     }
 
     void BeginPreparation(std::string digest) {

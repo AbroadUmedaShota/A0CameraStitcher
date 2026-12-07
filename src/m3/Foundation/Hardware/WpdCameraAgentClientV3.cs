@@ -56,6 +56,13 @@ public interface IWpdCameraAgentClientV3
     /// <summary>The return to the position before the first hand step. <paramref name="seenSerial"/> is read as a hand step reads it.</summary>
     Task<WpdV3Reply<WpdV3PressResult>> ReturnToAutomaticAsync(int seenSerial, CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// The estimate button (AutoAdjust): the Agent estimates the position from the Live View once. <paramref name="seenSerial"/>
+    /// is the placement serial of the composite picture on the screen, read as a hand step reads it. The acceptance does not
+    /// mean the position moved: the progress and the result are the composite rows of <c>state</c>.
+    /// </summary>
+    Task<WpdV3Reply<WpdV3PressResult>> AutoAdjustAsync(int seenSerial, CancellationToken cancellationToken = default);
+
     /// <summary>The release of the hold whose row had <paramref name="seenHoldSerial"/>. Sent only when a person pressed that row's button.</summary>
     Task<WpdV3Reply<WpdV3PressResult>> ReleaseCameraHoldAsync(int seenHoldSerial, CancellationToken cancellationToken = default);
 
@@ -331,6 +338,20 @@ public sealed class WpdCameraAgentClientV3 : IWpdCameraAgentClientV3, IWpdRecord
         var pressId = NewUnusedPressId();
         var request = WpdCameraAgentProtocolV3Codec.CreateReturnToAutomaticRequest(requestId, pressId, seenSerial);
         var sent = new WpdV3PressResult { Press = WpdV3Press.ReturnToAutomatic, PressId = pressId, SeenSerial = seenSerial };
+        return await ExchangePressAsync(request, _requestTimeout, requestId, sent, hello, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>The estimate button is waited on as a hand step is: the Agent takes the press and estimates afterwards.</summary>
+    public async Task<WpdV3Reply<WpdV3PressResult>> AutoAdjustAsync(
+        int seenSerial,
+        CancellationToken cancellationToken = default)
+    {
+        var hello = RequireTrustedHello();
+        WpdCameraAgentProtocolV3Codec.ValidateSeenSerial(seenSerial);
+        var requestId = _requestIdFactory();
+        var pressId = NewUnusedPressId();
+        var request = WpdCameraAgentProtocolV3Codec.CreateAutoAdjustRequest(requestId, pressId, seenSerial);
+        var sent = new WpdV3PressResult { Press = WpdV3Press.AutoAdjust, PressId = pressId, SeenSerial = seenSerial };
         return await ExchangePressAsync(request, _requestTimeout, requestId, sent, hello, cancellationToken).ConfigureAwait(false);
     }
 

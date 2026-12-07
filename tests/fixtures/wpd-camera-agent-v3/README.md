@@ -11,16 +11,16 @@
 | 項目 | 意味 |
 | --- | --- |
 | `compositeFrameReader` | ライブ合成の列は正常例で左から数えて 16（左端は 0）。項目を欠く見本と、幅と同じ列を指定した見本は、どちらも読み手が拒む |
-| `presses` | `hello` の押下の表（順も固定）。v2 の 3 つに `CapturePair`・`ReturnToAutomatic`・`ReleaseCameraHold`・`ApproveCaptureSettings` が増える |
+| `presses` | `hello` の押下の表（順も固定。11 個）。v2 の 3 つに `CapturePair`・`ReturnToAutomatic`・`ReleaseCameraHold`・`ApproveCaptureSettings`、フォーカスの `AutoFocus`・`FocusNear`・`FocusFar`、自動調整の `AutoAdjust` が増える。足した物は表の後ろに足し、前の押下の順は変えない |
 | `pressNotAllowedCodes`・`pressCodes` | `PressNotAllowed` の答えが運ぶ `code` の一覧（`hello` の `pressRefusals` と同じ順）と、押下ごとに断れる `code`。見本は全部の `code` に 1 つずつある |
 | `holdKinds`・`groupHoldKinds`・`holdCauses` | `state.holds[]` の `kind`、全部の台の止め（`alias` が `null`）の `kind`、台の止めの `cause` |
-| `placementSources` | `state.placement.source` の値（`after-capture` を含む） |
+| `placementSources` | `state.placement.source` の値（`after-capture` と、映像から合わせた位置の `auto-start`・`auto-button` を含む。綴りは確認記録の報告の位置の出どころと同じ） |
 | `captureStatuses`・`resultKinds`・`cameraSides`・`choices` | `state.capture` の `status`、結果の `kind`、カメラ側の結果 `cameraSide`、結果の画面の選び |
 | `warningCodes`・`photoCorrectionCodes` | `result.warnings[].code`（確認記録・報告の警告の綴りと同じ。期限だけこの取り決めの名）、`result.record.photoCorrection` |
 | `settingsStatuses`・`photoTiltStates` | `state.settings.status`、水準器の `photoTilt.state` |
 | `readerVerdicts` | 答えの読み手の判定（`answerReader` の事例の `readerVerdict`） |
 | `limits` | v2 の限度に、止めの数（`2×maxCameras+1`）・画像の数（`maxCameras+1`）・警告の数・止めの札の桁（31 bit）を足した物 |
-| `preconditions` | `initial`・`idle`・`live`・`liveSettingsPending`・`liveReady`・`liveManual`・`liveRebaking`・`liveSettingsWriteHold`・`capturing`・`ended`・`endedLiveBack`・`endedSettingsMismatch`・`held`・`heldAtStart` |
+| `preconditions` | `initial`・`idle`・`live`・`liveSettingsPending`・`liveReady`・`liveManual`・`liveAutoAdjusted`・`liveNoLiveEstimate`・`liveRebaking`・`liveSettingsWriteHold`・`capturing`・`ended`・`endedLiveBack`・`endedSettingsMismatch`・`held`・`heldAtStart` |
 | `v2Codec` | v2 の codec に v3 の頼みを渡した時の答え。v2 の封筒の `WpdDualProtocolRequired`（`v2-codec-refuses-v3-hello.response.json`） |
 
 `case` に `"answerReader": true` が付いた事例は、Agent が作る答えではなく、答えの読み手（client の codec）に渡す答えの見本で、`kind` は `reader`、`readerVerdict` に読み手の判定を持つ。`hello-stage-2-in-v3-envelope.response.json` は、v3 の封筒なのに `stage` が 3 でない `hello`。`v2-codec-refuses-v3-hello.response.json` は、v2 の封筒の `WpdDualProtocolRequired`。どちらも読み手は `versionMismatch`（版が合わない。Agent を信用しない扱いにはしない）と読む。
@@ -33,13 +33,50 @@
 - `hello` の `pressRefusals` は、`code` ごとの断りの文の表。画面は `code` でこの表を引いて出す
 - 撮影が終わった時、`cameraSide` が `complete` で止めが無い組はライブが戻っている（`state-capture-composite` ほか）。期限・失敗・結果が分からない・シャッターを送らなかった・止めが立った組はライブが止まったまま
 - `result.warnings` は配列。`state-capture-composite-warning` は 3 つ重なる（継ぎ目の 2 つと、位置合わせの `camera-tilt`）。合成が作れなかった理由は警告にせず、`result.rows` に書く（`state-capture-originals-only`）。ゲートが測れなかった合成は `gate.maxPx` が `null` で、警告と出力の選びが出る（`state-capture-composite-unmeasured`）。`record.photoCorrection` は写真からの直しの判定の符号（12 個）と同じ綴り。合成の無い結果の `record.gate`・`record.tolerance`・`seamColumn` は `null`
-- `placement.source` の `after-capture`（`state-capture-corrected`）と、手で直した位置（`state-live-manual`・`state-capture-kept-by-hand`）
+- `placement.source` の `after-capture`（`state-capture-corrected`）と、手で直した位置（`state-live-manual`・`state-capture-kept-by-hand`）と、［自動調整］で映像から合わせた位置 `auto-button`（`state-live-auto-adjusted`）
+- 押下 `AutoAdjust`（［自動調整］）は `pressId` と `seenSerial` だけを持つ（`press-auto-adjust`）。断る符号は `liveNotRunning`・`captureRunning`・`autoAdjustUnavailable`（`refuse-auto-adjust-live-not-running`・`refuse-auto-adjust-unavailable`）。受けた答えは推定の結果ではなく、進み具合と結果は `composite.rows` が言う
 - 設定は撮影の前の確かめで止める（`state-capture-stopped-settings`・`-stopped-settings-mismatch`）。`CapturePair` の押下では断らない。設定を読む前（`state-live`）は `settingsSerial` が 0
 - 止めの見本（`state-hold-*`）は、準備の画面に出す行 `rows` と、結果の画面に出す行 `resultRows` を両方持つ。結果の画面の行は、押すボタンを「準備の画面の『…』」と名指す。全部の台の止め（`recordsMissing`・`registrationChanged`・`unknownRecord`）は `alias` が `null` の 1 件で、押下 1 回で全部の台の止めを解く。`unknownRecord` は台の止めを並べて出し、解く押下は台の止めを動かさない
 - 止めを解く押下は `ReleaseCameraHold` だけ（`seenHoldSerial`）。知らない記録の止めも同じ押下で、Agent が知らない物を脇へ移す
-- フォーカスの理由は、Agent のセッション（`wpd_camera_agent_v3_session.hpp`）が書く文と同じにしてある。撮影の途中（`state-capture-capturing`・`-composing`・`-stopping-live`）は、押下の表の 3 つが `captureRunning` の文、`focus` の行が「撮影中です」。撮影の途中でなく両台のライブが止まっている見本は、押下の表が `focusUnavailable` の文、`focus` の行が「ライブが停止しています」。ライブ中で断る見本の `focus` の行は、フォーカスを組み込んだ Agent ではカメラごとの状態で文が決まるため `focusUnavailable` の文を置いたままで、C++ の出力とはまだ突き合わせていない
+- `state` の見本の文は、カメラ用プログラム（C++）が実際に返す文とバイト単位で同じにしてある（下の「C++ との突き合わせ」）。画面は受け取った文をそのまま出す
 - `state.capture.result.cameraSide` は、合成の結果の `kind` とは別の欄。期限を過ぎた時は `kind` が `composite` のまま `cameraSide` が `deadline` になり、カメラ側は成功と言わない
 - 水準器の写真の傾きの印 `photoTilt` は、時刻を持たない。経過で言う（`12 分前の写真で測りました`・`1 時間より前の写真で測りました`・`（その後 1 回撮影しました）`）。`old` は本体が水平に近いと言った時だけ真（`state-live` の CAM-A）。75 分たっても本体が言わなければ `old` は偽、一度付いた `old` は次の測りまで残る（`state-live-ready` の CAM-A と CAM-B）
+
+## C++ との突き合わせ
+
+`state` の文の欄は、書く所が 3 つに分かれる。
+
+| 書く所 | 欄 |
+| --- | --- |
+| 段 3 のセッション（`wpd_camera_agent_v3_session.hpp`。文は `capture_stage_text.hpp` の表） | 押下の表の `CapturePair`・`ReturnToAutomatic`・`ReleaseCameraHold`・`ApproveCaptureSettings`・`AutoFocus`・`FocusNear`・`FocusFar`・`AutoAdjust`、撮影の途中は `StopLive` 以外の全部、`capture.rows`・`capture.allowed`、`focus` の行、`holds`、`settings` |
+| 段 2 のセッション（`wpd_camera_agent_session.hpp`・`wpd_camera_agent_v2_session.hpp`） | 撮影の途中でない時の `StartLive`・`StopLive`・`StepPosition`、`composite` の行、`level` の `position`・`text`、`stepPosition` の語、`cameras` の `failureText` |
+| 撮影の係 | `capture.result` の行と警告 |
+
+段 3 のセッションが書く欄の決まり（見本はこの決まりで書いてある）:
+
+- 断った押下の理由は、その符号の文（`hello` の `pressRefusals` と同じ）。`CapturePair` が `liveNotRunning` の時だけ「ライブを始めてから撮影できます」
+- 撮影の途中（`stoppingLive`・`capturing`・`composing`）は、`StopLive` 以外の全部が「撮影中は押せません」。`StopLive` は `composing` に入るまで受け、`composing` の間は「ライブは動いていません」で断る（`state-capture-composing`）
+- `ReturnToAutomatic` は、ライブが止まっていれば「ライブは動いていません」、手で直した位置でなければ「手で直した位置はありません」
+- `AutoAdjust` は、ライブが止まっていれば「ライブは動いていません」、映像からの推定を頼めなければ（合成の条件が読めていない・条件に映像からの推定が無い・推定を持たない Agent）`autoAdjustUnavailable` の文（開発用の画面の「この固定の合成条件では、映像からの自動調整は無効です」と同じ文）。それ以外は許可（推定の途中・写真から直した位置を描いている途中・手で動かしている途中も許可で、押すと受けて、何をしたかは `composite.rows` が開発用の画面の文で言う）。見本の条件はどれも映像からの推定を持つ形で、条件が無い `state-capture-no-condition` だけが `autoAdjustUnavailable`
+- `ReleaseCameraHold` は、両台のセッションが閉じていなければ（ライブ中）「ライブを止めてから押してください」、止めが読めなければ「撮影を止める記録が読めません」、止めが無ければ「解く止めがありません」
+- `ApproveCaptureSettings` は、設定が違えば `settingsMismatch` の文、承認待ちの設定が無ければ（未読・承認済み）「承認する撮影の設定はありません」
+- `capture.rows` は、撮影の途中の進みの行と、設定の警告の行だけ。止めが読めない時の行は書かない（`state-holds-unreadable`）
+- `focus` の行の理由は、撮影中「撮影中です」、ライブが止まっている「ライブが停止しています」、映像が古い「映像を待っています」（表 `DescribeFocusReason`）
+- 止めの文: `registrationChanged` と `powerCycle` は、電源を入れ直して本体でカードの中も確かめる版（`両方済ませた`）。記録と Agent の覚えがそう決める（`camera_hold.hpp`）。電源だけの版になるのは、この Agent の撮影で結果を確かめ、カードに写真が残った台の `powerCycle` だけで、その見本は無い。`cardCheck`・`recordsMissing`・`unknownRecord` は今の文
+
+段 2 のセッションの文: ライブが止まっている時の `StopLive` は「ライブは止まっています」、`StepPosition` は「ライブが動いている時だけ、位置を動かせます」、合成の条件が読めない時の `StepPosition` は「固定の合成条件を読めていないので、位置を動かせません」（`state-capture-no-condition`）。
+
+試験:
+
+- `tests/capture_stage_text_tests.cpp`（`capture_stage_text_contracts`）: 見本の状態からセッションと同じ順で文の表を引き、段 3 のセッションが書く欄を比べる。段 2 のセッションが書く押下の行と、下の「決まらない」`focus` の行は数えて、比べない
+- `tests/agent_stage3_fixture_agreement_tests.cpp`（`agent_stage3_fixture_agreement_contracts`）: 本物の段 3 のセッションと dispatcher を、見本の段 2 の部分を返す作り物の段 2 の上で動かし、`state` の答えを見本と欄ごとに比べる（文はバイト単位）。止めは試験の記録の置き場に Agent と同じ形で書くか、作り物の撮影の中で `RunHeldPairCapture` を通して作る。30 本の `state` の見本を全部比べる。段 2 の部分と撮影の結果は見本から渡すので、その比べはセッションがそのまま渡す事だけを確かめる
+
+比べていない所（※決まらない）:
+
+- ライブ中に断る `focus` の行（`state-live`・`-live-manual`・`-live-settings-pending`、`state-capture-composite`・`-composite-unmeasured`・`-composite-warning`・`-corrected`・`-kept-by-hand`・`-no-condition`・`-originals-only` の 10 本）: フォーカスを組み込んでいない Agent（既定）は「この版ではピント合わせを使えません」、組み込んだ Agent はカメラごとのフォーカスの設定・順番・lease で文が決まり、見本の状態からは決まらない。`focusUnavailable` の文を置いたまま
+- `composite` の行（段 2）: 合成の条件を読んだか、位置の出来事、手の刻みの知らせで決まり、見本の状態からは決まらない。「撮影の途中です」「つないだ映像は、ライブを始めると出ます」「つないだ映像はまだ出ていません（ライブを始めてください）」「つないだ映像は出せません（合成の条件が読めません）」「位置: 前の撮影の写真から直した位置」と、`seamStill` の「最後の撮影…」は、C++ のどこにも無い文
+- `level` の `photoTilt.text`（`state-live`・`-live-ready`）: C++（`grid_sheet_tilt_display.hpp` の `MatTiltTextOf`）は「傾き: …」の形で、見本の「写真で測った傾き: 左右 … / 前後 …」と形が違う。見本の数から C++ の文は決まらない
+- `capture.result` の行と警告（撮影の係）: 見本の数（継ぎ目のずれなど）から作る文で、C++ の撮影の係とはまだ突き合わせていない。`DescribeResult` の行だけを `capture_stage_text_tests` が比べる
 
 ## 組になっている見本
 
@@ -47,6 +84,7 @@
 - `press-approve-settings.request.json` の `seenSettingsSerial` は、`state-live-settings-pending.response.json` の `settings.settingsSerial`。`refuse-approve-settings-mismatch` は `state-capture-stopped-settings-mismatch`、`refuse-approve-no-settings` は `state-live-ready` の札
 - `press-release-hold`（`seenHoldSerial` は CAM-B の止め）は `state-hold-power-cycle`、`press-release-records-missing` は `state-hold-records-missing`、`press-release-unknown-record` は `state-hold-unknown-record` の全部の台の止めの札
 - `refuse-release-hold-changed` の札は、そのどの止めの札でもない
+- `press-auto-adjust` の `seenSerial` は `state-live` の `placement.serial`。`refuse-auto-adjust-unavailable` は `state-capture-no-condition`、`refuse-auto-adjust-live-not-running` は `state-initial` の時。`state-live-auto-adjusted` は `state-live-ready` の後に［自動調整］で位置が決まって描けた時（`placement.serial` が 1 進み、`CapturePair` はその serial で受ける）
 - `press-return-to-automatic` の `seenSerial` は `state-live-manual` の `placement.serial`。`refuse-capture-seen-serial-changed` の `seenSerial` は、その serial と違う
 - `press-capture` の `seenSerial` は `state-live-ready` の `placement.serial`
 - `refuse-press-reuse` は `press-capture` と同じ `pressId`（新しい `requestId`）。ほかの `pressId` は 1 つずつ別

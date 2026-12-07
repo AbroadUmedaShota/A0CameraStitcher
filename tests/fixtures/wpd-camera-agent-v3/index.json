@@ -48,7 +48,8 @@
     "ApproveCaptureSettings",
     "AutoFocus",
     "FocusNear",
-    "FocusFar"
+    "FocusFar",
+    "AutoAdjust"
   ],
   "holdKinds": [
     "powerCycle",
@@ -75,7 +76,9 @@
     "none",
     "fixed-condition",
     "manual",
-    "after-capture"
+    "after-capture",
+    "auto-start",
+    "auto-button"
   ],
   "captureStatuses": [
     "none",
@@ -174,7 +177,8 @@
     "holdNotFound",
     "holdMoveFailed",
     "noManualPosition",
-    "focusUnavailable"
+    "focusUnavailable",
+    "autoAdjustUnavailable"
   ],
   "pressCodes": {
     "StartLive": [
@@ -233,6 +237,11 @@
       "captureRunning",
       "settingsWriteHold",
       "focusUnavailable"
+    ],
+    "AutoAdjust": [
+      "liveNotRunning",
+      "captureRunning",
+      "autoAdjustUnavailable"
     ]
   },
   "preconditions": {
@@ -242,6 +251,8 @@
     "liveSettingsPending": "as live, with the settings read in a preflight and not approved (settingsSerial 73519)",
     "liveReady": "as live, with the settings approved (settingsSerial 73519); CapturePair allowed",
     "liveManual": "as liveReady, with a hand-moved position (source manual, serial 2); ReturnToAutomatic allowed",
+    "liveAutoAdjusted": "as liveReady, after AutoAdjust: the estimate from the Live View is drawn (source auto-button, serial 1); ReturnToAutomatic refused with noManualPosition, AutoAdjust allowed",
+    "liveNoLiveEstimate": "both cameras live, with no condition read or a condition without a live estimate; AutoAdjust is refused with autoAdjustUnavailable",
     "liveRebaking": "as liveReady, right after a photo correction: the new position is set and the composite is not drawn at it yet; CapturePair is refused with compositeNotReady",
     "liveSettingsWriteHold": "as liveReady, with a hold of the settings write of the development window in effect; CapturePair is refused with settingsWriteHold",
     "capturing": "a capture is running (stoppingLive, capturing or composing); every press but StopLive is refused with captureRunning",
@@ -353,6 +364,16 @@
       "response": "state-live-manual.response.json",
       "resultCode": "AgentState",
       "note": "placement source manual (serial 2); ReturnToAutomatic allowed"
+    },
+    {
+      "id": "state-live-auto-adjusted",
+      "operation": "state",
+      "kind": "accept",
+      "precondition": "liveAutoAdjusted",
+      "request": "state.request.json",
+      "response": "state-live-auto-adjusted.response.json",
+      "resultCode": "AgentState",
+      "note": "after AutoAdjust: placement source auto-button (serial 1) and CapturePair allowed at that serial; no hand-set position, so ReturnToAutomatic is refused; the composite rows say the position in the development preview's words"
     },
     {
       "id": "state-capture-stopping-live",
@@ -666,6 +687,16 @@
       "note": "seenSerial of the picture on the screen (state-live-manual); the rule is the one of StepPosition"
     },
     {
+      "id": "press-auto-adjust",
+      "operation": "press",
+      "kind": "accept",
+      "precondition": "live",
+      "request": "press-auto-adjust.request.json",
+      "response": "press-auto-adjust.response.json",
+      "resultCode": "PressAccepted",
+      "note": "the estimate button; seenSerial of the picture on the screen (state-live); the rule is the one of StepPosition. The acceptance is not the result: the composite rows of state say it"
+    },
+    {
       "id": "press-release-hold",
       "operation": "press",
       "kind": "accept",
@@ -854,6 +885,26 @@
       "response": "refuse-return-no-manual-position.response.json",
       "resultCode": "PressNotAllowed",
       "note": "code noManualPosition"
+    },
+    {
+      "id": "refuse-auto-adjust-unavailable",
+      "operation": "press",
+      "kind": "refuse",
+      "precondition": "liveNoLiveEstimate",
+      "request": "refuse-auto-adjust-unavailable.request.json",
+      "response": "refuse-auto-adjust-unavailable.response.json",
+      "resultCode": "PressNotAllowed",
+      "note": "code autoAdjustUnavailable; no estimate can be asked for (state-capture-no-condition)"
+    },
+    {
+      "id": "refuse-auto-adjust-live-not-running",
+      "operation": "press",
+      "kind": "refuse",
+      "precondition": "initial",
+      "request": "refuse-auto-adjust-live-not-running.request.json",
+      "response": "refuse-auto-adjust-live-not-running.response.json",
+      "resultCode": "PressNotAllowed",
+      "note": "code liveNotRunning"
     },
     {
       "id": "refuse-capture-missing-seen-serial",

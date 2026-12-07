@@ -281,7 +281,10 @@ struct Refusal {
     std::string_view text;
 };
 
-inline constexpr std::array<Refusal, 16> kPressRefusals{{
+// The sentence of autoAdjustUnavailable is the development preview's sentence for an estimate button that its condition turns off
+// (LiveEstimateRefusedText(LiveAskResult::disabled) of live_registration_display.hpp), byte for byte; the test of this table compares
+// the two.
+inline constexpr std::array<Refusal, 17> kPressRefusals{{
     {"liveNotRunning", "ライブは動いていません"},
     {"liveRunning", "ライブを止めてから押してください"},
     {"captureRunning", "撮影中は押せません"},
@@ -298,6 +301,7 @@ inline constexpr std::array<Refusal, 16> kPressRefusals{{
     {"holdMoveFailed", "記録を動かせませんでした。止めたままにします"},
     {"noManualPosition", "手で直した位置はありません"},
     {"focusUnavailable", "今はピントを合わせられません。フォーカス欄の理由を確認してください"},
+    {"autoAdjustUnavailable", "この固定の合成条件では、映像からの自動調整は無効です"},
 }};
 
 enum class StateReason {
@@ -319,6 +323,34 @@ enum class StateReason {
     case StateReason::SettingsUnread: return "撮影の設定をまだ読んでいません";
     case StateReason::LiveRequiredForStep: return "映像を止めている間は動かせません";
     case StateReason::NoManualPosition: return "手で直した位置はありません";
+    }
+    return {};
+}
+
+// The reason of the three actions of a camera's focus row when the stage 3 session refuses them before the focus entrance is asked
+// (WpdCameraAgentV3Session::FocusRow), in the order the session asks: a capture runs, the pair is not live, a settings write is not
+// confirmed, the camera's newest frame is old, the Agent was built without the focus entrance.
+enum class FocusReason { CaptureRunning, LiveStopped, SettingsWriteUnconfirmed, WaitingForFrame, NotInThisBuild };
+
+[[nodiscard]] constexpr std::string_view DescribeFocusReason(FocusReason reason) {
+    switch (reason) {
+    case FocusReason::CaptureRunning: return "撮影中です";
+    case FocusReason::LiveStopped: return "ライブが停止しています";
+    case FocusReason::SettingsWriteUnconfirmed: return "設定の書き込みの確認を待っています";
+    case FocusReason::WaitingForFrame: return "映像を待っています";
+    case FocusReason::NotInThisBuild: return "この版ではピント合わせを使えません";
+    }
+    return {};
+}
+
+// The reason of every refused control while the recording destination is prepared, and after the close of its connection was not
+// confirmed: the rows of the press table other than CapturePair, and the three actions of every focus row.
+enum class PreparationBlock { Running, CloseUnconfirmed };
+
+[[nodiscard]] constexpr std::string_view DescribePreparationBlock(PreparationBlock block) {
+    switch (block) {
+    case PreparationBlock::Running: return "2台の記録先を準備しています。";
+    case PreparationBlock::CloseUnconfirmed: return "カメラとの接続が閉じたことを確認できませんでした。";
     }
     return {};
 }
