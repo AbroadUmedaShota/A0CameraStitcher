@@ -1,148 +1,246 @@
 using System.IO;
 using System.Security.Cryptography;
-using System.Text.Json;
+using System.Windows.Input;
 using System.Windows.Media;
 using A0CameraStitcher.M3.Foundation.Hardware;
 using A0CameraStitcher.M3.OperatorShell.Hardware;
 using A0CameraStitcher.M3.OperatorShell.ViewModels;
 
 /// <summary>
-/// The calibration screen of the stage 4 session, with no camera: a fake client records what is pressed, and the
-/// states are the samples of the agreement (every state sample, found by listing the sample folder, so a sample added
-/// later is covered). Every press here is made by the test as the stand-in of a person's click on a command, which is
-/// the only thing allowed to send one (the fake client is the camera-free input).
+/// The calibration page of the v3 session, with no camera: a fake client answers the calibration read and records what is pressed. The
+/// answers are made here from the types of the agreement (no sentence of the product is read from a file), so every row, label and reason
+/// below is a test value, and what is compared is that the screen shows them as they came. Every press is made by the test as the
+/// stand-in of a person's click on the one command, which is the only thing allowed to send one.
 /// </summary>
 internal static class WpdCalibrationContracts
 {
-    private static readonly string Directory4 = Path.Combine(AppContext.BaseDirectory, "fixtures", "wpd-camera-agent-v4");
-
     internal static async Task RunAsync()
     {
-        StateIsCopiedAndNothingIsDecided();
-        NothingIsSentWithoutStageFourScreenConsentAndAnEnabledChoice();
-        await EachPressIsSentOnceWithTheTokensOfTheScreenAsync();
-        await ARefusedOrBrokenPressIsReportedAndNeverSentAgainAsync();
-        await AStateThatChangedWhileWaitingIsNotPressedAgainstAsync();
+        await StateIsCopiedAndNothingIsDecidedAsync();
+        await TheCalibrationIsReadAtTheRightTimesAsync();
+        await AnAgentWithoutTheCalibrationShowsNothingAndIsNotAskedAsync();
+        await NothingIsSentWithoutStageScreenConsentAndAnEnabledChoiceAsync();
+        await EachPressIsSentOnceWithTheTokensOfTheAnswerAsync();
+        await ARefusedOrBrokenPressIsReportedAndTheAgentIsReadAgainAsync();
+        await AnAnswerThatChangedWhileWaitingIsNotPressedAgainstAsync();
         await PicturesAreOpenedOnlyAfterTheDigestAndLengthMatchAsync();
         await TheShutdownWaitsWhileTheAgentWorksAsync();
-        ChoicesAreKeptWhileTheAgentOffersTheSame();
-        TheSourceSendsOnlyInTheFiveCommandsAndHoldsNoSentence();
+        await ChoicesAreKeptWhileTheAgentOffersTheSameAsync();
+        TheSourceSendsOnlyInTheOneCommandAndHoldsNoSentence();
     }
 
-    // ---- samples and fakes --------------------------------------------------------------------------------
+    // ---- the answers of the Agent, made from the types --------------------------------------------------------
 
-    private static IEnumerable<(string Name, WpdV4StateResult State)> States()
+    internal static WpdV3Row Row(string kind, string text) => new() { Kind = kind, Text = text };
+
+    internal static IReadOnlyList<WpdV3Row> Rows(string prefix, int count) =>
+        [.. Enumerable.Range(1, count).Select(index => Row("note", $"{prefix}-{index}"))];
+
+    internal static WpdV3CalibrationChoice Choice(WpdV3RecalibrationAction action, bool enabled = true, bool safe = false) => new()
     {
-        var requestId = JsonDocument.Parse(File.ReadAllText(Path.Combine(Directory4, "state.request.json")))
-            .RootElement.GetProperty("requestId").GetString()!;
-        foreach (var file in System.IO.Directory.GetFiles(Directory4, "state*.response.json").Order(StringComparer.Ordinal))
-        {
-            var reply = WpdCameraAgentProtocolV4Codec.DeserializeStateResponse(File.ReadAllText(file), requestId, ["CAM-A", "CAM-B"]);
-            Check.True(reply.Succeeded, $"{Path.GetFileName(file)}: the state sample is read.");
-            yield return (Path.GetFileName(file), reply.Value!);
-        }
+        Action = action,
+        Label = $"label-{action}",
+        Enabled = enabled,
+        Reason = enabled ? string.Empty : $"reason-{action}",
+        Safe = safe,
+    };
+
+    private static WpdV3InForce InForce(string chip) => new()
+    {
+        Sequence = null,
+        Mark = chip.Length > 0 ? WpdV3InForceMark.Unchecked : WpdV3InForceMark.Checked,
+        Chip = chip,
+        Rows = chip.Length > 0 ? new[] { Row("chip", chip) } : [],
+    };
+
+    internal static WpdV3CalibrationOutcome Outcome(int outcomeId = 7, string runId = "run-1-1",
+        IReadOnlyList<WpdV3OutcomeImage>? images = null, WpdV3SeamColumns? seam = null) => new()
+    {
+        OutcomeId = outcomeId,
+        Verdict = WpdV3OutcomeVerdict.Usable,
+        UnverifiedKind = WpdV3UnverifiedKind.None,
+        RunId = runId,
+        Images = images ?? [],
+        SeamColumns = seam,
+    };
+
+    internal static WpdV3Calibration Make(WpdV3CalibrationPhase phase, int flowSerial = 1, bool busy = false,
+        IReadOnlyList<WpdV3CalibrationChoice>? choices = null, WpdV3CalibrationOutcome? outcome = null, string chip = "",
+        IReadOnlyList<WpdV3Row>? rows = null, WpdV3CalibrationSuggest? suggest = null) => new()
+    {
+        Phase = phase,
+        FlowSerial = flowSerial,
+        EntryRows = Rows("entry", 2),
+        Rows = rows ?? (phase == WpdV3CalibrationPhase.Idle ? [] : Rows($"rows-{phase}", 2)),
+        Busy = busy,
+        Choices = choices ?? [],
+        Outcome = outcome,
+        InForce = InForce(chip),
+        Suggest = suggest,
+    };
+
+    // One answer for each phase, and the idle answers that carry rows, a recommendation and a chip. Every action is offered by one of them.
+    private static IEnumerable<(string Name, WpdV3Calibration Flow)> Samples()
+    {
+        const WpdV3RecalibrationAction Open = WpdV3RecalibrationAction.Open;
+        yield return ("idle", Make(WpdV3CalibrationPhase.Idle, 1, choices: [Choice(Open)]));
+        yield return ("idle-closed", Make(WpdV3CalibrationPhase.Idle, 2, choices: [Choice(Open, enabled: false)]));
+        yield return ("idle-rows-suggest-chip", Make(WpdV3CalibrationPhase.Idle, 3, choices: [Choice(Open), Choice(WpdV3RecalibrationAction.Leave)],
+            chip: "chip-text", rows: Rows("idle-row", 2), suggest: new WpdV3CalibrationSuggest { Rows = Rows("suggest", 2) }));
+        yield return ("guide", Make(WpdV3CalibrationPhase.Guide, 4,
+            choices: [Choice(WpdV3RecalibrationAction.ShootMat), Choice(WpdV3RecalibrationAction.Abort, safe: true)]));
+        yield return ("capturing-mat", Make(WpdV3CalibrationPhase.CapturingMat, 4, busy: true,
+            choices: [Choice(WpdV3RecalibrationAction.Abort, enabled: false, safe: true)]));
+        yield return ("awaiting-drawing", Make(WpdV3CalibrationPhase.AwaitingDrawing, 4,
+            choices: [Choice(WpdV3RecalibrationAction.ShootDrawing), Choice(WpdV3RecalibrationAction.Abort, safe: true)]));
+        yield return ("capturing-drawing", Make(WpdV3CalibrationPhase.CapturingDrawing, 4, busy: true));
+        yield return ("computing", Make(WpdV3CalibrationPhase.Computing, 4, busy: true));
+        yield return ("result", Make(WpdV3CalibrationPhase.Result, 4, outcome: Outcome(),
+            choices: [Choice(WpdV3RecalibrationAction.Use), Choice(WpdV3RecalibrationAction.Retake), Choice(WpdV3RecalibrationAction.Quit, safe: true)]));
+        yield return ("result-unchecked", Make(WpdV3CalibrationPhase.Result, 5, outcome: Outcome(9),
+            choices: [Choice(WpdV3RecalibrationAction.UseUnchecked), Choice(WpdV3RecalibrationAction.Retake), Choice(WpdV3RecalibrationAction.Quit, safe: true)]));
+        yield return ("committing", Make(WpdV3CalibrationPhase.Committing, 5, busy: true, outcome: Outcome(9)));
+        yield return ("composing", Make(WpdV3CalibrationPhase.Composing, 5, busy: true));
     }
 
-    private sealed record Call(string Press, int? FlowSerial, int? OutcomeId, WpdV4Shot? Shot, WpdV4Decision? Decision);
+    private static WpdV3HelloResult Hello() => WpdCameraAgentProtocolV3Codec.DeserializeHelloResponse(
+        File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "fixtures", "wpd-camera-agent-v3", "hello.response.json")), "wd-0001").Value!;
 
-    private sealed class FakeClient : IWpdCameraAgentClientV4
+    private static WpdV3Refusal Unsupported() => new()
     {
-        public List<Call> Calls { get; } = [];
-        public Func<Task<WpdV4Reply<WpdV4PressResult>>>? Behavior { get; set; }
-        public Task? Gate { get; set; }
-        public WpdV4HelloResult? AcceptedHello { get; set; }
-        public Queue<WpdV4StateResult> States { get; } = new();
+        ResultCode = WpdCameraAgentProtocolV3.RefusalCodes.UnsupportedOperation,
+        Detail = WpdCameraAgentProtocolV3.RefusalDetails[WpdCameraAgentProtocolV3.RefusalCodes.UnsupportedOperation],
+    };
+
+    // ---- the fakes ----------------------------------------------------------------------------------------
+
+    // A client with no optional part. Anything of it that is used and is not what a test is about throws.
+    private class PlainClient : IWpdCameraAgentClientV3
+    {
+        public List<string> Log { get; } = [];
+        public Queue<WpdV3StateResult> States { get; } = new();
+        public WpdV3HelloResult? AcceptedHello { get; set; } = Hello();
         public IReadOnlyList<string> RegisteredAliases => [];
-        public bool IsDistrusted => false;
+        public bool IsDistrusted { get; set; }
         public bool IsVersionMismatch => false;
 
-        private async Task<WpdV4Reply<WpdV4PressResult>> Record(Call call, WpdV4Press press)
-        {
-            Calls.Add(call);
-            if (Gate is not null)
-            {
-                await Gate;
-            }
+        public Task<WpdV3Reply<WpdV3HelloResult>> HelloAsync(CancellationToken cancellationToken = default) => throw new NotSupportedException();
 
-            return Behavior is { } behavior
-                ? await behavior()
-                : WpdV4Reply<WpdV4PressResult>.Accepted(new WpdV4PressResult { Press = press, PressId = "test-press" });
+        public Task<WpdV3Reply<WpdV3StateResult>> GetStateAsync(CancellationToken cancellationToken = default) =>
+            States.Count > 0 ? Task.FromResult(WpdV3Reply<WpdV3StateResult>.Accepted(States.Dequeue())) : throw new IOException("No state is queued.");
+
+        public Task<WpdV3Reply<WpdV3PressResult>> PressAsync(WpdV3Press press, CancellationToken cancellationToken = default)
+        {
+            Log.Add($"press:{press}");
+            return Task.FromResult(WpdV3Reply<WpdV3PressResult>.Accepted(new WpdV3PressResult { Press = press, PressId = "test-press" }));
         }
 
-        public Task<WpdV4Reply<WpdV4PressResult>> RecalibrationOpenAsync(CancellationToken cancellationToken = default) =>
-            Record(new("Open", null, null, null, null), WpdV4Press.RecalibrationOpen);
-
-        public Task<WpdV4Reply<WpdV4PressResult>> RecalibrationShootAsync(WpdV4Shot shot, int seenFlowSerial, CancellationToken cancellationToken = default) =>
-            Record(new("Shoot", seenFlowSerial, null, shot, null), WpdV4Press.RecalibrationShoot);
-
-        public Task<WpdV4Reply<WpdV4PressResult>> RecalibrationAbortAsync(int seenFlowSerial, CancellationToken cancellationToken = default) =>
-            Record(new("Abort", seenFlowSerial, null, null, null), WpdV4Press.RecalibrationAbort);
-
-        public Task<WpdV4Reply<WpdV4PressResult>> RecalibrationDecideAsync(WpdV4Decision decision, int seenFlowSerial, int seenOutcomeId,
-            CancellationToken cancellationToken = default) =>
-            Record(new("Decide", seenFlowSerial, seenOutcomeId, null, decision), WpdV4Press.RecalibrationDecide);
-
-        public Task<WpdV4Reply<WpdV4PressResult>> RecalibrationLeaveAsync(int seenFlowSerial, CancellationToken cancellationToken = default) =>
-            Record(new("Leave", seenFlowSerial, null, null, null), WpdV4Press.RecalibrationLeave);
-
-        public Task<WpdV4Reply<WpdV4HelloResult>> HelloAsync(CancellationToken cancellationToken = default) => throw new NotSupportedException();
-        public Task<WpdV4Reply<WpdV4StateResult>> GetStateAsync(CancellationToken cancellationToken = default) =>
-            States.Count > 0 ? Task.FromResult(WpdV4Reply<WpdV4StateResult>.Accepted(States.Dequeue())) : throw new IOException("No state is queued.");
-        public Task<WpdV4Reply<WpdV4PressResult>> PressAsync(WpdV4Press press, CancellationToken cancellationToken = default) =>
-            Record(new(press.ToString(), null, null, null, null), press);
-        public Task<WpdV4Reply<WpdV4PressResult>> StepPositionAsync(string cameraAlias, WpdV4StepDirection direction, WpdV4StepSize size,
+        public Task<WpdV3Reply<WpdV3PressResult>> StepPositionAsync(string cameraAlias, WpdV3StepDirection direction, WpdV3StepSize size,
             int seenSerial, CancellationToken cancellationToken = default) => throw new NotSupportedException();
-        public Task<WpdV4Reply<WpdV4PressResult>> CapturePairAsync(int seenSerial, CancellationToken cancellationToken = default) => throw new NotSupportedException();
-        public Task<WpdV4Reply<WpdV4PressResult>> ReturnToAutomaticAsync(int seenSerial, CancellationToken cancellationToken = default) => throw new NotSupportedException();
-        public Task<WpdV4Reply<WpdV4PressResult>> ReleaseCameraHoldAsync(int seenHoldSerial, CancellationToken cancellationToken = default) => throw new NotSupportedException();
-        public Task<WpdV4Reply<WpdV4PressResult>> ApproveCaptureSettingsAsync(int seenSettingsSerial, CancellationToken cancellationToken = default) => throw new NotSupportedException();
-        public Task<WpdV4Reply<WpdFrameResult>> GetFrameAsync(string cameraAlias, CancellationToken cancellationToken = default) => throw new NotSupportedException();
-        public Task<WpdV4Reply<WpdV4CompositeFrameResult>> GetCompositeFrameAsync(CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<WpdV3Reply<WpdV3PressResult>> CapturePairAsync(int seenSerial, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<WpdV3Reply<WpdV3PressResult>> FocusAsync(WpdV3Press action, string alias, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+        public Task<WpdV3Reply<WpdV3PressResult>> ReturnToAutomaticAsync(int seenSerial, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+        public Task<WpdV3Reply<WpdV3PressResult>> AutoAdjustAsync(int seenSerial, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+        public Task<WpdV3Reply<WpdV3PressResult>> ReleaseCameraHoldAsync(int seenHoldSerial, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+        public Task<WpdV3Reply<WpdV3PressResult>> ApproveCaptureSettingsAsync(int seenSettingsSerial, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+        public Task<WpdV3Reply<WpdFrameResult>> GetFrameAsync(string cameraAlias, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+        public Task<WpdV3Reply<WpdV3CompositeFrameResult>> GetCompositeFrameAsync(CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
     }
 
-    private static WpdCalibrationViewModel NewView(FakeClient client, Func<bool> screenAllows, SemaphoreSlim? io = null,
+    // The same client with the calibration. Nothing set as the current answer: the Agent refuses the read as unsupported. Each read
+    // answers with a new object, as a read of the wire does.
+    private sealed class Client : PlainClient, IWpdCalibrationClient
+    {
+        public WpdV3Calibration? Current { get; set; }
+        public Func<int, Task<WpdV3Reply<WpdV3Calibration>>>? OnRead { get; set; }
+        public Func<WpdV3RecalibrationPress, Task<WpdV3Reply<WpdV3PressResult>>>? OnPress { get; set; }
+        public List<WpdV3RecalibrationPress> Presses { get; } = [];
+        public int Reads { get; private set; }
+
+        public Task<WpdV3Reply<WpdV3Calibration>> ReadCalibrationAsync(CancellationToken cancellationToken = default)
+        {
+            Reads++;
+            Log.Add("read");
+            if (OnRead is { } custom)
+            {
+                return custom(Reads);
+            }
+
+            return Task.FromResult(Current is { } current
+                ? WpdV3Reply<WpdV3Calibration>.Accepted(current with { })
+                : WpdV3Reply<WpdV3Calibration>.Refused(Unsupported()));
+        }
+
+        public Task<WpdV3Reply<WpdV3PressResult>> RecalibrationAsync(WpdV3RecalibrationPress press, CancellationToken cancellationToken = default)
+        {
+            Presses.Add(press);
+            Log.Add($"press:{press.Action}");
+            return OnPress is { } custom
+                ? custom(press)
+                : Task.FromResult(WpdV3Reply<WpdV3PressResult>.Accepted(new WpdV3PressResult { Press = WpdV3Press.Recalibration, PressId = "test-press" }));
+        }
+    }
+
+    private static WpdV3Reply<WpdV3PressResult> Taken() =>
+        WpdV3Reply<WpdV3PressResult>.Accepted(new WpdV3PressResult { Press = WpdV3Press.Recalibration, PressId = "test-press" });
+
+    private static WpdCalibrationViewModel NewView(PlainClient client, Func<bool>? screenAllows = null, SemaphoreSlim? io = null,
         string? localAppData = null, Func<byte[], WpdCalibrationPicture?>? decoder = null) =>
-        new(() => client, io ?? new SemaphoreSlim(1, 1), screenAllows,
+        new(() => client, io ?? new SemaphoreSlim(1, 1), screenAllows ?? (() => true),
             new WpdCalibrationImageFiles(localAppData ?? Path.GetTempPath()), decoder);
 
-    // The five commands and the parameter that stands for each choice of the Agent.
-    private static (System.Windows.Input.ICommand Command, object? Parameter) CommandOf(WpdCalibrationViewModel view, WpdV4CalibrationAction action) =>
-        action switch
-        {
-            WpdV4CalibrationAction.Open => (view.OpenCommand, null),
-            WpdV4CalibrationAction.ShootMat => (view.ShootCommand, WpdV4Shot.Mat),
-            WpdV4CalibrationAction.ShootDrawing => (view.ShootCommand, WpdV4Shot.Drawing),
-            WpdV4CalibrationAction.Abort => (view.AbortCommand, null),
-            WpdV4CalibrationAction.Use => (view.DecideCommand, WpdV4Decision.Use),
-            WpdV4CalibrationAction.UseUnchecked => (view.DecideCommand, WpdV4Decision.UseUnchecked),
-            WpdV4CalibrationAction.Retake => (view.DecideCommand, WpdV4Decision.Retake),
-            WpdV4CalibrationAction.Quit => (view.DecideCommand, WpdV4Decision.Quit),
-            _ => (view.LeaveCommand, null),
-        };
-
-    private static void Press(System.Windows.Input.ICommand command, object? parameter)
+    // A view that has read the answer once and knows the stage of the Agent, as the stage does after connecting.
+    private static async Task<WpdCalibrationViewModel> ReadyViewAsync(Client client, WpdV3Calibration flow, Func<bool>? screenAllows = null,
+        SemaphoreSlim? io = null, string? localAppData = null, Func<byte[], WpdCalibrationPicture?>? decoder = null)
     {
-        // The commands finish at once with the fake client that answers at once; a person's click is this call.
-        command.Execute(parameter);
+        client.Current = flow;
+        var view = NewView(client, screenAllows, io, localAppData, decoder);
+        await view.ReadAsync(CancellationToken.None);
+        view.SetStage(WpdCameraAgentProtocolV3.Stage);
+        return view;
     }
+
+    private static void Press(WpdCalibrationViewModel view, WpdV3RecalibrationAction action)
+    {
+        // The command finishes at once with a fake client that answers at once; a person's click is this call.
+        view.PressCommand.Execute(action);
+    }
+
+    private static bool IsDecision(WpdV3RecalibrationAction action) =>
+        action is WpdV3RecalibrationAction.Use or WpdV3RecalibrationAction.UseUnchecked or WpdV3RecalibrationAction.Retake or
+            WpdV3RecalibrationAction.Quit;
 
     // ---- what the screen shows -----------------------------------------------------------------------------
 
-    private static void StateIsCopiedAndNothingIsDecided()
+    private static async Task StateIsCopiedAndNothingIsDecidedAsync()
     {
         var checkedStates = 0;
-        foreach (var (name, state) in States())
+        foreach (var (name, flow) in Samples())
         {
-            var view = NewView(new FakeClient(), () => true);
-            view.Update(4, state);
-            var flow = state.Calibration;
-            Check.Equal(flow.Choices.Any(choice => choice.Action == WpdV4CalibrationAction.Open), view.IsOffered);
-            Check.Equal(flow.Phase != WpdV4CalibrationPhase.Idle, view.IsActive);
-            Check.Equal(flow.Choices.Any(choice => choice.Action == WpdV4CalibrationAction.Open), view.OpenChoice is not null);
+            var client = new Client { Current = flow };
+            var view = NewView(client);
+            Check.False(view.IsSupported || view.IsActive || view.IsOffered, "Nothing of the calibration is shown before it was read.");
+            await view.ReadAsync(CancellationToken.None);
+            Check.False(view.IsActive || view.IsOffered || view.Choices.Count > 0, $"{name}: nothing is shown before the stage of the Agent is known.");
+            view.SetStage(WpdCameraAgentProtocolV3.Stage);
+
+            Check.True(view.IsSupported, $"{name}: the Agent answered, so it has the calibration.");
+            Check.Equal(flow.Choices.Any(choice => choice.Action == WpdV3RecalibrationAction.Open), view.IsOffered);
+            Check.Equal(flow.Phase != WpdV3CalibrationPhase.Idle, view.IsActive);
+            Check.Equal(flow.Choices.Any(choice => choice.Action == WpdV3RecalibrationAction.Open), view.OpenChoice is not null);
             Check.Equal((flow.Suggest?.Rows.Count ?? 0) > 0, view.HasSuggest);
             Check.Equal(flow.Busy, view.Busy);
             Check.True(view.EntryRows.SequenceEqual(flow.EntryRows), $"{name}: the entry rows are the Agent's.");
-            Check.True(view.Rows.SequenceEqual(flow.Rows), $"{name}: the rows are the Agent's.");
+            Check.True(view.Rows.SequenceEqual(flow.Phase == WpdV3CalibrationPhase.Idle ? [] : flow.Rows), $"{name}: the rows of the flow are the Agent's.");
+            Check.True(view.IdleRows.SequenceEqual(flow.Phase == WpdV3CalibrationPhase.Idle ? flow.Rows : []), $"{name}: the idle rows are the Agent's.");
+            Check.Equal(flow.Phase == WpdV3CalibrationPhase.Idle && flow.Rows.Count > 0, view.HasIdleRows);
             Check.True(view.InForceRows.SequenceEqual(flow.InForce.Rows), $"{name}: the rows of the calibration in force are the Agent's.");
             Check.True(view.SuggestRows.SequenceEqual(flow.Suggest?.Rows ?? []), $"{name}: the recommendation rows are the Agent's.");
             Check.True((flow.InForce.Chip.Length > 0 ? flow.InForce.Chip : null) == view.Chip, $"{name}: the mark is the Agent's words, set only when it gave some.");
@@ -158,284 +256,426 @@ internal static class WpdCalibrationContracts
                 Check.Equal(offered.Reason, shown.Reason);
                 Check.Equal(offered.Safe, shown.IsSafe);
                 Check.Equal(offered.Reason.Length > 0, shown.HasReason);
-                var (command, parameter) = CommandOf(view, offered.Action);
-                Check.True(ReferenceEquals(command, shown.Command) && Equals(parameter, shown.CommandParameter),
-                    $"{name}: the choice {offered.Action} presses its own command.");
+                Check.True(ReferenceEquals(shown.Command, view.PressCommand) && Equals(shown.CommandParameter, offered.Action),
+                    $"{name}: the choice {offered.Action} presses its own action through the one command.");
             }
 
             Check.True(flow.Outcome?.SeamColumns?.NewPx == (view.NewSeamX is { } x ? (int?)x : null), $"{name}: the seam column is the Agent's.");
-            Check.True(flow.Outcome?.SeamColumns?.PreviousPx == (view.PreviousSeamX is { } p ? (int?)p : null), $"{name}: the earlier seam column is the Agent's.");
-            Check.True(view.SampleImage is null && view.SeamCropsImage is null,
-                $"{name}: no picture is shown before its file is read and checked.");
+            Check.True(view.SampleImage is null && view.SeamCropsImage is null, $"{name}: no picture is shown before its file is read and checked.");
+            Check.Equal(1, client.Reads);
 
-            // An Agent that is not of stage 4, and no state, show nothing of the calibration.
-            foreach (int? stage in new int?[] { null, 0, 1, 2, 3, 5 })
+            // An Agent that is not of stage 3, and a lost state, show nothing of the calibration. That the Agent has it stays known.
+            foreach (int? stage in new int?[] { null, 0, 1, 2, 4 })
             {
-                view.Update(stage, state);
+                view.SetStage(stage);
                 Check.False(view.IsOffered || view.IsActive || view.Busy, $"{name}: stage {stage} offers no calibration.");
                 Check.True(view.Choices.Count == 0 && view.Rows.Count == 0 && view.EntryRows.Count == 0 && view.Chip is null,
                     $"{name}: stage {stage} shows no row of the calibration.");
+                Check.True(view.IsSupported, "Stage does not decide whether the Agent has the calibration.");
             }
 
-            view.Update(4, null);
-            Check.True(!view.IsOffered && view.Choices.Count == 0, "No state shows nothing.");
+            view.SetStage(WpdCameraAgentProtocolV3.Stage);
+            Check.Equal(flow.Phase != WpdV3CalibrationPhase.Idle, view.IsActive);
+            view.Reset();
+            Check.True(!view.IsOffered && !view.IsActive && view.Choices.Count == 0 && view.IsSupported, "A lost state shows nothing and keeps what is known of the Agent.");
             checkedStates++;
         }
 
-        Check.True(checkedStates >= 10, "The sample set holds the states of the calibration.");
-        Console.WriteLine($"  wpd-calibration-screen {checkedStates} states copied");
+        Check.True(checkedStates >= 10, "The sample set holds the phases of the calibration.");
+        Console.WriteLine($"  wpd-calibration-screen {checkedStates} answers copied");
     }
 
-    private static void NothingIsSentWithoutStageFourScreenConsentAndAnEnabledChoice()
-    {
-        var presses = 0;
-        foreach (var (name, state) in States())
-        {
-            foreach (var action in Enum.GetValues<WpdV4CalibrationAction>())
-            {
-                var client = new FakeClient();
-                var allowed = true;
-                var view = NewView(client, () => allowed);
-                var (command, parameter) = CommandOf(view, action);
-                var offeredAndEnabled = state.Calibration.Choices.Any(choice => choice.Action == action && choice.Enabled);
+    // ---- when it is read -----------------------------------------------------------------------------------
 
-                view.Update(4, state);
-                Check.Equal(offeredAndEnabled, command.CanExecute(parameter));
+    // Once after connecting; once after the Agent's answer to a press (taken or refused); at every state read while the page is open (the
+    // flow is not idle, or the setup page that holds the entrance is shown). Otherwise it is not read.
+    private static async Task TheCalibrationIsReadAtTheRightTimesAsync()
+    {
+        var idle = Make(WpdV3CalibrationPhase.Idle, 1, choices: [Choice(WpdV3RecalibrationAction.Open)]);
+        var guide = Make(WpdV3CalibrationPhase.Guide, 2, choices: [Choice(WpdV3RecalibrationAction.ShootMat), Choice(WpdV3RecalibrationAction.Abort, safe: true)]);
+
+        var client = new Client { Current = idle };
+        var view = NewView(client);
+        Check.True(view.WantsRead, "The first question is asked after connecting.");
+        await view.ReadAsync(CancellationToken.None);
+        view.SetStage(WpdCameraAgentProtocolV3.Stage);
+        Check.Equal(1, client.Reads);
+        Check.False(view.WantsRead, "An idle flow with its page not shown is not read.");
+
+        view.SetEntranceShown(true);
+        Check.True(view.WantsRead, "The page that holds the entrance is open: it is read at every state read.");
+        view.SetEntranceShown(false);
+        Check.False(view.WantsRead, "The page is closed: no read.");
+        view.SetStage(WpdCameraAgentProtocolV3.Stage);
+        view.SetStage(null);
+        view.SetStage(WpdCameraAgentProtocolV3.Stage);
+        Check.Equal(1, client.Reads);
+
+        // The press is answered: one press, then one read, and then nothing is read again by itself.
+        client.OnPress = _ =>
+        {
+            client.Current = guide;
+            return Task.FromResult(Taken());
+        };
+        Press(view, WpdV3RecalibrationAction.Open);
+        Check.True(client.Log.SequenceEqual(["read", "press:Open", "read"]), $"A press is followed by one read of the calibration ({string.Join(",", client.Log)}).");
+        Check.True(view.IsActive, "The answer after the press is what the screen shows.");
+        Check.True(view.WantsRead, "A flow that is not idle is read at every state read while it is open.");
+
+        // A refused press is followed by one read too.
+        client.Log.Clear();
+        client.OnPress = _ => Task.FromResult(WpdV3Reply<WpdV3PressResult>.Refused(new WpdV3Refusal
+        {
+            ResultCode = WpdCameraAgentProtocolV3.RefusalCodes.PressNotAllowed,
+            Detail = WpdCameraAgentProtocolV3.RefusalDetails[WpdCameraAgentProtocolV3.RefusalCodes.PressNotAllowed],
+            Code = WpdCameraAgentProtocolV3.PressNotAllowedCodes[0],
+            Text = null,
+        }));
+        Press(view, WpdV3RecalibrationAction.Abort);
+        Check.True(client.Log.SequenceEqual(["press:Abort", "read"]), $"A refused press is followed by one read ({string.Join(",", client.Log)}).");
+
+        // The flow ends: idle, page not shown, nothing owed.
+        client.Current = idle;
+        await view.ReadAsync(CancellationToken.None);
+        Check.False(view.WantsRead, "After the flow ended the calibration is not read again by itself.");
+        Console.WriteLine("  wpd-calibration-screen read times held");
+    }
+
+    private static async Task AnAgentWithoutTheCalibrationShowsNothingAndIsNotAskedAsync()
+    {
+        // A client that has no calibration part: nothing is sent to it and nothing is shown.
+        var plain = new PlainClient();
+        var view = NewView(plain);
+        Check.True(view.WantsRead, "Before the first question a read is wanted.");
+        await view.ReadAsync(CancellationToken.None);
+        view.SetStage(WpdCameraAgentProtocolV3.Stage);
+        Check.True(!view.IsSupported && !view.IsActive && !view.IsOffered && view.Choices.Count == 0 && view.Chip is null,
+            "An Agent without the calibration shows none.");
+        Check.False(view.WantsRead, "An Agent without the calibration is not asked again.");
+        view.SetEntranceShown(true);
+        Check.False(view.WantsRead, "Not even while the setup page is open.");
+        Check.True(plain.Log.Count == 0, "Nothing was sent to the Agent.");
+        view.Reset();
+        Check.False(view.WantsRead, "Losing the state does not make the Agent be asked again.");
+
+        // An Agent whose client has the part but answers that the operation is unsupported: asked once.
+        var refusing = new Client();
+        view = NewView(refusing);
+        await view.ReadAsync(CancellationToken.None);
+        view.SetStage(WpdCameraAgentProtocolV3.Stage);
+        Check.True(!view.IsSupported && !view.WantsRead && view.Choices.Count == 0 && !view.IsOffered, "UnsupportedOperation: no entrance, not asked again.");
+        view.SetEntranceShown(true);
+        Check.False(view.WantsRead, "UnsupportedOperation is final.");
+        Check.Equal(1, refusing.Reads);
+
+        // An Agent that does not answer the first question: asked a few times, then taken as having none.
+        var silent = new Client { OnRead = _ => throw new IOException("no answer") };
+        view = NewView(silent);
+        await view.ReadAsync(CancellationToken.None);
+        await view.ReadAsync(CancellationToken.None);
+        Check.True(view.WantsRead && !view.IsSupported, "A question without an answer is asked again.");
+        await view.ReadAsync(CancellationToken.None);
+        Check.True(!view.WantsRead && !view.IsSupported, "After three questions without an answer the Agent is taken as having none.");
+
+        // An Agent that has it and then does not answer: what the screen shows stays, and the next state read asks again.
+        var flaky = new Client { Current = Make(WpdV3CalibrationPhase.Guide, 2, choices: [Choice(WpdV3RecalibrationAction.Abort, safe: true)]) };
+        view = NewView(flaky);
+        await view.ReadAsync(CancellationToken.None);
+        view.SetStage(WpdCameraAgentProtocolV3.Stage);
+        flaky.OnRead = _ => throw new TimeoutException();
+        await view.ReadAsync(CancellationToken.None);
+        Check.True(view.IsSupported && view.IsActive && view.WantsRead, "A read that got no answer changes nothing on the screen.");
+
+        // An answer that breaks the agreement is the caller's to handle: it comes up as it is.
+        flaky.OnRead = _ => throw new HardwareProtocolViolationException("InvalidPayload", "broken");
+        var raised = false;
+        try
+        {
+            await view.ReadAsync(CancellationToken.None);
+        }
+        catch (HardwareProtocolViolationException)
+        {
+            raised = true;
+        }
+
+        Check.True(raised, "A violation of the agreement is not swallowed by the read.");
+        Console.WriteLine("  wpd-calibration-screen an Agent without the calibration is left alone");
+    }
+
+    // ---- who may send ----------------------------------------------------------------------------------------
+
+    private static async Task NothingIsSentWithoutStageScreenConsentAndAnEnabledChoiceAsync()
+    {
+        var combinations = 0;
+        foreach (var (name, flow) in Samples())
+        {
+            foreach (var action in Enum.GetValues<WpdV3RecalibrationAction>())
+            {
+                var client = new Client();
+                var allowed = true;
+                var view = await ReadyViewAsync(client, flow, () => allowed);
+                var offeredAndEnabled = flow.Choices.Any(choice => choice.Action == action && choice.Enabled);
+                Check.Equal(offeredAndEnabled, view.PressCommand.CanExecute(action));
 
                 allowed = false;
                 view.NotifyScreenChanged();
-                Check.False(command.CanExecute(parameter), $"{name}: the screen does not allow {action}.");
-                Press(command, parameter);
+                Check.False(view.PressCommand.CanExecute(action), $"{name}: the screen does not allow {action}.");
+                Press(view, action);
                 allowed = true;
 
-                foreach (int? stage in new int?[] { null, 3, 5 })
+                foreach (int? stage in new int?[] { null, 2, 4 })
                 {
-                    view.Update(stage, state);
-                    Check.False(command.CanExecute(parameter), $"{name}: an Agent of stage {stage} cannot be pressed.");
-                    Press(command, parameter);
+                    view.SetStage(stage);
+                    Check.False(view.PressCommand.CanExecute(action), $"{name}: an Agent of stage {stage} cannot be pressed.");
+                    Press(view, action);
                 }
 
-                view.Update(4, null);
-                Check.False(command.CanExecute(parameter), "No state, no press.");
-                Press(command, parameter);
-                Check.Equal(0, client.Calls.Count);
-                presses++;
+                view.SetStage(WpdCameraAgentProtocolV3.Stage);
+                client.IsDistrusted = true;
+                view.NotifyScreenChanged();
+                Check.False(view.PressCommand.CanExecute(action), "An Agent that is not trusted is not pressed.");
+                Press(view, action);
+                client.IsDistrusted = false;
+
+                view.Reset();
+                Check.False(view.PressCommand.CanExecute(action), "No state, no press.");
+                Press(view, action);
+                Check.Equal(0, client.Presses.Count);
+                combinations++;
             }
         }
 
-        // A parameter that is not the one of the command is not a press.
-        var one = NewView(new FakeClient(), () => true);
-        one.Update(4, States().First(item => item.State.Calibration.Choices.Any(choice => choice.Enabled)).State);
-        Check.False(one.ShootCommand.CanExecute(WpdV4Decision.Use), "A shot command takes a shot.");
-        Check.False(one.DecideCommand.CanExecute(WpdV4Shot.Mat), "A decision command takes a decision.");
-        Check.False(one.DecideCommand.CanExecute(null), "A decision command takes a decision.");
-        Console.WriteLine($"  wpd-calibration-screen {presses} combinations sent nothing");
+        // A parameter that is not an action is not a press.
+        var one = await ReadyViewAsync(new Client(), Samples().First(item => item.Flow.Choices.Any(choice => choice.Enabled)).Flow);
+        Check.False(one.PressCommand.CanExecute(null), "The command takes an action.");
+        Check.False(one.PressCommand.CanExecute("Open"), "The command takes an action, not a word.");
+
+        // A decision of an answer that has no outcome has nothing to name and is not sent.
+        var noOutcome = new Client();
+        var broken = await ReadyViewAsync(noOutcome, Make(WpdV3CalibrationPhase.Result, 3, choices: [Choice(WpdV3RecalibrationAction.Use)]));
+        Check.False(broken.PressCommand.CanExecute(WpdV3RecalibrationAction.Use), "A decision without an outcome is not pressed.");
+        Press(broken, WpdV3RecalibrationAction.Use);
+        Check.Equal(0, noOutcome.Presses.Count);
+        Console.WriteLine($"  wpd-calibration-screen {combinations} combinations sent nothing");
     }
 
     // ---- what a press sends ------------------------------------------------------------------------------
 
-    private static async Task EachPressIsSentOnceWithTheTokensOfTheScreenAsync()
+    private static WpdV3RecalibrationPress Expected(WpdV3RecalibrationAction action, WpdV3Calibration flow) => action switch
+    {
+        WpdV3RecalibrationAction.Open => new() { Action = action },
+        _ when IsDecision(action) => new() { Action = action, SeenFlowSerial = flow.FlowSerial, SeenOutcomeId = flow.Outcome!.OutcomeId },
+        _ => new() { Action = action, SeenFlowSerial = flow.FlowSerial },
+    };
+
+    private static async Task EachPressIsSentOnceWithTheTokensOfTheAnswerAsync()
     {
         var sent = 0;
-        foreach (var (name, state) in States())
+        var actions = new HashSet<WpdV3RecalibrationAction>();
+        foreach (var (name, flow) in Samples())
         {
-            foreach (var choice in state.Calibration.Choices.Where(choice => choice.Enabled))
+            foreach (var choice in flow.Choices.Where(choice => choice.Enabled))
             {
-                var client = new FakeClient();
-                var view = NewView(client, () => true);
-                view.Update(4, state);
-                var (command, parameter) = CommandOf(view, choice.Action);
-                Check.Equal(0, client.Calls.Count);
+                actions.Add(choice.Action);
+                // The read that follows the press does not answer, so the screen does not yet hold an answer that is newer than the press.
+                var client = new Client();
+                var view = await ReadyViewAsync(client, flow);
+                client.OnRead = _ => throw new IOException("no answer");
+                Check.Equal(0, client.Presses.Count);
                 await Task.Yield();
-                Check.Equal(0, client.Calls.Count);
+                Check.Equal(0, client.Presses.Count);
 
-                Press(command, parameter);
-                Check.Equal(1, client.Calls.Count);
-                var call = client.Calls.Single();
-                var flow = state.Calibration;
-                var expected = choice.Action switch
-                {
-                    WpdV4CalibrationAction.Open => new Call("Open", null, null, null, null),
-                    WpdV4CalibrationAction.ShootMat => new Call("Shoot", flow.FlowSerial, null, WpdV4Shot.Mat, null),
-                    WpdV4CalibrationAction.ShootDrawing => new Call("Shoot", flow.FlowSerial, null, WpdV4Shot.Drawing, null),
-                    WpdV4CalibrationAction.Abort => new Call("Abort", flow.FlowSerial, null, null, null),
-                    WpdV4CalibrationAction.Use => new Call("Decide", flow.FlowSerial, flow.Outcome!.OutcomeId, null, WpdV4Decision.Use),
-                    WpdV4CalibrationAction.UseUnchecked => new Call("Decide", flow.FlowSerial, flow.Outcome!.OutcomeId, null, WpdV4Decision.UseUnchecked),
-                    WpdV4CalibrationAction.Retake => new Call("Decide", flow.FlowSerial, flow.Outcome!.OutcomeId, null, WpdV4Decision.Retake),
-                    WpdV4CalibrationAction.Quit => new Call("Decide", flow.FlowSerial, flow.Outcome!.OutcomeId, null, WpdV4Decision.Quit),
-                    _ => new Call("Leave", flow.FlowSerial, null, null, null),
-                };
-                Check.Equal(expected, call);
+                Press(view, choice.Action);
+                Check.Equal(1, client.Presses.Count);
+                Check.Equal(Expected(choice.Action, flow), client.Presses.Single());
+                Check.True(client.Log.SequenceEqual(["read", $"press:{choice.Action}", "read"]), $"{name}: one press and one read ({string.Join(",", client.Log)}).");
 
-                // Once: neither the same click again nor any other button works until a newer state is read.
-                Check.False(command.CanExecute(parameter), $"{name}: the same press waits for a newer state.");
-                Press(command, parameter);
+                // Once: neither the same click again nor any other button works until a newer answer is read.
+                Check.False(view.PressCommand.CanExecute(choice.Action), $"{name}: the same press waits for a newer answer.");
+                Press(view, choice.Action);
                 foreach (var other in flow.Choices)
                 {
-                    var (otherCommand, otherParameter) = CommandOf(view, other.Action);
-                    Check.False(otherCommand.CanExecute(otherParameter), $"{name}: nothing else is pressed against the same state.");
-                    Press(otherCommand, otherParameter);
+                    Check.False(view.PressCommand.CanExecute(other.Action), $"{name}: nothing else is pressed against the same answer.");
+                    Press(view, other.Action);
                 }
 
-                Check.Equal(1, client.Calls.Count);
+                Check.Equal(1, client.Presses.Count);
 
-                // The next state that is read (a new object) ends the wait; the press is still not sent by itself.
-                view.Update(4, state with { });
-                Check.Equal(1, client.Calls.Count);
-                Check.True(command.CanExecute(parameter), $"{name}: a newer state lets the person press again.");
+                // The next answer that is read (a new object) ends the wait; the press is still not sent by itself.
+                client.OnRead = null;
+                client.Current = flow;
+                await view.ReadAsync(CancellationToken.None);
+                Check.Equal(1, client.Presses.Count);
+                Check.True(view.PressCommand.CanExecute(choice.Action), $"{name}: a newer answer lets the person press again.");
                 sent++;
             }
         }
 
-        Check.True(sent >= 10, "Every kind of press was made.");
+        Check.Equal(Enum.GetValues<WpdV3RecalibrationAction>().Length, actions.Count);
+        Check.True(sent >= 13, "Every kind of press was made.");
         Console.WriteLine($"  wpd-calibration-screen {sent} presses sent once each");
     }
 
-    private static async Task ARefusedOrBrokenPressIsReportedAndNeverSentAgainAsync()
+    private static async Task ARefusedOrBrokenPressIsReportedAndTheAgentIsReadAgainAsync()
     {
-        var state = States().First(item => item.State.Calibration.Choices.Any(choice => choice.Enabled)).State;
-        var action = state.Calibration.Choices.First(choice => choice.Enabled).Action;
+        var shown = Make(WpdV3CalibrationPhase.Guide, 4,
+            choices: [Choice(WpdV3RecalibrationAction.ShootMat), Choice(WpdV3RecalibrationAction.Abort, safe: true)]);
+        var afterRefusal = Make(WpdV3CalibrationPhase.Guide, 4, rows: [Row("note", "rows-guide-1"), Row("refusal", "refusal-row-text")],
+            choices: shown.Choices);
 
-        async Task<(WpdCalibrationPressProblem? Problem, WpdV4Refusal? Refusal, int Calls)> Run(Func<Task<WpdV4Reply<WpdV4PressResult>>> behavior)
+        async Task<(WpdCalibrationPressProblem? Problem, WpdV3Refusal? Refusal, int Presses, int Reads, WpdCalibrationViewModel View, Client Fake)> Run(
+            Func<Task<WpdV3Reply<WpdV3PressResult>>> behavior)
         {
-            var client = new FakeClient { Behavior = behavior };
-            var view = NewView(client, () => true);
+            var client = new Client();
+            var view = await ReadyViewAsync(client, shown);
+            client.OnPress = _ =>
+            {
+                client.Current = afterRefusal;
+                return behavior();
+            };
             WpdCalibrationPressProblem? problem = null;
-            WpdV4Refusal? reported = null;
-            view.ProblemReported = (kind, refusal) =>
+            WpdV3Refusal? reported = null;
+            view.ProblemReported = (kind, given) =>
             {
                 problem = kind;
-                reported = refusal;
+                reported = given;
                 return Task.CompletedTask;
             };
-            view.Update(4, state);
-            var (command, parameter) = CommandOf(view, action);
-            Press(command, parameter);
-            Press(command, parameter);
-            Press(command, parameter);
+            Press(view, WpdV3RecalibrationAction.ShootMat);
             await Task.Yield();
-            return (problem, reported, client.Calls.Count);
+            return (problem, reported, client.Presses.Count, client.Reads, view, client);
         }
 
-        var refusal = new WpdV4Refusal { ResultCode = "PressNotAllowed", Detail = "not now", Code = "busy", Text = "the Agent's own sentence" };
-        var refused = await Run(() => Task.FromResult(WpdV4Reply<WpdV4PressResult>.Refused(refusal)));
+        // Refused: the reason is a row of the calibration read again after the answer. No sentence comes from the refusal.
+        var sentRefusal = new WpdV3Refusal
+        {
+            ResultCode = WpdCameraAgentProtocolV3.RefusalCodes.PressNotAllowed,
+            Detail = WpdCameraAgentProtocolV3.RefusalDetails[WpdCameraAgentProtocolV3.RefusalCodes.PressNotAllowed],
+            Code = WpdCameraAgentProtocolV3.PressNotAllowedCodes[0],
+            Text = null,
+        };
+        var refused = await Run(() => Task.FromResult(WpdV3Reply<WpdV3PressResult>.Refused(sentRefusal)));
         Check.Equal(WpdCalibrationPressProblem.Refused, refused.Problem!.Value);
-        Check.Equal("the Agent's own sentence", refused.Refusal!.Text!);
-        Check.Equal(1, refused.Calls);
+        Check.True(ReferenceEquals(sentRefusal, refused.Refusal), "The refusal is handed on as it came.");
+        Check.Equal(1, refused.Presses);
+        Check.Equal(2, refused.Reads);
+        Check.True(refused.View.Rows.Any(row => row.Kind == "refusal" && row.Text == "refusal-row-text"), "The refusal line is the row the Agent gave after the refusal.");
+        Check.True(refused.View.PressCommand.CanExecute(WpdV3RecalibrationAction.ShootMat), "The person may decide again on the newer answer.");
 
-        var timeout = await Run(() => throw new TimeoutException());
-        Check.Equal(WpdCalibrationPressProblem.Unconfirmed, timeout.Problem!.Value);
-        Check.Equal(1, timeout.Calls);
+        // Taken: nothing is reported, one press, one read.
+        var succeeded = await Run(() => Task.FromResult(Taken()));
+        Check.True(succeeded.Problem is null && succeeded.Presses == 1 && succeeded.Reads == 2, "A press that went through reports nothing, and is read once after.");
 
-        var io = await Run(() => throw new IOException());
-        Check.Equal(WpdCalibrationPressProblem.Unconfirmed, io.Problem!.Value);
-        Check.Equal(1, io.Calls);
+        // No answer: reported as unconfirmed, never sent again, and no read of its own (the next state read settles it).
+        foreach (var lostBehavior in new Func<Task<WpdV3Reply<WpdV3PressResult>>>[] { () => throw new TimeoutException(), () => throw new IOException() })
+        {
+            var lost = await Run(lostBehavior);
+            Check.Equal(WpdCalibrationPressProblem.Unconfirmed, lost.Problem!.Value);
+            Check.Equal(1, lost.Presses);
+            Check.Equal(1, lost.Reads);
+            Check.True(lost.View.WantsRead, "A press that was not answered is settled by the next read.");
+            Check.False(lost.View.PressCommand.CanExecute(WpdV3RecalibrationAction.ShootMat), "A press that was not answered is not sent again.");
+            Press(lost.View, WpdV3RecalibrationAction.ShootMat);
+            Check.Equal(1, lost.Fake.Presses.Count);
+            await lost.View.ReadAsync(CancellationToken.None);
+            Check.True(lost.View.PressCommand.CanExecute(WpdV3RecalibrationAction.ShootMat), "A newer answer ends the wait.");
+        }
 
         var broken = await Run(() => throw new HardwareProtocolViolationException("InvalidPayload", "broken"));
         Check.Equal(WpdCalibrationPressProblem.AgreementBroken, broken.Problem!.Value);
-        Check.Equal(1, broken.Calls);
-
-        var succeeded = await Run(() => Task.FromResult(WpdV4Reply<WpdV4PressResult>.Accepted(
-            new WpdV4PressResult { Press = WpdV4Press.RecalibrationOpen, PressId = "test-press" })));
-        Check.True(succeeded.Problem is null && succeeded.Calls == 1, "A press that went through reports nothing and is sent once.");
+        Check.Equal(1, broken.Presses);
     }
 
-    // A press that waits for the one line to the Agent is sent only if the screen still shows the same flow and the
-    // Agent still offers the choice when its turn comes.
-    private static async Task AStateThatChangedWhileWaitingIsNotPressedAgainstAsync()
+    // A press that waits for the one line to the Agent is sent only if the screen still shows the same flow and the Agent still offers the
+    // choice when its turn comes.
+    private static async Task AnAnswerThatChangedWhileWaitingIsNotPressedAgainstAsync()
     {
-        var shown = States().First(item => item.State.Calibration.Choices.Any(choice => choice.Enabled)).State;
-        var action = shown.Calibration.Choices.First(choice => choice.Enabled).Action;
+        var shown = Make(WpdV3CalibrationPhase.Guide, 4,
+            choices: [Choice(WpdV3RecalibrationAction.ShootMat), Choice(WpdV3RecalibrationAction.Abort, safe: true)]);
+        const WpdV3RecalibrationAction Action = WpdV3RecalibrationAction.ShootMat;
 
         // 1) The flow changed: nothing is sent.
-        var client = new FakeClient();
+        var client = new Client();
         var io = new SemaphoreSlim(1, 1);
-        var view = NewView(client, () => true, io);
-        view.Update(4, shown);
-        var (command, parameter) = CommandOf(view, action);
+        var view = await ReadyViewAsync(client, shown, io: io);
         await io.WaitAsync();
-        Press(command, parameter);
-        Check.Equal(0, client.Calls.Count);
-        view.Update(4, shown with { Calibration = shown.Calibration with { FlowSerial = shown.Calibration.FlowSerial + 1 } });
+        Press(view, Action);
+        Check.Equal(0, client.Presses.Count);
+        client.Current = shown with { FlowSerial = shown.FlowSerial + 1 };
+        await view.ReadAsync(CancellationToken.None);
         io.Release();
-        await io.WaitAsync();
-        io.Release();
-        await TestWaits.PollUntilAsync(() => command.CanExecute(parameter), "the waiting press ended");
-        Check.Equal(0, client.Calls.Count);
+        await TestWaits.PollUntilAsync(() => view.PressCommand.CanExecute(Action), "the waiting press ended");
+        Check.Equal(0, client.Presses.Count);
 
         // 2) The Agent no longer offers the choice: nothing is sent.
-        client = new FakeClient();
+        client = new Client();
         io = new SemaphoreSlim(1, 1);
-        view = NewView(client, () => true, io);
-        view.Update(4, shown);
-        (command, parameter) = CommandOf(view, action);
+        view = await ReadyViewAsync(client, shown, io: io);
         await io.WaitAsync();
-        Press(command, parameter);
-        view.Update(4, shown with { Calibration = shown.Calibration with { Choices = [] } });
+        Press(view, Action);
+        client.Current = shown with { Choices = [] };
+        await view.ReadAsync(CancellationToken.None);
         io.Release();
         await io.WaitAsync();
         io.Release();
         await Task.Yield();
-        Check.Equal(0, client.Calls.Count);
+        Check.Equal(0, client.Presses.Count);
 
-        // 3) A newer state of the same flow that still offers it: it is sent once, with the tokens the person saw.
-        client = new FakeClient();
+        // 3) A newer answer of the same flow that still offers it: it is sent once, with the tokens the person saw.
+        client = new Client();
         io = new SemaphoreSlim(1, 1);
-        view = NewView(client, () => true, io);
-        view.Update(4, shown);
-        (command, parameter) = CommandOf(view, action);
+        view = await ReadyViewAsync(client, shown, io: io);
         await io.WaitAsync();
-        Press(command, parameter);
-        view.Update(4, shown with { });
+        Press(view, Action);
+        client.Current = shown with { };
+        await view.ReadAsync(CancellationToken.None);
         io.Release();
-        await TestWaits.PollUntilAsync(() => client.Calls.Count == 1, "the waiting press was sent");
+        await TestWaits.PollUntilAsync(() => client.Presses.Count == 1, "the waiting press was sent");
         await io.WaitAsync();
         io.Release();
-        Check.Equal(1, client.Calls.Count);
+        Check.Equal(1, client.Presses.Count);
+        Check.Equal(Expected(Action, shown), client.Presses.Single());
     }
 
     // ---- the pictures of an outcome ---------------------------------------------------------------------
 
     private static async Task PicturesAreOpenedOnlyAfterTheDigestAndLengthMatchAsync()
     {
-        var result = States().First(item => item.State.Calibration.Outcome is { Images.Count: 2, SeamColumns: not null }).State;
-        var outcome = result.Calibration.Outcome!;
-        var temp = System.IO.Directory.CreateTempSubdirectory("a0-calibration-screen-");
+        const string RunId = "run-12-34";
+        var temp = Directory.CreateTempSubdirectory("a0-calibration-screen-");
         try
         {
             byte[] sampleBytes = [0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 0xff, 0xd9];
             byte[] cropsBytes = [0x89, 0x50, 0x4e, 0x47, 9, 8, 7, 6];
-            var run = Path.Combine(temp.FullName, "A0CameraStitcher", "operator-wpd", "pairs", outcome.RunId, "recalibration");
-            System.IO.Directory.CreateDirectory(Path.Combine(run, "review"));
+            var run = Path.Combine(temp.FullName, "A0CameraStitcher", "operator-wpd", "pairs", RunId, "recalibration");
+            Directory.CreateDirectory(Path.Combine(run, "review"));
             File.WriteAllBytes(Path.Combine(run, "review", "uncalibrated-review.jpg"), sampleBytes);
             File.WriteAllBytes(Path.Combine(run, "seam-crops.png"), cropsBytes);
-            WpdV4OutcomeImage Named(WpdV4OutcomePart part, byte[] bytes) =>
+            WpdV3OutcomeImage Named(WpdV3OutcomePart part, byte[] bytes) =>
                 new() { Part = part, Sha256 = Convert.ToHexString(SHA256.HashData(bytes)), Bytes = bytes.Length };
 
             var decoded = new List<byte[]>();
             WpdCalibrationPicture? Decode(byte[] bytes)
             {
-                decoded.Add(bytes);
-                var drawing = new DrawingImage(new GeometryDrawing(Brushes.White, null, new System.Windows.Media.RectangleGeometry(new System.Windows.Rect(0, 0, 4, 3))));
+                lock (decoded)
+                {
+                    decoded.Add(bytes);
+                }
+
+                var drawing = new DrawingImage(new GeometryDrawing(Brushes.White, null, new RectangleGeometry(new System.Windows.Rect(0, 0, 4, 3))));
                 drawing.Freeze();
                 return new WpdCalibrationPicture(drawing, bytes.Length == sampleBytes.Length ? 1000 : 200);
             }
 
-            var withFiles = result with
-            {
-                Calibration = result.Calibration with
-                {
-                    Outcome = outcome with
-                    {
-                        Images = [Named(WpdV4OutcomePart.Sample, sampleBytes), Named(WpdV4OutcomePart.SeamCrops, cropsBytes)],
-                        SeamColumns = new WpdV4SeamColumns { NewPx = 250, PreviousPx = 500 },
-                    },
-                },
-            };
+            var result = Make(WpdV3CalibrationPhase.Result, 4,
+                choices: [Choice(WpdV3RecalibrationAction.Use), Choice(WpdV3RecalibrationAction.Quit, safe: true)],
+                outcome: Outcome(7, RunId,
+                    [Named(WpdV3OutcomePart.Sample, sampleBytes), Named(WpdV3OutcomePart.SeamCrops, cropsBytes)],
+                    new WpdV3SeamColumns { NewPx = 250, PreviousPx = 500 }));
 
             // The files match: both are opened, decoded once each from the checked bytes, and the lines sit at their shares.
-            var view = NewView(new FakeClient(), () => true, localAppData: temp.FullName, decoder: Decode);
-            view.Update(4, withFiles);
+            var client = new Client();
+            var view = await ReadyViewAsync(client, result, localAppData: temp.FullName, decoder: Decode);
             await TestWaits.PollUntilAsync(() => view.SampleImage is not null && view.SeamCropsImage is not null, "both pictures are shown");
             Check.Equal(2, decoded.Count);
             Check.True(decoded.Any(bytes => bytes.AsSpan().SequenceEqual(sampleBytes)) && decoded.Any(bytes => bytes.AsSpan().SequenceEqual(cropsBytes)),
@@ -443,34 +683,32 @@ internal static class WpdCalibrationContracts
             Check.Equal(0.25, view.NewSeamFraction!.Value);
             Check.Equal(0.5, view.PreviousSeamFraction!.Value);
 
-            // A second state of the same outcome does not read the files again.
-            view.Update(4, withFiles with { });
+            // A second answer of the same outcome does not read the files again.
+            await view.ReadAsync(CancellationToken.None);
             await Task.Delay(100);
             Check.Equal(2, decoded.Count);
 
             // A digest that does not match: no picture, and the decoder is not given the file.
             decoded.Clear();
-            var wrong = withFiles with
+            var wrong = result with
             {
-                Calibration = withFiles.Calibration with
+                Outcome = result.Outcome! with
                 {
-                    Outcome = withFiles.Calibration.Outcome! with
-                    {
-                        Images = [Named(WpdV4OutcomePart.Sample, [.. sampleBytes, 0]), Named(WpdV4OutcomePart.SeamCrops, [.. cropsBytes, 0])],
-                    },
+                    Images = [Named(WpdV3OutcomePart.Sample, [.. sampleBytes, 0]), Named(WpdV3OutcomePart.SeamCrops, [.. cropsBytes, 0])],
                 },
             };
-            var mismatched = NewView(new FakeClient(), () => true, localAppData: temp.FullName, decoder: Decode);
-            mismatched.Update(4, wrong);
+            var mismatched = await ReadyViewAsync(new Client(), wrong, localAppData: temp.FullName, decoder: Decode);
             await Task.Delay(300);
             Check.True(mismatched.SampleImage is null && mismatched.SeamCropsImage is null && decoded.Count == 0,
                 "A file that does not match what the Agent named is not shown and not decoded.");
             Check.True(mismatched.NewSeamFraction is null, "No line is drawn over a picture that is not shown.");
 
             // Leaving the outcome drops the pictures.
-            view.Update(4, result with { Calibration = result.Calibration with { Outcome = null } });
+            client.Current = Make(WpdV3CalibrationPhase.Idle, 5, choices: [Choice(WpdV3RecalibrationAction.Open)]);
+            await view.ReadAsync(CancellationToken.None);
             Check.True(view.SampleImage is null && view.SeamCropsImage is null, "No outcome, no picture.");
             view.Close();
+            mismatched.Close();
         }
         finally
         {
@@ -479,43 +717,6 @@ internal static class WpdCalibrationContracts
     }
 
     // ---- the end of the Agent --------------------------------------------------------------------------------
-
-    // The shutdown sends the one stop that it always sent, and ends only when no capture is open, every camera is
-    // stopped and either the live start is offered again or the calibration waits for a person at its result. A flow
-    // that is computing, committing or composing keeps it waiting.
-    private static async Task TheShutdownWaitsWhileTheAgentWorksAsync()
-    {
-        var hello = WpdCameraAgentProtocolV4Codec.DeserializeHelloResponse(
-            File.ReadAllText(Path.Combine(Directory4, "hello.response.json")),
-            JsonDocument.Parse(File.ReadAllText(Path.Combine(Directory4, "hello.request.json"))).RootElement.GetProperty("requestId").GetString()!).Value;
-        var options = new WpdAgentLifecycleOptions { StopPollAttempts = 1, MaxStopPresses = 1 };
-        var seen = new HashSet<WpdV4CalibrationPhase>();
-        foreach (var (name, state) in States())
-        {
-            var stopped = state.Cameras.All(camera => camera.State == WpdCameraState.Stopped);
-            var noCapture = state.Capture.Status is WpdV4CaptureStatus.None or WpdV4CaptureStatus.Ended;
-            var startOffered = state.Presses.Any(press => press.Press == WpdV4Press.StartLive && press.Allowed);
-            var expected = noCapture && stopped && (startOffered || state.Calibration.Phase == WpdV4CalibrationPhase.Result);
-
-            var client = new FakeClient { AcceptedHello = hello };
-            client.States.Enqueue(state);
-            using var process = new FakeProcess();
-            var run = new WpdAgentRun<IWpdCameraAgentClientV4>(process);
-            var talk = new WpdAgentTalkV4(_ => client, options, (_, _) => Task.CompletedTask, new WpdAgentAnswerTimes());
-            run.Attach(talk.CreateClient(run, new UnusedTransport()));
-            Check.Equal(expected, await talk.StopAndWaitAsync(run, CancellationToken.None));
-            Check.True(client.Calls.Count == 1 && client.Calls[0].Press == nameof(WpdV4Press.StopLive),
-                $"{name}: the shutdown sends the stop and no press of the calibration.");
-            Check.True(run.PressAttempted && !run.TryBeginEnding(), "A press may have reached the Agent; its process is not terminated.");
-            if (expected is false && noCapture && stopped)
-            {
-                seen.Add(state.Calibration.Phase);
-            }
-        }
-
-        Check.True(seen.Contains(WpdV4CalibrationPhase.Computing) && seen.Contains(WpdV4CalibrationPhase.Committing),
-            "The sample set has flows that work with the cameras stopped, and the shutdown waits for them.");
-    }
 
     private sealed class FakeProcess : IWpdAgentProcess
     {
@@ -531,24 +732,86 @@ internal static class WpdCalibrationContracts
         public Task<string> SendAsync(string requestJson, CancellationToken cancellationToken = default) => throw new NotSupportedException();
     }
 
+    private static WpdV3StateResult QuietState(bool startOffered)
+    {
+        var state = WpdCameraAgentProtocolV3Codec.DeserializeStateResponse(
+            File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "fixtures", "wpd-camera-agent-v3", "state-initial.response.json")),
+            "wd-0002", ["CAM-A", "CAM-B"]).Value!;
+        Check.True(state.Capture.Status is WpdV3CaptureStatus.None or WpdV3CaptureStatus.Ended &&
+                   state.Cameras.All(camera => camera.State == WpdCameraState.Stopped) &&
+                   state.Presses.Any(press => press.Press == WpdV3Press.StartLive && press.Allowed),
+            "The quiet state sample has no capture, stopped cameras and the live start offered.");
+        return startOffered
+            ? state
+            : state with
+            {
+                Presses = [.. state.Presses.Select(press => press.Press == WpdV3Press.StartLive
+                    ? press with { Allowed = false, Reason = "start-not-offered" } : press)],
+            };
+    }
+
+    // The shutdown sends the one stop that it always sent, and ends only when no capture is open, every camera is stopped and either the
+    // live start is offered again or the calibration waits for a person at its result. A flow that shoots, computes, commits or composes
+    // keeps it waiting, and an Agent without the calibration is never asked about it.
+    private static async Task TheShutdownWaitsWhileTheAgentWorksAsync()
+    {
+        var options = new WpdAgentLifecycleOptions { StopPollAttempts = 1, MaxStopPresses = 1 };
+
+        async Task<(bool Ended, PlainClient Fake, int Reads)> Shut(PlainClient client, WpdV3StateResult state)
+        {
+            client.States.Enqueue(state);
+            using var process = new FakeProcess();
+            var run = new WpdAgentRun<IWpdCameraAgentClientV3>(process);
+            var talk = new WpdAgentTalkV3(_ => client, options, (_, _) => Task.CompletedTask, new WpdAgentAnswerTimes());
+            run.Attach(talk.CreateClient(run, new UnusedTransport()));
+            var ended = await talk.StopAndWaitAsync(run, CancellationToken.None);
+            Check.True(client.Log.Count > 0 && client.Log[0] == $"press:{WpdV3Press.StopLive}" && client.Log.All(entry => entry != "press:Recalibration"),
+                "The shutdown sends the stop and no press of the calibration.");
+            Check.True(run.PressAttempted && !run.TryBeginEnding(), "A press may have reached the Agent; its process is not terminated.");
+            return (ended, client, (client as Client)?.Reads ?? 0);
+        }
+
+        var checkedPhases = 0;
+        foreach (var (name, flow) in Samples())
+        {
+            // The live start is offered: the shutdown ends without asking about the calibration.
+            var offered = await Shut(new Client { Current = flow, AcceptedHello = Hello() }, QuietState(startOffered: true));
+            Check.True(offered.Ended && offered.Reads == 0, $"{name}: with the live start offered the shutdown ends and does not read the calibration.");
+
+            // The live start is not offered: only a calibration that waits at its result lets it end.
+            var waiting = await Shut(new Client { Current = flow, AcceptedHello = Hello() }, QuietState(startOffered: false));
+            Check.Equal(flow.Phase == WpdV3CalibrationPhase.Result, waiting.Ended);
+            Check.Equal(1, waiting.Reads);
+            checkedPhases++;
+        }
+
+        // An Agent without the calibration, and one whose read does not answer: the shutdown keeps waiting.
+        var plain = await Shut(new PlainClient(), QuietState(startOffered: false));
+        Check.False(plain.Ended, "An Agent without the calibration and without the live start keeps the shutdown waiting.");
+        var silent = await Shut(new Client { OnRead = _ => throw new IOException() }, QuietState(startOffered: false));
+        Check.False(silent.Ended, "A calibration that does not answer keeps the shutdown waiting.");
+        Check.True(checkedPhases >= 10, "Every phase was tried.");
+    }
+
     // ---- the list of choices -----------------------------------------------------------------------------
 
-    private static void ChoicesAreKeptWhileTheAgentOffersTheSame()
+    private static async Task ChoicesAreKeptWhileTheAgentOffersTheSameAsync()
     {
-        var state = States().First(item => item.State.Calibration.Choices.Count >= 2).State;
-        var view = NewView(new FakeClient(), () => true);
-        view.Update(4, state);
+        var flow = Samples().First(item => item.Flow.Choices.Count >= 2).Flow;
+        var client = new Client();
+        var view = await ReadyViewAsync(client, flow);
         var first = view.Choices;
-        view.Update(4, state with { });
+        await view.ReadAsync(CancellationToken.None);
         Check.True(first.Zip(view.Choices).All(pair => ReferenceEquals(pair.First, pair.Second)),
             "The same offer is not made again, so the first focus stays where it is.");
-        view.Update(4, state with { Calibration = state.Calibration with { FlowSerial = state.Calibration.FlowSerial + 1 } });
+        client.Current = flow with { FlowSerial = flow.FlowSerial + 1 };
+        await view.ReadAsync(CancellationToken.None);
         Check.True(!first.Zip(view.Choices).Any(pair => ReferenceEquals(pair.First, pair.Second)), "A new flow offers its choices anew.");
     }
 
     // ---- the source ---------------------------------------------------------------------------------------
 
-    private static void TheSourceSendsOnlyInTheFiveCommandsAndHoldsNoSentence()
+    private static void TheSourceSendsOnlyInTheOneCommandAndHoldsNoSentence()
     {
         var root = new DirectoryInfo(AppContext.BaseDirectory);
         while (root is not null && !File.Exists(Path.Combine(root.FullName, "AGENTS.md")))
@@ -558,15 +821,10 @@ internal static class WpdCalibrationContracts
 
         Check.True(root is not null, "The repository root was found above the test binary.");
         var source = File.ReadAllText(Path.Combine(root!.FullName, "src", "m3", "OperatorShell", "ViewModels", "WpdCalibrationViewModel.cs"));
-        foreach (var call in new[]
-        {
-            "RecalibrationOpenAsync(", "RecalibrationShootAsync(", "RecalibrationAbortAsync(", "RecalibrationDecideAsync(", "RecalibrationLeaveAsync(",
-        })
-        {
-            Check.Equal(1, source.Split(call).Length - 1);
-        }
+        Check.Equal(1, source.Split("RecalibrationAsync(").Length - 1);
+        Check.Equal(1, source.Split("ReadCalibrationAsync(").Length - 1);
 
-        foreach (var word in new[] { "PressAsync(WpdV4Press", "CapturePairAsync", "StepPositionAsync", "ReleaseCameraHoldAsync",
+        foreach (var word in new[] { "PressAsync(WpdV3Press", "CapturePairAsync", "StepPositionAsync", "ReleaseCameraHoldAsync",
                      "ApproveCaptureSettingsAsync", "ReturnToAutomaticAsync", "HelloAsync", "GetStateAsync" })
         {
             Check.False(source.Contains(word, StringComparison.Ordinal), $"The calibration screen does not send '{word}'.");
@@ -577,8 +835,10 @@ internal static class WpdCalibrationContracts
             "The calibration screen holds no Japanese character: its words are the Agent's.");
 
         // It judges nothing: no verdict, no mark, no measured number is read, and nothing reads a file, a setting or the environment on its own.
+        // It builds no sentence from a refusal either: the reason of a refusal is a row of the calibration read again after it.
         foreach (var word in new[] { ".Verdict", ".Mark", "UnverifiedKind", "Sequence", "MaxPx", "LinePx", "GetEnvironmentVariable", "Registry",
-                     "GetCommandLineArgs", "Process.Start", "File.Write", "File.Delete", "Directory.Create", "BitmapEncoder", "RenderTargetBitmap" })
+                     "GetCommandLineArgs", "Process.Start", "File.Write", "File.Delete", "Directory.Create", "BitmapEncoder", "RenderTargetBitmap",
+                     ".Detail", ".Code", "Refusal?.Text", "refusal.Text", ".PressRefusals" })
         {
             Check.False(source.Contains(word, StringComparison.Ordinal), $"The calibration screen does not read or write '{word}'.");
         }

@@ -188,6 +188,7 @@ public sealed class OperatorShellViewModel : ObservableObject
     private string _selectedReadinessDemo = "自動補正範囲内";
     private string _selectedDiagnosticScenario = "正常完了";
     private string _selectedPage = "Dashboard";
+    private bool _calibrationFlowWasActive;
     private string _selectedStageMode = StageModeCompositePreview;
     private string _selectedSimulatedFramePattern = SimulatedFramePatternCatalog.DefaultLabel;
     /// <summary>Normalized (0..1) position of the single shared target reticle, common to the
@@ -332,7 +333,14 @@ public sealed class OperatorShellViewModel : ObservableObject
                 OnPropertyChanged(nameof(CaptureAvailabilityText));
                 OnPropertyChanged(nameof(ReadyStatusChipText));
                 OnPropertyChanged(nameof(BlockerText));
+                OnPropertyChanged(nameof(CalibrationChipText));
+                OnPropertyChanged(nameof(HasCalibrationChip));
+                OnPropertyChanged(nameof(IsCalibrationEntranceAvailable));
+                OnPropertyChanged(nameof(IsCalibrationPlaceholderVisible));
+                ShowCalibrationFlowWhenItStarts(WpdCaptureStage?.Calibration.IsActive == true);
             };
+            // The result's calibration button goes to the page that holds the entrance of the calibration.
+            wpdCaptureStage.ShowCalibrationPage = ShowCalibrationEntrance;
         }
         if (wpdCompositeStage is not null)
         {
@@ -1066,7 +1074,41 @@ public sealed class OperatorShellViewModel : ObservableObject
             }
         }
     }
-    public string SelectedPage { get => _selectedPage; private set { if (SetProperty(ref _selectedPage, value)) OnPropertyChanged(nameof(PageTitle)); } }
+    public string SelectedPage
+    {
+        get => _selectedPage;
+        private set
+        {
+            if (!SetProperty(ref _selectedPage, value))
+                return;
+            OnPropertyChanged(nameof(PageTitle));
+            // The Agent's calibration is read at every state read while the page that holds its entrance is shown.
+            WpdCaptureStage?.Calibration.SetEntranceShown(value == "Setup");
+        }
+    }
+
+    /// <summary>The mark of the calibration in force, in the Agent's own words. Empty when the Agent gave none.</summary>
+    public string CalibrationChipText => WpdCaptureStage?.Calibration.Chip ?? string.Empty;
+    public bool HasCalibrationChip => CalibrationChipText.Length > 0;
+
+    /// <summary>True when the Agent has the calibration: the setup page shows its entrance, not the placeholder of the old slot.</summary>
+    public bool IsCalibrationEntranceAvailable => WpdCaptureStage?.Calibration.IsSupported == true;
+    public bool IsCalibrationPlaceholderVisible => !IsCalibrationEntranceAvailable;
+
+    private void ShowCalibrationEntrance()
+    {
+        if (CanOpenMaintenance)
+            SelectedPage = "Setup";
+    }
+
+    // The flow works in the action zone of the dashboard, so the screen goes there when it starts. Only the start moves the screen:
+    // a person who opens another page while the flow is open stays on it.
+    private void ShowCalibrationFlowWhenItStarts(bool active)
+    {
+        if (active && !_calibrationFlowWasActive && SelectedPage != "Dashboard")
+            SelectedPage = "Dashboard";
+        _calibrationFlowWasActive = active;
+    }
     public string PageTitle => SelectedPage switch { "Setup" => "設置・校正", "CameraSettings" => "カメラ設定（read-only）", "Diagnostics" => "保存・診断", _ => "撮影ダッシュボード" };
     public string LiveViewPlaceholder => IsHardwareDualEnvironment
         ? "実機のライブ表示は、機体照合の後にステージで切り替えます。\n主画面には模擬画像を表示しません。"
