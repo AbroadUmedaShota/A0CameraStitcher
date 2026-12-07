@@ -1419,7 +1419,7 @@ if(BUILD_TESTING)
         target_compile_definitions(a0_agent_recalibration_sinks_tests PRIVATE UNICODE _UNICODE NOMINMAX)
         target_link_libraries(a0_agent_recalibration_sinks_tests PRIVATE a0_phase0_record_store_test_root a0_phase0_record_store_settings
             a0_m2_fixed_composite_v2 a0_m2_fixed_composite a0_m2_rig_profile_v2 a0_m2_seam_blend a0_m2_fixed_composite_maps
-            a0_m2_registration_pose a0_m2_render a0_m2_confirmed_position a0_m2_registration_components advapi32 ole32 shell32 windowscodecs)
+            a0_m2_registration_pose a0_m2_render a0_m2_confirmed_position a0_m2_registration_components a0_live_view_map_nominal advapi32 ole32 shell32 windowscodecs)
         if(MSVC)
             target_compile_options(a0_agent_recalibration_sinks_tests PRIVATE /W4 /permissive- /EHsc /fp:precise /utf-8)
         endif()
