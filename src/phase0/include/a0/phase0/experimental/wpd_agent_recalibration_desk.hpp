@@ -291,6 +291,35 @@ inline constexpr std::string_view kComposedOnUncheckedRecordStem = "composed-on-
     }
 }
 
+// The mark that the composite after a decision carries, judged by the condition that the composite was made with (decided on the worker,
+// before the record is written). The mark read after the revision was written belongs to that revision; it is used only when the composite
+// was made with that revision. When the revision that was written could not be read again (no reader, an empty answer or a throw), the
+// composite is made with the condition of the shot, and when what was read is not the revision that was written, the mark read after the
+// write is not the mark of the composite's condition: both are `unknown`, on the side of "unchecked".
+struct DecidedComposeMark {
+    RecalibrationMarkState mark{RecalibrationMarkState::unknown};
+    bool condition_reread{true};     // false: the revision that was written could not be read again
+    bool revision_matches{true};     // false: what was read again is not the revision that was written
+};
+
+[[nodiscard]] inline DecidedComposeMark DecidedComposeMarkOf(RecalibrationMarkState mark_read, bool use_written,
+    const std::optional<a0::m2::experimental::LoadedFixedCompositeConditionV3>& used, std::string_view written_revision_sha256) {
+    DecidedComposeMark decided;
+    decided.mark = mark_read;
+    if (!use_written) return decided;
+    if (!used) {
+        decided.mark = RecalibrationMarkState::unknown;
+        decided.condition_reread = false;
+        decided.revision_matches = false;
+        return decided;
+    }
+    if (written_revision_sha256.empty() || used->file_sha256 != written_revision_sha256) {
+        decided.mark = RecalibrationMarkState::unknown;
+        decided.revision_matches = false;
+    }
+    return decided;
+}
+
 // An outcome that the job did not make (it could not start, or its pairs were not all verified): unusable, with the finding `job-failed`.
 [[nodiscard]] inline RecalibrationJobOutcome FailedOutcome(const std::string& pair_id) {
     RecalibrationJobOutcome outcome;
@@ -500,7 +529,12 @@ public:
                 Log("recalibration_confirmed=0 reason=write-failed");
             }
             next_notice_.clear();
+            written_revision_sha256_.clear();
+            written_sequence_ = 0;
             if (written) {
+                // The revision that was written: the composite of the decision carries the mark read below only when it is made with it.
+                written_revision_sha256_ = work.confirm->revision_sha256;
+                written_sequence_ = work.confirm->sequence;
                 // The mark is read again after a revision was written: the composite of the decision says how the new one was checked.
                 RefreshMark();
                 tick.condition_written = true;
@@ -520,19 +554,27 @@ public:
                 auto result = std::move(*work.composed);
                 if (compose_purpose_ == WpdAgentCapturePurpose::calibration_drawing)
                     wpd_agent_recalibration_desk_detail::AddResultRow(result, "calibration", RecalibrationNotCalibratedText(false));
+                // The revision was written but could not be read again: the composite was made with the condition of the shot, and the
+                // row says so instead of the line of the revision.
+                else if (!work.condition_reread)
+                    wpd_agent_recalibration_desk_detail::AddResultRow(result, "calibration",
+                        RecalibrationComposedOnEarlierConditionText(written_sequence_));
                 // The composite after a decision says which decision it follows: the first line of the notice that the decision left (the
                 // revision that was written, or that nothing was written). No sentence is made here.
                 else if (!next_notice_.empty())
                     wpd_agent_recalibration_desk_detail::AddResultRow(result, "calibration", next_notice_.front().text);
-                // Only a composite that was made carries the mark (the window's judgement); the worker wrote its record in the run.
-                if (wpd_agent_recalibration_desk_detail::AddComposedOnUncheckedRow(result, compose_mark_)) {
-                    Log("recalibration_decided_composite composed_on_unchecked=1 mark_state=" + std::string(RecalibrationMarkStateCode(compose_mark_)) +
+                // Only a composite that was made carries the mark (the window's judgement), judged by the condition it was made with; the
+                // worker wrote its record in the run.
+                if (wpd_agent_recalibration_desk_detail::AddComposedOnUncheckedRow(result, work.mark)) {
+                    Log("recalibration_decided_composite composed_on_unchecked=1 mark_state=" + std::string(RecalibrationMarkStateCode(work.mark)) +
                         " camera_operations=0");
                     if (!work.mark_recorded) Log("recalibration_decided_composite composed_on_unchecked_record=0");
                 }
                 tick.composed.emplace(std::move(result), compose_purpose_);
                 tick.seam_view = std::move(work.seam_view);
             }
+            if (!work.condition_reread) Log("recalibration_decided_composite condition_reread=0");
+            else if (!work.revision_matches) Log("recalibration_decided_composite condition_revision_matches=0");
             tick.resume_live = Take(RecalibrationFlowApply(state_, RecalibrationFlowEvent::Composed(), facts.flow), facts, nullptr) ||
                 tick.resume_live;
             break;
@@ -603,6 +645,10 @@ private:
         std::optional<WpdAgentV3Result> composed;
         std::optional<WpdAgentV3SeamView> seam_view;
         bool mark_recorded{};   // the record of a composite made on an unchecked calibration was written in the run
+        // The composite's mark, judged on the worker by the condition it was made with (DecidedComposeMarkOf), and what was found.
+        RecalibrationMarkState mark{RecalibrationMarkState::unknown};
+        bool condition_reread{true};
+        bool revision_matches{true};
     };
 
     void Log(std::string_view line) const {
@@ -817,18 +863,24 @@ private:
         }
         const bool use_written = purpose == WpdAgentCapturePurpose::calibration_decided && state_.commit_written;
         StartWorker(WorkKind::compose, [shot = *drawing_shot_, use_written, read_condition = boundaries_.read_condition,
-            deadline = WpdAgentStillClock::now() + kRecalibrationSampleWindow, mark = compose_mark_](Work& work) {
+            deadline = WpdAgentStillClock::now() + kRecalibrationSampleWindow, mark_read = compose_mark_,
+            written_revision_sha256 = written_revision_sha256_](Work& work) {
             std::optional<a0::m2::experimental::LoadedFixedCompositeConditionV3> used;
             if (use_written && read_condition) {
                 try { used = read_condition(); }
                 catch (...) { used.reset(); }
             }
+            // The mark is the one of the condition that the composite is made with (`used`, or the shot's own when `used` is empty).
+            const auto decided = wpd_agent_recalibration_desk_detail::DecidedComposeMarkOf(mark_read, use_written, used, written_revision_sha256);
+            work.mark = decided.mark;
+            work.condition_reread = decided.condition_reread;
+            work.revision_matches = decided.revision_matches;
             // No verified_review: the decided composite is not given to the live view (ShouldApplyVerifiedReview).
             WpdAgentStillCaptureBoundaries io;
             work.composed = ComposeCalibrationPair(shot, DecidedComposeSetup(shot.setup, used), deadline, io, work.seam_view);
             // The record of a composite made on an unchecked calibration, in the run of the drawing's pair (the row is given on the host thread).
-            if (work.composed->kind == WpdAgentV3ResultKind::Composite && RecalibrationComposedOnUncheckedRow(mark) && shot.run)
-                work.mark_recorded = wpd_agent_recalibration_desk_detail::WriteComposedOnUncheckedRecord(*shot.run, mark);
+            if (work.composed->kind == WpdAgentV3ResultKind::Composite && RecalibrationComposedOnUncheckedRow(work.mark) && shot.run)
+                work.mark_recorded = wpd_agent_recalibration_desk_detail::WriteComposedOnUncheckedRecord(*shot.run, work.mark);
         });
         return false;
     }
@@ -976,6 +1028,9 @@ private:
     std::vector<WpdAgentV3CalibrationImage> outcome_images_;
     WpdAgentCapturePurpose compose_purpose_{WpdAgentCapturePurpose::calibration_decided};
     RecalibrationMarkState compose_mark_{RecalibrationMarkState::unknown};
+    // The revision that the last confirmation wrote (its SHA-256 and number); empty and 0 when the last one wrote nothing.
+    std::string written_revision_sha256_;
+    std::uint32_t written_sequence_{};
     std::vector<WpdAgentV3Row> notice_rows_, next_notice_;
     // The rows at the head of `rows`, each with the flowSerial it was made at.
     struct HeadRows {
