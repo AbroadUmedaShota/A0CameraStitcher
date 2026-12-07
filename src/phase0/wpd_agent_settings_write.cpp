@@ -414,6 +414,8 @@ public:
         screen_->ClearView();
     }
 
+    // The panel stands where the Live area was (the preview's SettingsPanelOpen: the same screen function).
+    bool PanelOpen() const { return screen_->PanelOpen(); }
     bool Busy() const { return screen_->Busy(); }
     bool HoldsCapture() const { return screen_->Busy() || !screen_->Status().capture_allowed; }
     bool CloseFailed() const {
@@ -545,6 +547,7 @@ WpdAgentSettingsWriteBoundary MakeWpdAgentSettingsWriteOver(
     boundary.live_stop_taken = [impl](Clock::time_point now) { impl->LiveStopTaken(now); };
     boundary.advance = [impl](const WpdAgentSettingsWriteConditions& cond, Clock::time_point now) { impl->Advance(cond, now); };
     boundary.clear_view = [impl] { impl->ClearView(); };
+    boundary.panel_open = [impl] { return impl->PanelOpen(); };
     boundary.busy = [impl] { return impl->Busy(); };
     boundary.holds_capture = [impl] { return impl->HoldsCapture(); };
     boundary.close_failed = [impl] { return impl->CloseFailed(); };
