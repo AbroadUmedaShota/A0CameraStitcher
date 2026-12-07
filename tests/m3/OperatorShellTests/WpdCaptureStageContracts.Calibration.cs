@@ -301,7 +301,8 @@ internal static partial class WpdCaptureStageContracts
 
             // The composite that follows the decision is an ordinary result of a new run. It is kept while the flow is open and shown when it ends.
             await stage.ApplyStateAsync(ResultWithRun("run-222-3"));
-            Check.True(stage.IsResultVisible && !stage.IsResultPanelVisible, "A result that arrives while the flow is open waits for the flow.");
+            Check.True(stage.IsResultVisible && !stage.IsResultPanelVisible && stage.IsPreparationVisible,
+                "A result that arrives while the flow is open waits for the flow, with its picture and its rows together, and the preparation screen stays.");
             client.Current = idle;
             await PollAsync();
             Check.True(!stage.Calibration.IsActive && stage.IsResultPanelVisible, "The new result is shown when the flow has ended.");
@@ -442,6 +443,9 @@ internal static partial class WpdCaptureStageContracts
             await PollAsync();
             await stage.ApplyStateAsync(ResultWithRun("run-111-5"));
             window.UpdateLayout();
+
+            // The picture of a result and its rows (the unconfirmed row is one of them) are shown together.
+            Check.True(ResultPictureAndRowsAreShown(window, stage), "The picture of the result and its unconfirmed row are shown together.");
             Reach(window, canvas, "WpdCalibration").Command.Execute(null);
             Check.Equal("Setup", shell.SelectedPage);
         }
@@ -483,4 +487,18 @@ internal static partial class WpdCaptureStageContracts
 
         Console.WriteLine("  wpd-calibration-window entrance, chip, flow page and placeholder held");
     }
+
+    // The picture of the result and the unconfirmed row among its rows, as the window shows them. They come from one condition, so the answer
+    // is (true, true) or (false, false); a picture without the row is the state this is here to catch.
+    private static (bool Picture, bool UnconfirmedRow) ResultShownOnWindow(Window window, WpdCaptureStageViewModel stage)
+    {
+        var picture = Named<Image>(window, "WpdCaptureStage_ResultImage").IsVisible;
+        var unconfirmed = stage.ResultRows.FirstOrDefault(row => row.Kind == "unconfirmed");
+        var row = unconfirmed is not null && VisualDescendants<TextBlock>(window).Any(text =>
+            text.IsVisible && Equals(text.DataContext, unconfirmed) && text.Text == unconfirmed.Text);
+        return (picture, row);
+    }
+
+    private static bool ResultPictureAndRowsAreShown(Window window, WpdCaptureStageViewModel stage) =>
+        ResultShownOnWindow(window, stage) is (true, true);
 }

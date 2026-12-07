@@ -179,7 +179,10 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
     /// <summary>False while the calibration flow is open: the capture buttons are not shown then.</summary>
     public bool IsCaptureControlsVisible => !_calibrationPage.IsActive;
 
-    /// <summary>The result is on the screen, and the calibration flow is not: the flow's page takes the place until it ends.</summary>
+    /// <summary>
+    /// The result is on the screen, and the calibration flow is not: the flow's page takes the place until it ends. The picture and the rows
+    /// of the result (the unconfirmed mark, the calibration mark, the warnings) are shown by this one condition, so one is never without the other.
+    /// </summary>
     public bool IsResultPanelVisible => _result is not null && !_calibrationPage.IsActive;
 
     /// <summary>Opens the seam review window for the model it is given, owned by the main window. Set by the window.</summary>
@@ -333,7 +336,9 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
     // or writes the cameras: the Agent's own line above the settings buttons. Empty when nothing holds the screen.
     public string ReturnToPreparationReason => IsSettingsVisible ? _settingsPanel.HoldReason : string.Empty;
     public bool HasReturnToPreparationReason => ReturnToPreparationReason.Length > 0;
-    public bool IsPreparationVisible => _result is null && !_showSettings;
+    // A result held while the calibration flow is open is hidden, picture and rows together; the preparation screen is what the flow
+    // works beside, so the live view, the focus, the hand steps and the automatic adjustment stay usable.
+    public bool IsPreparationVisible => (_result is null || _calibrationPage.IsActive) && !_showSettings;
     public bool IsSettingsVisible => _result is null && _showSettings;
     public bool IsResultVisible => _result is not null;
     public ImageSource? LiveImage => _liveImage;
@@ -456,7 +461,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         }
     }
 
-    internal string OverallStateText => IsResultVisible ? "結果確認" : _state?.Capture.Status switch
+    internal string OverallStateText => IsResultPanelVisible ? "結果確認" : _state?.Capture.Status switch
     {
         WpdV3CaptureStatus.StoppingLive or WpdV3CaptureStatus.Capturing => "撮影処理中",
         WpdV3CaptureStatus.Composing => "合成処理中",

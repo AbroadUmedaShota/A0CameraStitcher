@@ -1449,7 +1449,7 @@
                                                     <ItemsControl Grid.Row="2" Grid.ColumnSpan="2" Margin="0,8,0,0" ItemsSource="{Binding CompositeRows}"
                                                                   ItemTemplate="{StaticResource WpdCaptureRowTemplate}" />
                                                 </Grid>
-                                                <Grid Visibility="{Binding IsResultVisible, Converter={StaticResource BoolToVisibilityConverter}}">
+                                                <Grid Visibility="{Binding IsResultPanelVisible, Converter={StaticResource BoolToVisibilityConverter}}">
                                                     <Grid.RowDefinitions>
                                                         <RowDefinition Height="Auto" />
                                                         <RowDefinition Height="*" />
