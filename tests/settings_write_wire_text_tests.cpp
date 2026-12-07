@@ -62,7 +62,7 @@ void Sentence(const std::string& utf8, const std::string& where) {
 }
 void Sentence(const std::wstring& text, const std::string& where) { Sentence(Utf8(text), where); }
 
-std::string ReadFile(const char* path) {
+std::string ReadSource(const char* path) {
     std::ifstream file(path, std::ios::binary);
     if (!file) throw std::runtime_error("cannot open the screen header");
     std::ostringstream text;
@@ -285,7 +285,7 @@ int main(int argc, char** argv) {
         return 2;
     }
     try {
-        const auto source = ReadFile(argv[1]);
+        const auto source = ReadSource(argv[1]);
         const auto literals = WideLiterals(source);
         if (literals.size() < 200U) throw std::runtime_error("the screen header was not read whole");
         CheckWords(literals);
