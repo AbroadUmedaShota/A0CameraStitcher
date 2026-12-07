@@ -90,6 +90,9 @@ struct FakeLive {
     bool capture_transitions{};
     bool finish_live_close{};
     unsigned stop_count{}, start_count{};
+    // What the stage 3 session told a stage 2 that can hold the frames of the estimate (FakeStage2WithView): the last word and how often.
+    bool estimate_frames_held{};
+    unsigned estimate_hold_calls{};
 };
 
 class FakeStage2 final {
@@ -170,7 +173,8 @@ public:
 using Session = WpdCameraAgentV3Session<FakeStage2>;
 using Dispatcher = WpdCameraAgentV3Dispatcher<Session>;
 
-WpdAgentV3StatePayload State(Dispatcher& dispatcher) {
+template<class AnyDispatcher>
+WpdAgentV3StatePayload State(AnyDispatcher& dispatcher) {
     WpdAgentV3Request request;
     request.request_id = "test-state";
     request.operation = WpdAgentV3Operation::State;
@@ -180,7 +184,8 @@ WpdAgentV3StatePayload State(Dispatcher& dispatcher) {
     return std::get<WpdAgentV3StatePayload>(response.response.payload);
 }
 
-WpdAgentV3Response SendPress(Dispatcher& dispatcher, Press press, std::uint32_t serial, unsigned sequence, std::string alias = {}) {
+template<class AnyDispatcher>
+WpdAgentV3Response SendPress(AnyDispatcher& dispatcher, Press press, std::uint32_t serial, unsigned sequence, std::string alias = {}) {
     WpdAgentV3Request request;
     request.request_id = "test-press";
     request.operation = WpdAgentV3Operation::Press;
@@ -190,7 +195,7 @@ WpdAgentV3Response SendPress(Dispatcher& dispatcher, Press press, std::uint32_t 
     request.camera_alias = std::move(alias);
     if (press == Press::ReleaseCameraHold) request.seen_hold_serial = serial;
     else if (press == Press::ApproveCaptureSettings) request.seen_settings_serial = serial;
-    else if (press == Press::CapturePair || press == Press::ReturnToAutomatic || press == Press::StepPosition)
+    else if (press == Press::CapturePair || press == Press::ReturnToAutomatic || press == Press::StepPosition || press == Press::AutoAdjust)
         request.seen_serial = serial;
     const auto wire = dispatcher.Handle(BuildWpdAgentV3Request(request));
     Check(wire.find("do-not-return-this-path") == std::string::npos, "callback error does not enter the pipe");
@@ -273,6 +278,11 @@ void TestRecordingDestinationPreparation() {
             }), "while the recording destination is prepared, the three focus actions of every camera are refused with its reason");
         Check(SendPress(dispatcher, Press::AutoFocus, 0, 9, "CAM-B").result_code == "AgentFailure",
             "a focus press cannot interrupt the preparation");
+        const auto auto_adjust = std::ranges::find(preparing.presses, Press::AutoAdjust, &WpdAgentV3PressStatus::press);
+        Check(auto_adjust != preparing.presses.end() && !auto_adjust->allowed && auto_adjust->reason == "2台の記録先を準備しています。",
+            "while the recording destination is prepared, the button \"自動調整\" is refused with its reason");
+        Check(SendPress(dispatcher, Press::AutoAdjust, 0, 10).result_code == "AgentFailure",
+            "the button \"自動調整\" cannot interrupt the preparation");
     }
     Check(SendPress(dispatcher, Press::StartLive, 0, 6).result_code == "AgentFailure" &&
         SendPress(dispatcher, Press::CapturePair, 0, 7).result_code == "AgentFailure" &&
@@ -638,6 +648,15 @@ void TestSession() {
     Check(!return_row().allowed && !return_row().reason.empty(), "the button is refused with a reason while Live is not running");
     Refused(SendPress(dispatcher, Press::ReturnToAutomatic, 43, 17), Code::LiveNotRunning);
     live.camera = WpdAgentCameraState::Live;
+
+    // A session whose host gave no "自動調整" (the boundaries are empty, as a stage 2 build's): the row and the press say that no estimate can
+    // be asked for, while every camera is live.
+    const auto shown = State(dispatcher);
+    const auto auto_adjust = std::ranges::find(shown.presses, Press::AutoAdjust, &WpdAgentV3PressStatus::press);
+    Check(shown.presses.size() == kWpdAgentV3Presses.size() && auto_adjust != shown.presses.end() && !auto_adjust->allowed &&
+        auto_adjust->reason == wpd_agent_v3_session_detail::RefusalText(Code::AutoAdjustUnavailable) && !auto_adjust->reason.empty(),
+        "without the boundaries of the estimate the button \"自動調整\" is refused as unavailable");
+    Refused(SendPress(dispatcher, Press::AutoAdjust, 43, 18), Code::AutoAdjustUnavailable);
 }
 
 void TestSettingsPairApproval() {
@@ -783,6 +802,15 @@ void TestCaptureDispatch() {
         "the refusal, request and live stop are logged once while closure is pending");
     Refused(SendPress(dispatcher, Press::CapturePair, 0, 4), Code::CaptureRunning);
     Refused(SendPress(dispatcher, Press::FocusNear, 0, 100, kAliases.front()), Code::CaptureRunning);
+    {
+        // "自動調整" during a capture: the row says the capture runs and the press is refused with captureRunning (nothing is asked).
+        const auto capturing = State(dispatcher);
+        const auto row = std::ranges::find(capturing.presses, Press::AutoAdjust, &WpdAgentV3PressStatus::press);
+        Check(row != capturing.presses.end() && !row->allowed &&
+            row->reason == wpd_agent_v3_session_detail::RefusalText(Code::CaptureRunning),
+            "during a capture the button \"自動調整\" is refused with the sentence of a running capture");
+        Refused(SendPress(dispatcher, Press::AutoAdjust, 0, 101), Code::CaptureRunning);
+    }
     live.finish_live_close = true;
     for (const auto end = WpdAgentStillClock::now() + std::chrono::seconds{2}; !finished && WpdAgentStillClock::now() < end;) {
         dispatcher.Tick();
@@ -824,6 +852,10 @@ void TestCaptureDispatch() {
         dispatcher.Tick();
         std::this_thread::sleep_for(std::chrono::milliseconds{1});
     }
+    // A close that was not confirmed: "自動調整" is refused as when Live does not run, even if the cameras say otherwise.
+    live.camera = WpdAgentCameraState::Live;
+    Refused(SendPress(dispatcher, Press::AutoAdjust, 0, 102), Code::LiveNotRunning);
+    live.camera = WpdAgentCameraState::Stopped;
     Check(finished && workers.load() == 2 && live.start_count == 2 && restart_log == 1 &&
         SendPress(dispatcher, Press::StartLive, 0, 9).result_code == "AgentFailure" &&
         !dispatcher.Shutdown(), "an unconfirmed still close refuses automatic and explicit reopen and reports unsafe shutdown");
@@ -856,6 +888,13 @@ void TestSourceBoundaries(const fs::path& source) {
     const std::string product_body{std::istreambuf_iterator<char>(product), std::istreambuf_iterator<char>()};
     Check(product_body.find("boundaries.return_to_automatic = [](Stage2Session& stage, std::uint32_t seen_serial) { return stage.ReturnToAutomatic(seen_serial); };") !=
         std::string::npos, "the product boundary hands the return press and its seen serial to the stage 2 session");
+    // "自動調整" the same way: the stage 2 session's button with the serial the press carries, judged by the stage 2 session's own word on whether an
+    // estimate can be asked for; and the capture's rows name the button exactly when the stage 2 session has the entrance of the estimate.
+    Check(product_body.find("boundaries.auto_adjust = [](Stage2Session& stage, std::uint32_t seen_serial) { return stage.AskEstimate(seen_serial); };") !=
+            std::string::npos &&
+        product_body.find("boundaries.auto_adjust_available = [](Stage2Session& stage) { return stage.EstimateAvailable(); };") != std::string::npos &&
+        product_body.find("setup.estimate_button = stage.EstimateConnected();") != std::string::npos,
+        "the product boundary hands \"自動調整\" and its seen serial to the stage 2 session");
 }
 
 // A stage 2 with the view of the position machine, as the product's stage 2 session has (PlacementView). Its v2 placement says what the
@@ -880,6 +919,11 @@ public:
     void RequestStop() { base_.RequestStop(); }
     void StopAndClose() { base_.StopAndClose(); }
     [[nodiscard]] std::optional<LivePlacementView> PlacementView() const { return view_; }
+    // As the product's stage 2 session: the stage 3 session holds the frames of the estimate while a focus press owns a camera.
+    void HoldEstimateFrames(bool held) {
+        base_.live_.estimate_frames_held = held;
+        ++base_.live_.estimate_hold_calls;
+    }
 
 private:
     FakeStage2 base_;
@@ -888,7 +932,7 @@ private:
 
 // The stage 3 state and presses read P from the machine's view: the source after-capture (a position corrected from the photos that was
 // drawn) is said with its serial, a capture is judged against that serial, and "back to automatic" is not offered for it. auto-start and
-// auto-button are said as none; the serial is capped at the pipe's counter.
+// auto-button (estimated from the Live View) are said the same way; the serial is capped at the pipe's counter.
 void TestAfterCapturePlacement() {
     using ViewSession = WpdCameraAgentV3Session<FakeStage2WithView>;
     using ViewDispatcher = WpdCameraAgentV3Dispatcher<ViewSession>;
@@ -968,13 +1012,26 @@ void TestAfterCapturePlacement() {
     Check(state.placement.source == WpdAgentV3PlacementSource::Manual && state.placement.serial == 8, "a hand position is said as manual");
     Check(press(Press::ReturnToAutomatic, 8).success && returns == 1, "back to automatic is taken for a hand position of the view");
 
-    for (const auto source : {LivePlacementSource::auto_start, LivePlacementSource::auto_button}) {
+    // A position estimated from the Live View (#437): said with its source and serial, and a capture against that serial is frozen with it.
+    // Said as none (serial 0), the picture's serial on the pipe would refuse every capture as seenSerialChanged.
+    std::uint32_t estimated_serial = 9;
+    for (const auto [source, said] : {std::pair{LivePlacementSource::auto_start, WpdAgentV3PlacementSource::AutoStart},
+             std::pair{LivePlacementSource::auto_button, WpdAgentV3PlacementSource::AutoButton}}) {
         view->source = source;
-        view->serial = 9;
+        view->serial = estimated_serial;
         state = state_of();
-        Check(state.placement.source == WpdAgentV3PlacementSource::None && state.placement.serial == 0,
-            "a source that the operator app never makes is said as none");
+        Check(state.placement.source == said && state.placement.serial == estimated_serial,
+            "a position estimated from the Live View is said with its source and serial");
+        Check(state.capture.allowed.allowed, "a capture is allowed against the serial of an estimated position");
+        frozen_serial.reset();
+        Refused(press(Press::CapturePair, 0), Code::SeenSerialChanged);
+        Check(!frozen_serial, "a capture against serial 0 is refused before anything is frozen");
+        Refused(press(Press::CapturePair, estimated_serial), Code::CompositeNotReady);
+        Check(frozen_serial == std::optional<std::uint32_t>(estimated_serial), "the capture is frozen with the serial of the estimated position");
+        Refused(press(Press::ReturnToAutomatic, estimated_serial), Code::NoManualPosition);
+        ++estimated_serial;
     }
+    Check(returns == 1, "back to automatic is not called for an estimated position");
     view->source = LivePlacementSource::after_capture;
     view->serial = static_cast<std::uint64_t>(kWpdAgentV3MaxCounter) + 5U;
     state = state_of();
@@ -983,6 +1040,171 @@ void TestAfterCapturePlacement() {
     view.reset();
     state = state_of();
     Check(state.placement.source == WpdAgentV3PlacementSource::None && state.placement.serial == 0, "a view that goes says no position");
+}
+
+// The button "自動調整" (#437) through the real dispatcher and session, on a stage 2 with the view of the position machine: the row and the
+// press are judged alike (Live, then an estimate that can be asked for); a taken press reaches the stage 2 button with the serial it carries,
+// also while an estimate runs (the stage 2 button decides what a stale serial or a second press does); the position it gives is said with
+// its source and serial, and a capture is judged against that serial. With the focus entrance the two do not overlap: while an estimate is
+// asked for or runs the focus rows refuse with the sentence of a busy camera and a focus press reserves nothing; while a focus press owns a
+// camera the frames of the estimate are held, and a tick gives them back once it ends. Without the focus entrance nothing is held and the
+// focus rows stay the standard build's.
+void TestAutoAdjust() {
+    using ViewSession = WpdCameraAgentV3Session<FakeStage2WithView>;
+    using ViewDispatcher = WpdCameraAgentV3Dispatcher<ViewSession>;
+    using Activity = LivePlacementActivity;
+    const Sandbox sandbox;
+    const auto root = records::TrustedRecordRoot::ForKnownFolder();
+    const auto row_of = [](const WpdAgentV3StatePayload& state) {
+        const auto row = std::ranges::find(state.presses, Press::AutoAdjust, &WpdAgentV3PressStatus::press);
+        Check(state.presses.size() == kWpdAgentV3Presses.size() && row != state.presses.end() && row == state.presses.end() - 1,
+            "the press table has the row of \"自動調整\" last");
+        return *row;
+    };
+    const auto refused_row = [&](const WpdAgentV3StatePayload& state, Code code) {
+        const auto row = row_of(state);
+        return !row.allowed && row.reason == wpd_agent_v3_session_detail::RefusalText(code) && !row.reason.empty();
+    };
+    const auto busy = std::string(capture_stage_text::DescribeFocusReason(capture_stage_text::FocusReason::EstimateRunning));
+    Check(busy == kProductLiveFocusBusy, "the focus rows say the sentence of a busy camera while an estimate is asked for or runs");
+
+    for (const bool focus_entrance : {true, false}) {
+        FakeLive live;
+        std::optional<LivePlacementView> view;
+        bool available = false, taken = true, reserved = false;
+        std::vector<std::uint32_t> asked;
+        unsigned reserves = 0;
+        std::optional<std::uint32_t> frozen_serial;
+        WpdAgentStage3Boundaries<FakeStage2WithView> boundaries{root, [] { return kRegistration; }};
+        boundaries.settings_write_hold = [] { return SettingsWriteHoldsCapture(std::nullopt, true); };
+        boundaries.auto_adjust_available = [&](FakeStage2WithView&) { return available; };
+        boundaries.auto_adjust = [&](FakeStage2WithView&, std::uint32_t serial) {
+            asked.push_back(serial);
+            return taken;
+        };
+        boundaries.capture_ready = [](FakeStage2WithView&) { return true; };
+        boundaries.capture_lifetime_permits = [] { return true; };
+        boundaries.freeze_capture = [&](FakeStage2WithView&, const records::RunId&, const std::vector<std::string>&, std::string_view,
+            WpdAgentStillClock::time_point, std::uint32_t serial) -> std::optional<WpdAgentStillCaptureJob> {
+            frozen_serial = serial;
+            return std::nullopt;
+        };
+        if (focus_entrance) {
+            boundaries.focus_busy = [&](FakeStage2WithView&) { return reserved; };
+            boundaries.focus_view = [&](FakeStage2WithView&, const std::string& alias) {
+                WpdAgentV3FocusRow row;
+                row.alias = alias;
+                const std::string why = reserved ? std::string(kProductLiveFocusBusy) : std::string{};
+                row.auto_focus = {Press::AutoFocus, !reserved, why};
+                row.focus_near = {Press::FocusNear, !reserved, why};
+                row.focus_far = {Press::FocusFar, !reserved, why};
+                row.status = reserved ? WpdAgentV3FocusStatus::Running : WpdAgentV3FocusStatus::Idle;
+                return row;
+            };
+            boundaries.reserve_focus = [&](FakeStage2WithView&, const std::string&, Press) {
+                Check(live.estimate_frames_held, "the frames of the estimate are held before a focus press is reserved");
+                ++reserves;
+                return reserved = true;
+            };
+        }
+        ViewSession session(boundaries, live, view);
+        ViewDispatcher dispatcher(session, 1, [] { return true; });
+        unsigned sequence = 200;
+        // The test root starts with a hold (the second round finds it acknowledged already).
+        if (const auto initial = State(dispatcher); !initial.holds.empty()) {
+            Check(SendPress(dispatcher, Press::ReleaseCameraHold, initial.holds.front().hold_serial, ++sequence).success,
+                "the synthetic root is acknowledged");
+        }
+        Check(State(dispatcher).holds.empty(), "no hold is left before Live");
+
+        // Live does not run: refused, nothing asked.
+        Check(refused_row(State(dispatcher), Code::LiveNotRunning), "the button is refused while Live does not run");
+        Refused(SendPress(dispatcher, Press::AutoAdjust, 0, ++sequence), Code::LiveNotRunning);
+        live.camera = WpdAgentCameraState::Live;
+        live.start_allowed = false;
+        live.frame_age_ms = 12;
+
+        // No estimate can be asked for (no condition read, or a condition without registration.live, or no entrance).
+        Check(refused_row(State(dispatcher), Code::AutoAdjustUnavailable), "the button is refused when no estimate can be asked for");
+        Refused(SendPress(dispatcher, Press::AutoAdjust, 0, ++sequence), Code::AutoAdjustUnavailable);
+        Check(asked.empty(), "a refused press asks the stage 2 button nothing");
+
+        // The condition's own position; an estimate can be asked for.
+        view.emplace();
+        view->source = LivePlacementSource::fixed_condition;
+        view->serial = 3;
+        available = true;
+        auto state = State(dispatcher);
+        Check(row_of(state).allowed && row_of(state).reason.empty(), "the button is allowed while Live runs and an estimate can be asked for");
+        Check(SendPress(dispatcher, Press::AutoAdjust, 3, ++sequence).success && asked == std::vector<std::uint32_t>{3},
+            "a taken press reaches the stage 2 button with the serial of the picture");
+        // A stale serial is the stage 2 button's to judge (it takes the press, changes nothing and says why in the band).
+        Check(SendPress(dispatcher, Press::AutoAdjust, 2, ++sequence).success && asked.back() == 2,
+            "a press with a stale serial is passed on as it is");
+        taken = false;
+        Refused(SendPress(dispatcher, Press::AutoAdjust, 3, ++sequence), Code::AutoAdjustUnavailable);
+        taken = true;
+
+        // An estimate is asked for, then runs: the button stays allowed and a second press is passed on (the stage 2 button adds nothing).
+        for (const auto activity : {Activity::requested, Activity::estimating}) {
+            view->activity = activity;
+            state = State(dispatcher);
+            Check(row_of(state).allowed, "the button stays allowed while an estimate is asked for or runs");
+            const auto before = asked.size();
+            Check(SendPress(dispatcher, Press::AutoAdjust, 3, ++sequence).success && asked.size() == before + 1,
+                "a second press while an estimate is asked for or runs is taken");
+            const auto focus_refused = std::ranges::all_of(state.focus, [&](const WpdAgentV3FocusRow& row) {
+                return !row.auto_focus.allowed && !row.focus_near.allowed && !row.focus_far.allowed;
+            });
+            if (focus_entrance) {
+                Check(focus_refused && std::ranges::all_of(state.focus, [&](const WpdAgentV3FocusRow& row) {
+                    return row.auto_focus.reason == busy && row.focus_near.reason == busy && row.focus_far.reason == busy;
+                }), "while an estimate is asked for or runs the focus rows say the sentence of a busy camera");
+                Refused(SendPress(dispatcher, Press::AutoFocus, 0, ++sequence, "CAM-B"), Code::FocusUnavailable);
+                Check(reserves == 0 && !reserved, "a focus press while an estimate is asked for or runs reserves nothing");
+            } else {
+                const auto standard = std::string(capture_stage_text::DescribeFocusReason(capture_stage_text::FocusReason::NotInThisBuild));
+                Check(focus_refused && state.focus.front().auto_focus.reason == standard,
+                    "without the focus entrance the focus rows stay the standard build's");
+            }
+            const auto focus_row = std::ranges::find(state.presses, Press::AutoFocus, &WpdAgentV3PressStatus::press);
+            Check(focus_row != state.presses.end() && !focus_row->allowed, "the focus presses of the table follow the rows");
+        }
+
+        // The estimate is drawn: P is auto-button with the next serial, and a capture is judged against it.
+        view->activity = Activity::idle;
+        view->source = LivePlacementSource::auto_button;
+        view->serial = 4;
+        state = State(dispatcher);
+        Check(state.placement.source == WpdAgentV3PlacementSource::AutoButton && state.placement.serial == 4 && state.capture.allowed.allowed,
+            "the estimated position is said as auto-button with its serial and a capture is allowed");
+        Refused(SendPress(dispatcher, Press::CapturePair, 3, ++sequence), Code::SeenSerialChanged);
+        Refused(SendPress(dispatcher, Press::CapturePair, 4, ++sequence), Code::CompositeNotReady);
+        Check(frozen_serial == std::optional<std::uint32_t>(4), "a capture after the estimate is frozen with the estimate's serial");
+
+        if (focus_entrance) {
+            // A focus press first: the frames of the estimate are held while it owns a camera; "自動調整" is still taken (the estimate waits).
+            Check(SendPress(dispatcher, Press::AutoFocus, 0, ++sequence, "CAM-B").success && reserves == 1 && reserved &&
+                live.estimate_frames_held, "a focus press holds the frames of the estimate");
+            Check(row_of(State(dispatcher)).allowed && SendPress(dispatcher, Press::AutoAdjust, 4, ++sequence).success && asked.back() == 4,
+                "the button is taken while a focus press owns a camera");
+            dispatcher.Tick();
+            Check(live.estimate_frames_held, "the frames stay held while the focus press owns a camera");
+            reserved = false;
+            dispatcher.Tick();
+            Check(!live.estimate_frames_held, "a tick gives the frames back once the focus press ended");
+        } else {
+            dispatcher.Tick();
+            Check(live.estimate_hold_calls == 0 && !live.estimate_frames_held,
+                "without the focus entrance the frames of the estimate are never held");
+        }
+
+        // Live stops: refused again.
+        live.camera = WpdAgentCameraState::Stopped;
+        live.start_allowed = true;
+        Check(refused_row(State(dispatcher), Code::LiveNotRunning), "the button is refused again once Live stopped");
+        Refused(SendPress(dispatcher, Press::AutoAdjust, 4, ++sequence), Code::LiveNotRunning);
+    }
 }
 } // namespace
 
@@ -1000,6 +1222,7 @@ int main(int argc, char** argv) {
         TestImmutableRecords();
         TestSourceBoundaries(argv[1]);
         TestAfterCapturePlacement();
+        TestAutoAdjust();
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "Stage 3 session contracts: " << error.what() << '\n';

@@ -419,6 +419,10 @@ public:
         WpdAgentStage3Boundaries<FixtureStage2> boundaries{root_, [this] { return digest_; }};
         boundaries.settings_write_hold = [] { return SettingsWriteHoldsCapture(std::nullopt, true); };
         boundaries.return_to_automatic = [](FixtureStage2&, std::uint32_t) { return true; };
+        // The fixtures' rule of "自動調整": an estimate can be asked for exactly when the condition was read (the stage 2 view has a position
+        // machine; state-capture-no-condition is the one fixture without it). The press is taken.
+        boundaries.auto_adjust_available = [](FixtureStage2& stage) { return stage.PlacementView().has_value(); };
+        boundaries.auto_adjust = [](FixtureStage2&, std::uint32_t) { return true; };
         boundaries.capture_ready = [](FixtureStage2&) { return true; };
         boundaries.capture_lifetime_permits = [] { return true; };
         boundaries.capture_closed = [this](FixtureStage2&) { return close_; };
