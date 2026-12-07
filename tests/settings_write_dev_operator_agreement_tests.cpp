@@ -1651,8 +1651,7 @@ std::string WithoutComments(const std::string& text) {
     std::string out;
     for (std::size_t i = 0; i < text.size();) {
         if (text.compare(i, 2, "//") == 0) {
-            while (i < text.size() && text[i] != '
-') ++i;
+            while (i < text.size() && text[i] != '\n') ++i;
         } else if (text.compare(i, 2, "/*") == 0) {
             const auto end = text.find("*/", i + 2);
             i = end == std::string::npos ? text.size() : end + 2;
@@ -1673,7 +1672,8 @@ void DevWindowSource(const fs::path& root) {
     const auto text = ReadFile(path);
     Expect(!text.empty(), "window source: the preview's settings write window is found");
     if (text.empty()) return;
-    const auto flat = WithoutSpaces(text);
+    // Without the comments: code that was removed and is still named in a comment must not keep a pin green.
+    const auto flat = WithoutSpaces(WithoutComments(text));
     // The shared state and decisions are held by the window, each once.
     Expect(Count(flat, "D810SettingsPanelLiveHoldsettings_panel_live;") == 1, "window source: the panel's Live hold is the shared one");
     Expect(Count(flat, "D810SettingsCloseWaitsettings_write_close_wait;") == 1, "window source: the close wait is the shared one");
