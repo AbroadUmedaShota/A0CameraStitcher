@@ -651,6 +651,311 @@ static class WpdCameraAgentProtocolV3Tests
         return Task.CompletedTask;
     }
 
+    // ---- the seam view (optional, #351, #418) ---------------------------------------------------------
+
+    private const string SeamViewAvailable = "seam-view-available.response.json";
+    private const string SeamViewUnavailable = "seam-view-unavailable.response.json";
+    private const string SeamViewAbsent = "seam-view-absent.response.json";
+
+    // The section `seamView` of the index: the tables, then every sample read (and every request written) by the codec. An Agent
+    // without the seam view refuses the operation as unknown, which the client reads as a refusal. The operation has no press.
+    public static Task SeamViewSamplesAreReadAndWrittenAsync()
+    {
+        using var document = JsonDocument.Parse(Read("index.json"));
+        var section = document.RootElement.GetProperty("seamView");
+        Check.Equal(WpdCameraAgentProtocolV3.Operations.SeamView, section.GetProperty("operation").GetString()!);
+        Check.Equal(WpdCameraAgentProtocolV3.ResultCodes.SeamView, section.GetProperty("resultCode").GetString()!);
+        Check.SequenceEqual(WpdCameraAgentProtocolV3.SeamCropSlots, IndexList(section, "slots"));
+        AssertEnumFollows<WpdV3SeamCropSlot>(WpdCameraAgentProtocolV3.SeamCropSlots);
+        Check.Equal(WpdCameraAgentProtocolV3.MaximumSeamViewDimension, section.GetProperty("limits").GetProperty("maxDimension").GetInt32());
+        Check.Equal(WpdCameraAgentProtocolV3.SeamViewCropCount, section.GetProperty("limits").GetProperty("cropCount").GetInt32());
+        Check.False(Enum.GetNames<WpdV3Press>().Contains("SeamView"), "The seam view has no press.");
+        Check.False(LoadCases().Any(sample => sample.Id.StartsWith("seam-view", StringComparison.Ordinal)),
+            "The seam view samples are not among the counted cases.");
+
+        var cases = 0;
+        var accepts = 0;
+        foreach (var item in section.GetProperty("cases").EnumerateArray())
+        {
+            cases++;
+            var id = item.GetProperty("id").GetString()!;
+            var accept = item.GetProperty("kind").GetString() == "accept";
+            accepts += accept ? 1 : 0;
+            var requestFile = item.GetProperty("request").GetString()!;
+            var requestId = RequestIdOf(requestFile);
+            if (Node(requestFile)["payload"]!.AsObject().Count == 0)
+            {
+                Check.Equal(Compact(Read(requestFile)), WpdCameraAgentProtocolV3Codec.CreateSeamViewRequest(requestId));
+            }
+
+            var reply = WpdCameraAgentProtocolV3Codec.DeserializeSeamViewResponse(Read(item.GetProperty("response").GetString()!), requestId);
+            Check.True(reply.Succeeded == accept, $"{id}: read as an {(accept ? "acceptance" : "refusal")}.");
+            if (!accept)
+            {
+                Check.Equal(item.GetProperty("resultCode").GetString()!, reply.Refusal!.ResultCode);
+            }
+        }
+
+        Check.Equal(5, cases);
+        Check.Equal(3, accepts);
+
+        // The available sample, field for field: nothing is made or judged on this side.
+        var expected = Node(SeamViewAvailable)["payload"]!.AsObject();
+        var view = WpdCameraAgentProtocolV3Codec.DeserializeSeamViewResponse(Read(SeamViewAvailable), "wd-0901").Value!;
+        Check.True(view.Present, "The picture is present.");
+        Check.Equal(expected["runId"]!.GetValue<string>(), view.RunId);
+        Check.Equal(expected["jpegSha256"]!.GetValue<string>(), view.JpegSha256);
+        Check.Equal(2400, view.Width);
+        Check.Equal(1800, view.Height);
+        Check.True(view.Seam.Available && view.Seam.Reason.Length == 0, "The seam is available and has no reason.");
+        Check.Equal(1203, view.Seam.Column);
+        Check.Equal(1203.5, view.Seam.Point!.X);
+        Check.Equal(900.0, view.Seam.Point.Y);
+        Check.Equal(WpdCameraAgentProtocolV3.SeamViewCropCount, view.Seam.Crops.Count);
+        for (var index = 0; index < view.Seam.Crops.Count; index++)
+        {
+            var crop = view.Seam.Crops[index];
+            var written = expected["seam"]!["crops"]![index]!;
+            Check.Equal((WpdV3SeamCropSlot)index, crop.Slot);
+            Check.Equal(WpdCameraAgentProtocolV3.SeamCropSlots[index], written["slot"]!.GetValue<string>());
+            Check.Equal(written["left"]!.GetValue<int>(), crop.Left);
+            Check.Equal(written["top"]!.GetValue<int>(), crop.Top);
+            Check.Equal(written["width"]!.GetValue<int>(), crop.Width);
+            Check.Equal(written["height"]!.GetValue<int>(), crop.Height);
+            Check.Equal(written["seamIndex"]!.GetValue<int>(), crop.SeamIndex);
+            Check.Equal(written["label"]!.GetValue<string>(), crop.Label);
+        }
+
+        Check.Equal(481, view.Cell.Width);
+        Check.Equal(640, view.Cell.Height);
+        Check.Equal(8, view.Cell.Gap);
+        Check.Equal(expected["title"]!.GetValue<string>(), view.Title);
+        Check.SequenceEqual(expected["help"]!.AsArray().Select(line => line!.GetValue<string>()), view.Help);
+        Check.SequenceEqual(expected["summary"]!.AsArray().Select(line => line!.GetValue<string>()), view.Summary);
+        Check.SequenceEqual(expected["lines"]!.AsArray().Select(line => line!.GetValue<string>()), view.Lines);
+        Check.True(view.Lines.Count == 5 && view.Lines[1].Length == 0 && view.Lines[2].Length == 0, "An empty line of the numbers panel is a line.");
+        var labels = expected["labels"]!;
+        Check.Equal(labels["open"]!.GetValue<string>(), view.Labels!.Open);
+        Check.Equal(labels["fit"]!.GetValue<string>(), view.Labels.Fit);
+        Check.Equal(labels["actual"]!.GetValue<string>(), view.Labels.Actual);
+        Check.Equal(labels["twice"]!.GetValue<string>(), view.Labels.Twice);
+        Check.Equal(labels["toSeam"]!.GetValue<string>(), view.Labels.ToSeam);
+        Check.Equal(labels["seamShow"]!.GetValue<string>(), view.Labels.SeamShow);
+        Check.Equal(labels["seamHide"]!.GetValue<string>(), view.Labels.SeamHide);
+        Check.Equal(labels["crops"]!.GetValue<string>(), view.Labels.Crops);
+        Check.Equal(labels["cropsBack"]!.GetValue<string>(), view.Labels.CropsBack);
+        var notices = expected["notices"]!;
+        Check.Equal(notices["initial"]!.GetValue<string>(), view.Notices!.Initial);
+        Check.Equal(notices["seamShown"]!.GetValue<string>(), view.Notices.SeamShown);
+        Check.Equal(notices["seamHidden"]!.GetValue<string>(), view.Notices.SeamHidden);
+        Check.Equal(notices["cropsShown"]!.GetValue<string>(), view.Notices.CropsShown);
+        Check.Equal(notices["cropsBack"]!.GetValue<string>(), view.Notices.CropsBack);
+        Check.Equal(notices["cropsUnavailable"]!.GetValue<string>(), view.Notices.CropsUnavailable);
+
+        // A seam that is not one column: the picture and the words stay, the seam says why it is not there.
+        var unavailable = WpdCameraAgentProtocolV3Codec.DeserializeSeamViewResponse(Read(SeamViewUnavailable), "wd-0901").Value!;
+        Check.True(unavailable.Present && !unavailable.Seam.Available && unavailable.Seam.Crops.Count == 0 && unavailable.Seam.Point is null,
+            "An unavailable seam has no column, point or crop.");
+        Check.Equal(unavailable.Notices!.CropsUnavailable, unavailable.Seam.Reason);
+        Check.Equal(2400, unavailable.Width);
+
+        // No picture: the one field, and nothing else is carried.
+        var absent = WpdCameraAgentProtocolV3Codec.DeserializeSeamViewResponse(Read(SeamViewAbsent), "wd-0901").Value!;
+        Check.True(!absent.Present && absent.Labels is null && absent.Notices is null && absent.Lines.Count == 0 && !absent.Seam.Available,
+            "An answer without a picture carries nothing.");
+
+        // The operation takes no field: the request is the one the sample shows, and an answer to another request is not its answer.
+        Check.Equal(
+            "{\"schemaVersion\":\"a0.camera-agent.wpd-dual.v3\",\"simulation\":false,\"marker\":\"WpdDual\",\"requestId\":\"wd-7400\",\"operation\":\"seamView\",\"payload\":{}}",
+            WpdCameraAgentProtocolV3Codec.CreateSeamViewRequest("wd-7400"));
+        Check.Throws<HardwareProtocolViolationException>(
+            () => WpdCameraAgentProtocolV3Codec.DeserializeSeamViewResponse(Read(SeamViewAvailable), "wd-0902"));
+        Check.Throws<HardwareProtocolViolationException>(
+            () => WpdCameraAgentProtocolV3Codec.DeserializeCameraSettingsResponse(Read(SeamViewAvailable), "wd-0901", Registered));
+        Check.Throws<HardwareProtocolViolationException>(
+            () => WpdCameraAgentProtocolV3Codec.DeserializeSeamViewResponse(Read("camera-settings-confirming.response.json"), "wd-0901"));
+
+        // The refusals this operation reads are the codes of the request's form, UnsupportedOperation and the Agent's failure.
+        foreach (var code in new[] { "RequestTooLarge", "MalformedEnvelope", "UnexpectedField", "InvalidFieldType", "WpdDualProtocolRequired",
+            "InvalidRequestId", "UnsupportedOperation", "AgentFailure" })
+        {
+            var refusal = WpdCameraAgentProtocolV3Codec.DeserializeSeamViewResponse(
+                Mutate("seam-view-unsupported.response.json", root =>
+                {
+                    root["resultCode"] = code;
+                    root["payload"]!["detail"] = WpdCameraAgentProtocolV3.RefusalDetails[code];
+                }), "wd-0901");
+            Check.True(!refusal.Succeeded && refusal.Refusal!.ResultCode == code, $"{code}: read as a refusal of the seam view.");
+        }
+
+        foreach (var code in new[] { "UnknownPress", "UnknownCameraAlias", "PressAlreadySeen", "LiveViewFrameUnavailable", "CompositeFrameUnavailable" })
+        {
+            Check.Throws<HardwareProtocolViolationException>(() => WpdCameraAgentProtocolV3Codec.DeserializeSeamViewResponse(
+                Mutate("seam-view-unsupported.response.json", root =>
+                {
+                    root["resultCode"] = code;
+                    root["payload"]!["detail"] = WpdCameraAgentProtocolV3.RefusalDetails[code];
+                }), "wd-0901"));
+        }
+
+        return Task.CompletedTask;
+    }
+
+    // A seam view answer broken in one place is a violation; a sentence of 512 bytes, a picture of the largest side and a gap of 0 are not.
+    public static Task BrokenSeamViewAnswersAreViolationsAsync()
+    {
+        void Broken(string sample, string name, Action<JsonObject> edit) =>
+            Check.Throws<HardwareProtocolViolationException>(() =>
+                WpdCameraAgentProtocolV3Codec.DeserializeSeamViewResponse(Mutate(sample, edit), "wd-0901"));
+        var text512 = new string('\u3042', 170) + "aa";
+        JsonObject Seam(JsonObject root) => root["payload"]!["seam"]!.AsObject();
+        JsonArray CropList(JsonObject root) => root["payload"]!["seam"]!["crops"]!.AsArray();
+
+        // The fields of the answer.
+        Broken(SeamViewAvailable, "present as text", root => Put(root, "present", "true"));
+        Broken(SeamViewAvailable, "an extra field", root => root["payload"]!.AsObject()["extra"] = 1);
+        Broken(SeamViewAvailable, "a field of the settings", root => root["payload"]!.AsObject()["notice"] = "x");
+        foreach (var key in new[] { "runId", "jpegSha256", "width", "height", "seam", "cell", "title", "help", "summary", "lines", "labels", "notices" })
+        {
+            Broken(SeamViewAvailable, $"no {key}", root => Drop(root, key));
+        }
+
+        Broken(SeamViewAbsent, "a picture field after present false", root => root["payload"]!.AsObject()["runId"] = "run-1-1");
+        Broken(SeamViewAbsent, "present true and nothing else", root => Put(root, "present", true));
+        Check.True(WpdCameraAgentProtocolV3Codec.DeserializeSeamViewResponse(Read(SeamViewAbsent), "wd-0901").Succeeded, "An answer without a picture is read.");
+
+        // The picture's identity and size.
+        Broken(SeamViewAvailable, "a run id without its second part", root => Put(root, "runId", "run-1"));
+        Broken(SeamViewAvailable, "a run id of another form", root => Put(root, "runId", "11-1"));
+        Broken(SeamViewAvailable, "a digest of 63 characters", root => Put(root, "jpegSha256", new string('a', 63)));
+        Broken(SeamViewAvailable, "a digest that is not hexadecimal", root => Put(root, "jpegSha256", new string('g', 64)));
+        Broken(SeamViewAvailable, "a width of 0", root => Put(root, "width", 0));
+        Broken(SeamViewAvailable, "a width past the limit", root => Put(root, "width", 65536));
+        Broken(SeamViewAvailable, "a fraction width", root => Put(root, "width", 2400.5));
+        Broken(SeamViewAvailable, "a negative width", root => Put(root, "width", -1));
+        Broken(SeamViewAvailable, "a width as text", root => Put(root, "width", "2400"));
+        Broken(SeamViewAvailable, "a height of 0", root => Put(root, "height", 0));
+        Broken(SeamViewAvailable, "a height past the limit", root => Put(root, "height", 65536));
+        Broken(SeamViewAvailable, "a cell width of 0", root => Put(root, "cell.width", 0));
+        Broken(SeamViewAvailable, "a cell height past the limit", root => Put(root, "cell.height", 65536));
+        Broken(SeamViewAvailable, "a gap past the limit", root => Put(root, "cell.gap", 65536));
+        Broken(SeamViewAvailable, "a negative gap", root => Put(root, "cell.gap", -1));
+        Broken(SeamViewAvailable, "a cell without its gap", root => Drop(root, "cell.gap"));
+        Check.True(WpdCameraAgentProtocolV3Codec.DeserializeSeamViewResponse(
+            Mutate(SeamViewAvailable, root =>
+            {
+                Put(root, "cell.gap", 0);
+                Put(root, "width", 65535);
+                Put(root, "height", 65535);
+            }), "wd-0901").Succeeded, "A gap of 0 and a picture of the largest side are read.");
+
+        // The seam: its column, its point and its three crops, inside the picture and in order.
+        Broken(SeamViewAvailable, "a column at the width", root => Put(root, "seam.column", 2400));
+        Broken(SeamViewAvailable, "a negative column", root => Put(root, "seam.column", -1));
+        Broken(SeamViewAvailable, "a negative point", root => Put(root, "seam.point.x", -1.5));
+        Broken(SeamViewAvailable, "a point of ten whole digits", root => Put(root, "seam.point.x", 1234567890.5));
+        Broken(SeamViewAvailable, "a point of seven fraction digits", root => Put(root, "seam.point.y", 0.1234567));
+        Broken(SeamViewAvailable, "a point with an exponent", root => Put(root, "seam.point.x", JsonNode.Parse("1e3")));
+        Broken(SeamViewAvailable, "a point that is text", root => Put(root, "seam.point.y", "900.0"));
+        Broken(SeamViewAvailable, "a point with a third coordinate", root => root["payload"]!["seam"]!["point"]!.AsObject()["z"] = 0);
+        Broken(SeamViewAvailable, "two crops", root => CropList(root).RemoveAt(2));
+        Broken(SeamViewAvailable, "four crops", root => CropList(root).Add(CropList(root)[0]!.DeepClone()));
+        Broken(SeamViewAvailable, "crops out of order", root => Put(root, "seam.crops[0].slot", "middle"));
+        Broken(SeamViewAvailable, "a slot that is not known", root => Put(root, "seam.crops[0].slot", "left"));
+        Broken(SeamViewAvailable, "a slot in another case", root => Put(root, "seam.crops[0].slot", "Top"));
+        Broken(SeamViewAvailable, "a crop past the right edge", root => Put(root, "seam.crops[0].left", 2000));
+        Broken(SeamViewAvailable, "a crop past the bottom edge", root => Put(root, "seam.crops[2].top", 1500));
+        Broken(SeamViewAvailable, "a crop of width 0", root => Put(root, "seam.crops[1].width", 0));
+        Broken(SeamViewAvailable, "a crop of height 0", root => Put(root, "seam.crops[1].height", 0));
+        Broken(SeamViewAvailable, "a crop wider than the picture", root => Put(root, "seam.crops[1].width", 2401));
+        Broken(SeamViewAvailable, "a seam index at the crop width", root => Put(root, "seam.crops[0].seamIndex", 481));
+        Broken(SeamViewAvailable, "a negative seam index", root => Put(root, "seam.crops[0].seamIndex", -1));
+        Broken(SeamViewAvailable, "a crop with a value", root => CropList(root)[0]!.AsObject()["value"] = 1);
+        Broken(SeamViewAvailable, "an empty crop label", root => Put(root, "seam.crops[0].label", string.Empty));
+        Broken(SeamViewAvailable, "a time in a crop label", root => Put(root, "seam.crops[0].label", "12:30"));
+        Broken(SeamViewAvailable, "a camera in a crop label", root => Put(root, "seam.crops[0].label", "CAM-A top"));
+        Broken(SeamViewAvailable, "a reason on an available seam", root => Seam(root)["reason"] = "x");
+        Broken(SeamViewAvailable, "an available seam without crops", root => Drop(root, "seam.crops"));
+        Broken(SeamViewAvailable, "the seam is null", root => Put(root, "seam", null));
+        Broken(SeamViewUnavailable, "an unavailable seam without its reason", root => Put(root, "seam.reason", string.Empty));
+        Broken(SeamViewUnavailable, "an unavailable seam with a column", root => Seam(root)["column"] = 5);
+        Broken(SeamViewUnavailable, "an unavailable seam with crops", root => Seam(root)["crops"] = new JsonArray());
+        Broken(SeamViewUnavailable, "a reason that is not text", root => Put(root, "seam.reason", 1));
+        Broken(SeamViewUnavailable, "an unavailable seam without its availability", root => Drop(root, "seam.available"));
+        Broken(SeamViewUnavailable, "a camera in the reason", root => Put(root, "seam.reason", "CAM-B"));
+
+        // The sentences.
+        Broken(SeamViewAvailable, "a path in the title", root => Put(root, "title", "C:/Users/a"));
+        Broken(SeamViewAvailable, "an empty title", root => Put(root, "title", string.Empty));
+        Broken(SeamViewAvailable, "a title of 513 bytes", root => Put(root, "title", new string('\u3042', 171)));
+        Broken(SeamViewAvailable, "a camera in the title", root => Put(root, "title", "CAM-B"));
+        foreach (var list in new[] { "help", "summary", "lines" })
+        {
+            Broken(SeamViewAvailable, $"seventeen {list}", root =>
+            {
+                var values = root["payload"]![list]!.AsArray();
+                while (values.Count <= WpdCameraAgentProtocolV3.MaximumCompositeRows)
+                {
+                    values.Add("x");
+                }
+            });
+            Broken(SeamViewAvailable, $"a number in {list}", root => root["payload"]![list]!.AsArray().Add(1));
+        }
+
+        Broken(SeamViewAvailable, "an empty help line", root => Put(root, "help[0]", string.Empty));
+        Broken(SeamViewAvailable, "an empty summary line", root => Put(root, "summary[0]", string.Empty));
+        Broken(SeamViewAvailable, "a time in a numbers line", root => Put(root, "lines[0]", "12:30"));
+        Broken(SeamViewAvailable, "a camera in a numbers line", root => Put(root, "lines[0]", "CAM-A"));
+        Broken(SeamViewAvailable, "a numbers line of 513 bytes", root => Put(root, "lines[0]", new string('\u3042', 171)));
+        Broken(SeamViewAvailable, "the lines are not a list", root => Put(root, "lines", "x"));
+        Broken(SeamViewAvailable, "the help is null", root => Put(root, "help", null));
+        foreach (var key in new[] { "open", "fit", "actual", "twice", "toSeam", "seamShow", "seamHide", "crops", "cropsBack" })
+        {
+            Broken(SeamViewAvailable, $"no label {key}", root => Drop(root, $"labels.{key}"));
+            Broken(SeamViewAvailable, $"an empty label {key}", root => Put(root, $"labels.{key}", string.Empty));
+        }
+
+        Broken(SeamViewAvailable, "a label under another name", root =>
+        {
+            Drop(root, "labels.twice");
+            Put(root, "labels.double", "200%");
+        });
+        Broken(SeamViewAvailable, "a label of 513 bytes", root => Put(root, "labels.fit", new string('\u3042', 171)));
+        foreach (var key in new[] { "initial", "seamShown", "seamHidden", "cropsShown", "cropsBack", "cropsUnavailable" })
+        {
+            Broken(SeamViewAvailable, $"no notice {key}", root => Drop(root, $"notices.{key}"));
+            Broken(SeamViewAvailable, $"an empty notice {key}", root => Put(root, $"notices.{key}", string.Empty));
+        }
+
+        Broken(SeamViewAvailable, "a notice that is not text", root => Put(root, "notices.initial", 1));
+        Broken(SeamViewAvailable, "a notice with a date", root => Put(root, "notices.initial", "2026/12/07 saved"));
+
+        // The limits are inclusive: a sentence of 512 bytes everywhere and a list of 16 are read.
+        var largest = WpdCameraAgentProtocolV3Codec.DeserializeSeamViewResponse(
+            Mutate(SeamViewAvailable, root =>
+            {
+                Put(root, "title", text512);
+                Put(root, "labels.fit", text512);
+                Put(root, "notices.initial", text512);
+                Put(root, "seam.crops[0].label", text512);
+                foreach (var list in new[] { "help", "summary", "lines" })
+                {
+                    var values = root["payload"]![list]!.AsArray();
+                    values.Clear();
+                    for (var index = 0; index < WpdCameraAgentProtocolV3.MaximumCompositeRows; index++)
+                    {
+                        values.Add(text512);
+                    }
+                }
+
+                Put(root, "lines[3]", string.Empty);
+            }), "wd-0901");
+        Check.True(largest.Succeeded, "The largest sentences and lists are read.");
+        Check.True(largest.Value!.Help.Count == 16 && largest.Value.Lines.Count == 16 && largest.Value.Lines[3].Length == 0,
+            "The lists are of the largest size and an empty line is a line.");
+        return Task.CompletedTask;
+    }
+
     private static void AssertEnumFollows<T>(IReadOnlyList<string> wire)
         where T : struct, Enum
     {

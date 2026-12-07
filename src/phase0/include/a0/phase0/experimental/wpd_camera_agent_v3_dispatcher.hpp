@@ -48,7 +48,8 @@ public:
             const bool stopping = ObserveParent() || closing_;
             const auto aliases = stopping ? std::vector<std::string>{} : session_.RegisteredAliases();
             const auto parsed =
-                ParseWpdAgentV3Request(request, aliases, !stopping && PreparationEnabled(), !stopping && CameraSettingsEnabled());
+                ParseWpdAgentV3Request(request, aliases, !stopping && PreparationEnabled(), !stopping && CameraSettingsEnabled(),
+                    !stopping && SeamViewEnabled());
             if (!parsed.ok) return BuildWpdAgentV3Rejection(parsed.rejection, parsed.request_id);
             if (stopping) return Failure(parsed.request.request_id);
             try {
@@ -131,6 +132,21 @@ private:
         return false;
     }
 
+    // The seam view (optional, #351, #418): offered only by a session that has it and says so. Otherwise the operation is refused
+    // with UnsupportedOperation, as by an Agent built without it, and the client keeps its entrance away. The session makes the
+    // answer once, from the saved composite; it has no press.
+    static constexpr bool kSessionSupportsSeamView = requires(Session& session) {
+        { session.SupportsSeamView() } -> std::same_as<bool>;
+        { session.SeamView() } -> std::same_as<WpdAgentV3SeamView>;
+    };
+
+    bool SeamViewEnabled() {
+        if constexpr (kSessionSupportsSeamView) {
+            return session_.SupportsSeamView();
+        }
+        return false;
+    }
+
     void Log(const std::string& line) noexcept {
         try {
             if (log_) log_(line);
@@ -203,6 +219,11 @@ private:
         case WpdAgentV3Operation::CameraSettings:
             if constexpr (kSessionSupportsCameraSettings) {
                 return BuildWpdAgentV3CameraSettingsResponse(request.request_id, session_.CameraSettings(), aliases);
+            }
+            return reject(WpdAgentV3Rejection::UnsupportedOperation);
+        case WpdAgentV3Operation::SeamView:
+            if constexpr (kSessionSupportsSeamView) {
+                return BuildWpdAgentV3SeamViewResponse(request.request_id, session_.SeamView());
             }
             return reject(WpdAgentV3Rejection::UnsupportedOperation);
         }

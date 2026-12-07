@@ -308,6 +308,8 @@ Expectation Expect(const WpdAgentV3Request& request, const std::vector<std::stri
         return Expectation::ForRecordingDestinationPreparation(request.request_id, aliases);
     case Operation::CameraSettings:
         return Expectation::ForCameraSettings(request.request_id, aliases);
+    case Operation::SeamView:
+        return Expectation::ForSeamView(request.request_id);
     }
     throw std::logic_error("unknown fixture operation");
 }
@@ -331,6 +333,9 @@ std::string Rewrite(const WpdAgentV3Response& response, const Expectation& expec
     }
     if (const auto* settings = std::get_if<WpdAgentV3CameraSettings>(&response.payload)) {
         return BuildWpdAgentV3CameraSettingsResponse(response.request_id, *settings, aliases);
+    }
+    if (const auto* seam_view = std::get_if<WpdAgentV3SeamView>(&response.payload)) {
+        return BuildWpdAgentV3SeamViewResponse(response.request_id, *seam_view);
     }
     if (const auto* frame = std::get_if<WpdAgentFramePayload>(&response.payload)) {
         return BuildWpdAgentV3FrameResponse(response.request_id, frame->camera_alias, frame->frame_number,
@@ -1166,6 +1171,341 @@ void CheckCameraSettings(const JsonValue& index, const fs::path& fixtures, const
         "the column head names the camera");
 }
 
+// The seam view (optional, #351, #418): the samples of the section `seamView` of the index, read and written back byte for byte;
+// the operation has no payload; an Agent without it refuses it as an operation it does not know; the reader holds the answer to the
+// ranges and the order of the document, and the writer does not write what the reader would refuse; the fixed tables of v3 and the
+// refusal codes do not change, and the operation has no press.
+void CheckSeamView(const JsonValue& index, const fs::path& fixtures, const std::vector<std::string>& aliases) {
+    const auto& section = index.object.at("seamView").object;
+    Check(section.at("operation").string == WpdAgentV3OperationName(Operation::SeamView) &&
+        section.at("resultCode").string == WpdAgentV3SuccessCode(Operation::SeamView), "seam view index names");
+    Check(std::ranges::equal(Strings(section.at("slots")), kWpdAgentV3SeamCropSlotNames), "seam view index slots");
+    const auto& limits = section.at("limits").object;
+    Check(limits.at("maxDimension").string == std::to_string(kWpdAgentV3SeamViewMaxDimension) &&
+        limits.at("cropCount").string == std::to_string(kWpdAgentV3SeamViewCropCount), "seam view index limits");
+
+    // The fixed tables, the refusal codes and the counts of the cases are the ones before: the operation has no press and no code.
+    Check(kWpdAgentV3Presses.size() == 11U && kWpdAgentV3PressCodeNames.size() == 17U &&
+        kWpdAgentV3OperationNames.size() == 8U && WpdAgentV3OperationName(Operation::CameraSettings) == "cameraSettings" &&
+        WpdAgentV3OperationName(Operation::SeamView) == "seamView", "the seam view is outside the fixed tables");
+    for (const auto& item : index.object.at("cases").array) {
+        Check(item.object.at("id").string.rfind("seam-view", 0) != 0U, "the seam view samples are not among the cases", item.object.at("id").string);
+    }
+    const auto hello = ReadFile(fixtures / "hello.response.json");
+    Check(hello.find("SeamView") == std::string::npos && hello.find("seamView") == std::string::npos, "hello does not name the seam view");
+    Check(WpdAgentV3SeamCropSlotName(WpdAgentV3SeamCropSlot::Top) == "top" &&
+        WpdAgentV3SeamCropSlotFromName("bottom") == WpdAgentV3SeamCropSlot::Bottom && !WpdAgentV3SeamCropSlotFromName("Top") &&
+        !WpdAgentV3SeamCropSlotFromName("") && WpdAgentV3SeamCropSlotName(static_cast<WpdAgentV3SeamCropSlot>(3)).empty(),
+        "the slot names read back and a spelling is exact");
+
+    std::size_t accepts = 0, refusals = 0;
+    for (const auto& item : section.at("cases").array) {
+        const auto& fields = item.object;
+        const auto& id = fields.at("id").string;
+        try {
+            const bool offered = fields.at("offered").boolean;
+            const bool accept = fields.at("kind").string == "accept";
+            (accept ? accepts : refusals) += 1;
+            const auto request = ReadFile(fixtures / fields.at("request").string);
+            const auto answer = ReadFile(fixtures / fields.at("response").string);
+            Check(FixtureTextIsClean(Parse(request)), id, "request fixture text");
+            Check(FixtureTextIsClean(Parse(answer)), id, "response fixture text");
+            const auto parsed = ParseWpdAgentV3Request(request, aliases, false, false, offered);
+            const auto compact_answer = Compact(answer);
+            if (!parsed.ok) {
+                Check(!accept, id, "an accepted request is read");
+                Check(BuildWpdAgentV3Rejection(parsed.rejection, parsed.request_id) == compact_answer, id, "rejection bytes");
+                const auto received = ParseWpdAgentV3Response(answer, Expectation::ForSeamView(parsed.request_id));
+                Check(received.ok && !received.response.success && received.response.result_code == fields.at("resultCode").string,
+                    id, "the refusal is read");
+                continue;
+            }
+            Check(accept, id, "a refused request is not read");
+            Check(BuildWpdAgentV3Request(parsed.request) == Compact(request), id, "request byte round trip");
+            Check(parsed.request.operation == Operation::SeamView, id, "request operation");
+            const auto expectation = Expect(parsed.request, aliases);
+            const auto received = ParseWpdAgentV3Response(answer, expectation);
+            Check(received.ok, id, received.violation);
+            if (!received.ok) continue;
+            Check(received.response.result_code == fields.at("resultCode").string, id, "response code");
+            Check(Rewrite(received.response, expectation, aliases) == compact_answer, id, "response byte round trip");
+        } catch (const std::exception& error) {
+            Check(false, id, error.what());
+        }
+    }
+    Check(accepts == 3U && refusals == 2U, "seam view fixture case counts");
+
+    // The operation: no field, and an Agent without it does not know it. The other optional parts do not open it, and it does not
+    // open them.
+    WpdAgentV3Request query;
+    query.request_id = "wd-7301";
+    query.operation = Operation::SeamView;
+    const auto query_json = BuildWpdAgentV3Request(query);
+    Check(query_json.ends_with(R"("operation":"seamView","payload":{}})"), "the seam view query has an empty payload");
+    Check(ParseWpdAgentV3Request(query_json, aliases).rejection == Rejection::UnsupportedOperation &&
+        ParseWpdAgentV3Request(query_json, aliases, true, true, false).rejection == Rejection::UnsupportedOperation,
+        "an Agent without the seam view refuses the query");
+    Check(ParseWpdAgentV3Request(query_json, aliases, false, false, true).ok, "an Agent with the seam view reads the query");
+    WpdAgentV3Request settings_query;
+    settings_query.request_id = "wd-7302";
+    settings_query.operation = Operation::CameraSettings;
+    Check(ParseWpdAgentV3Request(BuildWpdAgentV3Request(settings_query), aliases, false, false, true).rejection ==
+        Rejection::UnsupportedOperation, "the seam view does not open the camera settings");
+    for (const char* extra : {"cameraAlias", "runId", "value"}) {
+        auto json = Parse(query_json);
+        At(json, {"payload"}).object.emplace(extra, Value(JsonKind::string, "x"));
+        Check(ParseWpdAgentV3Request(Write(json), aliases, false, false, true).rejection == Rejection::UnexpectedField, extra);
+    }
+    Check(ParseWpdAgentV3Request(R"({"schemaVersion":"a0.camera-agent.wpd-dual.v3","simulation":false,"marker":"WpdDual","requestId":"wd-7303","operation":"SeamView","payload":{}})",
+        aliases, false, false, true).rejection == Rejection::UnsupportedOperation, "the operation name is exact");
+
+    // The refusals the reader reads for this operation: those of the request's form and UnsupportedOperation, not another's.
+    const auto query_expectation = Expectation::ForSeamView(query.request_id);
+    for (const auto refusal : {Rejection::RequestTooLarge, Rejection::MalformedEnvelope, Rejection::UnexpectedField,
+             Rejection::InvalidFieldType, Rejection::WpdDualProtocolRequired, Rejection::InvalidRequestId,
+             Rejection::UnsupportedOperation, Rejection::AgentFailure}) {
+        Check(ParseWpdAgentV3Response(BuildWpdAgentV3Rejection(refusal, query.request_id), query_expectation).ok,
+            "the seam view reader reads a refusal of the request's form");
+    }
+    for (const auto refusal : {Rejection::UnknownPress, Rejection::UnknownCameraAlias, Rejection::PressAlreadySeen,
+             Rejection::LiveViewFrameUnavailable, Rejection::CompositeFrameUnavailable, Rejection::UnknownDirection}) {
+        Check(!ParseWpdAgentV3Response(BuildWpdAgentV3Rejection(refusal, query.request_id), query_expectation).ok,
+            "the seam view reader refuses a refusal of another operation");
+    }
+    Check(!ParseWpdAgentV3Response(ReadFile(fixtures / "seam-view-available.response.json"),
+        Expectation::ForCameraSettings("wd-0901", aliases)).ok, "a seam view answer is not an answer to the settings");
+    Check(!ParseWpdAgentV3Response(ReadFile(fixtures / "camera-settings-confirming.response.json"),
+        Expectation::ForSeamView("wd-0901")).ok, "a settings answer is not an answer to the seam view");
+    Check(!ParseWpdAgentV3Response(ReadFile(fixtures / "seam-view-available.response.json"),
+        Expectation::ForSeamView("wd-0902")).ok, "the answer carries the id of the request");
+
+    // The rules of the answer: a sample broken in one place is refused by the reader.
+    const std::array<std::string, 3> samples{"seam-view-available.response.json", "seam-view-unavailable.response.json",
+        "seam-view-absent.response.json"};
+    const auto available = ReadFile(fixtures / samples[0]);
+    const auto unavailable = ReadFile(fixtures / samples[1]);
+    const auto absent = ReadFile(fixtures / samples[2]);
+    const auto read_available = ParseWpdAgentV3Response(available, Expectation::ForSeamView("wd-0901"));
+    Check(read_available.ok, "the available sample is read", read_available.violation);
+    const auto broken = [&](const std::string& text, const char* name, const std::function<void(JsonValue&)>& change) {
+        auto json = Parse(text);
+        change(json);
+        Check(!ParseWpdAgentV3Response(Write(json), Expectation::ForSeamView("wd-0901")).ok, "a broken answer is refused", name);
+    };
+    const auto text_of = [](std::size_t bytes) {
+        std::string text;
+        while (text.size() + 3U <= bytes) text += "\xE3\x81\x82";
+        text.append(bytes - text.size(), 'a');
+        return Value(JsonKind::string, text);
+    };
+    const auto number = [](const char* lexeme) { return Value(JsonKind::number, lexeme); };
+    const auto word = [](const char* text) { return Value(JsonKind::string, text); };
+    const auto number_at = [&](const char* name, std::initializer_list<std::string_view> path, const char* lexeme) {
+        broken(available, name, [&](JsonValue& json) { At(json, path) = number(lexeme); });
+    };
+
+    // The fields of the answer: exactly the documented ones, each of its type.
+    broken(available, "present as text", [&](JsonValue& json) { At(json, {"payload", "present"}) = word("true"); });
+    broken(available, "an extra field", [&](JsonValue& json) { At(json, {"payload"}).object.emplace("extra", number("1")); });
+    broken(available, "a field of the settings", [&](JsonValue& json) { At(json, {"payload"}).object.emplace("notice", word("x")); });
+    for (const char* key : {"runId", "jpegSha256", "width", "height", "seam", "cell", "title", "help", "summary", "lines", "labels", "notices"}) {
+        broken(available, key, [&](JsonValue& json) { At(json, {"payload"}).object.erase(key); });
+    }
+    broken(absent, "a picture field after present false", [&](JsonValue& json) { At(json, {"payload"}).object.emplace("runId", word("run-1-1")); });
+    broken(absent, "present false and nothing else is the only absent form", [&](JsonValue& json) { At(json, {"payload", "present"}) = Value(JsonKind::boolean, {}, true); });
+    Check(ParseWpdAgentV3Response(absent, Expectation::ForSeamView("wd-0901")).ok &&
+        !std::get<WpdAgentV3SeamView>(ParseWpdAgentV3Response(absent, Expectation::ForSeamView("wd-0901")).response.payload).present,
+        "an answer without a picture is read as absent");
+
+    // The picture's identity and size.
+    broken(available, "a run id without its second part", [&](JsonValue& json) { At(json, {"payload", "runId"}) = word("run-1"); });
+    broken(available, "a run id of another form", [&](JsonValue& json) { At(json, {"payload", "runId"}) = word("11-1"); });
+    broken(available, "a digest of 63 characters", [&](JsonValue& json) { At(json, {"payload", "jpegSha256"}) = word(std::string(63, 'a').c_str()); });
+    broken(available, "a digest that is not hexadecimal", [&](JsonValue& json) { At(json, {"payload", "jpegSha256"}) = word(std::string(64, 'g').c_str()); });
+    number_at("a width of 0", {"payload", "width"}, "0");
+    number_at("a width past the limit", {"payload", "width"}, "65536");
+    number_at("a fraction width", {"payload", "width"}, "2400.5");
+    number_at("a negative width", {"payload", "width"}, "-1");
+    number_at("a height of 0", {"payload", "height"}, "0");
+    number_at("a height past the limit", {"payload", "height"}, "65536");
+    broken(available, "a width as text", [&](JsonValue& json) { At(json, {"payload", "width"}) = word("2400"); });
+    for (const char* label : {"width", "height"}) {
+        number_at(label, {"payload", "cell", label}, "0");
+        number_at(label, {"payload", "cell", label}, "65536");
+    }
+    number_at("a gap past the limit", {"payload", "cell", "gap"}, "65536");
+    broken(available, "a cell field that is missing", [&](JsonValue& json) { At(json, {"payload", "cell"}).object.erase("gap"); });
+    {
+        auto json = Parse(available);
+        At(json, {"payload", "cell", "gap"}) = number("0");
+        Check(ParseWpdAgentV3Response(Write(json), Expectation::ForSeamView("wd-0901")).ok, "a gap of 0 is read");
+        At(json, {"payload", "width"}) = number("65535");
+        At(json, {"payload", "height"}) = number("65535");
+        Check(ParseWpdAgentV3Response(Write(json), Expectation::ForSeamView("wd-0901")).ok, "a picture of the largest side is read");
+    }
+
+    // The seam: its column, its point and its three crops, inside the picture and in order.
+    number_at("a column at the width", {"payload", "seam", "column"}, "2400");
+    number_at("a negative column", {"payload", "seam", "column"}, "-1");
+    for (const char* lexeme : {"-1.5", "1234567890.5", "0.1234567"}) {
+        number_at(lexeme, {"payload", "seam", "point", "x"}, lexeme);
+    }
+    broken(available, "a point that is text", [&](JsonValue& json) { At(json, {"payload", "seam", "point", "y"}) = word("900.0"); });
+    broken(available, "a point with a third coordinate", [&](JsonValue& json) { At(json, {"payload", "seam", "point"}).object.emplace("z", number("0")); });
+    broken(available, "two crops", [&](JsonValue& json) { At(json, {"payload", "seam", "crops"}).array.pop_back(); });
+    broken(available, "four crops", [&](JsonValue& json) {
+        auto& crops = At(json, {"payload", "seam", "crops"}).array;
+        crops.push_back(crops.front()); });
+    broken(available, "crops out of order", [&](JsonValue& json) {
+        std::swap(At(json, {"payload", "seam", "crops", "0"}), At(json, {"payload", "seam", "crops", "1"})); });
+    broken(available, "a slot that is not known", [&](JsonValue& json) { At(json, {"payload", "seam", "crops", "0", "slot"}) = word("left"); });
+    broken(available, "a slot in another case", [&](JsonValue& json) { At(json, {"payload", "seam", "crops", "0", "slot"}) = word("Top"); });
+    number_at("a crop past the right edge", {"payload", "seam", "crops", "0", "left"}, "2000");
+    number_at("a crop past the bottom edge", {"payload", "seam", "crops", "2", "top"}, "1500");
+    number_at("a crop of width 0", {"payload", "seam", "crops", "1", "width"}, "0");
+    number_at("a crop of height 0", {"payload", "seam", "crops", "1", "height"}, "0");
+    number_at("a crop wider than the picture", {"payload", "seam", "crops", "1", "width"}, "2401");
+    number_at("a seam index at the crop width", {"payload", "seam", "crops", "0", "seamIndex"}, "481");
+    number_at("a negative seam index", {"payload", "seam", "crops", "0", "seamIndex"}, "-1");
+    broken(available, "a crop with a value", [&](JsonValue& json) { At(json, {"payload", "seam", "crops", "0"}).object.emplace("value", number("1")); });
+    broken(available, "a crop label that is empty", [&](JsonValue& json) { At(json, {"payload", "seam", "crops", "0", "label"}) = word(""); });
+    broken(available, "a time in a crop label", [&](JsonValue& json) { At(json, {"payload", "seam", "crops", "0", "label"}) = word("12:30"); });
+    broken(available, "a camera in a crop label", [&](JsonValue& json) { At(json, {"payload", "seam", "crops", "0", "label"}) = word("CAM-A top"); });
+    broken(available, "a reason on an available seam", [&](JsonValue& json) { At(json, {"payload", "seam"}).object.emplace("reason", word("x")); });
+    broken(available, "an available seam without crops", [&](JsonValue& json) { At(json, {"payload", "seam"}).object.erase("crops"); });
+    broken(available, "the seam is not an object", [&](JsonValue& json) { At(json, {"payload", "seam"}) = Value(JsonKind::null_value); });
+    broken(unavailable, "an unavailable seam without its reason", [&](JsonValue& json) { At(json, {"payload", "seam", "reason"}) = word(""); });
+    broken(unavailable, "an unavailable seam with a column", [&](JsonValue& json) { At(json, {"payload", "seam"}).object.emplace("column", number("5")); });
+    broken(unavailable, "an unavailable seam with crops", [&](JsonValue& json) { At(json, {"payload", "seam"}).object.emplace("crops", Value(JsonKind::array)); });
+    broken(unavailable, "an unavailable seam with a reason that is not text", [&](JsonValue& json) { At(json, {"payload", "seam", "reason"}) = number("1"); });
+    broken(unavailable, "an unavailable seam without its availability", [&](JsonValue& json) { At(json, {"payload", "seam"}).object.erase("available"); });
+    {
+        const auto read_unavailable = ParseWpdAgentV3Response(unavailable, Expectation::ForSeamView("wd-0901"));
+        Check(read_unavailable.ok, "the unavailable sample is read", read_unavailable.violation);
+        const auto& view = std::get<WpdAgentV3SeamView>(read_unavailable.response.payload);
+        Check(view.present && !view.seam.available && !view.seam.reason.empty() && view.seam.crops.empty() && view.width == 2400U,
+            "an unavailable seam keeps the picture and its words");
+    }
+
+    // The sentences: the rules of a display sentence, the limits of the lists and of one sentence.
+    broken(available, "a path in the title", [&](JsonValue& json) { At(json, {"payload", "title"}) = word("C:/Users/a"); });
+    broken(available, "an empty title", [&](JsonValue& json) { At(json, {"payload", "title"}) = word(""); });
+    broken(available, "a title of 513 bytes", [&](JsonValue& json) { At(json, {"payload", "title"}) = text_of(513); });
+    broken(available, "a camera in the title", [&](JsonValue& json) { At(json, {"payload", "title"}) = word("CAM-B"); });
+    for (const char* list : {"help", "summary", "lines"}) {
+        broken(available, list, [&](JsonValue& json) {
+            auto& values = At(json, {"payload", list}).array;
+            while (values.size() <= kWpdAgentV3MaxRows) values.push_back(Value(JsonKind::string, "x")); });
+        broken(available, list, [&](JsonValue& json) { At(json, {"payload", list}).array.push_back(number("1")); });
+    }
+    broken(available, "an empty help line", [&](JsonValue& json) { At(json, {"payload", "help", "0"}) = word(""); });
+    broken(available, "an empty summary line", [&](JsonValue& json) { At(json, {"payload", "summary", "0"}) = word(""); });
+    broken(available, "a time in a numbers line", [&](JsonValue& json) { At(json, {"payload", "lines", "0"}) = word("12:30"); });
+    broken(available, "a camera in a numbers line", [&](JsonValue& json) { At(json, {"payload", "lines", "0"}) = word("CAM-A"); });
+    broken(available, "a numbers line of 513 bytes", [&](JsonValue& json) { At(json, {"payload", "lines", "0"}) = text_of(513); });
+    broken(available, "the lines are not a list", [&](JsonValue& json) { At(json, {"payload", "lines"}) = word("x"); });
+    broken(available, "the help is null", [&](JsonValue& json) { At(json, {"payload", "help"}) = Value(JsonKind::null_value); });
+    for (const char* key : {"open", "fit", "actual", "twice", "toSeam", "seamShow", "seamHide", "crops", "cropsBack"}) {
+        broken(available, key, [&](JsonValue& json) { At(json, {"payload", "labels"}).object.erase(key); });
+        broken(available, key, [&](JsonValue& json) { At(json, {"payload", "labels", key}) = word(""); });
+    }
+    broken(available, "a label under another name", [&](JsonValue& json) {
+        auto& labels = At(json, {"payload", "labels"}).object;
+        labels.erase("twice");
+        labels.emplace("double", word("200%")); });
+    broken(available, "a label that is text of 513 bytes", [&](JsonValue& json) { At(json, {"payload", "labels", "fit"}) = text_of(513); });
+    for (const char* key : {"initial", "seamShown", "seamHidden", "cropsShown", "cropsBack", "cropsUnavailable"}) {
+        broken(available, key, [&](JsonValue& json) { At(json, {"payload", "notices"}).object.erase(key); });
+        broken(available, key, [&](JsonValue& json) { At(json, {"payload", "notices", key}) = word(""); });
+    }
+    broken(available, "a notice that is not text", [&](JsonValue& json) { At(json, {"payload", "notices", "initial"}) = number("1"); });
+    broken(available, "a notice with a date", [&](JsonValue& json) { At(json, {"payload", "notices", "initial"}) = word("2026/12/07 saved"); });
+    {
+        // The limits are inclusive: a sentence of 512 bytes and a list of 16 are read, an empty line of the numbers panel is a line.
+        auto json = Parse(available);
+        At(json, {"payload", "title"}) = text_of(512);
+        At(json, {"payload", "labels", "fit"}) = text_of(512);
+        At(json, {"payload", "notices", "initial"}) = text_of(512);
+        At(json, {"payload", "seam", "crops", "0", "label"}) = text_of(512);
+        for (const char* list : {"help", "summary", "lines"}) {
+            auto& values = At(json, {"payload", list}).array;
+            values.clear();
+            while (values.size() < kWpdAgentV3MaxRows) values.push_back(text_of(512));
+        }
+        At(json, {"payload", "lines", "3"}) = word("");
+        const auto largest = ParseWpdAgentV3Response(Write(json), Expectation::ForSeamView("wd-0901"));
+        Check(largest.ok, "the largest sentences and lists are read", largest.violation);
+        if (largest.ok) {
+            const auto& view = std::get<WpdAgentV3SeamView>(largest.response.payload);
+            const auto written = BuildWpdAgentV3SeamViewResponse("wd-0901", view);
+            const auto again = ParseWpdAgentV3Response(written, Expectation::ForSeamView("wd-0901"));
+            Check(again.ok && BuildWpdAgentV3SeamViewResponse("wd-0901", std::get<WpdAgentV3SeamView>(again.response.payload)) == written,
+                "the largest answer is read back from what the writer wrote");
+            Check(written.size() <= kWpdAgentMaxResponseBytes && written.size() < 64U * 1024U, "the largest answer is far under the limit");
+            Check(view.help.size() == kWpdAgentV3MaxRows && view.lines.size() == kWpdAgentV3MaxRows && view.lines[3].empty(),
+                "the lists are of the largest size and an empty line is a line");
+        }
+    }
+
+    // The writer holds to the same rules: it throws for what the reader would refuse, and writes the sample it read back.
+    const auto& sample = std::get<WpdAgentV3SeamView>(read_available.response.payload);
+    const auto throws = [&](const char* name, const std::function<void(WpdAgentV3SeamView&)>& change) {
+        auto view = sample;
+        change(view);
+        bool thrown = false;
+        try {
+            (void)BuildWpdAgentV3SeamViewResponse("wd-0901", view);
+        } catch (const WpdAgentBuildError&) {
+            thrown = true;
+        }
+        Check(thrown, "the writer does not write a broken answer", name);
+    };
+    Check(BuildWpdAgentV3SeamViewResponse("wd-0901", sample) == Compact(available), "the writer writes the available sample");
+    throws("a title of 513 bytes", [&](WpdAgentV3SeamView& view) { view.title = text_of(513).string; });
+    throws("a numbers line of 513 bytes", [&](WpdAgentV3SeamView& view) { view.lines[0] = text_of(513).string; });
+    throws("two crops", [&](WpdAgentV3SeamView& view) { view.seam.crops.pop_back(); });
+    throws("crops out of order", [&](WpdAgentV3SeamView& view) { std::swap(view.seam.crops[0], view.seam.crops[2]); });
+    throws("a crop outside the picture", [&](WpdAgentV3SeamView& view) { view.seam.crops[1].left = view.width; });
+    throws("a seam index outside the crop", [&](WpdAgentV3SeamView& view) { view.seam.crops[1].seam_index = view.seam.crops[1].width; });
+    throws("a point that is not a measure", [&](WpdAgentV3SeamView& view) { view.seam.point.x.lexeme = "-1"; });
+    throws("a point that is empty", [&](WpdAgentV3SeamView& view) { view.seam.point.y.lexeme.clear(); });
+    throws("a column outside the picture", [&](WpdAgentV3SeamView& view) { view.seam.column = view.width; });
+    throws("an available seam with a reason", [&](WpdAgentV3SeamView& view) { view.seam.reason = "x"; });
+    throws("an unavailable seam without a reason", [&](WpdAgentV3SeamView& view) {
+        view.seam.available = false;
+        view.seam.crops.clear();
+        view.seam.column = 0;
+        view.seam.point = {};
+    });
+    throws("an unavailable seam with crops", [&](WpdAgentV3SeamView& view) {
+        view.seam.available = false;
+        view.seam.reason = "x";
+    });
+    throws("a run id of another form", [&](WpdAgentV3SeamView& view) { view.run_id = "run-1"; });
+    throws("a digest of another form", [&](WpdAgentV3SeamView& view) { view.jpeg_sha256.pop_back(); });
+    throws("a width of 0", [&](WpdAgentV3SeamView& view) { view.width = 0; });
+    throws("a picture past the limit", [&](WpdAgentV3SeamView& view) { view.height = kWpdAgentV3SeamViewMaxDimension + 1U; });
+    throws("a cell of width 0", [&](WpdAgentV3SeamView& view) { view.cell.width = 0; });
+    throws("seventeen help lines", [&](WpdAgentV3SeamView& view) { view.help.assign(kWpdAgentV3MaxRows + 1U, "x"); });
+    throws("an empty button word", [&](WpdAgentV3SeamView& view) { view.labels.to_seam.clear(); });
+    throws("an empty notice", [&](WpdAgentV3SeamView& view) { view.notices.crops_back.clear(); });
+    {
+        auto view = sample;
+        view.present = false;
+        Check(BuildWpdAgentV3SeamViewResponse("wd-0901", view) == Compact(absent),
+            "an answer without a picture is the one field, whatever else the value holds");
+        view = WpdAgentV3SeamView{};
+        Check(BuildWpdAgentV3SeamViewResponse("wd-0901", view) == Compact(absent), "the empty value is the answer without a picture");
+        bool thrown = false;
+        try {
+            (void)BuildWpdAgentV3SeamViewResponse("not an id", view);
+        } catch (const WpdAgentBuildError&) {
+            thrown = true;
+        }
+        Check(thrown, "the writer does not write an answer for a request id that is not one");
+    }
+}
+
 // The warning codes are the 24 codes of the registration record and the code of the deadline: 25 names, each name once and in the
 // order of the enum, and the limit of warnings of one result is the number of codes. The first ten keep their place.
 void CheckWarningCodes() {
@@ -1212,6 +1552,7 @@ int main(int argc, char** argv) {
         CheckFocusPressLedger(aliases);
         CheckRecordingDestinationPreparation(aliases);
         CheckCameraSettings(index, fixtures, aliases);
+        CheckSeamView(index, fixtures, aliases);
     } catch (const std::exception& error) {
         Check(false, "unexpected exception", error.what());
     }

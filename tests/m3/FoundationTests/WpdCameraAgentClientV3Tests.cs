@@ -169,6 +169,7 @@ static class WpdCameraAgentClientV3Tests
         yield return ("compositeFrame", client => client.GetCompositeFrameAsync());
         yield return ("cameraSettings", client => ((IWpdCameraSettingsClient)client).ReadCameraSettingsAsync());
         yield return ("CameraSettings", client => ((IWpdCameraSettingsClient)client).CameraSettingsAsync(WpdCameraSettingsPresses.Reread()));
+        yield return ("seamView", client => ((IWpdSeamViewClient)client).ReadSeamViewAsync());
     }
 
     // ---- the samples ------------------------------------------------------------------------------
@@ -681,6 +682,64 @@ static class WpdCameraAgentClientV3Tests
         }
     }
 
+    // ---- the seam view (optional, #351, #418) -------------------------------------------------------
+
+    // An Agent without the seam view refuses the read: a refusal, not a fault of the Agent, and the caller shows no entrance. One with it
+    // answers the picture's size, seam, crops and words, or that there is no picture. The read is one request that takes no field, makes
+    // no press ID and changes nothing; an answer that breaks the agreement is a violation and distrusts the Agent.
+    public static async Task SeamViewIsReadOrRefusedAsUnsupportedAsync()
+    {
+        foreach (var sample in new[]
+        {
+            "seam-view-unsupported.response.json", "seam-view-available.response.json", "seam-view-unavailable.response.json",
+            "seam-view-absent.response.json",
+        })
+        {
+            var ids = new CountingPressIds();
+            var transport = new ScriptedTransport(request =>
+            {
+                var requestId = JsonNode.Parse(request)!["requestId"]!.GetValue<string>();
+                return OperationOf(request) != "seamView"
+                    ? AnswerLikeAnAgent(request)
+                    : WpdCameraAgentProtocolV3Tests.Mutate(sample, root => root["requestId"] = requestId);
+            });
+            var client = await AcceptedClientAsync(transport, pressIdFactory: ids.Next);
+            var before = transport.Requests.Count;
+            var reply = await ((IWpdSeamViewClient)client).ReadSeamViewAsync();
+            Check.Equal(before + 1, transport.Requests.Count);
+            Check.Equal(0, ids.Count);
+            Check.Equal("seamView", OperationOf(transport.Requests[^1]));
+            Check.Equal(0, JsonNode.Parse(transport.Requests[^1])!["payload"]!.AsObject().Count);
+            Check.False(client.IsDistrusted, $"{sample}: reading the seam view does not distrust the Agent.");
+            if (sample.Contains("unsupported", StringComparison.Ordinal))
+            {
+                Check.True(!reply.Succeeded && reply.Refusal!.ResultCode == "UnsupportedOperation", "An Agent without the seam view refuses it as unknown.");
+                continue;
+            }
+
+            Check.True(reply.Succeeded, $"{sample}: read as an acceptance.");
+            Check.Equal(sample.Contains("absent", StringComparison.Ordinal), !reply.Value!.Present);
+            Check.Equal(sample.Contains("available.", StringComparison.Ordinal) && !sample.Contains("unavailable", StringComparison.Ordinal),
+                reply.Value.Seam.Available);
+        }
+
+        // An answer that breaks the agreement: a crop outside the picture is not handed on, and the Agent is distrusted.
+        var broken = new ScriptedTransport(request =>
+        {
+            var requestId = JsonNode.Parse(request)!["requestId"]!.GetValue<string>();
+            return OperationOf(request) != "seamView"
+                ? AnswerLikeAnAgent(request)
+                : WpdCameraAgentProtocolV3Tests.Mutate("seam-view-available.response.json", root =>
+                {
+                    root["requestId"] = requestId;
+                    WpdCameraAgentProtocolV3Tests.Put(root, "seam.crops[0].left", 2000);
+                });
+        });
+        var distrusted = await AcceptedClientAsync(broken);
+        await Check.ThrowsAsync<HardwareProtocolViolationException>(() => ((IWpdSeamViewClient)distrusted).ReadSeamViewAsync());
+        Check.True(distrusted.IsDistrusted, "An answer that breaks the agreement distrusts the Agent.");
+    }
+
     public static async Task APressThatIsNotSentDoesNotUseAPressIdAsync()
     {
         // Every fault of the arguments is found before a press ID is made and before anything is written, and the
@@ -826,7 +885,7 @@ static class WpdCameraAgentClientV3Tests
             pressTimeout: long5,
             stage3PressTimeout: long5,
             quickCalls: ["state", "StepPosition", "ReturnToAutomatic", "AutoAdjust", "AutoFocus", "FocusNear", "FocusFar", "frame", "compositeFrame",
-                "cameraSettings", "CameraSettings"]);
+                "cameraSettings", "CameraSettings", "seamView"]);
         await CheckWaitsAsync(
             "start and stop",
             requestTimeout: long5,
@@ -904,6 +963,7 @@ static class WpdCameraAgentClientV3Tests
         "compositeFrame" => client.GetCompositeFrameAsync(token),
         "cameraSettings" => ((IWpdCameraSettingsClient)client).ReadCameraSettingsAsync(token),
         "CameraSettings" => ((IWpdCameraSettingsClient)client).CameraSettingsAsync(WpdCameraSettingsPresses.Reread(), token),
+        "seamView" => ((IWpdSeamViewClient)client).ReadSeamViewAsync(token),
         _ => throw new InvalidOperationException("No such call."),
     };
 

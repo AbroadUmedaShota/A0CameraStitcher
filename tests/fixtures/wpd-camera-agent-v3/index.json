@@ -1312,5 +1312,71 @@
         "note": "an Agent built without the settings write does not know the press"
       }
     ]
+  },
+  "seamView": {
+    "note": "the optional operation of the seam window (#351, #418); the samples are not in cases, so that the counts and the fixed tables of v3 do not change",
+    "operation": "seamView",
+    "resultCode": "SeamView",
+    "slots": [
+      "top",
+      "middle",
+      "bottom"
+    ],
+    "limits": {
+      "maxDimension": 65535,
+      "cropCount": 3
+    },
+    "cases": [
+      {
+        "id": "seam-view-available",
+        "operation": "seamView",
+        "kind": "accept",
+        "offered": true,
+        "request": "seam-view.request.json",
+        "response": "seam-view-available.response.json",
+        "resultCode": "SeamView",
+        "note": "a saved composite with its seam column, the point of the go-to-seam command, three crops and every sentence"
+      },
+      {
+        "id": "seam-view-unavailable",
+        "operation": "seamView",
+        "kind": "accept",
+        "offered": true,
+        "request": "seam-view.request.json",
+        "response": "seam-view-unavailable.response.json",
+        "resultCode": "SeamView",
+        "note": "a composite with no seam column (a linear feather): the picture can be looked at, and the answer says why there is no seam, point or crop"
+      },
+      {
+        "id": "seam-view-absent",
+        "operation": "seamView",
+        "kind": "accept",
+        "offered": true,
+        "request": "seam-view.request.json",
+        "response": "seam-view-absent.response.json",
+        "resultCode": "SeamView",
+        "note": "no saved composite to look at: the one field present, false; the operator app shows no entrance"
+      },
+      {
+        "id": "seam-view-unsupported",
+        "operation": "seamView",
+        "kind": "refuse",
+        "offered": false,
+        "request": "seam-view.request.json",
+        "response": "seam-view-unsupported.response.json",
+        "resultCode": "UnsupportedOperation",
+        "note": "an Agent built without the seam view: the operator app shows no entrance"
+      },
+      {
+        "id": "seam-view-extra-field",
+        "operation": "seamView",
+        "kind": "refuse",
+        "offered": true,
+        "request": "seam-view-extra-field.request.json",
+        "response": "seam-view-extra-field.response.json",
+        "resultCode": "UnexpectedField",
+        "note": "the operation has no payload: a camera selector is refused"
+      }
+    ]
   }
 }

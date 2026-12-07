@@ -84,6 +84,12 @@ public static class WpdCameraAgentProtocolV3
 
         /// <summary>Optional (#416): the settings screen of an Agent built with the settings write.</summary>
         public const string CameraSettings = "cameraSettings";
+
+        /// <summary>
+        /// Optional (#351, #418): what the seam window shows of the last saved composite. It takes no field and has no press.
+        /// An Agent built without it refuses with <c>UnsupportedOperation</c>, and the app then shows no entrance.
+        /// </summary>
+        public const string SeamView = "seamView";
     }
 
     public static class PressNames
@@ -144,6 +150,7 @@ public static class WpdCameraAgentProtocolV3
         public const string CompositeFrame = "CompositeFrame";
         public const string RecordingDestinationPreparation = "RecordingDestinationPreparation";
         public const string CameraSettings = "CameraSettings";
+        public const string SeamView = "SeamView";
     }
 
     /// <summary>Refusal codes the document defines. Any other code in an answer is a violation.</summary>
@@ -314,6 +321,20 @@ public static class WpdCameraAgentProtocolV3
 
     /// <summary>The lines of a confirmation or a result of the settings screen (provisional).</summary>
     public const int MaximumCameraSettingsViewLines = 32;
+
+    // ---- the seam view (optional, #351, #418) ----
+
+    /// <summary>The slots of the three crops, top to bottom, in the order of the crops of the answer.</summary>
+    public static IReadOnlyList<string> SeamCropSlots { get; } = Array.AsReadOnly(["top", "middle", "bottom"]);
+
+    /// <summary>The number of crops an available seam carries.</summary>
+    public const int SeamViewCropCount = 3;
+
+    /// <summary>
+    /// The largest side of a saved picture, a crop or a cell: the limit of a JPEG's own size field (provisional: the saved composite
+    /// is the full-resolution one, so <see cref="MaximumCompositeFrameDimension"/> of the live composite does not apply).
+    /// </summary>
+    public const int MaximumSeamViewDimension = 65535;
 
     // ---- wire names of the closed sets. The order is the order of the matching enum. ----
 
@@ -507,6 +528,14 @@ public enum WpdV3CameraSettingsControl
     Reread,
     ConfirmWrite,
     DiscardPlan,
+}
+
+/// <summary>The slot of a crop of the seam view: the rows of the saved picture it is cut from. The enum keeps the order of the wire names.</summary>
+public enum WpdV3SeamCropSlot
+{
+    Top,
+    Middle,
+    Bottom,
 }
 
 public enum WpdV3RecordingDestinationPreparationStatus
@@ -1217,6 +1246,122 @@ public sealed record WpdV3CameraSettings
     public WpdV3CameraSettingsView? View { get; init; }
 }
 
+/// <summary>
+/// A crop of the seam view: the rectangle of the saved picture it is cut from, in pixels of that picture, and the seam column
+/// inside the crop. The app cuts the saved JPEG by this rectangle and decides nothing else.
+/// </summary>
+public sealed record WpdV3SeamViewCrop
+{
+    public required WpdV3SeamCropSlot Slot { get; init; }
+    public required int Left { get; init; }
+    public required int Top { get; init; }
+    public required int Width { get; init; }
+    public required int Height { get; init; }
+
+    /// <summary>The seam column inside the crop (0 to <see cref="Width"/> - 1).</summary>
+    public required int SeamIndex { get; init; }
+
+    /// <summary>The words over the crop, the Agent's, shown as they are.</summary>
+    public required string Label { get; init; }
+}
+
+/// <summary>The point the "go to the seam" command centres the view on, in pixels of the saved picture (a half pixel is usual).</summary>
+public sealed record WpdV3SeamViewPoint
+{
+    public required double X { get; init; }
+    public required double Y { get; init; }
+}
+
+public sealed record WpdV3SeamViewSeam
+{
+    /// <summary>
+    /// False for a composite whose seam is not one column or whose crops cannot be cut: the picture can still be looked at and
+    /// moved, but there is no seam line, no "go to the seam" and no crops, and <see cref="Reason"/> says why.
+    /// </summary>
+    public required bool Available { get; init; }
+
+    /// <summary>The sentence that says why not. Not empty exactly when <see cref="Available"/> is false.</summary>
+    public string Reason { get; init; } = string.Empty;
+
+    /// <summary>The seam column of the middle row. Read only when <see cref="Available"/>.</summary>
+    public int Column { get; init; }
+
+    public WpdV3SeamViewPoint? Point { get; init; }
+
+    /// <summary>Three crops, top, middle and bottom, in this order. Empty when the seam is not available.</summary>
+    public IReadOnlyList<WpdV3SeamViewCrop> Crops { get; init; } = [];
+}
+
+/// <summary>The cell of a crop and the gap between cells, in pixels of the saved picture.</summary>
+public sealed record WpdV3SeamViewCell
+{
+    public required int Width { get; init; }
+    public required int Height { get; init; }
+    public required int Gap { get; init; }
+}
+
+/// <summary>The words of the buttons of the seam window, the Agent's, shown as they are.</summary>
+public sealed record WpdV3SeamViewLabels
+{
+    public required string Open { get; init; }
+    public required string Fit { get; init; }
+    public required string Actual { get; init; }
+    public required string Twice { get; init; }
+    public required string ToSeam { get; init; }
+    public required string SeamShow { get; init; }
+    public required string SeamHide { get; init; }
+    public required string Crops { get; init; }
+    public required string CropsBack { get; init; }
+}
+
+/// <summary>The words of the notices under the picture, the Agent's, shown as they are.</summary>
+public sealed record WpdV3SeamViewNotices
+{
+    public required string Initial { get; init; }
+    public required string SeamShown { get; init; }
+    public required string SeamHidden { get; init; }
+    public required string CropsShown { get; init; }
+    public required string CropsBack { get; init; }
+    public required string CropsUnavailable { get; init; }
+}
+
+/// <summary>
+/// What the seam window shows of the last saved composite (#351, #418, optional): its size, where its seam is, the three crops
+/// around the seam, and every sentence, made once by the shared part and carried here as it is. The picture itself is not carried: the
+/// app opens the saved JPEG by <see cref="RunId"/> as it does for a capture result, and checks it against
+/// <see cref="JpegSha256"/>, <see cref="Width"/> and <see cref="Height"/>. <see cref="RunId"/> and <see cref="JpegSha256"/> are
+/// structure fields, never shown. When <see cref="Present"/> is false nothing else is carried and the other members hold their empty
+/// values: the app shows no entrance.
+/// </summary>
+public sealed record WpdV3SeamView
+{
+    public required bool Present { get; init; }
+    public string RunId { get; init; } = string.Empty;
+    public string JpegSha256 { get; init; } = string.Empty;
+
+    /// <summary>The saved JPEG's size.</summary>
+    public int Width { get; init; }
+
+    public int Height { get; init; }
+    public WpdV3SeamViewSeam Seam { get; init; } = new() { Available = false };
+    public WpdV3SeamViewCell Cell { get; init; } = new() { Width = 0, Height = 0, Gap = 0 };
+
+    /// <summary>The title. It carries no pair number.</summary>
+    public string Title { get; init; } = string.Empty;
+
+    /// <summary>The two lines under the title.</summary>
+    public IReadOnlyList<string> Help { get; init; } = [];
+
+    /// <summary>The line above the picture.</summary>
+    public IReadOnlyList<string> Summary { get; init; } = [];
+
+    /// <summary>The numbers panel. An empty string is an empty line.</summary>
+    public IReadOnlyList<string> Lines { get; init; } = [];
+
+    public WpdV3SeamViewLabels? Labels { get; init; }
+    public WpdV3SeamViewNotices? Notices { get; init; }
+}
+
 public sealed record WpdV3RecordingDestinationPreparationRow
 {
     public required string Alias { get; init; }
@@ -1402,6 +1547,10 @@ public static partial class WpdCameraAgentProtocolV3Codec
     /// <summary>The settings screen of an Agent built with the settings write (#416). Takes no field.</summary>
     public static string CreateCameraSettingsRequest(string requestId) =>
         Serialize(requestId, WpdCameraAgentProtocolV3.Operations.CameraSettings, static _ => { });
+
+    /// <summary>The seam window's picture and words of an Agent built with the seam view (#351, #418). Takes no field.</summary>
+    public static string CreateSeamViewRequest(string requestId) =>
+        Serialize(requestId, WpdCameraAgentProtocolV3.Operations.SeamView, static _ => { });
 
     /// <summary>
     /// A press of the settings screen. Written only for a person's press of the control. It carries the action and, for that
@@ -2277,6 +2426,210 @@ public static partial class WpdCameraAgentProtocolV3Codec
         }
 
         return text;
+    }
+
+    /// <summary>
+    /// Reads what the seam window shows (#351, #418). An Agent built without the seam view refuses with
+    /// <c>UnsupportedOperation</c>, which is returned as a refusal: the app then shows no entrance. <c>{"present":false}</c> is an
+    /// accepted answer without a picture. The numbers are range-checked, the crops must lie inside the picture and in the order of the
+    /// slots, and every sentence follows the rule of a display sentence (no camera alias); these are the same rules as the C++
+    /// check, and an answer that breaks one is a violation.
+    /// </summary>
+    public static WpdV3Reply<WpdV3SeamView> DeserializeSeamViewResponse(string json, string expectedRequestId)
+    {
+        using var envelope = ParseEnvelope(json, expectedRequestId);
+        if (!envelope.Success)
+        {
+            return WpdV3Reply<WpdV3SeamView>.Refused(ReadRefusal(envelope, CommonRefusalCodes, null, null));
+        }
+
+        RequireResultCode(envelope, WpdCameraAgentProtocolV3.ResultCodes.SeamView);
+        if (envelope.Payload.ValueKind != JsonValueKind.Object || !envelope.Payload.TryGetProperty("present", out var presentElement))
+        {
+            throw Violation(WpdCameraAgentProtocolV3.RefusalCodes.UnexpectedField, "A field of the agreement is missing.");
+        }
+
+        if (!ReadBool(presentElement, "present"))
+        {
+            ReadExactObject(envelope.Payload, "present");
+            return WpdV3Reply<WpdV3SeamView>.Accepted(new WpdV3SeamView { Present = false });
+        }
+
+        var fields = ReadExactObject(
+            envelope.Payload, "present", "runId", "jpegSha256", "width", "height", "seam", "cell", "title", "help", "summary", "lines",
+            "labels", "notices");
+        var runId = ReadString(fields["runId"], "runId");
+        var digest = ReadString(fields["jpegSha256"], "jpegSha256");
+        if (!IsValidRunId(runId) || !IsValidSha256(digest))
+        {
+            throw Violation("InvalidPayload", "The seam view run id or digest does not have its form.");
+        }
+
+        const int limit = WpdCameraAgentProtocolV3.MaximumSeamViewDimension;
+        var width = ReadSeamNumber(fields["width"], "width", 1, limit);
+        var height = ReadSeamNumber(fields["height"], "height", 1, limit);
+        var cellFields = ReadExactObject(fields["cell"], "width", "height", "gap");
+        var cell = new WpdV3SeamViewCell
+        {
+            Width = ReadSeamNumber(cellFields["width"], "width", 1, limit),
+            Height = ReadSeamNumber(cellFields["height"], "height", 1, limit),
+            Gap = ReadSeamNumber(cellFields["gap"], "gap", 0, limit),
+        };
+
+        return WpdV3Reply<WpdV3SeamView>.Accepted(new WpdV3SeamView
+        {
+            Present = true,
+            RunId = runId,
+            JpegSha256 = digest,
+            Width = width,
+            Height = height,
+            Seam = ReadSeamViewSeam(fields["seam"], width, height),
+            Cell = cell,
+            Title = ReadDisplayText(fields["title"], "title", allowEmpty: false),
+            Help = ReadSeamViewLines(fields["help"], "help", allowEmpty: false),
+            Summary = ReadSeamViewLines(fields["summary"], "summary", allowEmpty: false),
+            Lines = ReadSeamViewLines(fields["lines"], "lines", allowEmpty: true),
+            Labels = ReadSeamViewLabels(fields["labels"]),
+            Notices = ReadSeamViewNotices(fields["notices"]),
+        });
+    }
+
+    private static int ReadSeamNumber(JsonElement element, string name, int minimum, int maximum)
+    {
+        var value = ReadInt(element, name);
+        if (value < minimum || value > maximum)
+        {
+            throw Violation("InvalidPayload", $"The number '{name}' is outside its range.");
+        }
+
+        return value;
+    }
+
+    private static WpdV3SeamViewSeam ReadSeamViewSeam(JsonElement element, int pictureWidth, int pictureHeight)
+    {
+        if (element.ValueKind != JsonValueKind.Object || !element.TryGetProperty("available", out var availableElement))
+        {
+            throw Violation(WpdCameraAgentProtocolV3.RefusalCodes.UnexpectedField, "A field of the agreement is missing.");
+        }
+
+        if (!ReadBool(availableElement, "available"))
+        {
+            var unavailable = ReadExactObject(element, "available", "reason");
+            return new WpdV3SeamViewSeam
+            {
+                Available = false,
+                Reason = ReadDisplayText(unavailable["reason"], "reason", allowEmpty: false),
+            };
+        }
+
+        const int limit = WpdCameraAgentProtocolV3.MaximumSeamViewDimension;
+        var fields = ReadExactObject(element, "available", "column", "point", "crops");
+        var column = ReadSeamNumber(fields["column"], "column", 0, limit);
+        if (column >= pictureWidth)
+        {
+            throw Violation("InvalidPayload", "The seam column is outside the picture.");
+        }
+
+        var pointFields = ReadExactObject(fields["point"], "x", "y");
+        var cropElements = ReadArray(fields["crops"], "crops");
+        if (cropElements.Count != WpdCameraAgentProtocolV3.SeamViewCropCount)
+        {
+            throw Violation("InvalidPayload", "The seam view does not have its three crops.");
+        }
+
+        var crops = new WpdV3SeamViewCrop[cropElements.Count];
+        for (var index = 0; index < crops.Length; index++)
+        {
+            var crop = ReadExactObject(cropElements[index], "slot", "left", "top", "width", "height", "seamIndex", "label");
+            if (ReadChoice(crop["slot"], "slot", WpdCameraAgentProtocolV3.SeamCropSlots) != index)
+            {
+                throw Violation("InvalidPayload", "The seam crops are not in the agreed order.");
+            }
+
+            var left = ReadSeamNumber(crop["left"], "left", 0, limit);
+            var top = ReadSeamNumber(crop["top"], "top", 0, limit);
+            var cropWidth = ReadSeamNumber(crop["width"], "width", 1, limit);
+            var cropHeight = ReadSeamNumber(crop["height"], "height", 1, limit);
+            if ((long)left + cropWidth > pictureWidth || (long)top + cropHeight > pictureHeight)
+            {
+                throw Violation("InvalidPayload", "A seam crop is outside the picture.");
+            }
+
+            var seamIndex = ReadSeamNumber(crop["seamIndex"], "seamIndex", 0, limit);
+            if (seamIndex >= cropWidth)
+            {
+                throw Violation("InvalidPayload", "The seam column of a crop is outside the crop.");
+            }
+
+            crops[index] = new WpdV3SeamViewCrop
+            {
+                Slot = (WpdV3SeamCropSlot)index,
+                Left = left,
+                Top = top,
+                Width = cropWidth,
+                Height = cropHeight,
+                SeamIndex = seamIndex,
+                Label = ReadDisplayText(crop["label"], "label", allowEmpty: false),
+            };
+        }
+
+        return new WpdV3SeamViewSeam
+        {
+            Available = true,
+            Column = column,
+            Point = new WpdV3SeamViewPoint
+            {
+                X = ReadMeasure(pointFields["x"], "x"),
+                Y = ReadMeasure(pointFields["y"], "y"),
+            },
+            Crops = Array.AsReadOnly(crops),
+        };
+    }
+
+    private static IReadOnlyList<string> ReadSeamViewLines(JsonElement element, string name, bool allowEmpty)
+    {
+        var elements = ReadArray(element, name);
+        if (elements.Count > WpdCameraAgentProtocolV3.MaximumCompositeRows)
+        {
+            throw Violation("InvalidPayload", $"The list '{name}' is longer than the limit.");
+        }
+
+        return Array.AsReadOnly(elements.Select(line => ReadDisplayText(line, name, allowEmpty)).ToArray());
+    }
+
+    private static WpdV3SeamViewLabels ReadSeamViewLabels(JsonElement element)
+    {
+        var fields = ReadExactObject(
+            element, "open", "fit", "actual", "twice", "toSeam", "seamShow", "seamHide", "crops", "cropsBack");
+        string Word(string name) => ReadDisplayText(fields[name], name, allowEmpty: false);
+        return new WpdV3SeamViewLabels
+        {
+            Open = Word("open"),
+            Fit = Word("fit"),
+            Actual = Word("actual"),
+            Twice = Word("twice"),
+            ToSeam = Word("toSeam"),
+            SeamShow = Word("seamShow"),
+            SeamHide = Word("seamHide"),
+            Crops = Word("crops"),
+            CropsBack = Word("cropsBack"),
+        };
+    }
+
+    private static WpdV3SeamViewNotices ReadSeamViewNotices(JsonElement element)
+    {
+        var fields = ReadExactObject(
+            element, "initial", "seamShown", "seamHidden", "cropsShown", "cropsBack", "cropsUnavailable");
+        string Word(string name) => ReadDisplayText(fields[name], name, allowEmpty: false);
+        return new WpdV3SeamViewNotices
+        {
+            Initial = Word("initial"),
+            SeamShown = Word("seamShown"),
+            SeamHidden = Word("seamHidden"),
+            CropsShown = Word("cropsShown"),
+            CropsBack = Word("cropsBack"),
+            CropsUnavailable = Word("cropsUnavailable"),
+        };
     }
 
     /// <summary>

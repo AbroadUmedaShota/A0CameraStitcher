@@ -82,9 +82,10 @@ inline constexpr std::size_t kWpdAgentV3FocusLedgerCapacity = 65'536;
 // The optional camera settings press has a table of its own as well (provisional): the picks of the panel are many.
 inline constexpr std::size_t kWpdAgentV3SettingsLedgerCapacity = 65'536;
 
-// The base operations follow v2. Recording destination preparation and the camera settings are optional: an
+// The base operations follow v2. Recording destination preparation, the camera settings and the seam view are optional: an
 // Agent that does not offer them refuses them as an operation it does not know.
-enum class WpdAgentV3Operation { Hello, State, Press, Frame, CompositeFrame, RecordingDestinationPreparation, CameraSettings };
+enum class WpdAgentV3Operation {
+    Hello, State, Press, Frame, CompositeFrame, RecordingDestinationPreparation, CameraSettings, SeamView };
 // The 21 refusal codes are the ones of v2, in the same order; only the sentence
 // of WpdDualProtocolRequired is the one of v3.
 using WpdAgentV3Rejection = WpdAgentV2Rejection;
@@ -170,6 +171,8 @@ enum class WpdAgentV3CameraSettingsRowItem { ExposureMode, IsoAuto, Iso, Shutter
 enum class WpdAgentV3CameraSettingsStep { Idle, ReadingForPlan, Confirming, Writing, Rereading, ReadingForPanel, ReadingForChosen };
 // The eight buttons of the settings screen, in the order the state lists them. Each is named after the action its press sends.
 enum class WpdAgentV3CameraSettingsControl { OpenPanel, ClosePanel, CancelPicks, PlanPicks, CopyAToB, Reread, ConfirmWrite, DiscardPlan };
+// The slot of a crop of the seam view: the rows of the saved picture it is cut from.
+enum class WpdAgentV3SeamCropSlot { Top, Middle, Bottom };
 enum class WpdAgentV3CaptureStatus { None, StoppingLive, Capturing, Composing, Ended };
 enum class WpdAgentV3ResultKind { Composite, OriginalsOnly, None };
 enum class WpdAgentV3CameraSide { NotSent, Complete, Deadline, Failed, Uncertain };
@@ -256,8 +259,16 @@ enum class WpdAgentV3PhotoTiltFigure {
 // Names (the order of each table is the order of its enum)
 // ---------------------------------------------------------------------------
 
-inline constexpr std::array<std::string_view, 7> kWpdAgentV3OperationNames{
-    "hello", "state", "press", "frame", "compositeFrame", "recordingDestinationPreparation", "cameraSettings"};
+inline constexpr std::array<std::string_view, 8> kWpdAgentV3OperationNames{
+    "hello", "state", "press", "frame", "compositeFrame", "recordingDestinationPreparation", "cameraSettings", "seamView"};
+// The seam view (optional, #351, #418): the saved composite looked at in whole, at native size, with its seam and its three crops.
+inline constexpr std::string_view kWpdAgentV3ResultSeamView = "SeamView";
+// The slots of the three crops, in the order of the crops of the answer (the order of the shared SeamCropSlot).
+inline constexpr std::array<std::string_view, 3> kWpdAgentV3SeamCropSlotNames{"top", "middle", "bottom"};
+inline constexpr std::size_t kWpdAgentV3SeamViewCropCount = 3;
+// The largest side of a saved picture, a crop or a cell: the limit of a JPEG's own size field (provisional: the saved composite is
+// the full-resolution one, so the limit of the live composite frame does not apply).
+inline constexpr std::uint32_t kWpdAgentV3SeamViewMaxDimension = 65'535;
 inline constexpr std::string_view kWpdAgentV3ResultCameraSettings = "CameraSettings";
 inline constexpr std::string_view kWpdAgentV3CameraSettingsPressName = "CameraSettings";
 inline constexpr std::array<std::string_view, 10> kWpdAgentV3CameraSettingsActionNames{
@@ -386,6 +397,7 @@ A0_WPD_AGENT_V3_NAMES(WpdAgentV3CameraSettingsItem, kWpdAgentV3CameraSettingsIte
 A0_WPD_AGENT_V3_NAMES(WpdAgentV3CameraSettingsRowItem, kWpdAgentV3CameraSettingsRowItemNames)
 A0_WPD_AGENT_V3_NAMES(WpdAgentV3CameraSettingsStep, kWpdAgentV3CameraSettingsStepNames)
 A0_WPD_AGENT_V3_NAMES(WpdAgentV3CameraSettingsControl, kWpdAgentV3CameraSettingsControlNames)
+A0_WPD_AGENT_V3_NAMES(WpdAgentV3SeamCropSlot, kWpdAgentV3SeamCropSlotNames)
 
 #undef A0_WPD_AGENT_V3_NAMES
 
@@ -431,6 +443,7 @@ A0_WPD_AGENT_V3_NAMES(WpdAgentV3CameraSettingsControl, kWpdAgentV3CameraSettings
     case WpdAgentV3Operation::CompositeFrame: return kWpdAgentV2ResultCompositeFrame;
     case WpdAgentV3Operation::RecordingDestinationPreparation: return kWpdAgentV3ResultRecordingDestinationPreparation;
     case WpdAgentV3Operation::CameraSettings: return kWpdAgentV3ResultCameraSettings;
+    case WpdAgentV3Operation::SeamView: return kWpdAgentV3ResultSeamView;
     }
     return {};
 }
@@ -874,7 +887,7 @@ namespace wpd_agent_v3_detail {
 
 [[nodiscard]] inline WpdAgentV3RequestParse ParseRequestChecked(
     std::string_view json, const std::vector<std::string>& registered_aliases,
-    bool allow_recording_destination_preparation, bool allow_camera_settings) {
+    bool allow_recording_destination_preparation, bool allow_camera_settings, bool allow_seam_view) {
     // 0. Too large: not parsed at all.
     if (json.size() > kWpdAgentMaxRequestBytes) return RefuseRequest(WpdAgentV3Rejection::RequestTooLarge);
 
@@ -919,7 +932,8 @@ namespace wpd_agent_v3_detail {
     const auto known_operation = WpdAgentV3OperationFromName(operation->string);
     if (!known_operation.has_value() ||
         (*known_operation == WpdAgentV3Operation::RecordingDestinationPreparation && !allow_recording_destination_preparation) ||
-        (*known_operation == WpdAgentV3Operation::CameraSettings && !allow_camera_settings)) {
+        (*known_operation == WpdAgentV3Operation::CameraSettings && !allow_camera_settings) ||
+        (*known_operation == WpdAgentV3Operation::SeamView && !allow_seam_view)) {
         return RefuseRequest(WpdAgentV3Rejection::UnsupportedOperation, request_id->string);
     }
 
@@ -935,6 +949,7 @@ namespace wpd_agent_v3_detail {
     case WpdAgentV3Operation::CompositeFrame:
     case WpdAgentV3Operation::RecordingDestinationPreparation:
     case WpdAgentV3Operation::CameraSettings:
+    case WpdAgentV3Operation::SeamView:
         if (!payload->object.empty()) return RefuseRequest(WpdAgentV3Rejection::UnexpectedField, id);
         break;
     case WpdAgentV3Operation::Frame: {
@@ -1033,14 +1048,16 @@ namespace wpd_agent_v3_detail {
 // PressAlreadySeen, PressIdTableFull, CameraNotMovable and PressNotAllowed with
 // its code, which WpdAgentV3JudgePress (wpd_camera_agent_v3_press_judge.hpp)
 // decides in that order; and the unavailable and too large pictures.
-// `allow_recording_destination_preparation` and `allow_camera_settings`: the Agent offers that optional part; otherwise its
-// operation is refused with UnsupportedOperation and its press with UnknownPress, as an Agent without it answers.
+// `allow_recording_destination_preparation`, `allow_camera_settings` and `allow_seam_view`: the Agent offers that optional part;
+// otherwise its operation is refused with UnsupportedOperation and its press (the settings have one) with UnknownPress, as an
+// Agent without it answers.
 [[nodiscard]] inline WpdAgentV3RequestParse ParseWpdAgentV3Request(
     std::string_view json, const std::vector<std::string>& registered_aliases,
-    bool allow_recording_destination_preparation = false, bool allow_camera_settings = false) noexcept {
+    bool allow_recording_destination_preparation = false, bool allow_camera_settings = false,
+    bool allow_seam_view = false) noexcept {
     try {
         return wpd_agent_v3_detail::ParseRequestChecked(
-            json, registered_aliases, allow_recording_destination_preparation, allow_camera_settings);
+            json, registered_aliases, allow_recording_destination_preparation, allow_camera_settings, allow_seam_view);
     } catch (...) {
         return wpd_agent_v3_detail::RefuseRequest(WpdAgentV3Rejection::AgentFailure);
     }
@@ -1279,6 +1296,164 @@ struct WpdAgentV3CameraSettings {
         for (const auto& line : view.lines) {
             if (!text(line, true)) return "a view line is not allowed";
         }
+    }
+    return nullptr;
+}
+
+// ---------------------------------------------------------------------------
+// The seam view (optional, #351, #418)
+// ---------------------------------------------------------------------------
+//
+// What the operator app's seam window shows of the last saved composite: its size, where its seam is, the three native-size crops
+// around the seam, and every sentence. The numbers and sentences are made once by the shared SeamView (seam_view.hpp) and carried
+// here as they are, field for field; this header makes no sentence and cuts no crop. The window itself is the client's. The picture
+// is not carried: the client opens the saved JPEG by `runId`, as it does for a capture result, and checks it against `jpegSha256`,
+// `width` and `height`.
+
+// A crop: the rectangle of the saved picture it is cut from and where the seam column is inside it.
+struct WpdAgentV3SeamViewCrop {
+    WpdAgentV3SeamCropSlot slot{WpdAgentV3SeamCropSlot::Top};
+    std::uint32_t left{0};
+    std::uint32_t top{0};
+    std::uint32_t width{0};
+    std::uint32_t height{0};
+    // The seam column inside the crop (0 to width - 1).
+    std::uint32_t seam_index{0};
+    std::string label;
+};
+
+// The point that the "go to the seam" command centres the view on, in pixels of the saved picture. A decimal that is kept as it is
+// written (a half pixel is usual), in the form of every measure of v3.
+struct WpdAgentV3SeamViewPoint {
+    WpdAgentV3Measure x;
+    WpdAgentV3Measure y;
+};
+
+struct WpdAgentV3SeamViewSeam {
+    // False for a composite whose seam is not one column (a linear feather) or whose crops cannot be cut. The picture can still be
+    // looked at and moved, but there is no seam line, no "go to the seam" and no crops.
+    bool available{false};
+    // The sentence that says why not: not empty exactly when `available` is false.
+    std::string reason;
+    // The next three are read only when `available` is true.
+    std::uint32_t column{0};
+    WpdAgentV3SeamViewPoint point;
+    // Three crops, top, middle and bottom, in this order.
+    std::vector<WpdAgentV3SeamViewCrop> crops;
+};
+
+// The cell of a crop and the gap between cells, in pixels of the saved picture.
+struct WpdAgentV3SeamViewCell {
+    std::uint32_t width{0};
+    std::uint32_t height{0};
+    std::uint32_t gap{0};
+};
+
+// The words of the buttons.
+struct WpdAgentV3SeamViewLabels {
+    std::string open;
+    std::string fit;
+    std::string actual;
+    std::string twice;
+    std::string to_seam;
+    std::string seam_show;
+    std::string seam_hide;
+    std::string crops;
+    std::string crops_back;
+};
+
+// The words of the notices under the picture.
+struct WpdAgentV3SeamViewNotices {
+    std::string initial;
+    std::string seam_shown;
+    std::string seam_hidden;
+    std::string crops_shown;
+    std::string crops_back;
+    std::string crops_unavailable;
+};
+
+struct WpdAgentV3SeamView {
+    // False while there is no saved composite to look at. Then nothing else is carried and nothing else is read.
+    bool present{false};
+    // The capture result's run id and the SHA-256 of the saved JPEG: they say which picture this is, so that the client can show the
+    // window only for the result it is showing. Structure fields, never shown (the rules of the capture result's own).
+    std::string run_id;
+    std::string jpeg_sha256;
+    // The saved JPEG's size.
+    std::uint32_t width{0};
+    std::uint32_t height{0};
+    WpdAgentV3SeamViewSeam seam;
+    WpdAgentV3SeamViewCell cell;
+    // The title (it carries no pair number), the two help lines, the line above the picture and the numbers panel (an empty line is
+    // an empty string). At most kWpdAgentV3MaxRows lines in each list.
+    std::string title;
+    std::vector<std::string> help;
+    std::vector<std::string> summary;
+    std::vector<std::string> lines;
+    WpdAgentV3SeamViewLabels labels;
+    WpdAgentV3SeamViewNotices notices;
+};
+
+// The rules of the answer to seamView (the writer and the reader both hold the Agent to them). A picture that is not present has
+// nothing else to check.
+[[nodiscard]] inline const char* CheckWpdAgentV3SeamView(const WpdAgentV3SeamView& view) {
+    if (!view.present) return nullptr;
+    const auto text = [](const std::string& value, bool allow_empty) { return IsWpdAgentV3DisplayText(value, allow_empty); };
+    constexpr auto limit = kWpdAgentV3SeamViewMaxDimension;
+    if (!IsWpdAgentV3RunId(view.run_id)) return "the seam view run id does not have the form run-<digits>-<digits>";
+    if (!IsWpdAgentV3Sha256(view.jpeg_sha256)) return "the seam view digest is not 64 hex characters";
+    if (view.width < 1U || view.width > limit || view.height < 1U || view.height > limit) {
+        return "the seam view picture size is out of range";
+    }
+    if (view.cell.width < 1U || view.cell.width > limit || view.cell.height < 1U || view.cell.height > limit ||
+        view.cell.gap > limit) {
+        return "the seam view cell is out of range";
+    }
+    const auto& seam = view.seam;
+    if (seam.available) {
+        if (!seam.reason.empty()) return "an available seam has no reason";
+        if (seam.column >= view.width) return "the seam column is outside the picture";
+        if (!IsWpdAgentV3MeasureLexeme(seam.point.x.lexeme) || !IsWpdAgentV3MeasureLexeme(seam.point.y.lexeme)) {
+            return "the seam point is not a measure";
+        }
+        if (seam.crops.size() != kWpdAgentV3SeamViewCropCount) return "the seam view does not have its three crops";
+        for (std::size_t index = 0; index < seam.crops.size(); ++index) {
+            const auto& crop = seam.crops[index];
+            if (crop.slot != static_cast<WpdAgentV3SeamCropSlot>(index)) return "the seam crops are not in the agreed order";
+            if (crop.width < 1U || crop.height < 1U ||
+                static_cast<std::uint64_t>(crop.left) + crop.width > view.width ||
+                static_cast<std::uint64_t>(crop.top) + crop.height > view.height) {
+                return "a seam crop is outside the picture";
+            }
+            if (crop.seam_index >= crop.width) return "the seam column of a crop is outside the crop";
+            if (!text(crop.label, false)) return "a seam crop label is not allowed";
+        }
+    } else {
+        if (!text(seam.reason, false)) return "an unavailable seam says why in a sentence that is allowed";
+        if (seam.column != 0U || !seam.crops.empty() || !seam.point.x.lexeme.empty() || !seam.point.y.lexeme.empty()) {
+            return "an unavailable seam has no column, point or crop";
+        }
+    }
+    if (!text(view.title, false)) return "the seam view title is not allowed";
+    for (const auto* list : {&view.help, &view.summary}) {
+        if (list->size() > kWpdAgentV3MaxRows) return "a seam view list is longer than the limit";
+        for (const auto& line : *list) {
+            if (!text(line, false)) return "a seam view sentence is not allowed";
+        }
+    }
+    if (view.lines.size() > kWpdAgentV3MaxRows) return "the seam view numbers are longer than the limit";
+    for (const auto& line : view.lines) {
+        if (!text(line, true)) return "a seam view numbers line is not allowed";
+    }
+    const auto& labels = view.labels;
+    for (const auto* word : {&labels.open, &labels.fit, &labels.actual, &labels.twice, &labels.to_seam, &labels.seam_show,
+                             &labels.seam_hide, &labels.crops, &labels.crops_back}) {
+        if (!text(*word, false)) return "a seam view button word is not allowed";
+    }
+    const auto& notices = view.notices;
+    for (const auto* word : {&notices.initial, &notices.seam_shown, &notices.seam_hidden, &notices.crops_shown, &notices.crops_back,
+                             &notices.crops_unavailable}) {
+        if (!text(*word, false)) return "a seam view notice is not allowed";
     }
     return nullptr;
 }
@@ -1984,6 +2159,7 @@ inline void AppendCameraSettingsPressFields(std::string& payload, WpdAgentV3Came
     case WpdAgentV3Operation::CompositeFrame:
     case WpdAgentV3Operation::RecordingDestinationPreparation:
     case WpdAgentV3Operation::CameraSettings:
+    case WpdAgentV3Operation::SeamView:
         payload = "{}";
         break;
     case WpdAgentV3Operation::Press:
@@ -2404,6 +2580,54 @@ inline void AppendStrings(std::string& output, const std::vector<std::string>& v
         output += "null";
     }
     output += "}}";
+    RequireBuild(output.size() <= kWpdAgentMaxResponseBytes);
+    return output;
+}
+
+// The answer to seamView. Throws WpdAgentBuildError when the view breaks a rule of CheckWpdAgentV3SeamView (a sentence longer than 512
+// bytes among them), so that the client never reads what it must refuse. A view that is not present is `{"present":false}`; an
+// unavailable seam is `{"available":false,"reason":...}`, an available one `{"available":true,"column":...,"point":...,"crops":[...]}`.
+[[nodiscard]] inline std::string BuildWpdAgentV3SeamViewResponse(std::string_view request_id, const WpdAgentV3SeamView& view) {
+    using namespace wpd_agent_v3_detail;
+    RequireBuild(IsWpdAgentRequestId(request_id));
+    RequireBuild(CheckWpdAgentV3SeamView(view) == nullptr);
+    std::string output = ResponsePrefix(request_id, true, kWpdAgentV3ResultSeamView);
+    if (!view.present) return output + "{\"present\":false}}";
+    output += "{\"present\":true,\"runId\":" + Quote(view.run_id) + ",\"jpegSha256\":" + Quote(view.jpeg_sha256);
+    output += ",\"width\":" + Number(view.width) + ",\"height\":" + Number(view.height) + ",\"seam\":{";
+    if (view.seam.available) {
+        output += "\"available\":true,\"column\":" + Number(view.seam.column);
+        output += ",\"point\":{\"x\":" + view.seam.point.x.lexeme + ",\"y\":" + view.seam.point.y.lexeme + "},\"crops\":[";
+        for (std::size_t index = 0; index < view.seam.crops.size(); ++index) {
+            const auto& crop = view.seam.crops[index];
+            if (index != 0) output += ',';
+            output += "{\"slot\":" + Quote(WpdAgentV3SeamCropSlotName(crop.slot));
+            output += ",\"left\":" + Number(crop.left) + ",\"top\":" + Number(crop.top);
+            output += ",\"width\":" + Number(crop.width) + ",\"height\":" + Number(crop.height);
+            output += ",\"seamIndex\":" + Number(crop.seam_index) + ",\"label\":" + Quote(crop.label) + "}";
+        }
+        output += "]}";
+    } else {
+        output += "\"available\":false,\"reason\":" + Quote(view.seam.reason) + "}";
+    }
+    output += ",\"cell\":{\"width\":" + Number(view.cell.width) + ",\"height\":" + Number(view.cell.height);
+    output += ",\"gap\":" + Number(view.cell.gap) + "},\"title\":" + Quote(view.title) + ",\"help\":";
+    AppendStrings(output, view.help);
+    output += ",\"summary\":";
+    AppendStrings(output, view.summary);
+    output += ",\"lines\":";
+    AppendStrings(output, view.lines);
+    const auto& labels = view.labels;
+    output += ",\"labels\":{\"open\":" + Quote(labels.open) + ",\"fit\":" + Quote(labels.fit);
+    output += ",\"actual\":" + Quote(labels.actual) + ",\"twice\":" + Quote(labels.twice);
+    output += ",\"toSeam\":" + Quote(labels.to_seam) + ",\"seamShow\":" + Quote(labels.seam_show);
+    output += ",\"seamHide\":" + Quote(labels.seam_hide) + ",\"crops\":" + Quote(labels.crops);
+    output += ",\"cropsBack\":" + Quote(labels.crops_back) + "}";
+    const auto& notices = view.notices;
+    output += ",\"notices\":{\"initial\":" + Quote(notices.initial) + ",\"seamShown\":" + Quote(notices.seam_shown);
+    output += ",\"seamHidden\":" + Quote(notices.seam_hidden) + ",\"cropsShown\":" + Quote(notices.crops_shown);
+    output += ",\"cropsBack\":" + Quote(notices.crops_back) + ",\"cropsUnavailable\":" + Quote(notices.crops_unavailable);
+    output += "}}}";
     RequireBuild(output.size() <= kWpdAgentMaxResponseBytes);
     return output;
 }
