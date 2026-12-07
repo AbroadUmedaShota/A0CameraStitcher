@@ -463,6 +463,17 @@ A0_WPD_AGENT_V3_NAMES(WpdAgentV3RecalibrationAction, kWpdAgentV3RecalibrationAct
     return action == WpdAgentV3CameraSettingsAction::ConfirmWrite || action == WpdAgentV3CameraSettingsAction::DiscardPlan;
 }
 
+// The fields of each action of a Recalibration press, besides `press`, `pressId` and `action`. The numbers are only compared with
+// the ones the Agent holds now; they are not a place, a command argument or a value to write. `open` names no flow (none is open
+// yet); every other action names the flow the operator saw; the four that decide on a result name that result as well.
+[[nodiscard]] constexpr bool WpdAgentV3RecalibrationActionNamesFlow(WpdAgentV3RecalibrationAction action) noexcept {
+    return action != WpdAgentV3RecalibrationAction::Open;
+}
+[[nodiscard]] constexpr bool WpdAgentV3RecalibrationActionNamesOutcome(WpdAgentV3RecalibrationAction action) noexcept {
+    return action == WpdAgentV3RecalibrationAction::Use || action == WpdAgentV3RecalibrationAction::UseUnchecked ||
+           action == WpdAgentV3RecalibrationAction::Retake || action == WpdAgentV3RecalibrationAction::Quit;
+}
+
 [[nodiscard]] constexpr std::string_view WpdAgentV3SuccessCode(WpdAgentV3Operation operation) noexcept {
     switch (operation) {
     case WpdAgentV3Operation::Hello: return kWpdAgentV2ResultHello;
@@ -745,11 +756,10 @@ inline void RequireBuild(bool allowed) {
     return press == WpdAgentV3Press::AutoFocus || press == WpdAgentV3Press::FocusNear || press == WpdAgentV3Press::FocusFar;
 }
 
-// The presses that are named as a frame only (the AF area move, the recalibration and the capture of one camera): no set of fields
-// is defined for them yet, so none is read, written or answered. Their parts of the document give them their fields.
+// The presses that are named as a frame only (the AF area move and the capture of one camera): no set of fields is defined for them
+// yet, so none is read, written or answered. Their parts of the document give them their fields.
 [[nodiscard]] constexpr bool PressIsFrameOnly(WpdAgentV3Press press) noexcept {
-    return press == WpdAgentV3Press::MoveAfArea || press == WpdAgentV3Press::Recalibration ||
-           press == WpdAgentV3Press::CaptureOne;
+    return press == WpdAgentV3Press::MoveAfArea || press == WpdAgentV3Press::CaptureOne;
 }
 
 // The presses that carry the serial of the picture on the screen.
@@ -792,6 +802,12 @@ struct WpdAgentV3Request {
     std::uint32_t settings_entry{0};
     std::uint32_t seen_panel_serial{0};
     std::uint32_t seen_view_serial{0};
+    // Recalibration only (#351, #439). `seen_flow_serial` is the flowSerial of the answer to `calibration` that the operator saw
+    // (1 to 2,147,483,647; every action but `open`), and `seen_outcome_id` the outcomeId of its outcome (1 to 2,147,483,647; the
+    // four actions that decide on a result). A field the action does not have is meaningless.
+    WpdAgentV3RecalibrationAction recalibration_action{WpdAgentV3RecalibrationAction::Open};
+    std::uint32_t seen_flow_serial{0};
+    std::uint32_t seen_outcome_id{0};
 };
 
 // The optional parts that the Agent offers beyond the three that have their own flags of the reader (recording destination
@@ -859,8 +875,10 @@ namespace wpd_agent_v3_detail {
     case WpdAgentV3Press::CameraSettings:
         // The fields depend on the action: CameraSettingsFieldsMatch.
         return false;
-    case WpdAgentV3Press::MoveAfArea:
     case WpdAgentV3Press::Recalibration:
+        // The fields depend on the action: RecalibrationFieldsMatch.
+        return false;
+    case WpdAgentV3Press::MoveAfArea:
     case WpdAgentV3Press::CaptureOne:
         // Named as a frame only: the fields come with the part of the document that offers the press, so until then a request
         // for one has no field set that matches.
@@ -945,6 +963,58 @@ namespace wpd_agent_v3_detail {
         if (!known_item.has_value()) return RefuseRequest(WpdAgentV3Rejection::InvalidFieldType, id);
         request.settings_item = *known_item;
     }
+    WpdAgentV3RequestParse accepted;
+    accepted.ok = true;
+    accepted.request = std::move(request);
+    return accepted;
+}
+
+// The fields of a Recalibration press of `action`: press, pressId and action, then the fields of the action in this order.
+[[nodiscard]] inline std::vector<std::string_view> RecalibrationFieldNames(WpdAgentV3RecalibrationAction action) {
+    std::vector<std::string_view> names{"press", "pressId", "action"};
+    if (WpdAgentV3RecalibrationActionNamesFlow(action)) names.push_back("seenFlowSerial");
+    if (WpdAgentV3RecalibrationActionNamesOutcome(action)) names.push_back("seenOutcomeId");
+    return names;
+}
+
+[[nodiscard]] inline bool RecalibrationFieldsMatch(const JsonValue& payload, WpdAgentV3RecalibrationAction action) {
+    const auto names = RecalibrationFieldNames(action);
+    if (payload.kind != JsonKind::object || payload.object.size() != names.size()) return false;
+    return std::all_of(names.begin(), names.end(), [&payload](std::string_view name) {
+        return payload.object.contains(std::string(name));
+    });
+}
+
+// Steps 8 to 10 of a Recalibration press (the press name was read and the press is offered), in the order of the camera settings
+// press: the action, then the fields of the action (a missing or an extra field), their types and ranges, then the press id.
+[[nodiscard]] inline WpdAgentV3RequestParse ParseRecalibrationPress(const JsonValue& payload, WpdAgentV3Request request) {
+    const std::string id = request.request_id;
+    // 8. The action is part of the name of the press: a missing action is a missing field, an unknown one an unknown press.
+    if (!payload.object.contains("action")) return RefuseRequest(WpdAgentV3Rejection::UnexpectedField, id);
+    const JsonValue* action = Member(payload, "action", JsonKind::string);
+    if (action == nullptr) return RefuseRequest(WpdAgentV3Rejection::InvalidFieldType, id);
+    const auto known_action = WpdAgentV3RecalibrationActionFromName(action->string);
+    if (!known_action.has_value()) return RefuseRequest(WpdAgentV3Rejection::UnknownPress, id);
+    // 9. The fields of this action, then their types and ranges (0, a number out of range and a number that is not whole are
+    // the wrong type).
+    if (!RecalibrationFieldsMatch(payload, *known_action)) return RefuseRequest(WpdAgentV3Rejection::UnexpectedField, id);
+    const JsonValue* press_id = Member(payload, "pressId", JsonKind::string);
+    if (press_id == nullptr) return RefuseRequest(WpdAgentV3Rejection::InvalidFieldType, id);
+    if (WpdAgentV3RecalibrationActionNamesFlow(*known_action)) {
+        const auto seen = ReadCount(payload.object.at("seenFlowSerial"), 1U, kWpdAgentV3MaxCounter);
+        if (!seen.has_value()) return RefuseRequest(WpdAgentV3Rejection::InvalidFieldType, id);
+        request.seen_flow_serial = *seen;
+    }
+    if (WpdAgentV3RecalibrationActionNamesOutcome(*known_action)) {
+        const auto seen = ReadCount(payload.object.at("seenOutcomeId"), 1U, kWpdAgentV3MaxCounter);
+        if (!seen.has_value()) return RefuseRequest(WpdAgentV3Rejection::InvalidFieldType, id);
+        request.seen_outcome_id = *seen;
+    }
+    // 10. The press id.
+    if (!IsWpdAgentPressId(press_id->string)) return RefuseRequest(WpdAgentV3Rejection::InvalidPressId, id);
+    request.press = WpdAgentV3Press::Recalibration;
+    request.press_id = press_id->string;
+    request.recalibration_action = *known_action;
     WpdAgentV3RequestParse accepted;
     accepted.ok = true;
     accepted.request = std::move(request);
@@ -1053,6 +1123,9 @@ namespace wpd_agent_v3_detail {
         }
         if (*known_press == WpdAgentV3Press::CameraSettings) {
             return ParseCameraSettingsPress(*payload, registered_aliases, std::move(request));
+        }
+        if (*known_press == WpdAgentV3Press::Recalibration) {
+            return ParseRecalibrationPress(*payload, std::move(request));
         }
         // 9. The fields of this press (a missing or an extra field), then their
         // types and ranges (a serial of the wrong type, or 0 where 1 is the least).
@@ -1718,6 +1791,9 @@ struct WpdAgentV3PressPayload {
     std::uint32_t settings_entry{0};
     std::uint32_t seen_panel_serial{0};
     std::uint32_t seen_view_serial{0};
+    WpdAgentV3RecalibrationAction recalibration_action{WpdAgentV3RecalibrationAction::Open};
+    std::uint32_t seen_flow_serial{0};
+    std::uint32_t seen_outcome_id{0};
 };
 
 [[nodiscard]] inline WpdAgentV3PressPayload WpdAgentV3PressPayloadOf(const WpdAgentV3Request& request) {
@@ -1735,6 +1811,9 @@ struct WpdAgentV3PressPayload {
     press.settings_entry = request.settings_entry;
     press.seen_panel_serial = request.seen_panel_serial;
     press.seen_view_serial = request.seen_view_serial;
+    press.recalibration_action = request.recalibration_action;
+    press.seen_flow_serial = request.seen_flow_serial;
+    press.seen_outcome_id = request.seen_outcome_id;
     return press;
 }
 
@@ -2232,6 +2311,21 @@ inline void AppendCameraSettingsPressFields(std::string& payload, WpdAgentV3Came
     }
 }
 
+// The fields of a Recalibration press after its id, in the order of RecalibrationFieldNames. There is no place for a value.
+inline void AppendRecalibrationPressFields(
+    std::string& payload, WpdAgentV3RecalibrationAction action, std::uint32_t seen_flow_serial, std::uint32_t seen_outcome_id) {
+    RequireBuild(!WpdAgentV3RecalibrationActionName(action).empty());
+    payload += ",\"action\":" + Quote(WpdAgentV3RecalibrationActionName(action));
+    if (WpdAgentV3RecalibrationActionNamesFlow(action)) {
+        RequireBuild(seen_flow_serial >= 1U && seen_flow_serial <= kWpdAgentV3MaxCounter);
+        payload += ",\"seenFlowSerial\":" + Number(seen_flow_serial);
+    }
+    if (WpdAgentV3RecalibrationActionNamesOutcome(action)) {
+        RequireBuild(seen_outcome_id >= 1U && seen_outcome_id <= kWpdAgentV3MaxCounter);
+        payload += ",\"seenOutcomeId\":" + Number(seen_outcome_id);
+    }
+}
+
 } // namespace wpd_agent_v3_detail
 
 [[nodiscard]] inline std::string BuildWpdAgentV3Request(const WpdAgentV3Request& request) {
@@ -2257,6 +2351,10 @@ inline void AppendCameraSettingsPressFields(std::string& payload, WpdAgentV3Came
         if (request.press == WpdAgentV3Press::CameraSettings) {
             AppendCameraSettingsPressFields(payload, request.settings_action, request.camera_alias, request.settings_item,
                 request.settings_entry, request.seen_panel_serial, request.seen_view_serial);
+        }
+        if (request.press == WpdAgentV3Press::Recalibration) {
+            AppendRecalibrationPressFields(
+                payload, request.recalibration_action, request.seen_flow_serial, request.seen_outcome_id);
         }
         if (request.press == WpdAgentV3Press::StepPosition || IsFocusPress(request.press)) {
             RequireBuild(IsWpdAgentCameraAlias(request.camera_alias));
@@ -2734,6 +2832,9 @@ inline void AppendStrings(std::string& output, const std::vector<std::string>& v
     if (press.press == WpdAgentV3Press::CameraSettings) {
         AppendCameraSettingsPressFields(output, press.settings_action, press.camera_alias, press.settings_item,
             press.settings_entry, press.seen_panel_serial, press.seen_view_serial);
+    }
+    if (press.press == WpdAgentV3Press::Recalibration) {
+        AppendRecalibrationPressFields(output, press.recalibration_action, press.seen_flow_serial, press.seen_outcome_id);
     }
     if (press.press == WpdAgentV3Press::StepPosition || IsFocusPress(press.press)) {
         RequireBuild(IsWpdAgentCameraAlias(press.camera_alias));
