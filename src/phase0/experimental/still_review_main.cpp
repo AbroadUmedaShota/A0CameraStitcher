@@ -1072,13 +1072,10 @@ struct Inspector {
         if(id!=130 && id!=131 && id!=kFirstButtonId+kSeamCropsButton)LeaveSeamCrops();
         if(id>=100 && id<=103){
             if(id<103)viewport.zoom=id==100?0:id==101?1:2;
-            else if(current.record.blend && !mode){
-                // A seam-cut result: its seam at the middle row.
-                const auto& seam=current.record.blend->seam_x;viewport.center_x=seam[seam.size()/2]+0.5;viewport.center_y=current.record.height/2.0;
-            }else{
-                // Center on the midpoint of the saved overlap for seam review.
-                viewport.center_x=(current.record.source_width+current.record.translation_x)/2.0;
-                viewport.center_y=current.record.height/2.0;
+            else{
+                // The recorded seam at the middle row; in a comparison view, or for a report with no seam, the midpoint of the saved overlap.
+                const auto focus=mode?review::OverlapCentrePoint(current.record):review::SeamFocusPoint(current.record);
+                viewport.center_x=focus.x;viewport.center_y=focus.y;
             }
             viewport.Constrain();InvalidateRect(window,nullptr,FALSE);return;
         }

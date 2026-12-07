@@ -19,8 +19,10 @@ namespace a0::phase0::experimental {
 // changed, no camera is touched. An existing file is never overwritten.
 
 // Size of each crop in the PNG, in composite pixels (not scaled). The crops are narrower
-// where the seam is near an image edge, and shorter where the valid rows are fewer.
-inline constexpr std::uint32_t kSeamCropExportWidth=481,kSeamCropExportHeight=640,kSeamCropExportGap=8;
+// where the seam is near an image edge, and shorter where the valid rows are fewer. The cell
+// is the one of the seam window of the operator app (seam_crops.hpp), so that both cut the same crops.
+inline constexpr std::uint32_t kSeamCropExportWidth=a0::m2::experimental::kSeamCropCellWidth,
+    kSeamCropExportHeight=a0::m2::experimental::kSeamCropCellHeight,kSeamCropExportGap=a0::m2::experimental::kSeamCropCellGap;
 inline constexpr std::array<std::uint8_t,3> kSeamCropExportGapBgr{32,32,32};
 
 inline const wchar_t* SeamCropsReportName(){return L"uncalibrated-review.json";}
