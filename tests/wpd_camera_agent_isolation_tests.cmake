@@ -99,7 +99,7 @@ function(check_case name expected arguments body)
     endforeach()
     foreach(a0_file src/m2/fixed_composite_condition_write.cpp src/phase0/other.cpp
             src/phase0/record_store/caller_paths.cpp tests/record_root_test_seam.cpp src/m2/still_review_folder_reserve.cpp
-            src/m2/recalibration_grid_reading.cpp)
+            src/m2/recalibration_grid_reading.cpp src/phase0/wpd_agent_settings_write.cpp src/phase0/wpd_agent_settings_write_disabled.cpp)
         file(WRITE "${a0_source_dir}/${a0_file}" "")
     endforeach()
     file(WRITE "${a0_source_dir}/src/phase0/include/a0/phase0/experimental/wpd_camera_agent_protocol_v3.hpp"
@@ -186,6 +186,27 @@ check_case(destination_enabled_in_standard "wpd_agent_recording_destination[.]cp
     "file(WRITE \"\${CMAKE_SOURCE_DIR}/src/phase0/wpd_agent_recording_destination.cpp\" \"\")
 target_sources(A0CameraStitcher.WpdCameraAgent PRIVATE src/phase0/wpd_agent_recording_destination.cpp)")
 check_case(destination_probe_option "same build folder as A0_BUILD_WPD_RECORDING_DESTINATION_PROBE" "-DA0_BUILD_WPD_RECORDING_DESTINATION_PROBE=ON" "")
+# The camera settings write (#351, #416): the same two-unit switch. The standard build has the disabled unit on its allowlist (the cases above
+# are that build), and the enabled unit added to it is refused; the opt-in build is accepted with the enabled unit, and the disabled unit
+# added to it is refused, as is the development window's settings write in the Agent's build folder (also in the opt-in build).
+set(a0_settings_option "-DA0_BUILD_WPD_CAMERA_AGENT_SETTINGS_WRITE=ON")
+check_case(settings_write_enabled_in_standard "wpd_agent_settings_write[.]cpp, which is not on the allowlist" ""
+    "target_sources(A0CameraStitcher.WpdCameraAgent PRIVATE src/phase0/wpd_agent_settings_write.cpp)")
+check_case(settings_write_build ACCEPT "${a0_settings_option}" "get_target_property(a0_agent_sources A0CameraStitcher.WpdCameraAgent SOURCES)
+if(NOT \"src/phase0/wpd_agent_settings_write.cpp\" IN_LIST a0_agent_sources OR \"src/phase0/wpd_agent_settings_write_disabled.cpp\" IN_LIST a0_agent_sources)
+    message(FATAL_ERROR \"the case does not compile exactly the enabled settings write unit\")
+endif()")
+check_case(settings_write_disabled_in_opt_in "wpd_agent_settings_write_disabled[.]cpp, which is not on the allowlist" "${a0_settings_option}"
+    "target_sources(A0CameraStitcher.WpdCameraAgent PRIVATE src/phase0/wpd_agent_settings_write_disabled.cpp)")
+check_case(settings_write_dev_option "same build folder as A0_BUILD_WPD_SETTINGS_WRITE" "-DA0_BUILD_WPD_SETTINGS_WRITE=ON" "")
+check_case(settings_write_dev_option_in_opt_in "same build folder as A0_BUILD_WPD_SETTINGS_WRITE" "${a0_settings_option};-DA0_BUILD_WPD_SETTINGS_WRITE=ON" "")
+# The opt-in build is not a way round the other stops: the focus build and the settings write build together are accepted, and a source that is
+# on no list is refused in the opt-in build as it is in the standard one.
+check_case(settings_write_and_focus_build ACCEPT "${a0_settings_option};-DA0_BUILD_WPD_CAMERA_AGENT_LIVE_FOCUS=ON" "")
+check_case(settings_write_other_source "not on the allowlist" "${a0_settings_option}" "target_sources(A0CameraStitcher.WpdCameraAgent PRIVATE src/phase0/other.cpp)")
+check_case(settings_write_development_main "not on the allowlist" "${a0_settings_option}"
+    "file(WRITE \"\${CMAKE_SOURCE_DIR}/src/phase0/experimental/wpd_dual_preview_main.cpp\" \"\")
+target_sources(A0CameraStitcher.WpdCameraAgent PRIVATE src/phase0/experimental/wpd_dual_preview_main.cpp)")
 # The focus press: the Agent has exactly the one folder of its option on its own include path. The focus build is accepted with its folder;
 # no folder, both folders, the folder of the other option, and a folder reached through a library are refused.
 set(a0_focus_refused "exactly the focus folder of A0_BUILD_WPD_CAMERA_AGENT_LIVE_FOCUS")

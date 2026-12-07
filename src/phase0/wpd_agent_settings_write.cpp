@@ -7,6 +7,10 @@
 // of a registered camera (by its identity, as the recording destination preparation finds its cameras), the record in the folder both
 // programs share, and the copy of the screen's state into the pipe's own types. A press names a camera, an item, the place of an entry in
 // the list the Agent showed and the serial it saw; the value is taken back from the Agent's own read.
+//
+// The boundary is built by MakeWpdAgentSettingsWriteOver over a record and a way to open the cameras that are given to it. The factory
+// MakeWpdAgentSettingsWrite is its only caller in the Agent and the only place that opens the record in the settings folder and finds the
+// registered cameras.
 #include "a0/phase0/experimental/d810_settings_write_screen.hpp"
 #include "a0/phase0/experimental/wpd_agent_settings_write.hpp"
 #include "a0/phase0/experimental/wpd_attached_d810s.hpp"
@@ -46,7 +50,8 @@ public:
     D810TextFile Read() const override { return {}; }
 };
 
-// What the opening of a camera and the screen's worker share with the boundary.
+// What the opening of a camera and the screen's worker share. The factory makes one for the access of the registered cameras (which also
+// reads the identity and the registration); the boundary of MakeWpdAgentSettingsWriteOver makes one for its own use, without them.
 struct Shared {
     Clock::time_point expires;
     std::function<bool()> parent_alive;
@@ -170,15 +175,13 @@ WpdAgentV3CameraSettingsControlState Pipe(const D810ControlState& state) { retur
 // The screen, its record and the Live hold of its panel, behind the functions of the boundary.
 class Impl {
 public:
-    explicit Impl(std::shared_ptr<Shared> shared) : shared_(std::move(shared)) {
-        if (auto file = OpenD810SettingsJournalIn(ProductD810SettingsWriteFolder())) journal_ = std::move(file);
-        else journal_ = std::make_unique<UnavailableJournal>();
-        controller_ = std::make_unique<D810SettingsWriteController>(*journal_, owner_);
+    Impl(std::shared_ptr<Shared> shared, D810SettingsJournal& journal, std::function<std::unique_ptr<D810SettingsCameraAccess>()> access,
+        WpdAgentSettingsWriteExtras extras)
+        : shared_(std::move(shared)), extras_(std::move(extras)) {
+        controller_ = std::make_unique<D810SettingsWriteController>(journal, owner_);
         D810SettingsWriteScreen::Options options;
         options.log = [shared = shared_](const std::string& line) { shared->Say(line); };
-        screen_ = std::make_unique<D810SettingsWriteScreen>(
-            *controller_, [shared = shared_]() -> std::unique_ptr<D810SettingsCameraAccess> { return std::make_unique<AgentCameraAccess>(shared); },
-            std::move(options));
+        screen_ = std::make_unique<D810SettingsWriteScreen>(*controller_, std::move(access), std::move(options));
         const auto& status = screen_->Status();
         shared_->Say("settings_write_screen=1 enabled_rows=" + std::to_string(status.enabled_rows) + " " + D810StageMark(controller_->Table()) +
             " capture_block=" + D810CaptureBlockToken(status.block) + " capture_allowed=" + std::to_string(status.capture_allowed) +
@@ -230,7 +233,6 @@ public:
             out.refusal = code;
             return out;
         };
-        if (!screen_->Busy()) screen_->Refresh();
         // The refusals, in this order; the codes are the ones a settings press may carry.
         if (cond.capture_running) return refuse(Code::CaptureRunning);
         switch (request.settings_action) {
@@ -241,7 +243,9 @@ public:
             if (!screen_->PanelOpen() || screen_->PanelSerial() != request.seen_panel_serial) return refuse(Code::SeenSerialChanged);
             break;
         case Action::ConfirmWrite:
-            if (!(screen_->ConfirmationShown() && screen_->ViewSerial() == request.seen_view_serial)) return refuse(Code::SeenSerialChanged);
+            // A confirmation that stands must be the one the operator saw. With none standing there is nothing to confirm: the press is
+            // taken and the line says what the screen says for a confirm it cannot take, as the preview's does.
+            if (screen_->ConfirmationShown() && screen_->ViewSerial() != request.seen_view_serial) return refuse(Code::SeenSerialChanged);
             break;
         case Action::DiscardPlan:
             if (!(screen_->View() && screen_->ViewSerial() == request.seen_view_serial)) return refuse(Code::SeenSerialChanged);
@@ -258,6 +262,8 @@ public:
         default: break;
         }
         if (request.settings_action == Action::CopyAToB || request.settings_action == Action::PlanPicks) {
+            // The record is read again for this refusal only (the screen's own requests read it again when they run, as in the preview).
+            if (!screen_->Busy()) screen_->Refresh();
             const auto block = screen_->Status().block;
             if (block == D810CaptureBlock::Unknown || block == D810CaptureBlock::Unconfirmed || block == D810CaptureBlock::Unreadable)
                 return refuse(Code::SettingsWriteHold);
@@ -367,7 +373,9 @@ public:
 
     bool Busy() const { return screen_->Busy(); }
     bool HoldsCapture() const { return screen_->Busy() || !screen_->Status().capture_allowed; }
-    bool CloseFailed() const { return screen_->CloseFailed() || shared_->unconfirmed.load(); }
+    bool CloseFailed() const {
+        return screen_->CloseFailed() || (extras_.camera_close_unconfirmed && extras_.camera_close_unconfirmed());
+    }
     // The screen's own sentence for a read or a write that runs (it names no camera, as a reason of the press table may not).
     std::string BusyText() const { return Utf8(screen_->CaptureRefusalText()); }
     void Stop() { screen_->Stop(); }
@@ -375,9 +383,15 @@ public:
     bool WaitClosed(std::chrono::milliseconds budget) {
         screen_->Stop();
         const auto limit = Clock::now() + budget;
+        // The preview's own decision for a close that waits for a read or a write (D810SettingsCloseWait). Nothing can show its sentences
+        // to the operator from here: the host answers no request once it ends. The line it logs when the wait is too long is the same.
+        D810SettingsCloseWait close_wait;
         while (screen_->Busy()) {
             if (screen_->Poll()) break;
-            if (Clock::now() >= limit) return false;
+            const auto now = Clock::now();
+            const auto step = close_wait.Hold(true, now);
+            if (!step.log.empty()) shared_->Say(step.log);
+            if (now >= limit) return false;
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
         }
         return !CloseFailed();
@@ -391,7 +405,8 @@ private:
     D810SettingsHostConditions Host(const Conditions& cond) const {
         D810SettingsHostConditions host;
         host.close_failed = CloseFailed();
-        host.ready = cond.ready && !host.close_failed;
+        // As the preview's CanReadSettings: no read or write of this screen runs, no camera failed to close, and what the session knows.
+        host.ready = cond.ready && !screen_->Busy() && !host.close_failed;
         host.shown = cond.shown;
         host.live_stoppable = cond.live_stoppable;
         host.live_stopped_and_closed = cond.live_stopped_and_closed;
@@ -452,9 +467,10 @@ private:
     }
 
     std::shared_ptr<Shared> shared_;
-    // Declared in the order they are built; the screen goes first at the end (its worker uses the controller and the record).
+    // Declared in the order they are built; the screen goes first at the end (its worker uses the controller and the record, which the
+    // extras may keep alive).
+    WpdAgentSettingsWriteExtras extras_;
     D810CameraOwnership owner_;
-    std::unique_ptr<D810SettingsJournal> journal_;
     std::unique_ptr<D810SettingsWriteController> controller_;
     std::unique_ptr<D810SettingsWriteScreen> screen_;
     D810SettingsPanelLiveHold live_;
@@ -467,19 +483,16 @@ private:
 
 } // namespace
 
-WpdAgentSettingsWriteBoundary MakeWpdAgentSettingsWrite(
-    const HardwareProcessLease& lease, std::chrono::steady_clock::time_point expires, std::function<bool()> parent_alive,
-    std::function<std::string(IPortableDevice*)> read_identity, WpdAgentSettingsWriteRegistration read_registration,
-    std::function<void(std::string_view)> log) {
-    if (lease.RecoveredAbandonedOwner()) return {};
-    if (!parent_alive || !read_identity || !read_registration || !log) return {};
+WpdAgentSettingsWriteBoundary MakeWpdAgentSettingsWriteOver(
+    D810SettingsJournal& journal, std::function<std::unique_ptr<D810SettingsCameraAccess>()> access,
+    std::chrono::steady_clock::time_point expires, std::function<bool()> parent_alive, std::function<void(std::string_view)> log,
+    WpdAgentSettingsWriteExtras extras) {
+    if (!access || !parent_alive || !log) return {};
     auto shared = std::make_shared<Shared>();
     shared->expires = expires;
     shared->parent_alive = std::move(parent_alive);
-    shared->read_identity = std::move(read_identity);
-    shared->read_registration = std::move(read_registration);
     shared->log = std::move(log);
-    const auto impl = std::make_shared<Impl>(std::move(shared));
+    const auto impl = std::make_shared<Impl>(std::move(shared), journal, std::move(access), std::move(extras));
 
     WpdAgentSettingsWriteBoundary boundary;
     boundary.state = [impl](const WpdAgentSettingsWriteConditions& cond) { return impl->State(cond); };
@@ -497,6 +510,31 @@ WpdAgentSettingsWriteBoundary MakeWpdAgentSettingsWrite(
     boundary.stop = [impl] { impl->Stop(); };
     boundary.wait_closed = [impl](std::chrono::milliseconds budget) { return impl->WaitClosed(budget); };
     return boundary;
+}
+
+WpdAgentSettingsWriteBoundary MakeWpdAgentSettingsWrite(
+    const HardwareProcessLease& lease, std::chrono::steady_clock::time_point expires, std::function<bool()> parent_alive,
+    std::function<std::string(IPortableDevice*)> read_identity, WpdAgentSettingsWriteRegistration read_registration,
+    std::function<void(std::string_view)> log) {
+    if (lease.RecoveredAbandonedOwner()) return {};
+    if (!parent_alive || !read_identity || !read_registration || !log) return {};
+    // The record of the settings folder (the one the development preview writes to), or none that can be written to.
+    std::shared_ptr<D810SettingsJournal> journal;
+    if (auto file = OpenD810SettingsJournalIn(ProductD810SettingsWriteFolder())) journal = std::move(file);
+    else journal = std::make_shared<UnavailableJournal>();
+    // The cameras: found by their identity in the registration, one operation at a time, as the screen's worker asks.
+    auto shared = std::make_shared<Shared>();
+    shared->expires = expires;
+    shared->parent_alive = parent_alive;
+    shared->read_identity = std::move(read_identity);
+    shared->read_registration = std::move(read_registration);
+    shared->log = log;
+    WpdAgentSettingsWriteExtras extras;
+    extras.journal = journal;
+    extras.camera_close_unconfirmed = [shared] { return shared->unconfirmed.load(); };
+    return MakeWpdAgentSettingsWriteOver(
+        *journal, [shared]() -> std::unique_ptr<D810SettingsCameraAccess> { return std::make_unique<AgentCameraAccess>(shared); }, expires,
+        std::move(parent_alive), std::move(log), std::move(extras));
 }
 
 } // namespace a0::phase0::experimental

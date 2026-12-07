@@ -25,6 +25,15 @@ if(A0_BUILD_WPD_CAMERA_AGENT_RECORDING_DESTINATION)
 else()
     set(A0_WPD_CAMERA_AGENT_RECORDING_DESTINATION_SOURCE src/phase0/wpd_agent_recording_destination_disabled.cpp)
 endif()
+# The camera settings write (A0_BUILD_WPD_CAMERA_AGENT_SETTINGS_WRITE; ADR-0038, ADR-0041). Like the recording destination, exactly one of two
+# translation units is on the allowlist: the standard build has the disabled unit (an empty boundary), the opt-in build the unit that puts the
+# settings screen behind that boundary. The enabled unit in the standard build, and the disabled unit in the opt-in build, are refused as a source
+# that is not on the allowlist. The source checks (tests/wpd_camera_agent_source_tests.cmake) read the unit of the option and nothing else.
+if(A0_BUILD_WPD_CAMERA_AGENT_SETTINGS_WRITE)
+    set(A0_WPD_CAMERA_AGENT_SETTINGS_WRITE_SOURCE src/phase0/wpd_agent_settings_write.cpp)
+else()
+    set(A0_WPD_CAMERA_AGENT_SETTINGS_WRITE_SOURCE src/phase0/wpd_agent_settings_write_disabled.cpp)
+endif()
 # The focus press (A0_BUILD_WPD_CAMERA_AGENT_LIVE_FOCUS). No source and no definition: one of two folders is put on the Agent's include
 # path, and the main reads its two headers (an empty one and the product camera in the standard build; the focus turn, the session's focus
 # entrance and the product camera with its turn in the other). Step 8 below checks that the Agent has exactly the folder of its option.
@@ -40,7 +49,8 @@ set(A0_WPD_CAMERA_AGENT_ALLOWED_SOURCES
     src/phase0/wpd_camera_agent_main.cpp
     src/phase0/hardware_process_lease.cpp
     src/phase0/wpd_identity.cpp
-    ${A0_WPD_CAMERA_AGENT_RECORDING_DESTINATION_SOURCE})
+    ${A0_WPD_CAMERA_AGENT_RECORDING_DESTINATION_SOURCE}
+    ${A0_WPD_CAMERA_AGENT_SETTINGS_WRITE_SOURCE})
 # The Live View lanes and the capture-only review, geometry and trusted record store libraries.
 set(A0_WPD_CAMERA_AGENT_ALLOWED_LIBRARIES a0_wpd_live_view_transfer a0_wpd_live_view_codec
     a0_m2_fixed_composite_v2 a0_m2_fixed_composite a0_m2_rig_profile_v2 a0_m2_seam_blend a0_m2_fixed_composite_maps a0_m2_registration_pose

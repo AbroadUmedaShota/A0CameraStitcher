@@ -42,7 +42,13 @@ cmake_minimum_required(VERSION 3.25)
 #        (-DLIVE_FOCUS_ENABLED=ON) they are allowed in the whole bodies of two fixed functions only. In both builds every other spelling of
 #        their values (decimal, octal, binary, leading zeros, suffixes, other upper bits) is refused in every unit (see "The focus press" below).
 # -DSOURCE_ROOT=<repo> -DAGENT_PP=<file> -DUNIT_PP_LIST=<files> -DUNIT_COUNT=<number of the other units on the allowlists>
-# -DRECORDING_DESTINATION_ENABLED, -DLIVE_FOCUS_ENABLED: the two opt-in parts of the dedicated Agent build
+#
+#   The camera settings write  in the standard build the Agent has the disabled unit and nothing of the shared write path: the words of that
+#        path (WpdSettings..., D810SettingsWrite..., kSetDevicePropValue) and the operation code 0x1016 (in any spelling: 4118 as well) are
+#        forbidden everywhere. In the build with the settings write (-DSETTINGS_WRITE_ENABLED=ON) one unit may hold them, in a fixed set of
+#        files, at fixed counts and in fixed whole functions (tests/wpd_camera_agent_settings_write_source.cmake). Both builds read those
+#        files and the copies that are changed on purpose (tests/wpd_camera_agent_settings_write_blind.cmake).
+# -DRECORDING_DESTINATION_ENABLED, -DLIVE_FOCUS_ENABLED, -DSETTINGS_WRITE_ENABLED: the three opt-in parts of the dedicated Agent build
 # -DBINARY_ROOT=<the build folder> -DPRODUCT_PP=<file> -DCAMERA_HEADER=<file> -DWORK_DIR=<temporary folder>
 foreach(required SOURCE_ROOT AGENT_PP UNIT_PP_LIST UNIT_COUNT BINARY_ROOT PRODUCT_PP CAMERA_HEADER WORK_DIR)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
@@ -79,7 +85,8 @@ foreach(word AllowedD810PreviewRequest AdmitD810PreviewDispatch DispatchAfPoint 
         AllowedWpdStillRequest PreviewSessionOwner LiveCaptureProbe WpdSettings DeleteRecoveredObject DefaultIdentityMapPath
         GetEnvironmentVariable getenv _wgetenv dupenv EnvironmentValue RealEnvironmentVariable ApplyTimeoutEnvironmentOverrides
         ExpandEnvironmentStrings EnumObjects CreateObjectWithPropertiesAndData
-        GetEnvironmentStrings _wenviron _environ RegOpenKey RegGetValue RegQueryValue GetProcAddress LoadLibrary)
+        GetEnvironmentStrings _wenviron _environ RegOpenKey RegGetValue RegQueryValue GetProcAddress LoadLibrary
+        D810SettingsWrite kSetDevicePropValue)
     a0_forbid("${word}" "${word}" "void injected_${word}(){${word}(0)@SC@}")
 endforeach()
 # The estimate of the live C and its entrance are not forbidden words: they are allowed at fixed paths and counts only (estimate_names
@@ -91,6 +98,9 @@ a0_forbid("Resources(" "Resources[ \t\n]*[(]" "void injected_resources(Object* o
 foreach(opcode 9205 9204 90c1 1016 9207 90c2 90cb)
     a0_forbid("opcode 0x${opcode}" "0x${opcode}" "const unsigned injected_opcode=0X${opcode}@SC@")
 endforeach()
+# D810SettingsWrite (the screen, controller, gate and the hatch of the camera settings write, ADR-0038) and kSetDevicePropValue (its operation
+# code) are forbidden like WpdSettings above; the unit of the settings write option holds them at fixed files and counts only
+# (tests/wpd_camera_agent_settings_write_source.cmake), and the opcode 0x1016 stands once there.
 # The Agent uses the v3 schema, codec, text and press checks. Only the pipe client reads the responses.
 # Includes that must not be read by the Agent's translation unit: the card deletion and the development map; the reader of the answers; the
 # estimate of the live C (except by the main unit, at its one exact path: ${prefix}_ALLOWED_READS of a0_check_files); the development tool of a condition (v1 to v3 and its command line), the made-up S and the made-up pair of the tests,
@@ -277,6 +287,12 @@ set(focus_camera_between "void BetweenFrames(){(void)ProductLiveFocusBetweenFram
 set(focus_camera_drive "reply=Send(request.Get(),&focus_turn_);")
 # 0x90C1 and 0x9204 as decimal numbers.
 set(focus_opcode_values 37057 37380)
+# 0x1016 (SetDevicePropValue, the operation code of the camera settings write) as a decimal number. The word check sees the hexadecimal
+# spelling only; this one reads every integer literal of every unit, so no other spelling of the code stands anywhere.
+set(settings_opcode_values 4118)
+if(NOT DEFINED SETTINGS_WRITE_ENABLED)
+    set(SETTINGS_WRITE_ENABLED OFF)
+endif()
 
 # How often `literal` stands in `text` (no regular expression).
 function(a0_count_literal text literal out)
@@ -379,6 +395,9 @@ function(a0_focus_opcode_literals text out)
         a0_literal_low32("${token}" value)
         if(NOT "${value}" STREQUAL "" AND "${value}" IN_LIST focus_opcode_values)
             list(APPEND violations "an integer literal (${token}) has the value of a focus operation code")
+        endif()
+        if(NOT "${value}" STREQUAL "" AND "${value}" IN_LIST settings_opcode_values)
+            list(APPEND violations "an integer literal (${token}) has the value of the settings write operation code")
         endif()
     endforeach()
     set(${out} "${violations}" PARENT_SCOPE)
@@ -1152,9 +1171,11 @@ function(a0_include_directives text out_estimate out_computed)
     set(computed 0)
     foreach(directive IN LISTS directives)
         string(REGEX REPLACE "//.*$" "" directive "${directive}")
+        # The file names are matched whatever the letters are: the file system of the build does not tell them apart.
+        string(TOLOWER "${directive}" lowered)
         if(NOT directive MATCHES "^\n[ \t]*(#|%:)[ \t]*include[ \t]*[<\"]")
             math(EXPR computed "${computed}+1")
-        elseif(directive MATCHES "[</\"]live_registration_estimate[.]hpp[ \t]*[>\"]")
+        elseif(lowered MATCHES "[</\"]live_registration_estimate[.]hpp[ \t]*[>\"]")
             math(EXPR estimate "${estimate}+1")
         endif()
     endforeach()
@@ -1445,6 +1466,7 @@ set(expected_main_headers
     src/phase0/include/a0/phase0/experimental/wpd_agent_log_line.hpp
     src/phase0/include/a0/phase0/experimental/wpd_agent_paths.hpp
     src/phase0/include/a0/phase0/experimental/wpd_agent_product_still.hpp
+    src/phase0/include/a0/phase0/experimental/wpd_agent_settings_write.hpp
     src/phase0/include/a0/phase0/experimental/wpd_camera_agent_dispatcher.hpp
     src/phase0/include/a0/phase0/experimental/wpd_camera_agent_protocol.hpp
     src/phase0/include/a0/phase0/experimental/wpd_camera_agent_protocol_v2.hpp
@@ -1492,6 +1514,9 @@ list(APPEND expected_main_headers
     src/phase0/agent_live_focus/${focus_folder}/a0/phase0/agent_live_focus/wpd_agent_live_focus_camera.hpp
     src/phase0/agent_live_focus/${focus_folder}/a0/phase0/agent_live_focus/wpd_agent_live_focus_scope.hpp)
 
+# The camera settings write: the data and the functions of its checks (both units, the words, the masks, the whole functions).
+include("${CMAKE_CURRENT_LIST_DIR}/wpd_camera_agent_settings_write_source.cmake")
+
 # ---------------------------------------------------------------------------------------------------------------------------
 set(failures "")
 function(a0_note text)
@@ -1526,6 +1551,10 @@ foreach(unit_file IN LISTS unit_pp_files)
     if(RECORDING_DESTINATION_ENABLED AND unit_name STREQUAL "wpd_agent_recording_destination")
         a0_check_recording_destination_unit(unit_${unit_index} unit_${unit_index}_all recording_destination_violations)
         list(APPEND failures ${recording_destination_violations})
+    elseif(SETTINGS_WRITE_ENABLED AND unit_name STREQUAL settings_write_enabled_unit)
+        # The text of the unit of the settings write option as the other units' checks read it: the one operation code statement and the one
+        # send are counted at their files and replaced, and so are the words of the shared write path (the counts are reported below).
+        a0_settings_write_mask(unit_${unit_index} unit_${unit_index}_all settings_mask_violations)
     else()
         a0_join_sections(unit_${unit_index} ".*" "<none>" unit_${unit_index}_all)
     endif()
@@ -1545,6 +1574,9 @@ if(RECORDING_DESTINATION_ENABLED AND NOT "wpd_agent_recording_destination" IN_LI
 endif()
 a0_check_recording_destination_choice("${unit_names}" "${RECORDING_DESTINATION_ENABLED}" choice_violations)
 list(APPEND failures ${choice_violations})
+# The settings write source that the Agent compiles is the one of its option (cmake/a0_wpd_camera_agent_isolation.cmake).
+a0_settings_write_choice("${unit_names}" "${SETTINGS_WRITE_ENABLED}" settings_choice_violations)
+list(APPEND failures ${settings_choice_violations})
 list(LENGTH unit_names unit_total)
 if(unit_total LESS 1)
     message(FATAL_ERROR "wpd camera agent source check: no other translation unit of the Agent is given; the check may be blind")
@@ -1646,6 +1678,20 @@ endforeach()
 set(unit_index 0)
 foreach(unit_name IN LISTS unit_names)
     math(EXPR unit_index "${unit_index}+1")
+    if(SETTINGS_WRITE_ENABLED AND unit_name STREQUAL settings_write_enabled_unit)
+        # The unit of the settings write option: its files, its words, and the checks below on its text, in one place (a0_settings_write_on_violations).
+        a0_settings_write_on_violations(unit_${unit_index} "${settings_write_all_parts}" settings_unit_violations)
+        foreach(violation IN LISTS settings_unit_violations)
+            list(APPEND failures "[unit ${unit_name}] ${violation}")
+        endforeach()
+        continue()
+    endif()
+    if(unit_name STREQUAL settings_write_disabled_unit)
+        a0_settings_write_off_violations(unit_${unit_index} "files" settings_unit_violations)
+        foreach(violation IN LISTS settings_unit_violations)
+            list(APPEND failures "[unit ${unit_name}] ${violation}")
+        endforeach()
+    endif()
     a0_check_model(unit "${unit_${unit_index}_all}" "" "" unit_violations unit_engaged)
     # Both builds: no other unit may hold a focus code in any spelling.
     a0_focus_opcode_literals("${unit_${unit_index}_all}" unit_literal_violations)
@@ -1678,6 +1724,16 @@ a0_strip_comments("${main_raw}" main_text)
 a0_check_stage3_main("${main_text}" main_violations)
 foreach(violation IN LISTS main_violations)
     list(APPEND failures "[main] ${violation}")
+endforeach()
+# The camera settings write, read as files in both builds: the one statement of the main that builds its boundary, the files of the unit of
+# the option (their call expressions, #define lines and the whole functions of its source), the disabled unit and the boundary header.
+a0_settings_write_main("${main_text}" settings_main_violations)
+a0_settings_write_raw_violations(swp_on settings_raw_violations)
+a0_settings_write_off_raw_violations(swp_off settings_off_raw_violations)
+foreach(entry settings_main settings_raw settings_off_raw)
+    foreach(violation IN LISTS ${entry}_violations)
+        list(APPEND failures "[${entry}] ${violation}")
+    endforeach()
 endforeach()
 foreach(part IN LISTS stage2_parts)
     file(READ "${root_path}/${part}" part_raw)
@@ -2003,6 +2059,9 @@ foreach(destination_base IN LISTS destination_bases)
     endforeach()
 endforeach()
 
+# The camera settings write (#351, #416): copies of its files made wrong on purpose, in both builds.
+include("${CMAKE_CURRENT_LIST_DIR}/wpd_camera_agent_settings_write_blind.cmake")
+
 # The header: a copy with a forbidden word is read through the same path.
 file(WRITE "${WORK_DIR}/header_with_word.hpp" "${header_raw}\nvoid injected(){getenv(\"X\");}\n")
 file(READ "${WORK_DIR}/header_with_word.hpp" copied_header)
@@ -2323,6 +2382,8 @@ a0_estimate_reads_of("${estimate_main_raw}" "${estimate_session_raw}\n#include A
 a0_expect("a computed include in the v2 session" reads_result "wpd_camera_agent_v2_session[.]hpp includes a name that is not written in quotes")
 a0_estimate_reads_of("${estimate_main_raw}" "${estimate_session_raw}\n  #  include <a0\\phase0\\experimental\\live_registration_estimate.hpp> // [x;y]\n" reads_result)
 a0_expect("the estimate header included with backslashes and a comment" reads_result "wpd_camera_agent_v2_session[.]hpp includes the estimate header")
+a0_estimate_reads_of("${estimate_main_raw}" "${estimate_session_raw}\n#include \"A0/Phase0/Experimental/Live_Registration_Estimate.HPP\"\n" reads_result)
+a0_expect("the estimate header included with other letters" reads_result "wpd_camera_agent_v2_session[.]hpp includes the estimate header")
 
 # A comment in the main changes nothing: the main with the names and the include in comments has the same violations as the real main.
 a0_strip_comments("${main_raw}\n// boundaries.live_estimate = ConnectedLiveEstimatorEntrance();\n/* EstimateLiveRegistration(in,design); */\n// ${estimate_include}\n" commented_main)

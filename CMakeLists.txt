@@ -242,16 +242,11 @@ endif()
 # operator's confirmation; ADR-0038, ADR-0041, #351, #416). OFF by default: the standard Agent builds the disabled translation unit, which
 # returns an empty boundary, so it has no operation, no press and none of the shared settings parts. ON builds the translation unit that
 # puts the settings screen of the development preview behind that boundary. The two translation units are the only switch: no source file
-# of the Agent has a conditional compilation for it. The entries of cmake/a0_wpd_camera_agent_isolation.cmake for the two files and the
-# source checks of the ON build belong to the isolation change that follows (until then the Agent refuses to configure).
+# of the Agent has a conditional compilation for it. The unit of the option is chosen in cmake/a0_wpd_camera_agent_isolation.cmake, which
+# puts it on the allowlist; the source, map and object checks read the unit of the option (-DSETTINGS_WRITE_ENABLED below).
 option(A0_BUILD_WPD_CAMERA_AGENT_SETTINGS_WRITE "Enable the operator-confirmed camera settings write in the dedicated WPD Agent build" OFF)
 if(A0_BUILD_WPD_CAMERA_AGENT_SETTINGS_WRITE AND NOT A0_BUILD_WPD_CAMERA_AGENT)
     message(FATAL_ERROR "The camera settings write requires the WPD Camera Agent build.")
-endif()
-if(A0_BUILD_WPD_CAMERA_AGENT_SETTINGS_WRITE)
-    set(A0_WPD_CAMERA_AGENT_SETTINGS_WRITE_SOURCE src/phase0/wpd_agent_settings_write.cpp)
-else()
-    set(A0_WPD_CAMERA_AGENT_SETTINGS_WRITE_SOURCE src/phase0/wpd_agent_settings_write_disabled.cpp)
 endif()
 # The focus press of the operator screen (AF, and one fixed fine step near or far, on the camera the operator chose; ADR-0036 decision 2,
 # ADR-0050 decision 9). OFF by default: the standard Agent reads src/phase0/agent_live_focus/off and has no focus drive at all, and its
@@ -1669,6 +1664,34 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME d810_settings_write_contracts COMMAND a0_d810_settings_write_tests)
     set_tests_properties(d810_settings_write_contracts PROPERTIES TIMEOUT 600)
+    # The development preview and the operator app's Camera Agent make the same plan, writes, record, panel, controls and sentences for the
+    # camera settings write (#416, #351). The development side is assembled without a window over the synthetic bodies of
+    # tests/settings_write_fake_bodies.hpp; the operator side is the real v3 dispatcher and session driven with the same scripts as the pipe's
+    # JSON (RunOperator), over the boundary that MakeWpdAgentSettingsWriteOver gives for the world's record and access
+    # (MakeOperatorBoundary). That boundary is the Agent's own translation unit (src/phase0/wpd_agent_settings_write.cpp), compiled into this test
+    # alone: its factory opens the settings folder of the user and finds the real cameras, and this test never calls the factory (the entrance
+    # over a given record and access is the one it calls). The factory names the hardware lease, so that translation unit is compiled in as well,
+    # with the libraries it needs as in the Agent. The first test needs no operator side. Argument 1 is the repository root (the window's source
+    # and the Agent's source are read). The session reads a record store root of its own under the temporary folder (the record store tests'
+    # seam), so the target links a0_phase0_record_store_test_root and, as the session tests do, src/m2/include (the session holds the tilt against
+    # the mat) and the definitions of the Agent's translation units. The isolation checks of the Agent (cmake/a0_wpd_camera_agent_isolation.cmake
+    # and tests/wpd_camera_agent_*.cmake) read the Agent target and the libraries it reaches; this target is neither.
+    add_executable(a0_settings_write_dev_operator_agreement_tests tests/settings_write_dev_operator_agreement_tests.cpp
+        src/phase0/wpd_agent_settings_write.cpp
+        src/phase0/hardware_process_lease.cpp)
+    target_compile_definitions(a0_settings_write_dev_operator_agreement_tests PRIVATE A0_ENABLE_WPD_SETTINGS_WRITE=1 UNICODE _UNICODE NOMINMAX)
+    target_include_directories(a0_settings_write_dev_operator_agreement_tests PRIVATE src/phase0/include src/common/include src/m2/include tests)
+    target_link_libraries(a0_settings_write_dev_operator_agreement_tests PRIVATE a0_phase0_record_store_test_root a0_wpd_live_view_transfer advapi32 bcrypt ole32 shell32 PortableDeviceGuids)
+    if(MSVC)
+        target_compile_options(a0_settings_write_dev_operator_agreement_tests PRIVATE /W4 /permissive- /EHsc /utf-8)
+    endif()
+    add_test(NAME settings_write_dev_assembly_contracts COMMAND a0_settings_write_dev_operator_agreement_tests "${CMAKE_SOURCE_DIR}" dev)
+    add_test(NAME settings_write_dev_operator_agreement COMMAND a0_settings_write_dev_operator_agreement_tests "${CMAKE_SOURCE_DIR}" agreement)
+    add_test(NAME settings_write_operator_pipe_checks COMMAND a0_settings_write_dev_operator_agreement_tests "${CMAKE_SOURCE_DIR}" pipe)
+    # A known gap, kept as a test that FAILS on purpose until the Agent's answer to a discard press with no confirmation standing is decided
+    # (the preview's handler takes it and says its status line; the Agent refuses it with seenSerialChanged). See "gap" in the test's main.
+    add_test(NAME settings_write_operator_discard_no_plan COMMAND a0_settings_write_dev_operator_agreement_tests "${CMAKE_SOURCE_DIR}" gap)
+    set_tests_properties(settings_write_dev_assembly_contracts settings_write_dev_operator_agreement settings_write_operator_pipe_checks settings_write_operator_discard_no_plan PROPERTIES TIMEOUT 600)
     # The sentences of the shared settings parts as the v3 pipe carries them (#416): every one fits the 512 bytes of a pipe sentence
     # and its text rules. It reads the screen header itself (its literals), so a new sentence is checked without a change here.
     add_executable(a0_settings_write_wire_text_tests tests/settings_write_wire_text_tests.cpp)
@@ -3372,7 +3395,15 @@ endif()
 #  - wpd_camera_agent_entry_contracts: three options only, arguments checked before the lease, the stage 3 dispatcher and session in the
 #    main; bad invocations exit with 2.
 #  - wpd_camera_agent_session_contracts: the session source does not call a function that sends to the camera, and the files of the
-#    estimate's path name nothing of the way to the camera.
+#    estimate's path name nothing of the way to the camera (the frame, hand lane, placement and stage 2 hand headers included).
+#  - wpd_camera_agent_estimate_header_contracts: the estimate header holds its nine directives and its three definitions only, the body of
+#    its entrance is the fixed one, and it names no word of the file system or the record writer; it reads that one file.
+#  - wpd_camera_agent_settings_write_binary_contracts: the strings of the built Agent hold the lines of the camera settings write in the
+#    opt-in build and none in the standard one, and the development preview's lines of that write in neither.
+#  The camera settings write of the Agent (A0_BUILD_WPD_CAMERA_AGENT_SETTINGS_WRITE) is read by the source, map and object checks through
+#  -DSETTINGS_WRITE_ENABLED: its files, words, counts and whole functions (tests/wpd_camera_agent_settings_write_source.cmake and the blind
+#  copies in tests/wpd_camera_agent_settings_write_blind.cmake), the one object that may hold its symbols and record-file calls, and the
+#  isolation check that refuses the units of the wrong option.
 if(BUILD_TESTING AND A0_BUILD_WPD_CAMERA_AGENT AND MSVC)
     set(a0_agent_check_dir "${CMAKE_BINARY_DIR}/wpd_camera_agent_source_check")
     set(a0_agent_definitions "$<TARGET_PROPERTY:A0CameraStitcher.WpdCameraAgent,COMPILE_DEFINITIONS>")
@@ -3418,6 +3449,7 @@ if(BUILD_TESTING AND A0_BUILD_WPD_CAMERA_AGENT AND MSVC)
             "-DUNIT_COUNT=${a0_agent_unit_count}"
             "-DRECORDING_DESTINATION_ENABLED=${A0_BUILD_WPD_CAMERA_AGENT_RECORDING_DESTINATION}"
             "-DLIVE_FOCUS_ENABLED=${A0_BUILD_WPD_CAMERA_AGENT_LIVE_FOCUS}"
+            "-DSETTINGS_WRITE_ENABLED=${A0_BUILD_WPD_CAMERA_AGENT_SETTINGS_WRITE}"
             "-DBINARY_ROOT=${CMAKE_BINARY_DIR}"
             "-DPRODUCT_PP=${a0_agent_check_dir}/product_path.i"
             "-DCAMERA_HEADER=${CMAKE_SOURCE_DIR}/${A0_WPD_CAMERA_AGENT_CAMERA_HEADER}"
@@ -3430,6 +3462,7 @@ if(BUILD_TESTING AND A0_BUILD_WPD_CAMERA_AGENT AND MSVC)
             "-DAGENT_PP=${a0_agent_check_dir}/agent_main.i"
             "-DRECORDING_DESTINATION_ENABLED=${A0_BUILD_WPD_CAMERA_AGENT_RECORDING_DESTINATION}"
             "-DLIVE_FOCUS_ENABLED=${A0_BUILD_WPD_CAMERA_AGENT_LIVE_FOCUS}"
+            "-DSETTINGS_WRITE_ENABLED=${A0_BUILD_WPD_CAMERA_AGENT_SETTINGS_WRITE}"
             "-DWORK_DIR=${a0_agent_check_dir}/map_copies"
             -P "${CMAKE_SOURCE_DIR}/tests/wpd_camera_agent_map_tests.cmake")
     # The check reads the whole map once and again for every blindness copy, so its time follows the size of the map: the map of a Debug build
@@ -3454,6 +3487,7 @@ if(BUILD_TESTING AND A0_BUILD_WPD_CAMERA_AGENT AND MSVC)
             "-DBINARY_ROOT=${CMAKE_BINARY_DIR}"
             "-DCONFIG=$<CONFIG>"
             "-DOBJECT_UNITS=${a0_agent_object_units}"
+            "-DSETTINGS_WRITE_ENABLED=${A0_BUILD_WPD_CAMERA_AGENT_SETTINGS_WRITE}"
             -P "${CMAKE_SOURCE_DIR}/tests/wpd_camera_agent_object_tests.cmake")
     set_tests_properties(wpd_camera_agent_object_contracts PROPERTIES TIMEOUT 900)
     add_test(NAME wpd_camera_agent_entry_contracts
@@ -3469,4 +3503,24 @@ if(BUILD_TESTING AND A0_BUILD_WPD_CAMERA_AGENT AND MSVC)
             "-DWORK_DIR=${a0_agent_check_dir}/session_copies"
             -P "${CMAKE_SOURCE_DIR}/tests/wpd_camera_agent_session_source_tests.cmake")
     set_tests_properties(wpd_camera_agent_session_contracts PROPERTIES TIMEOUT 120)
+    # The shape of the estimate header of the live C (#351, #437): its directives, its three definitions and the body of its entrance.
+    # It reads that one file, so it needs no build product.
+    add_test(NAME wpd_camera_agent_estimate_header_contracts
+        COMMAND "${CMAKE_COMMAND}"
+            "-DSOURCE_ROOT=${CMAKE_SOURCE_DIR}"
+            -P "${CMAKE_SOURCE_DIR}/tests/wpd_camera_agent_estimate_header_tests.cmake")
+    set_tests_properties(wpd_camera_agent_estimate_header_contracts PROPERTIES TIMEOUT 300)
+    # The strings of the built Agent: the camera settings write has its own lines in the opt-in build and none in the standard one, and the
+    # development preview's strings of that write stand in neither (#351, #416). It reads the executable, so it runs after the build.
+    if(A0_BUILD_WPD_CAMERA_AGENT_SETTINGS_WRITE)
+        set(a0_settings_write_expect present)
+    else()
+        set(a0_settings_write_expect absent)
+    endif()
+    add_test(NAME wpd_camera_agent_settings_write_binary_contracts
+        COMMAND "${CMAKE_COMMAND}"
+            "-DBINARY=$<TARGET_FILE:A0CameraStitcher.WpdCameraAgent>"
+            "-DEXPECT=${a0_settings_write_expect}"
+            -P "${CMAKE_SOURCE_DIR}/tests/wpd_camera_agent_settings_write_binary_tests.cmake")
+    set_tests_properties(wpd_camera_agent_settings_write_binary_contracts PROPERTIES TIMEOUT 300)
 endif()
