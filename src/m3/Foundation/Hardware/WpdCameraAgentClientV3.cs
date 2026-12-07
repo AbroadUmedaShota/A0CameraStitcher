@@ -100,6 +100,16 @@ public interface IWpdCameraSettingsClient
 }
 
 /// <summary>
+/// The seam window's picture and words of an Agent built with the seam view (#351, #418, optional). The first read tells whether the
+/// Agent has it: a refusal with <c>UnsupportedOperation</c> means this Agent has no seam view, and the app shows no entrance. The
+/// operation takes no field and has no press; it changes nothing in the Agent.
+/// </summary>
+public interface IWpdSeamViewClient
+{
+    Task<WpdV3Reply<WpdV3SeamView>> ReadSeamViewAsync(CancellationToken cancellationToken = default);
+}
+
+/// <summary>
 /// Typed client for <c>a0.camera-agent.wpd-dual.v3</c> (Issue #351, stage 3). One call sends exactly one request.
 /// Nothing here retries and nothing sends a press again: a press whose answer did not come is read from
 /// <c>state</c> and, if the person wants it, done again by the person with a new press ID. This class never makes
@@ -130,7 +140,8 @@ public interface IWpdCameraSettingsClient
 /// earlier versions and are not changed.
 /// </para>
 /// </remarks>
-public sealed class WpdCameraAgentClientV3 : IWpdCameraAgentClientV3, IWpdRecordingDestinationPreparationClient, IWpdCameraSettingsClient
+public sealed class WpdCameraAgentClientV3 :
+    IWpdCameraAgentClientV3, IWpdRecordingDestinationPreparationClient, IWpdCameraSettingsClient, IWpdSeamViewClient
 {
     /// <summary>Longest wait for hello, state, a frame, a hand step and a return to the automatic position. A frame is already in the Agent's memory.</summary>
     public static readonly TimeSpan DefaultRequestTimeout = TimeSpan.FromSeconds(5);
@@ -435,6 +446,18 @@ public sealed class WpdCameraAgentClientV3 : IWpdCameraAgentClientV3, IWpdRecord
             request,
             _requestTimeout,
             json => WpdCameraAgentProtocolV3Codec.DeserializeCameraSettingsResponse(json, requestId, aliases),
+            cancellationToken);
+    }
+
+    public Task<WpdV3Reply<WpdV3SeamView>> ReadSeamViewAsync(CancellationToken cancellationToken = default)
+    {
+        _ = RequireTrustedHello();
+        var requestId = _requestIdFactory();
+        var request = WpdCameraAgentProtocolV3Codec.CreateSeamViewRequest(requestId);
+        return ExchangeAsync(
+            request,
+            _requestTimeout,
+            json => WpdCameraAgentProtocolV3Codec.DeserializeSeamViewResponse(json, requestId),
             cancellationToken);
     }
 
