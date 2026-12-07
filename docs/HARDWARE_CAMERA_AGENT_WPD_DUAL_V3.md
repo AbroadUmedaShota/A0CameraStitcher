@@ -4,7 +4,7 @@ Status: 案。取り決めと見本だけ（`tests/fixtures/wpd-camera-agent-v3/
 Schema: `a0.camera-agent.wpd-dual.v3`（※案名。名前と marker は実装の変更で変えてよい。変えたら見本も同時に直す）
 Issue: #351（ADR-0050 の段 3）· 土台: `docs/HARDWARE_CAMERA_AGENT_WPD_DUAL_V2.md`
 
-名前付きパイプに流す JSON の取り決めで、v2 に、撮影（`CapturePair`）とその結果、撮影を止める記録（止め）の表示と解き方、撮影の設定の承認、水準器の写真の傾きの印、ピント合わせ、ライブの映像からの［自動調整］（`AutoAdjust`）、任意のカメラの設定（`cameraSettings`・`CameraSettings`）を足す。封筒・値の形・要求の検査・拒否の符号の扱いは、断りのない所は v2 と同じ。読者は Agent と WPF の client を実装する開発者で、v2 の文書を読んである前提で、差だけを書く。
+名前付きパイプに流す JSON の取り決めで、v2 に、撮影（`CapturePair`）とその結果、撮影を止める記録（止め）の表示と解き方、撮影の設定の承認、水準器の写真の傾きの印、ピント合わせ、ライブの映像からの［自動調整］（`AutoAdjust`）、任意のカメラの設定（`cameraSettings`・`CameraSettings`）と、任意のワンボタン校正（`calibration`・`Recalibration`）を足す。封筒・値の形・要求の検査・拒否の符号の扱いは、断りのない所は v2 と同じ。読者は Agent と WPF の client を実装する開発者で、v2 の文書を読んである前提で、差だけを書く。
 
 ## v2 との関係
 
@@ -22,12 +22,15 @@ Issue: #351（ADR-0050 の段 3）· 土台: `docs/HARDWARE_CAMERA_AGENT_WPD_DUA
 | --- | --- |
 | `hello` | `stage` が 3。押下の表が 11 個になり、断りの文の表（`pressRefusals`）が付く |
 | `state` | `capture`・`holds`・`holdsReadable`・`settings`・`focus` が増える。`placement.source` に `after-capture`・`auto-start`・`auto-button` が増える。`level[]` の各要素に `photoTilt` が増える |
-| `press` | `CapturePair`・`ReturnToAutomatic`・`ReleaseCameraHold`・`ApproveCaptureSettings`・`AutoFocus`・`FocusNear`・`FocusFar`・`AutoAdjust` が増える（任意の `PrepareRecordingDestination` と `CameraSettings` は表の外。下の「記録先の準備」「カメラの設定」） |
+| `press` | `CapturePair`・`ReturnToAutomatic`・`ReleaseCameraHold`・`ApproveCaptureSettings`・`AutoFocus`・`FocusNear`・`FocusFar`・`AutoAdjust` が増える（任意の `PrepareRecordingDestination`・`CameraSettings`・`Recalibration` は表の外。下の「記録先の準備」「カメラの設定」「校正」。名前だけ決めた `MoveAfArea`・`CaptureOne` も表の外） |
 | `frame` | 封筒の版は v3。画像の項目は v2 と同じ |
 | `compositeFrame` | 合成ライブ画像に、その画像の継ぎ目の列 `seamColumn` を追加 |
 | `recordingDestinationPreparation` | v3 で増えた任意の操作。組み込んだ Agent だけが受ける（下の「記録先の準備」） |
 | `cameraSettings` | v3 で増えた任意の操作。設定の書き込みを組み込んだ Agent だけが受ける（下の「カメラの設定」） |
 | `seamView` | v3 で増えた任意の操作。最後に保存した合成の継ぎ目の窓の中身を持つ Agent だけが受ける（下の「原寸で継ぎ目を見る」） |
+| `afArea` | 名前だけ決めた任意の操作（AF の枠）。欄と答えは、その部を足す時に決める（※未定）。持たない Agent は `UnsupportedOperation` |
+| `calibration` | v3 で増えた任意の操作。校正を組み込んだ Agent だけが受ける（下の「校正」） |
+| `oneCameraCapture` | 名前だけ決めた任意の操作（片台の撮影）。欄と答えは、その部を足す時に決める（※未定）。持たない Agent は `UnsupportedOperation` |
 
 画像はパイプで運ばない。結果の画像（合成と原画像）は Agent が決まりの置き場に書き、`state` はその `runId` と、画像ごとの SHA-256 と大きさだけを渡す。パスは載せない。WPF は `runId` から置き場のパスを自分の決まりで作り、SHA-256 と大きさで確かめてから開く。
 
@@ -219,6 +222,209 @@ Issue: #351（ADR-0050 の段 3）· 土台: `docs/HARDWARE_CAMERA_AGENT_WPD_DUA
 - 断りは、要求の形の符号（`RequestTooLarge`・`MalformedEnvelope`・`UnexpectedField`・`InvalidFieldType`・`WpdDualProtocolRequired`・`InvalidRequestId`）と `UnsupportedOperation`・`AgentFailure` だけ。ほかの符号は不正な応答
 - 旧い版との混在: 固定の表は変えないので、`hello` と `state` は組み込みの有無で同じ。組み込んでいない Agent に送っても、知らない操作として断られるだけで、Agent を信用しない扱いにはならない
 
+### 校正（任意の操作と押下。#351、#439）
+
+撮影用アプリの「設置・校正」のワンボタン校正（案内 → マットの撮影 → 図面の撮影 → 計算 → 結果を見て決める → 決めた後の合成）。流れの段・選び・文は、共有の部品（`recalibration_flow.hpp`・`recalibration_text.hpp`・`recalibration_mark.hpp`。開発用の画面の校正と同じ関数）と Agent の中の係が持つ。WPF は Agent が返した段・選び・文を描き、押されたボタンを `Recalibration` で送るだけで、判定も文も持たない。
+
+操作 `calibration` と押下 `Recalibration` は、校正を組み込んだ Agent（既定 OFF のオプション ※名前は Agent の票で決める）だけが受ける。組み込んでいない Agent は、操作を `UnsupportedOperation`、押下を `UnknownPress` で断る。どちらも `hello` の押下の表・断りの符号の表・`state.presses[]` に入らない（表は上の 11 個と 17 個のまま。`state` の 10 項目も、`capture` の形も変えない）。WPF は、Agent につないだ時に `calibration` を 1 回試し、`UnsupportedOperation` なら校正の入口を出さない（今の「校正は開発用の画面で行ってください」のまま）。`hello` に操作の一覧は無いので、一覧では確かめない。
+
+`calibration` は、つないだ時に 1 回、`Recalibration` の答え（受けた・断られた）の後に 1 回、校正の頁を開いている間は `state` を読むたびに読む。頁を閉じている間は、これ以外に読まない。
+
+#### `calibration`（読む）
+
+`payload` は `{}`。欄を足した要求は `UnexpectedField`。答えの `resultCode` は `Calibration`、`payload` は次の 9 項目（書き手はこの順で出す。読み手は順に依らない）。
+
+```json
+{
+  "phase": "idle",
+  "flowSerial": 481259,
+  "entryRows": [{ "kind": "text", "text": "…" }],
+  "rows": [],
+  "busy": false,
+  "choices": [{ "action": "open", "label": "…", "enabled": true, "reason": "", "safe": false }],
+  "outcome": null,
+  "inForce": { "sequence": 3, "mark": "checked", "chip": "", "rows": [] },
+  "suggest": null
+}
+```
+
+| 欄 | 型・値 |
+| --- | --- |
+| `phase` | `idle`・`guide`・`capturingMat`・`awaitingDrawing`・`capturingDrawing`・`computing`・`result`・`committing`・`composing` のどれか（この 9 個） |
+| `flowSerial` | 1〜2,147,483,647 の整数。Agent を起動するたびに乱数から始め、段が変わるたびに 1 進む（2,147,483,647 の次は 1）。ライブの動きや `state` を読むだけでは進まない。意味を持たない札で、機器の識別子ではない |
+| `entryRows` | 設置・校正の頁の説明の行。1〜16 行。どの段でも出す |
+| `rows` | アクションゾーンの行。0〜16 行。`idle` では前に終わった校正の一言（0 行以上）、`idle` 以外では 1 行以上 |
+| `busy` | 進みの帯（割合のない物）を出すか。`capturingMat`・`capturingDrawing`・`computing`・`committing`・`composing` の時だけ真 |
+| `choices` | 押せる物。0〜4 件。段ごとの組は下 |
+| `outcome` | `result`・`committing` の時だけ値がある。ほかは `null` |
+| `inForce` | 今有効な校正の印（下） |
+| `suggest` | 勧めの行。`idle` の時だけ値がありうる（`null` か `{"rows": […]}`。行は 1〜16 行） |
+
+行（`entryRows`・`rows`・`suggest.rows`・`inForce.rows`）は `{kind, text}` の 2 項目。`kind` は英字 1〜32 文字で、列挙ではない（知らない `kind` の行は `text` と同じに出す）。`text` は空にできない文。決めた `kind` は `head`（見出しの一言）・`text`（説明）・`warning`（注意）・`refusal`（できない理由と直し方）・`number`（数）・`progress`（進み）・`handReset`（手で直した位置が消える事）・`notice`（前に終わった校正の一言）・`mark`（`inForce` の行）。同じ `kind` の行を複数置いてよい（`composite.rows` の「同じ `kind` は 1 つだけ」と違う）。
+
+**段ごとの組。** `choices` は次の組と順に固定する。`action` は `open`・`shootMat`・`shootDrawing`・`abort`・`use`・`useUnchecked`・`retake`・`quit`・`leave`（この 9 個で、`Recalibration` の `action` と同じ綴り。選びの `action` をそのまま押下に送る）。`label` は空でない文。`enabled` が偽の時だけ `reason` が空でない文。`safe` が真になれるのは `quit` だけ。
+
+| `phase` | `choices`（この順） | `busy` | `outcome` | `capture.status`（Agent が守る。client は照合しない） |
+| --- | --- | --- | --- | --- |
+| `idle` | `open` | 偽 | `null` | どれでも |
+| `guide` | `shootMat`・`leave` | 偽 | `null` | `none`・`ended` |
+| `capturingMat` | なし | 真 | `null` | `stoppingLive`・`capturing` |
+| `awaitingDrawing` | `shootDrawing`・`leave` | 偽 | `null` | `none` |
+| `capturingDrawing` | なし | 真 | `null` | `stoppingLive`・`capturing` |
+| `computing` | `abort` | 真 | `null` | `none` |
+| `result` | `outcome.verdict` が `usable` なら `use`・`retake`・`quit`、`usableUnverified` なら `useUnchecked`・`retake`・`quit`、`unusable` なら `retake`・`quit` | 偽 | あり | `none` |
+| `committing` | なし | 真 | あり | `none` |
+| `composing` | なし | 真 | `null` | `composing` |
+
+- `enabled` が偽になれるのは `open`・`shootMat`・`shootDrawing`・`abort` だけ（`abort` は中止をもう頼んだ時）。`leave`・`use`・`useUnchecked`・`retake`・`quit` は、出ている間は常に `enabled` が真
+- 流れは、条件が無い・止めが立っている時も開く。その時は `shootMat` が `enabled` 偽で、`reason` が理由と、先に「やめる」を押す事を言う
+- 校正の途中で止めを解く時は、先に `leave` で準備の画面へ戻る。止めの文はこの順を言う
+
+**流れの動き。**
+
+- `idle` → `guide`: `open`
+- `guide` → `capturingMat`: `shootMat`。撮影が成功なら `awaitingDrawing`、成功しなければ `idle`（下の「校正の撮影の間と後」）
+- `awaitingDrawing` → `capturingDrawing`: `shootDrawing`。成功なら `computing`、期限か止めだけが立った時は `composing`（校正はしない）→ `idle`、ほかの失敗は `idle`
+- `computing` → `result`: 計算が終わった時（使えない結果も `result` に入る）。計算は Agent の別の thread で走り、パイプの答えは計算の間も返る
+- `computing` → `idle`: `abort` を受けた後、今の段が終わった時。何も書かない
+- `result` → `committing`（`use`・`useUnchecked`）→ `composing` → `idle`: 条件の新しい改訂を書き（書けなかった時も続ける。`idle` の `rows` に理由）、条件を読み直し、図面の組を有効な条件で合成して `capture.result` に載せる
+- `result` → `composing`（`quit`）→ `idle`: 書かずに、前の条件で図面の組を合成して載せる
+- `result` → `guide`（`retake`）: マットの組と結果を捨てる。図面は合成しない
+- `guide`・`awaitingDrawing` → `idle`: `leave`。ライブは動かしたまま、マットの組を捨てる
+- `awaitingDrawing` → `guide`: マットの組を撮った時の条件か登録が変わった事に Agent が気づいた時、または `shootDrawing` を条件の変化・登録の変化で断る時
+- 段が変わるたびに `flowSerial` が 1 進む。`outcomeId` は `computing` から `result` に入るたびに新しい値（乱数から始め、入るたびに 1 進む。2,147,483,647 の次は 1）
+
+**ライブを戻す時。** 戻す回数は 1 回で、失敗しても繰り返さない（v3 と同じ）。本体の上限でライブが止まった時は、人が `StartLive` を押す。
+
+| 場面 | ライブ |
+| --- | --- |
+| 1/2 の撮影が成功（`complete`・止めなし） | Agent が 1 回始める（`awaitingDrawing` に入る前。始める前にログに 1 行書く） |
+| 2/2 の撮影の後、計算の間、結果を見ている間、書いている間 | 戻さない（ライブは止まったまま） |
+| 決めた後（`use`・`useUnchecked`・`quit`）の合成が終わった後、計算を中止した後、`retake` | 1 回始める（`retake`・中止はすぐ） |
+| 失敗した撮影、期限か止めだけで校正をしなかった 2/2 | 戻さない。人が `StartLive` を押す |
+
+**`outcome`。**
+
+```json
+"outcome": {
+  "outcomeId": 733140,
+  "verdict": "usable",
+  "unverifiedKind": "none",
+  "runId": "run-222-2",
+  "images": [{ "part": "sample", "sha256": "<64 桁の 16 進>", "bytes": 644 }, { "part": "seamCrops", "sha256": "<64 桁の 16 進>", "bytes": 644 }],
+  "seamColumns": { "newPx": 16, "previousPx": 17 }
+}
+```
+
+| 欄 | 内容 |
+| --- | --- |
+| `outcomeId` | 1〜2,147,483,647 の整数。結果ごとの札（意味を持たない） |
+| `verdict` | `usable`・`usableUnverified`・`unusable` |
+| `unverifiedKind` | `none`・`unchecked`・`lineNotMet`。`usableUnverified` の時だけ `unchecked` か `lineNotMet`、ほかは `none`（両方向で見る）。記録の綴りは `line-not-met`、パイプの綴りは camelCase |
+| `runId` | 2/2 の撮影の実行の ID（`run-<数字>-<数字>`）。WPF は置き場の決まりで画像のパスを作る |
+| `images` | `{part, sha256, bytes}`。`part` は `sample`（見本の合成）・`seamCrops`（継ぎ目の切り出し）。0〜2 件で、同じ `part` を 2 度出さない。`sha256` は 64 桁の 16 進、`bytes` は 1〜2,147,483,647。WPF は開く前に確かめる |
+| `seamColumns` | `{newPx, previousPx}`。見本の画素の列（0 以上の整数）。`previousPx` は前の校正の列で、無ければ `null`。`images` に `sample` がある時だけ値があり、無ければ `seamColumns` が `null`。WPF は線を引くだけ |
+
+- `verdict` が `usable`・`usableUnverified` なら `images` に `sample` がある。`unusable` では `sample` が無くてもよい
+- 画像は線で運ばない。置き場は撮影した組（2/2）の run の下で、Agent が書き、WPF が `runId` と `part` から組み立てて開く（`sample` は `recalibration\review\uncalibrated-review.jpg`、`seamCrops` は `recalibration\seam-crops.png`。run は `operator-wpd\pairs\<runId>\`）。置き場が変わる時は、この表と Agent の書き手・WPF の読み手を同時に直す。`sha256` と `bytes` は、この 2 つのファイルのバイトのもの
+- 結果の行（判定・理由と直し方・数・「確定すると、前の校正へはボタンで戻せません」）は `calibration.rows` に出す。数だけを別の欄で運ばない。`runId`・`sha256` は WPF がログにも技術情報の窓にも出さない
+
+**`inForce`。**
+
+```json
+"inForce": { "sequence": 4, "mark": "unchecked", "chip": "…", "rows": [{ "kind": "mark", "text": "…" }] }
+```
+
+| 欄 | 内容 |
+| --- | --- |
+| `sequence` | 今有効な条件の改訂の番号（1〜999,999）。有効な改訂が無い（条件が無い・読めない・まだ読んでいない）時は `null` |
+| `mark` | `checked`（確かめた校正）・`unchecked`（確かめられないまま使った）・`lineNotMet`（継ぎ目が線に届かないまま使った）・`unknown`（確かめの記録が見つからない・読めない）・`notCalibrated`（ワンボタン校正で作った改訂が無い。条件が無い時も含む） |
+| `chip` | 題の札の文。`mark` が `unchecked`・`lineNotMet`・`unknown` の時だけ空でなく、ほかは `""` |
+| `rows` | 設置・校正の頁に出す説明の行。`chip` が空でない時だけ 1 行（`kind` は `mark`）、ほかは 0 行 |
+
+- WPF は `mark` で札を決めず、`chip` が空でない時だけ出す。`mark` は記録と試験のための符号で、知らない値は不正な答え
+- 窓と Agent は同じ読み手で `mark` を決める（ADR-0048 の「撮影用アプリで使う時」の 3）。印が無い・読めない時は `unknown`（未確認の側に倒す）
+- `sequence` が `null` なら `mark` は `notCalibrated`（この 1 方向だけ。`sequence` が値を持つまま `mark` が `notCalibrated` なのは不正にしない）
+- 校正の直後の水準器は前の値のまま（校正の組で傾きを測らないため）。その事を `entryRows` と結果の行で言う（文は C++）
+
+**限度と値の表。**
+
+| 項目 | 限度・値 |
+| --- | --- |
+| `entryRows`・`rows`・`suggest.rows`・`inForce.rows` | 各 16 行まで（`entryRows` は 1 行以上） |
+| `choices` | 4 件まで |
+| `outcome.images` | 2 件まで |
+| `inForce.sequence` | 1〜999,999 か `null` |
+| `flowSerial`・`outcomeId` | 1〜2,147,483,647 |
+| 文 | 1 つ 512 バイトまで |
+| `phase`・`action`・`verdict`・`unverifiedKind`・`part`・`mark` | 上の表の綴りだけ。大文字小文字を区別する |
+
+`calibration` の文（行の `text`・選びの `label` と `reason`・`chip`）は台の名前（`CAM-A` など）を入れない（`IsWpdAgentV3DisplayText` の決まり。理由: 校正の文は押す物の名前でなく段と数を言う）。時刻・日付・パス・識別子・run id の形・32 桁以上の 16 進の連なりも入れない。`runId` と `sha256` は構造の欄で、文の欄に入れない。文は共有の文の部品が作った物をそのまま載せる（Agent の通信の層でも WPF でも文を作らない）。文の言い回しはこの文書では決めない。
+
+#### `Recalibration`（押す）
+
+1 つの押下で、`action` が 9 語の中のどれかを言う。`press`・`pressId`・`action` は全部の `action` に要り、ほかの欄は `action` で決まる（欄の過不足は `UnexpectedField`）。欄は `press`・`pressId`・`action`・`seenFlowSerial`・`seenOutcomeId` の順。
+
+| `action` | ほかに要る欄 | 受ける段 |
+| --- | --- | --- |
+| `open` | なし | `idle` |
+| `shootMat` | `seenFlowSerial` | `guide` |
+| `shootDrawing` | `seenFlowSerial` | `awaitingDrawing` |
+| `abort` | `seenFlowSerial` | 撮影・計算の間 |
+| `leave` | `seenFlowSerial` | 案内の間（`guide`・`awaitingDrawing`） |
+| `use`・`useUnchecked`・`retake`・`quit` | `seenFlowSerial`・`seenOutcomeId` | `result` |
+
+- `seenFlowSerial` は見ていた `flowSerial`、`seenOutcomeId` は見ていた `outcome.outcomeId`（どちらも 1〜2,147,483,647）。比べるのにだけ使う。置き場の道・命令の引数・書く値にしない
+- 読む順（`CameraSettings` と同じ）: (1) `action` が無い → `UnexpectedField`、文字列でない → `InvalidFieldType`、9 語に無い → `UnknownPress`。(2) 欄の組が `action` の組と違う（足りない・余分）→ `UnexpectedField`。(3) 番号が 0・範囲の外・整数でない → `InvalidFieldType`。(4) `pressId` の形 → `InvalidPressId`
+- 受けた答えは `PressAccepted` で、頼みの欄をそのまま返す。何が起きたかは次の `calibration` で読む
+- 校正の押下は、人が撮影用アプリのボタンから送る物だけ。担当は、UI の自動操作・合成した窓メッセージ・スクリプトでこれらを押さない。カメラ無しの試験だけが合成した入力を送る
+- 帳簿: `pressId` は制御の表（1,024 件。※仮の値）に入れる。満杯の時は `PressIdTableFull`
+
+**古い画面の番号と断り。** 断りの `code` は `CapturePair` と同じ 7 つ（`liveNotRunning`・`captureRunning`・`seenSerialChanged`・`compositeNotReady`・`cameraHold`・`holdRecordUnreadable`・`settingsWriteHold`）だけで、新しい符号は作らない（`hello` の `pressRefusals` は 17 個のまま）。細かい理由は符号で言わず、`calibration.rows` の `refusal` 行で言う。Agent は前置き（ほかの部分の途中か）を先に、次に校正の判断を当てる。
+
+| 断りの元 | `code` |
+| --- | --- |
+| 記録先の準備の途中 | `captureRunning` |
+| いつもの撮影・片台の撮影の途中、または校正の撮影・合成の途中 | `captureRunning` |
+| 設定の書き込みが動いている、または記録が撮影を止めている | `settingsWriteHold` |
+| 今の `flowSerial` と違う・今の段で出していない `action`・今の `outcomeId` と違う（結果が無い）・今の選びに出ていない決め・止められる計算が無い・条件か登録が変わった・`open` を `idle` 以外で受けた | `seenSerialChanged` |
+| 校正の元の条件が無い・読めない、Agent の動かせる時間が足りない、フォーカス・AF の枠の予約・推定の途中、両台の新しい frame がそろっていない | `compositeNotReady` |
+| ライブが動いていない | `liveNotRunning` |
+| 止めが立っている | `cameraHold` |
+| 止めの記録が読めない | `holdRecordUnreadable` |
+| 設定の書き込みの止め | `settingsWriteHold` |
+
+- 寿命が足りない時に `compositeNotReady` を使うのは、いつもの撮影の断りと同じ
+- 断った時、Agent は `calibration.rows` の先頭に `refusal` 行を 1 つ置く。文は校正の文の部品の断りの文。この行は 16 行の上限で落とさない（足りない時は後ろの行を落とす ※仮定）。消えるのは、`flowSerial` が進んだ時か、次の `Recalibration` を受けた時。Agent のログには断りの理由の語を 1 行残す（符号は 7 つにまとまるので、理由はログで区別する）
+- WPF は、`Recalibration` の断りでは `code` で `pressRefusals` を引かない。`calibration` を読み直し、断りの行を出す。`code` はログと試験のため（`seenSerialChanged` の文「画面の絵が今の位置より古くなりました…」を校正の画面に出さないため）
+
+#### 校正の間のほかの押下
+
+校正は、ライブが動いていて、人が台の上を整えるのを待つ間（`guide`・`awaitingDrawing`）を、開発用の画面と同じに扱い、ライブの押下と撮影を断らない。断るのは、校正がカメラを持つ間（撮影・計算・結果・書く・合成）と、ライブを止めて設定を書き換える押下だけ。
+
+| `phase` | 固定の 11（`StopLive` 以外）・`MoveAfArea`・`CaptureOne` | `StopLive` | `CameraSettings`・`PrepareRecordingDestination` |
+| --- | --- | --- | --- |
+| `idle` | 校正は何もしない | 校正は何もしない | 校正は何もしない |
+| `guide`・`awaitingDrawing` | 各押下の v3 の決まりだけ（校正は断らない） | v3 の決まり。流れは段に残り、撮影の押下は `liveNotRunning` で断る | `captureRunning`。理由の文は校正の文 |
+| `capturingMat`・`capturingDrawing`・`composing` | `captureRunning`（いつもの撮影の途中と同じ） | v3 の決まり（撮影の途中は受ける） | `captureRunning` |
+| `computing`・`result`・`committing` | `captureRunning`。理由の文は校正の文 | v3 の決まり（ライブは止まっているので `liveNotRunning`） | `captureRunning`。理由の文は校正の文 |
+
+- `state` の `presses[]` と `capture.allowed` は、撮影・合成の間は今の `capture` の枝のまま（校正の撮影も同じ道を通る）。`computing`・`result`・`committing` の間は、`StopLive` 以外の行が全部 `allowed` 偽で、`reason` は校正の文。案内の間は v3 のまま
+- 案内の間に `CameraSettings` を断るのは、マットの組と図面の組の間で露出が変わると、校正が比べる 2 組の写りが変わるため（※推定）。撮影用アプリは、校正の頁を開いている間、撮影のボタンを出さない（画面の決め。線では断らない）
+
+#### 校正の撮影の間と後
+
+校正の撮影（マット・図面）は、v3 の両台撮影と同じ道（撮影の gate・止め・記録の入口・撮影の設定の確かめ・1 つの 180 秒）を通る。撮った時に合成・写真からの直し・水準の測りはしない。
+
+- 撮影の間: `capture.status` は `stoppingLive`・`capturing`（いつもの撮影と同じ）。`rows` は進みの行、`capture.allowed` は `captureRunning`。校正の撮影を受けた時、前の撮影の結果（`capture.result` と、`seamView` の元）を消す
+- 成功した撮影の後: `status` は `none`、`result` は無し。成功した 1/2 と 2/2 の組は `capture.result` に出さない（校正が持つ）
+- 失敗した撮影の後: `status` は `none`、`result` は無し。失敗の中身（原画像が確かめられない・撮影の前の確かめで止まった・1/2 で期限か止めだけが立った）の文は `calibration.rows` の `warning` 行（「校正用の撮影ができませんでした」と、v3 の失敗の結果の行と同じ理由の文）で言う。止めが立てば `state.holds` に出る。`retake` が必ず入る（v3）という決まりと `ended` ⇔ `result`（検証 9）は変わらない
+- 2/2 で原画像が両台とも確かめられ、立ったのが期限か止めだけの時: 校正は計算せず、`composing` を経て `ended`・`kind` は `composite`。v3 の合成の結果の決まりのまま（`output`・`retake`、期限なら `capture-deadline` の警告）。結果の行に `calibration`（「校正はしませんでした」）を置く。戻すのはライブではなく人の `StartLive`
+- 決めた後（`use`・`useUnchecked`・`quit`）の合成: `composing` を経て `ended`・`kind` は `composite`（`output`・`retake`）。結果の行に `calibration`（どの決めの後の合成か）を置き、印が `unchecked`・`lineNotMet`・`unknown` の時は `calibrationMark` も置く。この合成は、ライブの位置には当てない（開発用の画面と同じ）
+- 校正の元の組（マットの組）のメモリの札（`runId`・原画像の SHA-256・撮った時の条件と登録の地図の SHA-256）は、`state` に出さない
+
+結果の行の `calibration`・`calibrationMark` の順と、16 行の上限で落とさない扱いは、下の「結果の行」。
+
 ### `PressNotAllowed` の `code`
 
 `PressNotAllowed` の答えだけは、固定の文 `detail` のほかに `code`（符号）を持つ。ほかの拒否は `detail` だけ。`reason` は v3 でも文の欄の名前で、符号を入れない（`presses[].reason`・`capture.allowed.reason`）。符号の欄は `code`（`capture.allowed.code` と同じ名）と、止めの `cause`。
@@ -238,12 +444,13 @@ Issue: #351（ADR-0050 の段 3）· 土台: `docs/HARDWARE_CAMERA_AGENT_WPD_DUA
 | `ApproveCaptureSettings` | `captureRunning`・`settingsMismatch`・`settingsSerialChanged`・`noSettingsToApprove` |
 | `PrepareRecordingDestination`（任意・表の外） | `liveRunning`・`captureRunning`・`cameraHold`・`holdRecordUnreadable`・`settingsWriteHold` |
 | `CameraSettings`（任意・表の外） | `liveRunning`・`captureRunning`・`seenSerialChanged`・`settingsWriteHold` |
+| `Recalibration`（任意・表の外） | `liveNotRunning`・`captureRunning`・`seenSerialChanged`・`compositeNotReady`・`cameraHold`・`holdRecordUnreadable`・`settingsWriteHold` |
 
 | `code` | いつ |
 | --- | --- |
 | `liveNotRunning`・`liveRunning` | ライブの状態が合わない。`CapturePair` では `capture.allowed.code` にも出る |
 | `captureRunning` | 撮影の途中 |
-| `seenSerialChanged` | `CapturePair` の `seenSerial` が今の serial と違う。`CameraSettings` では、見ていたパネルか確認の画面が今の物と違う |
+| `seenSerialChanged` | `CapturePair` の `seenSerial` が今の serial と違う。`CameraSettings` では、見ていたパネルか確認の画面が今の物と違う。`Recalibration` では、見ていた `flowSerial`・`outcomeId` が今の物と違う、または今の段で受けない `action` |
 | `compositeNotReady` | 両台の新しい frame がそろっていない、または、条件が読めているのに今の位置で C を描けていない（写真からの直しの後の焼き直しが済む前を含む）。合成の条件が無い・読めない時は、この符号で断らない（撮影は受け、合成は「作れませんでした」と校正の選びで終わる） |
 | `cameraHold` | 止めが 1 つでも立っている |
 | `holdRecordUnreadable` | 止めの記録が読めない（`holdsReadable` が偽）。`CapturePair` と `ReleaseCameraHold` の断り |
@@ -254,6 +461,7 @@ Issue: #351（ADR-0050 の段 3）· 土台: `docs/HARDWARE_CAMERA_AGENT_WPD_DUA
 | `noManualPosition` | `ReturnToAutomatic` の対象が無い |
 | `autoAdjustUnavailable` | `AutoAdjust` で映像からの推定を頼めない（合成の条件が読めていない・条件に映像からの推定が無い・推定を持たない Agent）。文は開発用の画面の「この固定の合成条件では、映像からの自動調整は無効です」と同じ |
 
+- `Recalibration` の断りは `CapturePair` と同じ 7 つ。細かい理由は符号でなく `calibration.rows` の `refusal` 行で言う（上の「校正」）。名前だけ決めた `MoveAfArea` は `AutoFocus` と同じ 4 つ、`CaptureOne` は `CapturePair` と同じ 7 つ。符号は 17 のまま増やさない
 - 撮影の設定が承認されていない・2 台で違う事は、`CapturePair` の押下では断らない。撮影の前の確かめ（`capture` の節）で止める
 - `CapturePair` が複数の理由に当たる時の順（※仮）: `captureRunning`、`holdRecordUnreadable`、`cameraHold`、`liveNotRunning`、`compositeNotReady`、`settingsWriteHold`、`seenSerialChanged`
 - 押下の理由を `state` から引く形では、解く押下のように直前に変わる理由が言えない。そのため `PressNotAllowed` だけは、v1・v2 の「拒否は `detail` だけ」の例外として、符号を持つ
@@ -264,7 +472,7 @@ Agent が受けた `pressId` を覚える表は、v2 の 2 つにピント合わ
 
 | 表 | 入れる押下 | 満杯の時 |
 | --- | --- | --- |
-| 制御の表（1,024 件。※仮の値） | `StartLive`・`StopLive`・`CapturePair`・`ReturnToAutomatic`・`ReleaseCameraHold`・`ApproveCaptureSettings` | 新しい押下は `PressIdTableFull` で断る（fail closed）。`StopLive` は v2 のとおり、印を覚えずに断らず次の判断へ進む |
+| 制御の表（1,024 件。※仮の値） | `StartLive`・`StopLive`・`CapturePair`・`ReturnToAutomatic`・`ReleaseCameraHold`・`ApproveCaptureSettings`・`Recalibration`（任意。どの `action` でも） | 新しい押下は `PressIdTableFull` で断る（fail closed）。`StopLive` は v2 のとおり、印を覚えずに断らず次の判断へ進む |
 | 手の刻みの表（65,536 件。※仮の値） | `StepPosition`・`AutoAdjust` | この 2 つだけを `PressIdTableFull` で断る。推定の途中の `AutoAdjust` は受けて何もしないので、何度押されても制御の表は埋まらず、撮影とライブの開始は断られない |
 | ピント合わせの表（65,536 件。※仮の値） | `AutoFocus`・`FocusNear`・`FocusFar` | ピント合わせの押下だけを `PressIdTableFull` で断る。断られたピント合わせの押下が多くても、制御の表は埋まらず、撮影とライブの開始は断られない |
 | 設定の表（65,536 件。※仮の値） | `CameraSettings`（任意） | 設定の押下だけを `PressIdTableFull` で断る。値を選ぶ押下が多くても、制御の表は埋まらない |
@@ -341,12 +549,14 @@ Agent が受けた `pressId` を覚える表は、v2 の 2 つにピント合わ
 合成の結果の `rows` は、次の順に並ぶ。
 
 1. `result`: 結果の 1 行（写真から位置を直した時は、そう言う文）
-2. `unconfirmed`: 「未確認　この合成はまだ確かめていません（校正が正式ではありません）」。`state` の `composite.rows` の先頭の行と同じ文と種類。承認済みの rig profile ができるまで、合成の画像はいつも未確認と言う。合成の画像を持つ結果（`kind` が `composite`）に必ず 1 つあり、持たない結果（`originalsOnly`・`none`）には無い。Agent の撮影の係が書き、client は文を作らずにそのまま出す
-3. `registration`: 開発用の画面の「状態の行」と同じ文を 1 文ずつ（位置合わせの段、渡された位置と写真の直し、B の姿勢と紙面、ゲート、判定と警告の数、時間で省いた段）。文が取り決めの規則に合わない行は出さない
-4. `tolerance`: 警告の許容
-5. `warningNote`: 上の 3 つの符号のうち `warnings` に置けなかった警告（あれば、最大 3 行）
+2. `unconfirmed`: 「未確認　この合成はまだ確かめていません（校正が正式ではありません）」。`state` の `composite.rows` の先頭の行と同じ文と種類。承認済みの rig profile ができるまで、合成の画像はいつも未確認と言う。合成の画像を持つ結果（`kind` が `composite`）に必ず 1 つあり、持たない結果（`originalsOnly`・`none`）には無い。Agent の撮影の係が書き、client は文を作らずにそのまま出す。校正の印とは別の意味（承認された profile の合成ではない事）で、校正を持つ Agent でも全部の合成に付ける
+3. `calibrationMark`: 校正（任意）を持つ Agent だけ。校正の印が `unchecked`・`lineNotMet`・`unknown` の時だけ 1 行（確かめていない校正で作った合成である事）。`kind` が `composite` の結果にだけ置く。`CapturePair` の撮影は押した時の印（押す直前に固める）、校正の流れの合成は合成を始めた時の印
+4. `calibration`: 校正（任意）を持つ Agent だけ。校正の流れの合成（決めた後の合成と、期限か止めだけが立った図面の組の合成）にだけ 1 行。校正の流れが言う一言（「校正はしませんでした」・どの決めの後の合成か）
+5. `registration`: 開発用の画面の「状態の行」と同じ文を 1 文ずつ（位置合わせの段、渡された位置と写真の直し、B の姿勢と紙面、ゲート、判定と警告の数、時間で省いた段）。文が取り決めの規則に合わない行は出さない
+6. `tolerance`: 警告の許容
+7. `warningNote`: 上の 3 つの符号のうち `warnings` に置けなかった警告（あれば、最大 3 行）
 
-行の種類は一覧では照合しない（英字 1〜32 字）。行は 16 行まで。合成の結果の行は多くて 14 行（`result` 1・`unconfirmed` 1・`registration` 7・`tolerance` 1・`warningNote` 3・止めの知らせ `holdNotice` 1）で、設定の警告の行（`settingsWarning`）が 1 行付くと 15 行。上限で落ちるのは後ろに付く行（`registration` 以降と `settingsWarning`）で、`result` と `unconfirmed` は落ちない。
+行の種類は一覧では照合しない（英字 1〜32 字）。行は 16 行まで。合成の結果の行は多くて 14 行（`result` 1・`unconfirmed` 1・`registration` 7・`tolerance` 1・`warningNote` 3・止めの知らせ `holdNotice` 1）で、設定の警告の行（`settingsWarning`）が 1 行付くと 15 行。校正の 2 行（`calibrationMark`・`calibration`）が付くと 16 行、さらに `settingsWarning` で 17 行になる。上限で落ちるのは後ろに付く行（`registration` 以降と `settingsWarning`）で、先頭の 4 行（`result`・`unconfirmed`・`calibrationMark`・`calibration`。後ろの 2 つは無い事がある）は落とさない。※要確認: `unconfirmed`（「校正が正式ではありません」）と `calibrationMark`（「確かめていない校正で作った」）は、どちらも「未確認」の語を使う。言い方が重なって見えないかは、実機の前に文の表で見直す
 
 #### `record`
 
@@ -429,7 +639,7 @@ Agent が受けた `pressId` を覚える表は、v2 の 2 つにピント合わ
 
 ## 文の決まり
 
-v1・v2 の文の禁止の型を、v3 の全部の文の欄に当てる。文の欄は、`rows`・`resultRows`・`action`・`confirm` の 3 つの文・`warnings[].text`・`photoTilt.text`・`presses[].reason`・`capture.allowed.reason`・`pressRefusals[].text`・`level[].position`・`level[].text`・`stepPosition` の文・`settings.rows`・`settings.action`・`settings.confirm`。時刻・日付・パス・識別子・`serial` の字・32 桁以上の 16 進の連なりを文に入れない。止めの文は、台の名前（`CAM-B`）を入れてよい（ボタンの名前と同じ字にするため）。カメラの設定（任意）の文も、台の名前を入れてよい（開発用の画面の文をそのまま載せるため）。原寸で継ぎ目を見る（任意）の文（`title`・`help`・`summary`・`lines`・`labels`・`notices`・`seam.reason`・各 `crops[].label`）は、台の名前を入れない。合成の位置の言葉には、v2 のとおり alias を書かない。
+v1・v2 の文の禁止の型を、v3 の全部の文の欄に当てる。文の欄は、`rows`・`resultRows`・`action`・`confirm` の 3 つの文・`warnings[].text`・`photoTilt.text`・`presses[].reason`・`capture.allowed.reason`・`pressRefusals[].text`・`level[].position`・`level[].text`・`stepPosition` の文・`settings.rows`・`settings.action`・`settings.confirm`。時刻・日付・パス・識別子・`serial` の字・32 桁以上の 16 進の連なりを文に入れない。止めの文は、台の名前（`CAM-B`）を入れてよい（ボタンの名前と同じ字にするため）。カメラの設定（任意）の文も、台の名前を入れてよい（開発用の画面の文をそのまま載せるため）。原寸で継ぎ目を見る（任意）の文（`title`・`help`・`summary`・`lines`・`labels`・`notices`・`seam.reason`・各 `crops[].label`）は、台の名前を入れない。校正（任意）の文（`calibration` の `entryRows[].text`・`rows[].text`・`choices[].label`・`choices[].reason`・`inForce.chip`・`inForce.rows[].text`・`suggest.rows[].text`、結果の行 `calibration`・`calibrationMark` の文）も、台の名前を入れない。合成の位置の言葉には、v2 のとおり alias を書かない。
 
 構造の欄の例外は 2 つだけ。
 
@@ -462,14 +672,18 @@ client は応答を受けたら、封筒と `payload` の項目の過不足に�
 14. `runId` は `run-<数字>-<数字>`。`sha256` は 64 桁の 16 進で、文の欄に現れない
 15. `compositeFrame` の成功応答は `seamColumn` を必ず持つ。整数以外と、同じ画像の列の範囲から外れた値を拒む
 16. `AutoAdjust` が許されるのは、ライブが動いていて、撮影の途中でない時だけ
+17. `calibration`（任意）: 項目が 9 つ（`phase`・`flowSerial`・`entryRows`・`rows`・`busy`・`choices`・`outcome`・`inForce`・`suggest`）で、値が「校正」の節の表の範囲。同じ答えの中だけで決まる物を見る: `phase` と `choices`・`busy`・`outcome` が段ごとの組の表のとおり、`enabled` が偽 ⇔ `reason` が空でない（偽になれるのは `open`・`shootMat`・`shootDrawing`・`abort` だけ）、`safe` が真になれるのは `quit` だけ（`quit` が偽でも読み手は拒まない）、`outcome` があるのは `result`・`committing` の時だけ、`unverifiedKind` が `none` 以外 ⇔ `verdict` が `usableUnverified`、`images` の `part` が重ならない、`seamColumns` に値がある ⇔ `images` に `sample` がある、`verdict` が `unusable` でない時は `sample` がある、`runId` と `sha256` の形、`inForce` の `chip` が空でない ⇔ `mark` が `unchecked`・`lineNotMet`・`unknown`、`inForce.rows` は `chip` が空でない時だけ 1 行、`sequence` が `null` なら `mark` は `notCalibrated`、`suggest` が `null` でないのは `idle` の時だけ、行は 16 行まで、文は台の名前を書かず 512 バイトまで
+18. `Recalibration`（任意）の答え: `PressAccepted` は送った `action` と番号をそのまま返す。`PressNotAllowed` の `code` は `CapturePair` の 7 つのどれか。`seenFlowSerial`・`seenOutcomeId` の 0 は `InvalidFieldType`（要求の側）
 
 押下の表が 11 個と違う `hello`（`AutoAdjust` を持たない 10 個の表など）と、断りの文の表が 17 個と違う `hello` は不正な応答で、client はその Agent を使わない（`state` の押下の表も同じ）。撮影用アプリと Agent は同じ出力に入れて配るので、版の違う組は作らない前提で、混ざった時は止まる側に倒す。
+
+`calibration` と `state` は別の読みで、間に状態が変わりうる。次の照合は client の検証にしない（Agent の試験が見る）: `phase` と `capture` の `status` の対応、選びと `presses[]` の行の対応、案内の間の `capture.allowed`、止めの一覧、位置の結び付き、`flowSerial` が段ごとに 1 進む事、結果の行に「確かめていない校正で作った合成」が入る事（合成を作った時の印は、後の `state` では変わっている）。
 
 ライブの動きは、client の検証に入れない。`ended` は次の `CapturePair` まで続き、その間に人が `StartLive` を押せば、失敗の結果のままライブが動く。本体の上限でライブが止まる事もある。読み手は「撮影の直後」を知らないので、結果の `cameraSide` と止めの有無からライブの動きを確かめない。「`complete` で止めが無ければ戻り、ほかは戻らない」は、Agent の試験が、撮影が終わった直後の `state` の移りで見る。見本の撮影後の `state` は、その直後の形。
 
 ## 見本
 
-`tests/fixtures/wpd-camera-agent-v3/`（JSON と README）。README と `index.json` が一覧。`state` は、起動直後・ライブ（設定を読む前・未承認・承認済み・手で直した位置・［自動調整］で合わせた位置）・撮影の 3 段階・結果（合成・警告つき・写真から直した撮影・手の位置のまま直さなかった撮影・合成ができた組に止めが立つ形・期限・原画像だけ・条件が無い・失敗・設定で止まった 2 種）・止め（電源・カード・2 台・同じ台の 2 種・記録の中身が読めない・記録の置き場が無い・登録し直し・知らない記録・読めない）。カメラの設定（任意）の見本は `camera-settings-*` で、`index.json` の別の節 `cameraSettings` が一覧（`cases` の数と固定の表は変えない）。原寸で継ぎ目を見る（任意）の見本は `seam-view-*` で、同じく別の節 `seamView` が一覧。
+`tests/fixtures/wpd-camera-agent-v3/`（JSON と README）。README と `index.json` が一覧。`state` は、起動直後・ライブ（設定を読む前・未承認・承認済み・手で直した位置・［自動調整］で合わせた位置）・撮影の 3 段階・結果（合成・警告つき・写真から直した撮影・手の位置のまま直さなかった撮影・合成ができた組に止めが立つ形・期限・原画像だけ・条件が無い・失敗・設定で止まった 2 種）・止め（電源・カード・2 台・同じ台の 2 種・記録の中身が読めない・記録の置き場が無い・登録し直し・知らない記録・読めない）。カメラの設定（任意）の見本は `camera-settings-*` で、`index.json` の別の節 `cameraSettings` が一覧（`cases` の数と固定の表は変えない）。原寸で継ぎ目を見る（任意）の見本は `seam-view-*` で、同じく別の節 `seamView` が一覧。校正（任意）の見本は `calibration-*` で、別の節 `calibration` が一覧する（※未作成。後の票で、閉じた候補 `29cbd9d9` の v4 の見本から写す）。
 
 ## 決めていない所・※要確認
 
@@ -479,7 +693,11 @@ client は応答を受けたら、封筒と `payload` の項目の過不足に�
 - `StopLive` を撮影の途中で受ける形（まだ送っていないシャッターだけを止める頼み）
 - 写真の傾きの `figure` の名前と、矢印の向きの定義、`refused` の時の文
 - 承認の期限は決めていない。`settings` に期限の欄は無い
+- 校正（任意）の文の言い回し（見本の文は案）。結果の行 `unconfirmed` と `calibrationMark` が、どちらも「未確認」の語を使う言い方
+- `retake` の後にも図面の組を合成するか。閉じた候補の v4 の文書は `retake` を含め、開発用の窓の注は `use` と `quit` だけを名指しする（※未確認。Agent の票が芯の決めに従い、試験で見る）
+- 校正の撮影の前の確かめ（撮影の設定・止め）で止まった時は、v3 の両台撮影と同じにライブが止まったままになる（人が `StartLive` を押す）。校正の設計の初めの案は「ライブはそのまま」だった
+- `flowSerial`・`outcomeId` を乱数から始める事と、段ごとに 1 進む事。校正の押下の `pressId` を制御の表に入れる件数（1,024 件。※仮の値）
 
 ## この schema に無い物
 
-校正の実行、撮影とAFの一体操作、AF枠の移動、設定の値そのものの受け渡し（設定の書き込みは任意の「カメラの設定」で、値は線に乗らない）、画像そのものの受け渡し、撮影用アプリの設定ファイルの書き込み、映像からの推定に渡す値（数・位置・刻み・待ち時間）。写真から位置を直す事（撮影の中で、条件がそろった時だけ。`placement.source` の `after-capture`）と、ライブの映像から位置を合わせる事（上の「自動調整」。`auto-start`・`auto-button`）は、ここにある。
+前の校正へ戻す押下（最初の版は無し。ADR-0048）、1 組の道（開発用プレビューに残る）、レンズの校正、条件の最初の 1 枚の作成、許容を選ぶ画面（校正は許容＝警告の線を動かさない）、4 台（2×2）の校正、撮影とAFの一体操作、AF枠の移動、設定の値そのものの受け渡し（設定の書き込みは任意の「カメラの設定」で、値は線に乗らない）、画像そのものの受け渡し、撮影用アプリの設定ファイルの書き込み、映像からの推定に渡す値（数・位置・刻み・待ち時間）。写真から位置を直す事（撮影の中で、条件がそろった時だけ。`placement.source` の `after-capture`）と、ライブの映像から位置を合わせる事（上の「自動調整」。`auto-start`・`auto-button`）は、ここにある。

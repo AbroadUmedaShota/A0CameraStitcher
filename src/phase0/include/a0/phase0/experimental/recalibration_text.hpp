@@ -766,7 +766,7 @@ struct RecalibrationNudgeFacts {
 // names a part of the window has a second form for the operator app, and the window keeps its own. Sentences with a number in them are
 // functions of the number. Every sentence follows the rules at the top of this file and the rule for a displayed sentence of the camera
 // program (UTF-8, at most 512 bytes, no path, time, date, run id or camera alias), and none of them says that a calibration passed.
-// The sentences marked "proposal" are not settled by the documents: the document of the pipe (v4) gives them as proposals.
+// The sentences marked "proposal" are not settled by the documents: the optional part `calibration` of docs/HARDWARE_CAMERA_AGENT_WPD_DUAL_V3.md gives them as proposals.
 
 // ---- Why a press is refused ----
 // The sentence of each refusal code that the flow adds to the earlier ones (the other fifteen are capture_stage_text.hpp's), in the order of
@@ -833,7 +833,7 @@ inline constexpr std::array<RecalibrationChoiceWords,10> kRecalibrationChoiceLab
 }
 
 // ---- The rows of the screen ----
-// The kinds of a row of the pipe (v4: `entryRows`, `rows`, `suggest.rows`, `inForce.rows`). A kind is not an enumeration for the reader of the
+// The kinds of a row of the pipe (the optional part `calibration` of docs/HARDWARE_CAMERA_AGENT_WPD_DUAL_V3.md: `entryRows`, `rows`, `suggest.rows`, `inForce.rows`). A kind is not an enumeration for the reader of the
 // pipe (it shows an unknown kind as plain text); these are the kinds that are written.
 enum class RecalibrationRowKind {head,text,warning,refusal,number,progress,hand_reset,notice,mark};
 inline constexpr std::size_t kRecalibrationRowKindCount=9;
