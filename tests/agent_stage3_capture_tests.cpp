@@ -379,8 +379,8 @@ void PreflightApprovalAndVerifiedCapture() {
             logged("capture_pair stage=shutter outcome=not_sent camera=CAM-B"),
             "the diagnostic reports the refused camera alias and check stage without attributing a shutter");
         Check(refused.result.camera_side == WpdAgentV3CameraSide::NotSent && body[0].shutters == 0 &&
-            body[1].shutters == 0 && !opened[0] && !opened[1] && !refused.may_restart,
-            "a recording media refusal closes both cameras without a shutter");
+            body[1].shutters == 0 && !opened[0] && !opened[1] && !refused.may_restart && !refused.seam_view,
+            "a recording media refusal closes both cameras without a shutter and makes no seam view answer");
         Check(ReadCameraHolds(holds, location, aliases, digest).holds.empty(), "a known nonshooting refusal clears its marks");
     };
     check_media_refusal("run-100-3", 0, ProductCaptureSession::Preflight,
@@ -462,6 +462,11 @@ void PreflightApprovalAndVerifiedCapture() {
     Check(receipt.geometry.width == setup.geometry.width && receipt.geometry.height == setup.geometry.height &&
         receipt.geometry.overlap == setup.geometry.overlap && receipt.geometry.revision == frozen.grant->serial,
         "the verified report kept the product's frozen preview metadata");
+    // The answer to seamView made with the result (#351, #418): the result's own run id and digest, the saved JPEG's size.
+    Check(completed.seam_view && completed.seam_view->present && completed.seam_view->run_id == completed.result.run_id &&
+        completed.seam_view->jpeg_sha256 == completed.result.images.back().sha256 && completed.seam_view->width == receipt.width &&
+        completed.seam_view->height == receipt.height && CheckWpdAgentV3SeamView(*completed.seam_view) == nullptr,
+        "the capture made the seam view answer of its saved composite with the result's run id and digest");
     const std::array original_paths{receipt.camera_a_original, receipt.camera_b_original};
     const std::array original_hashes{receipt.camera_a_sha256, receipt.camera_b_sha256};
     const std::array original_sizes{receipt.camera_a_bytes, receipt.camera_b_bytes};
@@ -931,6 +936,92 @@ void RegistrationRowsFollowTheEstimateButton() {
     }
 }
 
+// A saved review of a size and with the seam column of every row, which the crops of the seam view are cut from.
+m2::SavedStillReview SavedReviewWithSeam(const std::vector<m2::WarningCode>& codes) {
+    auto saved = SavedReview(GateCase::under_tolerance, codes);
+    saved.width = 2400;
+    saved.height = 1800;
+    saved.blend.emplace();
+    saved.blend->seam_x.assign(saved.height, 1200U);
+    saved.blend->ratio_minimum = 0.95;
+    saved.blend->ratio_maximum = 1.05;
+    return saved;
+}
+
+// The answer to seamView of a saved composite (#351, #418): what the shared MakeSeamView makes of it, in the pipe's form, with the result's own
+// run id and digest, every sentence fitted to the rules, the lists cut at the limit, and nothing at all when the answer would break the rules.
+void SeamViewAnswerFollowsTheSavedComposite() {
+    namespace capture_detail = wpd_agent_still_capture_detail;
+    const std::string run = "run-100-2";
+    const auto saved = SavedReviewWithSeam({});
+    const auto answer = capture_detail::MakeSeamViewAnswer(saved, run, true);
+    Check(answer && answer->present && answer->run_id == run && answer->jpeg_sha256 == saved.jpeg_sha256 && answer->width == 2400U &&
+        answer->height == 1800U && CheckWpdAgentV3SeamView(*answer) == nullptr,
+        "the answer is the saved composite's, with the result's run id and the digest of the JPEG");
+    Check(answer->seam.available && answer->seam.reason.empty() && answer->seam.column == 1200U &&
+        answer->seam.point.x.lexeme == "1200.5" && answer->seam.point.y.lexeme == "900" && answer->seam.crops.size() == 3U &&
+        answer->cell.width == 481U && answer->cell.height == 640U && answer->cell.gap == 8U,
+        "the answer carries the seam column, the point of the go-to-seam command, the three crops and the cell");
+    for (std::size_t slot = 0; slot < answer->seam.crops.size(); ++slot) {
+        const auto& crop = answer->seam.crops[slot];
+        Check(crop.slot == static_cast<WpdAgentV3SeamCropSlot>(slot) && crop.left == 960U && crop.width == 481U && crop.height == 640U &&
+            crop.seam_index == 240U && !crop.label.empty(), "a crop is the cell around the seam column, in the order top, middle, bottom");
+    }
+    Check(answer->seam.crops[0].top == 0U && answer->seam.crops[1].top == 580U && answer->seam.crops[2].top == 1160U,
+        "the crops start at the first row, in the middle and end at the last row");
+    // The sentences are the shared ones, fitted: none names the run, a pair or a camera, and every one passes the rules of the pipe.
+    const auto shared = MakeSeamView(saved, true);
+    Check(answer->title == capture_detail::FitPipeText(shared.title) && answer->title.find(run) == std::string::npos &&
+        answer->help.size() == shared.help.size() && answer->summary.size() == shared.summary.size() &&
+        answer->lines == capture_detail::FitPipeLines(shared.lines, true) && !answer->lines.empty(),
+        "the title, the help, the summary and the numbers are the shared view's");
+    Check(IsWpdAgentV3DisplayText(answer->title) && IsWpdAgentV3DisplayText(answer->labels.open) &&
+        IsWpdAgentV3DisplayText(answer->notices.crops_shown) && answer->labels.open == capture_detail::FitPipeText(shared.labels.open),
+        "the words of the buttons and the notices are the shared view's and pass the rules");
+
+    // Every warning of the record: the numbers are longer than the limit and are cut there, the status lines (the first lines) stay.
+    std::vector<m2::WarningCode> codes;
+    for (std::size_t i = 0; !m2::WarningCodeText(static_cast<m2::WarningCode>(i)).empty(); ++i) codes.push_back(static_cast<m2::WarningCode>(i));
+    const auto many = SavedReviewWithSeam(codes);
+    const auto uncut = MakeSeamView(many, true).lines;
+    const auto cut = capture_detail::MakeSeamViewAnswer(many, run, true);
+    Check(uncut.size() > kWpdAgentV3MaxRows && cut && cut->lines.size() == kWpdAgentV3MaxRows && CheckWpdAgentV3SeamView(*cut) == nullptr &&
+        cut->lines.front() == capture_detail::FitPipeText(uncut.front()),
+        "a record with every warning gives numbers cut at the limit of the pipe, from the first line on");
+    Check(std::ranges::all_of(cut->lines, [](const std::string& line) { return IsWpdAgentV3DisplayText(line, true); }),
+        "every line of the cut numbers passes the rules");
+
+    // A composite whose seam is not one column has no crops, and says why in a sentence of the rules.
+    auto feather = saved;
+    feather.blend.reset();
+    const auto plain = capture_detail::MakeSeamViewAnswer(feather, run, true);
+    Check(plain && plain->present && !plain->seam.available && !plain->seam.reason.empty() && plain->seam.crops.empty() &&
+        plain->seam.column == 0U && IsWpdAgentV3DisplayText(plain->seam.reason) && CheckWpdAgentV3SeamView(*plain) == nullptr,
+        "a composite with no seam column is still shown, without a seam, with the reason");
+
+    // No answer: a report that is not v8 or v9, a run id that is not one, and a composite with no size.
+    auto other = saved;
+    other.fixed_composite_registration.reset();
+    Check(!capture_detail::MakeSeamViewAnswer(other, run, true), "a report that is not v8 or v9 gives no answer");
+    Check(!capture_detail::MakeSeamViewAnswer(saved, "not a run id", true), "a run id that is not one gives no answer");
+    Check(!capture_detail::MakeSeamViewAnswer(SavedReview(GateCase::under_tolerance, {}), run, true), "a composite with no size gives no answer");
+}
+
+// A list of sentences: each one fitted, an empty line kept where the list may have one, the list cut at the limit.
+void SeamViewListsAreFittedAndCut() {
+    namespace capture_detail = wpd_agent_still_capture_detail;
+    const std::string fixed(capture_detail::kUnshowableText);
+    Check(capture_detail::FitPipeLines({"a plain sentence", "", "look at CAM-A", "at 12:30"}, true) ==
+            std::vector<std::string>{"a plain sentence", "", fixed, fixed},
+        "a numbers list keeps its empty lines and replaces a sentence the rules refuse");
+    Check(capture_detail::FitPipeLines({"", "a plain sentence"}, false) == std::vector<std::string>{fixed, "a plain sentence"},
+        "a list with no empty line replaces an empty one");
+    const std::vector<std::string> twenty(20, "a plain sentence");
+    Check(capture_detail::FitPipeLines(twenty, true).size() == kWpdAgentV3MaxRows && capture_detail::FitPipeLines(twenty, false).size() == kWpdAgentV3MaxRows,
+        "a list is cut at the limit of the pipe");
+    Check(capture_detail::FitPipeLines({}, true).empty(), "an empty list stays empty");
+}
+
 void FitPipeTextKeepsTheRules() {
     namespace capture_detail = wpd_agent_still_capture_detail;
     const std::string letter = "\xE3\x81\x82";
@@ -964,6 +1055,8 @@ int main() {
         ProjectVerifiedComposite();
         EveryWarningOfTheRecordReachesTheResult();
         RegistrationRowsFollowTheEstimateButton();
+        SeamViewAnswerFollowsTheSavedComposite();
+        SeamViewListsAreFittedAndCut();
         FitPipeTextKeepsTheRules();
     } catch (const std::exception& error) {
         std::cerr << "Stage 3 capture contracts: " << error.what() << '\n';

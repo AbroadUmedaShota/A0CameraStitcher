@@ -1157,6 +1157,102 @@ void TestSeamViewDispatch() {
         "a view that breaks the rules is an Agent failure, never an answer the client must refuse");
 }
 
+// The seam view of the real session (#351, #418): the answer that a capture made with its result is the answer to seamView until the next
+// capture begins. Before any capture, while one runs, and after one that made no answer, there is nothing to see. Asking changes nothing: no log
+// line, no press, no state of the session, no camera (the fake stage 2 counts its stops and starts).
+void TestSeamViewOfTheSession() {
+    static_assert(HasSeamView<Session>, "the session of the product has the seam view operation");
+    const Sandbox sandbox;
+    const auto root = records::TrustedRecordRoot::ForKnownFolder();
+    FakeLive live;
+    live.capture_transitions = true;
+    bool finished{}, with_view{true};
+    std::vector<std::string> diagnostics;
+    const auto left = KnownSettings();
+    auto right = left;
+    right[9] = {4, 0};
+    WpdAgentStage3Boundaries<FakeStage2> boundaries{root, [] { return kRegistration; }};
+    boundaries.capture_log = [&](std::string_view line) { diagnostics.emplace_back(line); };
+    boundaries.settings_write_hold = [] { return SettingsWriteHoldsCapture(std::nullopt, true); };
+    boundaries.capture_ready = [](FakeStage2&) { return true; };
+    boundaries.capture_lifetime_permits = [] { return true; };
+    boundaries.freeze_capture = [&](FakeStage2&, const records::RunId& id, const std::vector<std::string>&, std::string_view,
+        WpdAgentStillClock::time_point, std::uint32_t) {
+        WpdAgentStillCaptureJob job;
+        job.run = [&, run = id.Str()](CameraHoldSession&, WpdAgentStillCaptureControl&) {
+            WpdAgentStillCaptureCompletion completion;
+            completion.result.run_id = run;
+            completion.result.kind = WpdAgentV3ResultKind::OriginalsOnly;
+            completion.result.camera_side = WpdAgentV3CameraSide::Complete;
+            completion.result.choices = {WpdAgentV3Choice::Retake, WpdAgentV3Choice::Calibrate};
+            completion.result.rows = {{"result", "原画像を保存しました"}};
+            completion.result.images = {{WpdAgentV3ImageRole::Original, "CAM-A", std::string(64, 'c'), 30},
+                {WpdAgentV3ImageRole::Original, "CAM-B", std::string(64, 'd'), 40}};
+            completion.settings = WpdAgentStillSettingsObservation{kRegistration, {left, right}};
+            completion.may_restart = true;
+            if (with_view) {
+                auto view = MadeUpSeamView();
+                view.run_id = run;
+                completion.seam_view = std::move(view);
+            }
+            return completion;
+        };
+        job.finish = [&](const WpdAgentStillCaptureCompletion&) { finished = true; };
+        return std::optional{std::move(job)};
+    };
+    boundaries.before_capture_restart = [] {};
+    Session session(boundaries, live);
+    Dispatcher dispatcher(session, 1, [] { return true; });
+    const auto approved = WpdAgentCaptureApprovalRecord(kRegistration, left, right);
+    records::WriteApprovedSettingsExclusive(root, std::vector<unsigned char>(approved.begin(), approved.end()),
+        WpdAgentStillClock::now() + std::chrono::seconds{5});
+    const auto initial = State(dispatcher);
+    Check(SendPress(dispatcher, Press::ReleaseCameraHold, initial.holds.front().hold_serial, 1).success,
+        "the synthetic root is acknowledged before capture");
+    live.camera = WpdAgentCameraState::Live;
+    live.start_allowed = false;
+    const auto ask = [&] {
+        const auto answered = AskSeamView([&](const std::string& request) { return dispatcher.Handle(request); });
+        const auto* view = std::get_if<WpdAgentV3SeamView>(&answered.payload);
+        Check(answered.success && view != nullptr, "the session answers the seam view operation");
+        return *view;
+    };
+    const auto wait_for_the_capture = [&] {
+        live.finish_live_close = true;
+        for (const auto end = WpdAgentStillClock::now() + std::chrono::seconds{2}; !finished && WpdAgentStillClock::now() < end;) {
+            dispatcher.Tick();
+            std::this_thread::sleep_for(std::chrono::milliseconds{1});
+        }
+        Check(finished && State(dispatcher).capture.status == WpdAgentV3CaptureStatus::Ended, "the capture ended");
+    };
+
+    Check(!ask().present, "before any capture there is nothing to see");
+    Check(SendPress(dispatcher, Press::CapturePair, 0, 2).success, "the first capture begins");
+    Check(!ask().present, "while a capture runs there is nothing to see");
+    wait_for_the_capture();
+    const auto result = State(dispatcher).capture.result;
+    Check(result.has_value(), "the first capture has its result");
+    const auto logged = diagnostics.size();
+    const auto stops = live.stop_count, starts = live.start_count;
+    const auto first = ask();
+    const auto again = ask();
+    Check(first.present && first.run_id == result->run_id && first.jpeg_sha256 == std::string(64, 'a') && first.width == 2400U &&
+        first.seam.column == 1203U && first.lines == again.lines && again.present && again.run_id == first.run_id,
+        "the answer of the capture is the answer to seamView, the same each time it is asked");
+    const auto after_asking = State(dispatcher).capture;
+    Check(diagnostics.size() == logged && live.stop_count == stops && live.start_count == starts &&
+        after_asking.status == WpdAgentV3CaptureStatus::Ended && after_asking.result && after_asking.result->run_id == result->run_id,
+        "asking for the seam view logs nothing and changes neither the capture, nor the Live View, nor the result");
+
+    finished = false;
+    with_view = false;
+    live.finish_live_close = false;
+    Check(SendPress(dispatcher, Press::CapturePair, 0, 3).success, "a second capture begins");
+    Check(!ask().present, "a capture that has begun: the answer of the last one is gone");
+    wait_for_the_capture();
+    Check(!ask().present, "a capture that made no answer: nothing to see");
+}
+
 // The button "自動調整" (#437) through the real dispatcher and session, on a stage 2 with the view of the position machine: the row and the
 // press are judged alike (Live, then an estimate that can be asked for); a taken press reaches the stage 2 button with the serial it carries,
 // also while an estimate runs (the stage 2 button decides what a stale serial or a second press does); the position it gives is said with
@@ -1339,6 +1435,7 @@ int main(int argc, char** argv) {
         TestAfterCapturePlacement();
         TestAutoAdjust();
         TestSeamViewDispatch();
+        TestSeamViewOfTheSession();
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "Stage 3 session contracts: " << error.what() << '\n';
