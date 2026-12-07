@@ -38,6 +38,7 @@
 //     result is refused like any other identifier.
 
 #include "a0/phase0/experimental/wpd_camera_agent_protocol.hpp"
+#include "a0/phase0/experimental/capture_stage_text.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_protocol_v2.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_text.hpp"
 
@@ -1306,7 +1307,9 @@ struct WpdAgentV3CameraSettings {
 //
 // What the operator app's seam window shows of the last saved composite: its size, where its seam is, the three native-size crops
 // around the seam, and every sentence. The numbers and sentences are made once by the shared SeamView (seam_view.hpp) and carried
-// here as they are, field for field; this header makes no sentence and cuts no crop. The window itself is the client's. The picture
+// here as they are, field for field; this header makes no sentence and cuts no crop. The one sentence it holds is the unconfirmed sentence
+// that CheckWpdAgentV3SeamView asks for as the first line of `summary` (ADR-0050 (b)); it is the function of the live composite band and of
+// the capture result, not a copy. The window itself is the client's. The picture
 // is not carried: the client opens the saved JPEG by `runId`, as it does for a capture result, and checks it against `jpegSha256`,
 // `width` and `height`.
 
@@ -1384,8 +1387,10 @@ struct WpdAgentV3SeamView {
     std::uint32_t height{0};
     WpdAgentV3SeamViewSeam seam;
     WpdAgentV3SeamViewCell cell;
-    // The title (it carries no pair number), the two help lines, the line above the picture and the numbers panel (an empty line is
-    // an empty string). At most kWpdAgentV3MaxRows lines in each list.
+    // The title (it carries no pair number), the two help lines, the lines above the picture and the numbers panel (an empty line is
+    // an empty string). At most kWpdAgentV3MaxRows lines in each list. The first line of `summary` is always the unconfirmed sentence
+    // (capture_stage_text::AgentUnconfirmedRowText), the one the live composite band and the capture result say: a window that shows a
+    // composite drawn from the conditions of the calibration says that it is unconfirmed (ADR-0050 (b)).
     std::string title;
     std::vector<std::string> help;
     std::vector<std::string> summary;
@@ -1440,6 +1445,9 @@ struct WpdAgentV3SeamView {
         for (const auto& line : *list) {
             if (!text(line, false)) return "a seam view sentence is not allowed";
         }
+    }
+    if (view.summary.empty() || view.summary.front() != capture_stage_text::AgentUnconfirmedRowText()) {
+        return "the first line of the seam view summary is not the unconfirmed sentence";
     }
     if (view.lines.size() > kWpdAgentV3MaxRows) return "the seam view numbers are longer than the limit";
     for (const auto& line : view.lines) {
@@ -2585,7 +2593,8 @@ inline void AppendStrings(std::string& output, const std::vector<std::string>& v
 }
 
 // The answer to seamView. Throws WpdAgentBuildError when the view breaks a rule of CheckWpdAgentV3SeamView (a sentence longer than 512
-// bytes among them), so that the client never reads what it must refuse. A view that is not present is `{"present":false}`; an
+// bytes among them, and a summary whose first line is not the unconfirmed sentence), so that the client never reads what it must refuse.
+// A view that is not present is `{"present":false}`; an
 // unavailable seam is `{"available":false,"reason":...}`, an available one `{"available":true,"column":...,"point":...,"crops":[...]}`.
 [[nodiscard]] inline std::string BuildWpdAgentV3SeamViewResponse(std::string_view request_id, const WpdAgentV3SeamView& view) {
     using namespace wpd_agent_v3_detail;

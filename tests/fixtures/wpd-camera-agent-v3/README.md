@@ -122,8 +122,8 @@
 
 | 見本 | 状態 |
 | --- | --- |
-| `seam-view-available` | 保存した合成がある。継ぎ目の列・「継ぎ目へ」の点・上中下の 3 つの範囲・升・題・案内・数字の行・ボタンと案内の文を全部載せた形 |
-| `seam-view-unavailable` | 継ぎ目の列の記録が無い合成（線形 feather）。`seam` は `available` 偽と `reason` だけで、列・点・範囲は無い。ほかの欄は変わらない |
+| `seam-view-available` | 保存した合成がある。継ぎ目の列・「継ぎ目へ」の点・上中下の 3 つの範囲・升・題・案内・数字の行・ボタンと案内の文を全部載せた形。`summary` の 1 行目は「未確認」の文（撮影結果の `unconfirmed` の行と同じ字） |
+| `seam-view-unavailable` | 継ぎ目の列の記録が無い合成（線形 feather）。`seam` は `available` 偽と `reason` だけで、列・点・範囲は無い。ほかの欄は変わらない（`summary` の 1 行目の「未確認」の文も同じ） |
 | `seam-view-absent` | 見る合成が無い。`{"present": false}` だけ |
 | `seam-view-unsupported` | 組み込んでいない Agent の `UnsupportedOperation`。撮影用アプリは入口を出さない |
 | `seam-view-extra-field` | 要求に欄を足した時の `UnexpectedField`（操作は中身を持たない） |

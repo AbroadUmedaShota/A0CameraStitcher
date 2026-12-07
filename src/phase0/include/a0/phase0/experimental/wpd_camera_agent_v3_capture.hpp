@@ -477,6 +477,8 @@ inline void AddComposite(WpdAgentV3Result& result, const m2::SavedStillReview& s
 // sentence fitted to the pipe's rules (a sentence that the rules refuse says kUnshowableText, so that one sentence cannot make the whole answer
 // unwritable). `run_id` and the digest of the JPEG are the capture result's own, so that the client shows the window only for the result it
 // shows. `estimate_button`: the value that the rows of the result were made with, so that the numbers say what the result says.
+// The first line of the summary is the unconfirmed sentence, the one the result's "unconfirmed" row says (the shared view puts it there and
+// CheckWpdAgentV3SeamView holds it): an answer without it is not given.
 // Empty when the report is not one that the window shows, when the answer would break CheckWpdAgentV3SeamView, or when anything throws: the
 // window is a help to look at the picture, and a failure of it may not change the result of the capture.
 [[nodiscard]] inline std::optional<WpdAgentV3SeamView> MakeSeamViewAnswer(

@@ -467,6 +467,13 @@ void PreflightApprovalAndVerifiedCapture() {
         completed.seam_view->jpeg_sha256 == completed.result.images.back().sha256 && completed.seam_view->width == receipt.width &&
         completed.seam_view->height == receipt.height && CheckWpdAgentV3SeamView(*completed.seam_view) == nullptr,
         "the capture made the seam view answer of its saved composite with the result's run id and digest");
+    // The window and the result say the same unconfirmed sentence: the first line of the answer's summary is the text of the result's own
+    // "unconfirmed" row (ADR-0050 (b)).
+    Check(completed.seam_view && !completed.seam_view->summary.empty() &&
+        std::ranges::count_if(completed.result.rows, [](const auto& row) { return row.kind == "unconfirmed"; }) == 1 &&
+        std::ranges::any_of(completed.result.rows, [&](const auto& row) {
+            return row.kind == "unconfirmed" && row.text == completed.seam_view->summary.front(); }),
+        "the seam view answer of the capture says first what the result's unconfirmed row says");
     const std::array original_paths{receipt.camera_a_original, receipt.camera_b_original};
     const std::array original_hashes{receipt.camera_a_sha256, receipt.camera_b_sha256};
     const std::array original_sizes{receipt.camera_a_bytes, receipt.camera_b_bytes};
@@ -1024,6 +1031,60 @@ void SeamViewAnswerFollowsTheSavedComposite() {
     Check(!capture_detail::MakeSeamViewAnswer(SavedReview(GateCase::under_tolerance, {}), run, true), "a composite with no size gives no answer");
 }
 
+// The seam view of a composite says that the composite is unconfirmed (ADR-0050 (b)): the first line of the summary is the sentence of the live
+// composite band and of the result's "unconfirmed" row, from the same function, in the shared view and in the answer, whether or not the seam can
+// be looked at, with a record of no warning and of every one, with and without the button. The line that follows is the inspector's own.
+void SeamViewSaysUnconfirmedFirst() {
+    namespace capture_detail = wpd_agent_still_capture_detail;
+    const std::string run = "run-100-2";
+    const auto sentence = capture_stage_text::AgentUnconfirmedRowText();
+    std::vector<m2::WarningCode> every_code;
+    for (std::size_t i = 0; !m2::WarningCodeText(static_cast<m2::WarningCode>(i)).empty(); ++i) every_code.push_back(static_cast<m2::WarningCode>(i));
+    auto feather = SavedReviewWithSeam({});
+    feather.blend.reset();
+    std::size_t shapes = 0;
+    for (const auto& saved : {SavedReviewWithSeam({}), SavedReviewWithSeam(every_code), feather}) {
+        for (const bool estimate_button : {false, true}) {
+            const auto what = std::string(saved.blend ? (saved.fixed_composite_registration->warnings.empty() ? "no warning" : "every warning")
+                                                      : "no seam column") + (estimate_button ? " / with the button" : "");
+            const auto shared = MakeSeamView(saved, estimate_button);
+            Require(shared.usable && shared.seam_available == saved.blend.has_value() &&
+                shared.summary == std::vector<std::string>{sentence, SeamViewSummaryLine(saved)},
+                "the shared view says the unconfirmed sentence first and the inspector's summary line second", what);
+            const auto answer = capture_detail::MakeSeamViewAnswer(saved, run, estimate_button);
+            Require(answer && answer->summary == shared.summary && answer->summary.size() < kWpdAgentV3MaxRows &&
+                answer->summary.front() == sentence && CheckWpdAgentV3SeamView(*answer) == nullptr,
+                "the answer carries both lines of the summary, the sentence first, and the limit of the lists does not touch them", what);
+            // The result's row and the window's first line are the same text, made by the same function.
+            auto result = NewResult();
+            capture_detail::AddComposite(result, saved, estimate_button);
+            Require(answer && std::ranges::any_of(result.rows, [&](const auto& row) { return row.kind == "unconfirmed" && row.text == answer->summary.front(); }),
+                "the result's unconfirmed row and the first line of the seam view are the same text", what);
+            if (answer) {
+                // The writer's rule: an answer without the sentence first is not an answer.
+                auto lacking = *answer;
+                lacking.summary.erase(lacking.summary.begin());
+                auto swapped = *answer;
+                std::swap(swapped.summary[0], swapped.summary[1]);
+                auto other = *answer;
+                other.summary[0] = "x";
+                Require(CheckWpdAgentV3SeamView(lacking) != nullptr && CheckWpdAgentV3SeamView(swapped) != nullptr &&
+                    CheckWpdAgentV3SeamView(other) != nullptr, "an answer whose summary does not begin with the sentence is refused", what);
+            }
+            ++shapes;
+        }
+    }
+    Check(shapes == 6U, "every shape of the seam view was made");
+    // A report the window does not show has no summary and no answer: nothing is said where nothing is shown.
+    auto other = SavedReviewWithSeam({});
+    other.fixed_composite_registration.reset();
+    Check(MakeSeamView(other, true).summary.empty() && !capture_detail::MakeSeamViewAnswer(other, run, true),
+        "a report that is not shown has no summary line");
+    // The sentence is the one of the live band, which passes the rules of the pipe as it is and says the word.
+    Check(sentence.find("未確認") != std::string::npos && capture_detail::FitPipeTextOrEmpty(sentence) == sentence,
+        "the unconfirmed sentence passes the rules of the pipe as it is");
+}
+
 // A list of sentences: each one fitted, an empty line kept where the list may have one, the list cut at the limit.
 void SeamViewListsAreFittedAndCut() {
     namespace capture_detail = wpd_agent_still_capture_detail;
@@ -1162,6 +1223,7 @@ int main() {
         EveryWarningOfTheRecordReachesTheResult();
         RegistrationRowsFollowTheEstimateButton();
         SeamViewAnswerFollowsTheSavedComposite();
+        SeamViewSaysUnconfirmedFirst();
         SeamViewListsAreFittedAndCut();
         CompositeResultsSayUnconfirmed();
         FitPipeTextKeepsTheRules();

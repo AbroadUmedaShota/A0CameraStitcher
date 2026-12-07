@@ -1102,7 +1102,7 @@ WpdAgentV3SeamView MadeUpSeamView() {
     view.cell = {481, 640, 8};
     view.title = "title";
     view.help = {"help"};
-    view.summary = {"summary"};
+    view.summary = {capture_stage_text::AgentUnconfirmedRowText(), "summary"};
     view.lines = {"line", ""};
     view.labels = {"open", "fit", "actual", "twice", "to seam", "show", "hide", "crops", "back"};
     view.notices = {"initial", "shown", "hidden", "crops shown", "crops back", "unavailable"};

@@ -675,7 +675,9 @@ void SeamViewOfRegistered(const fs::path& report){
     // The sentences: the title says what the JPEG did not use, with no pair id; the two lines; the summary; the panel starts with the status lines.
     Check(view.title==px::seam_view_text::WindowTitle(px::HandPositionNotUsed(registration)) && (saved.pair_id.empty() || view.title.find(saved.pair_id)==std::string::npos));
     Check(view.help==std::vector<std::string>{std::string(px::seam_view_text::kHelpLine),std::string(px::seam_view_text::kSecondHelpLine)});
-    Check(view.summary==std::vector<std::string>{px::SeamViewSummaryLine(saved)});
+    // The summary: the unconfirmed sentence of the live band and of the capture result first (ADR-0050 (b)), then the inspector's own line.
+    Check(view.summary==std::vector<std::string>{px::capture_stage_text::AgentUnconfirmedRowText(),px::SeamViewSummaryLine(saved)});
+    Check(px::SeamViewSummaryLine(saved).find("未確認")==std::string::npos);   // the line the inspector shows is not changed by it
     StillReviewResult shown;shown.fixed_composite_registration=registration;
     const auto described=px::DescribeRegistrationReview(shown);
     Check(view.lines==px::SeamViewPanelLines(saved,true) && view.lines.size()>described.status.size() && !described.status.empty());
@@ -692,10 +694,12 @@ void SeamViewOfRegistered(const fs::path& report){
     auto linear=saved;linear.blend.reset();
     const auto none=px::MakeSeamView(linear,true);
     Check(none.usable && !none.seam_available && none.unavailable_reason==px::seam_view_text::kNoticeCropsUnavailable && none.crops[0].width==0 && !none.lines.empty());
+    Check(none.summary==view.summary);   // a view that cannot show the seam says the unconfirmed sentence as well
     // A report that is not v8 or v9: nothing of the numbers, only the fixed words.
     auto plain=saved;plain.fixed_composite_registration.reset();
     const auto bare=px::MakeSeamView(plain,true);
     Check(!bare.usable && !bare.seam_available && bare.lines.empty() && bare.warnings_count==0 && bare.title.empty() && bare.labels.open==px::seam_view_text::kButtonOpen);
+    Check(bare.summary.empty());   // nothing is shown, so nothing is said
 }
 void Registered(const fs::path& root,const fs::path& inspector,const fs::path& fixture){
     namespace rf=registered_review_fixture;
