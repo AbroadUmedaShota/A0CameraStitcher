@@ -367,7 +367,8 @@ public:
     bool Busy() const { return screen_->Busy(); }
     bool HoldsCapture() const { return screen_->Busy() || !screen_->Status().capture_allowed; }
     bool CloseFailed() const { return screen_->CloseFailed() || shared_->unconfirmed.load(); }
-    std::string BusyText() const { return Utf8(screen_->OfferText(false)); }
+    // The screen's own sentence for a read or a write that runs (it names no camera, as a reason of the press table may not).
+    std::string BusyText() const { return Utf8(screen_->CaptureRefusalText()); }
     void Stop() { screen_->Stop(); }
 
     bool WaitClosed(std::chrono::milliseconds budget) {

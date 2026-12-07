@@ -6,6 +6,7 @@
 #include "a0/phase0/experimental/d810_capture_block_reader.hpp"
 #include "a0/phase0/experimental/recording_destination_preparation.hpp"
 #include "a0/phase0/experimental/wpd_agent_paths.hpp"
+#include "a0/phase0/experimental/wpd_agent_settings_write.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_capture_job.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_press_judge.hpp"
 
@@ -335,6 +336,9 @@ struct WpdAgentStage3Boundaries {
     // and stops new work on the supplied stop signal or deadline.
     std::function<RecordingDestinationPreparationPairResult(
         std::string_view, std::stop_token, WpdAgentStillClock::time_point)> prepare_recording_destination;
+    // Empty in the standard Agent (no cameraSettings operation, no CameraSettings press). In the dedicated build the settings screen of the
+    // development preview, behind the functions of its boundary. Called under the host lock only, by one thread at a time.
+    WpdAgentSettingsWriteBoundary settings_write;
 };
 
 template<class Stage2Session>
@@ -361,11 +365,14 @@ public:
         if (FocusConnected()) HoldEstimateForFocus(boundaries_.focus_busy(stage2_));
         AdvanceCapture();
         AdvancePreparation();
+        AdvanceSettingsWrite();
         AdvanceMatTilt();
     }
     void RequestStop() {
+        settings_stopping_ = true;
         if (capture_) capture_->control->ending.store(true);
         if (preparation_worker_.valid()) preparation_stop_.request_stop();
+        if (boundaries_.settings_write.supported()) boundaries_.settings_write.stop();
         stage2_.RequestStop();
     }
     void StopAndClose() {
@@ -396,9 +403,20 @@ public:
             }
             FinishPreparation();
         }
+        if (boundaries_.settings_write.supported()) {
+            // A read or a write of the settings screen ends by its own stop and closes its camera: the longest write, the watchdog's
+            // limit and the close budget. Not ended, or a camera not confirmed closed: the host ends the process keeping its lease.
+            settings_stopping_ = true;
+            boundaries_.settings_write.stop();
+            if (!boundaries_.settings_write.wait_closed(kSettingsWriteCloseWait)) {
+                settings_close_unconfirmed_ = true;
+                throw std::runtime_error("settings write worker did not close");
+            }
+        }
         stage2_.StopAndClose();
         if (capture_close_unconfirmed_) throw std::runtime_error("capture session close was not confirmed");
         if (preparation_close_unconfirmed_) throw std::runtime_error("recording destination session close was not confirmed");
+        if (settings_close_unconfirmed_) throw std::runtime_error("settings write session close was not confirmed");
         // The cameras are closed and confirmed before the measuring is waited for: the measuring only reads a saved original and never
         // uses a camera or stage 2, so a long measuring must not delay the close of the cameras or the count of their close budget.
         // When the close was not confirmed, the host ends the process without running destructors and the wait is not made.
@@ -467,6 +485,12 @@ public:
                 } else add(press, press != WpdAgentV3Press::StopLive ? std::optional{Code::CaptureRunning} :
                     CanStopCapture() ? std::nullopt : std::optional{Code::LiveNotRunning});
             }
+        } else if (SettingsBusy()) {
+            // A read or a write of the settings screen holds both cameras (as a recording destination preparation does): nothing else is
+            // pressed until it ends. The capture row says the capture refusal; the others say what the screen says.
+            const auto busy_reason = boundaries_.settings_write.busy_text();
+            for (const auto press : kWpdAgentV3Presses)
+                state.presses.push_back({press, false, press == WpdAgentV3Press::CapturePair ? capture_reason : busy_reason});
         } else {
             for (const auto& press : live->presses)
                 if (capture_close_unconfirmed_ && press.press == WpdAgentV2Press::StartLive)
@@ -483,7 +507,7 @@ public:
         const bool write_blocked = FocusConnected() && !capture_ && pair_live && SettingsWriteBlocked();
         for (const auto& camera : state.cameras) state.focus.push_back(FocusRow(camera, pair_live, write_blocked));
         // The capture and the recording destination branches above already wrote the whole fixed table.
-        if (!capture_ && !PreparationBlocksControls()) {
+        if (!capture_ && !PreparationBlocksControls() && !SettingsBusy()) {
             for (const auto press : {WpdAgentV3Press::AutoFocus, WpdAgentV3Press::FocusNear, WpdAgentV3Press::FocusFar}) {
                 const bool allowed = std::ranges::any_of(state.focus, [press](const auto& row) { return FocusAction(row, press).allowed; });
                 add(press, allowed ? std::nullopt : std::optional{Code::FocusUnavailable});
@@ -499,6 +523,14 @@ public:
 
     bool SupportsRecordingDestinationPreparation() const noexcept {
         return static_cast<bool>(boundaries_.prepare_recording_destination);
+    }
+
+    // The optional cameraSettings operation and CameraSettings press: only in a build that has the settings write.
+    bool SupportsCameraSettings() const noexcept { return boundaries_.settings_write.supported(); }
+
+    WpdAgentV3CameraSettings CameraSettings() {
+        if (!SupportsCameraSettings()) throw std::runtime_error("camera settings are unavailable");
+        return boundaries_.settings_write.state(SettingsConditions());
     }
 
     WpdAgentV3RecordingDestinationPreparation RecordingDestinationPreparation() {
@@ -568,6 +600,7 @@ public:
     std::optional<WpdAgentV3PressCode> Press(const WpdAgentV3Request& request) {
         using Press = WpdAgentV3Press;
         using Code = WpdAgentV3PressCode;
+        if (request.press == Press::CameraSettings) return PressCameraSettings(request);
         if (PreparationBlocksControls()) {
             if (request.press == Press::PrepareRecordingDestination && preparation_worker_.valid()) return Code::CaptureRunning;
             if (request.press == Press::StopLive) return Code::LiveNotRunning;
@@ -579,6 +612,7 @@ public:
             capture_->control->stop_requested.store(true);
             return std::nullopt;
         }
+        if (SettingsBusy()) return SettingsBusyRefusal(request.press);
         if (request.press == Press::StartLive || request.press == Press::StopLive || request.press == Press::StepPosition) {
             if (capture_close_unconfirmed_ && request.press == Press::StartLive)
                 throw std::runtime_error("capture session close was not confirmed");
@@ -590,7 +624,11 @@ public:
             forwarded.direction = request.direction;
             forwarded.size = request.size;
             forwarded.seen_serial = request.seen_serial;
-            if (stage2_.Press(forwarded)) return std::nullopt;
+            if (stage2_.Press(forwarded)) {
+                // Live starts again: the confirmation and the panel of the settings screen end (as the preview's "ライブ再開" does).
+                if (request.press == Press::StartLive) ClearSettingsView();
+                return std::nullopt;
+            }
             return request.press == Press::StartLive ? Code::LiveRunning : Code::LiveNotRunning;
         }
         const auto base = stage2_.State();
@@ -817,15 +855,85 @@ private:
 
     bool SettingsWriteBlocked() const {
         try {
-            return boundaries_.settings_write_hold().BlocksCapture();
+            // The record of an earlier write, or a read or a write of the settings screen that runs, or a block the screen holds.
+            return boundaries_.settings_write_hold().BlocksCapture() ||
+                (boundaries_.settings_write.supported() && boundaries_.settings_write.holds_capture());
         } catch (...) {
             return true;
         }
     }
 
+    bool SettingsBusy() const {
+        return boundaries_.settings_write.supported() && boundaries_.settings_write.busy();
+    }
+
+    // The code a press other than CameraSettings is refused with while the settings screen reads or writes: the first of these that the
+    // press may carry (the settings write hold for the presses that may say it, then that Live runs or does not run, then a capture).
+    static Code SettingsBusyRefusal(WpdAgentV3Press press) {
+        for (const auto code : {Code::SettingsWriteHold, Code::LiveRunning, Code::LiveNotRunning, Code::CaptureRunning})
+            if (IsWpdAgentV3PressCodeOf(press, code)) return code;
+        throw std::logic_error("a press has no refusal code");
+    }
+
+    // The conditions of the host that the settings screen needs (the shared D810SettingsHostConditions, which the Agent fills from its
+    // session as the preview fills them from its window).
+    WpdAgentSettingsWriteConditions SettingsConditions() {
+        WpdAgentSettingsWriteConditions conditions;
+        conditions.closing = settings_stopping_;
+        conditions.capture_running = capture_.has_value();
+        conditions.capture_failed = capture_close_unconfirmed_;
+        const auto base = stage2_.State();
+        const auto* live = std::get_if<WpdAgentV2StatePayload>(&base);
+        if (!live) return conditions;
+        const bool closed = SessionsClosed(*live);
+        conditions.live_stopped_and_closed = closed;
+        conditions.shown = closed && !settings_stopping_;
+        conditions.live_stoppable = Live(*live) && !capture_close_unconfirmed_;
+        const bool focus_busy = FocusConnected() && boundaries_.focus_busy(stage2_);
+        conditions.ready = closed && !capture_ && !capture_close_unconfirmed_ && !PreparationBlocksControls() && !focus_busy &&
+            !settings_stopping_ && boundaries_.settings_write.lifetime_permits(kWpdAgentStillCloseBudget);
+        return conditions;
+    }
+
+    void AdvanceSettingsWrite() {
+        if (!boundaries_.settings_write.supported()) return;
+        boundaries_.settings_write.advance(SettingsConditions(), WpdAgentStillClock::now());
+    }
+
+    void ClearSettingsView() {
+        if (boundaries_.settings_write.supported()) boundaries_.settings_write.clear_view();
+    }
+
+    // Live of both cameras by the control of stage 2 that the Live buttons use (the screen asks for it; the press carries no id here).
+    bool SendLive(WpdAgentV2Press press) {
+        if (press == WpdAgentV2Press::StartLive && capture_close_unconfirmed_) return false;
+        WpdAgentV2Request forwarded;
+        forwarded.operation = WpdAgentV2Operation::Press;
+        forwarded.press = press;
+        const bool taken = stage2_.Press(forwarded);
+        if (taken && press == WpdAgentV2Press::StartLive) ClearSettingsView();
+        return taken;
+    }
+
+    std::optional<Code> PressCameraSettings(const WpdAgentV3Request& request) {
+        if (!SupportsCameraSettings()) throw std::runtime_error("camera settings are unavailable");
+        // A recording destination preparation owns both cameras (or could not close them): the settings screen is not used meanwhile.
+        if (PreparationBlocksControls()) return Code::LiveRunning;
+        const auto now = WpdAgentStillClock::now();
+        const auto result = boundaries_.settings_write.press(request, SettingsConditions(), now);
+        if (result.refusal) return result.refusal;
+        if (result.live == WpdAgentSettingsWriteLive::StopLive) {
+            if (SendLive(WpdAgentV2Press::StopLive)) boundaries_.settings_write.live_stop_taken(now);
+        } else if (result.live == WpdAgentSettingsWriteLive::StartLive) {
+            (void)SendLive(WpdAgentV2Press::StartLive);
+        }
+        return std::nullopt;
+    }
+
     std::optional<Code> CaptureRefusal(const WpdAgentV2StatePayload& state, const CameraHolds& holds, std::uint32_t serial,
         const WpdAgentV3Placement& placement) {
         if (capture_) return Code::CaptureRunning;
+        if (SettingsBusy()) return Code::SettingsWriteHold;
         const bool composite_ready = placement.source == WpdAgentV3PlacementSource::None ||
             state.composite.status != WpdAgentV2CompositeStatus::Unavailable;
         const bool live = !capture_close_unconfirmed_ && !PreparationBlocksControls() && Live(state);
@@ -1140,6 +1248,11 @@ private:
     bool capture_close_unconfirmed_{false};
     bool preparation_attempted_{};
     bool preparation_close_unconfirmed_{};
+    // The session is stopping (set by RequestStop); the settings screen stops its worker and offers nothing.
+    bool settings_stopping_{};
+    bool settings_close_unconfirmed_{};
+    // The longest write (120 s), the watchdog's limit (12 s) and the close budget.
+    static constexpr std::chrono::milliseconds kSettingsWriteCloseWait{std::chrono::seconds{120} + std::chrono::seconds{12} + kWpdAgentStillCloseBudget};
     WpdAgentStillClock::time_point preparation_deadline_;
     std::stop_source preparation_stop_;
     std::optional<RecordingDestinationPreparationPairResult> preparation_result_;

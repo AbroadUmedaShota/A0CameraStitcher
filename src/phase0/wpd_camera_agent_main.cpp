@@ -36,6 +36,7 @@
 #include "a0/phase0/experimental/wpd_agent_paths.hpp"
 #include "a0/phase0/experimental/wpd_agent_product_still.hpp"
 #include "a0/phase0/experimental/wpd_agent_recording_destination.hpp"
+#include "a0/phase0/experimental/wpd_agent_settings_write.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_dispatcher.hpp"
 #include "a0/phase0/experimental/wpd_capture_registration_digest.hpp"
 #include "a0/phase0/experimental/wpd_live_pair.hpp"
@@ -347,6 +348,20 @@ int Serve(const AgentArguments& arguments, HANDLE parent, const HardwareProcessL
                 return std::nullopt;
             }
         });
+    // The camera settings write (an empty boundary in the standard build, and for a lease taken over from an abandoned owner). The
+    // registered identities are read again at each use, so the boundary never keeps a copy of them.
+    boundaries.settings_write = MakeWpdAgentSettingsWrite(
+        lease, start + budget, parent_alive, read_identity,
+        []() -> std::optional<std::array<std::string, 2>> {
+            try {
+                const auto registration = ReadCaptureRegistrationSnapshot();
+                if (!registration) return std::nullopt;
+                return registration->identities;
+            } catch (...) {
+                return std::nullopt;
+            }
+        },
+        [](std::string_view line) { Log(line); });
     // The focus entrance (nothing in the standard build). The settings write of the development window runs only under the lease this
     // process holds for its whole life; wmain does not reach Serve with a lease taken over from an abandoned owner, so this is true here
     // (the invariant of HeldByThisProcess, not a lookup at the time of the press).
