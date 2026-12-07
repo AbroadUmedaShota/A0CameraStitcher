@@ -115,6 +115,7 @@ var tests = new (string Name, Func<Task> Run)[]
     ("WPD dual v3 client reads the settings screen, or the refusal of an Agent without it, and presses it (#416)", WpdCameraAgentClientV3Tests.CameraSettingsAreReadAndPressedAsync),
     ("WPD dual v3 seam view samples are read and their requests written byte for byte (#351, #418)", WpdCameraAgentProtocolV3Tests.SeamViewSamplesAreReadAndWrittenAsync),
     ("WPD dual v3 seam view answer broken in one place is a violation (#351, #418)", WpdCameraAgentProtocolV3Tests.BrokenSeamViewAnswersAreViolationsAsync),
+    ("WPD dual v3 seam view point is read in the forms the Agent writes (#351, #418)", WpdCameraAgentProtocolV3Tests.SeamViewPointIsReadInTheFormsTheAgentWritesAsync),
     ("WPD dual v3 client reads the seam view, or the refusal of an Agent without it (#351, #418)", WpdCameraAgentClientV3Tests.SeamViewIsReadOrRefusedAsUnsupportedAsync),
     ("WPD dual v2 client writes nothing before an accepted hello (#351)", WpdCameraAgentClientV2Tests.NothingIsWrittenBeforeAnAcceptedHelloAsync),
     ("WPD dual v2 client stops at an Agent of stage 1 and never falls back to v1 (#351)", WpdCameraAgentClientV2Tests.AnAgentOfStageOneStopsTheClientAndNothingFallsBackToV1Async),

@@ -801,6 +801,35 @@ static class WpdCameraAgentProtocolV3Tests
         return Task.CompletedTask;
     }
 
+    // The point of the go-to-seam command in the forms the Agent writes. The agreement's pixel measure is a whole number of up to nine digits
+    // without a leading zero, with up to six decimals (the grammar the Agent's writer and its reader hold alike); the C++ capture writes a whole
+    // value as "900" and a fractional one as "1200.5", the shared measure writer as "900.0". All of them are read as the number they say.
+    public static Task SeamViewPointIsReadInTheFormsTheAgentWritesAsync()
+    {
+        var forms = new (string Lexeme, double Value)[]
+        {
+            ("900", 900.0), ("900.0", 900.0), ("1200.5", 1200.5), ("0", 0.0), ("0.0", 0.0), ("0.000001", 0.000001),
+            ("999999999", 999999999.0), ("999999999.999999", 999999999.999999), ("10", 10.0), ("100.25", 100.25),
+        };
+        foreach (var (lexeme, value) in forms)
+        {
+            var view = WpdCameraAgentProtocolV3Codec.DeserializeSeamViewResponse(Mutate(SeamViewAvailable, root =>
+            {
+                Put(root, "seam.point.x", JsonNode.Parse(lexeme));
+                Put(root, "seam.point.y", JsonNode.Parse(lexeme));
+            }), "wd-0901").Value!;
+            Check.True(view.Seam.Point is { } point && point.X == value && point.Y == value, $"The point {lexeme} is read as {value}.");
+        }
+
+        foreach (var lexeme in new[] { "1000000000", "0.1234567", "1E3", "1e3", "-0", "-1" })
+        {
+            Check.Throws<HardwareProtocolViolationException>(() => WpdCameraAgentProtocolV3Codec.DeserializeSeamViewResponse(
+                Mutate(SeamViewAvailable, root => Put(root, "seam.point.x", JsonNode.Parse(lexeme))), "wd-0901"));
+        }
+
+        return Task.CompletedTask;
+    }
+
     // A seam view answer broken in one place is a violation; a sentence of 512 bytes, a picture of the largest side and a gap of 0 are not.
     public static Task BrokenSeamViewAnswersAreViolationsAsync()
     {
