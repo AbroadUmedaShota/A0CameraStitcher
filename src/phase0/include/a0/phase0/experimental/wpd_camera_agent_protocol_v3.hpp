@@ -174,6 +174,9 @@ enum class WpdAgentV3CameraSettingsStep { Idle, ReadingForPlan, Confirming, Writ
 enum class WpdAgentV3CameraSettingsControl { OpenPanel, ClosePanel, CancelPicks, PlanPicks, CopyAToB, Reread, ConfirmWrite, DiscardPlan };
 // The slot of a crop of the seam view: the rows of the saved picture it is cut from.
 enum class WpdAgentV3SeamCropSlot { Top, Middle, Bottom };
+// The one-button recalibration (optional, #351, #439): the actions of its press, in the order and the spelling of the choices of the
+// answer to `calibration` (wpd_camera_agent_v3_calibration.hpp), so that a choice's action is sent back as it is.
+enum class WpdAgentV3RecalibrationAction { Open, ShootMat, ShootDrawing, Abort, Use, UseUnchecked, Retake, Quit, Leave };
 enum class WpdAgentV3CaptureStatus { None, StoppingLive, Capturing, Composing, Ended };
 enum class WpdAgentV3ResultKind { Composite, OriginalsOnly, None };
 enum class WpdAgentV3CameraSide { NotSent, Complete, Deadline, Failed, Uncertain };
@@ -298,6 +301,8 @@ inline constexpr std::string_view kWpdAgentV3ResultRecordingDestinationPreparati
     "RecordingDestinationPreparation";
 inline constexpr std::string_view kWpdAgentV3PrepareRecordingDestinationPressName =
     "PrepareRecordingDestination";
+inline constexpr std::array<std::string_view, 9> kWpdAgentV3RecalibrationActionNames{
+    "open", "shootMat", "shootDrawing", "abort", "use", "useUnchecked", "retake", "quit", "leave"};
 // The fixed press table: the seven presses of v2, the three focus presses and
 // the estimate button, added at the end so that the presses before it keep
 // their places. PrepareRecordingDestination is not in it.
@@ -399,6 +404,7 @@ A0_WPD_AGENT_V3_NAMES(WpdAgentV3CameraSettingsRowItem, kWpdAgentV3CameraSettings
 A0_WPD_AGENT_V3_NAMES(WpdAgentV3CameraSettingsStep, kWpdAgentV3CameraSettingsStepNames)
 A0_WPD_AGENT_V3_NAMES(WpdAgentV3CameraSettingsControl, kWpdAgentV3CameraSettingsControlNames)
 A0_WPD_AGENT_V3_NAMES(WpdAgentV3SeamCropSlot, kWpdAgentV3SeamCropSlotNames)
+A0_WPD_AGENT_V3_NAMES(WpdAgentV3RecalibrationAction, kWpdAgentV3RecalibrationActionNames)
 
 #undef A0_WPD_AGENT_V3_NAMES
 
