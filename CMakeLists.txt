@@ -2164,6 +2164,10 @@ if(BUILD_TESTING)
             target_compile_options(a0_seam_crops_tests PRIVATE /W4 /permissive- /EHsc /utf-8)
         endif()
         add_dependencies(a0_seam_crops_tests A0CameraStitcher.StillReview)
+        # The seam view is made once in shared C++ and every window only shows it (#418): read from the sources, runs nothing.
+        add_test(NAME seam_view_source_contracts
+            COMMAND "${CMAKE_COMMAND}" "-DSOURCE_ROOT=${CMAKE_SOURCE_DIR}" -P "${CMAKE_SOURCE_DIR}/tests/seam_view_source_tests.cmake")
+        set_tests_properties(seam_view_source_contracts PROPERTIES TIMEOUT 120)
         # Argument 1 is the StillReview executable, 2 the shared rig profile v2 fixture folder: with it the test writes registered
         # (report v8) reviews with the real writer and opens them in the window and in the export (#418).
         add_test(NAME seam_crops_contracts COMMAND a0_seam_crops_tests $<TARGET_FILE:A0CameraStitcher.StillReview> "${CMAKE_SOURCE_DIR}/tests/fixtures/rig-profile-v2")
