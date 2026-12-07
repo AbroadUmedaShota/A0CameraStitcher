@@ -13,6 +13,7 @@
 #include <array>
 #include <chrono>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -94,11 +95,35 @@ struct WpdAgentSettingsWriteBoundary {
 using WpdAgentSettingsWriteRegistration = std::function<std::optional<std::array<std::string, 2>>()>;
 
 // The build selects the implementation of this factory. The standard Agent receives an empty boundary and never links the settings
-// write. A lease taken over from an abandoned owner gives an empty boundary as well.
+// write. A lease taken over from an abandoned owner gives an empty boundary as well. The factory is the only place that opens the record
+// in the settings folder of the user and finds the registered cameras; the boundary itself is made by MakeWpdAgentSettingsWriteOver.
 WpdAgentSettingsWriteBoundary MakeWpdAgentSettingsWrite(
     const HardwareProcessLease& lease, std::chrono::steady_clock::time_point expires, std::function<bool()> parent_alive,
     std::function<std::string(IPortableDevice*)> read_identity, WpdAgentSettingsWriteRegistration read_registration,
     std::function<void(std::string_view)> log);
+
+// Only the types are named here (the shared settings parts are not read by this header).
+class D810SettingsJournal;
+class D810SettingsCameraAccess;
+
+// What the factory hands over to the boundary of MakeWpdAgentSettingsWriteOver, beyond the record and the access. A caller that makes
+// the record and the access itself (a test) leaves both empty.
+struct WpdAgentSettingsWriteExtras {
+    // The record, when the factory made it: the boundary keeps it alive until the screen and its controller are gone.
+    std::shared_ptr<D810SettingsJournal> journal;
+    // True when a camera that the access opened outside the screen's own operation could not be confirmed closed.
+    std::function<bool()> camera_close_unconfirmed;
+};
+
+// The boundary over a record and a way to open the cameras, both given. This is the one place that builds the boundary: the factory above
+// calls it with the record of the settings folder and the access of the registered cameras. `access` makes the access for one operation of
+// the screen's worker (on that thread). `journal` must outlive the boundary unless `extras.journal` keeps it. Empty (nothing is
+// supported) when `access`, `parent_alive` or `log` is empty. Only the factory calls this in the Agent's program; a test of the Agent's
+// boundary calls it with a record and an access of its own.
+WpdAgentSettingsWriteBoundary MakeWpdAgentSettingsWriteOver(
+    D810SettingsJournal& journal, std::function<std::unique_ptr<D810SettingsCameraAccess>()> access,
+    std::chrono::steady_clock::time_point expires, std::function<bool()> parent_alive, std::function<void(std::string_view)> log,
+    WpdAgentSettingsWriteExtras extras = {});
 
 } // namespace experimental
 } // namespace a0::phase0
