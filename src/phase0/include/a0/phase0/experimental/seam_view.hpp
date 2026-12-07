@@ -9,6 +9,7 @@
 #include "a0/phase0/experimental/seam_view_text.hpp"
 #include <array>
 #include <charconv>
+#include <cstddef>
 #include <cstdint>
 #include <stdexcept>
 #include <string>
@@ -72,26 +73,39 @@ namespace seam_view_detail {
     return text;
 }
 
+// The numbers panel of a registered review: every line in the order the panel shows them, and which run of them is the report's warnings.
+// A caller that has to drop lines (the camera agent's pipe has a limit) drops from that run only, so the status, the hand amounts, the
+// brightness ratio and the colour ratio stay.
+struct SeamViewPanel {
+    std::vector<std::string> lines;
+    std::size_t warnings_first{},warnings_count{};   // lines[warnings_first, warnings_first + warnings_count) are the warnings
+};
 // The lines of the numbers panel of a registered review, one string per line; an empty string is an empty line. In order: the status
 // lines (the level, the position given, the pose and surface, the gate, the warnings and the assessment: the lines the capture's result
 // says), the amounts of a hand position the JPEG used, the report's warnings in full, then the brightness ratio and the colour ratio.
 // `estimate_button`: see ConfirmedPositionText. Empty for a report that is not v8 or v9.
-[[nodiscard]] inline std::vector<std::string> SeamViewPanelLines(const a0::m2::experimental::SavedStillReview& saved,bool estimate_button){
-    std::vector<std::string> lines;
-    if(!saved.fixed_composite_registration)return lines;
+[[nodiscard]] inline SeamViewPanel MakeSeamViewPanel(const a0::m2::experimental::SavedStillReview& saved,bool estimate_button){
+    SeamViewPanel panel;
+    auto& lines=panel.lines;
+    if(!saved.fixed_composite_registration)return panel;
     const auto& registration=*saved.fixed_composite_registration;
     lines=RegistrationStatusLines(registration,estimate_button);
     if(auto hand=HandSumSentence(registration);!hand.empty())lines.push_back(std::move(hand));
     lines.emplace_back();
     a0::m2::experimental::StillReviewResult shown;shown.fixed_composite_registration=registration;
     auto described=DescribeRegistrationReview(shown);
+    panel.warnings_first=lines.size();panel.warnings_count=described.warnings.size();
     for(auto& warning:described.warnings)lines.push_back(std::move(warning));
     lines.emplace_back();
     if(saved.blend){
         lines.push_back(SeamViewBrightnessLine(*saved.blend));
         if(auto color=SeamViewColorLine(*saved.blend);!color.empty())lines.push_back(std::move(color));
     }
-    return lines;
+    return panel;
+}
+// Every line, warnings included: what a window that shows all of them (StillReview) uses.
+[[nodiscard]] inline std::vector<std::string> SeamViewPanelLines(const a0::m2::experimental::SavedStillReview& saved,bool estimate_button){
+    return MakeSeamViewPanel(saved,estimate_button).lines;
 }
 
 struct SeamViewCrop {
@@ -119,6 +133,7 @@ struct SeamView {
     std::vector<std::string> help;                 // the two lines under the title
     std::vector<std::string> summary;              // the line above the picture
     std::vector<std::string> lines;                // the numbers panel (SeamViewPanelLines)
+    std::size_t warnings_first{},warnings_count{}; // the run of `lines` that is the report's warnings (see SeamViewPanel)
     SeamViewLabels labels;
     SeamViewNotices notices;
 };
@@ -142,7 +157,8 @@ struct SeamView {
     view.title=text::WindowTitle(HandPositionNotUsed(*saved.fixed_composite_registration));
     view.help={std::string(text::kHelpLine),std::string(text::kSecondHelpLine)};
     view.summary={SeamViewSummaryLine(saved)};
-    view.lines=SeamViewPanelLines(saved,estimate_button);
+    auto panel=MakeSeamViewPanel(saved,estimate_button);
+    view.lines=std::move(panel.lines);view.warnings_first=panel.warnings_first;view.warnings_count=panel.warnings_count;
     const auto column=ex::SeamColumnAtRow(saved,saved.height/2);
     if(!column){view.unavailable_reason=std::string(text::kNoticeCropsUnavailable);return view;}
     const auto plan=ex::PlanSeamCrops(saved,saved.width,saved.height,view.cell.width,view.cell.height);

@@ -213,7 +213,7 @@ Issue: #351（ADR-0050 の段 3）· 土台: `docs/HARDWARE_CAMERA_AGENT_WPD_DUA
 欄の名前と並びは、共有の `SeamView`（`usable`・`width`・`height`・`seam_available`・`unavailable_reason`・`column`・`point`・`crops`・`cell`・`title`・`help`・`summary`・`lines`・`labels`・`notices`）から機械的に写した物。`usable` が偽の時は、`present` 偽で返す（※仮定。写す側は後の票 A3）。
 
 - 文は全部、共有の部品が作った物をそのまま載せる（Agent の通信の層でも WPF でも文を作らない）。文は台の名前（`CAM-A` など）を入れない（`IsWpdAgentV3DisplayText` の決まり）。時刻・日付・パス・識別子・run id の形も入れない。1 つの文は 512 バイトまで、並び（`help`・`summary`・`lines`）は 16 まで、答え全体は 1 MiB まで。上限は変えない。文が決まりを外れると答え全体が書けない（Agent は `AgentFailure`）ので、Agent は文を `FitPipeText` に通してから渡す
-- 共有の `SeamViewPanelLines` は、警告が多いと 16 行を超えうる。切り方（既存の「全件は記録とログにあります」で打ち切る）は写す側の票 A3 で決める（※要確認。この票は線の上限を変えない）
+- 共有の `SeamViewPanelLines` は、警告が多いと 16 行を超えうる。Agent の答えでは、警告でない行（状態の行・手の位置の行・空行・明るさの行・色の行）を全部残し、収まらない分は警告の行の後ろの方から落とす（行の数は 16 以下）。警告の行の範囲は共有の `MakeSeamViewPanel`（`SeamView` の `warnings_first`・`warnings_count`）が返す。状態の行は警告が 2 件以上の時に既存の「全件は記録とログにあります」の語尾を付ける。StillReview は全部の行を出す
 - client の検証（WPF と C++ の読み手が同じ物を見る）: `present` を含む欄の過不足、`runId` と `jpegSha256` の形、大きさと升の範囲（`width`・`height`・升は 1〜65,535、`gap` は 0〜65,535）、`column` が画像の中、`point` の書き方、範囲が 3 つで上中下の順・画像の中・`seamIndex` が範囲の中、文の規則（`reason`・`title`・`help`・`summary`・`labels`・`notices`・各 `label` は空でなく、`lines` だけ空の行を許す）。1 つでも外れたら不正な応答。範囲外の数・負の数・小数の大きさ・文字列の数は、型の不一致として同じく断る
 - 断りは、要求の形の符号（`RequestTooLarge`・`MalformedEnvelope`・`UnexpectedField`・`InvalidFieldType`・`WpdDualProtocolRequired`・`InvalidRequestId`）と `UnsupportedOperation`・`AgentFailure` だけ。ほかの符号は不正な応答
 - 旧い版との混在: 固定の表は変えないので、`hello` と `state` は組み込みの有無で同じ。組み込んでいない Agent に送っても、知らない操作として断られるだけで、Agent を信用しない扱いにはならない

@@ -682,6 +682,11 @@ void SeamViewOfRegistered(const fs::path& report){
     Check(std::equal(described.status.begin(),described.status.end(),view.lines.begin()));
     Check(std::find(view.lines.begin(),view.lines.end(),px::SeamViewBrightnessLine(*saved.blend))!=view.lines.end());
     for(const auto& warning:described.warnings)Check(std::find(view.lines.begin(),view.lines.end(),warning)!=view.lines.end());
+    // The run of warnings is the warnings and nothing else, so that a caller that must drop lines can drop only those.
+    Check(view.warnings_count==described.warnings.size() && view.warnings_first+view.warnings_count<=view.lines.size() &&
+        std::equal(described.warnings.begin(),described.warnings.end(),view.lines.begin()+static_cast<std::ptrdiff_t>(view.warnings_first)));
+    const auto panel=px::MakeSeamViewPanel(saved,true);
+    Check(panel.lines==view.lines && panel.warnings_first==view.warnings_first && panel.warnings_count==view.warnings_count);
     Check(view.labels.fit=="全体表示" && view.labels.crops_back=="全体表示に戻る" && view.notices.crops_back=="全体表示に戻しました。");
     // A report that records no seam column: usable, but no seam and no crops, and the reason is said.
     auto linear=saved;linear.blend.reset();
@@ -690,7 +695,7 @@ void SeamViewOfRegistered(const fs::path& report){
     // A report that is not v8 or v9: nothing of the numbers, only the fixed words.
     auto plain=saved;plain.fixed_composite_registration.reset();
     const auto bare=px::MakeSeamView(plain,true);
-    Check(!bare.usable && !bare.seam_available && bare.lines.empty() && bare.title.empty() && bare.labels.open==px::seam_view_text::kButtonOpen);
+    Check(!bare.usable && !bare.seam_available && bare.lines.empty() && bare.warnings_count==0 && bare.title.empty() && bare.labels.open==px::seam_view_text::kButtonOpen);
 }
 void Registered(const fs::path& root,const fs::path& inspector,const fs::path& fixture){
     namespace rf=registered_review_fixture;

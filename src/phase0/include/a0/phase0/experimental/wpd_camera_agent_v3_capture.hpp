@@ -6,6 +6,7 @@
 #include "a0/phase0/experimental/wpd_camera_agent_v3_capture_job.hpp"
 #include "a0/phase0/experimental/wpd_still_persist.hpp"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <charconv>
@@ -449,6 +450,26 @@ inline void AddComposite(WpdAgentV3Result& result, const m2::SavedStillReview& s
     return fitted;
 }
 
+// The numbers of the seam view, fitted line by line and held to kWpdAgentV3MaxRows. The lines that are not the report's warnings (the status,
+// the hand amounts, the brightness and colour ratios, and the spaces) are kept; what does not fit is dropped from the run of warnings, from its
+// end. A run that is not inside `shared.lines` counts as no warnings. If the other lines alone are over the limit, the list is cut at the limit
+// from its end, so that the result never has more lines than the pipe takes.
+[[nodiscard]] inline std::vector<std::string> FitPipePanelLines(const SeamView& shared) {
+    const auto& source = shared.lines;
+    const bool run_is_inside = shared.warnings_first <= source.size() && shared.warnings_count <= source.size() - shared.warnings_first;
+    const std::size_t first = run_is_inside ? shared.warnings_first : 0;
+    const std::size_t count = run_is_inside ? shared.warnings_count : 0;
+    const std::size_t others = source.size() - count;
+    const std::size_t room = others >= kWpdAgentV3MaxRows ? 0 : kWpdAgentV3MaxRows - others;
+    const std::size_t kept_warnings = std::min(count, room);
+    std::vector<std::string> fitted;
+    for (std::size_t index = 0; index < source.size() && fitted.size() < kWpdAgentV3MaxRows; ++index) {
+        if (index >= first + kept_warnings && index < first + count) continue;
+        fitted.push_back(source[index].empty() ? std::string{} : FitPipeText(source[index]));
+    }
+    return fitted;
+}
+
 // The answer to seamView for a saved composite (#351, #418): what the shared MakeSeamView makes of it, carried field for field with every
 // sentence fitted to the pipe's rules (a sentence that the rules refuse says kUnshowableText, so that one sentence cannot make the whole answer
 // unwritable). `run_id` and the digest of the JPEG are the capture result's own, so that the client shows the window only for the result it
@@ -482,7 +503,7 @@ inline void AddComposite(WpdAgentV3Result& result, const m2::SavedStillReview& s
         answer.title = FitPipeText(shared.title);
         answer.help = FitPipeLines(shared.help, false);
         answer.summary = FitPipeLines(shared.summary, false);
-        answer.lines = FitPipeLines(shared.lines, true);
+        answer.lines = FitPipePanelLines(shared);
         const auto& labels = shared.labels;
         answer.labels = {FitPipeText(labels.open), FitPipeText(labels.fit), FitPipeText(labels.actual), FitPipeText(labels.twice),
             FitPipeText(labels.to_seam), FitPipeText(labels.seam_show), FitPipeText(labels.seam_hide), FitPipeText(labels.crops),

@@ -973,23 +973,40 @@ void SeamViewAnswerFollowsTheSavedComposite() {
     const auto shared = MakeSeamView(saved, true);
     Check(answer->title == capture_detail::FitPipeText(shared.title) && answer->title.find(run) == std::string::npos &&
         answer->help.size() == shared.help.size() && answer->summary.size() == shared.summary.size() &&
-        answer->lines == capture_detail::FitPipeLines(shared.lines, true) && !answer->lines.empty(),
+        answer->lines == capture_detail::FitPipePanelLines(shared) && !answer->lines.empty(),
         "the title, the help, the summary and the numbers are the shared view's");
     Check(IsWpdAgentV3DisplayText(answer->title) && IsWpdAgentV3DisplayText(answer->labels.open) &&
         IsWpdAgentV3DisplayText(answer->notices.crops_shown) && answer->labels.open == capture_detail::FitPipeText(shared.labels.open),
         "the words of the buttons and the notices are the shared view's and pass the rules");
 
-    // Every warning of the record: the numbers are longer than the limit and are cut there, the status lines (the first lines) stay.
+    // Every warning of the record: the numbers are longer than the limit. Every line that is not a warning stays (the status lines, the
+    // brightness ratio and the spaces), the warnings stay from the first on, and the ones that do not fit are the last of them.
     std::vector<m2::WarningCode> codes;
     for (std::size_t i = 0; !m2::WarningCodeText(static_cast<m2::WarningCode>(i)).empty(); ++i) codes.push_back(static_cast<m2::WarningCode>(i));
     const auto many = SavedReviewWithSeam(codes);
-    const auto uncut = MakeSeamView(many, true).lines;
+    const auto uncut = MakeSeamView(many, true);
     const auto cut = capture_detail::MakeSeamViewAnswer(many, run, true);
-    Check(uncut.size() > kWpdAgentV3MaxRows && cut && cut->lines.size() == kWpdAgentV3MaxRows && CheckWpdAgentV3SeamView(*cut) == nullptr &&
-        cut->lines.front() == capture_detail::FitPipeText(uncut.front()),
-        "a record with every warning gives numbers cut at the limit of the pipe, from the first line on");
-    Check(std::ranges::all_of(cut->lines, [](const std::string& line) { return IsWpdAgentV3DisplayText(line, true); }),
-        "every line of the cut numbers passes the rules");
+    const auto fit = [](const std::string& line) { return line.empty() ? std::string{} : capture_detail::FitPipeText(line); };
+    const std::size_t others = uncut.lines.size() - uncut.warnings_count;
+    Check(uncut.lines.size() > kWpdAgentV3MaxRows && others < kWpdAgentV3MaxRows && uncut.warnings_count > 0 && cut &&
+        cut->lines.size() <= kWpdAgentV3MaxRows && CheckWpdAgentV3SeamView(*cut) == nullptr,
+        "a record with every warning gives numbers that are over the limit before the cut and within it after");
+    if (cut) {
+        const std::size_t kept = cut->lines.size() - others;
+        Check(kept < uncut.warnings_count && kept > 0, "some of the warnings are cut and some stay");
+        bool in_order = cut->lines.size() == others + kept;
+        for (std::size_t index = 0; in_order && index < cut->lines.size(); ++index) {
+            // The cut line `index` is the shared one at the same place before the run, the one `dropped` further on after the kept warnings.
+            const std::size_t dropped = index < uncut.warnings_first + kept ? 0 : uncut.warnings_count - kept;
+            in_order = cut->lines[index] == fit(uncut.lines[index + dropped]);
+        }
+        Check(in_order, "the lines before the warnings, the first warnings and the lines after them stay in the order of the shared view");
+        Check(cut->lines.front() == fit(uncut.lines.front()) && cut->lines.back() == fit(uncut.lines.back()) &&
+                std::ranges::find(cut->lines, fit(SeamViewBrightnessLine(*many.blend))) != cut->lines.end(),
+            "the first status line and the last lines (the brightness ratio) stay");
+        Check(std::ranges::all_of(cut->lines, [](const std::string& line) { return IsWpdAgentV3DisplayText(line, true); }),
+            "every line of the cut numbers passes the rules");
+    }
 
     // A composite whose seam is not one column has no crops, and says why in a sentence of the rules.
     auto feather = saved;
@@ -1020,6 +1037,28 @@ void SeamViewListsAreFittedAndCut() {
     Check(capture_detail::FitPipeLines(twenty, true).size() == kWpdAgentV3MaxRows && capture_detail::FitPipeLines(twenty, false).size() == kWpdAgentV3MaxRows,
         "a list is cut at the limit of the pipe");
     Check(capture_detail::FitPipeLines({}, true).empty(), "an empty list stays empty");
+
+    // The numbers: lines a to t, of which d to m are the run of warnings. Ten other lines stay, six warnings fit, the last four are dropped.
+    SeamView panel;
+    for (char letter = 'a'; letter <= 't'; ++letter) panel.lines.push_back(std::string("line ") + letter);
+    panel.warnings_first = 3;
+    panel.warnings_count = 10;
+    const auto kept = capture_detail::FitPipePanelLines(panel);
+    Check(kept.size() == kWpdAgentV3MaxRows && kept[2] == "line c" && kept[3] == "line d" && kept[8] == "line i" && kept[9] == "line n" &&
+            kept.back() == "line t",
+        "the lines that are not warnings stay and the warnings are cut from their end");
+    panel.lines.insert(panel.lines.begin() + 5, std::string{});
+    panel.warnings_count = 11;
+    const auto spaced = capture_detail::FitPipePanelLines(panel);
+    Check(spaced.size() == kWpdAgentV3MaxRows && spaced[5].empty(), "an empty line of the numbers stays empty");
+    panel.warnings_first = 30;
+    const auto outside = capture_detail::FitPipePanelLines(panel);
+    Check(outside.size() == kWpdAgentV3MaxRows && outside.front() == "line a" && outside.back() == "line o",
+        "a run that is not inside the lines counts as no warnings and the list is cut at the limit from its end");
+    panel.warnings_first = 0;
+    panel.warnings_count = panel.lines.size();
+    Check(capture_detail::FitPipePanelLines(panel).size() == kWpdAgentV3MaxRows, "a list that is all warnings is cut at the limit");
+    Check(capture_detail::FitPipePanelLines(SeamView{}).empty(), "no numbers stay no numbers");
 }
 
 void FitPipeTextKeepsTheRules() {
