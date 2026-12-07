@@ -791,6 +791,40 @@ internal static class WpdCalibrationContracts
         var silent = await Shut(new Client { OnRead = _ => throw new IOException() }, QuietState(startOffered: false));
         Check.False(silent.Ended, "A calibration that does not answer keeps the shutdown waiting.");
         Check.True(checkedPhases >= 10, "Every phase was tried.");
+
+        // The client of the product always has the part, so an Agent without the calibration answers the read as unsupported. A shutdown that
+        // keeps waiting for three reads of the state asks it at most once, and not at all when it already said so while it was connected.
+        async Task<(bool Ended, int Reads)> ShutWaitingThreeTimes(bool askedWhileConnected)
+        {
+            var refusing = new Client { AcceptedHello = Hello() };
+            for (var count = 0; count < 3; count++)
+            {
+                refusing.States.Enqueue(QuietState(startOffered: false));
+            }
+
+            using var process = new FakeProcess();
+            var run = new WpdAgentRun<IWpdCameraAgentClientV3>(process);
+            var talk = new WpdAgentTalkV3(_ => refusing, new WpdAgentLifecycleOptions { StopPollAttempts = 3, MaxStopPresses = 1 },
+                (_, _) => Task.CompletedTask, new WpdAgentAnswerTimes());
+            var wrapped = talk.CreateClient(run, new UnusedTransport());
+            run.Attach(wrapped);
+            if (askedWhileConnected)
+            {
+                var first = await ((IWpdCalibrationClient)wrapped).ReadCalibrationAsync();
+                Check.True(first.Refusal?.ResultCode == WpdCameraAgentProtocolV3.RefusalCodes.UnsupportedOperation,
+                    "The Agent refuses the read as unsupported while connected.");
+            }
+
+            var ended = await talk.StopAndWaitAsync(run, CancellationToken.None);
+            return (ended, refusing.Reads);
+        }
+
+        var askedInShutdown = await ShutWaitingThreeTimes(askedWhileConnected: false);
+        Check.True(!askedInShutdown.Ended && askedInShutdown.Reads == 1,
+            $"An Agent that refuses the calibration read is asked once in the shutdown, not at every wait ({askedInShutdown.Reads} reads).");
+        var askedWhenConnected = await ShutWaitingThreeTimes(askedWhileConnected: true);
+        Check.True(!askedWhenConnected.Ended && askedWhenConnected.Reads == 1,
+            $"An Agent that refused the read while connected is not asked in the shutdown (one read in all, {askedWhenConnected.Reads}).");
     }
 
     // ---- the list of choices -----------------------------------------------------------------------------
