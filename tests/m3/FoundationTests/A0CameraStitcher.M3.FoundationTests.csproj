@@ -30,9 +30,5 @@
     <None Include="$(MSBuildThisFileDirectory)..\..\fixtures\wpd-camera-agent-v3\**\*"
           Link="fixtures\wpd-camera-agent-v3\%(RecursiveDir)%(Filename)%(Extension)"
           CopyToOutputDirectory="PreserveNewest" />
-    <!-- The v4 samples (stage 4, the one-button calibration), read by the v4 codec's tests of this project and of the C++ codec. -->
-    <None Include="$(MSBuildThisFileDirectory)..\..\fixtures\wpd-camera-agent-v4\**\*"
-          Link="fixtures\wpd-camera-agent-v4\%(RecursiveDir)%(Filename)%(Extension)"
-          CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

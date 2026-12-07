@@ -5,7 +5,7 @@ using A0CameraStitcher.M3.Foundation.Hardware;
 /// Tests for the stage 3 client (Issue #351). They read the samples under <c>tests/fixtures/wpd-camera-agent-v3</c>
 /// that the codec's tests read. The codec is the real one, and so is the client; only the pipe is replaced.
 /// </summary>
-static class WpdCameraAgentClientV3Tests
+static partial class WpdCameraAgentClientV3Tests
 {
     // ---- fakes ------------------------------------------------------------------------------------
 
@@ -130,6 +130,7 @@ static class WpdCameraAgentClientV3Tests
             WpdV3Press.ApproveCaptureSettings => client.ApproveCaptureSettingsAsync(1, cancellationToken),
             WpdV3Press.PrepareRecordingDestination => client.PrepareRecordingDestinationAsync(cancellationToken),
             WpdV3Press.CameraSettings => client.CameraSettingsAsync(WpdCameraSettingsPresses.OpenPanel(), cancellationToken),
+            WpdV3Press.Recalibration => client.RecalibrationAsync(WpdRecalibrationPresses.Open(), cancellationToken),
             _ => throw new InvalidOperationException("No such press."),
         };
 
@@ -170,6 +171,8 @@ static class WpdCameraAgentClientV3Tests
         yield return ("cameraSettings", client => ((IWpdCameraSettingsClient)client).ReadCameraSettingsAsync());
         yield return ("CameraSettings", client => ((IWpdCameraSettingsClient)client).CameraSettingsAsync(WpdCameraSettingsPresses.Reread()));
         yield return ("seamView", client => ((IWpdSeamViewClient)client).ReadSeamViewAsync());
+        yield return ("calibration", client => ((IWpdCalibrationClient)client).ReadCalibrationAsync());
+        yield return ("Recalibration", client => ((IWpdCalibrationClient)client).RecalibrationAsync(WpdRecalibrationPresses.Open()));
     }
 
     // ---- the samples ------------------------------------------------------------------------------
@@ -878,14 +881,14 @@ static class WpdCameraAgentClientV3Tests
             requestTimeout: long5,
             pressTimeout: long5,
             stage3PressTimeout: quick,
-            quickCalls: ["CapturePair", "ReleaseCameraHold", "ApproveCaptureSettings"]);
+            quickCalls: ["CapturePair", "ReleaseCameraHold", "ApproveCaptureSettings", "Recalibration"]);
         await CheckWaitsAsync(
             "hand step, return, state, pictures",
             requestTimeout: quick,
             pressTimeout: long5,
             stage3PressTimeout: long5,
             quickCalls: ["state", "StepPosition", "ReturnToAutomatic", "AutoAdjust", "AutoFocus", "FocusNear", "FocusFar", "frame", "compositeFrame",
-                "cameraSettings", "CameraSettings", "seamView"]);
+                "cameraSettings", "CameraSettings", "seamView", "calibration"]);
         await CheckWaitsAsync(
             "start and stop",
             requestTimeout: long5,
@@ -964,6 +967,8 @@ static class WpdCameraAgentClientV3Tests
         "cameraSettings" => ((IWpdCameraSettingsClient)client).ReadCameraSettingsAsync(token),
         "CameraSettings" => ((IWpdCameraSettingsClient)client).CameraSettingsAsync(WpdCameraSettingsPresses.Reread(), token),
         "seamView" => ((IWpdSeamViewClient)client).ReadSeamViewAsync(token),
+        "calibration" => ((IWpdCalibrationClient)client).ReadCalibrationAsync(token),
+        "Recalibration" => ((IWpdCalibrationClient)client).RecalibrationAsync(WpdRecalibrationPresses.Open(), token),
         _ => throw new InvalidOperationException("No such call."),
     };
 

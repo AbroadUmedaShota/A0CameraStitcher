@@ -14,10 +14,10 @@ static class WpdCalibrationImageFilesTests
 
     private static string Digest(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes));
 
-    private static WpdV4OutcomeImage Image(WpdV4OutcomePart part, byte[] bytes) =>
+    private static WpdV3OutcomeImage Image(WpdV3OutcomePart part, byte[] bytes) =>
         new() { Part = part, Sha256 = Digest(bytes), Bytes = bytes.Length };
 
-    private static string Write(DirectoryInfo root, WpdCalibrationImageFiles files, WpdV4OutcomePart part, byte[] bytes)
+    private static string Write(DirectoryInfo root, WpdCalibrationImageFiles files, WpdV3OutcomePart part, byte[] bytes)
     {
         var path = files.PathOf(Run, part);
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
@@ -32,17 +32,17 @@ static class WpdCalibrationImageFilesTests
         try
         {
             var files = new WpdCalibrationImageFiles(temp.FullName);
-            var samplePath = Write(temp, files, WpdV4OutcomePart.Sample, SampleBytes);
-            var cropsPath = Write(temp, files, WpdV4OutcomePart.SeamCrops, CropsBytes);
+            var samplePath = Write(temp, files, WpdV3OutcomePart.Sample, SampleBytes);
+            var cropsPath = Write(temp, files, WpdV3OutcomePart.SeamCrops, CropsBytes);
             var before = Directory.GetFiles(temp.FullName, "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal).ToArray();
 
-            var sample = await files.ReadVerifiedAsync(Run, Image(WpdV4OutcomePart.Sample, SampleBytes), default);
+            var sample = await files.ReadVerifiedAsync(Run, Image(WpdV3OutcomePart.Sample, SampleBytes), default);
             Check.True(sample is not null && SampleBytes.AsSpan().SequenceEqual(sample), "The sample is read.");
-            var crops = await files.ReadVerifiedAsync(Run, Image(WpdV4OutcomePart.SeamCrops, CropsBytes), default);
+            var crops = await files.ReadVerifiedAsync(Run, Image(WpdV3OutcomePart.SeamCrops, CropsBytes), default);
             Check.True(crops is not null && CropsBytes.AsSpan().SequenceEqual(crops), "The crops are read.");
 
             // The digest is compared without regard to the case of the hex digits.
-            var lower = Image(WpdV4OutcomePart.Sample, SampleBytes) with { Sha256 = Digest(SampleBytes).ToLowerInvariant() };
+            var lower = Image(WpdV3OutcomePart.Sample, SampleBytes) with { Sha256 = Digest(SampleBytes).ToLowerInvariant() };
             Check.True(await files.ReadVerifiedAsync(Run, lower, default) is not null, "A lower-case digest names the same file.");
 
             // The names are the ones of the Agreement and sit under the run's recalibration folder.
@@ -68,8 +68,8 @@ static class WpdCalibrationImageFilesTests
         try
         {
             var files = new WpdCalibrationImageFiles(temp.FullName);
-            Write(temp, files, WpdV4OutcomePart.Sample, SampleBytes);
-            var good = Image(WpdV4OutcomePart.Sample, SampleBytes);
+            Write(temp, files, WpdV3OutcomePart.Sample, SampleBytes);
+            var good = Image(WpdV3OutcomePart.Sample, SampleBytes);
 
             Check.True(await files.ReadVerifiedAsync(Run, good with { Sha256 = Digest(CropsBytes) }, default) is null,
                 "Another digest is not the file.");
@@ -81,7 +81,7 @@ static class WpdCalibrationImageFilesTests
             Check.True(await files.ReadVerifiedAsync(Run, good with { Bytes = 0 }, default) is null, "No length is not a picture.");
             Check.True(await files.ReadVerifiedAsync(Run, good with { Bytes = WpdCalibrationImageFiles.MaximumImageBytes + 1 }, default) is null,
                 "A picture over the limit is not opened.");
-            Check.True(await files.ReadVerifiedAsync(Run, Image(WpdV4OutcomePart.SeamCrops, CropsBytes), default) is null,
+            Check.True(await files.ReadVerifiedAsync(Run, Image(WpdV3OutcomePart.SeamCrops, CropsBytes), default) is null,
                 "A picture that is not there is not a picture.");
             foreach (var run in new[] { "run-1", "../run-1-2", "run-1-2/../../x", "", "RUN-1-2", "run-1-2 ", "C:\\x" })
             {
@@ -89,18 +89,18 @@ static class WpdCalibrationImageFilesTests
             }
 
             // A folder where the file should be is not a regular file.
-            var cropsPath = files.PathOf(Run, WpdV4OutcomePart.SeamCrops);
+            var cropsPath = files.PathOf(Run, WpdV3OutcomePart.SeamCrops);
             Directory.CreateDirectory(cropsPath);
-            Check.True(await files.ReadVerifiedAsync(Run, Image(WpdV4OutcomePart.SeamCrops, CropsBytes), default) is null,
+            Check.True(await files.ReadVerifiedAsync(Run, Image(WpdV3OutcomePart.SeamCrops, CropsBytes), default) is null,
                 "A folder is not a picture.");
 
             // The file changed after the Agent named it.
-            File.WriteAllBytes(files.PathOf(Run, WpdV4OutcomePart.Sample), [.. SampleBytes, 0]);
+            File.WriteAllBytes(files.PathOf(Run, WpdV3OutcomePart.Sample), [.. SampleBytes, 0]);
             Check.True(await files.ReadVerifiedAsync(Run, good, default) is null, "A changed file is not handed on.");
 
             using var cancelled = new CancellationTokenSource();
             cancelled.Cancel();
-            File.WriteAllBytes(files.PathOf(Run, WpdV4OutcomePart.Sample), SampleBytes);
+            File.WriteAllBytes(files.PathOf(Run, WpdV3OutcomePart.Sample), SampleBytes);
             await Check.ThrowsAsync<OperationCanceledException>(() => files.ReadVerifiedAsync(Run, good, cancelled.Token));
         }
         finally
@@ -116,11 +116,11 @@ static class WpdCalibrationImageFilesTests
         {
             var files = new WpdCalibrationImageFiles(temp.FullName);
             var root = Path.Combine(temp.FullName, "A0CameraStitcher", "operator-wpd", "pairs", Run, "recalibration");
-            Check.Equal(Path.Combine(root, "review", "uncalibrated-review.jpg"), files.PathOf(Run, WpdV4OutcomePart.Sample));
-            Check.Equal(Path.Combine(root, "seam-crops.png"), files.PathOf(Run, WpdV4OutcomePart.SeamCrops));
+            Check.Equal(Path.Combine(root, "review", "uncalibrated-review.jpg"), files.PathOf(Run, WpdV3OutcomePart.Sample));
+            Check.Equal(Path.Combine(root, "seam-crops.png"), files.PathOf(Run, WpdV3OutcomePart.SeamCrops));
             Check.True(Throws(() => new WpdCalibrationImageFiles("relative")), "A relative base folder is refused.");
-            Check.True(Throws(() => files.PathOf("run-1-2/../x", WpdV4OutcomePart.Sample)), "A run of a bad form has no path.");
-            Check.True(Throws(() => files.PathOf(Run, (WpdV4OutcomePart)99)), "An unknown picture has no path.");
+            Check.True(Throws(() => files.PathOf("run-1-2/../x", WpdV3OutcomePart.Sample)), "A run of a bad form has no path.");
+            Check.True(Throws(() => files.PathOf(Run, (WpdV3OutcomePart)99)), "An unknown picture has no path.");
             return Task.CompletedTask;
         }
         finally
@@ -145,7 +145,7 @@ static class WpdCalibrationImageFilesTests
     public static Task TheSourceOnlyReadsAsync()
     {
         var source = File.ReadAllText(Path.Combine(
-            WpdCameraAgentProtocolV4Tests.FindRepositoryRoot(), "src", "m3", "Foundation", "Hardware", "WpdCalibrationImageFiles.cs"));
+            WpdCameraAgentProtocolV3Tests.FindRepositoryRoot(), "src", "m3", "Foundation", "Hardware", "WpdCalibrationImageFiles.cs"));
         foreach (var word in new[]
         {
             "File.Write", "File.Delete", "File.Move", "File.Copy", "File.Create", "File.Replace", "File.Append", "Directory.CreateDirectory",

@@ -85,10 +85,6 @@
     <None Include="$(MSBuildThisFileDirectory)..\..\fixtures\wpd-camera-agent-v3\*.response.json"
           Link="fixtures\wpd-camera-agent-v3\%(Filename)%(Extension)"
           CopyToOutputDirectory="PreserveNewest" />
-    <!-- The samples of the stage 4 agreement: the fake Agent of the calibration screen answers with them, so the real codec reads them. -->
-    <None Include="$(MSBuildThisFileDirectory)..\..\fixtures\wpd-camera-agent-v4\*.json"
-          Link="fixtures\wpd-camera-agent-v4\%(Filename)%(Extension)"
-          CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>
