@@ -34,9 +34,9 @@ public sealed class WpdCalibrationImageFiles
     }
 
     /// <summary>The path of a picture under the pairs folder, from the run and the part. Throws for a run of a bad form.</summary>
-    public string PathOf(string runId, WpdV4OutcomePart part)
+    public string PathOf(string runId, WpdV3OutcomePart part)
     {
-        if (!WpdCameraAgentProtocolV4Codec.IsValidRunId(runId))
+        if (!WpdCameraAgentProtocolV3Codec.IsValidRunId(runId))
         {
             throw new InvalidDataException("The calibration run identity is invalid.");
         }
@@ -44,8 +44,8 @@ public sealed class WpdCalibrationImageFiles
         var run = WpdPairReviewFiles.Under(_root, "pairs", runId, RecalibrationFolderName);
         return part switch
         {
-            WpdV4OutcomePart.Sample => WpdPairReviewFiles.Under(run, SampleFolderName, SampleFileName),
-            WpdV4OutcomePart.SeamCrops => WpdPairReviewFiles.Under(run, SeamCropsFileName),
+            WpdV3OutcomePart.Sample => WpdPairReviewFiles.Under(run, SampleFolderName, SampleFileName),
+            WpdV3OutcomePart.SeamCrops => WpdPairReviewFiles.Under(run, SeamCropsFileName),
             _ => throw new InvalidDataException("The calibration picture is unknown."),
         };
     }
@@ -54,12 +54,12 @@ public sealed class WpdCalibrationImageFiles
     /// The bytes of the picture the outcome names, or null when the file does not check out. Cancelling the token ends
     /// the read with the cancellation, not with null.
     /// </summary>
-    public async Task<byte[]?> ReadVerifiedAsync(string runId, WpdV4OutcomeImage image, CancellationToken token)
+    public async Task<byte[]?> ReadVerifiedAsync(string runId, WpdV3OutcomeImage image, CancellationToken token)
     {
         ArgumentNullException.ThrowIfNull(image);
         try
         {
-            if (!WpdCameraAgentProtocolV4Codec.IsValidSha256(image.Sha256) || image.Bytes <= 0 || image.Bytes > MaximumImageBytes)
+            if (!WpdCameraAgentProtocolV3Codec.IsValidSha256(image.Sha256) || image.Bytes <= 0 || image.Bytes > MaximumImageBytes)
             {
                 return null;
             }
