@@ -20,6 +20,7 @@ internal static class WpdCaptureStageContracts
         await ShutdownWaitsForCaptureAsync();
         await ShutdownWaitsForRecordingDestinationPreparationAsync();
         await RecordingDestinationPreparationWindowAsync();
+        await AutoAdjustWindowAsync();
         var root = Directory.CreateTempSubdirectory("a0-wpd-capture-screen-");
         var client = new FakeClient();
         var stage = new WpdCaptureStageViewModel(client, root.FullName, _ =>
@@ -417,6 +418,192 @@ internal static class WpdCaptureStageContracts
             client.PreparationStates.Enqueue(preparation);
             await stage.PollOnceAsync();
         }
+    }
+
+    // The AutoAdjust button of the position section: always shown on the preparation screen, one press sends one
+    // AutoAdjust, a disabled button carries the Agent's own reason, and the band shows the Agent's rows unchanged.
+    private static async Task AutoAdjustWindowAsync()
+    {
+        var root = Directory.CreateTempSubdirectory("a0-wpd-auto-adjust-screen-");
+        var client = new FakeClient();
+        var stage = new WpdCaptureStageViewModel(client, root.FullName, _ =>
+        {
+            var drawing = new GeometryDrawing(Brushes.White, null, new RectangleGeometry(new Rect(0, 0, 4, 3)));
+            var image = new DrawingImage(drawing);
+            image.Freeze();
+            return image;
+        });
+        var window = new MainWindow(root.FullName, stage);
+        try
+        {
+            window.Show();
+            await System.Windows.Threading.Dispatcher.Yield();
+            var shell = (OperatorShellViewModel)window.DataContext;
+            var canvas = (Grid)window.FindName("RootCanvas");
+            client.AcceptHello();
+            shell.IsPhysicalShutterAckAccepted = true;
+            shell.IsExclusiveUseAckAccepted = true;
+            shell.AcceptSafetyCommand.Execute(null);
+
+            // Stopped live view: the button stays in place, disabled, with the Agent's reason.
+            var stopped = State("state-initial");
+            await stage.ApplyStateAsync(stopped);
+            var shownButton = Shown(window, "WpdAutoAdjust");
+            Check.True(shownButton is not null, "The position section always shows the AutoAdjust button on the preparation screen.");
+            var button = shownButton!;
+            Check.Equal("自動調整", button.Content?.ToString() ?? string.Empty);
+            Check.False(button.IsEnabled, "AutoAdjust cannot be pressed while live view is stopped.");
+            RequireReason(window, button, stage, AutoAdjustRow(stopped).Reason);
+
+            // Keyboard order: the button is the first control of the position section, before the hand steps.
+            var section = (Panel)VisualTreeHelper.GetParent(button);
+            var at = section.Children.IndexOf(button);
+            Check.True(section.Children[0] is TextBlock { Text: "位置合わせ" } && at == 1,
+                "AutoAdjust sits directly under the position section title.");
+            Check.True(section.Children.OfType<UIElement>().Where(child => child is ComboBox or UniformGrid)
+                    .All(child => section.Children.IndexOf(child) > at),
+                "AutoAdjust comes before the camera choice, the step size and the arrow buttons.");
+            Check.True(button.Focusable && button.IsTabStop &&
+                    System.Windows.Input.KeyboardNavigation.GetTabIndex(button) == int.MaxValue,
+                "AutoAdjust is reached by Tab in the order of the section.");
+
+            // Live with a shown picture and the Agent's permission: one press sends one AutoAdjust.
+            var ready = State("state-live-ready");
+            var frame = new WpdV3CompositeFrameResult
+            {
+                FrameNumber = ready.Composite.FrameNumber, PlacementSerial = ready.Placement.Serial,
+                Width = 4, Height = 3, SeamColumn = 1,
+                Jpeg = [0xff, 0xd8, 0xff, 0xc0, 0, 8, 8, 0, 3, 0, 4, 0, 0xff, 0xda, 0xff, 0xd9],
+            };
+            Check.True(AutoAdjustRow(ready).Allowed, "The live fixture allows AutoAdjust.");
+            await stage.ApplyStateAsync(ready, frame);
+            button = Reach(window, canvas, "WpdAutoAdjust");
+            Check.Equal(string.Empty, stage.AutoAdjustReason);
+            await ((AsyncRelayCommand)button.Command).ExecuteAsync(null);
+            await ((AsyncRelayCommand)button.Command).ExecuteAsync(null);
+            (WpdV3Press Press, int Serial)[] onePress = [(WpdV3Press.AutoAdjust, frame.PlacementSerial)];
+            Check.True(client.Calls.SequenceEqual(onePress),
+                "One press sends one AutoAdjust against the shown picture, and a second press waits for a new state.");
+            window.UpdateLayout();
+            Check.False(button.IsEnabled, "An AutoAdjust acknowledgement still needs a new state.");
+            Check.Equal(stage.CaptureReason, stage.AutoAdjustReason);
+            Check.True(stage.AutoAdjustReason.Length > 0, "The waiting button explains why it cannot be pressed.");
+
+            // A press that waits for a state read decides with the permission that read brings, not the old one.
+            await stage.ApplyStateAsync(ready with { }, frame);
+            Check.True(stage.AutoAdjustCommand.CanExecute(null), "A new state reopens AutoAdjust.");
+            var refusedRow = AutoAdjustRow(State("state-capture-no-condition"));
+            Check.False(refusedRow.Allowed || refusedRow.Reason.Length == 0, "The no-condition fixture carries the Agent's refusal text.");
+            var refused = ready with
+            {
+                Presses = ready.Presses.Select(press => press.Press == WpdV3Press.AutoAdjust
+                    ? press with { Allowed = false, Reason = refusedRow.Reason } : press).ToArray(),
+            };
+            var laterState = new TaskCompletionSource<WpdV3Reply<WpdV3StateResult>>(TaskCreationOptions.RunContinuationsAsynchronously);
+            client.StateReplyOverride = () => laterState.Task;
+            var before = client.Calls.Count;
+            var poll = stage.PollOnceAsync();
+            button.Command.Execute(null);
+            button.Command.Execute(null);
+            laterState.SetResult(WpdV3Reply<WpdV3StateResult>.Accepted(refused));
+            await poll;
+            // Drained below every pending dispatcher step before judging, as for the focus press above.
+            await window.Dispatcher.InvokeAsync(static () => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+            client.StateReplyOverride = null;
+            Check.Equal(before, client.Calls.Count);
+            window.UpdateLayout();
+            Check.False(button.IsEnabled, "An AutoAdjust press waiting for a state read cannot use a stale permission.");
+            RequireReason(window, button, stage, refusedRow.Reason);
+
+            // A capture in progress: the Agent's own reason.
+            var capturing = State("state-capture-capturing");
+            await stage.ApplyStateAsync(capturing);
+            button = Shown(window, "WpdAutoAdjust")!;
+            Check.False(button.IsEnabled, "AutoAdjust cannot be pressed during a capture.");
+            RequireReason(window, button, stage, AutoAdjustRow(capturing).Reason);
+
+            // A position decided from the live view (auto-button, then auto-start): the screen neither refuses the
+            // state nor offers the return to automatic, and the band carries the Agent's rows unchanged.
+            var adjusted = State("state-live-auto-adjusted");
+            Check.Equal(WpdV3PlacementSource.AutoButton, adjusted.Placement.Source);
+            foreach (var state in new[]
+            {
+                adjusted,
+                adjusted with { Placement = adjusted.Placement with { Source = WpdV3PlacementSource.AutoStart } },
+            })
+            {
+                var adjustedFrame = frame with
+                {
+                    FrameNumber = state.Composite.FrameNumber, PlacementSerial = state.Placement.Serial,
+                };
+                await stage.ApplyStateAsync(state, adjustedFrame);
+                Check.True(stage.LiveImage is not null, "A live-view position keeps the shown picture.");
+                Check.False(stage.ShowReturnToAutomatic, "A live-view position is not a hand-moved one.");
+                Check.True(stage.CompositeRows.SequenceEqual(state.Composite.Rows), "The band rows are carried without rewriting.");
+                window.UpdateLayout();
+                var note = state.Composite.Rows.Single(row => row.Kind == "placementNote");
+                Check.True(VisualDescendants<TextBlock>(window).Any(text => text.IsVisible && text.Text == note.Text),
+                    "The Agent's placement note is visible in the band.");
+                button = Reach(window, canvas, "WpdAutoAdjust");
+                await ((AsyncRelayCommand)button.Command).ExecuteAsync(null);
+                Check.Equal((WpdV3Press.AutoAdjust, state.Placement.Serial), client.Calls.Last());
+            }
+
+            // The individual cameras: the screen's existing sentence for a position that cannot move.
+            stage.SelectedViewMode = WpdCompositeViewMode.PerCamera;
+            window.UpdateLayout();
+            Check.False(button.IsEnabled, "AutoAdjust may not use a hidden composite's placement.");
+            RequireReason(window, button, stage, WpdCompositeStageText.StepOffPerCameraView);
+            stage.SelectedViewMode = WpdCompositeViewMode.Joined;
+            await stage.ApplyStateAsync(ready with { });
+            window.UpdateLayout();
+            Check.False(button.IsEnabled, "AutoAdjust waits for the joined picture.");
+            RequireReason(window, button, stage, "表示を更新しています");
+
+            // The capture result and the settings screen have no AutoAdjust.
+            var callsBeforeScreens = client.Calls.Count;
+            await stage.ApplyStateAsync(State("state-capture-no-condition"));
+            Check.True(stage.IsResultVisible && Shown(window, "WpdAutoAdjust") is null,
+                "The capture result screen has no AutoAdjust.");
+            Check.False(stage.AutoAdjustCommand.CanExecute(null), "AutoAdjust cannot be pressed from the result screen.");
+            Reach(window, canvas, "WpdRetake").Command.Execute(null);
+            await stage.ApplyStateAsync(ready with { }, frame);
+            stage.OpenSettingsCommand.Execute(null);
+            Check.True(stage.IsSettingsVisible && Shown(window, "WpdAutoAdjust") is null,
+                "The settings screen has no AutoAdjust.");
+            Check.False(stage.AutoAdjustCommand.CanExecute(null), "AutoAdjust cannot be pressed from the settings screen.");
+            stage.CloseSettingsCommand.Execute(null);
+            Check.Equal(callsBeforeScreens, client.Calls.Count);
+            Check.Equal(3, client.Calls.Count);
+            Check.True(client.Calls.All(call => call.Press == WpdV3Press.AutoAdjust), "This screen sent nothing but AutoAdjust.");
+        }
+        finally
+        {
+            window.Close();
+            await System.Windows.Threading.Dispatcher.Yield();
+            stage.Close();
+            root.Delete(recursive: true);
+        }
+
+        static WpdV3PressStatus AutoAdjustRow(WpdV3StateResult state) =>
+            state.Presses.Single(press => press.Press == WpdV3Press.AutoAdjust);
+
+        static void RequireReason(MainWindow window, Button button, WpdCaptureStageViewModel stage, string reason)
+        {
+            window.UpdateLayout();
+            Check.Equal(reason, stage.AutoAdjustReason);
+            Check.Equal(reason, button.ToolTip as string ?? string.Empty);
+            Check.Equal(reason, AutomationProperties.GetHelpText(button));
+            var shown = (TextBlock)window.FindName("WpdCaptureStage_AutoAdjustReason");
+            Check.True(shown.IsVisible && shown.Text == reason, "The reason is written under the button, not only in its tooltip.");
+        }
+    }
+
+    private static Button? Shown(MainWindow window, string id)
+    {
+        window.UpdateLayout();
+        return VisualDescendants<Button>(window).SingleOrDefault(candidate =>
+            AutomationProperties.GetAutomationId(candidate) == id && candidate.IsVisible);
     }
 
     private static async Task ShutdownWaitsForRecordingDestinationPreparationAsync()
