@@ -275,4 +275,231 @@ internal static partial class WpdCaptureStageContracts
             root.Delete(recursive: true);
         }
     }
+
+    // ---- What the window puts on the screen, at every DPI scale ----
+
+    // 100% is one device pixel per picture pixel and 200% is two by two, whatever the DPI scale of the screen, on each axis alone. Basis: design
+    // chapter 10 (the picture at its own size) and the development window's zoom commands 100-102 in still_review_main.cpp, which set the zoom
+    // to 1, 2 and the fit.
+    private static void SeamReviewScaleIsPhysicalPixels()
+    {
+        var scales = new[] { (1.0, 1.0), (1.25, 1.25), (1.5, 1.5), (1.75, 1.75), (2.0, 2.0), (1.25, 1.5), (1.5, 1.25) };
+        foreach (var (dpiX, dpiY) in scales)
+        {
+            var at = $"at {dpiX} x {dpiY}";
+            foreach (var pixels in new[] { 1, 8, 481, 640, 2400, 7360 })
+            {
+                Check.True(Near(pixels, WpdSeamReviewScale.ToUnits(pixels, dpiX) * dpiX) && Near(pixels, WpdSeamReviewScale.ToUnits(pixels, dpiY) * dpiY),
+                    $"{pixels} picture pixels are {pixels} device pixels {at}.");
+                // 200% draws twice as many units, so twice as many device pixels, in both directions.
+                Check.True(Near(2.0 * pixels, WpdSeamReviewScale.ToUnits(pixels, dpiX) * 2 * dpiX), $"At 200%, {pixels} picture pixels are {2 * pixels} device pixels {at}.");
+            }
+
+            // The whole-picture view fits the viewport and never enlarges the picture.
+            var fit = WpdSeamReviewScale.FitFactor(2400, 1800, dpiX, dpiY, 1000, 700);
+            var fittedWidth = WpdSeamReviewScale.ToUnits(2400, dpiX) * fit;
+            var fittedHeight = WpdSeamReviewScale.ToUnits(1800, dpiY) * fit;
+            Check.True(fit > 0 && fit < 1 && fittedWidth <= 1000 - WpdSeamReviewScale.FitMargin + 1e-9 &&
+                       fittedHeight <= 700 - WpdSeamReviewScale.FitMargin + 1e-9, $"The fitted picture is inside the viewport {at}.");
+            Check.True(Near(1000 - WpdSeamReviewScale.FitMargin, fittedWidth) || Near(700 - WpdSeamReviewScale.FitMargin, fittedHeight),
+                $"The fitted picture fills the viewport in one direction {at}.");
+            Check.True(Near(1, WpdSeamReviewScale.FitFactor(100, 80, dpiX, dpiY, 5000, 4000)), $"A small picture is not enlarged {at}.");
+            Check.True(WpdSeamReviewScale.FitFactor(2400, 1800, dpiX, dpiY, 10, 10) > 0, $"A viewport that is smaller than the margin still gives a scale {at}.");
+
+            // The seam point goes to the middle of the viewport, and the view stays inside the picture.
+            var middle = WpdSeamReviewScale.CenteredOffset(1200, dpiX, 2, 800, 5000);
+            Check.True(Near(WpdSeamReviewScale.ToUnits(1200, dpiX) * 2 - 400, middle) && middle > 0 && middle < 5000,
+                $"The point is put in the middle of the viewport {at}.");
+            Check.True(Near(0, WpdSeamReviewScale.CenteredOffset(0, dpiX, 1, 800, 5000)) && Near(5000, WpdSeamReviewScale.CenteredOffset(1e6, dpiX, 1, 800, 5000)),
+                $"The view does not go past either end {at}.");
+            Check.True(Near(0, WpdSeamReviewScale.CenteredOffset(1200, dpiX, 1, 800, 0)), $"A picture that fits has nothing to scroll {at}.");
+        }
+    }
+
+    // The model refuses what it cannot show, as its own comment says: crops that cannot be cut from the picture on the screen, a number of
+    // crops that is not three, an available seam with no point. The entrance stays hidden; no other picture is shown in its place.
+    private static void SeamReviewShowsNothingThatCannotBeCut()
+    {
+        var available = SeamAnswer("seam-view-available");
+        var picture = SeamPicture(available.Width, available.Height);
+        WpdSeamReviewViewModel? Make(WpdV3SeamView answer) =>
+            WpdSeamReviewViewModel.TryCreate(answer, available.RunId, available.JpegSha256, picture);
+        WpdV3SeamView WithCrops(IReadOnlyList<WpdV3SeamViewCrop> crops) => available with { Seam = available.Seam with { Crops = crops } };
+
+        Check.True(Make(available) is not null, "The sample is a view that can be shown.");
+        var changes = new (string Name, Func<WpdV3SeamViewCrop, WpdV3SeamViewCrop> Change)[]
+        {
+            ("sticks out on the right", crop => crop with { Left = available.Width - crop.Width + 1 }),
+            ("sticks out at the bottom", crop => crop with { Top = available.Height - crop.Height + 1 }),
+            ("starts left of the picture", crop => crop with { Left = -1 }),
+            ("starts above the picture", crop => crop with { Top = -1 }),
+        };
+        foreach (var (name, change) in changes)
+        {
+            for (var index = 0; index < available.Seam.Crops.Count; index++)
+            {
+                var broken = available.Seam.Crops.ToArray();
+                broken[index] = change(broken[index]);
+                Check.True(Make(WithCrops(broken)) is null, $"A crop that {name} shows nothing (crop {index}).");
+            }
+        }
+
+        // The edges themselves are inside the picture: a crop that touches the right and the bottom edge is cut.
+        var touching = available.Seam.Crops.ToArray();
+        touching[0] = touching[0] with { Left = available.Width - touching[0].Width };
+        touching[2] = touching[2] with { Top = available.Height - touching[2].Height };
+        Check.True(Make(WithCrops(touching)) is not null, "A crop that ends at the last column and a crop that ends at the last row are cut.");
+
+        Check.True(Make(WithCrops(available.Seam.Crops.Take(2).ToArray())) is null, "Two crops show nothing.");
+        Check.True(Make(WithCrops(available.Seam.Crops.Concat(available.Seam.Crops.Take(1)).ToArray())) is null, "Four crops show nothing.");
+        Check.True(Make(available with { Seam = available.Seam with { Point = null } }) is null, "An available seam with no point shows nothing.");
+    }
+
+    // ---- The eight shapes of the client the Agent talks through ----
+
+    // A client with none of the three optional parts, and the three parts as default interface members, so that eight small classes make the
+    // eight combinations. Every press it takes is counted, and a read of the seam view is counted apart.
+    private abstract class ShapeClient : IWpdCameraAgentClientV3
+    {
+        public WpdV3SeamView? Answer { get; set; }
+        public int SeamReads { get; private set; }
+        public int PressesTaken { get; private set; }
+
+        public Task<WpdV3Reply<WpdV3SeamView>> ReadSeam()
+        {
+            SeamReads++;
+            return Task.FromResult(Answer is { } answer
+                ? WpdV3Reply<WpdV3SeamView>.Accepted(answer)
+                : WpdV3Reply<WpdV3SeamView>.Refused(Unsupported()));
+        }
+
+        public Task<WpdV3Reply<WpdV3PressResult>> Take(WpdV3Press press)
+        {
+            PressesTaken++;
+            return Task.FromResult(WpdV3Reply<WpdV3PressResult>.Accepted(new WpdV3PressResult { Press = press, PressId = "test-press" }));
+        }
+
+        public static WpdV3Refusal Unsupported() => new()
+        {
+            ResultCode = WpdCameraAgentProtocolV3.RefusalCodes.UnsupportedOperation,
+            Detail = WpdCameraAgentProtocolV3.RefusalDetails[WpdCameraAgentProtocolV3.RefusalCodes.UnsupportedOperation],
+        };
+
+        public IReadOnlyList<string> RegisteredAliases => [];
+        public WpdV3HelloResult? AcceptedHello => null;
+        public bool IsDistrusted => false;
+        public bool IsVersionMismatch => false;
+        public Task<WpdV3Reply<WpdV3HelloResult>> HelloAsync(CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<WpdV3Reply<WpdV3StateResult>> GetStateAsync(CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<WpdV3Reply<WpdV3PressResult>> PressAsync(WpdV3Press press, CancellationToken cancellationToken = default) => Take(press);
+        public Task<WpdV3Reply<WpdV3PressResult>> StepPositionAsync(string cameraAlias, WpdV3StepDirection direction, WpdV3StepSize size,
+            int seenSerial, CancellationToken cancellationToken = default) => Take(WpdV3Press.StepPosition);
+        public Task<WpdV3Reply<WpdV3PressResult>> CapturePairAsync(int seenSerial, CancellationToken cancellationToken = default) => Take(WpdV3Press.CapturePair);
+        public Task<WpdV3Reply<WpdV3PressResult>> FocusAsync(WpdV3Press action, string alias, CancellationToken cancellationToken = default) => Take(action);
+        public Task<WpdV3Reply<WpdV3PressResult>> ReturnToAutomaticAsync(int seenSerial, CancellationToken cancellationToken = default) =>
+            Take(WpdV3Press.ReturnToAutomatic);
+        public Task<WpdV3Reply<WpdV3PressResult>> AutoAdjustAsync(int seenSerial, CancellationToken cancellationToken = default) => Take(WpdV3Press.AutoAdjust);
+        public Task<WpdV3Reply<WpdV3PressResult>> ReleaseCameraHoldAsync(int seenHoldSerial, CancellationToken cancellationToken = default) =>
+            Take(WpdV3Press.ReleaseCameraHold);
+        public Task<WpdV3Reply<WpdV3PressResult>> ApproveCaptureSettingsAsync(int seenSettingsSerial, CancellationToken cancellationToken = default) =>
+            Take(WpdV3Press.ApproveCaptureSettings);
+        public Task<WpdV3Reply<WpdFrameResult>> GetFrameAsync(string cameraAlias, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<WpdV3Reply<WpdV3CompositeFrameResult>> GetCompositeFrameAsync(CancellationToken cancellationToken = default) => throw new NotSupportedException();
+    }
+
+    private interface IPreparationPart : IWpdRecordingDestinationPreparationClient
+    {
+        Task<WpdV3Reply<WpdV3RecordingDestinationPreparation>> IWpdRecordingDestinationPreparationClient.ReadRecordingDestinationPreparationAsync(
+            CancellationToken cancellationToken) =>
+            Task.FromResult(WpdV3Reply<WpdV3RecordingDestinationPreparation>.Refused(ShapeClient.Unsupported()));
+
+        Task<WpdV3Reply<WpdV3PressResult>> IWpdRecordingDestinationPreparationClient.PrepareRecordingDestinationAsync(
+            CancellationToken cancellationToken) =>
+            ((ShapeClient)this).Take(WpdV3Press.PrepareRecordingDestination);
+    }
+
+    private interface ISettingsPart : IWpdCameraSettingsClient
+    {
+        Task<WpdV3Reply<WpdV3CameraSettings>> IWpdCameraSettingsClient.ReadCameraSettingsAsync(CancellationToken cancellationToken) =>
+            Task.FromResult(WpdV3Reply<WpdV3CameraSettings>.Refused(ShapeClient.Unsupported()));
+
+        Task<WpdV3Reply<WpdV3PressResult>> IWpdCameraSettingsClient.CameraSettingsAsync(WpdV3CameraSettingsPress press,
+            CancellationToken cancellationToken) =>
+            ((ShapeClient)this).Take(WpdV3Press.CameraSettings);
+    }
+
+    private interface ISeamPart : IWpdSeamViewClient
+    {
+        Task<WpdV3Reply<WpdV3SeamView>> IWpdSeamViewClient.ReadSeamViewAsync(CancellationToken cancellationToken) => ((ShapeClient)this).ReadSeam();
+    }
+
+    private sealed class ShapeNone : ShapeClient;
+    private sealed class ShapeSeam : ShapeClient, ISeamPart;
+    private sealed class ShapeSettings : ShapeClient, ISettingsPart;
+    private sealed class ShapeSettingsSeam : ShapeClient, ISettingsPart, ISeamPart;
+    private sealed class ShapePreparation : ShapeClient, IPreparationPart;
+    private sealed class ShapePreparationSeam : ShapeClient, IPreparationPart, ISeamPart;
+    private sealed class ShapePreparationSettings : ShapeClient, IPreparationPart, ISettingsPart;
+    private sealed class ShapeAll : ShapeClient, IPreparationPart, ISettingsPart, ISeamPart;
+
+    // Whatever optional parts the Agent's client has, the client the lifecycle hands on has the same parts and no others, a read of the seam view
+    // reaches the client it wraps as it is and is not a press, and a press is still counted. The seam view in the three shapes that carry it
+    // besides other parts is the one that was missed first.
+    private static async Task SeamViewClientShapesAsync()
+    {
+        var answer = SeamAnswer("seam-view-available");
+        var shapes = new (bool Preparation, bool Settings, bool SeamView, Func<ShapeClient> Make)[]
+        {
+            (false, false, false, () => new ShapeNone()),
+            (false, false, true, () => new ShapeSeam()),
+            (false, true, false, () => new ShapeSettings()),
+            (false, true, true, () => new ShapeSettingsSeam()),
+            (true, false, false, () => new ShapePreparation()),
+            (true, false, true, () => new ShapePreparationSeam()),
+            (true, true, false, () => new ShapePreparationSettings()),
+            (true, true, true, () => new ShapeAll()),
+        };
+        Check.Equal(8, shapes.Select(shape => (shape.Preparation, shape.Settings, shape.SeamView)).Distinct().Count());
+        foreach (var shape in shapes)
+        {
+            var named = $"(preparation {shape.Preparation}, settings {shape.Settings}, seam view {shape.SeamView})";
+            var inner = shape.Make();
+            inner.Answer = answer;
+            Check.True((inner is IWpdRecordingDestinationPreparationClient) == shape.Preparation &&
+                       (inner is IWpdCameraSettingsClient) == shape.Settings && (inner is IWpdSeamViewClient) == shape.SeamView,
+                $"The test client has the parts it is named for {named}.");
+            using var process = new FakeProcess();
+            var run = new WpdAgentRun<IWpdCameraAgentClientV3>(process);
+            var talk = new WpdAgentTalkV3(_ => inner, new WpdAgentLifecycleOptions(), (_, _) => Task.CompletedTask, new WpdAgentAnswerTimes());
+            var client = talk.CreateClient(run, new UnusedTransport());
+            run.Attach(client);
+
+            Check.True((client is IWpdRecordingDestinationPreparationClient) == shape.Preparation, $"The preparation part is kept exactly when it is there {named}.");
+            Check.True((client is IWpdCameraSettingsClient) == shape.Settings, $"The settings part is kept exactly when it is there {named}.");
+            Check.True((client is IWpdSeamViewClient) == shape.SeamView, $"The seam view part is kept exactly when it is there {named}.");
+
+            if (shape.SeamView)
+            {
+                var reply = await ((IWpdSeamViewClient)client).ReadSeamViewAsync();
+                Check.True(inner.SeamReads == 1 && reply.Succeeded && ReferenceEquals(reply.Value, answer),
+                    $"The read reaches the client it wraps once and its answer comes back as it is {named}.");
+                Check.True(!run.PressAttempted && inner.PressesTaken == 0, $"Reading the seam view is not a press {named}.");
+                inner.Answer = null;
+                var refused = await ((IWpdSeamViewClient)client).ReadSeamViewAsync();
+                Check.True(inner.SeamReads == 2 && !refused.Succeeded && refused.Value is null &&
+                           refused.Refusal?.ResultCode == WpdCameraAgentProtocolV3.RefusalCodes.UnsupportedOperation,
+                    $"A refusal of the read comes back as it is {named}.");
+                Check.True(!run.PressAttempted, $"A refused read is not a press either {named}.");
+            }
+
+            var press = await client.CapturePairAsync(1);
+            Check.True(press.Succeeded && inner.PressesTaken == 1 && run.PressAttempted && !run.TryBeginEnding(),
+                $"A press is still a press, and an Agent that may have taken one is not ended by force {named}.");
+            if (shape.SeamView)
+            {
+                _ = await ((IWpdSeamViewClient)client).ReadSeamViewAsync();
+                Check.True(inner.SeamReads == 3 && inner.PressesTaken == 1, $"The seam view can be read after a press and still adds no press {named}.");
+            }
+        }
+    }
 }

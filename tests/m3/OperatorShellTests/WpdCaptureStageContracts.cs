@@ -26,6 +26,9 @@ internal static partial class WpdCaptureStageContracts
         await CameraSettingsWindowAsync();
         await CameraSettingsShutdownAsync();
         SeamReviewModel();
+        SeamReviewScaleIsPhysicalPixels();
+        SeamReviewShowsNothingThatCannotBeCut();
+        await SeamViewClientShapesAsync();
         await SeamReviewEntranceAsync();
         var root = Directory.CreateTempSubdirectory("a0-wpd-capture-screen-");
         var client = new FakeClient();
