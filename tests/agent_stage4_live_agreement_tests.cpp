@@ -43,6 +43,8 @@
 
 // Defined in agent_stage4_live_agreement_calibrated_tests.cpp (the second source of this program).
 int RunCalibratedLiveAgreementScenes(const std::filesystem::path& fixtures, int& checks_out, int& failures_out);
+// Defined in agent_recalibration_mark_tests.cpp (the third source of this program).
+int RunRecalibrationMarkScenes(const std::filesystem::path& fixtures, int& checks_out, int& failures_out);
 
 namespace {
 
@@ -366,6 +368,13 @@ int main(int argc, char* argv[]) {
     checks += calibrated_checks;
     failures += calibrated_failures;
     if (calibrated_status != 0 && calibrated_failures == 0) ++failures;
+    // The scenes of the mark of the calibration and of the code of the holds, in the third source. They run after the scenes above (each scene
+    // points the known folder at its own temporary folder and does not point it back). Their counts are added.
+    int mark_checks = 0, mark_failures = 0;
+    const int mark_status = RunRecalibrationMarkScenes(fs::path(argv[2]), mark_checks, mark_failures);
+    checks += mark_checks;
+    failures += mark_failures;
+    if (mark_status != 0 && mark_failures == 0) ++failures;
     std::cout << "agent stage 4 live agreement: " << checks << " checks, " << failures << " failed, 0 skipped\n";
     CoUninitialize();
     return failures == 0 ? 0 : 1;
