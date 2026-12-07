@@ -9,7 +9,7 @@ using A0CameraStitcher.M3.OperatorShell.Hardware;
 namespace A0CameraStitcher.M3.OperatorShell.ViewModels;
 
 /// <summary>The capture and review surface of an accepted stage-three session.</summary>
-public sealed class WpdCaptureStageViewModel : ObservableObject
+public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSettingsPanelHost
 {
     internal const string CalibrationText = "校正は開発用の画面で行ってください";
     private const string WaitingForState = "カメラ用のプログラムの状態を読み直しています";
@@ -19,6 +19,13 @@ public sealed class WpdCaptureStageViewModel : ObservableObject
     private const string SaveUnavailable = "書き出しを完了できませんでした";
     private const string PreparingRecordingDestination = "左右のカメラの記録先を準備しています";
     private const string UpdatingDisplay = "表示を更新しています";
+
+    // The reason code of a press refused because the panel or the confirmation it named was no longer the one on the screen.
+    private const string SeenSerialChangedCode = "seenSerialChanged";
+
+    // The longest the window waits, when it is closed, for the Agent's read or write of the camera settings to end. The Agent's own
+    // write takes up to 120 seconds, and it watches the camera for 12 more.
+    internal static readonly TimeSpan CameraSettingsCloseWait = TimeSpan.FromSeconds(150);
     private static readonly WpdV3Confirm RecordingDestinationConfirmation = new()
     {
         Text = "記録先をPCに取り込むためのカメラ内メモリーに切り替えます。設定の確認が終わったら、左右それぞれの結果を表示します。",
@@ -49,6 +56,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject
     private readonly RelayCommand _calibration;
     private readonly RelayCommand _openSettings;
     private readonly RelayCommand _closeSettings;
+    private readonly WpdCameraSettingsPanelViewModel _settingsPanel;
     private readonly CancellationTokenSource _lifetime = new();
     private CancellationTokenSource? _pollLifetime;
     private long _generation;
@@ -93,9 +101,9 @@ public sealed class WpdCaptureStageViewModel : ObservableObject
 
     // The window's opt-in test seam injects a fake client and an isolated LocalAppData directory.
     internal WpdCaptureStageViewModel(IWpdCameraAgentClientV3 client, string syntheticLocalApplicationData,
-        Func<byte[], ImageSource?>? decoder = null)
+        Func<byte[], ImageSource?>? decoder = null, WpdLiveStageOptions? options = null)
         : this(client, null, new WpdPairReviewService(syntheticLocalApplicationData),
-            new WpdLiveStageOptions { FrameDecoder = decoder })
+            (options ?? new WpdLiveStageOptions()) with { FrameDecoder = decoder ?? options?.FrameDecoder })
     {
     }
 
@@ -133,7 +141,9 @@ public sealed class WpdCaptureStageViewModel : ObservableObject
             OnPropertyChanged(nameof(Notice));
         }, () => ShowCalibration);
         _openSettings = new RelayCommand(() => SetSettings(true), () => IsPreparationVisible && !_busy);
-        _closeSettings = new RelayCommand(() => SetSettings(false), () => IsSettingsVisible && !_busy);
+        _settingsPanel = new WpdCameraSettingsPanelViewModel(this);
+        _closeSettings = new RelayCommand(() => SetSettings(false),
+            () => IsSettingsVisible && !_busy && !_settingsPanel.HoldsScreen);
     }
 
     internal Func<WpdV3Confirm, bool>? Confirm { get; set; }
@@ -272,6 +282,14 @@ public sealed class WpdCaptureStageViewModel : ObservableObject
     public ICommand CalibrationCommand => _calibration;
     public ICommand OpenSettingsCommand => _openSettings;
     public ICommand CloseSettingsCommand => _closeSettings;
+
+    /// <summary>The camera settings panel of the setup screen. It is shown only for an Agent that has the settings screen.</summary>
+    public WpdCameraSettingsPanelViewModel SettingsPanel => _settingsPanel;
+
+    // Why the button that returns to the preparation screen cannot be pressed while the settings panel is open or the Agent reads
+    // or writes the cameras: the Agent's own line above the settings buttons. Empty when nothing holds the screen.
+    public string ReturnToPreparationReason => IsSettingsVisible ? _settingsPanel.HoldReason : string.Empty;
+    public bool HasReturnToPreparationReason => ReturnToPreparationReason.Length > 0;
     public bool IsPreparationVisible => _result is null && !_showSettings;
     public bool IsSettingsVisible => _result is null && _showSettings;
     public bool IsResultVisible => _result is not null;
@@ -480,6 +498,11 @@ public sealed class WpdCaptureStageViewModel : ObservableObject
                 checkpoint = "read recording destination preparation";
                 await ReadRecordingDestinationPreparationAsync(client, token).ConfigureAwait(true);
             }
+            if (state is not null && IsSettingsVisible)
+            {
+                checkpoint = "read camera settings";
+                await ReadCameraSettingsAsync(client, token).ConfigureAwait(true);
+            }
             WpdV3CompositeFrameResult? frame = null;
             if (state is not null && IsPreparationVisible)
             {
@@ -571,6 +594,24 @@ public sealed class WpdCaptureStageViewModel : ObservableObject
             _notice = UnconfirmedOperation;
     }
 
+    // The settings screen is optional: an Agent without it answers UnsupportedOperation to the first read and is not asked again.
+    private async Task ReadCameraSettingsAsync(IWpdCameraAgentClientV3 client, CancellationToken token)
+    {
+        if (!_settingsPanel.WantsRead)
+            return;
+        if (client is not IWpdCameraSettingsClient settings)
+        {
+            _settingsPanel.ApplyRead(WpdV3Reply<WpdV3CameraSettings>.Refused(new WpdV3Refusal
+            {
+                ResultCode = WpdCameraAgentProtocolV3.RefusalCodes.UnsupportedOperation,
+                Detail = WpdCameraAgentProtocolV3.RefusalDetails[WpdCameraAgentProtocolV3.RefusalCodes.UnsupportedOperation],
+            }));
+            return;
+        }
+
+        _settingsPanel.ApplyRead(await settings.ReadCameraSettingsAsync(token).ConfigureAwait(true));
+    }
+
     private async Task ReadCameraPanesAsync(IWpdCameraAgentClientV3 client, WpdV3StateResult state, CancellationToken token)
     {
         if (_panes.Count == 0)
@@ -601,7 +642,8 @@ public sealed class WpdCaptureStageViewModel : ObservableObject
         {
             while (!_trustLost && !_closing && CurrentAgentIsRunning())
             {
-                var interval = _state?.Presses.Any(press => press.Press == WpdV3Press.StopLive && press.Allowed) == true
+                var interval = _state?.Presses.Any(press => press.Press == WpdV3Press.StopLive && press.Allowed) == true ||
+                    _settingsPanel.Busy
                     ? _options.ActivePollInterval : _options.IdlePollInterval;
                 await _delay(interval, token).ConfigureAwait(true);
                 await PollOnceAsync(token).ConfigureAwait(true);
@@ -646,6 +688,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject
         {
             ClearLiveImages();
             _recordingDestinationPreparation = null;
+            _settingsPanel.Reset();
         }
         if (!IsJoinedView || _state is null || _state.Composite.Status == WpdV3CompositeStatus.Unavailable)
         {
@@ -806,7 +849,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject
     }
 
     private async Task SendAsync(Func<IWpdCameraAgentClientV3, CancellationToken, Task<WpdV3Reply<WpdV3PressResult>>> send,
-        bool capture = false, bool recordingDestinationPreparation = false, Func<bool>? canSend = null)
+        bool capture = false, bool recordingDestinationPreparation = false, Func<bool>? canSend = null, bool settings = false)
     {
         if (capture)
             _capturePressDiagnostic = "not-sent";
@@ -827,7 +870,9 @@ public sealed class WpdCaptureStageViewModel : ObservableObject
                     return;
                 if (recordingDestinationPreparation && !CanStartRecordingDestinationPreparation)
                     return;
-                _sentAgainst = _state;
+                // A settings press names its own serials, which the Agent checks; it does not wait for the next state.
+                if (!settings)
+                    _sentAgainst = _state;
                 if (recordingDestinationPreparation)
                 {
                     _recordingDestinationPreparationRequested = true;
@@ -841,8 +886,11 @@ public sealed class WpdCaptureStageViewModel : ObservableObject
                         reply.Succeeded ? "request accepted" : "reply unavailable";
                 if (reply.Refusal is { } refusal)
                 {
-                    _notice = refusal.Text ?? (refusal.ResultCode == WpdCameraAgentProtocolV3.RefusalCodes.PressIdTableFull
-                        ? WpdCompositeStageText.PressTableFull : OperationRefused);
+                    // The sentence of the old-picture refusal is about the picture; a settings press that named an old panel is
+                    // answered by reading the panel again, below.
+                    if (!(settings && refusal.Code == SeenSerialChangedCode))
+                        _notice = refusal.Text ?? (refusal.ResultCode == WpdCameraAgentProtocolV3.RefusalCodes.PressIdTableFull
+                            ? WpdCompositeStageText.PressTableFull : OperationRefused);
                     if (capture)
                         _waitingForCapture = false;
                     if (recordingDestinationPreparation)
@@ -851,6 +899,9 @@ public sealed class WpdCaptureStageViewModel : ObservableObject
                         _waitingForRecordingDestinationPreparation = false;
                     }
                 }
+                // Whatever the Agent answered, the screen is drawn again from what it holds now.
+                if (settings)
+                    await ReadCameraSettingsAsync(active, _lifetime.Token).ConfigureAwait(true);
             }
             catch (Exception exception) when (exception is HardwareProtocolViolationException or HardwareCameraAgentServerIdentityException)
             {
@@ -934,10 +985,29 @@ public sealed class WpdCaptureStageViewModel : ObservableObject
 
     private void SetSettings(bool show)
     {
+        if (!show && _settingsPanel.HoldsScreen)
+            return;
         _showSettings = show;
         if (show && _recordingDestinationPreparation?.Status == WpdV3RecordingDestinationPreparationStatus.Idle)
             _recordingDestinationPreparation = null;
         NotifyControls();
+    }
+
+    // The settings panel sends nothing itself. Its press goes through the same lock and the same busy flag as every other press.
+    private bool SettingsPressAllowed => !_closing && TrustedStage && _state is not null && _screenAllowsActions &&
+        IsSettingsVisible && _sentAgainst is null && !RecordingDestinationPreparationActive && _client is IWpdCameraSettingsClient;
+
+    bool IWpdCameraSettingsPanelHost.CanPress => !_busy && SettingsPressAllowed;
+
+    Task IWpdCameraSettingsPanelHost.PressAsync(Func<WpdV3CameraSettingsPress?> make)
+    {
+        if (_busy || !SettingsPressAllowed)
+            return Task.CompletedTask;
+        WpdV3CameraSettingsPress? press = null;
+        return SendAsync(
+            (client, token) => ((IWpdCameraSettingsClient)client).CameraSettingsAsync(press!, token),
+            canSend: () => SettingsPressAllowed && (press = make()) is not null,
+            settings: true);
     }
 
     internal void Close()
@@ -959,6 +1029,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject
         await _agentIo.WaitAsync().ConfigureAwait(true);
         try
         {
+            await WaitForCameraSettingsAsync().ConfigureAwait(true);
             await ApplyStateAsync(null).ConfigureAwait(true);
             return _host is null
                 ? new WpdAgentShutdownResult(true, string.Empty)
@@ -967,6 +1038,29 @@ public sealed class WpdCaptureStageViewModel : ObservableObject
         finally
         {
             _agentIo.Release();
+        }
+    }
+
+    // A read or a write of the camera settings is the Agent's work and is not stopped from here. When the window is closed during one,
+    // it is waited for (the Agent's own line stays on the screen), up to the longest it can take; the shutdown that follows asks the
+    // Agent to stop, and an Agent that has not ended is not forced.
+    private async Task WaitForCameraSettingsAsync()
+    {
+        if (!_settingsPanel.Busy || _client is not IWpdCameraSettingsClient settings)
+            return;
+        var deadline = _options.UtcNow() + CameraSettingsCloseWait;
+        try
+        {
+            while (_settingsPanel.Busy && _options.UtcNow() < deadline)
+            {
+                await _delay(_options.ActivePollInterval, _lifetime.Token).ConfigureAwait(true);
+                _settingsPanel.ApplyRead(await settings.ReadCameraSettingsAsync(_lifetime.Token).ConfigureAwait(true));
+                NotifyControls();
+            }
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            // The Agent could not be read any more: the shutdown below goes on and asks it to stop.
         }
     }
 
@@ -988,6 +1082,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject
         _calibration.NotifyCanExecuteChanged();
         _openSettings.NotifyCanExecuteChanged();
         _closeSettings.NotifyCanExecuteChanged();
+        _settingsPanel.NotifyHostChanged();
     }
 
     private ImageSource? TryDecode(byte[] jpeg)
