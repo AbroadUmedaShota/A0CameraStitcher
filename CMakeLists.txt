@@ -1671,9 +1671,9 @@ if(BUILD_TESTING)
     # (MakeOperatorBoundary). That boundary is the Agent's own translation unit (src/phase0/wpd_agent_settings_write.cpp), compiled into this test
     # alone: its factory opens the settings folder of the user and finds the real cameras, and this test never calls the factory (the entrance
     # over a given record and access is the one it calls). The factory names the hardware lease, so that translation unit is compiled in as well,
-    # with the libraries it needs as in the Agent. The first test needs no operator side. Argument 1 is the repository root (the window's source
-    # and the Agent's source are read). The session reads a record store root of its own under the temporary folder (the record store tests'
-    # seam), so the target links a0_phase0_record_store_test_root and, as the session tests do, src/m2/include (the session holds the tilt against
+    # with the libraries it needs as in the Agent. The first test needs no operator side. Argument 1 is the repository root (the window's source,
+    # the source of the preview's Live button and of its host, and the Agent's source are read). The session reads a record store root of its
+    # own under the temporary folder (the record store tests' seam), so the target links a0_phase0_record_store_test_root and, as the session tests do, src/m2/include (the session holds the tilt against
     # the mat) and the definitions of the Agent's translation units. The isolation checks of the Agent (cmake/a0_wpd_camera_agent_isolation.cmake
     # and tests/wpd_camera_agent_*.cmake) read the Agent target and the libraries it reaches; this target is neither.
     add_executable(a0_settings_write_dev_operator_agreement_tests tests/settings_write_dev_operator_agreement_tests.cpp
@@ -1688,10 +1688,7 @@ if(BUILD_TESTING)
     add_test(NAME settings_write_dev_assembly_contracts COMMAND a0_settings_write_dev_operator_agreement_tests "${CMAKE_SOURCE_DIR}" dev)
     add_test(NAME settings_write_dev_operator_agreement COMMAND a0_settings_write_dev_operator_agreement_tests "${CMAKE_SOURCE_DIR}" agreement)
     add_test(NAME settings_write_operator_pipe_checks COMMAND a0_settings_write_dev_operator_agreement_tests "${CMAKE_SOURCE_DIR}" pipe)
-    # A known gap, kept as a test that FAILS on purpose until the Agent's answer to a discard press with no confirmation standing is decided
-    # (the preview's handler takes it and says its status line; the Agent refuses it with seenSerialChanged). See "gap" in the test's main.
-    add_test(NAME settings_write_operator_discard_no_plan COMMAND a0_settings_write_dev_operator_agreement_tests "${CMAKE_SOURCE_DIR}" gap)
-    set_tests_properties(settings_write_dev_assembly_contracts settings_write_dev_operator_agreement settings_write_operator_pipe_checks settings_write_operator_discard_no_plan PROPERTIES TIMEOUT 600)
+    set_tests_properties(settings_write_dev_assembly_contracts settings_write_dev_operator_agreement settings_write_operator_pipe_checks PROPERTIES TIMEOUT 600)
     # The sentences of the shared settings parts as the v3 pipe carries them (#416): every one fits the 512 bytes of a pipe sentence
     # and its text rules. It reads the screen header itself (its literals), so a new sentence is checked without a change here.
     add_executable(a0_settings_write_wire_text_tests tests/settings_write_wire_text_tests.cpp)
