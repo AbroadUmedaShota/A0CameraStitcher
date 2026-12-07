@@ -2503,6 +2503,20 @@ if(BUILD_TESTING)
             a0_defer_to_end_of_configure(a0_assert_no_link_dependency ${a0_agent_stage2_test}
                 FORBIDDEN_LIBRARIES a0_m2_content_registration a0_m2_capture_registration a0_m2_offline_stitcher)
         endforeach()
+        # The development preview and the camera agent place the live C the same way from the same Live View (#351, #437, the agreement (b)): the
+        # window's assembly of the shared functions against the real stage 2 dispatcher and session, with the scripted entrance and with the real
+        # estimator (this test links the estimator; the stage 2 tests above do not). No camera, no pipe, no window.
+        add_executable(a0_live_estimate_dev_operator_agreement_tests tests/live_estimate_dev_operator_agreement_tests.cpp)
+        target_include_directories(a0_live_estimate_dev_operator_agreement_tests PRIVATE src/phase0/include src/common/include tests)
+        target_compile_definitions(a0_live_estimate_dev_operator_agreement_tests PRIVATE UNICODE _UNICODE NOMINMAX)
+        target_link_libraries(a0_live_estimate_dev_operator_agreement_tests PRIVATE ${a0_agent_stage2_libraries} ${a0_agent_stage2_test_libraries}
+            a0_m2_content_registration a0_live_view_map_nominal)
+        if(MSVC)
+            target_compile_options(a0_live_estimate_dev_operator_agreement_tests PRIVATE /W4 /permissive- /EHsc /fp:precise /utf-8)
+        endif()
+        add_test(NAME live_estimate_dev_operator_agreement_contracts COMMAND a0_live_estimate_dev_operator_agreement_tests "${CMAKE_SOURCE_DIR}"
+            "${CMAKE_SOURCE_DIR}/tests/fixtures/rig-profile-v2")
+        set_tests_properties(live_estimate_dev_operator_agreement_contracts PROPERTIES TIMEOUT 1800)
     endif()
 
     add_executable(a0_dual_bound_live_view_tests
