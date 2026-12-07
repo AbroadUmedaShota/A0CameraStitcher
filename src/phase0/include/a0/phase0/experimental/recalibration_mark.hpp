@@ -65,7 +65,8 @@ inline constexpr std::size_t kRecalibrationMarkNameDigits=16;
         kind==RecalibrationUnverifiedKind::unchecked?RecalibrationMarkState::unchecked:RecalibrationMarkState::checked;
 }
 
-// The spelling of a state in the camera agent's answers (docs/HARDWARE_CAMERA_AGENT_WPD_DUAL_V4.md, `inForce.mark`).
+// The spelling of a state in the camera agent's answers (the optional part `calibration` of docs/HARDWARE_CAMERA_AGENT_WPD_DUAL_V3.md,
+// `inForce.mark`).
 [[nodiscard]] inline std::string_view RecalibrationMarkStateCode(RecalibrationMarkState state){
     switch(state){
     case RecalibrationMarkState::not_calibrated:return "notCalibrated";

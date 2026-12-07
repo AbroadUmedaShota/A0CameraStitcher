@@ -1,8 +1,9 @@
 #pragma once
 // The flow of the one-button recalibration of camera B on the mat: the stages, what can be pressed in each, and why a press is refused.
 // Header only, no window, no camera, no file, no clock. The names of the stages, the presses and the refusals, and the order in which
-// refusals are looked for, are those of docs/HARDWARE_CAMERA_AGENT_WPD_DUAL_V4.md ("calibration", "PressNotAllowed" and the table of the
-// presses during a calibration); the spelling of every name that crosses the pipe is given by the *Code functions below.
+// refusals are looked for, are those of the optional part `calibration` of docs/HARDWARE_CAMERA_AGENT_WPD_DUAL_V3.md (the answer, the
+// Recalibration press, its refusals and the table of the presses during a calibration); the spelling of every name that crosses the pipe
+// is given by the *Code functions below.
 //
 // The machine is a value (RecalibrationFlowState) and one function (RecalibrationFlowApply):
 //   state + event + facts of the host  ->  accepted or refused (with the reason), the next state, and what the host must do (effects).
