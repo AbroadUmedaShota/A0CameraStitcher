@@ -3339,7 +3339,9 @@ endif()
 #  - wpd_camera_agent_entry_contracts: three options only, arguments checked before the lease, the stage 3 dispatcher and session in the
 #    main; bad invocations exit with 2.
 #  - wpd_camera_agent_session_contracts: the session source does not call a function that sends to the camera, and the files of the
-#    estimate's path name nothing of the way to the camera.
+#    estimate's path name nothing of the way to the camera (the frame, hand lane, placement and stage 2 hand headers included).
+#  - wpd_camera_agent_estimate_header_contracts: the estimate header holds its nine directives and its three definitions only, the body of
+#    its entrance is the fixed one, and it names no word of the file system or the record writer; it reads that one file.
 if(BUILD_TESTING AND A0_BUILD_WPD_CAMERA_AGENT AND MSVC)
     set(a0_agent_check_dir "${CMAKE_BINARY_DIR}/wpd_camera_agent_source_check")
     set(a0_agent_definitions "$<TARGET_PROPERTY:A0CameraStitcher.WpdCameraAgent,COMPILE_DEFINITIONS>")
@@ -3436,4 +3438,11 @@ if(BUILD_TESTING AND A0_BUILD_WPD_CAMERA_AGENT AND MSVC)
             "-DWORK_DIR=${a0_agent_check_dir}/session_copies"
             -P "${CMAKE_SOURCE_DIR}/tests/wpd_camera_agent_session_source_tests.cmake")
     set_tests_properties(wpd_camera_agent_session_contracts PROPERTIES TIMEOUT 120)
+    # The shape of the estimate header of the live C (#351, #437): its directives, its three definitions and the body of its entrance.
+    # It reads that one file, so it needs no build product.
+    add_test(NAME wpd_camera_agent_estimate_header_contracts
+        COMMAND "${CMAKE_COMMAND}"
+            "-DSOURCE_ROOT=${CMAKE_SOURCE_DIR}"
+            -P "${CMAKE_SOURCE_DIR}/tests/wpd_camera_agent_estimate_header_tests.cmake")
+    set_tests_properties(wpd_camera_agent_estimate_header_contracts PROPERTIES TIMEOUT 300)
 endif()

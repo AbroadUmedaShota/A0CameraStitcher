@@ -1152,9 +1152,11 @@ function(a0_include_directives text out_estimate out_computed)
     set(computed 0)
     foreach(directive IN LISTS directives)
         string(REGEX REPLACE "//.*$" "" directive "${directive}")
+        # The file names are matched whatever the letters are: the file system of the build does not tell them apart.
+        string(TOLOWER "${directive}" lowered)
         if(NOT directive MATCHES "^\n[ \t]*(#|%:)[ \t]*include[ \t]*[<\"]")
             math(EXPR computed "${computed}+1")
-        elseif(directive MATCHES "[</\"]live_registration_estimate[.]hpp[ \t]*[>\"]")
+        elseif(lowered MATCHES "[</\"]live_registration_estimate[.]hpp[ \t]*[>\"]")
             math(EXPR estimate "${estimate}+1")
         endif()
     endforeach()
@@ -2320,6 +2322,8 @@ a0_estimate_reads_of("${estimate_main_raw}" "${estimate_session_raw}\n#include A
 a0_expect("a computed include in the v2 session" reads_result "wpd_camera_agent_v2_session[.]hpp includes a name that is not written in quotes")
 a0_estimate_reads_of("${estimate_main_raw}" "${estimate_session_raw}\n  #  include <a0\\phase0\\experimental\\live_registration_estimate.hpp> // [x;y]\n" reads_result)
 a0_expect("the estimate header included with backslashes and a comment" reads_result "wpd_camera_agent_v2_session[.]hpp includes the estimate header")
+a0_estimate_reads_of("${estimate_main_raw}" "${estimate_session_raw}\n#include \"A0/Phase0/Experimental/Live_Registration_Estimate.HPP\"\n" reads_result)
+a0_expect("the estimate header included with other letters" reads_result "wpd_camera_agent_v2_session[.]hpp includes the estimate header")
 
 # A comment in the main changes nothing: the main with the names and the include in comments has the same violations as the real main.
 a0_strip_comments("${main_raw}\n// boundaries.live_estimate = ConnectedLiveEstimatorEntrance();\n/* EstimateLiveRegistration(in,design); */\n// ${estimate_include}\n" commented_main)
