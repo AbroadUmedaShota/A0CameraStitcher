@@ -1,0 +1,66 @@
+{
+  "schemaVersion": "a0.camera-agent.wpd-dual.v3",
+  "simulation": false,
+  "marker": "WpdDual",
+  "requestId": "wd-0910",
+  "success": true,
+  "resultCode": "Calibration",
+  "payload": {
+    "phase": "computing",
+    "flowSerial": 481264,
+    "entryRows": [
+      {
+        "kind": "text",
+        "text": "校正は、カメラを設置した後、カメラを動かした後、アプリが勧めた時に行います。図面を替えるたびには要りません。"
+      },
+      {
+        "kind": "text",
+        "text": "校正の間は、カメラの高さ・ピントリング・ズームに触らないでください。"
+      },
+      {
+        "kind": "text",
+        "text": "校正の直後の水準器は前の値のままです。新しくするには、図面を外してマットだけで 1 回撮ってください。"
+      }
+    ],
+    "rows": [
+      {
+        "kind": "head",
+        "text": "校正を計算しています"
+      },
+      {
+        "kind": "text",
+        "text": "ライブは止めています。終わるまで数分かかります。"
+      },
+      {
+        "kind": "progress",
+        "text": "いま: マットの方眼を読んでいます（この段は 12 秒 目）"
+      },
+      {
+        "kind": "progress",
+        "text": "ここまでの時間: 1 分 5 秒"
+      },
+      {
+        "kind": "progress",
+        "text": "途中で止める時は「中止」を押してください。何も書き換えません。"
+      }
+    ],
+    "busy": false,
+    "choices": [
+      {
+        "action": "abort",
+        "label": "中止",
+        "enabled": true,
+        "reason": "",
+        "safe": false
+      }
+    ],
+    "outcome": null,
+    "inForce": {
+      "sequence": 3,
+      "mark": "checked",
+      "chip": "",
+      "rows": []
+    },
+    "suggest": null
+  }
+}

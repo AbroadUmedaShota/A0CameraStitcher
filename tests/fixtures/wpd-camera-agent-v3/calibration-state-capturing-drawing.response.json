@@ -1,0 +1,46 @@
+{
+  "schemaVersion": "a0.camera-agent.wpd-dual.v3",
+  "simulation": false,
+  "marker": "WpdDual",
+  "requestId": "wd-0910",
+  "success": true,
+  "resultCode": "Calibration",
+  "payload": {
+    "phase": "capturingDrawing",
+    "flowSerial": 481263,
+    "entryRows": [
+      {
+        "kind": "text",
+        "text": "校正は、カメラを設置した後、カメラを動かした後、アプリが勧めた時に行います。図面を替えるたびには要りません。"
+      },
+      {
+        "kind": "text",
+        "text": "校正の間は、カメラの高さ・ピントリング・ズームに触らないでください。"
+      },
+      {
+        "kind": "text",
+        "text": "校正の直後の水準器は前の値のままです。新しくするには、図面を外してマットだけで 1 回撮ってください。"
+      }
+    ],
+    "rows": [
+      {
+        "kind": "head",
+        "text": "校正（2/2）"
+      },
+      {
+        "kind": "progress",
+        "text": "両台のシャッターを 1 回ずつ切って、原画像を保存しています（最長 180 秒）。終わるまで、カメラやアプリに触らないでください。"
+      }
+    ],
+    "busy": true,
+    "choices": [],
+    "outcome": null,
+    "inForce": {
+      "sequence": 3,
+      "mark": "checked",
+      "chip": "",
+      "rows": []
+    },
+    "suggest": null
+  }
+}

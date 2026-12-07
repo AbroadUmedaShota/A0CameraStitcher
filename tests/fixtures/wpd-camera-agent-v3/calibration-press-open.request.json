@@ -1,0 +1,12 @@
+{
+  "schemaVersion": "a0.camera-agent.wpd-dual.v3",
+  "simulation": false,
+  "marker": "WpdDual",
+  "requestId": "wd-0201",
+  "operation": "press",
+  "payload": {
+    "press": "Recalibration",
+    "pressId": "31313131313131313131313131313131",
+    "action": "open"
+  }
+}

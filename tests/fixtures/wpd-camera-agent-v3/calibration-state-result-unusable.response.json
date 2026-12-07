@@ -1,0 +1,72 @@
+{
+  "schemaVersion": "a0.camera-agent.wpd-dual.v3",
+  "simulation": false,
+  "marker": "WpdDual",
+  "requestId": "wd-0910",
+  "success": true,
+  "resultCode": "Calibration",
+  "payload": {
+    "phase": "result",
+    "flowSerial": 481265,
+    "entryRows": [
+      {
+        "kind": "text",
+        "text": "校正は、カメラを設置した後、カメラを動かした後、アプリが勧めた時に行います。図面を替えるたびには要りません。"
+      },
+      {
+        "kind": "text",
+        "text": "校正の間は、カメラの高さ・ピントリング・ズームに触らないでください。"
+      },
+      {
+        "kind": "text",
+        "text": "校正の直後の水準器は前の値のままです。新しくするには、図面を外してマットだけで 1 回撮ってください。"
+      }
+    ],
+    "rows": [
+      {
+        "kind": "head",
+        "text": "この校正は使えません"
+      },
+      {
+        "kind": "refusal",
+        "text": "カメラの向きが変わったようです（傾きが許容を超えています）。チャートでの校正が要ります。技術担当へ知らせてください"
+      },
+      {
+        "kind": "text",
+        "text": "この校正は保存できません。前の校正のままです。"
+      }
+    ],
+    "busy": false,
+    "choices": [
+      {
+        "action": "retake",
+        "label": "撮り直す",
+        "enabled": true,
+        "reason": "",
+        "safe": false
+      },
+      {
+        "action": "quit",
+        "label": "やめる（前の校正のまま）",
+        "enabled": true,
+        "reason": "",
+        "safe": true
+      }
+    ],
+    "outcome": {
+      "outcomeId": 733143,
+      "verdict": "unusable",
+      "unverifiedKind": "none",
+      "runId": "run-222-2",
+      "images": [],
+      "seamColumns": null
+    },
+    "inForce": {
+      "sequence": 3,
+      "mark": "checked",
+      "chip": "",
+      "rows": []
+    },
+    "suggest": null
+  }
+}

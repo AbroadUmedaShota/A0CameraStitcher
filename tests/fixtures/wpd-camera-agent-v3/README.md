@@ -131,3 +131,39 @@
 - 値は全部作り物（2400 × 1800 の画像、継ぎ目の列 1203、`run-111-1`、並びだけが意味を持つ SHA-256）。上中下の範囲は、共有の計画（升 481 × 640・間 8）が作る形に合わせた（幅 481 で継ぎ目の列が中央の 240 番目。行は 0〜639・580〜1219・1160〜1799）
 - ボタンと案内の文は、共有の `seam_view_text.hpp` の文と同じ字。数字の行（`lines`）は、空の行を含む形の見本で、中身は作り物（※実際に共有の部品が作る文との字の一致は、セッションをつなぐ票 A3 の試験で見る。未検証）
 - `point` の `x`・`y` は、撮影結果の `gate.maxPx` と同じ書き方の数（整数部 9 桁まで・小数 6 桁まで・符号なし）。半画素を持てるように小数で書く
+
+## ワンボタン校正（任意。#351、#439）
+
+操作 `calibration` と押下 `Recalibration` の見本。`index.json` の `cases` には入れず、別の節 `calibration` に一覧と表（`phases`・`actions`・`verdicts`・`unverifiedKinds`・`imageParts`・`marks`・`pressNotAllowedCodes`・`limits`）を置く（`cases` の数と固定の表は変えない）。名は `calibration` で始める（`state-`・`refuse-`・`press-` の頭で数える試験に掛からない）。事例の `kind` は `accept`（読み手が受ける）・`refuse`（断り）・`invalid`（答えの中で決まる決まりを 1 つ破った答え。読み手が違反にする）。`offered` が偽の事例は、校正を組み込んでいない Agent の答え。C++ の codec の試験と C# の codec の試験が、この節を同じように読む。
+
+| 見本 | 本数 | 状態 |
+| --- | --- | --- |
+| `calibration.request.json` | 1 | 読みの頼み（`payload` は `{}`）。`calibration-state-*`・`calibration-invalid-*`・`calibration-unsupported` は、この `requestId`（`wd-0910`）の答え |
+| `calibration-state-<名前>` | 29 | `calibration` の答え。9 段（`idle`・`guide`・`capturingMat`・`awaitingDrawing`・`capturingDrawing`・`computing`・`result`・`committing`・`composing`）、判定 3 つ（`usable`・`usableUnverified`・`unusable`）、`unverifiedKind` 3 つ、印 5 つを全部含む。答えは 9 項目だけで、`state` の外側と `capture` は持たない |
+| `calibration-press-<action>` | 9 組 | 9 つの `action` の押下とその受け。受けは要求の欄をそのまま返す。番号は組になる答えの番号（`shoot-mat`・`leave` は `calibration-state-guide`、`shoot-drawing` は `-awaiting-drawing`、`abort` は `-computing`、`use`・`retake`・`quit` は `-result-usable`、`use-unchecked` は `-result-unchecked` の `flowSerial` と `outcomeId`）。`open` は番号を持たない |
+| `calibration-refuse-<符号>-<action>` ほか | 28 組 | 押下の断り。`PressNotAllowed` 15 組（7 つの符号を全部。`seenSerialChanged` は 6 つの `action`）、`UnexpectedField` 4 組、`InvalidFieldType` 4 組、`UnknownPress` 3 組、`InvalidPressId` 1 組、`PressAlreadySeen` 1 組（`calibration-press-use` と同じ `pressId`） |
+| `calibration-invalid-<名前>` | 15 | 答えの中で決まる決まりを 1 つ破った答え |
+| `calibration-unsupported` | 1 | 組み込んでいない Agent の `UnsupportedOperation`。撮影用アプリは入口を出さない |
+| `calibration-press-unsupported` | 1 組 | 同じ Agent に `Recalibration` を送った時の `UnknownPress` |
+| `calibration-extra-field` | 1 組 | 読みの頼みに欄を足した時の `UnexpectedField` |
+
+- 答えの 9 項目は、書き手の順（`phase`・`flowSerial`・`entryRows`・`rows`・`busy`・`choices`・`outcome`・`inForce`・`suggest`）のまま。C++ の試験は、読んだ答えを書き直して同じバイトになる事を見る
+- `calibration-invalid-*` が破る決まり（1 つずつ。`outcome-seam-columns` だけ、画像に `sample` が無いのに `seamColumns` がある形で 2 つに触れる）: `alias-in-text`（文に台の名前）・`computing-not-busy`（`busy`）・`disabled-without-reason`（`enabled` と `reason`）・`flow-serial-zero`（`flowSerial` が 0）・`guide-choice-order`（選びの順）・`idle-with-outcome`（`outcome` が出る段でない）・`inforce-chip-empty`（印と `chip`）・`inforce-null-sequence`（`sequence` が `null` で印が `notCalibrated` でない）・`outcome-duplicate-part`（同じ `part` が 2 つ）・`outcome-kind`（`verdict` と `unverifiedKind`）・`outcome-seam-columns`・`result-choices`（判定と選び）・`row-kind`（`kind` が英字でない）・`suggest-in-guide`（`idle` 以外の `suggest`）・`time-in-text`（文に時刻）
+- 断りの番号は `PressNotAllowed` の符号 7 つだけ（`liveNotRunning`・`captureRunning`・`seenSerialChanged`・`compositeNotReady`・`cameraHold`・`holdRecordUnreadable`・`settingsWriteHold`）。細かい理由は答えに出ない（`calibration.rows` の `refusal` 行が言う）ので、同じ符号・同じ `action` の別の理由は 1 つにまとめた
+- 要求は、欄の読む順（`action` → 欄の組 → 番号の型と範囲 → `pressId`）の見本にもなる。`calibration-refuse-unknown-press-action-bad-press-id` は、知らない `action` と書式の違う `pressId` が重なる時に `UnknownPress` になる（`action` が先）事を言う
+- 文は、閉じた候補 `29cbd9d9` の v4 の見本の文のまま。共有の文の部品（`recalibration_text.hpp`・`capture_stage_text.hpp`）が作った物で、数（`0.4 mm`・`1.6 px` など）は切りのよい作り物の値。61 の文のうち 53 は `recalibration_text.hpp` などの校正の部品に同じ字で在り（2026-12-08、ソースを字で突き合わせた）、残りは数を書式で組む文と `capture_stage_text.hpp` などの文（字の突き合わせは校正の部品の名前を持つソースだけに掛けた）。この版の部品が今も同じ字を作る事は未検証（`state` の見本と同じ扱い）
+- run の ID は `run-222-2`、`sha256` は並びだけが意味を持つ作り物。画像は線で運ばないので、ファイルは無い
+
+### v4 の見本からの写し
+
+元は `git show 29cbd9d9:tests/fixtures/wpd-camera-agent-v4/…` の `state-cal-*` 30・`press-recal-*` 18（9 組）・`refuse-recal-*` 62（31 組）・`invalid-cal-*` 22。写しの道具と照合は作業メモの `calibration-v3-samples-work`（`gen_v3cal.py`・`check_v3cal.py`）。
+
+- 答えは `state` の外側を外して `calibration` の 9 項目だけにした。`capture.purpose` は持たない
+- v4 の押下 5 つ（`RecalibrationOpen`・`Shoot`・`Abort`・`Decide`・`Leave`）は、1 つの押下 `Recalibration` と `action` に直した（`shot`・`decision` の語は `action` の語）。断りの符号は、v4 の細かい語（`flowChanged`・`shotNotOffered`・`lifetimeShort` など）を、7 つの符号に寄せた
+- 写さなかった物（後の票で Agent の試験が持つ）
+  - `state-cal-capturing-mat-stopping-live`: `calibration` の答えが `state-cal-capturing-mat` と同じ。違いは `state` の `capture.status` にあって、答えには出ない
+  - `refuse-recal-open-busy`: 校正がもう開いている時の `open`。文書は `seenSerialChanged`、desk の符号の表は `compositeNotReady` で食い違うので、決まるまで見本にしない
+  - 別の見本にまとめた断り 6 組: `shoot-condition-changed`・`shoot-registration-changed`（`shoot-not-offered` へ）、`decide-flow-changed`（`decide-outcome-changed` へ）、`open-lifetime-short`（`open-composite-not-ready` へ）、`shoot-lifetime-short`・`shoot-no-condition`（`shoot-composite-not-ready` へ）
+  - `refuse-*-calibrating` と `refuse-capture-running-recal-leave`（14 本）: 校正の間の別の押下の断り。`state` と突き合わせる表で、Agent の試験（T5）が持つ
+  - state と突き合わせる `invalid-cal-*` 7 種（`capture-allowed-code`・`capture-allowed-in-guide`・`capturing-mat-wrong-purpose`・`choice-press-mismatch`・`failed-shot-choices`・`holds-listed-unreadable`・`purpose-none-while-running`）: 答えだけでは決まらない。Agent の試験（T4・T5）が持つ。なお `invalid-cal-result-choices` は答えの中で決まるので、写した（設計メモの 8 種の内に数えてあったのは誤り）
+- 新しく足した物（v4 に無い）: 読みの頼みに欄を足した断り、`action` が無い・文字列でない押下、書式の違う `pressId`、同じ `pressId` の使い回し、組み込んでいない Agent の `UnknownPress`

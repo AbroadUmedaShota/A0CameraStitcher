@@ -1,0 +1,14 @@
+{
+  "schemaVersion": "a0.camera-agent.wpd-dual.v3",
+  "simulation": false,
+  "marker": "WpdDual",
+  "requestId": "wd-0202",
+  "success": true,
+  "resultCode": "PressAccepted",
+  "payload": {
+    "press": "Recalibration",
+    "pressId": "32323232323232323232323232323232",
+    "action": "shootMat",
+    "seenFlowSerial": 481260
+  }
+}
