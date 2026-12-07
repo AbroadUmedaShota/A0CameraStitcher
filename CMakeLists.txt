@@ -2158,7 +2158,7 @@ if(BUILD_TESTING)
         # the composite's pixels, the PNG record, and the inspector (--export-seam-crops, --seam-crops-smoke). No camera.
         add_executable(a0_seam_crops_tests tests/seam_crops_tests.cpp)
         target_include_directories(a0_seam_crops_tests PRIVATE src/phase0/include)
-        target_link_libraries(a0_seam_crops_tests PRIVATE a0_m2_offline_stitcher a0_m2_fixed_composite a0_m2_fixed_composite_v2 a0_m2_capture_registration a0_m2_rig_profile_v2 a0_phase0_core ole32 windowscodecs a0_m2_fixed_composite_condition_writer a0_m2_still_review_folder_reserve)
+        target_link_libraries(a0_seam_crops_tests PRIVATE a0_m2_offline_stitcher a0_m2_fixed_composite a0_m2_fixed_composite_v2 a0_m2_capture_registration a0_m2_rig_profile_v2 a0_phase0_core ole32 windowscodecs a0_m2_fixed_composite_condition_writer a0_m2_still_review_folder_reserve psapi)
         target_compile_definitions(a0_seam_crops_tests PRIVATE NOMINMAX)
         if(MSVC)
             target_compile_options(a0_seam_crops_tests PRIVATE /W4 /permissive- /EHsc /utf-8)
@@ -2168,6 +2168,21 @@ if(BUILD_TESTING)
         # (report v8) reviews with the real writer and opens them in the window and in the export (#418).
         add_test(NAME seam_crops_contracts COMMAND a0_seam_crops_tests $<TARGET_FILE:A0CameraStitcher.StillReview> "${CMAKE_SOURCE_DIR}/tests/fixtures/rig-profile-v2")
         set_tests_properties(seam_crops_contracts PROPERTIES TIMEOUT 1500)
+        # The window of a registered report (v8, v9) on a narrow, tall screen, and the window that opens with the seam crops: the same
+        # executable, run with the third argument "open", does only that section.
+        add_test(NAME still_review_open_contracts COMMAND a0_seam_crops_tests $<TARGET_FILE:A0CameraStitcher.StillReview> "${CMAKE_SOURCE_DIR}/tests/fixtures/rig-profile-v2" open)
+        set_tests_properties(still_review_open_contracts PROPERTIES TIMEOUT 900)
+        # The arguments of the inspector, read and written (still_review_launch.hpp): a window for a person and a test run are told apart by the
+        # flags, never by the number of arguments; the command line a caller writes reads back as the same paths. Pure: no window, no file.
+        add_executable(a0_still_review_launch_tests tests/still_review_launch_tests.cpp)
+        target_include_directories(a0_still_review_launch_tests PRIVATE src/phase0/include)
+        target_link_libraries(a0_still_review_launch_tests PRIVATE shell32)
+        target_compile_definitions(a0_still_review_launch_tests PRIVATE NOMINMAX)
+        if(MSVC)
+            target_compile_options(a0_still_review_launch_tests PRIVATE /W4 /permissive- /EHsc /utf-8)
+        endif()
+        add_test(NAME still_review_launch_contracts COMMAND a0_still_review_launch_tests)
+        set_tests_properties(still_review_launch_contracts PROPERTIES TIMEOUT 120)
         # The command line of StillReview that makes and revises the fixed composite condition v3 (#417 SRV): the argument reader, the report,
         # the progress notice and the real executable on temporary folders; the third argument is the policy file template of docs/examples.
         # Camera and window free.

@@ -8,6 +8,8 @@
 #include "a0/m2/experimental/fixed_composite_condition_v3.hpp"
 #include "a0/m2/experimental/fixed_composite_condition_v2.hpp"
 #include "a0/m2/experimental/fixed_composite_creation.hpp"
+#include "a0/m2/experimental/fixed_composite_creation_v3.hpp"
+#include "a0/m2/experimental/seam_blend.hpp"
 #include "a0/m2/experimental/fixed_composite_selection.hpp"
 #include "a0/m2/experimental/fixed_scale_correction.hpp"
 #include "a0/m2/experimental/fixed_scale_correction_v2.hpp"
@@ -177,5 +179,19 @@ inline ConfirmedPosition HandPosition(const Settings& s){
     p.source=ConfirmedPositionSource::manual;p.serial=4;p.condition_sha256=s.loaded.file_sha256;
     p.base_source=ConfirmedPositionSource::auto_start;p.manual_entered=HandCounts{-3,1,-1};
     return p;
+}
+// A position of this condition that a person set by hand and that the JPEG cannot use: the mapping it draws fails the cheap cover check (the
+// seam outside the overlap, or an output pixel that no camera covers), so the capture makes the composite at the condition's own position (level
+// G4) and records the position as not used. The pose is the hand position's (inside the pose envelope, which a hand step must be); the height
+// of the paper surface is raised in doubling steps until the check refuses it (the search of tests/confirmed_position_cover_tests.cpp). A
+// sample value of a test. Throws when no height up to the search's end is refused.
+inline ConfirmedPosition UnusedHandPosition(const Settings& s){
+    auto position=HandPosition(s);
+    for(double height_mm=2;height_mm<=600;height_mm*=2){
+        position.mapping.surface.h0_mm=height_mm;
+        const auto cover=CheckRegisteredMappingCover(s.loaded.profile.parameters,position.mapping,s.loaded.condition.seam.column,kSeamBlendDesign);
+        if(!cover.seam_covered || !cover.output_covered)return position;
+    }
+    throw std::runtime_error("no hand position that the cover check refuses was found");
 }
 }
