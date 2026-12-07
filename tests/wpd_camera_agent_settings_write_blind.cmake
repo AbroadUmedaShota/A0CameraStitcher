@@ -2,13 +2,15 @@
 # part of the recording destination; uses its functions, `failures` and a0_expect, and the data and functions of
 # tests/wpd_camera_agent_settings_write_source.cmake.
 #
-# The copies are made of the files themselves (swp_on: the 22 files of the unit of the option, swp_off: the 8 of the disabled unit), so they run
+# The copies are made of the files themselves (swp_on: the 23 files of the unit of the option, swp_off: the 9 of the disabled unit), so they run
 # in both builds. Each copy has one change; the check that is meant to see it is run on the copy and must report it (the pattern). The
 # unchanged files are run through the same checks first and must be clean (the control), so a check that reports everything proves nothing.
 # Rows: name~~parts~~file~~append~~from~~to~~pattern. `;` is written @SC@. `file` is an alias (cpp, write, access, screen, boundary, offcpp) or a
 # path relative to the repository root. `append` is added after the text of the file (@DROP@: the file is left out of the copy, and a file that
 # is not among the sections is added as a section of its own); `from` is replaced by `to`. parts: files, names, unit (the checks of the unit
 # of the option), raw (the call expressions, defines, directives, calls and whole functions of its files).
+# What the Agent shares of the settings write outside its source (the entrance, the extras, the derived classes, the factory in the tests) has its own
+# copies at the end of this file, made of the sections of src and of tests (swm_src, swm_tests).
 
 set(sw_alias_cpp "${settings_write_enabled_cpp}")
 set(sw_alias_write "${settings_write_write_header}")
@@ -100,7 +102,8 @@ set(settings_write_on_changes
     [==[the dual preview read~~unit~~src/phase0/experimental/wpd_dual_preview_ui.hpp~~int injected@SC@~~~~~~the translation unit reads /experimental/wpd_dual_preview_]==]
     [==[a file that is not on the list~~files~~src/phase0/include/a0/phase0/experimental/wpd_still_pair.hpp~~int injected@SC@~~~~~~reads src/phase0/include/a0/phase0/experimental/wpd_still_pair[.]hpp, which is not on its list of files]==]
     [==[a file of the list no longer read~~files~~src/phase0/include/a0/phase0/experimental/wpd_attached_d810s.hpp~~@DROP@~~~~~~no longer reads src/phase0/include/a0/phase0/experimental/wpd_attached_d810s[.]hpp]==]
-    [==[the private path of the record store read~~unit~~src/phase0/include/a0/phase0/record_store/caller_paths.hpp~~int injected@SC@~~~~~~the translation unit reads /record_store/caller_paths[.]hpp]==])
+    [==[the private path of the record store read~~unit~~src/phase0/include/a0/phase0/record_store/caller_paths.hpp~~int injected@SC@~~~~~~the translation unit reads /record_store/caller_paths[.]hpp]==]
+    [==[the stage text no longer read~~files~~src/phase0/include/a0/phase0/experimental/capture_stage_text.hpp~~@DROP@~~~~~~no longer reads src/phase0/include/a0/phase0/experimental/capture_stage_text[.]hpp]==])
 set(settings_write_on_raw_changes
     [==[an access to write in the open of the record read~~raw~~write~~~~CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,~~CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,~~of the settings write stands 0 times]==]
     [==[the reparse point flag taken out of the open of the record append~~raw~~write~~~~FILE_FLAG_WRITE_THROUGH | FILE_FLAG_OPEN_REPARSE_POINT~~FILE_FLAG_WRITE_THROUGH~~of the settings write stands 0 times]==]
@@ -119,7 +122,22 @@ set(settings_write_on_raw_changes
     [==[the lifetime check that always allows~~raw~~cpp~~~~return Clock::now() + kLongestWrite + close_budget < shared_->expires@SC@~~return true@SC@~~lifetime permits is not the fixed function]==]
     [==[the record that cannot be written made to succeed~~raw~~cpp~~~~bool Append(const std::string&) override { return false@SC@ }~~bool Append(const std::string&) override { return true@SC@ }~~the record that cannot be written is not the fixed function]==]
     [==[the longest write made longer~~raw~~cpp~~~~kLongestWrite{120}~~kLongestWrite{600}~~kLongestWrite.*stands 0 times]==]
-    [==[the hold of the capture that ignores the record~~raw~~cpp~~~~bool HoldsCapture() const {~~bool HoldsCapture() const { return false@SC@~~holds capture is not the fixed function]==])
+    [==[the hold of the capture that ignores the record~~raw~~cpp~~~~bool HoldsCapture() const {~~bool HoldsCapture() const { return false@SC@~~holds capture is not the fixed function]==]
+    [==[an order check of the items taken out~~raw~~cpp~~~~static_assert(EnumNumber(PipeItem::Metering) + 1U == kD810ChoiceItemCount, "item order: Metering is the last item")@SC@~~~~static_assert stands 23 times in the settings write source]==]
+    [==[an order check that names another step~~raw~~cpp~~~~static_assert(EnumNumber(ScreenStep::Writing) == EnumNumber(PipeStep::Writing), "step order: Writing")~~static_assert(EnumNumber(ScreenStep::Writing) == EnumNumber(PipeStep::Rereading), "step order: Writing")~~the line 'template <typename Enum>]==]
+    [==[the number of read-only rows of the panel changed~~raw~~cpp~~~~constexpr std::size_t kReadOnlyPanelRows = 2@SC@~~constexpr std::size_t kReadOnlyPanelRows = 3@SC@~~the line 'template <typename Enum>]==]
+    [==[the alias of the step changed~~raw~~cpp~~~~using PipeStep = WpdAgentV3CameraSettingsStep@SC@~~using PipeStep = WpdAgentV3CameraSettingsRowItem@SC@~~the line 'template <typename Enum>]==]
+    [==[the entrance without the check of its inputs~~raw~~cpp~~~~if (!access || !parent_alive || !log) return {}@SC@~~~~the entrance over a given record and access is not the fixed function]==]
+    [==[the entrance that joins a field to another function~~raw~~cpp~~~~boundary.busy = [impl] { return impl->Busy()@SC@ }@SC@~~boundary.busy = [impl] { return impl->HoldsCapture()@SC@ }@SC@~~the entrance over a given record and access is not the fixed function]==]
+    [==[the entrance that joins the field of the panel to nothing~~raw~~cpp~~~~boundary.panel_open = [impl] { return impl->PanelOpen()@SC@ }@SC@~~~~the entrance over a given record and access is not the fixed function]==]
+    [==[the factory that gives the camera close no check~~raw~~cpp~~~~extras.camera_close_unconfirmed = [shared] { return shared->unconfirmed.load()@SC@ }@SC@~~extras.camera_close_unconfirmed = [shared] { return false@SC@ }@SC@~~the factory is not the fixed function]==]
+    [==[the host that is ready while the screen runs~~raw~~cpp~~~~host.ready = cond.ready && !screen_->Busy() && !host.close_failed@SC@~~host.ready = cond.ready && !host.close_failed@SC@~~the host conditions is not the fixed function]==]
+    [==[the close that ignores the camera's own close~~raw~~cpp~~~~(extras_.camera_close_unconfirmed && extras_.camera_close_unconfirmed())~~false~~close failed is not the fixed function]==]
+    [==[the close wait that does not say its line~~raw~~cpp~~~~if (!step.log.empty()) shared_->Say(step.log)@SC@~~~~wait closed is not the fixed function]==]
+    [==[the seen serial no longer checked before the confirm and the discard~~raw~~cpp~~~~if (screen_->ConfirmationShown() && screen_->ViewSerial() != request.seen_view_serial) return refuse(Code::SeenSerialChanged)@SC@~~~~the press is not the fixed function]==]
+    [==[the record read again at every press~~raw~~cpp~~~~if (cond.capture_running) return refuse(Code::CaptureRunning)@SC@~~if (!screen_->Busy()) screen_->Refresh()@SC@ if (cond.capture_running) return refuse(Code::CaptureRunning)@SC@~~Refresh stands 3 times in the settings write source]==]
+    [==[the constructor that keeps no extras~~raw~~cpp~~~~shared_(std::move(shared)), extras_(std::move(extras))~~shared_(std::move(shared))~~is defined 0 times in the settings write source]==]
+    [==[the close wait declared as another variable~~raw~~cpp~~~~D810SettingsCloseWait close_wait@SC@~~D810SettingsCloseWait close_wait_other@SC@ int close_wait = 0@SC@~~wait closed is not the fixed function]==])
 set(settings_write_off_changes
     [==[0x1016 in the disabled source~~files,unit~~offcpp~~constexpr unsigned kInjected = 0x1016@SC@~~~~~~forbidden opcode 0x1016]==]
     [==[the operation code as 4118 in the disabled source~~files,unit~~offcpp~~constexpr unsigned kInjected = 4118@SC@~~~~~~settings write operation code]==]
@@ -134,7 +152,11 @@ set(settings_write_off_changes
     [==[the source of the unit of the option read by the disabled unit~~files~~src/phase0/wpd_agent_settings_write.cpp~~int injected@SC@~~~~~~reads src/phase0/wpd_agent_settings_write[.]cpp, which is not on its list of files]==]
     [==[the boundary header with a value to write~~raw~~boundary~~struct WpdAgentInjectedValue { unsigned value@SC@ }@SC@~~~~~~boundary header of the settings write is not the fixed text]==]
     [==[the disabled source that builds a boundary~~raw~~offcpp~~~~return {}@SC@~~return WpdAgentSettingsWriteBoundary{}@SC@~~disabled settings write source is not the fixed text]==]
-    [==[the disabled source with an include~~raw~~offcpp~~#include <fstream>~~~~~~disabled settings write source is not the fixed text]==])
+    [==[the disabled source with an include~~raw~~offcpp~~#include <fstream>~~~~~~disabled settings write source is not the fixed text]==]
+    [==[the boundary header without the field of the panel~~raw~~boundary~~~~std::function<bool()> panel_open@SC@~~~~boundary header of the settings write is not the fixed text]==]
+    [==[the boundary header with another name for the extras~~raw~~boundary~~~~struct WpdAgentSettingsWriteExtras {~~struct WpdAgentSettingsWriteExtrasOther {~~boundary header of the settings write is not the fixed text]==]
+    [==[the boundary header with another entrance~~raw~~boundary~~~~WpdAgentSettingsWriteBoundary MakeWpdAgentSettingsWriteOver(~~WpdAgentSettingsWriteBoundary MakeWpdAgentSettingsWriteOverOther(~~boundary header of the settings write is not the fixed text]==]
+    [==[the stage text no longer read by the disabled unit~~files~~src/phase0/include/a0/phase0/experimental/capture_stage_text.hpp~~@DROP@~~~~~~no longer reads src/phase0/include/a0/phase0/experimental/capture_stage_text[.]hpp]==])
 
 # The unit of the option (in both builds: the copies are made of the files).
 foreach(sw_change IN LISTS settings_write_on_changes settings_write_on_raw_changes)
@@ -284,3 +306,129 @@ a0_expect("settings write: the factory named a second time in the main" sw_main_
 string(REPLACE "boundaries.settings_write = MakeWpdAgentSettingsWrite(" "boundaries.other = MakeWpdAgentSettingsWrite(" sw_main_changed "${main_text}")
 a0_settings_write_main("${sw_main_changed}" sw_main_result)
 a0_expect("settings write: the boundary given to another field" sw_main_result "statement that builds the settings write boundary stands 0 times")
+
+# What the Agent shares of the settings write outside its source: the entrance, the extras, the capture hold read, the camera discovery, the classes that
+# derive from the record or the camera access (over src) and the factory in the sources of the tests. A copy of the sections that name them
+# (swm_src, swm_tests) with one change; the check that is meant to see it is run on the copy and must report it.
+# Rows: name~~kind~~file~~append~~from~~to~~pattern (kind: entrance, derived or tests; file: an alias or a path relative to the repository root).
+function(a0_settings_write_mention_variant base prefix relative append from to out_applied)
+    set(applied FALSE)
+    set(found FALSE)
+    set(count 0)
+    if(${base}_COUNT GREATER 0)
+        foreach(section RANGE 1 ${${base}_COUNT})
+            set(path "${${base}_PATH_${section}}")
+            set(content "${${base}_TEXT_${section}}")
+            if("${path}" STREQUAL "${relative}")
+                set(found TRUE)
+                if(NOT "${from}" STREQUAL "")
+                    string(REPLACE "${from}" "${to}" changed "${content}")
+                    if(NOT "${changed}" STREQUAL "${content}")
+                        set(content "${changed}")
+                        set(applied TRUE)
+                    endif()
+                endif()
+                if(NOT "${append}" STREQUAL "")
+                    a0_strip_comments("${append}" stripped)
+                    string(APPEND content "\n${stripped}\n")
+                    set(applied TRUE)
+                endif()
+            endif()
+            math(EXPR count "${count}+1")
+            set(${prefix}_PATH_${count} "${path}" PARENT_SCOPE)
+            set(${prefix}_TEXT_${count} "${content}" PARENT_SCOPE)
+        endforeach()
+    endif()
+    if(NOT found AND NOT "${append}" STREQUAL "")
+        a0_strip_comments("${append}" stripped)
+        math(EXPR count "${count}+1")
+        set(${prefix}_PATH_${count} "${relative}" PARENT_SCOPE)
+        set(${prefix}_TEXT_${count} "${stripped}" PARENT_SCOPE)
+        set(applied TRUE)
+    endif()
+    set(${prefix}_COUNT ${count} PARENT_SCOPE)
+    set(${prefix}_SCANNED ${${base}_SCANNED} PARENT_SCOPE)
+    set(${out_applied} ${applied} PARENT_SCOPE)
+endfunction()
+
+# The control: the sections as they are report nothing (the real run reports them as well, from the main file).
+a0_settings_write_mention_counts(swm_src "${settings_write_entrance_families}" settings_write_entrance_rows sw_control_entrance)
+a0_settings_write_derived(swm_src sw_control_derived)
+a0_settings_write_tests_violations(swm_tests sw_control_tests)
+foreach(sw_control sw_control_entrance sw_control_derived sw_control_tests)
+    if(${sw_control})
+        list(APPEND failures "the shared settings write check reports the files as they are (${sw_control}: ${${sw_control}})")
+    endif()
+endforeach()
+
+set(settings_write_mention_changes
+    [==[the entrance called a second time in the unit of the option~~entrance~~cpp~~void injected(){MakeWpdAgentSettingsWriteOver(*journal, access, expires, alive, log, {})@SC@}~~~~~~MakeWpdAgentSettingsWriteOver stands 3 times in wpd_agent_settings_write[.]cpp [(]exactly 2[)]]==]
+    [==[the entrance named in the session~~entrance~~src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v3_session.hpp~~auto injected = MakeWpdAgentSettingsWriteOver@SC@~~~~~~MakeWpdAgentSettingsWriteOver stands in wpd_camera_agent_v3_session[.]hpp, which is not allowed it]==]
+    [==[the entrance named in the product still~~entrance~~src/phase0/include/a0/phase0/experimental/wpd_agent_product_still.hpp~~auto injected = MakeWpdAgentSettingsWriteOver@SC@~~~~~~MakeWpdAgentSettingsWriteOver stands in wpd_agent_product_still[.]hpp, which is not allowed it]==]
+    [==[the entrance named in the disabled unit~~entrance~~offcpp~~auto injected = MakeWpdAgentSettingsWriteOver@SC@~~~~~~MakeWpdAgentSettingsWriteOver stands in wpd_agent_settings_write_disabled[.]cpp, which is not allowed it]==]
+    [==[the entrance named in the main~~entrance~~src/phase0/wpd_camera_agent_main.cpp~~auto injected = MakeWpdAgentSettingsWriteOver@SC@~~~~~~MakeWpdAgentSettingsWriteOver stands in wpd_camera_agent_main[.]cpp, which is not allowed it]==]
+    [==[the entrance no longer called by its factory~~entrance~~cpp~~~~return MakeWpdAgentSettingsWriteOver(~~return MakeWpdAgentSettingsWriteOve(~~MakeWpdAgentSettingsWriteOver stands 1 times in wpd_agent_settings_write[.]cpp [(]exactly 2[)]]==]
+    [==[the factory called a second time in the unit of the option~~entrance~~cpp~~auto injected = MakeWpdAgentSettingsWrite@SC@~~~~~~MakeWpdAgentSettingsWrite stands 2 times in wpd_agent_settings_write[.]cpp [(]exactly 1[)]]==]
+    [==[the extras named in the session~~entrance~~src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v3_session.hpp~~WpdAgentSettingsWriteExtras extras@SC@~~~~~~WpdAgentSettingsWriteExtras stands in wpd_camera_agent_v3_session[.]hpp, which is not allowed it]==]
+    [==[the extras named in the main~~entrance~~src/phase0/wpd_camera_agent_main.cpp~~WpdAgentSettingsWriteExtras extras@SC@~~~~~~WpdAgentSettingsWriteExtras stands in wpd_camera_agent_main[.]cpp, which is not allowed it]==]
+    [==[the extras named in the disabled unit~~entrance~~offcpp~~WpdAgentSettingsWriteExtras extras@SC@~~~~~~WpdAgentSettingsWriteExtras stands in wpd_agent_settings_write_disabled[.]cpp, which is not allowed it]==]
+    [==[the extras named a fifth time in the unit of the option~~entrance~~cpp~~void injected(WpdAgentSettingsWriteExtras extras){}~~~~~~WpdAgentSettingsWriteExtras stands 5 times in wpd_agent_settings_write[.]cpp [(]exactly 4[)]]==]
+    [==[a fourth reader of the capture hold in the main~~entrance~~src/phase0/wpd_camera_agent_main.cpp~~auto injected = wpd_agent_v3_session_detail::ReadKnownSettingsWriteHold@SC@~~~~~~ReadKnownSettingsWriteHold stands 2 times in wpd_camera_agent_main[.]cpp [(]exactly 1[)]]==]
+    [==[the capture hold read by a file that is not on the list~~entrance~~src/phase0/wpd_identity.cpp~~auto injected = ReadKnownSettingsWriteHold@SC@~~~~~~ReadKnownSettingsWriteHold stands in wpd_identity[.]cpp, which is not allowed it]==]
+    [==[the capture hold read no longer by the product still~~entrance~~src/phase0/include/a0/phase0/experimental/wpd_agent_product_still.hpp~~~~ReadKnownSettingsWriteHold~~ReadKnownSettingsWriteHol~~ReadKnownSettingsWriteHold stands 0 times in wpd_agent_product_still[.]hpp [(]exactly 1[)]]==]
+    [==[the camera discovery called by the main~~entrance~~src/phase0/wpd_camera_agent_main.cpp~~auto injected = FindAttachedD810s@SC@~~~~~~FindAttachedD810s stands in wpd_camera_agent_main[.]cpp, which is not allowed it]==]
+    [==[the camera discovery no longer called by the recording destination~~entrance~~src/phase0/wpd_agent_recording_destination.cpp~~~~FindAttachedD810s()~~FindAttachedD810sOther()~~FindAttachedD810s stands 0 times in wpd_agent_recording_destination[.]cpp [(]exactly 1[)]]==]
+    [==[a journal class added in the main~~derived~~src/phase0/wpd_camera_agent_main.cpp~~struct InjectedJournal : public D810SettingsJournal {}@SC@~~~~~~InjectedJournal derives from D810SettingsJournal in wpd_camera_agent_main[.]cpp, which is not on the list of the derived classes]==]
+    [==[a camera access class added in the session~~derived~~src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v3_session.hpp~~class InjectedAccess final : public D810SettingsCameraAccess {}@SC@~~~~~~InjectedAccess derives from D810SettingsCameraAccess in wpd_camera_agent_v3_session[.]hpp, which is not on the list of the derived classes]==]
+    [==[a camera access class added in the unit of the option~~derived~~cpp~~class Another : D810SettingsCameraAccess {}@SC@~~~~~~Another derives from D810SettingsCameraAccess in wpd_agent_settings_write[.]cpp, which is not on the list of the derived classes]==]
+    [==[a journal class with its head over two lines~~derived~~src/phase0/include/a0/phase0/experimental/wpd_attached_d810s.hpp~~struct InjectedJournal
+        : public D810SettingsJournal {}@SC@~~~~~~InjectedJournal derives from D810SettingsJournal in wpd_attached_d810s[.]hpp, which is not on the list of the derived classes]==]
+    [==[a listed class that no longer derives~~derived~~cpp~~~~class AgentCameraAccess final : public D810SettingsCameraAccess~~class AgentCameraAccess final : public SomethingElse~~AgentCameraAccess no longer derives from D810SettingsCameraAccess in wpd_agent_settings_write[.]cpp]==]
+    [==[the factory called by a test of the agreement~~tests~~tests/settings_write_dev_operator_agreement_tests.cpp~~auto boundary = MakeWpdAgentSettingsWrite(lease, expires, alive, identity, registration, log)@SC@~~~~~~the test source settings_write_dev_operator_agreement_tests[.]cpp names the factory MakeWpdAgentSettingsWrite 1 times]==]
+    [==[the factory called by another test~~tests~~tests/another_settings_write_tests.cpp~~void Run(){ auto boundary = MakeWpdAgentSettingsWrite(lease, expires, alive, identity, registration, log)@SC@ }~~~~~~the test source another_settings_write_tests[.]cpp names the factory MakeWpdAgentSettingsWrite 1 times]==]
+    [==[the factory taken as a value by a test~~tests~~tests/another_settings_write_tests.cpp~~auto factory = MakeWpdAgentSettingsWrite@SC@~~~~~~the test source another_settings_write_tests[.]cpp names the factory MakeWpdAgentSettingsWrite 1 times]==])
+foreach(sw_change IN LISTS settings_write_mention_changes)
+    string(REPLACE "~~" ";" sw_fields "${sw_change}")
+    list(GET sw_fields 0 sw_name)
+    list(GET sw_fields 1 sw_kind)
+    list(GET sw_fields 2 sw_relative)
+    list(GET sw_fields 3 sw_append)
+    list(GET sw_fields 4 sw_from)
+    list(GET sw_fields 5 sw_to)
+    list(GET sw_fields 6 sw_pattern)
+    foreach(sw_text sw_append sw_from sw_to)
+        string(REPLACE "@SC@" ";" ${sw_text} "${${sw_text}}")
+    endforeach()
+    if(DEFINED sw_alias_${sw_relative})
+        set(sw_relative "${sw_alias_${sw_relative}}")
+    endif()
+    if(sw_kind STREQUAL "tests")
+        a0_settings_write_mention_variant(swm_tests sw_variant "${sw_relative}" "${sw_append}" "${sw_from}" "${sw_to}" sw_applied)
+    else()
+        a0_settings_write_mention_variant(swm_src sw_variant "${sw_relative}" "${sw_append}" "${sw_from}" "${sw_to}" sw_applied)
+    endif()
+    if(NOT sw_applied)
+        list(APPEND failures "the settings write change '${sw_name}' did not apply: the check of it is not exercised")
+        continue()
+    endif()
+    if(sw_kind STREQUAL "tests")
+        a0_settings_write_tests_violations(sw_variant sw_result)
+    elseif(sw_kind STREQUAL "derived")
+        a0_settings_write_derived(sw_variant sw_result)
+    else()
+        a0_settings_write_mention_counts(sw_variant "${settings_write_entrance_families}" settings_write_entrance_rows sw_result)
+    endif()
+    a0_expect("settings write (shared: ${sw_kind}): ${sw_name}" sw_result "${sw_pattern}")
+endforeach()
+
+# The copies that must stay clean: the factory named in a comment of a test, the entrance called by a test with its own record and access, and the
+# tests that were not all read (a check that read too few files is blind).
+a0_settings_write_mention_variant(swm_tests sw_variant tests/settings_write_dev_operator_agreement_tests.cpp
+    "// auto boundary = MakeWpdAgentSettingsWrite(lease, expires, alive, identity, registration, log);\n/* MakeWpdAgentSettingsWrite(a) */\nvoid Run(){ auto boundary = MakeWpdAgentSettingsWriteOver(journal, access, expires, alive, log, {}); }" "" "" sw_applied)
+a0_settings_write_tests_violations(sw_variant sw_clean_tests)
+if(NOT sw_applied OR sw_clean_tests)
+    list(APPEND failures "the check of the factory in the tests reports a comment and a call of the entrance (${sw_clean_tests})")
+endif()
+set(sw_variant_SCANNED 12)
+a0_settings_write_tests_violations(sw_variant sw_few_tests)
+a0_expect("settings write (shared: tests): too few files read" sw_few_tests "C[+][+] files of tests were read")
