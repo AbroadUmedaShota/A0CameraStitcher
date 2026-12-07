@@ -70,6 +70,11 @@ public sealed class WpdCameraSettingsPanelViewModel : ObservableObject
     /// <summary>The line said after the last press or the last end of a read or a write.</summary>
     public string Notice => _state?.Notice ?? string.Empty;
 
+    /// <summary>The stop sentence that follows the line said (the Agent's, as it is). Empty when there is none; then nothing is shown.</summary>
+    public string StopNotice => _state?.StopNotice ?? string.Empty;
+
+    public bool HasStopNotice => StopNotice.Length != 0;
+
     public string PanelTitle => _state?.Panel?.Title ?? string.Empty;
     public IReadOnlyList<string> Headers => _state?.Panel?.Headers ?? [];
     public IReadOnlyList<WpdCameraSettingsRowViewModel> Rows => _rows;

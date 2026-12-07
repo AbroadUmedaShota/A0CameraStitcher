@@ -487,23 +487,13 @@ public:
     const std::wstring& StatusLine() const { return status_line_; }
     // The same line in its two parts, for a host that carries each in a field of its own (the camera agent's pipe): what the line says
     // without the stop sentence, and the stop sentence that follows it (with the record-damage advice) or empty. StatusLine() is
-    // always the first, then " " and the second when there is one; nothing is cut or reworded.
+    // always the first, then " " and the second when there is one; nothing is cut or reworded. The host carries both parts every time,
+    // whatever their length; it never chooses between them.
     std::wstring StatusLineWithoutStop() const {
         if (status_stop_.empty() || status_line_.size() < status_stop_.size() + 1U) return status_line_;
         return status_line_.substr(0, status_line_.size() - status_stop_.size() - 1U);
     }
     const std::wstring& StatusLineStop() const { return status_stop_; }
-    // The line for a field that holds at most `max_utf8_bytes` bytes of UTF-8 (the camera agent's pipe): the whole line when it fits,
-    // else the line without its stop sentence (the stop sentence is also what the capture refusal says and what the offer says when it
-    // blocks a write). A sentence is never cut inside.
-    std::wstring StatusLineForField(std::size_t max_utf8_bytes) const {
-        const auto size = [](const std::wstring& text) {
-            if (text.empty()) return std::size_t{0};
-            const int length = WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0, nullptr, nullptr);
-            return length > 0 ? static_cast<std::size_t>(length) : std::size_t{0};
-        };
-        return size(status_line_) <= max_utf8_bytes ? status_line_ : StatusLineWithoutStop();
-    }
 
     // `screen_ready`: the preview's own condition for the read button (both Live
     // sessions stopped and closed, nothing else running, no failed Close).

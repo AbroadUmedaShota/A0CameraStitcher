@@ -11,6 +11,7 @@
     "captureHeld": false,
     "offer": "自動では元に戻りません。書く内容を確かめて、「書き込む（1回だけ）」か「やめる」を押してください。",
     "notice": "書く内容を確かめてください（まだ何も書いていません）。",
+    "stopNotice": "",
     "controls": [
       {
         "control": "openPanel",

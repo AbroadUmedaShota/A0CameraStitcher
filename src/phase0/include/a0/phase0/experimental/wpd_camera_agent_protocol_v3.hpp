@@ -1183,6 +1183,10 @@ struct WpdAgentV3CameraSettings {
     std::string offer;
     // The line said after the last press or the last end of a read or a write. May be empty.
     std::string notice;
+    // The stop sentence that follows the line of `notice` when the line is the one said as the panel opens with the capture held (the
+    // sentence of the record that holds it, with the advice on a damaged record). A line of its own, so that no sentence is cut or
+    // left out for the length of the other. Empty when the line said has no stop sentence (the usual case).
+    std::string stop_notice;
     // The eight buttons, in the order of kWpdAgentV3CameraSettingsControlNames.
     std::vector<WpdAgentV3CameraSettingsButton> controls;
     std::optional<WpdAgentV3CameraSettingsPanel> panel;
@@ -1213,6 +1217,7 @@ struct WpdAgentV3CameraSettings {
     }
     if (!text(settings.offer, false)) return "the settings offer is not allowed";
     if (!text(settings.notice, true)) return "the settings notice is not allowed";
+    if (!text(settings.stop_notice, true)) return "the settings stop notice is not allowed";
     if (settings.controls.size() != kWpdAgentV3CameraSettingsControlNames.size()) {
         return "the settings controls are not the eight controls";
     }
@@ -2331,6 +2336,7 @@ inline void AppendStrings(std::string& output, const std::vector<std::string>& v
     output += settings.capture_held ? ",\"captureHeld\":true" : ",\"captureHeld\":false";
     output += ",\"offer\":" + Quote(settings.offer);
     output += ",\"notice\":" + Quote(settings.notice);
+    output += ",\"stopNotice\":" + Quote(settings.stop_notice);
     output += ",\"controls\":[";
     for (std::size_t index = 0; index < settings.controls.size(); ++index) {
         const auto& button = settings.controls[index];

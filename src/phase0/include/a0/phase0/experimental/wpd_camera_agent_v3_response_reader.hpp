@@ -811,7 +811,7 @@ namespace wpd_agent_v3_detail {
         }
         return nullptr;
     };
-    if (!HasExactKeys(payload, {"step", "busy", "captureHeld", "offer", "notice", "controls", "panel", "view"})) {
+    if (!HasExactKeys(payload, {"step", "busy", "captureHeld", "offer", "notice", "stopNotice", "controls", "panel", "view"})) {
         return "the camera settings fields are not the documented fields";
     }
     const JsonValue* step = Member(payload, "step", JsonKind::string);
@@ -819,8 +819,9 @@ namespace wpd_agent_v3_detail {
     const JsonValue* held = Member(payload, "captureHeld", JsonKind::boolean);
     const JsonValue* offer = Member(payload, "offer", JsonKind::string);
     const JsonValue* notice = Member(payload, "notice", JsonKind::string);
+    const JsonValue* stop_notice = Member(payload, "stopNotice", JsonKind::string);
     const JsonValue* controls = Member(payload, "controls", JsonKind::array);
-    if (!step || !busy || !held || !offer || !notice || !controls) return "a camera settings field has the wrong type";
+    if (!step || !busy || !held || !offer || !notice || !stop_notice || !controls) return "a camera settings field has the wrong type";
     const auto known_step = WpdAgentV3CameraSettingsStepFromName(step->string);
     if (!known_step.has_value()) return "the camera settings step is unknown";
     out = WpdAgentV3CameraSettings{};
@@ -829,6 +830,7 @@ namespace wpd_agent_v3_detail {
     out.capture_held = held->boolean;
     out.offer = offer->string;
     out.notice = notice->string;
+    out.stop_notice = stop_notice->string;
     for (const auto& element : controls->array) {
         if (!HasExactKeys(element, {"control", "label", "shown", "enabled"})) {
             return "a camera settings control has fields that are not the documented fields";
