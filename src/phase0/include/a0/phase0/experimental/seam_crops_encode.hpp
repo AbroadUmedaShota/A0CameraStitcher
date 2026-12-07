@@ -62,6 +62,7 @@ inline std::vector<std::uint8_t> EncodePng(const a0::m2::render::BgrImage& image
     if(read!=bytes.size())throw std::runtime_error("image encoder failure");
     return bytes;
 }
+}
 
 struct SeamCropsExported {
     a0::m2::render::BgrImage sheet;
