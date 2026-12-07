@@ -1,7 +1,11 @@
 // The flow of the one-button recalibration (src/phase0/include/a0/phase0/experimental/recalibration_flow.hpp), called directly: no window, no
-// camera, no file but the document's index and the header's own text. What is held here is docs/HARDWARE_CAMERA_AGENT_WPD_DUAL_V4.md:
-//   - the spellings of the stages, the choices, the shots, the decisions and the refusals are the index's, and the order in which a press is
-//     refused is the order of the index's list for that press;
+// camera, no file but the document's index and the header's own text. What is held here is the calibration of
+// docs/HARDWARE_CAMERA_AGENT_WPD_DUAL_V3.md (its optional parts calibration and Recalibration):
+//   - the spellings of the stages, the actions and the decisions are the ones of the `calibration` section of the v3 index; the refusals that go
+//     on the line are its seven codes of PressNotAllowed, and the other words of the flow are the Agent's log words only;
+//   - the order in which a press is refused is the order of the flow's words (kept from the closed v4 index of commit 29cbd9d9: the V3 document
+//     names the codes but not the order, which the log keeps);
+//   - the kinds of a row are the ones the V3 document decides (section 校正, the rows);
 //   - the choices of every stage, with their reasons and the busy flag;
 //   - the table of the other presses during a calibration;
 //   - every move from stage to stage, with the serials and the effects; a refused press changes nothing, but for the one the document names;
@@ -9,7 +13,7 @@
 //   - the header holds no window, camera, file or clock (read from its text, with a check that is shown to see what it looks for);
 //   - every refusal, every action and every kind of a row has its sentence, the sentences are the ones of the document's fixtures (read from
 //     them), and the development window's file reads its sentences from the text header and keeps the words on its buttons (read from it).
-// Usage: a0_recalibration_flow_tests <folder of the v4 fixtures> <the repository root>
+// Usage: a0_recalibration_flow_tests <folder of the v3 fixtures> <the repository root>
 #include "a0/phase0/experimental/recalibration_flow.hpp"
 #include "a0/phase0/experimental/capture_stage_text.hpp"
 #include "a0/common/protocol_json.hpp"
@@ -108,46 +112,74 @@ using R = RecalibrationRefusal;
 using P = RecalibrationPhase;
 
 // ---- Spellings, and the order of refusals, against the document's index ----
+// The `calibration` section of the v3 index.
+const pj::JsonValue& CalibrationSection(const pj::JsonValue& index) { return index.object.at("calibration"); }
+
 void Spellings(const pj::JsonValue& index) {
+    const auto& section = CalibrationSection(index);
     std::vector<std::string> phases;
     for (const auto phase : kPhases) phases.emplace_back(RecalibrationPhaseCode(phase));
-    CHECK(phases == Strings(index.object.at("calibrationPhases")));
+    CHECK(phases == Strings(section.object.at("phases")));
     CHECK(kPhases.size() == kRecalibrationPhaseCount);
 
-    // The development window's own choice is not in the document; every other one is, in the document's order.
+    // The development window's own choice is not in the document; every other one is an action of the Recalibration press, in the
+    // document's order.
     std::vector<std::string> actions;
     for (const auto action : {A::open, A::shoot_mat, A::shoot_drawing, A::abort, A::use, A::use_unchecked, A::retake, A::quit, A::leave})
         actions.emplace_back(RecalibrationActionCode(action));
-    CHECK(actions == Strings(index.object.at("calibrationChoiceActions")));
+    const auto document_actions = Strings(section.object.at("actions"));
+    CHECK(actions == document_actions);
     CHECK(RecalibrationActionCode(A::shoot_single) == "shootSingle");
     for (const auto& name : actions) CHECK(name != "shootSingle");
 
-    CHECK((std::vector<std::string>{std::string(RecalibrationShotCode(RecalibrationShot::mat)), std::string(RecalibrationShotCode(RecalibrationShot::drawing))}
-        == Strings(index.object.at("calibrationShots"))));
+    // v3 says the shot by the action (shootMat, shootDrawing); the shot's own word stays the flow's log word.
+    CHECK(RecalibrationShotCode(RecalibrationShot::mat) == "mat" && RecalibrationShotCode(RecalibrationShot::drawing) == "drawing");
     CHECK(RecalibrationShotCode(RecalibrationShot::single) == "single");
+    // A decision is an action of the press in v3, with the same spelling and in the document's order (use, useUnchecked, retake, quit).
     std::vector<std::string> decisions;
     for (const auto decision : {RecalibrationDecision::use, RecalibrationDecision::use_unchecked, RecalibrationDecision::retake, RecalibrationDecision::quit})
         decisions.emplace_back(RecalibrationDecisionCode(decision));
-    CHECK(decisions == Strings(index.object.at("calibrationDecisions")));
+    const auto use_at = std::find(document_actions.begin(), document_actions.end(), std::string("use"));
+    CHECK(use_at != document_actions.end() && static_cast<std::size_t>(std::distance(use_at, document_actions.end())) >= decisions.size() &&
+        std::equal(decisions.begin(), decisions.end(), use_at));
 
-    // Every refusal of the flow is a code of PressNotAllowed, and the 11 that the flow adds to v3 are all there.
-    const auto allowed = Strings(index.object.at("pressNotAllowedCodes"));
+    // Only the seven codes of CapturePair go on the line. Six of them are words of the flow too, with the same spelling; seenSerialChanged is
+    // not a word of the flow (the desk says it for the refusals that mean an old screen). The eleven other words of the flow (calibrating,
+    // busy, flowChanged and the rest) are log words, and none of them is a code of the line.
+    const auto allowed = Strings(section.object.at("pressNotAllowedCodes"));
     const std::set<std::string> allowed_set(allowed.begin(), allowed.end());
-    CHECK(allowed.size() == 26 && allowed_set.size() == 26);
-    std::set<std::string> flow_codes;
+    CHECK(allowed.size() == 7 && allowed_set.size() == 7);
+    const std::set<std::string> shared{"captureRunning", "liveNotRunning", "compositeNotReady", "cameraHold", "holdRecordUnreadable", "settingsWriteHold"};
+    std::set<std::string> flow_codes, on_the_line;
     for (const auto refusal : {R::capture_running, R::calibrating, R::busy, R::flow_changed, R::shot_not_offered, R::outcome_changed, R::decision_not_offered,
              R::not_computing, R::no_condition, R::condition_changed, R::registration_changed, R::lifetime_short, R::live_not_running, R::composite_not_ready,
              R::camera_hold, R::hold_record_unreadable, R::settings_write_hold}) {
         const auto code = Code(refusal);
-        CHECK(!code.empty() && allowed_set.count(code) == 1 && flow_codes.insert(code).second);
+        CHECK(!code.empty() && flow_codes.insert(code).second);
+        if (allowed_set.count(code) == 1) on_the_line.insert(code);
     }
+    CHECK(on_the_line == shared);
+    CHECK(allowed_set.count("seenSerialChanged") == 1 && flow_codes.count("seenSerialChanged") == 0);
+    for (const auto& words : kRecalibrationPressRefusals) CHECK(allowed_set.count(std::string(words.code)) == 0);
     CHECK(Code(R::none).empty());
-    for (std::size_t i = 15; i < allowed.size(); ++i) CHECK(flow_codes.count(allowed[i]) == 1);   // calibrating ... lifetimeShort
 }
 
-void OrderOfRefusals(const pj::JsonValue& index) {
-    const auto& codes = index.object.at("pressCodes").object;
-    const auto doc = [&](const char* press) { return Strings(codes.at(press)); };
+// The order in which the flow refuses each press, in its own words. The V3 document gives the codes of the line but not this order (the log
+// keeps the word); the order is the one of the closed v4 index (commit 29cbd9d9, pressCodes of RecalibrationOpen, -Shoot, -Abort, -Decide and
+// -Leave), which the flow keeps.
+std::vector<std::string> FlowOrderOf(std::string_view press) {
+    if (press == "RecalibrationOpen") return {"captureRunning", "busy", "liveNotRunning", "compositeNotReady", "lifetimeShort"};
+    if (press == "RecalibrationShoot")
+        return {"captureRunning", "flowChanged", "shotNotOffered", "holdRecordUnreadable", "cameraHold", "liveNotRunning", "noCondition", "compositeNotReady",
+            "settingsWriteHold", "lifetimeShort", "conditionChanged", "registrationChanged"};
+    if (press == "RecalibrationAbort") return {"captureRunning", "flowChanged", "notComputing"};
+    if (press == "RecalibrationDecide") return {"captureRunning", "flowChanged", "outcomeChanged", "decisionNotOffered"};
+    if (press == "RecalibrationLeave") return {"captureRunning", "flowChanged"};
+    return {"(no such press)"};
+}
+
+void OrderOfRefusals() {
+    const auto doc = [](const char* press) { return FlowOrderOf(press); };
 
     {   // RecalibrationOpen: the conditions are cleared one by one, in the order that the document lists them.
         std::vector<std::string> seen;
@@ -303,26 +335,41 @@ void Choices() {
         RecalibrationBusy(P::composing));
 }
 
-// ---- The other presses, during a calibration (the document's table) ----
+// ---- The other presses, during a calibration (the V3 document's table 校正の間のほかの押下) ----
+// Three kinds: StopLive; the presses that hold both cameras (CameraSettings, PrepareRecordingDestination); every other press (the fixed
+// eleven but StopLive, MoveAfArea, CaptureOne). While the flow waits for the guide's shot or for the drawing, only a press that holds the
+// cameras is the flow's to refuse; the others follow their own v3 rules. A failing cell is named by its phase and its kind.
 void OtherPresses() {
     using O = RecalibrationOtherPress;
-    for (const auto press : {O::start_live, O::stop_live, O::step_position, O::capture_pair, O::return_to_automatic, O::release_camera_hold, O::approve_capture_settings})
-        CHECK(RecalibrationJudgeOtherPress(P::idle, press) == R::none);
-    for (const auto phase : {P::guide, P::awaiting_drawing}) {
-        CHECK(RecalibrationJudgeOtherPress(phase, O::start_live) == R::none);
-        CHECK(RecalibrationJudgeOtherPress(phase, O::stop_live) == R::none);
-        for (const auto press : {O::step_position, O::capture_pair, O::return_to_automatic, O::release_camera_hold, O::approve_capture_settings})
-            CHECK(RecalibrationJudgeOtherPress(phase, press) == R::calibrating);
-    }
-    for (const auto phase : {P::capturing_mat, P::capturing_drawing, P::composing}) {
-        CHECK(RecalibrationJudgeOtherPress(phase, O::stop_live) == R::none);
-        for (const auto press : {O::start_live, O::step_position, O::capture_pair, O::return_to_automatic, O::release_camera_hold, O::approve_capture_settings})
-            CHECK(RecalibrationJudgeOtherPress(phase, press) == R::capture_running);
-    }
-    for (const auto phase : {P::computing, P::result, P::committing}) {
-        CHECK(RecalibrationJudgeOtherPress(phase, O::stop_live) == R::none);
-        for (const auto press : {O::start_live, O::step_position, O::capture_pair, O::return_to_automatic, O::release_camera_hold, O::approve_capture_settings})
-            CHECK(RecalibrationJudgeOtherPress(phase, press) == R::calibrating);
+    struct Row {
+        P phase;
+        const char* name;
+        R stop_live, holds_cameras, other;
+    };
+    const std::array<Row, 9> table{{
+        {P::idle, "idle", R::none, R::none, R::none},
+        {P::guide, "guide", R::none, R::calibrating, R::none},
+        {P::capturing_mat, "capturingMat", R::none, R::capture_running, R::capture_running},
+        {P::awaiting_drawing, "awaitingDrawing", R::none, R::calibrating, R::none},
+        {P::capturing_drawing, "capturingDrawing", R::none, R::capture_running, R::capture_running},
+        {P::computing, "computing", R::none, R::calibrating, R::calibrating},
+        {P::result, "result", R::none, R::calibrating, R::calibrating},
+        {P::committing, "committing", R::none, R::calibrating, R::calibrating},
+        {P::composing, "composing", R::none, R::capture_running, R::capture_running},
+    }};
+    for (std::size_t i = 0; i < table.size(); ++i) CHECK(table[i].phase == kPhases[i]);   // every phase once, in its order
+    for (const auto& row : table) {
+        const auto cell = [&](O press, R expected, const char* kind) {
+            const auto got = RecalibrationJudgeOtherPress(row.phase, press);
+            ++checks;
+            if (got != expected) {
+                ++failures;
+                std::cerr << "FAILED: the other press " << kind << " in " << row.name << ": expected '" << Code(expected) << "', got '" << Code(got) << "'\n";
+            }
+        };
+        cell(O::stop_live, row.stop_live, "stopLive");
+        cell(O::holds_cameras, row.holds_cameras, "holdsCameras");
+        cell(O::other, row.other, "other");
     }
 }
 
@@ -722,7 +769,7 @@ std::vector<std::filesystem::path> CalibrationStateFixtures(const std::filesyste
     std::vector<std::filesystem::path> files;
     for (const auto& entry : std::filesystem::directory_iterator(folder)) {
         const auto name = entry.path().filename().string();
-        if (name.rfind("state-cal-", 0) == 0 && entry.path().extension() == ".json") files.push_back(entry.path());
+        if (name.rfind("calibration-state-", 0) == 0 && entry.path().extension() == ".json") files.push_back(entry.path());
     }
     std::sort(files.begin(), files.end());
     return files;
@@ -730,22 +777,27 @@ std::vector<std::filesystem::path> CalibrationStateFixtures(const std::filesyste
 
 void RefusalWords(const std::filesystem::path& fixtures, const pj::JsonValue& index) {
     namespace cst = a0::phase0::experimental::capture_stage_text;
-    // The table of the pipe: the fifteen sentences of the earlier presses, then the eleven of the flow, in the order of the index's list of codes.
+    // The table of v3's hello is the earlier presses' table, sentence for sentence, and the seven codes of the Recalibration press are in it.
+    // The eleven sentences of the flow are not in it: the refusal row of `calibration` says them, not the table.
     const auto hello = ReadJsonFile(fixtures / "hello.response.json");
     const auto& table = hello.object.at("payload").object.at("pressRefusals").array;
-    const auto allowed = Strings(index.object.at("pressNotAllowedCodes"));
+    const auto allowed = Strings(CalibrationSection(index).object.at("pressNotAllowedCodes"));
     std::map<std::string, std::string> ours;
     for (const auto& words : cst::kPressRefusals) ours[std::string(words.code)] = std::string(words.text);
+    CHECK(table.size() == cst::kPressRefusals.size());
+    std::set<std::string> hello_codes;
+    for (std::size_t i = 0; i < table.size() && i < cst::kPressRefusals.size(); ++i) {
+        const auto code = table[i].object.at("code").string;
+        hello_codes.insert(code);
+        CHECK(code == cst::kPressRefusals[i].code);
+        CHECK(ours.count(code) == 1 && ours[code] == table[i].object.at("text").string);   // the fixtures hold the same sentences
+    }
+    for (const auto& code : allowed) CHECK(hello_codes.count(code) == 1);
     for (const auto& words : kRecalibrationPressRefusals) {
         const auto text = RecalibrationPressRefusalText(words.code);
         CHECK(text.has_value());
+        CHECK(hello_codes.count(std::string(words.code)) == 0);
         CHECK(ours.emplace(std::string(words.code), text.value_or(std::string{})).second);   // no code has two sentences
-    }
-    CHECK(table.size() == 26 && allowed.size() == 26 && ours.size() == 26);
-    for (std::size_t i = 0; i < table.size() && i < allowed.size(); ++i) {
-        const auto code = table[i].object.at("code").string;
-        CHECK(code == allowed[i]);
-        CHECK(ours.count(code) == 1 && ours[code] == table[i].object.at("text").string);   // the fixtures hold the same sentences
     }
 
     // Every refusal that the flow gives has a sentence in one of the two tables, and the flow hands out the ones that are its own.
@@ -770,7 +822,7 @@ void RefusalWords(const std::filesystem::path& fixtures, const pj::JsonValue& in
     CHECK(!RecalibrationRefusalSentence(R::none, RecalibrationShot::drawing));
 }
 
-void ChoiceAndRowWords(const std::filesystem::path& fixtures, const pj::JsonValue& index) {
+void ChoiceAndRowWords(const std::filesystem::path& fixtures) {
     // One label for each action of the flow, taken from the enumeration.
     const auto actions = AllActions();
     CHECK(actions.size() == 10);
@@ -782,8 +834,9 @@ void ChoiceAndRowWords(const std::filesystem::path& fixtures, const pj::JsonValu
     }
     CHECK(label_of.size() == 10 && !RecalibrationActionLabel(static_cast<A>(99)));
 
-    // The kinds of a row are the document's, in its order.
-    const auto kind_codes = Strings(index.object.at("calibrationRowKinds"));
+    // The kinds of a row are the ones the V3 document decides, in its order. The v3 index has no list of them: a kind is not an enumeration on
+    // the line (an unknown kind is shown as text).
+    const std::vector<std::string> kind_codes{"head", "text", "warning", "refusal", "number", "progress", "handReset", "notice", "mark"};
     std::vector<std::string> ours_kinds;
     for (std::size_t i = 0; i < kRecalibrationRowKindCount; ++i) ours_kinds.emplace_back(RecalibrationRowKindCode(static_cast<RecalibrationRowKind>(i)));
     CHECK(ours_kinds == kind_codes);
@@ -799,7 +852,7 @@ void ChoiceAndRowWords(const std::filesystem::path& fixtures, const pj::JsonValu
     for (const auto& file : CalibrationStateFixtures(fixtures)) {
         ++files;
         const auto document = ReadJsonFile(file);
-        const auto& calibration = document.object.at("payload").object.at("calibration").object;
+        const auto& calibration = document.object.at("payload").object;   // the answer of `calibration` is the calibration itself
         const auto check_rows = [&](const pj::JsonValue& rows) {
             for (const auto& row : rows.array) {
                 const auto kind = row.object.at("kind").string;
@@ -892,7 +945,7 @@ int main(int argc, char** argv) {
         if (argc != 3) throw std::runtime_error("usage: a0_recalibration_flow_tests <fixtures folder> <repository root>");
         const auto index = ReadIndex(argv[1]);
         Spellings(index);
-        OrderOfRefusals(index);
+        OrderOfRefusals();
         Choices();
         OtherPresses();
         WholeRun();
@@ -906,7 +959,7 @@ int main(int argc, char** argv) {
         Plans();
         Sentences();
         RefusalWords(argv[1], index);
-        ChoiceAndRowWords(argv[1], index);
+        ChoiceAndRowWords(argv[1]);
         WindowWords(argv[2]);
         HeaderHoldsNothingOfTheWorld(argv[2]);
     } catch (const std::exception& e) {
