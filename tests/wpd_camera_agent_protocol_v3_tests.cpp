@@ -2517,7 +2517,7 @@ void CheckCalibrationSamples(const JsonValue& index, const fs::path& fixtures, c
             Check(false, id, error.what());
         }
     }
-    Check(states == 29U && invalid == 15U && read_refusals == 2U && press_accepts == 9U && press_refusals == 29U,
+    Check(states == 29U && invalid == 15U && read_refusals == 2U && press_accepts == 9U && press_refusals == 30U,
         "calibration sample counts", std::to_string(states) + "/" + std::to_string(invalid) + "/" + std::to_string(read_refusals) + "/" +
         std::to_string(press_accepts) + "/" + std::to_string(press_refusals));
 

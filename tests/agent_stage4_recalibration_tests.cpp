@@ -1,10 +1,12 @@
 // The one-button recalibration of the camera agent, without a camera: what the agent's job, confirmation and composite do on files in a
-// temporary folder, and what the agent's words and tables say against the flow, the mark, the text and the samples of the pipe (v4).
+// temporary folder, and what the agent's words and tables say against the flow, the mark, the text and the samples of the optional part
+// `calibration` of v3 (the Recalibration press and the answer to `calibration`).
 // Nothing outside the temporary folder is read or written; the known folder of the application data is the store's test answer.
 //
-//  - Tables: every table that the pipe's codec holds a second time (the stages, the actions, the refusal codes and their order, the
-//    verdicts, the kinds of an unchecked calibration, the five marks, the kinds of a row, the purposes of a capture, the limits, the 26
-//    sentences of a refusal) against the header that makes it (the flow, the mark, the text, the capture), and against the samples.
+//  - Tables: every table that the pipe's codec holds a second time (the stages, the actions, the refusals of the flow with the seven codes
+//    of the Recalibration press and the order in which the flow looks for them, the verdicts, the kinds of an unchecked calibration, the five
+//    marks, the kinds of a row, what each purpose of a capture is given, the limits, the sentences of a refusal) against the header that
+//    makes it (the flow, the mark, the text, the capture), and against the samples.
 //  - The agent's words against the samples: the entry rows, the rows, the choices and the calibration in force that the desk makes in
 //    each stage that it can reach without a job, against the sample of that stage.
 //  - The job through the development window's sink and through the agent's sink, with the same request: the verdict, the findings, the
@@ -38,9 +40,10 @@
 #include "a0/phase0/experimental/recalibration_mark_reader.hpp"
 #include "a0/phase0/experimental/wpd_agent_recalibration_desk.hpp"
 #include "a0/phase0/experimental/wpd_agent_recalibration_sinks.hpp"
-#include "a0/phase0/experimental/wpd_camera_agent_v4_press_judge.hpp"
-#include "a0/phase0/experimental/wpd_camera_agent_v4_session.hpp"
-#include "a0/phase0/experimental/wpd_camera_agent_v4_text.hpp"
+#include "a0/phase0/experimental/wpd_agent_recalibration_over.hpp"
+#include "a0/phase0/experimental/wpd_camera_agent_v3_calibration.hpp"
+#include "a0/phase0/experimental/wpd_camera_agent_v3_session.hpp"
+#include "a0/phase0/experimental/wpd_camera_agent_v3_text.hpp"
 #include "a0/phase0/record_store/agent_records.hpp"
 #include "a0/phase0/record_store/agent_settings.hpp"
 #include "a0/phase0/sha256_hex.hpp"
@@ -87,7 +90,8 @@ namespace render = a0::m2::render;
 namespace ps = a0::phase0::experimental::pair_synthetic;
 namespace json = a0::common::protocol_json;
 using namespace a0::phase0::experimental;
-namespace names = a0::phase0::experimental::wpd_agent_v4_session_detail;
+namespace names = a0::phase0::experimental::wpd_agent_recalibration_pipe_detail;
+namespace over = a0::phase0::experimental::wpd_agent_recalibration_over_detail;
 
 int checks = 0;
 int failures = 0;
@@ -442,7 +446,7 @@ RecalibrationJobRequest JobRequest(const fs::path& settings, const ps::Frames& f
 // 1. Tables
 // ---------------------------------------------------------------------------------------------------------------------------------
 json::JsonValue Fixture(const std::string& name) {
-    const fs::path path = repository_root / "tests" / "fixtures" / "wpd-camera-agent-v4" / name;
+    const fs::path path = repository_root / "tests" / "fixtures" / "wpd-camera-agent-v3" / name;
     const auto text = ReadAll(path);
     Check(!text.empty(), "the sample is there: " + name);
     return text.empty() ? json::JsonValue{} : Tree(text);
@@ -453,13 +457,17 @@ std::vector<std::string> StringsOf(const json::JsonValue& array) {
     return result;
 }
 
-// ---- The order in which the flow looks for a refusal, against the order of the pipe's table of each press ----
+// ---- The order in which the flow looks for a refusal, and the code of the Recalibration press that says each one ----
+// v3 gives the Recalibration press no code of its own: every refusal of the flow is said with one of the seven codes of CapturePair
+// (PressCodeOf), and the reason with the refusal row of the answer to `calibration` (RefusalSentenceOf). So the order is held on the words of
+// the flow (RecalibrationRefusal), in the order of the closed v4 index, and each word is held to a code of the press and to a sentence.
 struct FlowCase {
     RecalibrationFlowState state;
     RecalibrationHostFacts facts;
     RecalibrationFlowEvent event;
 };
 using Obstacle = std::function<void(FlowCase&)>;
+using Obstacles = std::vector<std::pair<RecalibrationRefusal, Obstacle>>;
 
 RecalibrationHostFacts GoodHostFacts() {
     RecalibrationHostFacts facts;
@@ -471,38 +479,53 @@ RecalibrationHostFacts GoodHostFacts() {
     return facts;
 }
 
-// For one press: the base case (nothing is in the way), and what puts each of the press's codes in the way alone.
-void CheckRefusalOrder(const std::string& label, WpdAgentV4Press press, const FlowCase& base, const std::map<WpdAgentV4PressCode, Obstacle>& obstacles) {
-    const auto table = WpdAgentV4PressCodesOf(press);
+// For one action of the Recalibration press: the base case (nothing is in the way), and what puts each refusal in the way alone, in the
+// order in which the flow looks. `shot` is the shot the refusal's sentence is said for.
+void CheckRefusalOrder(const std::string& label, const FlowCase& base, RecalibrationShot shot, const Obstacles& obstacles) {
     Check(RecalibrationFlowApply(base.state, base.event, base.facts).accepted, label + ": nothing in the way is accepted");
-    Check(table.size() == obstacles.size(), label + ": every code of the table has an obstacle here, and no other");
-    for (const auto code : table) {
-        const auto found = obstacles.find(code);
-        Check(found != obstacles.end(), label + ": an obstacle for " + std::string(WpdAgentV4PressCodeName(code)));
-        if (found == obstacles.end()) continue;
+    for (const auto& [refusal, obstacle] : obstacles) {
+        const std::string word(RecalibrationRefusalCode(refusal));
         FlowCase one = base;
-        found->second(one);
+        obstacle(one);
         const auto step = RecalibrationFlowApply(one.state, one.event, one.facts);
-        Check(!step.accepted && names::PressCodeOf(step.refusal) == code, label + ": alone, the obstacle gives its own code: " + std::string(WpdAgentV4PressCodeName(code)));
+        Check(!step.accepted && step.refusal == refusal, label + ": alone, the obstacle gives its own refusal: " + word);
+        const auto code = names::PressCodeOf(refusal);
+        Check(code.has_value() && IsWpdAgentV3PressCodeOf(WpdAgentV3Press::Recalibration, *code),
+            label + ": the refusal is said with a code of the Recalibration press: " + word);
+        Check(!names::RefusalSentenceOf(refusal, shot).empty(), label + ": the refusal has the sentence of its row: " + word);
     }
-    // Two at once: the one that stands first in the table.
-    for (std::size_t first = 0; first < table.size(); ++first) {
-        for (std::size_t second = first + 1; second < table.size(); ++second) {
-            const auto a = obstacles.find(table[first]);
-            const auto b = obstacles.find(table[second]);
-            if (a == obstacles.end() || b == obstacles.end()) continue;
+    // Two at once: the one that the flow looks for first.
+    for (std::size_t first = 0; first < obstacles.size(); ++first) {
+        for (std::size_t second = first + 1; second < obstacles.size(); ++second) {
             FlowCase both = base;
-            b->second(both);
-            a->second(both);
+            obstacles[second].second(both);
+            obstacles[first].second(both);
             const auto step = RecalibrationFlowApply(both.state, both.event, both.facts);
-            Check(names::PressCodeOf(step.refusal) == table[first], label + ": with both " + std::string(WpdAgentV4PressCodeName(table[first])) + " and " +
-                std::string(WpdAgentV4PressCodeName(table[second])) + " the first of the table is said");
+            Check(!step.accepted && step.refusal == obstacles[first].first, label + ": with both " +
+                std::string(RecalibrationRefusalCode(obstacles[first].first)) + " and " + std::string(RecalibrationRefusalCode(obstacles[second].first)) +
+                " the first is said");
         }
     }
 }
 
+// The presses of the fixed table and the two optional presses that hold the cameras, by the kind that the session gives the flow
+// (CalibrationKindOf of the v3 session, which is private: the list is written here as the session's switch reads, and is kept in step by hand).
+struct KindPresses {
+    WpdAgentRecalibrationPressKind kind;
+    std::vector<WpdAgentV3Press> presses;
+};
+std::vector<KindPresses> PressesByKind() {
+    using P = WpdAgentV3Press;
+    return {
+        {WpdAgentRecalibrationPressKind::stop_live, {P::StopLive}},
+        {WpdAgentRecalibrationPressKind::holds_cameras, {P::CameraSettings, P::PrepareRecordingDestination}},
+        {WpdAgentRecalibrationPressKind::other, {P::StartLive, P::StepPosition, P::CapturePair, P::ReturnToAutomatic, P::ReleaseCameraHold,
+            P::ApproveCaptureSettings, P::AutoFocus, P::FocusNear, P::FocusFar, P::AutoAdjust}},
+    };
+}
+
 void TestRefusalOrder() {
-    using C = WpdAgentV4PressCode;
+    using R = RecalibrationRefusal;
     const auto at = [](RecalibrationPhase phase) {
         RecalibrationFlowState state;
         state.phase = phase;
@@ -510,90 +533,121 @@ void TestRefusalOrder() {
         state.outcome_id = 9;
         return state;
     };
-    {   // RecalibrationOpen
+    {   // open
         FlowCase base{at(RecalibrationPhase::idle), GoodHostFacts(), RecalibrationFlowEvent::Open()};
-        CheckRefusalOrder("open", WpdAgentV4Press::RecalibrationOpen, base, {
-            {C::CaptureRunning, [](FlowCase& c) { c.facts.capture_running = true; }},
-            {C::Busy, [](FlowCase& c) { c.state.phase = RecalibrationPhase::guide; }},
-            {C::LiveNotRunning, [](FlowCase& c) { c.facts.live_running = false; }},
-            {C::CompositeNotReady, [](FlowCase& c) { c.facts.composite_ready = false; }},
-            {C::LifetimeShort, [](FlowCase& c) { c.facts.lifetime_short = true; }}});
+        CheckRefusalOrder("open", base, RecalibrationShot::mat, {
+            {R::capture_running, [](FlowCase& c) { c.facts.capture_running = true; }},
+            {R::busy, [](FlowCase& c) { c.state.phase = RecalibrationPhase::guide; }},
+            {R::live_not_running, [](FlowCase& c) { c.facts.live_running = false; }},
+            {R::composite_not_ready, [](FlowCase& c) { c.facts.composite_ready = false; }},
+            {R::lifetime_short, [](FlowCase& c) { c.facts.lifetime_short = true; }}});
     }
-    {   // RecalibrationShoot: the shot of the drawing, which has every code (the shot of the mat has the same but the last two)
+    {   // shootDrawing, which has every refusal of a shot (shootMat has the same but the last two)
         auto state = at(RecalibrationPhase::awaiting_drawing);
         state.mat_held = true;
         state.mat_condition_sha256 = "c";
         state.mat_registration_sha256 = "r";
         FlowCase base{state, GoodHostFacts(), RecalibrationFlowEvent::Shoot(RecalibrationShot::drawing, 7)};
-        CheckRefusalOrder("shoot", WpdAgentV4Press::RecalibrationShoot, base, {
-            {C::CaptureRunning, [](FlowCase& c) { c.facts.capture_running = true; }},
-            {C::FlowChanged, [](FlowCase& c) { c.event.seen_flow_serial = 8; }},
-            {C::ShotNotOffered, [](FlowCase& c) { c.state.phase = RecalibrationPhase::guide; }},
-            {C::HoldRecordUnreadable, [](FlowCase& c) { c.facts.hold_record_unreadable = true; }},
-            {C::CameraHold, [](FlowCase& c) { c.facts.camera_hold = true; }},
-            {C::LiveNotRunning, [](FlowCase& c) { c.facts.live_running = false; }},
-            {C::NoCondition, [](FlowCase& c) { c.facts.condition_available = false; }},
-            {C::CompositeNotReady, [](FlowCase& c) { c.facts.composite_ready = false; }},
-            {C::SettingsWriteHold, [](FlowCase& c) { c.facts.settings_write_hold = true; }},
-            {C::LifetimeShort, [](FlowCase& c) { c.facts.lifetime_short = true; }},
-            {C::ConditionChanged, [](FlowCase& c) { c.facts.condition_sha256 = "x"; }},
-            {C::RegistrationChanged, [](FlowCase& c) { c.facts.registration_sha256 = "y"; }}});
+        CheckRefusalOrder("shootDrawing", base, RecalibrationShot::drawing, {
+            {R::capture_running, [](FlowCase& c) { c.facts.capture_running = true; }},
+            {R::flow_changed, [](FlowCase& c) { c.event.seen_flow_serial = 8; }},
+            {R::shot_not_offered, [](FlowCase& c) { c.state.phase = RecalibrationPhase::guide; }},
+            {R::hold_record_unreadable, [](FlowCase& c) { c.facts.hold_record_unreadable = true; }},
+            {R::camera_hold, [](FlowCase& c) { c.facts.camera_hold = true; }},
+            {R::live_not_running, [](FlowCase& c) { c.facts.live_running = false; }},
+            {R::no_condition, [](FlowCase& c) { c.facts.condition_available = false; }},
+            {R::composite_not_ready, [](FlowCase& c) { c.facts.composite_ready = false; }},
+            {R::settings_write_hold, [](FlowCase& c) { c.facts.settings_write_hold = true; }},
+            {R::lifetime_short, [](FlowCase& c) { c.facts.lifetime_short = true; }},
+            {R::condition_changed, [](FlowCase& c) { c.facts.condition_sha256 = "x"; }},
+            {R::registration_changed, [](FlowCase& c) { c.facts.registration_sha256 = "y"; }}});
     }
-    {   // RecalibrationAbort
+    {   // abort
         FlowCase base{at(RecalibrationPhase::computing), GoodHostFacts(), RecalibrationFlowEvent::Abort(7)};
-        CheckRefusalOrder("abort", WpdAgentV4Press::RecalibrationAbort, base, {
-            {C::CaptureRunning, [](FlowCase& c) { c.facts.capture_running = true; }},
-            {C::FlowChanged, [](FlowCase& c) { c.event.seen_flow_serial = 8; }},
-            {C::NotComputing, [](FlowCase& c) { c.state.phase = RecalibrationPhase::result; }}});
+        CheckRefusalOrder("abort", base, RecalibrationShot::mat, {
+            {R::capture_running, [](FlowCase& c) { c.facts.capture_running = true; }},
+            {R::flow_changed, [](FlowCase& c) { c.event.seen_flow_serial = 8; }},
+            {R::not_computing, [](FlowCase& c) { c.state.phase = RecalibrationPhase::result; }}});
     }
-    {   // RecalibrationDecide
+    {   // use (and the other decisions)
         auto state = at(RecalibrationPhase::result);
         state.has_outcome = true;
         state.verdict = RecalibrationVerdict::usable;
         FlowCase base{state, GoodHostFacts(), RecalibrationFlowEvent::Decide(RecalibrationDecision::use, 7, 9)};
-        CheckRefusalOrder("decide", WpdAgentV4Press::RecalibrationDecide, base, {
-            {C::CaptureRunning, [](FlowCase& c) { c.facts.capture_running = true; }},
-            {C::FlowChanged, [](FlowCase& c) { c.event.seen_flow_serial = 8; }},
-            {C::OutcomeChanged, [](FlowCase& c) { c.event.seen_outcome_id = 10; }},
-            {C::DecisionNotOffered, [](FlowCase& c) { c.event.decision = RecalibrationDecision::use_unchecked; }}});
+        CheckRefusalOrder("use", base, RecalibrationShot::mat, {
+            {R::capture_running, [](FlowCase& c) { c.facts.capture_running = true; }},
+            {R::flow_changed, [](FlowCase& c) { c.event.seen_flow_serial = 8; }},
+            {R::outcome_changed, [](FlowCase& c) { c.event.seen_outcome_id = 10; }},
+            {R::decision_not_offered, [](FlowCase& c) { c.event.decision = RecalibrationDecision::use_unchecked; }}});
     }
-    {   // RecalibrationLeave
+    {   // leave
         FlowCase base{at(RecalibrationPhase::guide), GoodHostFacts(), RecalibrationFlowEvent::Leave(7)};
-        CheckRefusalOrder("leave", WpdAgentV4Press::RecalibrationLeave, base, {
-            {C::CaptureRunning, [](FlowCase& c) { c.facts.capture_running = true; }},
-            {C::FlowChanged, [](FlowCase& c) { c.event.seen_flow_serial = 8; }}});
+        CheckRefusalOrder("leave", base, RecalibrationShot::mat, {
+            {R::capture_running, [](FlowCase& c) { c.facts.capture_running = true; }},
+            {R::flow_changed, [](FlowCase& c) { c.event.seen_flow_serial = 8; }}});
     }
-    // The seven presses of the rest of the program, during a calibration: what the flow says is a code of that press's own table.
+    // The other presses during a calibration, by their kind: what the flow says is a code of every press of that kind, and the sentence of
+    // the refusal is one that the Agent may send (the session carries it in capture.allowed and in the rows).
     for (std::size_t phase_index = 0; phase_index < kRecalibrationPhaseCount; ++phase_index) {
-        for (std::size_t press_index = 0; press_index < 7; ++press_index) {
-            const auto press = static_cast<WpdAgentV4Press>(press_index);
-            Check(static_cast<std::size_t>(names::OtherPressOf(press)) == press_index, "the seven presses keep their place in the flow's list: " + std::string(WpdAgentV4PressName(press)));
-            const auto refusal = RecalibrationJudgeOtherPress(static_cast<RecalibrationPhase>(phase_index), names::OtherPressOf(press));
+        const auto phase = static_cast<RecalibrationPhase>(phase_index);
+        for (const auto& [kind, presses] : PressesByKind()) {
+            const auto refusal = RecalibrationJudgeOtherPress(phase, over::OtherPressOf(kind));
             if (refusal == RecalibrationRefusal::none) continue;
             const auto code = names::PressCodeOf(refusal);
-            Check(code && IsWpdAgentV4PressCodeOf(press, *code), "a refusal of the flow is in the table of the press: " + std::string(WpdAgentV4PressName(press)) + " in " +
-                std::string(RecalibrationPhaseCode(static_cast<RecalibrationPhase>(phase_index))));
+            for (const auto press : presses)
+                Check(code && IsWpdAgentV3PressCodeOf(press, *code), "a refusal of the flow is in the table of the press: " +
+                    std::string(WpdAgentV3PressName(press)) + " in " + std::string(RecalibrationPhaseCode(phase)));
+            Check(!names::RefusalSentenceOf(refusal, RecalibrationShot::mat).empty(), "a refusal of another press has its sentence in " +
+                std::string(RecalibrationPhaseCode(phase)));
         }
     }
 }
 
+// The kinds of the rows that the samples of the answer to `calibration` carry (entryRows, rows, inForce.rows, suggest.rows).
+std::set<std::string> SampleRowKinds() {
+    std::set<std::string> kinds;
+    const auto add = [&kinds](const json::JsonValue& rows) {
+        for (const auto& row : rows.array) kinds.insert(At(row, "kind").string);
+    };
+    std::error_code error;
+    const auto folder = repository_root / "tests" / "fixtures" / "wpd-camera-agent-v3";
+    for (fs::directory_iterator it(folder, error), end; !error && it != end; it.increment(error)) {
+        const auto name = it->path().filename().string();
+        if (!name.starts_with("calibration-state-") || !name.ends_with(".response.json")) continue;
+        const auto payload = At(Tree(ReadAll(it->path())), "payload");
+        add(At(payload, "entryRows"));
+        add(At(payload, "rows"));
+        add(At(At(payload, "inForce"), "rows"));
+        if (At(payload, "suggest").kind != json::JsonKind::null_value) add(At(At(payload, "suggest"), "rows"));
+    }
+    return kinds;
+}
+
 void TestTables() {
     const auto index = Fixture("index.json");
+    if (index.object.empty()) return;
+    const auto& section = At(index, "calibration");
+
+    // The part's names: its operation, the name of its answer and its press.
+    Check(At(section, "operation").string == WpdAgentV3OperationName(WpdAgentV3Operation::Calibration), "the operation of the part is the codec's");
+    Check(At(section, "resultCode").string == kWpdAgentV3ResultCalibration, "the answer of the part is the codec's");
+    Check(At(section, "press").string == WpdAgentV3PressName(WpdAgentV3Press::Recalibration) &&
+        WpdAgentV3PressFromName(At(section, "press").string) == WpdAgentV3Press::Recalibration, "the press of the part is the codec's, both ways");
 
     // The stages: the flow's nine, in the order and the spelling of the pipe and of the samples.
-    const auto sample_phases = StringsOf(At(index, "calibrationPhases"));
-    Check(kRecalibrationPhaseCount == kWpdAgentV4CalibrationPhaseNames.size() && sample_phases.size() == kRecalibrationPhaseCount, "nine stages in the flow, the codec and the samples");
+    const auto sample_phases = StringsOf(At(section, "phases"));
+    Check(kRecalibrationPhaseCount == kWpdAgentV3CalibrationPhaseNames.size() && sample_phases.size() == kRecalibrationPhaseCount, "nine stages in the flow, the codec and the samples");
     for (std::size_t i = 0; i < kRecalibrationPhaseCount; ++i) {
         const auto phase = static_cast<RecalibrationPhase>(i);
         const auto pipe = names::PipePhaseOf(phase);
         Check(static_cast<std::size_t>(pipe) == i, "the stage keeps its place: " + std::string(RecalibrationPhaseCode(phase)));
-        Check(RecalibrationPhaseCode(phase) == WpdAgentV4CalibrationPhaseName(pipe), "the flow's name of a stage is the pipe's: " + std::string(RecalibrationPhaseCode(phase)));
+        Check(RecalibrationPhaseCode(phase) == WpdAgentV3CalibrationPhaseName(pipe), "the flow's name of a stage is the pipe's: " + std::string(RecalibrationPhaseCode(phase)));
         Check(i < sample_phases.size() && sample_phases[i] == RecalibrationPhaseCode(phase), "the sample's name of a stage is the flow's: " + std::string(RecalibrationPhaseCode(phase)));
     }
 
-    // The choices (actions): the flow's ten without the one-pair shot, the pipe's nine.
-    const auto sample_actions = StringsOf(At(index, "calibrationChoiceActions"));
-    Check(sample_actions.size() == kWpdAgentV4CalibrationActionNames.size(), "nine actions in the codec and the samples");
+    // The actions: the flow's ten without the one-pair shot, the pipe's nine.
+    const auto sample_actions = StringsOf(At(section, "actions"));
+    Check(sample_actions.size() == kWpdAgentV3RecalibrationActionNames.size(), "nine actions in the codec and the samples");
     std::size_t action_seen = 0;
     for (std::size_t i = 0; i < 10; ++i) {
         const auto action = static_cast<RecalibrationAction>(i);
@@ -602,35 +656,72 @@ void TestTables() {
             Check(!pipe.has_value(), "the one-pair shot is not an action of the pipe");
             continue;
         }
-        Check(pipe.has_value() && WpdAgentV4CalibrationActionName(*pipe) == RecalibrationActionCode(action), "the flow's name of an action is the pipe's: " + std::string(RecalibrationActionCode(action)));
+        Check(pipe.has_value() && WpdAgentV3RecalibrationActionName(*pipe) == RecalibrationActionCode(action), "the flow's name of an action is the pipe's: " + std::string(RecalibrationActionCode(action)));
         Check(pipe && static_cast<std::size_t>(*pipe) == action_seen, "the action keeps its place among the pipe's: " + std::string(RecalibrationActionCode(action)));
         Check(action_seen < sample_actions.size() && sample_actions[action_seen] == RecalibrationActionCode(action), "the sample's action is the flow's: " + std::string(RecalibrationActionCode(action)));
         Check(RecalibrationActionLabel(action).has_value(), "an action has its label: " + std::string(RecalibrationActionCode(action)));
         ++action_seen;
     }
 
-    // The decisions and the shots.
-    const std::array<RecalibrationDecision, 4> decisions{RecalibrationDecision::use, RecalibrationDecision::use_unchecked, RecalibrationDecision::retake, RecalibrationDecision::quit};
-    const auto sample_decisions = StringsOf(At(index, "calibrationDecisions"));
-    for (std::size_t i = 0; i < decisions.size(); ++i) {
-        Check(RecalibrationDecisionCode(decisions[i]) == WpdAgentV4DecisionName(static_cast<WpdAgentV4Decision>(i)), "the decision keeps its name and place: " + std::string(RecalibrationDecisionCode(decisions[i])));
-        Check(i < sample_decisions.size() && sample_decisions[i] == RecalibrationDecisionCode(decisions[i]), "the sample's decision is the flow's: " + std::string(RecalibrationDecisionCode(decisions[i])));
+    // The decisions and the shots. v3 has no table of either: a decision is the action of the same word, and a shot is the action of its
+    // own (shootMat, shootDrawing). The action of the press is turned into the flow's event with the serials it was sent with.
+    for (const auto decision : {RecalibrationDecision::use, RecalibrationDecision::use_unchecked, RecalibrationDecision::retake, RecalibrationDecision::quit}) {
+        const std::string word(RecalibrationDecisionCode(decision));
+        const auto action = WpdAgentV3RecalibrationActionFromName(word);
+        Check(action.has_value() && WpdAgentV3RecalibrationActionNamesFlow(*action) && WpdAgentV3RecalibrationActionNamesOutcome(*action),
+            "a decision is the action of the same word, sent with the flow serial and the outcome id: " + word);
+        if (!action) continue;
+        WpdAgentV3Request request;
+        request.recalibration_action = *action;
+        request.seen_flow_serial = 7;
+        request.seen_outcome_id = 9;
+        const auto event = over::FlowEventOf(request);
+        Check(event.kind == RecalibrationEventKind::press_decide && event.decision == decision && event.seen_flow_serial == 7 && event.seen_outcome_id == 9,
+            "the action of a decision is that decision of the flow, under the serials it was sent with: " + word);
     }
-    Check(RecalibrationShotCode(RecalibrationShot::mat) == WpdAgentV4ShotName(WpdAgentV4Shot::Mat) && RecalibrationShotCode(RecalibrationShot::drawing) == WpdAgentV4ShotName(WpdAgentV4Shot::Drawing), "the shots of the flow are the pipe's");
+    for (const auto& [action, shot] : {std::pair{WpdAgentV3RecalibrationAction::ShootMat, RecalibrationShot::mat},
+             std::pair{WpdAgentV3RecalibrationAction::ShootDrawing, RecalibrationShot::drawing}}) {
+        WpdAgentV3Request request;
+        request.recalibration_action = action;
+        request.seen_flow_serial = 7;
+        const auto event = over::FlowEventOf(request);
+        Check(event.kind == RecalibrationEventKind::press_shoot && event.shot == shot && event.seen_flow_serial == 7 && over::ShotOf(request) == shot,
+            "the action of a shot is that shot of the flow, and its refusal is said for that shot: " + std::string(RecalibrationShotCode(shot)));
+        Check(WpdAgentV3RecalibrationActionNamesFlow(action) && !WpdAgentV3RecalibrationActionNamesOutcome(action), "a shot is sent with the flow serial only");
+    }
 
-    // The refusals of the flow (17) and the codes of the pipe (26): the same word, and the table of each press in the order in which the flow looks.
+    // The refusals of the flow (17) and the codes of the Recalibration press: the seven codes of CapturePair, in the order of the samples.
+    const auto sample_codes = StringsOf(At(section, "pressNotAllowedCodes"));
+    const auto press_codes = WpdAgentV3PressCodesOf(WpdAgentV3Press::Recalibration);
+    const auto pair_codes = WpdAgentV3PressCodesOf(WpdAgentV3Press::CapturePair);
+    Check(press_codes.size() == sample_codes.size() && std::ranges::equal(press_codes, pair_codes), "the Recalibration press has the seven codes of CapturePair, and the samples name as many");
+    for (std::size_t i = 0; i < press_codes.size() && i < sample_codes.size(); ++i)
+        Check(WpdAgentV3PressCodeName(press_codes[i]) == sample_codes[i], "the sample's code of the press is the codec's, in its place: " + sample_codes[i]);
     for (std::size_t i = 1; i < 18; ++i) {
         const auto refusal = static_cast<RecalibrationRefusal>(i);
+        const std::string word(RecalibrationRefusalCode(refusal));
         const auto code = names::PressCodeOf(refusal);
-        Check(code.has_value() && WpdAgentV4PressCodeName(*code) == RecalibrationRefusalCode(refusal), "the refusal of the flow is the code of the pipe of the same name: " + std::string(RecalibrationRefusalCode(refusal)));
-        Check(code && WpdAgentV4PressCodeFromName(RecalibrationRefusalCode(refusal)) == code, "and the name finds it again: " + std::string(RecalibrationRefusalCode(refusal)));
+        Check(code.has_value() && IsWpdAgentV3PressCodeOf(WpdAgentV3Press::Recalibration, *code), "every refusal of the flow is said with a code of the press: " + word);
+        const auto own = RecalibrationPressRefusalText(word);
+        if (own) {
+            // One of the eleven that the flow adds: a word that is not a code of v3 (the 17 codes are not added to), said by its own sentence.
+            Check(!WpdAgentV3PressCodeFromName(word).has_value(), "a word of the flow's eleven is not a code of the pipe: " + word);
+            Check(names::RefusalSentenceOf(refusal, RecalibrationShot::mat) == *own, "a word of the flow's eleven is said by its own sentence: " + word);
+        } else {
+            // The other six are the earlier refusals of the same word, said by the capture's sentence of that code.
+            Check(code && WpdAgentV3PressCodeName(*code) == word, "a refusal without a sentence of its own is the code of the same word: " + word);
+            const auto found = std::ranges::find(capture_stage_text::kPressRefusals, std::string_view(word), &capture_stage_text::Refusal::code);
+            Check(found != capture_stage_text::kPressRefusals.end() && names::RefusalSentenceOf(refusal, RecalibrationShot::mat) == found->text,
+                "and is said by the capture's sentence of that code: " + word);
+        }
     }
-    Check(!names::PressCodeOf(RecalibrationRefusal::none).has_value(), "no refusal is no code");
-    for (const auto& words : kRecalibrationPressRefusals) {
-        const auto code = WpdAgentV4PressCodeFromName(words.code);
-        Check(code.has_value() && static_cast<std::size_t>(*code) >= 15, "a sentence of the flow's eleven is for a code from the sixteenth on: " + std::string(words.code));
-    }
-    Check(kRecalibrationPressRefusals.size() + capture_stage_text::kPressRefusals.size() == kWpdAgentV4PressCodeNames.size(), "15 sentences of the capture and 11 of the flow are the 26 codes");
+    Check(!names::PressCodeOf(RecalibrationRefusal::none).has_value() && names::RefusalSentenceOf(RecalibrationRefusal::none, RecalibrationShot::mat).empty(),
+        "no refusal is no code and no sentence");
+    for (const auto refusal : {RecalibrationRefusal::camera_hold, RecalibrationRefusal::hold_record_unreadable})
+        Check(names::RefusalSentenceOf(refusal, RecalibrationShot::drawing) == RecalibrationSentenceText(RecalibrationDrawingShotHeldSentence()),
+            "a hold that refuses the drawing's shot is said by the sentence of the drawing's shot: " + std::string(RecalibrationRefusalCode(refusal)));
+    for (const auto& words : kRecalibrationPressRefusals)
+        Check(!WpdAgentV3PressCodeFromName(words.code).has_value(), "the flow's eleven add no code to the pipe: " + std::string(words.code));
 
     TestRefusalOrder();
 
@@ -648,64 +739,66 @@ void TestTables() {
         }
         return out;
     };
-    const auto sample_verdicts = StringsOf(At(index, "outcomeVerdicts"));
+    const auto sample_verdicts = StringsOf(At(section, "verdicts"));
     const std::array<RecalibrationVerdict, 3> verdicts{RecalibrationVerdict::usable, RecalibrationVerdict::usable_unverified, RecalibrationVerdict::unusable};
     for (std::size_t i = 0; i < verdicts.size(); ++i) {
         const auto pipe = names::PipeVerdictOf(verdicts[i]);
-        Check(static_cast<std::size_t>(pipe) == i && camel(RecalibrationVerdictCode(verdicts[i])) == WpdAgentV4VerdictName(pipe), "the verdict keeps its place and its word: " + std::string(RecalibrationVerdictCode(verdicts[i])));
-        Check(i < sample_verdicts.size() && sample_verdicts[i] == WpdAgentV4VerdictName(pipe), "the sample's verdict is the pipe's: " + std::string(WpdAgentV4VerdictName(pipe)));
+        Check(static_cast<std::size_t>(pipe) == i && camel(RecalibrationVerdictCode(verdicts[i])) == WpdAgentV3VerdictName(pipe), "the verdict keeps its place and its word: " + std::string(RecalibrationVerdictCode(verdicts[i])));
+        Check(i < sample_verdicts.size() && sample_verdicts[i] == WpdAgentV3VerdictName(pipe), "the sample's verdict is the pipe's: " + std::string(WpdAgentV3VerdictName(pipe)));
     }
-    const auto sample_kinds = StringsOf(At(index, "unverifiedKinds"));
+    const auto sample_kinds = StringsOf(At(section, "unverifiedKinds"));
     const std::array<RecalibrationUnverifiedKind, 3> kinds{RecalibrationUnverifiedKind::none, RecalibrationUnverifiedKind::unchecked, RecalibrationUnverifiedKind::line_not_met};
     for (std::size_t i = 0; i < kinds.size(); ++i) {
         const auto pipe = names::PipeUnverifiedKindOf(kinds[i]);
-        Check(static_cast<std::size_t>(pipe) == i && camel(RecalibrationUnverifiedKindCode(kinds[i])) == WpdAgentV4UnverifiedKindName(pipe), "the kind keeps its place and its word: " + std::string(RecalibrationUnverifiedKindCode(kinds[i])));
-        Check(i < sample_kinds.size() && sample_kinds[i] == WpdAgentV4UnverifiedKindName(pipe), "the sample's kind is the pipe's");
+        Check(static_cast<std::size_t>(pipe) == i && camel(RecalibrationUnverifiedKindCode(kinds[i])) == WpdAgentV3UnverifiedKindName(pipe), "the kind keeps its place and its word: " + std::string(RecalibrationUnverifiedKindCode(kinds[i])));
+        Check(i < sample_kinds.size() && sample_kinds[i] == WpdAgentV3UnverifiedKindName(pipe), "the sample's kind is the pipe's");
     }
 
     // The five states of the mark, their words, and which of them say something (a chip, a row).
-    const auto sample_marks = StringsOf(At(index, "inForceMarks"));
+    const auto sample_marks = StringsOf(At(section, "marks"));
     const std::array<RecalibrationMarkState, 5> marks{RecalibrationMarkState::checked, RecalibrationMarkState::unchecked, RecalibrationMarkState::line_not_met,
         RecalibrationMarkState::unknown, RecalibrationMarkState::not_calibrated};
     for (std::size_t i = 0; i < marks.size(); ++i) {
         const auto pipe = names::PipeMarkOf(marks[i]);
-        Check(static_cast<std::size_t>(pipe) == i && RecalibrationMarkStateCode(marks[i]) == WpdAgentV4MarkName(pipe), "the mark keeps its place and its word: " + std::string(RecalibrationMarkStateCode(marks[i])));
+        Check(static_cast<std::size_t>(pipe) == i && RecalibrationMarkStateCode(marks[i]) == WpdAgentV3MarkName(pipe), "the mark keeps its place and its word: " + std::string(RecalibrationMarkStateCode(marks[i])));
         Check(i < sample_marks.size() && sample_marks[i] == RecalibrationMarkStateCode(marks[i]), "the sample's mark is the part's");
-        const bool says = pipe != WpdAgentV4Mark::Checked && pipe != WpdAgentV4Mark::NotCalibrated;
+        const bool says = pipe != WpdAgentV3Mark::Checked && pipe != WpdAgentV3Mark::NotCalibrated;
         Check(RecalibrationMarkChip(marks[i]).has_value() == says, "the chip is there for the three unchecked states only: " + std::string(RecalibrationMarkStateCode(marks[i])));
         Check(RecalibrationMarkRow(marks[i]).has_value() == says, "the row of the mark is there for the three unchecked states only: " + std::string(RecalibrationMarkStateCode(marks[i])));
         Check(RecalibrationMarkIsUnchecked(marks[i]) == says, "the three unchecked states are those that say something: " + std::string(RecalibrationMarkStateCode(marks[i])));
     }
 
-    // The kinds of a row.
-    const auto sample_row_kinds = StringsOf(At(index, "calibrationRowKinds"));
-    Check(kRecalibrationRowKindCount == sample_row_kinds.size(), "nine kinds of a row in the part and the samples");
-    for (std::size_t i = 0; i < kRecalibrationRowKindCount && i < sample_row_kinds.size(); ++i)
-        Check(RecalibrationRowKindCode(static_cast<RecalibrationRowKind>(i)) == sample_row_kinds[i], "the kind of a row is the sample's: " + sample_row_kinds[i]);
+    // The kinds of a row. The v3 index has no table of them (a reader shows an unknown kind as plain text): every kind that a sample of the
+    // answer carries is one of the nine that the part writes.
+    std::set<std::string> part_kinds;
+    for (std::size_t i = 0; i < kRecalibrationRowKindCount; ++i) part_kinds.insert(std::string(RecalibrationRowKindCode(static_cast<RecalibrationRowKind>(i))));
+    Check(part_kinds.size() == kRecalibrationRowKindCount, "nine kinds of a row, each with its own word");
+    const auto sample_row_kinds = SampleRowKinds();
+    Check(!sample_row_kinds.empty(), "the samples of the answer carry rows");
+    for (const auto& kind : sample_row_kinds) Check(part_kinds.contains(kind), "a kind of a row in the samples is one the part writes: " + kind);
 
-    // The purposes of a capture.
-    const auto sample_purposes = StringsOf(At(index, "capturePurposes"));
-    Check(sample_purposes.size() == kWpdAgentV4CapturePurposeNames.size() && sample_purposes.size() == 5, "five purposes in the codec and the samples");
-    if (sample_purposes.size() == 5) {
-        Check(WpdAgentV4CapturePurposeName(names::PipePurposeOf(std::nullopt)) == sample_purposes[0], "no purpose is the sample's none");
-        const std::array<WpdAgentCapturePurpose, 4> purposes{WpdAgentCapturePurpose::pair, WpdAgentCapturePurpose::calibration_mat,
-            WpdAgentCapturePurpose::calibration_drawing, WpdAgentCapturePurpose::calibration_decided};
-        for (std::size_t i = 0; i < purposes.size(); ++i) {
-            const auto pipe = names::PipePurposeOf(purposes[i]);
-            Check(static_cast<std::size_t>(pipe) == i + 1 && WpdAgentV4CapturePurposeName(pipe) == sample_purposes[i + 1], "the purpose keeps its place and the sample's word: " + sample_purposes[i + 1]);
-        }
-    }
+    // What each purpose of a capture is given (R0 5.2). v3 carries no word of the purpose on the pipe, so only the rules are held.
     Check(ShouldComposeAtCapture(WpdAgentCapturePurpose::pair) && !ShouldComposeAtCapture(WpdAgentCapturePurpose::calibration_mat) &&
         !ShouldComposeAtCapture(WpdAgentCapturePurpose::calibration_drawing) && !ShouldComposeAtCapture(WpdAgentCapturePurpose::calibration_decided), "only a pair capture is composed at the capture");
     Check(ShouldMeasureTilt(WpdAgentCapturePurpose::pair) && !ShouldMeasureTilt(WpdAgentCapturePurpose::calibration_mat) &&
         !ShouldMeasureTilt(WpdAgentCapturePurpose::calibration_drawing) && !ShouldMeasureTilt(WpdAgentCapturePurpose::calibration_decided), "only a pair capture is measured for the level");
+    Check(ShouldApplyVerifiedReview(WpdAgentCapturePurpose::pair) && !ShouldApplyVerifiedReview(WpdAgentCapturePurpose::calibration_mat) &&
+        !ShouldApplyVerifiedReview(WpdAgentCapturePurpose::calibration_drawing) && !ShouldApplyVerifiedReview(WpdAgentCapturePurpose::calibration_decided),
+        "only a pair capture gives its verified report to the live view");
 
     // The limits that the part and the pipe hold twice.
-    const auto sample_parts = StringsOf(At(index, "outcomeImageParts"));
-    Check(sample_parts.size() == kWpdAgentV4MaxOutcomeImages && sample_parts[0] == WpdAgentV4ImagePartName(WpdAgentV4ImagePart::Sample) &&
-        sample_parts[1] == WpdAgentV4ImagePartName(WpdAgentV4ImagePart::SeamCrops), "two parts of an outcome's pictures");
-    Check(kWpdAgentV4MaxCounter == kRecalibrationSerialMax, "the largest flow serial is the largest counter of the pipe");
-    Check(kWpdAgentV4MaxSequence == 999999 && rs::RevisionNumber::Check(kWpdAgentV4MaxSequence).has_value() && !rs::RevisionNumber::Check(kWpdAgentV4MaxSequence + 1).has_value() &&
+    const auto& limits = At(section, "limits");
+    Check(At(limits, "maxRows").string == std::to_string(kWpdAgentV3MaxCalibrationRows), "the sample's limit of the rows is the codec's");
+    Check(At(limits, "maxChoices").string == std::to_string(kWpdAgentV3MaxCalibrationChoices), "the sample's limit of the choices is the codec's");
+    Check(At(limits, "maxImages").string == std::to_string(kWpdAgentV3MaxOutcomeImages), "the sample's limit of an outcome's pictures is the codec's");
+    Check(At(limits, "maxSequence").string == std::to_string(kWpdAgentV3MaxSequence), "the sample's largest revision is the codec's");
+    Check(At(limits, "maxCounter").string == std::to_string(kWpdAgentV3MaxCounter), "the sample's largest counter is the codec's");
+    Check(At(limits, "maxTextBytes").string == std::to_string(kWpdAgentMaxTextBytes), "the sample's longest sentence is the codec's");
+    const auto sample_parts = StringsOf(At(section, "imageParts"));
+    Check(sample_parts.size() == kWpdAgentV3MaxOutcomeImages && sample_parts[0] == WpdAgentV3ImagePartName(WpdAgentV3ImagePart::Sample) &&
+        sample_parts[1] == WpdAgentV3ImagePartName(WpdAgentV3ImagePart::SeamCrops), "two parts of an outcome's pictures");
+    Check(kWpdAgentV3MaxCounter == kRecalibrationSerialMax, "the largest flow serial is the largest counter of the pipe");
+    Check(kWpdAgentV3MaxSequence == 999999 && rs::RevisionNumber::Check(kWpdAgentV3MaxSequence).has_value() && !rs::RevisionNumber::Check(kWpdAgentV3MaxSequence + 1).has_value() &&
         !rs::RevisionNumber::Check(0).has_value(), "the largest revision of the pipe is the largest that the settings entrance writes");
     Check(kRecalibrationSeamCropsName == "seam-crops.png", "the picture of the seam crops has the name that the pipe's document gives");
     std::size_t most_choices = 0;
@@ -723,24 +816,21 @@ void TestTables() {
                     if (names::PipeActionOf(choice.action)) ++pipe_choices;
                 most_choices = std::max(most_choices, pipe_choices);
             }
-    Check(most_choices <= kWpdAgentV4MaxCalibrationChoices && most_choices >= 3, "no stage of the flow offers more choices than the pipe allows (" + std::to_string(most_choices) + ")");
+    Check(most_choices <= kWpdAgentV3MaxCalibrationChoices && most_choices >= 3, "no stage of the flow offers more choices than the pipe allows (" + std::to_string(most_choices) + ")");
 
-    // The 26 sentences of a refusal: the 15 of the capture's table, the 11 of the flow, and the sample's hello.
-    const auto refusals = names::PressRefusalsV4();
+    // The sentences of a refusal in hello: the capture's 17, one for each code, in the order of the codes, byte for byte. The flow's eleven
+    // are not in hello: they are said by the refusal row of the answer to `calibration`.
     const auto hello = Fixture("hello.response.json");
+    if (hello.object.empty()) return;
     const auto& sample_refusals = At(At(hello, "payload"), "pressRefusals").array;
-    Check(refusals.size() == 26 && sample_refusals.size() == 26, "26 sentences of a refusal, in the agent and in the sample");
-    for (std::size_t i = 0; i < refusals.size() && i < sample_refusals.size(); ++i) {
-        const auto& entry = refusals[i];
-        const std::string name(WpdAgentV4PressCodeName(entry.code));
-        Check(static_cast<std::size_t>(entry.code) == i && IsWpdAgentV4DisplayText(entry.text), "a sentence of a refusal is in the order of the codes and is one that may be sent: " + name);
+    Check(sample_refusals.size() == kWpdAgentV3PressCodeNames.size() && capture_stage_text::kPressRefusals.size() == kWpdAgentV3PressCodeNames.size(),
+        "one sentence of a refusal for each code, in the capture's table and in the sample");
+    for (std::size_t i = 0; i < sample_refusals.size() && i < capture_stage_text::kPressRefusals.size(); ++i) {
+        const auto& entry = capture_stage_text::kPressRefusals[i];
+        const std::string name(entry.code);
+        Check(name == kWpdAgentV3PressCodeNames[i] && IsWpdAgentV3DisplayText(entry.text), "a sentence of a refusal is in the order of the codes and is one that may be sent: " + name);
         Check(At(sample_refusals[i], "code").string == name && At(sample_refusals[i], "text").string == entry.text, "the sentence of the refusal is the sample's, byte for byte: " + name);
-        if (i < capture_stage_text::kPressRefusals.size()) {
-            Check(capture_stage_text::kPressRefusals[i].code == name && capture_stage_text::kPressRefusals[i].text == entry.text, "the first 15 are the capture's own: " + name);
-        } else {
-            const auto text = RecalibrationPressRefusalText(name);
-            Check(text.has_value() && *text == entry.text, "the last 11 are the flow's own: " + name);
-        }
+        Check(!RecalibrationPressRefusalText(name).has_value(), "no code of hello is a word of the flow's eleven: " + name);
     }
 }
 
@@ -796,23 +886,25 @@ void RowsEqual(const json::JsonValue& sample, const std::vector<WpdAgentV3Row>& 
 }
 
 // `entry_rows_only`: only the rows of the way in; otherwise the rows, the choices and the calibration in force.
-void ExpectCalibrationLike(const std::string& sample_name, const WpdAgentV4Calibration& calibration, bool entry_rows_only) {
+void ExpectCalibrationLike(const std::string& sample_name, const WpdAgentV3Calibration& calibration, bool entry_rows_only) {
     const auto document = Fixture(sample_name + ".response.json");
     if (document.object.empty()) return;
-    const auto& sample = At(At(document, "payload"), "calibration");
+    // The answer to `calibration` of v3: its payload is the calibration itself.
+    Check(At(document, "resultCode").string == kWpdAgentV3ResultCalibration, sample_name + ": the sample is an answer to calibration");
+    const auto& sample = At(document, "payload");
     const std::string label = sample_name + (entry_rows_only ? " (entry rows)" : "");
     if (entry_rows_only) {
         RowsEqual(At(sample, "entryRows"), calibration.entry_rows, label);
         return;
     }
-    Check(At(sample, "phase").string == WpdAgentV4CalibrationPhaseName(calibration.phase), label + ": the stage");
+    Check(At(sample, "phase").string == WpdAgentV3CalibrationPhaseName(calibration.phase), label + ": the stage");
     Check(At(sample, "busy").boolean == calibration.busy, label + ": busy");
     RowsEqual(At(sample, "rows"), calibration.rows, label + " rows");
     const auto& choices = At(sample, "choices").array;
     Check(choices.size() == calibration.choices.size(), label + ": the number of choices");
     for (std::size_t i = 0; i < choices.size() && i < calibration.choices.size(); ++i) {
         const auto& made = calibration.choices[i];
-        Check(At(choices[i], "action").string == WpdAgentV4CalibrationActionName(made.action), label + ": choice " + std::to_string(i) + " is the sample's action");
+        Check(At(choices[i], "action").string == WpdAgentV3RecalibrationActionName(made.action), label + ": choice " + std::to_string(i) + " is the sample's action");
         Check(At(choices[i], "label").string == made.label, label + ": the label of choice " + std::to_string(i));
         Check(At(choices[i], "enabled").boolean == made.enabled, label + ": choice " + std::to_string(i) + " is enabled as in the sample");
         Check(At(choices[i], "reason").string == made.reason, label + ": the reason of choice " + std::to_string(i) + ", byte for byte");
@@ -822,9 +914,12 @@ void ExpectCalibrationLike(const std::string& sample_name, const WpdAgentV4Calib
     Check((At(in_force, "sequence").kind == json::JsonKind::null_value) == !calibration.in_force.sequence.has_value(), label + ": the revision in force is there as in the sample");
     if (calibration.in_force.sequence && At(in_force, "sequence").kind != json::JsonKind::null_value)
         Check(At(in_force, "sequence").string == std::to_string(*calibration.in_force.sequence), label + ": the revision in force");
-    Check(At(in_force, "mark").string == WpdAgentV4MarkName(calibration.in_force.mark), label + ": the mark in force");
+    Check(At(in_force, "mark").string == WpdAgentV3MarkName(calibration.in_force.mark), label + ": the mark in force");
     Check(At(in_force, "chip").string == calibration.in_force.chip, label + ": the chip");
     RowsEqual(At(in_force, "rows"), calibration.in_force.rows, label + " in force rows");
+    // None of these stages has an outcome or a suggestion, in the sample and in the agent's words alike.
+    Check((At(sample, "outcome").kind == json::JsonKind::null_value) == !calibration.outcome.has_value(), label + ": an outcome as in the sample");
+    Check((At(sample, "suggest").kind == json::JsonKind::null_value) == !calibration.suggest.has_value(), label + ": a suggestion as in the sample");
 }
 
 RecalibrationMarkState MarkOfWord(const std::string& word) {
@@ -838,7 +933,7 @@ RecalibrationMarkState MarkOfWord(const std::string& word) {
 void ApplyInForceOf(const std::string& sample_name, DeskRig& rig) {
     const auto document = Fixture(sample_name + ".response.json");
     if (document.object.empty()) return;
-    const auto& in_force = At(At(At(document, "payload"), "calibration"), "inForce");
+    const auto& in_force = At(At(document, "payload"), "inForce");
     if (At(in_force, "sequence").kind == json::JsonKind::null_value) {
         rig.facts.sequence_in_force.reset();
         rig.facts.flow.condition_available = false;
@@ -850,46 +945,46 @@ void ApplyInForceOf(const std::string& sample_name, DeskRig& rig) {
 }
 
 void TestDeskSentencesAgainstSamples() {
-    for (const char* name : {"state-cal-idle-in-force-unknown", "state-cal-idle-in-force-line-not-met", "state-cal-idle-in-force-not-calibrated"}) {
+    for (const char* name : {"calibration-state-idle-in-force-unknown", "calibration-state-idle-in-force-line-not-met", "calibration-state-idle-in-force-not-calibrated"}) {
         DeskRig rig;   // idle: the revision and the mark in force
         ApplyInForceOf(name, rig);
         ExpectCalibrationLike(name, rig.desk->StateOf(rig.facts), false);
     }
     {   // the guide
         DeskRig rig;
-        ApplyInForceOf("state-cal-guide", rig);
+        ApplyInForceOf("calibration-state-guide", rig);
         Check(rig.Open(), "the guide: the way in is open");
-        ExpectCalibrationLike("state-cal-guide", rig.desk->StateOf(rig.facts), false);
+        ExpectCalibrationLike("calibration-state-guide", rig.desk->StateOf(rig.facts), false);
     }
     {   // the guide with a stop standing
         DeskRig rig;
-        ApplyInForceOf("state-cal-guide-hold", rig);
+        ApplyInForceOf("calibration-state-guide-hold", rig);
         Check(rig.Open(), "the guide with a hold: the way in is open");
         rig.facts.flow.camera_hold = true;
-        ExpectCalibrationLike("state-cal-guide-hold", rig.desk->StateOf(rig.facts), false);
+        ExpectCalibrationLike("calibration-state-guide-hold", rig.desk->StateOf(rig.facts), false);
     }
     {   // the guide with no condition read: the way in is open (the refusal comes with the shot)
         DeskRig rig;
         Check(rig.Open(), "the way in is open before the condition is looked for");
-        ApplyInForceOf("state-cal-guide-no-condition", rig);
-        ExpectCalibrationLike("state-cal-guide-no-condition", rig.desk->StateOf(rig.facts), false);
+        ApplyInForceOf("calibration-state-guide-no-condition", rig);
+        ExpectCalibrationLike("calibration-state-guide-no-condition", rig.desk->StateOf(rig.facts), false);
     }
     {   // the first shot, the wait for the drawing, the second shot
         DeskRig rig;
-        ApplyInForceOf("state-cal-capturing-mat", rig);
+        ApplyInForceOf("calibration-state-capturing-mat", rig);
         Check(rig.Open() && rig.Shoot(RecalibrationShot::mat), "the mat shot is taken from the guide");
-        ExpectCalibrationLike("state-cal-capturing-mat", rig.desk->StateOf(rig.facts), false);
+        ExpectCalibrationLike("calibration-state-capturing-mat", rig.desk->StateOf(rig.facts), false);
         Check(rig.EndMatShot() && rig.desk->Phase() == RecalibrationPhase::awaiting_drawing, "a mat shot that ends whole asks for Live and waits for the drawing");
-        ExpectCalibrationLike("state-cal-awaiting-drawing", rig.desk->StateOf(rig.facts), false);
+        ExpectCalibrationLike("calibration-state-awaiting-drawing", rig.desk->StateOf(rig.facts), false);
         Check(rig.Shoot(RecalibrationShot::drawing), "the drawing's shot is taken from the wait");
-        ExpectCalibrationLike("state-cal-capturing-drawing", rig.desk->StateOf(rig.facts), false);
+        ExpectCalibrationLike("calibration-state-capturing-drawing", rig.desk->StateOf(rig.facts), false);
     }
     {   // the wait for the drawing with Live stopped by the body's limit
         DeskRig rig;
-        ApplyInForceOf("state-cal-awaiting-drawing-live-stopped", rig);
+        ApplyInForceOf("calibration-state-awaiting-drawing-live-stopped", rig);
         Check(rig.Open() && rig.Shoot(RecalibrationShot::mat) && rig.EndMatShot(), "the wait for the drawing is reached");
         rig.facts.flow.live_running = false;
-        ExpectCalibrationLike("state-cal-awaiting-drawing-live-stopped", rig.desk->StateOf(rig.facts), false);
+        ExpectCalibrationLike("calibration-state-awaiting-drawing-live-stopped", rig.desk->StateOf(rig.facts), false);
     }
 }
 
@@ -899,12 +994,12 @@ void TestDeskSentencesAgainstSamples() {
 void TestEntryRowsAgainstSamples() {
     {
         DeskRig rig;
-        ExpectCalibrationLike("state-cal-guide", rig.desk->StateOf(rig.facts), true);
+        ExpectCalibrationLike("calibration-state-guide", rig.desk->StateOf(rig.facts), true);
     }
     {   // a position set by hand: the fourth row, and nothing else changes
         DeskRig rig;
         rig.facts.position_set_by_hand = true;
-        ExpectCalibrationLike("state-cal-guide-manual", rig.desk->StateOf(rig.facts), true);
+        ExpectCalibrationLike("calibration-state-guide-manual", rig.desk->StateOf(rig.facts), true);
         const auto rows = rig.desk->StateOf(rig.facts).entry_rows;
         Check(!rows.empty() && rows.back().kind == RecalibrationRowKindCode(RecalibrationRowKind::hand_reset) && rows.back().text == RecalibrationHandResetText(),
             "the hand position's row is the last of the rows of the way in, in the shared sentence");
@@ -915,14 +1010,14 @@ void TestEntryRowsAgainstSamples() {
         DeskRig rig;
         rig.facts.flow.condition_available = false;
         rig.facts.sequence_in_force.reset();
-        ExpectCalibrationLike("state-cal-guide-no-condition", rig.desk->StateOf(rig.facts), true);
+        ExpectCalibrationLike("calibration-state-guide-no-condition", rig.desk->StateOf(rig.facts), true);
     }
     {   // without a condition there is nothing to reset: a hand position does not add its row to the first row and the warning
         DeskRig rig;
         rig.facts.flow.condition_available = false;
         rig.facts.sequence_in_force.reset();
         rig.facts.position_set_by_hand = true;
-        ExpectCalibrationLike("state-cal-guide-no-condition", rig.desk->StateOf(rig.facts), true);
+        ExpectCalibrationLike("calibration-state-guide-no-condition", rig.desk->StateOf(rig.facts), true);
     }
 }
 
@@ -1421,10 +1516,11 @@ void TestMarkReader(const RecalibrationJobOutcome& base) {
 // ---------------------------------------------------------------------------------------------------------------------------------
 // 6. The desk through its whole way, on the agent's sinks (what is written, when, and what the composite after the decision is)
 // ---------------------------------------------------------------------------------------------------------------------------------
+// What the desk's ticks gave. A tick has no verified report: a calibration composite is never given to the live view (R0 5.2,
+// ShouldApplyVerifiedReview), so there is nothing of it to keep here.
 struct Ticks {
     int resume_live = 0;
     std::optional<std::pair<WpdAgentV3Result, WpdAgentCapturePurpose>> composed;
-    bool verified_review = false;
     bool condition_written = false;
 };
 
@@ -1535,7 +1631,6 @@ public:
             auto tick = desk->Advance(facts);
             if (tick.resume_live) ++ticks.resume_live;
             if (tick.composed) ticks.composed = std::move(tick.composed);
-            if (tick.verified_review) ticks.verified_review = true;
             if (tick.condition_written) ticks.condition_written = true;
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
         }
@@ -1753,6 +1848,35 @@ void CheckNoNeedles(DriveWorld& world, const std::string& label) {
             Check(text.find(needle) == std::string::npos, label + ": a sentence or a log line holds no " + (needle.size() > 20 ? needle.substr(0, 8) + "..." : needle));
 }
 
+// The rows of a composite that the desk made after a decision, or of a drawing pair that only a deadline stopped (R0 5.2): it says once that
+// it is unconfirmed, it has one `calibration` row in the sentence given, a `calibrationMark` row exactly when the mark at the composing was
+// unchecked, lineNotMet or unknown, and the four kinds that the limit of the rows never drops come first, in the order result, unconfirmed,
+// calibrationMark, calibration.
+void CheckDeskCompositeRows(const WpdAgentV3Result& result, const std::string& calibration_sentence, bool mark_expected, const std::string& label) {
+    std::size_t unconfirmed = 0;
+    std::size_t calibration = 0;
+    std::size_t mark = 0;
+    bool calibration_words = true;
+    bool in_order = true;
+    int last_rank = -1;
+    for (const auto& row : result.rows) {
+        if (row.kind == "unconfirmed") ++unconfirmed;
+        if (row.kind == "calibrationMark") ++mark;
+        if (row.kind == "calibration") {
+            ++calibration;
+            calibration_words = calibration_words && row.text == calibration_sentence;
+        }
+        const int rank = wpd_agent_recalibration_desk_detail::ResultRowRank(row.kind);
+        in_order = in_order && rank >= last_rank;
+        last_rank = rank;
+    }
+    Check(!result.rows.empty() && result.rows.front().kind == "result", label + ": the result's own sentence is the first row");
+    Check(unconfirmed == 1, label + ": the composite says once that it is unconfirmed");
+    Check(calibration == 1 && calibration_words, label + ": one calibration row, in the sentence of the calibration's end");
+    Check(mark == (mark_expected ? 1U : 0U), label + (mark_expected ? ": the row of an unchecked calibration is there, once" : ": no row of an unchecked calibration"));
+    Check(in_order, label + ": the kept rows come first, in the order result, unconfirmed, calibrationMark, calibration");
+}
+
 void TestDeskUse(std::vector<std::string>& summary) {
     DriveWorld world(400);
     Check(world.desk->Phase() == RecalibrationPhase::idle, "use: the desk starts idle");
@@ -1777,11 +1901,11 @@ void TestDeskUse(std::vector<std::string>& summary) {
 
     // What the result says: the choices of an unchecked result, the two pictures with the size and SHA-256 of the files in the run.
     const auto state = world.desk->StateOf(world.facts);
-    Check(state.outcome.has_value() && state.outcome->verdict == WpdAgentV4Verdict::UsableUnverified && state.outcome->unverified_kind == WpdAgentV4UnverifiedKind::Unchecked,
+    Check(state.outcome.has_value() && state.outcome->verdict == WpdAgentV3Verdict::UsableUnverified && state.outcome->unverified_kind == WpdAgentV3UnverifiedKind::Unchecked,
         "use: the stand-in result is an unchecked calibration");
-    std::vector<WpdAgentV4CalibrationAction> actions;
+    std::vector<WpdAgentV3RecalibrationAction> actions;
     for (const auto& choice : state.choices) actions.push_back(choice.action);
-    Check(actions == std::vector<WpdAgentV4CalibrationAction>({WpdAgentV4CalibrationAction::UseUnchecked, WpdAgentV4CalibrationAction::Retake, WpdAgentV4CalibrationAction::Quit}),
+    Check(actions == std::vector<WpdAgentV3RecalibrationAction>({WpdAgentV3RecalibrationAction::UseUnchecked, WpdAgentV3RecalibrationAction::Retake, WpdAgentV3RecalibrationAction::Quit}),
         "use: an unchecked result offers use unchecked, retake and quit (and not use)");
     if (state.outcome) {
         Check(state.outcome->run_id == world.DrawingRun().Path().filename().string(), "use: the result names the run of the drawing's pair");
@@ -1789,8 +1913,8 @@ void TestDeskUse(std::vector<std::string>& summary) {
         const auto review = world.DrawingRun().Path() / "recalibration" / "review" / "uncalibrated-review.jpg";
         const auto crops = world.DrawingRun().Path() / "recalibration" / "seam-crops.png";
         for (const auto& image : state.outcome->images) {
-            const auto& path = image.part == WpdAgentV4ImagePart::Sample ? review : crops;
-            Check(Exists(path) && image.bytes == fs::file_size(path) && image.sha256 == ps::Sha(path), "use: the picture " + std::string(WpdAgentV4ImagePartName(image.part)) + " is the file in the run, by size and SHA-256");
+            const auto& path = image.part == WpdAgentV3ImagePart::Sample ? review : crops;
+            Check(Exists(path) && image.bytes == fs::file_size(path) && image.sha256 == ps::Sha(path), "use: the picture " + std::string(WpdAgentV3ImagePartName(image.part)) + " is the file in the run, by size and SHA-256");
         }
     }
     CheckNoNeedles(world, "use, result");
@@ -1803,7 +1927,9 @@ void TestDeskUse(std::vector<std::string>& summary) {
     Check(world.PressDecide(RecalibrationDecision::use_unchecked), "use: use unchecked is taken");
     Check(world.Pump([&] { return world.desk->Phase() == RecalibrationPhase::idle; }, std::chrono::seconds(600)), "use: the flow ends after the writing and the composite");
     Check(world.ticks.resume_live == 2, "use: Live is asked for once more, after the composite (twice in all)");
-    Check(world.ticks.condition_written && world.ticks.verified_review, "use: the desk says that a revision was written and gives the verified review to the live view");
+    // v4 gave the decided composite's verified report to the live view; v3 does not (R0 5.2: a calibration composite never moves the live
+    // view, and after a decision the position comes from the changed condition). The tick has no such report (Ticks above).
+    Check(world.ticks.condition_written, "use: the desk says that a revision was written");
     const auto after = Snapshot(world.Settings());
     const auto added = [&] {
         std::set<std::string> names_added;
@@ -1844,6 +1970,12 @@ void TestDeskUse(std::vector<std::string>& summary) {
         for (const auto& row : result.rows)
             if (row.kind == "calibrationMark") mark_row = row.text == *RecalibrationComposedOnUncheckedRow(RecalibrationMarkState::unchecked);
         Check(mark_row, "use: a composite made on an unchecked calibration says so, in the sentence of the part");
+        // The calibration row is the first line of the notice that the decision left, the one that the idle screen shows after it.
+        const auto idle = world.desk->StateOf(world.facts);
+        const auto confirmed = RecalibrationConfirmedLines(2, RecalibrationUnverifiedKind::unchecked);
+        Check(!idle.rows.empty() && idle.rows.front().kind == RecalibrationRowKindCode(RecalibrationRowKind::notice) && !confirmed.empty() &&
+            idle.rows.front().text == confirmed.front(), "use: the idle screen's first notice is the first line of the written revision");
+        CheckDeskCompositeRows(result, idle.rows.empty() ? std::string{} : idle.rows.front().text, true, "use");
     }
     // ... and in the record of the drawing's run and in the log, as the window's decided pair says it (the state and its code; the window's line).
     {
@@ -1858,7 +1990,7 @@ void TestDeskUse(std::vector<std::string>& summary) {
     std::string agent_sha;
     CheckDecidedAgainstWindow(world, "use", false, &agent_sha);
     const auto state_after = world.desk->StateOf(world.facts);
-    Check(state_after.phase == WpdAgentV4CalibrationPhase::Idle && state_after.in_force.mark == WpdAgentV4Mark::Unchecked &&
+    Check(state_after.phase == WpdAgentV3CalibrationPhase::Idle && state_after.in_force.mark == WpdAgentV3Mark::Unchecked &&
         state_after.in_force.chip == RecalibrationUncheckedChipText(), "use: back to idle, with the chip of an unchecked calibration");
     CheckNoNeedles(world, "use, after");
     summary.push_back("desk use composite=" + agent_sha + " revision=" + Active(world.Settings())->file_sha256);
@@ -1876,6 +2008,9 @@ void TestDeskQuit(std::vector<std::string>& summary) {
         bool mark_row = false;
         for (const auto& row : world.ticks.composed->first.rows) mark_row = mark_row || row.kind == "calibrationMark";
         Check(!mark_row, "quit: a calibration that no one marked says nothing of a check");
+        const auto idle = world.desk->StateOf(world.facts);
+        Check(!idle.rows.empty() && idle.rows.front().text == RecalibrationQuitText(), "quit: the idle screen says that the calibration was quit");
+        CheckDeskCompositeRows(world.ticks.composed->first, RecalibrationQuitText(), false, "quit");
     }
     Check(!Exists(world.DrawingRun().Path() / "state" / "composed-on-unchecked-calibration.json"), "quit: and keeps no record of one");
     std::string agent_sha;
@@ -1970,6 +2105,8 @@ void TestDeskStoppedDrawing(std::vector<std::string>& summary) {
         for (const auto& row : world.ticks.composed->first.rows)
             not_calibrated = not_calibrated || (row.kind == "calibration" && row.text == RecalibrationNotCalibratedText(false));
         Check(not_calibrated, "stopped drawing: the result says that nothing was calibrated, in the sentence that the window shows under its composite");
+        CheckDeskCompositeRows(world.ticks.composed->first, RecalibrationNotCalibratedText(false), RecalibrationMarkIsUnchecked(world.desk->MarkInForce()),
+            "stopped drawing");
     }
     std::string agent_sha;
     CheckDecidedAgainstWindow(world, "stopped-drawing", false, &agent_sha);
@@ -2066,7 +2203,7 @@ void TestPairCaptureMarkIsTheWindows() {
                 return completion;
             };
             job.finish = [&finished](const WpdAgentStillCaptureCompletion&) { ++finished; };
-            const auto marked = names::WithComposedOnUncheckedMark(std::move(job), state, [&log](std::string_view line) { log.emplace_back(line); });
+            const auto marked = over::WithComposedOnUncheckedMark(std::move(job), state, [&log](std::string_view line) { log.emplace_back(line); });
             CameraHoldSession holds;
             WpdAgentStillCaptureControl control;
             const auto completion = marked.run(holds, control);

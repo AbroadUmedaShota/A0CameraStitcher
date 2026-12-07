@@ -1971,9 +1971,32 @@ WpdAgentV3Request CalibrationRequest() {
     return request;
 }
 
+// What a refused or unknown calibration request must leave as it was: the fixed table of presses (press, allowed, reason), the capture
+// (status, allowed, its rows, a result or none), the cameras and the holds. `where` names the step that changed something.
+void CheckSameStateWithoutCalibration(const WpdAgentV3StatePayload& before, const WpdAgentV3StatePayload& after, const char* where) {
+    const auto fail = [where](const char* what) { throw std::runtime_error(std::string(where) + ": " + what); };
+    if (before.presses.size() != after.presses.size()) fail("the table of presses changed its length");
+    for (std::size_t i = 0; i < before.presses.size(); ++i) {
+        if (before.presses[i].press != after.presses[i].press || before.presses[i].allowed != after.presses[i].allowed ||
+            before.presses[i].reason != after.presses[i].reason)
+            fail("a row of the table of presses changed");
+    }
+    if (before.capture.status != after.capture.status) fail("the capture status changed");
+    if (before.capture.allowed.allowed != after.capture.allowed.allowed || before.capture.allowed.code != after.capture.allowed.code ||
+        before.capture.allowed.reason != after.capture.allowed.reason)
+        fail("capture.allowed changed");
+    if (!std::ranges::equal(before.capture.rows, after.capture.rows, {}, &WpdAgentV3Row::text, &WpdAgentV3Row::text))
+        fail("the capture rows changed");
+    if (before.capture.result.has_value() != after.capture.result.has_value()) fail("a capture result came or went");
+    if (before.cameras.size() != after.cameras.size()) fail("the cameras changed");
+    for (std::size_t i = 0; i < before.cameras.size(); ++i)
+        if (before.cameras[i].state != after.cameras[i].state) fail("a camera's state changed");
+    if (before.holds.size() != after.holds.size() || before.holds_readable != after.holds_readable) fail("the holds changed");
+}
+
 // The standard Agent (the one of the hardware test): its boundary of the recalibration is empty. The operation `calibration` is refused as
-// unsupported and the press Recalibration as unknown, whatever its action, before the session is asked; the presses of the rest of the
-// program are taken as they were.
+// unsupported and the press Recalibration as unknown, whatever its action, before the session is asked; the state, the table of presses and
+// the capture path are the same before and after, and the presses of the rest of the program are taken as they were.
 void TestRecalibrationOff() {
     const Sandbox sandbox;
     FakeLive live;
@@ -1984,19 +2007,39 @@ void TestRecalibrationOff() {
     Session session(boundaries, live);
     Dispatcher dispatcher(session, 1, [] { return true; });
     Check(!session.SupportsCalibration(), "the standard session has no calibration");
+    unsigned sequence = 1;
+    const auto before = State(dispatcher);
+    Check(std::ranges::none_of(before.presses, [](const WpdAgentV3PressStatus& status) { return status.press == Press::Recalibration; }),
+        "the state of a standard Agent does not list Recalibration");
+    // The capture path before: the answer of a pair capture (refused here: the standard boundaries of this test freeze nothing).
+    const auto capture_before = SendPress(dispatcher, Press::CapturePair, before.placement.serial, sequence++);
+    const auto* refused_before = std::get_if<WpdAgentV3RefusalPayload>(&capture_before.payload);
+    Check(!capture_before.success && refused_before && refused_before->code, "the pair capture of this boundary is refused with a code");
+    CheckSameStateWithoutCalibration(before, State(dispatcher), "a refused pair capture");
+
     const auto query = CalibrationRequest();
     Check(RefusalOfWire(dispatcher, BuildWpdAgentV3Request(query), query.request_id) == "UnsupportedOperation",
         "an Agent without the recalibration refuses the operation calibration as unsupported");
-    unsigned sequence = 1;
+    CheckSameStateWithoutCalibration(before, State(dispatcher), "the operation calibration");
     for (const auto action : {WpdAgentV3RecalibrationAction::Open, WpdAgentV3RecalibrationAction::ShootMat,
-             WpdAgentV3RecalibrationAction::ShootDrawing, WpdAgentV3RecalibrationAction::Abort, WpdAgentV3RecalibrationAction::Leave}) {
-        const auto press = RecalibrationPressRequest(action, 1, sequence++);
+             WpdAgentV3RecalibrationAction::ShootDrawing, WpdAgentV3RecalibrationAction::Abort, WpdAgentV3RecalibrationAction::Use,
+             WpdAgentV3RecalibrationAction::UseUnchecked, WpdAgentV3RecalibrationAction::Retake, WpdAgentV3RecalibrationAction::Quit,
+             WpdAgentV3RecalibrationAction::Leave}) {
+        auto press = RecalibrationPressRequest(action, 1, sequence++);
+        if (WpdAgentV3RecalibrationActionNamesOutcome(action)) press.seen_outcome_id = 1;
         Check(RefusalOfWire(dispatcher, BuildWpdAgentV3Request(press), press.request_id) == "UnknownPress",
             "an Agent without the recalibration refuses every action of the press Recalibration as unknown");
+        CheckSameStateWithoutCalibration(before, State(dispatcher), "a press Recalibration");
     }
+
+    // The capture path after: the same answer, and Live was neither stopped nor started by any of it.
+    const auto capture_after = SendPress(dispatcher, Press::CapturePair, before.placement.serial, sequence++);
+    const auto* refused_after = std::get_if<WpdAgentV3RefusalPayload>(&capture_after.payload);
+    Check(!capture_after.success && refused_after && refused_after->code == refused_before->code,
+        "the pair capture is answered after the calibration requests as before them");
+    Check(live.stop_count == 0 && live.start_count == 0, "no calibration request stopped or started Live");
     const auto state = State(dispatcher);
-    Check(std::ranges::none_of(state.presses, [](const WpdAgentV3PressStatus& status) { return status.press == Press::Recalibration; }),
-        "the state of a standard Agent does not list Recalibration");
+    CheckSameStateWithoutCalibration(before, state, "after every calibration request");
     Check(SendPress(dispatcher, Press::ReleaseCameraHold, state.holds.front().hold_serial, sequence++).success,
         "the presses of the rest of the program are taken as before");
 }
