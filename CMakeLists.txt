@@ -2310,6 +2310,12 @@ if(BUILD_TESTING)
             COMMAND "${CMAKE_COMMAND}" "-DBINARY=$<TARGET_FILE:A0CameraStitcher.WpdDualPreview>" "-DEXPECT=${a0_settings_write_binary_expect}"
                 -P "${CMAKE_SOURCE_DIR}/tests/settings_write_binary_tests.cmake")
         set_tests_properties(preview_settings_write_binary_contracts PROPERTIES TIMEOUT 30)
+        # The shared parts of the write path have no #if and no #error (the camera agent reads them); the guard stands in the
+        # preview's entry. In both settings of the option, the preview reads those parts through that entry alone, inside the
+        # A0_ENABLE_WPD_SETTINGS_WRITE branch, and no source of the repository defines the tests' access. Reads the files only.
+        add_test(NAME preview_settings_write_entry_source_contracts
+            COMMAND "${CMAKE_COMMAND}" "-DSOURCE_ROOT=${CMAKE_SOURCE_DIR}" -P "${CMAKE_SOURCE_DIR}/tests/preview_settings_write_entry_source_tests.cmake")
+        set_tests_properties(preview_settings_write_entry_source_contracts PROPERTIES TIMEOUT 60)
         # The calibration button (#434): the option A0_BUILD_WPD_RECALIBRATION is declared above, beside StillReview. With it ON the preview carries
         # the button, its screens and a camera-free smoke of them (the job's computation replaced by a stand-in that returns at once); with it
         # OFF the preview carries none of that, and the binary check below looks for it in the file.
