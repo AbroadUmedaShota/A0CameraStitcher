@@ -244,7 +244,9 @@ public:
             if (!screen_->PanelOpen() || screen_->PanelSerial() != request.seen_panel_serial) return refuse(Code::SeenSerialChanged);
             break;
         case Action::ConfirmWrite:
-            if (!(screen_->ConfirmationShown() && screen_->ViewSerial() == request.seen_view_serial)) return refuse(Code::SeenSerialChanged);
+            // A confirmation that stands must be the one the operator saw. With none standing there is nothing to confirm: the press is
+            // taken and the line says what the screen says for a confirm it cannot take, as the preview's does.
+            if (screen_->ConfirmationShown() && screen_->ViewSerial() != request.seen_view_serial) return refuse(Code::SeenSerialChanged);
             break;
         case Action::DiscardPlan:
             if (!(screen_->View() && screen_->ViewSerial() == request.seen_view_serial)) return refuse(Code::SeenSerialChanged);
