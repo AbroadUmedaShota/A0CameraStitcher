@@ -53,6 +53,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
     private readonly AsyncRelayCommand<string> _focus;
     private string? _focusAlias;
     private readonly RelayCommand _retake;
+    private readonly RelayCommand _openSeamReview;
     private readonly RelayCommand _calibration;
     private readonly RelayCommand _openSettings;
     private readonly RelayCommand _closeSettings;
@@ -80,6 +81,8 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
     private WpdV3CaptureResult? _result;
     private WpdPairReview? _verifiedReview;
     private ImageSource? _resultImage;
+    private WpdSeamReviewViewModel? _seamReview;
+    private bool? _supportsSeamView;
     private IReadOnlyList<WpdV3Row> _resultHoldRows = [];
     private string? _dismissedRunId;
     private bool _screenAllowsActions;
@@ -135,6 +138,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
             () => CanMoveDisplayedPosition && AgentAllows(WpdV3Press.ReturnToAutomatic));
         _autoAdjust = new AsyncRelayCommand(AutoAdjustAsync, () => CanAutoAdjust);
         _retake = new RelayCommand(Retake, () => !_busy && CanRetake);
+        _openSeamReview = new RelayCommand(OpenSeamReview, () => CanOpenSeamReview);
         _calibration = new RelayCommand(() =>
         {
             _notice = CalibrationText;
@@ -148,6 +152,9 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
 
     internal Func<WpdV3Confirm, bool>? Confirm { get; set; }
     internal Func<string?>? ChooseExportFile { get; set; }
+
+    /// <summary>Opens the seam review window for the model it is given, owned by the main window. Set by the window.</summary>
+    internal Action<WpdSeamReviewViewModel>? ShowSeamReview { get; set; }
     internal bool StartsRealAgent => _host?.StartsRealAgent == true;
     internal string DiagnosticText
     {
@@ -279,6 +286,13 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         }
     }
     public ICommand RetakeCommand => _retake;
+    public ICommand OpenSeamReviewCommand => _openSeamReview;
+
+    /// <summary>True only while the Agent's seam view answer is the one for the result on the screen. The entrance is shown then.</summary>
+    public bool HasSeamReview => _seamReview is not null;
+
+    /// <summary>The entrance's words: the Agent's.</summary>
+    public string SeamReviewLabel => _seamReview?.OpenLabel ?? string.Empty;
     public ICommand CalibrationCommand => _calibration;
     public ICommand OpenSettingsCommand => _openSettings;
     public ICommand CloseSettingsCommand => _closeSettings;
@@ -727,6 +741,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
             _result = ended;
             _resultHoldRows = _state!.Holds.SelectMany(hold => hold.ResultRows).ToArray();
             _notice = string.Empty;
+            ClearSeamReview();
             NotifyControls();
             if (ended.Kind == WpdV3ResultKind.Composite && ShowOutput)
                 await VerifyResultAsync(ended).ConfigureAwait(true);
@@ -754,6 +769,59 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
             if (!_closed && ReferenceEquals(_result, ended))
                 _notice = ReviewUnavailable;
         }
+
+        await ReadSeamViewAsync(ended).ConfigureAwait(true);
+    }
+
+    // The seam review is optional: an Agent without it answers UnsupportedOperation to the first read and is not asked again. It is
+    // asked once for a result, after the picture of the result was checked and decoded, and only the answer that names this run,
+    // this composite and this size opens the entrance. A read that could not be completed leaves the entrance hidden and is not
+    // repeated; an answer that breaks the agreement is raised to the caller as every other read of the Agent is.
+    private async Task ReadSeamViewAsync(WpdV3CaptureResult ended)
+    {
+        if (_supportsSeamView == false || _client is not IWpdSeamViewClient seamClient || !TrustedStage || _closing ||
+            !CurrentAgentIsRunning() || !ReferenceEquals(_result, ended) || _verifiedReview is not { } verified ||
+            _resultImage is not BitmapSource image)
+            return;
+        var composites = ended.Images.Where(candidate => candidate.Role == WpdV3ImageRole.Composite).ToArray();
+        if (composites.Length != 1)
+            return;
+
+        WpdV3Reply<WpdV3SeamView> reply;
+        try
+        {
+            reply = await seamClient.ReadSeamViewAsync(_lifetime.Token).ConfigureAwait(true);
+        }
+        catch (Exception exception) when (exception is IOException or TimeoutException or OperationCanceledException or InvalidOperationException)
+        {
+            return;
+        }
+
+        if (reply.Value is not { } answer)
+        {
+            if (_supportsSeamView != true && reply.Refusal?.ResultCode == WpdCameraAgentProtocolV3.RefusalCodes.UnsupportedOperation)
+                _supportsSeamView = false;
+            return;
+        }
+
+        _supportsSeamView = true;
+        // The screen may have moved on while the Agent answered: another result, a retake, a closed window.
+        if (_closed || _closing || !ReferenceEquals(_result, ended) || !ReferenceEquals(_resultImage, image) ||
+            !ReferenceEquals(_verifiedReview?.CompositeJpeg, verified.CompositeJpeg))
+            return;
+        _seamReview = WpdSeamReviewViewModel.TryCreate(answer, ended.RunId, composites[0].Sha256, image);
+        NotifyControls();
+    }
+
+    private void ClearSeamReview() => _seamReview = null;
+
+    private bool CanOpenSeamReview => !_closed && !_busy && _seamReview is not null && ShowSeamReview is not null;
+
+    private void OpenSeamReview()
+    {
+        if (!CanOpenSeamReview || _seamReview is not { } review)
+            return;
+        ShowSeamReview!(review);
     }
 
     private Task CaptureAsync()
@@ -937,6 +1005,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         _result = null;
         _verifiedReview = null;
         _resultImage = null;
+        ClearSeamReview();
         _resultHoldRows = [];
         _notice = string.Empty;
         _showSettings = false;
@@ -1070,6 +1139,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         _focus.NotifyCanExecuteChanged();
         _capture.NotifyCanExecuteChanged();
         _retake.NotifyCanExecuteChanged();
+        _openSeamReview.NotifyCanExecuteChanged();
         _output.NotifyCanExecuteChanged();
         _export.NotifyCanExecuteChanged();
         _release.NotifyCanExecuteChanged();

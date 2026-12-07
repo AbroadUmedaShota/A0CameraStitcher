@@ -2407,6 +2407,11 @@
                                                                 </Border>
                                                                 <ItemsControl ItemsSource="{Binding ResultHoldRows}" Margin="0,0,0,8"
                                                                               ItemTemplate="{StaticResource WpdCaptureRowTemplate}" />
+                                                                <!-- The words are the Agent's. Shown only for the answer that names this result (#418). -->
+                                                                <Button x:Name="WpdCaptureStage_OpenSeamReview" Content="{Binding SeamReviewLabel}"
+                                                                        Command="{Binding OpenSeamReviewCommand}"
+                                                                        AutomationProperties.AutomationId="WpdSeamReview"
+                                                                        Visibility="{Binding HasSeamReview, Converter={StaticResource BoolToVisibilityConverter}}" />
                                                                 <Button Content="撮り直す" Command="{Binding RetakeCommand}"
                                                                         AutomationProperties.AutomationId="WpdRetake"
                                                                         Visibility="{Binding CanRetake, Converter={StaticResource BoolToVisibilityConverter}}" />
