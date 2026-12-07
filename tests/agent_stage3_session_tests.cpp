@@ -1939,6 +1939,228 @@ void TestCameraSettingsWire() {
     Check(SendSettingsPress(dispatcher, Action::Pick, 3, "CAM-B").success && probe.pressed.size() == 1 && probe.pressed.back() == Action::Pick,
         "the pick that is well formed reaches the screen");
 }
+
+// ---- The one-button recalibration as the session sees it (#351, #439) ----
+
+WpdAgentV3Request RecalibrationPressRequest(WpdAgentV3RecalibrationAction action, std::uint32_t flow_serial, unsigned sequence) {
+    WpdAgentV3Request request;
+    request.request_id = "test-recalibration-press";
+    request.operation = WpdAgentV3Operation::Press;
+    request.press = Press::Recalibration;
+    const auto id = std::to_string(sequence);
+    request.press_id = std::string(32 - id.size(), '0') + id;
+    request.recalibration_action = action;
+    request.seen_flow_serial = flow_serial;
+    return request;
+}
+
+template<class AnyDispatcher>
+WpdAgentV3Response SendRecalibrationPress(AnyDispatcher& dispatcher, WpdAgentV3RecalibrationAction action, std::uint32_t flow_serial,
+    unsigned sequence) {
+    const auto request = RecalibrationPressRequest(action, flow_serial, sequence);
+    const auto received = ParseWpdAgentV3Response(dispatcher.Handle(BuildWpdAgentV3Request(request)),
+        Expect::ForPress(request.request_id, WpdAgentV3PressPayloadOf(request)));
+    Check(received.ok, "dispatcher returned a valid Recalibration press answer");
+    return received.response;
+}
+
+WpdAgentV3Request CalibrationRequest() {
+    WpdAgentV3Request request;
+    request.request_id = "test-calibration";
+    request.operation = WpdAgentV3Operation::Calibration;
+    return request;
+}
+
+// The standard Agent (the one of the hardware test): its boundary of the recalibration is empty. The operation `calibration` is refused as
+// unsupported and the press Recalibration as unknown, whatever its action, before the session is asked; the presses of the rest of the
+// program are taken as they were.
+void TestRecalibrationOff() {
+    const Sandbox sandbox;
+    FakeLive live;
+    WpdAgentStage3Boundaries<FakeStage2> boundaries{records::TrustedRecordRoot::ForKnownFolder(), [] { return kRegistration; }};
+    boundaries.settings_write_hold = [] { return SettingsWriteHoldsCapture(std::nullopt, true); };
+    Check(!boundaries.recalibration.supported() && !boundaries.freeze_calibration_capture,
+        "the boundaries of a standard Agent have no recalibration and no calibration shot");
+    Session session(boundaries, live);
+    Dispatcher dispatcher(session, 1, [] { return true; });
+    Check(!session.SupportsCalibration(), "the standard session has no calibration");
+    const auto query = CalibrationRequest();
+    Check(RefusalOfWire(dispatcher, BuildWpdAgentV3Request(query), query.request_id) == "UnsupportedOperation",
+        "an Agent without the recalibration refuses the operation calibration as unsupported");
+    unsigned sequence = 1;
+    for (const auto action : {WpdAgentV3RecalibrationAction::Open, WpdAgentV3RecalibrationAction::ShootMat,
+             WpdAgentV3RecalibrationAction::ShootDrawing, WpdAgentV3RecalibrationAction::Abort, WpdAgentV3RecalibrationAction::Leave}) {
+        const auto press = RecalibrationPressRequest(action, 1, sequence++);
+        Check(RefusalOfWire(dispatcher, BuildWpdAgentV3Request(press), press.request_id) == "UnknownPress",
+            "an Agent without the recalibration refuses every action of the press Recalibration as unknown");
+    }
+    const auto state = State(dispatcher);
+    Check(std::ranges::none_of(state.presses, [](const WpdAgentV3PressStatus& status) { return status.press == Press::Recalibration; }),
+        "the state of a standard Agent does not list Recalibration");
+    Check(SendPress(dispatcher, Press::ReleaseCameraHold, state.holds.front().hold_serial, sequence++).success,
+        "the presses of the rest of the program are taken as before");
+}
+
+// A boundary of the recalibration of the test's own: what the session gives it and asks of it. While its flow is open it answers as the
+// flow's guide does (R0 3.3): only a press that holds the cameras is refused. The desk's own table is tested with the desk
+// (agent_recalibration_rows_tests.cpp).
+struct RecalibrationProbe {
+    bool open{};
+    unsigned states{};
+    std::vector<WpdAgentV3RecalibrationAction> actions;
+    std::vector<WpdAgentRecalibrationPressKind> kinds;
+    std::optional<WpdAgentV3PressCode> shot_refusal;
+    std::optional<WpdAgentCalibrationShot> ended;
+    std::vector<WpdAgentV3Row> ended_rows;
+
+    WpdAgentRecalibrationBoundary Boundary() {
+        WpdAgentRecalibrationBoundary boundary;
+        boundary.state = [this](const WpdAgentRecalibrationSessionFacts& facts) {
+            Check(facts.stage3.registration_sha256 == kRegistration, "the calibration is told the registration of the session");
+            ++states;
+            WpdAgentV3Calibration calibration;
+            calibration.phase = open ? WpdAgentV3CalibrationPhase::Guide : WpdAgentV3CalibrationPhase::Idle;
+            calibration.flow_serial = open ? 8U : 7U;
+            calibration.entry_rows = {{"text", "entry"}};
+            if (open) {
+                calibration.rows = {{"text", "guide"}};
+                calibration.choices = {{WpdAgentV3RecalibrationAction::ShootMat, "mat", true, "", false},
+                    {WpdAgentV3RecalibrationAction::Leave, "leave", true, "", false}};
+            } else {
+                calibration.choices = {{WpdAgentV3RecalibrationAction::Open, "open", true, "", false}};
+            }
+            return calibration;
+        };
+        boundary.press = [this](const WpdAgentV3Request& request, const WpdAgentRecalibrationSessionFacts& facts,
+                             const WpdAgentRecalibrationBeginShot& begin_shot) {
+            Check(facts.stage3.registration_sha256 == kRegistration, "the press is judged with the registration of the session");
+            actions.push_back(request.recalibration_action);
+            WpdAgentRecalibrationPressEnd end;
+            if (request.recalibration_action == WpdAgentV3RecalibrationAction::Open) {
+                open = true;
+            } else if (request.recalibration_action == WpdAgentV3RecalibrationAction::ShootMat) {
+                shot_refusal = begin_shot(WpdAgentCapturePurpose::calibration_mat);
+                end.refusal = shot_refusal;
+            } else {
+                end.refusal = WpdAgentV3PressCode::SeenSerialChanged;
+            }
+            return end;
+        };
+        boundary.shot_ended = [this](WpdAgentCalibrationShot shot, std::vector<WpdAgentV3Row> rows, const WpdAgentRecalibrationSessionFacts&) {
+            ended = std::move(shot);
+            ended_rows = std::move(rows);
+            open = false;   // as the flow: a failed shot of the mat ends in idle
+            return false;
+        };
+        boundary.advancing = [] { return false; };
+        boundary.advance = [](const WpdAgentRecalibrationSessionFacts&) { return WpdAgentRecalibrationAdvance{}; };
+        boundary.other_press = [this](WpdAgentRecalibrationPressKind kind) -> std::optional<WpdAgentRecalibrationRefusal> {
+            kinds.push_back(kind);
+            if (!open || kind != WpdAgentRecalibrationPressKind::holds_cameras) return std::nullopt;
+            return WpdAgentRecalibrationRefusal{WpdAgentV3PressCode::CaptureRunning, "calibrating"};
+        };
+        boundary.holds_live = [] { return false; };
+        boundary.composing = [] { return false; };
+        boundary.mark_pair_job = [](WpdAgentStillCaptureJob job) { return job; };
+        boundary.stop = [] {};
+        boundary.wait = [] {};
+        return boundary;
+    }
+};
+
+// A session with the recalibration (the dedicated build): the operation and the press reach the boundary; the presses of the rest of the
+// program are asked in their three kinds while the flow is open; a calibration shot is begun through the capture path, and a shot that fails
+// goes to the calibration with the reasons of its result (not the settings warning), never to the result of a capture.
+void TestRecalibrationSession() {
+    const Sandbox sandbox;
+    const auto root = records::TrustedRecordRoot::ForKnownFolder();
+    FakeLive live;
+    live.capture_transitions = true;
+    RecalibrationProbe probe;
+    bool frozen{}, finished{}, prepared{};
+    std::vector<WpdAgentV3Row> failure;
+    for (auto& row : capture_stage_text::DescribeResult(capture_stage_text::ResultReason::NoPhotograph))
+        failure.push_back({std::string(row.kind), std::move(row.text)});
+    Check(!failure.empty(), "the failed result has rows that say why");
+    WpdAgentStage3Boundaries<FakeStage2> boundaries{root, [] { return kRegistration; }};
+    boundaries.settings_write_hold = [] { return SettingsWriteHoldsCapture(std::nullopt, true); };
+    boundaries.capture_ready = [](FakeStage2&) { return true; };
+    boundaries.capture_lifetime_permits = [] { return true; };
+    boundaries.freeze_capture = [](FakeStage2&, const records::RunId&, const std::vector<std::string>&, std::string_view,
+        WpdAgentStillClock::time_point, std::uint32_t) { return std::optional<WpdAgentStillCaptureJob>{}; };
+    boundaries.prepare_recording_destination = [&](std::string_view, std::stop_token, WpdAgentStillClock::time_point) {
+        prepared = true;
+        return RecordingDestinationPreparationPairResult{
+            RecordingDestinationPreparationResult{RecordingDestinationPreparationStatus::AlreadyCameraMemory},
+            RecordingDestinationPreparationResult{RecordingDestinationPreparationStatus::AlreadyCameraMemory}};
+    };
+    boundaries.freeze_calibration_capture = [&](FakeStage2&, const records::RunId& id, const std::vector<std::string>& aliases,
+        std::string_view digest, WpdAgentStillClock::time_point deadline, std::uint32_t, WpdAgentCapturePurpose purpose) {
+        Check(!frozen && aliases == kAliases && digest == kRegistration && deadline > WpdAgentStillClock::now() &&
+            purpose == WpdAgentCapturePurpose::calibration_mat, "the shot of the mat freezes through the calibration's entrance of the capture path");
+        frozen = true;
+        WpdAgentStillCaptureJob job;
+        job.run = [&failure, run = id.Str()](CameraHoldSession&, WpdAgentStillCaptureControl&) {
+            WpdAgentStillCaptureCompletion completion;
+            completion.result.run_id = run;
+            completion.result.kind = WpdAgentV3ResultKind::None;
+            completion.result.camera_side = WpdAgentV3CameraSide::Failed;
+            completion.result.choices = {WpdAgentV3Choice::Retake};
+            completion.result.rows = failure;
+            completion.result.rows.push_back({"settingsWarning", "settings"});
+            // No word of the calibration: a shot that ends without saying how is a failed shot.
+            return completion;
+        };
+        job.finish = [&](const WpdAgentStillCaptureCompletion&) { finished = true; };
+        return std::optional{std::move(job)};
+    };
+    boundaries.recalibration = probe.Boundary();
+    Session session(boundaries, live);
+    Dispatcher dispatcher(session, 1, [] { return true; });
+    Check(session.SupportsCalibration(), "a session with the boundary of the recalibration has the calibration");
+    Check(SendPress(dispatcher, Press::ReleaseCameraHold, State(dispatcher).holds.front().hold_serial, 1).success,
+        "the synthetic root is acknowledged before the calibration");
+    live.camera = WpdAgentCameraState::Live;
+    live.start_allowed = false;
+
+    const auto query = CalibrationRequest();
+    const auto answered = ParseWpdAgentV3Response(dispatcher.Handle(BuildWpdAgentV3Request(query)), Expect::ForCalibration(query.request_id));
+    const auto* idle = answered.ok ? std::get_if<WpdAgentV3Calibration>(&answered.response.payload) : nullptr;
+    Check(answered.ok && answered.response.success && idle != nullptr && idle->phase == WpdAgentV3CalibrationPhase::Idle &&
+        idle->flow_serial == 7U && probe.states == 1U, "the operation calibration answers with the boundary's state, once");
+    Check(SendRecalibrationPress(dispatcher, WpdAgentV3RecalibrationAction::Open, 0, 2).success && probe.open &&
+        probe.actions == std::vector{WpdAgentV3RecalibrationAction::Open}, "the press Recalibration reaches the boundary");
+
+    // The three kinds while the flow is open. A press that holds the cameras is refused with the calibration's code and nothing of it begins.
+    Refused(SendPress(dispatcher, Press::PrepareRecordingDestination, 0, 3), Code::CaptureRunning);
+    Check(!prepared && !probe.kinds.empty() && probe.kinds.back() == WpdAgentRecalibrationPressKind::holds_cameras,
+        "a press that holds the cameras is asked in its kind and refused while the calibration is open");
+    // A press of its own rules: the calibration does not refuse it (the press itself may, for its own reasons).
+    const auto other = SendPress(dispatcher, Press::ReturnToAutomatic, 0, 4);
+    Check(probe.kinds.back() == WpdAgentRecalibrationPressKind::other && other.result_code != "CaptureRunning",
+        "a press of the other kind is asked in its kind and left to its own rules");
+    // Stopping Live is never the calibration's to refuse.
+    Check(SendPress(dispatcher, Press::StopLive, 0, 5).success && live.stop_count == 1 &&
+        probe.kinds.back() == WpdAgentRecalibrationPressKind::stop_live, "stopping Live is asked in its own kind and taken");
+    live.camera = WpdAgentCameraState::Live;   // Live runs again (by hand in this test)
+
+    // The shot of the mat: begun through the capture path, which stops Live first.
+    Check(SendRecalibrationPress(dispatcher, WpdAgentV3RecalibrationAction::ShootMat, 8, 6).success && frozen && !probe.shot_refusal &&
+        live.stop_count == 2, "the shot of the mat is begun through the capture path");
+    live.finish_live_close = true;
+    for (const auto end = WpdAgentStillClock::now() + std::chrono::seconds{2}; !probe.ended && WpdAgentStillClock::now() < end;) {
+        dispatcher.Tick();
+        std::this_thread::sleep_for(std::chrono::milliseconds{1});
+    }
+    Check(finished && probe.ended && probe.ended->purpose == WpdAgentCapturePurpose::calibration_mat &&
+        probe.ended->end == WpdAgentCalibrationShotEnd::failed, "a shot that ended without saying how reaches the calibration as failed");
+    Check(probe.ended_rows.size() == failure.size() &&
+        std::ranges::equal(probe.ended_rows, failure, {}, &WpdAgentV3Row::text, &WpdAgentV3Row::text),
+        "the calibration is given the reasons of the failed shot, without the settings warning");
+    const auto after = State(dispatcher);
+    Check(!after.capture.result && live.start_count == 0,
+        "a failed calibration shot shows no result of a capture, and Live is not started but on the calibration's word");
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1964,6 +2186,8 @@ int main(int argc, char** argv) {
         TestCameraSettingsLive();
         TestCameraSettingsClose();
         TestCameraSettingsWire();
+        TestRecalibrationOff();
+        TestRecalibrationSession();
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "Stage 3 session contracts: " << error.what() << '\n';

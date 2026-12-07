@@ -266,6 +266,20 @@ option(A0_BUILD_WPD_CAMERA_AGENT_LIVE_FOCUS "Enable the operator focus press (AF
 if(A0_BUILD_WPD_CAMERA_AGENT_LIVE_FOCUS AND NOT A0_BUILD_WPD_CAMERA_AGENT)
     message(FATAL_ERROR "The operator focus press requires the WPD Camera Agent build.")
 endif()
+# The one-button recalibration of the operator screen (the optional operation `calibration` and the press `Recalibration` of v3; #351, #439).
+# OFF by default: the standard Agent builds the disabled translation unit, which returns an empty boundary, so it has no operation, no press
+# and none of the calibration's parts (the flow, the desk, the job, the confirmation, the reader of the mark, the sinks), and links none of
+# its libraries. ON builds the translation unit that puts the desk of the development window's calibration behind that boundary and links the
+# four libraries of the calibration. The two translation units are the only switch: no source file of the Agent has a conditional compilation
+# for it. The unit of the option is chosen in cmake/a0_wpd_camera_agent_isolation.cmake; the source, map and object checks read the unit of
+# the option (-DRECALIBRATION_ENABLED below). As in the development window, the calibration is never built together with the settings write.
+option(A0_BUILD_WPD_CAMERA_AGENT_RECALIBRATION "Enable the operator one-button recalibration in the dedicated WPD Agent build" OFF)
+if(A0_BUILD_WPD_CAMERA_AGENT_RECALIBRATION AND NOT A0_BUILD_WPD_CAMERA_AGENT)
+    message(FATAL_ERROR "The one-button recalibration requires the WPD Camera Agent build.")
+endif()
+if(A0_BUILD_WPD_CAMERA_AGENT_RECALIBRATION AND A0_BUILD_WPD_CAMERA_AGENT_SETTINGS_WRITE)
+    message(FATAL_ERROR "A0_BUILD_WPD_CAMERA_AGENT_RECALIBRATION cannot be combined with A0_BUILD_WPD_CAMERA_AGENT_SETTINGS_WRITE.")
+endif()
 if(A0_BUILD_WPD_CAMERA_AGENT)
     include(cmake/a0_wpd_camera_agent_isolation.cmake)
     add_executable(A0CameraStitcher.WpdCameraAgent
@@ -273,7 +287,8 @@ if(A0_BUILD_WPD_CAMERA_AGENT)
         src/phase0/hardware_process_lease.cpp
         src/phase0/wpd_identity.cpp
         ${A0_WPD_CAMERA_AGENT_RECORDING_DESTINATION_SOURCE}
-        ${A0_WPD_CAMERA_AGENT_SETTINGS_WRITE_SOURCE})
+        ${A0_WPD_CAMERA_AGENT_SETTINGS_WRITE_SOURCE}
+        ${A0_WPD_CAMERA_AGENT_RECALIBRATION_SOURCE})
     target_include_directories(A0CameraStitcher.WpdCameraAgent PRIVATE src/phase0/include src/common/include
         ${A0_WPD_CAMERA_AGENT_LIVE_FOCUS_INCLUDE})
     target_compile_definitions(A0CameraStitcher.WpdCameraAgent PRIVATE UNICODE _UNICODE NOMINMAX)
@@ -286,6 +301,13 @@ if(A0_BUILD_WPD_CAMERA_AGENT)
     # The tilt against the mat, shown beside the level of each camera (display only): the same component the development preview uses, run on
     # the agent's own verified originals. Reached only by the targets of A0_GRID_SHEET_TILT_ALLOWED_USERS.
     target_link_libraries(A0CameraStitcher.WpdCameraAgent PRIVATE a0_m2_grid_sheet_tilt)
+    # The one-button recalibration (A0_BUILD_WPD_CAMERA_AGENT_RECALIBRATION only): the computation and the mat of the job core, the grid
+    # reading of the mat pair, and the entrance of the settings folder that the confirmation writes through (the sinks of the desk). The
+    # allowlist of the isolation names the same four, in the same build only.
+    if(A0_BUILD_WPD_CAMERA_AGENT_RECALIBRATION)
+        target_link_libraries(A0CameraStitcher.WpdCameraAgent PRIVATE a0_m2_fixed_composite_recalibration a0_m2_recalibration_mat
+            a0_recalibration_grid_reading a0_phase0_record_store_settings)
+    endif()
     # The Live View map S of this build folder: the values given to it on operator PC-1 (AGENTS.md), or the nominal S when none are given. The Agent's log
     # carries the label of the values, never the values.
     target_link_libraries(A0CameraStitcher.WpdCameraAgent PRIVATE a0_live_view_map_measured)
@@ -2690,7 +2712,10 @@ if(BUILD_TESTING)
                 a0_m2_fixed_composite_condition_writer a0_m2_fixed_composite_recalibration a0_m2_recalibration_mat a0_phase0_record_store_test_root
                 a0_phase0_record_store_settings a0_wpd_live_view_transfer a0_live_view_map_nominal advapi32 ole32 shell32 windowscodecs PortableDeviceGuids)
             if("a0_agent_stage4_recalibration_tests" IN_LIST A0_M2_STILL_REVIEW_ALLOWED_USERS)
-                add_executable(a0_agent_stage4_recalibration_tests tests/agent_stage4_recalibration_tests.cpp)
+                # Two sources: the desk's way and the tables, with main, and the rows at the head of the answer to `calibration` (the refusal row,
+                # a failed shot's rows, #439), which main runs as RunRecalibrationRowsScenes. No new target is made.
+                add_executable(a0_agent_stage4_recalibration_tests tests/agent_stage4_recalibration_tests.cpp
+                    tests/agent_recalibration_rows_tests.cpp)
                 target_include_directories(a0_agent_stage4_recalibration_tests PRIVATE src/phase0/include src/m2/include src/common/include tests)
                 target_compile_definitions(a0_agent_stage4_recalibration_tests PRIVATE UNICODE _UNICODE NOMINMAX)
                 target_link_libraries(a0_agent_stage4_recalibration_tests PRIVATE ${a0_agent_stage4_test_libraries})
@@ -3533,7 +3558,8 @@ endif()
 #  The camera settings write of the Agent (A0_BUILD_WPD_CAMERA_AGENT_SETTINGS_WRITE) is read by the source, map and object checks through
 #  -DSETTINGS_WRITE_ENABLED: its files, words, counts and whole functions (tests/wpd_camera_agent_settings_write_source.cmake and the blind
 #  copies in tests/wpd_camera_agent_settings_write_blind.cmake), the one object that may hold its symbols and record-file calls, and the
-#  isolation check that refuses the units of the wrong option.
+#  isolation check that refuses the units of the wrong option. The one-button recalibration (A0_BUILD_WPD_CAMERA_AGENT_RECALIBRATION) is read
+#  the same way through -DRECALIBRATION_ENABLED: the unit of its option, its words and headers, and the objects of its two units.
 if(BUILD_TESTING AND A0_BUILD_WPD_CAMERA_AGENT AND MSVC)
     set(a0_agent_check_dir "${CMAKE_BINARY_DIR}/wpd_camera_agent_source_check")
     set(a0_agent_definitions "$<TARGET_PROPERTY:A0CameraStitcher.WpdCameraAgent,COMPILE_DEFINITIONS>")
@@ -3580,6 +3606,7 @@ if(BUILD_TESTING AND A0_BUILD_WPD_CAMERA_AGENT AND MSVC)
             "-DRECORDING_DESTINATION_ENABLED=${A0_BUILD_WPD_CAMERA_AGENT_RECORDING_DESTINATION}"
             "-DLIVE_FOCUS_ENABLED=${A0_BUILD_WPD_CAMERA_AGENT_LIVE_FOCUS}"
             "-DSETTINGS_WRITE_ENABLED=${A0_BUILD_WPD_CAMERA_AGENT_SETTINGS_WRITE}"
+            "-DRECALIBRATION_ENABLED=${A0_BUILD_WPD_CAMERA_AGENT_RECALIBRATION}"
             "-DBINARY_ROOT=${CMAKE_BINARY_DIR}"
             "-DPRODUCT_PP=${a0_agent_check_dir}/product_path.i"
             "-DCAMERA_HEADER=${CMAKE_SOURCE_DIR}/${A0_WPD_CAMERA_AGENT_CAMERA_HEADER}"
@@ -3593,6 +3620,7 @@ if(BUILD_TESTING AND A0_BUILD_WPD_CAMERA_AGENT AND MSVC)
             "-DRECORDING_DESTINATION_ENABLED=${A0_BUILD_WPD_CAMERA_AGENT_RECORDING_DESTINATION}"
             "-DLIVE_FOCUS_ENABLED=${A0_BUILD_WPD_CAMERA_AGENT_LIVE_FOCUS}"
             "-DSETTINGS_WRITE_ENABLED=${A0_BUILD_WPD_CAMERA_AGENT_SETTINGS_WRITE}"
+            "-DRECALIBRATION_ENABLED=${A0_BUILD_WPD_CAMERA_AGENT_RECALIBRATION}"
             "-DWORK_DIR=${a0_agent_check_dir}/map_copies"
             -P "${CMAKE_SOURCE_DIR}/tests/wpd_camera_agent_map_tests.cmake")
     # The check reads the whole map once and again for every blindness copy, so its time follows the size of the map: the map of a Debug build
@@ -3618,6 +3646,7 @@ if(BUILD_TESTING AND A0_BUILD_WPD_CAMERA_AGENT AND MSVC)
             "-DCONFIG=$<CONFIG>"
             "-DOBJECT_UNITS=${a0_agent_object_units}"
             "-DSETTINGS_WRITE_ENABLED=${A0_BUILD_WPD_CAMERA_AGENT_SETTINGS_WRITE}"
+            "-DRECALIBRATION_ENABLED=${A0_BUILD_WPD_CAMERA_AGENT_RECALIBRATION}"
             -P "${CMAKE_SOURCE_DIR}/tests/wpd_camera_agent_object_tests.cmake")
     set_tests_properties(wpd_camera_agent_object_contracts PROPERTIES TIMEOUT 900)
     add_test(NAME wpd_camera_agent_entry_contracts

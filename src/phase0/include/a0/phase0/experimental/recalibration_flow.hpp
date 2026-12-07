@@ -454,12 +454,17 @@ struct RecalibrationFlowChoice {
 }
 
 // ---- The presses of the rest of the program, during a calibration ----
-// The presses that are not the flow's. The flow says only what it must say; none means that the rules of the press itself decide.
-enum class RecalibrationOtherPress {start_live,stop_live,step_position,capture_pair,return_to_automatic,release_camera_hold,approve_capture_settings};
-// While a shot or the composing of a pair is going on: everything but stopping Live is refused with capture_running. While the flow waits for
-// the drawing or for the guide's shot, starting Live is the press's own business (Live may have stopped on its own); while it computes, waits
-// for a decision or writes, starting Live is refused with calibrating. The rest is refused with calibrating whenever the flow is open.
-// Stopping Live is never the flow's to refuse.
+// The presses that are not the flow's, in three kinds. The flow says only what it must say; none means that the rules of the press itself decide.
+//   stop_live      stopping Live
+//   holds_cameras  a press that takes both cameras out of Live for a while of its own (the camera settings write, the recording destination
+//                  preparation)
+//   other          every other press (starting Live, a step, a capture, the return to automatic, a hold's release, the approval of the
+//                  capture settings, the focus presses, the estimate)
+enum class RecalibrationOtherPress {stop_live,holds_cameras,other};
+// Stopping Live is never the flow's to refuse, and an idle flow refuses nothing. While a shot is taken or the drawing's pair is composed,
+// everything else is refused with capture_running. While the flow waits for the guide's shot or for the drawing, Live runs and the person
+// arranges the board, as in the development window: only a press that holds the cameras is refused (calibrating); the others follow their
+// own rules. While the flow computes, waits for a decision or writes, everything else is refused with calibrating.
 [[nodiscard]] inline RecalibrationRefusal RecalibrationJudgeOtherPress(RecalibrationPhase phase,RecalibrationOtherPress press){
     using R=RecalibrationRefusal;
     if(press==RecalibrationOtherPress::stop_live || phase==RecalibrationPhase::idle)return R::none;
@@ -470,7 +475,7 @@ enum class RecalibrationOtherPress {start_live,stop_live,step_position,capture_p
         return R::capture_running;
     case RecalibrationPhase::guide:
     case RecalibrationPhase::awaiting_drawing:
-        return press==RecalibrationOtherPress::start_live?R::none:R::calibrating;
+        return press==RecalibrationOtherPress::holds_cameras?R::calibrating:R::none;
     case RecalibrationPhase::computing:
     case RecalibrationPhase::result:
     case RecalibrationPhase::committing:

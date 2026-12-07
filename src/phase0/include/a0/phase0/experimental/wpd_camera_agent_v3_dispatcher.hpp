@@ -1,6 +1,7 @@
 #pragma once
 
 #include "a0/phase0/experimental/wpd_camera_agent_dispatcher.hpp"
+#include "a0/phase0/experimental/wpd_camera_agent_v3_calibration.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_session.hpp"
 
 #include <atomic>
@@ -15,7 +16,8 @@
 namespace a0::phase0::experimental {
 
 // The v3 codec, press ledger, and host lock. The log function (optional) gets the same fixed lines as the stage 2 dispatcher: the count of
-// refused peers, a session fault in the tick, the beginning and the end of the shutdown, and a full table of control presses.
+// refused peers, a session fault in the tick, the beginning and the end of the shutdown, and a full table of control presses (the optional
+// Recalibration press is a control press: its ids go to the control table, WpdAgentV3PressLedger).
 template<class Session>
 class WpdCameraAgentV3Dispatcher final {
 public:
@@ -47,9 +49,13 @@ public:
             std::lock_guard lock(host_mutex_);
             const bool stopping = ObserveParent() || closing_;
             const auto aliases = stopping ? std::vector<std::string>{} : session_.RegisteredAliases();
+            // The optional parts beyond the three flags: the calibration when the session has it; the AF area and the capture of one
+            // camera are not offered by this Agent (UnsupportedOperation, UnknownPress).
+            WpdAgentV3OptionalParts parts;
+            parts.calibration = !stopping && CalibrationEnabled();
             const auto parsed =
                 ParseWpdAgentV3Request(request, aliases, !stopping && PreparationEnabled(), !stopping && CameraSettingsEnabled(),
-                    !stopping && SeamViewEnabled());
+                    !stopping && SeamViewEnabled(), parts);
             if (!parsed.ok) return BuildWpdAgentV3Rejection(parsed.rejection, parsed.request_id);
             if (stopping) return Failure(parsed.request.request_id);
             try {
@@ -147,6 +153,21 @@ private:
         return false;
     }
 
+    // The one-button recalibration (optional, #351, #439): offered only by a session that has it and says so. Otherwise the operation is
+    // refused with UnsupportedOperation and the press with UnknownPress, as by an Agent built without it. The press itself goes to the
+    // session's Press like every other press.
+    static constexpr bool kSessionSupportsCalibration = requires(Session& session) {
+        { session.SupportsCalibration() } -> std::same_as<bool>;
+        { session.Calibration() } -> std::same_as<WpdAgentV3Calibration>;
+    };
+
+    bool CalibrationEnabled() {
+        if constexpr (kSessionSupportsCalibration) {
+            return session_.SupportsCalibration();
+        }
+        return false;
+    }
+
     void Log(const std::string& line) noexcept {
         try {
             if (log_) log_(line);
@@ -187,6 +208,9 @@ private:
             const auto judgment = WpdAgentV3JudgePress(request, ledger_, aliases, [&] { return session_.Press(request); });
             if (judgment.ledger_outcome == WpdAgentV3PressLedger::Outcome::FreshNotRemembered) {
                 Log("agent_press_ledger=control-full press=StopLive remembered=0");
+            } else if (judgment.ledger_outcome == WpdAgentV3PressLedger::Outcome::TableFull &&
+                       request.press == WpdAgentV3Press::Recalibration) {
+                Log("agent_press_ledger=control-full press=Recalibration remembered=0");
             }
             return BuildWpdAgentV3PressAnswer(request, judgment);
         }
@@ -225,6 +249,17 @@ private:
             if constexpr (kSessionSupportsSeamView) {
                 return BuildWpdAgentV3SeamViewResponse(request.request_id, session_.SeamView());
             }
+            return reject(WpdAgentV3Rejection::UnsupportedOperation);
+        // This Agent offers neither the AF area nor the capture of one camera: the reader refuses both before they come here, and the
+        // answer is the same if one did.
+        case WpdAgentV3Operation::AfArea:
+            return reject(WpdAgentV3Rejection::UnsupportedOperation);
+        case WpdAgentV3Operation::Calibration:
+            if constexpr (kSessionSupportsCalibration) {
+                if (CalibrationEnabled()) return BuildWpdAgentV3CalibrationResponse(request.request_id, session_.Calibration());
+            }
+            return reject(WpdAgentV3Rejection::UnsupportedOperation);
+        case WpdAgentV3Operation::OneCameraCapture:
             return reject(WpdAgentV3Rejection::UnsupportedOperation);
         }
         return Failure(request.request_id);

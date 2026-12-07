@@ -16,7 +16,7 @@
 #include "a0/phase0/experimental/agent_stage2_condition.hpp"
 #include "a0/phase0/experimental/recalibration_mark_reader.hpp"
 #include "a0/phase0/experimental/wpd_agent_paths.hpp"
-#include "a0/phase0/experimental/wpd_agent_product_still.hpp"
+#include "a0/phase0/experimental/wpd_agent_product_still_host.hpp"
 #include "a0/phase0/experimental/wpd_agent_recalibration_desk.hpp"
 #include "a0/phase0/experimental/wpd_agent_recalibration_sinks.hpp"
 #include "a0/phase0/record_store/agent_records.hpp"

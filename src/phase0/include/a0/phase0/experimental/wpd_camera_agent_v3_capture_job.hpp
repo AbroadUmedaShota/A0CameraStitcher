@@ -210,7 +210,7 @@ struct WpdAgentStillCaptureCompletion {
     // The answer to seamView for the composite that this capture saved and verified (#351, #418), made once with the result. Empty for every
     // other end of a capture, and when the composite cannot be shown by the seam window. Memory only: nothing reads it from a file.
     std::optional<WpdAgentV3SeamView> seam_view;
-    std::optional<record_store::RecordRun> run;                  // the run folder of the capture, when it was made (every purpose; M4's record)
+    std::optional<record_store::RecordRun> run;                  // the run folder of the capture, when it was made (the calibration purposes only)
     std::optional<WpdAgentCalibrationShot> calibration;          // set for the two calibration purposes only
 };
 

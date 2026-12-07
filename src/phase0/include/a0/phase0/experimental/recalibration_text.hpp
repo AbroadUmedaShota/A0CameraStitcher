@@ -769,9 +769,11 @@ struct RecalibrationNudgeFacts {
 // The sentences marked "proposal" are not settled by the documents: the optional part `calibration` of docs/HARDWARE_CAMERA_AGENT_WPD_DUAL_V3.md gives them as proposals.
 
 // ---- Why a press is refused ----
-// The sentence of each refusal code that the flow adds to the earlier ones (the other fifteen are capture_stage_text.hpp's), in the order of
-// the pipe's table. The sentence that goes into the table of the pipe is the reason, then "。" and the remedy; a refusal without a remedy is
-// its reason alone. All eleven are proposals.
+// The sentence of each refusal of the flow that has a sentence of its own (the other refusals use the sentence of the same refusal of the
+// earlier presses, capture_stage_text.hpp). These eleven words are the flow's, not codes of the pipe: the pipe keeps its seventeen codes,
+// and a refused Recalibration press answers with one of the seven codes of CapturePair (wpd_agent_recalibration_desk.hpp, PressCodeOf).
+// The sentence is said by the refusal row at the head of the answer to `calibration`, and the word stays in the Agent's log. A sentence
+// is the reason, then "。" and the remedy; a refusal without a remedy is its reason alone.
 struct RecalibrationRefusalWords {
     std::string_view code;
     std::string_view reason;

@@ -25,6 +25,7 @@
 #include <filesystem>
 #include <functional>
 #include <future>
+#include <iterator>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -82,7 +83,7 @@ struct WpdAgentRecalibrationTick {
     bool resume_live{};                                                  // the flow said resume_live
     std::optional<std::pair<WpdAgentV3Result, WpdAgentCapturePurpose>> composed;   // to ShowCalibrationResult
     std::optional<WpdAgentV3SeamView> seam_view;                         // with `composed`: the answer to seamView of that composite
-    std::optional<a0::m2::experimental::SavedFixedCompositeRegistration> verified_review;  // to the live view, on the host thread
+    // No verified report: a calibration composite never moves the live view (ShouldApplyVerifiedReview is true for a pair capture only).
     bool condition_written{};                                            // a revision was written: the mark was read again
 };
 
@@ -224,11 +225,35 @@ inline void AddRow(std::vector<WpdAgentV3Row>& rows, RecalibrationRowKind kind, 
     rows.push_back({std::string(RecalibrationRowKindCode(kind)), std::move(fitted)});
 }
 
-// The same for the rows of a composite's result (their kinds are the pipe's words, not the calibration's).
+// The place of a row of a composite's result. The four rows that the limit of the rows never drops come first, in this order: result,
+// unconfirmed, calibrationMark, calibration (R0 invariant 7). Every other row comes after them.
+[[nodiscard]] inline int ResultRowRank(std::string_view kind) noexcept {
+    if (kind == "result") return 0;
+    if (kind == "unconfirmed") return 1;
+    if (kind == "calibrationMark") return 2;
+    if (kind == "calibration") return 3;
+    return 4;
+}
+
+// A row of a composite's result (its kind is the pipe's word, not the calibration's). A row of the four kept kinds goes to its place among
+// them; when the list is full, the last row that may be dropped makes room for it. Any other row goes at the end while there is room.
 inline void AddResultRow(WpdAgentV3Result& result, std::string_view kind, std::string text) {
     auto fitted = wpd_agent_still_capture_detail::FitPipeTextOrEmpty(std::move(text));
-    if (fitted.empty() || result.rows.size() >= kWpdAgentV3MaxRows) return;
-    result.rows.push_back({std::string(kind), std::move(fitted)});
+    if (fitted.empty()) return;
+    const int rank = ResultRowRank(kind);
+    if (rank == 4) {
+        if (result.rows.size() < kWpdAgentV3MaxRows) result.rows.push_back({std::string(kind), std::move(fitted)});
+        return;
+    }
+    if (result.rows.size() >= kWpdAgentV3MaxRows) {
+        const auto droppable = std::find_if(result.rows.rbegin(), result.rows.rend(),
+            [](const WpdAgentV3Row& row) { return ResultRowRank(row.kind) == 4; });
+        if (droppable == result.rows.rend()) return;
+        result.rows.erase(std::next(droppable).base());
+    }
+    const auto place = std::find_if(result.rows.begin(), result.rows.end(),
+        [rank](const WpdAgentV3Row& row) { return ResultRowRank(row.kind) > rank; });
+    result.rows.insert(place, WpdAgentV3Row{std::string(kind), std::move(fitted)});
 }
 
 // ---- A composite made while the calibration in force was unchecked (ADR-0048, using it in the camera app, 4) ----
@@ -385,6 +410,9 @@ public:
     [[nodiscard]] bool Adopt(const RecalibrationFlowStep& step, const WpdAgentRecalibrationFacts& facts) {
         const auto before = state_;
         if (step.accepted) {
+            // The rows at the head of `rows` (a refusal, a failed shot) go when the next press is taken.
+            refusal_rows_.reset();
+            failure_rows_.reset();
             if ((before.phase == RecalibrationPhase::guide || before.phase == RecalibrationPhase::awaiting_drawing) &&
                 step.next.phase == RecalibrationPhase::idle) {
                 next_notice_.clear();
@@ -399,8 +427,11 @@ public:
         return Take(step, facts, nullptr);
     }
 
-    // The end of a shot (TakeCalibrationShot). Feeds capture_finished; keeps the shot as the mat pair or gives it to the job.
-    [[nodiscard]] bool ShotEnded(WpdAgentCalibrationShot shot, const WpdAgentRecalibrationFacts& facts) {
+    // The end of a shot (TakeCalibrationShot). Feeds capture_finished; keeps the shot as the mat pair or gives it to the job. A failed shot
+    // puts its rows at the head of `rows` (warning rows: the calibration's sentence that the shot could not be taken, then the sentences of the
+    // reasons that the capture's failed result gave, `failure_rows`), until flowSerial moves or the next press is taken.
+    [[nodiscard]] bool ShotEnded(WpdAgentCalibrationShot shot, const WpdAgentRecalibrationFacts& facts,
+        std::vector<WpdAgentV3Row> failure_rows = {}) {
         const bool expected = (state_.phase == RecalibrationPhase::capturing_mat && shot.purpose == WpdAgentCapturePurpose::calibration_mat) ||
             (state_.phase == RecalibrationPhase::capturing_drawing && shot.purpose == WpdAgentCapturePurpose::calibration_drawing);
         if (!expected) {
@@ -412,13 +443,34 @@ public:
         shot_facts.condition_sha256 = shot.condition_sha256;
         shot_facts.registration_sha256 = shot.registration_digest;
         next_notice_.clear();
-        if (shot.end == WpdAgentCalibrationShotEnd::failed)
-            wpd_agent_recalibration_desk_detail::AddRow(next_notice_, RecalibrationRowKind::notice, RecalibrationShotFailedText());
-        else if (shot.end == WpdAgentCalibrationShotEnd::stopped_after_originals)
+        failure_rows_.reset();
+        const bool failed = shot.end == WpdAgentCalibrationShotEnd::failed;
+        if (shot.end == WpdAgentCalibrationShotEnd::stopped_after_originals)
             wpd_agent_recalibration_desk_detail::AddRow(next_notice_, RecalibrationRowKind::notice, RecalibrationNotCalibratedText(false));
         const auto step = RecalibrationFlowApply(state_,
             RecalibrationFlowEvent::CaptureFinished(wpd_agent_recalibration_desk_detail::FlowEndOf(shot.end)), shot_facts);
-        return Take(step, facts, &shot);
+        const bool resume = Take(step, facts, &shot);
+        if (failed) {
+            HeadRows rows;
+            rows.flow_serial = state_.flow_serial;
+            wpd_agent_recalibration_desk_detail::AddRow(rows.rows, RecalibrationRowKind::warning, RecalibrationShotFailedText());
+            for (auto& row : failure_rows)
+                wpd_agent_recalibration_desk_detail::AddRow(rows.rows, RecalibrationRowKind::warning, std::move(row.text));
+            failure_rows_ = std::move(rows);
+        }
+        return resume;
+    }
+
+    // A Recalibration press that was refused (by the flow, or by the capture path for the shot the flow asked for): one refusal row at the
+    // head of `rows` with the calibration's sentence for the shot it concerns, until flowSerial moves or the next press is taken, and the
+    // flow's word in the log (the code of the answer is one of seven, so the log keeps the reason).
+    void Refused(RecalibrationRefusal refusal, RecalibrationShot shot) {
+        Log("recalibration_press_refused=" + std::string(RecalibrationRefusalCode(refusal)));
+        HeadRows row;
+        row.flow_serial = state_.flow_serial;
+        wpd_agent_recalibration_desk_detail::AddRow(row.rows, RecalibrationRowKind::refusal,
+            wpd_agent_recalibration_pipe_detail::RefusalSentenceOf(refusal, shot));
+        refusal_rows_ = std::move(row);
     }
 
     // From Tick: the job, the commit and the composite (each on the desk's one worker) feed job_finished, committed and composed. The pair
@@ -468,6 +520,10 @@ public:
                 auto result = std::move(*work.composed);
                 if (compose_purpose_ == WpdAgentCapturePurpose::calibration_drawing)
                     wpd_agent_recalibration_desk_detail::AddResultRow(result, "calibration", RecalibrationNotCalibratedText(false));
+                // The composite after a decision says which decision it follows: the first line of the notice that the decision left (the
+                // revision that was written, or that nothing was written). No sentence is made here.
+                else if (!next_notice_.empty())
+                    wpd_agent_recalibration_desk_detail::AddResultRow(result, "calibration", next_notice_.front().text);
                 // Only a composite that was made carries the mark (the window's judgement); the worker wrote its record in the run.
                 if (wpd_agent_recalibration_desk_detail::AddComposedOnUncheckedRow(result, compose_mark_)) {
                     Log("recalibration_decided_composite composed_on_unchecked=1 mark_state=" + std::string(RecalibrationMarkStateCode(compose_mark_)) +
@@ -477,7 +533,6 @@ public:
                 tick.composed.emplace(std::move(result), compose_purpose_);
                 tick.seam_view = std::move(work.seam_view);
             }
-            tick.verified_review = std::move(work.verified_review);
             tick.resume_live = Take(RecalibrationFlowApply(state_, RecalibrationFlowEvent::Composed(), facts.flow), facts, nullptr) ||
                 tick.resume_live;
             break;
@@ -494,7 +549,7 @@ public:
         calibration.phase = names::PipePhaseOf(state_.phase);
         calibration.flow_serial = state_.flow_serial;
         calibration.entry_rows = EntryRows(facts);
-        calibration.rows = RowsOf(facts);
+        calibration.rows = WithHeadRows(RowsOf(facts));
         calibration.busy = RecalibrationBusy(state_.phase);
         for (const auto& choice : RecalibrationChoicesOf(state_, facts.flow)) {
             const auto action = names::PipeActionOf(choice.action);
@@ -547,7 +602,6 @@ private:
         std::optional<RecalibrationConfirmResult> confirm;
         std::optional<WpdAgentV3Result> composed;
         std::optional<WpdAgentV3SeamView> seam_view;
-        std::optional<a0::m2::experimental::SavedFixedCompositeRegistration> verified_review;
         bool mark_recorded{};   // the record of a composite made on an unchecked calibration was written in the run
     };
 
@@ -769,16 +823,28 @@ private:
                 try { used = read_condition(); }
                 catch (...) { used.reset(); }
             }
+            // No verified_review: the decided composite is not given to the live view (ShouldApplyVerifiedReview).
             WpdAgentStillCaptureBoundaries io;
-            io.verified_review = [&work](const a0::m2::experimental::SavedFixedCompositeRegistration& record) {
-                work.verified_review.emplace(record);
-            };
             work.composed = ComposeCalibrationPair(shot, DecidedComposeSetup(shot.setup, used), deadline, io, work.seam_view);
             // The record of a composite made on an unchecked calibration, in the run of the drawing's pair (the row is given on the host thread).
             if (work.composed->kind == WpdAgentV3ResultKind::Composite && RecalibrationComposedOnUncheckedRow(mark) && shot.run)
                 work.mark_recorded = wpd_agent_recalibration_desk_detail::WriteComposedOnUncheckedRecord(*shot.run, mark);
         });
         return false;
+    }
+
+    // The refusal row, then the rows of a failed shot, then `rows`. Only those made at the flowSerial that stands are shown. The limit of the
+    // rows drops the rows at the end, never the ones at the head.
+    std::vector<WpdAgentV3Row> WithHeadRows(std::vector<WpdAgentV3Row> rows) const {
+        std::vector<WpdAgentV3Row> head;
+        if (refusal_rows_ && refusal_rows_->flow_serial == state_.flow_serial)
+            head.insert(head.end(), refusal_rows_->rows.begin(), refusal_rows_->rows.end());
+        if (failure_rows_ && failure_rows_->flow_serial == state_.flow_serial)
+            head.insert(head.end(), failure_rows_->rows.begin(), failure_rows_->rows.end());
+        if (head.empty()) return rows;
+        head.insert(head.end(), std::make_move_iterator(rows.begin()), std::make_move_iterator(rows.end()));
+        if (head.size() > kWpdAgentV3MaxCalibrationRows) head.resize(kWpdAgentV3MaxCalibrationRows);
+        return head;
     }
 
     // The rows of the way in (`entryRows` of the answer to `calibration`, wpd_camera_agent_v3_calibration.hpp):
@@ -911,6 +977,13 @@ private:
     WpdAgentCapturePurpose compose_purpose_{WpdAgentCapturePurpose::calibration_decided};
     RecalibrationMarkState compose_mark_{RecalibrationMarkState::unknown};
     std::vector<WpdAgentV3Row> notice_rows_, next_notice_;
+    // The rows at the head of `rows`, each with the flowSerial it was made at.
+    struct HeadRows {
+        std::uint32_t flow_serial{};
+        std::vector<WpdAgentV3Row> rows;
+    };
+    std::optional<HeadRows> refusal_rows_;
+    std::optional<HeadRows> failure_rows_;
     std::shared_ptr<wpd_agent_recalibration_desk_detail::JobProgress> progress_;
     std::stop_source stop_;
     WorkKind pending_work_{WorkKind::job};

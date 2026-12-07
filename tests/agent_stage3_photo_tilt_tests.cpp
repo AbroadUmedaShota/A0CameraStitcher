@@ -1010,7 +1010,7 @@ void TestSourceKeepsTheValueApartFromEveryDecision(const fs::path& root) {
     }
     const auto run = FunctionText(capture, "inline WpdAgentStillCaptureCompletion RunWpdAgentStillCapture(");
     const std::string made_by = "completion.mat_tilt_sources = MatTiltSourcesOf(";
-    const std::string branch = "if (pair.complete && pair.published) {";
+    const std::string branch = "if (ShouldMeasureTilt(request.purpose) && pair.complete && pair.published) {";
     const auto made = run.find(made_by);
     Check(made != std::string::npos && run.find(made_by, made + 1) == std::string::npos, "the sources are made once, at the end of the capture");
     const auto branch_at = run.rfind(branch, made);

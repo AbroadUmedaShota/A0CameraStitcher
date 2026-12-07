@@ -48,7 +48,13 @@ cmake_minimum_required(VERSION 3.25)
 #        forbidden everywhere. In the build with the settings write (-DSETTINGS_WRITE_ENABLED=ON) one unit may hold them, in a fixed set of
 #        files, at fixed counts and in fixed whole functions (tests/wpd_camera_agent_settings_write_source.cmake). Both builds read those
 #        files and the copies that are changed on purpose (tests/wpd_camera_agent_settings_write_blind.cmake).
-# -DRECORDING_DESTINATION_ENABLED, -DLIVE_FOCUS_ENABLED, -DSETTINGS_WRITE_ENABLED: the three opt-in parts of the dedicated Agent build
+#
+#   The one-button recalibration  the v4 session and dispatcher are forbidden in every build. In the standard build the Agent has the disabled
+#        unit, and the words of the calibration's parts (recalibration_words) and its headers (recalibration_includes) are forbidden
+#        everywhere. In the build with the calibration (-DRECALIBRATION_ENABLED=ON) the unit of the option reads those headers and holds those
+#        words in them and in its own source only; the main, the product path and every other unit hold none of them.
+# -DRECORDING_DESTINATION_ENABLED, -DLIVE_FOCUS_ENABLED, -DSETTINGS_WRITE_ENABLED, -DRECALIBRATION_ENABLED: the four opt-in parts of the
+# dedicated Agent build
 # -DBINARY_ROOT=<the build folder> -DPRODUCT_PP=<file> -DCAMERA_HEADER=<file> -DWORK_DIR=<temporary folder>
 foreach(required SOURCE_ROOT AGENT_PP UNIT_PP_LIST UNIT_COUNT BINARY_ROOT PRODUCT_PP CAMERA_HEADER WORK_DIR)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
@@ -91,11 +97,23 @@ foreach(word AllowedD810PreviewRequest AdmitD810PreviewDispatch DispatchAfPoint 
 endforeach()
 # The estimate of the live C and its entrance are not forbidden words: they are allowed at fixed paths and counts only (estimate_names
 # below), which refuses them in every other file of every unit.
-# Stage 4 (the one-button recalibration) stays closed: the flow, the job, the confirmation, the reader of the mark and the v4 session and
-# dispatcher are in none of the Agent's translation units until the bundle that opens it changes this check.
-foreach(word RecalibrationFlowApply RunRecalibrationJobCore RunRecalibrationConfirmCore ReadRecalibrationMark WpdCameraAgentV4)
-    a0_forbid("${word}" "${word}" "void injected_${word}(){${word}(0)@SC@}")
-endforeach()
+# The one-button recalibration (#351, #439; -DRECALIBRATION_ENABLED, from A0_BUILD_WPD_CAMERA_AGENT_RECALIBRATION). The v4 session and
+# dispatcher are gone and stay forbidden in every build. The words of the calibration's parts (the flow, the job, the confirmation, the reader
+# of the mark, the desk, its sinks, the product's boundaries of the desk and the layer of the boundary over the desk) are forbidden everywhere
+# in the standard build. In the build with the calibration they stand in the unit of the option only, and there only in the files of
+# recalibration_unit_files ("The one-button recalibration" below).
+if(NOT DEFINED RECALIBRATION_ENABLED)
+    set(RECALIBRATION_ENABLED OFF)
+endif()
+set(recalibration_words RecalibrationFlowApply RunRecalibrationJobCore RunRecalibrationConfirmCore ReadRecalibrationMark
+    WpdAgentRecalibrationDesk WpdAgentRecalibrationOver WpdAgentRecalibrationRecordSink WpdAgentRecalibrationConfirmSink
+    MakeWpdAgentProductRecalibrationBoundaries)
+a0_forbid("WpdCameraAgentV4" "WpdCameraAgentV4" "void injected_WpdCameraAgentV4(){WpdCameraAgentV4(0)@SC@}")
+if(NOT RECALIBRATION_ENABLED)
+    foreach(word IN LISTS recalibration_words)
+        a0_forbid("${word}" "${word}" "void injected_${word}(){${word}(0)@SC@}")
+    endforeach()
+endif()
 a0_forbid("identifier ending in _override" "[A-Za-z0-9]_override" "int injected_override@SC@")
 a0_forbid("->Delete(" "-[ \t\n]*>[ \t\n]*Delete[ \t\n]*[(]" "void injected_delete(Object* object){object->Delete(0)@SC@}")
 a0_forbid("SetValues(" "SetValues[ \t\n]*[(]" "void injected_values(Object* object){object->SetValues(0)@SC@}")
@@ -117,6 +135,14 @@ set(forbidden_includes "/phase0/phase0.hpp" "/phase0/wpd_transport.hpp"
     "/live_registration_estimate.hpp" "/fixed_composite_tool" "/synthetic_live_view_maps.hpp" "/pair_review_synthetic.hpp"
     "/recalibration_job.hpp" "/experimental/wpd_dual_preview_" "/experimental/wpd_settings_" "/experimental/wpd_recalibration_"
     "/live_placement_controls_ui.hpp" "/live_frame_record.hpp" "/experimental/preview_live_focus_camera.hpp")
+# The headers of the one-button recalibration: read by no unit of the standard build, and in the build with the calibration by the unit of
+# the option alone (${prefix}_ALLOWED_READS of that unit).
+set(recalibration_includes
+    "/experimental/recalibration_flow.hpp" "/experimental/recalibration_job_core.hpp" "/experimental/recalibration_confirm_core.hpp"
+    "/experimental/recalibration_mark_reader.hpp" "/experimental/wpd_agent_recalibration_desk.hpp"
+    "/experimental/wpd_agent_recalibration_sinks.hpp" "/experimental/wpd_agent_product_recalibration.hpp"
+    "/experimental/wpd_agent_recalibration_over.hpp")
+list(APPEND forbidden_includes ${recalibration_includes})
 # Restricted names have exact repository path and count pairs (label|regex|path|maximum...). Encode regex alternation as @OR@ to leave
 # the field delimiter unambiguous. The condition writers may be declared by the condition headers, and the link map checks their absence.
 set(a0_name_boundary_start "(^|[^A-Za-z0-9_])")
@@ -126,6 +152,7 @@ set(allowed_once
     "0x90c0|0[xX]0*90[cC]0[uUlL]*|src/phase0/include/a0/phase0/experimental/wpd_product_capture_gate.hpp|1"
     "SendCommand|SendCommand|src/phase0/include/a0/phase0/experimental/wpd_product_live_camera.hpp|1|src/phase0/include/a0/phase0/experimental/wpd_agent_product_still.hpp|1"
     "SHGetKnownFolderPath|SHGetKnownFolderPath|src/phase0/include/a0/phase0/experimental/wpd_agent_paths.hpp|1|src/phase0/hardware_process_lease.cpp|1"
+    "freeze_calibration_capture|freeze_calibration_capture|src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v3_session.hpp|3|src/phase0/include/a0/phase0/experimental/wpd_agent_product_still.hpp|1"
     "WriteFixedCompositeCondition|WriteFixedCompositeCondition|src/m2/include/a0/m2/experimental/fixed_composite_condition.hpp|1"
     "WriteFixedCompositeConditionV2|WriteFixedCompositeConditionV2|src/m2/include/a0/m2/experimental/fixed_composite_condition_v2.hpp|1"
     "CopyFixedCompositeProfile|CopyFixedCompositeProfile|src/m2/include/a0/m2/experimental/fixed_composite_condition_v2.hpp|1"
@@ -1226,7 +1253,9 @@ function(a0_check_estimate_reads prefix out)
     set(${out} "${violations}" PARENT_SCOPE)
 endfunction()
 
-# Private record paths and provider hooks are visible to the record store alone.
+# Private record paths and provider hooks are visible to the record store alone. ${prefix}_PUBLIC_RECORD_HEADERS: the exact lower-case paths
+# of the public headers of the record store, besides agent_records.hpp, that this unit may read (the unit of the recalibration: the
+# settings entrance agent_settings.hpp; no other unit has any).
 function(a0_check_record_boundary prefix out)
     set(violations "")
     set(store_prefix "${root_lower}/src/phase0/record_store/")
@@ -1244,7 +1273,8 @@ function(a0_check_record_boundary prefix out)
         if(store_path EQUAL 0 AND NOT store_unit)
             list(APPEND violations "the translation unit reads a private record store header")
         endif()
-        if(store_path EQUAL 0 OR path STREQUAL "${root_lower}/src/phase0/include/a0/phase0/record_store/agent_records.hpp")
+        if(store_path EQUAL 0 OR path STREQUAL "${root_lower}/src/phase0/include/a0/phase0/record_store/agent_records.hpp" OR
+                path IN_LIST ${prefix}_PUBLIC_RECORD_HEADERS)
             continue()
         endif()
         set(private_names "record_store[ \t\n]*::[ \t\n]*(caller|detail|test_seam)|namespace[ \t\n]+(a0[ \t\n]*::[ \t\n]*phase0[ \t\n]*::[ \t\n]*)?record_store|caller_paths|path_ops|record_root_test_seam|KnownFolderBase|DriveTypeOf")
@@ -1269,6 +1299,87 @@ function(a0_check_snapshot_opens out)
             list(APPEND violations "${header} must only use its existing read-only opens")
         endif()
     endforeach()
+    set(${out} "${violations}" PARENT_SCOPE)
+endfunction()
+
+# ---------------------------------------------------------------------------------------------------------------------------
+# The one-button recalibration (#351, #439). The files of the unit of the option that may hold the words of the calibration: the headers of
+# the calibration and the unit's own source (paths relative to the repository root). The headers among them that are forbidden includes are
+# the reads that unit is allowed (recalibration_allowed_reads, exact lower-case paths).
+set(recalibration_unit_files
+    src/phase0/include/a0/phase0/experimental/recalibration_flow.hpp
+    src/phase0/include/a0/phase0/experimental/recalibration_mark.hpp
+    src/phase0/include/a0/phase0/experimental/recalibration_text.hpp
+    src/phase0/include/a0/phase0/experimental/recalibration_job_core.hpp
+    src/phase0/include/a0/phase0/experimental/recalibration_confirm_core.hpp
+    src/phase0/include/a0/phase0/experimental/recalibration_mark_reader.hpp
+    src/phase0/include/a0/phase0/experimental/wpd_agent_recalibration_desk.hpp
+    src/phase0/include/a0/phase0/experimental/wpd_agent_recalibration_sinks.hpp
+    src/phase0/include/a0/phase0/experimental/wpd_agent_product_recalibration.hpp
+    src/phase0/include/a0/phase0/experimental/wpd_agent_recalibration_over.hpp
+    src/phase0/wpd_agent_recalibration.cpp)
+set(recalibration_unit_paths "")
+set(recalibration_allowed_reads "")
+foreach(relative IN LISTS recalibration_unit_files)
+    string(TOLOWER "${root_lower}/${relative}" full)
+    list(APPEND recalibration_unit_paths "${full}")
+    foreach(include IN LISTS recalibration_includes)
+        string(FIND "${full}" "${include}" at)
+        if(NOT at EQUAL -1)
+            list(APPEND recalibration_allowed_reads "${full}")
+        endif()
+    endforeach()
+endforeach()
+list(REMOVE_DUPLICATES recalibration_allowed_reads)
+set(recalibration_enabled_unit wpd_agent_recalibration)
+set(recalibration_disabled_unit wpd_agent_recalibration_disabled)
+
+# The words of the calibration that stand in `text`, one violation each.
+function(a0_recalibration_word_hits text where out)
+    set(hits "")
+    foreach(word IN LISTS recalibration_words)
+        if("${text}" MATCHES "${word}")
+            list(APPEND hits "${where} holds ${word}, a word of the one-button recalibration")
+        endif()
+    endforeach()
+    set(${out} "${hits}" PARENT_SCOPE)
+endfunction()
+
+# The unit of the recalibration option: the words of the calibration stand in the files of recalibration_unit_files only, and they are seen
+# there (the desk and the product's boundaries of it: a unit that shows neither is not the unit of the calibration and the check may be blind).
+function(a0_recalibration_unit_violations prefix out)
+    set(inside "")
+    set(outside "")
+    if(${prefix}_COUNT GREATER 0)
+        foreach(i RANGE 1 ${${prefix}_COUNT})
+            if("${${prefix}_PATH_${i}}" IN_LIST recalibration_unit_paths)
+                string(APPEND inside "\n${${prefix}_TEXT_${i}}")
+            else()
+                string(APPEND outside "\n${${prefix}_TEXT_${i}}")
+            endif()
+        endforeach()
+    endif()
+    a0_recalibration_word_hits("${outside}" "a file outside the headers of the calibration" violations)
+    if(NOT "${inside}" MATCHES "WpdAgentRecalibrationDesk" OR NOT "${inside}" MATCHES "MakeWpdAgentProductRecalibrationBoundaries")
+        list(APPEND violations "the unit of the recalibration shows neither the desk nor the product's boundaries of it: the check may be blind")
+    endif()
+    set(${out} "${violations}" PARENT_SCOPE)
+endfunction()
+
+# The recalibration source that the Agent compiles is the one of its option (cmake/a0_wpd_camera_agent_isolation.cmake): the opt-in build has
+# the enabled unit and not the disabled one, the standard build the disabled unit and not the enabled one.
+function(a0_recalibration_choice names enabled out)
+    if(enabled)
+        set(wanted "${recalibration_enabled_unit}")
+        set(unwanted "${recalibration_disabled_unit}")
+    else()
+        set(wanted "${recalibration_disabled_unit}")
+        set(unwanted "${recalibration_enabled_unit}")
+    endif()
+    set(violations "")
+    if(NOT "${wanted}" IN_LIST names OR "${unwanted}" IN_LIST names)
+        list(APPEND violations "the Agent does not compile exactly the recalibration source of its option (${wanted}.cpp)")
+    endif()
     set(${out} "${violations}" PARENT_SCOPE)
 endfunction()
 
@@ -1471,6 +1582,8 @@ set(expected_main_headers
     src/phase0/include/a0/phase0/experimental/wpd_agent_log_line.hpp
     src/phase0/include/a0/phase0/experimental/wpd_agent_paths.hpp
     src/phase0/include/a0/phase0/experimental/wpd_agent_product_still.hpp
+    src/phase0/include/a0/phase0/experimental/wpd_agent_product_still_host.hpp
+    src/phase0/include/a0/phase0/experimental/wpd_agent_recalibration.hpp
     src/phase0/include/a0/phase0/experimental/wpd_agent_settings_write.hpp
     src/phase0/include/a0/phase0/experimental/wpd_camera_agent_dispatcher.hpp
     src/phase0/include/a0/phase0/experimental/wpd_camera_agent_protocol.hpp
@@ -1479,6 +1592,7 @@ set(expected_main_headers
     src/phase0/include/a0/phase0/experimental/wpd_camera_agent_session.hpp
     src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v2_session.hpp
     src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v2_text.hpp
+    src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v3_calibration.hpp
     src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v3_capture.hpp
     src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v3_capture_job.hpp
     src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v3_dispatcher.hpp
@@ -1542,6 +1656,12 @@ if(RECORDING_DESTINATION_ENABLED)
     list(TRANSFORM allowed_once APPEND "|src/phase0/include/a0/phase0/experimental/wpd_recording_destination_camera_access.hpp|1"
         REGEX "^SendCommand[|]")
 endif()
+# In the recalibration build the job reads the two originals and the reader of the mark reads the mark and the earlier confirmation records
+# (read only, with limits): one ifstream each, in the unit of the option (the files that hold them are read by that unit alone).
+if(RECALIBRATION_ENABLED)
+    list(TRANSFORM allowed_once APPEND "|src/phase0/include/a0/phase0/experimental/recalibration_job_core.hpp|1|src/phase0/include/a0/phase0/experimental/recalibration_mark_reader.hpp|1"
+        REGEX "^ifstream[|]")
+endif()
 # In the focus build the one send port of the product camera stands in the camera with its turn.
 if(LIVE_FOCUS_ENABLED)
     list(TRANSFORM allowed_once REPLACE "^(SendCommand[|]SendCommand[|])src/phase0/include/a0/phase0/experimental/wpd_product_live_camera[.]hpp"
@@ -1582,6 +1702,9 @@ list(APPEND failures ${choice_violations})
 # The settings write source that the Agent compiles is the one of its option (cmake/a0_wpd_camera_agent_isolation.cmake).
 a0_settings_write_choice("${unit_names}" "${SETTINGS_WRITE_ENABLED}" settings_choice_violations)
 list(APPEND failures ${settings_choice_violations})
+# The recalibration source that the Agent compiles is the one of its option.
+a0_recalibration_choice("${unit_names}" "${RECALIBRATION_ENABLED}" recalibration_choice_violations)
+list(APPEND failures ${recalibration_choice_violations})
 list(LENGTH unit_names unit_total)
 if(unit_total LESS 1)
     message(FATAL_ERROR "wpd camera agent source check: no other translation unit of the Agent is given; the check may be blind")
@@ -1674,8 +1797,15 @@ a0_check_files(product product_file_violations)
 a0_check_estimate_names(agent TRUE agent_estimate_violations)
 a0_check_estimate_names(product FALSE product_estimate_violations)
 a0_check_estimate_reads(agent agent_estimate_reads_violations)
+# The recalibration build: the main and the product path hold no word of the calibration (in the standard build the forbidden words say so).
+set(agent_recalibration_violations "")
+set(product_recalibration_violations "")
+if(RECALIBRATION_ENABLED)
+    a0_recalibration_word_hits("${agent_all}" "the main unit" agent_recalibration_violations)
+    a0_recalibration_word_hits("${product_all}" "the product path" product_recalibration_violations)
+endif()
 foreach(entry agent product header agent_file product_file agent_forbidden agent_still agent_snapshot agent_estimate product_estimate
-        agent_estimate_reads)
+        agent_estimate_reads agent_recalibration product_recalibration)
     foreach(violation IN LISTS ${entry}_violations)
         list(APPEND failures "[${entry}] ${violation}")
     endforeach()
@@ -1697,7 +1827,20 @@ foreach(unit_name IN LISTS unit_names)
             list(APPEND failures "[unit ${unit_name}] ${violation}")
         endforeach()
     endif()
+    # The recalibration build: the unit of the option may read the headers of the calibration and the settings entrance, and holds the words
+    # of the calibration in those files only; every other unit holds none of them.
+    set(unit_recalibration_violations "")
+    if(RECALIBRATION_ENABLED)
+        if(unit_name STREQUAL recalibration_enabled_unit)
+            set(unit_${unit_index}_ALLOWED_READS ${recalibration_allowed_reads})
+            set(unit_${unit_index}_PUBLIC_RECORD_HEADERS "${root_lower}/src/phase0/include/a0/phase0/record_store/agent_settings.hpp")
+            a0_recalibration_unit_violations(unit_${unit_index} unit_recalibration_violations)
+        else()
+            a0_recalibration_word_hits("${unit_${unit_index}_all}" "the unit" unit_recalibration_violations)
+        endif()
+    endif()
     a0_check_model(unit "${unit_${unit_index}_all}" "" "" unit_violations unit_engaged)
+    list(APPEND unit_violations ${unit_recalibration_violations})
     # Both builds: no other unit may hold a focus code in any spelling.
     a0_focus_opcode_literals("${unit_${unit_index}_all}" unit_literal_violations)
     list(APPEND unit_violations ${unit_literal_violations})

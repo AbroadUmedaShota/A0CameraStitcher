@@ -6,6 +6,11 @@ cmake_minimum_required(VERSION 3.24)
 if(NOT DEFINED SETTINGS_WRITE_ENABLED)
     set(SETTINGS_WRITE_ENABLED OFF)
 endif()
+# -DRECALIBRATION_ENABLED: the opt-in build of the one-button recalibration (#351, #439). Its disabled unit is on no list in either build; the
+# object of the unit of the option is inspected like every other object.
+if(NOT DEFINED RECALIBRATION_ENABLED)
+    set(RECALIBRATION_ENABLED OFF)
+endif()
 foreach(required DUMPBIN BINARY_ROOT CONFIG OBJECT_UNITS)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "Agent object check: ${required} is required")
@@ -27,6 +32,7 @@ set(stream_objects "${identity};${main};${record}/original_persist;a0_m2_fixed_c
 # unit is on no list.
 set(settings_write "A0CameraStitcher.WpdCameraAgent/wpd_agent_settings_write")
 set(settings_write_disabled "A0CameraStitcher.WpdCameraAgent/wpd_agent_settings_write_disabled")
+set(recalibration_disabled "A0CameraStitcher.WpdCameraAgent/wpd_agent_recalibration_disabled")
 set(folder_objects "${lease};${main};${root}")
 set(directory_objects "${lease};${record}/record_paths")
 if(SETTINGS_WRITE_ENABLED)
@@ -114,6 +120,7 @@ foreach(a0_name __imp_CreateFileW __imp_ReadFile __imp_WriteFile __imp_FlushFile
         a0_expect_object("${settings_write}" "${a0_name}" refused "the standard build holds no settings write unit")
     endif()
     a0_expect_object("${settings_write_disabled}" "${a0_name}" refused "the disabled unit")
+    a0_expect_object("${recalibration_disabled}" "${a0_name}" refused "the disabled recalibration unit")
 endforeach()
 foreach(a0_name __imp_MoveFileW __imp_MoveFileExW __imp_DeleteFileW __imp_SetEndOfFile __imp_SetFileInformationByHandle __imp_CopyFileW
         __std_fs_remove __std_fs_create_directory __std_fs_rename __std_fs_copy_file _wfopen fopen "?_Fiopen@std@@YAPEAU_iobuf@@PEB_WHH@Z"
@@ -161,5 +168,11 @@ if(SETTINGS_WRITE_ENABLED AND NOT "${OBJECT_UNITS}" MATCHES "A0CameraStitcher[.]
 endif()
 if(NOT SETTINGS_WRITE_ENABLED AND NOT "${OBJECT_UNITS}" MATCHES "A0CameraStitcher[.]WpdCameraAgent/wpd_agent_settings_write_disabled[.]cpp")
     message(FATAL_ERROR "Agent object check: the standard build has no object of the disabled settings write unit to inspect")
+endif()
+if(RECALIBRATION_ENABLED AND NOT "${OBJECT_UNITS}" MATCHES "A0CameraStitcher[.]WpdCameraAgent/wpd_agent_recalibration[.]cpp")
+    message(FATAL_ERROR "Agent object check: the opt-in build has no object of the recalibration unit to inspect")
+endif()
+if(NOT RECALIBRATION_ENABLED AND NOT "${OBJECT_UNITS}" MATCHES "A0CameraStitcher[.]WpdCameraAgent/wpd_agent_recalibration_disabled[.]cpp")
+    message(FATAL_ERROR "Agent object check: the standard build has no object of the disabled recalibration unit to inspect")
 endif()
 message(STATUS "Agent object check: inspected every object and the synthetic symbol table")

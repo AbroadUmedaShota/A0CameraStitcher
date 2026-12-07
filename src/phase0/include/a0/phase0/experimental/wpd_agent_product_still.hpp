@@ -3,6 +3,7 @@
 #include "a0/phase0/experimental/agent_stage2_condition.hpp"
 #include "a0/phase0/experimental/live_capture_handoff.hpp"
 #include "a0/phase0/experimental/live_registration_runtime.hpp"
+#include "a0/phase0/experimental/wpd_agent_product_still_host.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_capture.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_session.hpp"
 #include "a0/phase0/hardware_process_lease.hpp"
@@ -19,15 +20,7 @@
 
 namespace a0::phase0::experimental {
 
-// This is built while the existing host already owns its process-wide lease.
-// The host must stay alive through StopAndClose, including any unsafe exit.
-struct WpdAgentProductStillHost {
-    const HardwareProcessLease& lease;
-    WpdAgentStillClock::time_point expires;
-    std::function<bool()> parent_alive;
-    std::function<std::string(IPortableDevice*)> read_identity;
-    std::function<void(std::string_view)> log;
-};
+// WpdAgentProductStillHost: wpd_agent_product_still_host.hpp.
 
 namespace wpd_agent_product_still_detail {
 

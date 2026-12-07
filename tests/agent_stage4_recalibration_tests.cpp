@@ -2174,6 +2174,9 @@ int Run(const std::string& name, void (*test)()) {
 
 }  // namespace
 
+// Defined in agent_recalibration_rows_tests.cpp (the second source of this program).
+void RunRecalibrationRowsScenes();
+
 int main(int argc, char* argv[]) {
     if (argc < 3) {
         std::cerr << "usage: a0_agent_stage4_recalibration_tests <repository root> <rig profile v2 fixture folder> [summary folder]\n";
@@ -2201,6 +2204,7 @@ int main(int argc, char* argv[]) {
     Run("TestSettingsPlaceAgrees", TestSettingsPlaceAgrees);
     Run("TestShaImplementationsAgree", TestShaImplementationsAgree);
     Run("TestEntranceLimitsAgreeWithReaders", TestEntranceLimitsAgreeWithReaders);
+    Run("RunRecalibrationRowsScenes", RunRecalibrationRowsScenes);
     std::vector<std::string> summary;
     std::vector<RecalibrationJobOutcome> outcomes;
     try {
