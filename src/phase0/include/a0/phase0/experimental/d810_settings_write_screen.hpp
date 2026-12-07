@@ -485,6 +485,14 @@ public:
     bool ConfirmationShown() const { return step_ == D810WriteScreenStep::Confirming && view_ && view_->confirmation; }
     // The last event in one line, for the preview's status line. Empty when none.
     const std::wstring& StatusLine() const { return status_line_; }
+    // The same line in its two parts, for a host that carries each in a field of its own (the camera agent's pipe): what the line says
+    // without the stop sentence, and the stop sentence that follows it (with the record-damage advice) or empty. StatusLine() is
+    // always the first, then " " and the second when there is one; nothing is cut or reworded.
+    std::wstring StatusLineWithoutStop() const {
+        if (status_stop_.empty() || status_line_.size() < status_stop_.size() + 1U) return status_line_;
+        return status_line_.substr(0, status_line_.size() - status_stop_.size() - 1U);
+    }
+    const std::wstring& StatusLineStop() const { return status_stop_; }
 
     // `screen_ready`: the preview's own condition for the read button (both Live
     // sessions stopped and closed, nothing else running, no failed Close).
@@ -610,7 +618,7 @@ public:
         if (!PanelCloseOffered()) return 0;
         const auto dropped = DropPanel();
         ResetView();
-        status_line_ = dropped ? L"書いていない変更 " + std::to_wstring(dropped) + L" 件を捨てて、設定の画面を閉じました。" : L"設定の画面を閉じました。";
+        SetStatusLine(dropped ? L"書いていない変更 " + std::to_wstring(dropped) + L" 件を捨てて、設定の画面を閉じました。" : L"設定の画面を閉じました。");
         Say("settings_write_ui_panel_closed=1 discarded=" + std::to_string(dropped) + " setting_writes=0");
         return dropped;
     }
@@ -874,7 +882,7 @@ private:
         Refresh();
         if (!status_.capture_allowed) lines.push_back(BlockText());
         else lines.push_back(L"撮影の止めはありません。");
-        status_line_ = title;
+        SetStatusLine(title);
         SetView(D810WriteScreenView{std::move(title), std::move(lines), false});
     }
     static std::wstring StepLine(const D810WriteStep& step) { return D810WriteStepLine(step); }
@@ -960,7 +968,7 @@ private:
         step_ = D810WriteScreenStep::Confirming;
         Refresh();
         auto view = BuildD810ChosenConfirmation(plan, read.snapshots, model_ ? &*model_ : nullptr);
-        status_line_ = L"書く内容を確かめてください（まだ何も書いていません）。";
+        SetStatusLine(L"書く内容を確かめてください（まだ何も書いていません）。");
         SetView(std::move(view));
     }
     void ApplyPanelRead(const D810PlanRead& read) {
@@ -973,8 +981,11 @@ private:
         panel_open_ = true;
         step_ = D810WriteScreenStep::Idle;
         Refresh();
-        status_line_ = L"両台の設定を読みました（読み取りのみ）。値を選ぶだけでは、カメラには何も送りません。";
-        if (!status_.capture_allowed) status_line_ += L" " + BlockText();
+        SetStatusLine(L"両台の設定を読みました（読み取りのみ）。値を選ぶだけでは、カメラには何も送りません。");
+        if (!status_.capture_allowed) {
+            status_stop_ = BlockText();
+            status_line_ += L" " + status_stop_;
+        }
         Say("settings_write_ui_panel_opened=1 setting_writes=0");
     }
     void ApplyRead(const D810PlanRead& read) {
@@ -1014,7 +1025,7 @@ private:
         for (const auto& step : plan.steps) view.lines.push_back(L"  " + StepLine(step));
         AddSkipped(view.lines, plan);
         view.lines.push_back(L"よければ「書き込む（1回だけ）」、やめる時は「やめる」を押してください。");
-        status_line_ = L"写す内容を確かめてください（まだ何も書いていません）。";
+        SetStatusLine(L"写す内容を確かめてください（まだ何も書いていません）。");
         SetView(std::move(view));
     }
     // The cameras may have been written: the panel's values are old and its picks are used up (or, after a copy, dropped).
@@ -1140,6 +1151,11 @@ private:
     std::optional<D810WriteScreenView> view_;
     std::uint64_t view_serial_{};
     std::wstring status_line_;
+    std::wstring status_stop_; // the stop sentence at the end of status_line_ (see StatusLineStop), or empty
+    void SetStatusLine(std::wstring line) {
+        status_line_ = std::move(line);
+        status_stop_.clear();
+    }
     std::shared_ptr<std::atomic<bool>> stop_;
     std::future<Outcome> worker_;
     bool close_failed_{};
@@ -1304,10 +1320,13 @@ public:
     // Live by its "ライブ再開" control's own path, and then adds `text` to its status line. LiveStays: the panel closed and Live stays
     // stopped; `text` is the status line (what closing did, why Live stays stopped and how to get it back).
     enum class CloseAction : std::uint8_t { NotOffered, RestartLive, LiveStays };
+    // `said`: what the close itself said, without the leading space (RestartLive only): the whole of `text` but that space. A host that
+    // shows the line it already has and adds this one (the window) uses `text`; a host that shows only what was added uses `said`.
     struct ClosePress {
         CloseAction action{CloseAction::NotOffered};
         std::wstring text;
         std::string log;
+        std::wstring said;
     };
     ClosePress PressClose(D810SettingsWriteScreen& screen, const D810SettingsHostConditions& host) {
         if (!screen.PanelCloseOffered()) return {};
@@ -1318,7 +1337,7 @@ public:
         if (restart) {
             // The panel stopped Live and took its place: Live starts again, by the "ライブ再開" control's own path.
             ++auto_restarts;
-            return {CloseAction::RestartLive, L" " + closed, "settings_write_ui_panel_live_restart=1 setting_writes=0"};
+            return {CloseAction::RestartLive, L" " + closed, "settings_write_ui_panel_live_restart=1 setting_writes=0", closed};
         }
         Clear();
         // Why Live stays stopped, and how to get it back; the "ライブ再開" control is named only where it can be pressed.
