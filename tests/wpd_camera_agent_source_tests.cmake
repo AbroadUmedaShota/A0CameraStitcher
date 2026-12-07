@@ -1194,6 +1194,7 @@ set(expected_main_headers
     src/m2/include/a0/m2/experimental/review_alignment.hpp
     src/m2/include/a0/m2/experimental/review_viewport.hpp
     src/m2/include/a0/m2/experimental/seam_blend.hpp
+    src/m2/include/a0/m2/experimental/seam_crops.hpp
     src/m2/include/a0/m2/experimental/seam_gate_line.hpp
     src/m2/include/a0/m2/experimental/still_review.hpp
     src/m2/include/a0/m2/experimental/still_to_live_mapping.hpp
@@ -1234,6 +1235,8 @@ set(expected_main_headers
     src/phase0/include/a0/phase0/experimental/wpd_agent_recording_destination.hpp
     src/phase0/include/a0/phase0/experimental/preview_pair_fresh.hpp
     src/phase0/include/a0/phase0/experimental/preview_shutdown.hpp
+    src/phase0/include/a0/phase0/experimental/seam_view.hpp
+    src/phase0/include/a0/phase0/experimental/seam_view_text.hpp
     src/phase0/include/a0/phase0/experimental/still_pair.hpp
     src/phase0/include/a0/phase0/experimental/wpd_agent_log_line.hpp
     src/phase0/include/a0/phase0/experimental/wpd_agent_paths.hpp
