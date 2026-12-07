@@ -2369,7 +2369,7 @@
                                                                         AutomationProperties.HelpText="{Binding LiveReason}" />
                                                                 <!-- 校正のページが開いている間は、撮影のボタン類を出さない。 -->
                                                                 <StackPanel Visibility="{Binding IsCaptureControlsVisible, Converter={StaticResource BoolToVisibilityConverter}}">
-                                                                    <Button Content="撮影"Command="{Binding CaptureCommand}" Style="{StaticResource PrimaryActionButtonStyle}"
+                                                                    <Button Content="撮影" Command="{Binding CaptureCommand}" Style="{StaticResource PrimaryActionButtonStyle}"
                                                                             AutomationProperties.AutomationId="WpdCapturePair" />
                                                                     <TextBlock Text="{Binding CaptureReason}" TextWrapping="Wrap" Margin="0,6,0,0"
                                                                                Foreground="{StaticResource CautionBrush}" AutomationProperties.LiveSetting="Polite"
