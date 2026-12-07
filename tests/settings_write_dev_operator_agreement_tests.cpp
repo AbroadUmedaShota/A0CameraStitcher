@@ -1942,8 +1942,19 @@ void DevRules() {
         Expect(paired && open.empty(), name + ": every camera that was opened was closed, one at a time");
         // The record has no identifier of a camera.
         for (const auto& line : out.journal) Expect(!Has(line, "usb#") && !Has(line, "vid_") && !Has(line, "ctx-"), name + ": the record holds no identifier");
-        // The picks named entries by place (design: never values).
-        for (const auto& pick : out.picks) Expect(Has(pick, "entry="), name + ": a pick names an entry");
+        // The picks named entries by place (design: never values). A "same as A" control belongs to one item and carries no camera, entry or value
+        // (wpd_settings_write_ui.hpp, the handler of kPanelSameBaseId: PanelPickSameAsA(item) and the log of the item and whether it was taken), so
+        // its line is the item and whether the press was taken, and nothing else.
+        for (const auto& pick : out.picks) {
+            if (pick.rfind("same as A ", 0) == 0) {
+                bool shaped = false;
+                for (std::size_t item = 0; item < kD810ChoiceItemCount; ++item)
+                    shaped = shaped || pick == "same as A " + ItemName(item) + " accepted=0" || pick == "same as A " + ItemName(item) + " accepted=1";
+                Expect(shaped, name + ": a same-as-A press names its item and whether it was taken, and no entry or value (is: " + pick + ")");
+            } else {
+                Expect(pick.rfind("pick ", 0) == 0 && Has(pick, "entry="), name + ": a pick names an entry");
+            }
+        }
     }
     // The failure scenes stop at the failing item, to both cameras: nothing after it, however much was planned.
     for (const auto& out : outcomes)
