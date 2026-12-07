@@ -324,10 +324,10 @@ internal static partial class WpdCaptureStageContracts
             var navigated = 0;
             stage.ShowCalibrationPage = () => navigated++;
             await stage.ApplyStateAsync(ResultWithRun("run-111-2"));
-            Check.True(stage.IsResultVisible && stage.ShowCalibration && stage.IsResultPanelVisible, "The result is shown with its calibration button.");
+            Check.True(stage.HasHeldResult && stage.ShowCalibration && stage.IsResultPanelVisible, "The result is shown with its calibration button.");
             stage.CalibrationCommand.Execute(null);
             Check.Equal(1, navigated);
-            Check.True(stage.IsResultVisible && stage.Notice.Length == 0, "The button only goes to the page; the result stays and nothing is said.");
+            Check.True(stage.HasHeldResult && stage.Notice.Length == 0, "The button only goes to the page; the result stays and nothing is said.");
 
             // The flow starts: the result that was held is kept and hidden, with its picture and its rows together, and the screen puts nothing
             // away before the Agent does. The preparation screen stays beside the flow.
@@ -340,7 +340,7 @@ internal static partial class WpdCaptureStageContracts
             var heldRows = stage.ResultRows;
             client.AfterRecalibration = _ => client.Current = guide;
             stage.Calibration.PressCommand.Execute(Open);
-            Check.True(stage.Calibration.IsActive && stage.IsResultVisible && !stage.IsResultPanelVisible && stage.IsPreparationVisible,
+            Check.True(stage.Calibration.IsActive && stage.HasHeldResult && !stage.IsResultPanelVisible && stage.IsPreparationVisible,
                 "The result is kept and hidden while the flow is open, and the preparation screen stays.");
             await stage.ApplyStateAsync(ResultWithRun("run-111-2"));
             Check.True(!stage.IsResultPanelVisible && ReferenceEquals(heldRows, stage.ResultRows),
@@ -357,7 +357,7 @@ internal static partial class WpdCaptureStageContracts
             stage.Calibration.PressCommand.Execute(Open);
             Check.True(stage.Calibration.IsActive && !stage.IsResultPanelVisible, "The flow is open again and the result is hidden.");
             await stage.ApplyStateAsync(ResultWithRun("run-222-3"));
-            Check.True(stage.IsResultVisible && !stage.IsResultPanelVisible && ReferenceEquals(heldRows, stage.ResultRows),
+            Check.True(stage.HasHeldResult && !stage.IsResultPanelVisible && ReferenceEquals(heldRows, stage.ResultRows),
                 "A result that arrives while the flow is open is not shown, picture and rows together.");
             client.Current = idle;
             await PollStateAsync(ResultWithRun("run-222-3"));
@@ -420,7 +420,7 @@ internal static partial class WpdCaptureStageContracts
             var navigated = 0;
             stage.ShowCalibrationPage = () => navigated++;
             await stage.ApplyStateAsync(ResultWithRun("run-111-4"));
-            Check.True(stage.IsResultVisible && stage.IsResultPanelVisible, "The result is shown as it was.");
+            Check.True(stage.HasHeldResult && stage.IsResultPanelVisible, "The result is shown as it was.");
             stage.CalibrationCommand.Execute(null);
             Check.Equal(WpdCaptureStageViewModel.CalibrationText, stage.Notice);
             Check.Equal(0, navigated);
@@ -470,14 +470,14 @@ internal static partial class WpdCaptureStageContracts
             var heldRows = stage.ResultRows;
             client.AfterRecalibration = _ => client.Current = guide;
             stage.Calibration.PressCommand.Execute(Open);
-            Check.True(started == 1 && stage.Calibration.IsActive && stage.IsResultVisible && !stage.IsResultPanelVisible && !stage.IsCaptureControlsVisible,
+            Check.True(started == 1 && stage.Calibration.IsActive && stage.HasHeldResult && !stage.IsResultPanelVisible && !stage.IsCaptureControlsVisible,
                 "The flow starts once; the result is held and hidden, and the capture button is not shown.");
 
             // The state is lost in the middle of the flow. The answer of the calibration is gone, the flow is still taken as open.
             await stage.ApplyStateAsync(null);
             Check.True(!stage.Calibration.IsActive && stage.Calibration.IsAnswerPending && stage.Calibration.IsFlowOpen,
                 "With no state there is no answer on the screen, and the flow is still taken as open.");
-            Check.True(stage.IsResultVisible && !stage.IsResultPanelVisible && ReferenceEquals(heldRows, stage.ResultRows),
+            Check.True(stage.HasHeldResult && !stage.IsResultPanelVisible && ReferenceEquals(heldRows, stage.ResultRows),
                 "The result that was held is kept, and it stays hidden.");
             Check.True(!stage.IsCaptureControlsVisible && !stage.CaptureCommand.CanExecute(null) && !stage.OpenSettingsCommand.CanExecute(null),
                 "The capture button is not shown while the state is lost.");
@@ -494,16 +494,16 @@ internal static partial class WpdCaptureStageContracts
             await PollStateAsync(ResultWithRun("run-111-6"));
             Check.True(started == 1 && stage.Calibration.IsActive && !stage.IsCaptureControlsVisible,
                 "The flow that comes back is not a new start.");
-            Check.True(stage.IsResultVisible && !stage.IsResultPanelVisible && ReferenceEquals(heldRows, stage.ResultRows),
+            Check.True(stage.HasHeldResult && !stage.IsResultPanelVisible && ReferenceEquals(heldRows, stage.ResultRows),
                 "The result that was held is neither shown nor made again.");
 
             // The flow ends after a calibration shot: the Agent has cleared its result, so none is shown.
             client.Current = idle;
             await PollStateAsync(State("state-initial"));
-            Check.True(!stage.Calibration.IsActive && !stage.IsResultVisible && stage.IsPreparationVisible && stage.IsCaptureControlsVisible,
+            Check.True(!stage.Calibration.IsActive && !stage.HasHeldResult && stage.IsPreparationVisible && stage.IsCaptureControlsVisible,
                 "The Agent holds no result after the flow, so the screen shows none and goes back to the preparation.");
             await PollStateAsync(ResultWithRun("run-111-6"));
-            Check.False(stage.IsResultVisible, "The run that the Agent no longer wanted is not shown again.");
+            Check.False(stage.HasHeldResult, "The run that the Agent no longer wanted is not shown again.");
 
             // The settings screen gives way to a flow that starts.
             await PollStateAsync(State("state-initial"));
@@ -612,7 +612,7 @@ internal static partial class WpdCaptureStageContracts
             client.AfterRecalibration = _ => client.Current = guide;
             stage.Calibration.PressCommand.Execute(WpdV3RecalibrationAction.Open);
             window.UpdateLayout();
-            Check.True(stage.IsResultVisible && ResultShownOnWindow(window, stage) is (false, false),
+            Check.True(stage.HasHeldResult && ResultShownOnWindow(window, stage) is (false, false),
                 "While the flow is open the held result is hidden, picture and rows together.");
             client.Current = idle;
             client.States.Enqueue(withRow with { });

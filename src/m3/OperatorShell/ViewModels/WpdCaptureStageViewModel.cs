@@ -364,7 +364,9 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
     // ResultOnScreen is the same as having a result, so these are what they were.
     public bool IsPreparationVisible => !ResultOnScreen && !_showSettings;
     public bool IsSettingsVisible => !ResultOnScreen && _showSettings;
-    public bool IsResultVisible => _result is not null;
+    // Whether a result is held, not whether it is on the screen (it is hidden while the calibration flow is open): what is shown is
+    // IsResultPanelVisible, and no XAML binds this.
+    internal bool HasHeldResult => _result is not null;
     public ImageSource? LiveImage => _liveImage;
     public int LivePictureWidth => _liveFrame?.Width ?? 0;
     public int LivePictureHeight => _liveFrame?.Height ?? 0;

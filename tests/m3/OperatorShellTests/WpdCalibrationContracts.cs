@@ -884,6 +884,20 @@ internal static class WpdCalibrationContracts
             Check.Equal(0, other.Split("PressCommand.Execute").Length - 1);
         }
 
+        // Having a result is not being shown: no XAML binds the stage's "is a result held" (the picture and the rows of a result are shown by
+        // IsResultPanelVisible alone, so the picture is never shown without its unconfirmed row). The old name of it is gone as well.
+        var xamlFiles = Directory.EnumerateFiles(Path.Combine(root!.FullName, "src", "m3"), "*.xaml", SearchOption.AllDirectories)
+            .Where(path => !path.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase) &&
+                           !path.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase))
+            .ToArray();
+        Check.True(xamlFiles.Length > 0, "The XAML files of the app were found.");
+        foreach (var xaml in xamlFiles)
+        {
+            var markup = File.ReadAllText(xaml);
+            Check.False(markup.Contains("IsResultVisible", StringComparison.Ordinal) || markup.Contains("HasHeldResult", StringComparison.Ordinal),
+                $"No XAML binds whether a result is held ({Path.GetFileName(xaml)}).");
+        }
+
         // It judges nothing: no verdict, no mark, no measured number is read, and nothing reads a file, a setting or the environment on its own.
         // It builds no sentence from a refusal either: the reason of a refusal is a row of the calibration read again after it.
         foreach (var word in new[] { ".Verdict", ".Mark", "UnverifiedKind", "Sequence", "MaxPx", "LinePx", "GetEnvironmentVariable", "Registry",
