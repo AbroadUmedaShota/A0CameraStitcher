@@ -194,6 +194,10 @@ internal static partial class WpdCaptureStageContracts
             var primaryText = (SolidColorBrush)window.FindResource("TextPrimaryBrush");
             Check.True(resultText.Foreground is SolidColorBrush foreground && foreground.Color == primaryText.Color,
                 "The capture result uses the light text color of the dark theme.");
+            var unconfirmedRow = displayedResult.Rows.Single(row => row.Kind == "unconfirmed");
+            Check.True(unconfirmedRow.Text.Contains("未確認", StringComparison.Ordinal) && VisualDescendants<TextBlock>(window).Any(text =>
+                    text.IsVisible && Equals(text.DataContext, unconfirmedRow) && text.Text == unconfirmedRow.Text),
+                "The unconfirmed row of a result with a composite image is shown as the Agent wrote it.");
             Reach(window, canvas, "WpdRetake");
             Check.False(stage.ExportCommand.CanExecute(null), "Opening a result does not allow export.");
             var destination = Path.Combine(root.FullName, "operator-copy.jpg");
@@ -469,7 +473,8 @@ internal static partial class WpdCaptureStageContracts
             var at = section.Children.IndexOf(button);
             Check.True(section.Children[0] is TextBlock { Text: "位置合わせ" } && at == 1,
                 "AutoAdjust sits directly under the position section title.");
-            Check.True(section.Children.OfType<UIElement>().Where(child => child is ComboBox or UniformGrid)
+            Check.True(section.Children.OfType<UIElement>()
+                    .Where(child => child is ComboBox or System.Windows.Controls.Primitives.UniformGrid)
                     .All(child => section.Children.IndexOf(child) > at),
                 "AutoAdjust comes before the camera choice, the step size and the arrow buttons.");
             Check.True(button.Focusable && button.IsTabStop &&

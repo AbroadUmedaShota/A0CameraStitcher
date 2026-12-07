@@ -482,6 +482,13 @@ void PreflightApprovalAndVerifiedCapture() {
             back->seam.column == completed.seam_view->seam.column && back->lines == completed.seam_view->lines && back->title == completed.seam_view->title,
             "the answer of the real capture is read back by the reader of the client as it was written");
     }
+    // The window and the result say the same unconfirmed sentence: the first line of the answer's summary is the text of the result's own
+    // "unconfirmed" row (ADR-0050 (b)).
+    Check(completed.seam_view && !completed.seam_view->summary.empty() &&
+        std::ranges::count_if(completed.result.rows, [](const auto& row) { return row.kind == "unconfirmed"; }) == 1 &&
+        std::ranges::any_of(completed.result.rows, [&](const auto& row) {
+            return row.kind == "unconfirmed" && row.text == completed.seam_view->summary.front(); }),
+        "the seam view answer of the capture says first what the result's unconfirmed row says");
     const std::array original_paths{receipt.camera_a_original, receipt.camera_b_original};
     const std::array original_hashes{receipt.camera_a_sha256, receipt.camera_b_sha256};
     const std::array original_sizes{receipt.camera_a_bytes, receipt.camera_b_bytes};
@@ -1039,6 +1046,60 @@ void SeamViewAnswerFollowsTheSavedComposite() {
     Check(!capture_detail::MakeSeamViewAnswer(SavedReview(GateCase::under_tolerance, {}), run, true), "a composite with no size gives no answer");
 }
 
+// The seam view of a composite says that the composite is unconfirmed (ADR-0050 (b)): the first line of the summary is the sentence of the live
+// composite band and of the result's "unconfirmed" row, from the same function, in the shared view and in the answer, whether or not the seam can
+// be looked at, with a record of no warning and of every one, with and without the button. The line that follows is the inspector's own.
+void SeamViewSaysUnconfirmedFirst() {
+    namespace capture_detail = wpd_agent_still_capture_detail;
+    const std::string run = "run-100-2";
+    const auto sentence = capture_stage_text::AgentUnconfirmedRowText();
+    std::vector<m2::WarningCode> every_code;
+    for (std::size_t i = 0; !m2::WarningCodeText(static_cast<m2::WarningCode>(i)).empty(); ++i) every_code.push_back(static_cast<m2::WarningCode>(i));
+    auto feather = SavedReviewWithSeam({});
+    feather.blend.reset();
+    std::size_t shapes = 0;
+    for (const auto& saved : {SavedReviewWithSeam({}), SavedReviewWithSeam(every_code), feather}) {
+        for (const bool estimate_button : {false, true}) {
+            const auto what = std::string(saved.blend ? (saved.fixed_composite_registration->warnings.empty() ? "no warning" : "every warning")
+                                                      : "no seam column") + (estimate_button ? " / with the button" : "");
+            const auto shared = MakeSeamView(saved, estimate_button);
+            Require(shared.usable && shared.seam_available == saved.blend.has_value() &&
+                shared.summary == std::vector<std::string>{sentence, SeamViewSummaryLine(saved)},
+                "the shared view says the unconfirmed sentence first and the inspector's summary line second", what);
+            const auto answer = capture_detail::MakeSeamViewAnswer(saved, run, estimate_button);
+            Require(answer && answer->summary == shared.summary && answer->summary.size() < kWpdAgentV3MaxRows &&
+                answer->summary.front() == sentence && CheckWpdAgentV3SeamView(*answer) == nullptr,
+                "the answer carries both lines of the summary, the sentence first, and the limit of the lists does not touch them", what);
+            // The result's row and the window's first line are the same text, made by the same function.
+            auto result = NewResult();
+            capture_detail::AddComposite(result, saved, estimate_button);
+            Require(answer && std::ranges::any_of(result.rows, [&](const auto& row) { return row.kind == "unconfirmed" && row.text == answer->summary.front(); }),
+                "the result's unconfirmed row and the first line of the seam view are the same text", what);
+            if (answer) {
+                // The writer's rule: an answer without the sentence first is not an answer.
+                auto lacking = *answer;
+                lacking.summary.erase(lacking.summary.begin());
+                auto swapped = *answer;
+                std::swap(swapped.summary[0], swapped.summary[1]);
+                auto other = *answer;
+                other.summary[0] = "x";
+                Require(CheckWpdAgentV3SeamView(lacking) != nullptr && CheckWpdAgentV3SeamView(swapped) != nullptr &&
+                    CheckWpdAgentV3SeamView(other) != nullptr, "an answer whose summary does not begin with the sentence is refused", what);
+            }
+            ++shapes;
+        }
+    }
+    Check(shapes == 6U, "every shape of the seam view was made");
+    // A report the window does not show has no summary and no answer: nothing is said where nothing is shown.
+    auto other = SavedReviewWithSeam({});
+    other.fixed_composite_registration.reset();
+    Check(MakeSeamView(other, true).summary.empty() && !capture_detail::MakeSeamViewAnswer(other, run, true),
+        "a report that is not shown has no summary line");
+    // The sentence is the one of the live band, which passes the rules of the pipe as it is and says the word.
+    Check(sentence.find("未確認") != std::string::npos && capture_detail::FitPipeTextOrEmpty(sentence) == sentence,
+        "the unconfirmed sentence passes the rules of the pipe as it is");
+}
+
 // A list of sentences: each one fitted, an empty line kept where the list may have one, the list cut at the limit.
 void SeamViewListsAreFittedAndCut() {
     namespace capture_detail = wpd_agent_still_capture_detail;
@@ -1074,6 +1135,73 @@ void SeamViewListsAreFittedAndCut() {
     panel.warnings_count = panel.lines.size();
     Check(capture_detail::FitPipePanelLines(panel).size() == kWpdAgentV3MaxRows, "a list that is all warnings is cut at the limit");
     Check(capture_detail::FitPipePanelLines(SeamView{}).empty(), "no numbers stay no numbers");
+}
+
+// A result that holds a composite image says that the composite is unconfirmed (ADR-0050): one row of the kind "unconfirmed" with the sentence
+// of the live composite band, the second row, right after the result sentence. A result that holds no composite image never has the row.
+void RequireUnconfirmedRow(const WpdAgentV3Result& result, std::string_view what) {
+    const auto count = std::ranges::count_if(result.rows, [](const auto& row) { return row.kind == "unconfirmed"; });
+    Require(result.kind == WpdAgentV3ResultKind::Composite && std::ranges::any_of(result.images,
+        [](const auto& image) { return image.role == WpdAgentV3ImageRole::Composite; }), "the result holds a composite image", what);
+    Require(count == 1 && result.rows.size() >= 2U && result.rows[0].kind == "result" && result.rows[1].kind == "unconfirmed" &&
+        result.rows[1].text == capture_stage_text::AgentUnconfirmedRowText(),
+        "a result with a composite image says unconfirmed once, in its second row, with the sentence of the live band", what);
+    CheckResultRules(result, what);
+}
+
+void CompositeResultsSayUnconfirmed() {
+    namespace capture_detail = wpd_agent_still_capture_detail;
+    using Reason = capture_stage_text::ResultReason;
+    const auto sentence = capture_stage_text::AgentUnconfirmedRowText();
+    Check(sentence.find("未確認") != std::string::npos && IsWpdAgentV3DisplayText(sentence) && capture_detail::FitPipeTextOrEmpty(sentence) == sentence,
+        "the unconfirmed sentence says the word and passes the rules of the pipe as it is");
+
+    // Through AddComposite, in every shape of a verified composite: the position corrected or kept, the three cases of the gate, with and
+    // without the deadline, with and without the button, with no warning of the record and with every one.
+    std::vector<m2::WarningCode> every_code;
+    for (std::size_t i = 0; !m2::WarningCodeText(static_cast<m2::WarningCode>(i)).empty(); ++i) every_code.push_back(static_cast<m2::WarningCode>(i));
+    std::size_t shapes = 0;
+    std::size_t largest = 0;
+    for (const auto gate : {GateCase::under_tolerance, GateCase::not_measured, GateCase::over_tolerance}) {
+        for (const char* outcome : {"kept-by-hand", "corrected"}) {
+            for (const auto& codes : {std::vector<m2::WarningCode>{}, every_code}) {
+                for (const bool past_deadline : {false, true}) {
+                    for (const bool estimate_button : {false, true}) {
+                        const auto saved = SavedReview(gate, codes, outcome);
+                        auto result = NewResult(past_deadline);
+                        capture_detail::AddComposite(result, saved, estimate_button);
+                        RequireUnconfirmedRow(result, std::string(outcome) + (codes.empty() ? " / no warning" : " / every warning") +
+                            (past_deadline ? " / late" : "") + (estimate_button ? " / with the button" : ""));
+                        ++shapes;
+                        largest = std::max(largest, result.rows.size());
+                    }
+                }
+            }
+        }
+    }
+    Check(shapes == 48U, "every shape of a verified composite was made");
+    // The rows that are added after AddComposite: the hold notice of the capture (always kept) and the settings warning of the session (kept
+    // while the rows are under the limit). The largest result still fits the limit of 16 rows with both, so the limit drops none of them.
+    Check(largest + 2U <= kWpdAgentV3MaxRows, "the largest composite result and the two rows added after it fit the limit of the rows");
+    {
+        auto full = NewResult();
+        capture_detail::AddComposite(full, SavedReview(GateCase::not_measured, every_code), true);
+        capture_detail::AppendRows(full, Reason::HoldNotice);
+        full.rows.push_back({"settingsWarning", "settings"});
+        Check(full.rows.size() <= kWpdAgentV3MaxRows && full.rows[1].kind == "unconfirmed", "the unconfirmed row stays the second row of the fullest result");
+    }
+    // A result without a composite image: every reason of the result sentences, and none of them has the row (the row is added by
+    // AddComposite and by nothing else).
+    for (const auto reason : {Reason::NoPhotograph, Reason::SaveUnavailable, Reason::CoverageShort, Reason::NoCondition, Reason::StoppedBeforeCapture,
+            Reason::SettingsMismatch, Reason::SettingsNotApproved, Reason::RecordingDestination, Reason::CaptureUncertain, Reason::Composite,
+            Reason::CorrectedComposite, Reason::HoldNotice, Reason::Deadline}) {
+        for (const auto& row : capture_stage_text::DescribeResult(reason)) Check(row.kind != "unconfirmed", "no sentence of the result table is the unconfirmed row");
+        auto result = NewResult();
+        capture_detail::AppendRows(result, reason);
+        Check(result.images.empty() && result.kind != WpdAgentV3ResultKind::Composite &&
+            std::ranges::none_of(result.rows, [](const auto& row) { return row.kind == "unconfirmed"; }),
+            "a result without a composite image has no unconfirmed row");
+    }
 }
 
 void FitPipeTextKeepsTheRules() {
@@ -1265,7 +1393,9 @@ int main() {
         ResultAndSeamViewAreMadeFromOneRecord();
         ManyWarningsKeepTheBrightnessAndColourLines();
         SeamViewAnswerIsReadByTheReaderOfTheClient();
+        SeamViewSaysUnconfirmedFirst();
         SeamViewListsAreFittedAndCut();
+        CompositeResultsSayUnconfirmed();
         FitPipeTextKeepsTheRules();
     } catch (const std::exception& error) {
         std::cerr << "Stage 3 capture contracts: " << error.what() << '\n';

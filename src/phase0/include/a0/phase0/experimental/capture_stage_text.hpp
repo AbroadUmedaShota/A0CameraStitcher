@@ -378,6 +378,13 @@ enum class ResultReason {
 inline constexpr Refusal kDeadlineWarning{"capture-deadline",
     "撮影の時間の枠を過ぎました。カメラの後片付けが間に合いませんでした"};
 
+// The row of the kind "unconfirmed" that a composite is shown with: the live composite band says it first (the stage 2 Agent), and the
+// result of a capture that holds a composite says it too (the stage 3 Agent). The composite is drawn from the conditions of the calibration,
+// which no approved rig profile has confirmed.
+[[nodiscard]] inline std::string AgentUnconfirmedRowText() {
+    return "未確認　この合成はまだ確かめていません（校正が正式ではありません）";
+}
+
 [[nodiscard]] inline std::vector<Row> DescribeResult(ResultReason reason) {
     switch (reason) {
     case ResultReason::NoPhotograph:

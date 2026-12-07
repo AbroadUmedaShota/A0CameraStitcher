@@ -1300,6 +1300,8 @@ void CheckSeamView(const JsonValue& index, const fs::path& fixtures, const std::
     };
     const auto number = [](const char* lexeme) { return Value(JsonKind::number, lexeme); };
     const auto word = [](const char* text) { return Value(JsonKind::string, text); };
+    // The unconfirmed sentence (ADR-0050 (b)): the one the live composite band and the capture result say, first in the summary.
+    const std::string unconfirmed = capture_stage_text::AgentUnconfirmedRowText();
     const auto number_at = [&](const char* name, std::initializer_list<std::string_view> path, const char* lexeme) {
         broken(available, name, [&](JsonValue& json) { At(json, path) = number(lexeme); });
     };
@@ -1400,6 +1402,24 @@ void CheckSeamView(const JsonValue& index, const fs::path& fixtures, const std::
     }
     broken(available, "an empty help line", [&](JsonValue& json) { At(json, {"payload", "help", "0"}) = word(""); });
     broken(available, "an empty summary line", [&](JsonValue& json) { At(json, {"payload", "summary", "0"}) = word(""); });
+    // The first line of the summary is the unconfirmed sentence, in the answer that can show the seam and in the one that cannot.
+    for (const auto* sample_text : {&available, &unavailable}) {
+        const auto first = Parse(*sample_text);
+        const auto& lines = first.object.at("payload").object.at("summary").array;
+        Check(lines.size() == 2U && lines[0].string == unconfirmed, "a seam view sample says the unconfirmed sentence first", lines.empty() ? "" : lines[0].string);
+        broken(*sample_text, "no summary line", [&](JsonValue& json) { At(json, {"payload", "summary"}).array.clear(); });
+        broken(*sample_text, "a summary without the unconfirmed sentence", [&](JsonValue& json) { At(json, {"payload", "summary"}).array.erase(At(json, {"payload", "summary"}).array.begin()); });
+        broken(*sample_text, "the unconfirmed sentence in the second line", [&](JsonValue& json) {
+            std::swap(At(json, {"payload", "summary", "0"}), At(json, {"payload", "summary", "1"})); });
+        broken(*sample_text, "another sentence first", [&](JsonValue& json) { At(json, {"payload", "summary", "0"}) = word("x"); });
+        broken(*sample_text, "the unconfirmed sentence with a word added", [&](JsonValue& json) {
+            At(json, {"payload", "summary", "0"}) = Value(JsonKind::string, unconfirmed + "x"); });
+        broken(*sample_text, "the unconfirmed sentence with the wide space made narrow", [&](JsonValue& json) {
+            auto text = unconfirmed;
+            const std::string wide = "ã";
+            text.replace(text.find(wide), wide.size(), " ");
+            At(json, {"payload", "summary", "0"}) = Value(JsonKind::string, text); });
+    }
     broken(available, "a time in a numbers line", [&](JsonValue& json) { At(json, {"payload", "lines", "0"}) = word("12:30"); });
     broken(available, "a camera in a numbers line", [&](JsonValue& json) { At(json, {"payload", "lines", "0"}) = word("CAM-A"); });
     broken(available, "a numbers line of 513 bytes", [&](JsonValue& json) { At(json, {"payload", "lines", "0"}) = text_of(513); });
@@ -1432,6 +1452,8 @@ void CheckSeamView(const JsonValue& index, const fs::path& fixtures, const std::
             values.clear();
             while (values.size() < kWpdAgentV3MaxRows) values.push_back(text_of(512));
         }
+        // The first line of the summary is the one sentence that is fixed; the other fifteen are of the largest size.
+        At(json, {"payload", "summary", "0"}) = Value(JsonKind::string, unconfirmed);
         At(json, {"payload", "lines", "3"}) = word("");
         const auto largest = ParseWpdAgentV3Response(Write(json), Expectation::ForSeamView("wd-0901"));
         Check(largest.ok, "the largest sentences and lists are read", largest.violation);
@@ -1487,6 +1509,24 @@ void CheckSeamView(const JsonValue& index, const fs::path& fixtures, const std::
     throws("a picture past the limit", [&](WpdAgentV3SeamView& view) { view.height = kWpdAgentV3SeamViewMaxDimension + 1U; });
     throws("a cell of width 0", [&](WpdAgentV3SeamView& view) { view.cell.width = 0; });
     throws("seventeen help lines", [&](WpdAgentV3SeamView& view) { view.help.assign(kWpdAgentV3MaxRows + 1U, "x"); });
+    throws("no summary line", [&](WpdAgentV3SeamView& view) { view.summary.clear(); });
+    throws("a summary without the unconfirmed sentence", [&](WpdAgentV3SeamView& view) { view.summary.erase(view.summary.begin()); });
+    throws("the unconfirmed sentence in the second line", [&](WpdAgentV3SeamView& view) { std::swap(view.summary[0], view.summary[1]); });
+    throws("another sentence first", [&](WpdAgentV3SeamView& view) { view.summary[0] = "x"; });
+    {
+        // An answer that cannot show the seam says the sentence as well: the writer writes it back as it is, and refuses it without the sentence.
+        const auto read_plain = ParseWpdAgentV3Response(unavailable, Expectation::ForSeamView("wd-0901"));
+        auto plain = read_plain.ok ? std::get<WpdAgentV3SeamView>(read_plain.response.payload) : WpdAgentV3SeamView{};
+        Check(read_plain.ok && BuildWpdAgentV3SeamViewResponse("wd-0901", plain) == Compact(unavailable), "the writer writes the unavailable sample");
+        if (!plain.summary.empty()) plain.summary.erase(plain.summary.begin());
+        bool thrown = false;
+        try {
+            (void)BuildWpdAgentV3SeamViewResponse("wd-0901", plain);
+        } catch (const WpdAgentBuildError&) {
+            thrown = true;
+        }
+        Check(thrown, "the writer does not write an unavailable seam without the unconfirmed sentence");
+    }
     throws("an empty button word", [&](WpdAgentV3SeamView& view) { view.labels.to_seam.clear(); });
     throws("an empty notice", [&](WpdAgentV3SeamView& view) { view.notices.crops_back.clear(); });
     {

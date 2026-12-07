@@ -3,7 +3,13 @@
 // sentences of the buttons, notices, title and numbers panel (#351, #418). Made once, here, from the saved record; the inspector (StillReview)
 // and the camera agent call the same function, so that the two windows say the same and cut the same crops. Header only, no window, no Win32,
 // no camera, no file: the record is read and nothing is changed.
+//
+// The unconfirmed sentence (ADR-0050 (b)): a window that shows a composite drawn from the conditions of the calibration says that it is
+// unconfirmed. MakeSeamView, which the camera agent calls, puts the sentence of the live composite band and of the capture result
+// (capture_stage_text::AgentUnconfirmedRowText) first in `summary`. The functions the inspector calls (SeamViewSummaryLine, SeamViewPanelLines,
+// the title, the buttons and the notices) are not changed by it.
 #include "a0/m2/experimental/seam_crops.hpp"
+#include "a0/phase0/experimental/capture_stage_text.hpp"
 #include "a0/phase0/experimental/live_registration_display.hpp"
 #include "a0/phase0/experimental/pair_review_registration.hpp"
 #include "a0/phase0/experimental/seam_view_text.hpp"
@@ -131,7 +137,7 @@ struct SeamView {
     SeamViewCell cell;                             // the cell of a crop, in composite pixels, and the gap between cells
     std::string title;                             // no pair id
     std::vector<std::string> help;                 // the two lines under the title
-    std::vector<std::string> summary;              // the line above the picture
+    std::vector<std::string> summary;              // above the picture: the unconfirmed sentence first, then the line of SeamViewSummaryLine
     std::vector<std::string> lines;                // the numbers panel (SeamViewPanelLines)
     std::size_t warnings_first{},warnings_count{}; // the run of `lines` that is the report's warnings (see SeamViewPanel)
     SeamViewLabels labels;
@@ -141,6 +147,8 @@ struct SeamView {
 // The seam window of a saved review. `estimate_button` is the value the capture's result row was made with, so that the panel says what the
 // result says. A report whose seam is not one column (a linear feather) has no crops and no seam line: the view says so in
 // `unavailable_reason`; the seam that changes from row to row is not handled here.
+// A usable view always says that the composite is unconfirmed: the first line of `summary` is the sentence of the live composite band and of the
+// capture result, whether or not the seam can be looked at.
 [[nodiscard]] inline SeamView MakeSeamView(const a0::m2::experimental::SavedStillReview& saved,bool estimate_button){
     namespace ex=a0::m2::experimental;
     namespace text=seam_view_text;
@@ -156,7 +164,7 @@ struct SeamView {
     view.usable=true;
     view.title=text::WindowTitle(HandPositionNotUsed(*saved.fixed_composite_registration));
     view.help={std::string(text::kHelpLine),std::string(text::kSecondHelpLine)};
-    view.summary={SeamViewSummaryLine(saved)};
+    view.summary={capture_stage_text::AgentUnconfirmedRowText(),SeamViewSummaryLine(saved)};
     auto panel=MakeSeamViewPanel(saved,estimate_button);
     view.lines=std::move(panel.lines);view.warnings_first=panel.warnings_first;view.warnings_count=panel.warnings_count;
     const auto column=ex::SeamColumnAtRow(saved,saved.height/2);

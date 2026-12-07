@@ -6,7 +6,10 @@
 #     Nikon SDK, the card deletion, the development identity map location, an environment read) is linked in;
 #   - no object file of a development or SDK source (wpd_transport, nikon_*, wpd_dual_preview_*, wpd_settings_*, wpd_recalibration_*) is linked
 #     in, and no object of phase0.cpp at all (the identity map has its own source);
-#   - no live estimate entry, no condition writer and no identity-map writer is linked;
+#   - no condition writer and no identity-map writer is linked; the estimate of the live C (#351, #437) is linked from the Agent's main
+#     object only: every symbol that names one of estimate_symbols comes from wpd_camera_agent_main.obj, and the entrance is seen (the
+#     main unit alone reads the estimate header; the source checks fix where its names stand). The development preview's follow-up tracker
+#     and its uncalibrated translation candidate are not linked;
 #   - the stage 3 dispatcher and the real record root provider are in the map;
 #   - the check is not blind: the executable's own entry and the process lease are seen, and the check fails on a copy of the map with one
 #     forbidden symbol or object added. Copies are written to a temporary folder and removed afterwards.
@@ -37,8 +40,9 @@ set(forbidden_symbols
     # links calls it (the C runtime of the Agent is the dynamic one and brings none of these into the map).
     GetEnvironmentVariableW GetEnvironmentVariableA GetEnvironmentStringsW GetEnvironmentStringsA ExpandEnvironmentStringsW
     ExpandEnvironmentStringsA getenv _wgetenv _dupenv_s _wdupenv_s
-    # The entrances of an estimate and the writers of a condition: the Agent reads conditions and runs no estimate.
-    EstimateLiveRegistration ConnectedLiveEstimatorEntrance LiveEstimateDetail
+    # The writers of a condition: the Agent reads conditions. The development preview's follow-up tracker and its uncalibrated translation
+    # candidate: the Agent's estimate is the entrance below, nothing that follows or guesses the position in the background.
+    LiveRegistrationTracker EstimatePreviewTranslation
     @caller@record_store@ @test_seam@record_store@
     SetAfterReviewJpegTestHook SetBeforeReviewReturnTestHook SetReviewDeadlineExpiresAtCheckTestHook
     WriteFixedCompositeCondition CopyFixedCompositeProfile
@@ -49,6 +53,10 @@ set(forbidden_object_regex "[ :](wpd_transport|nikon_[a-z0-9_]*|wpd_dual_preview
 # The condition and identity writers are absent; the content estimator is used for still capture.
 set(writer_object_regex "[ :](fixed_composite_condition_write[a-z0-9_]*|wpd_identity_write)([.]cpp)?[.]obj")
 set(phase0_object_regex "[ :]phase0([.]cpp)?[.]obj")
+# The names of the estimate of the live C, each allowed from the Agent's main object only (named here one by one; the estimate on a grid,
+# EstimateRegistrationOnGrid, is the content estimator's own and comes from its library as before).
+set(estimate_symbols EstimateLiveRegistration LiveEstimateDetail ConnectedLiveEstimatorEntrance)
+set(estimate_object_regex "[ \t]wpd_camera_agent_main([.]cpp)?[.]obj[ \t]*$")
 
 # Returns the violations of one map text.
 function(a0_check_map text engaged out)
@@ -67,6 +75,24 @@ function(a0_check_map text engaged out)
             list(APPEND violations "the map names ${symbol}")
         endif()
     endforeach()
+    # The estimate: every line that names it ends with the main object (the lines hold no list syntax: ; [ ] are replaced above and a line
+    # with a backslash is read with it turned into /).
+    string(REPLACE "\\" "/" estimate_text "${text}")
+    list(JOIN estimate_symbols "|" estimate_alternatives)
+    string(REGEX MATCHALL "\n[^\n]*(${estimate_alternatives})[^\n]*" estimate_lines "${estimate_text}")
+    set(estimate_reported "")
+    foreach(line IN LISTS estimate_lines)
+        if(NOT line MATCHES "${estimate_object_regex}")
+            string(REGEX MATCH "${estimate_alternatives}" symbol "${line}")
+            if(NOT symbol IN_LIST estimate_reported)
+                list(APPEND estimate_reported "${symbol}")
+                list(APPEND violations "the map names ${symbol} from an object other than the Agent's main")
+            endif()
+        endif()
+    endforeach()
+    if(NOT "${text}" MATCHES "ConnectedLiveEstimatorEntrance")
+        list(APPEND violations "the entrance of the estimate is not in the map: the check of where the estimate comes from may be blind")
+    endif()
     string(TOLOWER "${text}" lower)
     set(line_start "\n [0-9a-f][0-9a-f][0-9a-f][0-9a-f]:[0-9a-f]+[^\n]*")
     set(recording_destination_object "${line_start}[ :]wpd_agent_recording_destination([.]cpp)?[.]obj")
@@ -213,6 +239,34 @@ endif()
 # The gate symbol is required: a copy of the map without it is reported.
 string(REGEX REPLACE "WpdProductLiveGate" "WpdProductLiveGat" without_gate "${base}")
 a0_expect_blind("the gate symbols removed" "${without_gate}" "no symbol of the product gate")
+# The estimate of the live C: a symbol of each name from another object (a library's object, another object of the Agent, a library object
+# whose name ends like the main's) is reported, and so is a map without the entrance. The same symbols from the main object are not.
+foreach(a0_estimate_object "a0_m2_content_registration.lib:content_registration.obj" "agent_records.obj"
+        "a0_phase0_core.lib:wpd_camera_agent_main.obj")
+    foreach(a0_estimate_symbol "?EstimateLiveRegistration@experimental@phase0@a0@@YAXXZ" "?LiveEstimateDetail@experimental@phase0@a0@@YAXXZ"
+            "??R<lambda_1>@?0??ConnectedLiveEstimatorEntrance@experimental@phase0@a0@@YAXXZ@QEBAXXZ")
+        string(REGEX MATCH "EstimateLiveRegistration|LiveEstimateDetail|ConnectedLiveEstimatorEntrance" a0_estimate_name "${a0_estimate_symbol}")
+        a0_expect_blind("${a0_estimate_name} from ${a0_estimate_object}"
+            "${base}\n 0001:00000000       ${a0_estimate_symbol} 0000000140000000 f   ${a0_estimate_object}\n"
+            "names ${a0_estimate_name} from an object other than the Agent's main")
+    endforeach()
+endforeach()
+string(REGEX REPLACE "ConnectedLiveEstimatorEntrance" "ConnectedLiveEstimatorEntranc" without_entrance "${base}")
+a0_expect_blind("the entrance removed" "${without_entrance}" "entrance of the estimate is not in the map")
+set(a0_estimate_from_main "${base}")
+foreach(a0_estimate_symbol "?EstimateLiveRegistration@experimental@phase0@a0@@YAXXZ 0000000140000000 f   wpd_camera_agent_main.obj"
+        "?LiveEstimateDetail@experimental@phase0@a0@@YAXXZ 0000000140000000 f i wpd_camera_agent_main.obj"
+        "$unwind$?ConnectedLiveEstimatorEntrance@experimental@phase0@a0@@YAXXZ 0000000140000000     wpd_camera_agent_main.obj")
+    string(APPEND a0_estimate_from_main "\n 0001:00000000       ${a0_estimate_symbol}\n")
+endforeach()
+a0_check_map("${a0_estimate_from_main}" ${engaged} a0_estimate_main_violations)
+# Only what the real map already reports may stand (the real map is reported above on its own).
+foreach(a0_estimate_violation IN LISTS a0_estimate_main_violations)
+    if(a0_estimate_violation MATCHES "from an object other than the Agent's main|entrance of the estimate is not in the map"
+            AND NOT a0_estimate_violation IN_LIST violations)
+        list(APPEND failures "the map check reports the estimate from the Agent's main object (${a0_estimate_violation})")
+    endif()
+endforeach()
 
 file(REMOVE_RECURSE "${WORK_DIR}")
 if(failures)

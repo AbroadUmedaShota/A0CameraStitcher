@@ -64,6 +64,16 @@ internal static partial class WpdCaptureStageContracts
         Check.True(model.Help.SequenceEqual(available.Help) && model.Summary.SequenceEqual(available.Summary) &&
             model.Lines.SequenceEqual(available.Lines), "The words and the numbers are the Agent's, as they came.");
         Check.Equal(available.Notices!.Initial, model.Notice);
+
+        // The line above the picture that comes first is the unconfirmed sentence (ADR-0050 (b)): the same text as the "unconfirmed" row of a
+        // capture result that holds a composite. Both are read from the Agent's samples; no sentence is typed here.
+        var resultRows = State("state-capture-composite").Capture.Result!.Rows;
+        var unconfirmedText = resultRows.Single(row => row.Kind == "unconfirmed").Text;
+        Check.True(unconfirmedText.Length > 0 && model.Summary.Count >= 2 && model.Summary[0] == unconfirmedText,
+            "The first line above the picture is the sentence the result's unconfirmed row says.");
+        Check.True(model.Summary.Skip(1).All(line => line != unconfirmedText), "The sentence is said once.");
+        Check.True(File.ReadAllText(RepositoryFile("src", "m3", "OperatorShell", "WpdSeamReviewWindow.xaml")).Contains("ItemsSource=\"{Binding Summary}\"", StringComparison.Ordinal),
+            "The window lists every line of the summary above the picture, in the order the Agent sent them.");
         Check.True(model.SeamAvailable && !model.HasReason && model.Reason.Length == 0, "A seam that can be looked at has no reason.");
         Check.True(ReferenceEquals(picture, model.Image), "The picture is the one the screen holds: it is not decoded or copied again.");
         Check.Equal(3, model.Crops.Count);
@@ -153,6 +163,8 @@ internal static partial class WpdCaptureStageContracts
         var plain = WpdSeamReviewViewModel.TryCreate(unavailable, unavailable.RunId, unavailable.JpegSha256, picture)!;
         Check.True(!plain.SeamAvailable && plain.HasReason && plain.Reason == unavailable.Seam.Reason && plain.Crops.Count == 0,
             "The reason is the Agent's and there are no crops.");
+        Check.True(plain.Summary.Count >= 2 && plain.Summary[0] == unconfirmedText,
+            "A window that cannot show the seam says the unconfirmed sentence first as well.");
         Check.False(plain.ToSeamCommand.CanExecute(null) || plain.ToggleCropsCommand.CanExecute(null), "The seam commands are off.");
         Check.True(plain.FitCommand.CanExecute(null) && plain.ActualCommand.CanExecute(null) && plain.TwiceCommand.CanExecute(null),
             "The scales are on.");
