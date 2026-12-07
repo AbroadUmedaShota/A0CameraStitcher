@@ -19,6 +19,7 @@
 // thread priority of the system. The frames come from the host's functions (the cameras of the session); the JPEG from the host's encoder; the
 // entrance of the estimate and the priority of the worker from the host's boundaries; the log from the host's function.
 #include "a0/m2/experimental/mount_orientation.hpp"
+#include "a0/phase0/experimental/capture_stage_text.hpp"
 #include "a0/phase0/experimental/fixed_composite_preview.hpp"
 #include "a0/phase0/experimental/live_composite_frame.hpp"
 #include "a0/phase0/experimental/live_registration_runtime.hpp"
@@ -85,9 +86,8 @@ using AgentLogFunction = std::function<void(const std::string&)>;
 }
 
 // ---- The rows of the band (UTF-8; the client shows them as they are). Provisional wording; the numbers are made here. ----
-[[nodiscard]] inline std::string AgentUnconfirmedRowText() {
-    return "未確認　この合成はまだ確かめていません（校正が正式ではありません）";
-}
+// The sentence of the first row stands in capture_stage_text.hpp: the result of a capture says it as well.
+using capture_stage_text::AgentUnconfirmedRowText;
 // Where P came from, and for a position set by hand the amounts entered (LiveHandMovesText, the development preview's words of the amounts).
 [[nodiscard]] inline std::string AgentPositionRowText(const LivePlacementView& view) {
     if (view.source == LivePlacementSource::manual && view.hand_entered) {

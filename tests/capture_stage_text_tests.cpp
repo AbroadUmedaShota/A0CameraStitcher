@@ -352,11 +352,29 @@ void CheckCapture(const JsonValue& state) {
         actual.push_back(std::move(notice.front()));
     }
     std::vector<JsonValue> expected;
+    std::size_t unconfirmed_rows = 0;
     for (const auto& row : Field(result, "rows").array) {
         const auto row_kind = StringField(row, "kind");
+        if (row_kind == "unconfirmed") {
+            ++unconfirmed_rows;
+            continue;
+        }
         if (row_kind != "seam" && row_kind != "correction") expected.push_back(row);
     }
     CheckRows(actual, expected);
+
+    // A result that shows a composite image says that the composite is unconfirmed, in the row after the result sentence, with the sentence
+    // of the live composite band. A result without a composite image has no such row.
+    bool composite_image = false;
+    for (const auto& image : Field(result, "images").array) composite_image = composite_image || StringField(image, "role") == "composite";
+    Require(composite_image == (kind == "composite"), "a result has a composite image exactly when its kind is composite");
+    Require(unconfirmed_rows == (composite_image ? 1U : 0U), "an unconfirmed row stands once in a result with a composite image and never in one without");
+    if (composite_image) {
+        const auto& rows = Field(result, "rows").array;
+        Require(rows.size() >= 2U && StringField(rows[0], "kind") == "result" && StringField(rows[1], "kind") == "unconfirmed",
+            "the unconfirmed row is the second row of a result with a composite image");
+        CheckText(text::AgentUnconfirmedRowText(), StringField(rows[1], "text"));
+    }
 
     bool has_deadline_warning = false;
     for (const auto& warning : Field(result, "warnings").array) {
