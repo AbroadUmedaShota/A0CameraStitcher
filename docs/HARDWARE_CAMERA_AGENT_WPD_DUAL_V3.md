@@ -4,7 +4,7 @@ Status: 案。取り決めと見本だけ（`tests/fixtures/wpd-camera-agent-v3/
 Schema: `a0.camera-agent.wpd-dual.v3`（※案名。名前と marker は実装の変更で変えてよい。変えたら見本も同時に直す）
 Issue: #351（ADR-0050 の段 3）· 土台: `docs/HARDWARE_CAMERA_AGENT_WPD_DUAL_V2.md`
 
-名前付きパイプに流す JSON の取り決めで、v2 に、撮影（`CapturePair`）とその結果、撮影を止める記録（止め）の表示と解き方、撮影の設定の承認、水準器の写真の傾きの印を足す。封筒・値の形・要求の検査・拒否の符号の扱いは、断りのない所は v2 と同じ。読者は Agent と WPF の client を実装する開発者で、v2 の文書を読んである前提で、差だけを書く。
+名前付きパイプに流す JSON の取り決めで、v2 に、撮影（`CapturePair`）とその結果、撮影を止める記録（止め）の表示と解き方、撮影の設定の承認、水準器の写真の傾きの印、ピント合わせ、ライブの映像からの［自動調整］（`AutoAdjust`）を足す。封筒・値の形・要求の検査・拒否の符号の扱いは、断りのない所は v2 と同じ。読者は Agent と WPF の client を実装する開発者で、v2 の文書を読んである前提で、差だけを書く。
 
 ## v2 との関係
 
@@ -20,9 +20,9 @@ Issue: #351（ADR-0050 の段 3）· 土台: `docs/HARDWARE_CAMERA_AGENT_WPD_DUA
 
 | 操作 | v2 からの差 |
 | --- | --- |
-| `hello` | `stage` が 3。押下の表が 10 個になり、断りの文の表（`pressRefusals`）が付く |
-| `state` | `capture`・`holds`・`holdsReadable`・`settings`・`focus` が増える。`placement.source` に `after-capture` が増える。`level[]` の各要素に `photoTilt` が増える |
-| `press` | `CapturePair`・`ReturnToAutomatic`・`ReleaseCameraHold`・`ApproveCaptureSettings`・`AutoFocus`・`FocusNear`・`FocusFar` が増える（任意の `PrepareRecordingDestination` は表の外。下の「記録先の準備」） |
+| `hello` | `stage` が 3。押下の表が 11 個になり、断りの文の表（`pressRefusals`）が付く |
+| `state` | `capture`・`holds`・`holdsReadable`・`settings`・`focus` が増える。`placement.source` に `after-capture`・`auto-start`・`auto-button` が増える。`level[]` の各要素に `photoTilt` が増える |
+| `press` | `CapturePair`・`ReturnToAutomatic`・`ReleaseCameraHold`・`ApproveCaptureSettings`・`AutoFocus`・`FocusNear`・`FocusFar`・`AutoAdjust` が増える（任意の `PrepareRecordingDestination` は表の外。下の「記録先の準備」） |
 | `frame` | 封筒の版は v3。画像の項目は v2 と同じ |
 | `compositeFrame` | 合成ライブ画像に、その画像の継ぎ目の列 `seamColumn` を追加 |
 | `recordingDestinationPreparation` | v3 で増えた任意の操作。組み込んだ Agent だけが受ける（下の「記録先の準備」） |
@@ -39,7 +39,7 @@ Issue: #351（ADR-0050 の段 3）· 土台: `docs/HARDWARE_CAMERA_AGENT_WPD_DUA
 {
   "stage": 3,
   "cameras": ["CAM-A", "CAM-B"],
-  "presses": ["StartLive", "StopLive", "StepPosition", "CapturePair", "ReturnToAutomatic", "ReleaseCameraHold", "ApproveCaptureSettings", "AutoFocus", "FocusNear", "FocusFar"],
+  "presses": ["StartLive", "StopLive", "StepPosition", "CapturePair", "ReturnToAutomatic", "ReleaseCameraHold", "ApproveCaptureSettings", "AutoFocus", "FocusNear", "FocusFar", "AutoAdjust"],
   "stepPosition": { "cameras": ["CAM-B"], "directions": ["left", "right", "up", "down", "rotateCcw", "rotateCw"], "sizes": [{ "size": "fine", "text": "4 px・0.05°" }, { "size": "coarse", "text": "12 px・0.2°" }] },
   "pressRefusals": [{ "code": "liveNotRunning", "text": "ライブは動いていません" }, "…"]
 }
@@ -49,17 +49,18 @@ Issue: #351（ADR-0050 の段 3）· 土台: `docs/HARDWARE_CAMERA_AGENT_WPD_DUA
 
 ## 押下
 
-押下の表は `hello` が持つ（順も固定）: `StartLive`・`StopLive`・`StepPosition`・`CapturePair`・`ReturnToAutomatic`・`ReleaseCameraHold`・`ApproveCaptureSettings`・`AutoFocus`・`FocusNear`・`FocusFar`。押下ごとに `payload` の項目の組が決まり、足りない・余分な項目は `UnexpectedField`、型が違えば `InvalidFieldType`。
+押下の表は `hello` が持つ（順も固定）: `StartLive`・`StopLive`・`StepPosition`・`CapturePair`・`ReturnToAutomatic`・`ReleaseCameraHold`・`ApproveCaptureSettings`・`AutoFocus`・`FocusNear`・`FocusFar`・`AutoAdjust`。押下を足す時は表の後ろに足し、前の押下の順と番号は変えない（`AutoAdjust` は 11 番目）。押下ごとに `payload` の項目の組が決まり、足りない・余分な項目は `UnexpectedField`、型が違えば `InvalidFieldType`。
 
 | 押下 | 項目（この順） | 意味 |
 | --- | --- | --- |
 | `StartLive`・`StopLive` | `press`・`pressId` | v2 のまま。`StopLive` は撮影の途中でも受ける（下） |
 | `StepPosition` | `press`・`pressId`・`cameraAlias`・`direction`・`size`・`seenSerial` | v2 のまま |
 | `CapturePair` | `press`・`pressId`・`seenSerial` | 両台を撮る。`seenSerial` は押した時に画面に出ていた C の `placementSerial`。今の serial と**等しい時だけ**受ける（見た位置で撮る）。合成の条件が無い・読めなくて C の絵が無い時は、絵の番号が無いので、`state.placement.serial`（`source` が `none` なら 0）を送る。撮る前にライブは Agent が止める。撮った後にライブを戻す条件は「`capture`」の節 |
-| `ReturnToAutomatic` | `press`・`pressId`・`seenSerial` | 手で直した位置をやめ、最初の手の刻みの前の位置に、ビットまで同じに戻す（その位置の出どころは `fixed-condition` か `after-capture`）。`seenSerial` の扱いは `StepPosition` と同じ（v2 の手の係の規則。古い絵に対する押下は、位置を変えずに受け、`handNotice` の行で言う）。`CapturePair` の「等しい時だけ」にはしない |
+| `ReturnToAutomatic` | `press`・`pressId`・`seenSerial` | 手で直した位置をやめ、最初の手の刻みの前の位置に、ビットまで同じに戻す（その位置の出どころは `fixed-condition`・`auto-start`・`auto-button`・`after-capture` のどれか）。`seenSerial` の扱いは `StepPosition` と同じ（v2 の手の係の規則。古い絵に対する押下は、位置を変えずに受け、`handNotice` の行で言う）。`CapturePair` の「等しい時だけ」にはしない |
 | `ReleaseCameraHold` | `press`・`pressId`・`seenHoldSerial` | 止めを解く。`seenHoldSerial` は `state.holds[]` のその止めの `holdSerial`。人がボタンを押した時だけ送る。止めの種類で押下を分けない（下の「止め」） |
 | `ApproveCaptureSettings` | `press`・`pressId`・`seenSettingsSerial` | 読んだ撮影の設定を承認する。`seenSettingsSerial` は `state.settings.settingsSerial`（1 以上）。承認は人が押した時だけで、画面を自動操作する担当は押さない |
 | `AutoFocus`・`FocusNear`・`FocusFar` | `press`・`pressId`・`cameraAlias` | 登録カメラ1台のライブ中にピントを合わせる。画面から値や命令番号は送らない。 |
+| `AutoAdjust` | `press`・`pressId`・`seenSerial` | ［自動調整］。開発用の画面の［自動調整］と同じく、Agent がすでに受け取っているライブの映像から位置を 1 回合わせる（下の「自動調整」）。数・位置・刻み・待ち時間など、推定に渡る値の項目は無い。`seenSerial` の扱いは `StepPosition` と同じ（古い絵に対する押下は、位置を変えずに受け、`handNotice` の行で言う）。`CapturePair` の「等しい時だけ」にはしない |
 
 フォーカス押下の受理は操作の完了を示さない。状態の `focus` は登録順に1台1行で、`alias`、`autoFocus`、`near`、`far`、`status`、`text` を持つ。操作3欄は各々対応する `press`、`allowed`、`reason` を持つ。許可時は理由が空で、拒否時は理由を表示する。全体の押下表は、その操作を許すカメラが1台以上ある時に許可。状態は `idle`・`running`・`completed`・`refused`・`uncertain`、文はカメラ側が返したものを表示する。完了が不明なら両台のライブを停止する。光学的な合焦は人が映像で確認する。
 
@@ -109,9 +110,20 @@ Issue: #351（ADR-0050 の段 3）· 土台: `docs/HARDWARE_CAMERA_AGENT_WPD_DUA
 
 `StopLive` は撮影の途中（`stoppingLive`・`capturing`）でも受ける。この時の `StopLive` は「まだ送っていないシャッターを止める頼み」で、送ったシャッターと取り込みは止めない（見本 `press-stop-during-capture`）。`composing` に入った後と、止めを一度受けた後は、`liveNotRunning`（「ライブは動いていません」）で断る（Agent の `CanStopCapture`。見本 `state-capture-composing`）。ほかの押下は、撮影の途中は全部 `captureRunning`（「撮影中は押せません」）で断る。
 
+### 自動調整（`AutoAdjust`）
+
+撮影用アプリの［自動調整］。開発用の画面の［自動調整］と同じ共有の部品で、Agent がライブの映像から位置を合わせる。カメラに送る命令は増えない（推定は Agent がすでに受け取った映像の写しを読むだけ）。
+
+- 映像から合わせるのは次の時だけ: この Agent で最初にライブを始めた時に 1 回、校正（合成の条件）を変えた後に最初にライブを始めた時に 1 回、`AutoAdjust` を受けた時に 1 回。ほかの時には勝手に動かない（追従・再試行・時間での戻しをしない）
+- 手で直した位置（`manual`）でも、`AutoAdjust` を受けると映像から合わせた位置に置き換わる（開発用の画面と同じ）
+- 合わせている途中に `CapturePair` を受けると、合わせる前の位置で撮る（推定の結果は捨て、頼みは残す）。途中でライブを止めた時は、次にライブを始めた時に 1 回だけ続ける
+- 撮影の後に写真でずれを直す働きと `ReturnToAutomatic` は変わらない
+- 受けた答え（`PressAccepted`）は「頼みを受けた」だけで、位置が動いた事を言わない。進み具合と結果は `composite.rows` の `placementNote`・`handNotice` が開発用の画面の文で言う（「自動合成中です…」「位置を確定しました（自動・ボタン）…」「位置を決められませんでした（理由: …）…」など）。決まった位置が描けると `placement` が `auto-button`（ライブの開始時なら `auto-start`）になり、`serial` が 1 進む
+- `presses[]` の `AutoAdjust` の行: 撮影の途中は `captureRunning`、記録先の準備の間は準備の理由、ライブが動いていない時は `liveNotRunning`、映像からの推定を頼めない時（合成の条件が読めていない・条件に映像からの推定が無い・推定を持たない Agent）は `autoAdjustUnavailable`。それ以外は許可。推定の途中、写真から直した位置を描いている途中、手で動かしている途中も許可のままで、押すと受けて何もせず、何をしなかったかを `handNotice` で言う（開発用の画面のボタンと同じ扱い）
+
 ### 記録先の準備（任意の操作）
 
-操作 `recordingDestinationPreparation` と押下 `PrepareRecordingDestination` は、記録先の準備を組み込んだ Agent（既定 OFF の `A0_BUILD_WPD_CAMERA_AGENT_RECORDING_DESTINATION`）だけが受ける。組み込んでいない Agent は、操作を `UnsupportedOperation`、押下を `UnknownPress` で断る。どちらも `hello` の押下の表と `state.presses[]` に入らない（表は上の 10 個のまま）。
+操作 `recordingDestinationPreparation` と押下 `PrepareRecordingDestination` は、記録先の準備を組み込んだ Agent（既定 OFF の `A0_BUILD_WPD_CAMERA_AGENT_RECORDING_DESTINATION`）だけが受ける。組み込んでいない Agent は、操作を `UnsupportedOperation`、押下を `UnknownPress` で断る。どちらも `hello` の押下の表と `state.presses[]` に入らない（表は上の 11 個のまま）。
 
 - `recordingDestinationPreparation` の `payload` は `{}`。答えの `resultCode` は `RecordingDestinationPreparation` で、`payload` は `status`（`idle`・`running`・`finished`）・`allowed`・`reason`・`rows`（`alias`・`text` を登録順に CAM-A、CAM-B の 2 行）。`allowed` は `reason` が空の時だけ真で、`running` の間は偽
 - `PrepareRecordingDestination` の項目は `press`・`pressId`。受けた答えは準備の始まりだけを示し、進みと結果は `recordingDestinationPreparation` で読む。Agent のプロセスの間に受けるのは 1 回まで
@@ -132,6 +144,7 @@ Issue: #351（ADR-0050 の段 3）· 土台: `docs/HARDWARE_CAMERA_AGENT_WPD_DUA
 | `CapturePair` | `liveNotRunning`・`captureRunning`・`seenSerialChanged`・`compositeNotReady`・`cameraHold`・`holdRecordUnreadable`・`settingsWriteHold` |
 | `AutoFocus`・`FocusNear`・`FocusFar` | `liveNotRunning`・`captureRunning`・`settingsWriteHold`・`focusUnavailable` |
 | `ReturnToAutomatic` | `liveNotRunning`・`captureRunning`・`noManualPosition` |
+| `AutoAdjust` | `liveNotRunning`・`captureRunning`・`autoAdjustUnavailable` |
 | `ReleaseCameraHold` | `liveRunning`・`captureRunning`・`holdRecordUnreadable`・`holdChanged`・`holdNotFound`・`holdMoveFailed` |
 | `ApproveCaptureSettings` | `captureRunning`・`settingsMismatch`・`settingsSerialChanged`・`noSettingsToApprove` |
 | `PrepareRecordingDestination`（任意・表の外） | `liveRunning`・`captureRunning`・`cameraHold`・`holdRecordUnreadable`・`settingsWriteHold` |
@@ -149,6 +162,7 @@ Issue: #351（ADR-0050 の段 3）· 土台: `docs/HARDWARE_CAMERA_AGENT_WPD_DUA
 | `holdChanged`・`holdNotFound`・`holdMoveFailed` | `ReleaseCameraHold` の断り（札が今の止めと違う・その止めが無い・止めの記録を動かせなかった） |
 | `focusUnavailable` | 対象カメラがピント操作を受け付けない。フォーカス欄に理由を表示する |
 | `noManualPosition` | `ReturnToAutomatic` の対象が無い |
+| `autoAdjustUnavailable` | `AutoAdjust` で映像からの推定を頼めない（合成の条件が読めていない・条件に映像からの推定が無い・推定を持たない Agent）。文は開発用の画面の「この固定の合成条件では、映像からの自動調整は無効です」と同じ |
 
 - 撮影の設定が承認されていない・2 台で違う事は、`CapturePair` の押下では断らない。撮影の前の確かめ（`capture` の節）で止める
 - `CapturePair` が複数の理由に当たる時の順（※仮）: `captureRunning`、`holdRecordUnreadable`、`cameraHold`、`liveNotRunning`、`compositeNotReady`、`settingsWriteHold`、`seenSerialChanged`
@@ -161,7 +175,7 @@ Agent が受けた `pressId` を覚える表は、v2 の 2 つにピント合わ
 | 表 | 入れる押下 | 満杯の時 |
 | --- | --- | --- |
 | 制御の表（1,024 件。※仮の値） | `StartLive`・`StopLive`・`CapturePair`・`ReturnToAutomatic`・`ReleaseCameraHold`・`ApproveCaptureSettings` | 新しい押下は `PressIdTableFull` で断る（fail closed）。`StopLive` は v2 のとおり、印を覚えずに断らず次の判断へ進む |
-| 手の刻みの表（65,536 件。※仮の値） | `StepPosition` | `StepPosition` だけを `PressIdTableFull` で断る |
+| 手の刻みの表（65,536 件。※仮の値） | `StepPosition`・`AutoAdjust` | この 2 つだけを `PressIdTableFull` で断る。推定の途中の `AutoAdjust` は受けて何もしないので、何度押されても制御の表は埋まらず、撮影とライブの開始は断られない |
 | ピント合わせの表（65,536 件。※仮の値） | `AutoFocus`・`FocusNear`・`FocusFar` | ピント合わせの押下だけを `PressIdTableFull` で断る。断られたピント合わせの押下が多くても、制御の表は埋まらず、撮影とライブの開始は断られない |
 
 断った押下の `pressId` も、形が正しく新しい物は覚える（同じ要求を 2 回送って違う答えを返さないため。v2 と同じ）。
@@ -269,12 +283,14 @@ Agent が受けた `pressId` を覚える表は、v2 の 2 つにピント合わ
 
 ### `placement`
 
-`{source, serial}`。`source` は `none`（条件をまだ読んでいない）・`fixed-condition`（条件に書いてある位置）・`manual`（手の刻みを使った位置）・`after-capture`（撮影の写真から直した位置）。`serial` は v2 と同じ数え方。
+`{source, serial}`。`source` は `none`（条件をまだ読んでいない）・`fixed-condition`（条件に書いてある位置）・`manual`（手の刻みを使った位置）・`after-capture`（撮影の写真から直した位置）・`auto-start`（ライブを始めた時に映像から合わせた位置）・`auto-button`（［自動調整］で映像から合わせた位置）の 6 つ。値は後ろに足し、前の 4 つの順は変えない。綴りは確認記録の報告の位置の出どころと同じ。`serial` は v2 と同じ数え方。Agent は、自分の位置の出どころを 6 つのどれかで必ず言う（言えない出どころを `none`・`serial` 0 にしない。そうすると画面の絵の `serial` と食い違い、撮影が `seenSerialChanged` で断られ続ける）。
+
+- 映像から位置が決まって描けると、`source` は `auto-start` か `auto-button` になり、`serial` は 1 進む（上の「自動調整」）
 
 - 写真から位置を直す（撮影の中で、直す条件がそろった時だけ）と、`source` は `after-capture` になり、`serial` は焼き直しが通ってから 1 進む。直す前は `CapturePair` を `compositeNotReady` で断る
 - 手で直した位置（`manual`）は、撮影が変えない。写真からの直しもしない（`record.photoCorrection` は `kept-by-hand`）
-- `ReturnToAutomatic` が許されるのは、`source` が `manual` で、ライブが動いていて、撮影の途中でない時だけ。戻った後の位置の出どころは、最初の手の刻みの前の位置（`fixed-condition` か `after-capture`）
-- `ReturnToAutomatic` を受けた後の結果（戻す・手で直した位置が無い・描き終わるまで待つ・手の確かめの途中・古い絵への押下など）は、`PressAccepted` の後に `composite.rows` の `handNotice` で言う。文は開発用の画面の「自動に戻す」と同じ関数が作り、開発用の画面にある「自動調整」の名は出さない。戻した位置が描かれると `placementNote` の行（v2 の文書の行の表）が戻したことを言う。次の撮影は、この戻した位置で JPEG を作る
+- `ReturnToAutomatic` が許されるのは、`source` が `manual` で、ライブが動いていて、撮影の途中でない時だけ。戻った後の位置の出どころは、最初の手の刻みの前の位置（`fixed-condition`・`auto-start`・`auto-button`・`after-capture` のどれか）。［自動調整］で手の位置が置き換わった後は、手の位置が無いので `noManualPosition`
+- `ReturnToAutomatic` を受けた後の結果（戻す・手で直した位置が無い・描き終わるまで待つ・手の確かめの途中・古い絵への押下など）は、`PressAccepted` の後に `composite.rows` の `handNotice` で言う。文は開発用の画面の「自動に戻す」と同じ関数が作る。映像からの推定を持つ Agent は、開発用の画面と同じく「自動調整」の名を出す形の文を、推定を持たない Agent（段 2 の組み立て）は出さない形の文を使う。戻した位置が描かれると `placementNote` の行（v2 の文書の行の表）が戻したことを言う。次の撮影は、この戻した位置で JPEG を作る
 
 ### `holds`・`holdsReadable`
 
@@ -347,18 +363,21 @@ client は応答を受けたら、封筒と `payload` の項目の過不足に�
 7. `images`: 合成の画像は `kind` が `composite` の時だけ 1 つ。原画像の `cameraAlias` は `cameras` にあり、重ならない
 8. `cameraSide` が `deadline` ⇔ `record.pastDeadline` が真。`kind` が `composite` でない結果では `gate`・`tolerance`・`seamColumn` が `null`、`composite` ではこの 3 つに値があり、`gate.linePx` と `tolerance.px` は数。`gate.maxPx` が `null` ⇔ `warnings` に `seam-unmeasurable` か `gate-not-run` がある（`null` の時、`overLine` は偽で `seam-displacement` は無い）。`maxPx` が数なら、`overLine` ⇔ `maxPx` が `linePx` を超えた、`seam-displacement` ⇔ `maxPx` が `tolerance.px` を超えた
 9. `status` が `ended` ⇔ `result` が `null` でない
-10. `placement.source` が `none` なら `serial` は 0。`ReturnToAutomatic` が許されるのは `source` が `manual` で、ライブが動いていて、撮影の途中でない時だけ
+10. `placement.source` は 6 つのどれか。`none` なら `serial` は 0。`ReturnToAutomatic` が許されるのは `source` が `manual` で、ライブが動いていて、撮影の途中でない時だけ
 11. `settings.status` が `unread` ⇔ `settingsSerial` が 0。それ以外は 1〜2,147,483,647。`seenSettingsSerial` の 0 は `InvalidFieldType`
 12. `photoTilt.state` が `none` ⇒ `figure` も `none`、`text` は空。`old` が真 ⇒ `state` は `none` でない（`old` は付いたら次の測りまで残るので、`mark` との組は確かめない）
 13. 撮影の途中は、`StopLive` 以外の押下は全部不可
 14. `runId` は `run-<数字>-<数字>`。`sha256` は 64 桁の 16 進で、文の欄に現れない
 15. `compositeFrame` の成功応答は `seamColumn` を必ず持つ。整数以外と、同じ画像の列の範囲から外れた値を拒む
+16. `AutoAdjust` が許されるのは、ライブが動いていて、撮影の途中でない時だけ
+
+押下の表が 11 個と違う `hello`（`AutoAdjust` を持たない 10 個の表など）と、断りの文の表が 17 個と違う `hello` は不正な応答で、client はその Agent を使わない（`state` の押下の表も同じ）。撮影用アプリと Agent は同じ出力に入れて配るので、版の違う組は作らない前提で、混ざった時は止まる側に倒す。
 
 ライブの動きは、client の検証に入れない。`ended` は次の `CapturePair` まで続き、その間に人が `StartLive` を押せば、失敗の結果のままライブが動く。本体の上限でライブが止まる事もある。読み手は「撮影の直後」を知らないので、結果の `cameraSide` と止めの有無からライブの動きを確かめない。「`complete` で止めが無ければ戻り、ほかは戻らない」は、Agent の試験が、撮影が終わった直後の `state` の移りで見る。見本の撮影後の `state` は、その直後の形。
 
 ## 見本
 
-`tests/fixtures/wpd-camera-agent-v3/`（JSON と README）。README と `index.json` が一覧。`state` は、起動直後・ライブ（設定を読む前・未承認・承認済み・手で直した位置）・撮影の 3 段階・結果（合成・警告つき・写真から直した撮影・手の位置のまま直さなかった撮影・合成ができた組に止めが立つ形・期限・原画像だけ・条件が無い・失敗・設定で止まった 2 種）・止め（電源・カード・2 台・同じ台の 2 種・記録の中身が読めない・記録の置き場が無い・登録し直し・知らない記録・読めない）。
+`tests/fixtures/wpd-camera-agent-v3/`（JSON と README）。README と `index.json` が一覧。`state` は、起動直後・ライブ（設定を読む前・未承認・承認済み・手で直した位置・［自動調整］で合わせた位置）・撮影の 3 段階・結果（合成・警告つき・写真から直した撮影・手の位置のまま直さなかった撮影・合成ができた組に止めが立つ形・期限・原画像だけ・条件が無い・失敗・設定で止まった 2 種）・止め（電源・カード・2 台・同じ台の 2 種・記録の中身が読めない・記録の置き場が無い・登録し直し・知らない記録・読めない）。
 
 ## 決めていない所・※要確認
 
@@ -371,4 +390,4 @@ client は応答を受けたら、封筒と `payload` の項目の過不足に�
 
 ## この schema に無い物
 
-ライブの映像からの位置の推定、校正の実行、撮影とAFの一体操作、AF枠の移動、設定の書き込み、画像そのものの受け渡し、撮影用アプリの設定ファイルの書き込み。写真から位置を直す事（撮影の中で、条件がそろった時だけ）は、ここにある（`placement.source` の `after-capture`）。
+校正の実行、撮影とAFの一体操作、AF枠の移動、設定の書き込み、画像そのものの受け渡し、撮影用アプリの設定ファイルの書き込み、映像からの推定に渡す値（数・位置・刻み・待ち時間）。写真から位置を直す事（撮影の中で、条件がそろった時だけ。`placement.source` の `after-capture`）と、ライブの映像から位置を合わせる事（上の「自動調整」。`auto-start`・`auto-button`）は、ここにある。
