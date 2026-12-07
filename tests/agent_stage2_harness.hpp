@@ -302,14 +302,18 @@ std::string ShaOfFakeJpeg(const std::vector<std::uint8_t>& jpeg) {
 fs::path profile_path;
 const auto kNow = std::chrono::system_clock::time_point{std::chrono::seconds{1800000000}};
 const m2::FixedCompositeSha256 kHash = [](const std::vector<unsigned char>& bytes) { return m2::FixedCompositeBytesSha256(bytes); };
-std::string Policy() {
+// `live`: the condition has registration.live (the limits of the live view are the capture's, a value of these tests), so that a host that has the
+// entrance of the estimate estimates; otherwise live is null, as the stage 2 scenes have always had it.
+std::string Policy(bool live = false) {
+    const std::string limits = "{\"brownLoweAlpha\":8,\"brownLoweBeta\":0.3,\"minimumUniqueBlocks\":3,\"maximumPredictionSigmaPx\":0.5,\"maximumResidualRmsPx\":0.75,"
+        "\"maximumResidualP95Px\":1.5,\"maximumBinBiasPx\":0.4,\"convergencePx\":0.05,\"startAgreementPx\":0.25}";
     return std::string("{\"schema\":\"a0.wpd-registration-policy.v1\",\"registration\":{\"envelope\":{\"positionMm\":5,"
         "\"rotationDeg\":1.5,\"tiltDeg\":2.5,\"heightPercent\":3},"
-        "\"limits\":{\"brownLoweAlpha\":8,\"brownLoweBeta\":0.3,\"minimumUniqueBlocks\":3,\"maximumPredictionSigmaPx\":0.5,\"maximumResidualRmsPx\":0.75,"
-        "\"maximumResidualP95Px\":1.5,\"maximumBinBiasPx\":0.4,\"convergencePx\":0.05,\"startAgreementPx\":0.25},"
+        "\"limits\":") + limits + ","
         "\"geometry\":{\"omegaMarginPx\":2,\"guardPx\":72,\"bandHalfWidthPx\":96},\"surfaceEnvelope\":{\"heightMm\":10,\"tiltDeg\":4},"
-        "\"applyBeyondEnvelope\":true,\"surfaceScaleWarnPercent\":null,\"parallax\":{\"maxLiftMm\":1},\"live\":null},"
-        "\"seamGate\":{\"limitPx\":1,\"guardBandPx\":8},\"revisionRules\":{\"manualAdjustmentMaxSeamPx\":null}}");
+        "\"applyBeyondEnvelope\":true,\"surfaceScaleWarnPercent\":null,\"parallax\":{\"maxLiftMm\":1},\"live\":" +
+        (live ? "{\"limits\":" + limits + "}" : std::string("null")) + "},"
+        "\"seamGate\":{\"limitPx\":1,\"guardBandPx\":8},\"revisionRules\":{\"manualAdjustmentMaxSeamPx\":null}}";
 }
 constexpr const char* kRotated = "{\"schema\":\"a0.wpd-mount-orientation.v1\",\"mountOrientation\":\"rotated-180\"}";
 int folder_serial = 0;
@@ -344,9 +348,9 @@ ToolCondition MakeToolCondition(const ToolConditionRequest& request) {
         return result;
     }, request);
 }
-// A condition v3 of the shared profile in `root`, with the registration policy and, when `rotated`, the mount turned.
-void MakeConditionV3In(const fs::path& root, bool rotated, std::array<long long, 4> region) {
-    WriteAll(root / "wpd-registration-policy.json", Policy());
+// A condition v3 of the shared profile in `root`, with the registration policy and, when `rotated`, the mount turned. `live`: see Policy.
+void MakeConditionV3In(const fs::path& root, bool rotated, std::array<long long, 4> region, bool live = false) {
+    WriteAll(root / "wpd-registration-policy.json", Policy(live));
     if (rotated) WriteAll(root / kMountOrientationSettingsName, kRotated);
     FixedConditionV3Request request;
     request.settings_folder = root;
@@ -359,9 +363,9 @@ void MakeConditionV3In(const fs::path& root, bool rotated, std::array<long long,
     Expect(made.made, "the tool made the condition v3: " + made.message);
     Expect(!made.profile_file.empty() && made.profile_file.parent_path() == root, "the profile copy is in the settings folder");
 }
-fs::path MakeSettings(const std::string& name, bool rotated, std::array<long long, 4> region) {
+fs::path MakeSettings(const std::string& name, bool rotated, std::array<long long, 4> region, bool live = false) {
     const auto root = NewFolder(name);
-    MakeConditionV3In(root, rotated, region);
+    MakeConditionV3In(root, rotated, region, live);
     return root;
 }
 // The profile copy of a settings folder made by MakeSettings (the one file whose name the condition holds; found by trying each file).
