@@ -547,14 +547,41 @@ std::vector<Scenario> Scenarios() {
         all.push_back(std::move(s));
     }
     {
-        // CAM-B cannot be closed after the write session (set just before the confirm press).
+        // CAM-B cannot be closed after the write session. The failure is set when the write's begin reaches CAM-B, not before the confirm press:
+        // a run reads every camera it relies on again before it sends anything (wpd_settings_write.hpp, Runner::Verify), and a camera that cannot be
+        // closed after that read ends the run before the first send (see close_fails_before_the_write). Here the item is written and read back
+        // in the session, and then the close fails: the write is sent, so its result is not known (WriteCamera, run.sent set: `unknown`).
         Scenario s;
         s.name = "close_fails";
         s.acts = {Press(Kind::OpenPanel, "open the panel"), PickValue(B, Item::Iso, 200), Press(Kind::WriteChosen, "write the picks"),
+            OnWorld("CAM-B can no longer be closed once its write has begun",
+                [](World& w) {
+                    const auto tape_it = w.b.after;
+                    w.b.after = [&w, tape_it](const std::string& entry) {
+                        tape_it(entry);
+                        if (entry == "1016(500f)") w.access.close_ok[1] = false;
+                    };
+                }),
+            Press(Kind::Confirm, "confirm"), Press(Kind::Reread, "reread"), Press(Kind::ClosePanel, "close the panel")};
+        s.wanted.begins = {"B 500f"};
+        s.wanted.block = "unknown";
+        s.wanted.close_failed = true;
+        s.wanted.b_values = {{0x500f, 200}};
+        s.wanted.a_values = {{0x500f, 64}};
+        all.push_back(std::move(s));
+    }
+    {
+        // CAM-B cannot be closed once the run has read it again (set just before the confirm press): the read that every run makes first does not
+        // complete, so the run ends before it sends anything (Runner::Verify returns reread_incomplete; ReadCamera is not `ok` after a failed close).
+        // Nothing reaches either body, and a run that sent nothing holds no capture (the end line says not_sent; d810_capture_block_reader.hpp).
+        Scenario s;
+        s.name = "close_fails_before_the_write";
+        s.acts = {Press(Kind::OpenPanel, "open the panel"), PickValue(B, Item::Iso, 200), Press(Kind::WriteChosen, "write the picks"),
             OnWorld("CAM-B can no longer be closed", [](World& w) { w.access.close_ok[1] = false; }), Press(Kind::Confirm, "confirm"), Press(Kind::Reread, "reread"),
             Press(Kind::ClosePanel, "close the panel")};
-        s.wanted.begins = {"B 500f"};
-        s.wanted.b_values = {{0x500f, 200}};
+        s.wanted.block = "none";
+        s.wanted.close_failed = true;
+        s.wanted.b_values = {{0x500f, 100}};
         s.wanted.a_values = {{0x500f, 64}};
         all.push_back(std::move(s));
     }
@@ -620,7 +647,7 @@ std::vector<Scenario> Scenarios() {
     return all;
 }
 
-// The scenes after the ten, run on both sides like the ten. The first two are design 5(b), the Agent's side of the block, written from the rules
+// The scenes after the eleven, run on both sides like the eleven. The first two are design 5(b), the Agent's side of the block, written from the rules
 // that tests/d810_settings_write_tests.cpp holds for the controller (ChosenRelease, RereadReleases): a write that did not take blocks capture as a
 // mismatch; a reread that reads every planned value on its camera releases it; a reread that cannot read an item changes nothing; a new plan
 // may be made while a mismatch holds (only an unknown, unconfirmed or unreadable block refuses one). The other three hold what the Agent has to
@@ -1859,7 +1886,7 @@ void CheckSceneOutcome(const Scenario& scene, const Outcome& out) {
     CheckWantedFrames(scene, out);
 }
 
-// Design 5(b) on the development side, past the ten: the block after the presses the scenes name (released by the planned values, kept by an
+// Design 5(b) on the development side, past the eleven: the block after the presses the scenes name (released by the planned values, kept by an
 // item that cannot be read), the confirmation that a fixing plan is offered while a mismatch holds, and what the bodies were left with.
 // The expectations are in FollowUps(), written from the rules of the controller.
 void DevFollowUps() {
@@ -1883,7 +1910,7 @@ void DevLiveScenes() {
 void DevScenes() {
     const auto scenarios = Scenarios();
     const auto& outcomes = DevOutcomes();
-    Expect(scenarios.size() == outcomes.size() && scenarios.size() == 10, "the catalog has its ten scenes");
+    Expect(scenarios.size() == outcomes.size() && scenarios.size() == 11, "the catalog has its eleven scenes");
     for (std::size_t i = 0; i < scenarios.size() && i < outcomes.size(); ++i) {
         const auto& want = scenarios[i].wanted;
         const auto& out = outcomes[i];
