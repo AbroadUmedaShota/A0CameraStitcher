@@ -12,7 +12,7 @@
 //    other text could hold) finds none of the eight numbers, in any notation, in anything that leaves the Agent;
 //  - with the nominal S (a0_agent_stage2_live_capture_agreement_control_tests): the same comparison against the same made-up S is outside the line.
 //    Agreement of two nominal paths with each other is not agreement with a made-up S, so this one must fail the comparison.
-// The agreement with the JPEG is checked on the baked tables, not on picture contents: the operator app runs no estimate, so the table that C is
+// The agreement with the JPEG is checked on the baked tables, not on picture contents: this host gives no entrance of the estimate, so the table that C is
 // drawn from (plan.mapped) is compared with the JPEG maker's mapping with S applied, within 1e-6 live pixels, and the picture is compared per
 // (frame, plan) with the shared drawing function. What remains is that function, which the window shares.
 // Argument 1 is the repository root, argument 2 the shared rig profile v2 fixture folder.

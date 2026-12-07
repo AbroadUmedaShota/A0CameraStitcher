@@ -9,13 +9,16 @@
 //  - A Live session of the Agent has a runtime of its own, made with the machine of the session before, so that P and its serial go on. When
 //    the new runtime's serial is not the one before (the first session, or a condition other than the one P belonged to put P back to the
 //    condition's), that change was not a hand step, and the lane is told so. Before that (and before the condition is read), whatever waited
-//    of the session before is dropped and the sentence of the lane is said again, as in the development preview.
+//    of the session before is dropped and the sentence of the lane is said again, as in the development preview. An estimate that replaces P
+//    is not a hand step either (AgentHandNotePlacement).
+//  - The button "自動調整" is the development preview's (LiveHandLane::PressEstimate), behind the same judgement of the seen serial.
 //
 // What this header does not hold: a window, a pipe, a camera, a file, a thread or an environment variable.
 #include "a0/phase0/experimental/live_hand_lane.hpp"
 #include "a0/phase0/experimental/live_registration_display.hpp"
 
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 
@@ -28,9 +31,10 @@ inline LiveHandPressResult AgentHandPress(LiveHandLane& lane, LiveHandButton but
 
 // The Agent's entrance for the button "back to automatic" (#437). The press carries the serial of the picture the person saw and is judged as a hand step
 // is (LiveHandLane::Press): a picture older than the last change of P that no hand step made, or a serial that P has not reached (`serial_now` is P's), is
-// taken, logged, and answered with the sentence of a stale picture; nothing is changed. Otherwise the lane takes the press, without the sentences that name
-// the button "自動調整", which the operator app has not. What it came to is the lane's notice.
-inline void AgentHandReturnPress(LiveHandLane& lane, std::uint64_t seen_serial, std::uint64_t serial_now) {
+// taken, logged, and answered with the sentence of a stale picture; nothing is changed. Otherwise the lane takes the press. `estimate_button`: the Agent
+// has the button "自動調整" (an entrance of the estimate was given to it); without it the sentences that name that button are not said. What it came to is
+// the lane's notice.
+inline void AgentHandReturnPress(LiveHandLane& lane, std::uint64_t seen_serial, std::uint64_t serial_now, bool estimate_button) {
     const bool stale = seen_serial < lane.last_non_hand_serial, ahead = seen_serial > serial_now;
     if (stale || ahead) {
         lane.Log(std::string("C ui_live_return_to_automatic refused=") + (stale ? "seen-serial-stale" : "seen-serial-ahead") +
@@ -39,7 +43,33 @@ inline void AgentHandReturnPress(LiveHandLane& lane, std::uint64_t seen_serial, 
         lane.SetNotice(LiveHandSeenSerialStaleText());
         return;
     }
-    (void)lane.PressReturnToAutomatic(false);
+    (void)lane.PressReturnToAutomatic(estimate_button);
+}
+
+// The Agent's entrance for the button "自動調整" (#437). The press carries the serial of the picture the person saw and is judged first, as a hand step's
+// is: a picture older than the last change of P that no hand step made, or a serial that P has not reached (`serial_now` is P's), is taken, logged, and
+// answered with the sentence of a stale picture; nothing is asked for (empty answer). Otherwise it is the development preview's button as it is
+// (LiveHandLane::PressEstimate, with `drawn`, the plan that the picture on the pipe was drawn with): what it came to is the lane's answer, its notice
+// and the state row. Nothing here judges the button again.
+inline std::optional<LiveEstimatePress> AgentHandEstimatePress(LiveHandLane& lane, std::uint64_t seen_serial, std::uint64_t serial_now,
+    const std::shared_ptr<const FixedPreviewPlan>& drawn) {
+    const bool stale = seen_serial < lane.last_non_hand_serial, ahead = seen_serial > serial_now;
+    if (stale || ahead) {
+        lane.Log(std::string("C ui_live_estimate_requested=1 refused=") + (stale ? "seen-serial-stale" : "seen-serial-ahead") +
+            " seen_serial=" + std::to_string(seen_serial) + " last_non_hand_serial=" + std::to_string(lane.last_non_hand_serial) +
+            " serial=" + std::to_string(serial_now) + " quality_accepted=0");
+        lane.SetNotice(LiveHandSeenSerialStaleText());
+        return std::nullopt;
+    }
+    return lane.PressEstimate(drawn);
+}
+
+// P as the machine says it now (before every press and on every tick): when an estimate replaced P (its source is an estimate's, and the change is
+// not the way back of a press), that change was not a hand step, and the lane is told, so that a press made against a picture before it is refused
+// as stale, as after a new condition.
+inline void AgentHandNotePlacement(LiveHandLane& lane, const LivePlacementView& view) {
+    const bool estimate = view.source == LivePlacementSource::auto_start || view.source == LivePlacementSource::auto_button;
+    if (estimate && !view.hand_returned && view.serial > lane.last_non_hand_serial) lane.NoteNonHandPlacementChange(view.serial);
 }
 
 // The session before is over and the next one is about to begin (every allowed StartLive, whether or not its condition can be read), as the

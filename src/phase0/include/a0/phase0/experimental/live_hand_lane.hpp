@@ -201,7 +201,8 @@ struct LiveHandHost {
     std::function<void(unsigned)> live_stop_lost;
     // The time. Empty: the steady clock.
     std::function<std::chrono::steady_clock::time_point()> now;
-    // The host has the button "自動調整" (the development preview). A host without it (the operator app) gets refusals that do not name it.
+    // The host has the button "自動調整" (the development preview, and the operator app's camera agent when the entrance of the estimate was given to
+    // it). A host without it gets refusals that do not name it.
     bool estimate_button{true};
 };
 
@@ -554,8 +555,8 @@ public:
     // The button "back to automatic" (#437), for every host: P goes back to the position before the first hand press, bit for bit, once drawn (the
     // runtime's ReturnToAutomatic; nothing is checked). It does not go through the hand queue: while a check of a hand press runs or presses wait, it is
     // not pressed through and LiveEstimateRefusedByHandText says why (what was pressed goes in first). One log line says what it came to, and the notice
-    // says the answer. `estimate_button`: the host has the button "自動調整" (the window); a host without it (the operator app) gets sentences that do
-    // not name it.
+    // says the answer. `estimate_button`: the host has the button "自動調整" (the window, and a camera agent with an estimate connected); a host
+    // without it gets sentences that do not name it.
     LiveReturnPress PressReturnToAutomatic(bool estimate_button=true){
         LiveReturnPress press;
         const auto runtime=Runtime();

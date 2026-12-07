@@ -950,9 +950,10 @@ struct ConfirmedSeamDifference {
 // the condition's hash and base pose), so the window and a saved report say the same. Empty when there is nothing to say: no position was
 // given, or (a report made before the capture kept the position) the estimate on the originals was used and the position was not.
 // "合わせ直してください" is added only on the two existing lines: the gate failed, or the estimate is beyond the condition's ranges.
-// `estimate_button`: the host has the button "自動調整" (the development preview and its review tools); a host without it (the operator app) is told
-// only what it can press: to correct the position by hand, to go back to the automatic position (only a hand position has one), or to take again.
-// The sentence that says an estimate is made once more is not written for it either: the operator app makes no estimate.
+// `estimate_button`: the host has the button "自動調整" (the development preview and its review tools, and the operator app whose camera agent was
+// given the entrance of the estimate); a host without it (a camera agent with no estimate connected) is told only what it can press: to correct the
+// position by hand, to go back to the automatic position (only a hand position has one), or to take again. The sentence that says an estimate is
+// made once more is not written for it either: such a host makes no estimate.
 [[nodiscard]] inline std::string ConfirmedPositionText(const a0::m2::experimental::SavedFixedCompositeRegistration& record, bool estimate_button = true) {
     using namespace registration_text_detail;
     namespace ex2 = a0::m2::experimental;

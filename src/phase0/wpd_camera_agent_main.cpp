@@ -28,6 +28,8 @@
 #include "a0/phase0/experimental/agent_stage2_level.hpp"
 #include "a0/phase0/experimental/d810_level_average.hpp"
 #include "a0/phase0/experimental/d810_live_frame.hpp"
+// The estimate of the live C: read by this file only, which gives its entrance to the stage 2 session (ProductBoundaries).
+#include "a0/phase0/experimental/live_registration_estimate.hpp"
 #include "a0/phase0/experimental/preview_lifecycle.hpp"
 #include "a0/phase0/experimental/preview_shutdown.hpp"
 #include "a0/phase0/experimental/wpd_agent_log_line.hpp"
@@ -290,13 +292,16 @@ static_assert(WpdAgentStage2Camera<ProductLiveCamera>, "the product camera gives
 using ProductLiveSession = WpdCameraAgentV2Session<ProductLiveCamera, ProductAgentBackend>;
 using ProductSession = WpdCameraAgentV3Session<ProductLiveSession>;
 
-// What the stage 2 session is given by the product: the settings folder of the condition and the Agent's own JPEG encoder (COM of the lane's
-// thread is started once, at its first picture). Nothing else: the S of the build (the values of this build folder, or the nominal S), the hash
-// of the condition reader, the period of C and the rest are the session's own.
+// What the stage 2 session is given by the product: the settings folder of the condition, the Agent's own JPEG encoder (COM of the lane's
+// thread is started once, at its first picture), the entrance of the estimate of the live C (the development preview's, with its draft design:
+// the button "自動調整" and the estimate at the start of Live, #437) and the priority of the worker that runs it. Nothing else: the S of the build
+// (the values of this build folder, or the nominal S), the hash of the condition reader, the period of C and the rest are the session's own.
 WpdAgentStage2Boundaries ProductBoundaries() {
     WpdAgentStage2Boundaries boundaries;
     boundaries.settings_folder = AgentSettingsFolder();
     boundaries.encoder = [](const LiveFramePixels& frame) { return AgentCompositeJpegOnLaneThread(frame); };
+    boundaries.live_estimate = ConnectedLiveEstimatorEntrance();
+    boundaries.live_worker_run = MakeWpdAgentLiveWorkerRun();
     return boundaries;
 }
 

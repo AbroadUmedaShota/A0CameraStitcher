@@ -561,7 +561,7 @@ inline std::string Body(const LivePlacementView& view, bool bake_failed) {
 }
 // The state sentence only when something happened to P that the person is told (#437): a pair capture holds it, a position corrected from the photos or a
 // hand position waits to be drawn, the bake of P failed, a corrected position could not be drawn, a shot left its note, the hand sum came back to 0 or the
-// condition dropped the hand position. Empty otherwise, so a host that makes no estimate (the operator app) does not say the sentences that the window
+// condition dropped the hand position. Empty otherwise, so a host that makes no estimate (a camera agent with no estimate connected) does not say the sentences that the window
 // keeps in its state row at all times ("Cは条件の位置で描いています" and the like). The words are LivePlacementStateText's: the same branch of it is taken, in
 // the same order, and the sentence of a branch that is no event is left out.
 [[nodiscard]] inline std::string LivePlacementEventText(const LivePlacementView& view, bool bake_failed = false) {

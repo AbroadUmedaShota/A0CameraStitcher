@@ -12,7 +12,9 @@
 #include <WpdMtpExtensions.h>
 
 #include <condition_variable>
+#include <functional>
 #include <mutex>
+#include <optional>
 #include <thread>
 
 namespace a0::phase0::experimental {
@@ -333,6 +335,17 @@ WpdAgentStage3Boundaries<Stage2Session> MakeWpdAgentProductStillBoundaries(
     };
     AddMatTiltBoundaries(boundaries, host.log);
     return boundaries;
+}
+
+// How the worker of the live registration (the estimate and the bake of the live C) runs in the camera agent: at the priority of the one place that
+// every host reads (kLiveRegistrationWorkerPriority), set on the worker's own thread for as long as it runs. The stage 2 session takes it as a
+// boundary (WpdAgentStage2Boundaries::live_worker_run), so that its lanes hold no thread priority of the system.
+[[nodiscard]] inline std::function<void(const std::function<void()>&)> MakeWpdAgentLiveWorkerRun() {
+    return [](const std::function<void()>& run) {
+        std::optional<ScopedThreadPriority> lowered;
+        if constexpr (kLiveRegistrationWorkerPriority == LiveWorkerPriority::below_normal) lowered.emplace(THREAD_PRIORITY_BELOW_NORMAL);
+        run();
+    };
 }
 
 } // namespace a0::phase0::experimental
