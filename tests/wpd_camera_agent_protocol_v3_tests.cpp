@@ -1186,7 +1186,7 @@ void CheckSeamView(const JsonValue& index, const fs::path& fixtures, const std::
 
     // The fixed tables, the refusal codes and the counts of the cases are the ones before: the operation has no press and no code.
     Check(kWpdAgentV3Presses.size() == 11U && kWpdAgentV3PressCodeNames.size() == 17U &&
-        kWpdAgentV3OperationNames.size() == 8U && WpdAgentV3OperationName(Operation::CameraSettings) == "cameraSettings" &&
+        kWpdAgentV3OperationNames[7] == "seamView" && WpdAgentV3OperationName(Operation::CameraSettings) == "cameraSettings" &&
         WpdAgentV3OperationName(Operation::SeamView) == "seamView", "the seam view is outside the fixed tables");
     for (const auto& item : index.object.at("cases").array) {
         Check(item.object.at("id").string.rfind("seam-view", 0) != 0U, "the seam view samples are not among the cases", item.object.at("id").string);

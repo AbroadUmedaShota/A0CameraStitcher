@@ -83,10 +83,12 @@ inline constexpr std::size_t kWpdAgentV3FocusLedgerCapacity = 65'536;
 // The optional camera settings press has a table of its own as well (provisional): the picks of the panel are many.
 inline constexpr std::size_t kWpdAgentV3SettingsLedgerCapacity = 65'536;
 
-// The base operations follow v2. Recording destination preparation, the camera settings and the seam view are optional: an
-// Agent that does not offer them refuses them as an operation it does not know.
+// The base operations follow v2. Recording destination preparation, the camera settings, the seam view, the AF area, the
+// calibration and the one-camera capture are optional: an Agent that does not offer them refuses them as an operation it does not
+// know. The last three are named here as a frame only; their fields and answers come with their own parts of the document.
 enum class WpdAgentV3Operation {
-    Hello, State, Press, Frame, CompositeFrame, RecordingDestinationPreparation, CameraSettings, SeamView };
+    Hello, State, Press, Frame, CompositeFrame, RecordingDestinationPreparation, CameraSettings, SeamView, AfArea, Calibration,
+    OneCameraCapture };
 // The 21 refusal codes are the ones of v2, in the same order; only the sentence
 // of WpdDualProtocolRequired is the one of v3.
 using WpdAgentV3Rejection = WpdAgentV2Rejection;
@@ -116,6 +118,12 @@ enum class WpdAgentV3Press {
     // camera settings panel; its `action` says which. It names a camera, an
     // item and the place of an entry in a list the Agent made, never a value.
     CameraSettings,
+    // Outside the fixed press table as well, and optional, each with its own part of the document: the AF area move, the
+    // one-button recalibration (one press; its `action` says which, see WpdAgentV3RecalibrationAction) and the capture of one
+    // camera. They are named here as a frame; the fields of the first and the last come with their own tickets.
+    MoveAfArea,
+    Recalibration,
+    CaptureOne,
 };
 
 // The codes of PressNotAllowed, in the order of the refusal table of `hello`.
@@ -263,8 +271,16 @@ enum class WpdAgentV3PhotoTiltFigure {
 // Names (the order of each table is the order of its enum)
 // ---------------------------------------------------------------------------
 
-inline constexpr std::array<std::string_view, 8> kWpdAgentV3OperationNames{
-    "hello", "state", "press", "frame", "compositeFrame", "recordingDestinationPreparation", "cameraSettings", "seamView"};
+inline constexpr std::array<std::string_view, 11> kWpdAgentV3OperationNames{
+    "hello", "state", "press", "frame", "compositeFrame", "recordingDestinationPreparation", "cameraSettings", "seamView",
+    "afArea", "calibration", "oneCameraCapture"};
+// The one-button recalibration (optional, #351, #439): the name of the answer to `calibration`, written by
+// wpd_camera_agent_v3_calibration.hpp. It is here because the success code of every operation is.
+inline constexpr std::string_view kWpdAgentV3ResultCalibration = "Calibration";
+// The press names of the optional AF area move, recalibration and one-camera capture (outside the fixed press table).
+inline constexpr std::string_view kWpdAgentV3MoveAfAreaPressName = "MoveAfArea";
+inline constexpr std::string_view kWpdAgentV3RecalibrationPressName = "Recalibration";
+inline constexpr std::string_view kWpdAgentV3CaptureOnePressName = "CaptureOne";
 // The seam view (optional, #351, #418): the saved composite looked at in whole, at native size, with its seam and its three crops.
 inline constexpr std::string_view kWpdAgentV3ResultSeamView = "SeamView";
 // The slots of the three crops, in the order of the crops of the answer (the order of the shared SeamCropSlot).
@@ -411,12 +427,18 @@ A0_WPD_AGENT_V3_NAMES(WpdAgentV3RecalibrationAction, kWpdAgentV3RecalibrationAct
 [[nodiscard]] constexpr std::string_view WpdAgentV3PressName(WpdAgentV3Press press) noexcept {
     if (press == WpdAgentV3Press::PrepareRecordingDestination) return kWpdAgentV3PrepareRecordingDestinationPressName;
     if (press == WpdAgentV3Press::CameraSettings) return kWpdAgentV3CameraSettingsPressName;
+    if (press == WpdAgentV3Press::MoveAfArea) return kWpdAgentV3MoveAfAreaPressName;
+    if (press == WpdAgentV3Press::Recalibration) return kWpdAgentV3RecalibrationPressName;
+    if (press == WpdAgentV3Press::CaptureOne) return kWpdAgentV3CaptureOnePressName;
     return wpd_agent_v3_detail::NameIn(kWpdAgentV3PressNames, press);
 }
 
 [[nodiscard]] constexpr std::optional<WpdAgentV3Press> WpdAgentV3PressFromName(std::string_view name) noexcept {
     if (name == kWpdAgentV3PrepareRecordingDestinationPressName) return WpdAgentV3Press::PrepareRecordingDestination;
     if (name == kWpdAgentV3CameraSettingsPressName) return WpdAgentV3Press::CameraSettings;
+    if (name == kWpdAgentV3MoveAfAreaPressName) return WpdAgentV3Press::MoveAfArea;
+    if (name == kWpdAgentV3RecalibrationPressName) return WpdAgentV3Press::Recalibration;
+    if (name == kWpdAgentV3CaptureOnePressName) return WpdAgentV3Press::CaptureOne;
     return wpd_agent_v3_detail::FromNameIn<WpdAgentV3Press>(kWpdAgentV3PressNames, name);
 }
 
@@ -451,6 +473,10 @@ A0_WPD_AGENT_V3_NAMES(WpdAgentV3RecalibrationAction, kWpdAgentV3RecalibrationAct
     case WpdAgentV3Operation::RecordingDestinationPreparation: return kWpdAgentV3ResultRecordingDestinationPreparation;
     case WpdAgentV3Operation::CameraSettings: return kWpdAgentV3ResultCameraSettings;
     case WpdAgentV3Operation::SeamView: return kWpdAgentV3ResultSeamView;
+    case WpdAgentV3Operation::Calibration: return kWpdAgentV3ResultCalibration;
+    // The AF area and the one-camera capture have no answer of their own yet: their tickets give them one.
+    case WpdAgentV3Operation::AfArea:
+    case WpdAgentV3Operation::OneCameraCapture: return {};
     }
     return {};
 }
@@ -467,6 +493,11 @@ static_assert(kWpdAgentV3Presses.size() == kWpdAgentV3PressNames.size());
 static_assert(static_cast<std::size_t>(WpdAgentV3Press::AutoAdjust) + 1U == kWpdAgentV3Presses.size());
 static_assert(static_cast<std::size_t>(WpdAgentV3Press::PrepareRecordingDestination) == kWpdAgentV3Presses.size());
 static_assert(static_cast<std::size_t>(WpdAgentV3Press::CameraSettings) == kWpdAgentV3Presses.size() + 1U);
+static_assert(static_cast<std::size_t>(WpdAgentV3Press::MoveAfArea) == kWpdAgentV3Presses.size() + 2U);
+static_assert(static_cast<std::size_t>(WpdAgentV3Press::Recalibration) == kWpdAgentV3Presses.size() + 3U);
+static_assert(static_cast<std::size_t>(WpdAgentV3Press::CaptureOne) == kWpdAgentV3Presses.size() + 4U);
+// The operation names are the operations of the enum, in its order, and the last of them is the last name.
+static_assert(static_cast<std::size_t>(WpdAgentV3Operation::OneCameraCapture) + 1U == kWpdAgentV3OperationNames.size());
 // A control of the settings screen sends the action of its own name.
 static_assert(kWpdAgentV3CameraSettingsControlNames[0] == kWpdAgentV3CameraSettingsActionNames[0] &&
               kWpdAgentV3CameraSettingsControlNames[1] == kWpdAgentV3CameraSettingsActionNames[1] &&
@@ -536,6 +567,11 @@ inline constexpr std::array<C, 4> kCameraSettingsCodes{
     case WpdAgentV3Press::ApproveCaptureSettings: return kApproveCodes;
     case WpdAgentV3Press::PrepareRecordingDestination: return kPrepareRecordingDestinationCodes;
     case WpdAgentV3Press::CameraSettings: return kCameraSettingsCodes;
+    // The one-button recalibration is refused with the codes of the capture of a pair: the reason lies in the rows of the answer to
+    // `calibration`, not in a code of its own (the 17 codes are not added to).
+    case WpdAgentV3Press::Recalibration: return kCapturePairCodes;
+    case WpdAgentV3Press::MoveAfArea: return kFocusCodes;
+    case WpdAgentV3Press::CaptureOne: return kCapturePairCodes;
     }
     return {};
 }
@@ -709,6 +745,13 @@ inline void RequireBuild(bool allowed) {
     return press == WpdAgentV3Press::AutoFocus || press == WpdAgentV3Press::FocusNear || press == WpdAgentV3Press::FocusFar;
 }
 
+// The presses that are named as a frame only (the AF area move, the recalibration and the capture of one camera): no set of fields
+// is defined for them yet, so none is read, written or answered. Their parts of the document give them their fields.
+[[nodiscard]] constexpr bool PressIsFrameOnly(WpdAgentV3Press press) noexcept {
+    return press == WpdAgentV3Press::MoveAfArea || press == WpdAgentV3Press::Recalibration ||
+           press == WpdAgentV3Press::CaptureOne;
+}
+
 // The presses that carry the serial of the picture on the screen.
 [[nodiscard]] constexpr bool PressHasSeenSerial(WpdAgentV3Press press) noexcept {
     return press == WpdAgentV3Press::StepPosition || press == WpdAgentV3Press::CapturePair ||
@@ -749,6 +792,16 @@ struct WpdAgentV3Request {
     std::uint32_t settings_entry{0};
     std::uint32_t seen_panel_serial{0};
     std::uint32_t seen_view_serial{0};
+};
+
+// The optional parts that the Agent offers beyond the three that have their own flags of the reader (recording destination
+// preparation, camera settings, seam view): the AF area, the one-button recalibration and the capture of one camera. A part that
+// is not offered is refused as an operation that is not known (UnsupportedOperation) and as a press that is not known
+// (UnknownPress), as an Agent built without it answers. All three are off unless the caller says so.
+struct WpdAgentV3OptionalParts {
+    bool af_area{false};
+    bool calibration{false};
+    bool one_camera_capture{false};
 };
 
 struct WpdAgentV3RequestParse {
@@ -805,6 +858,12 @@ namespace wpd_agent_v3_detail {
         return HasExactKeys(payload, {"press", "pressId", "seenSettingsSerial"});
     case WpdAgentV3Press::CameraSettings:
         // The fields depend on the action: CameraSettingsFieldsMatch.
+        return false;
+    case WpdAgentV3Press::MoveAfArea:
+    case WpdAgentV3Press::Recalibration:
+    case WpdAgentV3Press::CaptureOne:
+        // Named as a frame only: the fields come with the part of the document that offers the press, so until then a request
+        // for one has no field set that matches.
         return false;
     }
     return false;
@@ -894,7 +953,8 @@ namespace wpd_agent_v3_detail {
 
 [[nodiscard]] inline WpdAgentV3RequestParse ParseRequestChecked(
     std::string_view json, const std::vector<std::string>& registered_aliases,
-    bool allow_recording_destination_preparation, bool allow_camera_settings, bool allow_seam_view) {
+    bool allow_recording_destination_preparation, bool allow_camera_settings, bool allow_seam_view,
+    const WpdAgentV3OptionalParts& optional_parts) {
     // 0. Too large: not parsed at all.
     if (json.size() > kWpdAgentMaxRequestBytes) return RefuseRequest(WpdAgentV3Rejection::RequestTooLarge);
 
@@ -940,7 +1000,10 @@ namespace wpd_agent_v3_detail {
     if (!known_operation.has_value() ||
         (*known_operation == WpdAgentV3Operation::RecordingDestinationPreparation && !allow_recording_destination_preparation) ||
         (*known_operation == WpdAgentV3Operation::CameraSettings && !allow_camera_settings) ||
-        (*known_operation == WpdAgentV3Operation::SeamView && !allow_seam_view)) {
+        (*known_operation == WpdAgentV3Operation::SeamView && !allow_seam_view) ||
+        (*known_operation == WpdAgentV3Operation::AfArea && !optional_parts.af_area) ||
+        (*known_operation == WpdAgentV3Operation::Calibration && !optional_parts.calibration) ||
+        (*known_operation == WpdAgentV3Operation::OneCameraCapture && !optional_parts.one_camera_capture)) {
         return RefuseRequest(WpdAgentV3Rejection::UnsupportedOperation, request_id->string);
     }
 
@@ -957,6 +1020,10 @@ namespace wpd_agent_v3_detail {
     case WpdAgentV3Operation::RecordingDestinationPreparation:
     case WpdAgentV3Operation::CameraSettings:
     case WpdAgentV3Operation::SeamView:
+    // The AF area, the calibration and the one-camera capture are read without a field, as the seam view is.
+    case WpdAgentV3Operation::AfArea:
+    case WpdAgentV3Operation::Calibration:
+    case WpdAgentV3Operation::OneCameraCapture:
         if (!payload->object.empty()) return RefuseRequest(WpdAgentV3Rejection::UnexpectedField, id);
         break;
     case WpdAgentV3Operation::Frame: {
@@ -978,7 +1045,10 @@ namespace wpd_agent_v3_detail {
         const std::optional<WpdAgentV3Press> known_press = WpdAgentV3PressFromName(press->string);
         if (!known_press.has_value() ||
             (*known_press == WpdAgentV3Press::PrepareRecordingDestination && !allow_recording_destination_preparation) ||
-            (*known_press == WpdAgentV3Press::CameraSettings && !allow_camera_settings)) {
+            (*known_press == WpdAgentV3Press::CameraSettings && !allow_camera_settings) ||
+            (*known_press == WpdAgentV3Press::MoveAfArea && !optional_parts.af_area) ||
+            (*known_press == WpdAgentV3Press::Recalibration && !optional_parts.calibration) ||
+            (*known_press == WpdAgentV3Press::CaptureOne && !optional_parts.one_camera_capture)) {
             return RefuseRequest(WpdAgentV3Rejection::UnknownPress, id);
         }
         if (*known_press == WpdAgentV3Press::CameraSettings) {
@@ -1057,14 +1127,15 @@ namespace wpd_agent_v3_detail {
 // decides in that order; and the unavailable and too large pictures.
 // `allow_recording_destination_preparation`, `allow_camera_settings` and `allow_seam_view`: the Agent offers that optional part;
 // otherwise its operation is refused with UnsupportedOperation and its press (the settings have one) with UnknownPress, as an
-// Agent without it answers.
+// Agent without it answers. `optional_parts` is the same for the AF area, the recalibration and the capture of one camera (each off
+// unless set); the three flags before it keep their places.
 [[nodiscard]] inline WpdAgentV3RequestParse ParseWpdAgentV3Request(
     std::string_view json, const std::vector<std::string>& registered_aliases,
     bool allow_recording_destination_preparation = false, bool allow_camera_settings = false,
-    bool allow_seam_view = false) noexcept {
+    bool allow_seam_view = false, WpdAgentV3OptionalParts optional_parts = {}) noexcept {
     try {
-        return wpd_agent_v3_detail::ParseRequestChecked(
-            json, registered_aliases, allow_recording_destination_preparation, allow_camera_settings, allow_seam_view);
+        return wpd_agent_v3_detail::ParseRequestChecked(json, registered_aliases, allow_recording_destination_preparation,
+            allow_camera_settings, allow_seam_view, optional_parts);
     } catch (...) {
         return wpd_agent_v3_detail::RefuseRequest(WpdAgentV3Rejection::AgentFailure);
     }
@@ -2174,10 +2245,14 @@ inline void AppendCameraSettingsPressFields(std::string& payload, WpdAgentV3Came
     case WpdAgentV3Operation::RecordingDestinationPreparation:
     case WpdAgentV3Operation::CameraSettings:
     case WpdAgentV3Operation::SeamView:
+    case WpdAgentV3Operation::AfArea:
+    case WpdAgentV3Operation::Calibration:
+    case WpdAgentV3Operation::OneCameraCapture:
         payload = "{}";
         break;
     case WpdAgentV3Operation::Press:
         RequireBuild(IsWpdAgentPressId(request.press_id));
+        RequireBuild(!PressIsFrameOnly(request.press));
         payload = "{\"press\":" + Quote(WpdAgentV3PressName(request.press)) + ",\"pressId\":" + Quote(request.press_id);
         if (request.press == WpdAgentV3Press::CameraSettings) {
             AppendCameraSettingsPressFields(payload, request.settings_action, request.camera_alias, request.settings_item,
@@ -2653,6 +2728,7 @@ inline void AppendStrings(std::string& output, const std::vector<std::string>& v
     using namespace wpd_agent_v3_detail;
     RequireBuild(IsWpdAgentRequestId(request_id));
     RequireBuild(IsWpdAgentPressId(press.press_id));
+    RequireBuild(!PressIsFrameOnly(press.press));
     std::string output = ResponsePrefix(request_id, true, kWpdAgentV2ResultPress);
     output += "{\"press\":" + Quote(WpdAgentV3PressName(press.press)) + ",\"pressId\":" + Quote(press.press_id);
     if (press.press == WpdAgentV3Press::CameraSettings) {
