@@ -298,6 +298,11 @@ public sealed class WpdCalibrationViewModel : ObservableObject
         {
             reply = await reader.ReadCalibrationAsync(token).ConfigureAwait(true);
         }
+        catch (HardwareCameraAgentServerIdentityException)
+        {
+            // A peer that is not the Agent is an I/O failure by type, but it is the caller's to handle as a break of the agreement.
+            throw;
+        }
         catch (Exception exception) when (exception is IOException or TimeoutException or OperationCanceledException or InvalidOperationException)
         {
             NoAnswer();
