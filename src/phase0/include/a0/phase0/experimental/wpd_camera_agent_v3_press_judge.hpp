@@ -49,7 +49,8 @@ namespace a0::phase0::experimental {
 //
 // Three tables, the first two as in v2:
 //   - the control presses (StartLive, StopLive, CapturePair, ReturnToAutomatic,
-//     ReleaseCameraHold, ApproveCaptureSettings): at most
+//     ReleaseCameraHold, ApproveCaptureSettings, and the optional Recalibration,
+//     whatever its action): at most
 //     kWpdAgentV3ControlLedgerCapacity. When it is full a new press is refused
 //     (fail closed), except a StopLive, which is not remembered but is still to
 //     be judged, so that a full table never keeps the live or the shutters that
@@ -108,6 +109,8 @@ public:
             focus_.insert(std::move(key));
             return Outcome::Fresh;
         }
+        // Every other press is a control press, the optional Recalibration among them: its ids are few (one for each button the
+        // operator presses) and a refused one must not be pressed again with the same id.
         if (control_.size() >= kWpdAgentV3ControlLedgerCapacity) {
             return press == WpdAgentV3Press::StopLive ? Outcome::FreshNotRemembered : Outcome::TableFull;
         }

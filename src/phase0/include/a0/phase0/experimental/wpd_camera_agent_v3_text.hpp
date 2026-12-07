@@ -15,6 +15,16 @@
 // header's: the sentences of the composite display, the levels, the amounts, the
 // reasons and the refusal table do not; the sentences of a hold may (they name
 // the button of the camera). The functions below give both forms.
+//
+// The sentences of the optional one-button recalibration (the answer to
+// `calibration`: the rows of the way in and of the step, the label and the reason
+// of a choice, the chip and the rows of the condition in force, the rows of a
+// suggestion) are sentences that do not name a camera alias: each goes through
+// IsWpdAgentV3DisplayText, so it is at most kWpdAgentMaxTextBytes (512) bytes and
+// has no path, identifier, time, date or run id. A label is not empty; a reason
+// and a chip may be, where the document says so. The sentences themselves are
+// made by the caller (the shared text of the camera program); this header only
+// says whether one may be sent.
 
 #include "a0/phase0/experimental/wpd_camera_agent_protocol.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v2_text.hpp"

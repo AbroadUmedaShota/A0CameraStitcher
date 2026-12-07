@@ -15,6 +15,7 @@
 #include "a0/phase0/experimental/wpd_camera_agent_protocol_v2.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_protocol_v3.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v2_response_reader.hpp"
+#include "a0/phase0/experimental/wpd_camera_agent_v3_calibration.hpp"
 
 #include <algorithm>
 #include <cstdint>
@@ -45,7 +46,8 @@ struct WpdAgentV3Response {
     std::string result_code;
     std::variant<std::monostate, WpdAgentV3HelloPayload, WpdAgentV3StatePayload, WpdAgentV3PressPayload,
                  WpdAgentFramePayload, WpdAgentV2CompositeFramePayload, WpdAgentV3RefusalPayload,
-                 WpdAgentV3RecordingDestinationPreparation, WpdAgentV3CameraSettings, WpdAgentV3SeamView>
+                 WpdAgentV3RecordingDestinationPreparation, WpdAgentV3CameraSettings, WpdAgentV3SeamView,
+                 WpdAgentV3Calibration>
         payload;
 };
 
@@ -117,6 +119,12 @@ struct WpdAgentV3ResponseExpectation {
     // does not offer it answers UnsupportedOperation, which is read as a refusal.
     [[nodiscard]] static WpdAgentV3ResponseExpectation ForSeamView(std::string request_id) {
         return WpdAgentV3ResponseExpectation(WpdAgentV3Operation::SeamView, std::move(request_id));
+    }
+
+    // The calibration of an Agent that offers it. It needs nothing of the request: the registered cameras are not in it. An Agent that
+    // does not offer it answers UnsupportedOperation, which is read as a refusal.
+    [[nodiscard]] static WpdAgentV3ResponseExpectation ForCalibration(std::string request_id) {
+        return WpdAgentV3ResponseExpectation(WpdAgentV3Operation::Calibration, std::move(request_id));
     }
 
     // Only a refusal is read. Without the press, a PressNotAllowed cannot be
@@ -714,6 +722,32 @@ namespace wpd_agent_v3_detail {
         }
         return nullptr;
     }
+    if (*known_press == WpdAgentV3Press::Recalibration) {
+        const JsonValue* action = Member(payload, "action", JsonKind::string);
+        if (action == nullptr) return "the recalibration press has no action";
+        const auto known_action = WpdAgentV3RecalibrationActionFromName(action->string);
+        if (!known_action.has_value()) return "the recalibration action is not a known action";
+        if (!RecalibrationFieldsMatch(payload, *known_action)) return "the press payload fields are not the documented fields";
+        const JsonValue* recalibration_press_id = Member(payload, "pressId", JsonKind::string);
+        if (recalibration_press_id == nullptr || !IsWpdAgentPressId(recalibration_press_id->string)) {
+            return "the press id is not a valid press id";
+        }
+        out = WpdAgentV3PressPayload{};
+        out.press = *known_press;
+        out.press_id = recalibration_press_id->string;
+        out.recalibration_action = *known_action;
+        if (WpdAgentV3RecalibrationActionNamesFlow(*known_action)) {
+            const auto seen = ReadCount(payload.object.at("seenFlowSerial"), 1U, kWpdAgentV3MaxCounter);
+            if (!seen.has_value()) return "the seen flow serial is out of range";
+            out.seen_flow_serial = *seen;
+        }
+        if (WpdAgentV3RecalibrationActionNamesOutcome(*known_action)) {
+            const auto seen = ReadCount(payload.object.at("seenOutcomeId"), 1U, kWpdAgentV3MaxCounter);
+            if (!seen.has_value()) return "the seen outcome id is out of range";
+            out.seen_outcome_id = *seen;
+        }
+        return nullptr;
+    }
     if (!PressFieldsMatch(payload, *known_press)) return "the press payload fields are not the documented fields";
     const JsonValue* press_id = Member(payload, "pressId", JsonKind::string);
     if (press_id == nullptr) return "a press field has the wrong type";
@@ -789,6 +823,16 @@ namespace wpd_agent_v3_detail {
                (!WpdAgentV3CameraSettingsActionNamesPanel(action) || left.seen_panel_serial == right.seen_panel_serial) &&
                (!WpdAgentV3CameraSettingsActionNamesView(action) || left.seen_view_serial == right.seen_view_serial);
     }
+    case WpdAgentV3Press::Recalibration: {
+        const auto action = left.recalibration_action;
+        if (action != right.recalibration_action) return false;
+        return (!WpdAgentV3RecalibrationActionNamesFlow(action) || left.seen_flow_serial == right.seen_flow_serial) &&
+               (!WpdAgentV3RecalibrationActionNamesOutcome(action) || left.seen_outcome_id == right.seen_outcome_id);
+    }
+    // Named as a frame only: no answer to them is a valid answer until their parts define their fields.
+    case WpdAgentV3Press::MoveAfArea:
+    case WpdAgentV3Press::CaptureOne:
+        return false;
     }
     return false;
 }
@@ -1124,6 +1168,161 @@ namespace wpd_agent_v3_detail {
     }
 }
 
+// The refusals an answer to calibration or to a Recalibration press may carry: those of the request's form, the press id and
+// PressNotAllowed with a code of the press; and UnsupportedOperation and UnknownPress, which an Agent built without the
+// recalibration answers. Neither has a camera, so UnknownCameraAlias cannot be its own.
+[[nodiscard]] constexpr bool IsCalibrationRefusal(WpdAgentV3Rejection refusal, bool is_press) noexcept {
+    switch (refusal) {
+    case WpdAgentV3Rejection::RequestTooLarge:
+    case WpdAgentV3Rejection::MalformedEnvelope:
+    case WpdAgentV3Rejection::UnexpectedField:
+    case WpdAgentV3Rejection::InvalidFieldType:
+    case WpdAgentV3Rejection::WpdDualProtocolRequired:
+    case WpdAgentV3Rejection::InvalidRequestId:
+    case WpdAgentV3Rejection::UnsupportedOperation:
+    case WpdAgentV3Rejection::AgentFailure:
+        return true;
+    case WpdAgentV3Rejection::UnknownPress:
+    case WpdAgentV3Rejection::InvalidPressId:
+    case WpdAgentV3Rejection::PressAlreadySeen:
+    case WpdAgentV3Rejection::PressIdTableFull:
+    case WpdAgentV3Rejection::PressNotAllowed:
+        return is_press;
+    default:
+        return false;
+    }
+}
+
+// The reader of the answer to calibration: the documented fields only, each of its type and range. The rules that tie one field to
+// another (the choices of each step, the outcome and its steps, the condition in force, the suggestion, the sentences) are
+// CheckWpdAgentV3Calibration, which the caller applies after this. The rules that tie it to the state are not the reader's: the
+// two are read apart.
+[[nodiscard]] inline const char* ReadCalibrationState(const JsonValue& payload, WpdAgentV3Calibration& out) {
+    out = WpdAgentV3Calibration{};
+    if (!HasExactKeys(payload, {"phase", "flowSerial", "entryRows", "rows", "busy", "choices", "outcome", "inForce", "suggest"})) {
+        return "the calibration fields are not the documented fields";
+    }
+    const JsonValue* phase = Member(payload, "phase", JsonKind::string);
+    const JsonValue* busy = Member(payload, "busy", JsonKind::boolean);
+    const JsonValue* choices = Member(payload, "choices", JsonKind::array);
+    if (phase == nullptr || busy == nullptr || choices == nullptr) return "a calibration field has the wrong type";
+    const auto known_phase = WpdAgentV3CalibrationPhaseFromName(phase->string);
+    if (!known_phase.has_value()) return "the calibration step is not a known step";
+    const auto flow_serial = ReadCount(payload.object.at("flowSerial"), 1U, kWpdAgentV3MaxCounter);
+    if (!flow_serial.has_value()) return "the flow serial is out of range";
+    out.phase = *known_phase;
+    out.flow_serial = *flow_serial;
+    out.busy = busy->boolean;
+    if (const char* reason = ReadRows(payload.object.at("entryRows"), out.entry_rows)) return reason;
+    if (const char* reason = ReadRows(payload.object.at("rows"), out.rows)) return reason;
+
+    if (choices->array.size() > kWpdAgentV3MaxCalibrationChoices) return "there are more choices than the limit";
+    for (const auto& element : choices->array) {
+        if (!HasExactKeys(element, {"action", "label", "enabled", "reason", "safe"})) {
+            return "a choice has fields that are not the documented fields";
+        }
+        const JsonValue* action = Member(element, "action", JsonKind::string);
+        const JsonValue* label = Member(element, "label", JsonKind::string);
+        const JsonValue* enabled = Member(element, "enabled", JsonKind::boolean);
+        const JsonValue* reason = Member(element, "reason", JsonKind::string);
+        const JsonValue* safe = Member(element, "safe", JsonKind::boolean);
+        if (action == nullptr || label == nullptr || enabled == nullptr || reason == nullptr || safe == nullptr) {
+            return "a choice field has the wrong type";
+        }
+        const auto known_action = WpdAgentV3RecalibrationActionFromName(action->string);
+        if (!known_action.has_value()) return "a choice action is not a known action";
+        out.choices.push_back(
+            WpdAgentV3CalibrationChoice{*known_action, label->string, enabled->boolean, reason->string, safe->boolean});
+    }
+
+    const JsonValue& outcome = payload.object.at("outcome");
+    if (outcome.kind == JsonKind::object) {
+        if (!HasExactKeys(outcome, {"outcomeId", "verdict", "unverifiedKind", "runId", "images", "seamColumns"})) {
+            return "the outcome fields are not the documented fields";
+        }
+        const JsonValue* verdict = Member(outcome, "verdict", JsonKind::string);
+        const JsonValue* kind = Member(outcome, "unverifiedKind", JsonKind::string);
+        const JsonValue* run_id = Member(outcome, "runId", JsonKind::string);
+        const JsonValue* images = Member(outcome, "images", JsonKind::array);
+        if (verdict == nullptr || kind == nullptr || run_id == nullptr || images == nullptr) {
+            return "an outcome field has the wrong type";
+        }
+        const auto known_verdict = WpdAgentV3VerdictFromName(verdict->string);
+        if (!known_verdict.has_value()) return "the verdict of the outcome is not a known verdict";
+        const auto known_kind = WpdAgentV3UnverifiedKindFromName(kind->string);
+        if (!known_kind.has_value()) return "the unverified kind of the outcome is not a known kind";
+        const auto outcome_id = ReadCount(outcome.object.at("outcomeId"), 1U, kWpdAgentV3MaxCounter);
+        if (!outcome_id.has_value()) return "an outcome id is out of range";
+        WpdAgentV3CalibrationOutcome read;
+        read.outcome_id = *outcome_id;
+        read.verdict = *known_verdict;
+        read.unverified_kind = *known_kind;
+        read.run_id = run_id->string;
+        if (images->array.size() > kWpdAgentV3MaxOutcomeImages) return "there are more outcome images than the limit";
+        for (const auto& element : images->array) {
+            if (!HasExactKeys(element, {"part", "sha256", "bytes"})) return "an outcome image has fields that are not the documented fields";
+            const JsonValue* part = Member(element, "part", JsonKind::string);
+            const JsonValue* sha256 = Member(element, "sha256", JsonKind::string);
+            if (part == nullptr || sha256 == nullptr) return "an outcome image field has the wrong type";
+            const auto known_part = WpdAgentV3ImagePartFromName(part->string);
+            if (!known_part.has_value()) return "an outcome image part is not a known part";
+            const auto bytes = ReadCount(element.object.at("bytes"), 1U, kWpdAgentV3MaxCounter);
+            if (!bytes.has_value()) return "an outcome image size is out of range";
+            read.images.push_back(WpdAgentV3CalibrationImage{*known_part, sha256->string, *bytes});
+        }
+        const JsonValue& columns = outcome.object.at("seamColumns");
+        if (columns.kind == JsonKind::object) {
+            if (!HasExactKeys(columns, {"newPx", "previousPx"})) return "the seam columns have fields that are not the documented fields";
+            const auto new_px = ReadCount(columns.object.at("newPx"), 0U, kWpdAgentV3MaxCounter);
+            if (!new_px.has_value()) return "a seam column of the outcome is out of range";
+            WpdAgentV3SeamColumns seam_columns;
+            seam_columns.new_px = *new_px;
+            const JsonValue& previous = columns.object.at("previousPx");
+            if (previous.kind != JsonKind::null_value) {
+                const auto previous_px = ReadCount(previous, 0U, kWpdAgentV3MaxCounter);
+                if (!previous_px.has_value()) return "a seam column of the outcome is out of range";
+                seam_columns.previous_px = *previous_px;
+            }
+            read.seam_columns = seam_columns;
+        } else if (columns.kind != JsonKind::null_value) {
+            return "the seam columns are neither an object nor null";
+        }
+        out.outcome = std::move(read);
+    } else if (outcome.kind != JsonKind::null_value) {
+        return "the outcome is neither an object nor null";
+    }
+
+    const JsonValue& in_force = payload.object.at("inForce");
+    if (!HasExactKeys(in_force, {"sequence", "mark", "chip", "rows"})) {
+        return "the condition in force has fields that are not the documented fields";
+    }
+    const JsonValue* mark = Member(in_force, "mark", JsonKind::string);
+    const JsonValue* chip = Member(in_force, "chip", JsonKind::string);
+    if (mark == nullptr || chip == nullptr) return "a condition in force field has the wrong type";
+    const auto known_mark = WpdAgentV3MarkFromName(mark->string);
+    if (!known_mark.has_value()) return "the mark of the condition in force is not a known mark";
+    const JsonValue& sequence = in_force.object.at("sequence");
+    if (sequence.kind != JsonKind::null_value) {
+        const auto read_sequence = ReadCount(sequence, 1U, kWpdAgentV3MaxSequence);
+        if (!read_sequence.has_value()) return "the sequence of the condition in force is out of range";
+        out.in_force.sequence = *read_sequence;
+    }
+    out.in_force.mark = *known_mark;
+    out.in_force.chip = chip->string;
+    if (const char* reason = ReadRows(in_force.object.at("rows"), out.in_force.rows)) return reason;
+
+    const JsonValue& suggest = payload.object.at("suggest");
+    if (suggest.kind == JsonKind::object) {
+        if (!HasExactKeys(suggest, {"rows"})) return "the suggestion has fields that are not the documented fields";
+        std::vector<WpdAgentV3Row> rows;
+        if (const char* reason = ReadRows(suggest.object.at("rows"), rows)) return reason;
+        out.suggest = std::move(rows);
+    } else if (suggest.kind != JsonKind::null_value) {
+        return "the suggestion is neither an object nor null";
+    }
+    return nullptr;
+}
+
 [[nodiscard]] inline const char* ReadRecordingDestinationPreparation(
     const JsonValue& payload, WpdAgentV3RecordingDestinationPreparation& out) {
     if (!HasExactKeys(payload, {"status", "allowed", "reason", "rows"})) {
@@ -1289,6 +1488,11 @@ namespace wpd_agent_v3_detail {
         if (expectation.operation == WpdAgentV3Operation::SeamView && !IsSeamViewRefusal(*rejection)) {
             return violation("the refusal code is not a code of the seam view");
         }
+        const bool calibration_press = expectation.refused_press == WpdAgentV3Press::Recalibration;
+        if ((calibration_press || expectation.operation == WpdAgentV3Operation::Calibration) &&
+            !IsCalibrationRefusal(*rejection, calibration_press)) {
+            return violation("the refusal code is not a code of the calibration");
+        }
         const bool not_allowed = *rejection == WpdAgentV3Rejection::PressNotAllowed;
         const bool fields = not_allowed ? HasExactKeys(*payload, {"detail", "code"}) : HasExactKeys(*payload, {"detail"});
         if (!fields) return violation("the refusal payload fields are not the documented fields");
@@ -1328,7 +1532,7 @@ namespace wpd_agent_v3_detail {
              {WpdAgentV3Operation::Hello, WpdAgentV3Operation::State, WpdAgentV3Operation::Press,
               WpdAgentV3Operation::Frame, WpdAgentV3Operation::CompositeFrame,
               WpdAgentV3Operation::RecordingDestinationPreparation, WpdAgentV3Operation::CameraSettings,
-              WpdAgentV3Operation::SeamView}) {
+              WpdAgentV3Operation::SeamView, WpdAgentV3Operation::Calibration}) {
             if (WpdAgentV3SuccessCode(candidate) == result_code->string) return candidate;
         }
         return std::nullopt;
@@ -1422,6 +1626,17 @@ namespace wpd_agent_v3_detail {
         response.payload = std::move(view);
         break;
     }
+    case WpdAgentV3Operation::Calibration: {
+        WpdAgentV3Calibration calibration;
+        if (const char* reason = ReadCalibrationState(*payload, calibration)) return violation(reason);
+        if (const char* reason = CheckWpdAgentV3Calibration(calibration)) return violation(reason);
+        response.payload = std::move(calibration);
+        break;
+    }
+    // The AF area and the one-camera capture have no answer defined yet, so no success code of theirs was found above.
+    case WpdAgentV3Operation::AfArea:
+    case WpdAgentV3Operation::OneCameraCapture:
+        return violation("the answer of this operation is not defined");
     }
     result.ok = true;
     result.verdict = WpdAgentV3ReaderVerdict::Valid;
