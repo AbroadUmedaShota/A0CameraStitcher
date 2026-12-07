@@ -468,7 +468,7 @@ public:
         }
         // The calibration holds the cameras' place (it composes, computes, waits for a decision or writes): every press but StopLive is
         // refused with the calibration's sentence, and so is a capture (R0 §3.3). Never while a capture runs: that branch says it.
-        const auto calibration_hold = capture_ ? std::optional<WpdAgentRecalibrationRefusal>{} : CalibrationHoldRefusal();
+        const auto calibration_hold = capture_ ? std::optional<WpdAgentRecalibrationRefusal>{} : CalibrationHoldRefusal(holds);
         if (calibration_hold) {
             state.capture.allowed = {false, std::optional<Code>{calibration_hold->code}, calibration_hold->sentence};
         } else {
@@ -1158,12 +1158,19 @@ private:
     // The flow holds the cameras' place: it composes, computes, waits for a decision or writes.
     bool CalibrationHoldsLive() { return CalibrationConnected() && boundaries_.recalibration.holds_live(); }
 
-    // The refusal that every press but StopLive and the capture say while the flow holds the cameras' place.
-    std::optional<WpdAgentRecalibrationRefusal> CalibrationHoldRefusal() {
+    // The refusal that every press but StopLive and the capture say while the flow holds the cameras' place. The sentence is the
+    // calibration's. The code of the capture is the one the holds ask for first (Check 4 of CheckWpdAgentV3State): holdRecordUnreadable
+    // when the holds cannot be read, cameraHold when a hold is up, else the calibration's own. While the desk composes, the capture is
+    // shown as running and no hold is listed, so the calibration's own code stays.
+    std::optional<WpdAgentRecalibrationRefusal> CalibrationHoldRefusal(const CameraHolds& holds) {
         if (!CalibrationHoldsLive()) return std::nullopt;
         auto refusal = CalibrationRefusalFor(WpdAgentRecalibrationPressKind::other);
         if (!refusal) refusal = WpdAgentRecalibrationRefusal{Code::CaptureRunning,
             std::string(wpd_agent_v3_session_detail::RefusalText(Code::CaptureRunning))};
+        if (!boundaries_.recalibration.composing()) {
+            if (!holds.holds_readable) refusal->code = Code::HoldRecordUnreadable;
+            else if (!holds.holds.empty()) refusal->code = Code::CameraHold;
+        }
         return refusal;
     }
 

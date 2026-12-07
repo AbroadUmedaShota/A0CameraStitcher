@@ -652,8 +652,8 @@ inline WpdAgentStillCaptureCompletion RunWpdAgentStillCapture(
     try {
         CaptureApartment apartment;
         const auto run = records::RecordRun::CreateExclusive(root, request.id);
-        // The run folder is copied into the completion for the calibration purposes only; nothing reads it for a pair capture.
-        if (request.purpose != WpdAgentCapturePurpose::pair) completion.run = run;
+        // The run folder is copied into the completion for every purpose.
+        completion.run = run;
         const auto location = records::HoldsLocation::From(root);
         const std::vector<std::string> aliases(request.aliases.begin(), request.aliases.end());
         VerifiedStillPair pair;

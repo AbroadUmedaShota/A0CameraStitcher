@@ -976,6 +976,11 @@ struct RecalibrationRow {
 [[nodiscard]] inline std::string RecalibrationUpdatedNotice(std::uint32_t sequence){
     return "校正を更新しました（改訂 "+std::to_string(sequence)+"）。";
 }
+// The calibration was written, and the revision could not be read again before the picture of the drawing was made: the picture was made
+// with the condition of the shot, not with the revision that was written (the composite after the decision, the camera program).
+[[nodiscard]] inline std::string RecalibrationComposedOnEarlierConditionText(std::uint32_t sequence){
+    return "校正を更新しました（改訂 "+std::to_string(sequence)+"）。新しい校正を読み直せなかったため、図面の写真は前の校正で合成しました。";
+}
 // The revision that is in force after a writing that did not happen or whose result is not known.
 [[nodiscard]] inline std::string RecalibrationInForceSequenceText(std::uint32_t sequence){
     return "いま有効な校正は改訂 "+std::to_string(sequence)+" です。";
