@@ -26,6 +26,14 @@
 //  - Positions estimated from the Live View (#437; the scripted entrance of the harness stands in for the estimate): the estimate at the start
 //    (auto-start), the one of the button "自動調整" (auto-button) and the button over a hand position are each said on the pipe with their source
 //    and serial and go into the JPEG as a hand position does, by the same checks.
+//  - An estimate that runs when a pair capture begins: the capture is given the position before the estimate, its JPEG is the JPEG of that
+//    position, the estimate's result comes in afterwards and is dropped. A capture whose JPEG is applied ends the ask (the next Live session runs
+//    no estimate); a capture that ends with no JPEG leaves it, and the next Live session runs it once, and that position is what the next JPEG is
+//    made with (live_placement.hpp, BeginCapture and ApplyCapture).
+//  - Hand steps from an estimated position, then "自動に戻す": P is the estimate's position again to the bit, with its source auto-start and the
+//    next serial, and the JPEG made there is the JPEG made at the estimated position before the hand steps.
+//  - A control: a copy of the script whose pose is moved across the other axis makes another JPEG at the start of the same condition, made with
+//    the moved pose (the comparisons above see the estimated position).
 //
 // A position that the photos correct (the second half of the file; the first half above uses originals that hold no scene, so no estimate is
 // made on them and the photo correction has nothing to say). The originals of these scenes show one drawing in the strip around the overlap, as
@@ -47,6 +55,9 @@
 //  - A condition without the lower limit, the same originals: not corrected ("kept-not-enabled"). The scenes that expect a correction say
 //    plainly when the capture did not correct, and why (a condition without the limit and a capture that does not declare that its live view
 //    takes the position are told apart), and the file ends with a count of the scenes that expected a correction against those that got one.
+//  - The photo correction after a position estimated from the Live View (#437, a condition of these scenes with registration.live and the
+//    scripted entrance): the estimate at the start is not a hand position, so the photos correct it (after-capture, the serial one more, no
+//    estimate is asked for by it); a hand step from there is kept ("kept-by-hand") and P stays where the hand put it.
 // Everything is synthetic. No camera, no pipe, no window. Argument 1 is the repository root, argument 2 the shared rig profile v2 fixture folder.
 #include "agent_stage2_harness.hpp"
 
@@ -414,6 +425,9 @@ struct CaptureOptions {
     std::string outcome;
     // Also assemble as the window does but without its declaration, and see that the given position alone makes another JPEG (a corrected scene).
     bool control_given_position{false};
+    // An estimate was running when the capture began (its result is dropped). After the answer and the restart of Live, the chain stops before it
+    // looks at P of the next session: whether that session runs the estimate is the scene's to say (it depends on the answer).
+    bool estimate_dropped{false};
 };
 struct CaptureAgreement {
     bool ok{false};
@@ -730,6 +744,10 @@ CaptureAgreement CaptureHere(Agent& agent, StillRig& rig, const std::string& lab
         }
     }
     Expect(StartAndDrawOnThePipe(agent).has_value(), label + ": Live starts again with a picture");
+    if (options.estimate_dropped) {
+        agreement.ok = true;
+        return agreement;
+    }
     if (options.corrected) {
         // The first picture of the new session can be drawn with the base plan, which is still P (the corrected mapping is baked and committed by
         // the next pass of the worker). Wait for the commit, which is the serial one more; the settled picture below is then the corrected one.
@@ -913,8 +931,12 @@ void APositionTheCoverCheckRefuses(const fs::path& folder, StillRig& rig) {
 // bit and the JPEG of the window's assembly of the same originals and grant (CaptureHere). The estimate is the scripted entrance of the harness
 // (one usable position a few hundredths of a millimetre from the condition's base pose), so that what is tested is the hand-over of the position,
 // not the estimate. A hand step after the estimate and the button again: the hand position is replaced by the estimate's, and that is what the next
-// JPEG is made with.
-void EstimatedPositions(StillRig& rig) {
+// JPEG is made with. Returns the base pose of the condition and the JPEG of the estimate at the start (the control below compares with them).
+struct EstimatedStart {
+    Pose base{};
+    std::string jpeg_sha256;
+};
+EstimatedStart EstimatedPositions(StillRig& rig) {
     const auto folder = MakeSettings("capture-live", false, kRegion, true);
     const auto base = BasePoseOf(folder);
     auto script = std::make_shared<ScriptedEstimate>();
@@ -956,6 +978,196 @@ void EstimatedPositions(StillRig& rig) {
     Expect(script->calls.load() == 3 && !script->hold_expired, "estimated: three estimates, one per start of the condition and per press");
     StopAndWait(agent);
     RemoveAll(folder);
+    return {base, start.jpeg_sha256};
+}
+
+// Waits until P is said on the pipe with this source and serial, no estimate is asked for or runs, the picture on the pipe carries the serial and
+// the hand lane is quiet.
+bool EstimateSettledOnThePipe(Agent& agent, WpdAgentV3PlacementSource source, std::uint32_t serial) {
+    return PumpUntil(agent, [&] {
+        const auto view = agent.session.PlacementView();
+        const auto placement = PipePlacement(agent);
+        const auto picture = CompositeFrame(agent);
+        return view && view->activity == LivePlacementActivity::idle && placement.source == source && placement.serial == serial && picture &&
+            picture->placement_serial == serial && !agent.session.HandBusy();
+    }, 30000);
+}
+// The entrance was called `calls` times, and is not called again for a while (nothing asks for an estimate behind the scene's back).
+bool CalledOnly(Agent& agent, const ScriptedEstimate& script, int calls) {
+    return script.calls.load() == calls && !PumpUntil(agent, [&] { return script.calls.load() != calls; }, 800);
+}
+// The line of the runtime for a pair capture's request that was admitted while the button's estimate ran (live_registration_runtime.hpp,
+// BeginCapture): P before the estimate, nothing waited to be drawn, the estimate's result is dropped.
+constexpr const char* kRequestDroppedTheEstimate =
+    "C live_capture_request admission=accepted serial=2 source=auto-start dropped_pending=0 dropped_estimate=1 quality_accepted=0";
+// The line of the job whose result came in after the request (JobLineLocked; the scripted outcome has no reasons and no detail).
+constexpr const char* kButtonEstimateDiscarded = "C live_registration job=full reason=button accept=discarded-stale quality_accepted=0";
+
+// An estimate that runs when a pair capture begins (#437; live_placement.hpp BeginCapture: the capture is given P as it is drawn, the result of the
+// estimate that runs is dropped and the ask stays; ApplyCapture: the capture's result ends the ask). The JPEG is the JPEG of the position before
+// the estimate (the JPEG that a capture made before the button, of the same originals). Then the two ways a capture ends:
+//  1. its JPEG is applied: the ask is gone, and the next Live session runs no estimate;
+//  2. it ends with no JPEG (the Agent's job gives the frozen runtime EndCapture): the ask stays, the next Live session runs it once (the button's,
+//     its next call of the script), and the JPEG made after it is made with that position.
+// The expectations come from the script (the n-th call answers the base pose moved by n steps) and the rules above, not from what the runtime said.
+void EstimateRunningWhenACaptureBegins(StillRig& rig) {
+    const auto folder = MakeSettings("capture-live-running", false, kRegion, true);
+    const auto base = BasePoseOf(folder);
+    auto script = std::make_shared<ScriptedEstimate>();
+    Agent agent(EstimateBoundaries(folder, script));
+    Expect(StartAndDrawOnThePipe(agent).has_value(), "running: a picture after the start");
+    Expect(EstimateSettledOnThePipe(agent, WpdAgentV3PlacementSource::AutoStart, 2), "running: the estimate at the start is drawn (auto-start, serial 2)");
+    // The JPEG of the position before the button, with nothing running.
+    const auto before = CaptureHere(agent, rig, "running, the position before the button", CaptureOptions{});
+    Expect(before.ok && before.given.source == LivePlacementSource::auto_start && before.given.serial == 2 &&
+            SameMappingBits(before.given.mapping, ScriptedMapping(base, 1)),
+        "running, the position before the button: the capture is given the estimate at the start");
+    Expect(EstimateSettledOnThePipe(agent, WpdAgentV3PlacementSource::AutoStart, 2), "running: the next session draws the estimate at the start and asks for none");
+
+    // 1. The button's estimate runs (held inside the entrance) when the capture begins; the capture's JPEG is applied.
+    ClearLog();
+    script->held = true;
+    Expect(agent.session.AskEstimate(2), "running, applied: the button is taken");
+    Expect(PumpUntil(agent, [&] { return script->calls.load() == 2; }, 20000), "running, applied: the button's estimate runs (the entrance is called and held)");
+    Expect(PumpUntil(agent, [&] { return RowText(State(agent), "placementNote") == "自動合成中です…"; }, 5000),
+        "running, applied: the band says that the estimate runs");
+    CaptureOptions applied;
+    applied.estimate_dropped = true;
+    applied.after_freeze = [&] {
+        Expect(LogHas(kRequestDroppedTheEstimate), "running, applied: the request of the capture says that the running estimate is dropped");
+        script->held = false;
+        Expect(PumpUntil(agent, [&] { return LogHas(kButtonEstimateDiscarded); }, 20000),
+            "running, applied: the estimate's result came in after the request and was dropped");
+    };
+    const auto taken = CaptureHere(agent, rig, "running, a capture while the button's estimate runs", applied);
+    Expect(taken.ok && taken.given.source == LivePlacementSource::auto_start && taken.given.serial == 2 && !taken.given.entered.has_value() &&
+            SameMappingBits(taken.given.mapping, ScriptedMapping(base, 1)),
+        "running, applied: the capture is given the position before the estimate (auto-start, serial 2)");
+    Expect(!before.jpeg_sha256.empty() && taken.jpeg_sha256 == before.jpeg_sha256,
+        "running, applied: the JPEG is the JPEG of the position before the estimate");
+    Expect(SameMappingValue(taken.jpeg_mapping, before.jpeg_mapping), "running, applied: the JPEG's mapping is the mapping of the position before the estimate");
+    // The JPEG was applied: the ask ended with it. The next session (started by the chain) draws the position before the estimate and runs nothing.
+    Expect(EstimateSettledOnThePipe(agent, WpdAgentV3PlacementSource::AutoStart, 2),
+        "running, applied: the next session draws the position before the estimate (auto-start, serial 2), with nothing asked for");
+    Expect(CalledOnly(agent, *script, 2), "running, applied: the next session runs no estimate (the applied JPEG ended the ask)");
+    Expect(!LogHas("C live_registration job=full reason=button accept=applied"), "running, applied: the dropped estimate is never applied");
+
+    // 2. The button's estimate runs when the capture begins; the capture ends with no JPEG.
+    ClearLog();
+    script->held = true;
+    Expect(agent.session.AskEstimate(2), "running, no JPEG: the button is taken");
+    Expect(PumpUntil(agent, [&] { return script->calls.load() == 3; }, 20000), "running, no JPEG: the button's estimate runs");
+    std::optional<Session::StillView> view;
+    Expect(PumpUntil(agent, [&] { view = agent.session.FreezeStillView(2); return view.has_value(); }, 20000), "running, no JPEG: the picture on the screen can be frozen");
+    if (view) {
+        Expect(view->grant && view->grant->serial == 2 && view->grant->source == LivePlacementSource::auto_start &&
+                SameMappingBits(view->grant->mapping, ScriptedMapping(base, 1)),
+            "running, no JPEG: the grant is the position before the estimate");
+        Expect(LogHas(kRequestDroppedTheEstimate), "running, no JPEG: the request of the capture says that the running estimate is dropped");
+        script->held = false;
+        Expect(PumpUntil(agent, [&] { return LogHas(kButtonEstimateDiscarded); }, 20000), "running, no JPEG: the estimate's result was dropped");
+        Expect(agent.session.BeginStillClose(), "running, no JPEG: the Live View is asked to stop for the capture");
+        auto progress = Session::StillCloseProgress::waiting;
+        (void)PumpUntil(agent, [&] { progress = agent.session.PollStillClose(); return progress != Session::StillCloseProgress::waiting; }, 30000);
+        Expect(progress == Session::StillCloseProgress::closed, "running, no JPEG: the Live View is closed");
+        // The capture ended with nothing to apply, as the Agent's job ends it then.
+        agent.session.EndStillClose();
+        if (view->runtime) {
+            view->runtime->EndCapture();
+            const auto left = view->runtime->Status().placement;
+            Expect(left.activity == LivePlacementActivity::requested && left.serial == 2 && left.source == LivePlacementSource::auto_start &&
+                    SameMappingBits(left.mapping, ScriptedMapping(base, 1)),
+                "running, no JPEG: the ask stays and P is the position before the estimate");
+        }
+    }
+    Expect(CalledOnly(agent, *script, 3), "running, no JPEG: nothing runs while Live is closed");
+    Expect(StartAndDrawOnThePipe(agent).has_value(), "running, no JPEG: Live starts again");
+    Expect(EstimateSettledOnThePipe(agent, WpdAgentV3PlacementSource::AutoButton, 3),
+        "running, no JPEG: the next session runs the button's estimate once (auto-button, serial 3)");
+    Expect(script->calls.load() == 4 && script->Reason(4) == LiveFullReason::button, "running, no JPEG: the estimate that runs is the button's");
+    const auto continued = CaptureHere(agent, rig, "running, the estimate continued after a capture with no JPEG", CaptureOptions{});
+    Expect(continued.ok && continued.given.source == LivePlacementSource::auto_button && continued.given.serial == 3 &&
+            SameMappingBits(continued.given.mapping, ScriptedMapping(base, 4)) && continued.jpeg_sha256 != before.jpeg_sha256,
+        "running, no JPEG: the next capture is given the continued estimate and makes another JPEG");
+    Expect(CalledOnly(agent, *script, 4), "running, no JPEG: the continued estimate ran once, and no more");
+    Expect(!script->hold_expired, "running: no hold of the entrance ran out");
+    StopAndWait(agent);
+    RemoveAll(folder);
+}
+
+// Hand steps from a position estimated from the Live View, then "自動に戻す" (#437; live_placement.hpp ReturnToAutomatic: P goes back to the position
+// before the first hand press, bit for bit, with the source it had). P is the estimate's position again (the script's first call), with the source
+// auto-start, the serial one more than the hand position's and no hand mark; the JPEG made there is the JPEG made at the estimated position before the
+// hand steps (the same originals), and the way back asks for no estimate.
+void EstimatedPositionBackFromHand(StillRig& rig) {
+    const auto folder = MakeSettings("capture-live-back", false, kRegion, true);
+    const auto base = BasePoseOf(folder);
+    auto script = std::make_shared<ScriptedEstimate>();
+    Agent agent(EstimateBoundaries(folder, script));
+    Expect(StartAndDrawOnThePipe(agent).has_value(), "back: a picture after the start");
+    Expect(EstimateSettledOnThePipe(agent, WpdAgentV3PlacementSource::AutoStart, 2), "back: the estimate at the start is drawn (auto-start, serial 2)");
+    const auto automatic = CaptureHere(agent, rig, "back, the estimated position", CaptureOptions{});
+    Expect(automatic.ok && automatic.given.source == LivePlacementSource::auto_start && automatic.given.serial == 2 &&
+            SameMappingBits(automatic.given.mapping, ScriptedMapping(base, 1)),
+        "back, the estimated position: the capture is given the estimate at the start");
+    Expect(EstimateSettledOnThePipe(agent, WpdAgentV3PlacementSource::AutoStart, 2), "back: the next session carries the estimate");
+    MoveBy(agent, {{WpdAgentV2Direction::Right, kCoarse}, {WpdAgentV2Direction::Up, kFine}, {WpdAgentV2Direction::RotateCw, kCoarse}}, "back, hand steps");
+    Expect(PipePlacement(agent).source == WpdAgentV3PlacementSource::Manual && PipePlacement(agent).serial == 5, "back: three hand steps made P manual, serial 5");
+    const auto by_hand = CaptureHere(agent, rig, "back, the hand position", CaptureOptions{});
+    Expect(by_hand.ok && by_hand.given.source == LivePlacementSource::manual && by_hand.given.entered.has_value() &&
+            !SameMappingBits(by_hand.given.mapping, ScriptedMapping(base, 1)) && by_hand.jpeg_sha256 != automatic.jpeg_sha256,
+        "back, the hand position: the capture is given the hand position and makes another JPEG");
+    const auto on_screen = SettledOnThePipe(agent);
+    Expect(on_screen.has_value() && *on_screen == 5, "back: the next session carries the hand position (serial 5)");
+    // The way back, with the serial of the picture on the pipe.
+    Expect(agent.session.ReturnToAutomatic(5), "back: the way back is taken");
+    Expect(EstimateSettledOnThePipe(agent, WpdAgentV3PlacementSource::AutoStart, 6),
+        "back: P is the estimate at the start again, said as auto-start with the next serial (6)");
+    const auto view = agent.session.PlacementView();
+    Expect(view && SameMappingBits(view->mapping, ScriptedMapping(base, 1)) && view->source == LivePlacementSource::auto_start &&
+            !view->hand_entered.has_value() && !view->hand_base.has_value() && view->hand_returned,
+        "back: P is the estimate's position to the bit, with no hand mark, and says that it went back");
+    const auto back = CaptureHere(agent, rig, "back, the estimated position after the way back", CaptureOptions{});
+    Expect(back.ok && back.given.source == LivePlacementSource::auto_start && back.given.serial == 6 && !back.given.entered.has_value() &&
+            SameMappingBits(back.given.mapping, ScriptedMapping(base, 1)),
+        "back, after the way back: the capture is given the estimate's position (auto-start, serial 6)");
+    Expect(SameMappingValue(back.jpeg_mapping, automatic.jpeg_mapping) && !automatic.jpeg_sha256.empty() && back.jpeg_sha256 == automatic.jpeg_sha256,
+        "back, after the way back: the JPEG is the JPEG of the estimated position before the hand steps");
+    Expect(CalledOnly(agent, *script, 1), "back: the way back and the captures ask for no estimate");
+    Expect(!script->hold_expired, "back: no hold of the entrance ran out");
+    StopAndWait(agent);
+    RemoveAll(folder);
+}
+
+// A control (#437): a copy of the script whose position is moved by this much across the other axis (y) makes the estimate at the start of the same
+// condition. The JPEG is then made with the moved position and is another JPEG than the unmoved script's (EstimatedPositions, the same originals): the
+// comparisons of the estimated scenes see the estimated position, not a position that would agree with the JPEG whatever the estimate said.
+constexpr double kOtherAxisStepMm = 0.05;
+void AnotherScriptedPoseMakesAnotherJpeg(StillRig& rig, const EstimatedStart& unmoved) {
+    const auto folder = MakeSettings("capture-live-other-pose", false, kRegion, true);
+    const auto base = BasePoseOf(folder);
+    Expect(SamePoseBits(base, unmoved.base), "control: the condition is the one of the unmoved script (the same base pose to the bit)");
+    auto script = std::make_shared<ScriptedEstimate>();
+    auto boundaries = Boundaries(folder);
+    boundaries.live_estimate = [inner = ScriptedEntrance(script)](const LiveEstimatorInputs& in) {
+        auto outcome = inner(in);
+        if (outcome.usable) outcome.pose.ty_mm += kOtherAxisStepMm;
+        return outcome;
+    };
+    Agent agent(std::move(boundaries));
+    Expect(StartAndDrawOnThePipe(agent).has_value(), "control: a picture after the start");
+    Expect(EstimateSettledOnThePipe(agent, WpdAgentV3PlacementSource::AutoStart, 2), "control: the moved estimate at the start is drawn (auto-start, serial 2)");
+    auto moved = ScriptedMapping(base, 1);
+    moved.pose.ty_mm += kOtherAxisStepMm;
+    const auto captured = CaptureHere(agent, rig, "control, the moved script", CaptureOptions{});
+    Expect(captured.ok && SameMappingBits(captured.given.mapping, moved) && !SameMappingBits(captured.given.mapping, ScriptedMapping(base, 1)),
+        "control: the capture is given the moved position, not the unmoved one");
+    Expect(SameMappingValue(captured.jpeg_mapping, moved), "control: the JPEG is made with the moved position");
+    Expect(!unmoved.jpeg_sha256.empty() && !captured.jpeg_sha256.empty() && captured.jpeg_sha256 != unmoved.jpeg_sha256,
+        "control: the moved position makes another JPEG than the unmoved script's");
+    Expect(CalledOnly(agent, *script, 1), "control: one estimate, at the start");
+    StopAndWait(agent);
+    RemoveAll(folder);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -973,22 +1185,25 @@ constexpr double kSecondShiftXMm = -0.5, kSecondShiftYMm = 0.25;
 
 // The registration policy of the photo scenes: the ranges, limits and lines of the sample condition of pair_review_synthetic.hpp (the ones the
 // corrected capture of the window's test is known to run with), the seam gate's guard band below its line, and the photo correction's lower limit
-// of the seam difference when asked for.
-std::string DrawingPolicy(bool with_lower_limit) {
+// of the seam difference when asked for. `live`: the condition has registration.live with the same limits (the scene of a position estimated from
+// the Live View); otherwise live is null, as the photo scenes have always had it (the text is then the same as before the switch was added).
+std::string DrawingPolicy(bool with_lower_limit, bool live = false) {
+    const std::string limits = "{\"brownLoweAlpha\":8,\"brownLoweBeta\":0.3,\"minimumUniqueBlocks\":2,\"maximumPredictionSigmaPx\":1,\"maximumResidualRmsPx\":0.5,"
+                               "\"maximumResidualP95Px\":1,\"maximumBinBiasPx\":0.5,\"convergencePx\":0.02,\"startAgreementPx\":0.3}";
     return std::string("{\"schema\":\"a0.wpd-registration-policy.v1\",\"registration\":{\"envelope\":{\"positionMm\":10,\"rotationDeg\":2,"
                "\"tiltDeg\":1,\"heightPercent\":5},"
-               "\"limits\":{\"brownLoweAlpha\":8,\"brownLoweBeta\":0.3,\"minimumUniqueBlocks\":2,\"maximumPredictionSigmaPx\":1,\"maximumResidualRmsPx\":0.5,"
-               "\"maximumResidualP95Px\":1,\"maximumBinBiasPx\":0.5,\"convergencePx\":0.02,\"startAgreementPx\":0.3},"
+               "\"limits\":") + limits + ","
                "\"geometry\":{\"omegaMarginPx\":8,\"guardPx\":72,\"bandHalfWidthPx\":256},\"surfaceEnvelope\":{\"heightMm\":40,\"tiltDeg\":8},"
-               "\"applyBeyondEnvelope\":true,\"surfaceScaleWarnPercent\":null,\"parallax\":{\"maxLiftMm\":1},\"live\":null") +
+               "\"applyBeyondEnvelope\":true,\"surfaceScaleWarnPercent\":null,\"parallax\":{\"maxLiftMm\":1},\"live\":" +
+        (live ? "{\"limits\":" + limits + "}" : std::string("null")) +
         (with_lower_limit ? std::string(",\"photoCorrection\":{\"minimumSeamDifferencePx\":") + kMadeUpLowerLimitText + "}" : std::string()) +
         "},\"seamGate\":{\"limitPx\":1,\"guardBandPx\":0.25},\"revisionRules\":{\"manualAdjustmentMaxSeamPx\":null}}";
 }
 
 // A settings folder of the photo scenes: the policy above, the profile of the side-by-side rig, and a condition v3 made by the tool.
-fs::path MakeDrawingSettings(const std::string& name, bool with_lower_limit) {
+fs::path MakeDrawingSettings(const std::string& name, bool with_lower_limit, bool live = false) {
     const auto root = NewFolder(name);
-    WriteAll(root / "wpd-registration-policy.json", DrawingPolicy(with_lower_limit));
+    WriteAll(root / "wpd-registration-policy.json", DrawingPolicy(with_lower_limit, live));
     const auto source = NewFolder(name + "-profile");
     const auto profile_file = source / "rig-profile.json";
     WriteAll(profile_file, synthetic::ProfileText(ReadAll(profile_path), false));
@@ -1173,6 +1388,57 @@ void PhotoCorrectedPositionAfterCapture() {
     for (const auto& folder : {with_limit, without_limit}) RemoveAll(folder);
 }
 
+// The photo correction after a position estimated from the Live View (#437): a condition of the photo scenes with the lower limit and registration.live,
+// the scripted entrance, the first drawing. The estimate at the start (auto-start, the script's first call) is no hand position: the photos correct it,
+// the next Live session draws the corrected mapping as after-capture with the serial one more, and nothing of it asks for an estimate. A hand step
+// from there: the photos keep it ("kept-by-hand"), and P stays the hand position.
+void PhotoCorrectionAfterAnEstimatedPosition() {
+    const auto folder = MakeDrawingSettings("photo-live-with-limit", true, true);
+    const auto condition = ReadAgentCondition(folder, kHash);
+    Expect(condition.Read(), "photo, estimated: the condition with the lower limit and registration.live is read");
+    if (condition.Read()) {
+        const auto& loaded = *condition.source.loaded_v3;
+        Expect(loaded.condition.registration.live.has_value() && loaded.condition.registration.photo_correction.has_value() &&
+                loaded.condition.registration.photo_correction->minimum_seam_difference_px == kMadeUpLowerLimitPx,
+            "photo, estimated: the condition has registration.live and the lower limit of the seam difference");
+        const auto base = BasePoseOf(folder);
+        const auto scratch = NewFolder("photo-live-originals");
+        const auto first = MakeDrawingOriginals(scratch / "first", loaded, DrawingWorld(17), kFirstShiftXMm, kFirstShiftYMm);
+        RemoveAll(scratch);
+        StillRig rig(first);
+        const int expected_before = scenes_expecting_a_correction, corrected_before = scenes_that_corrected;
+        auto script = std::make_shared<ScriptedEstimate>();
+        Agent agent(EstimateBoundaries(folder, script));
+        Expect(StartAndDrawOnThePipe(agent).has_value(), "photo, estimated: a picture after the start");
+        Expect(EstimateSettledOnThePipe(agent, WpdAgentV3PlacementSource::AutoStart, 2), "photo, estimated: the estimate at the start is drawn (auto-start, serial 2)");
+        CaptureOptions estimated;
+        estimated.corrected = true;
+        estimated.level = m2::GeometryLevel::photo_corrected;
+        estimated.control_given_position = true;
+        const auto one = CaptureHere(agent, rig, "photo, the estimated position", estimated);
+        Expect(one.ok && one.given.source == LivePlacementSource::auto_start && one.given.serial == 2 && !one.given.entered.has_value() &&
+                SameMappingBits(one.given.mapping, ScriptedMapping(base, 1)),
+            "photo, the estimated position: the capture is given the estimate at the start");
+        Expect(one.ok && one.after.has_value() && one.after->source == LivePlacementSource::after_capture && one.after->serial == 3 &&
+                !SameMappingBits(one.after->mapping, ScriptedMapping(base, 1)),
+            "photo, the estimated position: the photos corrected it, and the next session made the corrected mapping P (after-capture, serial 3)");
+        Expect(scenes_expecting_a_correction == expected_before + 1 && scenes_that_corrected == corrected_before + 1,
+            "photo, the estimated position: the scene expected a correction and got it");
+        Expect(CalledOnly(agent, *script, 1), "photo, estimated: the photo correction asks for no estimate of the Live View");
+        // A hand step from the corrected position: the photos keep it.
+        MoveBy(agent, {{WpdAgentV2Direction::Right, kCoarse}}, "photo, estimated, a hand step");
+        CaptureOptions by_hand;
+        by_hand.outcome = "kept-by-hand";
+        const auto held = CaptureHere(agent, rig, "photo, a hand position after the estimate and the correction", by_hand);
+        Expect(held.ok && held.given.source == LivePlacementSource::manual && held.given.entered.has_value() && held.given.serial == 4,
+            "photo, a hand position after the estimate and the correction: P is the hand position and stays one");
+        Expect(CalledOnly(agent, *script, 1), "photo, estimated: no estimate ran after the start");
+        Expect(!script->hold_expired, "photo, estimated: no hold of the entrance ran out");
+        StopAndWait(agent);
+    }
+    RemoveAll(folder);
+}
+
 }  // namespace
 
 int main(int argc, char* argv[]) {
@@ -1203,11 +1469,19 @@ int main(int argc, char* argv[]) {
             step("a position that the cover check refuses");
             APositionTheCoverCheckRefuses(normal, rig);
             step("positions estimated from the Live View");
-            EstimatedPositions(rig);
+            const auto unmoved = EstimatedPositions(rig);
+            step("an estimate that runs when a pair capture begins");
+            EstimateRunningWhenACaptureBegins(rig);
+            step("hand steps from an estimated position and the way back");
+            EstimatedPositionBackFromHand(rig);
+            step("a control: another position of the script makes another JPEG");
+            AnotherScriptedPoseMakesAnotherJpeg(rig, unmoved);
         }
         for (const auto& folder : {normal, rotated}) RemoveAll(folder);
         step("a position corrected from the photos");
         PhotoCorrectedPositionAfterCapture();
+        step("the photo correction after a position estimated from the Live View");
+        PhotoCorrectionAfterAnEstimatedPosition();
     } catch (const std::exception& e) {
         ++failures;
         std::cerr << "unexpected exception: " << e.what() << std::endl;

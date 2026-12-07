@@ -1061,6 +1061,73 @@ void SeamViewListsAreFittedAndCut() {
     Check(capture_detail::FitPipePanelLines(SeamView{}).empty(), "no numbers stay no numbers");
 }
 
+// A result that holds a composite image says that the composite is unconfirmed (ADR-0050): one row of the kind "unconfirmed" with the sentence
+// of the live composite band, the second row, right after the result sentence. A result that holds no composite image never has the row.
+void RequireUnconfirmedRow(const WpdAgentV3Result& result, std::string_view what) {
+    const auto count = std::ranges::count_if(result.rows, [](const auto& row) { return row.kind == "unconfirmed"; });
+    Require(result.kind == WpdAgentV3ResultKind::Composite && std::ranges::any_of(result.images,
+        [](const auto& image) { return image.role == WpdAgentV3ImageRole::Composite; }), "the result holds a composite image", what);
+    Require(count == 1 && result.rows.size() >= 2U && result.rows[0].kind == "result" && result.rows[1].kind == "unconfirmed" &&
+        result.rows[1].text == capture_stage_text::AgentUnconfirmedRowText(),
+        "a result with a composite image says unconfirmed once, in its second row, with the sentence of the live band", what);
+    CheckResultRules(result, what);
+}
+
+void CompositeResultsSayUnconfirmed() {
+    namespace capture_detail = wpd_agent_still_capture_detail;
+    using Reason = capture_stage_text::ResultReason;
+    const auto sentence = capture_stage_text::AgentUnconfirmedRowText();
+    Check(sentence.find("未確認") != std::string::npos && IsWpdAgentV3DisplayText(sentence) && capture_detail::FitPipeTextOrEmpty(sentence) == sentence,
+        "the unconfirmed sentence says the word and passes the rules of the pipe as it is");
+
+    // Through AddComposite, in every shape of a verified composite: the position corrected or kept, the three cases of the gate, with and
+    // without the deadline, with and without the button, with no warning of the record and with every one.
+    std::vector<m2::WarningCode> every_code;
+    for (std::size_t i = 0; !m2::WarningCodeText(static_cast<m2::WarningCode>(i)).empty(); ++i) every_code.push_back(static_cast<m2::WarningCode>(i));
+    std::size_t shapes = 0;
+    std::size_t largest = 0;
+    for (const auto gate : {GateCase::under_tolerance, GateCase::not_measured, GateCase::over_tolerance}) {
+        for (const char* outcome : {"kept-by-hand", "corrected"}) {
+            for (const auto& codes : {std::vector<m2::WarningCode>{}, every_code}) {
+                for (const bool past_deadline : {false, true}) {
+                    for (const bool estimate_button : {false, true}) {
+                        const auto saved = SavedReview(gate, codes, outcome);
+                        auto result = NewResult(past_deadline);
+                        capture_detail::AddComposite(result, saved, estimate_button);
+                        RequireUnconfirmedRow(result, std::string(outcome) + (codes.empty() ? " / no warning" : " / every warning") +
+                            (past_deadline ? " / late" : "") + (estimate_button ? " / with the button" : ""));
+                        ++shapes;
+                        largest = std::max(largest, result.rows.size());
+                    }
+                }
+            }
+        }
+    }
+    Check(shapes == 48U, "every shape of a verified composite was made");
+    // The rows that are added after AddComposite: the hold notice of the capture (always kept) and the settings warning of the session (kept
+    // while the rows are under the limit). The largest result still fits the limit of 16 rows with both, so the limit drops none of them.
+    Check(largest + 2U <= kWpdAgentV3MaxRows, "the largest composite result and the two rows added after it fit the limit of the rows");
+    {
+        auto full = NewResult();
+        capture_detail::AddComposite(full, SavedReview(GateCase::not_measured, every_code), true);
+        capture_detail::AppendRows(full, Reason::HoldNotice);
+        full.rows.push_back({"settingsWarning", "settings"});
+        Check(full.rows.size() <= kWpdAgentV3MaxRows && full.rows[1].kind == "unconfirmed", "the unconfirmed row stays the second row of the fullest result");
+    }
+    // A result without a composite image: every reason of the result sentences, and none of them has the row (the row is added by
+    // AddComposite and by nothing else).
+    for (const auto reason : {Reason::NoPhotograph, Reason::SaveUnavailable, Reason::CoverageShort, Reason::NoCondition, Reason::StoppedBeforeCapture,
+            Reason::SettingsMismatch, Reason::SettingsNotApproved, Reason::RecordingDestination, Reason::CaptureUncertain, Reason::Composite,
+            Reason::CorrectedComposite, Reason::HoldNotice, Reason::Deadline}) {
+        for (const auto& row : capture_stage_text::DescribeResult(reason)) Check(row.kind != "unconfirmed", "no sentence of the result table is the unconfirmed row");
+        auto result = NewResult();
+        capture_detail::AppendRows(result, reason);
+        Check(result.images.empty() && result.kind != WpdAgentV3ResultKind::Composite &&
+            std::ranges::none_of(result.rows, [](const auto& row) { return row.kind == "unconfirmed"; }),
+            "a result without a composite image has no unconfirmed row");
+    }
+}
+
 void FitPipeTextKeepsTheRules() {
     namespace capture_detail = wpd_agent_still_capture_detail;
     const std::string letter = "\xE3\x81\x82";
@@ -1096,6 +1163,7 @@ int main() {
         RegistrationRowsFollowTheEstimateButton();
         SeamViewAnswerFollowsTheSavedComposite();
         SeamViewListsAreFittedAndCut();
+        CompositeResultsSayUnconfirmed();
         FitPipeTextKeepsTheRules();
     } catch (const std::exception& error) {
         std::cerr << "Stage 3 capture contracts: " << error.what() << '\n';

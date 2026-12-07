@@ -340,11 +340,12 @@ Agent が受けた `pressId` を覚える表は、v2 の 2 つにピント合わ
 合成の結果の `rows` は、次の順に並ぶ。
 
 1. `result`: 結果の 1 行（写真から位置を直した時は、そう言う文）
-2. `registration`: 開発用の画面の「状態の行」と同じ文を 1 文ずつ（位置合わせの段、渡された位置と写真の直し、B の姿勢と紙面、ゲート、判定と警告の数、時間で省いた段）。文が取り決めの規則に合わない行は出さない
-3. `tolerance`: 警告の許容
-4. `warningNote`: 上の 3 つの符号のうち `warnings` に置けなかった警告（あれば、最大 3 行）
+2. `unconfirmed`: 「未確認　この合成はまだ確かめていません（校正が正式ではありません）」。`state` の `composite.rows` の先頭の行と同じ文と種類。承認済みの rig profile ができるまで、合成の画像はいつも未確認と言う。合成の画像を持つ結果（`kind` が `composite`）に必ず 1 つあり、持たない結果（`originalsOnly`・`none`）には無い。Agent の撮影の係が書き、client は文を作らずにそのまま出す
+3. `registration`: 開発用の画面の「状態の行」と同じ文を 1 文ずつ（位置合わせの段、渡された位置と写真の直し、B の姿勢と紙面、ゲート、判定と警告の数、時間で省いた段）。文が取り決めの規則に合わない行は出さない
+4. `tolerance`: 警告の許容
+5. `warningNote`: 上の 3 つの符号のうち `warnings` に置けなかった警告（あれば、最大 3 行）
 
-行の種類は一覧では照合しない（英字 1〜32 字）。行は 16 行まで。
+行の種類は一覧では照合しない（英字 1〜32 字）。行は 16 行まで。合成の結果の行は多くて 14 行（`result` 1・`unconfirmed` 1・`registration` 7・`tolerance` 1・`warningNote` 3・止めの知らせ `holdNotice` 1）で、設定の警告の行（`settingsWarning`）が 1 行付くと 15 行。上限で落ちるのは後ろに付く行（`registration` 以降と `settingsWarning`）で、`result` と `unconfirmed` は落ちない。
 
 #### `record`
 

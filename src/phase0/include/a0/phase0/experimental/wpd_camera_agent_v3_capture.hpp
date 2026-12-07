@@ -432,6 +432,9 @@ inline void AddComposite(WpdAgentV3Result& result, const m2::SavedStillReview& s
         static_cast<std::uint32_t>(saved.jpeg_bytes)});
     result.seam_column = record.seam_column;
     AppendRows(result, *photo == WpdAgentV3PhotoCorrection::Corrected ? ResultReason::CorrectedComposite : ResultReason::Composite);
+    // The result sentence is the first row and the unconfirmed row the second, before every row that the limit of the rows can drop: a result
+    // that shows a composite says that the composite is unconfirmed (ADR-0050).
+    AddRow(result, "unconfirmed", text::AgentUnconfirmedRowText());
     // The sentences name the button "自動調整" only when the Agent has it: they name only what the operator app can press.
     for (auto& line : RegistrationStatusLines(record, estimate_button)) AddRow(result, "registration", std::move(line));
     AddRow(result, "tolerance", WarningToleranceText(record));

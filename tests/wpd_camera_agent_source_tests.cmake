@@ -30,6 +30,9 @@ cmake_minimum_required(VERSION 3.25)
 #   Names allowed in one file  the entrance of the estimate on a grid and the writers of a condition are declared in the headers of the
 #        estimator and of the condition, which the Agent reads for their types; such a name may stand there once and nowhere else. The
 #        functions that write, move or delete a file stand only in the files that are allowed them, at most as often as they do now.
+#   The estimate of the live C  the Agent runs the development preview's estimate through one entrance that the main gives the stage 2
+#        session. The names of the estimate stand only at fixed paths, exactly as often as listed, the estimate header is read by the main
+#        unit alone and included by the main file alone, and the main's ProductBoundaries is a fixed text (see "The estimate of the live C").
 #   The stage 3 main uses the v3 dispatcher/session and the trusted capture boundary. It gives the inner Live View session its folder
 #        and encoder. The Live View lanes still contain no direct camera send. The repository headers of the main are listed below.
 #   Blindness  each check is run again on copies with one change made on purpose (a word, a second send, a gate by pointer ...) and must
@@ -79,10 +82,8 @@ foreach(word AllowedD810PreviewRequest AdmitD810PreviewDispatch DispatchAfPoint 
         GetEnvironmentStrings _wenviron _environ RegOpenKey RegGetValue RegQueryValue GetProcAddress LoadLibrary)
     a0_forbid("${word}" "${word}" "void injected_${word}(){${word}(0)@SC@}")
 endforeach()
-# The estimate of the live C and its entrance (the window's): in none of the Agent's translation units.
-foreach(word EstimateLiveRegistration ConnectedLiveEstimatorEntrance LiveEstimateDetail)
-    a0_forbid("${word}" "${word}" "void injected_${word}(){${word}(0)@SC@}")
-endforeach()
+# The estimate of the live C and its entrance are not forbidden words: they are allowed at fixed paths and counts only (estimate_names
+# below), which refuses them in every other file of every unit.
 a0_forbid("identifier ending in _override" "[A-Za-z0-9]_override" "int injected_override@SC@")
 a0_forbid("->Delete(" "-[ \t\n]*>[ \t\n]*Delete[ \t\n]*[(]" "void injected_delete(Object* object){object->Delete(0)@SC@}")
 a0_forbid("SetValues(" "SetValues[ \t\n]*[(]" "void injected_values(Object* object){object->SetValues(0)@SC@}")
@@ -92,7 +93,7 @@ foreach(opcode 9205 9204 90c1 1016 9207 90c2 90cb)
 endforeach()
 # The Agent uses the v3 schema, codec, text and press checks. Only the pipe client reads the responses.
 # Includes that must not be read by the Agent's translation unit: the card deletion and the development map; the reader of the answers; the
-# estimate of the live C; the development tool of a condition (v1 to v3 and its command line), the made-up S and the made-up pair of the tests,
+# estimate of the live C (except by the main unit, at its one exact path: ${prefix}_ALLOWED_READS of a0_check_files); the development tool of a condition (v1 to v3 and its command line), the made-up S and the made-up pair of the tests,
 # and the job of a recalibration; the parts of the development window (its preview, settings and recalibration files, the controls of the
 # placement, the record of the live frames, and its focus send port and press, which the tests share with it).
 set(forbidden_includes "/phase0/phase0.hpp" "/phase0/wpd_transport.hpp"
@@ -106,7 +107,7 @@ set(forbidden_includes "/phase0/phase0.hpp" "/phase0/wpd_transport.hpp"
 set(a0_name_boundary_start "(^|[^A-Za-z0-9_])")
 set(a0_name_boundary_end "([^A-Za-z0-9_]|$)")
 set(allowed_once
-    "EstimateRegistrationOnGrid|EstimateRegistrationOnGrid|src/m2/include/a0/m2/experimental/content_registration.hpp|1|src/m2/content_registration.cpp|1"
+    "EstimateRegistrationOnGrid|EstimateRegistrationOnGrid|src/m2/include/a0/m2/experimental/content_registration.hpp|1|src/m2/content_registration.cpp|1|src/phase0/include/a0/phase0/experimental/live_registration_estimate.hpp|1"
     "0x90c0|0[xX]0*90[cC]0[uUlL]*|src/phase0/include/a0/phase0/experimental/wpd_product_capture_gate.hpp|1"
     "SendCommand|SendCommand|src/phase0/include/a0/phase0/experimental/wpd_product_live_camera.hpp|1|src/phase0/include/a0/phase0/experimental/wpd_agent_product_still.hpp|1"
     "SHGetKnownFolderPath|SHGetKnownFolderPath|src/phase0/include/a0/phase0/experimental/wpd_agent_paths.hpp|1|src/phase0/hardware_process_lease.cpp|1"
@@ -140,6 +141,41 @@ set(allowed_conditional_line "#if defined(A0_NIKON_SDK_AVAILABLE)")
 # What follows the start of a line in a line marker or a hidden directive (a0_check_files): # or %:, then line, a digit, a comment or a
 # backslash. No file that a unit reads has one.
 set(line_marker_tail "[ \t]*(#|%:)[ \t]*(line([^A-Za-z0-9_]|$)|[0-9]|/|\\\\)")
+
+# ---------------------------------------------------------------------------------------------------------------------------
+# The estimate of the live C (#351, #437; ADR-0050 (c)). The Agent runs the development preview's estimate inside the camera agent, through
+# one entrance that the main gives the stage 2 session (WpdAgentStage2Boundaries::live_estimate); nothing else of the Agent reaches the
+# estimate, and the estimate sends nothing (tests/wpd_camera_agent_session_source_tests.cmake reads the estimate path for that).
+#   Names     each name of estimate_names may stand only at the paths listed with it and exactly as often as listed there: a listed file
+#             that the unit reads holds the name exactly that often, and every other file of every unit holds it not at all. Scope main:
+#             only the Agent's main unit is allowed the paths (no other unit and not the product path); scope all: any unit.
+#   Counting  every identifier of the text that contains a name is read whole (a run of letters, digits and _, not a part of one): the
+#             identifier that is the name is counted, and one that only contains it (a character added before or after the name) is
+#             refused wherever it stands. A name in a string literal is counted like any other word (the check does not parse strings, so a
+#             string is not a place to hide a name); a name in a comment is not counted, because the preprocessed text has no comments and
+#             the files that are read as files are read with their comments removed: a comment is not compiled.
+#   Reads     the estimate header is a forbidden include for every unit, except for the main unit at its one exact path; it is on the
+#             list of the main's headers; among the files that the main unit reads, it is included once, by wpd_camera_agent_main.cpp,
+#             and no file that the main unit reads includes a name that is not written in quotes or angle brackets.
+#   The main  ProductBoundaries is the fixed text main_boundaries_body (token by token, a0_focus_canonical), which gives the entrance once;
+#             the main file names the entrance once (there) and names no other name of estimate_names.
+set(estimate_header src/phase0/include/a0/phase0/experimental/live_registration_estimate.hpp)
+set(estimate_main src/phase0/wpd_camera_agent_main.cpp)
+# name|scope|path|count|path|count...
+set(estimate_names
+    "EstimateLiveRegistration|main|${estimate_header}|2"
+    "LiveEstimateDetail|main|${estimate_header}|2"
+    "ConnectedLiveEstimatorEntrance|main|${estimate_header}|1|${estimate_main}|1"
+    "EstimateRegistrationOnGrid|all|src/m2/include/a0/m2/experimental/content_registration.hpp|1|src/m2/content_registration.cpp|1|${estimate_header}|1")
+set(main_boundaries_signature "WpdAgentStage2Boundaries ProductBoundaries() {")
+set(main_boundaries_body [==[
+    WpdAgentStage2Boundaries boundaries;
+    boundaries.settings_folder = AgentSettingsFolder();
+    boundaries.encoder = [](const LiveFramePixels& frame) { return AgentCompositeJpegOnLaneThread(frame); };
+    boundaries.live_estimate = ConnectedLiveEstimatorEntrance();
+    boundaries.live_worker_run = MakeWpdAgentLiveWorkerRun();
+    return boundaries;
+]==])
 
 # ---------------------------------------------------------------------------------------------------------------------------
 # The focus press (LIVE_FOCUS_ENABLED, from A0_BUILD_WPD_CAMERA_AGENT_LIVE_FOCUS). In the standard build the two focus operation codes stay
@@ -906,7 +942,8 @@ function(a0_check_model mode all nongate camera out out_engaged)
 endfunction()
 
 # No file that the translation unit reads has an #if of any kind (the product side is written without them, so a definition added from
-# outside cannot change it), and none of the forbidden includes is read.
+# outside cannot change it), and none of the forbidden includes is read. ${prefix}_ALLOWED_READS: the exact lower-case paths that this
+# unit may read although they match a forbidden include (the main unit: the estimate header at its one path; no other unit has any).
 function(a0_check_files prefix out)
     set(violations "")
     a0_section_files(${prefix} files)
@@ -916,7 +953,7 @@ function(a0_check_files prefix out)
         string(TOLOWER "${file}" lower_file)
         foreach(include IN LISTS forbidden_includes)
             string(FIND "${lower_file}" "${include}" at)
-            if(NOT at EQUAL -1)
+            if(NOT at EQUAL -1 AND NOT lower_file IN_LIST ${prefix}_ALLOWED_READS)
                 list(APPEND violations "the translation unit reads ${include}")
             endif()
         endforeach()
@@ -1017,6 +1054,149 @@ function(a0_check_allowed_once prefix out)
             unset(total_${key})
         endforeach()
     endforeach()
+    set(${out} "${violations}" PARENT_SCOPE)
+endfunction()
+
+# The identifiers of `text` that contain `name`, each read whole: out_exact is how many of them are the name itself, out_other the list of
+# the others (the name with something added before or after it). The match holds letters, digits and _ only, so the list is safe to read.
+function(a0_identifiers_with text name out_exact out_other)
+    set(exact 0)
+    set(other "")
+    string(FIND "${text}" "${name}" at)
+    if(NOT at EQUAL -1)
+        string(REGEX MATCHALL "[A-Za-z0-9_]*${name}[A-Za-z0-9_]*" identifiers "${text}")
+        foreach(identifier IN LISTS identifiers)
+            if(identifier STREQUAL name)
+                math(EXPR exact "${exact}+1")
+            else()
+                list(APPEND other "${identifier}")
+            endif()
+        endforeach()
+    endif()
+    set(${out_exact} ${exact} PARENT_SCOPE)
+    set(${out_other} "${other}" PARENT_SCOPE)
+endfunction()
+
+# The names of the estimate in the sections of `prefix` (estimate_names). main_unit: TRUE for the Agent's main unit, the only unit that is
+# allowed the paths of the names of scope main. Each file is counted over all its sections. Only the file's name is printed.
+function(a0_check_estimate_names prefix main_unit out)
+    set(violations "")
+    foreach(entry IN LISTS estimate_names)
+        string(REPLACE "|" ";" fields "${entry}")
+        list(GET fields 0 name)
+        list(GET fields 1 scope)
+        list(LENGTH fields field_count)
+        set(allowed_paths "")
+        set(allowed_counts "")
+        if(scope STREQUAL "all" OR main_unit)
+            math(EXPR last "${field_count}-2")
+            foreach(index RANGE 2 ${last} 2)
+                math(EXPR count_index "${index}+1")
+                list(GET fields ${index} allowed_file)
+                list(GET fields ${count_index} wanted)
+                string(TOLOWER "${root_lower}/${allowed_file}" allowed_path)
+                list(APPEND allowed_paths "${allowed_path}")
+                list(APPEND allowed_counts "${wanted}")
+            endforeach()
+        endif()
+        # Every file that holds the name or is on the list, with its count (0 for a listed file that the unit reads without the name).
+        set(paths "")
+        if(${prefix}_COUNT GREATER 0)
+            foreach(i RANGE 1 ${${prefix}_COUNT})
+                set(path "${${prefix}_PATH_${i}}")
+                string(MAKE_C_IDENTIFIER "${path}" key)
+                a0_identifiers_with("${${prefix}_TEXT_${i}}" "${name}" hits others)
+                list(FIND allowed_paths "${path}" listed)
+                get_filename_component(file_name "${path}" NAME)
+                foreach(identifier IN LISTS others)
+                    list(APPEND violations "${identifier} in ${file_name} contains the name ${name} of the estimate (only the name itself, where it is allowed)")
+                endforeach()
+                if(hits GREATER 0 OR NOT listed EQUAL -1)
+                    if(NOT DEFINED estimate_${key})
+                        set(estimate_${key} 0)
+                        list(APPEND paths "${path}")
+                    endif()
+                    math(EXPR estimate_${key} "${estimate_${key}}+${hits}")
+                endif()
+            endforeach()
+        endif()
+        foreach(path IN LISTS paths)
+            string(MAKE_C_IDENTIFIER "${path}" key)
+            get_filename_component(file_name "${path}" NAME)
+            list(FIND allowed_paths "${path}" listed)
+            if(listed EQUAL -1)
+                list(APPEND violations "${name} stands ${estimate_${key}} times in ${file_name}, which is not allowed it")
+            else()
+                list(GET allowed_counts ${listed} wanted)
+                if(NOT estimate_${key} EQUAL wanted)
+                    list(APPEND violations "${name} stands ${estimate_${key}} times in ${file_name} (exactly ${wanted})")
+                endif()
+            endif()
+            unset(estimate_${key})
+        endforeach()
+    endforeach()
+    set(${out} "${violations}" PARENT_SCOPE)
+endfunction()
+
+# The include directives of `text` (a whole file): out_estimate is how many name the estimate header, out_computed how many do not write
+# their name in quotes or angle brackets. A directive counts at the start of a line only, so one behind // is not counted (one inside a
+# block comment is, which only refuses more). The characters of the list syntax of CMake are taken out before the lines are listed.
+function(a0_include_directives text out_estimate out_computed)
+    string(REPLACE "\r" "\n" text "${text}")
+    string(REPLACE "[" " " text "${text}")
+    string(REPLACE "]" " " text "${text}")
+    string(REPLACE ";" " " text "${text}")
+    string(REPLACE "\\" "/" text "${text}")
+    string(REGEX MATCHALL "\n[ \t]*(#|%:)[ \t]*include[^\n]*" directives "\n${text}")
+    set(estimate 0)
+    set(computed 0)
+    foreach(directive IN LISTS directives)
+        string(REGEX REPLACE "//.*$" "" directive "${directive}")
+        if(NOT directive MATCHES "^\n[ \t]*(#|%:)[ \t]*include[ \t]*[<\"]")
+            math(EXPR computed "${computed}+1")
+        elseif(directive MATCHES "[</\"]live_registration_estimate[.]hpp[ \t]*[>\"]")
+            math(EXPR estimate "${estimate}+1")
+        endif()
+    endforeach()
+    set(${out_estimate} ${estimate} PARENT_SCOPE)
+    set(${out_computed} ${computed} PARENT_SCOPE)
+endfunction()
+
+# The files that the unit of `prefix` reads (as files; ${prefix}_READ_FILE_<i> reads a copy in place of the i-th file): the estimate header
+# is included once, by the main file, and no directive includes a computed name.
+function(a0_check_estimate_reads prefix out)
+    set(violations "")
+    a0_section_files(${prefix} files)
+    set(index 0)
+    set(total 0)
+    set(by_main 0)
+    foreach(file IN LISTS files)
+        math(EXPR index "${index}+1")
+        set(read_file "${file}")
+        if(DEFINED ${prefix}_READ_FILE_${index})
+            set(read_file "${${prefix}_READ_FILE_${index}}")
+        endif()
+        get_filename_component(name "${file}" NAME)
+        if(NOT EXISTS "${read_file}")
+            list(APPEND violations "${name} cannot be opened for the include check of the estimate")
+            continue()
+        endif()
+        file(READ "${read_file}" whole_file)
+        a0_include_directives("${whole_file}" estimate computed)
+        if(computed GREATER 0)
+            list(APPEND violations "${name} includes a name that is not written in quotes or angle brackets (${computed} times)")
+        endif()
+        math(EXPR total "${total}+${estimate}")
+        string(TOLOWER "${file}" lower_file)
+        if(lower_file STREQUAL "${root_lower}/${estimate_main}")
+            math(EXPR by_main "${by_main}+${estimate}")
+        elseif(estimate GREATER 0)
+            list(APPEND violations "${name} includes the estimate header (only wpd_camera_agent_main.cpp may)")
+        endif()
+    endforeach()
+    if(NOT total EQUAL 1 OR NOT by_main EQUAL 1)
+        list(APPEND violations "the estimate header is included ${total} times in the unit and ${by_main} times by wpd_camera_agent_main.cpp (once, by it)")
+    endif()
     set(${out} "${violations}" PARENT_SCOPE)
 endfunction()
 
@@ -1151,6 +1331,29 @@ function(a0_check_stage3_main text out)
     if(at_abandoned EQUAL -1 OR at_end EQUAL -1 OR at_serve EQUAL -1 OR NOT at_abandoned LESS at_end OR NOT at_end LESS at_serve)
         list(APPEND violations "the main does not end before it serves when the lease was taken over from an abandoned owner")
     endif()
+    # The estimate of the live C: ProductBoundaries is defined once and its whole body is the fixed one; the main names the entrance once
+    # (in that body), names no other name of the estimate, and includes the estimate header once.
+    a0_count_literal("${text}" "${main_boundaries_signature}" boundaries_definitions)
+    a0_focus_definition("${text}" "${main_boundaries_signature}" "${main_boundaries_body}" boundaries_definition boundaries_fixed)
+    if(NOT boundaries_definitions EQUAL 1 OR NOT boundaries_fixed)
+        list(APPEND violations "the main defines ProductBoundaries ${boundaries_definitions} times or its body is not the fixed one (tests/wpd_camera_agent_source_tests.cmake main_boundaries_body)")
+    endif()
+    foreach(entry IN LISTS estimate_names)
+        string(REGEX REPLACE "[|].*$" "" name "${entry}")
+        a0_identifiers_with("${text}" "${name}" hits others)
+        set(wanted 0)
+        if(name STREQUAL "ConnectedLiveEstimatorEntrance")
+            set(wanted 1)
+        endif()
+        list(LENGTH others other_count)
+        if(NOT hits EQUAL wanted OR other_count GREATER 0)
+            list(APPEND violations "the main names ${name} ${hits} times and ${other_count} other identifiers that contain it (${wanted} and none)")
+        endif()
+    endforeach()
+    a0_include_directives("${text}" estimate_includes computed_includes)
+    if(NOT estimate_includes EQUAL 1 OR computed_includes GREATER 0)
+        list(APPEND violations "the main includes the estimate header ${estimate_includes} times and ${computed_includes} computed names (once and none)")
+    endif()
     set(${out} "${violations}" PARENT_SCOPE)
 endfunction()
 # The violations of the text of one part of the stage 2 lanes.
@@ -1224,6 +1427,7 @@ set(expected_main_headers
     src/phase0/include/a0/phase0/experimental/live_hand_lane.hpp
     src/phase0/include/a0/phase0/experimental/live_placement.hpp
     src/phase0/include/a0/phase0/experimental/live_registration_display.hpp
+    src/phase0/include/a0/phase0/experimental/live_registration_estimate.hpp
     src/phase0/include/a0/phase0/experimental/live_registration_runtime.hpp
     src/phase0/include/a0/phase0/experimental/live_registration_tracker.hpp
     src/phase0/include/a0/phase0/experimental/live_view_frame_map.hpp
@@ -1424,9 +1628,17 @@ a0_check_model(product "${header_text}" "${header_text}" "${header_text}" header
 a0_check_forbidden("${agent_all}" agent_forbidden_violations)
 a0_check_still_channel(agent agent_still_violations)
 a0_check_snapshot_opens(agent_snapshot_violations)
+# The main unit alone may read the estimate header, at its one exact path.
+set(agent_ALLOWED_READS "${root_lower}/${estimate_header}")
 a0_check_files(agent agent_file_violations)
 a0_check_files(product product_file_violations)
-foreach(entry agent product header agent_file product_file agent_forbidden agent_still agent_snapshot)
+# The names of the estimate: the main unit at their fixed paths and counts, the product path not at all (but EstimateRegistrationOnGrid at
+# its own); who includes the estimate header, among the files of the main unit.
+a0_check_estimate_names(agent TRUE agent_estimate_violations)
+a0_check_estimate_names(product FALSE product_estimate_violations)
+a0_check_estimate_reads(agent agent_estimate_reads_violations)
+foreach(entry agent product header agent_file product_file agent_forbidden agent_still agent_snapshot agent_estimate product_estimate
+        agent_estimate_reads)
     foreach(violation IN LISTS ${entry}_violations)
         list(APPEND failures "[${entry}] ${violation}")
     endforeach()
@@ -1441,7 +1653,9 @@ foreach(unit_name IN LISTS unit_names)
     a0_check_files(unit_${unit_index} unit_file_violations)
     a0_check_allowed_once(unit_${unit_index} unit_once_violations)
     a0_check_record_boundary(unit_${unit_index} unit_record_violations)
-    foreach(violation IN LISTS unit_violations unit_file_violations unit_once_violations unit_record_violations)
+    # No other unit is allowed the paths of the estimate (EstimateRegistrationOnGrid stays allowed at its own two files).
+    a0_check_estimate_names(unit_${unit_index} FALSE unit_estimate_violations)
+    foreach(violation IN LISTS unit_violations unit_file_violations unit_once_violations unit_record_violations unit_estimate_violations)
         list(APPEND failures "[unit ${unit_name}] ${violation}")
     endforeach()
 endforeach()
@@ -1947,6 +2161,175 @@ a0_expect("the shutter opcode outside the product still gate" outside_opcode "0x
 set(once_probe_TEXT_1 "CreateFile2(0);")
 a0_check_allowed_once(once_probe outside_create)
 a0_expect("an unlisted CreateFile variant" outside_create "CreateFile stands in")
+# The second file of the estimate header for EstimateRegistrationOnGrid: once is allowed, twice is not.
+set(once_probe_PATH_1 "${root_lower}/${estimate_header}")
+set(once_probe_TEXT_1 "const auto result=cr::EstimateRegistrationOnGrid(a,b);")
+a0_check_allowed_once(once_probe once_copy)
+if(once_copy)
+    list(APPEND failures "the one call of the estimate on a grid in the estimate header is reported (${once_copy})")
+endif()
+set(once_probe_TEXT_1 "const auto result=cr::EstimateRegistrationOnGrid(a,b);\nconst auto again=cr::EstimateRegistrationOnGrid(a,b);")
+a0_check_allowed_once(once_probe once_copy)
+a0_expect("the estimate on a grid twice in the estimate header" once_copy "EstimateRegistrationOnGrid stands 2 times in live_registration_estimate[.]hpp")
+
+# The names of the estimate (estimate_names), on a small main unit with the fixed texts at their paths. The unchanged probe passes; each
+# copy below has one change made on purpose and must fail. The texts are the shapes of the real ones (a definition, a call, the entrance).
+set(estimate_header_path "${root_lower}/${estimate_header}")
+set(estimate_main_path "${root_lower}/${estimate_main}")
+set(estimate_grid_header_path "${root_lower}/src/m2/include/a0/m2/experimental/content_registration.hpp")
+set(estimate_composite_path "${root_lower}/src/phase0/include/a0/phase0/experimental/agent_stage2_composite.hpp")
+set(estimate_session_path "${root_lower}/src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v2_session.hpp")
+set(estimate_probe_header_text [==[
+[[nodiscard]] inline std::string LiveEstimateDetail(const GridRegistrationResult& result,const RegistrationGeometry& geometry){return {};}
+[[nodiscard]] inline LiveEstimateOutcome EstimateLiveRegistration(const LiveEstimatorInputs& in,const LiveEstimatorDesign& design){
+    const auto result=cr::EstimateRegistrationOnGrid(*in.camera_a,*in.camera_b);
+    outcome.detail=LiveEstimateDetail(result,settings.estimator.geometry);
+    return outcome;
+}
+[[nodiscard]] inline LiveEstimatorEntrance ConnectedLiveEstimatorEntrance(){
+    return [](const LiveEstimatorInputs& inputs){return EstimateLiveRegistration(inputs,kLiveEstimatorDesignDraft);};
+}
+]==])
+set(estimate_probe_main_text "WpdAgentStage2Boundaries ProductBoundaries() {\n    boundaries.live_estimate = ConnectedLiveEstimatorEntrance();\n}\n")
+# Sets estimate_probe_* to the unchanged small main unit: the grid estimator's header, the estimate header (in two sections, as a header
+# that includes another one is split), the composite and the session without a name, and the main.
+macro(a0_estimate_probe_reset)
+    set(estimate_probe_COUNT 6)
+    set(estimate_probe_PATH_1 "${estimate_grid_header_path}")
+    set(estimate_probe_TEXT_1 "[[nodiscard]] GridRegistrationResult EstimateRegistrationOnGrid(const BgrImage& camera_a,const BgrImage& camera_b);")
+    string(FIND "${estimate_probe_header_text}" "\n[[nodiscard]] inline LiveEstimateOutcome" estimate_probe_split)
+    set(estimate_probe_PATH_2 "${estimate_header_path}")
+    string(SUBSTRING "${estimate_probe_header_text}" 0 ${estimate_probe_split} estimate_probe_TEXT_2)
+    set(estimate_probe_PATH_3 "${estimate_header_path}")
+    string(SUBSTRING "${estimate_probe_header_text}" ${estimate_probe_split} -1 estimate_probe_TEXT_3)
+    set(estimate_probe_PATH_4 "${estimate_composite_path}")
+    set(estimate_probe_TEXT_4 "auto estimator=MakeRuntimeLiveEstimator(runtime,entrance,LiveRegistrationRangesOfSource(source));")
+    set(estimate_probe_PATH_5 "${estimate_session_path}")
+    set(estimate_probe_TEXT_5 "bool AskEstimate(std::uint32_t seen_serial);")
+    set(estimate_probe_PATH_6 "${estimate_main_path}")
+    set(estimate_probe_TEXT_6 "${estimate_probe_main_text}")
+endmacro()
+a0_estimate_probe_reset()
+string(FIND "${estimate_probe_TEXT_3}" "LiveEstimateOutcome" estimate_split)
+string(FIND "${estimate_probe_TEXT_2}" "LiveEstimateOutcome" estimate_split_early)
+if(estimate_probe_split LESS 1 OR estimate_split EQUAL -1 OR NOT estimate_split_early EQUAL -1)
+    list(APPEND failures "the probe of the estimate header is not split after its first definition: the count over two sections is not exercised")
+endif()
+a0_check_estimate_names(estimate_probe TRUE estimate_clean)
+if(estimate_clean)
+    list(APPEND failures "the check of the names of the estimate reports the unchanged probe (${estimate_clean})")
+endif()
+# name|section|text added to it (an empty section number adds a section at the given path)|expected
+foreach(copy
+        "the entrance in the composite|4|void injected(){auto e=ConnectedLiveEstimatorEntrance()@SC@}|ConnectedLiveEstimatorEntrance stands 1 times in agent_stage2_composite[.]hpp, which is not allowed it"
+        "the estimate called from the session|5|void injected(){EstimateLiveRegistration(in,design)@SC@}|EstimateLiveRegistration stands 1 times in wpd_camera_agent_v2_session[.]hpp, which is not allowed it"
+        "the detail in the session, in a string|5|const char* injected=\"LiveEstimateDetail\"@SC@|LiveEstimateDetail stands 1 times in wpd_camera_agent_v2_session[.]hpp"
+        "the entrance twice in the main|6|void injected(){boundaries.live_estimate = ConnectedLiveEstimatorEntrance()@SC@}|ConnectedLiveEstimatorEntrance stands 2 times in wpd_camera_agent_main[.]cpp [(]exactly 1[)]"
+        "the estimate named in the main|6|void injected(){(void)&EstimateLiveRegistration@SC@}|EstimateLiveRegistration stands 1 times in wpd_camera_agent_main[.]cpp, which is not allowed it"
+        "a third call of the estimate in its header|3|inline void injected(){EstimateLiveRegistration(in,design)@SC@}|EstimateLiveRegistration stands 3 times in live_registration_estimate[.]hpp [(]exactly 2[)]"
+        "the estimate on a grid twice in the estimate header|2|const auto again=cr::EstimateRegistrationOnGrid(a,b)@SC@|EstimateRegistrationOnGrid stands 2 times in live_registration_estimate[.]hpp [(]exactly 1[)]"
+        "the estimate on a grid in the composite|4|void injected(){cr::EstimateRegistrationOnGrid(a,b)@SC@}|EstimateRegistrationOnGrid stands 1 times in agent_stage2_composite[.]hpp, which is not allowed it"
+        "a character added after the entrance|4|auto injected=ConnectedLiveEstimatorEntrance2()@SC@|ConnectedLiveEstimatorEntrance2 in agent_stage2_composite[.]hpp contains the name ConnectedLiveEstimatorEntrance"
+        "a character added before the estimate|5|auto injected=XEstimateLiveRegistration@SC@|XEstimateLiveRegistration in wpd_camera_agent_v2_session[.]hpp contains the name EstimateLiveRegistration"
+        "a character added after the entrance, in the main|6|auto injected=ConnectedLiveEstimatorEntrance_()@SC@|ConnectedLiveEstimatorEntrance_ in wpd_camera_agent_main[.]cpp contains the name"
+        "the estimate in a header of another path|7|inline void injected(){EstimateLiveRegistration(in,design)@SC@}|EstimateLiveRegistration stands 1 times in live_registration_estimate_copy[.]hpp, which is not allowed it")
+    string(REPLACE "|" ";" fields "${copy}")
+    list(GET fields 0 name)
+    list(GET fields 1 section)
+    list(GET fields 2 added)
+    list(GET fields 3 expected)
+    string(REPLACE "@SC@" ";" added "${added}")
+    a0_estimate_probe_reset()
+    if(section GREATER estimate_probe_COUNT)
+        set(estimate_probe_COUNT ${section})
+        set(estimate_probe_PATH_${section} "${root_lower}/src/phase0/include/a0/phase0/experimental/live_registration_estimate_copy.hpp")
+        set(estimate_probe_TEXT_${section} "")
+    endif()
+    string(APPEND estimate_probe_TEXT_${section} "\n${added}\n")
+    a0_check_estimate_names(estimate_probe TRUE estimate_copy)
+    a0_expect("the estimate: ${name}" estimate_copy "${expected}")
+endforeach()
+# Taken away: a listed file that the unit reads holds the name less often than listed.
+a0_estimate_probe_reset()
+string(REPLACE "outcome.detail=LiveEstimateDetail(result,settings.estimator.geometry);" "" estimate_probe_TEXT_3 "${estimate_probe_TEXT_3}")
+a0_check_estimate_names(estimate_probe TRUE estimate_copy)
+a0_expect("the estimate: the detail no longer called" estimate_copy "LiveEstimateDetail stands 1 times in live_registration_estimate[.]hpp [(]exactly 2[)]")
+a0_estimate_probe_reset()
+set(estimate_probe_TEXT_6 "WpdAgentStage2Boundaries ProductBoundaries() {\n}\n")
+a0_check_estimate_names(estimate_probe TRUE estimate_copy)
+a0_expect("the estimate: the entrance no longer given" estimate_copy "ConnectedLiveEstimatorEntrance stands 0 times in wpd_camera_agent_main[.]cpp [(]exactly 1[)]")
+# Another unit and the product path: the unchanged texts of the main unit are refused there (the names of scope main), while the declaration
+# of the estimate on a grid in its own header stays allowed.
+a0_estimate_probe_reset()
+a0_check_estimate_names(estimate_probe FALSE estimate_copy)
+a0_expect("the estimate: the estimate header in another unit" estimate_copy "EstimateLiveRegistration stands 2 times in live_registration_estimate[.]hpp, which is not allowed it")
+a0_expect("the estimate: the entrance in the main file of another unit" estimate_copy "ConnectedLiveEstimatorEntrance stands 1 times in wpd_camera_agent_main[.]cpp, which is not allowed it")
+set(estimate_probe_COUNT 1)
+a0_check_estimate_names(estimate_probe FALSE estimate_copy)
+if(estimate_copy)
+    list(APPEND failures "the declaration of the estimate on a grid in its own header is reported in another unit (${estimate_copy})")
+endif()
+
+# The estimate header among the reads: the forbidden include holds for every unit but the main unit at its one exact path.
+set(conditional_probe_COUNT 1)
+set(conditional_probe_RAW_1 "${root_path}/${estimate_header}")
+a0_check_files(conditional_probe conditional_violations)
+a0_expect("the estimate header read by another unit" conditional_violations "reads /live_registration_estimate[.]hpp")
+set(conditional_probe_ALLOWED_READS "${root_lower}/${estimate_header}")
+a0_check_files(conditional_probe conditional_violations)
+if(conditional_violations MATCHES "live_registration_estimate")
+    list(APPEND failures "the main unit's read of the estimate header at its exact path is reported (${conditional_violations})")
+endif()
+file(WRITE "${WORK_DIR}/live_registration_estimate.hpp" "#pragma once\n")
+set(conditional_probe_RAW_1 "${WORK_DIR}/live_registration_estimate.hpp")
+a0_check_files(conditional_probe conditional_violations)
+a0_expect("an estimate header at another path, read by the main unit" conditional_violations "reads /live_registration_estimate[.]hpp")
+unset(conditional_probe_ALLOWED_READS)
+
+# Who includes the estimate header, among the files of the main unit (copies of the main and of the v2 session, judged by the real paths).
+file(READ "${root_path}/${estimate_main}" estimate_main_raw)
+file(READ "${root_path}/src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v2_session.hpp" estimate_session_raw)
+set(estimate_include "#include \"a0/phase0/experimental/live_registration_estimate.hpp\"")
+# Writes the two copies and returns the violations of a0_check_estimate_reads on them.
+function(a0_estimate_reads_of main_text session_text out)
+    file(WRITE "${WORK_DIR}/reads_main.cpp" "${main_text}")
+    file(WRITE "${WORK_DIR}/reads_session.hpp" "${session_text}")
+    set(reads_probe_COUNT 2)
+    set(reads_probe_RAW_1 "${root_path}/${estimate_main}")
+    set(reads_probe_READ_FILE_1 "${WORK_DIR}/reads_main.cpp")
+    set(reads_probe_RAW_2 "${root_path}/src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v2_session.hpp")
+    set(reads_probe_READ_FILE_2 "${WORK_DIR}/reads_session.hpp")
+    a0_check_estimate_reads(reads_probe result)
+    set(${out} "${result}" PARENT_SCOPE)
+endfunction()
+string(FIND "${estimate_main_raw}" "${estimate_include}" estimate_include_at)
+if(estimate_include_at EQUAL -1)
+    list(APPEND failures "the main does not include the estimate header in the form the copies change: the check of who includes it is not exercised")
+endif()
+a0_estimate_reads_of("${estimate_main_raw}" "${estimate_session_raw}" reads_result)
+if(reads_result)
+    list(APPEND failures "the check of who includes the estimate header reports the unchanged main and session (${reads_result})")
+endif()
+a0_estimate_reads_of("${estimate_main_raw}" "${estimate_session_raw}\n// ${estimate_include}\n" reads_result)
+if(reads_result)
+    list(APPEND failures "the check of who includes the estimate header counts an include behind a comment (${reads_result})")
+endif()
+a0_estimate_reads_of("${estimate_main_raw}" "${estimate_session_raw}\n${estimate_include}\n" reads_result)
+a0_expect("the estimate header included by the v2 session as well" reads_result "wpd_camera_agent_v2_session[.]hpp includes the estimate header")
+string(REPLACE "${estimate_include}" "" estimate_main_without "${estimate_main_raw}")
+a0_estimate_reads_of("${estimate_main_without}" "${estimate_session_raw}\n${estimate_include}\n" reads_result)
+a0_expect("the estimate header included by the v2 session in place of the main" reads_result "included 1 times in the unit and 0 times by wpd_camera_agent_main[.]cpp")
+a0_estimate_reads_of("${estimate_main_raw}" "${estimate_session_raw}\n#include A0_INJECTED_HEADER\n" reads_result)
+a0_expect("a computed include in the v2 session" reads_result "wpd_camera_agent_v2_session[.]hpp includes a name that is not written in quotes")
+a0_estimate_reads_of("${estimate_main_raw}" "${estimate_session_raw}\n  #  include <a0\\phase0\\experimental\\live_registration_estimate.hpp> // [x;y]\n" reads_result)
+a0_expect("the estimate header included with backslashes and a comment" reads_result "wpd_camera_agent_v2_session[.]hpp includes the estimate header")
+
+# A comment in the main changes nothing: the main with the names and the include in comments has the same violations as the real main.
+a0_strip_comments("${main_raw}\n// boundaries.live_estimate = ConnectedLiveEstimatorEntrance();\n/* EstimateLiveRegistration(in,design); */\n// ${estimate_include}\n" commented_main)
+a0_check_stage3_main("${commented_main}" commented_violations)
+if(NOT "${commented_violations}" STREQUAL "${main_violations}")
+    list(APPEND failures "the check of the main counts a name or an include behind a comment (${commented_violations})")
+endif()
 
 foreach(change
         "v2_dispatcher|WpdCameraAgentV3Dispatcher<ProductSession>|WpdCameraAgentV2Dispatcher<ProductSession>|names the stage 3 dispatcher 0"
@@ -1955,7 +2338,18 @@ foreach(change
         "check_hold|boundaries.encoder =|boundaries.check_hold = {}@SC@\n    boundaries.encoder =|gives the stage 2 session check_hold"
         "second_boundaries|WpdAgentStage2Boundaries boundaries@SC@|WpdAgentStage2Boundaries boundaries@SC@\n    WpdAgentStage2Boundaries other@SC@|made 2 times"
         "capture|return boundaries@SC@|session.ApplyCapture()@SC@\n    return boundaries@SC@|names ApplyCapture"
-        "abandoned_served|EndWithoutReleasingLease(kExitLeaseFailed)@SC@|Log(\"lease=abandoned\")@SC@|does not end before it serves")
+        "abandoned_served|EndWithoutReleasingLease(kExitLeaseFailed)@SC@|Log(\"lease=abandoned\")@SC@|does not end before it serves"
+        "entrance_twice|boundaries.live_estimate = ConnectedLiveEstimatorEntrance()@SC@|boundaries.live_estimate = ConnectedLiveEstimatorEntrance()@SC@\n    boundaries.live_estimate = ConnectedLiveEstimatorEntrance()@SC@|names ConnectedLiveEstimatorEntrance 2 times"
+        "entrance_wrapped|boundaries.live_estimate = ConnectedLiveEstimatorEntrance()@SC@|boundaries.live_estimate = WrapEntrance(ConnectedLiveEstimatorEntrance())@SC@|body is not the fixed one"
+        "entrance_dropped|boundaries.live_estimate = ConnectedLiveEstimatorEntrance()@SC@|boundaries.live_estimate = {}@SC@|names ConnectedLiveEstimatorEntrance 0 times"
+        "entrance_outside|WpdAgentStage2Boundaries ProductBoundaries() {|auto injected_entrance = ConnectedLiveEstimatorEntrance()@SC@\nWpdAgentStage2Boundaries ProductBoundaries() {|names ConnectedLiveEstimatorEntrance 2 times"
+        "entrance_lookalike|boundaries.live_estimate = ConnectedLiveEstimatorEntrance()@SC@|boundaries.live_estimate = ConnectedLiveEstimatorEntrance2()@SC@|1 other identifiers that contain it"
+        "entrance_in_a_string|return boundaries@SC@|Log(\"ConnectedLiveEstimatorEntrance\")@SC@\n    return boundaries@SC@|names ConnectedLiveEstimatorEntrance 2 times"
+        "estimate_named|return boundaries@SC@|(void)&EstimateLiveRegistration@SC@\n    return boundaries@SC@|names EstimateLiveRegistration 1 times"
+        "detail_named_with_a_prefix|return boundaries@SC@|(void)&XLiveEstimateDetail@SC@\n    return boundaries@SC@|names LiveEstimateDetail 0 times and 1 other"
+        "second_boundaries_function|WpdAgentStage2Boundaries ProductBoundaries() {|WpdAgentStage2Boundaries ProductBoundaries() {}\nWpdAgentStage2Boundaries ProductBoundaries() {|defines ProductBoundaries 2 times"
+        "estimate_header_twice|#include \"a0/phase0/experimental/live_registration_estimate.hpp\"|#include \"a0/phase0/experimental/live_registration_estimate.hpp\"\n#include <a0/phase0/experimental/live_registration_estimate.hpp>|includes the estimate header 2 times"
+        "estimate_header_computed|#include \"a0/phase0/experimental/live_registration_estimate.hpp\"|#define A0_INJECTED_HEADER \"a0/phase0/experimental/live_registration_estimate.hpp\"\n#include A0_INJECTED_HEADER|includes the estimate header 0 times and 1 computed")
     string(REPLACE "|" ";" fields "${change}")
     list(GET fields 0 name)
     list(GET fields 1 from)

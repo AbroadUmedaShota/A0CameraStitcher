@@ -2553,6 +2553,20 @@ if(BUILD_TESTING)
             a0_defer_to_end_of_configure(a0_assert_no_link_dependency ${a0_agent_stage2_test}
                 FORBIDDEN_LIBRARIES a0_m2_content_registration a0_m2_capture_registration a0_m2_offline_stitcher)
         endforeach()
+        # The development preview and the camera agent place the live C the same way from the same Live View (#351, #437, the agreement (b)): the
+        # window's assembly of the shared functions against the real stage 2 dispatcher and session, with the scripted entrance and with the real
+        # estimator (this test links the estimator; the stage 2 tests above do not). No camera, no pipe, no window.
+        add_executable(a0_live_estimate_dev_operator_agreement_tests tests/live_estimate_dev_operator_agreement_tests.cpp)
+        target_include_directories(a0_live_estimate_dev_operator_agreement_tests PRIVATE src/phase0/include src/common/include tests)
+        target_compile_definitions(a0_live_estimate_dev_operator_agreement_tests PRIVATE UNICODE _UNICODE NOMINMAX)
+        target_link_libraries(a0_live_estimate_dev_operator_agreement_tests PRIVATE ${a0_agent_stage2_libraries} ${a0_agent_stage2_test_libraries}
+            a0_m2_content_registration a0_live_view_map_nominal)
+        if(MSVC)
+            target_compile_options(a0_live_estimate_dev_operator_agreement_tests PRIVATE /W4 /permissive- /EHsc /fp:precise /utf-8)
+        endif()
+        add_test(NAME live_estimate_dev_operator_agreement_contracts COMMAND a0_live_estimate_dev_operator_agreement_tests "${CMAKE_SOURCE_DIR}"
+            "${CMAKE_SOURCE_DIR}/tests/fixtures/rig-profile-v2")
+        set_tests_properties(live_estimate_dev_operator_agreement_contracts PROPERTIES TIMEOUT 1800)
     endif()
 
     add_executable(a0_dual_bound_live_view_tests
@@ -3348,12 +3362,13 @@ endif()
 #    and tests/wpd_camera_agent_product_path_probe.cpp (the product camera, its core and its gate), with the definitions, include paths and
 #    options of the Agent target. They run on every build, so the text that the checks read is never older than the headers.
 #  - wpd_camera_agent_source_contracts: forbidden words, #if, environment and registry reads, and the one send port behind the gate, over all
-#    of those translation units.
+#    of those translation units; the names of the estimate of the live C at their fixed paths and counts only (the main gives its entrance).
 #  - wpd_camera_agent_map_contracts: the linker map of the Agent holds no development, SDK, card-deletion or environment-reading symbol, no
-#    condition writer or development capture path, and holds the stage 3 dispatcher.
+#    condition writer or development capture path, the estimate of the live C from the main object only, and holds the stage 3 dispatcher.
 #  - wpd_camera_agent_entry_contracts: three options only, arguments checked before the lease, the stage 3 dispatcher and session in the
 #    main; bad invocations exit with 2.
-#  - wpd_camera_agent_session_contracts: the session source does not call a function that sends to the camera.
+#  - wpd_camera_agent_session_contracts: the session source does not call a function that sends to the camera, and the files of the
+#    estimate's path name nothing of the way to the camera.
 if(BUILD_TESTING AND A0_BUILD_WPD_CAMERA_AGENT AND MSVC)
     set(a0_agent_check_dir "${CMAKE_BINARY_DIR}/wpd_camera_agent_source_check")
     set(a0_agent_definitions "$<TARGET_PROPERTY:A0CameraStitcher.WpdCameraAgent,COMPILE_DEFINITIONS>")
