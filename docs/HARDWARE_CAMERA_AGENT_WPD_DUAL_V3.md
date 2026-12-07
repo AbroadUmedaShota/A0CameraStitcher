@@ -27,6 +27,7 @@ Issue: #351（ADR-0050 の段 3）· 土台: `docs/HARDWARE_CAMERA_AGENT_WPD_DUA
 | `compositeFrame` | 合成ライブ画像に、その画像の継ぎ目の列 `seamColumn` を追加 |
 | `recordingDestinationPreparation` | v3 で増えた任意の操作。組み込んだ Agent だけが受ける（下の「記録先の準備」） |
 | `cameraSettings` | v3 で増えた任意の操作。設定の書き込みを組み込んだ Agent だけが受ける（下の「カメラの設定」） |
+| `seamView` | v3 で増えた任意の操作。最後に保存した合成の継ぎ目の窓の中身を持つ Agent だけが受ける（下の「原寸で継ぎ目を見る」） |
 
 画像はパイプで運ばない。結果の画像（合成と原画像）は Agent が決まりの置き場に書き、`state` はその `runId` と、画像ごとの SHA-256 と大きさだけを渡す。パスは載せない。WPF は `runId` から置き場のパスを自分の決まりで作り、SHA-256 と大きさで確かめてから開く。
 
@@ -181,6 +182,41 @@ Issue: #351（ADR-0050 の段 3）· 土台: `docs/HARDWARE_CAMERA_AGENT_WPD_DUA
 - client の検証（WPF と C++ の読み手が同じ物を見る）: `busy` と `step` が合う、`step` が `confirming` なら `view.confirmation` が真、`controls` が 8 つで決まった順、`panel` があれば `serial` が 1 以上・列の名が 5 つ・行が 7 つで決まった順・`difference` が 3 つの印のどれか・各行が登録の台の数のセルを登録順に持つ・読むだけの行は値があってドロップダウンが無い・選べる行はドロップダウン（1〜1,025 個）があって値が無い・`selected` が並びの中、`view` があれば `serial` が 1 以上で行が 32 まで。1 つでも外れたら不正な応答。`stopNotice` は `notice` と同じ文の規則（空でもよい・512 バイトまで）で、欄が足りない答えも不正な応答
 - 旧い版との混在: 固定の表は変えないので、`hello` と `state` は組み込みの有無で同じ。組み込んでいない Agent に送っても、知らない操作・押下として断られるだけで、Agent を信用しない扱いにはならない
 - 押下の印は設定の表（下の「押下の印の表」）
+
+### 原寸で継ぎ目を見る（任意の操作。#351、#418）
+
+撮影用アプリの撮影結果の［詳細確認（継ぎ目・原寸）］の窓が見る物。最後に保存した合成（保存 JPEG）の大きさ・継ぎ目の列・「継ぎ目へ」の点・原寸で並べる上中下の 3 つの範囲・升・題・案内・数字の行・ボタンと案内の文を、共有の部品 `SeamView`（`seam_view.hpp`。検査用の窓 StillReview と同じ関数）が 1 回だけ作り、Agent が載せる。WPF は渡された列・範囲・文で保存 JPEG を描くだけで、位置も文も作らない。画像は線で運ばず、結果の画像と同じく `runId` から置き場のパスを作って SHA-256 と大きさで確かめてから開く。
+
+操作 `seamView` は、その答えを持つ Agent だけが受ける。持たない Agent は `UnsupportedOperation` で断る（見本 `seam-view-unsupported`）。押下は無い（新しい押下も断りの符号も作らない）。`hello`・断りの符号の表・`state.presses[]` に入らない（表は上の 11 個と 17 個、断りの符号は 21 個のまま）。撮影結果の形も変えない。WPF は最初の `seamView` が `UnsupportedOperation` なら入口を出さない。今の製品の Agent は、この操作を `UnsupportedOperation` で断る（答えを作る session は後の票 A3 で足す ※未実装）。
+
+`seamView` の `payload` は `{}`。欄を足した要求は `UnexpectedField` で断る（見本 `seam-view-extra-field`）。答えの `resultCode` は `SeamView`。見る合成が無い時の `payload` は `present` 偽の 1 欄だけ（見本 `seam-view-absent`）。ある時の `payload` は次の欄（見本 `seam-view-available`・`seam-view-unavailable`）。
+
+| 欄 | 中身 |
+| --- | --- |
+| `present` | 見る合成があるか。偽なら、ほかの欄は無い |
+| `runId` | その合成の run id。どの画像かを照合するためだけに使い、画面にもログにも出さない |
+| `jpegSha256` | 保存 JPEG の SHA-256。照合用で、画面にもログにも出さない |
+| `width`・`height` | 保存 JPEG の大きさ（1〜65,535） |
+| `seam` | 継ぎ目。`available` が真なら `column`・`point`・`crops`、偽なら `reason` だけ（下） |
+| `cell` | 上中下の 1 つの升の大きさ `width`・`height` と、升の間 `gap`（画素。共有の部品の 481・640・8） |
+| `title` | 窓の題。組の番号は入れない |
+| `help` | 題の下の案内（共有の部品は 2 行） |
+| `summary` | 画像の上の行 |
+| `lines` | 数字の欄。空の行は空の文字列 |
+| `labels` | ボタンの文: `open`（入口）・`fit`（全体表示）・`actual`（100%）・`twice`（200%）・`toSeam`（継ぎ目へ）・`seamShow`・`seamHide`・`crops`（継ぎ目の上・中・下）・`cropsBack`（全体表示に戻る） |
+| `notices` | 画像の下の案内: `initial`・`seamShown`・`seamHidden`・`cropsShown`・`cropsBack`・`cropsUnavailable` |
+
+- `seam.available` が真の時: `column`（保存 JPEG の左端を 0 とする継ぎ目の列。`0 ≤ column < width`）、`point`（`x`・`y`。「継ぎ目へ」が中央に寄せる点。撮影結果の `gate.maxPx` と同じ書き方の符号なしの数で、半画素を持てる）、`crops`（上・中・下の順に 3 つ。各 `slot`・`left`・`top`・`width`・`height`・`seamIndex`・`label`）。1 つの範囲は保存 JPEG の中に収まる（`left + width ≤ width`、`top + height ≤ height`）。`seamIndex` は範囲の中の継ぎ目の列で `0 ≤ seamIndex < crop.width`。WPF は保存 JPEG をこの範囲で切り出して、原寸（保存 JPEG の 1 画素＝画面の 1 画素）で左から上・中・下の順に並べる
+- `seam.available` が偽の時（線形 feather で継ぎ目の列の記録が無い合成、範囲を切れない合成）: `reason`（空でない文）だけ。列・点・範囲は無い。窓は開き、倍率と移動は使えて、継ぎ目へ・継ぎ目の線・上中下は押せない
+- 4 台（2×2）が決まるまでは、`seam` は 1 つ。広げる時は版を改める。撮影用アプリと Agent は一緒に出すので、版をまたぐ互換は考えない（※仮定）
+
+欄の名前と並びは、共有の `SeamView`（`usable`・`width`・`height`・`seam_available`・`unavailable_reason`・`column`・`point`・`crops`・`cell`・`title`・`help`・`summary`・`lines`・`labels`・`notices`）から機械的に写した物。`usable` が偽の時は、`present` 偽で返す（※仮定。写す側は後の票 A3）。
+
+- 文は全部、共有の部品が作った物をそのまま載せる（Agent の通信の層でも WPF でも文を作らない）。文は台の名前（`CAM-A` など）を入れない（`IsWpdAgentV3DisplayText` の決まり）。時刻・日付・パス・識別子・run id の形も入れない。1 つの文は 512 バイトまで、並び（`help`・`summary`・`lines`）は 16 まで、答え全体は 1 MiB まで。上限は変えない。文が決まりを外れると答え全体が書けない（Agent は `AgentFailure`）ので、Agent は文を `FitPipeText` に通してから渡す
+- 共有の `SeamViewPanelLines` は、警告が多いと 16 行を超えうる。切り方（既存の「全件は記録とログにあります」で打ち切る）は写す側の票 A3 で決める（※要確認。この票は線の上限を変えない）
+- client の検証（WPF と C++ の読み手が同じ物を見る）: `present` を含む欄の過不足、`runId` と `jpegSha256` の形、大きさと升の範囲（`width`・`height`・升は 1〜65,535、`gap` は 0〜65,535）、`column` が画像の中、`point` の書き方、範囲が 3 つで上中下の順・画像の中・`seamIndex` が範囲の中、文の規則（`reason`・`title`・`help`・`summary`・`labels`・`notices`・各 `label` は空でなく、`lines` だけ空の行を許す）。1 つでも外れたら不正な応答。範囲外の数・負の数・小数の大きさ・文字列の数は、型の不一致として同じく断る
+- 断りは、要求の形の符号（`RequestTooLarge`・`MalformedEnvelope`・`UnexpectedField`・`InvalidFieldType`・`WpdDualProtocolRequired`・`InvalidRequestId`）と `UnsupportedOperation`・`AgentFailure` だけ。ほかの符号は不正な応答
+- 旧い版との混在: 固定の表は変えないので、`hello` と `state` は組み込みの有無で同じ。組み込んでいない Agent に送っても、知らない操作として断られるだけで、Agent を信用しない扱いにはならない
 
 ### `PressNotAllowed` の `code`
 
@@ -391,7 +427,7 @@ Agent が受けた `pressId` を覚える表は、v2 の 2 つにピント合わ
 
 ## 文の決まり
 
-v1・v2 の文の禁止の型を、v3 の全部の文の欄に当てる。文の欄は、`rows`・`resultRows`・`action`・`confirm` の 3 つの文・`warnings[].text`・`photoTilt.text`・`presses[].reason`・`capture.allowed.reason`・`pressRefusals[].text`・`level[].position`・`level[].text`・`stepPosition` の文・`settings.rows`・`settings.action`・`settings.confirm`。時刻・日付・パス・識別子・`serial` の字・32 桁以上の 16 進の連なりを文に入れない。止めの文は、台の名前（`CAM-B`）を入れてよい（ボタンの名前と同じ字にするため）。カメラの設定（任意）の文も、台の名前を入れてよい（開発用の画面の文をそのまま載せるため）。合成の位置の言葉には、v2 のとおり alias を書かない。
+v1・v2 の文の禁止の型を、v3 の全部の文の欄に当てる。文の欄は、`rows`・`resultRows`・`action`・`confirm` の 3 つの文・`warnings[].text`・`photoTilt.text`・`presses[].reason`・`capture.allowed.reason`・`pressRefusals[].text`・`level[].position`・`level[].text`・`stepPosition` の文・`settings.rows`・`settings.action`・`settings.confirm`。時刻・日付・パス・識別子・`serial` の字・32 桁以上の 16 進の連なりを文に入れない。止めの文は、台の名前（`CAM-B`）を入れてよい（ボタンの名前と同じ字にするため）。カメラの設定（任意）の文も、台の名前を入れてよい（開発用の画面の文をそのまま載せるため）。原寸で継ぎ目を見る（任意）の文（`title`・`help`・`summary`・`lines`・`labels`・`notices`・`seam.reason`・各 `crops[].label`）は、台の名前を入れない。合成の位置の言葉には、v2 のとおり alias を書かない。
 
 構造の欄の例外は 2 つだけ。
 
@@ -431,7 +467,7 @@ client は応答を受けたら、封筒と `payload` の項目の過不足に�
 
 ## 見本
 
-`tests/fixtures/wpd-camera-agent-v3/`（JSON と README）。README と `index.json` が一覧。`state` は、起動直後・ライブ（設定を読む前・未承認・承認済み・手で直した位置・［自動調整］で合わせた位置）・撮影の 3 段階・結果（合成・警告つき・写真から直した撮影・手の位置のまま直さなかった撮影・合成ができた組に止めが立つ形・期限・原画像だけ・条件が無い・失敗・設定で止まった 2 種）・止め（電源・カード・2 台・同じ台の 2 種・記録の中身が読めない・記録の置き場が無い・登録し直し・知らない記録・読めない）。カメラの設定（任意）の見本は `camera-settings-*` で、`index.json` の別の節 `cameraSettings` が一覧（`cases` の数と固定の表は変えない）。
+`tests/fixtures/wpd-camera-agent-v3/`（JSON と README）。README と `index.json` が一覧。`state` は、起動直後・ライブ（設定を読む前・未承認・承認済み・手で直した位置・［自動調整］で合わせた位置）・撮影の 3 段階・結果（合成・警告つき・写真から直した撮影・手の位置のまま直さなかった撮影・合成ができた組に止めが立つ形・期限・原画像だけ・条件が無い・失敗・設定で止まった 2 種）・止め（電源・カード・2 台・同じ台の 2 種・記録の中身が読めない・記録の置き場が無い・登録し直し・知らない記録・読めない）。カメラの設定（任意）の見本は `camera-settings-*` で、`index.json` の別の節 `cameraSettings` が一覧（`cases` の数と固定の表は変えない）。原寸で継ぎ目を見る（任意）の見本は `seam-view-*` で、同じく別の節 `seamView` が一覧。
 
 ## 決めていない所・※要確認
 
