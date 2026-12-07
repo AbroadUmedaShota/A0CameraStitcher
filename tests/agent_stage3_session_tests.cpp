@@ -5,6 +5,8 @@
 #include "record_root_test_seam.hpp"
 
 #include <algorithm>
+#include <array>
+#include <concepts>
 #include <condition_variable>
 #include <filesystem>
 #include <fstream>
@@ -13,6 +15,7 @@
 #include <mutex>
 #include <optional>
 #include <thread>
+#include <variant>
 
 namespace {
 namespace fs = std::filesystem;
@@ -1042,6 +1045,118 @@ void TestAfterCapturePlacement() {
     Check(state.placement.source == WpdAgentV3PlacementSource::None && state.placement.serial == 0, "a view that goes says no position");
 }
 
+// The seam view (optional, #351, #418) through the dispatcher: a session that has it and says so answers the operation with what it holds;
+// a session that says it does not, and a session with no such members at all (the product session today), answer UnsupportedOperation, and
+// a view that breaks the rules of the answer is an Agent failure. The fake sessions hold no camera and no record: only what the dispatcher
+// asks.
+template<class Session>
+concept HasSeamView = requires(Session& session) {
+    { session.SupportsSeamView() } -> std::same_as<bool>;
+    { session.SeamView() } -> std::same_as<WpdAgentV3SeamView>;
+};
+
+template<bool kHasSeamView>
+class SeamViewFakeSession final {
+public:
+    SeamViewFakeSession(bool offered, WpdAgentV3SeamView view) : offered_(offered), view_(std::move(view)) {}
+    std::vector<std::string> RegisteredAliases() { return kAliases; }
+    std::vector<WpdAgentV2StepSizeText> StepSizes() { return {}; }
+    std::variant<WpdAgentV3StatePayload, WpdAgentV3Rejection> State() { return WpdAgentV3Rejection::AgentFailure; }
+    std::optional<WpdAgentV3PressCode> Press(const WpdAgentV3Request&) { return std::nullopt; }
+    std::variant<WpdAgentFramePayload, WpdAgentV3Rejection> Frame(const std::string&) {
+        return WpdAgentV3Rejection::LiveViewFrameUnavailable;
+    }
+    std::variant<WpdAgentV2CompositeFramePayload, WpdAgentV3Rejection> CompositeFrame() {
+        return WpdAgentV3Rejection::CompositeFrameUnavailable;
+    }
+    void Tick() {}
+    void RequestStop() {}
+    void StopAndClose() {}
+    bool SupportsSeamView() const requires kHasSeamView { return offered_; }
+    WpdAgentV3SeamView SeamView() const requires kHasSeamView {
+        ++asked_;
+        return view_;
+    }
+    [[nodiscard]] unsigned Asked() const { return asked_; }
+
+private:
+    bool offered_;
+    WpdAgentV3SeamView view_;
+    mutable unsigned asked_{0};
+};
+
+WpdAgentV3SeamView MadeUpSeamView() {
+    WpdAgentV3SeamView view;
+    view.present = true;
+    view.run_id = "run-111-1";
+    view.jpeg_sha256 = std::string(64, 'a');
+    view.width = 2400;
+    view.height = 1800;
+    view.seam.available = true;
+    view.seam.column = 1203;
+    view.seam.point = {WpdAgentV3Measure{"1203.5"}, WpdAgentV3Measure{"900.0"}};
+    const std::array<std::uint32_t, 3> tops{0, 580, 1160};
+    for (std::size_t index = 0; index < tops.size(); ++index) {
+        view.seam.crops.push_back({static_cast<WpdAgentV3SeamCropSlot>(index), 963, tops[index], 481, 640, 240, "crop"});
+    }
+    view.cell = {481, 640, 8};
+    view.title = "title";
+    view.help = {"help"};
+    view.summary = {"summary"};
+    view.lines = {"line", ""};
+    view.labels = {"open", "fit", "actual", "twice", "to seam", "show", "hide", "crops", "back"};
+    view.notices = {"initial", "shown", "hidden", "crops shown", "crops back", "unavailable"};
+    return view;
+}
+
+WpdAgentV3Response AskSeamView(const std::function<std::string(const std::string&)>& handle) {
+    WpdAgentV3Request request;
+    request.request_id = "seam-view-ask";
+    request.operation = WpdAgentV3Operation::SeamView;
+    const auto answer = ParseWpdAgentV3Response(handle(BuildWpdAgentV3Request(request)), Expect::ForSeamView(request.request_id));
+    Check(answer.ok, "the dispatcher answered the seam view with an answer the reader reads");
+    return answer.response;
+}
+
+void TestSeamViewDispatch() {
+    using Offering = SeamViewFakeSession<true>;
+    using Plain = SeamViewFakeSession<false>;
+    static_assert(HasSeamView<Offering> && !HasSeamView<Plain>, "the two fake sessions are the two shapes the dispatcher tells apart");
+    const auto refused = [](const WpdAgentV3Response& response, WpdAgentV3Rejection refusal) {
+        return !response.success && response.result_code == WpdAgentV3RejectionCode(refusal);
+    };
+
+    Offering offering(true, MadeUpSeamView());
+    WpdCameraAgentV3Dispatcher<Offering> with(offering, 1, [] { return true; });
+    const auto answered = AskSeamView([&](const std::string& request) { return with.Handle(request); });
+    const auto* view = std::get_if<WpdAgentV3SeamView>(&answered.payload);
+    Check(answered.success && view != nullptr && view->present && view->width == 2400U && view->seam.crops.size() == 3U &&
+        view->lines.size() == 2U && view->lines[1].empty() && offering.Asked() == 1U,
+        "a session with the seam view answers with what it holds, once");
+    // The operation takes nothing and gives no press: another operation does not ask the session for the view.
+    WpdAgentV3Request hello;
+    hello.request_id = "seam-view-hello";
+    (void)with.Handle(BuildWpdAgentV3Request(hello));
+    Check(offering.Asked() == 1U, "only the seam view operation asks the session for the view");
+
+    Offering declining(false, MadeUpSeamView());
+    WpdCameraAgentV3Dispatcher<Offering> without(declining, 1, [] { return true; });
+    Check(refused(AskSeamView([&](const std::string& request) { return without.Handle(request); }), WpdAgentV3Rejection::UnsupportedOperation) &&
+        declining.Asked() == 0U, "a session that does not offer the seam view refuses it as an operation it does not know");
+
+    Plain plain(true, MadeUpSeamView());
+    WpdCameraAgentV3Dispatcher<Plain> bare(plain, 1, [] { return true; });
+    Check(refused(AskSeamView([&](const std::string& request) { return bare.Handle(request); }), WpdAgentV3Rejection::UnsupportedOperation),
+        "a session with no seam view at all refuses it as an operation it does not know");
+
+    auto broken_view = MadeUpSeamView();
+    broken_view.seam.crops.pop_back();
+    Offering broken(true, broken_view);
+    WpdCameraAgentV3Dispatcher<Offering> faulty(broken, 1, [] { return true; });
+    Check(refused(AskSeamView([&](const std::string& request) { return faulty.Handle(request); }), WpdAgentV3Rejection::AgentFailure),
+        "a view that breaks the rules is an Agent failure, never an answer the client must refuse");
+}
+
 // The button "自動調整" (#437) through the real dispatcher and session, on a stage 2 with the view of the position machine: the row and the
 // press are judged alike (Live, then an estimate that can be asked for); a taken press reaches the stage 2 button with the serial it carries,
 // also while an estimate runs (the stage 2 button decides what a stale serial or a second press does); the position it gives is said with
@@ -1223,6 +1338,7 @@ int main(int argc, char** argv) {
         TestSourceBoundaries(argv[1]);
         TestAfterCapturePlacement();
         TestAutoAdjust();
+        TestSeamViewDispatch();
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "Stage 3 session contracts: " << error.what() << '\n';

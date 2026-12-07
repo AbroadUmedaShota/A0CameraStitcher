@@ -45,7 +45,7 @@ struct WpdAgentV3Response {
     std::string result_code;
     std::variant<std::monostate, WpdAgentV3HelloPayload, WpdAgentV3StatePayload, WpdAgentV3PressPayload,
                  WpdAgentFramePayload, WpdAgentV2CompositeFramePayload, WpdAgentV3RefusalPayload,
-                 WpdAgentV3RecordingDestinationPreparation, WpdAgentV3CameraSettings>
+                 WpdAgentV3RecordingDestinationPreparation, WpdAgentV3CameraSettings, WpdAgentV3SeamView>
         payload;
 };
 
@@ -111,6 +111,12 @@ struct WpdAgentV3ResponseExpectation {
         WpdAgentV3ResponseExpectation expectation(WpdAgentV3Operation::CameraSettings, std::move(request_id));
         expectation.registered_aliases = std::move(registered_aliases);
         return expectation;
+    }
+
+    // The seam view of an Agent that offers it. It needs nothing of the request: the registered cameras are not in it. An Agent that
+    // does not offer it answers UnsupportedOperation, which is read as a refusal.
+    [[nodiscard]] static WpdAgentV3ResponseExpectation ForSeamView(std::string request_id) {
+        return WpdAgentV3ResponseExpectation(WpdAgentV3Operation::SeamView, std::move(request_id));
     }
 
     // Only a refusal is read. Without the press, a PressNotAllowed cannot be
@@ -974,6 +980,150 @@ namespace wpd_agent_v3_detail {
     }
 }
 
+// The reader of the answer to seamView: the documented fields only, each of its type and range. The rules that tie one field to
+// another (the crops inside the picture, the order of the slots, the sentences) are CheckWpdAgentV3SeamView, which the caller applies
+// after this. `{"present":false}` is the whole of an answer without a picture.
+[[nodiscard]] inline const char* ReadSeamViewState(const JsonValue& payload, WpdAgentV3SeamView& out) {
+    out = WpdAgentV3SeamView{};
+    constexpr auto limit = kWpdAgentV3SeamViewMaxDimension;
+    const auto string_of = [](const JsonValue& object, std::string_view name, std::string& text) {
+        const JsonValue* value = Member(object, name, JsonKind::string);
+        if (value == nullptr) return false;
+        text = value->string;
+        return true;
+    };
+    const auto strings_of = [](const JsonValue& object, std::string_view name, std::vector<std::string>& strings) -> const char* {
+        const JsonValue* list = Member(object, name, JsonKind::array);
+        if (list == nullptr) return "a list of sentences has the wrong type";
+        if (list->array.size() > kWpdAgentV3MaxRows) return "a list of sentences is longer than the limit";
+        strings.clear();
+        for (const auto& element : list->array) {
+            if (element.kind != JsonKind::string) return "a sentence of a list is not a string";
+            strings.push_back(element.string);
+        }
+        return nullptr;
+    };
+    const JsonValue* present = Member(payload, "present", JsonKind::boolean);
+    if (present == nullptr) return "the seam view present field has the wrong type";
+    if (!present->boolean) {
+        if (!HasExactKeys(payload, {"present"})) return "an answer without a picture has more than its one field";
+        return nullptr;
+    }
+    if (!HasExactKeys(payload, {"present", "runId", "jpegSha256", "width", "height", "seam", "cell", "title", "help", "summary",
+                                "lines", "labels", "notices"})) {
+        return "the seam view fields are not the documented fields";
+    }
+    out.present = true;
+    if (!string_of(payload, "runId", out.run_id) || !string_of(payload, "jpegSha256", out.jpeg_sha256)) {
+        return "a seam view picture identity field has the wrong type";
+    }
+    const auto width = ReadCount(payload.object.at("width"), 1U, limit);
+    const auto height = ReadCount(payload.object.at("height"), 1U, limit);
+    if (!width || !height) return "the seam view picture size has the wrong type or range";
+    out.width = *width;
+    out.height = *height;
+
+    const JsonValue* seam = Member(payload, "seam", JsonKind::object);
+    if (seam == nullptr) return "the seam has the wrong type";
+    const JsonValue* available = Member(*seam, "available", JsonKind::boolean);
+    if (available == nullptr) return "the seam availability has the wrong type";
+    out.seam.available = available->boolean;
+    if (available->boolean) {
+        if (!HasExactKeys(*seam, {"available", "column", "point", "crops"})) return "the seam fields are not the documented fields";
+        const auto column = ReadCount(seam->object.at("column"), 0U, limit);
+        if (!column) return "the seam column has the wrong type or range";
+        out.seam.column = *column;
+        const JsonValue* point = Member(*seam, "point", JsonKind::object);
+        if (point == nullptr || !HasExactKeys(*point, {"x", "y"})) return "the seam point is not the documented object";
+        if (const char* reason = ReadMeasure(point->object.at("x"), out.seam.point.x)) return reason;
+        if (const char* reason = ReadMeasure(point->object.at("y"), out.seam.point.y)) return reason;
+        const JsonValue* crops = Member(*seam, "crops", JsonKind::array);
+        if (crops == nullptr) return "the seam crops have the wrong type";
+        if (crops->array.size() > kWpdAgentV3SeamViewCropCount) return "the seam has more crops than the agreed three";
+        for (const auto& element : crops->array) {
+            if (!HasExactKeys(element, {"slot", "left", "top", "width", "height", "seamIndex", "label"})) {
+                return "a seam crop has fields that are not the documented fields";
+            }
+            const JsonValue* slot = Member(element, "slot", JsonKind::string);
+            const JsonValue* label = Member(element, "label", JsonKind::string);
+            if (slot == nullptr || label == nullptr) return "a seam crop field has the wrong type";
+            const auto known_slot = WpdAgentV3SeamCropSlotFromName(slot->string);
+            if (!known_slot.has_value()) return "a seam crop slot is unknown";
+            const auto left = ReadCount(element.object.at("left"), 0U, limit);
+            const auto top = ReadCount(element.object.at("top"), 0U, limit);
+            const auto crop_width = ReadCount(element.object.at("width"), 1U, limit);
+            const auto crop_height = ReadCount(element.object.at("height"), 1U, limit);
+            const auto seam_index = ReadCount(element.object.at("seamIndex"), 0U, limit);
+            if (!left || !top || !crop_width || !crop_height || !seam_index) {
+                return "a seam crop number has the wrong type or range";
+            }
+            out.seam.crops.push_back(WpdAgentV3SeamViewCrop{
+                *known_slot, *left, *top, *crop_width, *crop_height, *seam_index, label->string});
+        }
+    } else {
+        if (!HasExactKeys(*seam, {"available", "reason"})) return "the seam fields are not the documented fields";
+        if (!string_of(*seam, "reason", out.seam.reason)) return "the seam reason has the wrong type";
+    }
+
+    const JsonValue* cell = Member(payload, "cell", JsonKind::object);
+    if (cell == nullptr || !HasExactKeys(*cell, {"width", "height", "gap"})) return "the cell is not the documented object";
+    const auto cell_width = ReadCount(cell->object.at("width"), 1U, limit);
+    const auto cell_height = ReadCount(cell->object.at("height"), 1U, limit);
+    const auto cell_gap = ReadCount(cell->object.at("gap"), 0U, limit);
+    if (!cell_width || !cell_height || !cell_gap) return "a cell number has the wrong type or range";
+    out.cell = WpdAgentV3SeamViewCell{*cell_width, *cell_height, *cell_gap};
+
+    if (!string_of(payload, "title", out.title)) return "the seam view title has the wrong type";
+    if (const char* reason = strings_of(payload, "help", out.help)) return reason;
+    if (const char* reason = strings_of(payload, "summary", out.summary)) return reason;
+    if (const char* reason = strings_of(payload, "lines", out.lines)) return reason;
+
+    const JsonValue* labels = Member(payload, "labels", JsonKind::object);
+    if (labels == nullptr ||
+        !HasExactKeys(*labels, {"open", "fit", "actual", "twice", "toSeam", "seamShow", "seamHide", "crops", "cropsBack"})) {
+        return "the labels are not the documented object";
+    }
+    auto& words = out.labels;
+    if (!string_of(*labels, "open", words.open) || !string_of(*labels, "fit", words.fit) ||
+        !string_of(*labels, "actual", words.actual) || !string_of(*labels, "twice", words.twice) ||
+        !string_of(*labels, "toSeam", words.to_seam) || !string_of(*labels, "seamShow", words.seam_show) ||
+        !string_of(*labels, "seamHide", words.seam_hide) || !string_of(*labels, "crops", words.crops) ||
+        !string_of(*labels, "cropsBack", words.crops_back)) {
+        return "a seam view button word has the wrong type";
+    }
+    const JsonValue* notices = Member(payload, "notices", JsonKind::object);
+    if (notices == nullptr ||
+        !HasExactKeys(*notices, {"initial", "seamShown", "seamHidden", "cropsShown", "cropsBack", "cropsUnavailable"})) {
+        return "the notices are not the documented object";
+    }
+    auto& sentences = out.notices;
+    if (!string_of(*notices, "initial", sentences.initial) || !string_of(*notices, "seamShown", sentences.seam_shown) ||
+        !string_of(*notices, "seamHidden", sentences.seam_hidden) || !string_of(*notices, "cropsShown", sentences.crops_shown) ||
+        !string_of(*notices, "cropsBack", sentences.crops_back) ||
+        !string_of(*notices, "cropsUnavailable", sentences.crops_unavailable)) {
+        return "a seam view notice has the wrong type";
+    }
+    return nullptr;
+}
+
+// The refusals an answer to seamView may carry: those of the request's form, and UnsupportedOperation, which an Agent built without
+// the seam view answers. The operation has no payload, no press and no camera, so no other refusal can be its own.
+[[nodiscard]] constexpr bool IsSeamViewRefusal(WpdAgentV3Rejection refusal) noexcept {
+    switch (refusal) {
+    case WpdAgentV3Rejection::RequestTooLarge:
+    case WpdAgentV3Rejection::MalformedEnvelope:
+    case WpdAgentV3Rejection::UnexpectedField:
+    case WpdAgentV3Rejection::InvalidFieldType:
+    case WpdAgentV3Rejection::WpdDualProtocolRequired:
+    case WpdAgentV3Rejection::InvalidRequestId:
+    case WpdAgentV3Rejection::UnsupportedOperation:
+    case WpdAgentV3Rejection::AgentFailure:
+        return true;
+    default:
+        return false;
+    }
+}
+
 [[nodiscard]] inline const char* ReadRecordingDestinationPreparation(
     const JsonValue& payload, WpdAgentV3RecordingDestinationPreparation& out) {
     if (!HasExactKeys(payload, {"status", "allowed", "reason", "rows"})) {
@@ -1136,6 +1286,9 @@ namespace wpd_agent_v3_detail {
             !IsCameraSettingsRefusal(*rejection, settings_press)) {
             return violation("the refusal code is not a code of the camera settings");
         }
+        if (expectation.operation == WpdAgentV3Operation::SeamView && !IsSeamViewRefusal(*rejection)) {
+            return violation("the refusal code is not a code of the seam view");
+        }
         const bool not_allowed = *rejection == WpdAgentV3Rejection::PressNotAllowed;
         const bool fields = not_allowed ? HasExactKeys(*payload, {"detail", "code"}) : HasExactKeys(*payload, {"detail"});
         if (!fields) return violation("the refusal payload fields are not the documented fields");
@@ -1174,7 +1327,8 @@ namespace wpd_agent_v3_detail {
         for (const WpdAgentV3Operation candidate :
              {WpdAgentV3Operation::Hello, WpdAgentV3Operation::State, WpdAgentV3Operation::Press,
               WpdAgentV3Operation::Frame, WpdAgentV3Operation::CompositeFrame,
-              WpdAgentV3Operation::RecordingDestinationPreparation, WpdAgentV3Operation::CameraSettings}) {
+              WpdAgentV3Operation::RecordingDestinationPreparation, WpdAgentV3Operation::CameraSettings,
+              WpdAgentV3Operation::SeamView}) {
             if (WpdAgentV3SuccessCode(candidate) == result_code->string) return candidate;
         }
         return std::nullopt;
@@ -1259,6 +1413,13 @@ namespace wpd_agent_v3_detail {
             return violation(reason);
         }
         response.payload = std::move(settings);
+        break;
+    }
+    case WpdAgentV3Operation::SeamView: {
+        WpdAgentV3SeamView view;
+        if (const char* reason = ReadSeamViewState(*payload, view)) return violation(reason);
+        if (const char* reason = CheckWpdAgentV3SeamView(view)) return violation(reason);
+        response.payload = std::move(view);
         break;
     }
     }

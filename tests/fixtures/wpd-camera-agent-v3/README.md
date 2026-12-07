@@ -114,3 +114,19 @@
 - 見本の serial は、新しく立てた Agent で、ライブを人が止めてからパネルを開いた時の数（パネルを開くと `panel.serial` 1・`view` は無し、「N 件を書き込む…」で `view.serial` 2 を消して 3 の確認、書くと 4 の結果と `panel.serial` 2）。ライブの再開などで画面を片付けると数は進む
 - 同じ形を本物のセッションが返す事（A2 の票）は、まだ突き合わせていない（※未検証）
 - 組: `camera-settings-press-pick` の `seenPanelSerial` は `camera-settings-panel-opened` の `panel.serial`、`entry` 2 は CAM-B の ISO の並びの 3 番目（200）。`camera-settings-press-confirm` の `seenViewSerial` は `camera-settings-confirming` の `view.serial`。`camera-settings-press-stale` は `camera-settings-written-match`（`panel.serial` 2）の後に、古い 1 を送った時
+
+## 原寸で継ぎ目を見る（任意。#351、#418）
+
+継ぎ目の窓の操作 `seamView` の見本。`index.json` の `cases` には入れず、別の節 `seamView` に一覧と表（`slots`・`limits`）を置く（`cases` の数と固定の表は変えない）。名は `seam-view-` で始める。`offered` が偽の事例は、組み込んでいない Agent の答え。
+
+| 見本 | 状態 |
+| --- | --- |
+| `seam-view-available` | 保存した合成がある。継ぎ目の列・「継ぎ目へ」の点・上中下の 3 つの範囲・升・題・案内・数字の行・ボタンと案内の文を全部載せた形 |
+| `seam-view-unavailable` | 継ぎ目の列の記録が無い合成（線形 feather）。`seam` は `available` 偽と `reason` だけで、列・点・範囲は無い。ほかの欄は変わらない |
+| `seam-view-absent` | 見る合成が無い。`{"present": false}` だけ |
+| `seam-view-unsupported` | 組み込んでいない Agent の `UnsupportedOperation`。撮影用アプリは入口を出さない |
+| `seam-view-extra-field` | 要求に欄を足した時の `UnexpectedField`（操作は中身を持たない） |
+
+- 値は全部作り物（2400 × 1800 の画像、継ぎ目の列 1203、`run-111-1`、並びだけが意味を持つ SHA-256）。上中下の範囲は、共有の計画（升 481 × 640・間 8）が作る形に合わせた（幅 481 で継ぎ目の列が中央の 240 番目。行は 0〜639・580〜1219・1160〜1799）
+- ボタンと案内の文は、共有の `seam_view_text.hpp` の文と同じ字。数字の行（`lines`）は、空の行を含む形の見本で、中身は作り物（※実際に共有の部品が作る文との字の一致は、セッションをつなぐ票 A3 の試験で見る。未検証）
+- `point` の `x`・`y` は、撮影結果の `gate.maxPx` と同じ書き方の数（整数部 9 桁まで・小数 6 桁まで・符号なし）。半画素を持てるように小数で書く

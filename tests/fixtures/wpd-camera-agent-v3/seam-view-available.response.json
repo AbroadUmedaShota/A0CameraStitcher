@@ -1,0 +1,91 @@
+{
+  "schemaVersion": "a0.camera-agent.wpd-dual.v3",
+  "simulation": false,
+  "marker": "WpdDual",
+  "requestId": "wd-0901",
+  "success": true,
+  "resultCode": "SeamView",
+  "payload": {
+    "present": true,
+    "runId": "run-111-1",
+    "jpegSha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    "width": 2400,
+    "height": 1800,
+    "seam": {
+      "available": true,
+      "column": 1203,
+      "point": {
+        "x": 1203.5,
+        "y": 900.0
+      },
+      "crops": [
+        {
+          "slot": "top",
+          "left": 963,
+          "top": 0,
+          "width": 481,
+          "height": 640,
+          "seamIndex": 240,
+          "label": "上 行 0〜639 / 中央の列 1203"
+        },
+        {
+          "slot": "middle",
+          "left": 963,
+          "top": 580,
+          "width": 481,
+          "height": 640,
+          "seamIndex": 240,
+          "label": "中 行 580〜1219 / 中央の列 1203"
+        },
+        {
+          "slot": "bottom",
+          "left": 963,
+          "top": 1160,
+          "width": 481,
+          "height": 640,
+          "seamIndex": 240,
+          "label": "下 行 1160〜1799 / 中央の列 1203"
+        }
+      ]
+    },
+    "cell": {
+      "width": 481,
+      "height": 640,
+      "gap": 8
+    },
+    "title": "A0 保存JPEGの確認（継ぎ目・原寸）",
+    "help": [
+      "保存JPEGの確認用です。「継ぎ目の上・中・下」で継ぎ目を原寸で見られます。位置は変えられません。",
+      "継ぎ目の線は「継ぎ目を表示」で桃色に重ねられます。"
+    ],
+    "summary": [
+      "保存JPEG（校正の写像） / 2400 × 1800 px  / G1（姿勢・紙面・紙の浮きを補正）  取付: 通常"
+    ],
+    "lines": [
+      "位置合わせを G1（姿勢・紙面・紙の浮きを補正）で行いました",
+      "",
+      "",
+      "明るさの比 A/B: 0.987〜1.012",
+      "色の比 A/B（B・G・R。B 全体に掛ける）: 1.021 / 1.005 / 0.994（紙の画素 183000）"
+    ],
+    "labels": {
+      "open": "詳細確認（継ぎ目・原寸）",
+      "fit": "全体表示",
+      "actual": "100%（等倍）",
+      "twice": "200%",
+      "toSeam": "継ぎ目へ",
+      "seamShow": "継ぎ目を表示",
+      "seamHide": "継ぎ目を隠す",
+      "crops": "継ぎ目の上・中・下",
+      "cropsBack": "全体表示に戻る"
+    },
+    "notices": {
+      "initial": "画像をドラッグして移動できます。",
+      "seamShown": "保存JPEGの継ぎ目を桃色の線で表示しています（確認用）。",
+      "seamHidden": "継ぎ目の線を隠しました。",
+      "cropsShown": "継ぎ目の上・中・下を原寸（保存JPEGの1画素＝画面の1画素）で並べています。左から上・中・下。「継ぎ目を表示」で桃色の線を重ねます。",
+      "cropsBack": "全体表示に戻しました。",
+      "cropsUnavailable": "この保存結果には継ぎ目の列の記録がない（線形 feather の合成）ため、継ぎ目の上・中・下を並べられません。"
+    }
+  }
+}
