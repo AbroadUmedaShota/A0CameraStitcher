@@ -2313,6 +2313,232 @@ void CheckCalibrationAnswer() {
     }
 }
 
+// The judgement of a Recalibration press the way the Agent makes it: the id goes to the ledger, then the session says whether the press
+// is refused now (`refusal`), and the answer is the one the Agent writes.
+std::string JudgeRecalibration(
+    const WpdAgentV3Request& request, WpdAgentV3PressLedger& ledger, const std::vector<std::string>& aliases,
+    std::optional<Code> refusal, bool& refused) {
+    const auto judgment = WpdAgentV3JudgePress(request, ledger, aliases, [&] { return refusal; });
+    refused = judgment.rejection.has_value();
+    return BuildWpdAgentV3PressAnswer(request, judgment);
+}
+
+// The samples of the section `calibration` of the index (#351, #439): the tables against the codec's, then every sample read and written
+// back the way the Agent and the client do. They are not among the cases, so that the counts and the fixed tables of v3 stay as they were.
+void CheckCalibrationSamples(const JsonValue& index, const fs::path& fixtures, const std::vector<std::string>& aliases) {
+    const auto& section = index.object.at("calibration").object;
+    Check(section.at("operation").string == WpdAgentV3OperationName(Operation::Calibration) &&
+        section.at("resultCode").string == WpdAgentV3SuccessCode(Operation::Calibration) &&
+        section.at("press").string == WpdAgentV3PressName(Press::Recalibration), "calibration index names");
+    const auto names = [&](const char* field, const auto& expected) {
+        Check(std::ranges::equal(Strings(section.at(field)), expected), "calibration index names/order", field);
+    };
+    names("phases", kWpdAgentV3CalibrationPhaseNames);
+    names("actions", kWpdAgentV3RecalibrationActionNames);
+    names("verdicts", kWpdAgentV3VerdictNames);
+    names("unverifiedKinds", kWpdAgentV3UnverifiedKindNames);
+    names("imageParts", kWpdAgentV3ImagePartNames);
+    names("marks", kWpdAgentV3MarkNames);
+    std::vector<std::string_view> own_codes;
+    for (const auto code : WpdAgentV3PressCodesOf(Press::Recalibration)) own_codes.push_back(WpdAgentV3PressCodeName(code));
+    names("pressNotAllowedCodes", own_codes);
+    const auto& limits = section.at("limits").object;
+    const auto limit = [&](const char* key, std::uint64_t expected) {
+        Check(limits.at(key).string == std::to_string(expected), "calibration index limit", key);
+    };
+    limit("maxRows", kWpdAgentV3MaxCalibrationRows);
+    limit("maxChoices", kWpdAgentV3MaxCalibrationChoices);
+    limit("maxImages", kWpdAgentV3MaxOutcomeImages);
+    limit("maxSequence", kWpdAgentV3MaxSequence);
+    limit("maxCounter", kWpdAgentV3MaxCounter);
+    limit("maxTextBytes", kWpdAgentMaxTextBytes);
+
+    // The fixed tables and the counts of the cases are the ones before: the part has no code and no press of the fixed table, and hello
+    // does not name it.
+    Check(kWpdAgentV3Presses.size() == 11U && kWpdAgentV3PressCodeNames.size() == 17U &&
+        own_codes.size() == 7U, "the recalibration is outside the fixed tables");
+    for (const auto& item : index.object.at("cases").array) {
+        Check(item.object.at("id").string.rfind("calibration", 0) != 0U, "the calibration samples are not among the cases",
+            item.object.at("id").string);
+    }
+    for (const auto press : Strings(index.object.at("presses"))) {
+        Check(press != section.at("press").string, "the press table of hello does not hold Recalibration", press);
+    }
+    const auto hello = ReadFile(fixtures / "hello.response.json");
+    Check(hello.find("Recalibration") == std::string::npos && hello.find("calibration") == std::string::npos,
+        "hello does not name the recalibration");
+
+    // Every calibration file of the folder is listed once, and every listed file is there.
+    std::set<std::string> listed;
+    for (const auto& item : section.at("cases").array) {
+        listed.insert(item.object.at("request").string);
+        listed.insert(item.object.at("response").string);
+    }
+    std::set<std::string> in_folder;
+    for (const auto& file : fs::directory_iterator(fixtures)) {
+        const auto name = file.path().filename().string();
+        if (name.starts_with("calibration")) in_folder.insert(name);
+    }
+    Check(listed == in_folder, "the calibration files of the folder are the files of the section", std::to_string(listed.size()) + " listed, " +
+        std::to_string(in_folder.size()) + " in the folder");
+
+    const WpdAgentV3PressPayload stand_in{.press = Press::Recalibration, .press_id = PressId(1)};
+    std::set<std::string> ids;
+    std::set<std::string> phases;
+    std::set<std::string> verdicts;
+    std::set<std::string> marks;
+    std::set<std::string> accepted_actions;
+    std::set<std::string> codes;
+    std::set<std::string> refused_results;
+    std::size_t states = 0, invalid = 0, read_refusals = 0, press_accepts = 0, press_refusals = 0;
+    for (const auto& item : section.at("cases").array) {
+        const auto& fields = item.object;
+        const auto& id = fields.at("id").string;
+        try {
+            Check(ids.insert(id).second, "calibration sample id is unique", id);
+            const auto& kind = fields.at("kind").string;
+            const bool offered = fields.at("offered").boolean;
+            const bool is_press = fields.at("operation").string == "press";
+            const auto request = ReadFile(fixtures / fields.at("request").string);
+            const auto answer = ReadFile(fixtures / fields.at("response").string);
+            const auto compact_answer = Compact(answer);
+            Check(FixtureTextIsClean(Parse(request)), id, "request fixture text");
+            // The two invalid answers that carry a forbidden sentence are the point of the sample.
+            if (kind != "invalid") Check(FixtureTextIsClean(Parse(answer)), id, "response fixture text");
+            const auto parsed = ParseWpdAgentV3Request(request, aliases, false, false, false, WpdAgentV3OptionalParts{.calibration = offered});
+            const std::string result_code = fields.at("resultCode").string;
+
+            if (!parsed.ok) {
+                // A request the Agent refuses by its form: the refusal is the one of the sample, in the bytes the Agent writes it, and the
+                // client's reader reads it as a refusal of the operation (of the press, for a press).
+                Check(kind == "refuse", id, "an accepted request is read");
+                Check(WpdAgentV3RejectionCode(parsed.rejection) == result_code, id, "the refusal of the request");
+                Check(BuildWpdAgentV3Rejection(parsed.rejection, parsed.request_id) == compact_answer, id, "rejection bytes");
+                const auto expectation = is_press ? Expectation::ForPress(parsed.request_id, stand_in)
+                                                  : Expectation::ForCalibration(parsed.request_id);
+                const auto received = ParseWpdAgentV3Response(answer, expectation);
+                Check(received.ok && !received.response.success && received.response.result_code == result_code,
+                    id, "the refusal is read: " + received.violation);
+                (is_press ? press_refusals : read_refusals) += 1;
+                refused_results.insert(result_code);
+                continue;
+            }
+
+            Check(kind != "refuse" || result_code == "PressNotAllowed" || result_code == "PressAlreadySeen", id,
+                "a refused request that is read is refused by the session or the ledger");
+            Check(WpdAgentV3OperationName(parsed.request.operation) == fields.at("operation").string, id, "request operation");
+            Check(BuildWpdAgentV3Request(parsed.request) == Compact(request), id, "request byte round trip");
+            const auto expectation = Expect(parsed.request, aliases);
+            const auto received = ParseWpdAgentV3Response(answer, expectation);
+
+            if (!is_press) {
+                Check(parsed.request.operation == Operation::Calibration, id, "the read is a calibration");
+                if (kind == "invalid") {
+                    // An answer that breaks one rule is a violation: nothing of it is handed on.
+                    Check(!received.ok && !received.violation.empty(), id, "an invalid answer is refused by the reader");
+                    ++invalid;
+                    continue;
+                }
+                Check(kind == "accept" && received.ok, id, received.violation);
+                if (!received.ok) continue;
+                ++states;
+                Check(received.response.success && received.response.result_code == result_code, id, "response code");
+                Check(Rewrite(received.response, expectation, aliases) == compact_answer, id, "response byte round trip");
+                const auto* calibration = std::get_if<WpdAgentV3Calibration>(&received.response.payload);
+                Check(calibration != nullptr, id, "the payload is a calibration");
+                if (calibration == nullptr) continue;
+                Check(CheckWpdAgentV3Calibration(*calibration) == nullptr, id, "the answer passes the check of the header");
+                Check(WpdAgentV3CalibrationPhaseName(calibration->phase) == fields.at("phase").string, id, "the phase of the sample");
+                phases.insert(std::string(WpdAgentV3CalibrationPhaseName(calibration->phase)));
+                marks.insert(std::string(WpdAgentV3MarkName(calibration->in_force.mark)));
+                Check(WpdAgentV3MarkName(calibration->in_force.mark) == fields.at("mark").string, id, "the mark of the sample");
+                if (calibration->outcome.has_value()) {
+                    const auto verdict = std::string(WpdAgentV3VerdictName(calibration->outcome->verdict));
+                    verdicts.insert(verdict);
+                    Check(verdict == fields.at("verdict").string, id, "the verdict of the sample");
+                } else {
+                    Check(fields.find("verdict") == fields.end(), id, "a sample without an outcome names no verdict");
+                }
+                // The answer is not the answer of another operation.
+                Check(!ParseWpdAgentV3Response(answer, Expectation::ForSeamView(parsed.request.request_id)).ok, id,
+                    "the answer is not the answer of another operation");
+                continue;
+            }
+
+            // A press: the ledger and the session judge it, and the answer is the Agent's bytes.
+            Check(parsed.request.press == Press::Recalibration, id, "the press is a Recalibration");
+            Check(received.ok, id, received.violation);
+            if (!received.ok) continue;
+            Check(Rewrite(received.response, expectation, aliases) == compact_answer, id, "response byte round trip");
+            WpdAgentV3PressLedger ledger;
+            bool refused = false;
+            if (const auto after = fields.find("after"); after != fields.end()) {
+                for (const auto& predecessor : Strings(after->second)) {
+                    const auto before = std::ranges::find_if(section.at("cases").array, [&](const JsonValue& row) {
+                        return row.object.at("id").string == predecessor;
+                    });
+                    if (before == section.at("cases").array.end()) throw std::logic_error("unknown fixture predecessor");
+                    const auto prior = ParseWpdAgentV3Request(ReadFile(fixtures / before->object.at("request").string), aliases,
+                        false, false, false, WpdAgentV3OptionalParts{.calibration = true});
+                    if (!prior.ok) throw std::logic_error("fixture predecessor cannot be read");
+                    bool prior_refused = true;
+                    Check(JudgeRecalibration(prior.request, ledger, aliases, std::nullopt, prior_refused) ==
+                        Compact(ReadFile(fixtures / before->object.at("response").string)) && !prior_refused, id, "predecessor judgment");
+                }
+            }
+            if (kind == "accept") {
+                ++press_accepts;
+                Check(JudgeRecalibration(parsed.request, ledger, aliases, std::nullopt, refused) == compact_answer && !refused, id,
+                    "the accepted press is judged to the bytes of the sample");
+                Check(received.response.success && result_code == "PressAccepted", id, "the press is accepted");
+                const auto* repeated = std::get_if<WpdAgentV3PressPayload>(&received.response.payload);
+                Check(repeated != nullptr && repeated->press == Press::Recalibration &&
+                    WpdAgentV3RecalibrationActionName(repeated->recalibration_action) == fields.at("action").string &&
+                    repeated->seen_flow_serial == parsed.request.seen_flow_serial &&
+                    repeated->seen_outcome_id == parsed.request.seen_outcome_id, id, "the acceptance repeats the press");
+                accepted_actions.insert(fields.at("action").string);
+                continue;
+            }
+            ++press_refusals;
+            refused_results.insert(result_code);
+            const auto code = fields.find("code");
+            const std::optional<Code> session_refusal = code == fields.end() ? std::nullopt : WpdAgentV3PressCodeFromName(code->second.string);
+            Check(code == fields.end() || session_refusal.has_value(), id, "the code of the sample is a code");
+            Check(JudgeRecalibration(parsed.request, ledger, aliases, session_refusal, refused) == compact_answer && refused, id,
+                "the refused press is judged to the bytes of the sample");
+            Check(!received.response.success && received.response.result_code == result_code, id, "the refusal is read");
+            if (code != fields.end()) {
+                Check(result_code == "PressNotAllowed", id, "only PressNotAllowed has a code");
+                const auto* payload = std::get_if<WpdAgentV3RefusalPayload>(&received.response.payload);
+                Check(payload != nullptr && payload->code == session_refusal, id, "the code is read");
+                codes.insert(code->second.string);
+            }
+        } catch (const std::exception& error) {
+            Check(false, id, error.what());
+        }
+    }
+    Check(states == 29U && invalid == 15U && read_refusals == 2U && press_accepts == 9U && press_refusals == 29U,
+        "calibration sample counts", std::to_string(states) + "/" + std::to_string(invalid) + "/" + std::to_string(read_refusals) + "/" +
+        std::to_string(press_accepts) + "/" + std::to_string(press_refusals));
+
+    // What the samples cover: every step, every verdict, every mark, every action and every code of the press.
+    std::set<std::string> every_phase;
+    for (const auto name : kWpdAgentV3CalibrationPhaseNames) every_phase.emplace(name);
+    Check(phases == every_phase, "every step has an answer");
+    Check(verdicts.size() == kWpdAgentV3VerdictNames.size(), "every verdict has an answer");
+    Check(marks.size() == kWpdAgentV3MarkNames.size(), "every mark has an answer");
+    Check(accepted_actions.size() == kWpdAgentV3RecalibrationActionNames.size(), "every action has an accepted press");
+    Check(codes.size() == own_codes.size(), "every code of the press has a refusal");
+    for (const char* needed : {"UnexpectedField", "InvalidFieldType", "UnknownPress", "InvalidPressId", "PressAlreadySeen",
+             "PressNotAllowed", "UnsupportedOperation"}) {
+        Check(refused_results.contains(needed), "a refusal of every kind has a sample", needed);
+    }
+
+    // An answer of the section is not an answer to another request: its id is the request's.
+    Check(!ParseWpdAgentV3Response(ReadFile(fixtures / "calibration-state-guide.response.json"), Expectation::ForCalibration("wd-0911")).ok,
+        "an answer for another request id is refused");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -2338,6 +2564,7 @@ int main(int argc, char** argv) {
         CheckRecalibrationLedger(aliases);
         CheckRecalibrationPress(aliases);
         CheckCalibrationAnswer();
+        CheckCalibrationSamples(index, fixtures, aliases);
     } catch (const std::exception& error) {
         Check(false, "unexpected exception", error.what());
     }
