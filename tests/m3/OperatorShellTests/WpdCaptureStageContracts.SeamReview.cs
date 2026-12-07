@@ -101,16 +101,39 @@ internal static partial class WpdCaptureStageContracts
         Check.True(Near(fit, model.Zoom) && fit < 1, "The whole picture is shrunk to fit and never enlarged.");
         Check.Equal(BitmapScalingMode.HighQuality, model.ScalingMode);
 
-        // "To the seam" goes to native size and centres on the Agent's point; the crops are left.
+        // "To the seam" centres on the Agent's point at the scale in use and never changes the scale; the crops are left.
+        // Basis: still_review_main.cpp, Command, lines 1069-1077 (id 103 calls LeaveSeamCrops, then sets the centre and constrains;
+        // only ids 100-102 set the zoom).
         var centred = 0;
         model.CenterRequested += (_, _) => centred++;
+        var fitZoom = model.Zoom;
         model.ToSeamCommand.Execute(null);
-        Check.Equal(WpdSeamReviewMode.Actual, model.Mode);
+        Check.True(model.Mode == WpdSeamReviewMode.Fit && Near(fitZoom, model.Zoom), "To the seam keeps the whole-picture view as it is.");
         Check.Equal(1, centred);
+        Check.True(Near(0, model.CenteredOffsets(1000, 700, 0, 0)!.Value.Horizontal) &&
+                   Near(0, model.CenteredOffsets(1000, 700, 0, 0)!.Value.Vertical),
+            "A picture that fits has nothing to scroll.");
+
+        model.ActualCommand.Execute(null);
+        model.ToSeamCommand.Execute(null);
+        Check.True(model.Mode == WpdSeamReviewMode.Actual && Near(1, model.Zoom), "To the seam keeps 100%.");
+        Check.Equal(2, centred);
         var offsets = model.CenteredOffsets(1000, 700, 1400, 1100)!.Value;
         Check.True(Near(available.Seam.Point!.X - 500, offsets.Horizontal) && Near(available.Seam.Point.Y - 350, offsets.Vertical),
             "The seam point is put in the middle of the viewport.");
-        Check.True(Near(0, model.CenteredOffsets(1000, 700, 0, 0)!.Value.Horizontal), "A picture that fits has nothing to scroll.");
+
+        model.TwiceCommand.Execute(null);
+        model.ToSeamCommand.Execute(null);
+        Check.True(model.Mode == WpdSeamReviewMode.Twice && Near(2, model.Zoom), "To the seam keeps 200%.");
+        offsets = model.CenteredOffsets(1000, 700, 3000, 2500)!.Value;
+        Check.True(Near(available.Seam.Point.X * 2 - 500, offsets.Horizontal) && Near(available.Seam.Point.Y * 2 - 350, offsets.Vertical),
+            "At 200% the point is centred at the doubled scale.");
+
+        model.ActualCommand.Execute(null);
+        model.ToggleCropsCommand.Execute(null);
+        model.ToSeamCommand.Execute(null);
+        Check.True(!model.IsCropsShown && model.Mode == WpdSeamReviewMode.Actual && model.Notice == available.Notices!.CropsBack,
+            "To the seam leaves the crops for the scale left and keeps that scale.");
 
         model.ToggleCropsCommand.Execute(null);
         Check.True(model.IsCropsShown && model.Mode == WpdSeamReviewMode.Crops && !model.IsPictureShown, "The crops replace the picture.");

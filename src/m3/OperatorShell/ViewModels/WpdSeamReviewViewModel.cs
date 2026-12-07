@@ -276,15 +276,14 @@ public sealed class WpdSeamReviewViewModel : ObservableObject
         Changed();
     }
 
-    // The point is where the Agent says the seam is, and the view is centred on it at the scale in use. The whole-picture view has
-    // nothing to scroll, so the move goes to native size, as the older detail window's seam command does.
+    // The point is where the Agent says the seam is, and the view is centred on it at the scale in use. The scale is never changed,
+    // as in the development review window (still_review_main.cpp, Command, id 103): the crops are left, then the view is centred
+    // and clamped. When the whole picture is shown there is nothing to scroll, so the request moves nothing.
     private void GoToSeam()
     {
         if (!SeamAvailable)
             return;
         LeaveCrops();
-        if (_zoomMode == WpdSeamReviewMode.Fit)
-            _zoomMode = WpdSeamReviewMode.Actual;
         Changed();
         CenterRequested?.Invoke(this, EventArgs.Empty);
     }
