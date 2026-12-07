@@ -4593,6 +4593,47 @@ void ScreenPanelPicks() {
     check(screen.PanelCancelAll() == 2 && screen.PanelDirty() == 0 && screen.PanelEntryCount() == 0 && screen.PanelShownValue(D810Camera::B, D810ChoiceItem::Iso) == 100, "panel: cancel drops every pick");
     check(s.bench.Writes() == 0 && s.bench.access.opens[0] == 1 && s.bench.access.opens[1] == 1, "panel: picks and cancels sent nothing and opened nothing");
 }
+// The status line in its two parts: what the line says first and the stop sentence after it (the camera agent carries them in fields of
+// its own), and the line for a field of a given size (the whole line when it fits, else the first part, never a cut sentence).
+std::size_t Utf8Size(const std::wstring& text) {
+    if (text.empty()) return 0;
+    return static_cast<std::size_t>(WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0, nullptr, nullptr));
+}
+void ScreenStatusLineParts() {
+    {
+        ScreenBench s(kChosenTable);
+        auto& screen = *s.screen;
+        check(OpenPanel(s) && screen.Status().capture_allowed, "line parts: the panel is open and nothing holds capture");
+        check(!screen.StatusLine().empty() && screen.StatusLineStop().empty() && screen.StatusLineWithoutStop() == screen.StatusLine(), "line parts: no stop sentence, one part");
+        check(screen.StatusLineForField(Utf8Size(screen.StatusLine())) == screen.StatusLine(), "line parts: a line that fits is given whole");
+        // What a close that gives Live back said: the status line, without the space the window puts before it.
+        D810SettingsPanelLiveHold live;
+        live.stopped_live = true;
+        D810SettingsHostConditions host;
+        host.ready = host.shown = host.live_stopped_and_closed = true;
+        const auto said = live.PressClose(screen, host);
+        check(said.action == D810SettingsPanelLiveHold::CloseAction::RestartLive && !said.said.empty() && said.said == screen.StatusLine() &&
+                said.text == L" " + said.said,
+            "line parts: a restart says what the close said, apart from the space the window adds");
+    }
+    {
+        ScreenBench s(kAdr38Table, true);
+        auto& screen = *s.screen;
+        s.bench.b.apply_as[0x5007] = 1100;
+        check(s.Copy() && s.Confirm() && !screen.Status().capture_allowed, "line parts: a mismatch holds capture");
+        check(screen.StatusLineStop().empty() && screen.StatusLineWithoutStop() == screen.StatusLine(), "line parts: a result line has no stop part");
+        check(OpenPanel(s), "line parts: the panel opens while capture is held");
+        const auto stop = screen.StatusLineStop();
+        check(!stop.empty() && stop == screen.CaptureRefusalText(), "line parts: the stop part is the sentence the capture refusal says");
+        const auto first = screen.StatusLineWithoutStop();
+        check(!first.empty() && first.find(stop) == std::wstring::npos && screen.StatusLine() == first + L" " + stop, "line parts: the line is its two parts with a space between");
+        const auto whole = Utf8Size(screen.StatusLine());
+        check(screen.StatusLineForField(whole) == screen.StatusLine() && screen.StatusLineForField(whole - 1) == first && screen.StatusLineForField(1) == first,
+            "line parts: whole when it fits, the first part when it does not");
+        // A line of another event drops the stop part.
+        check(screen.RequestPanelReread(true) && s.WaitIdle() && screen.StatusLineStop().empty(), "line parts: a later line has no stop part");
+    }
+}
 void ScreenPanelDiscards() {
     {
         // A reread with picks up: the count is said, the picks are gone, the model is the new read.
@@ -5879,6 +5920,7 @@ int main() {
     run("ScreenPanelProductTable", ScreenPanelProductTable);
     run("ScreenPanelPicks", ScreenPanelPicks);
     run("ScreenPanelDiscards", ScreenPanelDiscards);
+    run("ScreenStatusLineParts", ScreenStatusLineParts);
     run("ScreenPanelLocksAndFailures", ScreenPanelLocksAndFailures);
     run("ScreenChosenFlow", ScreenChosenFlow);
     run("ScreenChosenWhiteBalanceNote", ScreenChosenWhiteBalanceNote);
