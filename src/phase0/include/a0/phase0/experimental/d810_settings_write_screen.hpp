@@ -14,9 +14,10 @@
 //
 // There is no "undo" and no other way in. The values an operator picks in the panel are a draft: they reach a camera only as a
 // plan that the confirm button confirms (D810SettingsWriteController::PlanChosen, then Confirm and Execute).
-#if !defined(A0_ENABLE_WPD_SETTINGS_WRITE)
-#error "d810_settings_write_screen.hpp is only for targets built with A0_BUILD_WPD_SETTINGS_WRITE"
-#endif
+//
+// No conditional compilation (the camera agent reads only files without it). The development preview reaches this header only
+// through its entry, src/phase0/experimental/wpd_settings_write_preview_entry.hpp, which refuses to compile without
+// A0_ENABLE_WPD_SETTINGS_WRITE.
 #include "a0/phase0/experimental/wpd_settings_write.hpp"
 #include <future>
 #include <string_view>
@@ -789,22 +790,6 @@ public:
     void Stop() {
         if (stop_) stop_->store(true);
     }
-#if defined(A0_SETTINGS_WRITE_TEST_TABLES)
-    // Test builds only (the target that also has the table-taking controller): take a read made without a camera
-    // as the worker's result, so a confirmation can be put up for the window's own code to draw.
-    void TakePlanReadForTest(const D810PlanRead& read) { ApplyRead(read); }
-    // The same for the panel: a read made without a camera becomes the panel's model.
-    void TakePanelReadForTest(const D810PlanRead& read) { ApplyPanelRead(read); }
-    // The read made for "N 件を書き込む…" without a camera, from the picks now in the draft: the plan and its confirmation.
-    void TakeChosenReadForTest(const D810PlanRead& read) {
-        auto taken = read;
-        controller_.AcceptReadForTest(taken); // the read the plan is made from is the one the controller holds
-        choices_ = draft_.Choices();
-        ApplyChosenRead(taken);
-    }
-    // A finished run of a plan of `source` as the worker would hand it back.
-    void TakeRunForTest(const D810WriteRun& run, D810PlanSource source) { run_source_ = source; ApplyRun(run); }
-#endif
     // Waits for the worker (its cameras are closed when it returns) and takes its result.
     void Wait() {
         if (!worker_.valid()) return;
@@ -813,6 +798,9 @@ public:
     }
 
 private:
+    // The tests (tests/d810_settings_write_test_access.hpp) hand the screen a read or a run made without a camera, as the worker
+    // would, so a confirmation or a result can be put up for the window's own code to draw. No product file defines the friend.
+    friend struct D810SettingsWriteTestAccess;
     struct Outcome {
         D810WriteScreenStep step{};
         D810PlanRead read;

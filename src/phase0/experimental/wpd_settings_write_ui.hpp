@@ -3,18 +3,21 @@
 // (A0_ENABLE_WPD_SETTINGS_WRITE). The decisions (what each button may do, what is shown) are in
 // D810SettingsWriteScreen; this file opens the cameras, draws and hooks the buttons and the capture admission.
 //
-// The controller comes from the product entry point only: this build has no constructor that takes a
-// table, and the fixed product table decides every row (the rows of its stage; the sets are checked by the static_asserts after the table).
+// The controller comes from the product entry point only: no constructor that takes a table is public, and the
+// fixed product table decides every row (the rows of its stage; the sets are checked by the static_asserts after the table).
+// The shared parts are read through wpd_settings_write_preview_entry.hpp, which holds the A0_ENABLE_WPD_SETTINGS_WRITE guard.
+#if !defined(A0_ENABLE_WPD_SETTINGS_WRITE)
+#error "wpd_settings_write_ui.hpp is only for targets built with A0_BUILD_WPD_SETTINGS_WRITE"
+#endif
 #if defined(A0_SETTINGS_WRITE_TEST_TABLES)
-// The confirmation test build (CMake: a0_preview_settings_write_confirm_tests): the one executable that has the
-// table-taking constructor. Its main runs the camera-free confirmation smoke and nothing else.
-static_assert(kD810ControllerTestTables, "the confirmation test build has the table-taking constructor");
-#else
-static_assert(!kD810ControllerTestTables, "the preview never builds the contract tests' table constructor");
+// The confirmation test build (CMake: a0_preview_settings_write_confirm_tests): the one executable that reads the tests'
+// access (tests/d810_settings_write_test_access.hpp), and so the one that can hand a controller a table. Its main runs the
+// camera-free confirmation smoke and nothing else.
+static_assert(sizeof(D810SettingsWriteTestAccess)>0, "the confirmation test build has the tests' access");
+#endif
 static_assert(std::is_constructible_v<D810SettingsWriteController, D810SettingsJournal&, D810CameraOwnership&>, "the product entry point");
 static_assert(!std::is_constructible_v<D810SettingsWriteController, const D810WriteTable&, D810SettingsJournal&, D810CameraOwnership&>,
     "the preview cannot hand the controller a table");
-#endif
 
 // --- Opening a camera for the settings channel ---------------------------------------------------------------
 // The model and firmware version strings of the device object, read with the identity (no other Content,
@@ -213,7 +216,7 @@ void InitSettingsWrite(std::unique_ptr<D810SettingsJournal> journal,D810Settings
 void InitSettingsWriteWithTable(const D810WriteTable& table,std::unique_ptr<D810SettingsJournal> journal,D810SettingsWriteScreen::AccessFactory access){
     auto host=std::make_unique<SettingsWriteHost>();
     host->journal=journal?std::move(journal):std::make_unique<UnavailableSettingsWriteJournal>();
-    host->controller=std::make_unique<D810SettingsWriteController>(table,*host->journal,host->owner);
+    host->controller=D810SettingsWriteTestAccess::MakeController(table,*host->journal,host->owner);
     InstallSettingsWriteHost(std::move(host),std::move(access));
 }
 #endif
@@ -1254,7 +1257,7 @@ int RunSettingsWriteConfirmSmoke(){
         D810PlanRead read;read.complete=true;
         read.snapshots[0]=SmokeBody(250,800,200,4,3);
         read.snapshots[1]=more_alike?SmokeBody(125,800,400,2,2):SmokeBody(500,560,100,2,2);
-        screen->TakePlanReadForTest(read);
+        D810SettingsWriteTestAccess::TakePlanRead(*screen,read);
     };
     const auto confirm_enabled=[&]{return SettingsWriteButtonShown(settings_confirm_button) && IsWindowEnabled(settings_confirm_button)!=FALSE;};
     // The width at which every line (and the title) of the view is not cut, measured as the window draws them.
@@ -1382,7 +1385,7 @@ int RunSettingsWriteConfirmSmoke(){
         D810PlanRead read;read.complete=true;
         read.snapshots[0]=SmokeBody(250,800,200,0x8013,3);
         read.snapshots[1]=SmokeBody(250,800,100,2,2);
-        screen->TakePlanReadForTest(read);
+        D810SettingsWriteTestAccess::TakePlanRead(*screen,read);
     }
     check(resize(kD810WriteMinClientWidth,SettingsWriteMinClientHeight()));
     tick();
@@ -1554,7 +1557,7 @@ int RunSettingsWriteChosenSmoke(){
     for(int i=0;i<400 && SettingsWriteBusy();++i){tick();std::this_thread::sleep_for(std::chrono::milliseconds(5));}
     check(!SettingsPanelOpen() && opens->load()>=1 && screen->View() && screen->View()->title.find(L"設定の画面は開きません")!=std::wstring::npos);
     check(!shown(combo_ok(0,kIso)) && !shown(settings_panel_close_button) && enabled(settings_panel_open_button));
-    screen->TakePanelReadForTest(read_of(true,false)); // CAM-A's body is not verified
+    D810SettingsWriteTestAccess::TakePanelRead(*screen,read_of(true,false)); // CAM-A's body is not verified
     tick();
     check(SettingsPanelOpen() && screen->Panel() && PanelHoldsLive());
     check(!CanRestartPreview() && !shown(settings_panel_open_button) && enabled(settings_panel_close_button) && shown(settings_panel_write_button) && !enabled(settings_panel_write_button));
@@ -1631,7 +1634,7 @@ int RunSettingsWriteChosenSmoke(){
     InitSettingsWrite(std::make_unique<D810SettingsFileJournal>(folder),factory);
     screen=settings_write->screen.get();
     tick();
-    screen->TakePanelReadForTest(read_of(true,true)); // CAM-A's body matches the table
+    D810SettingsWriteTestAccess::TakePanelRead(*screen,read_of(true,true)); // CAM-A's body matches the table
     tick();
     fresh_cells();
     check(SettingsPanelOpen() && screen->Panel() && screen->PanelEditable());
@@ -1644,7 +1647,7 @@ int RunSettingsWriteChosenSmoke(){
         InitSettingsWriteWithTable(iso_only_a,std::make_unique<D810SettingsFileJournal>(folder),factory);
         screen=settings_write->screen.get();
         tick();
-        screen->TakePanelReadForTest(read_of(true,true));
+        D810SettingsWriteTestAccess::TakePanelRead(*screen,read_of(true,true));
         tick();
         fresh_cells();
         check(SettingsPanelOpen() && screen->Panel() && screen->PanelEditable());
@@ -1658,7 +1661,7 @@ int RunSettingsWriteChosenSmoke(){
     InitSettingsWriteWithTable(SmokeChosenTable(),std::make_unique<D810SettingsFileJournal>(folder),factory);
     screen=settings_write->screen.get();
     tick();
-    screen->TakePanelReadForTest(read_of(true,true));
+    D810SettingsWriteTestAccess::TakePanelRead(*screen,read_of(true,true));
     tick();
     check(SettingsPanelOpen() && screen->Panel() && screen->PanelEditable());
     {
@@ -1782,7 +1785,7 @@ int RunSettingsWriteChosenSmoke(){
     settings_write.reset();std::filesystem::remove_all(folder,ignored);capture_status.clear();
     InitSettingsWriteWithTable(SmokeChosenTable(),std::make_unique<D810SettingsFileJournal>(folder),factory);
     screen=settings_write->screen.get();
-    screen->TakePanelReadForTest(read_of(true,true));
+    D810SettingsWriteTestAccess::TakePanelRead(*screen,read_of(true,true));
     check(resize(kD810WriteMinClientWidth,SettingsWriteMinClientHeight()));
     tick();
     check(!enabled(settings_panel_write_button) && screen->ChosenOfferText(true).find(L"変更予定がありません")!=std::wstring::npos);
@@ -1813,7 +1816,7 @@ int RunSettingsWriteChosenSmoke(){
     {
         D810PlanRead read=read_of(true,true);
         read.snapshots[1]=SmokeBody(500,560,64,2,2);
-        screen->TakeChosenReadForTest(read);
+        D810SettingsWriteTestAccess::TakeChosenRead(*screen,read);
         const auto* view=screen->View();
         check(screen->ConfirmationShown() && view && view->confirmation && view->lines.size()==12 && view->lines.size()<=D810WriteViewMaxLines() && D810WriteViewFits(*view,SettingsWriteMinClientHeight(),PreviewLowerShift(kD810WriteMinClientWidth)));
         check(screen->Status().plan_pending && !screen->Status().plan_confirmed && screen->PanelOpen());
@@ -1856,7 +1859,7 @@ int RunSettingsWriteChosenSmoke(){
         // "やめる": back to the panel with the picks; a plan is made again from the picks.
         click(408,settings_discard_button);tick();
         check(screen->Step()==D810WriteScreenStep::Idle && screen->PanelDirty()==10 && screen->PanelEditable() && !shown(settings_confirm_button) && enabled(settings_panel_write_button));
-        screen->TakeChosenReadForTest(read);
+        D810SettingsWriteTestAccess::TakeChosenRead(*screen,read);
         paint();tick();
         check(screen->ConfirmationShown() && confirm_enabled());
         check(!shown(settings_panel_open_button) && ShownSiblingsOverlapping(settings_confirm_button)==0 && ShownSiblingsOverlapping(settings_discard_button)==0 && ShownChildPairsOverlapping(window)==0);
@@ -1887,7 +1890,7 @@ int RunSettingsWriteChosenSmoke(){
                 outcome.sent=true;outcome.readback=200;outcome.verdict=D810WriteVerdict::Match;
                 run.steps.push_back(outcome);
             }
-        screen->TakeRunForTest(run,D810PlanSource::Chosen);
+        D810SettingsWriteTestAccess::TakeRun(*screen,run,D810PlanSource::Chosen);
         const auto* view=screen->View();
         check(view && !view->confirmation && view->lines.size()==7 && view->lines.size()<=D810WriteViewMaxLines() && D810WriteViewFits(*view,SettingsWriteMinClientHeight(),PreviewLowerShift(kD810WriteMinClientWidth)));
         check(view && view->title.find(L"選んだ値を書きました: 一致（5 項目・10 件")!=std::wstring::npos);
@@ -1921,7 +1924,7 @@ int RunSettingsWriteChosenSmoke(){
             }
             InitSettingsWriteWithTable(SmokeChosenTable(),std::make_unique<D810SettingsFileJournal>(folder),factory);
             screen=settings_write->screen.get();
-            screen->TakePanelReadForTest(read_of(true,true));
+            D810SettingsWriteTestAccess::TakePanelRead(*screen,read_of(true,true));
             tick();
             check(SettingsPanelOpen() && enabled(settings_panel_close_button));
             settings_panel_stopped_live=stopped_by_panel; // what the panel's open button sets when it stops Live itself
@@ -1963,26 +1966,26 @@ int RunSettingsWriteChosenSmoke(){
         // g. The last thing the panel did with the cameras did not finish (the read for "N 件を書き込む…" could not complete): closing does not start them.
         picks_ready(false);
         check(screen->PanelPick(D810Camera::B,D810ChoiceItem::Iso,400));
-        {D810PlanRead incomplete=read_of(true,true);incomplete.complete=false;screen->TakeChosenReadForTest(incomplete);}
+        {D810PlanRead incomplete=read_of(true,true);incomplete.complete=false;D810SettingsWriteTestAccess::TakeChosenRead(*screen,incomplete);}
         check(!screen->PanelCamerasWereFine() && SettingsPanelOpen());
         tick();
         {wchar_t named[64]{};GetWindowTextW(settings_panel_close_button,named,64);check(std::wstring(named)==L"設定の画面を閉じる");}
         closed_without_restart(L"ライブは止まったままです");
         // g2. The read for "A の設定を B に写す" with the panel open did not finish: closing does not start the cameras either.
         picks_ready(false);
-        {D810PlanRead incomplete=read_of(true,true);incomplete.complete=false;screen->TakePlanReadForTest(incomplete);}
+        {D810PlanRead incomplete=read_of(true,true);incomplete.complete=false;D810SettingsWriteTestAccess::TakePlanRead(*screen,incomplete);}
         check(!screen->PanelCamerasWereFine() && SettingsPanelOpen());
         closed_without_restart(L"ライブは止まったままです");
         // g3. A run that was stopped before it sent anything, for a reason, with the panel open: the same.
         picks_ready(false);
-        {D810WriteRun stopped;stopped.reason="open_failed";screen->TakeRunForTest(stopped,D810PlanSource::Chosen);}
+        {D810WriteRun stopped;stopped.reason="open_failed";D810SettingsWriteTestAccess::TakeRun(*screen,stopped,D810PlanSource::Chosen);}
         check(!screen->PanelCamerasWereFine() && screen->PanelStale());
         closed_without_restart(L"ライブは止まったままです");
         // g4. A run that sent and ended in a result leaves the cameras as the panel found them: closing gives Live back.
         picks_ready(false);
         {D810WriteRun done;done.verdict=D810WriteVerdict::Match;done.sent=1;
             D810StepOutcome outcome;outcome.step={D810Camera::B,D810WriteItem::Iso,0x500f,100,200};outcome.sent=true;outcome.readback=200;outcome.verdict=D810WriteVerdict::Match;done.steps.push_back(outcome);
-            screen->TakeRunForTest(done,D810PlanSource::Chosen);}
+            D810SettingsWriteTestAccess::TakeRun(*screen,done,D810PlanSource::Chosen);}
         check(screen->PanelCamerasWereFine());
         {const auto before_g4=restarts;click(kPanelCloseButtonId,settings_panel_close_button);check(restarts==before_g4+1);}
         // The way out of an open panel is its own button: the restart button does nothing, and neither does "両台の設定を読む".
@@ -2005,7 +2008,7 @@ int RunSettingsWriteChosenSmoke(){
         click(kPanelOpenButtonId,settings_panel_open_button);
         check(!settings_panel_stopped_live && !settings_panel_open_pending && SettingsWriteBusy());
         check(wait_idle() && !SettingsPanelOpen());
-        screen->TakePanelReadForTest(read_of(true,true)); // what the read would have given
+        D810SettingsWriteTestAccess::TakePanelRead(*screen,read_of(true,true)); // what the read would have given
         tick();
         const auto before=restarts;
         click(kPanelCloseButtonId,settings_panel_close_button);
@@ -2013,7 +2016,7 @@ int RunSettingsWriteChosenSmoke(){
         // A value that the camera reads and the application cannot pick (a white balance Preset): the cell shows it, and the other values can be picked.
         D810PlanRead preset=read_of(true,true);
         preset.snapshots[0]=SmokeBody(250,800,200,0x8013,3);
-        screen->TakePanelReadForTest(preset);
+        D810SettingsWriteTestAccess::TakePanelRead(*screen,preset);
         tick();
         check(selected(0,kWb).find(L"プリセット")!=std::wstring::npos && enabled(combo_ok(0,kWb)) && SmokeComboText(combo_ok(0,kWb),0).find(L"プリセット")!=std::wstring::npos);
         check(choose_value(0,kWb,4) && screen->PanelDirty()==1 && selected(0,kWb).find(L"プリセット")==std::wstring::npos);

@@ -71,7 +71,10 @@
 #include "../../../tests/grid_sheet_scene.hpp" // #440: the test generator's grid sheet pictures, for --mat-tilt-jpeg-smoke only
 #include "a0/phase0/experimental/preview_button_layout.hpp" // #437: where the buttons stand
 #if defined(A0_ENABLE_WPD_SETTINGS_WRITE)
-#include "a0/phase0/experimental/d810_settings_write_screen.hpp" // #416 stage B, only with A0_BUILD_WPD_SETTINGS_WRITE
+#include "wpd_settings_write_preview_entry.hpp" // #416 stage B, only with A0_BUILD_WPD_SETTINGS_WRITE: the one way to the write path
+#if defined(A0_SETTINGS_WRITE_TEST_TABLES)
+#include "../../../tests/d810_settings_write_test_access.hpp" // the confirmation test build only: a table of the test's own
+#endif
 #endif
 #if defined(A0_ENABLE_WPD_LIVE_CAPTURE_PROBE)
 #include "a0/phase0/experimental/preview_session_owner.hpp" // #426 stage 4, only with A0_BUILD_WPD_LIVE_CAPTURE_PROBE

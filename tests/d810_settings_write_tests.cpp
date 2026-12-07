@@ -4,6 +4,7 @@
 #include "a0/phase0/experimental/wpd_settings_write.hpp"
 #include "a0/phase0/experimental/d810_settings_write_screen.hpp"
 #include "d810_product_stage.hpp"
+#include "d810_settings_write_test_access.hpp"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -438,7 +439,7 @@ struct Bench {
         journal = on_disk ? static_cast<D810SettingsJournal*>(&file) : &memory;
         if (journal_ok >= 0) failing = std::make_unique<FailingJournal>(*journal, journal_ok);
         auto& used = failing ? static_cast<D810SettingsJournal&>(*failing) : *journal;
-        controller = product ? std::make_unique<D810SettingsWriteController>(used, owner) : std::make_unique<D810SettingsWriteController>(table, used, owner);
+        controller = product ? std::make_unique<D810SettingsWriteController>(used, owner) : D810SettingsWriteTestAccess::MakeController(table, used, owner);
         access.bodies[0] = &a;
         access.bodies[1] = &b;
         options.may_continue = [this] { return go; };
@@ -449,7 +450,7 @@ struct Bench {
     }
     // A fresh controller over the same folder: what a restart sees.
     D810SettingsWriteController Restarted() {
-        return product ? D810SettingsWriteController(*journal, owner) : D810SettingsWriteController(table, *journal, owner);
+        return product ? D810SettingsWriteController(*journal, owner) : D810SettingsWriteTestAccess::Controller(table, *journal, owner);
     }
     D810PlanResult Copy(const std::optional<std::vector<D810WriteItem>>& only = std::nullopt) {
         return controller->PlanCopy(Snapshot(a, "CAM-A"), Snapshot(b, "CAM-B"), only);
@@ -761,11 +762,12 @@ void ProductTable() {
     bad.rows[3] = bad.rows[2];
     check(D810WriteTableProblem(bad) != nullptr, "duplicate or missing row");
 }
-// The controller's table. Built outside this target (no A0_SETTINGS_WRITE_TEST_TABLES)
-// it has no constructor that takes a table (static_assert in the header) and checks its
-// table against the product rules; that check is D810ControllerTableProblem(table, false).
+// The controller's table. No build has a public constructor that takes a table (static_assert in the
+// header, which holds here too): a table of a test's own goes through D810SettingsWriteTestAccess, and the
+// product entry point checks its table against the product rules; that check is D810ControllerTableProblem(table, false).
 void ControllerTables() {
-    static_assert(kD810ControllerTestTables, "the contract tests build the test-table constructor");
+    static_assert(!std::is_constructible_v<D810SettingsWriteController, const D810WriteTable&, D810SettingsJournal&, D810CameraOwnership&>,
+        "even the contract tests reach a table-taking controller only through the test access");
     check(D810ControllerTableProblem(kD810ProductWriteTable, false) == nullptr && D810ControllerTableProblem(kAdr38Table, false) == nullptr, "product rules: product-shaped tables pass");
     check(std::string(D810ProductTableProblem(kAdr41Table, kD810Adr38RevisionAccepted, false)) == "chosen_values_before_adr0041", "product rules: chosen values refused without the ADR-0041 flag");
     check(std::string(D810ControllerTableProblem(kAdr41Table, false)) == "cam_a_row_not_choosable", "product rules: a table with every row on is refused (CAM-A exposure mode)");
@@ -799,7 +801,7 @@ void ControllerTables() {
         // The table is held by value: a temporary does not dangle.
         MemoryJournal journal;
         D810CameraOwnership owner;
-        D810SettingsWriteController controller(Adr38Table(), journal, owner);
+        auto controller = D810SettingsWriteTestAccess::Controller(Adr38Table(), journal, owner);
         auto overwrite = Adr41Table();
         check(controller.Status().enabled_rows == 5 && D810EnabledRowCount(overwrite) == 16, "the temporary table was copied");
     }

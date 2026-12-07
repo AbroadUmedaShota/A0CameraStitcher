@@ -429,7 +429,7 @@ int RunAfPanelUiSmoke(){
             // Open: the same points select nothing, the activating click is not eaten, no frame is drawn over the panel.
             D810PlanRead read;read.complete=true;read.verified={true,true};
             read.snapshots[0]=SmokeBody(250,800,200,4,3);read.snapshots[1]=SmokeBody(500,560,100,2,2);
-            screen->TakePanelReadForTest(read);tick();
+            D810SettingsWriteTestAccess::TakePanelRead(*screen,read);tick();
             check(SettingsPanelOpen() && AfPanelCoversPictures());
             for(int i=0;i<2;++i){
                 const auto at=centre(i);

@@ -1642,10 +1642,10 @@ if(BUILD_TESTING)
     # Settings write (#416 stage B): item table, the fixed write table, plans, the write gate's sweep, the write
     # session and the operation record against synthetic bodies and a temporary folder. No device, no camera.
     # The test is not a product binary; the product's write path is behind A0_BUILD_WPD_SETTINGS_WRITE below.
-    # A0_SETTINGS_WRITE_TEST_TABLES lets the controller take the tables the tests build. Only this target defines it;
-    # elsewhere the controller is built from the fixed product table alone.
+    # The tests hand the controller tables of their own through D810SettingsWriteTestAccess (tests/d810_settings_write_test_access.hpp,
+    # the friend the shared headers name and no product file defines); elsewhere the controller is built from the fixed product table alone.
     add_executable(a0_d810_settings_write_tests tests/d810_settings_write_tests.cpp)
-    target_compile_definitions(a0_d810_settings_write_tests PRIVATE A0_ENABLE_WPD_SETTINGS_WRITE=1 A0_SETTINGS_WRITE_TEST_TABLES=1)
+    target_compile_definitions(a0_d810_settings_write_tests PRIVATE A0_ENABLE_WPD_SETTINGS_WRITE=1)
     target_link_libraries(a0_d810_settings_write_tests PRIVATE a0_wpd_live_view_transfer ole32 shell32 PortableDeviceGuids)
     if(MSVC)
         # /utf-8: the screen's operator text (d810_settings_write_screen.hpp) is Japanese.
@@ -1666,8 +1666,8 @@ if(BUILD_TESTING)
     # Values chosen per camera (#416): the pickable items, the list of pickable values built from a property
     # description, display names, panel cells and the draft of picks. Pure data and display, no WPD, no gate, no
     # write code: the test builds in the default (OFF) tree; only the preview built with the write option includes the header.
-    # Like the write test it defines A0_ENABLE_WPD_SETTINGS_WRITE, which the header requires; the product
-    # preview target does not define it when the option is OFF.
+    # Like the write test it defines A0_ENABLE_WPD_SETTINGS_WRITE (the header no longer needs it: the guard stands in the
+    # preview's entry, wpd_settings_write_preview_entry.hpp); the product preview target does not define it when the option is OFF.
     add_executable(a0_d810_settings_choice_tests tests/d810_settings_choice_tests.cpp)
     target_compile_definitions(a0_d810_settings_choice_tests PRIVATE A0_ENABLE_WPD_SETTINGS_WRITE=1)
     target_include_directories(a0_d810_settings_choice_tests PRIVATE src/phase0/include)
@@ -2256,8 +2256,9 @@ if(BUILD_TESTING)
         add_test(NAME preview_pair_v3_ui_contracts COMMAND A0CameraStitcher.WpdDualPreview --pair-v3-ui-smoke "${CMAKE_SOURCE_DIR}/tests/fixtures/rig-profile-v2")
         set_tests_properties(preview_pair_v3_ui_contracts PROPERTIES TIMEOUT 1800)
         # Camera settings write (#416 stage B, ADR-0038). OFF by default and separate from the preview option: only with
-        # it ON may the preview include wpd_settings_write.hpp (the header refuses to compile otherwise), so an OFF build
-        # carries neither the write channel nor a copy button. Keep it OFF in any build used on the real bodies until
+        # it ON may the preview include the write path (its entry, src/phase0/experimental/wpd_settings_write_preview_entry.hpp,
+        # refuses to compile otherwise; preview_settings_write_entry_source_contracts keeps every other preview file from including
+        # the shared parts), so an OFF build carries neither the write channel nor a copy button. Keep it OFF in any build used on the real bodies until
         # the AGENTS.md exception is in place.
         option(A0_BUILD_WPD_SETTINGS_WRITE "Build the camera settings write path into the development preview (#416 stage B)" OFF)
         if(A0_BUILD_WPD_SETTINGS_WRITE)
@@ -2272,7 +2273,8 @@ if(BUILD_TESTING)
             set_tests_properties(preview_settings_write_ui_contracts PROPERTIES TIMEOUT 60)
             # The confirmation screen (#416): the preview's own window code with the controller that takes a table, so that a
             # confirmation can be put up and drawn (the product table enables one row only and the product build has no such
-            # controller). A test binary only: its main runs --settings-write-confirm-smoke and nothing else (it opens no
+            # controller). A0_SETTINGS_WRITE_TEST_TABLES makes its main read the tests' access (tests/d810_settings_write_test_access.hpp),
+            # the one way to such a controller. A test binary only: its main runs --settings-write-confirm-smoke and nothing else (it opens no
             # camera, no lease), it is not installed, and it exists only in a build with the option ON.
             add_executable(a0_preview_settings_write_confirm_tests src/phase0/experimental/wpd_dual_preview_main.cpp)
             target_link_libraries(a0_preview_settings_write_confirm_tests PRIVATE ${a0_wpd_dual_preview_link_libraries} shell32 a0_live_view_map_nominal)
