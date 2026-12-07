@@ -656,9 +656,18 @@ void Frames(const FixedPreviewSource& source){
 // (RenderFixedPreview). The difference between the cameras is made by scaling each channel of a camera after the scene is drawn, so
 // the scale factors are the expectation: B is brought to A by the ratio of the factors, and the paper on both sides of the seam
 // takes A's level. A comparison of the live C with the JPEG alone would pass when both were wrong in the same way.
-// The tolerances are provisional (#351): they are set from the first run's printed values and are never widened to make a run pass.
+// The tolerances are provisional (#351): they are set from the first run's printed values and are never widened to make a run pass. The
+// one exception is kRetreatRatioRelative below, widened by the owner's decision and used for nothing else.
 using BgrScale=std::array<double,3>; // B, G, R
 constexpr double kGainRelative=0.02;   // a gain or a ratio, relative
+// WIDENED from kGainRelative (2 %) to 3 % on 2026-12-07 (#351), for one check only: the ratio of a live render in the scene where A's
+// paper is clipped and the colour match retreats to the luminance ratio (S4), against the expectation and against the JPEG. Every other
+// check of S4, the JPEG's own ratio, and every check of S1 to S3 keep kGainRelative and the level tolerances.
+// Why: in the 400x267 live view the retreat's ratio came out as 1.78405..1.79426 while the JPEG and the expectation are 1.82143 (255/140),
+// at most 2.05 % apart; at 640x427 the live ratio and the JPEG agree. The estimate of the luminance ratio moves more in a small view (the
+// likely cause is the fewer pixels it is estimated from; not pinned down). The owner decided on 2026-12-07 to accept that the live view and the photo differ slightly only when
+// the left camera's paper is clipped. Do not use this constant for any other check, and do not widen it further without a new decision.
+constexpr double kRetreatRatioRelative=0.03;
 constexpr double kStepLevels=3;        // paper on the A side against the B side of the seam, 8-bit levels
 constexpr double kPaperLevels=3;       // the same paper in the live C and in the JPEG, and against the level that the scale factors give
 constexpr double kControlLevels=20;    // what the luminance ratio leaves in one channel of B's paper, the control that the difference is visible
@@ -729,8 +738,11 @@ ColourSide MeasureSide(SeamBlendResult drawn,double left_mm,double pitch_mm,cons
     return side;
 }
 
+// Which render a check reads: the full-size JPEG or a live view (only a live view's retreat ratio takes kRetreatRatioRelative).
+enum class ColourRender{jpeg,live};
+
 // What one render must show on its own, against the scale factors of the scene.
-void CheckColourSide(const std::string& where,const ColourScene& scene,const ColourSide& side){
+void CheckColourSide(const std::string& where,const ColourScene& scene,const ColourSide& side,ColourRender render){
     const auto ok=[&](bool value,const std::string& what){Check(value,(where+": "+what).c_str());};
     const auto& record=side.drawn.record;
     ok(side.a_side.pixels>=kMinimumPaperPixels && side.b_side.pixels>=kMinimumPaperPixels,"the paper windows hold samples");
@@ -740,7 +752,9 @@ void CheckColourSide(const std::string& where,const ColourScene& scene,const Col
         // The ratio that ties B to A is A's clipped level over B's level. The luminance ratio fades to 1 toward the right edge, so the
         // level of B's paper in a window depends on where the seam of each render lies; only A's paper (not changed by B) is compared.
         const double expected=255.0/kBase;
-        ok(SameWithin(record.ratio_minimum,expected,kGainRelative) && SameWithin(record.ratio_maximum,expected,kGainRelative),"the retreat's ratio is A's level over B's level");
+        // The widened tolerance (see kRetreatRatioRelative) for a live view only; the JPEG keeps kGainRelative.
+        const double ratio_tolerance=render==ColourRender::live?kRetreatRatioRelative:kGainRelative;
+        ok(SameWithin(record.ratio_minimum,expected,ratio_tolerance) && SameWithin(record.ratio_maximum,expected,ratio_tolerance),"the retreat's ratio is A's level over B's level");
         for(size_t c=0;c<3;++c)ok(Near(side.a_side.bgr[c],255,kPaperLevels),"A's paper is at its clipped level, channel "+std::to_string(c));
         return;
     }
@@ -769,7 +783,9 @@ void CheckColourAgreement(const std::string& where,const ColourScene& scene,cons
     // After a retreat B's paper depends on the seam of each render (see CheckColourSide), so it is compared for the colour match only.
     if(!scene.a_clipped)
         ok(MaxChannelDifference(live.b_side.bgr,jpeg.b_side.bgr)<=kPaperLevels,"B's paper has the same colour in the live C and in the JPEG");
-    ok(SameWithin(l.ratio_minimum,j.ratio_minimum,kGainRelative) && SameWithin(l.ratio_maximum,j.ratio_maximum,kGainRelative),"the live C and the JPEG record the same ratio");
+    // After a retreat (S4 only) the widened tolerance, see kRetreatRatioRelative; every other scene keeps kGainRelative.
+    const double ratio_tolerance=scene.a_clipped?kRetreatRatioRelative:kGainRelative;
+    ok(SameWithin(l.ratio_minimum,j.ratio_minimum,ratio_tolerance) && SameWithin(l.ratio_maximum,j.ratio_maximum,ratio_tolerance),"the live C and the JPEG record the same ratio");
 }
 
 void ColorAgreement(const FixedPreviewSource& source){
@@ -792,7 +808,7 @@ void ColorAgreement(const FixedPreviewSource& source){
         }
         const std::string jpeg_where=std::string(scene.name)+" JPEG";
         Check(jpeg.drawn.image.width==loaded.condition.raster.width_pixels && jpeg.drawn.image.height==loaded.condition.raster.height_pixels,(jpeg_where+": the size of the raster").c_str());
-        CheckColourSide(jpeg_where,scene,jpeg);
+        CheckColourSide(jpeg_where,scene,jpeg,ColourRender::jpeg);
         if(scene.luminance_control){
             // The control: the luminance ratio leaves B's paper in another colour, so a colour that agrees is not a metric that cannot see colour.
             Check(jpeg_control.drawn.record.color.mode==ColorMatchMode::luminance_ratio && MaxChannelDifference(jpeg_control.b_side.bgr,jpeg.b_side.bgr)>kControlLevels,
@@ -807,7 +823,7 @@ void ColorAgreement(const FixedPreviewSource& source){
             auto live=LiveView(parameters,view.first,view.second,MountOrientation::normal);
             ApplyGain(live.a,scene.a);ApplyGain(live.b,scene.b);
             const auto drawn=MeasureSide(RenderFixedPreview(plan,live.a,live.b),plan.grid.left_mm,plan.grid.pitch_mm,windows);
-            CheckColourSide(where,scene,drawn);
+            CheckColourSide(where,scene,drawn,ColourRender::live);
             CheckColourAgreement(where,scene,drawn,jpeg);
             if(scene.luminance_control){
                 const auto control=MeasureSide(RenderMappedFixedSeam(live.a,live.b,*plan.mapped,plan.view.seam_column,plan.settings,kColorMatchLuminanceRatio),

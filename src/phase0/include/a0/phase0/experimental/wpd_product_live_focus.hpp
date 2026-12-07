@@ -6,12 +6,15 @@
 // makes new cameras and new turns; a camera of a run that ended is retired and never reached again.
 //
 // The order of one press:
-//   the pipe thread, under the session's lock:  Reserve (fresh frame, no frame transfer, nothing else pending, no capture, no writer)
+//   the pipe thread, under the session's lock:  Reserve (fresh frame, nothing else pending or waiting, no capture, no writer); it never
+//                                               waits: during a frame transfer it only notes that the press waits for that frame's end
+//   the camera's worker, at the END of a frame: the press that waits for it becomes pending (TransferEnded), or is dropped
 //   the camera's worker, between two frames:    RunReserved: recheck, DeviceReady, focus mode, arm, send, DeviceReady
 //   the camera's one send port, under its I/O lock, immediately before its one SendCommand:  WpdProductLiveGate::AdmitFocus
-// The worker holds the turn from before the BEGIN of a frame to its END (BeginFrame / EndFrame), so a press never runs inside a transfer.
-// It gives the turn back as soon as the END is confirmed, before the decode: a press made while the frame is decoded is reserved, and runs
-// between this frame and the next.
+// The worker holds the turn from before the BEGIN of a frame to its END (BeginFrame / TransferEnded or EndFrame), so a press never runs
+// inside a transfer. A press made during a transfer waits for the END of that frame only: it runs between that frame and the next when
+// the frame ended with its END confirmed within kProductLiveFocusFrameWait of the press, and is dropped (nothing sent, not carried to a
+// later frame) when the transfer failed, the pair stopped, the turn was retired or the wait was longer. While it waits the turn is busy.
 #include "a0/phase0/experimental/live_focus_operation.hpp"
 #include "a0/phase0/experimental/wpd_product_live_gate.hpp"
 #include <concepts>
@@ -23,6 +26,8 @@
 namespace a0::phase0::experimental {
 inline constexpr std::chrono::seconds kProductLiveFocusFreshFrame{2};
 inline constexpr std::chrono::seconds kProductLiveFocusDeadline{10};
+// The longest a press made during a frame transfer waits for the END of that frame.
+inline constexpr std::chrono::milliseconds kProductLiveFocusFrameWait{300};
 
 // What the state of one camera says about its turn, read under the turn's lock in one piece.
 struct ProductLiveFocusSnapshot {
@@ -47,27 +52,36 @@ public:
         phase_ = Phase::Frame;
         return true;
     }
-    // The worker gives the lane back: right after the END of the frame was confirmed (before the decode, which sends nothing), or when
-    // the transfer failed. `decoded` is the time of a frame that was decoded, when there is one.
+    // The worker gives the lane back right after the END of the frame was confirmed (before the decode, which sends nothing). A press that
+    // waits for this frame becomes pending and runs at the next BetweenFrames, when the wait was short enough.
+    void TransferEnded() {
+        std::lock_guard lock(mutex_);
+        EndFrameLocked(true, Clock::now());
+    }
+    // The worker gives the lane back after a frame. `decoded` is the time of a frame that was decoded, when there is one: then the frame
+    // ended properly (as TransferEnded). Without it the transfer failed, and a press that waits for this frame is dropped.
     void EndFrame(std::optional<Clock::time_point> decoded) {
         std::lock_guard lock(mutex_);
-        if (phase_ != Phase::Frame) return;
+        if (phase_ != Phase::Frame && phase_ != Phase::FrameWaiting) return;
         if (decoded) last_frame_ = *decoded;
-        phase_ = Phase::Idle;
+        EndFrameLocked(decoded.has_value(), Clock::now());
     }
     // The frame whose transfer ended was decoded at `decoded`: a press can be reserved while the newest decoded frame is fresh.
     void FrameDecoded(Clock::time_point decoded) {
         std::lock_guard lock(mutex_);
         if (phase_ != Phase::Retired) last_frame_ = decoded;
     }
-    // Called under the same session lock as the capture and settings decisions. Stop is sticky.
+    // Called under the same session lock as the capture and settings decisions. Stop is sticky. Never waits: during a frame transfer the
+    // press is noted as waiting for the END of that frame (one per camera) and the answer comes at once. The deadline counts from here.
     bool Reserve(LiveFocusAction action, bool capture, bool writing, Clock::time_point now) {
         std::lock_guard lock(mutex_);
-        if (phase_ != Phase::Idle || capture || writing || !ValidLiveFocusAction(action) || !FreshLocked(now)) return false;
-        phase_ = Phase::Pending;
+        if ((phase_ != Phase::Idle && phase_ != Phase::Frame) || capture || writing || !ValidLiveFocusAction(action) ||
+            !FreshLocked(now)) return false;
+        phase_ = phase_ == Phase::Frame ? Phase::FrameWaiting : Phase::Pending;
         action_ = action;
         last_action_ = action;
         last_.reset();
+        pressed_ = now;
         deadline_ = now + kProductLiveFocusDeadline;
         return true;
     }
@@ -148,10 +162,26 @@ public:
     }
 private:
     friend class WpdProductLiveGate;
-    enum class Phase { Idle, Frame, Pending, Checking, Armed, Consumed, Retired };
+    // FrameWaiting: the worker holds the lane for a frame transfer and a press waits for the END of that frame.
+    enum class Phase { Idle, Frame, FrameWaiting, Pending, Checking, Armed, Consumed, Retired };
     bool BusyLocked() const {
-        return phase_ == Phase::Pending || phase_ == Phase::Checking || phase_ == Phase::Armed ||
+        return phase_ == Phase::FrameWaiting || phase_ == Phase::Pending || phase_ == Phase::Checking || phase_ == Phase::Armed ||
             phase_ == Phase::Consumed || phase_ == Phase::Retired;
+    }
+    // The end of a frame transfer. A press that waits for it becomes pending only when the frame ended properly, within
+    // kProductLiveFocusFrameWait of the press and before its deadline; otherwise it is dropped as cancelled and nothing is sent.
+    void EndFrameLocked(bool ended_properly, Clock::time_point now) {
+        if (phase_ == Phase::Frame) {
+            phase_ = Phase::Idle;
+            return;
+        }
+        if (phase_ != Phase::FrameWaiting) return;
+        if (ended_properly && now >= pressed_ && now - pressed_ <= kProductLiveFocusFrameWait && now < deadline_) {
+            phase_ = Phase::Pending;
+            return;
+        }
+        phase_ = Phase::Idle;
+        last_ = LiveFocusOutcome{LiveFocusResult::Stopped};
     }
     bool FreshLocked(Clock::time_point now) const {
         return last_frame_ && now >= *last_frame_ && now - *last_frame_ < kProductLiveFocusFreshFrame;
@@ -163,6 +193,7 @@ private:
     std::optional<LiveFocusAction> last_action_;
     std::optional<LiveFocusOutcome> last_;
     std::optional<Clock::time_point> last_frame_;
+    Clock::time_point pressed_{};
     Clock::time_point deadline_{};
     std::thread::id worker_;
 };

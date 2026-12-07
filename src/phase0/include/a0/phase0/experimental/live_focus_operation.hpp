@@ -87,8 +87,10 @@ inline LiveFocusResult LiveFocusRefusalOf(LiveFocusAdmission admission) {
 // cannot be established is uncertain. The caller stops the pair on that result.
 // Before the drive nothing has been sent: when the readiness or the focus mode cannot be read (the body stays
 // busy until the deadline, answers DeviceReady with an error, or the mode read fails), the press ends as
-// Stopped (not sent), drives nothing and does not stop the pair. A transfer that such a failure left open is
-// the send gate's matter: it refuses what follows, and the frame loop fails as it would without a press.
+// Stopped (not sent), drives nothing and does not stop the pair. In the operator screen's camera a transfer
+// that such a failure left open is the product send gate's matter: it refuses what follows, and the frame loop
+// fails as it would without a press. The development window has no such gate: after such a failure it sends
+// the BEGIN of its next frame as well (the press itself has driven nothing).
 template<class Ready, class ReadMode, class MaySend, class Drive>
 LiveFocusOutcome RunLiveFocus(LiveFocusAction action, Ready ready, ReadMode read_mode, MaySend may_send, Drive drive) {
     if (!ValidLiveFocusAction(action)) return {LiveFocusResult::UnsupportedMode};
