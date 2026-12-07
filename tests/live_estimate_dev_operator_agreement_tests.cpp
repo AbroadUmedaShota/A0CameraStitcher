@@ -268,7 +268,7 @@ bool BothSettled(WindowAssembly& window, Agent& agent, LivePlacementSource sourc
     return PumpBoth(window, agent, [&] { return WindowSettled(window, source, serial) && AgentSettled(agent, source, serial); });
 }
 // Both are settled on whatever P they came to, after the estimate that is asked for ended (the real estimator: what it comes to is not set
-// in advance). Returns P's serial (the window's) when both are settled with the same serial.
+// in advance). Returns the window's serial of P once both are settled (whether the two agree is for ExpectSameSaid to say).
 std::optional<std::uint64_t> BothSettledAfterTheEstimate(WindowAssembly& window, Agent& agent) {
     std::optional<std::uint64_t> serial;
     const bool ok = PumpBoth(window, agent, [&] {
