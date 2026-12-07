@@ -1460,7 +1460,7 @@ struct SettingsProbe {
     // What the boundary answers.
     std::optional<Code> refusal;
     WpdAgentSettingsWriteLive live{WpdAgentSettingsWriteLive::None};
-    bool busy{}, holds_capture{}, close_failed{}, lifetime_permits{true}, closed_in_time{true};
+    bool busy{}, panel_open{}, holds_capture{}, close_failed{}, lifetime_permits{true}, closed_in_time{true};
     std::string busy_text{"設定の書き込み・読み直しの途中です。終わるまで、ほかの操作はできません。"};
     // What the session did with the answers.
     unsigned clear_views{}, live_stops_taken{}, stops{}, waits{};
@@ -1486,6 +1486,7 @@ struct SettingsProbe {
             advance_times.push_back(now);
         };
         boundary.clear_view = [this] { ++clear_views; };
+        boundary.panel_open = [this] { return panel_open; };
         boundary.busy = [this] { return busy; };
         boundary.holds_capture = [this] { return holds_capture || busy; };
         boundary.close_failed = [this] { return close_failed; };
@@ -1728,10 +1729,11 @@ void TestCameraSettingsBusy() {
     Check(SendSettingsPress(dispatcher, WpdAgentV3CameraSettingsAction::Reread, ++sequence).success && probe.pressed.size() == 1,
         "a press of the screen is given to the screen while it works");
 
-    // The screen is idle again: Live starts, the confirmation and the panel end with it, and a start that is refused ends nothing.
+    // The screen is idle again: Live starts, the confirmation or the result ends with it (the panel does not stand here: see
+    // TestCameraSettingsPanelStands), and a start that is refused ends nothing.
     probe.busy = false;
     Check(SendPress(dispatcher, Press::StartLive, 0, ++sequence).success && live.start_count == 1 && probe.clear_views == 1,
-        "a Live start that is taken ends the confirmation and the panel of the screen");
+        "a Live start that is taken ends the confirmation or the result of the screen");
     Refused(SendPress(dispatcher, Press::StartLive, 0, ++sequence), Code::LiveRunning);
     Check(probe.clear_views == 1, "a Live start that is refused ends nothing");
 
@@ -1746,6 +1748,49 @@ void TestCameraSettingsBusy() {
     const auto stop = std::ranges::find(held.presses, Press::StopLive, &WpdAgentV3PressStatus::press);
     Check(stop != held.presses.end() && stop->allowed, "a held capture does not hold the Live stop");
     probe.holds_capture = false;
+}
+
+// The Live start of the operator while the settings panel stands (#416). The preview's "ライブ再開" cannot be pressed then (CanRestartPreview has
+// !PanelHoldsLive, and PressLiveSession checks the same), so the press changes nothing: no start is sent, the panel and the view stay, and
+// the refusal is the code the press carries for a screen that holds the cameras (liveRunning). With the panel closed and a confirmation or a
+// result standing, the press starts Live and ends the view, as before. The Live start that the screen asks for when it closes the panel is its
+// own path (SendLive) and is not held by the panel.
+void TestCameraSettingsPanelStands() {
+    using Action = WpdAgentV3CameraSettingsAction;
+    const Sandbox sandbox;
+    FakeLive live;
+    live.capture_transitions = true;
+    SettingsProbe probe;
+    WpdAgentStage3Boundaries<FakeStage2> boundaries{records::TrustedRecordRoot::ForKnownFolder(), [] { return kRegistration; }};
+    boundaries.settings_write_hold = [] { return SettingsWriteHoldsCapture(std::nullopt, true); };
+    boundaries.settings_write = probe.Boundary();
+    Session session(boundaries, live);
+    Dispatcher dispatcher(session, 1, [] { return true; });
+    unsigned sequence = 0;
+
+    // Both Live sessions are stopped and closed, so that stage 2 would take a start, and the panel stands.
+    live.camera = WpdAgentCameraState::Stopped;
+    live.start_allowed = true;
+    probe.panel_open = true;
+    Refused(SendPress(dispatcher, Press::StartLive, 0, ++sequence), Code::LiveRunning);
+    Refused(SendPress(dispatcher, Press::StartLive, 0, ++sequence), Code::LiveRunning);
+    Check(live.start_count == 0 && live.stop_count == 0, "a Live start while the panel stands does not reach stage 2");
+    Check(probe.clear_views == 0, "a Live start while the panel stands ends neither the panel nor the view");
+    Check(probe.pressed.empty() && live.camera == WpdAgentCameraState::Stopped, "a Live start while the panel stands changes nothing else");
+
+    // The screen's own Live start, asked for by the close of the panel, is not held by the panel (the screen closes the panel first; this probe
+    // keeps the flag up to show that the session's own path does not read it).
+    probe.live = WpdAgentSettingsWriteLive::StartLive;
+    Check(SendSettingsPress(dispatcher, Action::ClosePanel, ++sequence).success && live.start_count == 1 && probe.clear_views == 1,
+        "the Live start that the closing screen asks for is sent while the flag stands");
+    probe.live = WpdAgentSettingsWriteLive::None;
+
+    // The panel is closed and a confirmation or a result stands: the press starts Live and ends the view.
+    live.camera = WpdAgentCameraState::Stopped;
+    live.start_allowed = true;
+    probe.panel_open = false;
+    Check(SendPress(dispatcher, Press::StartLive, 0, ++sequence).success && live.start_count == 2 && probe.clear_views == 2,
+        "with the panel closed a Live start is taken and ends the confirmation or the result");
 }
 
 // The Live control that the screen asks for, the clock the session gives it, and what a camera that could not be closed does to Live.
@@ -1915,6 +1960,7 @@ int main(int argc, char** argv) {
         TestSeamViewOfTheSession();
         TestCameraSettingsConditions();
         TestCameraSettingsBusy();
+        TestCameraSettingsPanelStands();
         TestCameraSettingsLive();
         TestCameraSettingsClose();
         TestCameraSettingsWire();
