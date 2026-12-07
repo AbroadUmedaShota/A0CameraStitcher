@@ -394,7 +394,7 @@ static partial class WpdCameraAgentProtocolV3Tests
                 var refusal = WpdCameraAgentProtocolV3Codec.DeserializePressResponse(json, RequestId, sent, hello).Refusal!;
                 Check.Equal("PressNotAllowed", refusal.ResultCode);
                 Check.Equal(code, refusal.Code!);
-                Check.Equal(hello.PressRefusals.Single(row => row.Code == code).Text, refusal.Text!);
+                Check.True(refusal.Text is null, "The refusal of the recalibration carries no sentence of the table of hello.");
             }
             else
             {

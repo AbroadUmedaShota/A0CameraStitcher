@@ -3134,6 +3134,13 @@ public static partial class WpdCameraAgentProtocolV3Codec
             throw Violation("InvalidPayload", "The reason code is not one of the codes of the press that was sent.");
         }
 
+        // The refusal of the recalibration has no sentence of the table of hello: its reason is a row of the calibration, which the screen
+        // reads again after the answer. The code is checked against the codes of the press above and no sentence is looked up.
+        if (sentPress.Value == WpdV3Press.Recalibration)
+        {
+            return new WpdV3Refusal { ResultCode = envelope.ResultCode, Detail = detail, Code = code, Text = null };
+        }
+
         // The sentence is the Agent's own, from the table of hello. Nothing here makes a sentence from the code.
         var entry = hello.PressRefusals.FirstOrDefault(row => string.Equals(row.Code, code, StringComparison.Ordinal));
         if (entry is null)
