@@ -7,14 +7,19 @@
 //  - T4 (R0 §5.2): what each purpose of a capture does when it is captured (composed, measured for the level, given to the live view), which
 //    ends are a capture result (a calibration shot never is; the decided composite and the composite of a drawing that only a deadline stopped
 //    are), the row `calibration` of those composites, and the four rows that the limit of the rows never drops;
-//  - with the calibration at idle, a pair capture is answered as by the session without it (the hello, the presses, the result, Live);
+//  - with the calibration at idle, in the guide and while the flow waits for the drawing, a pair capture is answered as by the session without
+//    it (the hello, the state on a new root, with Live, under a settings write hold, while the capture runs and when it has ended: the presses,
+//    the cameras, the capture, the holds and the settings; the result; Live);
 //  - with empty boundaries of the desk, the flow never opens;
 //  - the facts of the flow: each field that says something is in the way, set alone, gives its own refusal;
 //  - the flow through the session with the desk of the product (MakeWpdAgentRecalibrationOver): the presses, the choices and when Live is
-//    started again; every answer is one that the v3 reader accepts;
+//    started again; every answer is one that the v3 reader accepts; in the guide and while the flow waits for the drawing, the two presses that
+//    hold the cameras are refused with captureRunning and the calibration's sentence;
 //  - the rows of the way in against the position and the condition;
-//  - a composite of an ordinary pair capture made while the calibration in force is unchecked carries the row, the record and the log line of the
-//    development window's pair capture, with the mark fixed when the capture was pressed.
+//  - the wrapper that the session gives the pair capture's job (WithComposedOnUncheckedMark), with a made-up job that hands its completion a run:
+//    a composite made while the calibration in force is unchecked carries the row, the record and the log line of the development window's pair
+//    capture, with the mark fixed when the capture was pressed. The made-up job hands the run itself, so this says nothing of whether the real
+//    pair capture hands its run to the completion (agent_stage4_live_agreement_tests.cpp holds that).
 #include "a0/phase0/experimental/wpd_agent_recalibration_over.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_dispatcher.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_response_reader.hpp"
@@ -570,10 +575,13 @@ struct PreparationGate {
 
 // The boundaries of the table: a capture that can be taken (a pair, and the two calibration shots, each completing), the settings screen and
 // the recording destination preparation (both offered, so that both presses that hold the cameras can be pressed), and the return to automatic
-// (never taken: no position is set by hand here).
-WpdAgentStage3Boundaries<FakeStage2> TableBoundaries(const records::TrustedRecordRoot& root, SettingsFake& settings, PreparationGate& gate) {
+// (never taken: no position is set by hand here). `settings_blocked`: the record of the settings writes holds the capture while it is true.
+WpdAgentStage3Boundaries<FakeStage2> TableBoundaries(const records::TrustedRecordRoot& root, SettingsFake& settings, PreparationGate& gate,
+    const bool& settings_blocked) {
     WpdAgentStage3Boundaries<FakeStage2> boundaries{root, [] { return kRegistration; }};
-    boundaries.settings_write_hold = [] { return SettingsWriteHoldsCapture(std::nullopt, true); };
+    boundaries.settings_write_hold = [&settings_blocked] {
+        return SettingsWriteHoldsCapture(settings_blocked ? std::optional<std::string_view>("incomplete synthetic record") : std::nullopt, true);
+    };
     boundaries.return_to_automatic = [](FakeStage2&, std::uint32_t) { return false; };
     boundaries.capture_ready = [](FakeStage2&) { return true; };
     boundaries.capture_lifetime_permits = [] { return true; };
@@ -607,9 +615,11 @@ WpdAgentStage3Boundaries<FakeStage2> WithPinned(WpdAgentStage3Boundaries<FakeSta
 }
 
 // Two sessions side by side on two roots: `on` with the pinned calibration, `off` the same session without it (the standard Agent). Both have
-// released their first hold and run Live.
+// released their first hold and run Live, unless the rig is made with `release_first_hold` false (both on a new root, Live stopped).
+// `settings_blocked` holds the capture of both through the record of the settings writes while it is true.
 struct TableRig {
     PinnedCalibration pinned;
+    bool settings_blocked{false};
     SettingsFake settings_on, settings_off;
     PreparationGate gate_on, gate_off;
     Sandbox on_sandbox;
@@ -621,13 +631,15 @@ struct TableRig {
     V3Session on;
     V3Session off;
 
-    TableRig()
-        : on(WithPinned(TableBoundaries(on_root, settings_on, gate_on), pinned), on_live),
-          off(TableBoundaries(off_root, settings_off, gate_off), off_live) {
+    explicit TableRig(bool release_first_hold = true)
+        : on(WithPinned(TableBoundaries(on_root, settings_on, gate_on, settings_blocked), pinned), on_live),
+          off(TableBoundaries(off_root, settings_off, gate_off, settings_blocked), off_live) {
         on_live.condition = ConditionOf(kCondition, 3);
         off_live.condition = ConditionOf(kCondition, 3);
-        ReleaseFirstHold(on, on_live);
-        ReleaseFirstHold(off, off_live);
+        if (release_first_hold) {
+            ReleaseFirstHold(on, on_live);
+            ReleaseFirstHold(off, off_live);
+        }
         pinned.kinds.clear();
     }
     // A preparation still held by its gate would keep the sessions' worker (and so this rig) from ever ending.
@@ -1025,9 +1037,45 @@ void CheckCalibrationRow(const WpdAgentV3Result& result, const std::string& sent
 // The purpose pair with the calibration at idle (or in a step that leaves the presses to their own rules)
 // =====================================================================================================================
 
+// The state of the session with the calibration against the session without it, at one moment: the fixed table of presses (every row: in idle,
+// in the guide and while the flow waits for the drawing, R0 §3.3 leaves the eleven presses of the table to their own rules), the cameras, the
+// capture (status, allowed with its code and sentence, rows by kind and sentence, the result), the holds and the settings.
+void ComparePairStates(V3Session& on, V3Session& off, const std::string& where) {
+    const auto fail = [&where](const char* what) { throw std::runtime_error(where + ": " + what); };
+    const auto a = StateOf(on);
+    const auto b = StateOf(off);
+    if (!a || !b) fail("a session refused its own state");
+    if (a->presses.size() != kWpdAgentV3Presses.size() || b->presses.size() != kWpdAgentV3Presses.size()) fail("the table of presses does not have its fixed rows");
+    for (std::size_t i = 0; i < a->presses.size(); ++i)
+        if (a->presses[i].press != b->presses[i].press || a->presses[i].allowed != b->presses[i].allowed || a->presses[i].reason != b->presses[i].reason)
+            fail("a press of the table is answered otherwise");
+    if (a->cameras.size() != b->cameras.size()) fail("the cameras differ");
+    for (std::size_t i = 0; i < a->cameras.size() && i < b->cameras.size(); ++i)
+        if (a->cameras[i].alias != b->cameras[i].alias || a->cameras[i].state != b->cameras[i].state) fail("a camera's state differs");
+    if (a->capture.status != b->capture.status) fail("the capture status differs");
+    if (a->capture.allowed.allowed != b->capture.allowed.allowed || a->capture.allowed.code != b->capture.allowed.code ||
+        a->capture.allowed.reason != b->capture.allowed.reason)
+        fail("capture.allowed differs");
+    if (!std::ranges::equal(a->capture.rows, b->capture.rows, {}, &WpdAgentV3Row::kind, &WpdAgentV3Row::kind) ||
+        !std::ranges::equal(a->capture.rows, b->capture.rows, {}, &WpdAgentV3Row::text, &WpdAgentV3Row::text))
+        fail("the capture rows differ in kind or sentence");
+    if (a->capture.result.has_value() != b->capture.result.has_value()) fail("the result is there in one only");
+    if (a->capture.result && b->capture.result) {
+        const auto& x = *a->capture.result;
+        const auto& y = *b->capture.result;
+        if (x.kind != y.kind || x.choices != y.choices || x.camera_side != y.camera_side) fail("the result differs");
+        if (!std::ranges::equal(x.rows, y.rows, {}, &WpdAgentV3Row::kind, &WpdAgentV3Row::kind) ||
+            !std::ranges::equal(x.rows, y.rows, {}, &WpdAgentV3Row::text, &WpdAgentV3Row::text))
+            fail("a row of the result differs in kind or sentence");
+    }
+    if (a->holds.size() != b->holds.size() || a->holds_readable != b->holds_readable) fail("the holds differ");
+    if (a->settings.status != b->settings.status) fail("the settings differ");
+}
+
 // The hello of the Agent with the calibration has the same sentences of refusal as without it (the calibration adds no code), and a pair
 // capture in idle, in the guide and while the flow waits for the drawing is answered, shown and ended as by the session without the calibration,
-// with the same one stop and one start of Live; the job of the pair is given the calibration's mark once.
+// with the same one stop and one start of Live; the job of the pair is given the calibration's mark once. The state of the two is the same on a
+// new root, with Live and no hold, under a settings write hold, while the capture runs and when it has ended.
 void TestPairCaptureWithAndWithoutCalibration() {
     {
         TableRig rig;
@@ -1045,17 +1093,39 @@ void TestPairCaptureWithAndWithoutCalibration() {
             Check(a[i].code == b[i].code && a[i].text == b[i].text, "the sentences of refusal are the same with the calibration");
     }
     for (const auto phase : {RecalibrationPhase::idle, RecalibrationPhase::guide, RecalibrationPhase::awaiting_drawing}) {
-        TableRig rig;
+        const std::string step = std::string("pair capture, the calibration ") +
+            (phase == RecalibrationPhase::idle ? "idle" : phase == RecalibrationPhase::guide ? "in the guide" : "awaiting the drawing");
+        TableRig rig(false);
         rig.pinned.phase = phase;
+        ComparePairStates(rig.on, rig.off, step + ", a new root");
+        ReleaseFirstHold(rig.on, rig.on_live);
+        ReleaseFirstHold(rig.off, rig.off_live);
+        rig.pinned.kinds.clear();
+        ComparePairStates(rig.on, rig.off, step + ", Live and no hold");
+        // A settings write hold refuses the pair capture with the same code and sentence.
+        rig.settings_blocked = true;
+        ComparePairStates(rig.on, rig.off, step + ", a settings write hold");
+        const auto held = StateOf(rig.on);
+        Check(held && !held->capture.allowed.allowed && held->capture.allowed.code == Code::SettingsWriteHold,
+            "a settings write hold refuses the pair capture with settingsWriteHold");
+        rig.settings_blocked = false;
+        ComparePairStates(rig.on, rig.off, step + ", the settings write hold gone");
+
         Check(!Direct(rig.on, PressOf(Press::CapturePair)) && !Direct(rig.off, PressOf(Press::CapturePair)), "both take the pair capture");
         Check(rig.on.CapturePurpose() == WpdAgentCapturePurpose::pair && rig.pinned.pair_jobs == 1,
             "the pair capture runs as a pair and its job is given the mark once");
+        ComparePairStates(rig.on, rig.off, step + ", the capture runs");
+        const auto running = StateOf(rig.on);
+        Check(running && running->capture.status != WpdAgentV3CaptureStatus::None && running->capture.status != WpdAgentV3CaptureStatus::Ended &&
+            !running->capture.allowed.allowed && running->capture.allowed.code == Code::CaptureRunning,
+            "while the pair capture runs, the capture is running and a second one is captureRunning");
         const auto ended = [](V3Session& session) {
             const auto state = StateOf(session);
             return state && state->capture.status == WpdAgentV3CaptureStatus::Ended;
         };
         TickSessionUntil(rig.on, [&] { return ended(rig.on); }, "the pair capture with the calibration ends");
         TickSessionUntil(rig.off, [&] { return ended(rig.off); }, "the pair capture without the calibration ends");
+        ComparePairStates(rig.on, rig.off, step + ", the capture ended");
         const auto a = StateOf(rig.on);
         const auto b = StateOf(rig.off);
         Check(a && b && a->capture.result && b->capture.result, "both show the result");
@@ -1069,11 +1139,13 @@ void TestPairCaptureWithAndWithoutCalibration() {
     }
 }
 
-// ---- the mark of a composite of an ordinary pair capture (ADR-0048, using it in the camera app, 4) ----
-// The pair capture of the session with the calibration is begun with the mark of the calibration in force when it was pressed: a composite made
-// while that mark is on the side of "unchecked" carries the row of the development window's pair capture (the shared sentence), one record in
-// its run and the window's log line; a checked mark adds nothing. The made-up composite is not a v3 result that the state would send, so the
-// state is not read here: the result, the record and the log are looked at as the capture's finish leaves them.
+// ---- the wrapper of the pair capture's job, with a made-up job that hands it a run (ADR-0048, using it in the camera app, 4) ----
+// The session with the calibration wraps the pair capture's job (WithComposedOnUncheckedMark) with the mark of the calibration in force when the
+// capture was pressed. Given a made-up job whose completion carries a run and a composite, the wrapper adds the row of the development window's
+// pair capture (the shared sentence), one record in that run and the window's log line while the mark is on the side of "unchecked"; a checked
+// mark adds nothing. The made-up job hands the run itself, so this scene holds the wrapper and when the mark is fixed, not the real capture's
+// completion (agent_stage4_live_agreement_tests.cpp looks at that run). The made-up composite is not a v3 result that the state would send, so
+// the state is not read here: the result, the record and the log are looked at as the capture's finish leaves them.
 void TestPairCompositeCarriesTheMark() {
     for (const auto mark : {RecalibrationMarkState::unchecked, RecalibrationMarkState::unknown, RecalibrationMarkState::line_not_met,
              RecalibrationMarkState::checked}) {
@@ -1243,22 +1315,55 @@ void TestFactsEachObstacle() {
 
 // ---- the flow through the session with the desk of the product: presses, choices, Live, the capture result ----
 
+// What the desk of the product answered when the session asked it about a press of another kind (its OtherPress, through the boundary that
+// MakeWpdAgentRecalibrationOver makes): the answer is passed on unchanged, and kept here so that the calibration's sentence can be read.
+struct OtherPressAnswer {
+    WpdAgentRecalibrationPressKind kind;
+    std::optional<WpdAgentRecalibrationRefusal> refusal;
+};
+
+// `holding_presses`: the settings screen and the recording destination preparation are offered as well (made-up boundaries that count what
+// reaches them), so that the two presses that hold the cameras can be pressed.
 struct FlowRig {
     ShotScript script;
     std::atomic<unsigned> shots{};
     bool blocked{false};
     DeskFakes fakes;
+    SettingsFake settings;
+    PreparationGate gate;
+    std::vector<OtherPressAnswer> other_answers;
     Sandbox sandbox;
     records::TrustedRecordRoot root{records::TrustedRecordRoot::ForKnownFolder()};
     FakeLive live;
     V3Session session;
     V3Dispatcher dispatcher;
 
-    FlowRig()
-        : session(WithDesk(Stage3Boundaries(root, script, shots, blocked), DeskBoundaries(fakes, sandbox.Path() / "settings")), live),
+    explicit FlowRig(bool holding_presses = false)
+        : session(Boundaries(holding_presses), live),
           dispatcher(session, 1, [] { return true; }) {
         live.condition = ConditionOf(kCondition, 3);
         ReleaseFirstHoldAndStart(dispatcher, live);
+    }
+    // A preparation still held by its gate would keep the session's worker (and so this rig) from ever ending.
+    ~FlowRig() { gate.Open(); }
+    FlowRig(const FlowRig&) = delete;
+    FlowRig& operator=(const FlowRig&) = delete;
+
+    WpdAgentStage3Boundaries<FakeStage2> Boundaries(bool holding_presses) {
+        auto boundaries = WithDesk(Stage3Boundaries(root, script, shots, blocked), DeskBoundaries(fakes, sandbox.Path() / "settings"));
+        auto asked = boundaries.recalibration.other_press;
+        boundaries.recalibration.other_press = [this, asked](WpdAgentRecalibrationPressKind kind) {
+            auto refusal = asked(kind);
+            other_answers.push_back({kind, refusal});
+            return refusal;
+        };
+        if (holding_presses) {
+            boundaries.settings_write = settings.Boundary();
+            boundaries.prepare_recording_destination = [this](std::string_view, std::stop_token stop, WpdAgentStillClock::time_point) {
+                return gate.Run(stop);
+            };
+        }
+        return boundaries;
     }
     WpdAgentV3StatePayload Now() { return State(dispatcher); }
     WpdAgentV3Calibration Calibration() { return CalibrationOf(dispatcher); }
@@ -1439,6 +1544,45 @@ void TestFlowThroughTheSession() {
         "leaving goes to idle and does not touch Live");
 }
 
+// ---- the two presses that hold the cameras, through the session with the desk of the product (R0 §3.3, M1 of the reading of K6b) ----
+// In the guide and while the flow waits for the drawing, the presses of the table follow their own rules, but CameraSettings and
+// PrepareRecordingDestination, which hold both cameras, are refused with captureRunning and the calibration's sentence (the table of R0 §3.3:
+// guide and awaitingDrawing are `calibrating` in that column). The sentence is not on the wire (the answer carries the code), so it is read
+// where the session got it: the answer of the desk of the product to the session's question, passed on unchanged. Neither the settings screen
+// nor a preparation is reached.
+void ExpectHoldingPressesRefused(FlowRig& rig, const char* where) {
+    const auto calibrating = CalibratingSentence();
+    for (const auto press : {Press::CameraSettings, Press::PrepareRecordingDestination}) {
+        const std::string label = std::string(where) + ", " + std::string(WpdAgentV3PressName(press));
+        const auto settings_before = rig.settings.presses;
+        rig.other_answers.clear();
+        if (rig.Do(PressOf(press)) != Code::CaptureRunning) throw std::runtime_error(label + ": not refused with captureRunning");
+        bool asked = false;
+        for (const auto& answer : rig.other_answers) {
+            if (answer.kind != WpdAgentRecalibrationPressKind::holds_cameras) continue;
+            asked = true;
+            if (!answer.refusal || answer.refusal->code != Code::CaptureRunning || answer.refusal->sentence != calibrating)
+                throw std::runtime_error(label + ": the desk's answer is not captureRunning with the calibration's sentence");
+        }
+        if (!asked) throw std::runtime_error(label + ": the desk of the product was not asked about a press that holds the cameras");
+        if (rig.settings.presses != settings_before) throw std::runtime_error(label + ": the settings screen was reached");
+        if (rig.gate.calls.load() != 0) throw std::runtime_error(label + ": a preparation was begun");
+    }
+}
+
+void TestFlowRefusesThePressesThatHoldTheCameras() {
+    FlowRig rig(true);
+    Check(!rig.Do(RecalibrationOf(Action::Open)), "the opening is accepted");
+    Check(rig.Calibration().phase == Phase::Guide, "the guide is open");
+    ExpectHoldingPressesRefused(rig, "the guide");
+    Check(rig.Calibration().phase == Phase::Guide, "the flow stays in the guide after the refused presses");
+
+    Check(!rig.Do(RecalibrationOf(Action::ShootMat, rig.Calibration().flow_serial)), "the mat's shot is accepted");
+    rig.Until(Phase::AwaitingDrawing, "the mat's shot ends");
+    ExpectHoldingPressesRefused(rig, "awaiting the drawing");
+    Check(rig.Calibration().phase == Phase::AwaitingDrawing, "the flow keeps waiting for the drawing after the refused presses");
+}
+
 // ---- the rows of the way in against the position and the condition ----
 
 using EntryRowList = std::vector<std::pair<std::string, std::string>>;
@@ -1518,6 +1662,7 @@ int main() {
         TestEmptyDeskNeverOpens();
         TestPairCompositeCarriesTheMark();
         TestFlowThroughTheSession();
+        TestFlowRefusesThePressesThatHoldTheCameras();
         TestEntryRowsByPosition();
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

@@ -306,6 +306,7 @@ void TestTheSameCommandsForEveryPurpose(const fs::path& scratch) {
     // The pair capture itself composes with this setup: what the calibration shots do not do is what this one does.
     Check(pair.completion.result.kind == WpdAgentV3ResultKind::Composite && pair.verified_reviews == 1, "pair: a pair capture with a condition composes and gives the review to the host");
     Check(pair.completion.may_restart && !pair.completion.calibration.has_value(), "pair: a pair capture asks for Live to start again, and has no calibration shot");
+    Check(pair.completion.run.has_value(), "pair: the run of the pair is given with the completion (where the record of a composite made on an unchecked calibration is written)");
 }
 
 void TestAHoldStopsEveryPurposeTheSame(const fs::path& scratch) {
