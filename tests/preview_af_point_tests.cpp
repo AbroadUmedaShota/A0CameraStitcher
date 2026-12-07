@@ -277,6 +277,7 @@ void Conversion(){
 struct FakeBody {
     DWORD mode{0};DWORD response{0x2001};bool transport_failure{},command_failure{};
     bool ready_fails{};bool stop{};
+    bool completion_fails{}; // only the DeviceReady that is read for the completion after the send fails
     std::optional<PreviewAfBounds> bounds{PreviewAfBounds{1280,852,kT0}};
     Clock::time_point now{kT0+std::chrono::milliseconds(100)};
     Clock::time_point gate_now{kT0+std::chrono::milliseconds(100)};
@@ -284,7 +285,7 @@ struct FakeBody {
     std::vector<DWORD> sent;std::vector<DWORD> arguments;
     PreviewAfPointHooks Hooks(){
         PreviewAfPointHooks hooks;
-        hooks.wait_ready=[this](DWORD* completion){++ready_calls;if(completion)*completion=0x2001;return !ready_fails;};
+        hooks.wait_ready=[this](DWORD* completion){++ready_calls;if(completion)*completion=0x2001;return !ready_fails && !(completion_fails && completion);};
         hooks.read_focus_mode=[this]{++mode_reads;return mode;};
         hooks.bounds=[this]{return bounds;};
         hooks.now=[this]{return now;};
@@ -326,6 +327,14 @@ void Flow(){
     {
         FakeBody body;body.command_failure=true;const auto result=RunPreviewAfPoint(point,body.Hooks());
         CHECK(result.outcome==PreviewAfPointOutcome::Uncertain && result.dispatches==1 && body.sent.size()==1 && body.ready_calls==1);
+    }
+    // A completion that cannot be established after the send leaves the result unknown, whether the body
+    // accepted or refused: nothing is sent again, and the caller stops the pair (as for the AF button).
+    for(DWORD code:{0x2001u,0xa00bu}){
+        FakeBody body;body.completion_fails=true;body.response=code;const auto result=RunPreviewAfPoint(point,body.Hooks());
+        CHECK(result.outcome==PreviewAfPointOutcome::Uncertain && result.dispatches==1 && !result.ready_confirmed);
+        CHECK(body.sent.size()==1 && body.sent[0]==0x9205 && body.ready_calls==2 && result.command.mtp_response==code);
+        CHECK(LiveAfResultText(result)==L"AF枠の移動の結果が不明です。再送しません");
     }
     // The focus mode: AF-S and AF-F send; manual focus and the rest do not, and say why.
     for(DWORD mode:{0u,2u}){FakeBody body;body.mode=mode;CHECK(RunPreviewAfPoint(point,body.Hooks()).outcome==PreviewAfPointOutcome::Placed && body.sent.size()==1);}

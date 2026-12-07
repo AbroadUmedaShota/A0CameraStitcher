@@ -21,7 +21,8 @@ namespace a0::phase0::experimental {
 // One click, one try. The steps and what each leaves unsent:
 //   DeviceReady -> read the focus mode -> AF-capable value only -> bounds still usable and unchanged ->
 //   the request exactly once -> DeviceReady for the completion.
-// Nothing is retried, no AF follows, and a result that is not known ends the flow.
+// Nothing is retried, no AF follows, and a result that is not known ends the flow. A completion that
+// cannot be established after the request was sent is such a result (Uncertain), as it is for the AF button.
 enum class LiveAfOutcome { Placed, RefusedByBody, Uncertain, Blocked, NotSent };
 enum class LiveAfNotSent { None, Interrupted, BoundsUnusable, BoundsChanged };
 struct LiveAfResult {
@@ -64,6 +65,8 @@ inline LiveAfResult RunLiveAfArea(const LiveAfPoint& point,const LiveAfHooks& ho
     if(!out.command.Ok() && out.command.error!=WpdLiveViewResultError::MtpRejected){out.outcome=LiveAfOutcome::Uncertain;return out;}
     out.outcome=out.command.Ok()?LiveAfOutcome::Placed:LiveAfOutcome::RefusedByBody;
     out.ready_confirmed=hooks.wait_ready(&out.completion);
+    // The request was sent and its completion cannot be established: the result is not known.
+    if(!out.ready_confirmed)out.outcome=LiveAfOutcome::Uncertain;
     return out;
 }
 // The sentence of a result, or an empty one when there is nothing to say (the move was interrupted before
