@@ -1,0 +1,486 @@
+using System.IO;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using A0CameraStitcher.M3.Foundation.Hardware;
+using A0CameraStitcher.M3.OperatorShell;
+using A0CameraStitcher.M3.OperatorShell.Hardware;
+using A0CameraStitcher.M3.OperatorShell.ViewModels;
+
+// The one-button calibration on the capture stage (#351, #439): the client the lifecycle hands on keeps the calibration part exactly when the
+// Agent has it, the stage reads the calibration at the times the agreement names and at no other, the capture buttons give way while the flow
+// is open, the flow and the result are one path, and an Agent without the calibration is left exactly as it was. The answers are made from the
+// types (WpdCalibrationContracts); no sentence of the product is typed here.
+internal static partial class WpdCaptureStageContracts
+{
+    // ---- The sixteen shapes of the client the Agent talks through ----
+
+    private abstract class CalibrationShape : ShapeClient
+    {
+        public WpdV3Calibration? CalibrationAnswer { get; set; }
+        public int CalibrationReads { get; private set; }
+        public List<WpdV3RecalibrationPress> Recalibrations { get; } = [];
+
+        public Task<WpdV3Reply<WpdV3Calibration>> ReadCalibration()
+        {
+            CalibrationReads++;
+            return Task.FromResult(CalibrationAnswer is { } answer
+                ? WpdV3Reply<WpdV3Calibration>.Accepted(answer)
+                : WpdV3Reply<WpdV3Calibration>.Refused(Unsupported()));
+        }
+
+        public Task<WpdV3Reply<WpdV3PressResult>> TakeRecalibration(WpdV3RecalibrationPress press)
+        {
+            Recalibrations.Add(press);
+            return Take(WpdV3Press.Recalibration);
+        }
+    }
+
+    private interface ICalibrationShapePart : IWpdCalibrationClient
+    {
+        Task<WpdV3Reply<WpdV3Calibration>> IWpdCalibrationClient.ReadCalibrationAsync(CancellationToken cancellationToken) =>
+            ((CalibrationShape)this).ReadCalibration();
+
+        Task<WpdV3Reply<WpdV3PressResult>> IWpdCalibrationClient.RecalibrationAsync(WpdV3RecalibrationPress press,
+            CancellationToken cancellationToken) =>
+            ((CalibrationShape)this).TakeRecalibration(press);
+    }
+
+    private sealed class CalibrationOnly : CalibrationShape, ICalibrationShapePart;
+    private sealed class CalibrationSeam : CalibrationShape, ISeamPart, ICalibrationShapePart;
+    private sealed class CalibrationSettings : CalibrationShape, ISettingsPart, ICalibrationShapePart;
+    private sealed class CalibrationSettingsSeam : CalibrationShape, ISettingsPart, ISeamPart, ICalibrationShapePart;
+    private sealed class CalibrationPreparation : CalibrationShape, IPreparationPart, ICalibrationShapePart;
+    private sealed class CalibrationPreparationSeam : CalibrationShape, IPreparationPart, ISeamPart, ICalibrationShapePart;
+    private sealed class CalibrationPreparationSettings : CalibrationShape, IPreparationPart, ISettingsPart, ICalibrationShapePart;
+    private sealed class CalibrationAll : CalibrationShape, IPreparationPart, ISettingsPart, ISeamPart, ICalibrationShapePart;
+
+    // Whatever optional parts the Agent's client has, the client the lifecycle hands on has the same parts and no others. The calibration is the
+    // fourth part: a read of it reaches the client it wraps as it is and is not a press, and the Recalibration press is a press that is counted.
+    // The eight shapes without it still have no calibration.
+    private static async Task CalibrationClientShapesAsync()
+    {
+        var answer = WpdCalibrationContracts.Make(WpdV3CalibrationPhase.Idle, 3,
+            choices: [WpdCalibrationContracts.Choice(WpdV3RecalibrationAction.Open)]);
+        var shapes = new (bool Preparation, bool Settings, bool SeamView, Func<CalibrationShape> Make)[]
+        {
+            (false, false, false, () => new CalibrationOnly()),
+            (false, false, true, () => new CalibrationSeam()),
+            (false, true, false, () => new CalibrationSettings()),
+            (false, true, true, () => new CalibrationSettingsSeam()),
+            (true, false, false, () => new CalibrationPreparation()),
+            (true, false, true, () => new CalibrationPreparationSeam()),
+            (true, true, false, () => new CalibrationPreparationSettings()),
+            (true, true, true, () => new CalibrationAll()),
+        };
+        Check.Equal(8, shapes.Select(shape => (shape.Preparation, shape.Settings, shape.SeamView)).Distinct().Count());
+
+        static (WpdAgentRun<IWpdCameraAgentClientV3> Run, IWpdCameraAgentClientV3 Client, FakeProcess Process) Through(IWpdCameraAgentClientV3 inner)
+        {
+            var process = new FakeProcess();
+            var run = new WpdAgentRun<IWpdCameraAgentClientV3>(process);
+            var talk = new WpdAgentTalkV3(_ => inner, new WpdAgentLifecycleOptions(), (_, _) => Task.CompletedTask, new WpdAgentAnswerTimes());
+            var client = talk.CreateClient(run, new UnusedTransport());
+            run.Attach(client);
+            return (run, client, process);
+        }
+
+        foreach (var shape in shapes)
+        {
+            var named = $"(preparation {shape.Preparation}, settings {shape.Settings}, seam view {shape.SeamView}, calibration True)";
+            var inner = shape.Make();
+            inner.CalibrationAnswer = answer;
+            Check.True((inner is IWpdRecordingDestinationPreparationClient) == shape.Preparation &&
+                       (inner is IWpdCameraSettingsClient) == shape.Settings && (inner is IWpdSeamViewClient) == shape.SeamView &&
+                       inner is IWpdCalibrationClient, $"The test client has the parts it is named for {named}.");
+            var (run, client, process) = Through(inner);
+            using (process)
+            {
+                Check.True((client is IWpdRecordingDestinationPreparationClient) == shape.Preparation, $"The preparation part is kept exactly when it is there {named}.");
+                Check.True((client is IWpdCameraSettingsClient) == shape.Settings, $"The settings part is kept exactly when it is there {named}.");
+                Check.True((client is IWpdSeamViewClient) == shape.SeamView, $"The seam view part is kept exactly when it is there {named}.");
+                Check.True(client is IWpdCalibrationClient, $"The calibration part is kept {named}.");
+
+                var calibration = (IWpdCalibrationClient)client;
+                var reply = await calibration.ReadCalibrationAsync();
+                Check.True(inner.CalibrationReads == 1 && reply.Succeeded && ReferenceEquals(reply.Value, answer),
+                    $"The read reaches the client it wraps once and its answer comes back as it is {named}.");
+                Check.True(!run.PressAttempted && inner.PressesTaken == 0, $"Reading the calibration is not a press {named}.");
+                inner.CalibrationAnswer = null;
+                var refused = await calibration.ReadCalibrationAsync();
+                Check.True(inner.CalibrationReads == 2 && !refused.Succeeded && refused.Value is null &&
+                           refused.Refusal?.ResultCode == WpdCameraAgentProtocolV3.RefusalCodes.UnsupportedOperation,
+                    $"A refusal of the read comes back as it is {named}.");
+                Check.True(!run.PressAttempted, $"A refused read is not a press either {named}.");
+
+                if (shape.SeamView)
+                {
+                    _ = await ((IWpdSeamViewClient)client).ReadSeamViewAsync();
+                    Check.True(inner.SeamReads == 1 && !run.PressAttempted, $"The seam view is still read as before {named}.");
+                }
+
+                var press = WpdRecalibrationPresses.Open();
+                var taken = await calibration.RecalibrationAsync(press);
+                Check.True(taken.Succeeded && inner.Recalibrations.Count == 1 && ReferenceEquals(inner.Recalibrations[0], press) &&
+                           inner.PressesTaken == 1 && run.PressAttempted && !run.TryBeginEnding(),
+                    $"A Recalibration press is a press: it reaches the client as it is, and an Agent that may have taken it is not ended by force {named}.");
+            }
+        }
+
+        // The eight shapes of the client without the calibration are chosen as before, and none of them has it.
+        ShapeClient[] earlier = [new ShapeNone(), new ShapeSeam(), new ShapeSettings(), new ShapeSettingsSeam(), new ShapePreparation(),
+            new ShapePreparationSeam(), new ShapePreparationSettings(), new ShapeAll()];
+        foreach (var inner in earlier)
+        {
+            var (_, client, process) = Through(inner);
+            using (process)
+            {
+                Check.False(client is IWpdCalibrationClient, $"A client without the calibration is not given one ({inner.GetType().Name}).");
+                Check.True((client is IWpdRecordingDestinationPreparationClient) == (inner is IWpdRecordingDestinationPreparationClient) &&
+                           (client is IWpdCameraSettingsClient) == (inner is IWpdCameraSettingsClient) &&
+                           (client is IWpdSeamViewClient) == (inner is IWpdSeamViewClient),
+                    $"The three earlier parts are kept as they were ({inner.GetType().Name}).");
+            }
+        }
+
+        Console.WriteLine("  wpd-calibration-client 16 shapes kept their parts");
+    }
+
+    // ---- The stage ----
+
+    // The stage's own client with the calibration. Each read answers with a new object, as a read of the wire does.
+    private sealed class CalibratingFake : FakeClient, IWpdCalibrationClient
+    {
+        public WpdV3Calibration? Current { get; set; }
+        public int CalibrationReads { get; private set; }
+        public List<WpdV3RecalibrationPress> Recalibrations { get; } = [];
+        public Func<WpdV3RecalibrationPress, WpdV3Refusal?>? OnRecalibration { get; set; }
+        public Action<WpdV3RecalibrationPress>? AfterRecalibration { get; set; }
+
+        public Task<WpdV3Reply<WpdV3Calibration>> ReadCalibrationAsync(CancellationToken cancellationToken = default)
+        {
+            CalibrationReads++;
+            return Task.FromResult(Current is { } current
+                ? WpdV3Reply<WpdV3Calibration>.Accepted(current with { })
+                : WpdV3Reply<WpdV3Calibration>.Refused(new WpdV3Refusal
+                {
+                    ResultCode = WpdCameraAgentProtocolV3.RefusalCodes.UnsupportedOperation,
+                    Detail = WpdCameraAgentProtocolV3.RefusalDetails[WpdCameraAgentProtocolV3.RefusalCodes.UnsupportedOperation],
+                }));
+        }
+
+        public Task<WpdV3Reply<WpdV3PressResult>> RecalibrationAsync(WpdV3RecalibrationPress press, CancellationToken cancellationToken = default)
+        {
+            Recalibrations.Add(press);
+            AfterRecalibration?.Invoke(press);
+            return Task.FromResult(OnRecalibration?.Invoke(press) is { } refusal
+                ? WpdV3Reply<WpdV3PressResult>.Refused(refusal)
+                : WpdV3Reply<WpdV3PressResult>.Accepted(new WpdV3PressResult { Press = WpdV3Press.Recalibration, PressId = "test-press" }));
+        }
+    }
+
+    private static WpdV3StateResult ResultWithRun(string runId)
+    {
+        var state = State("state-capture-no-condition");
+        return state with { Capture = state.Capture with { Result = state.Capture.Result! with { RunId = runId } } };
+    }
+
+    private static WpdV3Refusal NotAllowed() => new()
+    {
+        ResultCode = WpdCameraAgentProtocolV3.RefusalCodes.PressNotAllowed,
+        Detail = WpdCameraAgentProtocolV3.RefusalDetails[WpdCameraAgentProtocolV3.RefusalCodes.PressNotAllowed],
+        Code = WpdCameraAgentProtocolV3.PressNotAllowedCodes[0],
+        Text = null,
+    };
+
+    // The calibration is read once after connecting, once after the Agent's answer to a press (taken or refused), and at every state read while its
+    // page is open; the reason of a refusal is the row the Agent gives after it; the capture buttons give way to the flow; the flow and the result
+    // are one path.
+    private static async Task CalibrationStageAsync()
+    {
+        var root = Directory.CreateTempSubdirectory("a0-wpd-calibration-stage-");
+        var client = new CalibratingFake();
+        var stage = new WpdCaptureStageViewModel(client, root.FullName, options: new WpdLiveStageOptions { RunPollLoop = false });
+        try
+        {
+            const WpdV3RecalibrationAction Open = WpdV3RecalibrationAction.Open;
+            var idle = WpdCalibrationContracts.Make(WpdV3CalibrationPhase.Idle, 1, chip: "chip-text",
+                choices: [WpdCalibrationContracts.Choice(Open)]);
+            var guide = WpdCalibrationContracts.Make(WpdV3CalibrationPhase.Guide, 2,
+                choices: [WpdCalibrationContracts.Choice(WpdV3RecalibrationAction.ShootMat), WpdCalibrationContracts.Choice(WpdV3RecalibrationAction.Abort, safe: true)]);
+            var afterRefusal = WpdCalibrationContracts.Make(WpdV3CalibrationPhase.Guide, 2, choices: guide.Choices,
+                rows: [WpdCalibrationContracts.Row("note", "rows-guide-1"), WpdCalibrationContracts.Row("refusal", "refusal-row-text")]);
+            client.Current = idle;
+            client.AcceptHello();
+            stage.SetScreenAllowsActions(true);
+            var quiet = State("state-initial");
+
+            async Task PollAsync()
+            {
+                client.States.Enqueue(quiet with { });
+                await stage.PollOnceAsync();
+            }
+
+            // (a) Once after connecting, and an idle flow is not read again.
+            Check.Equal(0, client.CalibrationReads);
+            await PollAsync();
+            Check.Equal(1, client.CalibrationReads);
+            Check.True(stage.Calibration.IsSupported && stage.Calibration.IsOffered && stage.Calibration.Chip == "chip-text",
+                "The first read shows the entrance and the Agent's mark.");
+            await PollAsync();
+            await PollAsync();
+            Check.Equal(1, client.CalibrationReads);
+
+            // (c) While the page that holds the entrance is shown, every state read reads it.
+            stage.Calibration.SetEntranceShown(true);
+            await PollAsync();
+            await PollAsync();
+            Check.Equal(3, client.CalibrationReads);
+            stage.Calibration.SetEntranceShown(false);
+            await PollAsync();
+            Check.Equal(3, client.CalibrationReads);
+
+            // (b) The press is answered and the calibration is read once; the flow it opened is then read at every state read.
+            client.AfterRecalibration = _ => client.Current = guide;
+            stage.Calibration.PressCommand.Execute(Open);
+            Check.Equal(Open, client.Recalibrations.Single().Action);
+            Check.Equal(4, client.CalibrationReads);
+            Check.True(stage.Calibration.IsActive, "The answer after the press is what the screen shows.");
+            Check.True(!stage.IsCaptureControlsVisible && !stage.CaptureCommand.CanExecute(null) && !stage.OpenSettingsCommand.CanExecute(null) &&
+                       !stage.LiveCommand.CanExecute(null), "The capture buttons give way while the flow is open.");
+            await PollAsync();
+            await PollAsync();
+            Check.Equal(6, client.CalibrationReads);
+
+            // A refusal: the reason is the row the Agent gives after it. No sentence is made from the refusal, and nothing is said in the notice.
+            client.OnRecalibration = _ => NotAllowed();
+            client.AfterRecalibration = _ => client.Current = afterRefusal;
+            var before = client.CalibrationReads;
+            stage.Calibration.PressCommand.Execute(WpdV3RecalibrationAction.ShootMat);
+            Check.Equal(2, client.Recalibrations.Count);
+            Check.Equal(before + 1, client.CalibrationReads);
+            Check.True(stage.Notice.Length == 0, "A refusal of the calibration adds no sentence of the screen's own.");
+            Check.True(stage.Calibration.Rows.Any(row => row.Kind == "refusal" && row.Text == "refusal-row-text"),
+                "The refusal line is the row of the calibration the Agent gave after the refusal.");
+
+            // A refusal that is not about the press has no such row, and the screen's earlier sentence is used.
+            client.OnRecalibration = _ => new WpdV3Refusal
+            {
+                ResultCode = WpdCameraAgentProtocolV3.RefusalCodes.PressIdTableFull,
+                Detail = WpdCameraAgentProtocolV3.RefusalDetails[WpdCameraAgentProtocolV3.RefusalCodes.PressIdTableFull],
+            };
+            client.AfterRecalibration = _ => client.Current = guide;
+            stage.Calibration.PressCommand.Execute(WpdV3RecalibrationAction.Abort);
+            Check.Equal(WpdCompositeStageText.PressTableFull, stage.Notice);
+
+            // The flow ends: it is read once more, and then not again.
+            client.OnRecalibration = null;
+            client.Current = idle;
+            before = client.CalibrationReads;
+            await PollAsync();
+            Check.Equal(before + 1, client.CalibrationReads);
+            Check.True(!stage.Calibration.IsActive && stage.IsCaptureControlsVisible, "The capture buttons come back when the flow ends.");
+            await PollAsync();
+            Check.Equal(before + 1, client.CalibrationReads);
+
+            // The result's calibration button goes to the page of the entrance and leaves the result where it is.
+            var navigated = 0;
+            stage.ShowCalibrationPage = () => navigated++;
+            await stage.ApplyStateAsync(ResultWithRun("run-111-2"));
+            Check.True(stage.IsResultVisible && stage.ShowCalibration && stage.IsResultPanelVisible, "The result is shown with its calibration button.");
+            stage.CalibrationCommand.Execute(null);
+            Check.Equal(1, navigated);
+            Check.True(stage.IsResultVisible && stage.Notice.Length == 0, "The button only goes to the page; the result stays and nothing is said.");
+
+            // The flow starts: the result that was held is put away like a retake, and the same run does not come back.
+            client.AfterRecalibration = _ => client.Current = guide;
+            stage.Calibration.PressCommand.Execute(Open);
+            Check.True(stage.Calibration.IsActive && !stage.IsResultVisible && stage.IsPreparationVisible, "The result is put away when the flow starts.");
+            await stage.ApplyStateAsync(ResultWithRun("run-111-2"));
+            Check.False(stage.IsResultVisible, "The run that was put away is not shown again.");
+
+            // The composite that follows the decision is an ordinary result of a new run. It is kept while the flow is open and shown when it ends.
+            await stage.ApplyStateAsync(ResultWithRun("run-222-3"));
+            Check.True(stage.IsResultVisible && !stage.IsResultPanelVisible, "A result that arrives while the flow is open waits for the flow.");
+            client.Current = idle;
+            await PollAsync();
+            Check.True(!stage.Calibration.IsActive && stage.IsResultPanelVisible, "The new result is shown when the flow has ended.");
+            Check.Equal(1, navigated);
+        }
+        finally
+        {
+            stage.Close();
+            root.Delete(recursive: true);
+        }
+
+        // An Agent whose client has the part but says the operation is unsupported: asked once, no entrance, the earlier notice stays.
+        root = Directory.CreateTempSubdirectory("a0-wpd-calibration-stage-");
+        var refusing = new CalibratingFake();
+        stage = new WpdCaptureStageViewModel(refusing, root.FullName, options: new WpdLiveStageOptions { RunPollLoop = false });
+        try
+        {
+            refusing.AcceptHello();
+            stage.SetScreenAllowsActions(true);
+            for (var poll = 0; poll < 3; poll++)
+            {
+                refusing.States.Enqueue(State("state-initial"));
+                await stage.PollOnceAsync();
+            }
+
+            Check.Equal(1, refusing.CalibrationReads);
+            Check.True(!stage.Calibration.IsSupported && !stage.Calibration.IsOffered && stage.IsCaptureControlsVisible, "No entrance for an Agent without the calibration.");
+            var navigated = 0;
+            stage.ShowCalibrationPage = () => navigated++;
+            await stage.ApplyStateAsync(ResultWithRun("run-111-3"));
+            stage.CalibrationCommand.Execute(null);
+            Check.Equal(WpdCaptureStageViewModel.CalibrationText, stage.Notice);
+            Check.Equal(0, navigated);
+        }
+        finally
+        {
+            stage.Close();
+            root.Delete(recursive: true);
+        }
+
+        // An Agent whose client has no calibration at all: nothing changes. Nothing is read, nothing is shown, the button says what it said.
+        root = Directory.CreateTempSubdirectory("a0-wpd-calibration-stage-");
+        var plain = new FakeClient();
+        stage = new WpdCaptureStageViewModel(plain, root.FullName, options: new WpdLiveStageOptions { RunPollLoop = false });
+        try
+        {
+            plain.AcceptHello();
+            stage.SetScreenAllowsActions(true);
+            for (var poll = 0; poll < 3; poll++)
+            {
+                plain.States.Enqueue(State("state-initial"));
+                await stage.PollOnceAsync();
+            }
+
+            Check.True(!stage.Calibration.IsSupported && !stage.Calibration.IsActive && stage.Calibration.Choices.Count == 0 &&
+                       stage.Calibration.Chip is null && stage.IsCaptureControlsVisible, "Nothing of the calibration is shown.");
+            Check.Equal(0, plain.Calls.Count);
+            var navigated = 0;
+            stage.ShowCalibrationPage = () => navigated++;
+            await stage.ApplyStateAsync(ResultWithRun("run-111-4"));
+            Check.True(stage.IsResultVisible && stage.IsResultPanelVisible, "The result is shown as it was.");
+            stage.CalibrationCommand.Execute(null);
+            Check.Equal(WpdCaptureStageViewModel.CalibrationText, stage.Notice);
+            Check.Equal(0, navigated);
+        }
+        finally
+        {
+            stage.Close();
+            root.Delete(recursive: true);
+        }
+
+        Console.WriteLine("  wpd-calibration-stage read times, refusal rows and the flow-to-result path held");
+    }
+
+    // ---- The window ----
+
+    private static async Task CalibrationWindowAsync()
+    {
+        var root = Directory.CreateTempSubdirectory("a0-wpd-calibration-window-");
+        var client = new CalibratingFake();
+        var stage = new WpdCaptureStageViewModel(client, root.FullName, options: new WpdLiveStageOptions { RunPollLoop = false });
+        var window = new MainWindow(root.FullName, stage);
+        try
+        {
+            window.Show();
+            await System.Windows.Threading.Dispatcher.Yield();
+            var shell = (OperatorShellViewModel)window.DataContext;
+            var canvas = (Grid)window.FindName("RootCanvas");
+            var idle = WpdCalibrationContracts.Make(WpdV3CalibrationPhase.Idle, 1, chip: "chip-text",
+                choices: [WpdCalibrationContracts.Choice(WpdV3RecalibrationAction.Open)]);
+            var guide = WpdCalibrationContracts.Make(WpdV3CalibrationPhase.Guide, 2,
+                choices: [WpdCalibrationContracts.Choice(WpdV3RecalibrationAction.ShootMat), WpdCalibrationContracts.Choice(WpdV3RecalibrationAction.Abort, safe: true)]);
+            client.Current = idle;
+            client.AcceptHello();
+            shell.IsPhysicalShutterAckAccepted = true;
+            shell.IsExclusiveUseAckAccepted = true;
+            shell.AcceptSafetyCommand.Execute(null);
+
+            async Task PollAsync()
+            {
+                client.States.Enqueue(State("state-initial"));
+                await stage.PollOnceAsync();
+            }
+
+            await PollAsync();
+            window.UpdateLayout();
+            Check.True(shell.IsCalibrationEntranceAvailable && !shell.IsCalibrationPlaceholderVisible, "An Agent with the calibration has the entrance, not the placeholder.");
+            Check.True(shell.HasCalibrationChip && shell.CalibrationChipText == "chip-text", "The title bar shows the Agent's mark.");
+            Check.Equal(Visibility.Visible, ((FrameworkElement)window.FindName("CalibrationChip")).Visibility);
+            Check.Equal(Visibility.Visible, ((FrameworkElement)window.FindName("WpdCalibrationEntrance")).Visibility);
+            Check.Equal(Visibility.Collapsed, ((FrameworkElement)window.FindName("IntegrationSlot_Recalibrate")).Visibility);
+
+            // The setup page being shown makes every state read read the calibration; leaving it stops that.
+            var reads = client.CalibrationReads;
+            Check.True(shell.ShowSetupCommand.CanExecute(null), "The setup page can be opened.");
+            shell.ShowSetupCommand.Execute(null);
+            await PollAsync();
+            Check.Equal(reads + 1, client.CalibrationReads);
+            shell.ShowDashboardCommand.Execute(null);
+            await PollAsync();
+            Check.Equal(reads + 1, client.CalibrationReads);
+
+            // The flow starts while the setup page is shown: the screen goes to the dashboard, where the flow's buttons are the Agent's.
+            shell.ShowSetupCommand.Execute(null);
+            client.AfterRecalibration = _ => client.Current = guide;
+            stage.Calibration.PressCommand.Execute(WpdV3RecalibrationAction.Open);
+            window.UpdateLayout();
+            Check.Equal("Dashboard", shell.SelectedPage);
+            var shoot = Reach(window, canvas, "WpdCalibrationShootMat");
+            Check.True(ReferenceEquals(shoot.Command, stage.Calibration.PressCommand) && Equals(shoot.CommandParameter, WpdV3RecalibrationAction.ShootMat) &&
+                       Equals(shoot.Content, "label-ShootMat"), "The flow's button presses its action, with the Agent's words.");
+            Check.False(VisualDescendants<Button>(window).Any(button =>
+                    AutomationProperties.GetAutomationId(button) is "WpdCapturePair" or "WpdOpenCaptureSettings" && button.IsVisible),
+                "The capture buttons are not shown while the flow is open.");
+
+            // The result's calibration button goes to the setup page.
+            client.Current = idle;
+            await PollAsync();
+            await stage.ApplyStateAsync(ResultWithRun("run-111-5"));
+            window.UpdateLayout();
+            Reach(window, canvas, "WpdCalibration").Command.Execute(null);
+            Check.Equal("Setup", shell.SelectedPage);
+        }
+        finally
+        {
+            window.Close();
+            await System.Windows.Threading.Dispatcher.Yield();
+            stage.Close();
+            root.Delete(recursive: true);
+        }
+
+        // An Agent without the calibration keeps the placeholder and shows nothing of the calibration.
+        root = Directory.CreateTempSubdirectory("a0-wpd-calibration-window-");
+        var plain = new FakeClient();
+        stage = new WpdCaptureStageViewModel(plain, root.FullName, options: new WpdLiveStageOptions { RunPollLoop = false });
+        window = new MainWindow(root.FullName, stage);
+        try
+        {
+            window.Show();
+            await System.Windows.Threading.Dispatcher.Yield();
+            var shell = (OperatorShellViewModel)window.DataContext;
+            plain.AcceptHello();
+            plain.States.Enqueue(State("state-initial"));
+            await stage.PollOnceAsync();
+            window.UpdateLayout();
+            Check.True(!shell.IsCalibrationEntranceAvailable && shell.IsCalibrationPlaceholderVisible && !shell.HasCalibrationChip,
+                "An Agent without the calibration keeps the placeholder.");
+            Check.Equal(Visibility.Collapsed, ((FrameworkElement)window.FindName("CalibrationChip")).Visibility);
+            Check.Equal(Visibility.Collapsed, ((FrameworkElement)window.FindName("WpdCalibrationEntrance")).Visibility);
+            Check.Equal(Visibility.Visible, ((FrameworkElement)window.FindName("IntegrationSlot_Recalibrate")).Visibility);
+        }
+        finally
+        {
+            window.Close();
+            await System.Windows.Threading.Dispatcher.Yield();
+            stage.Close();
+            root.Delete(recursive: true);
+        }
+
+        Console.WriteLine("  wpd-calibration-window entrance, chip, flow page and placeholder held");
+    }
+}

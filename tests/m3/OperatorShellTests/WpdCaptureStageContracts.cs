@@ -30,6 +30,9 @@ internal static partial class WpdCaptureStageContracts
         SeamReviewShowsNothingThatCannotBeCut();
         await SeamViewClientShapesAsync();
         await SeamReviewEntranceAsync();
+        await CalibrationClientShapesAsync();
+        await CalibrationStageAsync();
+        await CalibrationWindowAsync();
         var root = Directory.CreateTempSubdirectory("a0-wpd-capture-screen-");
         var client = new FakeClient();
         var stage = new WpdCaptureStageViewModel(client, root.FullName, _ =>
@@ -746,7 +749,7 @@ internal static partial class WpdCaptureStageContracts
         return state with { Capture = state.Capture with { Result = result with { Images = images } } };
     }
 
-    private sealed class FakeClient : IWpdCameraAgentClientV3, IWpdRecordingDestinationPreparationClient, IWpdCameraSettingsClient,
+    private class FakeClient : IWpdCameraAgentClientV3, IWpdRecordingDestinationPreparationClient, IWpdCameraSettingsClient,
         IWpdSeamViewClient
     {
         // The seam review (#418). Nothing set: the Agent has no seam view and refuses the read as unsupported.
