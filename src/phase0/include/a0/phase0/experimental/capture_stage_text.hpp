@@ -323,6 +323,34 @@ enum class StateReason {
     return {};
 }
 
+// The reason of the three actions of a camera's focus row when the stage 3 session refuses them before the focus entrance is asked
+// (WpdCameraAgentV3Session::FocusRow), in the order the session asks: a capture runs, the pair is not live, a settings write is not
+// confirmed, the camera's newest frame is old, the Agent was built without the focus entrance.
+enum class FocusReason { CaptureRunning, LiveStopped, SettingsWriteUnconfirmed, WaitingForFrame, NotInThisBuild };
+
+[[nodiscard]] constexpr std::string_view DescribeFocusReason(FocusReason reason) {
+    switch (reason) {
+    case FocusReason::CaptureRunning: return "撮影中です";
+    case FocusReason::LiveStopped: return "ライブが停止しています";
+    case FocusReason::SettingsWriteUnconfirmed: return "設定の書き込みの確認を待っています";
+    case FocusReason::WaitingForFrame: return "映像を待っています";
+    case FocusReason::NotInThisBuild: return "この版ではピント合わせを使えません";
+    }
+    return {};
+}
+
+// The reason of every refused control while the recording destination is prepared, and after the close of its connection was not
+// confirmed: the rows of the press table other than CapturePair, and the three actions of every focus row.
+enum class PreparationBlock { Running, CloseUnconfirmed };
+
+[[nodiscard]] constexpr std::string_view DescribePreparationBlock(PreparationBlock block) {
+    switch (block) {
+    case PreparationBlock::Running: return "2台の記録先を準備しています。";
+    case PreparationBlock::CloseUnconfirmed: return "カメラとの接続が閉じたことを確認できませんでした。";
+    }
+    return {};
+}
+
 enum class Progress { StoppingLive, Capturing, Composing, HoldRecordUnreadable };
 
 [[nodiscard]] inline Row DescribeProgress(Progress progress) {
