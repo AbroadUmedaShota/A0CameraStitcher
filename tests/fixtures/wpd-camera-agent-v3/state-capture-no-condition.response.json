@@ -35,8 +35,8 @@
       },
       {
         "press": "StepPosition",
-        "allowed": true,
-        "reason": ""
+        "allowed": false,
+        "reason": "固定の合成条件を読めていないので、位置を動かせません"
       },
       {
         "press": "CapturePair",
@@ -51,12 +51,12 @@
       {
         "press": "ReleaseCameraHold",
         "allowed": false,
-        "reason": "ライブは動いています"
+        "reason": "ライブを止めてから押してください"
       },
       {
         "press": "ApproveCaptureSettings",
         "allowed": false,
-        "reason": "撮影の設定は承認済みです"
+        "reason": "承認する撮影の設定はありません"
       },
       {
         "press": "AutoFocus",

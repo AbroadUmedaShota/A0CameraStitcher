@@ -31,12 +31,12 @@
       {
         "press": "StopLive",
         "allowed": false,
-        "reason": "ライブは動いていません"
+        "reason": "ライブは止まっています"
       },
       {
         "press": "StepPosition",
         "allowed": false,
-        "reason": "映像を止めている間は動かせません"
+        "reason": "ライブが動いている時だけ、位置を動かせます"
       },
       {
         "press": "CapturePair",
@@ -46,12 +46,12 @@
       {
         "press": "ReturnToAutomatic",
         "allowed": false,
-        "reason": "手で直した位置はありません"
+        "reason": "ライブは動いていません"
       },
       {
         "press": "ReleaseCameraHold",
         "allowed": false,
-        "reason": "止めはありません"
+        "reason": "解く止めがありません"
       },
       {
         "press": "ApproveCaptureSettings",

@@ -51,12 +51,12 @@
       {
         "press": "ReleaseCameraHold",
         "allowed": false,
-        "reason": "ライブは動いています"
+        "reason": "ライブを止めてから押してください"
       },
       {
         "press": "ApproveCaptureSettings",
         "allowed": false,
-        "reason": "撮影の設定をまだ読んでいません"
+        "reason": "承認する撮影の設定はありません"
       },
       {
         "press": "AutoFocus",

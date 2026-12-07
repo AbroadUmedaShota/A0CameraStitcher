@@ -51,7 +51,7 @@
       {
         "press": "ReleaseCameraHold",
         "allowed": false,
-        "reason": "ライブは動いています"
+        "reason": "ライブを止めてから押してください"
       },
       {
         "press": "ApproveCaptureSettings",
