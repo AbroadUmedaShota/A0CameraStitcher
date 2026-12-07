@@ -875,12 +875,10 @@ private:
     bool& live_;
 };
 
-// The wire's field of the second part of the status line. P2b (the ticket that splits the status line into `notice` and a field of its own)
-// gives it a name; until it is taken in, the line is in `notice` alone and this returns nothing.
-// P2b を取り込んだら名を合わせる: return settings.<the stop field> here (assumed name: stopNotice), and nothing else in this file changes.
+// The wire's field of the second part of the status line (`stopNotice`): the sentence that says why the capture is held, empty when the answer
+// carries none. `notice` is the first part (StatusLineWithoutStop()) and this is the second (StatusLineStop()).
 std::string StopNoticeOf(const WpdAgentV3CameraSettings& settings) {
-    (void)settings;
-    return {};
+    return settings.stop_notice;
 }
 // The dev side's one line, StatusLine(), as the operator app puts it back together from the pipe: the notice (StatusLineWithoutStop()), then a
 // space and the stop part when there is one.
