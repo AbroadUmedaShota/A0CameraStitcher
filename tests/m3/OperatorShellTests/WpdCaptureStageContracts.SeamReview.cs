@@ -175,7 +175,7 @@ internal static partial class WpdCaptureStageContracts
 
         // The drag keeps the view inside the picture.
         Check.True(Near(70, WpdSeamReviewScale.DraggedOffset(100, 50, 80, 500)), "Dragging the picture right moves the view left.");
-        Check.True(Near(0, WpdSeamReviewScale.DraggedOffset(10, 0, 90, 500)) && Near(500, WpdSeamReviewScale.DraggedOffset(400, 90, 0, 500)),
+        Check.True(Near(0, WpdSeamReviewScale.DraggedOffset(10, 0, 90, 500)) && Near(500, WpdSeamReviewScale.DraggedOffset(400, 90, -30, 500)),
             "A drag cannot go past an end.");
 
         // The window owns no sentence: its sources carry no Japanese text.
