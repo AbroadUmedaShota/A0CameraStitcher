@@ -185,7 +185,7 @@ set(settings_write_cpp_calls
     "kReadOnlyPanelRows|8")
 # The whole functions of the source of the unit of the option that decide, open, limit or answer for a write (pins; token by token,
 # a0_focus_canonical). Change a function, its source and this text together.
-set(settings_write_pin_count 16)
+set(settings_write_pin_count 17)
 set(settings_write_pin_1_label "the press")
 set(settings_write_pin_1_signature [==[WpdAgentSettingsWritePress Press(const WpdAgentV3Request& request, const Conditions& cond, Clock::time_point now) {]==])
 set(settings_write_pin_1_body [==[
@@ -516,6 +516,9 @@ set(settings_write_pin_16_body [==[
     boundary.wait_closed = [impl](std::chrono::milliseconds budget) { return impl->WaitClosed(budget); };
     return boundary;
     ]==])
+set(settings_write_pin_17_label "the panel that stands")
+set(settings_write_pin_17_signature [==[bool PanelOpen() const {]==])
+set(settings_write_pin_17_body [==[ return screen_->PanelOpen(); ]==])
 # Written with @SC@ for the semicolon: a CMake list would read it as the end of an element.
 set(settings_write_fixed_lines
     [==[constexpr std::chrono::seconds kLongestWrite{120}@SC@]==]

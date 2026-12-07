@@ -137,6 +137,7 @@ set(settings_write_on_raw_changes
     [==[the seen serial no longer checked before the confirm and the discard~~raw~~cpp~~~~if (screen_->ConfirmationShown() && screen_->ViewSerial() != request.seen_view_serial) return refuse(Code::SeenSerialChanged)@SC@~~~~the press is not the fixed function]==]
     [==[the record read again at every press~~raw~~cpp~~~~if (cond.capture_running) return refuse(Code::CaptureRunning)@SC@~~if (!screen_->Busy()) screen_->Refresh()@SC@ if (cond.capture_running) return refuse(Code::CaptureRunning)@SC@~~Refresh stands 3 times in the settings write source]==]
     [==[the constructor that keeps no extras~~raw~~cpp~~~~shared_(std::move(shared)), extras_(std::move(extras))~~shared_(std::move(shared))~~is defined 0 times in the settings write source]==]
+    [==[the panel that stands answered as closed~~raw~~cpp~~~~bool PanelOpen() const { return screen_->PanelOpen()@SC@ }~~bool PanelOpen() const { return false@SC@ }~~the panel that stands is not the fixed function]==]
     [==[the close wait declared as another variable~~raw~~cpp~~~~D810SettingsCloseWait close_wait@SC@~~D810SettingsCloseWait close_wait_other@SC@ int close_wait = 0@SC@~~wait closed is not the fixed function]==])
 set(settings_write_off_changes
     [==[0x1016 in the disabled source~~files,unit~~offcpp~~constexpr unsigned kInjected = 0x1016@SC@~~~~~~forbidden opcode 0x1016]==]
