@@ -2341,7 +2341,8 @@
                                                                             CommandParameter="{Binding Calibration.OpenChoice.CommandParameter}"
                                                                             ToolTip="{Binding Calibration.OpenChoice.Reason}" ToolTipService.ShowOnDisabled="True"
                                                                             AutomationProperties.HelpText="{Binding Calibration.OpenChoice.Reason}"
-                                                                            AutomationProperties.AutomationId="WpdCalibrationOpenFromSuggestion" />
+                                                                            AutomationProperties.AutomationId="WpdCalibrationOpenFromSuggestion"
+                                                                            Visibility="{Binding Calibration.IsOffered, Converter={StaticResource BoolToVisibilityConverter}}" />
                                                                 </StackPanel>
                                                                 <ItemsControl ItemsSource="{Binding CaptureRows}"
                                                                               ItemTemplate="{StaticResource WpdCaptureRowTemplate}" Margin="0,0,0,6" />

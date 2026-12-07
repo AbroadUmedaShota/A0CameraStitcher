@@ -149,7 +149,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         _autoAdjust = new AsyncRelayCommand(AutoAdjustAsync, () => CanAutoAdjust);
         _retake = new RelayCommand(Retake, () => !_busy && CanRetake);
         _openSeamReview = new RelayCommand(OpenSeamReview, () => CanOpenSeamReview);
-        _calibration = new RelayCommand(OpenCalibration, () => ShowCalibration);
+        _calibration = new RelayCommand(OpenCalibration, () => ShowCalibration && CanOpenCalibrationPage);
         _openSettings = new RelayCommand(() => SetSettings(true),
             () => IsPreparationVisible && !_busy && !CalibrationHoldsCaptureControls);
         _settingsPanel = new WpdCameraSettingsPanelViewModel(this);
@@ -174,6 +174,18 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
     /// uses it when the Agent has the calibration.
     /// </summary>
     internal Action? ShowCalibrationPage { get; set; }
+
+    /// <summary>
+    /// Whether the shell can move to that page now (it cannot while the maintenance pages are closed). Set by the shell. The result's
+    /// calibration button is not offered to press while it is false, so a press never ends without anything happening and without a word.
+    /// An Agent without the calibration keeps the button and its old sentence.
+    /// </summary>
+    internal Func<bool>? CanShowCalibrationPage { get; set; }
+
+    private bool CanOpenCalibrationPage => !_calibrationPage.IsSupported || CanShowCalibrationPage?.Invoke() != false;
+
+    /// <summary>The shell's answer to whether the calibration page can be shown changed.</summary>
+    internal void NotifyCalibrationPageChanged() => _calibration.NotifyCanExecuteChanged();
 
     /// <summary>The one-button calibration of the Agent. It has no content for an Agent that does not have it.</summary>
     public WpdCalibrationViewModel Calibration => _calibrationPage;

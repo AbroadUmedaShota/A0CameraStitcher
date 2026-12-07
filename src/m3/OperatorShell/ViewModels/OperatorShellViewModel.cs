@@ -341,6 +341,7 @@ public sealed class OperatorShellViewModel : ObservableObject
             wpdCaptureStage.Calibration.FlowStarted += ShowDashboardWhenCalibrationFlowStarts;
             // The result's calibration button goes to the page that holds the entrance of the calibration.
             wpdCaptureStage.ShowCalibrationPage = ShowCalibrationEntrance;
+            wpdCaptureStage.CanShowCalibrationPage = () => CanOpenMaintenance;
         }
         if (wpdCompositeStage is not null)
         {
@@ -4720,6 +4721,7 @@ public sealed class OperatorShellViewModel : ObservableObject
         OnPropertyChanged(nameof(CanOpenHistoricalReview));
         OnPropertyChanged(nameof(CanAcceptReview));
         OnPropertyChanged(nameof(CanOpenMaintenance));
+        WpdCaptureStage?.NotifyCalibrationPageChanged();
         OnPropertyChanged(nameof(CanChangeOperatingMode));
         OnPropertyChanged(nameof(CanSelectCamera));
         NotifyAllCommands();
