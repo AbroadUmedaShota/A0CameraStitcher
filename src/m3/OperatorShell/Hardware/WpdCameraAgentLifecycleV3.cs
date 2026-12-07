@@ -68,8 +68,15 @@ internal sealed class WpdAgentTalkV3(
     {
         var client = createClient(transport);
         // The optional parts of the client stay reachable through the wrapper that counts the presses, each only when the client has it.
-        // Three optional parts make eight shapes; reading the seam view is not a press and is passed through as the settings read is.
-        return (client as IWpdRecordingDestinationPreparationClient, client as IWpdCameraSettingsClient, client as IWpdSeamViewClient) switch
+        // Four optional parts make sixteen shapes. The first three make eight (below); the calibration is the fourth, and each of the eight has
+        // a twin that also carries it. Reading the seam view or the calibration is not a press and is passed through as the settings read is;
+        // the press of the calibration is counted like every other press.
+        var calibration = client as IWpdCalibrationClient;
+        return calibration is null ? WithoutCalibration(run, client) : WithCalibration(run, client, calibration);
+    }
+
+    private PressTrackingClient WithoutCalibration(WpdAgentRun<IWpdCameraAgentClientV3> run, IWpdCameraAgentClientV3 client) =>
+        (client as IWpdRecordingDestinationPreparationClient, client as IWpdCameraSettingsClient, client as IWpdSeamViewClient) switch
         {
             ({ } preparation, { } settings, { } seamView) =>
                 new PreparationCameraSettingsAndSeamViewPressTrackingClient(run, client, preparation, settings, seamView, answerTimes),
@@ -84,7 +91,28 @@ internal sealed class WpdAgentTalkV3(
             (null, null, { } seamView) => new SeamViewPressTrackingClient(run, client, seamView, answerTimes),
             _ => new PressTrackingClient(run, client, answerTimes),
         };
-    }
+
+    private PressTrackingClient WithCalibration(WpdAgentRun<IWpdCameraAgentClientV3> run, IWpdCameraAgentClientV3 client,
+        IWpdCalibrationClient calibration) =>
+        (client as IWpdRecordingDestinationPreparationClient, client as IWpdCameraSettingsClient, client as IWpdSeamViewClient) switch
+        {
+            ({ } preparation, { } settings, { } seamView) =>
+                new PreparationCameraSettingsSeamViewAndCalibrationPressTrackingClient(
+                    run, client, preparation, settings, seamView, calibration, answerTimes),
+            ({ } preparation, { } settings, null) =>
+                new PreparationCameraSettingsAndCalibrationPressTrackingClient(run, client, preparation, settings, calibration, answerTimes),
+            ({ } preparation, null, { } seamView) =>
+                new RecordingDestinationSeamViewAndCalibrationPressTrackingClient(run, client, preparation, seamView, calibration, answerTimes),
+            ({ } preparation, null, null) =>
+                new RecordingDestinationAndCalibrationPressTrackingClient(run, client, preparation, calibration, answerTimes),
+            (null, { } settings, { } seamView) =>
+                new CameraSettingsSeamViewAndCalibrationPressTrackingClient(run, client, settings, seamView, calibration, answerTimes),
+            (null, { } settings, null) =>
+                new CameraSettingsAndCalibrationPressTrackingClient(run, client, settings, calibration, answerTimes),
+            (null, null, { } seamView) =>
+                new SeamViewAndCalibrationPressTrackingClient(run, client, seamView, calibration, answerTimes),
+            _ => new CalibrationPressTrackingClient(run, client, calibration, answerTimes),
+        };
 
     public bool IsDistrusted(IWpdCameraAgentClientV3 client) => client.IsDistrusted;
 
@@ -141,9 +169,11 @@ internal sealed class WpdAgentTalkV3(
                 // Stopping the live view does not end a capture whose shutter may already
                 // have fired. Keep waiting for completion and any automatic live restart.
                 // While preparation can still own a settings connection, the Agent disables StartLive.
+                // The shutdown also ends when the calibration waits for a person at its result, where StartLive is not offered.
                 if (state.Capture.Status is WpdV3CaptureStatus.None or WpdV3CaptureStatus.Ended &&
                     state.Cameras.All(camera => camera.State == WpdCameraState.Stopped) &&
-                    state.Presses.Any(press => press.Press == WpdV3Press.StartLive && press.Allowed))
+                    (state.Presses.Any(press => press.Press == WpdV3Press.StartLive && press.Allowed) ||
+                     await WaitsAtCalibrationResultAsync(client, token).ConfigureAwait(false)))
                     return true;
                 if (lastStopAccepted && stopsSent < maxStops &&
                     state.Presses.Any(press => press.Press == WpdV3Press.StopLive && press.Allowed))
@@ -159,6 +189,13 @@ internal sealed class WpdAgentTalkV3(
         }
         return run.Process.HasExited;
     }
+
+    // A calibration that waits for a person at its result has written nothing and writes nothing before a decision, so the Agent can be
+    // left (the shutdown of the version four Agent did the same). One that shoots, computes, writes or composes keeps the shutdown
+    // waiting. Only an Agent that has the calibration is asked, and the read is not a press.
+    private static async Task<bool> WaitsAtCalibrationResultAsync(IWpdCameraAgentClientV3 client, CancellationToken token) =>
+        client is IWpdCalibrationClient calibration &&
+        await calibration.ReadCalibrationAsync(token).ConfigureAwait(false) is { Value.Phase: WpdV3CalibrationPhase.Result };
 
     private static async Task<bool> SendStopAsync(IWpdCameraAgentClientV3 client, CancellationToken token)
     {
@@ -266,7 +303,7 @@ internal sealed class WpdAgentTalkV3(
             SendAsync(WpdV3Press.CameraSettings, () => settings.CameraSettingsAsync(press, cancellationToken));
     }
 
-    private sealed class SeamViewPressTrackingClient(WpdAgentRun<IWpdCameraAgentClientV3> run,
+    private class SeamViewPressTrackingClient(WpdAgentRun<IWpdCameraAgentClientV3> run,
         IWpdCameraAgentClientV3 inner, IWpdSeamViewClient seamView, WpdAgentAnswerTimes times)
         : PressTrackingClient(run, inner, times), IWpdSeamViewClient
     {
@@ -274,7 +311,7 @@ internal sealed class WpdAgentTalkV3(
             seamView.ReadSeamViewAsync(cancellationToken);
     }
 
-    private sealed class RecordingDestinationAndSeamViewPressTrackingClient(WpdAgentRun<IWpdCameraAgentClientV3> run,
+    private class RecordingDestinationAndSeamViewPressTrackingClient(WpdAgentRun<IWpdCameraAgentClientV3> run,
         IWpdCameraAgentClientV3 inner, IWpdRecordingDestinationPreparationClient preparation, IWpdSeamViewClient seamView,
         WpdAgentAnswerTimes times)
         : RecordingDestinationPressTrackingClient(run, inner, preparation, times), IWpdSeamViewClient
@@ -283,7 +320,7 @@ internal sealed class WpdAgentTalkV3(
             seamView.ReadSeamViewAsync(cancellationToken);
     }
 
-    private sealed class CameraSettingsAndSeamViewPressTrackingClient(WpdAgentRun<IWpdCameraAgentClientV3> run,
+    private class CameraSettingsAndSeamViewPressTrackingClient(WpdAgentRun<IWpdCameraAgentClientV3> run,
         IWpdCameraAgentClientV3 inner, IWpdCameraSettingsClient settings, IWpdSeamViewClient seamView, WpdAgentAnswerTimes times)
         : CameraSettingsPressTrackingClient(run, inner, settings, times), IWpdSeamViewClient
     {
@@ -291,12 +328,123 @@ internal sealed class WpdAgentTalkV3(
             seamView.ReadSeamViewAsync(cancellationToken);
     }
 
-    private sealed class PreparationCameraSettingsAndSeamViewPressTrackingClient(WpdAgentRun<IWpdCameraAgentClientV3> run,
+    private class PreparationCameraSettingsAndSeamViewPressTrackingClient(WpdAgentRun<IWpdCameraAgentClientV3> run,
         IWpdCameraAgentClientV3 inner, IWpdRecordingDestinationPreparationClient preparation, IWpdCameraSettingsClient settings,
         IWpdSeamViewClient seamView, WpdAgentAnswerTimes times)
         : PreparationAndCameraSettingsPressTrackingClient(run, inner, preparation, settings, times), IWpdSeamViewClient
     {
         public Task<WpdV3Reply<WpdV3SeamView>> ReadSeamViewAsync(CancellationToken cancellationToken = default) =>
             seamView.ReadSeamViewAsync(cancellationToken);
+    }
+
+    // ---- the twins that also carry the calibration ----
+
+    // The calibration part as one default interface implementation, so that each twin below only says which client it forwards to and how
+    // its press is counted. The read is passed through; the press goes through the tracking of the shape it extends.
+    private interface ICalibrationPart : IWpdCalibrationClient
+    {
+        IWpdCalibrationClient Calibration { get; }
+
+        Task<WpdV3Reply<WpdV3PressResult>> TrackRecalibrationAsync(WpdV3RecalibrationPress press, CancellationToken cancellationToken);
+
+        Task<WpdV3Reply<WpdV3Calibration>> IWpdCalibrationClient.ReadCalibrationAsync(CancellationToken cancellationToken) =>
+            Calibration.ReadCalibrationAsync(cancellationToken);
+
+        Task<WpdV3Reply<WpdV3PressResult>> IWpdCalibrationClient.RecalibrationAsync(
+            WpdV3RecalibrationPress press, CancellationToken cancellationToken) =>
+            TrackRecalibrationAsync(press, cancellationToken);
+    }
+
+    private sealed class CalibrationPressTrackingClient(WpdAgentRun<IWpdCameraAgentClientV3> run,
+        IWpdCameraAgentClientV3 inner, IWpdCalibrationClient calibration, WpdAgentAnswerTimes times)
+        : PressTrackingClient(run, inner, times), ICalibrationPart
+    {
+        IWpdCalibrationClient ICalibrationPart.Calibration => calibration;
+
+        Task<WpdV3Reply<WpdV3PressResult>> ICalibrationPart.TrackRecalibrationAsync(
+            WpdV3RecalibrationPress press, CancellationToken cancellationToken) =>
+            SendAsync(WpdV3Press.Recalibration, () => calibration.RecalibrationAsync(press, cancellationToken));
+    }
+
+    private sealed class RecordingDestinationAndCalibrationPressTrackingClient(WpdAgentRun<IWpdCameraAgentClientV3> run,
+        IWpdCameraAgentClientV3 inner, IWpdRecordingDestinationPreparationClient preparation, IWpdCalibrationClient calibration,
+        WpdAgentAnswerTimes times)
+        : RecordingDestinationPressTrackingClient(run, inner, preparation, times), ICalibrationPart
+    {
+        IWpdCalibrationClient ICalibrationPart.Calibration => calibration;
+
+        Task<WpdV3Reply<WpdV3PressResult>> ICalibrationPart.TrackRecalibrationAsync(
+            WpdV3RecalibrationPress press, CancellationToken cancellationToken) =>
+            SendAsync(WpdV3Press.Recalibration, () => calibration.RecalibrationAsync(press, cancellationToken));
+    }
+
+    private sealed class CameraSettingsAndCalibrationPressTrackingClient(WpdAgentRun<IWpdCameraAgentClientV3> run,
+        IWpdCameraAgentClientV3 inner, IWpdCameraSettingsClient settings, IWpdCalibrationClient calibration, WpdAgentAnswerTimes times)
+        : CameraSettingsPressTrackingClient(run, inner, settings, times), ICalibrationPart
+    {
+        IWpdCalibrationClient ICalibrationPart.Calibration => calibration;
+
+        Task<WpdV3Reply<WpdV3PressResult>> ICalibrationPart.TrackRecalibrationAsync(
+            WpdV3RecalibrationPress press, CancellationToken cancellationToken) =>
+            SendAsync(WpdV3Press.Recalibration, () => calibration.RecalibrationAsync(press, cancellationToken));
+    }
+
+    private sealed class PreparationCameraSettingsAndCalibrationPressTrackingClient(WpdAgentRun<IWpdCameraAgentClientV3> run,
+        IWpdCameraAgentClientV3 inner, IWpdRecordingDestinationPreparationClient preparation, IWpdCameraSettingsClient settings,
+        IWpdCalibrationClient calibration, WpdAgentAnswerTimes times)
+        : PreparationAndCameraSettingsPressTrackingClient(run, inner, preparation, settings, times), ICalibrationPart
+    {
+        IWpdCalibrationClient ICalibrationPart.Calibration => calibration;
+
+        Task<WpdV3Reply<WpdV3PressResult>> ICalibrationPart.TrackRecalibrationAsync(
+            WpdV3RecalibrationPress press, CancellationToken cancellationToken) =>
+            SendAsync(WpdV3Press.Recalibration, () => calibration.RecalibrationAsync(press, cancellationToken));
+    }
+
+    private sealed class SeamViewAndCalibrationPressTrackingClient(WpdAgentRun<IWpdCameraAgentClientV3> run,
+        IWpdCameraAgentClientV3 inner, IWpdSeamViewClient seamView, IWpdCalibrationClient calibration, WpdAgentAnswerTimes times)
+        : SeamViewPressTrackingClient(run, inner, seamView, times), ICalibrationPart
+    {
+        IWpdCalibrationClient ICalibrationPart.Calibration => calibration;
+
+        Task<WpdV3Reply<WpdV3PressResult>> ICalibrationPart.TrackRecalibrationAsync(
+            WpdV3RecalibrationPress press, CancellationToken cancellationToken) =>
+            SendAsync(WpdV3Press.Recalibration, () => calibration.RecalibrationAsync(press, cancellationToken));
+    }
+
+    private sealed class RecordingDestinationSeamViewAndCalibrationPressTrackingClient(WpdAgentRun<IWpdCameraAgentClientV3> run,
+        IWpdCameraAgentClientV3 inner, IWpdRecordingDestinationPreparationClient preparation, IWpdSeamViewClient seamView,
+        IWpdCalibrationClient calibration, WpdAgentAnswerTimes times)
+        : RecordingDestinationAndSeamViewPressTrackingClient(run, inner, preparation, seamView, times), ICalibrationPart
+    {
+        IWpdCalibrationClient ICalibrationPart.Calibration => calibration;
+
+        Task<WpdV3Reply<WpdV3PressResult>> ICalibrationPart.TrackRecalibrationAsync(
+            WpdV3RecalibrationPress press, CancellationToken cancellationToken) =>
+            SendAsync(WpdV3Press.Recalibration, () => calibration.RecalibrationAsync(press, cancellationToken));
+    }
+
+    private sealed class CameraSettingsSeamViewAndCalibrationPressTrackingClient(WpdAgentRun<IWpdCameraAgentClientV3> run,
+        IWpdCameraAgentClientV3 inner, IWpdCameraSettingsClient settings, IWpdSeamViewClient seamView,
+        IWpdCalibrationClient calibration, WpdAgentAnswerTimes times)
+        : CameraSettingsAndSeamViewPressTrackingClient(run, inner, settings, seamView, times), ICalibrationPart
+    {
+        IWpdCalibrationClient ICalibrationPart.Calibration => calibration;
+
+        Task<WpdV3Reply<WpdV3PressResult>> ICalibrationPart.TrackRecalibrationAsync(
+            WpdV3RecalibrationPress press, CancellationToken cancellationToken) =>
+            SendAsync(WpdV3Press.Recalibration, () => calibration.RecalibrationAsync(press, cancellationToken));
+    }
+
+    private sealed class PreparationCameraSettingsSeamViewAndCalibrationPressTrackingClient(WpdAgentRun<IWpdCameraAgentClientV3> run,
+        IWpdCameraAgentClientV3 inner, IWpdRecordingDestinationPreparationClient preparation, IWpdCameraSettingsClient settings,
+        IWpdSeamViewClient seamView, IWpdCalibrationClient calibration, WpdAgentAnswerTimes times)
+        : PreparationCameraSettingsAndSeamViewPressTrackingClient(run, inner, preparation, settings, seamView, times), ICalibrationPart
+    {
+        IWpdCalibrationClient ICalibrationPart.Calibration => calibration;
+
+        Task<WpdV3Reply<WpdV3PressResult>> ICalibrationPart.TrackRecalibrationAsync(
+            WpdV3RecalibrationPress press, CancellationToken cancellationToken) =>
+            SendAsync(WpdV3Press.Recalibration, () => calibration.RecalibrationAsync(press, cancellationToken));
     }
 }
