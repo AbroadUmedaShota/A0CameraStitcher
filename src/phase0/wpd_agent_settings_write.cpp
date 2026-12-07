@@ -383,9 +383,15 @@ public:
     bool WaitClosed(std::chrono::milliseconds budget) {
         screen_->Stop();
         const auto limit = Clock::now() + budget;
+        // The preview's own decision for a close that waits for a read or a write (D810SettingsCloseWait). Nothing can show its sentences
+        // to the operator from here: the host answers no request once it ends. The line it logs when the wait is too long is the same.
+        D810SettingsCloseWait close_wait;
         while (screen_->Busy()) {
             if (screen_->Poll()) break;
-            if (Clock::now() >= limit) return false;
+            const auto now = Clock::now();
+            const auto step = close_wait.Hold(true, now);
+            if (!step.log.empty()) shared_->Say(step.log);
+            if (now >= limit) return false;
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
         }
         return !CloseFailed();
