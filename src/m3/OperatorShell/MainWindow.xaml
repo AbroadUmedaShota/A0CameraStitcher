@@ -1335,6 +1335,14 @@
                                                     <ScrollViewer Grid.Row="1" Grid.Column="1" Margin="8,0,0,0" VerticalScrollBarVisibility="Auto">
                                                         <StackPanel>
                                                             <TextBlock Text="位置合わせ" Style="{StaticResource SectionTitleStyle}" />
+                                                            <!-- 自動調整: 1 回押すと 1 回だけ送る。進み具合と結果は帯の行（カメラ用プログラムの文）。
+                                                                 押せない間はボタンを隠さず、理由を下とツールチップと読み上げに出す。 -->
+                                                            <Button x:Name="WpdCaptureStage_AutoAdjust" Margin="0,6,0,0" Content="自動調整"
+                                                                    Command="{Binding AutoAdjustCommand}" AutomationProperties.AutomationId="WpdAutoAdjust"
+                                                                    ToolTip="{Binding AutoAdjustReason}" ToolTipService.ShowOnDisabled="True"
+                                                                    AutomationProperties.HelpText="{Binding AutoAdjustReason}" />
+                                                            <TextBlock x:Name="WpdCaptureStage_AutoAdjustReason" Text="{Binding AutoAdjustReason}"
+                                                                       TextWrapping="Wrap" Style="{StaticResource MutedTextStyle}" />
                                                             <ComboBox Margin="0,6,0,0" ItemsSource="{Binding MovableCameras}" DisplayMemberPath="Text"
                                                                       SelectedValuePath="Alias" SelectedValue="{Binding MovableAlias, Mode=TwoWay}"
                                                                       AutomationProperties.Name="動かす映像の選択" />

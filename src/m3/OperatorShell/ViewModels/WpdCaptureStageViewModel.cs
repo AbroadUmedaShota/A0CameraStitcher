@@ -18,6 +18,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject
     private const string ReviewUnavailable = "合成画像を確かめられませんでした";
     private const string SaveUnavailable = "書き出しを完了できませんでした";
     private const string PreparingRecordingDestination = "左右のカメラの記録先を準備しています";
+    private const string UpdatingDisplay = "表示を更新しています";
     private static readonly WpdV3Confirm RecordingDestinationConfirmation = new()
     {
         Text = "記録先をPCに取り込むためのカメラ内メモリーに切り替えます。設定の確認が終わったら、左右それぞれの結果を表示します。",
@@ -41,6 +42,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject
     private readonly AsyncRelayCommand _live;
     private readonly AsyncRelayCommand<string> _step;
     private readonly AsyncRelayCommand _automatic;
+    private readonly AsyncRelayCommand _autoAdjust;
     private readonly AsyncRelayCommand<string> _focus;
     private string? _focusAlias;
     private readonly RelayCommand _retake;
@@ -123,6 +125,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject
         _step = new AsyncRelayCommand<string>(StepAsync, direction => ParseDirection(direction) is not null && CanStep);
         _automatic = new AsyncRelayCommand(ReturnToAutomaticAsync,
             () => CanMoveDisplayedPosition && AgentAllows(WpdV3Press.ReturnToAutomatic));
+        _autoAdjust = new AsyncRelayCommand(AutoAdjustAsync, () => CanAutoAdjust);
         _retake = new RelayCommand(Retake, () => !_busy && CanRetake);
         _calibration = new RelayCommand(() =>
         {
@@ -242,6 +245,29 @@ public sealed class WpdCaptureStageViewModel : ObservableObject
     public ICommand StepCommand => _step;
     public ICommand AutomaticCommand => _automatic;
     public bool ShowReturnToAutomatic => AgentAllows(WpdV3Press.ReturnToAutomatic);
+    public ICommand AutoAdjustCommand => _autoAdjust;
+
+    // Empty exactly when the button can be pressed. The Agent's own reason is shown unchanged; the screen
+    // adds only its existing sentences for what the Agent cannot see (the view choice, a pending state read,
+    // a picture not yet shown).
+    public string AutoAdjustReason
+    {
+        get
+        {
+            if (!IsPreparationVisible)
+                return string.Empty;
+            if (IsPerCameraView)
+                return WpdCompositeStageText.StepOffPerCameraView;
+            if (_state is not { } state || !ReadyForAgentPress || _waitingForCapture)
+                return WaitingForState;
+            var press = state.Presses.FirstOrDefault(row => row.Press == WpdV3Press.AutoAdjust);
+            if (press is null)
+                return WaitingForState;
+            if (!press.Allowed)
+                return press.Reason;
+            return _liveFrame is null ? UpdatingDisplay : string.Empty;
+        }
+    }
     public ICommand RetakeCommand => _retake;
     public ICommand CalibrationCommand => _calibration;
     public ICommand OpenSettingsCommand => _openSettings;
@@ -365,7 +391,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject
                 return state.Capture.Allowed.Reason;
             if (IsPerCameraView)
                 return "つないだ映像に切り替えてください";
-            return _displayedPlacementSerial != state.Placement.Serial ? "表示を更新しています" : string.Empty;
+            return _displayedPlacementSerial != state.Placement.Serial ? UpdatingDisplay : string.Empty;
         }
     }
 
@@ -397,6 +423,13 @@ public sealed class WpdCaptureStageViewModel : ObservableObject
         _state is { HoldsReadable: true, Holds.Count: 0, Capture.Status: WpdV3CaptureStatus.None or WpdV3CaptureStatus.Ended } state &&
         state.Cameras.Count == 2 && state.Cameras.All(camera => camera.State == WpdCameraState.Stopped);
     private bool CanMoveDisplayedPosition => IsPreparationVisible && IsJoinedView && _liveFrame is not null && ReadyForAgentPress;
+    private bool CanAutoAdjust => CanMoveDisplayedPosition && !_waitingForCapture && AgentAllows(WpdV3Press.AutoAdjust);
+
+    // Checked again after the state lock is taken, when the busy flag is already set: a state read that
+    // finished while the press waited decides with its own permission, not the one the press was made with.
+    private bool CanSendAutoAdjust() => !_closing && _screenAllowsActions && _sentAgainst is null &&
+        !_waitingForCapture && !RecordingDestinationPreparationActive && IsPreparationVisible && IsJoinedView &&
+        _liveFrame is not null && AgentAllows(WpdV3Press.AutoAdjust);
     private bool CanStep => CanMoveDisplayedPosition && AgentAllows(WpdV3Press.StepPosition) &&
         MovableCameras.Any(camera => camera.Alias == MovableAlias) && StepSizes.Any(option => option.Size == StepSize);
 
@@ -720,6 +753,16 @@ public sealed class WpdCaptureStageViewModel : ObservableObject
         return SendAsync((client, token) => client.ReturnToAutomaticAsync(frame.PlacementSerial, token));
     }
 
+    // One press sends one AutoAdjust against the shown picture. The Agent answers an old picture by leaving the
+    // position alone and saying so in the band, so the serial is taken here and not refreshed before sending.
+    private Task AutoAdjustAsync()
+    {
+        if (!CanAutoAdjust || _liveFrame is not { } frame)
+            return Task.CompletedTask;
+        var seenSerial = frame.PlacementSerial;
+        return SendAsync((client, token) => client.AutoAdjustAsync(seenSerial, token), canSend: CanSendAutoAdjust);
+    }
+
     private void ClearLiveImages()
     {
         _liveFrame = null;
@@ -941,6 +984,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject
         _live.NotifyCanExecuteChanged();
         _step.NotifyCanExecuteChanged();
         _automatic.NotifyCanExecuteChanged();
+        _autoAdjust.NotifyCanExecuteChanged();
         _calibration.NotifyCanExecuteChanged();
         _openSettings.NotifyCanExecuteChanged();
         _closeSettings.NotifyCanExecuteChanged();
