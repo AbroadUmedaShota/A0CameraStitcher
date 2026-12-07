@@ -4594,7 +4594,7 @@ void ScreenPanelPicks() {
     check(s.bench.Writes() == 0 && s.bench.access.opens[0] == 1 && s.bench.access.opens[1] == 1, "panel: picks and cancels sent nothing and opened nothing");
 }
 // The status line in its two parts: what the line says first and the stop sentence after it (the camera agent carries them in fields of
-// its own), and the line for a field of a given size (the whole line when it fits, else the first part, never a cut sentence).
+// its own, both every time, whatever their length: nothing is chosen between them, cut or reworded).
 std::size_t Utf8Size(const std::wstring& text) {
     if (text.empty()) return 0;
     return static_cast<std::size_t>(WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0, nullptr, nullptr));
@@ -4605,7 +4605,6 @@ void ScreenStatusLineParts() {
         auto& screen = *s.screen;
         check(OpenPanel(s) && screen.Status().capture_allowed, "line parts: the panel is open and nothing holds capture");
         check(!screen.StatusLine().empty() && screen.StatusLineStop().empty() && screen.StatusLineWithoutStop() == screen.StatusLine(), "line parts: no stop sentence, one part");
-        check(screen.StatusLineForField(Utf8Size(screen.StatusLine())) == screen.StatusLine(), "line parts: a line that fits is given whole");
         // What a close that gives Live back said: the status line, without the space the window puts before it.
         D810SettingsPanelLiveHold live;
         live.stopped_live = true;
@@ -4627,9 +4626,9 @@ void ScreenStatusLineParts() {
         check(!stop.empty() && stop == screen.CaptureRefusalText(), "line parts: the stop part is the sentence the capture refusal says");
         const auto first = screen.StatusLineWithoutStop();
         check(!first.empty() && first.find(stop) == std::wstring::npos && screen.StatusLine() == first + L" " + stop, "line parts: the line is its two parts with a space between");
-        const auto whole = Utf8Size(screen.StatusLine());
-        check(screen.StatusLineForField(whole) == screen.StatusLine() && screen.StatusLineForField(whole - 1) == first && screen.StatusLineForField(1) == first,
-            "line parts: whole when it fits, the first part when it does not");
+        // The two parts together are the whole line byte for byte (and the space between them): the second is never cut, the first never
+        // left alone, whatever the length of the line.
+        check(Utf8Size(first) + 1U + Utf8Size(stop) == Utf8Size(screen.StatusLine()), "line parts: the two parts leave out nothing of the line");
         // A line of another event drops the stop part.
         check(screen.RequestPanelReread(true) && s.WaitIdle() && screen.StatusLineStop().empty(), "line parts: a later line has no stop part");
     }

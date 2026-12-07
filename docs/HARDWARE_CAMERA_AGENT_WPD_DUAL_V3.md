@@ -168,6 +168,7 @@ Issue: #351（ADR-0050 の段 3）· 土台: `docs/HARDWARE_CAMERA_AGENT_WPD_DUA
 | `captureHeld` | 設定の書き込みの記録が撮影を止めている（開発用の画面が橙で描く時） |
 | `offer` | ボタンの上の行（「A の設定を B に写す」が何をするか、押せない理由）。空でない |
 | `notice` | 最後の押下か、読み・書きの終わりの後に言う行。空でもよい |
+| `stopNotice` | `notice` に続く止めの文（撮影を止めている理由。記録が傷んでいる時はその助言を含む）。設定の画面を開いた直後に、撮影が止まっている時だけ入る。ほかの行（押下の返事・申し出・まとめなど）では空の文字列。空でもよい |
 | `controls` | 8 つのボタンを決まった順に: `openPanel`・`closePanel`・`cancelPicks`・`planPicks`・`copyAToB`・`reread`・`confirmWrite`・`discardPlan`。各 `label`（今の名前）・`shown`・`enabled`。ボタンの名前が押下の `action` |
 | `panel` | パネルが開いている時だけ。`serial`・`stale`（書いた後で値が古い）・`title`・`headers`（5 列の名）・`rows`（7 行）・`summary`（パネルの下の行）。閉じている時は `null` |
 | `panel.rows[]` | 上から `exposureMode`・`isoAuto`（読むだけ）、`iso`・`shutterSpeed`・`aperture`・`whiteBalance`・`metering`（選べる）。各 `item`・`label`・`difference`（`=`・`≠`・`?`）・`cameras`（登録順に 1 台 1 つ）・`sameAsA`（選べる行だけ。`label`・`shown`・`enabled`。読むだけの行は `null`） |
@@ -176,7 +177,8 @@ Issue: #351（ADR-0050 の段 3）· 土台: `docs/HARDWARE_CAMERA_AGENT_WPD_DUA
 
 - 23 個の操作の内訳: `controls` の 8 つ、`pick` の 10 個（選べる行 × 2 台）、`sameAsA` の 5 個。WPF は `shown` が真の物を出し、`shown` と `enabled` が両方真の物だけ押せる
 - 文は全部、共有の部品が作った物をそのまま載せる（Agent の通信の層でも WPF でも文を作らない）。文は台の名前（`CAM-A`・`CAM-B`）を含んでよい（止めの文と同じ決まり）。時刻・日付・パス・識別子は入れない。1 つの文は 512 バイトまで（超える文があると答え全体が書けない。共有の部品が作りうる全部の文の長さを `settings_write_wire_text_contracts` が見る）
-- client の検証（WPF と C++ の読み手が同じ物を見る）: `busy` と `step` が合う、`step` が `confirming` なら `view.confirmation` が真、`controls` が 8 つで決まった順、`panel` があれば `serial` が 1 以上・列の名が 5 つ・行が 7 つで決まった順・`difference` が 3 つの印のどれか・各行が登録の台の数のセルを登録順に持つ・読むだけの行は値があってドロップダウンが無い・選べる行はドロップダウン（1〜1,025 個）があって値が無い・`selected` が並びの中、`view` があれば `serial` が 1 以上で行が 32 まで。1 つでも外れたら不正な応答
+- 開発用の画面の状況の行は、「両台の設定を読みました…」の後ろに空白 1 つと止めの文（と傷みの助言）をつないだ 1 行になる。記録が傷んだ写すの不一致の時は、つないだ形が 557 バイトで 512 を超える。Agent は文を切らず、選ばず、いつも 2 つの欄に分けて載せる: 前半（共有の部品の `StatusLineWithoutStop()`）を `notice`、止めの文（`StatusLineStop()`）を `stopNotice`。WPF は `notice` の下に `stopNotice` を同じ見た目で出す（空なら出さない）。2 つを空白でつなげば、開発用の画面の 1 行と同じ文になる（見本 `camera-settings-panel-opened-held`）
+- client の検証（WPF と C++ の読み手が同じ物を見る）: `busy` と `step` が合う、`step` が `confirming` なら `view.confirmation` が真、`controls` が 8 つで決まった順、`panel` があれば `serial` が 1 以上・列の名が 5 つ・行が 7 つで決まった順・`difference` が 3 つの印のどれか・各行が登録の台の数のセルを登録順に持つ・読むだけの行は値があってドロップダウンが無い・選べる行はドロップダウン（1〜1,025 個）があって値が無い・`selected` が並びの中、`view` があれば `serial` が 1 以上で行が 32 まで。1 つでも外れたら不正な応答。`stopNotice` は `notice` と同じ文の規則（空でもよい・512 バイトまで）で、欄が足りない答えも不正な応答
 - 旧い版との混在: 固定の表は変えないので、`hello` と `state` は組み込みの有無で同じ。組み込んでいない Agent に送っても、知らない操作・押下として断られるだけで、Agent を信用しない扱いにはならない
 - 押下の印は設定の表（下の「押下の印の表」）
 

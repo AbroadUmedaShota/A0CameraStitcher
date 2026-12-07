@@ -1161,6 +1161,16 @@
         "note": "the panel just opened: both cameras read (made-up values), Live was stopped by hand, nothing picked"
       },
       {
+        "id": "camera-settings-panel-opened-held",
+        "operation": "cameraSettings",
+        "kind": "accept",
+        "offered": true,
+        "request": "camera-settings.request.json",
+        "response": "camera-settings-panel-opened-held.response.json",
+        "resultCode": "CameraSettings",
+        "note": "the panel just opened while a mismatch of a copy holds the capture and part of the record cannot be read: the line in notice and the stop sentence with the advice in stopNotice, 557 bytes joined and under 512 each"
+      },
+      {
         "id": "camera-settings-picked",
         "operation": "cameraSettings",
         "kind": "accept",

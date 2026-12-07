@@ -184,7 +184,7 @@ public:
             " capture_block=" + D810CaptureBlockToken(status.block) + " capture_allowed=" + std::to_string(status.capture_allowed) +
             " setting_writes=0");
         // A block left by an earlier run (not confirmed, mismatch, unknown) holds capture from the start, and the line says so.
-        if (!status.capture_allowed) notice_ = D810CaptureBlockText(status.block, status.chosen_history, status.history_damaged);
+        if (!status.capture_allowed) SetNotice(D810CaptureBlockText(status.block, status.chosen_history, status.history_damaged));
     }
 
     WpdAgentV3CameraSettings State(const Conditions& cond) {
@@ -196,6 +196,7 @@ public:
         out.capture_held = !screen_->Status().capture_allowed;
         out.offer = Utf8(screen_->OfferText(host.ready));
         out.notice = Utf8(notice_);
+        out.stop_notice = Utf8(stop_notice_);
         const auto button = [](WpdAgentV3CameraSettingsControl control, const std::wstring& label, const D810ControlState& state) {
             return WpdAgentV3CameraSettingsButton{control, Utf8(label), Pipe(state)};
         };
@@ -271,11 +272,11 @@ public:
             const auto press = live_.PressOpen(*screen_, host);
             if (press.action == D810SettingsPanelLiveHold::OpenAction::ReadNow) {
                 screen_->RequestPanelOpen(ready);
-                notice_ = screen_->OfferText(ready);
+                SetNotice(screen_->OfferText(ready));
             } else if (press.action == D810SettingsPanelLiveHold::OpenAction::StopLive) {
                 out.live = WpdAgentSettingsWriteLive::StopLive;
             } else {
-                notice_ = press.text;
+                SetNotice(press.text);
             }
             break;
         }
@@ -284,45 +285,45 @@ public:
             if (press.action == D810SettingsPanelLiveHold::CloseAction::RestartLive) {
                 shared_->Say(press.log);
                 out.live = WpdAgentSettingsWriteLive::StartLive;
-                notice_ = press.said;
+                SetNotice(press.said);
             } else if (press.action == D810SettingsPanelLiveHold::CloseAction::LiveStays) {
-                notice_ = press.text;
+                SetNotice(press.text);
             }
             break;
         }
         case Action::Pick: {
             const bool accepted = camera && D810PanelPickEntry(*screen_, *camera, item, request.settings_entry);
             if (camera) shared_->Say(D810PanelPickLog(*camera, item, accepted));
-            notice_ = screen_->PanelSummaryText();
+            SetNotice(screen_->PanelSummaryText());
             break;
         }
         case Action::PickSameAsA: {
             const bool accepted = screen_->PanelPickSameAsA(item);
             shared_->Say(D810PanelSameAsALog(item, accepted));
-            notice_ = screen_->PanelSummaryText();
+            SetNotice(screen_->PanelSummaryText());
             break;
         }
         case Action::CancelPicks: {
             const auto dropped = screen_->PanelCancelAll();
-            notice_ = D810PanelCancelText(dropped, *screen_);
+            SetNotice(D810PanelCancelText(dropped, *screen_));
             break;
         }
         case Action::PlanPicks:
-            notice_ = screen_->RequestChosen(ready) ? screen_->OfferText(ready) : screen_->ChosenOfferText(ready);
+            SetNotice(screen_->RequestChosen(ready) ? screen_->OfferText(ready) : screen_->ChosenOfferText(ready));
             break;
         case Action::CopyAToB:
             screen_->RequestCopy(ready);
-            notice_ = screen_->OfferText(ready);
+            SetNotice(screen_->OfferText(ready));
             break;
         case Action::ConfirmWrite:
-            notice_ = screen_->ConfirmShownPlan(ready) ? D810ConfirmStartedText(*screen_, ready) : D810StatusOrOfferText(*screen_, ready);
+            SetNotice(screen_->ConfirmShownPlan(ready) ? D810ConfirmStartedText(*screen_, ready) : D810StatusOrOfferText(*screen_, ready));
             break;
         case Action::DiscardPlan:
             screen_->DiscardPlan();
-            notice_ = screen_->StatusLine();
+            SetNotice(screen_->StatusLine());
             break;
         case Action::Reread:
-            if (screen_->PanelOpen() ? screen_->RequestPanelReread(ready) : screen_->RequestReread(ready)) notice_ = screen_->OfferText(ready);
+            if (screen_->PanelOpen() ? screen_->RequestPanelReread(ready) : screen_->RequestReread(ready)) SetNotice(screen_->OfferText(ready));
             break;
         }
         (void)now;
@@ -332,7 +333,7 @@ public:
     // The session sent the Live stop the panel asked for and it was taken.
     void LiveStopTaken(Clock::time_point now) {
         live_.LiveStopTaken(now);
-        notice_ = D810SettingsPanelLiveHold::kLiveStopNotice;
+        SetNotice(D810SettingsPanelLiveHold::kLiveStopNotice);
         shared_->Say(D810SettingsPanelLiveHold::kLiveStopLog);
     }
 
@@ -341,7 +342,7 @@ public:
         auto& screen = *screen_;
         if (cond.closing) screen.Stop();
         if (screen.Poll()) {
-            notice_ = screen.StatusLineForField(kWpdAgentMaxTextBytes);
+            SetNotice(screen.StatusLineWithoutStop(), screen.StatusLineStop());
         } else if (!screen.Busy() && ++refresh_ticks_ >= 40U) {
             refresh_ticks_ = 0;
             screen.Refresh();
@@ -349,11 +350,11 @@ public:
         const auto host = Host(cond);
         const auto pending = live_.PendingTick(screen, host, now);
         if (pending.step == D810SettingsPanelLiveHold::PendingStep::GaveUp) {
-            notice_ = pending.text;
+            SetNotice(pending.text);
             shared_->Say(pending.log);
         } else if (pending.step == D810SettingsPanelLiveHold::PendingStep::ReadNow) {
             screen.RequestPanelOpen(host.ready);
-            notice_ = screen.OfferText(host.ready);
+            SetNotice(screen.OfferText(host.ready));
         }
         live_.Settle(screen);
     }
@@ -401,6 +402,18 @@ private:
         return host;
     }
 
+    // Says a line. `stop` is the stop sentence of that line (see stop_notice_); a line with none clears the one before it. A line that is
+    // the screen's own status line is always carried in its two parts, whichever way it came here, so that the stop sentence is never
+    // joined to a line and never left out.
+    void SetNotice(std::wstring text, std::wstring stop = {}) {
+        if (stop.empty() && !screen_->StatusLineStop().empty() && text == screen_->StatusLine()) {
+            stop = screen_->StatusLineStop();
+            text = screen_->StatusLineWithoutStop();
+        }
+        notice_ = std::move(text);
+        stop_notice_ = std::move(stop);
+    }
+
     WpdAgentV3CameraSettingsPanel Panel(const D810SettingsControlStates& controls) const {
         WpdAgentV3CameraSettingsPanel panel;
         panel.serial = static_cast<std::uint32_t>(screen_->PanelSerial());
@@ -445,7 +458,10 @@ private:
     std::unique_ptr<D810SettingsWriteController> controller_;
     std::unique_ptr<D810SettingsWriteScreen> screen_;
     D810SettingsPanelLiveHold live_;
+    // The line said last, and the stop sentence that follows it. The stop sentence is set only with the line the screen says as the panel
+    // opens with the capture held (StatusLineStop); every other line is said without one. Both go to the pipe whole, whatever their length.
     std::wstring notice_;
+    std::wstring stop_notice_;
     unsigned refresh_ticks_{};
 };
 

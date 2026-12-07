@@ -13,10 +13,11 @@
 // owner (the agreement does not cut a sentence either).
 //
 // What counts is the sentence the Agent puts in one field, not the sentence a window draws in one line. Where the window joins two
-// sentences ("what the line said" + " " + "the stop sentence"), the screen gives the Agent the whole line when it fits the field and
-// the first part alone when it does not (D810SettingsWriteScreen::StatusLineForField); the stop sentence is carried on its own by
-// the capture refusal and by the offer when a write is held. Where the window adds a sentence to the line it already shows (a Live
-// stop or restart the panel asked for), the Agent carries the added sentence alone.
+// sentences ("what the line said" + " " + "the stop sentence"), the Agent carries each in a field of its own, always, whatever the
+// length of the two together: the line in `notice` (D810SettingsWriteScreen::StatusLineWithoutStop) and the stop sentence in
+// `stopNotice` (StatusLineStop). Nothing is chosen between them, cut or left out, so each is checked alone against the 512 bytes, and
+// the pair that is longer than 512 bytes once joined is named below (SplitPair). Where the window adds a sentence to the line it
+// already shows (a Live stop or restart the panel asked for), the Agent carries the added sentence alone.
 #include "a0/phase0/experimental/d810_settings_write_screen.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_text.hpp"
 
@@ -38,8 +39,10 @@ using namespace a0::phase0::experimental;
 
 int checks = 0;
 int failures = 0;
-// Panel read lines whose stop sentence does not fit the field with the first part (the field carries the first part alone).
-int head_only = 0;
+// Panel read lines and stop sentences that are over 512 bytes once joined with a space (the window's one line), and that the Agent
+// therefore carries as two fields, each under 512 bytes.
+int split_pairs = 0;
+std::size_t longest_pair = 0;
 std::size_t longest = 0;
 std::string longest_where;
 
@@ -69,6 +72,14 @@ void Sentence(const std::string& utf8, const std::string& where) {
     }
 }
 void Sentence(const std::wstring& text, const std::string& where) { Sentence(Utf8(text), where); }
+
+void Expect(bool ok, const std::string& what) {
+    ++checks;
+    if (!ok) {
+        ++failures;
+        std::cerr << "FAIL " << what << '\n';
+    }
+}
 
 std::string ReadSource(const char* path) {
     std::ifstream file(path, std::ios::binary);
@@ -216,6 +227,21 @@ void CheckChosenViews() {
     }
 }
 
+// The pair that does not fit one field joined: a mismatch of a copy held with a damaged record, opened on a panel. Joined with a
+// space (the window's one line) it is over 512 bytes; the Agent carries the line in `notice` and the stop sentence with its advice in
+// `stopNotice`, and both are carried whole.
+void SplitPair(const std::wstring& panel_read) {
+    const auto stop = D810CaptureBlockText(D810CaptureBlock::Mismatch, false, true);
+    const auto line_bytes = Utf8(panel_read).size();
+    const auto stop_bytes = Utf8(stop).size();
+    Expect(line_bytes + 1U + stop_bytes > kWpdAgentMaxTextBytes, "the pair of a held copy mismatch and a damaged record is over 512 bytes joined");
+    Expect(line_bytes <= kWpdAgentMaxTextBytes && stop_bytes <= kWpdAgentMaxTextBytes,
+        "the line and the stop sentence of that pair are each at most 512 bytes: both are carried, one in each field");
+    Sentence(panel_read, "split pair, notice");
+    Sentence(stop, "split pair, stopNotice");
+    Expect(stop.find(kD810RecordDamagedAdvice) != std::wstring::npos, "the stop sentence of that pair holds the advice on the damaged record");
+}
+
 // The sentences the members put together. Each block names the member it follows.
 void CheckMembers(const std::vector<std::string>& literals) {
     std::vector<std::wstring> blocks;
@@ -227,17 +253,21 @@ void CheckMembers(const std::vector<std::string>& literals) {
                 if (chosen && damaged) continue;
                 blocks.push_back(D810CaptureBlockText(block, chosen, damaged));
             }
-    // ApplyPanelRead: the status line after the panel was read, with the hold when capture is held. The field takes what
-    // StatusLineForField gives: the whole line when it fits, else the first part alone. Both parts are checked on their own as well.
+    // ApplyPanelRead: the status line after the panel was read, with the stop sentence when capture is held. The line goes in `notice`
+    // and the stop sentence in `stopNotice`, every time; each is checked alone. A pair that is over 512 bytes joined (the window's
+    // one line) is counted: it is the case the two fields are for.
     const auto panel_read = Part(literals, "両台の設定を読みました（読み取りのみ）。");
+    Sentence(panel_read, "panel read line (notice) without a stop sentence");
     for (const auto& block : blocks) {
-        const auto joined = panel_read + L" " + block;
-        const auto carried = Utf8(joined).size() <= kWpdAgentMaxTextBytes ? joined : panel_read;
-        if (carried.size() != joined.size()) ++head_only;
-        Sentence(carried, "panel read status line as the field takes it: " + Utf8(block).substr(0, 60));
-        Sentence(panel_read, "panel read status line without the hold");
-        Sentence(block, "stop sentence alone: " + Utf8(block).substr(0, 60));
+        const auto joined_bytes = Utf8(panel_read).size() + 1U + Utf8(block).size();
+        if (joined_bytes > kWpdAgentMaxTextBytes) {
+            ++split_pairs;
+            longest_pair = std::max(longest_pair, joined_bytes);
+        }
+        Sentence(panel_read, "panel read line (notice) with a stop sentence: " + Utf8(block).substr(0, 60));
+        Sentence(block, "stop sentence (stopNotice): " + Utf8(block).substr(0, 60));
     }
+    SplitPair(panel_read);
 
     // ApplyReread: a reread title with the picks it dropped.
     const auto dropped = Part(literals, "（書いていない変更 ") + L"10" + Part(literals, " 件を捨てました）");
@@ -315,6 +345,6 @@ int main(int argc, char** argv) {
         ++failures;
         std::cerr << "FAIL unexpected exception: " << error.what() << '\n';
     }
-    std::cout << "checks=" << checks << " failures=" << failures << " longest=" << longest << " (" << longest_where << ") head_only=" << head_only << "\n";
+    std::cout << "checks=" << checks << " failures=" << failures << " longest=" << longest << " (" << longest_where << ") split_pairs=" << split_pairs << " longest_pair=" << longest_pair << "\n";
     return failures == 0 ? 0 : 1;
 }

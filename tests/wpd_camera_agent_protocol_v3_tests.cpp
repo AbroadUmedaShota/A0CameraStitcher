@@ -919,7 +919,7 @@ void CheckCameraSettings(const JsonValue& index, const fs::path& fixtures, const
             Check(false, id, error.what());
         }
     }
-    Check(accepts == 9U && refusals == 6U, "camera settings fixture case counts");
+    Check(accepts == 10U && refusals == 6U, "camera settings fixture case counts");
 
     // A press of every action, as the operator app writes it: what it carries, and that nothing else may ride on it.
     const auto pick_request = ParseWpdAgentV3Request(ReadFile(fixtures / "camera-settings-press-pick.request.json"), aliases, false, true);
@@ -1117,11 +1117,18 @@ void CheckCameraSettings(const JsonValue& index, const fs::path& fixtures, const
     broken("a time in the notice", [](JsonValue& json) { At(json, {"payload", "notice"}) = Value(JsonKind::string, "12:30"); });
     broken("a path in a line", [](JsonValue& json) {
         At(json, {"payload", "view", "lines", "0"}) = Value(JsonKind::string, "C:/Users/a"); });
+    broken("a time in the stop notice", [](JsonValue& json) { At(json, {"payload", "stopNotice"}) = Value(JsonKind::string, "12:30"); });
+    broken("a stop notice that is not a string", [](JsonValue& json) { At(json, {"payload", "stopNotice"}) = Value(JsonKind::number, "1"); });
+    broken("no stop notice field", [](JsonValue& json) { At(json, {"payload"}).object.erase("stopNotice"); });
     broken("a sentence of 513 bytes", [&](JsonValue& json) { At(json, {"payload", "notice"}) = text_of(513); });
+    broken("a stop sentence of 513 bytes", [&](JsonValue& json) { At(json, {"payload", "stopNotice"}) = text_of(513); });
     {
         auto json = Parse(state_text);
         At(json, {"payload", "notice"}) = text_of(512);
         Check(ParseWpdAgentV3Response(Write(json), Expectation::ForCameraSettings("wd-0901", aliases)).ok, "a sentence of 512 bytes is read");
+        At(json, {"payload", "stopNotice"}) = text_of(512);
+        Check(ParseWpdAgentV3Response(Write(json), Expectation::ForCameraSettings("wd-0901", aliases)).ok,
+            "a line and a stop sentence of 512 bytes each are read, one in each field");
         auto settings = std::get<WpdAgentV3CameraSettings>(read_state.response.payload);
         settings.notice = text_of(513).string;
         bool thrown = false;
@@ -1131,6 +1138,28 @@ void CheckCameraSettings(const JsonValue& index, const fs::path& fixtures, const
             thrown = true;
         }
         Check(thrown, "the writer does not write a sentence of 513 bytes");
+        settings = std::get<WpdAgentV3CameraSettings>(read_state.response.payload);
+        settings.stop_notice = text_of(513).string;
+        thrown = false;
+        try {
+            (void)BuildWpdAgentV3CameraSettingsResponse("wd-0901", settings, aliases);
+        } catch (const WpdAgentBuildError&) {
+            thrown = true;
+        }
+        Check(thrown, "the writer does not write a stop sentence of 513 bytes");
+    }
+    // The sample of the panel that opens with the capture held: the line and the stop sentence are two fields that both arrive whole
+    // (557 bytes joined with a space, each alone under 512), and a state with none has the stop sentence empty.
+    {
+        const auto held = ParseWpdAgentV3Response(
+            ReadFile(fixtures / "camera-settings-panel-opened-held.response.json"), Expectation::ForCameraSettings("wd-0901", aliases));
+        Check(held.ok, "the held sample is read", held.violation);
+        const auto& held_settings = std::get<WpdAgentV3CameraSettings>(held.response.payload);
+        Check(held_settings.capture_held && !held_settings.notice.empty() && !held_settings.stop_notice.empty() &&
+            held_settings.notice.size() <= 512U && held_settings.stop_notice.size() <= 512U &&
+            held_settings.notice.size() + 1U + held_settings.stop_notice.size() == 557U,
+            "the held sample carries the line and the stop sentence in two fields, 557 bytes joined");
+        Check(std::get<WpdAgentV3CameraSettings>(read_state.response.payload).stop_notice.empty(), "a line without a stop sentence has the field empty");
     }
     // A sentence may name a camera (the panel's words do): the rule is the one of a hold, not of the display.
     Check(std::get<WpdAgentV3CameraSettings>(read_state.response.payload).panel->headers[1].starts_with("CAM-A"),
