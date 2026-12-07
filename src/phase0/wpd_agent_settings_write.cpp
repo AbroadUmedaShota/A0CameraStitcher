@@ -248,7 +248,9 @@ public:
             if (screen_->ConfirmationShown() && screen_->ViewSerial() != request.seen_view_serial) return refuse(Code::SeenSerialChanged);
             break;
         case Action::DiscardPlan:
-            if (!(screen_->View() && screen_->ViewSerial() == request.seen_view_serial)) return refuse(Code::SeenSerialChanged);
+            // The same as a confirm: only a confirmation that stands must be the one the operator saw. With none standing the press is
+            // taken, the screen's discard does nothing, and the line is the screen's status line, as the preview's discard button.
+            if (screen_->ConfirmationShown() && screen_->ViewSerial() != request.seen_view_serial) return refuse(Code::SeenSerialChanged);
             break;
         default: break;
         }
