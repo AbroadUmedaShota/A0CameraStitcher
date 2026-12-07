@@ -1,6 +1,7 @@
 #include "a0/phase0/experimental/agent_stage2_condition.hpp"
 #include "a0/phase0/experimental/pair_review_synthetic.hpp"
 #include "a0/phase0/experimental/wpd_agent_product_still.hpp"
+#include "a0/phase0/experimental/wpd_camera_agent_v3_response_reader.hpp"
 #include "record_root_test_seam.hpp"
 #include "wpd_still_fake.hpp"
 
@@ -467,6 +468,11 @@ void PreflightApprovalAndVerifiedCapture() {
         completed.seam_view->jpeg_sha256 == completed.result.images.back().sha256 && completed.seam_view->width == receipt.width &&
         completed.seam_view->height == receipt.height && CheckWpdAgentV3SeamView(*completed.seam_view) == nullptr,
         "the capture made the seam view answer of its saved composite with the result's run id and digest");
+    // The seam column of the result and the one the window and the crops are made around are one number (design 2.4; ADR-0050 (f)).
+    Check(!completed.seam_view->seam.available || completed.result.seam_column == completed.seam_view->seam.column,
+        "the result's seam column is the seam column of the seam view");
+    Check(completed.seam_view->seam.available || !completed.seam_view->seam.reason.empty(),
+        "a seam view without a seam column says why");
     const std::array original_paths{receipt.camera_a_original, receipt.camera_b_original};
     const std::array original_hashes{receipt.camera_a_sha256, receipt.camera_b_sha256};
     const std::array original_sizes{receipt.camera_a_bytes, receipt.camera_b_bytes};
@@ -937,8 +943,8 @@ void RegistrationRowsFollowTheEstimateButton() {
 }
 
 // A saved review of a size and with the seam column of every row, which the crops of the seam view are cut from.
-m2::SavedStillReview SavedReviewWithSeam(const std::vector<m2::WarningCode>& codes) {
-    auto saved = SavedReview(GateCase::under_tolerance, codes);
+m2::SavedStillReview SavedReviewWithSeam(const std::vector<m2::WarningCode>& codes, GateCase gate = GateCase::under_tolerance) {
+    auto saved = SavedReview(gate, codes);
     saved.width = 2400;
     saved.height = 1800;
     saved.blend.emplace();
@@ -1084,6 +1090,158 @@ void FitPipeTextKeepsTheRules() {
         "the same without the fixed sentence");
 }
 
+// ---- The result and the seam view answer are one answer of one saved composite (#351, #418, design 2.4 and 9) ----
+
+// A saved review whose seam column of the record and the seam column of every row of the blend are the same number, as a loaded report has them.
+m2::SavedStillReview ConsistentSavedReview(const std::vector<m2::WarningCode>& codes, GateCase gate = GateCase::under_tolerance) {
+    auto saved = SavedReviewWithSeam(codes, gate);
+    saved.fixed_composite_registration->seam_column = 1200;
+    return saved;
+}
+
+std::vector<m2::WarningCode> EveryWarningCode() {
+    std::vector<m2::WarningCode> codes;
+    for (std::size_t i = 0; !m2::WarningCodeText(static_cast<m2::WarningCode>(i)).empty(); ++i) codes.push_back(static_cast<m2::WarningCode>(i));
+    return codes;
+}
+
+// The seam column of the result is the column of the seam view; the registration rows of the result are the first lines of the numbers of the
+// seam view, for an Agent with the estimate button and for one without. Both are made from the same record by the same shared function, so a
+// sentence cannot be said in one place and not in the other (the dev review window and the operator app say the same sentence).
+void ResultAndSeamViewAreMadeFromOneRecord() {
+    namespace capture_detail = wpd_agent_still_capture_detail;
+    const std::string run = "run-100-2";
+    for (const auto gate : {GateCase::under_tolerance, GateCase::not_measured, GateCase::over_tolerance}) {
+        for (const bool estimate_button : {false, true}) {
+            const auto saved = ConsistentSavedReview({}, gate);
+            auto result = NewResult();
+            capture_detail::AddComposite(result, saved, estimate_button);
+            const auto answer = capture_detail::MakeSeamViewAnswer(saved, run, estimate_button);
+            const auto what = std::string(estimate_button ? "with the button" : "without the button");
+            Require(answer && answer->seam.available, "the seam view of a saved composite with a seam column is made", what);
+            Require(result.seam_column == answer->seam.column && result.seam_column == 1200U,
+                "the seam column of the result is the column of the seam view", what);
+            const auto rows = RowTexts(result, "registration");
+            Require(!rows.empty() && rows.size() <= answer->lines.size(), "the numbers have the registration rows", what);
+            Require(std::equal(rows.begin(), rows.end(), answer->lines.begin()),
+                "the registration rows of the result are the first lines of the numbers of the seam view", what);
+            // Not only equal to each other: the lines are the status lines of the shared text for this Agent.
+            const auto expected = capture_detail::FitPipeTextOrEmpty(ConfirmedPositionText(*saved.fixed_composite_registration, estimate_button));
+            Require(expected.empty() || std::ranges::find(answer->lines, expected) != answer->lines.end(),
+                "the sentence of the position is among the lines of the seam view", what);
+        }
+    }
+    // The button changes the sentence of the position and nothing about the column.
+    auto adjusted = ConsistentSavedReview({}, GateCase::over_tolerance);
+    auto& record = *adjusted.fixed_composite_registration;
+    record.condition_sha256 = std::string(64, '7');
+    record.base_pose = {0.05, 0, 0, 0.5, 0, 0};
+    record.registration.confirmed_position.emplace();
+    record.registration.confirmed_position->mapping = m2::RegisteredMapping{{0.25, 0, 0, 1.5, 0, 0}, {}, std::nullopt};
+    record.registration.confirmed_position->source = m2::ConfirmedPositionSource::auto_button;
+    record.registration.confirmed_position->condition_sha256 = record.condition_sha256;
+    record.registration.confirmed_check = m2::ConfirmedPositionCheck{true, 1.5};
+    record.registration.level.level = m2::GeometryLevel::confirmed;
+    record.registration.gate.state = m2::registration_gate::GateState::fail;
+    const auto with_button = capture_detail::MakeSeamViewAnswer(adjusted, run, true);
+    const auto without_button = capture_detail::MakeSeamViewAnswer(adjusted, run, false);
+    Check(with_button && without_button && with_button->seam.column == without_button->seam.column &&
+        with_button->seam.crops.size() == without_button->seam.crops.size() && with_button->lines != without_button->lines &&
+        std::ranges::none_of(without_button->lines, NamesTheEstimateButton),
+        "the estimate button changes the sentences of the numbers and not the seam");
+}
+
+// Every warning of the record makes the numbers longer than the pipe takes. The cut drops warnings only: the brightness line and the colour line
+// of the blend stay (design 2.4), and the numbers stay within the limit.
+void ManyWarningsKeepTheBrightnessAndColourLines() {
+    namespace capture_detail = wpd_agent_still_capture_detail;
+    const std::string run = "run-100-2";
+    const auto codes = EveryWarningCode();
+    for (const bool measured : {true, false}) {
+        auto saved = ConsistentSavedReview(codes);
+        saved.blend->color.mode = m2::ColorMatchMode::rgb_paper;
+        saved.blend->color.global_measured = measured;
+        saved.blend->color.global_gain = {1.021, 0.982, 1.013};
+        saved.blend->color.paper_cells = 1234;
+        const auto what = std::string(measured ? "colour measured" : "colour not measured");
+        const auto uncut = MakeSeamView(saved, true);
+        const auto answer = capture_detail::MakeSeamViewAnswer(saved, run, true);
+        Require(uncut.lines.size() > kWpdAgentV3MaxRows, "the premise: the numbers of every warning are over the limit", what);
+        Require(answer && answer->lines.size() <= kWpdAgentV3MaxRows && CheckWpdAgentV3SeamView(*answer) == nullptr,
+            "the cut numbers are within the limit and pass the rules", what);
+        const auto& lines = answer->lines;
+        const auto brightness = std::ranges::find_if(lines, [](const auto& line) { return line.starts_with(seam_view_text::kBrightnessRatioHead); });
+        const auto colour = std::ranges::find_if(lines, [](const auto& line) { return line.starts_with(seam_view_text::kColorRatioHead); });
+        Require(brightness != lines.end(), "the brightness line stays after the cut", what);
+        Require(colour != lines.end(), "the colour line stays after the cut", what);
+        Require(brightness < colour && colour + 1 == lines.end(), "the colour line is the last line, after the brightness line", what);
+        Require(*colour != std::string(capture_detail::kUnshowableText) && *brightness != std::string(capture_detail::kUnshowableText),
+            "the two lines are not replaced by the fixed sentence", what);
+        Require(measured == (colour->find(std::string(seam_view_text::kColorRatioNotMeasured)) == std::string::npos),
+            "the colour line says whether the ratio was measured", what);
+        Require(!measured || colour->find("1234") != std::string::npos, "the colour line carries the number of paper cells", what);
+        // The first status line and the first warning stay: the cut is from the end of the run of the warnings.
+        Require(!lines.empty() && lines.front() == capture_detail::FitPipeText(uncut.lines.front()),
+            "the first status line stays", what);
+        Require(lines.size() > uncut.lines.size() - uncut.warnings_count, "some of the warnings stay besides the lines that are not warnings", what);
+    }
+}
+
+// What the Agent writes for seamView is read by the reader of the client, and the reader gives back the same answer: in a record with a seam, one
+// with every warning and the colour line, one for each button, and a composite without a seam column.
+void SeamViewAnswerIsReadByTheReaderOfTheClient() {
+    namespace capture_detail = wpd_agent_still_capture_detail;
+    const std::string run = "run-100-2";
+    const std::string request = "wd-0901";
+    auto many = ConsistentSavedReview(EveryWarningCode());
+    many.blend->color.mode = m2::ColorMatchMode::rgb_paper;
+    many.blend->color.global_measured = true;
+    many.blend->color.paper_cells = 1234;
+    auto without_seam = ConsistentSavedReview({});
+    without_seam.blend.reset();
+    struct Case {
+        const char* what;
+        m2::SavedStillReview saved;
+        bool estimate_button;
+    };
+    const std::vector<Case> cases{
+        {"a seam, without the button", ConsistentSavedReview({}), false},
+        {"a seam, with the button", ConsistentSavedReview({}), true},
+        {"every warning and the colour line", many, true},
+        {"no seam column", without_seam, true},
+    };
+    for (const auto& item : cases) {
+        const auto answer = capture_detail::MakeSeamViewAnswer(item.saved, run, item.estimate_button);
+        Require(answer && answer->present, "the answer is made", item.what);
+        const auto json = BuildWpdAgentV3SeamViewResponse(request, *answer);
+        const auto read = ParseWpdAgentV3Response(json, WpdAgentV3ResponseExpectation::ForSeamView(request));
+        Require(read.ok && read.response.success, "the reader of the client reads what the Agent wrote", item.what);
+        const auto* view = std::get_if<WpdAgentV3SeamView>(&read.response.payload);
+        Require(view != nullptr && view->present, "the payload is a seam view that is present", item.what);
+        Require(view->run_id == answer->run_id && view->jpeg_sha256 == answer->jpeg_sha256 && view->width == answer->width &&
+                view->height == answer->height && view->title == answer->title && view->lines == answer->lines &&
+                view->help == answer->help && view->summary == answer->summary && view->labels.open == answer->labels.open &&
+                view->notices.crops_shown == answer->notices.crops_shown,
+            "the reader gives back the answer of the Agent: identity, size and sentences", item.what);
+        Require(view->seam.available == answer->seam.available && view->seam.column == answer->seam.column &&
+                view->seam.point.x.lexeme == answer->seam.point.x.lexeme && view->seam.point.y.lexeme == answer->seam.point.y.lexeme &&
+                view->seam.crops.size() == answer->seam.crops.size() && view->cell.width == answer->cell.width &&
+                view->cell.height == answer->cell.height && view->cell.gap == answer->cell.gap,
+            "the reader gives back the seam: column, point, crops and cell", item.what);
+        for (std::size_t slot = 0; slot < view->seam.crops.size(); ++slot) {
+            const auto& read_crop = view->seam.crops[slot];
+            const auto& written = answer->seam.crops[slot];
+            Require(read_crop.slot == written.slot && read_crop.left == written.left && read_crop.top == written.top &&
+                    read_crop.width == written.width && read_crop.height == written.height && read_crop.seam_index == written.seam_index &&
+                    read_crop.label == written.label,
+                "the reader gives back each crop", item.what);
+        }
+        // The identity of the answer is the identity a reader checks against the result before it opens the window.
+        const auto other = ParseWpdAgentV3Response(json, WpdAgentV3ResponseExpectation::ForSeamView("wd-0902"));
+        Require(!other.ok, "an answer of another request is not read", item.what);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1095,6 +1253,9 @@ int main() {
         EveryWarningOfTheRecordReachesTheResult();
         RegistrationRowsFollowTheEstimateButton();
         SeamViewAnswerFollowsTheSavedComposite();
+        ResultAndSeamViewAreMadeFromOneRecord();
+        ManyWarningsKeepTheBrightnessAndColourLines();
+        SeamViewAnswerIsReadByTheReaderOfTheClient();
         SeamViewListsAreFittedAndCut();
         FitPipeTextKeepsTheRules();
     } catch (const std::exception& error) {
