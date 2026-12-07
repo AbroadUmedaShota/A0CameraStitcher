@@ -238,6 +238,21 @@ option(A0_BUILD_WPD_CAMERA_AGENT_RECORDING_DESTINATION "Enable the operator-conf
 if(A0_BUILD_WPD_CAMERA_AGENT_RECORDING_DESTINATION AND NOT A0_BUILD_WPD_CAMERA_AGENT)
     message(FATAL_ERROR "Recording destination preparation requires the WPD Camera Agent build.")
 endif()
+# The camera settings write of the operator screen (ISO, shutter speed, aperture, white balance and metering of CAM-B and CAM-A, only on the
+# operator's confirmation; ADR-0038, ADR-0041, #351, #416). OFF by default: the standard Agent builds the disabled translation unit, which
+# returns an empty boundary, so it has no operation, no press and none of the shared settings parts. ON builds the translation unit that
+# puts the settings screen of the development preview behind that boundary. The two translation units are the only switch: no source file
+# of the Agent has a conditional compilation for it. The entries of cmake/a0_wpd_camera_agent_isolation.cmake for the two files and the
+# source checks of the ON build belong to the isolation change that follows (until then the Agent refuses to configure).
+option(A0_BUILD_WPD_CAMERA_AGENT_SETTINGS_WRITE "Enable the operator-confirmed camera settings write in the dedicated WPD Agent build" OFF)
+if(A0_BUILD_WPD_CAMERA_AGENT_SETTINGS_WRITE AND NOT A0_BUILD_WPD_CAMERA_AGENT)
+    message(FATAL_ERROR "The camera settings write requires the WPD Camera Agent build.")
+endif()
+if(A0_BUILD_WPD_CAMERA_AGENT_SETTINGS_WRITE)
+    set(A0_WPD_CAMERA_AGENT_SETTINGS_WRITE_SOURCE src/phase0/wpd_agent_settings_write.cpp)
+else()
+    set(A0_WPD_CAMERA_AGENT_SETTINGS_WRITE_SOURCE src/phase0/wpd_agent_settings_write_disabled.cpp)
+endif()
 # The focus press of the operator screen (AF, and one fixed fine step near or far, on the camera the operator chose; ADR-0036 decision 2,
 # ADR-0050 decision 9). OFF by default: the standard Agent reads src/phase0/agent_live_focus/off and has no focus drive at all, and its
 # source checks forbid the two focus operation codes everywhere. ON reads src/phase0/agent_live_focus/on, whose camera sends the drive of a
@@ -252,7 +267,8 @@ if(A0_BUILD_WPD_CAMERA_AGENT)
         src/phase0/wpd_camera_agent_main.cpp
         src/phase0/hardware_process_lease.cpp
         src/phase0/wpd_identity.cpp
-        ${A0_WPD_CAMERA_AGENT_RECORDING_DESTINATION_SOURCE})
+        ${A0_WPD_CAMERA_AGENT_RECORDING_DESTINATION_SOURCE}
+        ${A0_WPD_CAMERA_AGENT_SETTINGS_WRITE_SOURCE})
     target_include_directories(A0CameraStitcher.WpdCameraAgent PRIVATE src/phase0/include src/common/include
         ${A0_WPD_CAMERA_AGENT_LIVE_FOCUS_INCLUDE})
     target_compile_definitions(A0CameraStitcher.WpdCameraAgent PRIVATE UNICODE _UNICODE NOMINMAX)
