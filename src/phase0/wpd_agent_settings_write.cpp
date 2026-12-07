@@ -233,7 +233,6 @@ public:
             out.refusal = code;
             return out;
         };
-        if (!screen_->Busy()) screen_->Refresh();
         // The refusals, in this order; the codes are the ones a settings press may carry.
         if (cond.capture_running) return refuse(Code::CaptureRunning);
         switch (request.settings_action) {
@@ -263,6 +262,8 @@ public:
         default: break;
         }
         if (request.settings_action == Action::CopyAToB || request.settings_action == Action::PlanPicks) {
+            // The record is read again for this refusal only (the screen's own requests read it again when they run, as in the preview).
+            if (!screen_->Busy()) screen_->Refresh();
             const auto block = screen_->Status().block;
             if (block == D810CaptureBlock::Unknown || block == D810CaptureBlock::Unconfirmed || block == D810CaptureBlock::Unreadable)
                 return refuse(Code::SettingsWriteHold);
