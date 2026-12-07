@@ -33,6 +33,9 @@ internal static partial class WpdCaptureStageContracts
         await CalibrationClientShapesAsync();
         await CalibrationStageAsync();
         await CalibrationFlowAndLostStateAsync();
+        await CalibrationFlowGivesBackTheHeldResultAndItsOutputAsync();
+        await CalibrationOfAnAgentThatRefusesChangesNothingAsync();
+        await CalibrationHeldResultIsGivenBackWhenTheAgentIsGoneAsync();
         await CalibrationWindowAsync();
         var root = Directory.CreateTempSubdirectory("a0-wpd-capture-screen-");
         var client = new FakeClient();

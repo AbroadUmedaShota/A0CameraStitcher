@@ -150,6 +150,12 @@ public sealed record WpdLiveStageOptions
     public TimeSpan ActivePollInterval { get; init; } = TimeSpan.FromMilliseconds(100);
 
     public TimeSpan IdlePollInterval { get; init; } = TimeSpan.FromMilliseconds(500);
+
+    /// <summary>
+    /// Replaces the lifecycle's answer to whether the Agent this stage started with is still running. Only the capture stage reads it; a test
+    /// that has no lifecycle sets it to end the Agent. Null leaves the lifecycle's answer (no lifecycle means running).
+    /// </summary>
+    internal Func<bool>? AgentIsRunning { get; init; }
 }
 
 /// <summary>

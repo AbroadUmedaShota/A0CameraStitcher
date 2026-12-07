@@ -522,6 +522,176 @@ internal static partial class WpdCaptureStageContracts
         Console.WriteLine("  wpd-calibration-stage a lost state, the held result and the settings screen held");
     }
 
+    // A picture for a decoder that is given the bytes of a checked composite.
+    private static System.Windows.Media.ImageSource? PictureOf(byte[] jpeg)
+    {
+        var picture = new System.Windows.Media.DrawingImage(new System.Windows.Media.GeometryDrawing(
+            System.Windows.Media.Brushes.White, null, new System.Windows.Media.RectangleGeometry(new Rect(0, 0, 4, 3))));
+        picture.Freeze();
+        return picture;
+    }
+
+    // A result that is held through the flow comes back whole, with its output button, as the Agent's own state says. Between the flow's closing
+    // (a press of the screen can close it) and the next state the capture button is not shown, so a new capture cannot replace a result that
+    // nobody chose to retake.
+    private static async Task CalibrationFlowGivesBackTheHeldResultAndItsOutputAsync()
+    {
+        var root = Directory.CreateTempSubdirectory("a0-wpd-calibration-held-");
+        var client = new CalibratingFake();
+        var stage = new WpdCaptureStageViewModel(client, root.FullName, PictureOf, new WpdLiveStageOptions { RunPollLoop = false });
+        try
+        {
+            const WpdV3RecalibrationAction Open = WpdV3RecalibrationAction.Open;
+            var idle = WpdCalibrationContracts.Make(WpdV3CalibrationPhase.Idle, 1, choices: [WpdCalibrationContracts.Choice(Open)]);
+            var guide = WpdCalibrationContracts.Make(WpdV3CalibrationPhase.Guide, 2,
+                choices: [WpdCalibrationContracts.Choice(WpdV3RecalibrationAction.ShootMat), WpdCalibrationContracts.Choice(WpdV3RecalibrationAction.Leave)]);
+            client.Current = idle;
+            client.AcceptHello();
+            stage.SetScreenAllowsActions(true);
+
+            async Task PollStateAsync(WpdV3StateResult state)
+            {
+                client.States.Enqueue(state);
+                await stage.PollOnceAsync();
+            }
+
+            await PollStateAsync(State("state-initial"));
+            var ended = WriteEvidence(root.FullName, State("state-capture-composite-warning"), out _);
+            await stage.ApplyStateAsync(ended);
+            var heldRows = stage.ResultRows;
+            var heldPicture = stage.ResultImage;
+            Check.True(stage.IsResultPanelVisible && stage.ShowOutput && heldPicture is not null && stage.OutputCommand.CanExecute(null),
+                "A composite result of the Agent is shown with its output button.");
+
+            bool HeldResultIsBack() => stage.IsResultPanelVisible && stage.ShowOutput && stage.OutputCommand.CanExecute(null) &&
+                ReferenceEquals(heldRows, stage.ResultRows) && ReferenceEquals(heldPicture, stage.ResultImage);
+
+            // The Agent ends the flow: the Agent still holds the run, so the result comes back, and its output button with it.
+            client.AfterRecalibration = _ => client.Current = guide;
+            stage.Calibration.PressCommand.Execute(Open);
+            Check.True(stage.Calibration.IsActive && stage.HasHeldResult && !stage.IsResultPanelVisible, "The result is held and hidden while the flow is open.");
+            client.Current = idle;
+            await PollStateAsync(ended with { });
+            Check.True(!stage.Calibration.IsFlowOpen && HeldResultIsBack(), "The result and its output button come back as they were, the same objects.");
+
+            // The person leaves the flow with the screen's own press: the flow is closed by the answer to it, and no state has been read since.
+            stage.Calibration.PressCommand.Execute(Open);
+            Check.True(stage.Calibration.IsActive && !stage.IsResultPanelVisible, "The flow is open again and the result is hidden.");
+            client.AfterRecalibration = _ => client.Current = idle;
+            stage.Calibration.PressCommand.Execute(WpdV3RecalibrationAction.Leave);
+            Check.True(!stage.Calibration.IsActive && !stage.Calibration.IsFlowOpen, "The flow has ended.");
+            Check.True(stage.HasHeldResult && !stage.IsResultPanelVisible,
+                "The result is still hidden: the screen shows it when the Agent's state has been read, not before.");
+            Check.True(!stage.IsCaptureControlsVisible && !stage.CaptureCommand.CanExecute(null) && !stage.OpenSettingsCommand.CanExecute(null),
+                "Until then the capture button and the settings entrance are not shown, so no capture replaces the result that is held.");
+            await PollStateAsync(ended with { });
+            Check.True(HeldResultIsBack(), "After the next state the result is back as it was, with its output button.");
+            Check.True(stage.IsCaptureControlsVisible, "The capture button is no longer held back by the flow.");
+        }
+        finally
+        {
+            stage.Close();
+            root.Delete(recursive: true);
+        }
+
+        Console.WriteLine("  wpd-calibration-stage the held result and its output button come back, the capture button waits for the state");
+    }
+
+    // An Agent that has the calibration part and refuses it: the stage is as it was without the part. The capture button stays when the state is
+    // lost and comes back, and a result is shown as soon as the Agent has one, with its output button.
+    private static async Task CalibrationOfAnAgentThatRefusesChangesNothingAsync()
+    {
+        var root = Directory.CreateTempSubdirectory("a0-wpd-calibration-refused-");
+        var refusing = new CalibratingFake();
+        var stage = new WpdCaptureStageViewModel(refusing, root.FullName, PictureOf, new WpdLiveStageOptions { RunPollLoop = false });
+        try
+        {
+            refusing.AcceptHello();
+            stage.SetScreenAllowsActions(true);
+            var quiet = State("state-initial");
+            refusing.States.Enqueue(quiet with { });
+            await stage.PollOnceAsync();
+            Check.True(!stage.Calibration.IsSupported && stage.IsCaptureControlsVisible && stage.OpenSettingsCommand.CanExecute(null),
+                "The Agent refused the calibration: its capture button and settings entrance are shown.");
+
+            await stage.ApplyStateAsync(null);
+            Check.True(stage.IsCaptureControlsVisible && stage.OpenSettingsCommand.CanExecute(null) && !stage.Calibration.IsAnswerPending,
+                "A lost state does not hold the capture button back for an Agent without the calibration.");
+            await stage.ApplyStateAsync(quiet with { });
+            Check.True(stage.IsCaptureControlsVisible && stage.IsPreparationVisible, "The state that comes back shows the preparation screen as before.");
+
+            var ended = WriteEvidence(root.FullName, State("state-capture-composite-warning"), out _);
+            await stage.ApplyStateAsync(ended);
+            var heldRows = stage.ResultRows;
+            Check.True(stage.IsResultPanelVisible && stage.ShowOutput && stage.OutputCommand.CanExecute(null) && stage.IsCaptureControlsVisible,
+                "The result is shown at once, with its output button, and nothing holds it back.");
+
+            await stage.ApplyStateAsync(null);
+            Check.True(stage.IsResultPanelVisible && ReferenceEquals(heldRows, stage.ResultRows), "A lost state does not hide the result.");
+            await stage.ApplyStateAsync(ended with { });
+            Check.True(stage.IsResultPanelVisible && ReferenceEquals(heldRows, stage.ResultRows) && stage.IsCaptureControlsVisible,
+                "The state that comes back shows the same result.");
+            Check.Equal(1, refusing.CalibrationReads);
+        }
+        finally
+        {
+            stage.Close();
+            root.Delete(recursive: true);
+        }
+
+        Console.WriteLine("  wpd-calibration-stage an Agent that refuses the calibration keeps its capture button and its result");
+    }
+
+    // The Agent goes away in the middle of a flow: no state is read again, so the result that was held would stay hidden. It is shown as it was
+    // held, with its output button, once the Agent is gone. A state that is only missed while the Agent still runs does not show it.
+    private static async Task CalibrationHeldResultIsGivenBackWhenTheAgentIsGoneAsync()
+    {
+        var root = Directory.CreateTempSubdirectory("a0-wpd-calibration-gone-");
+        var client = new CalibratingFake();
+        var running = true;
+        var stage = new WpdCaptureStageViewModel(client, root.FullName, PictureOf,
+            new WpdLiveStageOptions { RunPollLoop = false, AgentIsRunning = () => running });
+        try
+        {
+            const WpdV3RecalibrationAction Open = WpdV3RecalibrationAction.Open;
+            var idle = WpdCalibrationContracts.Make(WpdV3CalibrationPhase.Idle, 1, choices: [WpdCalibrationContracts.Choice(Open)]);
+            var guide = WpdCalibrationContracts.Make(WpdV3CalibrationPhase.Guide, 2,
+                choices: [WpdCalibrationContracts.Choice(WpdV3RecalibrationAction.ShootMat), WpdCalibrationContracts.Choice(WpdV3RecalibrationAction.Leave)]);
+            client.Current = idle;
+            client.AcceptHello();
+            stage.SetScreenAllowsActions(true);
+            client.States.Enqueue(State("state-initial"));
+            await stage.PollOnceAsync();
+            var ended = WriteEvidence(root.FullName, State("state-capture-composite-warning"), out _);
+            await stage.ApplyStateAsync(ended);
+            var heldRows = stage.ResultRows;
+            client.AfterRecalibration = _ => client.Current = guide;
+            stage.Calibration.PressCommand.Execute(Open);
+            Check.True(stage.Calibration.IsActive && stage.HasHeldResult && !stage.IsResultPanelVisible, "The result is held and hidden while the flow is open.");
+
+            // A state that is missed while the Agent runs: the flow may still be open, and the result stays hidden.
+            await stage.ApplyStateAsync(null);
+            Check.True(stage.Calibration.IsFlowOpen && stage.HasHeldResult && !stage.IsResultPanelVisible && !stage.IsCaptureControlsVisible,
+                "A state that is missed while the Agent runs shows nothing of the held result.");
+
+            // The Agent is gone: the read stops, and the result is shown as it was held, with its output button.
+            running = false;
+            await stage.PollOnceAsync();
+            Check.True(!stage.Calibration.IsFlowOpen && stage.IsResultPanelVisible && stage.ShowOutput && stage.OutputCommand.CanExecute(null) &&
+                       ReferenceEquals(heldRows, stage.ResultRows),
+                "When the Agent is gone the result that was held is shown with its output button.");
+            await stage.PollOnceAsync();
+            Check.True(stage.IsResultPanelVisible && ReferenceEquals(heldRows, stage.ResultRows), "It stays shown while the Agent is gone.");
+        }
+        finally
+        {
+            stage.Close();
+            root.Delete(recursive: true);
+        }
+
+        Console.WriteLine("  wpd-calibration-stage the held result is shown again when the Agent is gone, not when a state is only missed");
+    }
+
     // ---- The window ----
 
     private static async Task CalibrationWindowAsync()
