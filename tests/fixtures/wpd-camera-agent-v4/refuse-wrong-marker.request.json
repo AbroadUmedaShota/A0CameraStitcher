@@ -1,8 +1,0 @@
-{
-  "schemaVersion": "a0.camera-agent.wpd-dual.v4",
-  "simulation": false,
-  "marker": "Hardware",
-  "requestId": "wd-0131",
-  "operation": "state",
-  "payload": {}
-}

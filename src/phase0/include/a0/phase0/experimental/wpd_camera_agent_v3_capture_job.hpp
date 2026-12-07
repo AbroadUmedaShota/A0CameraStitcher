@@ -191,8 +191,8 @@ struct WpdAgentCalibrationShot {
 };
 
 // The result of a calibration shot that failed: no composite and no image. The rows of the capture's end stay. It keeps the one choice
-// that a v3 result must have (retake), so that the stage 3 state stays a v3 state; the v4 state shows it with no choice (the calibration
-// screen says what failed and the result screen of a pair capture is not offered).
+// that a v3 result must have (retake), so that the stage 3 state stays a v3 state; the answer to `calibration` shows it with no choice
+// (wpd_camera_agent_v3_calibration.hpp: the calibration screen says what failed and the result screen of a pair capture is not offered).
 inline void MakeCalibrationShotFailure(WpdAgentV3Result& result) {
     result.kind = WpdAgentV3ResultKind::None;
     result.images.clear();
