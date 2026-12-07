@@ -23,9 +23,13 @@
 //    that ends without a decision to use leaves the settings as they were. The window's assembly is a copy in this file
 //    (RecalibrationDecidedPosition, WindowDecidedComposite); settings_root_source_tests.cmake holds that copy against the window's own text.
 //    A drawing shot that only a deadline stopped is composed by both screens through the same assembly, and compared the same way.
+//  - The mark that the desk's composites carry: after "quit" and for a drawing shot that only a deadline stopped, under each of the marks
+//    unchecked, lineNotMet, unknown and checked in force (a stand-in reader of the mark), and after a decision to use that could not write:
+//    the row calibrationMark, the record in the drawing's run and the log line exactly on the side of "unchecked".
 //  - What the two screens judge alike: how a shot ended (the shared RecalibrationCaptureEndOf against the agent's EndCalibrationShot, every
-//    combination), and the row, the record and the log line of a composite made while the calibration in force is unchecked (the agent's pair
-//    capture and its decided composite against what the window's pair capture and decided pair say).
+//    combination), and the row, the record and the log line of a composite made while the calibration in force is unchecked, as the wrapper
+//    WithComposedOnUncheckedMark gives them to a job that is handed a run (a stand-in job; whether the real pair capture hands its run to the
+//    completion is held by agent_stage4_live_agreement_tests.cpp), against what the window's pair capture says.
 // Arguments: 1 the repository root, 2 the shared rig profile v2 fixture folder, 3 (optional) a folder to write the summary of the scenes
 // to, for the comparison of two builds.
 #include "a0/common/protocol_json.hpp"
@@ -986,6 +990,31 @@ void TestDeskSentencesAgainstSamples() {
         rig.facts.flow.live_running = false;
         ExpectCalibrationLike("calibration-state-awaiting-drawing-live-stopped", rig.desk->StateOf(rig.facts), false);
     }
+    {   // the mat's shot that failed: back to idle with the failure's rows at the head, and Live not started again (the person starts it)
+        // The rows are compared with the sample in kind, sentence and number (RowsEqual). The sample's first row is the calibration's sentence
+        // that the shot could not be taken; the rows after it are the reasons that the capture's failed result gave, which the desk is given
+        // here as the capture gives them (the expectation is the sample's, not the desk's). The kind of every row is warning, as the V3
+        // document says of a failed shot and as the desk makes it; a sample that still says notice makes this scene fail until the sample
+        // is put right (M5 of the reading of K6b).
+        const std::string name = "calibration-state-idle-mat-failed";
+        DeskRig rig;
+        ApplyInForceOf(name, rig);
+        const auto document = Fixture(name + ".response.json");
+        std::vector<WpdAgentV3Row> reasons;
+        if (!document.object.empty()) {
+            const auto& sample_rows = At(At(document, "payload"), "rows").array;
+            Check(!sample_rows.empty(), name + ": the sample has the row of the failed shot");
+            for (std::size_t i = 1; i < sample_rows.size(); ++i)
+                reasons.push_back(WpdAgentV3Row{At(sample_rows[i], "kind").string, At(sample_rows[i], "text").string});
+        }
+        Check(rig.Open() && rig.Shoot(RecalibrationShot::mat), "the mat shot that will fail is taken from the guide");
+        auto shot = FakeShot(WpdAgentCapturePurpose::calibration_mat, rig.facts);
+        shot.end = WpdAgentCalibrationShotEnd::failed;
+        Check(!rig.desk->ShotEnded(shot, rig.facts, reasons), "a failed mat shot does not ask for Live");
+        Check(rig.desk->Phase() == RecalibrationPhase::idle, "a failed mat shot ends the flow");
+        rig.facts.flow.live_running = false;
+        ExpectCalibrationLike(name, rig.desk->StateOf(rig.facts), false);
+    }
 }
 
 // The rows of the way in against the samples: a fixed-condition position and a condition that is there have three rows; a hand-moved
@@ -1539,10 +1568,24 @@ m2e::ConfirmedPosition HandPositionOf(const m2e::LoadedFixedCompositeConditionV3
     return position;
 }
 
+// What a world of the desk is made with, besides its run numbers.
+//  - hand_position: C was drawn at a position set by hand when the two shots were asked for (the frozen view of each shot carries it).
+//  - first_mark: the mark of the calibration in force from the start. The reader of the mark is then a stand-in that answers this state every
+//    time it is asked (the desk reads it when it is made); none: the shared reader on the settings of the sandbox, which hold the revision 1
+//    that a technician placed (notCalibrated). A world with a first mark writes no revision in its scenes, so the stand-in is never asked to
+//    follow a writing.
+//  - confirm_sink_fails: the sink of the confirmation cannot be made (it answers nothing), so a decision to use writes nothing.
+struct DriveOptions {
+    bool hand_position = false;
+    std::optional<RecalibrationMarkState> first_mark;
+    bool confirm_sink_fails = false;
+};
+
 class DriveWorld {
 public:
-    // `hand_position`: C was drawn at a position set by hand when the two shots were asked for (the frozen view of each shot carries it).
-    explicit DriveWorld(unsigned first_run_number, bool hand_position = false) {
+    explicit DriveWorld(unsigned first_run_number, bool hand_position = false)
+        : DriveWorld(first_run_number, DriveOptions{hand_position, std::nullopt, false}) {}
+    DriveWorld(unsigned first_run_number, const DriveOptions& options) {
         settings_ = MakeSettingsIn(sandbox_.Settings(), false);
         initial_ = Snapshot(settings_);
         condition_sha_ = Active(settings_)->file_sha256;
@@ -1552,7 +1595,7 @@ public:
         drawing_run_ = MakeRun(sandbox_, first_run_number + 1);
         setup_.selection = m2e::SelectFixedComposite(settings_ / m2e::kFixedCompositeConditionName, ps::Hash());
         setup_.geometry = m2e::PreviewReviewGeometry{460, 307, 229, 3, 11, m2e::MountOrientation::normal};
-        if (hand_position) {
+        if (options.hand_position) {
             const auto* loaded = setup_.selection.loaded ? std::get_if<m2e::LoadedFixedCompositeConditionV3>(&*setup_.selection.loaded) : nullptr;
             if (!loaded) throw std::runtime_error("the settings hold a condition v3");
             setup_.position = HandPositionOf(*loaded);
@@ -1567,12 +1610,21 @@ public:
         b.job_sink = [this](const rs::RecordRun& run) -> std::unique_ptr<RecalibrationRecordSink> {
             return std::make_unique<WpdAgentRecalibrationRecordSink>(run, [this](std::string_view line) { AddLog(line); });
         };
-        b.confirm_sink = [this](const rs::RecordRun& run, const std::string& profile) -> std::unique_ptr<RecalibrationConfirmSink> {
-            const auto records = rs::TrustedRecordRoot::ForKnownFolder();
-            return std::make_unique<WpdAgentRecalibrationConfirmSink>(rs::TrustedSettingsRoot::ForSameKnownFolder(records), run,
-                *rs::ProfileSha256::Check(profile), ps::Hash());
-        };
-        b.read_mark = [this] { return ReadRecalibrationMarkFromFolders(settings_, sandbox_.Root() / "earlier-records", ps::Hash()); };
+        if (options.confirm_sink_fails) {
+            b.confirm_sink = [this](const rs::RecordRun&, const std::string&) -> std::unique_ptr<RecalibrationConfirmSink> {
+                ++confirm_sinks_asked_;
+                return nullptr;
+            };
+        } else {
+            b.confirm_sink = [this](const rs::RecordRun& run, const std::string& profile) -> std::unique_ptr<RecalibrationConfirmSink> {
+                ++confirm_sinks_asked_;
+                const auto records = rs::TrustedRecordRoot::ForKnownFolder();
+                return std::make_unique<WpdAgentRecalibrationConfirmSink>(rs::TrustedSettingsRoot::ForSameKnownFolder(records), run,
+                    *rs::ProfileSha256::Check(profile), ps::Hash());
+            };
+        }
+        if (options.first_mark) b.read_mark = [mark = *options.first_mark] { return mark; };
+        else b.read_mark = [this] { return ReadRecalibrationMarkFromFolders(settings_, sandbox_.Root() / "earlier-records", ps::Hash()); };
         b.read_condition = [this] { return Active(settings_); };
         b.settings_read_folder = settings_;
         b.hash = ps::Hash();
@@ -1660,6 +1712,8 @@ public:
     [[nodiscard]] const std::optional<m2e::ConfirmedPosition>& PositionAtShot() const { return setup_.position; }
     [[nodiscard]] const std::string& ConditionSha() const { return condition_sha_; }
     [[nodiscard]] const Sandbox& Box() const { return sandbox_; }
+    // How many times the desk asked for the sink of the confirmation.
+    [[nodiscard]] unsigned ConfirmSinksAsked() const { return confirm_sinks_asked_.load(); }
 
     WpdAgentRecalibrationFacts facts;
     std::unique_ptr<WpdAgentRecalibrationDesk> desk;
@@ -1678,6 +1732,7 @@ private:
     std::optional<rs::RecordRun> mat_run_, drawing_run_;
     WpdAgentStillCaptureSetup setup_;
     std::atomic<bool> hold_job_{false};
+    std::atomic<unsigned> confirm_sinks_asked_{0};
     std::mutex log_mutex_;
     std::vector<std::string> log_;
 };
@@ -1998,6 +2053,8 @@ void TestDeskUse(std::vector<std::string>& summary) {
 
 void TestDeskQuit(std::vector<std::string>& summary) {
     DriveWorld world(500);
+    // The settings of the sandbox hold only the revision 1 that a technician placed: no calibration of this lane (notCalibrated).
+    Check(world.desk->MarkInForce() == RecalibrationMarkState::not_calibrated, "quit: the mark in force of a technician's revision is notCalibrated");
     Check(world.ToResult(), "quit: the result is reached");
     Check(world.PressDecide(RecalibrationDecision::quit), "quit: quit is taken");
     Check(world.Pump([&] { return world.desk->Phase() == RecalibrationPhase::idle; }, std::chrono::seconds(600)), "quit: the flow ends after the composite");
@@ -2086,6 +2143,9 @@ void TestDeskAbort() {
 // (RecalibrationCaptureEndOf) and composes it through its decided pair, so the two composites are the same JPEG.
 void TestDeskStoppedDrawing(std::vector<std::string>& summary) {
     DriveWorld world(1000);
+    // The settings of the sandbox hold only the revision 1 that a technician placed: no calibration of this lane (notCalibrated), so the
+    // composite carries no row of an unchecked calibration. The marks on the side of "unchecked" are TestDeskComposedOnEachMark.
+    Check(world.desk->MarkInForce() == RecalibrationMarkState::not_calibrated, "stopped drawing: the mark in force of a technician's revision is notCalibrated");
     Check(world.PressOpen() && world.PressShoot(RecalibrationShot::mat), "stopped drawing: the first shot is asked for");
     world.EndShot(WpdAgentCapturePurpose::calibration_mat);
     Check(world.PressShoot(RecalibrationShot::drawing), "stopped drawing: the second shot is asked for");
@@ -2105,12 +2165,131 @@ void TestDeskStoppedDrawing(std::vector<std::string>& summary) {
         for (const auto& row : world.ticks.composed->first.rows)
             not_calibrated = not_calibrated || (row.kind == "calibration" && row.text == RecalibrationNotCalibratedText(false));
         Check(not_calibrated, "stopped drawing: the result says that nothing was calibrated, in the sentence that the window shows under its composite");
-        CheckDeskCompositeRows(world.ticks.composed->first, RecalibrationNotCalibratedText(false), RecalibrationMarkIsUnchecked(world.desk->MarkInForce()),
-            "stopped drawing");
+        CheckDeskCompositeRows(world.ticks.composed->first, RecalibrationNotCalibratedText(false), false, "stopped drawing");
     }
+    Check(!Exists(world.DrawingRun().Path() / "state" / "composed-on-unchecked-calibration.json"), "stopped drawing: no record of an unchecked calibration is kept");
     std::string agent_sha;
     CheckDecidedAgainstWindow(world, "stopped-drawing", false, &agent_sha);
     summary.push_back("desk stopped drawing composite=" + agent_sha);
+}
+
+// ---- The mark that a composite of the flow carries, for each mark in force (ADR-0050 (b); V3 document "校正の撮影の間と後" and "結果の行") ----
+// The composite after a decision and the composite of a drawing pair that only a deadline stopped carry the row calibrationMark when the mark is
+// unchecked, lineNotMet or unknown, and the mark is the one of the calibration when the composing began. Neither "quit" nor a stopped drawing
+// writes a revision, so that mark is the one in force from the start (a stand-in reader, DriveOptions::first_mark). What each mark gives is
+// written here from the document and the window's record, not taken from the desk: the three marks on the side of "unchecked" give the row once,
+// the record of the window's state in the drawing's run with the mark's word, and the window's log line once; checked gives none of them.
+struct MarkCase {
+    RecalibrationMarkState mark;
+    const char* word;        // the word of the mark in the record and in the log (the pipe's spelling)
+    bool unchecked_side;     // the composite carries calibrationMark
+};
+const std::array<MarkCase, 4> kMarkCases{{
+    {RecalibrationMarkState::unchecked, "unchecked", true},
+    {RecalibrationMarkState::line_not_met, "lineNotMet", true},
+    {RecalibrationMarkState::unknown, "unknown", true},
+    {RecalibrationMarkState::checked, "checked", false},
+}};
+
+const std::string kDecidedLogPrefix = "recalibration_decided_composite ";
+
+// The row, the record and the log of a composite of the flow, for one mark (the rows themselves are CheckDeskCompositeRows).
+void CheckMarkOfFlowComposite(DriveWorld& world, const MarkCase& mark, const std::string& label) {
+    const auto record = world.DrawingRun().Path() / "state" / "composed-on-unchecked-calibration.json";
+    Check(Exists(record) == mark.unchecked_side, label + (mark.unchecked_side ? ": the record of an unchecked calibration is in the drawing's run" :
+        ": no record of an unchecked calibration is kept"));
+    if (mark.unchecked_side && Exists(record)) {
+        const auto text = ReadAll(record);
+        Check(text.find("\"state\":\"ComposedOnUncheckedCalibration\"") != std::string::npos &&
+            text.find("\"errorDetail\":\"" + std::string(mark.word) + "\"") != std::string::npos,
+            label + ": the record holds the window's state and the word of the mark");
+    }
+    if (world.ticks.composed && mark.unchecked_side) {
+        const auto sentence = RecalibrationComposedOnUncheckedRow(mark.mark);
+        bool same_words = sentence.has_value();
+        for (const auto& row : world.ticks.composed->first.rows)
+            if (row.kind == "calibrationMark") same_words = same_words && row.text == *sentence;
+        Check(same_words, label + ": the row of the mark is the shared sentence of an unchecked calibration");
+    }
+    const auto log = world.LogCopy();
+    const std::string line = kDecidedLogPrefix + "composed_on_unchecked=1 mark_state=" + mark.word + " camera_operations=0";
+    Check(std::count(log.begin(), log.end(), line) == (mark.unchecked_side ? 1 : 0),
+        label + (mark.unchecked_side ? ": the log says it once, in the window's line" : ": the log does not say it"));
+    std::size_t said = 0, not_recorded = 0, condition_lines = 0;
+    for (const auto& entry : log) {
+        if (entry.starts_with(kDecidedLogPrefix + "composed_on_unchecked=1")) ++said;
+        if (entry == kDecidedLogPrefix + "composed_on_unchecked_record=0") ++not_recorded;
+        if (entry == kDecidedLogPrefix + "condition_reread=0" || entry == kDecidedLogPrefix + "condition_revision_matches=0") ++condition_lines;
+    }
+    Check(said == (mark.unchecked_side ? 1U : 0U), label + ": no other mark is said in the log");
+    Check(not_recorded == 0, label + ": the log does not say that the record could not be written");
+    // Nothing was written, so the composite was made with the condition of the shot and no reading after a writing is spoken of.
+    Check(condition_lines == 0, label + ": the log speaks of no condition read again after a writing");
+}
+
+// Quit and a drawing pair that only a deadline stopped, under each of the four marks: the mark is the one in force, and the composite says it
+// exactly on the side of "unchecked". Neither writes to the settings.
+void TestDeskComposedOnEachMark() {
+    unsigned number = 1300;
+    for (const auto& mark : kMarkCases) {
+        for (const bool quit : {true, false}) {
+            const std::string label = std::string(quit ? "quit" : "stopped drawing") + " on " + mark.word;
+            DriveOptions options;
+            options.first_mark = mark.mark;
+            DriveWorld world(number, options);
+            number += 2;
+            Check(world.desk->MarkInForce() == mark.mark, label + ": the desk starts with the mark in force");
+            if (quit) {
+                Check(world.ToResult(), label + ": the result is reached");
+                Check(world.PressDecide(RecalibrationDecision::quit), label + ": quit is taken");
+            } else {
+                Check(world.PressOpen() && world.PressShoot(RecalibrationShot::mat), label + ": the first shot is asked for");
+                world.EndShot(WpdAgentCapturePurpose::calibration_mat);
+                Check(world.PressShoot(RecalibrationShot::drawing), label + ": the second shot is asked for");
+                auto shot = world.Shot(WpdAgentCapturePurpose::calibration_drawing);
+                shot.end = WpdAgentCalibrationShotEnd::stopped_after_originals;
+                shot.past_deadline = true;
+                if (world.desk->ShotEnded(shot, world.facts)) ++world.ticks.resume_live;
+                Check(world.desk->Phase() == RecalibrationPhase::composing, label + ": the pair is composed, not calculated");
+            }
+            Check(world.Pump([&] { return world.desk->Phase() == RecalibrationPhase::idle; }, std::chrono::seconds(600)), label + ": the flow ends after the composite");
+            Check(!world.ticks.condition_written && Snapshot(world.Settings()) == world.Initial(), label + ": nothing is written to the settings");
+            const auto purpose = quit ? WpdAgentCapturePurpose::calibration_decided : WpdAgentCapturePurpose::calibration_drawing;
+            Check(world.ticks.composed.has_value() && world.ticks.composed->second == purpose &&
+                world.ticks.composed->first.kind == WpdAgentV3ResultKind::Composite, label + ": a composite is made, for the purpose of the flow's end");
+            if (world.ticks.composed)
+                CheckDeskCompositeRows(world.ticks.composed->first, quit ? RecalibrationQuitText() : RecalibrationNotCalibratedText(false),
+                    mark.unchecked_side, label);
+            CheckMarkOfFlowComposite(world, mark, label);
+        }
+    }
+}
+
+// A decision to use that cannot write (the sink of the confirmation cannot be made) while the calibration in force is unchecked: nothing is
+// written, the composite of the drawing's pair is made with the condition of the shot, its row `calibration` says that the confirmation did not
+// happen (the reason write-failed: the writing could not begin), and it carries the row of the unchecked calibration that is still in force.
+void TestDeskConfirmationThatCannotBeWritten() {
+    const MarkCase& unchecked = kMarkCases[0];
+    const std::string label = "use unchecked that cannot be written, on unchecked";
+    DriveOptions options;
+    options.first_mark = unchecked.mark;
+    options.confirm_sink_fails = true;
+    DriveWorld world(1320, options);
+    Check(world.ToResult(), label + ": the result is reached");
+    Check(world.PressDecide(RecalibrationDecision::use_unchecked), label + ": use unchecked is taken");
+    Check(world.Pump([&] { return world.desk->Phase() == RecalibrationPhase::idle; }, std::chrono::seconds(600)), label + ": the flow ends after the composite");
+    Check(world.ConfirmSinksAsked() == 1, label + ": the sink of the confirmation was asked for once");
+    Check(!world.ticks.condition_written && Snapshot(world.Settings()) == world.Initial(), label + ": nothing is written to the settings");
+    Check(world.desk->MarkInForce() == unchecked.mark, label + ": the mark in force is still the unchecked one");
+    const auto log = world.LogCopy();
+    Check(std::count(log.begin(), log.end(), std::string("recalibration_confirmed=0 reason=write-failed")) == 1, label + ": the log says once why nothing was written");
+    const auto sentence = RecalibrationNotConfirmedText("write-failed");
+    Check(world.ticks.composed.has_value() && world.ticks.composed->second == WpdAgentCapturePurpose::calibration_decided &&
+        world.ticks.composed->first.kind == WpdAgentV3ResultKind::Composite, label + ": the composite is made, for the purpose calibration_decided");
+    if (world.ticks.composed) CheckDeskCompositeRows(world.ticks.composed->first, sentence, true, label);
+    const auto idle = world.desk->StateOf(world.facts);
+    Check(!idle.rows.empty() && idle.rows.front().text == sentence, label + ": the idle screen says the same sentence first");
+    CheckMarkOfFlowComposite(world, unchecked, label);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------
@@ -2177,11 +2356,12 @@ void TestShotEndIsJudgedAlike() {
         "shot end: a pair on the mat that the deadline stopped is not composed");
 }
 
-// The composite of an ordinary pair capture made while the calibration in force is unchecked: the camera program's job (WithComposedOnUncheckedMark,
-// what the stage 4 session wraps the pair capture's job with) gives the row, the record and the log line that the development window's pair capture
-// gives (SavePairReview: the shared sentence of RecalibrationComposedOnUncheckedRow, the state ComposedOnUncheckedCalibration with the state's code in
-// the capture's record, and the line "pair_composed_on_unchecked=1 mark_state=<code>"), with the same judgement: a composite was made and the mark is
-// on the side of "unchecked". Every other result, and every other mark, is left as it was.
+// The wrapper WithComposedOnUncheckedMark (what the session wraps the pair capture's job with), given a stand-in job that hands its completion a
+// run: the wrapper gives the row, the record and the log line that the development window's pair capture gives (SavePairReview: the shared
+// sentence of RecalibrationComposedOnUncheckedRow, the state ComposedOnUncheckedCalibration with the state's code in the capture's record, and the
+// line "pair_composed_on_unchecked=1 mark_state=<code>"), with the same judgement: a composite was made and the mark is on the side of
+// "unchecked". Every other result, and every other mark, is left as it was. This holds the wrapper only: the job here hands the run itself, so it
+// says nothing of whether the real pair capture hands its run to the completion (agent_stage4_live_agreement_tests.cpp holds that).
 void TestPairCaptureMarkIsTheWindows() {
     Sandbox sandbox;
     unsigned number = 1200;
@@ -2356,6 +2536,8 @@ int main(int argc, char* argv[]) {
         TestDeskRetake();
         TestDeskAbort();
         TestDeskStoppedDrawing(summary);
+        TestDeskComposedOnEachMark();
+        TestDeskConfirmationThatCannotBeWritten();
     } catch (const std::exception& error) {
         ++failures;
         std::cerr << "FAIL: a scene stopped with an exception: " << error.what() << '\n';
