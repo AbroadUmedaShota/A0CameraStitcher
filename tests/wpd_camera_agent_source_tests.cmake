@@ -592,8 +592,9 @@ function(a0_position text regex out)
     endif()
 endfunction()
 
-# The text of the bracket that opens just before `start` in `text`: up to its matching close. String literals are skipped.
-function(a0_balanced text start open close out)
+# The text of the bracket that opens just before `start` in `text`: up to its matching close. String literals are skipped. out_found is FALSE (and
+# out empty) when no close is found within 12000 characters: a body that is not closed, or one too long to be read here.
+function(a0_balanced_search text start open close out out_found)
     string(LENGTH "${text}" total)
     math(EXPR remaining "${total}-${start}")
     if(remaining GREATER 12000)
@@ -621,12 +622,25 @@ function(a0_balanced text start open close out)
             if(depth EQUAL 0)
                 string(SUBSTRING "${tail}" 0 ${i} inside)
                 set(${out} "${inside}" PARENT_SCOPE)
+                set(${out_found} TRUE PARENT_SCOPE)
                 return()
             endif()
         endif()
         math(EXPR i "${i}+1")
     endwhile()
     set(${out} "" PARENT_SCOPE)
+    set(${out_found} FALSE PARENT_SCOPE)
+endfunction()
+
+# The text of the bracket that opens just before `start`: as a0_balanced_search, and a bracket that does not close is a fault of the check, not an empty
+# text (an empty text would pass every check of the kind "the body holds no call of ..." without reading anything).
+function(a0_balanced text start open close out)
+    a0_balanced_search("${text}" ${start} "${open}" "${close}" inside found)
+    if(NOT found)
+        message(FATAL_ERROR "wpd camera agent source check: the '${open}' that opens at ${start} has no matching '${close}' within 12000 characters "
+            "(a text that is not closed, or one too long to be read): the check cannot read it")
+    endif()
+    set(${out} "${inside}" PARENT_SCOPE)
 endfunction()
 
 # TRUE when the text has a comma that is not inside any bracket.
@@ -1664,6 +1678,8 @@ a0_check_snapshot_opens(agent_snapshot_violations)
 set(agent_ALLOWED_READS "${root_lower}/${estimate_header}")
 a0_check_files(agent agent_file_violations)
 a0_check_files(product product_file_violations)
+# The allowance stands for that one check and no further: a later check of the main unit's sections must not inherit it (the probe below).
+unset(agent_ALLOWED_READS)
 # The names of the estimate: the main unit at their fixed paths and counts, the product path not at all (but EstimateRegistrationOnGrid at
 # its own); who includes the estimate header, among the files of the main unit.
 a0_check_estimate_names(agent TRUE agent_estimate_violations)
@@ -1730,7 +1746,12 @@ endforeach()
 a0_settings_write_main("${main_text}" settings_main_violations)
 a0_settings_write_raw_violations(swp_on settings_raw_violations)
 a0_settings_write_off_raw_violations(swp_off settings_off_raw_violations)
-foreach(entry settings_main settings_raw settings_off_raw)
+# What the Agent shares of the settings write (the entrance, the extras, the capture hold read, the camera discovery, the derived classes) over all of src,
+# and the factory in the sources of the tests.
+a0_settings_write_mention_counts(swm_src "${settings_write_entrance_families}" settings_write_entrance_rows settings_entrance_violations)
+a0_settings_write_derived(swm_src settings_derived_violations)
+a0_settings_write_tests_violations(swm_tests settings_tests_violations)
+foreach(entry settings_main settings_raw settings_off_raw settings_entrance settings_derived settings_tests)
     foreach(violation IN LISTS ${entry}_violations)
         list(APPEND failures "[${entry}] ${violation}")
     endforeach()
@@ -2061,6 +2082,43 @@ endforeach()
 
 # The camera settings write (#351, #416): copies of its files made wrong on purpose, in both builds.
 include("${CMAKE_CURRENT_LIST_DIR}/wpd_camera_agent_settings_write_blind.cmake")
+
+# The allowance of the main unit does not stand any more: the same check of its sections now reports the estimate header that the unit reads. A check that
+# reports nothing here would be one that inherited the allowance.
+a0_check_files(agent allowance_left_violations)
+a0_expect("the allowance of the main unit left standing after its check" allowance_left_violations "the translation unit reads")
+
+# a0_balanced_search: a closed text is found (a string with a bracket in it does not close it), a text that is not closed is not, and neither is a text
+# that closes after the 12000 characters that are read. a0_balanced stops with FATAL_ERROR on both (its text is read below: the stop is not a return).
+a0_balanced_search("a { b } c } tail" 0 "{" "}" balanced_inside balanced_found)
+if(NOT balanced_found OR NOT "${balanced_inside}" STREQUAL "a { b } c ")
+    list(APPEND failures "blind: a0_balanced_search does not read a closed text (found ${balanced_found}, text '${balanced_inside}')")
+endif()
+a0_balanced_search("call(\"}\") } tail" 0 "{" "}" balanced_inside balanced_found)
+if(NOT balanced_found OR NOT "${balanced_inside}" STREQUAL "call(\"}\") ")
+    list(APPEND failures "blind: a0_balanced_search stops at a bracket inside a string (found ${balanced_found}, text '${balanced_inside}')")
+endif()
+a0_balanced_search("a { b } c" 0 "{" "}" balanced_inside balanced_found)
+if(balanced_found)
+    list(APPEND failures "blind: a0_balanced_search finds a close in a text that is not closed (text '${balanced_inside}')")
+endif()
+string(REPEAT "x" 12100 balanced_long)
+a0_balanced_search("${balanced_long} }" 0 "{" "}" balanced_inside balanced_found)
+if(balanced_found)
+    list(APPEND failures "blind: a0_balanced_search finds a close after the 12000 characters that it reads")
+endif()
+file(READ "${CMAKE_CURRENT_LIST_FILE}" balanced_self)
+string(FIND "${balanced_self}" "function(a0_balanced text start open close out)" balanced_head)
+if(balanced_head EQUAL -1)
+    list(APPEND failures "a0_balanced is not found in this file: the check of its stop may be blind")
+else()
+    string(SUBSTRING "${balanced_self}" ${balanced_head} 700 balanced_wrapper)
+    string(FIND "${balanced_wrapper}" "endfunction()" balanced_end)
+    string(SUBSTRING "${balanced_wrapper}" 0 ${balanced_end} balanced_wrapper)
+    if(NOT balanced_wrapper MATCHES "if[(]NOT found[)][^\n]*\n[ \t]*message[(]FATAL_ERROR")
+        list(APPEND failures "a0_balanced does not stop with FATAL_ERROR when its search finds no close")
+    endif()
+endif()
 
 # The header: a copy with a forbidden word is read through the same path.
 file(WRITE "${WORK_DIR}/header_with_word.hpp" "${header_raw}\nvoid injected(){getenv(\"X\");}\n")

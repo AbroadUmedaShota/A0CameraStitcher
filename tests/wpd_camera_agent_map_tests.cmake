@@ -164,6 +164,22 @@ function(a0_check_map text engaged out)
             endif()
         endforeach()
     endif()
+    # The entrance over a given record and access (MakeWpdAgentSettingsWriteOver, #351, #416): the factory is its only caller. The opt-in build links
+    # it from the object of the option alone and the map shows it; the standard build links it from no object.
+    string(REGEX MATCHALL "\n[^\n]*MakeWpdAgentSettingsWriteOver[^\n]*" over_lines "${estimate_text}")
+    if(SETTINGS_WRITE_ENABLED)
+        if(NOT over_lines)
+            list(APPEND violations "the entrance of the settings write over a given record is not in the map: the check of where it comes from may be blind")
+        endif()
+        foreach(line IN LISTS over_lines)
+            if(NOT line MATCHES "${settings_write_object_regex}")
+                list(APPEND violations "the entrance of the settings write over a given record comes from an object other than the settings write source")
+                break()
+            endif()
+        endforeach()
+    elseif(over_lines)
+        list(APPEND violations "the standard build links the entrance of the settings write over a given record")
+    endif()
     # The focus press is linked only in the build with A0_BUILD_WPD_CAMERA_AGENT_LIVE_FOCUS=ON. Its functions are inline, so the focus
     # build is not asked to show them (the source checks read that build's text); the standard build must not show any of them.
     if(NOT LIVE_FOCUS_ENABLED AND "${text}" MATCHES "AdmitFocus|ProductLiveFocusTurn|ProductLiveFocusBetweenFrames|BuildLiveFocusRequest|RunLiveFocus|InstallProductLiveFocus")
@@ -313,6 +329,15 @@ if(SETTINGS_WRITE_ENABLED)
     a0_expect_blind("the factory of the settings write from another object"
         "${base}\n 0001:00000000       ?MakeWpdAgentSettingsWrite@experimental@phase0@a0@@YAXXZ 0000000140000000 f   wpd_camera_agent_main.obj\n"
         "factory of the settings write comes from an object other than the settings write source")
+    a0_expect_blind("the entrance of the settings write over a given record from another object"
+        "${base}\n 0001:00000000       ?MakeWpdAgentSettingsWriteOver@experimental@phase0@a0@@YAXXZ 0000000140000000 f   wpd_camera_agent_main.obj\n"
+        "entrance of the settings write over a given record comes from an object other than the settings write source")
+    a0_expect_blind("the entrance of the settings write over a given record from the disabled object"
+        "${base}\n 0001:00000000       ?MakeWpdAgentSettingsWriteOver@experimental@phase0@a0@@YAXXZ 0000000140000000 f   wpd_agent_settings_write_disabled.obj\n"
+        "entrance of the settings write over a given record comes from an object other than the settings write source")
+    string(REGEX REPLACE "MakeWpdAgentSettingsWriteOver" "MakeWpdAgentSettingsWriteOve" without_over "${base}")
+    a0_expect_blind("the entrance of the settings write over a given record removed" "${without_over}"
+        "entrance of the settings write over a given record is not in the map")
     set(a0_settings_from_object "${base}")
     foreach(a0_settings_symbol "?Open@WpdSettingsWriteSession@experimental@phase0@a0@@QEAAXXZ 0000000140000000 f   wpd_agent_settings_write.cpp.obj"
             "?Execute@D810SettingsWriteController@experimental@phase0@a0@@QEAAXXZ 0000000140000000 f i wpd_agent_settings_write.obj"
@@ -332,6 +357,12 @@ else()
     string(REGEX REPLACE "wpd_agent_settings_write_disabled([.]cpp)?[.]obj" "wpd_agent_settings_other.obj" without_disabled_settings_write "${base}")
     a0_expect_blind("the disabled settings write object removed from the standard build" "${without_disabled_settings_write}"
         "must link its disabled settings write implementation")
+    a0_expect_blind("the entrance of the settings write over a given record from the enabled object in the standard build"
+        "${base}\n 0001:00000000       ?MakeWpdAgentSettingsWriteOver@experimental@phase0@a0@@YAXXZ 0000000140000000 f   wpd_agent_settings_write.obj\n"
+        "standard build links the entrance of the settings write over a given record")
+    a0_expect_blind("the entrance of the settings write over a given record from the main object in the standard build"
+        "${base}\n 0001:00000000       ?MakeWpdAgentSettingsWriteOver@experimental@phase0@a0@@YAXXZ 0000000140000000 f   wpd_camera_agent_main.obj\n"
+        "standard build links the entrance of the settings write over a given record")
     a0_expect_blind("the factory of the settings write from the enabled object in the standard build"
         "${base}\n 0001:00000000       ?MakeWpdAgentSettingsWrite@experimental@phase0@a0@@YAXXZ 0000000140000000 f   wpd_agent_settings_write.obj\n"
         "factory of the settings write comes from an object other than the disabled settings write source")
