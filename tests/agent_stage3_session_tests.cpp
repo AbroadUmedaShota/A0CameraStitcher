@@ -1166,7 +1166,7 @@ void TestSeamViewOfTheSession() {
     const auto root = records::TrustedRecordRoot::ForKnownFolder();
     FakeLive live;
     live.capture_transitions = true;
-    bool finished{}, with_view{true};
+    bool finished{}, with_view{true}, wrong_run{};
     std::vector<std::string> diagnostics;
     const auto left = KnownSettings();
     auto right = left;
@@ -1192,7 +1192,8 @@ void TestSeamViewOfTheSession() {
             completion.may_restart = true;
             if (with_view) {
                 auto view = MadeUpSeamView();
-                view.run_id = run;
+                // An answer made for another run than the result it is held with (a stale answer).
+                view.run_id = wrong_run ? "run-999-9" : run;
                 completion.seam_view = std::move(view);
             }
             return completion;
@@ -1251,6 +1252,23 @@ void TestSeamViewOfTheSession() {
     Check(!ask().present, "a capture that has begun: the answer of the last one is gone");
     wait_for_the_capture();
     Check(!ask().present, "a capture that made no answer: nothing to see");
+
+    // An answer whose run id is not the run id of the result is never shown for that result; the next capture's right answer is shown.
+    finished = false;
+    with_view = true;
+    wrong_run = true;
+    live.finish_live_close = false;
+    Check(SendPress(dispatcher, Press::CapturePair, 0, 4).success, "a third capture begins");
+    wait_for_the_capture();
+    Check(State(dispatcher).capture.result.has_value() && !ask().present,
+        "an answer made for another run is not the answer for this result: nothing to see");
+    finished = false;
+    wrong_run = false;
+    live.finish_live_close = false;
+    Check(SendPress(dispatcher, Press::CapturePair, 0, 5).success, "a fourth capture begins");
+    wait_for_the_capture();
+    const auto fourth = State(dispatcher).capture.result;
+    Check(fourth && ask().present && ask().run_id == fourth->run_id, "the answer of the run of the result is shown again");
 }
 
 // The button "自動調整" (#437) through the real dispatcher and session, on a stage 2 with the view of the position machine: the row and the
