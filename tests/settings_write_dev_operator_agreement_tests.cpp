@@ -14,8 +14,16 @@
 //     product), the rules of the write as checks of the writes that reached the bodies and of the record, the sentences' limits, the entry of a
 //     drop-down and its value, the control that shows the comparison is not blind, and the source of the window (it calls the shared functions
 //     and has no judgement of its own);
-//   - the checks of the pipe over the operator side (a stale serial, a record that changes behind the screen, a close that waits), and the
-//     one known gap that is kept as a test that fails on purpose (mode "gap").
+//   - the checks of the pipe over the operator side (a stale serial, a record that changes behind the screen, a close that waits).
+//
+// The Live of the two cameras is a small model that both sides are given (LiveModel): a scene may start with Live running, and a stop or a start
+// that the panel or a person asks for takes a few ticks of the host. The Live scenes (LiveScenes) are the ways in that the operator app meets in
+// daily use: the panel opened while Live runs, the stop it sends, the read once both sessions are closed, the restart that closing gives back, a
+// stop that is given up, and a restart that comes from outside. What each side said and sent to Live is compared frame by frame, as for the other
+// scenes; the window puts the settings write's sentence after its own line and the Agent says it alone (the shared parts' own notes decide that:
+// d810_settings_write_screen.hpp, D810SettingsPanelLiveHold), so the window's part is taken out of its line before the comparison. The
+// expectations of those scenes are written from the window's code. One scene (live_start_while_the_panel_stands) is written from the window
+// where the Agent differs, and is red for as long as the Agent takes a start of Live while the panel stands.
 //
 // Where the development side here is the preview's window: the window's own code (src/phase0/experimental/wpd_settings_write_ui.hpp) is the
 // authority. A press, a tick and a close of DevHost are written out from HandleSettingsWriteCommand, SettingsWriteTimer and
@@ -24,7 +32,7 @@
 // Everything is synthetic: in-process WPD value objects and a record in memory. No device, no camera, no window, no pipe, and no file of the
 // settings folder (the operator side's record store root is a folder of its own under the temporary folder). Argument 1 is the repository
 // root; argument 2 is "dev" (everything that needs no operator side), "agreement" (the comparison with the operator side), "pipe" (the checks
-// of the pipe over the operator side), "gap" (the known gap, which fails on purpose) or nothing (all four).
+// of the pipe over the operator side) or nothing (all three).
 #include "a0/phase0/experimental/d810_settings_write_screen.hpp"
 #include "a0/phase0/experimental/wpd_agent_settings_write.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_dispatcher.hpp"
@@ -132,6 +140,10 @@ struct World {
         const std::lock_guard<std::mutex> lock(log_mutex);
         return agent_log;
     }
+    // A camera that something other than the screen's own operation had opened could not be confirmed closed (the window's stage A read; the
+    // Agent's own opening of the registered cameras). A scene sets it, and it holds from then on: the window's `settings_close_failed` and the
+    // Agent's `extras.camera_close_unconfirmed` read it.
+    std::atomic<bool> close_unconfirmed{false};
 
     explicit World(int journal_appends_ok = -1) {
         D810SettingsJournal* used = &memory;
@@ -179,6 +191,65 @@ private:
 std::unique_ptr<D810SettingsCameraAccess> MakeTapAccess(World& world) { return std::make_unique<TapAccess>(world); }
 
 // ---------------------------------------------------------------------------------------------------------------------
+// The Live of the two cameras, as the host of either side sees it. The window's Live sessions and the Agent's stage 2 are not made here: both
+// sides are given a model of their own that does what the scenes need of them and nothing else. A stop or a start that was taken moves on by
+// one tick of the host and ends after kLiveTicks ticks (the sessions close and open in the background). The stop and the start that reached
+// the model are kept, in order: they are what each side sent to Live.
+// ---------------------------------------------------------------------------------------------------------------------
+class LiveModel {
+public:
+    enum class State { Stopped, Starting, Live, Stopping };
+    static constexpr int kLiveTicks = 3;
+
+    State state() const { return state_; }
+    bool Stopped() const { return state_ == State::Stopped; }
+    bool Running() const { return state_ == State::Live; }
+    bool Moving() const { return state_ == State::Starting || state_ == State::Stopping; }
+    // A stop is taken only while both sessions run, and a start only while both are stopped and closed.
+    bool Stop() {
+        if (state_ != State::Live) return false;
+        state_ = State::Stopping;
+        ticks_left_ = kLiveTicks;
+        calls_.push_back("StopLive");
+        return true;
+    }
+    bool Start() {
+        if (state_ != State::Stopped) return false;
+        state_ = State::Starting;
+        ticks_left_ = kLiveTicks;
+        calls_.push_back("StartLive");
+        return true;
+    }
+    // One tick of the host: a stop or a start that was taken moves on.
+    void Tick() {
+        if (!Moving()) return;
+        if (--ticks_left_ > 0) return;
+        state_ = state_ == State::Stopping ? State::Stopped : State::Live;
+    }
+    // The harness's own way to put the model in a state, with no call kept: the start of a scene, and the look at what the session says of the
+    // capture once the script is over.
+    void Force(State state) {
+        state_ = state;
+        ticks_left_ = 0;
+    }
+    const std::vector<std::string>& Calls() const { return calls_; }
+    std::string Name() const {
+        switch (state_) {
+        case State::Stopped: return "stopped";
+        case State::Starting: return "starting";
+        case State::Live: return "live";
+        case State::Stopping: return "stopping";
+        }
+        return "unknown";
+    }
+
+private:
+    State state_{State::Stopped};
+    int ticks_left_{};
+    std::vector<std::string> calls_;
+};
+
+// ---------------------------------------------------------------------------------------------------------------------
 // What a side says after a press: everything the operator sees, as text, so that two sides can be compared line by line.
 // ---------------------------------------------------------------------------------------------------------------------
 struct Said {
@@ -201,6 +272,8 @@ struct Said {
     std::vector<std::string> cells;
     // The confirmation or the result: its title and lines.
     std::vector<std::string> view;
+    // The state of the Live model of the side (LiveModel::Name): stopped, starting, live or stopping.
+    std::string live;
     bool operator==(const Said&) const = default;
 };
 
@@ -235,6 +308,10 @@ struct Outcome {
     std::array<std::map<std::uint16_t, int>, 2> begins_by_code;
     int forbidden{};
     bool overlap{};
+    // What the side sent to Live (the stop and the start that reached the Live model), in order.
+    std::vector<std::string> live_calls;
+    // The development side only (not compared): the window's whole status line in each frame, in the order of `frames`. The Agent has no such line.
+    std::vector<std::string> window_lines;
 };
 
 std::string BitsOf(bool shown, bool enabled) { return std::string(shown ? "shown" : "hidden") + (enabled ? "+enabled" : "+disabled"); }
@@ -297,7 +374,9 @@ std::string EntriesText(const std::vector<EntryView>& entries) {
 // harness looks the entry up from the value in the list the side itself shows) and hooks on the world (what the cameras do from then on).
 // ---------------------------------------------------------------------------------------------------------------------
 // OpenPanelTwice: the open control pressed twice with nothing between (the second press meets the read the first one started).
-enum class Kind { OpenPanel, OpenPanelTwice, ClosePanel, Pick, PickSameAsA, CancelPicks, WriteChosen, Copy, Confirm, Discard, Reread, World };
+// LiveStart, LiveStop: the Live button of the host pressed by hand, from outside the settings screen (the window's "ライブ再開" / "ライブ停止"; the
+// Agent's StartLive / StopLive press). Idle: no press at all, only the ticks of the host.
+enum class Kind { OpenPanel, OpenPanelTwice, ClosePanel, Pick, PickSameAsA, CancelPicks, WriteChosen, Copy, Confirm, Discard, Reread, World, Idle, LiveStart, LiveStop };
 struct Act {
     Kind kind{Kind::OpenPanel};
     D810Camera camera{D810Camera::B};
@@ -305,6 +384,10 @@ struct Act {
     std::int64_t value{};
     std::function<void(World&)> world;
     std::string label;
+    // After the press (and the "pressed" frame): this many ticks of the host, the same on both sides; then, when `settle` is set, ticks until the
+    // screen is idle (at least one). The default is the one the scenes before the Live scenes have: no tick of its own, then settle.
+    int ticks{0};
+    bool settle{true};
 };
 Act Press(Kind kind, const std::string& label) {
     Act act;
@@ -329,6 +412,14 @@ Act OnWorld(const std::string& label, std::function<void(World&)> change) {
     act.world = std::move(change);
     return act;
 }
+// The same act, with `ticks` ticks of the host after it and, when `settle` is set, ticks until the screen is idle.
+Act WithTicks(Act act, int ticks, bool settle) {
+    act.ticks = ticks;
+    act.settle = settle;
+    return act;
+}
+// No press: `ticks` ticks of the host and nothing else.
+Act IdleTicks(int ticks, const std::string& label) { return WithTicks(Press(Kind::Idle, label), ticks, false); }
 
 // What a scene has to do, written out by hand from the rules of the write (not read from the product).
 struct Wanted {
@@ -342,14 +433,57 @@ struct Wanted {
     // settled frame shows a confirmation.
     std::vector<std::pair<std::size_t, std::string>> block_at;
     std::vector<std::size_t> confirmation_at;
+    // What a frame says (the number of the frame: 0 is the start, then Pressed(act) and Settled(act) for each act): the sentence the settings
+    // write itself says (the Agent's `notice`; on the window's side, what the settings write put into the window's line), whole or a part of it.
+    std::vector<std::pair<std::size_t, std::string>> notice_at, notice_has_at;
+    // The state of the Live of the cameras, whether the panel stands, and whether a confirmation or a result stands.
+    std::vector<std::pair<std::size_t, std::string>> live_at;
+    std::vector<std::pair<std::size_t, bool>> panel_at, view_at;
+    // The development side only: a part of the window's whole status line (the Live button's own line comes first, the settings write's after it).
+    std::vector<std::pair<std::size_t, std::string>> window_has_at;
+    // What was sent to Live, in order ("StopLive", "StartLive"), by each side.
+    std::optional<std::vector<std::string>> live_calls;
+    // A camera could not be confirmed closed at the end of the script.
+    std::optional<bool> close_failed;
 };
 struct Scenario {
     std::string name;
     int journal_appends_ok{-1};
     std::function<void(World&)> setup;
+    // The Live of the cameras when the script starts.
+    LiveModel::State live_at_start{LiveModel::State::Stopped};
     std::vector<Act> acts;
     Wanted wanted;
 };
+
+// The number of the frame that follows the press of act `act` (from 0): frame 0 is the start, then each act gives its pressed frame and its
+// settled frame.
+constexpr std::size_t Pressed(std::size_t act) { return 1U + 2U * act; }
+constexpr std::size_t Settled(std::size_t act) { return 2U + 2U * act; }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The sentences of the Live scenes, written out by hand from the window's code and the shared decision (not read from the product). Where the
+// sentence is the window's, the source and line it stands in are named; where it is the shared decision's, the function is.
+// ---------------------------------------------------------------------------------------------------------------------
+// D810SettingsPanelLiveHold::LiveStopTaken's notice (d810_settings_write_screen.hpp), added by the open handler after the stop was taken.
+const std::string kLiveStopSaid = "（止まったら、両台の設定を読んで、設定の画面を開きます）";
+// The window's own line while the Live button stops both sessions (wpd_dual_preview_session.hpp, PressLiveSession, the stop branch).
+const std::string kWindowStopLine = "両台のライブビューを停止・切断しています…";
+// The window's own line while the Live button starts both sessions again (wpd_dual_preview_session.hpp, PressLiveSession, the restart branch).
+const std::string kWindowRestartLine = "ライブビューを再開しています。撮影・AFの自動実行はありません。";
+// D810SettingsWriteScreen: the status line after the read for the panel ended (a capture block adds its own sentence after it).
+const std::string kPanelReadSaid = "両台の設定を読みました（読み取りのみ）。値を選ぶだけでは、カメラには何も送りません。";
+// D810SettingsPanelLiveHold::PressOpen, capture held: the panel does not stop Live by itself.
+const std::string kHeldRefusalSaid = "撮影を止めている間は、設定の画面を開くために、ライブを自動では止めません。先に「ライブ停止」を押してください。";
+// D810SettingsPanelLiveHold::PressOpen, Live runs, nothing holds capture: but the screen is not ready.
+const std::string kCannotOpenSaid = "今は設定の画面を開けません（撮影・読み取りの途中、または両台の切断を確かめられていません）。";
+// D810SettingsPanelLiveHold::PendingTick, given up for a reason other than the time (a capture, a failure, a close, a held capture).
+const std::string kGivenUpSaid = "設定の画面は開きませんでした。撮影の止めが掛かっているか、撮影の失敗・窓を閉じる途中・切断の失敗のためです。ライブは「ライブ停止」「ライブ再開」で操作できます。";
+// D810SettingsWriteScreen::ClosePanel: the line after closing a panel that held one draft that was not written, and one that held none.
+const std::string kClosedWithOneSaid = "書いていない変更 1 件を捨てて、設定の画面を閉じました。";
+const std::string kClosedSaid = "設定の画面を閉じました。";
+// D810SettingsPanelLiveHold::PressClose, Live stays, capture held (what follows the line of the close, after a space).
+const std::string kStaysHeldSaid = "撮影を止めているため、ライブは自動では再開しません。「ライブ再開」で再開できます。";
 
 std::vector<Scenario> Scenarios() {
     using Item = D810ChoiceItem;
@@ -489,8 +623,9 @@ std::vector<Scenario> Scenarios() {
 // The scenes after the ten, run on both sides like the ten. The first two are design 5(b), the Agent's side of the block, written from the rules
 // that tests/d810_settings_write_tests.cpp holds for the controller (ChosenRelease, RereadReleases): a write that did not take blocks capture as a
 // mismatch; a reread that reads every planned value on its camera releases it; a reread that cannot read an item changes nothing; a new plan
-// may be made while a mismatch holds (only an unknown, unconfirmed or unreadable block refuses one). The other two hold what the Agent has to
-// say as the preview's window does: the first line when a block was left by an earlier run, and the open control pressed while a read runs.
+// may be made while a mismatch holds (only an unknown, unconfirmed or unreadable block refuses one). The other three hold what the Agent has to
+// say as the preview's window does: the first line when a block was left by an earlier run, the open control pressed while a read runs, and the
+// discard control pressed while no confirmation stands.
 std::vector<Scenario> FollowUps() {
     using Item = D810ChoiceItem;
     const auto A = D810Camera::A, B = D810Camera::B;
@@ -572,23 +707,140 @@ std::vector<Scenario> FollowUps() {
         s.wanted.block = "none";
         all.push_back(std::move(s));
     }
+    {
+        // A discard press while no confirmation stands. The window's handler of the discard button is
+        // `screen.DiscardPlan();capture_status=screen.StatusLine();` (wpd_settings_write_ui.hpp, read by DevWindowSource), and DiscardPlan() does
+        // nothing while no confirmation stands: the press changes nothing and the line becomes the screen's own status line, which is the
+        // line the read of the panel left. Design 2.5 says a press that cannot do anything now is taken and the line says what the window says;
+        // only a confirmation that is not the one the operator saw is refused. The pick comes first, so that the line this press leaves
+        // (the screen's status line) is told from the line the pick left (the summary). The preview's button is shown only while a confirmation
+        // stands, so a human cannot reach this press in the window; the operator app may send it.
+        Scenario s;
+        s.name = "discard_with_no_plan";
+        s.acts = {Press(Kind::OpenPanel, "open the panel"), PickValue(B, Item::Iso, 200), Press(Kind::Discard, "discard with no plan"),
+            Press(Kind::ClosePanel, "close the panel")};
+        s.wanted.block = "none";
+        s.wanted.notice_at = {{Settled(2), kPanelReadSaid}};
+        s.wanted.b_values = {{0x500f, 100}};
+        all.push_back(std::move(s));
+    }
     return all;
 }
 
-// The presses that the preview's handler takes with no plan standing, kept apart from the scenes above because the Agent does not take one of
-// them yet (see GapDiscardWithNoPlan): the handler of the discard button calls DiscardPlan() and says StatusLine() (wpd_settings_write_ui.hpp,
-// `screen.DiscardPlan();capture_status=screen.StatusLine();`), and DiscardPlan() does nothing while no confirmation stands.
-std::vector<Scenario> NoPlanPresses() {
+// The scenes in which the Live of the cameras moves (#416, ADR-0050 (g)): the panel opened while Live runs, and what stands in its way. Both
+// sides are given the same model of Live (LiveModel: a stop or a start that is taken ends after three ticks of the host) and the same script;
+// what each side sends to Live, in which order, and what it says in every frame (the panel opening after the tick that sees Live stopped
+// included) are compared like the rest. The expectations are written from the window's code (wpd_settings_write_ui.hpp, the handlers of the
+// open and close controls and the timer; wpd_dual_preview_session.hpp, PressLiveSession) and from the shared decision
+// (D810SettingsPanelLiveHold), not from what the Agent does; the window's own code is the authority where the two differ.
+//   live_open_pick_close_restart: open while Live runs, pick, close: Live is stopped for the panel and started again by the close.
+//   live_capture_held_at_open: open while the record holds the capture: the panel does not stop Live by itself and says so; Live is stopped
+//     by hand, the panel opens, and closing it leaves Live stopped and says why.
+//   live_gave_up_on_a_camera_close_failure: open while Live runs, and a camera cannot be confirmed closed before Live has stopped: the panel is
+//     given up (a cause other than the thirty seconds; the clock is not the harness's to move), and a later open is refused.
+//   live_start_while_the_panel_stands (the window refuses; see the comment of the scene): the Live button pressed by hand while the panel stands.
+//   live_start_clears_the_result: the Live button pressed by hand while a result stands and the panel does not: the result ends with the restart.
+std::vector<Scenario> LiveScenes() {
     using Item = D810ChoiceItem;
+    const auto B = D810Camera::B;
+    constexpr int kTicks = LiveModel::kLiveTicks;
     std::vector<Scenario> all;
-    Scenario s;
-    s.name = "discard_with_no_plan";
-    // The pick comes first so that the line the press leaves is told from the line the pick left (the summary).
-    s.acts = {Press(Kind::OpenPanel, "open the panel"), PickValue(D810Camera::B, Item::Iso, 200), Press(Kind::Discard, "discard with no plan"),
-        Press(Kind::ClosePanel, "close the panel")};
-    s.wanted.block = "none";
-    s.wanted.b_values = {{0x500f, 100}};
-    all.push_back(std::move(s));
+    {
+        Scenario s;
+        s.name = "live_open_pick_close_restart";
+        s.live_at_start = LiveModel::State::Live;
+        // Act 0: the open control stops Live (the window presses the Live button; the Agent sends StopLive) and the hold waits; after the third
+        // tick Live is stopped and closed, the same tick reads both cameras (PendingTick: ReadNow), and the settle ends with the panel open.
+        // Act 2: the close control gives Live back (the Live button's restart path; the Agent's StartLive); three ticks later Live runs.
+        s.acts = {WithTicks(Press(Kind::OpenPanel, "open the panel while Live runs"), kTicks, true), PickValue(B, Item::Iso, 200),
+            WithTicks(Press(Kind::ClosePanel, "close the panel"), kTicks, true)};
+        s.wanted.block = "none";
+        s.wanted.live_calls = std::vector<std::string>{"StopLive", "StartLive"};
+        // wpd_settings_write_ui.hpp, the handler of the open control: `capture_status+=kLiveStopNotice` after the stop was taken, so the
+        // window's line is the Live button's line and then the notice; the Agent's `notice` is the notice alone (SetNotice replaces).
+        s.wanted.live_at = {{Pressed(0), "stopping"}, {Settled(0), "stopped"}, {Settled(1), "stopped"}, {Pressed(2), "starting"}, {Settled(2), "live"}};
+        s.wanted.notice_at = {{Pressed(0), kLiveStopSaid}, {Settled(0), kPanelReadSaid}, {Pressed(2), kClosedWithOneSaid}, {Settled(2), kClosedWithOneSaid}};
+        s.wanted.window_has_at = {{Pressed(0), kWindowStopLine + kLiveStopSaid}, {Settled(0), kPanelReadSaid},
+            // The close control: the Live button's restart line, then a space and the line of the close (`capture_status+=press.text`).
+            {Pressed(2), kWindowRestartLine + " " + kClosedWithOneSaid}};
+        s.wanted.panel_at = {{Pressed(0), false}, {Settled(0), true}, {Settled(1), true}, {Pressed(2), false}, {Settled(2), false}};
+        all.push_back(std::move(s));
+    }
+    {
+        Scenario s;
+        s.name = "live_capture_held_at_open";
+        s.live_at_start = LiveModel::State::Live;
+        // A record that holds the capture (an operation that ended with a mismatch, written with the shared formatters).
+        s.setup = [](World& w) {
+            D810WritePlan plan;
+            plan.source = D810PlanSource::Chosen;
+            w.memory.Append(FormatD810JournalPlan(1, "2000-01-01T00:00:00Z", plan));
+            w.memory.Append(FormatD810JournalEnd(1, "2000-01-01T00:00:00Z", D810WriteVerdict::Mismatch, 0, "stopped"));
+        };
+        s.acts = {Press(Kind::OpenPanel, "open the panel while the capture is held"), WithTicks(Press(Kind::LiveStop, "stop Live by hand"), kTicks, true),
+            Press(Kind::OpenPanel, "open the panel"), Press(Kind::ClosePanel, "close the panel")};
+        s.wanted.block = "mismatch";
+        s.wanted.live_calls = std::vector<std::string>{"StopLive"};
+        // The shared PressOpen: held capture, Live runs: nothing is sent to Live and the line says to stop it first.
+        s.wanted.notice_at = {{Settled(0), kHeldRefusalSaid}, {Settled(1), kHeldRefusalSaid}, {Settled(3), kClosedSaid + " " + kStaysHeldSaid}};
+        s.wanted.notice_has_at = {{Settled(2), kPanelReadSaid}};
+        s.wanted.live_at = {{Settled(0), "live"}, {Pressed(1), "stopping"}, {Settled(1), "stopped"}, {Settled(3), "stopped"}};
+        // The Live button's own line stands where the settings write said nothing (PressLiveSession's stop branch).
+        s.wanted.window_has_at = {{Settled(0), kHeldRefusalSaid}, {Settled(1), kWindowStopLine}, {Settled(3), kClosedSaid + " " + kStaysHeldSaid}};
+        s.wanted.panel_at = {{Settled(0), false}, {Settled(1), false}, {Settled(2), true}, {Settled(3), false}};
+        all.push_back(std::move(s));
+    }
+    {
+        Scenario s;
+        s.name = "live_gave_up_on_a_camera_close_failure";
+        s.live_at_start = LiveModel::State::Live;
+        // Act 1: a camera that something else had opened cannot be confirmed closed, while Live is still stopping for the panel (the first tick
+        // after it is the one PendingTick gives up in); act 2 lets Live finish stopping; act 3 presses the open control again.
+        s.acts = {WithTicks(Press(Kind::OpenPanel, "open the panel while Live runs"), 0, false),
+            WithTicks(OnWorld("a camera cannot be confirmed closed", [](World& w) { w.close_unconfirmed.store(true); }), 1, false),
+            IdleTicks(kTicks, "let Live finish stopping"), Press(Kind::OpenPanel, "open the panel again")};
+        s.wanted.block = "none";
+        s.wanted.close_failed = true;
+        s.wanted.live_calls = std::vector<std::string>{"StopLive"};
+        // The shared PendingTick: a failed close is a reason to give up that is not the time; the sentence is the one for the other reasons.
+        s.wanted.notice_at = {{Settled(0), kLiveStopSaid}, {Settled(1), kGivenUpSaid}, {Settled(2), kGivenUpSaid}, {Settled(3), kCannotOpenSaid}};
+        s.wanted.live_at = {{Settled(0), "stopping"}, {Settled(1), "stopping"}, {Settled(2), "stopped"}, {Settled(3), "stopped"}};
+        s.wanted.window_has_at = {{Settled(0), kWindowStopLine + kLiveStopSaid}, {Settled(1), kGivenUpSaid}, {Settled(3), kCannotOpenSaid}};
+        s.wanted.panel_at = {{Settled(1), false}, {Settled(2), false}, {Settled(3), false}};
+        all.push_back(std::move(s));
+    }
+    {
+        // THE DIVERGENCE (this scene goes red on the Agent as it is). The window refuses to restart Live while the panel stands: its Live button
+        // can be pressed only when CanRestartPreview(), which has `!PanelHoldsLive()` (wpd_dual_preview_ui.hpp; the panel "stands where the Live
+        // area was: Live is not restarted by hand while it is open (closing it is the way out)"), and PressLiveSession checks the same. So the
+        // press changes nothing: no start is sent, the panel stays, and the window's line is not touched. The Agent takes the StartLive press while
+        // the panel stands (its press table says StartLive is allowed whenever the cameras are stopped, and the session's Press has no check
+        // for the panel), starts Live and ends the panel (ClearSettingsView). The window is the authority; this is written from it.
+        Scenario s;
+        s.name = "live_start_while_the_panel_stands";
+        s.acts = {Press(Kind::OpenPanel, "open the panel"), WithTicks(Press(Kind::LiveStart, "press the Live button by hand while the panel stands"), kTicks, true)};
+        s.wanted.block = "none";
+        s.wanted.live_calls = std::vector<std::string>{};
+        s.wanted.notice_at = {{Settled(0), kPanelReadSaid}, {Settled(1), kPanelReadSaid}};
+        s.wanted.live_at = {{Settled(0), "stopped"}, {Pressed(1), "stopped"}, {Settled(1), "stopped"}};
+        s.wanted.window_has_at = {{Settled(1), kPanelReadSaid}};
+        s.wanted.panel_at = {{Settled(0), true}, {Pressed(1), true}, {Settled(1), true}};
+        all.push_back(std::move(s));
+    }
+    {
+        // The Live button pressed by hand with Live stopped and no panel: a restart (CanRestartPreview), which first discards the view
+        // (DiscardSettingsView). The result of the reread ends with it, on both sides.
+        Scenario s;
+        s.name = "live_start_clears_the_result";
+        s.acts = {Press(Kind::Reread, "reread"), WithTicks(Press(Kind::LiveStart, "press the Live button by hand"), kTicks, true)};
+        s.wanted.block = "none";
+        s.wanted.live_calls = std::vector<std::string>{"StartLive"};
+        s.wanted.view_at = {{Settled(0), true}, {Pressed(1), false}, {Settled(1), false}};
+        s.wanted.live_at = {{Settled(0), "stopped"}, {Pressed(1), "starting"}, {Settled(1), "live"}};
+        s.wanted.window_has_at = {{Pressed(1), kWindowRestartLine}};
+        s.wanted.panel_at = {{Settled(0), false}, {Settled(1), false}};
+        all.push_back(std::move(s));
+    }
     return all;
 }
 
@@ -622,7 +874,11 @@ struct DevHost {
     World& world;
     D810SettingsPanelLiveHold hold;
     D810SettingsHostConditions host;
-    std::wstring status; // the window's capture_status
+    // The window's capture_status (the whole line: the Live button's own line, and what the settings write put after it or in its place).
+    std::wstring status;
+    // What the settings write itself said last: the line the Agent's `notice` is. It is `status` where the window assigns a sentence of the
+    // settings write, and only the sentence that the settings write added where the window adds to the line of the Live button.
+    std::wstring own_line;
     std::vector<std::string> log;
     std::unique_ptr<D810SettingsWriteScreen> screen;
     D810SettingsPanelLiveHold::Clock::time_point now{};
@@ -631,12 +887,13 @@ struct DevHost {
     unsigned refresh_ticks{};
     D810SettingsCloseWait close_wait;
     bool closing{};
+    // The Live of the cameras, as this host sees it (the window's sessions: preview_joined is "stopped", CanFocus of both is "live").
+    LiveModel live;
 
-    explicit DevHost(World& w): world(w) {
-        // Live is stopped and closed (nothing runs but the screen); no capture; nothing failed.
-        host.shown = true;
-        host.live_stoppable = false;
-        host.live_stopped_and_closed = true;
+    explicit DevHost(World& w, LiveModel::State live_at_start = LiveModel::State::Stopped): world(w) {
+        live.Force(live_at_start);
+        // No capture runs or failed; no other read runs; the window is not closing (host.capture_running, capture_failed, other_read_busy and
+        // closing stay false). The rest of the conditions follow the Live model and the screen (UpdateHost).
         D810SettingsWriteScreen::Options options;
         options.log = [this](const std::string& line) { log.push_back(line); };
         options.now = [] { return std::string("2000-01-01T00:00:00Z"); };
@@ -646,15 +903,55 @@ struct DevHost {
         // with none, nothing is said (the screen's own status line is empty at its start, and the window's first line is the preview's own hint of its
         // capture buttons, which the settings write has no part in).
         const auto& first = screen->Status();
-        if (!first.capture_allowed) status = D810CaptureBlockText(first.block, first.chosen_history, first.history_damaged);
+        if (!first.capture_allowed) Say(D810CaptureBlockText(first.block, first.chosen_history, first.history_damaged));
     }
-    // CanReadSettings: nothing else holds the cameras, and no camera failed to close.
-    void UpdateHost() { host.ready = !screen->Busy() && !host.close_failed; }
+    // The window assigns a sentence of the settings write to its line.
+    void Say(std::wstring text) {
+        status = text;
+        own_line = std::move(text);
+    }
+    // The conditions of SettingsHostNow (wpd_settings_write_ui.hpp), read now. `shown`: preview_joined && !closing (both sessions stopped and
+    // joined); `live_stoppable`: both sessions run and answer; `live_stopped_and_closed`: LiveStoppedAndClosed; `ready`: CanReadSettings (nothing
+    // else holds the cameras, no camera failed to close, both sessions stopped and closed).
+    void UpdateHost() {
+        // A camera that something other than the screen's own operation had opened could not be confirmed closed: the window learns it from
+        // the stage A read (settings_close_failed), and never forgets it.
+        if (world.close_unconfirmed.load()) host.close_failed = true;
+        host.shown = live.Stopped() && !closing;
+        host.live_stoppable = live.Running() && !closing;
+        host.live_stopped_and_closed = live.Stopped();
+        host.ready = live.Stopped() && !screen->Busy() && !host.close_failed;
+    }
+    // The press of the Live button (wpd_dual_preview_session.hpp, PressLiveSession): refused while a read of the settings runs; a restart when
+    // CanRestartPreview (no read, no failed close, no panel standing, Live stopped and closed), after the settings view was discarded; a stop
+    // when both sessions run. The restart and the stop are the Live model's. A press the window does nothing for does nothing.
+    void PressLiveButton() {
+        UpdateHost();
+        if (screen->Busy()) {
+            log.push_back("ui_live_restart_refused=1 settings_read_in_progress=1");
+            return;
+        }
+        const bool can_restart = !host.close_failed && !screen->PanelOpen() && live.Stopped();
+        if (can_restart) {
+            // DiscardSettingsView: the panel's hold on Live and the confirmation or the panel end (a restart of Live ends them).
+            hold.Clear();
+            screen->ClearView();
+            live.Start();
+            status = L"ライブビューを再開しています。撮影・AFの自動実行はありません。";
+            ++live_restarts;
+        } else if (live.Running()) {
+            if (live.Stop()) ++live_stops;
+            status = L"両台のライブビューを停止・切断しています…";
+        }
+    }
+    // The window's manual_preview_restarts and manual_preview_stops.
+    unsigned live_restarts{}, live_stops{};
 
     void Tick() {
+        live.Tick(); // the Live sessions close and open meanwhile
         if (closing) screen->Stop(); // Only set. The worker ends and closes its camera.
         if (screen->Poll()) {
-            status = screen->StatusLine();
+            Say(screen->StatusLine());
             if (screen->CloseFailed()) host.close_failed = true;
         } else if (!screen->Busy() && ++refresh_ticks >= 40U) {
             // SettingsWriteTimer (wpd_settings_write_ui.hpp:462): an idle screen reads the record again at its fortieth idle tick.
@@ -665,11 +962,11 @@ struct DevHost {
         const bool ready = host.ready;
         const auto pending = hold.PendingTick(*screen, host, now);
         if (pending.step == D810SettingsPanelLiveHold::PendingStep::GaveUp) {
-            status = pending.text;
+            Say(pending.text);
             log.push_back(pending.log);
         } else if (pending.step == D810SettingsPanelLiveHold::PendingStep::ReadNow) {
             screen->RequestPanelOpen(ready);
-            status = screen->OfferText(ready);
+            Say(screen->OfferText(ready));
         }
         hold.Settle(*screen);
     }
@@ -714,9 +1011,21 @@ struct DevHost {
             const auto press = hold.PressOpen(s, host);
             if (press.action == D810SettingsPanelLiveHold::OpenAction::ReadNow) {
                 s.RequestPanelOpen(ready);
-                status = s.OfferText(ready);
-            } else if (press.action == D810SettingsPanelLiveHold::OpenAction::Refused) status = press.text;
-            // StopLive: the window sends the Live stop by its own button. Live does not run in this host, so it is never offered.
+                Say(s.OfferText(ready));
+            } else if (press.action == D810SettingsPanelLiveHold::OpenAction::StopLive) {
+                // The window presses the Live button (the stop path of PressLiveSession); when that stop was taken it tells the hold, adds the
+                // notice to the line the Live button said, and logs (wpd_settings_write_ui.hpp, the handler of the open control).
+                const auto stops_before = live_stops;
+                PressLiveButton();
+                if (live_stops == stops_before + 1U) {
+                    hold.LiveStopTaken(now);
+                    status += D810SettingsPanelLiveHold::kLiveStopNotice;
+                    own_line = D810SettingsPanelLiveHold::kLiveStopNotice;
+                    log.push_back(D810SettingsPanelLiveHold::kLiveStopLog);
+                }
+            } else {
+                Say(press.text);
+            }
             break;
         }
         case Kind::OpenPanelTwice: {
@@ -730,8 +1039,14 @@ struct DevHost {
         }
         case Kind::ClosePanel: {
             const auto press = hold.PressClose(s, host);
-            if (press.action == D810SettingsPanelLiveHold::CloseAction::RestartLive) status += press.text;
-            else if (press.action == D810SettingsPanelLiveHold::CloseAction::LiveStays) status = press.text;
+            if (press.action == D810SettingsPanelLiveHold::CloseAction::RestartLive) {
+                // The panel stopped Live and took its place: it is logged, Live starts again by the Live button's own path (the restart branch of
+                // PressLiveSession), and then the line of the close is added to the line the Live button said.
+                log.push_back(press.log);
+                PressLiveButton();
+                status += press.text;
+                own_line = press.said;
+            } else if (press.action == D810SettingsPanelLiveHold::CloseAction::LiveStays) Say(press.text);
             break;
         }
         case Kind::Pick: {
@@ -742,45 +1057,57 @@ struct DevHost {
             const bool accepted = value && s.PanelPick(act.camera, act.item, *value);
             picks.push_back(std::string("pick ") + Short(act.camera) + " " + D810WriteItemOf(D810ChoiceWriteItem(act.item)).name + " entry=" + std::to_string(index) +
                 " of " + std::to_string(entries.size()) + " accepted=" + std::to_string(accepted));
-            status = s.PanelSummaryText();
+            Say(s.PanelSummaryText());
             break;
         }
         case Kind::PickSameAsA: {
             const bool accepted = s.PanelPickSameAsA(act.item);
             picks.push_back(std::string("same as A ") + D810WriteItemOf(D810ChoiceWriteItem(act.item)).name + " accepted=" + std::to_string(accepted));
-            status = s.PanelSummaryText();
+            Say(s.PanelSummaryText());
             break;
         }
         case Kind::CancelPicks: {
             const auto dropped = s.PanelCancelAll();
-            status = D810PanelCancelText(dropped, s);
+            Say(D810PanelCancelText(dropped, s));
             break;
         }
         case Kind::WriteChosen:
-            if (s.RequestChosen(ready)) status = s.OfferText(ready);
-            else status = s.ChosenOfferText(ready);
+            if (s.RequestChosen(ready)) Say(s.OfferText(ready));
+            else Say(s.ChosenOfferText(ready));
             break;
         case Kind::Copy:
             s.RequestCopy(ready);
-            status = s.OfferText(ready);
+            Say(s.OfferText(ready));
             break;
         case Kind::Confirm:
             // The confirm button is pressable only while a confirmation stands drawn whole (SettingsWriteConfirmPressable; this host draws it whole).
             // With none standing the handler (wpd_settings_write_ui.hpp:383-392) calls nothing of the screen's and says the shared
             // D810StatusOrOfferText line; with one standing it asks the screen to confirm it.
-            if (!s.ConfirmationShown()) status = D810StatusOrOfferText(s, ready);
-            else if (s.ConfirmShownPlan(ready)) status = D810ConfirmStartedText(s, ready);
-            else status = D810StatusOrOfferText(s, ready);
+            if (!s.ConfirmationShown()) Say(D810StatusOrOfferText(s, ready));
+            else if (s.ConfirmShownPlan(ready)) Say(D810ConfirmStartedText(s, ready));
+            else Say(D810StatusOrOfferText(s, ready));
             break;
         case Kind::Discard:
             s.DiscardPlan();
-            status = s.StatusLine();
+            Say(s.StatusLine());
             break;
         case Kind::Reread:
-            if (s.PanelOpen() ? s.RequestPanelReread(ready) : s.RequestReread(ready)) status = s.OfferText(ready);
+            if (s.PanelOpen() ? s.RequestPanelReread(ready) : s.RequestReread(ready)) Say(s.OfferText(ready));
             break;
         case Kind::World:
             act.world(world);
+            break;
+        case Kind::Idle:
+            break;
+        case Kind::LiveStart:
+            // The Live button of the window, pressed by hand while both sessions are stopped: a restart, unless something stands in the way
+            // (CanRestartPreview: among others, the panel standing).
+            Expect(live.Stopped(), "the Live start press is made while both sessions are stopped (" + act.label + ")");
+            PressLiveButton();
+            break;
+        case Kind::LiveStop:
+            Expect(live.Running(), "the Live stop press is made while both sessions run (" + act.label + ")");
+            PressLiveButton();
             break;
         }
     }
@@ -796,7 +1123,9 @@ struct DevHost {
         said.controls = ControlsText(D810SettingsControls(*screen, hold, host, true), panel_stands);
         said.offer = Utf8(screen->OfferText(host.ready));
         said.chosen_offer = Utf8(screen->ChosenOfferText(host.ready));
-        said.notice = Utf8(status);
+        // What the settings write said (the Agent has no line of the Live button; the window's whole line is kept apart, in window_lines).
+        said.notice = Utf8(own_line);
+        said.live = live.Name();
         // The pipe carries the line under the panel with the panel only.
         said.summary = panel_stands ? Utf8(screen->PanelSummaryText()) : std::string();
         said.plan = PlanText(*screen);
@@ -869,23 +1198,30 @@ Outcome RunDev(const Scenario& scenario) {
     World world(scenario.journal_appends_ok);
     if (scenario.setup) scenario.setup(world);
     {
-        DevHost dev(world);
+        DevHost dev(world, scenario.live_at_start);
         out.frames.push_back(dev.Capture("start"));
+        out.window_lines.push_back(Utf8(dev.status));
         for (std::size_t i = 0; i < scenario.acts.size(); ++i) {
             const auto& act = scenario.acts[i];
             const auto name = std::to_string(i) + " " + act.label;
             dev.PressAct(act, out.picks);
             out.frames.push_back(dev.Capture(name + " / pressed"));
-            dev.Settle();
+            out.window_lines.push_back(Utf8(dev.status));
+            for (int tick = 0; tick < act.ticks; ++tick) dev.Tick();
+            if (act.settle) dev.Settle();
             out.frames.push_back(dev.Capture(name + " / settled"));
+            out.window_lines.push_back(Utf8(dev.status));
             out.block_trail.push_back(RecordStateOf(world).block);
             if (act.kind == Kind::Confirm) {
                 if (dev.screen->View()) out.result_title = Utf8(dev.screen->View()->title);
                 out.block_after_run = D810CaptureBlockToken(world.controller->Block());
             }
         }
-        out.close_failed = dev.screen->CloseFailed();
+        // The screen's own close failure, or the camera that something else had opened and could not be confirmed closed (UpdateHost).
+        dev.UpdateHost();
+        out.close_failed = dev.screen->CloseFailed() || dev.host.close_failed;
         out.capture_held = !dev.screen->Status().capture_allowed;
+        out.live_calls = dev.live.Calls();
         dev.Close();
         dev.screen->Wait();
     }
@@ -910,11 +1246,15 @@ Outcome RunDev(const Scenario& scenario) {
 // (MakeWpdAgentSettingsWriteOver, src/phase0/wpd_agent_settings_write.cpp): the world's record (world.Journal(), which the development side's
 // controller reads too), the world's access (MakeTapAccess(world), one for each worker of the screen), an end of life that outlasts the scene,
 // a parent that is alive, and a log that the world keeps. The product's factory (MakeWpdAgentSettingsWrite) is not called: it opens the record in
-// the real settings folder and finds the real cameras. The world outlives the boundary in every caller (the host that holds the boundary is
-// destroyed first).
+// the real settings folder and finds the real cameras. The one thing of the factory's that the scenes need is the extra it hands over: a camera
+// that the Agent itself opened outside the screen's operation and could not confirm closed (World::close_unconfirmed). The world outlives the
+// boundary in every caller (the host that holds the boundary is destroyed first).
 WpdAgentSettingsWriteBoundary MakeOperatorBoundary(World& world) {
+    WpdAgentSettingsWriteExtras extras;
+    extras.camera_close_unconfirmed = [&world] { return world.close_unconfirmed.load(); };
     auto boundary = MakeWpdAgentSettingsWriteOver(world.Journal(), [&world] { return MakeTapAccess(world); },
-        std::chrono::steady_clock::now() + std::chrono::hours(24), [] { return true; }, [&world](std::string_view line) { world.AgentSays(line); });
+        std::chrono::steady_clock::now() + std::chrono::hours(24), [] { return true; }, [&world](std::string_view line) { world.AgentSays(line); },
+        std::move(extras));
     Expect(boundary.supported(), "the product's boundary over the world's record and access has every function");
     return boundary;
 }
@@ -946,38 +1286,51 @@ private:
     fs::path directory_;
 };
 
-// Stage 2 of the Agent without cameras: two stopped Live sessions that may be started (so that the settings screen is shown and ready), or
-// two that run (so that the session's own view of the capture can be read once the script is over). Nothing is sent to a camera by it.
-class StoppedStage2 final {
+// Stage 2 of the Agent without cameras: the Live of the two cameras is the model that the scene gives (LiveModel: the same one that the
+// window's host of DevHost has). A stop or a start that the session sends is taken as the model takes it, and ticks with the session. Nothing
+// is sent to a camera by it.
+class ModelStage2 final {
 public:
-    explicit StoppedStage2(bool& live) : live_(live) {}
+    explicit ModelStage2(LiveModel& live) : live_(live) {}
     std::vector<std::string> RegisteredAliases() { return kHostAliases; }
     std::vector<WpdAgentV2StepSizeText> StepSizes() { return {{WpdAgentV2StepSize::Fine, "4 px"}, {WpdAgentV2StepSize::Coarse, "12 px"}}; }
     std::variant<WpdAgentV2StatePayload, WpdAgentV2Rejection> State() {
+        const bool running = live_.Running();
+        const bool stopped = live_.Stopped();
         WpdAgentV2StatePayload state;
         for (const auto& alias : kHostAliases) {
             WpdAgentCameraStatus camera;
             camera.alias = alias;
-            camera.state = live_ ? WpdAgentCameraState::Live : WpdAgentCameraState::Stopped;
+            switch (live_.state()) {
+            case LiveModel::State::Stopped: camera.state = WpdAgentCameraState::Stopped; break;
+            case LiveModel::State::Starting: camera.state = WpdAgentCameraState::Starting; break;
+            case LiveModel::State::Live: camera.state = WpdAgentCameraState::Live; break;
+            case LiveModel::State::Stopping: camera.state = WpdAgentCameraState::Stopping; break;
+            }
             state.cameras.push_back(camera);
             state.level.push_back({alias, "カメラ", WpdAgentV2LevelMark::None, "水準器"});
         }
-        state.presses = {{WpdAgentV2Press::StartLive, !live_, !live_ ? "" : "ライブを開始できません"},
-            {WpdAgentV2Press::StopLive, live_, live_ ? "" : "ライブは止まっています"},
-            {WpdAgentV2Press::StepPosition, live_, live_ ? "" : "ライブは止まっています"}};
+        // A start is allowed only while both are stopped and closed, a stop and a step only while both run: a press that cannot be taken says why.
+        state.presses = {{WpdAgentV2Press::StartLive, stopped, stopped ? "" : "ライブを開始できません"},
+            {WpdAgentV2Press::StopLive, running, running ? "" : "ライブは止まっています"},
+            {WpdAgentV2Press::StepPosition, running, running ? "" : "ライブは止まっています"}};
         state.composite.rows = {{"unconfirmed", "未確認"}};
         state.step_cameras = {{"CAM-B", "右の映像"}};
         return state;
     }
-    bool Press(const WpdAgentV2Request&) { return false; }
+    bool Press(const WpdAgentV2Request& request) {
+        if (request.press == WpdAgentV2Press::StartLive) return live_.Start();
+        if (request.press == WpdAgentV2Press::StopLive) return live_.Stop();
+        return false;
+    }
     std::variant<WpdAgentFramePayload, WpdAgentV2Rejection> Frame(const std::string&) { return WpdAgentV2Rejection::LiveViewFrameUnavailable; }
     std::variant<WpdAgentV2CompositeFramePayload, WpdAgentV2Rejection> CompositeFrame() { return WpdAgentV2Rejection::CompositeFrameUnavailable; }
-    void Tick() {}
+    void Tick() { live_.Tick(); }
     void RequestStop() {}
     void StopAndClose() {}
 
 private:
-    bool& live_;
+    LiveModel& live_;
 };
 
 // The wire's field of the second part of the status line (`stopNotice`): the sentence that says why the capture is held, empty when the answer
@@ -1012,11 +1365,13 @@ std::size_t EntryOfValue(const WpdAgentV3CameraSettings& settings, D810Camera ca
     return cell->entries.size();
 }
 
-// What the operator sees in one cameraSettings answer, in the fields of Said and in the order the development side writes them.
-Said FrameOf(const WpdAgentV3CameraSettings& settings, const std::string& frame) {
+// What the operator sees in one cameraSettings answer, in the fields of Said and in the order the development side writes them. `live` is the
+// state of the Live model of the host (LiveModel::Name); the answer itself does not carry it.
+Said FrameOf(const WpdAgentV3CameraSettings& settings, const std::string& frame, const std::string& live = {}) {
     using Control = WpdAgentV3CameraSettingsControl;
     Said said;
     said.frame = frame;
+    said.live = live;
     said.step = static_cast<int>(settings.step);
     said.busy = settings.busy;
     said.capture_held = settings.capture_held;
@@ -1091,8 +1446,8 @@ Said FrameOf(const WpdAgentV3CameraSettings& settings, const std::string& frame)
 // The real v3 dispatcher and session over the boundary of the Agent, in a record store root of its own.
 class OperatorHost {
 public:
-    using Stage3 = WpdAgentStage3Boundaries<StoppedStage2>;
-    using HostSession = WpdCameraAgentV3Session<StoppedStage2>;
+    using Stage3 = WpdAgentStage3Boundaries<ModelStage2>;
+    using HostSession = WpdCameraAgentV3Session<ModelStage2>;
     using HostDispatcher = WpdCameraAgentV3Dispatcher<HostSession>;
     struct Reply {
         bool success{};
@@ -1100,7 +1455,8 @@ public:
         std::string code;
     };
 
-    explicit OperatorHost(WpdAgentSettingsWriteBoundary boundary) : boundary_(boundary) {
+    explicit OperatorHost(WpdAgentSettingsWriteBoundary boundary, LiveModel::State live_at_start = LiveModel::State::Stopped) : boundary_(boundary) {
+        live_.Force(live_at_start);
         sandbox_ = std::make_unique<HostSandbox>();
         Stage3 stage3{records::TrustedRecordRoot::ForKnownFolder(), [] { return std::string(64, 'a'); }};
         // The record of an earlier write is the screen's own (its boundary says it holds capture); the shared reader of the real settings folder is
@@ -1131,6 +1487,17 @@ public:
         request.press_id = NextPressId();
         return Send(request);
     }
+    // The Live button pressed from outside the settings screen: the StartLive or StopLive press (the operator app's own button).
+    Reply LivePress(WpdAgentV3Press press) {
+        WpdAgentV3Request request;
+        request.request_id = "agreement-live";
+        request.operation = WpdAgentV3Operation::Press;
+        request.press = press;
+        request.press_id = NextPressId();
+        return Send(request);
+    }
+    // The Live of the two cameras that the session is given (the same model as the development side's host has).
+    LiveModel& Live() { return live_; }
     // A request as it was built, whatever it is (the press id is not touched).
     Reply Send(const WpdAgentV3Request& request) {
         const auto parsed = ParseWpdAgentV3Response(dispatcher_->Handle(BuildWpdAgentV3Request(request)),
@@ -1161,10 +1528,14 @@ public:
 
     // The session's own view of the capture, once Live runs again: the code its capture press is refused with, or "allowed".
     std::string CaptureRefusal() {
+        // The hold of a new record root is released with Live stopped, and the capture is asked about with Live running; the model is put back
+        // as it was (the harness's own way, no call kept).
+        const auto at_the_end = live_.state();
+        live_.Force(LiveModel::State::Stopped);
         AcknowledgeHolds();
-        live_ = true;
+        live_.Force(LiveModel::State::Live);
         const auto state = StateOf();
-        live_ = false;
+        live_.Force(at_the_end);
         const auto& code = state.capture.allowed.code;
         return code ? std::string(WpdAgentV3PressCodeName(*code)) : std::string("allowed");
     }
@@ -1209,7 +1580,7 @@ private:
 
     WpdAgentSettingsWriteBoundary boundary_;
     std::unique_ptr<HostSandbox> sandbox_;
-    bool live_{};
+    LiveModel live_;
     std::unique_ptr<HostSession> session_;
     std::unique_ptr<HostDispatcher> dispatcher_;
     unsigned sequence_{};
@@ -1241,7 +1612,10 @@ WpdAgentV3Request RequestFor(const Act& act, const WpdAgentV3CameraSettings& see
     case Kind::Confirm: request.settings_action = Action::ConfirmWrite; break;
     case Kind::Discard: request.settings_action = Action::DiscardPlan; break;
     case Kind::Reread: request.settings_action = Action::Reread; break;
-    case Kind::World: break;
+    case Kind::World:
+    case Kind::Idle:
+    case Kind::LiveStart:
+    case Kind::LiveStop: break;
     }
     return request;
 }
@@ -1270,13 +1644,20 @@ Outcome RunOperator(const Scenario& scenario) {
     out.origin = "operator";
     out.scenario = scenario.name;
     {
-        OperatorHost host(MakeOperatorBoundary(world));
-        out.frames.push_back(FrameOf(host.Query(), "start"));
+        OperatorHost host(MakeOperatorBoundary(world), scenario.live_at_start);
+        out.frames.push_back(FrameOf(host.Query(), "start", host.Live().Name()));
         for (std::size_t i = 0; i < scenario.acts.size(); ++i) {
             const auto& act = scenario.acts[i];
             const auto name = std::to_string(i) + " " + act.label;
             if (act.kind == Kind::World) {
                 act.world(world);
+            } else if (act.kind == Kind::Idle) {
+                // No press: the ticks below are all there is.
+            } else if (act.kind == Kind::LiveStart) {
+                // The operator app's Live button, pressed by hand while both sessions are stopped.
+                (void)host.LivePress(WpdAgentV3Press::StartLive);
+            } else if (act.kind == Kind::LiveStop) {
+                (void)host.LivePress(WpdAgentV3Press::StopLive);
             } else if (act.kind == Kind::OpenPanelTwice) {
                 // The same request twice with nothing between: the second meets the read the first one started.
                 const auto request = RequestFor(act, host.Query());
@@ -1288,10 +1669,11 @@ Outcome RunOperator(const Scenario& scenario) {
                 const auto reply = host.Press(request);
                 if (act.kind == Kind::Pick || act.kind == Kind::PickSameAsA) out.picks.push_back(PickLine(act, seen, request, reply.success));
             }
-            out.frames.push_back(FrameOf(host.Query(), name + " / pressed"));
-            host.Settle();
+            out.frames.push_back(FrameOf(host.Query(), name + " / pressed", host.Live().Name()));
+            for (int tick = 0; tick < act.ticks; ++tick) host.Tick();
+            if (act.settle) host.Settle();
             const auto settled = host.Query();
-            out.frames.push_back(FrameOf(settled, name + " / settled"));
+            out.frames.push_back(FrameOf(settled, name + " / settled", host.Live().Name()));
             out.block_trail.push_back(RecordStateOf(world).block);
             if (act.kind == Kind::Confirm) {
                 if (settled.view) out.result_title = settled.view->title;
@@ -1299,6 +1681,7 @@ Outcome RunOperator(const Scenario& scenario) {
             }
         }
         out.capture_held = host.Query().capture_held;
+        out.live_calls = host.Live().Calls();
         out.capture_refusal = host.CaptureRefusal();
         out.close_failed = host.CloseFailed();
         (void)host.Shutdown();
@@ -1341,10 +1724,12 @@ std::string FirstDifference(const Outcome& a, const Outcome& b) {
                  DiffText(where + " busy", std::to_string(x.busy), std::to_string(y.busy)), DiffText(where + " capture held", std::to_string(x.capture_held), std::to_string(y.capture_held)),
                  DiffLines(where + " controls", x.controls, y.controls), DiffText(where + " offer", x.offer, y.offer),
                  DiffText(where + " notice", x.notice, y.notice), DiffText(where + " summary", x.summary, y.summary),
-                 DiffLines(where + " panel", x.panel, y.panel), DiffLines(where + " drop-downs", x.cells, y.cells), DiffLines(where + " view", x.view, y.view)})
+                 DiffLines(where + " panel", x.panel, y.panel), DiffLines(where + " drop-downs", x.cells, y.cells), DiffLines(where + " view", x.view, y.view),
+                 DiffText(where + " Live", x.live, y.live)})
             if (!found.empty()) return found;
     }
-    for (const auto& found : {DiffLines("picks", a.picks, b.picks), DiffText("result title", a.result_title, b.result_title), DiffLines("tape", a.tape, b.tape),
+    for (const auto& found : {DiffLines("picks", a.picks, b.picks), DiffLines("what was sent to Live", a.live_calls, b.live_calls),
+             DiffText("result title", a.result_title, b.result_title), DiffLines("tape", a.tape, b.tape),
              DiffLines("record", a.journal, b.journal), DiffText("block after the run", a.block_after_run, b.block_after_run), DiffText("block", a.block, b.block), DiffText("block after a restart", a.block_after_restart, b.block_after_restart),
              DiffLines("block after each press", a.block_trail, b.block_trail), DiffText("capture held at the end", std::to_string(a.capture_held), std::to_string(b.capture_held)),
              DiffText("capture held after a restart", std::to_string(a.capture_held_after_restart), std::to_string(b.capture_held_after_restart)),
@@ -1396,35 +1781,101 @@ const std::vector<Outcome>& FollowUpOutcomes() {
     return outcomes;
 }
 
+const std::vector<Outcome>& LiveOutcomes() {
+    static const std::vector<Outcome> outcomes = [] {
+        std::vector<Outcome> all;
+        for (const auto& scenario : LiveScenes()) all.push_back(RunDev(scenario));
+        return all;
+    }();
+    return outcomes;
+}
+
+// What the frames of a side say, against what the scene wrote down by hand (the fields of Wanted that name a frame, the calls sent to Live,
+// the failed close). `out` is either side's Outcome: the window's own line is checked only where the side has one (the development side).
+void CheckWantedFrames(const Scenario& scene, const Outcome& out) {
+    const auto& want = scene.wanted;
+    const auto where = scene.name + " (" + out.origin + ")";
+    const auto frame_of = [&](std::size_t number) -> const Said* { return number < out.frames.size() ? &out.frames[number] : nullptr; };
+    const auto name_of = [&](std::size_t number) { return number < out.frames.size() ? out.frames[number].frame : std::string("no such frame"); };
+    for (const auto& [number, text] : want.notice_at) {
+        const auto* frame = frame_of(number);
+        Expect(frame && frame->notice == text, where + ": the sentence at frame " + std::to_string(number) + " (" + name_of(number) + ") is [" + text + "] (is [" + (frame ? frame->notice : std::string("no such frame")) + "])");
+    }
+    for (const auto& [number, part] : want.notice_has_at) {
+        const auto* frame = frame_of(number);
+        Expect(frame && Has(frame->notice, part), where + ": the sentence at frame " + std::to_string(number) + " (" + name_of(number) + ") has [" + part + "] (is [" + (frame ? frame->notice : std::string("no such frame")) + "])");
+    }
+    for (const auto& [number, state] : want.live_at) {
+        const auto* frame = frame_of(number);
+        Expect(frame && frame->live == state, where + ": Live at frame " + std::to_string(number) + " (" + name_of(number) + ") is " + state + " (is " + (frame ? frame->live : std::string("no such frame")) + ")");
+    }
+    for (const auto& [number, stands] : want.panel_at) {
+        const auto* frame = frame_of(number);
+        Expect(frame && frame->panel.empty() == !stands, where + ": the panel " + (stands ? "stands" : "does not stand") + " at frame " + std::to_string(number) + " (" + name_of(number) + ")");
+    }
+    for (const auto& [number, stands] : want.view_at) {
+        const auto* frame = frame_of(number);
+        Expect(frame && frame->view.empty() == !stands, where + ": a confirmation or a result " + (stands ? "stands" : "does not stand") + " at frame " + std::to_string(number) + " (" + name_of(number) + ")");
+    }
+    if (!out.window_lines.empty()) {
+        for (const auto& [number, part] : want.window_has_at) {
+            const bool there = number < out.window_lines.size();
+            Expect(there && Has(out.window_lines[number], part), where + ": the window's line at frame " + std::to_string(number) + " (" + name_of(number) + ") has [" + part + "] (is [" + (there ? out.window_lines[number] : std::string("no such frame")) + "])");
+        }
+    }
+    if (want.live_calls) {
+        const auto join = [](const std::vector<std::string>& calls) {
+            std::string text;
+            for (const auto& call : calls) text += (text.empty() ? "" : ", ") + call;
+            return "[" + text + "]";
+        };
+        Expect(out.live_calls == *want.live_calls, where + ": what was sent to Live, in order, is " + join(*want.live_calls) + " (is " + join(out.live_calls) + ")");
+    }
+    if (want.close_failed) Expect(out.close_failed == *want.close_failed, where + ": the close failure is " + std::to_string(*want.close_failed) + " (is " + std::to_string(out.close_failed) + ")");
+}
+
+// What the development side did and left, against the scene's own expectations (Wanted). The frames of the scene are checked by
+// CheckWantedFrames; this is what the bodies and the record were left with.
+void CheckSceneOutcome(const Scenario& scene, const Outcome& out) {
+    const auto& want = scene.wanted;
+    const auto name = scene.name;
+    Expect(BeginsOf(out) == want.begins, name + ": the writes that reached the bodies, in order");
+    if (want.block) Expect(out.block_after_run == *want.block, name + ": the capture block after the run is " + *want.block + " (is " + out.block_after_run + ")");
+    for (const auto& [act, block] : want.block_at) {
+        const bool there = act < out.block_trail.size();
+        Expect(there && out.block_trail[act] == block, name + ": the capture block after press " + std::to_string(act) + " is " + block + " (is " + (there ? out.block_trail[act] : std::string("not taken")) + ")");
+    }
+    for (const auto act : want.confirmation_at) {
+        // The frames: the start, then the pressed and the settled frame of each press.
+        const auto frame = Settled(act);
+        const bool there = frame < out.frames.size();
+        Expect(there && !out.frames[frame].view.empty() && out.frames[frame].view.front() == "confirmation", name + ": a confirmation stands after press " + std::to_string(act));
+    }
+    Expect(out.block_after_restart == out.block, name + ": a controller made again over the same record holds the same block");
+    Expect(out.capture_held == (out.block != "none") && out.capture_held_after_restart == out.capture_held, name + ": the screen holds the capture exactly while a block is held, also after a restart");
+    for (const auto& [code, value] : want.a_values) Expect(out.final_values[0].count(code) && out.final_values[0].at(code) == value, name + ": CAM-A holds the expected value of " + Hex4(code));
+    for (const auto& [code, value] : want.b_values) Expect(out.final_values[1].count(code) && out.final_values[1].at(code) == value, name + ": CAM-B holds the expected value of " + Hex4(code));
+    Expect(out.forbidden == 0 && !out.overlap, name + ": no forbidden request reached a body and no two cameras were open at once");
+    CheckWantedFrames(scene, out);
+}
+
 // Design 5(b) on the development side, past the ten: the block after the presses the scenes name (released by the planned values, kept by an
 // item that cannot be read), the confirmation that a fixing plan is offered while a mismatch holds, and what the bodies were left with.
 // The expectations are in FollowUps(), written from the rules of the controller.
 void DevFollowUps() {
     const auto scenarios = FollowUps();
     const auto& outcomes = FollowUpOutcomes();
-    Expect(scenarios.size() == outcomes.size() && scenarios.size() == 4, "follow-ups: the catalog has its four scenes");
-    for (std::size_t i = 0; i < scenarios.size() && i < outcomes.size(); ++i) {
-        const auto& want = scenarios[i].wanted;
-        const auto& out = outcomes[i];
-        const auto name = scenarios[i].name;
-        Expect(BeginsOf(out) == want.begins, name + ": the writes that reached the bodies, in order");
-        if (want.block) Expect(out.block_after_run == *want.block, name + ": the capture block after the run is " + *want.block + " (is " + out.block_after_run + ")");
-        for (const auto& [act, block] : want.block_at) {
-            const bool there = act < out.block_trail.size();
-            Expect(there && out.block_trail[act] == block, name + ": the capture block after press " + std::to_string(act) + " is " + block + " (is " + (there ? out.block_trail[act] : std::string("not taken")) + ")");
-        }
-        for (const auto act : want.confirmation_at) {
-            // The frames: the start, then the pressed and the settled frame of each press.
-            const auto frame = 2U + 2U * act;
-            const bool there = frame < out.frames.size();
-            Expect(there && !out.frames[frame].view.empty() && out.frames[frame].view.front() == "confirmation", name + ": a confirmation stands after press " + std::to_string(act));
-        }
-        Expect(out.block_after_restart == out.block, name + ": a controller made again over the same record holds the same block");
-        Expect(out.capture_held == (out.block != "none") && out.capture_held_after_restart == out.capture_held, name + ": the screen holds the capture exactly while a block is held, also after a restart");
-        for (const auto& [code, value] : want.a_values) Expect(out.final_values[0].count(code) && out.final_values[0].at(code) == value, name + ": CAM-A holds the expected value of " + Hex4(code));
-        for (const auto& [code, value] : want.b_values) Expect(out.final_values[1].count(code) && out.final_values[1].at(code) == value, name + ": CAM-B holds the expected value of " + Hex4(code));
-        Expect(out.forbidden == 0 && !out.overlap, name + ": no forbidden request reached a body and no two cameras were open at once");
-    }
+    Expect(scenarios.size() == outcomes.size() && scenarios.size() == 5, "follow-ups: the catalog has its five scenes");
+    for (std::size_t i = 0; i < scenarios.size() && i < outcomes.size(); ++i) CheckSceneOutcome(scenarios[i], outcomes[i]);
+}
+
+// The Live scenes on the development side (#416, ADR-0050 (g)): the window's host with its Live, written out in DevHost from the window's
+// code; the expectations are in LiveScenes(), written from the window's code and the shared decision.
+void DevLiveScenes() {
+    const auto scenarios = LiveScenes();
+    const auto& outcomes = LiveOutcomes();
+    Expect(scenarios.size() == outcomes.size() && scenarios.size() == 5, "Live scenes: the catalog has its five scenes");
+    for (std::size_t i = 0; i < scenarios.size() && i < outcomes.size(); ++i) CheckSceneOutcome(scenarios[i], outcomes[i]);
 }
 
 // Design 5(b), the scenes, and 5(a) item 7 (the copy): what the development side does and says. The expectations are in Scenarios(),
@@ -1719,6 +2170,74 @@ void DevWindowSource(const fs::path& root) {
     Expect(Count(handler, "capture_status=screen.ConfirmationShown()?L\"") == 1 && Count(handler, ":D810StatusOrOfferText(screen,ready);") == 1,
         "window source: a confirm press with no confirmation standing says the shared status-or-offer line");
     Expect(Count(timer, "if(closing)screen.Stop();") == 1, "window source: every tick of a closing window stops the screen");
+    // The Live of the cameras, which the Live scenes of DevHost follow. What the window gives the shared decisions as its state: both sessions
+    // stopped and joined is `shown`, both running is `live_stoppable`, stopped and closed is `live_stopped_and_closed` (CanReadSettings, in
+    // DevLiveSessionSource, is the `ready`); no capture runs or failed, no other read runs.
+    Expect(Count(flat, "D810SettingsHostConditionshost;host.ready=CanReadSettings();host.shown=preview_joined&&!closing;host.live_stoppable=SettingsPanelLiveStoppable();"
+                       "host.live_stopped_and_closed=LiveStoppedAndClosed();host.capture_running=capture_pending.has_value()||capture_future.valid();"
+                       "host.capture_failed=capture_restart_blocked;host.close_failed=settings_close_failed;host.closing=closing;host.other_read_busy=settings_future.valid();returnhost;") == 1,
+        "window source: the conditions the shared decisions are given are the window's own state");
+    Expect(Count(flat, "boolSettingsPanelLiveStoppable(){return!preview_joined&&!closing&&cameras[0]&&cameras[1]&&CanFocus(*cameras[0])&&CanFocus(*cameras[1]);}") == 1,
+        "window source: both sessions run and answer is what lets the panel stop Live");
+    Expect(Count(flat, "voidClearSettingsPanelLiveFlags(){settings_panel_live.Clear();}") == 1 &&
+            Count(flat, "voidDiscardSettingsWriteView(){ClearSettingsPanelLiveFlags();if(settings_write)settings_write->screen->ClearView();}") == 1,
+        "window source: a restart of Live clears the hold and the view of the screen");
+    // The open control while Live runs: the Live button's stop path; the notice is added, and the hold told, only when that stop was taken.
+    Expect(Count(handler, "if(press.action==D810SettingsPanelLiveHold::OpenAction::ReadNow){if(screen.RequestPanelOpen(ready)){review_visible=false;capture_status=screen.OfferText(ready);}"
+                          "elsecapture_status=screen.OfferText(ready);}") == 1,
+        "window source: the open control with Live stopped reads at once and says the screen's offer");
+    Expect(Count(handler, "OpenAction::StopLive){constautostops_before=manual_preview_stops;SendMessageW(GetParent(control),WM_COMMAND,MAKEWPARAM(403,BN_CLICKED),"
+                          "reinterpret_cast<LPARAM>(session_button));if(manual_preview_stops==stops_before+1){settings_panel_live.LiveStopTaken(Clock::now());"
+                          "capture_status+=D810SettingsPanelLiveHold::kLiveStopNotice;Log(D810SettingsPanelLiveHold::kLiveStopLog);}}elsecapture_status=press.text;") == 1,
+        "window source: the open control with Live running presses the Live button, and adds the notice only when the stop was taken");
+    // The close control: the line of the close is added after the Live button's restart line, or stands alone where Live stays stopped.
+    Expect(Count(handler, "if(press.action==D810SettingsPanelLiveHold::CloseAction::RestartLive){Log(press.log);SendMessageW(GetParent(control),WM_COMMAND,"
+                          "MAKEWPARAM(403,BN_CLICKED),reinterpret_cast<LPARAM>(session_button));capture_status+=press.text;}"
+                          "elseif(press.action==D810SettingsPanelLiveHold::CloseAction::LiveStays)capture_status=press.text;") == 1,
+        "window source: the close control gives Live back by the Live button and adds its line, or says why Live stays stopped");
+    // The timer: a result taken says the screen's line (and a failed close is remembered); the pending open gives up or reads.
+    Expect(Count(timer, "capture_status=screen.StatusLine();if(screen.CloseFailed())settings_close_failed=true;") == 1,
+        "window source: a result the timer took says the screen's line, and a close that failed is remembered");
+    Expect(Count(timer, "if(pending.step==D810SettingsPanelLiveHold::PendingStep::GaveUp){capture_status=pending.text;Log(pending.log);}"
+                        "elseif(pending.step==D810SettingsPanelLiveHold::PendingStep::ReadNow){if(screen.RequestPanelOpen(ready)){review_visible=false;"
+                        "capture_status=screen.OfferText(ready);}elsecapture_status=screen.OfferText(ready);}") == 1,
+        "window source: the pending open gives up with the shared sentence, or reads both cameras and says the screen's offer");
+}
+
+// The window's Live button and the states it reads (wpd_dual_preview_session.hpp, PressLiveSession; wpd_dual_preview_ui.hpp, the host's own
+// checks): DevHost::PressLiveButton and DevHost::UpdateHost follow them. The build with the recalibration has one more condition in
+// CanRestartPreview and CanReadSettings (RecalibrationHoldsLive); the scenes do not model it.
+void DevLiveSessionSource(const fs::path& root) {
+    const auto base = root / "src" / "phase0" / "experimental";
+    const auto session_text = ReadFile(base / "wpd_dual_preview_session.hpp");
+    const auto host_text = ReadFile(base / "wpd_dual_preview_ui.hpp");
+    Expect(!session_text.empty() && !host_text.empty(), "Live source: the preview's session and host are found");
+    if (session_text.empty() || host_text.empty()) return;
+    const auto session = WithoutSpaces(WithoutComments(session_text));
+    const auto host = WithoutSpaces(WithoutComments(host_text));
+    const auto press = Region(session, "voidPressLiveSession(conststd::function<void()>&restart){", "voidPressMergeButton(");
+    Expect(!press.empty(), "Live source: the press of the Live button is found, once");
+    if (press.empty()) return;
+    Expect(Count(press, "if(SettingsReadBusy()){Log(\"ui_live_restart_refused=1settings_read_in_progress=1\");return;}") == 1,
+        "Live source: the Live button does nothing while a read of the settings runs");
+    Expect(Count(press, "if(CanRestartPreview()){try{DiscardSettingsView();restart();++manual_preview_restarts;manual_restart_waiting=true;"
+                        "capture_status=L\"ライブビューを再開しています。撮影・AFの自動実行はありません。\";") == 1,
+        "Live source: the restart discards the view first and says its own line");
+    Expect(Count(press, "elseif(!preview_joined&&CanFocus(*cameras[0])&&CanFocus(*cameras[1])){stopping=true;++manual_preview_stops;"
+                        "capture_status=L\"両台のライブビューを停止・切断しています…\";") == 1,
+        "Live source: the stop is for both sessions running, and says its own line");
+    Expect(Count(host, "id==403&&HIWORD(w)==BN_CLICKED&&reinterpret_cast<HWND>(l)==session_button){PressLiveSession(") == 1,
+        "Live source: the Live button is the control 403, and its press is PressLiveSession");
+    Expect(Count(host, "return!SettingsReadBusy()&&!settings_close_failed&&!PanelHoldsLive()&&!LiveHandBusy()&&LiveStoppedAndClosed();}") == 1,
+        "Live source: a restart by hand needs no read, no failed close, no panel standing, and Live stopped and closed");
+    Expect(Count(host, "return!SettingsReadBusy()&&!settings_close_failed&&LiveStoppedAndClosed()&&settings_backend;}") == 1,
+        "Live source: the screen is ready when no read runs, no close failed, and Live is stopped and closed");
+    Expect(Count(host, "boolSettingsReadBusy(){returnsettings_future.valid()||SettingsWriteBusy();}boolPanelHoldsLive(){returnSettingsPanelOpen();}") == 1,
+        "Live source: the panel standing is what holds Live");
+    Expect(Count(host, "returnLiveCamerasStoppedAndClosed(cameras,preview_joined,closing,cleanup_only,capture_pending.has_value()||capture_future.valid()||capture_restart_blocked);") == 1,
+        "Live source: Live is stopped and closed when both sessions are joined and no capture runs or failed");
+    Expect(Count(host, "voidDiscardSettingsView(){settings_view.reset();DiscardSettingsWriteView();}") == 1,
+        "Live source: discarding the view discards the screen's view and the hold of the panel");
 }
 
 // The Agent's own source, for the one thing no run can reach: the wait of its close for a read or a write that does not end is decided by the
@@ -1787,12 +2306,15 @@ void AgreeOn(const std::vector<Scenario>& scenarios, const std::vector<Outcome>&
         const auto difference = FirstDifference(dev[i], operator_side);
         Expect(difference.empty(), scenarios[i].name + ": the two sides agree: " + difference);
         CheckOperatorCapture(scenarios[i], dev[i], operator_side);
+        // The Agent's frames against what the scene wrote down by hand, too (the two sides could agree on something that is not right).
+        CheckWantedFrames(scenarios[i], operator_side);
     }
 }
 
 void Agreement() {
     AgreeOn(Scenarios(), DevOutcomes());
     AgreeOn(FollowUps(), FollowUpOutcomes());
+    AgreeOn(LiveScenes(), LiveOutcomes());
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1965,6 +2487,15 @@ void PipeChecks() {
         Expect(!settings.view.has_value(), "pipe: no view came of it");
         Expect(world.a.write_begins + world.b.write_begins == 0, "pipe: nothing was sent to a camera");
     }});
+    // The same for a discard press: the window's handler calls DiscardPlan(), which does nothing while no confirmation stands, and says the
+    // screen's line (wpd_settings_write_ui.hpp, read by DevWindowSource). Design 2.5: the press is taken; only a confirmation that is not the one
+    // the operator saw is refused. The line it says is held by the scene discard_with_no_plan of FollowUps().
+    cases.push_back({"a discard press with no confirmation standing is taken and writes nothing", {}, [](OperatorHost& host, World& world) {
+        const auto reply = host.Press(PanelPress(Action::DiscardPlan, 1));
+        Expect(reply.success && reply.code.empty(), "pipe: a discard press with no confirmation standing is taken (refused with: " + reply.code + ")");
+        host.Settle();
+        Expect(world.a.write_begins + world.b.write_begins == 0, "pipe: a discard press with no confirmation standing sent nothing to a camera");
+    }});
     // The boundary's wait for a worker that does not end (what the session's close calls): false at its budget, no line of the long wait (that is
     // for 150 seconds, decided by the shared close wait: see AgentCloseWaitSource), true once the worker has ended and closed its camera.
     {
@@ -2014,40 +2545,6 @@ void PipeChecks() {
     }
 }
 
-// THE KNOWN GAP (fails on purpose; mode "gap"). A discard press while no confirmation stands: the preview's handler of the discard button calls
-// DiscardPlan(), which does nothing while no confirmation stands, and says the screen's status line (wpd_settings_write_ui.hpp, read by
-// DevWindowSource). Design 2.5 says a press that cannot do anything now is taken and the line says what the window says; only a stale
-// confirmation is refused. The Agent (Press, Action::DiscardPlan in src/phase0/wpd_agent_settings_write.cpp) refuses it with seenSerialChanged
-// whenever no view stands or the number is not the view's, so the operator's line stays what it was. The refusal never writes, so it is the safe
-// way to differ; whether the Agent should take the press is for the owner of the product's design to say, and this test then goes green or is
-// changed with that answer. The preview's button is shown only while a confirmation stands, so a human cannot reach this press in the window.
-void GapDiscardWithNoPlan() {
-    for (const auto& scene : NoPlanPresses()) {
-        const auto dev = RunDev(scene);
-        Expect(BeginsOf(dev).empty() && dev.block_after_run == "none", scene.name + ": the development side writes nothing and holds no block");
-        Outcome operator_side;
-        try {
-            operator_side = RunOperator(scene);
-        } catch (const std::exception& error) {
-            Expect(false, scene.name + ": the operator side stopped with an exception: " + error.what());
-            continue;
-        }
-        const auto difference = FirstDifference(dev, operator_side);
-        Expect(difference.empty(), "KNOWN GAP, " + scene.name + ": the two sides agree: " + difference);
-    }
-    World world;
-    try {
-        OperatorHost host(MakeOperatorBoundary(world));
-        const auto reply = host.Press(PanelPress(WpdAgentV3CameraSettingsAction::DiscardPlan, 1));
-        Expect(reply.success && reply.code.empty(), "KNOWN GAP, a discard press with no confirmation standing is taken (refused with: " + reply.code + ")");
-        host.Settle();
-        Expect(world.a.write_begins + world.b.write_begins == 0, "a discard press with no confirmation standing sent nothing to a camera");
-        (void)host.Shutdown();
-    } catch (const std::exception& error) {
-        Expect(false, std::string("the operator side stopped with an exception: ") + error.what());
-    }
-}
-
 } // namespace
 
 int main(int argc, char** argv) {
@@ -2057,27 +2554,27 @@ int main(int argc, char** argv) {
     const bool dev = mode == "all" || mode == "dev";
     const bool agreement = mode == "all" || mode == "agreement";
     const bool pipe = mode == "all" || mode == "pipe";
-    const bool gap = mode == "all" || mode == "gap";
-    if (!dev && !agreement && !pipe && !gap) {
-        std::cerr << "mode must be dev, agreement, pipe, gap or empty\n";
+    if (!dev && !agreement && !pipe) {
+        std::cerr << "mode must be dev, agreement, pipe or empty\n";
         return 2;
     }
     try {
         if (dev) {
             DevScenes();
             DevFollowUps();
+            DevLiveScenes();
             DevRules();
             DevPlan();
             DevSentences();
             DevEntries();
             DevOversightControl();
             DevWindowSource(root);
+            DevLiveSessionSource(root);
             AgentCloseWaitSource(root);
             DevTickRefresh();
         }
         if (agreement) Agreement();
         if (pipe) PipeChecks();
-        if (gap) GapDiscardWithNoPlan();
     } catch (const std::exception& error) {
         std::cerr << "FAILED with an exception: " << error.what() << "\n";
         return 1;
