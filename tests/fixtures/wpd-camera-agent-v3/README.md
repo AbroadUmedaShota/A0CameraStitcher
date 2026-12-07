@@ -141,7 +141,7 @@
 | `calibration.request.json` | 1 | 読みの頼み（`payload` は `{}`）。`calibration-state-*`・`calibration-invalid-*`・`calibration-unsupported` は、この `requestId`（`wd-0910`）の答え |
 | `calibration-state-<名前>` | 29 | `calibration` の答え。9 段（`idle`・`guide`・`capturingMat`・`awaitingDrawing`・`capturingDrawing`・`computing`・`result`・`committing`・`composing`）、判定 3 つ（`usable`・`usableUnverified`・`unusable`）、`unverifiedKind` 3 つ、印 5 つを全部含む。答えは 9 項目だけで、`state` の外側と `capture` は持たない |
 | `calibration-press-<action>` | 9 組 | 9 つの `action` の押下とその受け。受けは要求の欄をそのまま返す。番号は組になる答えの番号（`shoot-mat`・`leave` は `calibration-state-guide`、`shoot-drawing` は `-awaiting-drawing`、`abort` は `-computing`、`use`・`retake`・`quit` は `-result-usable`、`use-unchecked` は `-result-unchecked` の `flowSerial` と `outcomeId`）。`open` は番号を持たない |
-| `calibration-refuse-<符号>-<action>` ほか | 28 組 | 押下の断り。`PressNotAllowed` 15 組（7 つの符号を全部。`seenSerialChanged` は 6 つの `action`）、`UnexpectedField` 4 組、`InvalidFieldType` 4 組、`UnknownPress` 3 組、`InvalidPressId` 1 組、`PressAlreadySeen` 1 組（`calibration-press-use` と同じ `pressId`） |
+| `calibration-refuse-<符号>-<action>` ほか | 29 組 | 押下の断り。`PressNotAllowed` 16 組（7 つの符号を全部。`seenSerialChanged` は 7 つの `action`。`open` は校正がもう開いている時）、`UnexpectedField` 4 組、`InvalidFieldType` 4 組、`UnknownPress` 3 組、`InvalidPressId` 1 組、`PressAlreadySeen` 1 組（`calibration-press-use` と同じ `pressId`） |
 | `calibration-invalid-<名前>` | 15 | 答えの中で決まる決まりを 1 つ破った答え |
 | `calibration-unsupported` | 1 | 組み込んでいない Agent の `UnsupportedOperation`。撮影用アプリは入口を出さない |
 | `calibration-press-unsupported` | 1 組 | 同じ Agent に `Recalibration` を送った時の `UnknownPress` |
@@ -162,8 +162,8 @@
 - v4 の押下 5 つ（`RecalibrationOpen`・`Shoot`・`Abort`・`Decide`・`Leave`）は、1 つの押下 `Recalibration` と `action` に直した（`shot`・`decision` の語は `action` の語）。断りの符号は、v4 の細かい語（`flowChanged`・`shotNotOffered`・`lifetimeShort` など）を、7 つの符号に寄せた
 - 写さなかった物（後の票で Agent の試験が持つ）
   - `state-cal-capturing-mat-stopping-live`: `calibration` の答えが `state-cal-capturing-mat` と同じ。違いは `state` の `capture.status` にあって、答えには出ない
-  - `refuse-recal-open-busy`: 校正がもう開いている時の `open`。文書は `seenSerialChanged`、desk の符号の表は `compositeNotReady` で食い違うので、決まるまで見本にしない
   - 別の見本にまとめた断り 6 組: `shoot-condition-changed`・`shoot-registration-changed`（`shoot-not-offered` へ）、`decide-flow-changed`（`decide-outcome-changed` へ）、`open-lifetime-short`（`open-composite-not-ready` へ）、`shoot-lifetime-short`・`shoot-no-condition`（`shoot-composite-not-ready` へ）
   - `refuse-*-calibrating` と `refuse-capture-running-recal-leave`（14 本）: 校正の間の別の押下の断り。`state` と突き合わせる表で、Agent の試験（T5）が持つ
   - state と突き合わせる `invalid-cal-*` 7 種（`capture-allowed-code`・`capture-allowed-in-guide`・`capturing-mat-wrong-purpose`・`choice-press-mismatch`・`failed-shot-choices`・`holds-listed-unreadable`・`purpose-none-while-running`）: 答えだけでは決まらない。Agent の試験（T4・T5）が持つ。なお `invalid-cal-result-choices` は答えの中で決まるので、写した（設計メモの 8 種の内に数えてあったのは誤り）
+- 後から写した物: `refuse-recal-open-busy`（校正がもう開いている時の `open`）は、desk の符号の表が文書と同じ `seenSerialChanged` になった後に `calibration-refuse-seen-serial-changed-open` にした（`requestId` と `pressId` は v4 のまま）
 - 新しく足した物（v4 に無い）: 読みの頼みに欄を足した断り、`action` が無い・文字列でない押下、書式の違う `pressId`、同じ `pressId` の使い回し、組み込んでいない Agent の `UnknownPress`

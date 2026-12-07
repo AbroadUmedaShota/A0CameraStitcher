@@ -2131,6 +2131,18 @@
         "note": "shootMat while a capture runs"
       },
       {
+        "id": "calibration-refuse-seen-serial-changed-open",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "action": "open",
+        "request": "calibration-refuse-seen-serial-changed-open.request.json",
+        "response": "calibration-refuse-seen-serial-changed-open.response.json",
+        "resultCode": "PressNotAllowed",
+        "code": "seenSerialChanged",
+        "note": "open while a flow is already open (the screen does not know that flow)"
+      },
+      {
         "id": "calibration-refuse-seen-serial-changed-shoot-mat",
         "operation": "press",
         "kind": "refuse",
