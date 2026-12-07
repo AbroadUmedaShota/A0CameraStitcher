@@ -25,6 +25,7 @@
 #include <filesystem>
 #include <functional>
 #include <future>
+#include <iterator>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -82,7 +83,7 @@ struct WpdAgentRecalibrationTick {
     bool resume_live{};                                                  // the flow said resume_live
     std::optional<std::pair<WpdAgentV3Result, WpdAgentCapturePurpose>> composed;   // to ShowCalibrationResult
     std::optional<WpdAgentV3SeamView> seam_view;                         // with `composed`: the answer to seamView of that composite
-    std::optional<a0::m2::experimental::SavedFixedCompositeRegistration> verified_review;  // to the live view, on the host thread
+    // No verified report: a calibration composite never moves the live view (ShouldApplyVerifiedReview is true for a pair capture only).
     bool condition_written{};                                            // a revision was written: the mark was read again
 };
 
@@ -224,11 +225,35 @@ inline void AddRow(std::vector<WpdAgentV3Row>& rows, RecalibrationRowKind kind, 
     rows.push_back({std::string(RecalibrationRowKindCode(kind)), std::move(fitted)});
 }
 
-// The same for the rows of a composite's result (their kinds are the pipe's words, not the calibration's).
+// The place of a row of a composite's result. The four rows that the limit of the rows never drops come first, in this order: result,
+// unconfirmed, calibrationMark, calibration (R0 invariant 7). Every other row comes after them.
+[[nodiscard]] inline int ResultRowRank(std::string_view kind) noexcept {
+    if (kind == "result") return 0;
+    if (kind == "unconfirmed") return 1;
+    if (kind == "calibrationMark") return 2;
+    if (kind == "calibration") return 3;
+    return 4;
+}
+
+// A row of a composite's result (its kind is the pipe's word, not the calibration's). A row of the four kept kinds goes to its place among
+// them; when the list is full, the last row that may be dropped makes room for it. Any other row goes at the end while there is room.
 inline void AddResultRow(WpdAgentV3Result& result, std::string_view kind, std::string text) {
     auto fitted = wpd_agent_still_capture_detail::FitPipeTextOrEmpty(std::move(text));
-    if (fitted.empty() || result.rows.size() >= kWpdAgentV3MaxRows) return;
-    result.rows.push_back({std::string(kind), std::move(fitted)});
+    if (fitted.empty()) return;
+    const int rank = ResultRowRank(kind);
+    if (rank == 4) {
+        if (result.rows.size() < kWpdAgentV3MaxRows) result.rows.push_back({std::string(kind), std::move(fitted)});
+        return;
+    }
+    if (result.rows.size() >= kWpdAgentV3MaxRows) {
+        const auto droppable = std::find_if(result.rows.rbegin(), result.rows.rend(),
+            [](const WpdAgentV3Row& row) { return ResultRowRank(row.kind) == 4; });
+        if (droppable == result.rows.rend()) return;
+        result.rows.erase(std::next(droppable).base());
+    }
+    const auto place = std::find_if(result.rows.begin(), result.rows.end(),
+        [rank](const WpdAgentV3Row& row) { return ResultRowRank(row.kind) > rank; });
+    result.rows.insert(place, WpdAgentV3Row{std::string(kind), std::move(fitted)});
 }
 
 // ---- A composite made while the calibration in force was unchecked (ADR-0048, using it in the camera app, 4) ----
@@ -468,6 +493,10 @@ public:
                 auto result = std::move(*work.composed);
                 if (compose_purpose_ == WpdAgentCapturePurpose::calibration_drawing)
                     wpd_agent_recalibration_desk_detail::AddResultRow(result, "calibration", RecalibrationNotCalibratedText(false));
+                // The composite after a decision says which decision it follows: the first line of the notice that the decision left (the
+                // revision that was written, or that nothing was written). No sentence is made here.
+                else if (!next_notice_.empty())
+                    wpd_agent_recalibration_desk_detail::AddResultRow(result, "calibration", next_notice_.front().text);
                 // Only a composite that was made carries the mark (the window's judgement); the worker wrote its record in the run.
                 if (wpd_agent_recalibration_desk_detail::AddComposedOnUncheckedRow(result, compose_mark_)) {
                     Log("recalibration_decided_composite composed_on_unchecked=1 mark_state=" + std::string(RecalibrationMarkStateCode(compose_mark_)) +
@@ -477,7 +506,6 @@ public:
                 tick.composed.emplace(std::move(result), compose_purpose_);
                 tick.seam_view = std::move(work.seam_view);
             }
-            tick.verified_review = std::move(work.verified_review);
             tick.resume_live = Take(RecalibrationFlowApply(state_, RecalibrationFlowEvent::Composed(), facts.flow), facts, nullptr) ||
                 tick.resume_live;
             break;
@@ -547,7 +575,6 @@ private:
         std::optional<RecalibrationConfirmResult> confirm;
         std::optional<WpdAgentV3Result> composed;
         std::optional<WpdAgentV3SeamView> seam_view;
-        std::optional<a0::m2::experimental::SavedFixedCompositeRegistration> verified_review;
         bool mark_recorded{};   // the record of a composite made on an unchecked calibration was written in the run
     };
 
@@ -769,10 +796,8 @@ private:
                 try { used = read_condition(); }
                 catch (...) { used.reset(); }
             }
+            // No verified_review: the decided composite is not given to the live view (ShouldApplyVerifiedReview).
             WpdAgentStillCaptureBoundaries io;
-            io.verified_review = [&work](const a0::m2::experimental::SavedFixedCompositeRegistration& record) {
-                work.verified_review.emplace(record);
-            };
             work.composed = ComposeCalibrationPair(shot, DecidedComposeSetup(shot.setup, used), deadline, io, work.seam_view);
             // The record of a composite made on an unchecked calibration, in the run of the drawing's pair (the row is given on the host thread).
             if (work.composed->kind == WpdAgentV3ResultKind::Composite && RecalibrationComposedOnUncheckedRow(mark) && shot.run)

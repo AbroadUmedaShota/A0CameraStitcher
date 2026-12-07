@@ -771,7 +771,8 @@ struct RecalibrationNudgeFacts {
 // ---- Why a press is refused ----
 // The sentence of each refusal code that the flow adds to the earlier ones (the other fifteen are capture_stage_text.hpp's), in the order of
 // the pipe's table. The sentence that goes into the table of the pipe is the reason, then "。" and the remedy; a refusal without a remedy is
-// its reason alone. All eleven are proposals.
+// its reason alone. The pipe carries none of these words as a code: a refused press of the calibration answers with one of the seventeen codes
+// of v3 (wpd_agent_recalibration_desk.hpp, PressCodeOf), and the sentence here is the refusal row of the answer to `calibration`.
 struct RecalibrationRefusalWords {
     std::string_view code;
     std::string_view reason;
