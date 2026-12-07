@@ -12,7 +12,7 @@ using A0CameraStitcher.M3.Foundation.Hardware;
 /// client's own refusal, and the answer the Agent gives to it. The checks of the answers (1 to 14 of the document's
 /// "client verification") are each broken at least once in <see cref="ClientVerificationBreaksOneCheckAtATimeAsync"/>.
 /// </summary>
-static class WpdCameraAgentProtocolV3Tests
+static partial class WpdCameraAgentProtocolV3Tests
 {
     private static readonly string FixtureDirectory =
         Path.Combine(AppContext.BaseDirectory, "fixtures", "wpd-camera-agent-v3");
@@ -396,7 +396,8 @@ static class WpdCameraAgentProtocolV3Tests
         // The preparation press is an opt-in extension outside the seven required wire names.
         AssertEnumFollows<WpdV3Press>(WpdCameraAgentProtocolV3.PressNames.Required
             .Append(nameof(WpdV3Press.PrepareRecordingDestination))
-            .Append(WpdCameraAgentProtocolV3.PressNames.CameraSettings).ToArray());
+            .Append(WpdCameraAgentProtocolV3.PressNames.CameraSettings)
+            .Append(WpdCameraAgentProtocolV3.PressNames.Recalibration).ToArray());
         AssertEnumFollows<WpdV3StepDirection>(WpdCameraAgentProtocolV3.DirectionNames);
         AssertEnumFollows<WpdV3StepSize>(WpdCameraAgentProtocolV3.StepSizeNames);
         AssertEnumFollows<WpdV3CompositeStatus>(WpdCameraAgentProtocolV3.CompositeStatuses);
