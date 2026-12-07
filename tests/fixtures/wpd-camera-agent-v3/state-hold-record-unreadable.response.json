@@ -72,6 +72,11 @@
         "press": "FocusFar",
         "allowed": false,
         "reason": "今はピントを合わせられません。フォーカス欄の理由を確認してください"
+      },
+      {
+        "press": "AutoAdjust",
+        "allowed": false,
+        "reason": "ライブは動いていません"
       }
     ],
     "focus": [

@@ -72,6 +72,11 @@
         "press": "FocusFar",
         "allowed": true,
         "reason": ""
+      },
+      {
+        "press": "AutoAdjust",
+        "allowed": true,
+        "reason": ""
       }
     ],
     "focus": [

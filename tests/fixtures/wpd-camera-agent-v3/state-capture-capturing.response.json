@@ -72,6 +72,11 @@
         "press": "FocusFar",
         "allowed": false,
         "reason": "撮影中は押せません"
+      },
+      {
+        "press": "AutoAdjust",
+        "allowed": false,
+        "reason": "撮影中は押せません"
       }
     ],
     "focus": [
