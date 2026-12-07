@@ -476,7 +476,7 @@ void PreflightApprovalAndVerifiedCapture() {
     {
         // What the capture really made, written as the pipe writes it and read as the client reads it: the same run, digest and numbers come back.
         const auto wire = BuildWpdAgentV3SeamViewResponse("wd-0901", *completed.seam_view);
-        const auto read = ParseWpdAgentV3Response(wire, Expect::ForSeamView("wd-0901"));
+        const auto read = ParseWpdAgentV3Response(wire, WpdAgentV3ResponseExpectation::ForSeamView("wd-0901"));
         const auto* back = read.ok ? std::get_if<WpdAgentV3SeamView>(&read.response.payload) : nullptr;
         Check(back != nullptr && back->present && back->run_id == completed.result.run_id && back->jpeg_sha256 == completed.seam_view->jpeg_sha256 &&
             back->seam.column == completed.seam_view->seam.column && back->lines == completed.seam_view->lines && back->title == completed.seam_view->title,
