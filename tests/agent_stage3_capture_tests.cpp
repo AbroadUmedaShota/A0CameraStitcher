@@ -473,6 +473,15 @@ void PreflightApprovalAndVerifiedCapture() {
         "the result's seam column is the seam column of the seam view");
     Check(completed.seam_view->seam.available || !completed.seam_view->seam.reason.empty(),
         "a seam view without a seam column says why");
+    {
+        // What the capture really made, written as the pipe writes it and read as the client reads it: the same run, digest and numbers come back.
+        const auto wire = BuildWpdAgentV3SeamViewResponse("wd-0901", *completed.seam_view);
+        const auto read = ParseWpdAgentV3Response(wire, Expect::ForSeamView("wd-0901"));
+        const auto* back = read.ok ? std::get_if<WpdAgentV3SeamView>(&read.response.payload) : nullptr;
+        Check(back != nullptr && back->present && back->run_id == completed.result.run_id && back->jpeg_sha256 == completed.seam_view->jpeg_sha256 &&
+            back->seam.column == completed.seam_view->seam.column && back->lines == completed.seam_view->lines && back->title == completed.seam_view->title,
+            "the answer of the real capture is read back by the reader of the client as it was written");
+    }
     const std::array original_paths{receipt.camera_a_original, receipt.camera_b_original};
     const std::array original_hashes{receipt.camera_a_sha256, receipt.camera_b_sha256};
     const std::array original_sizes{receipt.camera_a_bytes, receipt.camera_b_bytes};
