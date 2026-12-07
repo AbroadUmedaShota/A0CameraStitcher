@@ -15,6 +15,12 @@
 // There is no "undo" and no other way in. The values an operator picks in the panel are a draft: they reach a camera only as a
 // plan that the confirm button confirms (D810SettingsWriteController::PlanChosen, then Confirm and Execute).
 //
+// What the development preview decided in its window around the screen is here as well, without a window, so that the preview
+// and the camera agent call the same functions (after the class): the host's conditions (D810SettingsHostConditions), the panel's
+// stop and restart of Live (D810SettingsPanelLiveHold), which of the 23 controls stands, may be pressed and what it is called
+// (D810SettingsControls), the entries of a drop-down (D810PanelCellEntries), the lines said after a press, and the words of a
+// host that waits for a write to end before it closes (D810SettingsCloseWait). The words are the preview's, unchanged.
+//
 // No conditional compilation (the camera agent reads only files without it). The development preview reaches this header only
 // through its entry, src/phase0/experimental/wpd_settings_write_preview_entry.hpp, which refuses to compile without
 // A0_ENABLE_WPD_SETTINGS_WRITE.
@@ -1152,5 +1158,359 @@ private:
     bool panel_cameras_ok_{true};
     // A note on the line under the panel about the last pick (a follow that had to be removed).
     std::wstring panel_notice_;
+};
+
+// --- Around the screen: what the development preview decided in its window, without a window ---------------------------
+// The preview and the camera agent both call these; neither keeps a decision of its own. The words are the preview's.
+
+// The names of the controls and the words of the panel.
+inline constexpr const wchar_t* kD810CopyButtonLabel = L"A の設定を B に写す";
+inline constexpr const wchar_t* kD810ConfirmButtonLabel = L"書き込む（1回だけ）";
+inline constexpr const wchar_t* kD810DiscardButtonLabel = L"やめる";
+inline constexpr const wchar_t* kD810RereadButtonLabel = L"設定を読み直す";
+inline constexpr const wchar_t* kD810PanelOpenLabel = L"カメラの設定";
+inline constexpr const wchar_t* kD810PanelCloseLabel = L"設定の画面を閉じる";
+inline constexpr const wchar_t* kD810PanelCloseRestartLabel = L"閉じてライブに戻る";
+inline constexpr const wchar_t* kD810PanelCancelLabel = L"変更を取り消す";
+inline constexpr const wchar_t* kD810PanelSameAsALabel = L"A と同じにする";
+// "N 件を書き込む…": the number of changes the picks stand for.
+inline std::wstring D810PanelWriteLabel(std::size_t dirty) { return std::to_wstring(dirty) + L" 件を書き込む…"; }
+// The name of the panel's close button: it says what closing does (only a panel that stopped Live itself gives it back).
+inline const wchar_t* D810PanelCloseButtonLabel(bool will_restart_live) { return will_restart_live ? kD810PanelCloseRestartLabel : kD810PanelCloseLabel; }
+inline constexpr const wchar_t* kD810PanelTitle = L"カメラの設定（ライブは止めています。値を選んだだけでは、カメラには何も送りません）";
+// The heads of the panel's columns: the item, CAM-A, the difference, CAM-B, "same as CAM-A".
+inline constexpr std::array<const wchar_t*, 5> kD810PanelHeaders{L"項目", L"CAM-A（左・基準）", L"差", L"CAM-B（右）", L"B を A に揃える"};
+// Put after the value of a row that is only read.
+inline constexpr const wchar_t* kD810PanelReadOnlySuffix = L"（読むだけ）";
+
+// The host's own state that the decisions around the screen need. The preview fills it from its window (the names in brackets);
+// the camera agent from its session. Nothing here is read from a camera.
+struct D810SettingsHostConditions {
+    // The host's condition for the read buttons: both Live sessions stopped and closed, no other read running, no camera that
+    // could not be closed, nothing else holding the cameras (CanReadSettings).
+    bool ready{};
+    // The settings controls stand on the screen: both Live sessions are stopped and joined and the host is not closing
+    // (preview_joined && !closing).
+    bool shown{};
+    // Both Live sessions run and answer: the state in which the Live stop control stops them (SettingsPanelLiveStoppable).
+    bool live_stoppable{};
+    // Both Live sessions are joined and closed and nothing is pending: the state a Live restart needs (LiveStoppedAndClosed).
+    bool live_stopped_and_closed{};
+    // A capture is asked for or under way (capture_pending, capture_future).
+    bool capture_running{};
+    // A capture failed and Live may not be restarted (capture_restart_blocked).
+    bool capture_failed{};
+    // A camera could not be closed: no further read, write or Live restart (settings_close_failed).
+    bool close_failed{};
+    // The host is closing (closing).
+    bool closing{};
+    // A read of the settings other than this screen's runs (the stage A read, settings_future).
+    bool other_read_busy{};
+};
+
+// The panel stops Live when it is opened while Live runs, and gives it back when it is closed (#416, ADR-0041). The stop and the
+// restart are the host's own "ライブ停止" / "ライブ再開" controls, asked for by the panel; nothing about a capture or a camera changes.
+// `open_pending`: the operator asked for the panel while Live runs; the panel reads the cameras when Live is stopped and closed
+// (PendingTick), and is given up when a capture, a close, a failed close or a long wait gets in the way.
+// `stopped_live`: the panel stopped Live itself. Only then does closing it start Live again; a Live stopped by hand stays stopped.
+// Both are cleared by any restart of Live (Clear) and by the panel's own end.
+class D810SettingsPanelLiveHold {
+public:
+    using Clock = std::chrono::steady_clock;
+    // How long Live may take to stop for the panel before the panel gives up (the stop of a session is a few seconds).
+    static constexpr std::chrono::seconds kPendingLimit{30};
+    bool open_pending{}, stopped_live{};
+    Clock::time_point pending_since{};
+    unsigned auto_stops{}, auto_restarts{};
+
+    void Clear() {
+        open_pending = false;
+        stopped_live = false;
+    }
+    // The panel may stop Live by itself only when nothing holds capture or has failed: a held capture, a host that is closing, a
+    // failed capture and a camera that could not be closed leave Live to the operator's own controls.
+    bool MayStopLive(const D810SettingsWriteScreen& screen, const D810SettingsHostConditions& host) const {
+        if (open_pending) return false;
+        return host.live_stoppable && screen.Status().capture_allowed && !host.capture_failed && !host.close_failed && !host.capture_running &&
+            screen.PanelOpenOffered(true);
+    }
+    // Closing the panel starts Live again only when: the panel stopped Live itself, nothing holds capture or has failed, the host is
+    // not closing, and the last thing the panel did with the cameras ended (a read that did not finish, or a write that was stopped
+    // before it sent, is not followed by starting the cameras). Live and the cameras are in the state a restart needs (the panel being
+    // open is not counted: it is closed first).
+    bool WillRestartLive(const D810SettingsWriteScreen& screen, const D810SettingsHostConditions& host) const {
+        if (!stopped_live) return false;
+        return !host.closing && screen.Status().capture_allowed && screen.PanelCamerasWereFine() && !host.capture_failed && !host.close_failed &&
+            !(host.other_read_busy || screen.Busy()) && host.live_stopped_and_closed;
+    }
+
+    // The panel's open control was pressed. ReadNow: Live is stopped and closed already (stopped by hand); the host reads both cameras
+    // for the panel (D810SettingsWriteScreen::RequestPanelOpen) and says the screen's OfferText. StopLive: Live runs; the host stops it
+    // by its "ライブ停止" control's own path and, when that stop was taken, calls LiveStopTaken. Refused: `text` says why.
+    enum class OpenAction : std::uint8_t { ReadNow, StopLive, Refused };
+    struct OpenPress {
+        OpenAction action{OpenAction::Refused};
+        std::wstring text;
+    };
+    OpenPress PressOpen(const D810SettingsWriteScreen& screen, const D810SettingsHostConditions& host) const {
+        if (host.ready) return {OpenAction::ReadNow, {}};
+        if (MayStopLive(screen, host)) return {OpenAction::StopLive, {}};
+        if (!screen.Status().capture_allowed)
+            return {OpenAction::Refused, L"撮影を止めている間は、設定の画面を開くために、ライブを自動では止めません。先に「ライブ停止」を押してください。"};
+        return {OpenAction::Refused, L"今は設定の画面を開けません（撮影・読み取りの途中、または両台の切断を確かめられていません）。"};
+    }
+    // Added to the host's status line after the stop it sent for the panel was taken, and logged.
+    static constexpr const wchar_t* kLiveStopNotice = L"（止まったら、両台の設定を読んで、設定の画面を開きます）";
+    static constexpr const char* kLiveStopLog = "settings_write_ui_panel_live_stop=1 capture_requests=0 setting_writes=0";
+    // The stop the panel asked for was taken: the panel waits for both sessions to close, and closing it will give Live back.
+    void LiveStopTaken(Clock::time_point now) {
+        open_pending = true;
+        stopped_live = true;
+        pending_since = now;
+        ++auto_stops;
+    }
+
+    // Every tick of the host, after the screen's Poll: Live was stopped for the panel; read when both sessions are closed (ReadNow:
+    // the host calls RequestPanelOpen and says the screen's OfferText), give up when something else got in the way (GaveUp: the host
+    // says `text` and logs `log`).
+    enum class PendingStep : std::uint8_t { None, GaveUp, ReadNow };
+    struct PendingTickResult {
+        PendingStep step{PendingStep::None};
+        std::wstring text;
+        std::string log;
+    };
+    PendingTickResult PendingTick(const D810SettingsWriteScreen& screen, const D810SettingsHostConditions& host, Clock::time_point now) {
+        if (!open_pending) return {};
+        const bool too_long = now - pending_since > kPendingLimit;
+        if (host.closing || host.capture_running || host.capture_failed || host.close_failed || !screen.Status().capture_allowed || too_long) {
+            Clear();
+            return {PendingStep::GaveUp,
+                too_long ? L"設定の画面は開きませんでした。ライブの停止が終わらなかったためです。ライブが止まったら「両台の設定を読む」か「カメラの設定」を、動いていれば「ライブ停止」を押してください。"
+                         : L"設定の画面は開きませんでした。撮影の止めが掛かっているか、撮影の失敗・窓を閉じる途中・切断の失敗のためです。ライブは「ライブ停止」「ライブ再開」で操作できます。",
+                "settings_write_ui_panel_open_given_up=1 setting_writes=0"};
+        }
+        if (host.ready) {
+            open_pending = false;
+            return {PendingStep::ReadNow, {}, {}};
+        }
+        return {};
+    }
+    // After the tick's own work (PendingTick and the read it asked for): a panel that did not open holds no Live.
+    void Settle(const D810SettingsWriteScreen& screen) {
+        if (!screen.PanelOpen() && !open_pending && !screen.Busy()) stopped_live = false;
+    }
+
+    // The panel's close control was pressed. NotOffered: nothing happens. RestartLive: the panel closed; the host logs `log`, starts
+    // Live by its "ライブ再開" control's own path, and then adds `text` to its status line. LiveStays: the panel closed and Live stays
+    // stopped; `text` is the status line (what closing did, why Live stays stopped and how to get it back).
+    enum class CloseAction : std::uint8_t { NotOffered, RestartLive, LiveStays };
+    struct ClosePress {
+        CloseAction action{CloseAction::NotOffered};
+        std::wstring text;
+        std::string log;
+    };
+    ClosePress PressClose(D810SettingsWriteScreen& screen, const D810SettingsHostConditions& host) {
+        if (!screen.PanelCloseOffered()) return {};
+        const bool restart = WillRestartLive(screen, host); // before the panel goes: it knows how its last camera operation ended
+        const bool stopped_by_panel = stopped_live;
+        screen.ClosePanel();
+        const std::wstring closed = screen.StatusLine();
+        if (restart) {
+            // The panel stopped Live and took its place: Live starts again, by the "ライブ再開" control's own path.
+            ++auto_restarts;
+            return {CloseAction::RestartLive, L" " + closed, "settings_write_ui_panel_live_restart=1 setting_writes=0"};
+        }
+        Clear();
+        // Why Live stays stopped, and how to get it back; the "ライブ再開" control is named only where it can be pressed.
+        const wchar_t* why = host.close_failed ? L" カメラとの接続を閉じられなかったため、ライブは再開できません。この画面を閉じて、本体・USB接続を確認してください。" :
+            host.capture_failed ? L" 撮影に失敗したあとのため、ライブは再開できません。この画面を閉じて、もう一度起動してください。" :
+            !screen.Status().capture_allowed ? L" 撮影を止めているため、ライブは自動では再開しません。「ライブ再開」で再開できます。" :
+            !stopped_by_panel ? L" ライブは止まったままです（この画面を開く前から止まっていたため、自動では再開しません）。「ライブ再開」で再開できます。" :
+            L" ライブは止まったままです。「ライブ再開」で再開できます。";
+        return {CloseAction::LiveStays, closed + why, {}};
+    }
+};
+
+// One control's state: whether it stands on the screen and whether it may be pressed (the host enables it only when both hold).
+struct D810ControlState {
+    bool shown{};
+    bool enabled{};
+    bool Pressable() const { return shown && enabled; }
+    bool operator==(const D810ControlState&) const = default;
+};
+// The 23 controls of the settings write: the four of the copy and its confirmation, the four of the panel, a drop-down per camera
+// and pickable item, and "same as CAM-A" per pickable item, with the names that change.
+struct D810SettingsControlStates {
+    D810ControlState copy, reread, confirm, discard;
+    D810ControlState panel_open, panel_close, panel_cancel, panel_write;
+    std::array<std::array<D810ControlState, kD810ChoiceItemCount>, 2> picks{}; // [CAM-A, CAM-B][item]
+    std::array<D810ControlState, kD810ChoiceItemCount> same_as_a{};
+    // The close control's name (shown while the panel is), and "N 件を書き込む…".
+    std::wstring panel_close_label;
+    std::wstring panel_write_label;
+    static constexpr std::size_t kCount = 8 + 2 * kD810ChoiceItemCount + kD810ChoiceItemCount;
+    bool operator==(const D810SettingsControlStates&) const = default;
+};
+static_assert(D810SettingsControlStates::kCount == 23, "the settings write has 23 controls");
+// Which of the 23 controls stand and may be pressed now. `confirm_drawn`: the host shows the whole confirmation and the confirm
+// control inside its window (the preview: SettingsWriteConfirmPressable); without it the confirm control is not pressable.
+// `cell_broken`: a drop-down the host could not fill whole (the preview's own; false elsewhere) is not pressable.
+inline D810SettingsControlStates D810SettingsControls(const D810SettingsWriteScreen& screen, const D810SettingsPanelLiveHold& hold,
+    const D810SettingsHostConditions& host, bool confirm_drawn,
+    const std::array<std::array<bool, kD810ChoiceItemCount>, 2>& cell_broken = {}) {
+    D810SettingsControlStates out;
+    const bool ready = host.ready, shown = host.shown;
+    const bool confirming = screen.Step() == D810WriteScreenStep::Confirming;
+    out.copy = {shown, screen.CopyOffered(ready)};
+    out.reread = {shown, screen.RereadOffered(ready)};
+    out.confirm = {shown && confirming, screen.ConfirmOffered(ready) && confirm_drawn};
+    out.discard = {shown && confirming, confirming && !screen.Busy()};
+    // The settings panel: its controls (never together with the confirmation's), its drop-downs and the picks they show.
+    const bool panel = screen.PanelOpen(), panel_shown = shown && panel;
+    // Offered also while Live runs (the panel then stops it first), not while it is being stopped for the panel.
+    out.panel_open = {!panel && !host.closing && !confirming && (shown || hold.open_pending || host.live_stoppable),
+        !hold.open_pending && (screen.PanelOpenOffered(ready) || hold.MayStopLive(screen, host))};
+    out.panel_close = {panel_shown && !confirming, screen.PanelCloseOffered()};
+    out.panel_close_label = D810PanelCloseButtonLabel(hold.WillRestartLive(screen, host));
+    out.panel_cancel = {panel_shown && !confirming, screen.PanelEditable() && screen.PanelEntryCount() > 0};
+    // "N 件を書き込む…" is offered by the screen: a change is planned and nothing else holds the cameras.
+    out.panel_write = {panel_shown && !confirming, screen.ChosenOffered(ready)};
+    out.panel_write_label = D810PanelWriteLabel(screen.PanelDirty());
+    const auto* model = screen.Panel();
+    for (std::size_t camera = 0; camera < 2; ++camera)
+        for (std::size_t item = 0; item < kD810ChoiceItemCount; ++item) {
+            const bool editable = panel_shown && model && !cell_broken[camera][item] && screen.PanelEditable() &&
+                model->At(camera == 0 ? D810Camera::A : D810Camera::B, static_cast<D810ChoiceItem>(item)).Editable();
+            out.picks[camera][item] = {panel_shown, editable};
+        }
+    for (std::size_t item = 0; item < kD810ChoiceItemCount; ++item)
+        out.same_as_a[item] = {panel_shown, panel_shown && screen.PanelSameAsAOffered(static_cast<D810ChoiceItem>(item))};
+    return out;
+}
+
+// The entries of one drop-down of the panel: "読めません" alone when the cell cannot be read; else the value it reads now when that
+// cannot be picked (it only stands there, with no value), then the values it offers. A pick names an entry, never a value: the
+// value is taken back from the entry (D810PanelEntryValue).
+struct D810PanelEntry {
+    std::wstring label;
+    std::optional<std::int64_t> value;
+    bool operator==(const D810PanelEntry&) const = default;
+};
+inline std::vector<D810PanelEntry> D810PanelCellEntries(const D810PanelCell& cell) {
+    std::vector<D810PanelEntry> entries;
+    if (!cell.readable) {
+        entries.push_back({L"読めません", std::nullopt});
+        return entries;
+    }
+    if (!cell.current_choosable) entries.push_back({D810WidenUtf8(cell.current_text), std::nullopt});
+    for (const auto& option : cell.options) entries.push_back({D810WidenUtf8(option.label), option.value});
+    return entries;
+}
+// The value behind the entry `index`; nullopt for an entry that only stands for a value that cannot be picked, and for an index
+// outside the list.
+inline std::optional<std::int64_t> D810PanelEntryValue(const std::vector<D810PanelEntry>& entries, std::size_t index) {
+    if (index >= entries.size()) return std::nullopt;
+    return entries[index].value;
+}
+// Which entry a drop-down shows for `shown` (D810SettingsWriteScreen::PanelShownValue), given the value behind each entry in the
+// order they stand: the first entry of that value, else the first entry that cannot be picked; -1 when neither.
+inline int D810PanelShownEntry(const std::vector<std::optional<std::int64_t>>& values, const std::optional<std::int64_t>& shown) {
+    int first_unpickable = -1;
+    for (std::size_t k = 0; k < values.size(); ++k) {
+        if (!values[k]) {
+            if (first_unpickable < 0) first_unpickable = static_cast<int>(k);
+            continue;
+        }
+        if (shown && *values[k] == *shown) return static_cast<int>(k);
+    }
+    return first_unpickable;
+}
+inline std::vector<std::optional<std::int64_t>> D810PanelEntryValues(const std::vector<D810PanelEntry>& entries) {
+    std::vector<std::optional<std::int64_t>> values;
+    values.reserve(entries.size());
+    for (const auto& entry : entries) values.push_back(entry.value);
+    return values;
+}
+// The entries of a cell of the screen's panel (empty while there is no panel), the entry it shows, and a pick by entry: the camera
+// agent's way (a pick from the operator app names an entry; the value is taken back from the agent's own read).
+inline std::vector<D810PanelEntry> D810PanelEntriesOf(const D810SettingsWriteScreen& screen, D810Camera camera, D810ChoiceItem item) {
+    const auto* model = screen.Panel();
+    return model ? D810PanelCellEntries(model->At(camera, item)) : std::vector<D810PanelEntry>{};
+}
+inline int D810PanelShownEntryOf(const D810SettingsWriteScreen& screen, D810Camera camera, D810ChoiceItem item) {
+    return D810PanelShownEntry(D810PanelEntryValues(D810PanelEntriesOf(screen, camera, item)), screen.PanelShownValue(camera, item));
+}
+inline bool D810PanelPickEntry(D810SettingsWriteScreen& screen, D810Camera camera, D810ChoiceItem item, std::size_t index) {
+    const auto value = D810PanelEntryValue(D810PanelEntriesOf(screen, camera, item), index);
+    return value && screen.PanelPick(camera, item, *value);
+}
+
+// The lines said after a press, and the log lines of a pick.
+// "変更を取り消す": the number of changes dropped, or the panel's summary when there were none.
+inline std::wstring D810PanelCancelText(std::size_t dropped, const D810SettingsWriteScreen& screen) {
+    return dropped ? L"変更予定 " + std::to_wstring(dropped) + L" 件を取り消しました。何も書いていません。" : screen.PanelSummaryText();
+}
+// The confirm control took the plan: what runs now.
+inline std::wstring D810ConfirmStartedText(const D810SettingsWriteScreen& screen, bool ready) {
+    return screen.RunIsChosen() ? screen.OfferText(ready) : std::wstring(L"CAM-B に書いています（項目ごとに1回だけ）…");
+}
+// The screen's last event, or what the copy offers when there is none.
+inline std::wstring D810StatusOrOfferText(const D810SettingsWriteScreen& screen, bool ready) {
+    return screen.StatusLine().empty() ? screen.OfferText(ready) : screen.StatusLine();
+}
+inline std::string D810PanelPickLog(D810Camera camera, D810ChoiceItem item, bool accepted) {
+    return std::string("settings_write_ui_pick item=") + D810WriteItemOf(D810ChoiceWriteItem(item)).name + " camera=" + D810CameraAlias(camera) +
+        " accepted=" + std::to_string(accepted) + " setting_writes=0 camera_operations=0";
+}
+inline std::string D810PanelSameAsALog(D810ChoiceItem item, bool accepted) {
+    return std::string("settings_write_ui_pick_same_as_a item=") + D810WriteItemOf(D810ChoiceWriteItem(item)).name + " accepted=" + std::to_string(accepted) +
+        " setting_writes=0 camera_operations=0";
+}
+
+// A host that is asked to close while a write or reread still runs stays until the worker has closed its camera (the operator
+// must not unplug or switch off the body meanwhile), and says so. Past the limit it says what to do. There is no control that
+// closes sooner: the lease would then go before the worker's camera.
+class D810SettingsCloseWait {
+public:
+    using Clock = std::chrono::steady_clock;
+    // How long the closing host waits for a worker that does not end before it says what to do (longer than the longest write
+    // time, 120 s for a plan of picked values, plus the watchdog's 12 s).
+    std::chrono::milliseconds stuck_limit{150000};
+    bool wait_shown{}, stuck_shown{};
+    Clock::time_point wait_since{};
+    unsigned stuck_notices{};
+    enum class Notice : std::uint8_t { None, Waiting, Stuck };
+    struct Step {
+        // The host stays open.
+        bool holds{};
+        Notice notice{Notice::None};
+        // The status line and the window title to show now (Waiting, Stuck), and the line to log (Stuck).
+        std::wstring status;
+        std::wstring title;
+        std::string log;
+    };
+    // `busy`: a write or reread of the screen still runs.
+    Step Hold(bool busy, Clock::time_point now) {
+        Step step;
+        if (!busy) return step;
+        step.holds = true;
+        if (!wait_shown) {
+            wait_shown = true;
+            wait_since = now;
+            step.notice = Notice::Waiting;
+            step.status = L"設定の書き込み・読み直しの終わりを待っています。終わるまで USB を抜かず、本体の電源を切らないでください。";
+            step.title = L"A0 - 設定の書き込みの終わりを待っています（USB を抜かないでください）";
+        } else if (!stuck_shown && now - wait_since >= stuck_limit) {
+            stuck_shown = true;
+            ++stuck_notices;
+            step.notice = Notice::Stuck;
+            step.status = L"応答がありません。タスクマネージャーでこのプログラムを終わらせてから、本体の電源を入れ直してください。"
+                          L"次の起動では撮影が止まったまま始まる事があります。読み直して一致を確かめるまでは撮らないでください。";
+            step.title = L"A0 - 応答がありません（設定の書き込み・読み直しが終わりません）";
+            step.log = "settings_write_window_stuck=1 waited_seconds=" + std::to_string(std::chrono::duration_cast<std::chrono::seconds>(now - wait_since).count()) +
+                " forced_close=0";
+        }
+        return step;
+    }
 };
 } // namespace a0::phase0::experimental

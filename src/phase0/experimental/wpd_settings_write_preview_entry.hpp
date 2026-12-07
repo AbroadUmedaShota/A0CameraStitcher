@@ -12,3 +12,4 @@
 #error "wpd_settings_write_preview_entry.hpp is only for targets built with A0_BUILD_WPD_SETTINGS_WRITE"
 #endif
 #include "a0/phase0/experimental/d810_settings_write_screen.hpp"
+#include "a0/phase0/experimental/wpd_settings_write_camera_access.hpp"

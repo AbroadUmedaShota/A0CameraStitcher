@@ -20,94 +20,20 @@ static_assert(!std::is_constructible_v<D810SettingsWriteController, const D810Wr
     "the preview cannot hand the controller a table");
 
 // --- Opening a camera for the settings channel ---------------------------------------------------------------
-// The model and firmware version strings of the device object, read with the identity (no other Content,
-// Properties or Resources use). They are compared with the fixed table and never logged or recorded.
-std::string NarrowSettingsWriteText(const wchar_t* text){
-    if(!text)return {};
-    const int length=lstrlenW(text);if(length<=0 || length>64)return {};
-    const int n=WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,text,length,nullptr,0,nullptr,nullptr);
-    if(n<=0 || n>256)return {};
-    std::string out(n,'\0');WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,text,length,out.data(),n,nullptr,nullptr);return out;
-}
-std::pair<std::string,std::string> SettingsWriteBodyVersion(IPortableDevice* device){
-    std::pair<std::string,std::string> out;
-    ComPtr<IPortableDeviceContent> content;ComPtr<IPortableDeviceProperties> properties;ComPtr<IPortableDeviceKeyCollection> keys;WpdValues values;
-    if(device->Content(&content)!=S_OK || content->Properties(&properties)!=S_OK ||
-        CoCreateInstance(CLSID_PortableDeviceKeyCollection,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&keys))!=S_OK)return out;
-    if(keys->Add(WPD_DEVICE_MODEL)!=S_OK || keys->Add(WPD_DEVICE_FIRMWARE_VERSION)!=S_OK)return out;
-    if(FAILED(properties->GetValues(WPD_DEVICE_OBJECT_ID,keys.Get(),&values)) || !values)return out;
-    const auto text=[&](REFPROPERTYKEY key){PWSTR raw{};std::string s;if(values->GetStringValue(key,&raw)==S_OK)s=NarrowSettingsWriteText(raw);CoTaskMemFree(raw);return s;};
-    out.first=text(WPD_DEVICE_MODEL);out.second=text(WPD_DEVICE_FIRMWARE_VERSION);
-    return out;
-}
+// The opening is shared with the camera agent (WpdSettingsWriteCameraAccess, wpd_settings_write_camera_access.hpp). The preview
+// gives it its own Open (the WPD client of the preview, GENERIC_READ|GENERIC_WRITE), its identity map for the match against the
+// registration, and its log.
 ComPtr<IPortableDevice> OpenSettingsWriteDevice(const std::wstring& id){return Open(id,GENERIC_READ|GENERIC_WRITE);}
-// The registered camera, opened for the settings channel (ADR-0038 decisions 6, 9 and 12, M-5). On Open the
-// identity is matched against the registration again; when it does not match, or anything fails, nothing is
-// handed out (an empty transport). The controller gets a transport function, the model and firmware strings
-// and the watchdog's flag, never the device. One camera at a time: a second Open before the Close is refused.
-// Used only by the screen's worker, under the preview's hardware lease, which outlives it (the window waits for
-// the worker before RunPreviewWindow returns and the lease goes).
-class WpdSettingsWriteCameraAccess final:public D810SettingsCameraAccess {
-public:
-    explicit WpdSettingsWriteCameraAccess(std::array<std::wstring,2> ids):ids_(std::move(ids)){}
-    WpdSettingsWriteCameraAccess(const WpdSettingsWriteCameraAccess&)=delete;
-    WpdSettingsWriteCameraAccess& operator=(const WpdSettingsWriteCameraAccess&)=delete;
-    ~WpdSettingsWriteCameraAccess()override{if(open_)CloseSession(*open_);}
-    D810OpenedCamera Open(D810Camera camera)override{
-        if(open_)return {}; // never two at once
-        const auto index=static_cast<std::size_t>(camera);
-        if(index>1 || ids_[index].empty())return {};
-        auto session=std::make_unique<Session>();
-        session->camera=camera;session->alias=D810CameraAlias(camera);session->cancelled=std::make_shared<std::atomic<bool>>(false);
-        try{session->device=OpenSettingsWriteDevice(ids_[index]);session->opened=true;}
-        catch(const std::exception&){Log(session->alias+" settings_write_open_failed=1 setting_writes=0");return {};}
-        std::pair<std::string,std::string> version;bool matched=false;
-        try{
-            auto map_path=AgentIdentityMapPath();IdentityMap map(map_path);
-            matched=map.FindAlias(Identity(session->device.Get()))==std::optional<std::string>(session->alias);
-            if(matched)version=SettingsWriteBodyVersion(session->device.Get());
-        }catch(const std::exception&){matched=false;}
-        if(!matched){Log(session->alias+" settings_write_identity_mismatch=1 setting_writes=0");CloseSession(*session);return {};}
-        auto* s=session.get();
-        // The watchdog only raises the flag and cancels the device; the session sees the flag on the I/O thread.
-        s->watchdog=std::jthread([s](std::stop_token token){
-            if(FAILED(CoInitializeEx(nullptr,COINIT_MULTITHREADED))){s->cancelled->store(true);return;}
-            while(!token.stop_requested()){
-                if(s->busy && GetTickCount64()-s->tick.load()>12000 && !s->cancelled->exchange(true)){
-                    Log(s->alias+" settings write watchdog cancelling stalled I/O; lease retained");s->device->Cancel();
-                }
-                std::this_thread::sleep_for(std::chrono::milliseconds(50));
-            }
-            CoUninitialize();
-        });
-        open_=std::move(session);
-        return {[s](IPortableDeviceValues* request){
-                if(s->cancelled->load())throw std::runtime_error("settings session cancelled");
-                WpdLiveViewExchange reply;s->tick=GetTickCount64();s->busy=true;
-                reply.status=s->device->SendCommand(0,request,&reply.results);s->busy=false;return reply;
-            },version.first,version.second,s->cancelled};
-    }
-    bool Close(D810Camera camera)override{
-        if(!open_ || open_->camera!=camera)return false;
-        const bool closed=CloseSession(*open_);open_.reset();return closed;
-    }
-private:
-    struct Session {
-        D810Camera camera{};std::string alias;ComPtr<IPortableDevice> device;bool opened{};
-        std::shared_ptr<std::atomic<bool>> cancelled;std::atomic<bool> busy{};std::atomic<ULONGLONG> tick{};
-        std::jthread watchdog; // Last: joined first, before the state it reads goes away.
-    };
-    // Close under the watchdog (a stalled Close is cancelled too), then stop the watchdog.
-    static bool CloseSession(Session& s){
-        bool closed=true;
-        if(s.opened){s.tick=GetTickCount64();s.busy=true;const auto hr=s.device->Close();s.busy=false;closed=hr==S_OK;s.opened=false;
-            Log(s.alias+" settings_write_session_closed="+std::to_string(closed));}
-        if(s.watchdog.joinable()){s.watchdog.request_stop();s.watchdog.join();}
-        return closed;
-    }
-    std::array<std::wstring,2> ids_;
-    std::unique_ptr<Session> open_;
-};
+bool SettingsWriteIdentityMatches(IPortableDevice* device,D810Camera camera){
+    auto map_path=AgentIdentityMapPath();IdentityMap map(map_path);
+    return map.FindAlias(Identity(device))==std::optional<std::string>(D810CameraAlias(camera));
+}
+std::unique_ptr<D810SettingsCameraAccess> MakeSettingsWriteCameraAccess(){
+    return std::make_unique<WpdSettingsWriteCameraAccess>(registered_ids,WpdSettingsWriteCameraHost{
+        [](const std::wstring& id){return OpenSettingsWriteDevice(id);},
+        [](IPortableDevice* device,D810Camera camera){return SettingsWriteIdentityMatches(device,camera);},
+        [](const std::string& line){Log(line);}});
+}
 
 // --- The screen's state (UI thread only) ------------------------------------------------------------------------
 // When the product folder cannot be resolved there is no record: nothing can be written and capture is held.
@@ -157,42 +83,34 @@ bool SettingsWriteMinTrack(MINMAXINFO* info){
     if(SystemParametersInfoW(SPI_GETWORKAREA,0,&work,0)){width=std::min<int>(width,work.right-work.left);height=std::min<int>(height,work.bottom-work.top);}
     info->ptMinTrackSize.x=width;info->ptMinTrackSize.y=height;return true;
 }
-bool settings_write_wait_shown=false,settings_write_stuck_shown=false;
-Clock::time_point settings_write_wait_since{};
-// How long the closing window waits for a worker that does not end before it says what to do (longer than the longest write time,
-// 120 s for a plan of picked values, plus the watchdog's 12 s). There is no button that closes the window sooner: the lease would then
-// go before the worker's camera.
-std::chrono::milliseconds settings_write_stuck_limit{150000};
-unsigned settings_write_stuck_notices{};
 // The window was asked to close while a write or reread still runs: it stays until the worker has closed its camera
-// (the operator must not unplug or switch off the body meanwhile), and says so. Past the limit it says what to do.
+// (the operator must not unplug or switch off the body meanwhile), and says so. Past the limit it says what to do. The decision
+// and the words are shared (D810SettingsCloseWait); the names below are the smokes' view of its state.
+D810SettingsCloseWait settings_write_close_wait;
+bool& settings_write_wait_shown=settings_write_close_wait.wait_shown;
+bool& settings_write_stuck_shown=settings_write_close_wait.stuck_shown;
+Clock::time_point& settings_write_wait_since=settings_write_close_wait.wait_since;
+std::chrono::milliseconds& settings_write_stuck_limit=settings_write_close_wait.stuck_limit;
+unsigned& settings_write_stuck_notices=settings_write_close_wait.stuck_notices;
 bool SettingsWriteHoldsWindow(HWND window){
-    if(!SettingsWriteBusy())return false;
-    const auto now=Clock::now();
-    if(!settings_write_wait_shown){
-        settings_write_wait_shown=true;settings_write_wait_since=now;
-        capture_status=L"設定の書き込み・読み直しの終わりを待っています。終わるまで USB を抜かず、本体の電源を切らないでください。";
-        SetWindowTextW(window,L"A0 - 設定の書き込みの終わりを待っています（USB を抜かないでください）");
-    }else if(!settings_write_stuck_shown && now-settings_write_wait_since>=settings_write_stuck_limit){
-        settings_write_stuck_shown=true;++settings_write_stuck_notices;
-        capture_status=L"応答がありません。タスクマネージャーでこのプログラムを終わらせてから、本体の電源を入れ直してください。"
-            L"次の起動では撮影が止まったまま始まる事があります。読み直して一致を確かめるまでは撮らないでください。";
-        SetWindowTextW(window,L"A0 - 応答がありません（設定の書き込み・読み直しが終わりません）");
-        Log("settings_write_window_stuck=1 waited_seconds="+std::to_string(std::chrono::duration_cast<std::chrono::seconds>(now-settings_write_wait_since).count())+" forced_close=0");
+    const auto step=settings_write_close_wait.Hold(SettingsWriteBusy(),Clock::now());
+    if(step.notice!=D810SettingsCloseWait::Notice::None){
+        capture_status=step.status;
+        SetWindowTextW(window,step.title.c_str());
+        if(!step.log.empty())Log(step.log);
     }
-    return true;
+    return step.holds;
 }
-// The panel stops Live when it is opened while Live runs, and gives it back when it is closed (#416, ADR-0041).
-// `settings_panel_open_pending`: the operator asked for the panel while Live runs; the panel reads the cameras when Live is
-// stopped and closed (the timer), and is given up when a capture, a close, a failed close or a long wait gets in the way.
-// `settings_panel_stopped_live`: the panel stopped Live itself. Only then does closing it start Live again; a Live stopped by hand
-// stays stopped. Both are cleared by any restart of Live and by the panel's own end.
-bool settings_panel_open_pending=false,settings_panel_stopped_live=false;
-Clock::time_point settings_panel_pending_since{};
-unsigned settings_panel_auto_stops{},settings_panel_auto_restarts{};
-// How long Live may take to stop for the panel before the panel gives up (the stop of a session is a few seconds).
-constexpr std::chrono::seconds kSettingsPanelPendingLimit{30};
-void ClearSettingsPanelLiveFlags(){settings_panel_open_pending=false;settings_panel_stopped_live=false;}
+// The panel stops Live when it is opened while Live runs, and gives it back when it is closed (#416, ADR-0041). The decisions and
+// the words are shared (D810SettingsPanelLiveHold); the names below are the smokes' view of its state.
+D810SettingsPanelLiveHold settings_panel_live;
+bool& settings_panel_open_pending=settings_panel_live.open_pending;
+bool& settings_panel_stopped_live=settings_panel_live.stopped_live;
+Clock::time_point& settings_panel_pending_since=settings_panel_live.pending_since;
+unsigned& settings_panel_auto_stops=settings_panel_live.auto_stops;
+unsigned& settings_panel_auto_restarts=settings_panel_live.auto_restarts;
+constexpr std::chrono::seconds kSettingsPanelPendingLimit=D810SettingsPanelLiveHold::kPendingLimit;
+void ClearSettingsPanelLiveFlags(){settings_panel_live.Clear();}
 void DiscardSettingsWriteView(){ClearSettingsPanelLiveFlags();if(settings_write)settings_write->screen->ClearView();} // a restart of Live (or a new read) ends the panel's hold on it
 // The host with its controller made: the screen on top of it, the first status line, the capture hold.
 void InstallSettingsWriteHost(std::unique_ptr<SettingsWriteHost> host,D810SettingsWriteScreen::AccessFactory access){
@@ -222,7 +140,7 @@ void InitSettingsWriteWithTable(const D810WriteTable& table,std::unique_ptr<D810
 #endif
 void InitProductSettingsWrite(){
     settings_write_required=true;
-    InitSettingsWrite(OpenProductD810SettingsJournal(),[]{return std::make_unique<WpdSettingsWriteCameraAccess>(registered_ids);});
+    InitSettingsWrite(OpenProductD810SettingsJournal(),[]{return MakeSettingsWriteCameraAccess();});
 }
 // --- The settings panel (#416, ADR-0041): controls, layout and drawing -------------------------------------------
 // The panel takes the place of both Live areas while it is open (the preview stops Live first). One row per item, one
@@ -244,32 +162,40 @@ unsigned settings_panel_picks{};
 // The panel stops Live when it is opened while Live runs and starts it again when it is closed (#416, ADR-0041). The stop and the
 // restart are the ones of the "ライブ停止" / "ライブ再開" button, asked for by the panel; nothing about a capture or a camera changes.
 // Both Live sessions run and answer: the state in which the "ライブ停止" button stops them.
-bool SettingsPanelLiveStoppable(){return !preview_joined && !closing && CanFocus(*cameras[0]) && CanFocus(*cameras[1]);}
-// The panel may stop Live by itself only when nothing holds capture or has failed: a held capture, a window that is closing, a failed
-// capture and a camera that could not be closed leave Live to the operator's own buttons.
-bool SettingsPanelMayStopLive(){
-    if(!settings_write || settings_panel_open_pending)return false;
-    const auto& screen=*settings_write->screen;
-    return SettingsPanelLiveStoppable() && screen.Status().capture_allowed && !capture_restart_blocked && !settings_close_failed && !capture_pending && !capture_future.valid() && screen.PanelOpenOffered(true);
+// (A camera-free smoke has no camera objects: no Live runs there.)
+bool SettingsPanelLiveStoppable(){return !preview_joined && !closing && cameras[0] && cameras[1] && CanFocus(*cameras[0]) && CanFocus(*cameras[1]);}
+// The window's state that the shared decisions around the screen need (D810SettingsHostConditions), read now.
+D810SettingsHostConditions SettingsHostNow(){
+    D810SettingsHostConditions host;
+    host.ready=CanReadSettings();
+    host.shown=preview_joined && !closing;
+    host.live_stoppable=SettingsPanelLiveStoppable();
+    host.live_stopped_and_closed=LiveStoppedAndClosed();
+    host.capture_running=capture_pending.has_value() || capture_future.valid();
+    host.capture_failed=capture_restart_blocked;
+    host.close_failed=settings_close_failed;
+    host.closing=closing;
+    host.other_read_busy=settings_future.valid();
+    return host;
 }
-// Closing the panel starts Live again only when: the panel stopped Live itself, nothing holds capture or has failed, the window is not
-// closing, and the last thing the panel did with the cameras ended (a read that did not finish, or a write that was stopped before it
-// sent, is not followed by starting the cameras). Live and the cameras are in the state a restart needs (the panel being open is not
-// counted: it is closed first).
+// The panel may stop Live by itself only when nothing holds capture or has failed (D810SettingsPanelLiveHold::MayStopLive).
+bool SettingsPanelMayStopLive(){
+    if(!settings_write)return false;
+    return settings_panel_live.MayStopLive(*settings_write->screen,SettingsHostNow());
+}
+// Closing the panel starts Live again only when the panel stopped it and nothing got in the way (D810SettingsPanelLiveHold::WillRestartLive).
 bool SettingsPanelWillRestartLive(){
-    if(!settings_write || !settings_panel_stopped_live)return false;
-    const auto& screen=*settings_write->screen;
-    return !closing && screen.Status().capture_allowed && screen.PanelCamerasWereFine() && !capture_restart_blocked && !settings_close_failed && !SettingsReadBusy() && LiveStoppedAndClosed();
+    if(!settings_write)return false;
+    return settings_panel_live.WillRestartLive(*settings_write->screen,SettingsHostNow());
 }
 bool SettingsPanelOpen(){return settings_write && settings_write->screen->PanelOpen();}
 int SettingsPanelRowY(int row){return kPanelHeaderY+row*kPanelRowHeight;}
 D810Camera SettingsPanelCamera(int camera){return camera==0?D810Camera::A:D810Camera::B;}
 // A cell whose drop-down could not be filled whole: it is locked (its entries cannot be trusted to match the values).
 std::array<std::array<bool,kD810ChoiceItemCount>,2> settings_panel_cell_broken{};
-// Fills the drop-downs from the panel's model (when it is replaced). The entries of a cell: the value it reads now
-// when that cannot be picked (it only stands there), then the values it offers. Each entry carries the index of its value in
-// `settings_panel_values` as its item data, so a pick is read from the entry that was chosen and never from its place in the list.
-// An entry that cannot be added locks the cell.
+// Fills the drop-downs from the panel's model (when it is replaced). The entries of a cell are the shared ones
+// (D810PanelCellEntries). Each entry carries the index of its value in `settings_panel_values` as its item data, so a pick is read
+// from the entry that was chosen and never from its place in the list. An entry that cannot be added locks the cell.
 void RebuildSettingsPanelCombos(){
     if(!settings_write)return;
     const auto* model=settings_write->screen->Panel();
@@ -287,9 +213,7 @@ void RebuildSettingsPanelCombos(){
             }
             values.push_back(value);
         };
-        if(!cell.readable){add(L"読めません",std::nullopt);continue;}
-        if(!cell.current_choosable)add(WidenUtf8(cell.current_text),std::nullopt);
-        for(const auto& option:cell.options)add(WidenUtf8(option.label),option.value);
+        for(const auto& entry:D810PanelCellEntries(cell))add(entry.label,entry.value);
     }
 }
 // The value behind the entry `index` of a drop-down, by its item data; nullopt for an entry that only stands for a value that cannot be picked.
@@ -300,7 +224,7 @@ std::optional<std::int64_t> SettingsPanelValueAt(int camera,int item,int index){
     return values[static_cast<std::size_t>(data)];
 }
 // Shows the value of each cell (the pick, else the value read). A drop-down the operator has open is left alone
-// unless `force`.
+// unless `force`. Which entry stands for the value is the shared decision (D810PanelShownEntry).
 void SyncSettingsPanelSelection(bool force){
     if(!settings_write)return;
     const auto& screen=*settings_write->screen;
@@ -309,19 +233,14 @@ void SyncSettingsPanelSelection(bool force){
         if(!combo || (!force && SendMessageW(combo,CB_GETDROPPEDSTATE,0,0)))continue;
         const auto shown=screen.PanelShownValue(SettingsPanelCamera(camera),static_cast<D810ChoiceItem>(item));
         const int count=static_cast<int>(SendMessageW(combo,CB_GETCOUNT,0,0));
-        int index=-1,first_unpickable=-1;
-        for(int k=0;k<count;++k){
-            const auto value=SettingsPanelValueAt(camera,item,k);
-            if(!value){if(first_unpickable<0)first_unpickable=k;continue;}
-            if(shown && *value==*shown){index=k;break;}
-        }
-        if(index<0)index=first_unpickable; // the entry that only shows a value that cannot be picked
+        std::vector<std::optional<std::int64_t>> listed;
+        for(int k=0;k<count;++k)listed.push_back(SettingsPanelValueAt(camera,item,k));
+        const int index=D810PanelShownEntry(listed,shown); // else the entry that only shows a value that cannot be picked
         if(static_cast<int>(SendMessageW(combo,CB_GETCURSEL,0,0))!=index)SendMessageW(combo,CB_SETCURSEL,static_cast<WPARAM>(index),0);
     }
 }
 std::wstring SettingsPanelWriteButtonText(){
-    const auto dirty=settings_write?settings_write->screen->PanelDirty():0;
-    return std::to_wstring(dirty)+L" 件を書き込む…";
+    return D810PanelWriteLabel(settings_write?settings_write->screen->PanelDirty():0);
 }
 void LayoutSettingsPanel(const RECT& rect){
     for(int camera=0;camera<2;++camera)for(int item=0;item<static_cast<int>(kD810ChoiceItemCount);++item)
@@ -344,10 +263,10 @@ void DrawSettingsPanel(HDC dc,const RECT& client){
     };
     const COLORREF body=RGB(240,240,240),amber=RGB(255,200,90),quiet=RGB(168,168,168);
     SetTextColor(dc,body);
-    text(kPanelLabelX,kPanelTitleY,client.right-24,L"カメラの設定（ライブは止めています。値を選んだだけでは、カメラには何も送りません）");
+    text(kPanelLabelX,kPanelTitleY,client.right-24,kD810PanelTitle);
     const int header=SettingsPanelRowY(0);
-    text(kPanelLabelX,header,kPanelLabelWidth,L"項目");text(kPanelAX,header,kPanelComboWidth,L"CAM-A（左・基準）");text(kPanelDiffX,header,kPanelDiffWidth,L"差");
-    text(kPanelBX,header,kPanelComboWidth,L"CAM-B（右）");text(kPanelSameX,header,kPanelSameWidth,L"B を A に揃える");
+    text(kPanelLabelX,header,kPanelLabelWidth,kD810PanelHeaders[0]);text(kPanelAX,header,kPanelComboWidth,kD810PanelHeaders[1]);text(kPanelDiffX,header,kPanelDiffWidth,kD810PanelHeaders[2]);
+    text(kPanelBX,header,kPanelComboWidth,kD810PanelHeaders[3]);text(kPanelSameX,header,kPanelSameWidth,kD810PanelHeaders[4]);
     const auto rows=screen.PanelRows();
     int row=1;
     for(const auto& view:rows){
@@ -356,7 +275,7 @@ void DrawSettingsPanel(HDC dc,const RECT& client){
         text(kPanelLabelX,y+4,kPanelLabelWidth,view.label);
         if(!view.choosable){
             SetTextColor(dc,quiet);
-            text(kPanelAX+4,y+4,kPanelComboWidth,view.value[0]+L"（読むだけ）");text(kPanelBX+4,y+4,kPanelComboWidth,view.value[1]+L"（読むだけ）");
+            text(kPanelAX+4,y+4,kPanelComboWidth,view.value[0]+kD810PanelReadOnlySuffix);text(kPanelBX+4,y+4,kPanelComboWidth,view.value[1]+kD810PanelReadOnlySuffix);
         }
         SetTextColor(dc,view.difference==L"≠"?amber:body);
         text(kPanelDiffX+8,y+4,kPanelDiffWidth,view.difference);
@@ -372,17 +291,17 @@ void CreateSettingsWriteControls(HWND window,HINSTANCE instance){
         if(!h)throw std::runtime_error("create settings write button failed");EnableWindow(h,FALSE);return h;
     };
     // Beside the read-only table: shown while both Live sessions are stopped and joined.
-    settings_copy_button=button(L"A の設定を B に写す",406);
-    settings_confirm_button=button(L"書き込む（1回だけ）",407);
-    settings_discard_button=button(L"やめる",408);
-    settings_reread_button=button(L"設定を読み直す",409);
+    settings_copy_button=button(kD810CopyButtonLabel,406);
+    settings_confirm_button=button(kD810ConfirmButtonLabel,407);
+    settings_discard_button=button(kD810DiscardButtonLabel,408);
+    settings_reread_button=button(kD810RereadButtonLabel,409);
     // The settings panel (#416, ADR-0041): its buttons share the bottom row with the confirmation's (they are never shown together).
-    settings_panel_open_button=button(L"カメラの設定",kPanelOpenButtonId);
-    settings_panel_close_button=button(L"設定の画面を閉じる",kPanelCloseButtonId);
-    settings_panel_cancel_button=button(L"変更を取り消す",kPanelCancelButtonId);
-    settings_panel_write_button=button(L"0 件を書き込む…",kPanelWriteButtonId);
+    settings_panel_open_button=button(kD810PanelOpenLabel,kPanelOpenButtonId);
+    settings_panel_close_button=button(kD810PanelCloseLabel,kPanelCloseButtonId);
+    settings_panel_cancel_button=button(kD810PanelCancelLabel,kPanelCancelButtonId);
+    settings_panel_write_button=button(D810PanelWriteLabel(0).c_str(),kPanelWriteButtonId);
     for(int item=0;item<static_cast<int>(kD810ChoiceItemCount);++item){
-        settings_panel_same_buttons[item]=button(L"A と同じにする",kPanelSameBaseId+item);
+        settings_panel_same_buttons[item]=button(kD810PanelSameAsALabel,kPanelSameBaseId+item);
         for(int camera=0;camera<2;++camera){
             HWND combo=CreateWindowExW(0,L"COMBOBOX",L"",WS_CHILD|WS_TABSTOP|WS_VSCROLL|CBS_DROPDOWNLIST,0,0,0,0,window,
                 reinterpret_cast<HMENU>(static_cast<INT_PTR>(kPanelComboBaseId+camera*static_cast<int>(kD810ChoiceItemCount)+item)),instance,nullptr);
@@ -431,7 +350,9 @@ template<class Shutter>int RunCaptureOnce(Shutter&& shutter){
     if(CaptureOnceHeld())return 1;
     return shutter();
 }
-// The buttons. Each handler checks the conditions again (the button state is not trusted).
+// The buttons. Each handler checks the conditions again (the button state is not trusted). What a press does and what is said
+// after it are the shared decisions (D810SettingsWriteScreen, D810SettingsPanelLiveHold and the lines after the screen); the
+// window reads its controls, sends the Live stop and restart by its own buttons' path and shows the words.
 bool HandleSettingsWriteCommand(int id,WORD code,HWND control){
     if(!settings_write)return false;
     // A pick in a drop-down of the panel: the draft only. A refused pick goes back to the value shown.
@@ -446,8 +367,7 @@ bool HandleSettingsWriteCommand(int id,WORD code,HWND control){
             if(value)accepted=screen.PanelPick(SettingsPanelCamera(camera),static_cast<D810ChoiceItem>(item),*value);
         }
         if(accepted)++settings_panel_picks;
-        Log(std::string("settings_write_ui_pick item=")+D810WriteItemOf(D810ChoiceWriteItem(static_cast<D810ChoiceItem>(item))).name+" camera="+D810CameraAlias(SettingsPanelCamera(camera))+
-            " accepted="+std::to_string(accepted)+" setting_writes=0 camera_operations=0");
+        Log(D810PanelPickLog(SettingsPanelCamera(camera),static_cast<D810ChoiceItem>(item),accepted));
         SyncSettingsPanelSelection(true);
         capture_status=screen.PanelSummaryText();
         return true;
@@ -463,13 +383,12 @@ bool HandleSettingsWriteCommand(int id,WORD code,HWND control){
     if(id==407 && control==settings_confirm_button){
         if(!SettingsWriteConfirmPressable(GetParent(control))){
             ++settings_write_confirm_refusals;Log("settings_write_ui_confirm_refused=1 reason=not_shown setting_writes=0");
-            // A confirmation is up but not drawn whole: say so. With none up, the usual reason.
-            capture_status=screen.ConfirmationShown()?L"確認の内容を窓に描けていません。窓を大きくしてください。何も書いていません。":
-                (screen.StatusLine().empty()?screen.OfferText(ready):screen.StatusLine());
+            // A confirmation is up but not drawn whole: say so (the window's own reason). With none up, the usual reason.
+            capture_status=screen.ConfirmationShown()?L"確認の内容を窓に描けていません。窓を大きくしてください。何も書いていません。":D810StatusOrOfferText(screen,ready);
             return true;
         }
-        if(screen.ConfirmShownPlan(ready))capture_status=screen.RunIsChosen()?screen.OfferText(ready):L"CAM-B に書いています（項目ごとに1回だけ）…";
-        else capture_status=screen.StatusLine().empty()?screen.OfferText(ready):screen.StatusLine();
+        if(screen.ConfirmShownPlan(ready))capture_status=D810ConfirmStartedText(screen,ready);
+        else capture_status=D810StatusOrOfferText(screen,ready);
         return true;
     }
     if(id==408 && control==settings_discard_button){screen.DiscardPlan();capture_status=screen.StatusLine();return true;}
@@ -478,47 +397,33 @@ bool HandleSettingsWriteCommand(int id,WORD code,HWND control){
         return true;
     }
     if(id==kPanelOpenButtonId && control==settings_panel_open_button){
-        if(ready){
+        auto host=SettingsHostNow();host.ready=ready;
+        const auto press=settings_panel_live.PressOpen(screen,host);
+        if(press.action==D810SettingsPanelLiveHold::OpenAction::ReadNow){
             // Live is stopped and closed already (stopped by hand): read both cameras for the panel.
             if(screen.RequestPanelOpen(ready)){review_visible=false;capture_status=screen.OfferText(ready);}
             else capture_status=screen.OfferText(ready);
-        }else if(SettingsPanelMayStopLive()){
+        }else if(press.action==D810SettingsPanelLiveHold::OpenAction::StopLive){
             // Live runs: stop it by the "ライブ停止" button's own path; the timer opens the panel when both sessions are closed.
             const auto stops_before=manual_preview_stops;
             SendMessageW(GetParent(control),WM_COMMAND,MAKEWPARAM(403,BN_CLICKED),reinterpret_cast<LPARAM>(session_button));
             if(manual_preview_stops==stops_before+1){
-                settings_panel_open_pending=true;settings_panel_stopped_live=true;settings_panel_pending_since=Clock::now();++settings_panel_auto_stops;
-                capture_status+=L"（止まったら、両台の設定を読んで、設定の画面を開きます）";
-                Log("settings_write_ui_panel_live_stop=1 capture_requests=0 setting_writes=0");
+                settings_panel_live.LiveStopTaken(Clock::now());
+                capture_status+=D810SettingsPanelLiveHold::kLiveStopNotice;
+                Log(D810SettingsPanelLiveHold::kLiveStopLog);
             }
-        }else if(!screen.Status().capture_allowed){
-            capture_status=L"撮影を止めている間は、設定の画面を開くために、ライブを自動では止めません。先に「ライブ停止」を押してください。";
-        }else capture_status=L"今は設定の画面を開けません（撮影・読み取りの途中、または両台の切断を確かめられていません）。";
+        }else capture_status=press.text;
         return true;
     }
     if(id==kPanelCloseButtonId && control==settings_panel_close_button){
-        if(screen.PanelCloseOffered()){
-            const bool restart=SettingsPanelWillRestartLive(); // before the panel goes: it knows how its last camera operation ended
-            const bool stopped_by_panel=settings_panel_stopped_live;
-            screen.ClosePanel();
-            const std::wstring closed=screen.StatusLine();
-            if(restart){
-                // The panel stopped Live and took its place: Live starts again, by the "ライブ再開" button's own path.
-                ++settings_panel_auto_restarts;
-                Log("settings_write_ui_panel_live_restart=1 setting_writes=0");
-                SendMessageW(GetParent(control),WM_COMMAND,MAKEWPARAM(403,BN_CLICKED),reinterpret_cast<LPARAM>(session_button));
-                capture_status+=L" "+closed;
-            }else{
-                ClearSettingsPanelLiveFlags();
-                // Why Live stays stopped, and how to get it back; the "ライブ再開" button is named only where it can be pressed.
-                const wchar_t* why=settings_close_failed?L" カメラとの接続を閉じられなかったため、ライブは再開できません。この画面を閉じて、本体・USB接続を確認してください。":
-                    capture_restart_blocked?L" 撮影に失敗したあとのため、ライブは再開できません。この画面を閉じて、もう一度起動してください。":
-                    !screen.Status().capture_allowed?L" 撮影を止めているため、ライブは自動では再開しません。「ライブ再開」で再開できます。":
-                    !stopped_by_panel?L" ライブは止まったままです（この画面を開く前から止まっていたため、自動では再開しません）。「ライブ再開」で再開できます。":
-                    L" ライブは止まったままです。「ライブ再開」で再開できます。";
-                capture_status=closed+why;
-            }
-        }
+        auto host=SettingsHostNow();host.ready=ready;
+        const auto press=settings_panel_live.PressClose(screen,host);
+        if(press.action==D810SettingsPanelLiveHold::CloseAction::RestartLive){
+            // The panel stopped Live and took its place: Live starts again, by the "ライブ再開" button's own path.
+            Log(press.log);
+            SendMessageW(GetParent(control),WM_COMMAND,MAKEWPARAM(403,BN_CLICKED),reinterpret_cast<LPARAM>(session_button));
+            capture_status+=press.text;
+        }else if(press.action==D810SettingsPanelLiveHold::CloseAction::LiveStays)capture_status=press.text;
         return true;
     }
     // "N 件を書き込む…": reads both cameras again and puts up the confirmation of the picks. It sends nothing itself; the
@@ -530,13 +435,13 @@ bool HandleSettingsWriteCommand(int id,WORD code,HWND control){
     }
     if(id==kPanelCancelButtonId && control==settings_panel_cancel_button){
         const auto dropped=screen.PanelCancelAll();SyncSettingsPanelSelection(true);
-        capture_status=dropped?L"変更予定 "+std::to_wstring(dropped)+L" 件を取り消しました。何も書いていません。":screen.PanelSummaryText();
+        capture_status=D810PanelCancelText(dropped,screen);
         return true;
     }
     if(id>=kPanelSameBaseId && id<kPanelSameBaseId+static_cast<int>(kD810ChoiceItemCount) && control==settings_panel_same_buttons[id-kPanelSameBaseId]){
         const auto item=static_cast<D810ChoiceItem>(id-kPanelSameBaseId);
         const bool accepted=screen.PanelPickSameAsA(item);
-        Log(std::string("settings_write_ui_pick_same_as_a item=")+D810WriteItemOf(D810ChoiceWriteItem(item)).name+" accepted="+std::to_string(accepted)+" setting_writes=0 camera_operations=0");
+        Log(D810PanelSameAsALog(item,accepted));
         if(accepted){++settings_panel_picks;SyncSettingsPanelSelection(true);}
         capture_status=screen.PanelSummaryText();
         return true;
@@ -544,7 +449,8 @@ bool HandleSettingsWriteCommand(int id,WORD code,HWND control){
     return false;
 }
 // Every timer tick, after the preview's own button states: take a finished result, follow the state, and hold the
-// capture buttons while capture is held or a write runs.
+// capture buttons while capture is held or a write runs. Which control stands and may be pressed is the shared decision
+// (D810SettingsControls); the window sets its controls to it.
 void SettingsWriteTimer(){
     if(!settings_write)return;
     auto& screen=*settings_write->screen;
@@ -555,55 +461,49 @@ void SettingsWriteTimer(){
         if(screen.CloseFailed())settings_close_failed=true; // as stage A: no further read, write or Live restart
     }else if(!screen.Busy() && ++settings_write_refresh_ticks>=40){settings_write_refresh_ticks=0;screen.Refresh();}
     const bool ready=CanReadSettings(),shown=preview_joined && !closing;
-    if(settings_panel_open_pending){
-        // Live was stopped for the panel: read when both sessions are closed, give up when something else got in the way.
-        const bool too_long=Clock::now()-settings_panel_pending_since>kSettingsPanelPendingLimit;
-        if(closing || capture_pending || capture_future.valid() || capture_restart_blocked || settings_close_failed || !screen.Status().capture_allowed || too_long){
-            ClearSettingsPanelLiveFlags();
-            capture_status=too_long?L"設定の画面は開きませんでした。ライブの停止が終わらなかったためです。ライブが止まったら「両台の設定を読む」か「カメラの設定」を、動いていれば「ライブ停止」を押してください。":
-                L"設定の画面は開きませんでした。撮影の止めが掛かっているか、撮影の失敗・窓を閉じる途中・切断の失敗のためです。ライブは「ライブ停止」「ライブ再開」で操作できます。";
-            Log("settings_write_ui_panel_open_given_up=1 setting_writes=0");
-        }else if(ready){
-            settings_panel_open_pending=false;
+    {   // Live was stopped for the panel: read when both sessions are closed, give up when something else got in the way.
+        auto host=SettingsHostNow();host.ready=ready;
+        const auto pending=settings_panel_live.PendingTick(screen,host,Clock::now());
+        if(pending.step==D810SettingsPanelLiveHold::PendingStep::GaveUp){
+            capture_status=pending.text;
+            Log(pending.log);
+        }else if(pending.step==D810SettingsPanelLiveHold::PendingStep::ReadNow){
             if(screen.RequestPanelOpen(ready)){review_visible=false;capture_status=screen.OfferText(ready);}
             else capture_status=screen.OfferText(ready);
         }
     }
-    if(!screen.PanelOpen() && !settings_panel_open_pending && !screen.Busy())settings_panel_stopped_live=false; // the panel did not open: it holds no Live
-    const bool confirming=screen.Step()==D810WriteScreenStep::Confirming;
-    ShowSettingsWriteButton(settings_copy_button,shown,screen.CopyOffered(ready));
-    ShowSettingsWriteButton(settings_reread_button,shown,screen.RereadOffered(ready));
-    ShowSettingsWriteButton(settings_confirm_button,shown && confirming,screen.ConfirmOffered(ready) && SettingsWriteConfirmPressable(GetParent(settings_confirm_button)));
-    ShowSettingsWriteButton(settings_discard_button,shown && confirming,confirming && !screen.Busy());
-    {   // The settings panel: its buttons (never together with the confirmation's), its drop-downs and the picks they show.
-        const bool panel=screen.PanelOpen(),panel_shown=shown && panel;
-        // Offered also while Live runs (the panel then stops it first), not while it is being stopped for the panel.
-        ShowSettingsWriteButton(settings_panel_open_button,!panel && !closing && !confirming && (shown || settings_panel_open_pending || SettingsPanelLiveStoppable()),!settings_panel_open_pending && (screen.PanelOpenOffered(ready) || SettingsPanelMayStopLive()));
-        ShowSettingsWriteButton(settings_panel_close_button,panel_shown && !confirming,screen.PanelCloseOffered());
-        if(panel_shown){
-            // The name says what closing does: only a panel that stopped Live itself gives it back.
-            const wchar_t* wanted=SettingsPanelWillRestartLive()?L"閉じてライブに戻る":L"設定の画面を閉じる";
-            wchar_t named[64]{};GetWindowTextW(settings_panel_close_button,named,64);
-            if(std::wstring(named)!=wanted)SetWindowTextW(settings_panel_close_button,wanted);
-        }
-        ShowSettingsWriteButton(settings_panel_cancel_button,panel_shown && !confirming,screen.PanelEditable() && screen.PanelEntryCount()>0);
-        // "N 件を書き込む…" is offered by the screen: a change is planned and nothing else holds the cameras.
-        ShowSettingsWriteButton(settings_panel_write_button,panel_shown && !confirming,screen.ChosenOffered(ready));
-        if(panel_shown){
-            if(screen.PanelSerial()!=settings_panel_built_serial){RebuildSettingsPanelCombos();settings_panel_built_serial=screen.PanelSerial();SyncSettingsPanelSelection(true);settings_panel_synced_serial=screen.DraftSerial();}
-            else if(screen.DraftSerial()!=settings_panel_synced_serial){SyncSettingsPanelSelection(false);settings_panel_synced_serial=screen.DraftSerial();}
-            const std::wstring write_text=SettingsPanelWriteButtonText();
-            wchar_t shown_text[64]{};GetWindowTextW(settings_panel_write_button,shown_text,64);
-            if(write_text!=shown_text)SetWindowTextW(settings_panel_write_button,write_text.c_str());
-        }
-        const auto* model=screen.Panel();
-        for(int camera=0;camera<2;++camera)for(int item=0;item<static_cast<int>(kD810ChoiceItemCount);++item){
-            const bool editable=panel_shown && model && !settings_panel_cell_broken[camera][item] && screen.PanelEditable() && model->At(SettingsPanelCamera(camera),static_cast<D810ChoiceItem>(item)).Editable();
-            ShowSettingsWriteButton(settings_panel_combos[camera][item],panel_shown,editable);
-        }
-        for(int item=0;item<static_cast<int>(kD810ChoiceItemCount);++item)
-            ShowSettingsWriteButton(settings_panel_same_buttons[item],panel_shown,panel_shown && screen.PanelSameAsAOffered(static_cast<D810ChoiceItem>(item)));
+    settings_panel_live.Settle(screen); // the panel did not open: it holds no Live
+    const bool panel_shown=shown && screen.PanelOpen();
+    if(panel_shown){
+        // The drop-downs follow the panel's model and the picks before their states are set.
+        if(screen.PanelSerial()!=settings_panel_built_serial){RebuildSettingsPanelCombos();settings_panel_built_serial=screen.PanelSerial();SyncSettingsPanelSelection(true);settings_panel_synced_serial=screen.DraftSerial();}
+        else if(screen.DraftSerial()!=settings_panel_synced_serial){SyncSettingsPanelSelection(false);settings_panel_synced_serial=screen.DraftSerial();}
     }
+    // The button states use the conditions read at the top of the tick (`ready`, `shown`), as the preview always did.
+    auto host=SettingsHostNow();host.ready=ready;host.shown=shown;
+    const auto controls=D810SettingsControls(screen,settings_panel_live,host,SettingsWriteConfirmPressable(GetParent(settings_confirm_button)),settings_panel_cell_broken);
+    const auto show=[](HWND button,const D810ControlState& state){ShowSettingsWriteButton(button,state.shown,state.enabled);};
+    show(settings_copy_button,controls.copy);
+    show(settings_reread_button,controls.reread);
+    show(settings_confirm_button,controls.confirm);
+    show(settings_discard_button,controls.discard);
+    // The settings panel: its buttons (never together with the confirmation's), its drop-downs and the picks they show.
+    show(settings_panel_open_button,controls.panel_open);
+    show(settings_panel_close_button,controls.panel_close);
+    if(panel_shown){
+        // The name says what closing does: only a panel that stopped Live itself gives it back.
+        wchar_t named[64]{};GetWindowTextW(settings_panel_close_button,named,64);
+        if(std::wstring(named)!=controls.panel_close_label)SetWindowTextW(settings_panel_close_button,controls.panel_close_label.c_str());
+    }
+    show(settings_panel_cancel_button,controls.panel_cancel);
+    show(settings_panel_write_button,controls.panel_write);
+    if(panel_shown){
+        wchar_t shown_text[64]{};GetWindowTextW(settings_panel_write_button,shown_text,64);
+        if(controls.panel_write_label!=shown_text)SetWindowTextW(settings_panel_write_button,controls.panel_write_label.c_str());
+    }
+    for(int camera=0;camera<2;++camera)for(int item=0;item<static_cast<int>(kD810ChoiceItemCount);++item)
+        show(settings_panel_combos[camera][item],controls.picks[camera][item]);
+    for(int item=0;item<static_cast<int>(kD810ChoiceItemCount);++item)show(settings_panel_same_buttons[item],controls.same_as_a[item]);
     if(review_button && screen.View())EnableWindow(review_button,FALSE); // the view (confirmation or result) is drawn before a picture
     if(screen.Busy() || !screen.Status().capture_allowed){
         for(auto button:capture_buttons)if(button)EnableWindow(button,FALSE);
