@@ -1041,7 +1041,7 @@ struct RecalibrationRow {
     add(K::warning,RecalibrationNoUndoText());
     add(K::notice,RecalibrationAbortedText());
     add(K::notice,RecalibrationQuitText());
-    add(K::notice,RecalibrationShotFailedText());
+    add(K::warning,RecalibrationShotFailedText());
     add(K::notice,RecalibrationNotCalibratedText(true));
     add(K::notice,RecalibrationNotCalibratedText(false));
     for(const auto state:{RecalibrationMarkState::unchecked,RecalibrationMarkState::line_not_met,RecalibrationMarkState::unknown})

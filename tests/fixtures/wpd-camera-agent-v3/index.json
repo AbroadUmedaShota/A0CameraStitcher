@@ -1601,7 +1601,7 @@
         "resultCode": "Calibration",
         "phase": "idle",
         "mark": "checked",
-        "note": "the answer of v4 sample state-cal-idle-mat-failed (the calibration block only)"
+        "note": "the answer of v4 sample state-cal-idle-mat-failed (the calibration block only), with the row of the failed shot as a warning row (the kind of docs/HARDWARE_CAMERA_AGENT_WPD_DUAL_V3.md; the v4 sample had a notice row)"
       },
       {
         "id": "calibration-state-result-unusable",
