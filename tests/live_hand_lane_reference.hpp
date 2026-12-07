@@ -289,6 +289,29 @@ struct OldWindowHand {
         SetLiveNotice(LiveReturnToAutomaticText(result,photo_waiting,returning,before.bake_failed),
             result.outcome==LiveHandOutcome::accepted || (result.outcome==LiveHandOutcome::refused_not_drawn && !before.bake_failed));
     }
+    // The button "自動調整" as the window had it before it called the lane (AskLiveEstimate at 4475cefd): the same statements over the screen of the test.
+    bool AskLiveEstimate(const std::shared_ptr<const FixedPreviewPlan>& drawn){
+        if(!screen.runtime || !screen.runtime->Enabled())return false;
+        {
+            const auto status=screen.runtime->Status();
+            if(status.placement.photo_corrected_wanted){
+                LiveHandLog("C ui_live_estimate_requested=1 result=photo-correction-drawing quality_accepted=0");
+                SetLiveNotice(LiveEstimateRefusedByPhotoCorrectionText(),true);
+                return true;
+            }
+            const bool awaiting_draw=(status.placement.hand_wanted.has_value() || (hand_undrawn && !screen.runtime->DrawnWithPlacement(drawn))) && !status.bake_failed;
+            if((LiveHandBusy() || hand_queued_presses || awaiting_draw) && !status.placement.capturing){
+                LiveHandLog("C ui_live_estimate_requested=1 result=hand-busy presses_waiting="+std::to_string(hand_queued_presses)+" awaiting_draw="+(awaiting_draw?"1":"0")+" quality_accepted=0");
+                if(live_notice!=LiveEstimateRefusedByHandText())SetLiveNotice(LiveEstimateRefusedByHandText());
+                return true;
+            }
+        }
+        const auto result=screen.runtime->RequestEstimate(LiveEstimateAsk::button);
+        LiveHandLog(std::string("C ui_live_estimate_requested=1 result=")+(result==LiveAskResult::accepted?"accepted":result==LiveAskResult::capturing?"capturing":"busy")+" quality_accepted=0");
+        if(result!=LiveAskResult::busy)SetLiveNotice(LiveEstimateRefusedText(result));
+        if(result==LiveAskResult::accepted)hand_undrawn=false;
+        return true;
+    }
 };
 
 }
