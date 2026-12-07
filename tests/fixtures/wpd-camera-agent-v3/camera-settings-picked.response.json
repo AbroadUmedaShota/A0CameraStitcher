@@ -1,0 +1,461 @@
+{
+  "schemaVersion": "a0.camera-agent.wpd-dual.v3",
+  "simulation": false,
+  "marker": "WpdDual",
+  "requestId": "wd-0901",
+  "success": true,
+  "resultCode": "CameraSettings",
+  "payload": {
+    "step": "idle",
+    "busy": false,
+    "captureHeld": false,
+    "offer": "「A の設定を B に写す」: 両台の露出の 5 項目とホワイトバランス・測光を読みます。CAM-B に書くのは ISO感度・シャッター速度・絞り・ホワイトバランス・測光 だけで、ほかは読むだけです。書く内容は確定の前に表示します。",
+    "notice": "変更予定 2 件（まだ何も書いていません）。",
+    "controls": [
+      {
+        "control": "openPanel",
+        "label": "カメラの設定",
+        "shown": false,
+        "enabled": false
+      },
+      {
+        "control": "closePanel",
+        "label": "設定の画面を閉じる",
+        "shown": true,
+        "enabled": true
+      },
+      {
+        "control": "cancelPicks",
+        "label": "変更を取り消す",
+        "shown": true,
+        "enabled": true
+      },
+      {
+        "control": "planPicks",
+        "label": "2 件を書き込む…",
+        "shown": true,
+        "enabled": true
+      },
+      {
+        "control": "copyAToB",
+        "label": "A の設定を B に写す",
+        "shown": true,
+        "enabled": true
+      },
+      {
+        "control": "reread",
+        "label": "設定を読み直す",
+        "shown": true,
+        "enabled": true
+      },
+      {
+        "control": "confirmWrite",
+        "label": "書き込む（1回だけ）",
+        "shown": false,
+        "enabled": false
+      },
+      {
+        "control": "discardPlan",
+        "label": "やめる",
+        "shown": false,
+        "enabled": false
+      }
+    ],
+    "panel": {
+      "serial": 1,
+      "stale": false,
+      "title": "カメラの設定（ライブは止めています。値を選んだだけでは、カメラには何も送りません）",
+      "headers": [
+        "項目",
+        "CAM-A（左・基準）",
+        "差",
+        "CAM-B（右）",
+        "B を A に揃える"
+      ],
+      "rows": [
+        {
+          "item": "exposureMode",
+          "label": "露出モード",
+          "difference": "=",
+          "cameras": [
+            {
+              "alias": "CAM-A",
+              "value": "M（読むだけ）",
+              "note": "",
+              "entries": [],
+              "selected": null,
+              "pick": null
+            },
+            {
+              "alias": "CAM-B",
+              "value": "M（読むだけ）",
+              "note": "",
+              "entries": [],
+              "selected": null,
+              "pick": null
+            }
+          ],
+          "sameAsA": null
+        },
+        {
+          "item": "isoAuto",
+          "label": "ISO感度自動制御",
+          "difference": "=",
+          "cameras": [
+            {
+              "alias": "CAM-A",
+              "value": "OFF（読むだけ）",
+              "note": "",
+              "entries": [],
+              "selected": null,
+              "pick": null
+            },
+            {
+              "alias": "CAM-B",
+              "value": "OFF（読むだけ）",
+              "note": "",
+              "entries": [],
+              "selected": null,
+              "pick": null
+            }
+          ],
+          "sameAsA": null
+        },
+        {
+          "item": "iso",
+          "label": "ISO感度",
+          "difference": "=",
+          "cameras": [
+            {
+              "alias": "CAM-A",
+              "value": "",
+              "note": "",
+              "entries": [
+                {
+                  "label": "64",
+                  "pickable": true
+                },
+                {
+                  "label": "100",
+                  "pickable": true
+                },
+                {
+                  "label": "200",
+                  "pickable": true
+                },
+                {
+                  "label": "400",
+                  "pickable": true
+                },
+                {
+                  "label": "800",
+                  "pickable": true
+                },
+                {
+                  "label": "1600",
+                  "pickable": true
+                }
+              ],
+              "selected": 1,
+              "pick": {
+                "shown": true,
+                "enabled": true
+              }
+            },
+            {
+              "alias": "CAM-B",
+              "value": "",
+              "note": "＊変更予定",
+              "entries": [
+                {
+                  "label": "64",
+                  "pickable": true
+                },
+                {
+                  "label": "100",
+                  "pickable": true
+                },
+                {
+                  "label": "200",
+                  "pickable": true
+                },
+                {
+                  "label": "400",
+                  "pickable": true
+                },
+                {
+                  "label": "800",
+                  "pickable": true
+                },
+                {
+                  "label": "1600",
+                  "pickable": true
+                }
+              ],
+              "selected": 2,
+              "pick": {
+                "shown": true,
+                "enabled": true
+              }
+            }
+          ],
+          "sameAsA": {
+            "label": "A と同じにする",
+            "shown": true,
+            "enabled": true
+          }
+        },
+        {
+          "item": "shutterSpeed",
+          "label": "シャッター速度",
+          "difference": "=",
+          "cameras": [
+            {
+              "alias": "CAM-A",
+              "value": "",
+              "note": "",
+              "entries": [
+                {
+                  "label": "1/250",
+                  "pickable": true
+                },
+                {
+                  "label": "1/125",
+                  "pickable": true
+                },
+                {
+                  "label": "1/60",
+                  "pickable": true
+                },
+                {
+                  "label": "1/30",
+                  "pickable": true
+                }
+              ],
+              "selected": 1,
+              "pick": {
+                "shown": true,
+                "enabled": true
+              }
+            },
+            {
+              "alias": "CAM-B",
+              "value": "",
+              "note": "",
+              "entries": [
+                {
+                  "label": "1/250",
+                  "pickable": true
+                },
+                {
+                  "label": "1/125",
+                  "pickable": true
+                },
+                {
+                  "label": "1/60",
+                  "pickable": true
+                },
+                {
+                  "label": "1/30",
+                  "pickable": true
+                }
+              ],
+              "selected": 1,
+              "pick": {
+                "shown": true,
+                "enabled": true
+              }
+            }
+          ],
+          "sameAsA": {
+            "label": "A と同じにする",
+            "shown": true,
+            "enabled": true
+          }
+        },
+        {
+          "item": "aperture",
+          "label": "絞り",
+          "difference": "=",
+          "cameras": [
+            {
+              "alias": "CAM-A",
+              "value": "",
+              "note": "",
+              "entries": [
+                {
+                  "label": "f/5.6",
+                  "pickable": true
+                },
+                {
+                  "label": "f/8",
+                  "pickable": true
+                },
+                {
+                  "label": "f/11",
+                  "pickable": true
+                }
+              ],
+              "selected": 1,
+              "pick": {
+                "shown": true,
+                "enabled": true
+              }
+            },
+            {
+              "alias": "CAM-B",
+              "value": "",
+              "note": "",
+              "entries": [
+                {
+                  "label": "f/5.6",
+                  "pickable": true
+                },
+                {
+                  "label": "f/8",
+                  "pickable": true
+                },
+                {
+                  "label": "f/11",
+                  "pickable": true
+                }
+              ],
+              "selected": 1,
+              "pick": {
+                "shown": true,
+                "enabled": true
+              }
+            }
+          ],
+          "sameAsA": {
+            "label": "A と同じにする",
+            "shown": true,
+            "enabled": true
+          }
+        },
+        {
+          "item": "whiteBalance",
+          "label": "ホワイトバランス",
+          "difference": "=",
+          "cameras": [
+            {
+              "alias": "CAM-A",
+              "value": "",
+              "note": "＊変更予定",
+              "entries": [
+                {
+                  "label": "オート (0x0002)",
+                  "pickable": true
+                },
+                {
+                  "label": "晴天 (0x0004)",
+                  "pickable": true
+                },
+                {
+                  "label": "曇天 (0x8010)",
+                  "pickable": true
+                }
+              ],
+              "selected": 2,
+              "pick": {
+                "shown": true,
+                "enabled": true
+              }
+            },
+            {
+              "alias": "CAM-B",
+              "value": "",
+              "note": "",
+              "entries": [
+                {
+                  "label": "オート (0x0002)",
+                  "pickable": true
+                },
+                {
+                  "label": "晴天 (0x0004)",
+                  "pickable": true
+                },
+                {
+                  "label": "曇天 (0x8010)",
+                  "pickable": true
+                }
+              ],
+              "selected": 1,
+              "pick": {
+                "shown": true,
+                "enabled": true
+              }
+            }
+          ],
+          "sameAsA": {
+            "label": "A と同じにする",
+            "shown": true,
+            "enabled": true
+          }
+        },
+        {
+          "item": "metering",
+          "label": "測光",
+          "difference": "=",
+          "cameras": [
+            {
+              "alias": "CAM-A",
+              "value": "",
+              "note": "",
+              "entries": [
+                {
+                  "label": "中央重点 (0x0002)",
+                  "pickable": true
+                },
+                {
+                  "label": "マルチパターン (0x0003)",
+                  "pickable": true
+                },
+                {
+                  "label": "スポット (0x0004)",
+                  "pickable": true
+                }
+              ],
+              "selected": 1,
+              "pick": {
+                "shown": true,
+                "enabled": true
+              }
+            },
+            {
+              "alias": "CAM-B",
+              "value": "",
+              "note": "",
+              "entries": [
+                {
+                  "label": "中央重点 (0x0002)",
+                  "pickable": true
+                },
+                {
+                  "label": "マルチパターン (0x0003)",
+                  "pickable": true
+                },
+                {
+                  "label": "スポット (0x0004)",
+                  "pickable": true
+                }
+              ],
+              "selected": 1,
+              "pick": {
+                "shown": true,
+                "enabled": true
+              }
+            }
+          ],
+          "sameAsA": {
+            "label": "A と同じにする",
+            "shown": true,
+            "enabled": true
+          }
+        }
+      ],
+      "summary": "変更予定 2 件（まだ何も書いていません）。"
+    },
+    "view": null
+  }
+}

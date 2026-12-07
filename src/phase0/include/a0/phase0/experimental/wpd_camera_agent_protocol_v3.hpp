@@ -79,9 +79,12 @@ inline constexpr std::uint32_t kWpdAgentV3HoldSerialBits = 31;
 inline constexpr std::size_t kWpdAgentV3ControlLedgerCapacity = 1024;
 inline constexpr std::size_t kWpdAgentV3StepLedgerCapacity = 65'536;
 inline constexpr std::size_t kWpdAgentV3FocusLedgerCapacity = 65'536;
+// The optional camera settings press has a table of its own as well (provisional): the picks of the panel are many.
+inline constexpr std::size_t kWpdAgentV3SettingsLedgerCapacity = 65'536;
 
-// The base operations follow v2. Recording destination preparation is optional.
-enum class WpdAgentV3Operation { Hello, State, Press, Frame, CompositeFrame, RecordingDestinationPreparation };
+// The base operations follow v2. Recording destination preparation and the camera settings are optional: an
+// Agent that does not offer them refuses them as an operation it does not know.
+enum class WpdAgentV3Operation { Hello, State, Press, Frame, CompositeFrame, RecordingDestinationPreparation, CameraSettings };
 // The 21 refusal codes are the ones of v2, in the same order; only the sentence
 // of WpdDualProtocolRequired is the one of v3.
 using WpdAgentV3Rejection = WpdAgentV2Rejection;
@@ -106,6 +109,11 @@ enum class WpdAgentV3Press {
     // presses of the table, so its number follows the last of them; on the
     // wire it is its name only.
     PrepareRecordingDestination,
+    // Outside the fixed press table as well, and optional: see
+    // kWpdAgentV3CameraSettingsPressName. One press for every control of the
+    // camera settings panel; its `action` says which. It names a camera, an
+    // item and the place of an entry in a list the Agent made, never a value.
+    CameraSettings,
 };
 
 // The codes of PressNotAllowed, in the order of the refusal table of `hello`.
@@ -138,6 +146,30 @@ enum class WpdAgentV3FocusStatus { Idle, Running, Completed, Refused, Uncertain 
 // table, in the spelling of the report's ConfirmedPositionSource.
 enum class WpdAgentV3PlacementSource { None, FixedCondition, Manual, AfterCapture, AutoStart, AutoButton };
 enum class WpdAgentV3RecordingDestinationPreparationStatus { Idle, Running, Finished };
+// The camera settings (optional, #416). The operator app sends which control was pressed and, for a pick, the camera, the item
+// and the place of the entry in the list the Agent sent; the Agent takes the value back from its own read of the camera. Neither
+// direction carries a value of a setting, a property code or a number to write.
+// The actions of the CameraSettings press: one per control of the development preview's settings panel.
+enum class WpdAgentV3CameraSettingsAction {
+    OpenPanel,
+    ClosePanel,
+    Pick,
+    PickSameAsA,
+    CancelPicks,
+    PlanPicks,
+    CopyAToB,
+    ConfirmWrite,
+    DiscardPlan,
+    Reread,
+};
+// The five items whose value may be picked, in the order of the panel (and of D810ChoiceItem).
+enum class WpdAgentV3CameraSettingsItem { Iso, ShutterSpeed, Aperture, WhiteBalance, Metering };
+// The rows of the panel, top to bottom: the two that are only read, then the five that may be picked.
+enum class WpdAgentV3CameraSettingsRowItem { ExposureMode, IsoAuto, Iso, ShutterSpeed, Aperture, WhiteBalance, Metering };
+// The step of the settings screen, in the order of D810WriteScreenStep.
+enum class WpdAgentV3CameraSettingsStep { Idle, ReadingForPlan, Confirming, Writing, Rereading, ReadingForPanel, ReadingForChosen };
+// The eight buttons of the settings screen, in the order the state lists them. Each is named after the action its press sends.
+enum class WpdAgentV3CameraSettingsControl { OpenPanel, ClosePanel, CancelPicks, PlanPicks, CopyAToB, Reread, ConfirmWrite, DiscardPlan };
 enum class WpdAgentV3CaptureStatus { None, StoppingLive, Capturing, Composing, Ended };
 enum class WpdAgentV3ResultKind { Composite, OriginalsOnly, None };
 enum class WpdAgentV3CameraSide { NotSent, Complete, Deadline, Failed, Uncertain };
@@ -224,8 +256,30 @@ enum class WpdAgentV3PhotoTiltFigure {
 // Names (the order of each table is the order of its enum)
 // ---------------------------------------------------------------------------
 
-inline constexpr std::array<std::string_view, 6> kWpdAgentV3OperationNames{
-    "hello", "state", "press", "frame", "compositeFrame", "recordingDestinationPreparation"};
+inline constexpr std::array<std::string_view, 7> kWpdAgentV3OperationNames{
+    "hello", "state", "press", "frame", "compositeFrame", "recordingDestinationPreparation", "cameraSettings"};
+inline constexpr std::string_view kWpdAgentV3ResultCameraSettings = "CameraSettings";
+inline constexpr std::string_view kWpdAgentV3CameraSettingsPressName = "CameraSettings";
+inline constexpr std::array<std::string_view, 10> kWpdAgentV3CameraSettingsActionNames{
+    "openPanel", "closePanel", "pick", "pickSameAsA", "cancelPicks", "planPicks", "copyAToB", "confirmWrite", "discardPlan",
+    "reread"};
+inline constexpr std::array<std::string_view, 5> kWpdAgentV3CameraSettingsItemNames{
+    "iso", "shutterSpeed", "aperture", "whiteBalance", "metering"};
+inline constexpr std::array<std::string_view, 7> kWpdAgentV3CameraSettingsRowItemNames{
+    "exposureMode", "isoAuto", "iso", "shutterSpeed", "aperture", "whiteBalance", "metering"};
+inline constexpr std::array<std::string_view, 7> kWpdAgentV3CameraSettingsStepNames{
+    "idle", "readingForPlan", "confirming", "writing", "rereading", "readingForPanel", "readingForChosen"};
+inline constexpr std::array<std::string_view, 8> kWpdAgentV3CameraSettingsControlNames{
+    "openPanel", "closePanel", "cancelPicks", "planPicks", "copyAToB", "reread", "confirmWrite", "discardPlan"};
+// The marks of the difference column of the panel, as the development preview draws them: the same, not the same, not readable.
+inline constexpr std::array<std::string_view, 3> kWpdAgentV3CameraSettingsDifferences{"=", "\xE2\x89\xA0", "?"};
+// The place of an entry in the list of one cell: the most values a camera lists (kD810EnumMaxValues, 1,024) and the entry of the
+// value it reads now when that value cannot be picked, so 0 to 1,024.
+inline constexpr std::uint32_t kWpdAgentV3CameraSettingsMaxEntry = 1024;
+inline constexpr std::size_t kWpdAgentV3CameraSettingsMaxEntries = kWpdAgentV3CameraSettingsMaxEntry + 1U;
+// The lines of a confirmation or a result of the settings screen (provisional: a reread that names every item of both cameras with
+// the lines of the panel and of the hold is about 20).
+inline constexpr std::size_t kWpdAgentV3CameraSettingsMaxViewLines = 32;
 inline constexpr std::array<std::string_view, 3> kWpdAgentV3RecordingDestinationPreparationStatusNames{
     "idle", "running", "finished"};
 inline constexpr std::string_view kWpdAgentV3ResultRecordingDestinationPreparation =
@@ -327,17 +381,45 @@ A0_WPD_AGENT_V3_NAMES(WpdAgentV3HoldCause, kWpdAgentV3HoldCauseNames)
 A0_WPD_AGENT_V3_NAMES(WpdAgentV3SettingsStatus, kWpdAgentV3SettingsStatusNames)
 A0_WPD_AGENT_V3_NAMES(WpdAgentV3PhotoTiltState, kWpdAgentV3PhotoTiltStateNames)
 A0_WPD_AGENT_V3_NAMES(WpdAgentV3PhotoTiltFigure, kWpdAgentV3PhotoTiltFigureNames)
+A0_WPD_AGENT_V3_NAMES(WpdAgentV3CameraSettingsAction, kWpdAgentV3CameraSettingsActionNames)
+A0_WPD_AGENT_V3_NAMES(WpdAgentV3CameraSettingsItem, kWpdAgentV3CameraSettingsItemNames)
+A0_WPD_AGENT_V3_NAMES(WpdAgentV3CameraSettingsRowItem, kWpdAgentV3CameraSettingsRowItemNames)
+A0_WPD_AGENT_V3_NAMES(WpdAgentV3CameraSettingsStep, kWpdAgentV3CameraSettingsStepNames)
+A0_WPD_AGENT_V3_NAMES(WpdAgentV3CameraSettingsControl, kWpdAgentV3CameraSettingsControlNames)
 
 #undef A0_WPD_AGENT_V3_NAMES
 
 [[nodiscard]] constexpr std::string_view WpdAgentV3PressName(WpdAgentV3Press press) noexcept {
     if (press == WpdAgentV3Press::PrepareRecordingDestination) return kWpdAgentV3PrepareRecordingDestinationPressName;
+    if (press == WpdAgentV3Press::CameraSettings) return kWpdAgentV3CameraSettingsPressName;
     return wpd_agent_v3_detail::NameIn(kWpdAgentV3PressNames, press);
 }
 
 [[nodiscard]] constexpr std::optional<WpdAgentV3Press> WpdAgentV3PressFromName(std::string_view name) noexcept {
     if (name == kWpdAgentV3PrepareRecordingDestinationPressName) return WpdAgentV3Press::PrepareRecordingDestination;
+    if (name == kWpdAgentV3CameraSettingsPressName) return WpdAgentV3Press::CameraSettings;
     return wpd_agent_v3_detail::FromNameIn<WpdAgentV3Press>(kWpdAgentV3PressNames, name);
+}
+
+// The fields of each action of a CameraSettings press, besides `press`, `pressId` and `action`. Nothing else may be sent: a
+// value, a property code or a number to write has no field, and a request that carries one is refused (UnexpectedField).
+[[nodiscard]] constexpr bool WpdAgentV3CameraSettingsActionNamesCamera(WpdAgentV3CameraSettingsAction action) noexcept {
+    return action == WpdAgentV3CameraSettingsAction::Pick;
+}
+[[nodiscard]] constexpr bool WpdAgentV3CameraSettingsActionNamesItem(WpdAgentV3CameraSettingsAction action) noexcept {
+    return action == WpdAgentV3CameraSettingsAction::Pick || action == WpdAgentV3CameraSettingsAction::PickSameAsA;
+}
+[[nodiscard]] constexpr bool WpdAgentV3CameraSettingsActionNamesEntry(WpdAgentV3CameraSettingsAction action) noexcept {
+    return action == WpdAgentV3CameraSettingsAction::Pick;
+}
+// The serial of the panel the operator saw: the place of an entry and the draft mean something only for that panel.
+[[nodiscard]] constexpr bool WpdAgentV3CameraSettingsActionNamesPanel(WpdAgentV3CameraSettingsAction action) noexcept {
+    return action == WpdAgentV3CameraSettingsAction::Pick || action == WpdAgentV3CameraSettingsAction::PickSameAsA ||
+           action == WpdAgentV3CameraSettingsAction::CancelPicks || action == WpdAgentV3CameraSettingsAction::PlanPicks;
+}
+// The serial of the confirmation the operator saw: the confirm and the discard act on that confirmation only.
+[[nodiscard]] constexpr bool WpdAgentV3CameraSettingsActionNamesView(WpdAgentV3CameraSettingsAction action) noexcept {
+    return action == WpdAgentV3CameraSettingsAction::ConfirmWrite || action == WpdAgentV3CameraSettingsAction::DiscardPlan;
 }
 
 [[nodiscard]] constexpr std::string_view WpdAgentV3SuccessCode(WpdAgentV3Operation operation) noexcept {
@@ -348,6 +430,7 @@ A0_WPD_AGENT_V3_NAMES(WpdAgentV3PhotoTiltFigure, kWpdAgentV3PhotoTiltFigureNames
     case WpdAgentV3Operation::Frame: return kWpdAgentV2ResultFrame;
     case WpdAgentV3Operation::CompositeFrame: return kWpdAgentV2ResultCompositeFrame;
     case WpdAgentV3Operation::RecordingDestinationPreparation: return kWpdAgentV3ResultRecordingDestinationPreparation;
+    case WpdAgentV3Operation::CameraSettings: return kWpdAgentV3ResultCameraSettings;
     }
     return {};
 }
@@ -363,6 +446,16 @@ inline constexpr std::array<WpdAgentV3Press, 11> kWpdAgentV3Presses{
 static_assert(kWpdAgentV3Presses.size() == kWpdAgentV3PressNames.size());
 static_assert(static_cast<std::size_t>(WpdAgentV3Press::AutoAdjust) + 1U == kWpdAgentV3Presses.size());
 static_assert(static_cast<std::size_t>(WpdAgentV3Press::PrepareRecordingDestination) == kWpdAgentV3Presses.size());
+static_assert(static_cast<std::size_t>(WpdAgentV3Press::CameraSettings) == kWpdAgentV3Presses.size() + 1U);
+// A control of the settings screen sends the action of its own name.
+static_assert(kWpdAgentV3CameraSettingsControlNames[0] == kWpdAgentV3CameraSettingsActionNames[0] &&
+              kWpdAgentV3CameraSettingsControlNames[1] == kWpdAgentV3CameraSettingsActionNames[1] &&
+              kWpdAgentV3CameraSettingsControlNames[2] == kWpdAgentV3CameraSettingsActionNames[4] &&
+              kWpdAgentV3CameraSettingsControlNames[3] == kWpdAgentV3CameraSettingsActionNames[5] &&
+              kWpdAgentV3CameraSettingsControlNames[4] == kWpdAgentV3CameraSettingsActionNames[6] &&
+              kWpdAgentV3CameraSettingsControlNames[5] == kWpdAgentV3CameraSettingsActionNames[9] &&
+              kWpdAgentV3CameraSettingsControlNames[6] == kWpdAgentV3CameraSettingsActionNames[7] &&
+              kWpdAgentV3CameraSettingsControlNames[7] == kWpdAgentV3CameraSettingsActionNames[8]);
 
 // The hold kinds that stand for every camera (alias null, one at most).
 [[nodiscard]] constexpr bool IsWpdAgentV3GroupHoldKind(WpdAgentV3HoldKind kind) noexcept {
@@ -398,6 +491,10 @@ inline constexpr std::array<C, 4> kApproveCodes{C::CaptureRunning, C::SettingsMi
                                                 C::NoSettingsToApprove};
 inline constexpr std::array<C, 5> kPrepareRecordingDestinationCodes{
     C::LiveRunning, C::CaptureRunning, C::CameraHold, C::HoldRecordUnreadable, C::SettingsWriteHold};
+// No code of its own: a capture runs, the panel or the confirmation the operator saw is not the one now, Live runs where it must
+// be stopped, or the record of an earlier write holds what is asked for.
+inline constexpr std::array<C, 4> kCameraSettingsCodes{
+    C::LiveRunning, C::CaptureRunning, C::SeenSerialChanged, C::SettingsWriteHold};
 
 } // namespace wpd_agent_v3_detail
 
@@ -418,6 +515,7 @@ inline constexpr std::array<C, 5> kPrepareRecordingDestinationCodes{
     case WpdAgentV3Press::ReleaseCameraHold: return kReleaseCodes;
     case WpdAgentV3Press::ApproveCaptureSettings: return kApproveCodes;
     case WpdAgentV3Press::PrepareRecordingDestination: return kPrepareRecordingDestinationCodes;
+    case WpdAgentV3Press::CameraSettings: return kCameraSettingsCodes;
     }
     return {};
 }
@@ -622,6 +720,15 @@ struct WpdAgentV3Request {
     std::uint32_t seen_hold_serial{0};
     // ApproveCaptureSettings: the settingsSerial on the screen (1 to 2,147,483,647).
     std::uint32_t seen_settings_serial{0};
+    // CameraSettings only. `camera_alias` (above) is the camera of a pick. None of these is a value of a setting: the entry is
+    // the place in the list of the cell that the Agent sent (0 to kWpdAgentV3CameraSettingsMaxEntry), and the Agent takes the
+    // value back from its own read. The two serials are those of the panel and of the confirmation the operator saw (1 to
+    // 2,147,483,647). A field the action does not have is meaningless.
+    WpdAgentV3CameraSettingsAction settings_action{WpdAgentV3CameraSettingsAction::OpenPanel};
+    WpdAgentV3CameraSettingsItem settings_item{WpdAgentV3CameraSettingsItem::Iso};
+    std::uint32_t settings_entry{0};
+    std::uint32_t seen_panel_serial{0};
+    std::uint32_t seen_view_serial{0};
 };
 
 struct WpdAgentV3RequestParse {
@@ -676,13 +783,98 @@ namespace wpd_agent_v3_detail {
         return HasExactKeys(payload, {"press", "pressId", "seenHoldSerial"});
     case WpdAgentV3Press::ApproveCaptureSettings:
         return HasExactKeys(payload, {"press", "pressId", "seenSettingsSerial"});
+    case WpdAgentV3Press::CameraSettings:
+        // The fields depend on the action: CameraSettingsFieldsMatch.
+        return false;
     }
     return false;
 }
 
+// The fields of a CameraSettings press of `action`: press, pressId and action, then the fields of the action in this order.
+[[nodiscard]] inline std::vector<std::string_view> CameraSettingsFieldNames(WpdAgentV3CameraSettingsAction action) {
+    std::vector<std::string_view> names{"press", "pressId", "action"};
+    if (WpdAgentV3CameraSettingsActionNamesCamera(action)) names.push_back("cameraAlias");
+    if (WpdAgentV3CameraSettingsActionNamesItem(action)) names.push_back("item");
+    if (WpdAgentV3CameraSettingsActionNamesEntry(action)) names.push_back("entry");
+    if (WpdAgentV3CameraSettingsActionNamesPanel(action)) names.push_back("seenPanelSerial");
+    if (WpdAgentV3CameraSettingsActionNamesView(action)) names.push_back("seenViewSerial");
+    return names;
+}
+
+[[nodiscard]] inline bool CameraSettingsFieldsMatch(const JsonValue& payload, WpdAgentV3CameraSettingsAction action) {
+    const auto names = CameraSettingsFieldNames(action);
+    if (payload.kind != JsonKind::object || payload.object.size() != names.size()) return false;
+    return std::all_of(names.begin(), names.end(), [&payload](std::string_view name) {
+        return payload.object.contains(std::string(name));
+    });
+}
+
+// Steps 8 to 10 of a CameraSettings press (the press name was read and the press is offered): the action, then the fields of
+// the action (a missing or an extra field, among them any value), their types and ranges, then the press id, the camera and
+// the item. The order of the refusals is the one of the other presses.
+[[nodiscard]] inline WpdAgentV3RequestParse ParseCameraSettingsPress(
+    const JsonValue& payload, const std::vector<std::string>& registered_aliases, WpdAgentV3Request request) {
+    const std::string id = request.request_id;
+    // 8. The action is part of the name of the press: a missing action is a missing field, an unknown one an unknown press.
+    if (!payload.object.contains("action")) return RefuseRequest(WpdAgentV3Rejection::UnexpectedField, id);
+    const JsonValue* action = Member(payload, "action", JsonKind::string);
+    if (action == nullptr) return RefuseRequest(WpdAgentV3Rejection::InvalidFieldType, id);
+    const auto known_action = WpdAgentV3CameraSettingsActionFromName(action->string);
+    if (!known_action.has_value()) return RefuseRequest(WpdAgentV3Rejection::UnknownPress, id);
+    // 9. The fields of this action, then their types and ranges.
+    if (!CameraSettingsFieldsMatch(payload, *known_action)) return RefuseRequest(WpdAgentV3Rejection::UnexpectedField, id);
+    const JsonValue* press_id = Member(payload, "pressId", JsonKind::string);
+    if (press_id == nullptr) return RefuseRequest(WpdAgentV3Rejection::InvalidFieldType, id);
+    const JsonValue* alias = nullptr;
+    const JsonValue* item = nullptr;
+    if (WpdAgentV3CameraSettingsActionNamesCamera(*known_action)) {
+        alias = Member(payload, "cameraAlias", JsonKind::string);
+        if (alias == nullptr) return RefuseRequest(WpdAgentV3Rejection::InvalidFieldType, id);
+    }
+    if (WpdAgentV3CameraSettingsActionNamesItem(*known_action)) {
+        item = Member(payload, "item", JsonKind::string);
+        if (item == nullptr) return RefuseRequest(WpdAgentV3Rejection::InvalidFieldType, id);
+    }
+    if (WpdAgentV3CameraSettingsActionNamesEntry(*known_action)) {
+        const auto entry = ReadCount(payload.object.at("entry"), 0U, kWpdAgentV3CameraSettingsMaxEntry);
+        if (!entry.has_value()) return RefuseRequest(WpdAgentV3Rejection::InvalidFieldType, id);
+        request.settings_entry = *entry;
+    }
+    if (WpdAgentV3CameraSettingsActionNamesPanel(*known_action)) {
+        const auto seen = ReadCount(payload.object.at("seenPanelSerial"), 1U, kWpdAgentV3MaxCounter);
+        if (!seen.has_value()) return RefuseRequest(WpdAgentV3Rejection::InvalidFieldType, id);
+        request.seen_panel_serial = *seen;
+    }
+    if (WpdAgentV3CameraSettingsActionNamesView(*known_action)) {
+        const auto seen = ReadCount(payload.object.at("seenViewSerial"), 1U, kWpdAgentV3MaxCounter);
+        if (!seen.has_value()) return RefuseRequest(WpdAgentV3Rejection::InvalidFieldType, id);
+        request.seen_view_serial = *seen;
+    }
+    // 10. The values, in this order. An item outside the five has no refusal of its own: it is a value of the wrong kind.
+    if (!IsWpdAgentPressId(press_id->string)) return RefuseRequest(WpdAgentV3Rejection::InvalidPressId, id);
+    request.press = WpdAgentV3Press::CameraSettings;
+    request.press_id = press_id->string;
+    request.settings_action = *known_action;
+    if (alias != nullptr) {
+        if (!IsRegisteredAlias(alias->string, registered_aliases)) {
+            return RefuseRequest(WpdAgentV3Rejection::UnknownCameraAlias, id);
+        }
+        request.camera_alias = alias->string;
+    }
+    if (item != nullptr) {
+        const auto known_item = WpdAgentV3CameraSettingsItemFromName(item->string);
+        if (!known_item.has_value()) return RefuseRequest(WpdAgentV3Rejection::InvalidFieldType, id);
+        request.settings_item = *known_item;
+    }
+    WpdAgentV3RequestParse accepted;
+    accepted.ok = true;
+    accepted.request = std::move(request);
+    return accepted;
+}
+
 [[nodiscard]] inline WpdAgentV3RequestParse ParseRequestChecked(
     std::string_view json, const std::vector<std::string>& registered_aliases,
-    bool allow_recording_destination_preparation) {
+    bool allow_recording_destination_preparation, bool allow_camera_settings) {
     // 0. Too large: not parsed at all.
     if (json.size() > kWpdAgentMaxRequestBytes) return RefuseRequest(WpdAgentV3Rejection::RequestTooLarge);
 
@@ -726,7 +918,8 @@ namespace wpd_agent_v3_detail {
     // 6. Operation (the payload is not looked at yet).
     const auto known_operation = WpdAgentV3OperationFromName(operation->string);
     if (!known_operation.has_value() ||
-        (*known_operation == WpdAgentV3Operation::RecordingDestinationPreparation && !allow_recording_destination_preparation)) {
+        (*known_operation == WpdAgentV3Operation::RecordingDestinationPreparation && !allow_recording_destination_preparation) ||
+        (*known_operation == WpdAgentV3Operation::CameraSettings && !allow_camera_settings)) {
         return RefuseRequest(WpdAgentV3Rejection::UnsupportedOperation, request_id->string);
     }
 
@@ -741,6 +934,7 @@ namespace wpd_agent_v3_detail {
     case WpdAgentV3Operation::State:
     case WpdAgentV3Operation::CompositeFrame:
     case WpdAgentV3Operation::RecordingDestinationPreparation:
+    case WpdAgentV3Operation::CameraSettings:
         if (!payload->object.empty()) return RefuseRequest(WpdAgentV3Rejection::UnexpectedField, id);
         break;
     case WpdAgentV3Operation::Frame: {
@@ -761,8 +955,12 @@ namespace wpd_agent_v3_detail {
         // 8. The press table.
         const std::optional<WpdAgentV3Press> known_press = WpdAgentV3PressFromName(press->string);
         if (!known_press.has_value() ||
-            (*known_press == WpdAgentV3Press::PrepareRecordingDestination && !allow_recording_destination_preparation)) {
+            (*known_press == WpdAgentV3Press::PrepareRecordingDestination && !allow_recording_destination_preparation) ||
+            (*known_press == WpdAgentV3Press::CameraSettings && !allow_camera_settings)) {
             return RefuseRequest(WpdAgentV3Rejection::UnknownPress, id);
+        }
+        if (*known_press == WpdAgentV3Press::CameraSettings) {
+            return ParseCameraSettingsPress(*payload, registered_aliases, std::move(request));
         }
         // 9. The fields of this press (a missing or an extra field), then their
         // types and ranges (a serial of the wrong type, or 0 where 1 is the least).
@@ -835,11 +1033,14 @@ namespace wpd_agent_v3_detail {
 // PressAlreadySeen, PressIdTableFull, CameraNotMovable and PressNotAllowed with
 // its code, which WpdAgentV3JudgePress (wpd_camera_agent_v3_press_judge.hpp)
 // decides in that order; and the unavailable and too large pictures.
+// `allow_recording_destination_preparation` and `allow_camera_settings`: the Agent offers that optional part; otherwise its
+// operation is refused with UnsupportedOperation and its press with UnknownPress, as an Agent without it answers.
 [[nodiscard]] inline WpdAgentV3RequestParse ParseWpdAgentV3Request(
     std::string_view json, const std::vector<std::string>& registered_aliases,
-    bool allow_recording_destination_preparation = false) noexcept {
+    bool allow_recording_destination_preparation = false, bool allow_camera_settings = false) noexcept {
     try {
-        return wpd_agent_v3_detail::ParseRequestChecked(json, registered_aliases, allow_recording_destination_preparation);
+        return wpd_agent_v3_detail::ParseRequestChecked(
+            json, registered_aliases, allow_recording_destination_preparation, allow_camera_settings);
     } catch (...) {
         return wpd_agent_v3_detail::RefuseRequest(WpdAgentV3Rejection::AgentFailure);
     }
@@ -885,6 +1086,194 @@ struct WpdAgentV3RecordingDestinationPreparation {
         const auto& row = preparation.rows[index];
         if (row.alias != registered_aliases[index]) return "the preparation cameras are not in registration order";
         if (!IsWpdAgentV3DisplayText(row.text)) return "a preparation sentence is not allowed";
+    }
+    return nullptr;
+}
+
+// ---------------------------------------------------------------------------
+// The camera settings (optional, #416)
+// ---------------------------------------------------------------------------
+//
+// What the Agent's settings screen shows, made by the shared parts of the development preview (D810SettingsWriteScreen,
+// D810SettingsPanelLiveHold, D810SettingsControls and the lines around them) and carried here as they are: this header makes no
+// sentence and decides nothing. The sentences name the cameras (CAM-A, CAM-B), so they follow the rules of a sentence that may
+// name a camera alias (IsWpdAgentV3Text), 512 bytes at most each.
+
+// One control's state: whether it stands on the screen and whether it may be pressed (it is pressable when both hold).
+struct WpdAgentV3CameraSettingsControlState {
+    bool shown{false};
+    bool enabled{false};
+    friend bool operator==(const WpdAgentV3CameraSettingsControlState&, const WpdAgentV3CameraSettingsControlState&) = default;
+};
+
+// A button of the settings screen, with the name the screen gives it now.
+struct WpdAgentV3CameraSettingsButton {
+    WpdAgentV3CameraSettingsControl control{WpdAgentV3CameraSettingsControl::OpenPanel};
+    std::string label;
+    WpdAgentV3CameraSettingsControlState state;
+};
+
+// One entry of the drop-down of a cell. An entry that cannot be picked stands for "読めません" or for the value the camera reads now
+// when the application cannot set it again; a pick of it is refused.
+struct WpdAgentV3CameraSettingsEntry {
+    std::string label;
+    bool pickable{false};
+};
+
+// One camera's cell of a row. A row that is only read has `value` (with the words the preview puts after it) and no list; a row
+// that may be picked has the list, the entry the drop-down shows (none when no entry stands for what is shown) and the state of
+// the drop-down, and an empty `value`.
+struct WpdAgentV3CameraSettingsCell {
+    std::string alias;
+    std::string value;
+    // Why the cell cannot be picked, or that a change is planned. May be empty.
+    std::string note;
+    std::vector<WpdAgentV3CameraSettingsEntry> entries;
+    std::optional<std::uint32_t> selected;
+    std::optional<WpdAgentV3CameraSettingsControlState> pick;
+};
+
+// "B を A に揃える" of a row that may be picked.
+struct WpdAgentV3CameraSettingsSameAsA {
+    std::string label;
+    WpdAgentV3CameraSettingsControlState state;
+};
+
+struct WpdAgentV3CameraSettingsRow {
+    WpdAgentV3CameraSettingsRowItem item{WpdAgentV3CameraSettingsRowItem::ExposureMode};
+    std::string label;
+    // One of kWpdAgentV3CameraSettingsDifferences.
+    std::string difference;
+    // One per registered camera, in the order of hello.
+    std::vector<WpdAgentV3CameraSettingsCell> cameras;
+    std::optional<WpdAgentV3CameraSettingsSameAsA> same_as_a;
+};
+
+// The panel, while it is open.
+struct WpdAgentV3CameraSettingsPanel {
+    // Changes when the panel's values are read again; a pick or a draft press names the panel it was made on.
+    std::uint32_t serial{0};
+    // The cameras were written after the values were read: they are old until "設定を読み直す".
+    bool stale{false};
+    std::string title;
+    // The heads of the five columns.
+    std::vector<std::string> headers;
+    // The seven rows, in the order of kWpdAgentV3CameraSettingsRowItemNames.
+    std::vector<WpdAgentV3CameraSettingsRow> rows;
+    // The line under the panel.
+    std::string summary;
+};
+
+// The confirmation before a write, or the last result.
+struct WpdAgentV3CameraSettingsView {
+    // Changes whenever the view is replaced; the confirm and the discard name the confirmation they were pressed on.
+    std::uint32_t serial{0};
+    std::string title;
+    std::vector<std::string> lines;
+    bool confirmation{false};
+};
+
+struct WpdAgentV3CameraSettings {
+    WpdAgentV3CameraSettingsStep step{WpdAgentV3CameraSettingsStep::Idle};
+    // A read or a write of the cameras runs (the screen's worker).
+    bool busy{false};
+    // The record of the settings write holds the capture (what the preview draws in amber).
+    bool capture_held{false};
+    // The line above the buttons: what the copy offers or why it cannot be pressed.
+    std::string offer;
+    // The line said after the last press or the last end of a read or a write. May be empty.
+    std::string notice;
+    // The eight buttons, in the order of kWpdAgentV3CameraSettingsControlNames.
+    std::vector<WpdAgentV3CameraSettingsButton> controls;
+    std::optional<WpdAgentV3CameraSettingsPanel> panel;
+    std::optional<WpdAgentV3CameraSettingsView> view;
+};
+
+[[nodiscard]] constexpr bool IsWpdAgentV3CameraSettingsBusyStep(WpdAgentV3CameraSettingsStep step) noexcept {
+    return step == WpdAgentV3CameraSettingsStep::ReadingForPlan || step == WpdAgentV3CameraSettingsStep::Writing ||
+           step == WpdAgentV3CameraSettingsStep::Rereading || step == WpdAgentV3CameraSettingsStep::ReadingForPanel ||
+           step == WpdAgentV3CameraSettingsStep::ReadingForChosen;
+}
+
+// The rows that are only read (the exposure mode and the ISO auto control).
+[[nodiscard]] constexpr bool IsWpdAgentV3CameraSettingsReadOnlyRow(WpdAgentV3CameraSettingsRowItem item) noexcept {
+    return item == WpdAgentV3CameraSettingsRowItem::ExposureMode || item == WpdAgentV3CameraSettingsRowItem::IsoAuto;
+}
+
+// The rules of the answer to cameraSettings (the writer and the reader both hold the Agent to them).
+[[nodiscard]] inline const char* CheckWpdAgentV3CameraSettings(
+    const WpdAgentV3CameraSettings& settings, const std::vector<std::string>& registered_aliases) {
+    const auto text = [](const std::string& value, bool allow_empty) { return IsWpdAgentV3Text(value, allow_empty); };
+    if (WpdAgentV3CameraSettingsStepName(settings.step).empty()) return "the settings step is unknown";
+    if (settings.busy != IsWpdAgentV3CameraSettingsBusyStep(settings.step)) {
+        return "the settings screen is busy exactly while it reads or writes";
+    }
+    if (settings.step == WpdAgentV3CameraSettingsStep::Confirming && !(settings.view && settings.view->confirmation)) {
+        return "a confirming settings screen shows its confirmation";
+    }
+    if (!text(settings.offer, false)) return "the settings offer is not allowed";
+    if (!text(settings.notice, true)) return "the settings notice is not allowed";
+    if (settings.controls.size() != kWpdAgentV3CameraSettingsControlNames.size()) {
+        return "the settings controls are not the eight controls";
+    }
+    for (std::size_t index = 0; index < settings.controls.size(); ++index) {
+        const auto& button = settings.controls[index];
+        if (button.control != static_cast<WpdAgentV3CameraSettingsControl>(index)) {
+            return "the settings controls are not in the agreed order";
+        }
+        if (!text(button.label, false)) return "a settings control label is not allowed";
+    }
+    if (registered_aliases.empty()) return "the settings need the registered cameras";
+    if (settings.panel.has_value()) {
+        const auto& panel = *settings.panel;
+        if (panel.serial < 1U || panel.serial > kWpdAgentV3MaxCounter) return "the panel serial is out of range";
+        if (!text(panel.title, false) || !text(panel.summary, false)) return "a panel sentence is not allowed";
+        if (panel.headers.size() != 5U) return "the panel does not have five column heads";
+        for (const auto& header : panel.headers) {
+            if (!text(header, false)) return "a panel column head is not allowed";
+        }
+        if (panel.rows.size() != kWpdAgentV3CameraSettingsRowItemNames.size()) return "the panel does not have its seven rows";
+        for (std::size_t index = 0; index < panel.rows.size(); ++index) {
+            const auto& row = panel.rows[index];
+            if (row.item != static_cast<WpdAgentV3CameraSettingsRowItem>(index)) return "the panel rows are not in the agreed order";
+            if (!text(row.label, false)) return "a panel row label is not allowed";
+            if (std::find(kWpdAgentV3CameraSettingsDifferences.begin(), kWpdAgentV3CameraSettingsDifferences.end(),
+                    row.difference) == kWpdAgentV3CameraSettingsDifferences.end()) {
+                return "a panel difference is not one of the agreed marks";
+            }
+            const bool read_only = IsWpdAgentV3CameraSettingsReadOnlyRow(row.item);
+            if (read_only == row.same_as_a.has_value()) return "only a row that may be picked has the same-as-A control";
+            if (row.same_as_a && !text(row.same_as_a->label, false)) return "the same-as-A label is not allowed";
+            if (row.cameras.size() != registered_aliases.size()) return "a panel row does not have one cell per registered camera";
+            for (std::size_t camera = 0; camera < row.cameras.size(); ++camera) {
+                const auto& cell = row.cameras[camera];
+                if (cell.alias != registered_aliases[camera]) return "the panel cells are not in registration order";
+                if (!text(cell.note, true)) return "a panel cell note is not allowed";
+                if (read_only) {
+                    if (!text(cell.value, false) || !cell.entries.empty() || cell.selected.has_value() || cell.pick.has_value()) {
+                        return "a row that is only read has a value and no drop-down";
+                    }
+                    continue;
+                }
+                if (!cell.value.empty() || !cell.pick.has_value()) return "a row that may be picked has a drop-down and no value";
+                if (cell.entries.empty() || cell.entries.size() > kWpdAgentV3CameraSettingsMaxEntries) {
+                    return "a drop-down has no entry or more entries than a camera lists";
+                }
+                for (const auto& entry : cell.entries) {
+                    if (!text(entry.label, false)) return "a drop-down entry is not allowed";
+                }
+                if (cell.selected && *cell.selected >= cell.entries.size()) return "the shown entry is outside the drop-down";
+            }
+        }
+    }
+    if (settings.view.has_value()) {
+        const auto& view = *settings.view;
+        if (view.serial < 1U || view.serial > kWpdAgentV3MaxCounter) return "the view serial is out of range";
+        if (!text(view.title, false)) return "the view title is not allowed";
+        if (view.lines.size() > kWpdAgentV3CameraSettingsMaxViewLines) return "the view has more lines than the limit";
+        for (const auto& line : view.lines) {
+            if (!text(line, true)) return "a view line is not allowed";
+        }
     }
     return nullptr;
 }
@@ -1059,6 +1448,11 @@ struct WpdAgentV3PressPayload {
     std::uint32_t seen_serial{0};
     std::uint32_t seen_hold_serial{0};
     std::uint32_t seen_settings_serial{0};
+    WpdAgentV3CameraSettingsAction settings_action{WpdAgentV3CameraSettingsAction::OpenPanel};
+    WpdAgentV3CameraSettingsItem settings_item{WpdAgentV3CameraSettingsItem::Iso};
+    std::uint32_t settings_entry{0};
+    std::uint32_t seen_panel_serial{0};
+    std::uint32_t seen_view_serial{0};
 };
 
 [[nodiscard]] inline WpdAgentV3PressPayload WpdAgentV3PressPayloadOf(const WpdAgentV3Request& request) {
@@ -1071,6 +1465,11 @@ struct WpdAgentV3PressPayload {
     press.seen_serial = request.seen_serial;
     press.seen_hold_serial = request.seen_hold_serial;
     press.seen_settings_serial = request.seen_settings_serial;
+    press.settings_action = request.settings_action;
+    press.settings_item = request.settings_item;
+    press.settings_entry = request.settings_entry;
+    press.seen_panel_serial = request.seen_panel_serial;
+    press.seen_view_serial = request.seen_view_serial;
     return press;
 }
 
@@ -1539,6 +1938,37 @@ namespace wpd_agent_v3_detail {
 // Builders (the writing side of both directions)
 // ---------------------------------------------------------------------------
 
+namespace wpd_agent_v3_detail {
+
+// The fields of a CameraSettings press after its id, in the order of CameraSettingsFieldNames. There is no place for a value.
+inline void AppendCameraSettingsPressFields(std::string& payload, WpdAgentV3CameraSettingsAction action, const std::string& alias,
+    WpdAgentV3CameraSettingsItem item, std::uint32_t entry, std::uint32_t seen_panel_serial, std::uint32_t seen_view_serial) {
+    RequireBuild(!WpdAgentV3CameraSettingsActionName(action).empty());
+    payload += ",\"action\":" + Quote(WpdAgentV3CameraSettingsActionName(action));
+    if (WpdAgentV3CameraSettingsActionNamesCamera(action)) {
+        RequireBuild(IsWpdAgentCameraAlias(alias));
+        payload += ",\"cameraAlias\":" + Quote(alias);
+    }
+    if (WpdAgentV3CameraSettingsActionNamesItem(action)) {
+        RequireBuild(!WpdAgentV3CameraSettingsItemName(item).empty());
+        payload += ",\"item\":" + Quote(WpdAgentV3CameraSettingsItemName(item));
+    }
+    if (WpdAgentV3CameraSettingsActionNamesEntry(action)) {
+        RequireBuild(entry <= kWpdAgentV3CameraSettingsMaxEntry);
+        payload += ",\"entry\":" + Number(entry);
+    }
+    if (WpdAgentV3CameraSettingsActionNamesPanel(action)) {
+        RequireBuild(seen_panel_serial >= 1U && seen_panel_serial <= kWpdAgentV3MaxCounter);
+        payload += ",\"seenPanelSerial\":" + Number(seen_panel_serial);
+    }
+    if (WpdAgentV3CameraSettingsActionNamesView(action)) {
+        RequireBuild(seen_view_serial >= 1U && seen_view_serial <= kWpdAgentV3MaxCounter);
+        payload += ",\"seenViewSerial\":" + Number(seen_view_serial);
+    }
+}
+
+} // namespace wpd_agent_v3_detail
+
 [[nodiscard]] inline std::string BuildWpdAgentV3Request(const WpdAgentV3Request& request) {
     using namespace wpd_agent_v3_detail;
     RequireBuild(IsWpdAgentRequestId(request.request_id));
@@ -1548,11 +1978,16 @@ namespace wpd_agent_v3_detail {
     case WpdAgentV3Operation::State:
     case WpdAgentV3Operation::CompositeFrame:
     case WpdAgentV3Operation::RecordingDestinationPreparation:
+    case WpdAgentV3Operation::CameraSettings:
         payload = "{}";
         break;
     case WpdAgentV3Operation::Press:
         RequireBuild(IsWpdAgentPressId(request.press_id));
         payload = "{\"press\":" + Quote(WpdAgentV3PressName(request.press)) + ",\"pressId\":" + Quote(request.press_id);
+        if (request.press == WpdAgentV3Press::CameraSettings) {
+            AppendCameraSettingsPressFields(payload, request.settings_action, request.camera_alias, request.settings_item,
+                request.settings_entry, request.seen_panel_serial, request.seen_view_serial);
+        }
         if (request.press == WpdAgentV3Press::StepPosition || IsFocusPress(request.press)) {
             RequireBuild(IsWpdAgentCameraAlias(request.camera_alias));
             payload += ",\"cameraAlias\":" + Quote(request.camera_alias);
@@ -1864,6 +2299,109 @@ inline void AppendResult(std::string& output, const WpdAgentV3Result& result) {
     return output;
 }
 
+namespace wpd_agent_v3_detail {
+
+inline void AppendControlState(std::string& output, const WpdAgentV3CameraSettingsControlState& state) {
+    output += state.shown ? "\"shown\":true" : "\"shown\":false";
+    output += state.enabled ? ",\"enabled\":true" : ",\"enabled\":false";
+}
+
+inline void AppendStrings(std::string& output, const std::vector<std::string>& values) {
+    output += '[';
+    for (std::size_t index = 0; index < values.size(); ++index) {
+        if (index != 0) output += ',';
+        output += Quote(values[index]);
+    }
+    output += ']';
+}
+
+} // namespace wpd_agent_v3_detail
+
+// The answer to cameraSettings. Throws WpdAgentBuildError when the settings break a rule of CheckWpdAgentV3CameraSettings (a
+// sentence longer than 512 bytes among them), so that the client never reads what it must refuse.
+[[nodiscard]] inline std::string BuildWpdAgentV3CameraSettingsResponse(
+    std::string_view request_id, const WpdAgentV3CameraSettings& settings, const std::vector<std::string>& registered_aliases) {
+    using namespace wpd_agent_v3_detail;
+    RequireBuild(IsWpdAgentRequestId(request_id));
+    RequireBuild(IsValidWpdAgentAliasList(registered_aliases));
+    RequireBuild(CheckWpdAgentV3CameraSettings(settings, registered_aliases) == nullptr);
+    std::string output = ResponsePrefix(request_id, true, kWpdAgentV3ResultCameraSettings);
+    output += "{\"step\":" + Quote(WpdAgentV3CameraSettingsStepName(settings.step));
+    output += settings.busy ? ",\"busy\":true" : ",\"busy\":false";
+    output += settings.capture_held ? ",\"captureHeld\":true" : ",\"captureHeld\":false";
+    output += ",\"offer\":" + Quote(settings.offer);
+    output += ",\"notice\":" + Quote(settings.notice);
+    output += ",\"controls\":[";
+    for (std::size_t index = 0; index < settings.controls.size(); ++index) {
+        const auto& button = settings.controls[index];
+        if (index != 0) output += ',';
+        output += "{\"control\":" + Quote(WpdAgentV3CameraSettingsControlName(button.control));
+        output += ",\"label\":" + Quote(button.label) + ",";
+        AppendControlState(output, button.state);
+        output += '}';
+    }
+    output += "],\"panel\":";
+    if (settings.panel.has_value()) {
+        const auto& panel = *settings.panel;
+        output += "{\"serial\":" + Number(panel.serial);
+        output += panel.stale ? ",\"stale\":true" : ",\"stale\":false";
+        output += ",\"title\":" + Quote(panel.title) + ",\"headers\":";
+        AppendStrings(output, panel.headers);
+        output += ",\"rows\":[";
+        for (std::size_t index = 0; index < panel.rows.size(); ++index) {
+            const auto& row = panel.rows[index];
+            if (index != 0) output += ',';
+            output += "{\"item\":" + Quote(WpdAgentV3CameraSettingsRowItemName(row.item));
+            output += ",\"label\":" + Quote(row.label) + ",\"difference\":" + Quote(row.difference) + ",\"cameras\":[";
+            for (std::size_t camera = 0; camera < row.cameras.size(); ++camera) {
+                const auto& cell = row.cameras[camera];
+                if (camera != 0) output += ',';
+                output += "{\"alias\":" + Quote(cell.alias) + ",\"value\":" + Quote(cell.value) + ",\"note\":" + Quote(cell.note);
+                output += ",\"entries\":[";
+                for (std::size_t entry = 0; entry < cell.entries.size(); ++entry) {
+                    if (entry != 0) output += ',';
+                    output += "{\"label\":" + Quote(cell.entries[entry].label);
+                    output += cell.entries[entry].pickable ? ",\"pickable\":true}" : ",\"pickable\":false}";
+                }
+                output += "],\"selected\":" + (cell.selected ? Number(*cell.selected) : std::string("null"));
+                output += ",\"pick\":";
+                if (cell.pick) {
+                    output += '{';
+                    AppendControlState(output, *cell.pick);
+                    output += '}';
+                } else {
+                    output += "null";
+                }
+                output += '}';
+            }
+            output += "],\"sameAsA\":";
+            if (row.same_as_a) {
+                output += "{\"label\":" + Quote(row.same_as_a->label) + ",";
+                AppendControlState(output, row.same_as_a->state);
+                output += '}';
+            } else {
+                output += "null";
+            }
+            output += '}';
+        }
+        output += "],\"summary\":" + Quote(panel.summary) + "}";
+    } else {
+        output += "null";
+    }
+    output += ",\"view\":";
+    if (settings.view.has_value()) {
+        const auto& view = *settings.view;
+        output += "{\"serial\":" + Number(view.serial) + ",\"title\":" + Quote(view.title) + ",\"lines\":";
+        AppendStrings(output, view.lines);
+        output += view.confirmation ? ",\"confirmation\":true}" : ",\"confirmation\":false}";
+    } else {
+        output += "null";
+    }
+    output += "}}";
+    RequireBuild(output.size() <= kWpdAgentMaxResponseBytes);
+    return output;
+}
+
 // The answer to an accepted press: the request's fields, unchanged.
 [[nodiscard]] inline std::string BuildWpdAgentV3PressResponse(
     std::string_view request_id, const WpdAgentV3PressPayload& press) {
@@ -1872,6 +2410,10 @@ inline void AppendResult(std::string& output, const WpdAgentV3Result& result) {
     RequireBuild(IsWpdAgentPressId(press.press_id));
     std::string output = ResponsePrefix(request_id, true, kWpdAgentV2ResultPress);
     output += "{\"press\":" + Quote(WpdAgentV3PressName(press.press)) + ",\"pressId\":" + Quote(press.press_id);
+    if (press.press == WpdAgentV3Press::CameraSettings) {
+        AppendCameraSettingsPressFields(output, press.settings_action, press.camera_alias, press.settings_item,
+            press.settings_entry, press.seen_panel_serial, press.seen_view_serial);
+    }
     if (press.press == WpdAgentV3Press::StepPosition || IsFocusPress(press.press)) {
         RequireBuild(IsWpdAgentCameraAlias(press.camera_alias));
         output += ",\"cameraAlias\":" + Quote(press.camera_alias);

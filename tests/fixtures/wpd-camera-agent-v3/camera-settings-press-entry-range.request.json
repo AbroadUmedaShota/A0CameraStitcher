@@ -1,0 +1,16 @@
+{
+  "schemaVersion": "a0.camera-agent.wpd-dual.v3",
+  "simulation": false,
+  "marker": "WpdDual",
+  "requestId": "wd-0906",
+  "operation": "press",
+  "payload": {
+    "press": "CameraSettings",
+    "pressId": "c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9",
+    "action": "pick",
+    "cameraAlias": "CAM-B",
+    "item": "iso",
+    "entry": 1025,
+    "seenPanelSerial": 1
+  }
+}

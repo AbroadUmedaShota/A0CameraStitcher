@@ -47,7 +47,8 @@ public:
             std::lock_guard lock(host_mutex_);
             const bool stopping = ObserveParent() || closing_;
             const auto aliases = stopping ? std::vector<std::string>{} : session_.RegisteredAliases();
-            const auto parsed = ParseWpdAgentV3Request(request, aliases, !stopping && PreparationEnabled());
+            const auto parsed =
+                ParseWpdAgentV3Request(request, aliases, !stopping && PreparationEnabled(), !stopping && CameraSettingsEnabled());
             if (!parsed.ok) return BuildWpdAgentV3Rejection(parsed.rejection, parsed.request_id);
             if (stopping) return Failure(parsed.request.request_id);
             try {
@@ -111,6 +112,21 @@ private:
     bool PreparationEnabled() {
         if constexpr (kSessionSupportsPreparation) {
             return session_.SupportsRecordingDestinationPreparation();
+        }
+        return false;
+    }
+
+    // The camera settings (optional, #416): offered only by a session that has them and says so. Otherwise the operation is
+    // refused with UnsupportedOperation and the press with UnknownPress, as by an Agent built without them. The press itself goes
+    // to the session's Press like every other press.
+    static constexpr bool kSessionSupportsCameraSettings = requires(Session& session) {
+        { session.SupportsCameraSettings() } -> std::same_as<bool>;
+        { session.CameraSettings() } -> std::same_as<WpdAgentV3CameraSettings>;
+    };
+
+    bool CameraSettingsEnabled() {
+        if constexpr (kSessionSupportsCameraSettings) {
+            return session_.SupportsCameraSettings();
         }
         return false;
     }
@@ -182,6 +198,11 @@ private:
             if constexpr (kSessionSupportsPreparation) {
                 return BuildWpdAgentV3RecordingDestinationPreparationResponse(
                     request.request_id, session_.RecordingDestinationPreparation(), aliases);
+            }
+            return reject(WpdAgentV3Rejection::UnsupportedOperation);
+        case WpdAgentV3Operation::CameraSettings:
+            if constexpr (kSessionSupportsCameraSettings) {
+                return BuildWpdAgentV3CameraSettingsResponse(request.request_id, session_.CameraSettings(), aliases);
             }
             return reject(WpdAgentV3Rejection::UnsupportedOperation);
         }

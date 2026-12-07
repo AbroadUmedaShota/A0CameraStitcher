@@ -65,6 +65,11 @@ namespace a0::phase0::experimental {
 //     a press that runs), and its refused ids must not fill the control table
 //     and so refuse a capture or a start. When it is full only a focus press is
 //     refused.
+//   - the camera settings press (CameraSettings, optional): at most
+//     kWpdAgentV3SettingsLedgerCapacity, in a table of its own. A pick is pressed
+//     many times while the operator chooses values, and those ids must not fill
+//     the control table that a capture and a start need. When it is full only a
+//     settings press is refused.
 // An id is single-use across the tables and across the kinds of press.
 class WpdAgentV3PressLedger {
 public:
@@ -85,7 +90,14 @@ public:
     [[nodiscard]] Outcome Remember(WpdAgentV3Press press, std::string_view press_id) {
         if (!IsWpdAgentPressId(press_id)) return Outcome::Invalid;
         std::string key(press_id);
-        if (control_.contains(key) || step_.contains(key) || focus_.contains(key)) return Outcome::AlreadySeen;
+        if (control_.contains(key) || step_.contains(key) || focus_.contains(key) || settings_.contains(key)) {
+            return Outcome::AlreadySeen;
+        }
+        if (press == WpdAgentV3Press::CameraSettings) {
+            if (settings_.size() >= kWpdAgentV3SettingsLedgerCapacity) return Outcome::TableFull;
+            settings_.insert(std::move(key));
+            return Outcome::Fresh;
+        }
         if (press == WpdAgentV3Press::StepPosition || press == WpdAgentV3Press::AutoAdjust) {
             if (step_.size() >= kWpdAgentV3StepLedgerCapacity) return Outcome::TableFull;
             step_.insert(std::move(key));
@@ -106,11 +118,13 @@ public:
     [[nodiscard]] std::size_t ControlSize() const noexcept { return control_.size(); }
     [[nodiscard]] std::size_t StepSize() const noexcept { return step_.size(); }
     [[nodiscard]] std::size_t FocusSize() const noexcept { return focus_.size(); }
+    [[nodiscard]] std::size_t SettingsSize() const noexcept { return settings_.size(); }
 
 private:
     std::unordered_set<std::string> control_;
     std::unordered_set<std::string> step_;
     std::unordered_set<std::string> focus_;
+    std::unordered_set<std::string> settings_;
 };
 
 // ---------------------------------------------------------------------------

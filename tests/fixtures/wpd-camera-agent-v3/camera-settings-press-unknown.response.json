@@ -1,0 +1,11 @@
+{
+  "schemaVersion": "a0.camera-agent.wpd-dual.v3",
+  "simulation": false,
+  "marker": "WpdDual",
+  "requestId": "wd-0902",
+  "success": false,
+  "resultCode": "UnknownPress",
+  "payload": {
+    "detail": "the press is not in the press table"
+  }
+}

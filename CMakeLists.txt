@@ -1653,6 +1653,17 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME d810_settings_write_contracts COMMAND a0_d810_settings_write_tests)
     set_tests_properties(d810_settings_write_contracts PROPERTIES TIMEOUT 600)
+    # The sentences of the shared settings parts as the v3 pipe carries them (#416): every one fits the 512 bytes of a pipe sentence
+    # and its text rules. It reads the screen header itself (its literals), so a new sentence is checked without a change here.
+    add_executable(a0_settings_write_wire_text_tests tests/settings_write_wire_text_tests.cpp)
+    target_include_directories(a0_settings_write_wire_text_tests PRIVATE src/phase0/include src/common/include)
+    target_link_libraries(a0_settings_write_wire_text_tests PRIVATE a0_wpd_live_view_transfer ole32 shell32 PortableDeviceGuids)
+    if(MSVC)
+        target_compile_options(a0_settings_write_wire_text_tests PRIVATE /W4 /permissive- /EHsc /utf-8)
+    endif()
+    add_test(NAME settings_write_wire_text_contracts COMMAND a0_settings_write_wire_text_tests
+        "${CMAKE_SOURCE_DIR}/src/phase0/include/a0/phase0/experimental/d810_settings_write_screen.hpp")
+    set_tests_properties(settings_write_wire_text_contracts PROPERTIES TIMEOUT 120)
     add_executable(a0_d810_capture_block_reader_tests tests/d810_capture_block_reader_tests.cpp)
     target_include_directories(a0_d810_capture_block_reader_tests PRIVATE src/phase0/include)
     if(MSVC)

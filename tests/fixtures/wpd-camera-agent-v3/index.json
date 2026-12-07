@@ -1086,5 +1086,221 @@
       "response": "press-focus-far.response.json",
       "resultCode": "PressAccepted"
     }
-  ]
+  ],
+  "cameraSettings": {
+    "note": "optional (#416): what an Agent built with the settings write answers to cameraSettings and to the CameraSettings press, and what one without it answers ('offered' false). The sentences are the words of the shared settings parts of the development preview for a made-up read, unchanged; the values are made up. Not in 'cases': the fixed tables and counts of v3 are not changed.",
+    "operation": "cameraSettings",
+    "press": "CameraSettings",
+    "pressCodes": [
+      "liveRunning",
+      "captureRunning",
+      "seenSerialChanged",
+      "settingsWriteHold"
+    ],
+    "actions": [
+      "openPanel",
+      "closePanel",
+      "pick",
+      "pickSameAsA",
+      "cancelPicks",
+      "planPicks",
+      "copyAToB",
+      "confirmWrite",
+      "discardPlan",
+      "reread"
+    ],
+    "items": [
+      "iso",
+      "shutterSpeed",
+      "aperture",
+      "whiteBalance",
+      "metering"
+    ],
+    "rowItems": [
+      "exposureMode",
+      "isoAuto",
+      "iso",
+      "shutterSpeed",
+      "aperture",
+      "whiteBalance",
+      "metering"
+    ],
+    "steps": [
+      "idle",
+      "readingForPlan",
+      "confirming",
+      "writing",
+      "rereading",
+      "readingForPanel",
+      "readingForChosen"
+    ],
+    "controls": [
+      "openPanel",
+      "closePanel",
+      "cancelPicks",
+      "planPicks",
+      "copyAToB",
+      "reread",
+      "confirmWrite",
+      "discardPlan"
+    ],
+    "limits": {
+      "maxEntry": 1024,
+      "maxViewLines": 32,
+      "ledgerCapacity": 65536
+    },
+    "cases": [
+      {
+        "id": "camera-settings-panel-opened",
+        "operation": "cameraSettings",
+        "kind": "accept",
+        "offered": true,
+        "request": "camera-settings.request.json",
+        "response": "camera-settings-panel-opened.response.json",
+        "resultCode": "CameraSettings",
+        "note": "the panel just opened: both cameras read (made-up values), Live was stopped by hand, nothing picked"
+      },
+      {
+        "id": "camera-settings-picked",
+        "operation": "cameraSettings",
+        "kind": "accept",
+        "offered": true,
+        "request": "camera-settings.request.json",
+        "response": "camera-settings-picked.response.json",
+        "resultCode": "CameraSettings",
+        "note": "two picks in the draft (CAM-B ISO, CAM-A white balance); nothing is sent to a camera"
+      },
+      {
+        "id": "camera-settings-confirming",
+        "operation": "cameraSettings",
+        "kind": "accept",
+        "offered": true,
+        "request": "camera-settings.request.json",
+        "response": "camera-settings-confirming.response.json",
+        "resultCode": "CameraSettings",
+        "note": "the confirmation of the two picks, read again from both cameras; the confirm button is offered"
+      },
+      {
+        "id": "camera-settings-written-match",
+        "operation": "cameraSettings",
+        "kind": "accept",
+        "offered": true,
+        "request": "camera-settings.request.json",
+        "response": "camera-settings-written-match.response.json",
+        "resultCode": "CameraSettings",
+        "note": "both written and read back the same; the panel's values are old until they are read again"
+      },
+      {
+        "id": "camera-settings-stopped-mismatch",
+        "operation": "cameraSettings",
+        "kind": "accept",
+        "offered": true,
+        "request": "camera-settings.request.json",
+        "response": "camera-settings-stopped-mismatch.response.json",
+        "resultCode": "CameraSettings",
+        "note": "CAM-B read back another value: stopped there, CAM-A not written, capture held (a known mismatch)"
+      },
+      {
+        "id": "camera-settings-stopped-unknown",
+        "operation": "cameraSettings",
+        "kind": "accept",
+        "offered": true,
+        "request": "camera-settings.request.json",
+        "response": "camera-settings-stopped-unknown.response.json",
+        "resultCode": "CameraSettings",
+        "note": "CAM-B could not be read back: stopped there, capture held (unknown); no plan until a reread"
+      },
+      {
+        "id": "camera-settings-unreadable-cell",
+        "operation": "cameraSettings",
+        "kind": "accept",
+        "offered": true,
+        "request": "camera-settings.request.json",
+        "response": "camera-settings-unreadable-cell.response.json",
+        "resultCode": "CameraSettings",
+        "note": "CAM-B's white balance cannot be read; CAM-A reads a Preset, which stands first and cannot be picked"
+      },
+      {
+        "id": "camera-settings-unsupported",
+        "operation": "cameraSettings",
+        "kind": "refuse",
+        "offered": false,
+        "request": "camera-settings.request.json",
+        "response": "camera-settings-unsupported.response.json",
+        "resultCode": "UnsupportedOperation",
+        "note": "an Agent built without the settings write: the operator app shows no settings panel"
+      },
+      {
+        "id": "camera-settings-press-pick",
+        "operation": "press",
+        "kind": "accept",
+        "offered": true,
+        "request": "camera-settings-press-pick.request.json",
+        "response": "camera-settings-press-pick.response.json",
+        "resultCode": "PressAccepted",
+        "note": "a pick names the camera, the item and the place of the entry; the Agent takes the value back from its own read"
+      },
+      {
+        "id": "camera-settings-press-confirm",
+        "operation": "press",
+        "kind": "accept",
+        "offered": true,
+        "request": "camera-settings-press-confirm.request.json",
+        "response": "camera-settings-press-confirm.response.json",
+        "resultCode": "PressAccepted",
+        "note": "the confirm names the confirmation it was pressed on, nothing of the plan"
+      },
+      {
+        "id": "camera-settings-press-stale",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "sessionCode": "seenSerialChanged",
+        "request": "camera-settings-press-stale.request.json",
+        "response": "camera-settings-press-stale.response.json",
+        "resultCode": "PressNotAllowed",
+        "note": "a pick on a panel that was read again since: the draft does not change"
+      },
+      {
+        "id": "camera-settings-press-value",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "camera-settings-press-value.request.json",
+        "response": "camera-settings-press-value.response.json",
+        "resultCode": "UnexpectedField",
+        "note": "a value on the pipe is refused: a pick carries no value"
+      },
+      {
+        "id": "camera-settings-press-entry-range",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "camera-settings-press-entry-range.request.json",
+        "response": "camera-settings-press-entry-range.response.json",
+        "resultCode": "InvalidFieldType",
+        "note": "an entry past the longest list a camera can give"
+      },
+      {
+        "id": "camera-settings-press-item",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "camera-settings-press-item.request.json",
+        "response": "camera-settings-press-item.response.json",
+        "resultCode": "InvalidFieldType",
+        "note": "an item other than the five (the exposure mode is only read)"
+      },
+      {
+        "id": "camera-settings-press-unknown",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": false,
+        "request": "camera-settings-press-pick.request.json",
+        "response": "camera-settings-press-unknown.response.json",
+        "resultCode": "UnknownPress",
+        "note": "an Agent built without the settings write does not know the press"
+      }
+    ]
+  }
 }

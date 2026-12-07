@@ -45,7 +45,7 @@ struct WpdAgentV3Response {
     std::string result_code;
     std::variant<std::monostate, WpdAgentV3HelloPayload, WpdAgentV3StatePayload, WpdAgentV3PressPayload,
                  WpdAgentFramePayload, WpdAgentV2CompositeFramePayload, WpdAgentV3RefusalPayload,
-                 WpdAgentV3RecordingDestinationPreparation>
+                 WpdAgentV3RecordingDestinationPreparation, WpdAgentV3CameraSettings>
         payload;
 };
 
@@ -100,6 +100,15 @@ struct WpdAgentV3ResponseExpectation {
         std::string request_id, std::vector<std::string> registered_aliases) {
         WpdAgentV3ResponseExpectation expectation(
             WpdAgentV3Operation::RecordingDestinationPreparation, std::move(request_id));
+        expectation.registered_aliases = std::move(registered_aliases);
+        return expectation;
+    }
+
+    // The settings screen of an Agent that offers it: one cell per registered camera, in the order of `hello`. An Agent that
+    // does not offer it answers UnsupportedOperation, which is read as a refusal.
+    [[nodiscard]] static WpdAgentV3ResponseExpectation ForCameraSettings(
+        std::string request_id, std::vector<std::string> registered_aliases) {
+        WpdAgentV3ResponseExpectation expectation(WpdAgentV3Operation::CameraSettings, std::move(request_id));
         expectation.registered_aliases = std::move(registered_aliases);
         return expectation;
     }
@@ -656,6 +665,49 @@ namespace wpd_agent_v3_detail {
     }
     const auto known_press = WpdAgentV3PressFromName(press->string);
     if (!known_press.has_value()) return "a press is not in the press table";
+    if (*known_press == WpdAgentV3Press::CameraSettings) {
+        const JsonValue* action = Member(payload, "action", JsonKind::string);
+        if (action == nullptr) return "the camera settings press has no action";
+        const auto known_action = WpdAgentV3CameraSettingsActionFromName(action->string);
+        if (!known_action.has_value()) return "the camera settings action is not a known action";
+        if (!CameraSettingsFieldsMatch(payload, *known_action)) return "the press payload fields are not the documented fields";
+        const JsonValue* settings_press_id = Member(payload, "pressId", JsonKind::string);
+        if (settings_press_id == nullptr || !IsWpdAgentPressId(settings_press_id->string)) {
+            return "the press id is not a valid press id";
+        }
+        out = WpdAgentV3PressPayload{};
+        out.press = *known_press;
+        out.press_id = settings_press_id->string;
+        out.settings_action = *known_action;
+        if (WpdAgentV3CameraSettingsActionNamesCamera(*known_action)) {
+            const JsonValue* alias = Member(payload, "cameraAlias", JsonKind::string);
+            if (alias == nullptr || !IsWpdAgentCameraAlias(alias->string)) return "the camera alias has the wrong shape";
+            out.camera_alias = alias->string;
+        }
+        if (WpdAgentV3CameraSettingsActionNamesItem(*known_action)) {
+            const JsonValue* item = Member(payload, "item", JsonKind::string);
+            std::optional<WpdAgentV3CameraSettingsItem> known_item;
+            if (item != nullptr) known_item = WpdAgentV3CameraSettingsItemFromName(item->string);
+            if (!known_item.has_value()) return "the camera settings item is not one of the five";
+            out.settings_item = *known_item;
+        }
+        if (WpdAgentV3CameraSettingsActionNamesEntry(*known_action)) {
+            const auto entry = ReadCount(payload.object.at("entry"), 0U, kWpdAgentV3CameraSettingsMaxEntry);
+            if (!entry.has_value()) return "the entry is out of range";
+            out.settings_entry = *entry;
+        }
+        if (WpdAgentV3CameraSettingsActionNamesPanel(*known_action)) {
+            const auto seen = ReadCount(payload.object.at("seenPanelSerial"), 1U, kWpdAgentV3MaxCounter);
+            if (!seen.has_value()) return "the seen panel serial is out of range";
+            out.seen_panel_serial = *seen;
+        }
+        if (WpdAgentV3CameraSettingsActionNamesView(*known_action)) {
+            const auto seen = ReadCount(payload.object.at("seenViewSerial"), 1U, kWpdAgentV3MaxCounter);
+            if (!seen.has_value()) return "the seen view serial is out of range";
+            out.seen_view_serial = *seen;
+        }
+        return nullptr;
+    }
     if (!PressFieldsMatch(payload, *known_press)) return "the press payload fields are not the documented fields";
     const JsonValue* press_id = Member(payload, "pressId", JsonKind::string);
     if (press_id == nullptr) return "a press field has the wrong type";
@@ -722,8 +774,202 @@ namespace wpd_agent_v3_detail {
         return left.seen_hold_serial == right.seen_hold_serial;
     case WpdAgentV3Press::ApproveCaptureSettings:
         return left.seen_settings_serial == right.seen_settings_serial;
+    case WpdAgentV3Press::CameraSettings: {
+        const auto action = left.settings_action;
+        if (action != right.settings_action) return false;
+        return (!WpdAgentV3CameraSettingsActionNamesCamera(action) || left.camera_alias == right.camera_alias) &&
+               (!WpdAgentV3CameraSettingsActionNamesItem(action) || left.settings_item == right.settings_item) &&
+               (!WpdAgentV3CameraSettingsActionNamesEntry(action) || left.settings_entry == right.settings_entry) &&
+               (!WpdAgentV3CameraSettingsActionNamesPanel(action) || left.seen_panel_serial == right.seen_panel_serial) &&
+               (!WpdAgentV3CameraSettingsActionNamesView(action) || left.seen_view_serial == right.seen_view_serial);
+    }
     }
     return false;
+}
+
+// The reader of the answer to cameraSettings: the documented fields only, each of its type. The rules that tie one field to
+// another are CheckWpdAgentV3CameraSettings, which the caller applies after this.
+[[nodiscard]] inline const char* ReadCameraSettingsState(
+    const JsonValue& payload, WpdAgentV3CameraSettings& out) {
+    const auto state_of = [](const JsonValue& value, WpdAgentV3CameraSettingsControlState& state) -> const char* {
+        if (!HasExactKeys(value, {"shown", "enabled"}) && !HasExactKeys(value, {"label", "shown", "enabled"}) &&
+            !HasExactKeys(value, {"control", "label", "shown", "enabled"})) {
+            return "a control state has fields that are not the documented fields";
+        }
+        const JsonValue* shown = Member(value, "shown", JsonKind::boolean);
+        const JsonValue* enabled = Member(value, "enabled", JsonKind::boolean);
+        if (shown == nullptr || enabled == nullptr) return "a control state has the wrong type";
+        state = WpdAgentV3CameraSettingsControlState{shown->boolean, enabled->boolean};
+        return nullptr;
+    };
+    const auto strings_of = [](const JsonValue& value, std::vector<std::string>& strings) -> const char* {
+        if (value.kind != JsonKind::array) return "a list of sentences has the wrong type";
+        strings.clear();
+        for (const auto& element : value.array) {
+            if (element.kind != JsonKind::string) return "a sentence of a list is not a string";
+            strings.push_back(element.string);
+        }
+        return nullptr;
+    };
+    if (!HasExactKeys(payload, {"step", "busy", "captureHeld", "offer", "notice", "controls", "panel", "view"})) {
+        return "the camera settings fields are not the documented fields";
+    }
+    const JsonValue* step = Member(payload, "step", JsonKind::string);
+    const JsonValue* busy = Member(payload, "busy", JsonKind::boolean);
+    const JsonValue* held = Member(payload, "captureHeld", JsonKind::boolean);
+    const JsonValue* offer = Member(payload, "offer", JsonKind::string);
+    const JsonValue* notice = Member(payload, "notice", JsonKind::string);
+    const JsonValue* controls = Member(payload, "controls", JsonKind::array);
+    if (!step || !busy || !held || !offer || !notice || !controls) return "a camera settings field has the wrong type";
+    const auto known_step = WpdAgentV3CameraSettingsStepFromName(step->string);
+    if (!known_step.has_value()) return "the camera settings step is unknown";
+    out = WpdAgentV3CameraSettings{};
+    out.step = *known_step;
+    out.busy = busy->boolean;
+    out.capture_held = held->boolean;
+    out.offer = offer->string;
+    out.notice = notice->string;
+    for (const auto& element : controls->array) {
+        if (!HasExactKeys(element, {"control", "label", "shown", "enabled"})) {
+            return "a camera settings control has fields that are not the documented fields";
+        }
+        const JsonValue* control = Member(element, "control", JsonKind::string);
+        const JsonValue* label = Member(element, "label", JsonKind::string);
+        if (!control || !label) return "a camera settings control has the wrong type";
+        const auto known_control = WpdAgentV3CameraSettingsControlFromName(control->string);
+        if (!known_control.has_value()) return "a camera settings control is not a known control";
+        WpdAgentV3CameraSettingsButton button;
+        button.control = *known_control;
+        button.label = label->string;
+        if (const char* reason = state_of(element, button.state)) return reason;
+        out.controls.push_back(std::move(button));
+    }
+    const JsonValue& panel = payload.object.at("panel");
+    if (panel.kind == JsonKind::object) {
+        if (!HasExactKeys(panel, {"serial", "stale", "title", "headers", "rows", "summary"})) {
+            return "the panel fields are not the documented fields";
+        }
+        const auto serial = ReadCount(panel.object.at("serial"), 1U, kWpdAgentV3MaxCounter);
+        const JsonValue* stale = Member(panel, "stale", JsonKind::boolean);
+        const JsonValue* title = Member(panel, "title", JsonKind::string);
+        const JsonValue* rows = Member(panel, "rows", JsonKind::array);
+        const JsonValue* summary = Member(panel, "summary", JsonKind::string);
+        if (!serial || !stale || !title || !rows || !summary) return "a panel field has the wrong type or range";
+        WpdAgentV3CameraSettingsPanel read;
+        read.serial = *serial;
+        read.stale = stale->boolean;
+        read.title = title->string;
+        read.summary = summary->string;
+        if (const char* reason = strings_of(panel.object.at("headers"), read.headers)) return reason;
+        for (const auto& row_value : rows->array) {
+            if (!HasExactKeys(row_value, {"item", "label", "difference", "cameras", "sameAsA"})) {
+                return "a panel row has fields that are not the documented fields";
+            }
+            const JsonValue* item = Member(row_value, "item", JsonKind::string);
+            const JsonValue* label = Member(row_value, "label", JsonKind::string);
+            const JsonValue* difference = Member(row_value, "difference", JsonKind::string);
+            const JsonValue* cameras = Member(row_value, "cameras", JsonKind::array);
+            if (!item || !label || !difference || !cameras) return "a panel row field has the wrong type";
+            const auto known_item = WpdAgentV3CameraSettingsRowItemFromName(item->string);
+            if (!known_item.has_value()) return "a panel row is not a known row";
+            WpdAgentV3CameraSettingsRow row;
+            row.item = *known_item;
+            row.label = label->string;
+            row.difference = difference->string;
+            for (const auto& cell_value : cameras->array) {
+                if (!HasExactKeys(cell_value, {"alias", "value", "note", "entries", "selected", "pick"})) {
+                    return "a panel cell has fields that are not the documented fields";
+                }
+                const JsonValue* alias = Member(cell_value, "alias", JsonKind::string);
+                const JsonValue* value = Member(cell_value, "value", JsonKind::string);
+                const JsonValue* note = Member(cell_value, "note", JsonKind::string);
+                const JsonValue* entries = Member(cell_value, "entries", JsonKind::array);
+                if (!alias || !value || !note || !entries) return "a panel cell field has the wrong type";
+                WpdAgentV3CameraSettingsCell cell;
+                cell.alias = alias->string;
+                cell.value = value->string;
+                cell.note = note->string;
+                for (const auto& entry_value : entries->array) {
+                    if (!HasExactKeys(entry_value, {"label", "pickable"})) return "a drop-down entry has fields that are not the documented fields";
+                    const JsonValue* entry_label = Member(entry_value, "label", JsonKind::string);
+                    const JsonValue* pickable = Member(entry_value, "pickable", JsonKind::boolean);
+                    if (!entry_label || !pickable) return "a drop-down entry has the wrong type";
+                    cell.entries.push_back(WpdAgentV3CameraSettingsEntry{entry_label->string, pickable->boolean});
+                }
+                const JsonValue& selected = cell_value.object.at("selected");
+                if (selected.kind != JsonKind::null_value) {
+                    const auto index = ReadCount(selected, 0U, kWpdAgentV3CameraSettingsMaxEntry);
+                    if (!index.has_value()) return "the shown entry is out of range";
+                    cell.selected = *index;
+                }
+                const JsonValue& pick = cell_value.object.at("pick");
+                if (pick.kind != JsonKind::null_value) {
+                    if (!HasExactKeys(pick, {"shown", "enabled"})) return "a drop-down state has fields that are not the documented fields";
+                    WpdAgentV3CameraSettingsControlState state;
+                    if (const char* reason = state_of(pick, state)) return reason;
+                    cell.pick = state;
+                }
+                row.cameras.push_back(std::move(cell));
+            }
+            const JsonValue& same = row_value.object.at("sameAsA");
+            if (same.kind != JsonKind::null_value) {
+                if (!HasExactKeys(same, {"label", "shown", "enabled"})) return "the same-as-A control has fields that are not the documented fields";
+                const JsonValue* same_label = Member(same, "label", JsonKind::string);
+                if (!same_label) return "the same-as-A label has the wrong type";
+                WpdAgentV3CameraSettingsSameAsA same_as_a;
+                same_as_a.label = same_label->string;
+                if (const char* reason = state_of(same, same_as_a.state)) return reason;
+                row.same_as_a = std::move(same_as_a);
+            }
+            read.rows.push_back(std::move(row));
+        }
+        out.panel = std::move(read);
+    } else if (panel.kind != JsonKind::null_value) {
+        return "the panel is neither an object nor null";
+    }
+    const JsonValue& view = payload.object.at("view");
+    if (view.kind == JsonKind::object) {
+        if (!HasExactKeys(view, {"serial", "title", "lines", "confirmation"})) return "the view fields are not the documented fields";
+        const auto serial = ReadCount(view.object.at("serial"), 1U, kWpdAgentV3MaxCounter);
+        const JsonValue* title = Member(view, "title", JsonKind::string);
+        const JsonValue* confirmation = Member(view, "confirmation", JsonKind::boolean);
+        if (!serial || !title || !confirmation) return "a view field has the wrong type or range";
+        WpdAgentV3CameraSettingsView read;
+        read.serial = *serial;
+        read.title = title->string;
+        read.confirmation = confirmation->boolean;
+        if (const char* reason = strings_of(view.object.at("lines"), read.lines)) return reason;
+        out.view = std::move(read);
+    } else if (view.kind != JsonKind::null_value) {
+        return "the view is neither an object nor null";
+    }
+    return nullptr;
+}
+
+// The refusals an answer to cameraSettings or to a CameraSettings press may carry: those of the request's form, the press id,
+// the camera of a pick and PressNotAllowed with a code of the press; and UnsupportedOperation and UnknownPress, which an Agent
+// built without the settings answers.
+[[nodiscard]] constexpr bool IsCameraSettingsRefusal(WpdAgentV3Rejection refusal, bool is_press) noexcept {
+    switch (refusal) {
+    case WpdAgentV3Rejection::RequestTooLarge:
+    case WpdAgentV3Rejection::MalformedEnvelope:
+    case WpdAgentV3Rejection::UnexpectedField:
+    case WpdAgentV3Rejection::InvalidFieldType:
+    case WpdAgentV3Rejection::WpdDualProtocolRequired:
+    case WpdAgentV3Rejection::InvalidRequestId:
+    case WpdAgentV3Rejection::UnsupportedOperation:
+    case WpdAgentV3Rejection::AgentFailure:
+        return true;
+    case WpdAgentV3Rejection::UnknownPress:
+    case WpdAgentV3Rejection::InvalidPressId:
+    case WpdAgentV3Rejection::UnknownCameraAlias:
+    case WpdAgentV3Rejection::PressAlreadySeen:
+    case WpdAgentV3Rejection::PressIdTableFull:
+    case WpdAgentV3Rejection::PressNotAllowed:
+        return is_press;
+    default:
+        return false;
+    }
 }
 
 [[nodiscard]] inline const char* ReadRecordingDestinationPreparation(
@@ -883,6 +1129,11 @@ namespace wpd_agent_v3_detail {
             !IsRecordingDestinationPreparationRefusal(*rejection, preparation_press)) {
             return violation("the refusal code is not a code of this preparation operation");
         }
+        const bool settings_press = expectation.refused_press == WpdAgentV3Press::CameraSettings;
+        if ((settings_press || expectation.operation == WpdAgentV3Operation::CameraSettings) &&
+            !IsCameraSettingsRefusal(*rejection, settings_press)) {
+            return violation("the refusal code is not a code of the camera settings");
+        }
         const bool not_allowed = *rejection == WpdAgentV3Rejection::PressNotAllowed;
         const bool fields = not_allowed ? HasExactKeys(*payload, {"detail", "code"}) : HasExactKeys(*payload, {"detail"});
         if (!fields) return violation("the refusal payload fields are not the documented fields");
@@ -921,7 +1172,7 @@ namespace wpd_agent_v3_detail {
         for (const WpdAgentV3Operation candidate :
              {WpdAgentV3Operation::Hello, WpdAgentV3Operation::State, WpdAgentV3Operation::Press,
               WpdAgentV3Operation::Frame, WpdAgentV3Operation::CompositeFrame,
-              WpdAgentV3Operation::RecordingDestinationPreparation}) {
+              WpdAgentV3Operation::RecordingDestinationPreparation, WpdAgentV3Operation::CameraSettings}) {
             if (WpdAgentV3SuccessCode(candidate) == result_code->string) return candidate;
         }
         return std::nullopt;
@@ -996,6 +1247,16 @@ namespace wpd_agent_v3_detail {
             return violation(reason);
         }
         response.payload = std::move(preparation);
+        break;
+    }
+    case WpdAgentV3Operation::CameraSettings: {
+        WpdAgentV3CameraSettings settings;
+        if (const char* reason = ReadCameraSettingsState(*payload, settings)) return violation(reason);
+        if (expectation.registered_aliases.empty()) return violation("the expectation does not hold the registered cameras");
+        if (const char* reason = CheckWpdAgentV3CameraSettings(settings, expectation.registered_aliases)) {
+            return violation(reason);
+        }
+        response.payload = std::move(settings);
         break;
     }
     }

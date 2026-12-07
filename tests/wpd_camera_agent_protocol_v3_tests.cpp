@@ -6,6 +6,7 @@
 #include <charconv>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <fstream>
 #include <initializer_list>
 #include <iostream>
@@ -290,6 +291,7 @@ std::optional<Code> RefusalOf(const SessionFacts& facts, const WpdAgentV3Request
         break;
     case Press::CapturePair:
     case Press::PrepareRecordingDestination:
+    case Press::CameraSettings:
         break;
     }
     return std::nullopt;
@@ -304,6 +306,8 @@ Expectation Expect(const WpdAgentV3Request& request, const std::vector<std::stri
     case Operation::CompositeFrame: return Expectation::ForCompositeFrame(request.request_id);
     case Operation::RecordingDestinationPreparation:
         return Expectation::ForRecordingDestinationPreparation(request.request_id, aliases);
+    case Operation::CameraSettings:
+        return Expectation::ForCameraSettings(request.request_id, aliases);
     }
     throw std::logic_error("unknown fixture operation");
 }
@@ -324,6 +328,9 @@ std::string Rewrite(const WpdAgentV3Response& response, const Expectation& expec
     }
     if (const auto* press = std::get_if<WpdAgentV3PressPayload>(&response.payload)) {
         return BuildWpdAgentV3PressResponse(response.request_id, *press);
+    }
+    if (const auto* settings = std::get_if<WpdAgentV3CameraSettings>(&response.payload)) {
+        return BuildWpdAgentV3CameraSettingsResponse(response.request_id, *settings, aliases);
     }
     if (const auto* frame = std::get_if<WpdAgentFramePayload>(&response.payload)) {
         return BuildWpdAgentV3FrameResponse(response.request_id, frame->camera_alias, frame->frame_number,
@@ -836,6 +843,300 @@ void CheckRecordingDestinationPreparation(const std::vector<std::string>& aliase
         "a preparation press id is single use across control presses");
 }
 
+// The camera settings (optional, #416): the samples of the section `cameraSettings` of the index, read and written back byte for
+// byte; the press names a camera, an item and the place of an entry, never a value; an Agent without the settings refuses both
+// the operation and the press as unknown; the fixed tables of v3 do not change; the press has a table of ids of its own.
+void CheckCameraSettings(const JsonValue& index, const fs::path& fixtures, const std::vector<std::string>& aliases) {
+    const auto& section = index.object.at("cameraSettings").object;
+    const auto names = [&](const char* field, const auto& expected) {
+        Check(std::ranges::equal(Strings(section.at(field)), expected), "camera settings index names/order", field);
+    };
+    names("actions", kWpdAgentV3CameraSettingsActionNames);
+    names("items", kWpdAgentV3CameraSettingsItemNames);
+    names("rowItems", kWpdAgentV3CameraSettingsRowItemNames);
+    names("steps", kWpdAgentV3CameraSettingsStepNames);
+    names("controls", kWpdAgentV3CameraSettingsControlNames);
+    std::vector<std::string_view> codes;
+    for (const auto code : WpdAgentV3PressCodesOf(Press::CameraSettings)) codes.push_back(WpdAgentV3PressCodeName(code));
+    names("pressCodes", codes);
+    Check(section.at("operation").string == WpdAgentV3OperationName(Operation::CameraSettings) &&
+        section.at("press").string == WpdAgentV3PressName(Press::CameraSettings), "camera settings index names");
+    const auto& limits = section.at("limits").object;
+    Check(limits.at("maxEntry").string == std::to_string(kWpdAgentV3CameraSettingsMaxEntry) &&
+        limits.at("maxViewLines").string == std::to_string(kWpdAgentV3CameraSettingsMaxViewLines) &&
+        limits.at("ledgerCapacity").string == std::to_string(kWpdAgentV3SettingsLedgerCapacity), "camera settings index limits");
+
+    // The fixed tables of hello and of the refusals are the ones before: the press and its codes are outside them.
+    Check(kWpdAgentV3Presses.size() == 11U && kWpdAgentV3PressCodeNames.size() == 17U &&
+        std::ranges::find(kWpdAgentV3Presses, Press::CameraSettings) == kWpdAgentV3Presses.end(),
+        "the camera settings press is outside the fixed press table");
+    const auto hello = ReadFile(fixtures / "hello.response.json");
+    Check(hello.find("CameraSettings") == std::string::npos && hello.find("cameraSettings") == std::string::npos,
+        "hello does not name the camera settings");
+
+    std::size_t accepts = 0, refusals = 0;
+    for (const auto& item : section.at("cases").array) {
+        const auto& fields = item.object;
+        const auto& id = fields.at("id").string;
+        try {
+            const bool offered = fields.at("offered").boolean;
+            const bool accept = fields.at("kind").string == "accept";
+            (accept ? accepts : refusals) += 1;
+            const auto request = ReadFile(fixtures / fields.at("request").string);
+            const auto answer = ReadFile(fixtures / fields.at("response").string);
+            Check(FixtureTextIsClean(Parse(request)), id, "request fixture text");
+            const auto parsed = ParseWpdAgentV3Request(request, aliases, false, offered);
+            const auto compact_answer = Compact(answer);
+            if (!parsed.ok) {
+                Check(!accept, id, "an accepted request is read");
+                Check(BuildWpdAgentV3Rejection(parsed.rejection, parsed.request_id) == compact_answer, id, "rejection bytes");
+                const auto received = ParseWpdAgentV3Response(answer, fields.at("operation").string == "press"
+                        ? Expectation::ForPressRefusal(parsed.request_id, Press::CameraSettings)
+                        : Expectation::ForCameraSettings(parsed.request_id, aliases));
+                Check(received.ok && !received.response.success && received.response.result_code == fields.at("resultCode").string,
+                    id, "the refusal is read");
+                continue;
+            }
+            Check(BuildWpdAgentV3Request(parsed.request) == Compact(request), id, "request byte round trip");
+            Check(WpdAgentV3OperationName(parsed.request.operation) == fields.at("operation").string, id, "request operation");
+            const auto expectation = Expect(parsed.request, aliases);
+            const auto received = ParseWpdAgentV3Response(answer, expectation);
+            Check(received.ok, id, received.violation);
+            if (!received.ok) continue;
+            Check(received.response.result_code == fields.at("resultCode").string, id, "response code");
+            Check(Rewrite(received.response, expectation, aliases) == compact_answer, id, "response byte round trip");
+            if (parsed.request.operation == Operation::Press) {
+                WpdAgentV3PressLedger ledger;
+                std::optional<Code> code;
+                if (const auto session = fields.find("sessionCode"); session != fields.end()) {
+                    code = WpdAgentV3PressCodeFromName(session->second.string);
+                }
+                const auto judgment = WpdAgentV3JudgePress(parsed.request, ledger, aliases, [&] { return code; });
+                Check(BuildWpdAgentV3PressAnswer(parsed.request, judgment) == compact_answer, id, "press judgment bytes");
+                Check(ledger.SettingsSize() == 1U && ledger.ControlSize() == 0U, id, "the press id is in the settings table");
+            }
+        } catch (const std::exception& error) {
+            Check(false, id, error.what());
+        }
+    }
+    Check(accepts == 9U && refusals == 6U, "camera settings fixture case counts");
+
+    // A press of every action, as the operator app writes it: what it carries, and that nothing else may ride on it.
+    const auto pick_request = ParseWpdAgentV3Request(ReadFile(fixtures / "camera-settings-press-pick.request.json"), aliases, false, true);
+    Check(pick_request.ok && pick_request.request.settings_action == WpdAgentV3CameraSettingsAction::Pick &&
+        pick_request.request.camera_alias == "CAM-B" && pick_request.request.settings_item == WpdAgentV3CameraSettingsItem::Iso &&
+        pick_request.request.settings_entry == 2U && pick_request.request.seen_panel_serial == 1U, "a pick is read");
+    std::uint32_t sequence = 0x500000U;
+    for (std::size_t index = 0; index < kWpdAgentV3CameraSettingsActionNames.size(); ++index) {
+        const auto action = static_cast<WpdAgentV3CameraSettingsAction>(index);
+        const std::string name(kWpdAgentV3CameraSettingsActionNames[index]);
+        WpdAgentV3Request press;
+        press.request_id = "wd-7200";
+        press.operation = Operation::Press;
+        press.press = Press::CameraSettings;
+        press.press_id = PressId(++sequence);
+        press.settings_action = action;
+        press.camera_alias = "CAM-A";
+        press.settings_item = WpdAgentV3CameraSettingsItem::Metering;
+        press.settings_entry = kWpdAgentV3CameraSettingsMaxEntry;
+        press.seen_panel_serial = kWpdAgentV3MaxCounter;
+        press.seen_view_serial = 1U;
+        const auto written = BuildWpdAgentV3Request(press);
+        const auto read = ParseWpdAgentV3Request(written, aliases, false, true);
+        Check(read.ok && read.request.settings_action == action && BuildWpdAgentV3Request(read.request) == written, name, "round trip");
+        Check(ParseWpdAgentV3Request(written, aliases).rejection == Rejection::UnknownPress, name, "an Agent without the settings");
+        Check(ParseWpdAgentV3Request(written, aliases, true, false).rejection == Rejection::UnknownPress, name,
+            "the preparation does not open the settings");
+        // A value, a property code, a number to write or a field of another action is refused before the session sees it.
+        for (const char* extra : {"value", "code", "propertyCode", "raw", "current", "before", "valueLabel", "seenSerial", "direction"}) {
+            auto json = Parse(written);
+            At(json, {"payload"}).object.emplace(extra, Value(JsonKind::number, "200"));
+            Check(ParseWpdAgentV3Request(Write(json), aliases, false, true).rejection == Rejection::UnexpectedField, name, extra);
+        }
+        for (const auto& field : wpd_agent_v3_detail::CameraSettingsFieldNames(action)) {
+            if (field == "press") continue;
+            auto json = Parse(written);
+            At(json, {"payload"}).object.erase(std::string(field));
+            Check(ParseWpdAgentV3Request(Write(json), aliases, false, true).rejection == Rejection::UnexpectedField, name,
+                std::string("missing ") + std::string(field));
+        }
+        // Every field of every other action is extra here.
+        for (const char* other : {"cameraAlias", "item", "entry", "seenPanelSerial", "seenViewSerial"}) {
+            const auto fields = wpd_agent_v3_detail::CameraSettingsFieldNames(action);
+            if (std::ranges::find(fields, std::string_view(other)) != fields.end()) continue;
+            auto json = Parse(written);
+            At(json, {"payload"}).object.emplace(other, Value(JsonKind::number, "1"));
+            Check(ParseWpdAgentV3Request(Write(json), aliases, false, true).rejection == Rejection::UnexpectedField, name,
+                std::string("extra ") + other);
+        }
+    }
+
+    // The ranges, the names and the order of the refusals.
+    const auto pick_json = [&] { return Parse(ReadFile(fixtures / "camera-settings-press-pick.request.json")); };
+    const auto refused_with = [&](std::initializer_list<std::string_view> path, JsonValue value) {
+        auto json = pick_json();
+        At(json, path) = std::move(value);
+        return ParseWpdAgentV3Request(Write(json), aliases, false, true);
+    };
+    Check(refused_with({"payload", "entry"}, Value(JsonKind::number, "1024")).ok, "the last entry a camera can list");
+    Check(refused_with({"payload", "entry"}, Value(JsonKind::number, "1025")).rejection == Rejection::InvalidFieldType, "an entry past the list");
+    Check(refused_with({"payload", "entry"}, Value(JsonKind::number, "-1")).rejection == Rejection::InvalidFieldType, "a negative entry");
+    Check(refused_with({"payload", "entry"}, Value(JsonKind::number, "1.5")).rejection == Rejection::InvalidFieldType, "a fraction entry");
+    Check(refused_with({"payload", "entry"}, Value(JsonKind::string, "2")).rejection == Rejection::InvalidFieldType, "an entry as text");
+    Check(refused_with({"payload", "seenPanelSerial"}, Value(JsonKind::number, "0")).rejection == Rejection::InvalidFieldType,
+        "a panel serial of 0");
+    Check(refused_with({"payload", "seenPanelSerial"}, Value(JsonKind::number, "2147483648")).rejection == Rejection::InvalidFieldType,
+        "a panel serial past the counter");
+    for (const char* item : {"exposureMode", "isoAuto", "exposureCompensation", "ISO", "pictureControl", ""}) {
+        Check(refused_with({"payload", "item"}, Value(JsonKind::string, item)).rejection == Rejection::InvalidFieldType,
+            "an item other than the five", item);
+    }
+    Check(refused_with({"payload", "cameraAlias"}, Value(JsonKind::string, "CAM-C")).rejection == Rejection::UnknownCameraAlias,
+        "a camera that is not registered");
+    Check(refused_with({"payload", "cameraAlias"}, Value(JsonKind::string, "cam-b")).rejection == Rejection::UnknownCameraAlias,
+        "an alias in another case");
+    Check(refused_with({"payload", "action"}, Value(JsonKind::string, "writeValue")).rejection == Rejection::UnknownPress,
+        "an action that is not one of the ten");
+    Check(refused_with({"payload", "action"}, Value(JsonKind::number, "1")).rejection == Rejection::InvalidFieldType,
+        "an action that is not text");
+    Check(refused_with({"payload", "pressId"}, Value(JsonKind::string, "1")).rejection == Rejection::InvalidPressId, "a press id of the wrong shape");
+    {
+        auto json = pick_json();
+        At(json, {"payload"}).object.erase("action");
+        Check(ParseWpdAgentV3Request(Write(json), aliases, false, true).rejection == Rejection::UnexpectedField, "a press without its action");
+    }
+
+    // The operation: no field, and an Agent without the settings does not know it.
+    WpdAgentV3Request query;
+    query.request_id = "wd-7201";
+    query.operation = Operation::CameraSettings;
+    const auto query_json = BuildWpdAgentV3Request(query);
+    Check(query_json.ends_with(R"("operation":"cameraSettings","payload":{}})"), "the settings query has an empty payload");
+    Check(ParseWpdAgentV3Request(query_json, aliases).rejection == Rejection::UnsupportedOperation &&
+        ParseWpdAgentV3Request(query_json, aliases, true, false).rejection == Rejection::UnsupportedOperation,
+        "an Agent without the settings refuses the query");
+    auto query_with_alias = Parse(query_json);
+    At(query_with_alias, {"payload"}).object.emplace("cameraAlias", Value(JsonKind::string, "CAM-B"));
+    Check(ParseWpdAgentV3Request(Write(query_with_alias), aliases, false, true).rejection == Rejection::UnexpectedField,
+        "the settings query takes no field");
+    const auto query_expectation = Expectation::ForCameraSettings(query.request_id, aliases);
+    Check(!ParseWpdAgentV3Response(BuildWpdAgentV3Rejection(Rejection::UnknownDirection, query.request_id), query_expectation).ok,
+        "the settings reader refuses a refusal of another operation");
+
+    // The press ids of the settings have a table of their own: picks do not fill the table a capture and a start need.
+    {
+        using Outcome = WpdAgentV3PressLedger::Outcome;
+        WpdAgentV3PressLedger ledger;
+        WpdAgentV3Request press = pick_request.request;
+        const auto allowed = []() -> std::optional<Code> { return std::nullopt; };
+        for (std::uint32_t i = 0; i < kWpdAgentV3ControlLedgerCapacity + 8U; ++i) {
+            press.press_id = PressId(0x600000U + i);
+            Check(!WpdAgentV3JudgePress(press, ledger, aliases, allowed).rejection, "fill with picks");
+        }
+        Check(ledger.ControlSize() == 0U && ledger.SettingsSize() == kWpdAgentV3ControlLedgerCapacity + 8U,
+            "the picks are in the settings table only");
+        WpdAgentV3Request capture;
+        capture.operation = Operation::Press;
+        capture.press = Press::CapturePair;
+        capture.press_id = PressId(1);
+        Check(!WpdAgentV3JudgePress(capture, ledger, aliases, allowed).rejection, "a capture is judged after many picks");
+        Check(ledger.Remember(Press::StartLive, PressId(0x600000U)) == Outcome::AlreadySeen &&
+            ledger.Remember(Press::CameraSettings, PressId(1)) == Outcome::AlreadySeen, "an id is single-use across the settings table");
+        for (auto i = static_cast<std::uint32_t>(ledger.SettingsSize()); i < kWpdAgentV3SettingsLedgerCapacity; ++i) {
+            Check(ledger.Remember(Press::CameraSettings, PressId(0x700000U + i)) == Outcome::Fresh, "fill the settings table");
+        }
+        press.press_id = PressId(2);
+        Check(WpdAgentV3JudgePress(press, ledger, aliases, allowed).rejection == Rejection::PressIdTableFull,
+            "a full settings table refuses a settings press");
+        capture.press_id = PressId(3);
+        Check(!WpdAgentV3JudgePress(capture, ledger, aliases, allowed).rejection, "a full settings table does not refuse a capture");
+        // Only the four codes of the press: another code is an Agent failure, not a refusal the client must read.
+        press.press_id = PressId(4);
+        Check(WpdAgentV3JudgePress(press, ledger, aliases, [] { return std::optional<Code>(Code::CameraHold); }).rejection ==
+            Rejection::PressIdTableFull, "the table is checked before the session");
+        WpdAgentV3PressLedger fresh;
+        Check(WpdAgentV3JudgePress(press, fresh, aliases, [] { return std::optional<Code>(Code::CameraHold); }).rejection ==
+            Rejection::AgentFailure, "a code that is not one of the press is an Agent failure");
+    }
+
+    // The rules of the state: a sample broken in one place is refused by the reader, and the writer does not write it.
+    const auto state_text = ReadFile(fixtures / "camera-settings-confirming.response.json");
+    const auto read_state = ParseWpdAgentV3Response(state_text, Expectation::ForCameraSettings("wd-0901", aliases));
+    Check(read_state.ok, "the confirming sample is read", read_state.violation);
+    const auto broken = [&](const char* name, const std::function<void(JsonValue&)>& change) {
+        auto json = Parse(state_text);
+        change(json);
+        Check(!ParseWpdAgentV3Response(Write(json), Expectation::ForCameraSettings("wd-0901", aliases)).ok, "a broken state is refused", name);
+    };
+    const auto text_of = [](std::size_t bytes) {
+        std::string text;
+        while (text.size() + 3U <= bytes) text += "\xE3\x81\x82";
+        text.append(bytes - text.size(), 'a');
+        return Value(JsonKind::string, text);
+    };
+    broken("a step that is not known", [](JsonValue& json) { At(json, {"payload", "step"}) = Value(JsonKind::string, "sending"); });
+    broken("busy while confirming", [](JsonValue& json) { At(json, {"payload", "busy"}) = Value(JsonKind::boolean, {}, true); });
+    broken("confirming without its confirmation", [](JsonValue& json) {
+        At(json, {"payload", "view", "confirmation"}) = Value(JsonKind::boolean, {}, false); });
+    broken("controls out of order", [](JsonValue& json) { std::swap(At(json, {"payload", "controls", "0"}), At(json, {"payload", "controls", "1"})); });
+    broken("seven controls", [](JsonValue& json) { At(json, {"payload", "controls"}).array.pop_back(); });
+    broken("a control that is not known", [](JsonValue& json) {
+        At(json, {"payload", "controls", "0", "control"}) = Value(JsonKind::string, "writeValue"); });
+    broken("a value on a control", [](JsonValue& json) {
+        At(json, {"payload", "controls", "0"}).object.emplace("value", Value(JsonKind::number, "200")); });
+    broken("rows out of order", [](JsonValue& json) { std::swap(At(json, {"payload", "panel", "rows", "2"}), At(json, {"payload", "panel", "rows", "3"})); });
+    broken("six rows", [](JsonValue& json) { At(json, {"payload", "panel", "rows"}).array.pop_back(); });
+    broken("cells out of order", [](JsonValue& json) {
+        std::swap(At(json, {"payload", "panel", "rows", "2", "cameras", "0"}), At(json, {"payload", "panel", "rows", "2", "cameras", "1"})); });
+    broken("a third camera", [](JsonValue& json) {
+        auto& cameras = At(json, {"payload", "panel", "rows", "2", "cameras"}).array;
+        cameras.push_back(cameras.front()); });
+    broken("a value on a pickable row", [](JsonValue& json) {
+        At(json, {"payload", "panel", "rows", "2", "cameras", "0", "value"}) = Value(JsonKind::string, "200"); });
+    broken("a drop-down on a read-only row", [](JsonValue& json) {
+        At(json, {"payload", "panel", "rows", "0", "cameras", "0", "selected"}) = Value(JsonKind::number, "0"); });
+    broken("same-as-A on a read-only row", [&](JsonValue& json) {
+        At(json, {"payload", "panel", "rows", "0", "sameAsA"}) = At(json, {"payload", "panel", "rows", "2", "sameAsA"}); });
+    broken("a shown entry outside the list", [](JsonValue& json) {
+        At(json, {"payload", "panel", "rows", "2", "cameras", "0", "selected"}) = Value(JsonKind::number, "6"); });
+    broken("an empty list", [](JsonValue& json) { At(json, {"payload", "panel", "rows", "2", "cameras", "0", "entries"}).array.clear(); });
+    broken("a list longer than a camera can give", [](JsonValue& json) {
+        auto& entries = At(json, {"payload", "panel", "rows", "2", "cameras", "0", "entries"}).array;
+        while (entries.size() <= kWpdAgentV3CameraSettingsMaxEntries) entries.push_back(entries.front()); });
+    broken("a value behind an entry", [](JsonValue& json) {
+        At(json, {"payload", "panel", "rows", "2", "cameras", "0", "entries", "0"}).object.emplace("value", Value(JsonKind::number, "64")); });
+    broken("a difference that is not a mark", [](JsonValue& json) {
+        At(json, {"payload", "panel", "rows", "2", "difference"}) = Value(JsonKind::string, "!="); });
+    broken("a panel serial of 0", [](JsonValue& json) { At(json, {"payload", "panel", "serial"}) = Value(JsonKind::number, "0"); });
+    broken("four column heads", [](JsonValue& json) { At(json, {"payload", "panel", "headers"}).array.pop_back(); });
+    broken("a view serial of 0", [](JsonValue& json) { At(json, {"payload", "view", "serial"}) = Value(JsonKind::number, "0"); });
+    broken("too many lines", [](JsonValue& json) {
+        auto& lines = At(json, {"payload", "view", "lines"}).array;
+        while (lines.size() <= kWpdAgentV3CameraSettingsMaxViewLines) lines.push_back(lines.front()); });
+    broken("an empty offer", [](JsonValue& json) { At(json, {"payload", "offer"}) = Value(JsonKind::string, ""); });
+    broken("a time in the notice", [](JsonValue& json) { At(json, {"payload", "notice"}) = Value(JsonKind::string, "12:30"); });
+    broken("a path in a line", [](JsonValue& json) {
+        At(json, {"payload", "view", "lines", "0"}) = Value(JsonKind::string, "C:/Users/a"); });
+    broken("a sentence of 513 bytes", [&](JsonValue& json) { At(json, {"payload", "notice"}) = text_of(513); });
+    {
+        auto json = Parse(state_text);
+        At(json, {"payload", "notice"}) = text_of(512);
+        Check(ParseWpdAgentV3Response(Write(json), Expectation::ForCameraSettings("wd-0901", aliases)).ok, "a sentence of 512 bytes is read");
+        auto settings = std::get<WpdAgentV3CameraSettings>(read_state.response.payload);
+        settings.notice = text_of(513).string;
+        bool thrown = false;
+        try {
+            (void)BuildWpdAgentV3CameraSettingsResponse("wd-0901", settings, aliases);
+        } catch (const WpdAgentBuildError&) {
+            thrown = true;
+        }
+        Check(thrown, "the writer does not write a sentence of 513 bytes");
+    }
+    // A sentence may name a camera (the panel's words do): the rule is the one of a hold, not of the display.
+    Check(std::get<WpdAgentV3CameraSettings>(read_state.response.payload).panel->headers[1].starts_with("CAM-A"),
+        "the column head names the camera");
+}
+
 // The warning codes are the 24 codes of the registration record and the code of the deadline: 25 names, each name once and in the
 // order of the enum, and the limit of warnings of one result is the number of codes. The first ten keep their place.
 void CheckWarningCodes() {
@@ -881,6 +1182,7 @@ int main(int argc, char** argv) {
         CheckPressLedger(aliases);
         CheckFocusPressLedger(aliases);
         CheckRecordingDestinationPreparation(aliases);
+        CheckCameraSettings(index, fixtures, aliases);
     } catch (const std::exception& error) {
         Check(false, "unexpected exception", error.what());
     }
