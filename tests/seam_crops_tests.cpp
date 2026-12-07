@@ -490,6 +490,39 @@ void CheckPanel(const std::string& out,const SavedStillReview& record,Position p
     for(const auto& warning:expected.warnings){warnings=warnings && at<lines.size() && lines[at]==warning;++at;}
     Check(warnings);
 }
+// The development window (StillReview) and the seam view that the operator app shows (MakeSeamView, the same record and the same
+// estimate_button as the window's own, true) say the same of one saved report: the title (the window adds the pair it opened, " / 組 <pair id>",
+// and nothing else), the first help line, the numbers panel line by line, and, with the crops, the very rectangles the window cut. The window's
+// cell depends on the window's size, so the shared plan is made again at the cell that the window's own crop implies; it must give the
+// rectangle the window cut, and the seam column of every crop is the view's seam column.
+// Basis: docs/DECISIONS.md ADR-0050 (f) and the design of the seam view (operator-seam-view design, section 4, T1): the operator app and
+// StillReview call the same functions; the one intended difference is the pair id in the window's title.
+void CheckWindowIsTheSeamView(const std::string& out,const SavedStillReview& record,bool with_crops){
+    const auto view=px::MakeSeamView(record,true);
+    Check(view.usable && view.seam_available);
+    if(!view.usable || !view.seam_available)return;
+    const auto titles=LinesAfter(out,"window_title="),helps=LinesAfter(out,"help_line=");
+    Check(titles.size()==1 && titles[0]==view.title+" / 組 "+record.pair_id);
+    Check(helps.size()==1 && !view.help.empty() && helps[0]==view.help[0]);
+    const auto panel=LinesAfter(out,"panel_line=");
+    Check(panel.size()>view.lines.size() && std::equal(view.lines.begin(),view.lines.end(),panel.begin()));
+    if(!with_crops)return;
+    const auto rows=LinesAfter(out,"seam_crop ");
+    Check(rows.size()==3);
+    if(rows.size()!=3)return;
+    for(size_t i=0;i<3;++i){
+        const auto left=Field(rows[i],"left="),top=Field(rows[i],"top="),width=Field(rows[i],"width="),height=Field(rows[i],"height="),column=Field(rows[i],"seam_column=");
+        Check(left && top && width && height && column);
+        if(!(left && top && width && height && column))continue;
+        const auto plan=PlanSeamCrops(record,record.width,record.height,static_cast<std::uint32_t>(*width),static_cast<std::uint32_t>(*height));
+        Check(plan.has_value());
+        if(!plan)continue;
+        const auto& rect=plan->crop[i];
+        Check(static_cast<long long>(rect.left)==*left && static_cast<long long>(rect.top)==*top && static_cast<long long>(rect.width)==*width &&
+            static_cast<long long>(rect.height)==*height && static_cast<long long>(rect.seam_column)==*column);
+        Check(static_cast<long long>(view.column)==*column && static_cast<long long>(view.crops[i].left+view.crops[i].seam_index)==*column);
+    }
+}
 
 // A registered review (report v8 or v9) in the window and in the export. The window and the export show the saved JPEG alone: what
 // they show is compared with the JPEG decoded here. The window does not decode the originals, and each manual tool is off and
@@ -540,6 +573,22 @@ void OneRegistered(const fs::path& root,const fs::path& inspector,const fs::path
     const std::array<std::uint32_t,3> tops{0,(record.height-px::kSeamCropExportHeight)/2,record.height-px::kSeamCropExportHeight};
     Check(Field(exported.out,"top_rows_from=")==tops[0] && Field(exported.out,"middle_rows_from=")==tops[1] && Field(exported.out,"bottom_rows_from=")==tops[2]);
     Check(Field(exported.out,"top_seam_column=")==seam && Field(exported.out,"middle_seam_column=")==seam && Field(exported.out,"bottom_seam_column=")==seam);
+    {
+        // The seam view of the operator app cuts where the export cuts: the same rows, the same seam column, the same 481 x 640 cell
+        // (T2 of the design of the seam view). Basis: ADR-0050 (f), the export and the view share kSeamCropCellWidth/Height/Gap.
+        const auto view=px::MakeSeamView(record,true);
+        Check(view.usable && view.seam_available && view.cell.width==px::kSeamCropExportWidth && view.cell.height==px::kSeamCropExportHeight && view.cell.gap==px::kSeamCropExportGap);
+        if(view.seam_available){
+            const std::array<const char*,3> rows_from{"top_rows_from=","middle_rows_from=","bottom_rows_from="};
+            const std::array<const char*,3> columns{"top_seam_column=","middle_seam_column=","bottom_seam_column="};
+            const std::uint32_t centre=(px::kSeamCropExportWidth-1)/2;
+            for(size_t i=0;i<3;++i){
+                const auto& crop=view.crops[i];
+                Check(Field(exported.out,rows_from[i])==static_cast<long long>(crop.top) && Field(exported.out,columns[i])==static_cast<long long>(crop.left+crop.seam_index));
+                Check(crop.width==px::kSeamCropExportWidth && crop.height==px::kSeamCropExportHeight && crop.seam_index==centre && crop.left==seam-centre);
+            }
+        }
+    }
     if(fs::exists(png)){
         const auto sheet=ReadPng(png);
         const std::uint32_t width=px::kSeamCropExportWidth,centre=(width-1)/2,left=seam-centre,step=width+px::kSeamCropExportGap;
@@ -575,6 +624,7 @@ void OneRegistered(const fs::path& root,const fs::path& inspector,const fs::path
     CheckPicture(crops.out,jpeg);
     CheckCrops(crops.out,jpeg,seam);
     CheckPanel(crops.out,record,expect.by_hand?Position::used:Position::none);
+    CheckWindowIsTheSeamView(crops.out,record,true);
     Check(Entries(review_folder.parent_path())==before);                                                                             // the refusals wrote nothing
     // The window's whole verdict, as before: the layout check stays. A registered window fits a narrow screen, so a failure here is the window's.
     if(Has(crops.out,"button_layout_failure="))std::cout<<"note: the layout check of the registered window failed; the window is made to fit a narrow screen, so this is a failure of the window\n";
@@ -585,6 +635,7 @@ void OneRegistered(const fs::path& root,const fs::path& inspector,const fs::path
     Check(plain.code==0);
     CheckPicture(plain.out,jpeg);
     CheckPanel(plain.out,record,expect.by_hand?Position::used:Position::none);
+    CheckWindowIsTheSeamView(plain.out,record,false);
     Check(Entries(review_folder.parent_path())==before);
     // After the exports and both window runs the report, the JPEG, the originals, the settings and the profile are the same bytes.
     Check(TreeDigest(watched)==digest_before);
@@ -651,15 +702,77 @@ fs::path AsV8(const fs::path& root,const StillReviewResult& made,const std::stri
     fs::copy_file(made.jpeg,folder/"uncalibrated-review.jpg",fs::copy_options::overwrite_existing);
     return folder/"uncalibrated-review.json";
 }
+// Whether a view says what the shared functions say of the record at the view's own cell: the seam column of the middle row, the point of the
+// go-to-seam command, and for each of the three crops the rectangle, the seam column's place inside it and the label. Written out against the
+// functions the development window calls (SeamColumnAtRow, SeamFocusPoint, PlanSeamCrops, CropLabel), not against the view's own members.
+// Basis: operator-seam-view design section 4 (T1) and 2.5; the view is made once by the same functions as StillReview's.
+bool ViewIsThePlanOf(const px::SeamView& view,const SavedStillReview& record){
+    if(!view.usable || !view.seam_available)return false;
+    const auto column=SeamColumnAtRow(record,record.height/2);
+    const auto plan=PlanSeamCrops(record,record.width,record.height,view.cell.width,view.cell.height);
+    const auto focus=SeamFocusPoint(record);
+    if(!column || !plan || view.column!=*column || view.point.x!=focus.x || view.point.y!=focus.y)return false;
+    for(size_t i=0;i<3;++i){
+        const auto& crop=view.crops[i];const auto& rect=plan->crop[i];
+        if(crop.slot!=static_cast<SeamCropSlot>(i) || crop.left!=rect.left || crop.top!=rect.top || crop.width!=rect.width || crop.height!=rect.height ||
+            crop.seam_index!=rect.center_index || crop.left+crop.seam_index!=*column ||
+            crop.label!=px::seam_view_text::CropLabel(i,rect.top,rect.height,rect.seam_column))return false;
+    }
+    return true;
+}
+// The comparison above is not blind (T5): a view that is one column, one row or one word off is not the plan of the record.
+void ViewThatIsOffIsCaught(const px::SeamView& good,const SavedStillReview& record){
+    Check(ViewIsThePlanOf(good,record));
+    const auto off=[&](const char* what,const std::function<void(px::SeamView&)>& change){
+        auto view=good;change(view);
+        if(ViewIsThePlanOf(view,record)){++failures;std::cerr<<"a view that is off was not caught: "<<what<<'\n';}
+        ++checks;
+    };
+    off("the seam column one to the right",[](px::SeamView& v){++v.column;});
+    off("the point one pixel to the right",[](px::SeamView& v){v.point.x+=1;});
+    off("the point one pixel down",[](px::SeamView& v){v.point.y+=1;});
+    for(size_t i=0;i<3;++i){
+        off("a crop one column to the right",[i](px::SeamView& v){++v.crops[i].left;});
+        off("a crop one row down",[i](px::SeamView& v){++v.crops[i].top;});
+        off("a crop one column narrower",[i](px::SeamView& v){--v.crops[i].width;});
+        off("a crop one row shorter",[i](px::SeamView& v){--v.crops[i].height;});
+        off("the seam index one off",[i](px::SeamView& v){++v.crops[i].seam_index;});
+        off("a label that names another column",[i](px::SeamView& v){v.crops[i].label+="1";});
+    }
+    off("two crops swapped",[](px::SeamView& v){std::swap(v.crops[0],v.crops[2]);});
+}
 // MakeSeamView of a registered report written by the real writer: the plan, the focus point, the sentences and the numbers panel of the
 // window's own functions, and what it says of a report that has no seam column or is not registered.
-void SeamViewOfRegistered(const fs::path& report){
+// `hand_position_not_used`: the JPEG was made at the condition's own position although a position was set by hand (G4): the title says so.
+void SeamViewOfRegistered(const fs::path& report,bool hand_position_not_used=false){
     const auto saved=LoadSavedStillReview(report);
     Check(saved.fixed_composite_registration.has_value() && saved.blend.has_value());
     if(!saved.fixed_composite_registration || !saved.blend)return;
     const auto& registration=*saved.fixed_composite_registration;
     const auto view=px::MakeSeamView(saved,true);
     Check(view.usable && view.seam_available && view.unavailable_reason.empty());
+    // The seam column that the capture's result says (record.seam_column, the field "seamColumn" of the result) is the column of the middle row
+    // that the seam view says, and the reader gave every row of the blend that column (v8 to v11 record one column).
+    // Basis: still_review_report_impl.hpp ReadFixedSeamBlend (seam_x.assign(height, seam_column)); AddComposite sets result.seam_column from the record.
+    Check(view.column==registration.seam_column && std::all_of(saved.blend->seam_x.begin(),saved.blend->seam_x.end(),[&](std::uint32_t x){return x==registration.seam_column;}));
+    Check(saved.blend->seam_x.size()==saved.height);
+    Check(ViewIsThePlanOf(view,saved));
+    ViewThatIsOffIsCaught(view,saved);
+    // The title: the phrase that says the JPEG did not use the hand's position is there exactly in that case (written out here).
+    Check((view.title.find("この JPEG は手で直した位置を使っていません")!=std::string::npos)==hand_position_not_used);
+    Check(view.title.find(" / 組 ")==std::string::npos && (saved.pair_id.empty() || view.title.find(saved.pair_id)==std::string::npos));
+    // The numbers say what the capture's result says, for the button "自動調整" true and false: the status lines come first, from the same
+    // function with the same flag; what follows them does not depend on the flag. Without the button no status line names it.
+    {
+        const auto with_button=px::RegistrationStatusLines(registration,true);
+        const auto without_button=px::RegistrationStatusLines(registration,false);
+        const auto quiet=px::MakeSeamView(saved,false);
+        Check(!with_button.empty() && !without_button.empty() && view.lines.size()>=with_button.size() && quiet.lines.size()>=without_button.size());
+        Check(std::equal(with_button.begin(),with_button.end(),view.lines.begin()) && std::equal(without_button.begin(),without_button.end(),quiet.lines.begin()));
+        Check(std::none_of(without_button.begin(),without_button.end(),[](const std::string& line){return line.find("自動調整")!=std::string::npos;}));
+        Check(std::equal(view.lines.begin()+static_cast<std::ptrdiff_t>(with_button.size()),view.lines.end(),quiet.lines.begin()+static_cast<std::ptrdiff_t>(without_button.size()),quiet.lines.end()));
+        Check(quiet.usable && quiet.seam_available && ViewIsThePlanOf(quiet,saved));   // the flag changes sentences and nothing else
+    }
     Check(view.width==saved.width && view.height==saved.height);
     Check(view.cell.width==px::kSeamCropExportWidth && view.cell.height==px::kSeamCropExportHeight && view.cell.gap==px::kSeamCropExportGap);
     Check(view.column==registration.seam_column && SeamColumnAtRow(saved,saved.height/2)==view.column);
@@ -717,7 +830,10 @@ void Registered(const fs::path& root,const fs::path& inspector,const fs::path& f
         const std::vector<fs::path> guarded{settings.folder,fixture};
         OneRegistered(root,inspector,made.report,turned,name,{"v11",false},guarded);
         OneRegistered(root,inspector,by_hand.report,turned,name+"-hand",{"v11",true},guarded);
-        OneRegistered(root,inspector,AsV8(root,made,name),turned,name+"-v8",{"v8",false},guarded);
+        // The report in the form of a capture made before v9: the seam view of it is the plan of its record as well.
+        const auto v8_report=AsV8(root,made,name);
+        SeamViewOfRegistered(v8_report);
+        OneRegistered(root,inspector,v8_report,turned,name+"-v8",{"v8",false},guarded);
         if(!turned){upright=made;upright_hand=by_hand;}
     }
     if(upright)ChangedJpeg(root,inspector,*upright,"v9");
@@ -885,6 +1001,7 @@ void UnusedHandPositionWindow(const fs::path& root,const fs::path& inspector,con
         CheckPicture(run.out,jpeg);
         CheckPanel(run.out,record,Position::unused);
         CheckWords(run.out,record,true);
+        CheckWindowIsTheSeamView(run.out,record,std::wstring(mode)==L"--seam-crops-smoke");
         Check(run.code==0);
     }
     Check(TreeDigest(watched)==before);
@@ -931,6 +1048,7 @@ void OpenedOnCrops(const fs::path& root,const fs::path& inspector,const fs::path
     CheckCrops(run.out,jpeg,seam);
     CheckPanel(run.out,record,position);
     CheckWords(run.out,record,false);
+    CheckWindowIsTheSeamView(run.out,record,true);
     Check(run.code==0);
     Check(Entries(report.parent_path().parent_path())==folders && TreeDigest(watched)==before);
     std::cout<<"child_peak_working_set_bytes="<<run.peak_working_set<<'\n';
@@ -998,6 +1116,7 @@ void OpenSection(const fs::path& root,const fs::path& inspector,const fs::path& 
     auto unused_request=rf::RequestFor(frames,"review-unused",settings,4);
     unused_request.fixed_composite_registration->confirmed_position=rf::UnusedHandPosition(settings);
     const auto unused=WriteUncalibratedStillReview(unused_request);
+    SeamViewOfRegistered(unused.report,true);
     UnusedHandPositionWindow(root,inspector,unused.report,guarded);
     // The window as a person starts it, and the window opened on the crops with the test flag.
     PersonsWindow(root,inspector,by_hand.report,guarded);
