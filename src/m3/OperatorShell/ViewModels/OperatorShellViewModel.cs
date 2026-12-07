@@ -188,7 +188,6 @@ public sealed class OperatorShellViewModel : ObservableObject
     private string _selectedReadinessDemo = "自動補正範囲内";
     private string _selectedDiagnosticScenario = "正常完了";
     private string _selectedPage = "Dashboard";
-    private bool _calibrationFlowWasActive;
     private string _selectedStageMode = StageModeCompositePreview;
     private string _selectedSimulatedFramePattern = SimulatedFramePatternCatalog.DefaultLabel;
     /// <summary>Normalized (0..1) position of the single shared target reticle, common to the
@@ -337,8 +336,9 @@ public sealed class OperatorShellViewModel : ObservableObject
                 OnPropertyChanged(nameof(HasCalibrationChip));
                 OnPropertyChanged(nameof(IsCalibrationEntranceAvailable));
                 OnPropertyChanged(nameof(IsCalibrationPlaceholderVisible));
-                ShowCalibrationFlowWhenItStarts(WpdCaptureStage?.Calibration.IsActive == true);
             };
+            // The flow works in the action zone of the dashboard, so the screen goes there when a read says the flow has started.
+            wpdCaptureStage.Calibration.FlowStarted += ShowDashboardWhenCalibrationFlowStarts;
             // The result's calibration button goes to the page that holds the entrance of the calibration.
             wpdCaptureStage.ShowCalibrationPage = ShowCalibrationEntrance;
         }
@@ -1101,13 +1101,13 @@ public sealed class OperatorShellViewModel : ObservableObject
             SelectedPage = "Setup";
     }
 
-    // The flow works in the action zone of the dashboard, so the screen goes there when it starts. Only the start moves the screen:
-    // a person who opens another page while the flow is open stays on it.
-    private void ShowCalibrationFlowWhenItStarts(bool active)
+    // Only the start of the flow moves the screen, and the start is the Agent's answer changing from idle to a step of the flow (the
+    // calibration view model raises it once). A state that was lost and came back in the middle of a flow is not a start, and a person
+    // who opens another page while the flow is open stays on it.
+    private void ShowDashboardWhenCalibrationFlowStarts()
     {
-        if (active && !_calibrationFlowWasActive && SelectedPage != "Dashboard")
+        if (SelectedPage != "Dashboard")
             SelectedPage = "Dashboard";
-        _calibrationFlowWasActive = active;
     }
     public string PageTitle => SelectedPage switch { "Setup" => "設置・校正", "CameraSettings" => "カメラ設定（read-only）", "Diagnostics" => "保存・診断", _ => "撮影ダッシュボード" };
     public string LiveViewPlaceholder => IsHardwareDualEnvironment
