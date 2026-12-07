@@ -310,7 +310,8 @@ void CheckCapture(const JsonValue& state) {
     else if (status == "capturing") expected_rows.push_back(text::DescribeProgress(text::Progress::Capturing));
     else if (status == "composing") expected_rows.push_back(text::DescribeProgress(text::Progress::Composing));
     for (const auto& row : Field(Field(state, "settings"), "rows").array) {
-        if (StringField(row, "kind") == "settingsWarning") expected_rows.push_back({"settingsWarning", std::string(StringField(row, "text"))});
+        if (StringField(row, "kind") != "settingsWarning") continue;
+        expected_rows.push_back({"settingsWarning", std::string(StringField(row, "text"))});
     }
     CheckRows(expected_rows, Field(capture, "rows").array);
     CheckText(CaptureRefusalReason(state), StringField(Field(capture, "allowed"), "reason"));
