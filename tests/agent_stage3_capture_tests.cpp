@@ -611,6 +611,28 @@ void PreflightApprovalAndVerifiedCapture() {
         approved_pair.result.camera_side == WpdAgentV3CameraSide::Complete && approved_pair.result.images.size() == 2 &&
         !opened[0] && !opened[1] && ReadCameraHolds(holds, location, aliases, digest).holds.empty(),
         "the ordered approved pair with differing settings captures both originals and closes both bodies");
+
+    // A write of the camera settings after the approval (#416, design chapter 5(b)): the record on disk still binds the pair as it was
+    // approved, a body now reads another ISO, and the check before the shutters stops the capture on its own. The settings screen's own
+    // hold on capture is held by the session and the screen's tests; this is the second line, which does not depend on it.
+    shutter_order.clear();
+    for (auto& camera : body) {
+        camera.shutters = 0;
+        camera.event_sent = false;
+    }
+    approved = false;
+    const auto readback_before_write = readback[1];
+    readback[1][property_index(0x500fu)] = {0x90, 0x01};
+    Check(WpdAgentCaptureApprovalRecord(digest, left, readback[1]) != pair_approval,
+        "the pair as the cameras read it after the write is not the pair that the record on disk binds");
+    const auto after_write = run_readback("run-100-9");
+    const auto not_approved_lines = std::ranges::count_if(diagnostic_lines, [](const std::string& line) {
+        return line.starts_with("capture_pair stage=preflight outcome=refused ") && line.find("reason=settings_not_approved") != std::string::npos;
+    });
+    Check(did_not_shoot(after_write) && body[0].shutters == 0 && body[1].shutters == 0 && not_approved_lines == 1 &&
+        after_write.settings && after_write.settings->bodies == readback,
+        "an approval record from before a settings write stops the capture with settings_not_approved and no shutter");
+    readback[1] = readback_before_write;
 }
 
 void ProjectVerifiedComposite() {

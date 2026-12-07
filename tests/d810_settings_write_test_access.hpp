@@ -40,6 +40,8 @@ struct D810SettingsWriteTestAccess {
         screen.choices_ = screen.draft_.Choices();
         screen.ApplyChosenRead(taken);
     }
+    // The plan the screen holds (the confirmation that is up, or the one a run is going from); empty when there is none. Read only.
+    static const std::optional<D810WritePlan>& Plan(const D810SettingsWriteScreen& screen) { return screen.plan_; }
     // A finished run of a plan of `source` as the worker would hand it back.
     static void TakeRun(D810SettingsWriteScreen& screen, const D810WriteRun& run, D810PlanSource source) {
         screen.run_source_ = source;
