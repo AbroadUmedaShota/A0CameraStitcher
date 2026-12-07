@@ -257,6 +257,9 @@ WpdAgentStage3Boundaries<Stage2Session> MakeWpdAgentProductStillBoundaries(
     boundaries.request_capture_stop = [](Stage2Session& stage) { return stage.BeginStillClose(); };
     boundaries.capture_log = host.log;
     boundaries.return_to_automatic = [](Stage2Session& stage, std::uint32_t seen_serial) { return stage.ReturnToAutomatic(seen_serial); };
+    // "自動調整" (#437): the stage 2 session's button, which estimates only when the main gave it the entrance of the estimate.
+    boundaries.auto_adjust_available = [](Stage2Session& stage) { return stage.EstimateAvailable(); };
+    boundaries.auto_adjust = [](Stage2Session& stage, std::uint32_t seen_serial) { return stage.AskEstimate(seen_serial); };
     boundaries.capture_closed = [](Stage2Session& stage) {
         using Progress = typename Stage2Session::StillCloseProgress;
         switch (stage.PollStillClose()) {
@@ -275,8 +278,10 @@ WpdAgentStage3Boundaries<Stage2Session> MakeWpdAgentProductStillBoundaries(
         if (!view) return std::nullopt;
         const auto frozen_runtime = view->runtime;
         try {
-            WpdAgentStillCaptureRequest request{id, {"CAM-A", "CAM-B"}, std::string(digest), deadline,
-                CaptureSetupFromFrozenView(view->condition, view->drawn.get(), view->grant)};
+            auto setup = CaptureSetupFromFrozenView(view->condition, view->drawn.get(), view->grant);
+            // The result's rows name the button "自動調整" exactly when this Agent has it (the entrance of the estimate was given).
+            setup.estimate_button = stage.EstimateConnected();
+            WpdAgentStillCaptureRequest request{id, {"CAM-A", "CAM-B"}, std::string(digest), deadline, std::move(setup)};
             using Review = a0::m2::experimental::SavedFixedCompositeRegistration;
             auto verified_review = std::make_shared<std::optional<Review>>();
             WpdAgentStillCaptureJob job;

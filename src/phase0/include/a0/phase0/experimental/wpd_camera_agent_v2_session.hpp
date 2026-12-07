@@ -303,6 +303,10 @@ public:
     [[nodiscard]] bool EstimateConnected() const {return static_cast<bool>(boundaries_.live_estimate);}
     // An estimate can be asked for in this session: the entrance was given, and the condition that was read has registration.live.
     [[nodiscard]] bool EstimateAvailable() const {return EstimateConnected() && runtime_ && runtime_->Enabled();}
+    // The stage 3 session holds the frames of the estimate while one of its focus presses is reserved or runs (the host lock's thread): the
+    // worker then finds no pair, so an estimate that is asked for waits and is kept. Nothing else changes: C is drawn, and a hand step and a
+    // capture are judged as before. Never called in the standard build, which has no focus press.
+    void HoldEstimateFrames(bool held) noexcept {estimate_frames_held_.store(held);}
 
     // The cameras of a running Live session that was not asked to stop, with the stage 1 session's lock held (the stage 1 session's
     // VisitRunningCameras). Opens nothing and sends nothing. The focus entrance of the stage 3 session reads and reserves a camera's
@@ -478,9 +482,11 @@ private:
         return pair;
     }
     // Whether each camera holds a frame and when its newest one came (the worker's thread), without copying a pixel: the worker asks this on every
-    // pass while an estimate is asked for, and copies the frames (ReadFrames) only once the estimate begins.
+    // pass while an estimate is asked for, and copies the frames (ReadFrames) only once the estimate begins. While the frames are held
+    // (HoldEstimateFrames) no camera holds a frame for it.
     std::optional<AgentFrameTimes> ReadFrameTimes(){
         AgentFrameTimes times;
+        if(estimate_frames_held_.load())return times;
         const bool running=base_.VisitRunningCameras([&](std::size_t index,Camera& camera){
             if(index>1)return;
             std::lock_guard lock(camera.mutex);
@@ -627,6 +633,8 @@ private:
     std::optional<LivePlacementMachine> placement_carry_;
     std::vector<AgentLevelRow> level_rows_;
     bool closing_{false};
+    // Written by the host lock's thread, read by the worker of the estimate (ReadFrameTimes).
+    std::atomic<bool> estimate_frames_held_{false};
     bool still_closing_{false},still_stop_sent_{false};
     bool placement_source_logged_{false};
 };

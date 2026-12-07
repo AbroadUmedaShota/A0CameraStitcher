@@ -29,6 +29,9 @@ struct WpdAgentStillCaptureSetup {
     a0::m2::experimental::FixedCompositeSelection selection;
     a0::m2::experimental::PreviewReviewGeometry geometry;
     std::optional<a0::m2::experimental::ConfirmedPosition> position;
+    // The Agent has the button "自動調整" (the stage 2 session was given the entrance of the estimate, #437): the registration rows of the
+    // result say the development preview's sentences, which name the button. False: the sentences that do not name it.
+    bool estimate_button{false};
 };
 
 struct WpdAgentStillCaptureRequest {
@@ -370,7 +373,8 @@ inline void JoinSentence(std::vector<PipeSentence>& list, WpdAgentV3WarningCode 
     else found->second += "。" + sentence;
 }
 
-inline void AddComposite(WpdAgentV3Result& result, const m2::SavedStillReview& saved) {
+// `estimate_button`: the Agent has the button "自動調整" (WpdAgentStillCaptureSetup::estimate_button).
+inline void AddComposite(WpdAgentV3Result& result, const m2::SavedStillReview& saved, bool estimate_button = false) {
     const auto& record = saved.fixed_composite_registration.value();
     const auto& capture = record.registration;
     const auto& correction = capture.photo_correction.value();
@@ -425,8 +429,8 @@ inline void AddComposite(WpdAgentV3Result& result, const m2::SavedStillReview& s
         static_cast<std::uint32_t>(saved.jpeg_bytes)});
     result.seam_column = record.seam_column;
     AppendRows(result, *photo == WpdAgentV3PhotoCorrection::Corrected ? ResultReason::CorrectedComposite : ResultReason::Composite);
-    // The operator app has no button "自動調整": its sentences name only what it can press.
-    for (auto& line : RegistrationStatusLines(record, false)) AddRow(result, "registration", std::move(line));
+    // The sentences name the button "自動調整" only when the Agent has it: they name only what the operator app can press.
+    for (auto& line : RegistrationStatusLines(record, estimate_button)) AddRow(result, "registration", std::move(line));
     AddRow(result, "tolerance", WarningToleranceText(record));
     for (auto& [code, sentence] : notes) AddRow(result, "warningNote", FitPipeText(std::move(sentence)));
 }
@@ -481,7 +485,7 @@ inline void Compose(const WpdAgentStillCaptureRequest& request, const records::R
             throw std::runtime_error("review report failed verification");
         }
         auto next = result;
-        AddComposite(next, saved);
+        AddComposite(next, saved, request.setup.estimate_button);
         result = std::move(next);
         if (io.verified_review) io.verified_review(*saved.fixed_composite_registration);
         LogWpdCapture(io.log, {{"stage", "merge"}, {"outcome", "saved"}});

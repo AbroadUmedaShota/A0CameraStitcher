@@ -329,8 +329,10 @@ enum class StateReason {
 
 // The reason of the three actions of a camera's focus row when the stage 3 session refuses them before the focus entrance is asked
 // (WpdCameraAgentV3Session::FocusRow), in the order the session asks: a capture runs, the pair is not live, a settings write is not
-// confirmed, the camera's newest frame is old, the Agent was built without the focus entrance.
-enum class FocusReason { CaptureRunning, LiveStopped, SettingsWriteUnconfirmed, WaitingForFrame, NotInThisBuild };
+// confirmed, the camera's newest frame is old, the Agent was built without the focus entrance, an estimate of the position from the Live
+// View is asked for or runs (#437). The last says the sentence of a camera whose own focus press runs (kProductLiveFocusBusy of the focus
+// entrance, the same bytes): the development preview has no sentence of its own for it.
+enum class FocusReason { CaptureRunning, LiveStopped, SettingsWriteUnconfirmed, WaitingForFrame, NotInThisBuild, EstimateRunning };
 
 [[nodiscard]] constexpr std::string_view DescribeFocusReason(FocusReason reason) {
     switch (reason) {
@@ -339,6 +341,7 @@ enum class FocusReason { CaptureRunning, LiveStopped, SettingsWriteUnconfirmed, 
     case FocusReason::SettingsWriteUnconfirmed: return "設定の書き込みの確認を待っています";
     case FocusReason::WaitingForFrame: return "映像を待っています";
     case FocusReason::NotInThisBuild: return "この版ではピント合わせを使えません";
+    case FocusReason::EstimateRunning: return "前の操作が終わるまで待ってください";
     }
     return {};
 }

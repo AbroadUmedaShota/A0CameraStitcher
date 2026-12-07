@@ -221,10 +221,12 @@ inline std::string_view StateReason(text::StateReason reason) {
     return text::DescribeStateReason(reason);
 }
 
-// The pipe's placement from the machine's view (LivePlacementView): fixed-condition, manual, after-capture; none for no view, and for
-// auto-start and auto-button (the operator app never makes them; the stage 2 session logs them once). The serial is capped at
-// kWpdAgentV3MaxCounter, and is 0 with none. A template of the view, so that this header does not read the headers of the live position
-// (a host of a stage 2 session without a position machine never calls it).
+// The pipe's placement from the machine's view (LivePlacementView): fixed-condition, manual, after-capture, and auto-start and auto-button
+// (a position estimated from the Live View at the start of a session or by the button "自動調整", #437); none for no view. Every source the
+// machine can say is said here: a source left as none would give serial 0, and a CapturePair that carries the serial of the picture on the
+// screen would then be refused as seenSerialChanged for as long as that position stays. The serial is capped at kWpdAgentV3MaxCounter, and is
+// 0 with none. A template of the view, so that this header does not read the headers of the live position (a host of a stage 2 session
+// without a position machine never calls it).
 template<class View>
 [[nodiscard]] inline WpdAgentV3Placement PlacementOf(const std::optional<View>& view) {
     if (!view) return {};
@@ -234,6 +236,8 @@ template<class View>
     case Source::fixed_condition: placement.source = WpdAgentV3PlacementSource::FixedCondition; break;
     case Source::manual: placement.source = WpdAgentV3PlacementSource::Manual; break;
     case Source::after_capture: placement.source = WpdAgentV3PlacementSource::AfterCapture; break;
+    case Source::auto_start: placement.source = WpdAgentV3PlacementSource::AutoStart; break;
+    case Source::auto_button: placement.source = WpdAgentV3PlacementSource::AutoButton; break;
     default: return {};
     }
     placement.serial = static_cast<std::uint32_t>((std::min<std::uint64_t>)(view->serial, kWpdAgentV3MaxCounter));
@@ -299,6 +303,13 @@ struct WpdAgentStage3Boundaries {
     std::function<D810CaptureHoldDecision()> settings_write_hold{wpd_agent_v3_session_detail::ReadKnownSettingsWriteHold};
     // Future wiring calls the locked position runtime and gives stale presses the same hand notice as Stage 2.
     std::function<bool(Stage2Session&, std::uint32_t)> return_to_automatic;
+    // The button "自動調整" (#437), installed together by the host. `auto_adjust_available`: an estimate from the Live View can be asked for
+    // now (the entrance of the estimate was given and the condition that was read has registration.live). `auto_adjust`: the press, with the
+    // serial of the picture the person saw; true when it was taken (what it came to is said in the band's rows, in the development preview's
+    // words). Either empty: the press is refused with autoAdjustUnavailable. Nothing is sent to a body: the estimate reads the frames the
+    // cameras already hold.
+    std::function<bool(Stage2Session&)> auto_adjust_available;
+    std::function<bool(Stage2Session&, std::uint32_t)> auto_adjust;
     std::function<bool(Stage2Session&)> capture_ready;
     std::function<bool()> capture_lifetime_permits;
     std::function<std::optional<WpdAgentStillCaptureJob>(Stage2Session&, const record_store::RunId&,
@@ -346,6 +357,8 @@ public:
     auto CompositeFrame() { return stage2_.CompositeFrame(); }
     void Tick() {
         stage2_.Tick();
+        // A focus press that ended gives the estimate its frames again (HoldEstimateForFocus).
+        if (FocusConnected()) HoldEstimateForFocus(boundaries_.focus_busy(stage2_));
         AdvanceCapture();
         AdvancePreparation();
         AdvanceMatTilt();
@@ -475,6 +488,8 @@ public:
                 const bool allowed = std::ranges::any_of(state.focus, [press](const auto& row) { return FocusAction(row, press).allowed; });
                 add(press, allowed ? std::nullopt : std::optional{Code::FocusUnavailable});
             }
+            // The row and the press are judged by one function (AutoAdjustRefusal), as ReturnToAutomatic's are.
+            add(WpdAgentV3Press::AutoAdjust, AutoAdjustRefusal(*live));
         }
         if (CheckWpdAgentV3State(state, &aliases)) return WpdAgentV3Rejection::AgentFailure;
         if (!WpdAgentV3HoldsInOrder(state)) return WpdAgentV3Rejection::AgentFailure;
@@ -595,8 +610,13 @@ public:
             const auto camera = std::ranges::find(live->cameras, request.camera_alias, &WpdAgentCameraStatus::alias);
             if (camera == live->cameras.end() || !FocusConnected()) return Code::FocusUnavailable;
             if (SettingsWriteBlocked()) return Code::SettingsWriteHold;
-            if (!FocusAction(FocusRow(*camera, true, false), request.press).allowed ||
-                !boundaries_.reserve_focus(stage2_, camera->alias, request.press)) return Code::FocusUnavailable;
+            if (!FocusAction(FocusRow(*camera, true, false), request.press).allowed) return Code::FocusUnavailable;
+            // The estimate's frames are held before the turn is reserved, so that its worker never takes a pair once the press is reserved.
+            HoldEstimateForFocus(true);
+            if (!boundaries_.reserve_focus(stage2_, camera->alias, request.press)) {
+                HoldEstimateForFocus(boundaries_.focus_busy(stage2_));
+                return Code::FocusUnavailable;
+            }
             return std::nullopt;
         }
         const auto placement = CurrentPlacement(*live);
@@ -604,6 +624,15 @@ public:
             if (const auto refusal = ReturnRefusal(*live, placement)) return refusal;
             if (boundaries_.return_to_automatic(stage2_, request.seen_serial)) return std::nullopt;
             return Code::NoManualPosition;
+        }
+        // "自動調整" (#437). A capture or a recording destination preparation never reaches here (the checks at the top). Taken: the stage 2
+        // session's button of the development preview, with the serial of the picture the person saw. A stale serial, a position corrected from
+        // the photos that is being drawn and a hand step on its way are taken and change nothing, and the band's handNotice row says why in the
+        // development preview's words; a press while an estimate is asked for or runs is taken and adds nothing.
+        if (request.press == Press::AutoAdjust) {
+            if (const auto refusal = AutoAdjustRefusal(*live)) return refusal;
+            if (boundaries_.auto_adjust(stage2_, request.seen_serial)) return std::nullopt;
+            return Code::AutoAdjustUnavailable;
         }
         const auto digest = MapDigest();
         if (request.press == Press::ApproveCaptureSettings) return Approve(request.seen_settings_serial, digest);
@@ -689,6 +718,42 @@ private:
         return std::nullopt;
     }
 
+    // The row of "自動調整" and its press, outside a capture and a recording destination preparation (those refuse it first): Live must run
+    // and its end must be confirmed, then an estimate must be one that can be asked for. Everything else is allowed, an estimate that is
+    // asked for or runs, a hand step on its way, a position from the photos being drawn and a focus press included: the development
+    // preview's button stays pressable then, takes the press and says what it came to.
+    std::optional<Code> AutoAdjustRefusal(const WpdAgentV2StatePayload& state) {
+        if (!Live(state) || capture_close_unconfirmed_) return Code::LiveNotRunning;
+        if (!boundaries_.auto_adjust || !boundaries_.auto_adjust_available || !boundaries_.auto_adjust_available(stage2_))
+            return Code::AutoAdjustUnavailable;
+        return std::nullopt;
+    }
+
+    // An estimate from the Live View is asked for or runs (or its position waits to be drawn), as the position machine of the stage 2 session
+    // says it. Never with a stage 2 session that has no machine.
+    bool EstimateAskedOrRunning() {
+        if constexpr (requires(Stage2Session& stage) { stage.PlacementView(); }) {
+            const auto view = stage2_.PlacementView();
+            if (!view) return false;
+            using Activity = std::remove_cvref_t<decltype(view->activity)>;
+            return view->activity != Activity::idle;
+        } else {
+            return false;
+        }
+    }
+
+    // The focus press and the estimate do not overlap (#437): while a focus press is reserved or runs on a camera, the stage 2 session gives
+    // the estimate no pair of frames, so an estimate that is asked for waits (it is kept) until the press ends. Set on the host lock's
+    // thread, read by the worker of the estimate. Only with the focus entrance and a stage 2 session that can hold the frames: the standard
+    // build has no focus entrance, and nothing here runs there.
+    void HoldEstimateForFocus(bool held) {
+        if constexpr (requires(Stage2Session& stage) { stage.HoldEstimateFrames(true); }) {
+            if (FocusConnected()) stage2_.HoldEstimateFrames(held);
+        } else {
+            (void)held;
+        }
+    }
+
     // The placement that the state says and the presses are judged by: the machine's view when the stage 2 session has one (the product),
     // which can say after-capture; else the stage 2 placement as it is (a camera-free stage 2 of a test).
     WpdAgentV3Placement CurrentPlacement(const WpdAgentV2StatePayload& live) {
@@ -728,6 +793,9 @@ private:
         else if (write_blocked) reason = said(Why::SettingsWriteUnconfirmed);
         else if (!camera.frame_age_ms || *camera.frame_age_ms >= 2000U) reason = said(Why::WaitingForFrame);
         else if (!FocusConnected()) reason = said(Why::NotInThisBuild);
+        // An estimate of the position from the Live View is asked for or runs: no focus press starts until it ends (#437; the other way, a
+        // focus press holds the estimate's frames, HoldEstimateForFocus). Only in a build with the focus entrance.
+        else if (EstimateAskedOrRunning()) reason = said(Why::EstimateRunning);
         if (!reason.empty()) {
             row.auto_focus = {Press::AutoFocus, false, reason};
             row.focus_near = {Press::FocusNear, false, reason};
