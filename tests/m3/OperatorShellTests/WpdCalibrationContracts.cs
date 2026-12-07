@@ -79,22 +79,23 @@ internal static class WpdCalibrationContracts
         Suggest = suggest,
     };
 
-    // One answer for each phase, and the idle answers that carry rows, a recommendation and a chip. Every action is offered by one of them.
+    // One answer for each phase, with the choices the protocol allows in it (idle: open; guide: shoot the mat and leave; awaiting the drawing:
+    // shoot it and leave; computing: abort; result: use or use unchecked, retake, quit; the capturing and the closing phases: none). Only quit
+    // is safe, and only open, the two shots and abort may be disabled. Every action is offered by one of them.
     private static IEnumerable<(string Name, WpdV3Calibration Flow)> Samples()
     {
         const WpdV3RecalibrationAction Open = WpdV3RecalibrationAction.Open;
         yield return ("idle", Make(WpdV3CalibrationPhase.Idle, 1, choices: [Choice(Open)]));
         yield return ("idle-closed", Make(WpdV3CalibrationPhase.Idle, 2, choices: [Choice(Open, enabled: false)]));
-        yield return ("idle-rows-suggest-chip", Make(WpdV3CalibrationPhase.Idle, 3, choices: [Choice(Open), Choice(WpdV3RecalibrationAction.Leave)],
+        yield return ("idle-rows-suggest-chip", Make(WpdV3CalibrationPhase.Idle, 3, choices: [Choice(Open)],
             chip: "chip-text", rows: Rows("idle-row", 2), suggest: new WpdV3CalibrationSuggest { Rows = Rows("suggest", 2) }));
         yield return ("guide", Make(WpdV3CalibrationPhase.Guide, 4,
-            choices: [Choice(WpdV3RecalibrationAction.ShootMat), Choice(WpdV3RecalibrationAction.Abort, safe: true)]));
-        yield return ("capturing-mat", Make(WpdV3CalibrationPhase.CapturingMat, 4, busy: true,
-            choices: [Choice(WpdV3RecalibrationAction.Abort, enabled: false, safe: true)]));
+            choices: [Choice(WpdV3RecalibrationAction.ShootMat), Choice(WpdV3RecalibrationAction.Leave)]));
+        yield return ("capturing-mat", Make(WpdV3CalibrationPhase.CapturingMat, 4, busy: true));
         yield return ("awaiting-drawing", Make(WpdV3CalibrationPhase.AwaitingDrawing, 4,
-            choices: [Choice(WpdV3RecalibrationAction.ShootDrawing), Choice(WpdV3RecalibrationAction.Abort, safe: true)]));
+            choices: [Choice(WpdV3RecalibrationAction.ShootDrawing), Choice(WpdV3RecalibrationAction.Leave)]));
         yield return ("capturing-drawing", Make(WpdV3CalibrationPhase.CapturingDrawing, 4, busy: true));
-        yield return ("computing", Make(WpdV3CalibrationPhase.Computing, 4, busy: true));
+        yield return ("computing", Make(WpdV3CalibrationPhase.Computing, 4, busy: true, choices: [Choice(WpdV3RecalibrationAction.Abort)]));
         yield return ("result", Make(WpdV3CalibrationPhase.Result, 4, outcome: Outcome(),
             choices: [Choice(WpdV3RecalibrationAction.Use), Choice(WpdV3RecalibrationAction.Retake), Choice(WpdV3RecalibrationAction.Quit, safe: true)]));
         yield return ("result-unchecked", Make(WpdV3CalibrationPhase.Result, 5, outcome: Outcome(9),
@@ -292,7 +293,7 @@ internal static class WpdCalibrationContracts
     private static async Task TheCalibrationIsReadAtTheRightTimesAsync()
     {
         var idle = Make(WpdV3CalibrationPhase.Idle, 1, choices: [Choice(WpdV3RecalibrationAction.Open)]);
-        var guide = Make(WpdV3CalibrationPhase.Guide, 2, choices: [Choice(WpdV3RecalibrationAction.ShootMat), Choice(WpdV3RecalibrationAction.Abort, safe: true)]);
+        var guide = Make(WpdV3CalibrationPhase.Guide, 2, choices: [Choice(WpdV3RecalibrationAction.ShootMat), Choice(WpdV3RecalibrationAction.Leave)]);
 
         var client = new Client { Current = idle };
         var view = NewView(client);
@@ -331,8 +332,8 @@ internal static class WpdCalibrationContracts
             Code = WpdCameraAgentProtocolV3.PressNotAllowedCodes[0],
             Text = null,
         }));
-        Press(view, WpdV3RecalibrationAction.Abort);
-        Check.True(client.Log.SequenceEqual(["press:Abort", "read"]), $"A refused press is followed by one read ({string.Join(",", client.Log)}).");
+        Press(view, WpdV3RecalibrationAction.Leave);
+        Check.True(client.Log.SequenceEqual(["press:Leave", "read"]), $"A refused press is followed by one read ({string.Join(",", client.Log)}).");
 
         // The flow ends: idle, page not shown, nothing owed.
         client.Current = idle;
@@ -378,7 +379,7 @@ internal static class WpdCalibrationContracts
         Check.True(!view.WantsRead && !view.IsSupported, "After three questions without an answer the Agent is taken as having none.");
 
         // An Agent that has it and then does not answer: what the screen shows stays, and the next state read asks again.
-        var flaky = new Client { Current = Make(WpdV3CalibrationPhase.Guide, 2, choices: [Choice(WpdV3RecalibrationAction.Abort, safe: true)]) };
+        var flaky = new Client { Current = Make(WpdV3CalibrationPhase.Guide, 2, choices: [Choice(WpdV3RecalibrationAction.ShootMat), Choice(WpdV3RecalibrationAction.Leave)]) };
         view = NewView(flaky);
         await view.ReadAsync(CancellationToken.None);
         view.SetStage(WpdCameraAgentProtocolV3.Stage);
@@ -519,7 +520,7 @@ internal static class WpdCalibrationContracts
     private static async Task ARefusedOrBrokenPressIsReportedAndTheAgentIsReadAgainAsync()
     {
         var shown = Make(WpdV3CalibrationPhase.Guide, 4,
-            choices: [Choice(WpdV3RecalibrationAction.ShootMat), Choice(WpdV3RecalibrationAction.Abort, safe: true)]);
+            choices: [Choice(WpdV3RecalibrationAction.ShootMat), Choice(WpdV3RecalibrationAction.Leave)]);
         var afterRefusal = Make(WpdV3CalibrationPhase.Guide, 4, rows: [Row("note", "rows-guide-1"), Row("refusal", "refusal-row-text")],
             choices: shown.Choices);
 
@@ -591,7 +592,7 @@ internal static class WpdCalibrationContracts
     private static async Task AnAnswerThatChangedWhileWaitingIsNotPressedAgainstAsync()
     {
         var shown = Make(WpdV3CalibrationPhase.Guide, 4,
-            choices: [Choice(WpdV3RecalibrationAction.ShootMat), Choice(WpdV3RecalibrationAction.Abort, safe: true)]);
+            choices: [Choice(WpdV3RecalibrationAction.ShootMat), Choice(WpdV3RecalibrationAction.Leave)]);
         const WpdV3RecalibrationAction Action = WpdV3RecalibrationAction.ShootMat;
 
         // 1) The flow changed: nothing is sent.
@@ -867,6 +868,16 @@ internal static class WpdCalibrationContracts
         Check.False(
             source.Any(character => character is >= '぀' and <= 'ヿ' or >= '一' and <= '鿿' or >= '＀' and <= '￯'),
             "The calibration screen holds no Japanese character: its words are the Agent's.");
+
+        // The rest of the app does not send a Recalibration press and does not press the calibration command for the person: the one command
+        // of the calibration screen is the only way to send, and a press is made only by the person's choice.
+        foreach (var name in new[] { Path.Combine("ViewModels", "WpdCaptureStageViewModel.cs"), Path.Combine("ViewModels", "OperatorShellViewModel.cs"),
+                     "MainWindow.xaml.cs" })
+        {
+            var other = File.ReadAllText(Path.Combine(root!.FullName, "src", "m3", "OperatorShell", name));
+            Check.Equal(0, other.Split("RecalibrationAsync(").Length - 1);
+            Check.Equal(0, other.Split("PressCommand.Execute").Length - 1);
+        }
 
         // It judges nothing: no verdict, no mark, no measured number is read, and nothing reads a file, a setting or the environment on its own.
         // It builds no sentence from a refusal either: the reason of a refusal is a row of the calibration read again after it.

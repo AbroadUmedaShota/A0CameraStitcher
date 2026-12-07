@@ -230,7 +230,7 @@ internal static partial class WpdCaptureStageContracts
             var idle = WpdCalibrationContracts.Make(WpdV3CalibrationPhase.Idle, 1, chip: "chip-text",
                 choices: [WpdCalibrationContracts.Choice(Open)]);
             var guide = WpdCalibrationContracts.Make(WpdV3CalibrationPhase.Guide, 2,
-                choices: [WpdCalibrationContracts.Choice(WpdV3RecalibrationAction.ShootMat), WpdCalibrationContracts.Choice(WpdV3RecalibrationAction.Abort, safe: true)]);
+                choices: [WpdCalibrationContracts.Choice(WpdV3RecalibrationAction.ShootMat), WpdCalibrationContracts.Choice(WpdV3RecalibrationAction.Leave)]);
             var afterRefusal = WpdCalibrationContracts.Make(WpdV3CalibrationPhase.Guide, 2, choices: guide.Choices,
                 rows: [WpdCalibrationContracts.Row("note", "rows-guide-1"), WpdCalibrationContracts.Row("refusal", "refusal-row-text")]);
             client.Current = idle;
@@ -294,6 +294,12 @@ internal static partial class WpdCaptureStageContracts
             Check.True(stage.Calibration.Rows.Any(row => row.Kind == "refusal" && row.Text == "refusal-row-text"),
                 "The refusal line is the row of the calibration the Agent gave after the refusal.");
 
+            // Even when the refusal carries a sentence of its own, the notice does not show it: for the calibration the reason is the row.
+            client.OnRecalibration = _ => NotAllowed() with { Text = "sentence-of-the-refusal" };
+            stage.Calibration.PressCommand.Execute(WpdV3RecalibrationAction.ShootMat);
+            Check.True(stage.Notice.Length == 0 && !stage.Notice.Contains("sentence-of-the-refusal", StringComparison.Ordinal),
+                "The sentence of a refused calibration press is not shown in the notice.");
+
             // A refusal that is not about the press has no such row, and the screen's earlier sentence is used.
             client.OnRecalibration = _ => new WpdV3Refusal
             {
@@ -301,7 +307,7 @@ internal static partial class WpdCaptureStageContracts
                 Detail = WpdCameraAgentProtocolV3.RefusalDetails[WpdCameraAgentProtocolV3.RefusalCodes.PressIdTableFull],
             };
             client.AfterRecalibration = _ => client.Current = guide;
-            stage.Calibration.PressCommand.Execute(WpdV3RecalibrationAction.Abort);
+            stage.Calibration.PressCommand.Execute(WpdV3RecalibrationAction.Leave);
             Check.Equal(WpdCompositeStageText.PressTableFull, stage.Notice);
 
             // The flow ends: it is read once more, and then not again.
@@ -533,7 +539,7 @@ internal static partial class WpdCaptureStageContracts
             var idle = WpdCalibrationContracts.Make(WpdV3CalibrationPhase.Idle, 1, chip: "chip-text",
                 choices: [WpdCalibrationContracts.Choice(WpdV3RecalibrationAction.Open)]);
             var guide = WpdCalibrationContracts.Make(WpdV3CalibrationPhase.Guide, 2,
-                choices: [WpdCalibrationContracts.Choice(WpdV3RecalibrationAction.ShootMat), WpdCalibrationContracts.Choice(WpdV3RecalibrationAction.Abort, safe: true)]);
+                choices: [WpdCalibrationContracts.Choice(WpdV3RecalibrationAction.ShootMat), WpdCalibrationContracts.Choice(WpdV3RecalibrationAction.Leave)]);
             client.Current = idle;
             client.AcceptHello();
             shell.IsPhysicalShutterAckAccepted = true;
