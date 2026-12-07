@@ -1,0 +1,905 @@
+// The mark of the calibration on a composite, and the code of the capture while the calibration holds the cameras (#351, #439, the
+// security reading of K4: HIGH-1, HIGH-2 and MEDIUM-1). No camera, no pipe, no window, and no real folder: every folder is a temporary one
+// that stands for the application data folder (the store's test answer), and the bodies are the fake channels of wpd_still_fake.hpp.
+//
+//  - A pair capture made while the calibration in force is on the side of "unchecked" (HIGH-1): the capture runs through
+//    RunWpdAgentStillCapture itself (no stand-in for the job's run and no run folder put into the completion by the test), wrapped by the
+//    calibration's WithComposedOnUncheckedMark. The run of the capture keeps state/composed-on-unchecked-calibration.json, the result carries
+//    the row `calibrationMark`, and the log never says pair_composed_on_unchecked_record=0. A checked calibration keeps no record.
+//  - The composite after a decision (HIGH-2), on the agent's sinks with stand-in computations: when the revision that was written cannot be
+//    read again (an empty answer, a throw), the composite is made with the condition of the shot, and its mark is `unknown` (the side of
+//    "unchecked"): the row `calibrationMark` and the record stay, the row `calibration` says that the picture was made with the earlier
+//    calibration (RecalibrationComposedOnEarlierConditionText), and the log says condition_reread=0. A revision read again that is not the
+//    one written gives `unknown` too (condition_revision_matches=0). When it is read again, everything is as it was.
+//  - The state of the session while the calibration holds the cameras (MEDIUM-1): in the stages computing, result and committing, with the
+//    holds unreadable or a hold up, State() answers a state that CheckWpdAgentV3State accepts, with the code of the holds and the calibration's
+//    sentence. While the desk composes the capture is shown as running, with the calibration's code.
+//
+// This file is a source of a test program whose main calls RunRecalibrationMarkScenes (the program has started COM). It reads
+// calibrated-draft.json of the shared rig profile v2 fixture folder that it is given.
+#include "a0/m2/experimental/fixed_composite_condition_v3.hpp"
+#include "a0/m2/experimental/fixed_composite_recalibration.hpp"
+#include "a0/m2/experimental/fixed_composite_selection.hpp"
+#include "a0/m2/experimental/recalibration_mat.hpp"
+#include "a0/m2/experimental/registration_pose.hpp"
+#include "a0/m2/rig_profile_v2.hpp"
+#include "a0/phase0/experimental/agent_stage2_condition.hpp"
+#include "a0/phase0/experimental/live_placement.hpp"
+#include "a0/phase0/experimental/pair_review_synthetic.hpp"
+#include "a0/phase0/experimental/recalibration_mark_reader.hpp"
+#include "a0/phase0/experimental/recalibration_text.hpp"
+#include "a0/phase0/experimental/wpd_agent_product_still.hpp"
+#include "a0/phase0/experimental/wpd_agent_recalibration_desk.hpp"
+#include "a0/phase0/experimental/wpd_agent_recalibration_over.hpp"
+#include "a0/phase0/experimental/wpd_agent_recalibration_sinks.hpp"
+#include "a0/phase0/experimental/wpd_camera_agent_v3_session.hpp"
+#include "a0/phase0/experimental/wpd_product_live_focus_session.hpp"
+#include "a0/phase0/record_store/agent_records.hpp"
+#include "a0/phase0/record_store/agent_settings.hpp"
+#include "record_root_test_seam.hpp"
+#include "wpd_still_fake.hpp"
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <iostream>
+#include <iterator>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <set>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <utility>
+#include <variant>
+#include <vector>
+
+// Called by the main of the program that this file is a source of. `fixtures`: the shared rig profile v2 fixture folder. The counts of this
+// file's checks are given back; the answer is 0 when every check held.
+int RunRecalibrationMarkScenes(const std::filesystem::path& fixtures, int& checks_out, int& failures_out);
+
+namespace {
+
+namespace fs = std::filesystem;
+namespace rs = a0::phase0::record_store;
+namespace seam = a0::phase0::record_store::test_seam;
+namespace m2e = a0::m2::experimental;
+namespace rc = a0::m2::experimental::recalibration;
+namespace cr = a0::m2::experimental::content_registration;
+namespace render = a0::m2::render;
+namespace ps = a0::phase0::experimental::pair_synthetic;
+using namespace a0::phase0::experimental;
+using Code = WpdAgentV3PressCode;
+
+int checks = 0;
+int failures = 0;
+
+void Check(bool condition, const std::string& message) {
+    ++checks;
+    if (!condition) {
+        ++failures;
+        std::cerr << "FAIL: " << message << '\n';
+    }
+}
+void Must(bool condition, const char* message) {
+    if (!condition) throw std::runtime_error(message);
+}
+
+std::string ReadAll(const fs::path& path) {
+    std::ifstream input(path, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+}
+bool Exists(const fs::path& path) {
+    std::error_code ignored;
+    return fs::exists(fs::symlink_status(path, ignored));
+}
+bool Has(const std::string& text, std::string_view part) { return text.find(part) != std::string::npos; }
+std::size_t CountOf(const std::vector<std::string>& lines, const std::string& line) {
+    return static_cast<std::size_t>(std::count(lines.begin(), lines.end(), line));
+}
+bool AnyHas(const std::vector<std::string>& lines, std::string_view part) {
+    return std::ranges::any_of(lines, [part](const std::string& line) { return Has(line, part); });
+}
+// The text of the first row of this kind; empty when there is none.
+std::string RowText(const WpdAgentV3Result& result, std::string_view kind) {
+    for (const auto& row : result.rows)
+        if (row.kind == kind) return row.text;
+    return {};
+}
+
+std::string rig_fixture;
+
+std::string RigText() {
+    using ps::detail::WithMatrix;
+    return WithMatrix(WithMatrix(rig_fixture, 0, {10, 0, 100, 0, 10, 100}), 1, {10, 0, -5660, 0, 10, 100});
+}
+render::OutputRaster Raster() { return ps::Raster(560000, 100000, 740000, 260000, 254); }
+
+// A temporary folder that stands for the application data folder: the store's known folder is <root>\A0CameraStitcher, and the settings
+// folder is <root>\A0CameraStitcher\phase0. Removed with everything in it at the end of the scene.
+class Sandbox final {
+public:
+    explicit Sandbox(const std::string& name) {
+        static std::atomic<unsigned long long> sequence{};
+        parent_ = fs::absolute(fs::temp_directory_path()).lexically_normal();
+        if (parent_.filename().empty()) parent_ = parent_.parent_path();
+        root_ = parent_ / ("a0-agent-recal-mark-" + name + "-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + "-" +
+            std::to_string(++sequence));
+        fs::create_directories(root_);
+        base_ = root_ / "A0CameraStitcher";
+        fs::create_directories(base_ / "phase0");
+        seam::SetKnownFolderBase(base_);
+        seam::SetDriveType(DRIVE_FIXED);
+    }
+    ~Sandbox() {
+        std::error_code ignored;
+        const fs::path normalized = fs::absolute(root_).lexically_normal();
+        if (normalized.parent_path() == parent_ && normalized.filename().native().starts_with(L"a0-agent-recal-mark-")) fs::remove_all(normalized, ignored);
+    }
+    Sandbox(const Sandbox&) = delete;
+    Sandbox& operator=(const Sandbox&) = delete;
+    [[nodiscard]] const fs::path& Root() const noexcept { return root_; }
+    [[nodiscard]] const fs::path& Base() const noexcept { return base_; }
+    [[nodiscard]] fs::path Settings() const { return base_ / "phase0"; }
+    [[nodiscard]] fs::path Folder(const std::string& name) const {
+        const auto path = root_ / name;
+        fs::create_directories(path);
+        return path;
+    }
+
+private:
+    fs::path parent_, root_, base_;
+};
+
+// A settings folder with the profile and the revision r000001 (the scenes of the agent's recalibration tests).
+fs::path MakeSettingsIn(const fs::path& folder) {
+    auto condition = ps::SampleCondition(folder, RigText(), m2e::MountOrientation::normal, Raster());
+    condition.registration.envelope = {5, 1, 0.5, 2};
+    condition.registration.surface_envelope = m2e::SurfaceEnvelope{10, 2};
+    condition.registration.limits.convergence_px = 0.05;
+    condition.registration.limits.minimum_unique_blocks = 2;
+    m2e::ValidateFixedCompositeConditionV3(condition);
+    const auto revisions = folder / std::string(m2e::kFixedCompositeRevisionFolderName);
+    fs::create_directories(revisions);
+    m2e::WriteFixedCompositeConditionV3(revisions, condition);
+    return folder;
+}
+std::optional<m2e::LoadedFixedCompositeConditionV3> Active(const fs::path& settings) {
+    return m2e::LoadActiveFixedCompositeRevisionV3(settings / std::string(m2e::kFixedCompositeRevisionFolderName), ps::Hash());
+}
+
+// =========================================================================================================================================
+// HIGH-1: a pair capture through RunWpdAgentStillCapture, with the calibration's mark
+// =========================================================================================================================================
+struct PairTaken {
+    WpdAgentStillCaptureCompletion completion;
+    std::vector<std::string> log;
+    bool finished{};
+};
+
+// Two fake bodies and a record root in a temporary folder (the rig of agent_stage4_live_agreement_tests.cpp): the initial hold is
+// acknowledged and the settings that the first run read are approved, so that the next run shoots.
+class PairRig {
+public:
+    PairRig(const std::string& name, std::array<std::vector<unsigned char>, 2> originals)
+        : sandbox_(name), root_(rs::TrustedRecordRoot::ForKnownFolder()), originals_(std::move(originals)) {
+        (void)rs::EnsureRootFolders(root_);
+        const auto location = rs::HoldsLocation::From(root_);
+        const std::vector<std::string> aliases{"CAM-A", "CAM-B"};
+        const auto initial = ReadCameraHolds(holds_, location, aliases, digest_);
+        Must(initial.holds_readable && initial.holds.size() == 1, "a new record root has its initial hold");
+        const auto& hold = initial.holds.front();
+        Must(ReleaseCameraHold(holds_, location, aliases, digest_, hold.hold_serial, false, true, hold.recovery) == ReleaseCameraHoldResult::released,
+            "the initial hold is acknowledged");
+        WpdAgentStillCaptureControl control;
+        const auto first = Run(rs::RunId::Check("run-100-1").value(), {}, false, holds_, control);
+        Must(first.settings && first.settings->bodies[0] == first.settings->bodies[1], "both bodies gave their settings");
+        const auto approval = WpdAgentCaptureApprovalRecord(digest_, first.settings->bodies[0]);
+        rs::WriteApprovedSettingsExclusive(root_, std::vector<unsigned char>(approval.begin(), approval.end()),
+            WpdAgentStillClock::now() + std::chrono::seconds{5});
+    }
+    PairRig(const PairRig&) = delete;
+    PairRig& operator=(const PairRig&) = delete;
+
+    // A pair capture whose job is the job of the capture path (its run calls RunWpdAgentStillCapture), wrapped as the calibration wraps the
+    // job of a pair capture at its press (WpdAgentRecalibrationBoundary::mark_pair_job), with `mark` in force.
+    PairTaken CaptureWithMark(const WpdAgentStillCaptureSetup& setup, RecalibrationMarkState mark) {
+        const auto id = rs::RunId::Check("run-100-" + std::to_string(++serial_)).value();
+        PairTaken taken;
+        WpdAgentStillCaptureJob job;
+        job.run = [this, id, setup](CameraHoldSession& holds, WpdAgentStillCaptureControl& control) {
+            return Run(id, setup, true, holds, control);
+        };
+        job.finish = [&taken](const WpdAgentStillCaptureCompletion&) { taken.finished = true; };
+        auto marked = wpd_agent_recalibration_over_detail::WithComposedOnUncheckedMark(std::move(job), mark,
+            [&taken](std::string_view line) { taken.log.emplace_back(line); });
+        Must(static_cast<bool>(marked.run) && static_cast<bool>(marked.finish), "the job keeps its run and its finish");
+        WpdAgentStillCaptureControl control;
+        taken.completion = marked.run(holds_, control);
+        marked.finish(taken.completion);
+        return taken;
+    }
+    [[nodiscard]] const rs::TrustedRecordRoot& Root() const { return root_; }
+
+private:
+    WpdAgentStillCaptureCompletion Run(const rs::RunId& id, const WpdAgentStillCaptureSetup& setup, bool approved, CameraHoldSession& holds,
+        WpdAgentStillCaptureControl& control) {
+        WpdAgentStillCaptureRequest request{id, {"CAM-A", "CAM-B"}, digest_, WpdAgentStillClock::now() + std::chrono::seconds{180}, setup,
+            WpdAgentCapturePurpose::pair};
+        std::array<Fake, 2> body;
+        std::array<bool, 2> opened{};
+        for (std::size_t i = 0; i < body.size(); ++i) {
+            body[i].capture_setting = [](DWORD code) -> std::vector<unsigned char> {
+                switch (code) {
+                case 0x500e: return {1, 0};
+                case 0xd054: return {0};
+                case 0x500f: return {100, 0};
+                case 0x500d: return {125, 0, 0, 0};
+                case 0x5007: return {32, 3};
+                case 0x5005: return {2, 0};
+                case 0x500b: return {2, 0};
+                default: throw std::runtime_error("unexpected synthetic setting");
+                }
+            };
+            body[i].jpeg = originals_[i];
+        }
+        WpdAgentStillCaptureBoundaries io;
+        io.current_registration_digest = [this] { return digest_; };
+        io.settings_write_hold = [] { return false; };
+        io.open = [&](std::string_view alias, ProductCaptureSession phase) {
+            Must(approved || phase == ProductCaptureSession::Preflight, "unapproved settings never open an exposure session");
+            Must(alias == "CAM-A" || alias == "CAM-B", "camera opening uses a registered alias");
+            const std::size_t index = alias == "CAM-A" ? 0 : 1;
+            Must(!opened[index], "each camera has only one active session");
+            opened[index] = true;
+            return WpdAgentStillPort{
+                [&, index](auto* command) {
+                    auto reply = body[index].Emulate(command);
+                    DWORD command_id{};
+                    if (body[index].current_operation == 0x1009 && reply.results &&
+                        command->GetUnsignedIntegerValue(WPD_PROPERTY_COMMON_COMMAND_ID, &command_id) == S_OK &&
+                        command_id == WPD_COMMAND_MTP_EXT_EXECUTE_COMMAND_WITH_DATA_TO_READ.pid) {
+                        Must(reply.results->SetUnsignedIntegerValue(WPD_PROPERTY_MTP_EXT_OPTIMAL_TRANSFER_BUFFER_SIZE, 64 * 1024) == S_OK,
+                            "synthetic object returns a practical transfer chunk size");
+                    }
+                    return reply;
+                },
+                [&, index] { return opened[index]; },
+                [&, index] {
+                    opened[index] = false;
+                    return true;
+                }};
+        };
+        return RunWpdAgentStillCapture(request, io, root_, holds, control);
+    }
+
+    Sandbox sandbox_;
+    rs::TrustedRecordRoot root_;
+    CameraHoldSession holds_;
+    std::string digest_{std::string(64, 'a')};
+    std::array<std::vector<unsigned char>, 2> originals_;
+    int serial_{1};
+};
+
+std::array<std::vector<unsigned char>, 2> MakeOriginals(const fs::path& folder) {
+    std::array<std::vector<unsigned char>, 2> bytes;
+    const auto frames = ps::WriteFrames(folder, ps::Flat(128), ps::Flat(131));
+    bytes[0] = ps::ReadBytes(frames.a);
+    bytes[1] = ps::ReadBytes(frames.b);
+    Must(!bytes[0].empty() && !bytes[1].empty() && bytes[0] != bytes[1], "the two synthetic originals can be told apart");
+    return bytes;
+}
+
+// A setup whose condition is a v3 one, so that a pair capture composes.
+WpdAgentStillCaptureSetup SetupWithCondition(const fs::path& settings_folder) {
+    MakeSettingsIn(settings_folder);
+    WpdAgentStillCaptureSetup setup;
+    setup.selection = m2e::SelectFixedComposite(settings_folder / m2e::kFixedCompositeConditionName, ps::Hash());
+    setup.geometry = m2e::PreviewReviewGeometry{460, 307, 229, 3, 11, m2e::MountOrientation::normal};
+    return setup;
+}
+
+void ScenePairCaptureKeepsTheRecord() {
+    const Sandbox scratch("pair-scratch");
+    const auto originals = MakeOriginals(scratch.Folder("originals"));
+    const auto setup = SetupWithCondition(scratch.Folder("settings"));
+    for (const auto mark : {RecalibrationMarkState::unchecked, RecalibrationMarkState::line_not_met, RecalibrationMarkState::unknown}) {
+        const std::string label = "pair capture on " + std::string(RecalibrationMarkStateCode(mark));
+        PairRig rig(std::string("pair-") + std::string(RecalibrationMarkStateCode(mark)), originals);
+        const auto taken = rig.CaptureWithMark(setup, mark);
+        const auto& completion = taken.completion;
+        Check(taken.finished, label + ": the job was finished");
+        Check(completion.result.kind == WpdAgentV3ResultKind::Composite, label + ": the pair capture composed");
+        Check(completion.run.has_value(), label + ": the worker gave the run folder of the pair capture to the completion");
+        Check(RowText(completion.result, "calibrationMark") == RecalibrationComposedOnUncheckedRow(mark).value_or(std::string{"-"}),
+            label + ": the result carries the row calibrationMark, in the shared sentence");
+        if (completion.run) {
+            Check(completion.run->Path().parent_path().parent_path() == rig.Root().Path(), label + ": the run is a run of the records root");
+            const auto record = completion.run->Path() / "state" / "composed-on-unchecked-calibration.json";
+            Check(Exists(record), label + ": the run keeps state/composed-on-unchecked-calibration.json");
+            Check(ReadAll(record) == wpd_agent_recalibration_desk_detail::ComposedOnUncheckedRecordText(mark),
+                label + ": the record says the state and the code of the mark");
+        }
+        Check(CountOf(taken.log, "pair_composed_on_unchecked=1 mark_state=" + std::string(RecalibrationMarkStateCode(mark))) == 1,
+            label + ": the log says it once");
+        Check(CountOf(taken.log, "pair_composed_on_unchecked_record=0") == 0, label + ": the log never says that the record was not written");
+    }
+    {
+        PairRig rig("pair-checked", originals);
+        const auto taken = rig.CaptureWithMark(setup, RecalibrationMarkState::checked);
+        const auto& completion = taken.completion;
+        Check(taken.finished && completion.result.kind == WpdAgentV3ResultKind::Composite, "pair capture on checked: the pair capture composed");
+        Check(RowText(completion.result, "calibrationMark").empty(), "pair capture on checked: no row calibrationMark");
+        Check(!completion.run || !Exists(completion.run->Path() / "state" / "composed-on-unchecked-calibration.json"),
+            "pair capture on checked: no record is kept");
+        Check(taken.log.empty(), "pair capture on checked: nothing is logged about the mark");
+    }
+}
+
+// =========================================================================================================================================
+// HIGH-2: the composite after a decision, judged by the condition it was made with
+// =========================================================================================================================================
+// The stand-in for the computation (the scenes of agent_stage4_recalibration_tests.cpp, the mode `ready` only): the real pieces after the
+// estimate on a proposal that says "verified". The job turns it into an unchecked calibration (the creation check could not be made).
+constexpr const char* kRecord = "{\"schema\":\"test-record\"}";
+constexpr const char* kMeasuredAt = "2000-01-01T00:00:00Z";
+
+render::Point Project(const render::Matrix3& h, render::Point x) {
+    render::Point p{};
+    if (!render::TryTransform(h, x, p)) throw std::runtime_error("projection failed");
+    return p;
+}
+cr::PoseParameters PoseForShift(const render::CameraProjection& camera_b, double shift_mm) {
+    const cr::PoseModel model(camera_b);
+    const render::Point x0{934, 236};
+    const auto target = Project(camera_b.document_to_image, {x0.x - shift_mm, x0.y});
+    const auto at = [&](double tx) { return Project(model.CameraHomography(cr::PoseParameters{0, 0, 0, tx, 0, 0}), x0).x - target.x; };
+    double a = 0, b = 1;
+    for (int i = 0; i < 6; ++i) {
+        const double fa = at(a), fb = at(b);
+        if (fa == fb) break;
+        const double c = b - fb * (b - a) / (fb - fa);
+        a = b;
+        b = c;
+    }
+    return cr::PoseParameters{0, 0, 0, b, 0, 0};
+}
+rc::Proposal ReadyProposal(const rc::Inputs& in) {
+    if (in.progress)
+        for (const auto stage : {rc::Stage::wide_search, rc::Stage::fine_fit}) in.progress(stage);
+    const auto parent = a0::m2::RigProfileV2::Parse(in.profile_bytes).ValidateCalibrationForEvaluation(in.active.raster, render::Resampling::bilinear);
+    const auto pose = PoseForShift(parent.camera_b, 30.0);
+    const rc::ProfileFit fit{0.1, 0.3, 50};
+    auto p = rc::ProposeFromPose(in, pose, fit, kRecord);
+    p.wide_performed = true;
+    p.wide.determined = true;
+    p.wide.tiles_agreed = 21;
+    p.wide.correspondences = 14;
+    p.wide.pose = cr::PoseParameters{0, 0, 0.8, 30.0, -1.7, 0};
+    p.wide.residual_rms_mm = 1.25;
+    p.wide.residual_max_mm = 3.5;
+    p.fine_raster = in.active.raster;
+    if (in.progress) in.progress(rc::Stage::verify);
+    p.estimate.state = cr::RegistrationState::verified;
+    p.estimate.has_estimate = true;
+    p.verification.performed = true;
+    p.verification.limit_px = in.active.registration.limits.convergence_px;
+    p.verification.state = cr::RegistrationState::verified;
+    p.verification.passed = true;
+    p.ready = p.candidate.has_value() && p.refusals.empty();
+    return p;
+}
+rc::MatGridReading FakeReading(std::size_t camera) {
+    const double d = static_cast<double>(camera) + 1.0;
+    rc::MatGridReading r;
+    r.measured = true;
+    r.lattice_to_plane = {0.0101 * d, 0.00031 * d, -0.2127 * d, -0.00027 * d, 0.0099 * d, -0.1043 * d, 0.000001 * d, -0.0000007 * d, 1.0};
+    r.tilt_deg_by_method = {1.25 * d, 1.3 * d, 1.21 * d};
+    r.tilt_deg = 1.25 * d;
+    r.method_spread_deg = 0.0937 * d;
+    r.fit = rc::ProfileFit{0.41 * d, 1.73 * d, static_cast<unsigned>(2000 + camera)};
+    r.visible_fraction = 0.35 * d;
+    r.lines = {static_cast<unsigned>(21 + camera), static_cast<unsigned>(17 + camera)};
+    r.settle_step_px = 0.0123 * d;
+    for (int k = 0; k < 5 + static_cast<int>(camera); ++k)
+        r.nodes.push_back(rc::mat::IntersectionNode{k - 2, 3 * k - 1, rc::mat::Point{0.01 * k * d - 0.07, -0.02 * k * d + 0.031}});
+    return r;
+}
+RecalibrationComputation ReadyComputation() {
+    RecalibrationComputation c;
+    c.propose = [](const rc::Inputs& in) { return ReadyProposal(in); };
+    c.measure_grid = [](const render::BgrImage&, std::string_view alias, const render::CameraProjection&) {
+        return FakeReading(alias == "CAM-A" ? 0 : 1);
+    };
+    c.propose_from_mat = [](const rc::Inputs& in, const std::array<rc::MatGridReading, 2>&, const std::array<std::string, 2>&, std::int64_t) {
+        return ReadyProposal(in);
+    };
+    return c;
+}
+
+RecalibrationHostFacts GoodHostFacts() {
+    RecalibrationHostFacts facts;
+    facts.live_running = true;
+    facts.composite_ready = true;
+    facts.condition_available = true;
+    facts.condition_sha256 = "c";
+    facts.registration_sha256 = "r";
+    return facts;
+}
+
+rs::RecordRun MakeRun(unsigned number) {
+    const auto root = rs::TrustedRecordRoot::ForKnownFolder();
+    (void)rs::EnsureRootFolders(root);
+    const auto id = rs::RunId::Check("run-1700000000000-" + std::to_string(number));
+    if (!id) throw std::runtime_error("test run id");
+    return rs::RecordRun::CreateExclusive(root, *id);
+}
+
+// What the reader of the condition answers after the revision was written. `as_is`: the revision in force (the product's reader);
+// `empty`: nothing (the product's reader after a failure); `throws`: an exception; `earlier`: the revision r000001, not the one written.
+enum class ConditionAnswer { as_is, empty, throws, earlier };
+
+const char* AnswerName(ConditionAnswer answer) {
+    switch (answer) {
+    case ConditionAnswer::as_is: return "read again";
+    case ConditionAnswer::empty: return "read again as empty";
+    case ConditionAnswer::throws: return "read again with a throw";
+    case ConditionAnswer::earlier: return "read again as the earlier revision";
+    }
+    return "?";
+}
+
+// The desk on the agent's sinks, from the first shot to the composite after the decision (a short form of DriveWorld of
+// agent_stage4_recalibration_tests.cpp). The reader of the condition is the only boundary that the scene changes.
+class DeskWorld {
+public:
+    DeskWorld(unsigned first_run_number, ConditionAnswer answer) : sandbox_("desk"), answer_(answer) {
+        settings_ = MakeSettingsIn(sandbox_.Settings());
+        const auto first = Active(settings_);
+        Must(first.has_value() && first->condition.revision.sequence == 1, "the settings hold the revision r000001");
+        earlier_ = first;
+        mat_frames_ = ps::WriteFrames(sandbox_.Folder("mat-pair"), ps::Flat(60), ps::Flat(200));
+        drawing_frames_ = ps::WriteFrames(sandbox_.Folder("drawing-pair"), ps::Flat(128), ps::Flat(131));
+        mat_run_ = MakeRun(first_run_number);
+        drawing_run_ = MakeRun(first_run_number + 1);
+        setup_.selection = m2e::SelectFixedComposite(settings_ / m2e::kFixedCompositeConditionName, ps::Hash());
+        setup_.geometry = m2e::PreviewReviewGeometry{460, 307, 229, 3, 11, m2e::MountOrientation::normal};
+        facts.flow = GoodHostFacts();
+        facts.flow.condition_sha256 = first->file_sha256;
+        facts.flow.registration_sha256 = std::string(64, '7');
+        facts.sessions_closed = true;
+        facts.sequence_in_force = 1;
+
+        WpdAgentRecalibrationBoundaries b;
+        b.job_sink = [this](const rs::RecordRun& run) -> std::unique_ptr<RecalibrationRecordSink> {
+            return std::make_unique<WpdAgentRecalibrationRecordSink>(run, [this](std::string_view line) { AddLog(line); });
+        };
+        b.confirm_sink = [](const rs::RecordRun& run, const std::string& profile) -> std::unique_ptr<RecalibrationConfirmSink> {
+            const auto records = rs::TrustedRecordRoot::ForKnownFolder();
+            return std::make_unique<WpdAgentRecalibrationConfirmSink>(rs::TrustedSettingsRoot::ForSameKnownFolder(records), run,
+                *rs::ProfileSha256::Check(profile), ps::Hash());
+        };
+        b.read_mark = [this] { return ReadRecalibrationMarkFromFolders(settings_, sandbox_.Root() / "earlier-records", ps::Hash()); };
+        b.read_condition = [this]() -> std::optional<m2e::LoadedFixedCompositeConditionV3> {
+            ++condition_reads_;
+            switch (answer_) {
+            case ConditionAnswer::as_is: return Active(settings_);
+            case ConditionAnswer::empty: return std::nullopt;
+            case ConditionAnswer::throws: throw std::runtime_error("the condition cannot be read in this scene");
+            case ConditionAnswer::earlier: return earlier_;
+            }
+            return std::nullopt;
+        };
+        b.settings_read_folder = settings_;
+        b.hash = ps::Hash();
+        b.computation = ReadyComputation();
+        b.lifetime_permits = [] { return true; };
+        b.utc_now = [] { return std::string(kMeasuredAt); };
+        b.seed = [n = std::uint64_t{41}]() mutable { return n += 2; };
+        b.thread_count = 2;
+        b.log = [this](std::string_view line) { AddLog(line); };
+        desk = std::make_unique<WpdAgentRecalibrationDesk>(std::move(b));
+    }
+    ~DeskWorld() { desk.reset(); }
+    DeskWorld(const DeskWorld&) = delete;
+    DeskWorld& operator=(const DeskWorld&) = delete;
+
+    [[nodiscard]] WpdAgentCalibrationShot Shot(WpdAgentCapturePurpose purpose) const {
+        const bool mat = purpose == WpdAgentCapturePurpose::calibration_mat;
+        const auto& frames = mat ? mat_frames_ : drawing_frames_;
+        WpdAgentCalibrationShot shot;
+        shot.purpose = purpose;
+        shot.end = WpdAgentCalibrationShotEnd::complete;
+        shot.registration_digest = facts.flow.registration_sha256;
+        shot.condition_sha256 = facts.flow.condition_sha256;
+        shot.run = mat ? mat_run_ : drawing_run_;
+        shot.setup = setup_;
+        shot.originals[0] = WpdAgentVerifiedOriginal{"CAM-A", frames.a, ps::Sha(frames.a), fs::file_size(frames.a)};
+        shot.originals[1] = WpdAgentVerifiedOriginal{"CAM-B", frames.b, ps::Sha(frames.b), fs::file_size(frames.b)};
+        return shot;
+    }
+    [[nodiscard]] std::uint32_t Serial() const { return desk->StateOf(facts).flow_serial; }
+    [[nodiscard]] std::uint32_t OutcomeId() const {
+        const auto state = desk->StateOf(facts);
+        return state.outcome ? state.outcome->outcome_id : 0;
+    }
+    bool Press(const RecalibrationFlowEvent& event) {
+        const auto step = desk->Judge(event, facts);
+        if (!step.accepted) return false;
+        (void)desk->Adopt(step, facts);
+        return true;
+    }
+    template<class Done>
+    bool Pump(Done done, std::chrono::seconds limit) {
+        const auto end = std::chrono::steady_clock::now() + limit;
+        while (!done()) {
+            if (std::chrono::steady_clock::now() > end) return false;
+            auto tick = desk->Advance(facts);
+            if (tick.composed) composed = std::move(tick.composed);
+            if (tick.condition_written) condition_written = true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        return true;
+    }
+    // The first shot, the second shot, the job: the result of the stand-in computation (an unchecked calibration).
+    bool ToResult() {
+        if (!Press(RecalibrationFlowEvent::Open()) || !Press(RecalibrationFlowEvent::Shoot(RecalibrationShot::mat, Serial()))) return false;
+        (void)desk->ShotEnded(Shot(WpdAgentCapturePurpose::calibration_mat), facts);
+        if (!Press(RecalibrationFlowEvent::Shoot(RecalibrationShot::drawing, Serial()))) return false;
+        (void)desk->ShotEnded(Shot(WpdAgentCapturePurpose::calibration_drawing), facts);
+        return Pump([this] { return desk->Phase() == RecalibrationPhase::result; }, std::chrono::seconds(600));
+    }
+    bool DecideUseUnchecked() {
+        return Press(RecalibrationFlowEvent::Decide(RecalibrationDecision::use_unchecked, Serial(), OutcomeId()));
+    }
+    std::vector<std::string> LogCopy() {
+        std::lock_guard<std::mutex> lock(log_mutex_);
+        return log_;
+    }
+    [[nodiscard]] const fs::path& Settings() const { return settings_; }
+    [[nodiscard]] const rs::RecordRun& DrawingRun() const { return *drawing_run_; }
+    [[nodiscard]] int ConditionReads() const { return condition_reads_.load(); }
+    [[nodiscard]] const std::optional<m2e::LoadedFixedCompositeConditionV3>& Earlier() const { return earlier_; }
+
+    WpdAgentRecalibrationFacts facts;
+    std::unique_ptr<WpdAgentRecalibrationDesk> desk;
+    std::optional<std::pair<WpdAgentV3Result, WpdAgentCapturePurpose>> composed;
+    bool condition_written{};
+
+private:
+    void AddLog(std::string_view line) {
+        std::lock_guard<std::mutex> lock(log_mutex_);
+        log_.emplace_back(line);
+    }
+    Sandbox sandbox_;
+    ConditionAnswer answer_;
+    fs::path settings_;
+    std::optional<m2e::LoadedFixedCompositeConditionV3> earlier_;
+    ps::Frames mat_frames_, drawing_frames_;
+    std::optional<rs::RecordRun> mat_run_, drawing_run_;
+    WpdAgentStillCaptureSetup setup_;
+    std::atomic<int> condition_reads_{0};
+    std::mutex log_mutex_;
+    std::vector<std::string> log_;
+};
+
+// The judgement alone (DecidedComposeMarkOf), on a revision read from a settings folder.
+void SceneDecidedComposeMarkOf() {
+    const Sandbox sandbox("judge");
+    const auto settings = MakeSettingsIn(sandbox.Settings());
+    const auto loaded = Active(settings);
+    Must(loaded.has_value(), "the settings hold a revision");
+    using Judged = wpd_agent_recalibration_desk_detail::DecidedComposeMark;
+    const auto judge = [](RecalibrationMarkState mark, bool use_written, const std::optional<m2e::LoadedFixedCompositeConditionV3>& used,
+                           std::string_view written) { return wpd_agent_recalibration_desk_detail::DecidedComposeMarkOf(mark, use_written, used, written); };
+    const auto same = [](const Judged& d, RecalibrationMarkState mark, bool reread, bool matches) {
+        return d.mark == mark && d.condition_reread == reread && d.revision_matches == matches;
+    };
+    // Nothing was written: the mark read stays, whatever was read.
+    Check(same(judge(RecalibrationMarkState::unchecked, false, std::nullopt, ""), RecalibrationMarkState::unchecked, true, true),
+        "judge: without a revision written, the mark read stays");
+    Check(same(judge(RecalibrationMarkState::not_calibrated, false, loaded, ""), RecalibrationMarkState::not_calibrated, true, true),
+        "judge: without a revision written, what was read does not count");
+    // Written, and read again as that revision: the mark read after the write is the composite's.
+    Check(same(judge(RecalibrationMarkState::checked, true, loaded, loaded->file_sha256), RecalibrationMarkState::checked, true, true),
+        "judge: the revision written and read again keeps the mark read after the write");
+    Check(same(judge(RecalibrationMarkState::unchecked, true, loaded, loaded->file_sha256), RecalibrationMarkState::unchecked, true, true),
+        "judge: an unchecked mark of the revision read again stays unchecked");
+    // Written and not read again: unknown, never the mark of the new revision.
+    for (const auto mark : {RecalibrationMarkState::checked, RecalibrationMarkState::not_calibrated, RecalibrationMarkState::unchecked})
+        Check(same(judge(mark, true, std::nullopt, loaded->file_sha256), RecalibrationMarkState::unknown, false, false),
+            "judge: a revision written and not read again is unknown (" + std::string(RecalibrationMarkStateCode(mark)) + " read)");
+    // Written, and what was read is another revision (or nothing says what was written): unknown.
+    Check(same(judge(RecalibrationMarkState::checked, true, loaded, std::string(64, 'f')), RecalibrationMarkState::unknown, true, false),
+        "judge: a revision read again that is not the one written is unknown");
+    Check(same(judge(RecalibrationMarkState::checked, true, loaded, ""), RecalibrationMarkState::unknown, true, false),
+        "judge: a revision read again when nothing says which was written is unknown");
+}
+
+// The sentence of the row `calibration` when the revision could not be read again.
+void SceneEarlierConditionSentence() {
+    const auto text = RecalibrationComposedOnEarlierConditionText(2);
+    Check(text == "校正を更新しました（改訂 2）。新しい校正を読み直せなかったため、図面の写真は前の校正で合成しました。",
+        "sentence: the row says the revision written and that the picture was made with the earlier calibration");
+    Check(Has(RecalibrationComposedOnEarlierConditionText(12), "改訂 12") && Has(text, "前の校正"), "sentence: the number is the revision's");
+    Check(text != RecalibrationConfirmedText(2, RecalibrationUnverifiedKind::none) && text != RecalibrationConfirmedText(2, RecalibrationUnverifiedKind::unchecked),
+        "sentence: it is not the line of a revision that the picture was made with");
+    Check(text.size() <= 512 && !wpd_agent_still_capture_detail::FitPipeTextOrEmpty(text).empty(), "sentence: the pipe's rules take it as it is");
+    Check(wpd_agent_still_capture_detail::FitPipeTextOrEmpty(RecalibrationComposedOnEarlierConditionText(4294967295u)).size() > 0,
+        "sentence: the largest number is taken too");
+    for (const char* bad : {"合格", "通った", "成功", "良い", "保証", "CAM-", "HWND", "run-"}) Check(!Has(text, bad), std::string("sentence: no ") + bad);
+}
+
+void SceneDecidedComposite(ConditionAnswer answer, unsigned first_run_number) {
+    const std::string label = std::string("decided composite, ") + AnswerName(answer);
+    DeskWorld world(first_run_number, answer);
+    Must(world.ToResult(), "the result is reached");
+    Must(world.DecideUseUnchecked(), "use unchecked is taken");
+    Check(world.Pump([&] { return world.desk->Phase() == RecalibrationPhase::idle; }, std::chrono::seconds(600)), label + ": the flow ends");
+    const auto active = Active(world.Settings());
+    Check(world.condition_written && active && active->condition.revision.sequence == 2, label + ": the revision r000002 was written");
+    Check(world.desk->MarkInForce() == RecalibrationMarkState::unchecked, label + ": the mark in force is the one of the revision written");
+    Check(world.ConditionReads() == 1, label + ": the condition is read again once, for the composite");
+    Check(world.composed.has_value() && world.composed->second == WpdAgentCapturePurpose::calibration_decided, label + ": the composite is made");
+    if (!world.composed) return;
+    const auto& result = world.composed->first;
+    Check(result.kind == WpdAgentV3ResultKind::Composite, label + ": the result is a composite");
+    const bool reread = answer == ConditionAnswer::as_is || answer == ConditionAnswer::earlier;
+    const auto expected_mark = answer == ConditionAnswer::as_is ? RecalibrationMarkState::unchecked : RecalibrationMarkState::unknown;
+    // The row calibration: the line of the revision written when it was read again, else the sentence of the earlier calibration.
+    const auto calibration_row = RowText(result, "calibration");
+    if (reread) {
+        Check(calibration_row == RecalibrationConfirmedText(2, RecalibrationUnverifiedKind::unchecked), label + ": the row calibration is the line of the revision written");
+    } else {
+        Check(calibration_row == RecalibrationComposedOnEarlierConditionText(2), label + ": the row calibration says that the picture was made with the earlier calibration");
+    }
+    // The row, the record and the log of a composite made on an unchecked calibration stay, with the mark of the condition it was made with.
+    Check(RowText(result, "calibrationMark") == RecalibrationComposedOnUncheckedRow(expected_mark).value_or(std::string{"-"}),
+        label + ": the row calibrationMark stays");
+    const auto record = world.DrawingRun().Path() / "state" / "composed-on-unchecked-calibration.json";
+    Check(Exists(record) && ReadAll(record) == wpd_agent_recalibration_desk_detail::ComposedOnUncheckedRecordText(expected_mark),
+        label + ": the record of the drawing's run says " + std::string(RecalibrationMarkStateCode(expected_mark)));
+    const auto log = world.LogCopy();
+    Check(CountOf(log, "recalibration_decided_composite composed_on_unchecked=1 mark_state=" + std::string(RecalibrationMarkStateCode(expected_mark)) +
+              " camera_operations=0") == 1, label + ": the log says the mark of the composite once");
+    Check(CountOf(log, "recalibration_decided_composite composed_on_unchecked_record=0") == 0, label + ": the record was written");
+    Check(CountOf(log, "recalibration_decided_composite condition_reread=0") == (reread ? 0U : 1U),
+        label + (reread ? ": the log does not say that the condition was not read again" : ": the log says once that the condition was not read again"));
+    Check(CountOf(log, "recalibration_decided_composite condition_revision_matches=0") == (answer == ConditionAnswer::earlier ? 1U : 0U),
+        label + ": the log says that the revision read again is another only when it is");
+    // The lines that were added are ASCII words: no path, no hash, no text of an exception.
+    for (const auto& line : log) {
+        if (!Has(line, "condition_reread") && !Has(line, "condition_revision_matches")) continue;
+        Check(std::ranges::all_of(line, [](char c) { return static_cast<unsigned char>(c) < 0x80; }) && !Has(line, ":\\") && !Has(line, "/") &&
+            !Has(line, "cannot be read in this scene"), label + ": the line of the log holds ASCII words only");
+    }
+}
+
+// =========================================================================================================================================
+// MEDIUM-1: the state of the session while the calibration holds the cameras
+// =========================================================================================================================================
+const std::vector<std::string> kAliases{"CAM-A", "CAM-B"};
+const std::string kRegistration(64, 'a');
+
+// The live side of the stage 2 session (the fakes of agent_stage3_session_tests.cpp, with no focus camera).
+struct FakeFocusCamera {
+    explicit FakeFocusCamera(std::string name) : alias(std::move(name)) {}
+    std::string alias;
+    std::mutex mutex;
+    std::uint64_t frames{};
+    DWORD focus_mode{};
+    WpdProductLiveGate gate;
+    ProductLiveFocusTurn turn{gate};
+    ProductLiveFocusTurn& FocusTurn() { return turn; }
+};
+
+struct FakeLive {
+    std::vector<FakeFocusCamera*> focus_cameras;
+    bool focus_visible_when_stopped{};
+    WpdAgentCameraState camera{WpdAgentCameraState::Stopped};
+    WpdAgentV2Placement placement;
+    bool start_allowed{true};
+};
+
+class FakeStage2 final {
+public:
+    explicit FakeStage2(FakeLive& live) : live_(live) {}
+    std::vector<std::string> RegisteredAliases() { return kAliases; }
+    std::vector<WpdAgentV2StepSizeText> StepSizes() {
+        return {{WpdAgentV2StepSize::Fine, "4 px"}, {WpdAgentV2StepSize::Coarse, "12 px"}};
+    }
+    std::variant<WpdAgentV2StatePayload, WpdAgentV2Rejection> State() {
+        WpdAgentV2StatePayload state;
+        for (const auto& alias : kAliases) {
+            WpdAgentCameraStatus camera;
+            camera.alias = alias;
+            camera.state = live_.camera;
+            state.cameras.push_back(camera);
+            state.level.push_back({alias, "カメラ", WpdAgentV2LevelMark::None, "水準器"});
+        }
+        const bool running = live_.camera == WpdAgentCameraState::Live;
+        state.presses = {{WpdAgentV2Press::StartLive, live_.start_allowed, live_.start_allowed ? "" : "ライブを開始できません"},
+            {WpdAgentV2Press::StopLive, running, running ? "" : "ライブは止まっています"},
+            {WpdAgentV2Press::StepPosition, running, running ? "" : "ライブは止まっています"}};
+        state.composite.rows = {{"unconfirmed", "未確認"}};
+        state.placement = live_.placement;
+        state.step_cameras = {{"CAM-B", "右の映像"}};
+        return state;
+    }
+    bool Press(const WpdAgentV2Request&) { return false; }
+    std::variant<WpdAgentFramePayload, WpdAgentV2Rejection> Frame(const std::string&) { return WpdAgentV2Rejection::LiveViewFrameUnavailable; }
+    std::variant<WpdAgentV2CompositeFramePayload, WpdAgentV2Rejection> CompositeFrame() { return WpdAgentV2Rejection::CompositeFrameUnavailable; }
+    void Tick() {}
+    void RequestStop() {}
+    void StopAndClose() {}
+    template<class Visit>
+    bool VisitRunningCameras(Visit&& visit) {
+        if (live_.camera != WpdAgentCameraState::Live && !live_.focus_visible_when_stopped) return false;
+        for (std::size_t index = 0; index < live_.focus_cameras.size(); ++index) visit(index, *live_.focus_cameras[index]);
+        return true;
+    }
+    template<class Visit>
+    bool VisitPresentCameras(Visit&& visit) {
+        for (std::size_t index = 0; index < live_.focus_cameras.size(); ++index) visit(index, *live_.focus_cameras[index]);
+        return !live_.focus_cameras.empty();
+    }
+
+    FakeLive& live_;
+};
+
+using Session = WpdCameraAgentV3Session<FakeStage2>;
+
+// The stages of the flow, as the session sees them: whether the flow holds the cameras' place, and whether it composes.
+enum class FlowStage { idle, computing, result, committing, composing };
+
+const char* StageName(FlowStage stage) {
+    switch (stage) {
+    case FlowStage::idle: return "idle";
+    case FlowStage::computing: return "computing";
+    case FlowStage::result: return "result";
+    case FlowStage::committing: return "committing";
+    case FlowStage::composing: return "composing";
+    }
+    return "?";
+}
+
+// A boundary of the recalibration that answers as the desk does in `stage`: the cameras' place is held in every stage but idle, and every
+// press of another kind is refused with the calibration's code and sentence.
+struct HoldingProbe {
+    FlowStage stage{FlowStage::idle};
+
+    WpdAgentRecalibrationBoundary Boundary() {
+        WpdAgentRecalibrationBoundary boundary;
+        boundary.state = [](const WpdAgentRecalibrationSessionFacts&) { return WpdAgentV3Calibration{}; };
+        boundary.press = [](const WpdAgentV3Request&, const WpdAgentRecalibrationSessionFacts&, const WpdAgentRecalibrationBeginShot&) {
+            return WpdAgentRecalibrationPressEnd{Code::SeenSerialChanged, false};
+        };
+        boundary.shot_ended = [](WpdAgentCalibrationShot, std::vector<WpdAgentV3Row>, const WpdAgentRecalibrationSessionFacts&) { return false; };
+        boundary.advancing = [] { return false; };
+        boundary.advance = [](const WpdAgentRecalibrationSessionFacts&) { return WpdAgentRecalibrationAdvance{}; };
+        boundary.other_press = [this](WpdAgentRecalibrationPressKind kind) -> std::optional<WpdAgentRecalibrationRefusal> {
+            if (stage == FlowStage::idle || kind == WpdAgentRecalibrationPressKind::stop_live) return std::nullopt;
+            return WpdAgentRecalibrationRefusal{Code::CaptureRunning, RecalibrationPressRefusalText("calibrating").value_or(std::string{})};
+        };
+        boundary.holds_live = [this] { return stage != FlowStage::idle; };
+        boundary.composing = [this] { return stage == FlowStage::composing; };
+        boundary.mark_pair_job = [](WpdAgentStillCaptureJob job) { return job; };
+        boundary.stop = [] {};
+        boundary.wait = [] {};
+        return boundary;
+    }
+};
+
+// What the holds are when the state is asked for.
+enum class HoldsAre { none, up, unreadable };
+
+const char* HoldsName(HoldsAre holds) {
+    switch (holds) {
+    case HoldsAre::none: return "no hold";
+    case HoldsAre::up: return "a hold up";
+    case HoldsAre::unreadable: return "the holds unreadable";
+    }
+    return "?";
+}
+
+void SceneSessionState(FlowStage stage, HoldsAre holds_are) {
+    const std::string label = std::string("session state, ") + StageName(stage) + ", " + HoldsName(holds_are);
+    const Sandbox sandbox("session");
+    const auto root = rs::TrustedRecordRoot::ForKnownFolder();
+    (void)rs::EnsureRootFolders(root);
+    const auto location = rs::HoldsLocation::From(root);
+    {
+        // A new record root has its initial hold. It stays for "a hold up" and is acknowledged otherwise.
+        CameraHoldSession holds;
+        const auto initial = ReadCameraHolds(holds, location, kAliases, kRegistration);
+        Must(initial.holds_readable && initial.holds.size() == 1, "a new record root has its initial hold");
+        if (holds_are != HoldsAre::up) {
+            const auto& hold = initial.holds.front();
+            Must(ReleaseCameraHold(holds, location, kAliases, kRegistration, hold.hold_serial, false, true, hold.recovery) ==
+                     ReleaseCameraHoldResult::released, "the initial hold is acknowledged");
+        }
+    }
+    if (holds_are == HoldsAre::unreadable) {
+        // The folder of the holds is put aside in the temporary root and a file takes its name (the way preview_capture_hold_tests.cpp makes it
+        // unreadable).
+        Must(Exists(root.Path() / "holds"), "the folder of the holds is there");
+        fs::rename(root.Path() / "holds", root.Path() / "holds-test-aside");
+        {
+            std::ofstream regular_file(root.Path() / "holds");
+            regular_file.put('x');
+        }
+    }
+    FakeLive live;
+    HoldingProbe probe;
+    probe.stage = stage;
+    WpdAgentStage3Boundaries<FakeStage2> boundaries{root, [] { return kRegistration; }};
+    boundaries.settings_write_hold = [] { return SettingsWriteHoldsCapture(std::nullopt, true); };
+    boundaries.recalibration = probe.Boundary();
+    Session session(boundaries, live);
+    Must(session.SupportsCalibration(), "the session has the calibration");
+
+    const auto answered = session.State();
+    const auto* state = std::get_if<WpdAgentV3StatePayload>(&answered);
+    Check(state != nullptr, label + ": State() answers a state (not AgentFailure)");
+    if (!state) return;
+    Check(CheckWpdAgentV3State(*state, &kAliases) == nullptr, label + ": CheckWpdAgentV3State accepts the state");
+    const auto sentence = RecalibrationPressRefusalText("calibrating").value_or(std::string{});
+    const auto& allowed = state->capture.allowed;
+    Check(!allowed.allowed && allowed.reason == sentence, label + ": the capture is refused with the calibration's sentence");
+    std::optional<Code> expected;
+    if (stage == FlowStage::composing) expected = Code::CaptureRunning;
+    else if (holds_are == HoldsAre::unreadable) expected = Code::HoldRecordUnreadable;
+    else if (holds_are == HoldsAre::up) expected = Code::CameraHold;
+    else expected = Code::CaptureRunning;
+    Check(allowed.code == expected, label + ": the code of the capture is " + std::string(WpdAgentV3PressCodeName(*expected)));
+    Check(state->holds_readable == (holds_are != HoldsAre::unreadable), label + ": the state says whether the holds could be read");
+    Check(state->holds.empty() == (holds_are != HoldsAre::up || stage == FlowStage::composing),
+        label + ": a hold is listed exactly when it is up and the desk does not compose");
+    for (const auto& press : state->presses)
+        if (press.press != WpdAgentV3Press::StopLive)
+            Check(!press.allowed && press.reason == sentence, label + ": " + std::string(WpdAgentV3PressName(press.press)) + " is refused with the calibration's sentence");
+}
+
+} // namespace
+
+int RunRecalibrationMarkScenes(const std::filesystem::path& fixtures, int& checks_out, int& failures_out) {
+    checks = 0;
+    failures = 0;
+    rig_fixture = ReadAll(fixtures / "calibrated-draft.json");
+    if (rig_fixture.empty()) {
+        std::cerr << "FAIL: the rig profile fixture is missing\n";
+        checks_out = 1;
+        failures_out = 1;
+        return 1;
+    }
+    const auto run = [](const char* name, const std::function<void()>& scene) {
+        try {
+            scene();
+        } catch (const std::exception& error) {
+            ++failures;
+            std::cerr << "FAIL: " << name << " stopped with an exception: " << error.what() << '\n';
+        }
+    };
+    run("ScenePairCaptureKeepsTheRecord", ScenePairCaptureKeepsTheRecord);
+    run("SceneDecidedComposeMarkOf", SceneDecidedComposeMarkOf);
+    run("SceneEarlierConditionSentence", SceneEarlierConditionSentence);
+    unsigned run_number = 900;
+    for (const auto answer : {ConditionAnswer::as_is, ConditionAnswer::empty, ConditionAnswer::throws, ConditionAnswer::earlier}) {
+        run(AnswerName(answer), [answer, run_number] { SceneDecidedComposite(answer, run_number); });
+        run_number += 10;
+    }
+    for (const auto stage : {FlowStage::computing, FlowStage::result, FlowStage::committing, FlowStage::composing})
+        for (const auto holds : {HoldsAre::none, HoldsAre::up, HoldsAre::unreadable})
+            run(StageName(stage), [stage, holds] { SceneSessionState(stage, holds); });
+    std::cout << "recalibration mark scenes: " << checks << " checks, " << failures << " failed, 0 skipped\n";
+    checks_out = checks;
+    failures_out = failures;
+    return failures == 0 ? 0 : 1;
+}
