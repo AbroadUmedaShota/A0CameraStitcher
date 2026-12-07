@@ -105,7 +105,7 @@ Issue: #351（ADR-0050 の段 3）· 土台: `docs/HARDWARE_CAMERA_AGENT_WPD_DUA
 
 受けた押下の答えは `PressAccepted` で、頼みの項目をそのまま返す。受けなかった時は `PressNotAllowed`。
 
-`StopLive` は撮影の途中（`stoppingLive`・`capturing`・`composing`）でも受ける。この時の `StopLive` は「まだ送っていないシャッターを止める頼み」で、送ったシャッターと取り込みは止めない（見本 `press-stop-during-capture`）。ほかの押下は、撮影の途中は全部 `captureRunning` で断る。
+`StopLive` は撮影の途中（`stoppingLive`・`capturing`）でも受ける。この時の `StopLive` は「まだ送っていないシャッターを止める頼み」で、送ったシャッターと取り込みは止めない（見本 `press-stop-during-capture`）。`composing` に入った後と、止めを一度受けた後は、`liveNotRunning`（「ライブは動いていません」）で断る（Agent の `CanStopCapture`。見本 `state-capture-composing`）。ほかの押下は、撮影の途中は全部 `captureRunning`（「撮影中は押せません」）で断る。
 
 ### 記録先の準備（任意の操作）
 

@@ -37,9 +37,44 @@
 - 設定は撮影の前の確かめで止める（`state-capture-stopped-settings`・`-stopped-settings-mismatch`）。`CapturePair` の押下では断らない。設定を読む前（`state-live`）は `settingsSerial` が 0
 - 止めの見本（`state-hold-*`）は、準備の画面に出す行 `rows` と、結果の画面に出す行 `resultRows` を両方持つ。結果の画面の行は、押すボタンを「準備の画面の『…』」と名指す。全部の台の止め（`recordsMissing`・`registrationChanged`・`unknownRecord`）は `alias` が `null` の 1 件で、押下 1 回で全部の台の止めを解く。`unknownRecord` は台の止めを並べて出し、解く押下は台の止めを動かさない
 - 止めを解く押下は `ReleaseCameraHold` だけ（`seenHoldSerial`）。知らない記録の止めも同じ押下で、Agent が知らない物を脇へ移す
-- フォーカスの理由は、Agent のセッション（`wpd_camera_agent_v3_session.hpp`）が書く文と同じにしてある。撮影の途中（`state-capture-capturing`・`-composing`・`-stopping-live`）は、押下の表の 3 つが `captureRunning` の文、`focus` の行が「撮影中です」。撮影の途中でなく両台のライブが止まっている見本は、押下の表が `focusUnavailable` の文、`focus` の行が「ライブが停止しています」。ライブ中で断る見本の `focus` の行は、フォーカスを組み込んだ Agent ではカメラごとの状態で文が決まるため `focusUnavailable` の文を置いたままで、C++ の出力とはまだ突き合わせていない
+- `state` の見本の文は、カメラ用プログラム（C++）が実際に返す文とバイト単位で同じにしてある（下の「C++ との突き合わせ」）。画面は受け取った文をそのまま出す
 - `state.capture.result.cameraSide` は、合成の結果の `kind` とは別の欄。期限を過ぎた時は `kind` が `composite` のまま `cameraSide` が `deadline` になり、カメラ側は成功と言わない
 - 水準器の写真の傾きの印 `photoTilt` は、時刻を持たない。経過で言う（`12 分前の写真で測りました`・`1 時間より前の写真で測りました`・`（その後 1 回撮影しました）`）。`old` は本体が水平に近いと言った時だけ真（`state-live` の CAM-A）。75 分たっても本体が言わなければ `old` は偽、一度付いた `old` は次の測りまで残る（`state-live-ready` の CAM-A と CAM-B）
+
+## C++ との突き合わせ
+
+`state` の文の欄は、書く所が 3 つに分かれる。
+
+| 書く所 | 欄 |
+| --- | --- |
+| 段 3 のセッション（`wpd_camera_agent_v3_session.hpp`。文は `capture_stage_text.hpp` の表） | 押下の表の `CapturePair`・`ReturnToAutomatic`・`ReleaseCameraHold`・`ApproveCaptureSettings`・`AutoFocus`・`FocusNear`・`FocusFar`、撮影の途中は `StopLive` 以外の全部、`capture.rows`・`capture.allowed`、`focus` の行、`holds`、`settings` |
+| 段 2 のセッション（`wpd_camera_agent_session.hpp`・`wpd_camera_agent_v2_session.hpp`） | 撮影の途中でない時の `StartLive`・`StopLive`・`StepPosition`、`composite` の行、`level` の `position`・`text`、`stepPosition` の語、`cameras` の `failureText` |
+| 撮影の係 | `capture.result` の行と警告 |
+
+段 3 のセッションが書く欄の決まり（見本はこの決まりで書いてある）:
+
+- 断った押下の理由は、その符号の文（`hello` の `pressRefusals` と同じ）。`CapturePair` が `liveNotRunning` の時だけ「ライブを始めてから撮影できます」
+- 撮影の途中（`stoppingLive`・`capturing`・`composing`）は、`StopLive` 以外の全部が「撮影中は押せません」。`StopLive` は `composing` に入るまで受け、`composing` の間は「ライブは動いていません」で断る（`state-capture-composing`）
+- `ReturnToAutomatic` は、ライブが止まっていれば「ライブは動いていません」、手で直した位置でなければ「手で直した位置はありません」
+- `ReleaseCameraHold` は、両台のセッションが閉じていなければ（ライブ中）「ライブを止めてから押してください」、止めが読めなければ「撮影を止める記録が読めません」、止めが無ければ「解く止めがありません」
+- `ApproveCaptureSettings` は、設定が違えば `settingsMismatch` の文、承認待ちの設定が無ければ（未読・承認済み）「承認する撮影の設定はありません」
+- `capture.rows` は、撮影の途中の進みの行と、設定の警告の行だけ。止めが読めない時の行は書かない（`state-holds-unreadable`）
+- `focus` の行の理由は、撮影中「撮影中です」、ライブが止まっている「ライブが停止しています」、映像が古い「映像を待っています」（表 `DescribeFocusReason`）
+- 止めの文: `registrationChanged` と `powerCycle` は、電源を入れ直して本体でカードの中も確かめる版（`両方済ませた`）。記録と Agent の覚えがそう決める（`camera_hold.hpp`）。電源だけの版になるのは、この Agent の撮影で結果を確かめ、カードに写真が残った台の `powerCycle` だけで、その見本は無い。`cardCheck`・`recordsMissing`・`unknownRecord` は今の文
+
+段 2 のセッションの文: ライブが止まっている時の `StopLive` は「ライブは止まっています」、`StepPosition` は「ライブが動いている時だけ、位置を動かせます」、合成の条件が読めない時の `StepPosition` は「固定の合成条件を読めていないので、位置を動かせません」（`state-capture-no-condition`）。
+
+試験:
+
+- `tests/capture_stage_text_tests.cpp`（`capture_stage_text_contracts`）: 見本の状態からセッションと同じ順で文の表を引き、段 3 のセッションが書く欄を比べる。段 2 のセッションが書く押下の行と、下の「決まらない」`focus` の行は数えて、比べない
+- `tests/agent_stage3_fixture_agreement_tests.cpp`（`agent_stage3_fixture_agreement_contracts`）: 本物の段 3 のセッションと dispatcher を、見本の段 2 の部分を返す作り物の段 2 の上で動かし、`state` の答えを見本と欄ごとに比べる（文はバイト単位）。止めは試験の記録の置き場に Agent と同じ形で書くか、作り物の撮影の中で `RunHeldPairCapture` を通して作る。29 本の `state` の見本を全部比べる。段 2 の部分と撮影の結果は見本から渡すので、その比べはセッションがそのまま渡す事だけを確かめる
+
+比べていない所（※決まらない）:
+
+- ライブ中に断る `focus` の行（`state-live`・`-live-manual`・`-live-settings-pending`、`state-capture-composite`・`-composite-unmeasured`・`-composite-warning`・`-corrected`・`-kept-by-hand`・`-no-condition`・`-originals-only` の 10 本）: フォーカスを組み込んでいない Agent（既定）は「この版ではピント合わせを使えません」、組み込んだ Agent はカメラごとのフォーカスの設定・順番・lease で文が決まり、見本の状態からは決まらない。`focusUnavailable` の文を置いたまま
+- `composite` の行（段 2）: 合成の条件を読んだか、位置の出来事、手の刻みの知らせで決まり、見本の状態からは決まらない。「撮影の途中です」「つないだ映像は、ライブを始めると出ます」「つないだ映像はまだ出ていません（ライブを始めてください）」「つないだ映像は出せません（合成の条件が読めません）」「位置: 前の撮影の写真から直した位置」と、`seamStill` の「最後の撮影…」は、C++ のどこにも無い文
+- `level` の `photoTilt.text`（`state-live`・`-live-ready`）: C++（`grid_sheet_tilt_display.hpp` の `MatTiltTextOf`）は「傾き: …」の形で、見本の「写真で測った傾き: 左右 … / 前後 …」と形が違う。見本の数から C++ の文は決まらない
+- `capture.result` の行と警告（撮影の係）: 見本の数（継ぎ目のずれなど）から作る文で、C++ の撮影の係とはまだ突き合わせていない。`DescribeResult` の行だけを `capture_stage_text_tests` が比べる
 
 ## 組になっている見本
 
