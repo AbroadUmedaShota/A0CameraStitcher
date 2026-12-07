@@ -627,6 +627,9 @@ public:
         if (request.press == Press::StartLive || request.press == Press::StopLive || request.press == Press::StepPosition) {
             if (LiveRestartBlocked() && request.press == Press::StartLive)
                 throw std::runtime_error("capture session close was not confirmed");
+            // The settings panel stands where the Live area was: Live is not started by hand while it is open, as the preview's button
+            // cannot be pressed then (CanRestartPreview has !PanelHoldsLive). Nothing is sent, the panel and the view stay.
+            if (SettingsPanelOpen() && request.press == Press::StartLive) return SettingsBusyRefusal(request.press);
             WpdAgentV2Request forwarded;
             forwarded.operation = WpdAgentV2Operation::Press;
             forwarded.press_id = request.press_id;
@@ -636,7 +639,8 @@ public:
             forwarded.size = request.size;
             forwarded.seen_serial = request.seen_serial;
             if (stage2_.Press(forwarded)) {
-                // Live starts again: the confirmation and the panel of the settings screen end (as the preview's "ライブ再開" does).
+                // Live starts again: the confirmation or the result of the settings screen ends (as the preview's "ライブ再開" does through
+                // DiscardSettingsView). The panel is not open here: a press while it stands is refused above.
                 if (request.press == Press::StartLive) ClearSettingsView();
                 return std::nullopt;
             }
@@ -876,6 +880,11 @@ private:
 
     bool SettingsBusy() const {
         return boundaries_.settings_write.supported() && boundaries_.settings_write.busy();
+    }
+
+    // The settings panel stands where the Live area was (the preview's SettingsPanelOpen).
+    bool SettingsPanelOpen() const {
+        return boundaries_.settings_write.supported() && boundaries_.settings_write.panel_open();
     }
 
     // The code a press other than CameraSettings is refused with while the settings screen reads or writes: the first of these that the

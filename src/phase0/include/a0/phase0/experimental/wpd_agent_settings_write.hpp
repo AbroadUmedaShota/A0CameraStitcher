@@ -67,6 +67,9 @@ struct WpdAgentSettingsWriteBoundary {
     std::function<void(const WpdAgentSettingsWriteConditions&, Clock::time_point)> advance;
     // The Live of the cameras starts again: the confirmation and the panel go.
     std::function<void()> clear_view;
+    // The settings panel stands where the Live area was (the development preview's SettingsPanelOpen). The session does not start Live by
+    // hand while it is open; closing the panel is the way out.
+    std::function<bool()> panel_open;
     // A read or a write runs (nothing else may touch the cameras).
     std::function<bool()> busy;
     // Capture is held: a read or a write runs, or the record of an earlier write does not allow capture.
@@ -85,8 +88,8 @@ struct WpdAgentSettingsWriteBoundary {
     // An empty boundary has no operation and no press.
     [[nodiscard]] bool supported() const noexcept {
         return static_cast<bool>(state) && static_cast<bool>(press) && static_cast<bool>(live_stop_taken) && static_cast<bool>(advance) &&
-            static_cast<bool>(clear_view) && static_cast<bool>(busy) && static_cast<bool>(holds_capture) && static_cast<bool>(close_failed) &&
-            static_cast<bool>(busy_text) && static_cast<bool>(lifetime_permits) && static_cast<bool>(stop) && static_cast<bool>(wait_closed);
+            static_cast<bool>(clear_view) && static_cast<bool>(panel_open) && static_cast<bool>(busy) && static_cast<bool>(holds_capture) &&
+            static_cast<bool>(close_failed) && static_cast<bool>(busy_text) && static_cast<bool>(lifetime_permits) && static_cast<bool>(stop) && static_cast<bool>(wait_closed);
     }
 };
 
