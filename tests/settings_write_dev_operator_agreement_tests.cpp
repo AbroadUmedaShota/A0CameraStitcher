@@ -547,14 +547,41 @@ std::vector<Scenario> Scenarios() {
         all.push_back(std::move(s));
     }
     {
-        // CAM-B cannot be closed after the write session (set just before the confirm press).
+        // CAM-B cannot be closed after the write session. The failure is set when the write's begin reaches CAM-B, not before the confirm press:
+        // a run reads every camera it relies on again before it sends anything (wpd_settings_write.hpp, Runner::Verify), and a camera that cannot be
+        // closed after that read ends the run before the first send (see close_fails_before_the_write). Here the item is written and read back
+        // in the session, and then the close fails: the write is sent, so its result is not known (WriteCamera, run.sent set: `unknown`).
         Scenario s;
         s.name = "close_fails";
         s.acts = {Press(Kind::OpenPanel, "open the panel"), PickValue(B, Item::Iso, 200), Press(Kind::WriteChosen, "write the picks"),
+            OnWorld("CAM-B can no longer be closed once its write has begun",
+                [](World& w) {
+                    const auto tape_it = w.b.after;
+                    w.b.after = [&w, tape_it](const std::string& entry) {
+                        tape_it(entry);
+                        if (entry == "1016(500f)") w.access.close_ok[1] = false;
+                    };
+                }),
+            Press(Kind::Confirm, "confirm"), Press(Kind::Reread, "reread"), Press(Kind::ClosePanel, "close the panel")};
+        s.wanted.begins = {"B 500f"};
+        s.wanted.block = "unknown";
+        s.wanted.close_failed = true;
+        s.wanted.b_values = {{0x500f, 200}};
+        s.wanted.a_values = {{0x500f, 64}};
+        all.push_back(std::move(s));
+    }
+    {
+        // CAM-B cannot be closed once the run has read it again (set just before the confirm press): the read that every run makes first does not
+        // complete, so the run ends before it sends anything (Runner::Verify returns reread_incomplete; ReadCamera is not `ok` after a failed close).
+        // Nothing reaches either body, and a run that sent nothing holds no capture (the end line says not_sent; d810_capture_block_reader.hpp).
+        Scenario s;
+        s.name = "close_fails_before_the_write";
+        s.acts = {Press(Kind::OpenPanel, "open the panel"), PickValue(B, Item::Iso, 200), Press(Kind::WriteChosen, "write the picks"),
             OnWorld("CAM-B can no longer be closed", [](World& w) { w.access.close_ok[1] = false; }), Press(Kind::Confirm, "confirm"), Press(Kind::Reread, "reread"),
             Press(Kind::ClosePanel, "close the panel")};
-        s.wanted.begins = {"B 500f"};
-        s.wanted.b_values = {{0x500f, 200}};
+        s.wanted.block = "none";
+        s.wanted.close_failed = true;
+        s.wanted.b_values = {{0x500f, 100}};
         s.wanted.a_values = {{0x500f, 64}};
         all.push_back(std::move(s));
     }
@@ -620,7 +647,7 @@ std::vector<Scenario> Scenarios() {
     return all;
 }
 
-// The scenes after the ten, run on both sides like the ten. The first two are design 5(b), the Agent's side of the block, written from the rules
+// The scenes after the eleven, run on both sides like the eleven. The first two are design 5(b), the Agent's side of the block, written from the rules
 // that tests/d810_settings_write_tests.cpp holds for the controller (ChosenRelease, RereadReleases): a write that did not take blocks capture as a
 // mismatch; a reread that reads every planned value on its camera releases it; a reread that cannot read an item changes nothing; a new plan
 // may be made while a mismatch holds (only an unknown, unconfirmed or unreadable block refuses one). The other three hold what the Agent has to
@@ -1763,6 +1790,41 @@ std::uint16_t CodeOf(D810ChoiceItem item) {
 }
 const std::set<std::string> kTableCodes{"500f", "500d", "5007", "5005", "500b"};
 
+// A scene that failed a check says what its run left behind, once for each scene and side, so that a red run shows what reached the two bodies
+// and in which order without another run: the opens, the closes and the write begins from the tape, each write's code with the value that body
+// held afterwards, and the five table codes of each body at the end. Only the synthetic bodies' own codes and numbers are written. A scene whose
+// checks all passed writes nothing. `failures_before` is the count of failed checks when the scene's checks began.
+void ExplainFailedScene(const Outcome& out, int failures_before) {
+    if (failures == failures_before) return;
+    static std::set<std::string> explained;
+    if (!explained.insert(out.origin + "/" + out.scenario).second) return;
+    const auto held_of = [&](std::size_t side, unsigned code) {
+        const auto held = out.final_values[side].find(static_cast<std::uint16_t>(code));
+        return held == out.final_values[side].end() ? std::string("?") : std::to_string(held->second);
+    };
+    std::string writes;
+    for (const auto& begin : BeginsOf(out)) {
+        const std::size_t side = begin[0] == 'A' ? 0U : 1U;
+        writes += (writes.empty() ? "" : ", ") + begin + " (held afterwards: " + held_of(side, static_cast<unsigned>(std::stoul(begin.substr(2, 4), nullptr, 16))) + ")";
+    }
+    std::string tape;
+    for (const auto& entry : out.tape)
+        if (entry.rfind("open ", 0) == 0 || entry.rfind("close ", 0) == 0 || entry.find(" 1016(") != std::string::npos) tape += (tape.empty() ? "" : ", ") + entry;
+    std::string bodies;
+    for (std::size_t side = 0; side < 2; ++side) {
+        bodies += side == 0 ? " CAM-A{" : " CAM-B{";
+        bool first = true;
+        for (const unsigned code : {0x500fU, 0x500dU, 0x5007U, 0x5005U, 0x500bU}) {
+            bodies += (first ? "" : " ") + Hex4(code) + "=" + held_of(side, code);
+            first = false;
+        }
+        bodies += "}";
+    }
+    std::cerr << "NOTE " << out.origin << " " << out.scenario << ": the writes that reached the bodies, in order: [" << writes << "]\n"
+              << "NOTE " << out.origin << " " << out.scenario << ": opens, closes and write begins in order: [" << tape << "]\n"
+              << "NOTE " << out.origin << " " << out.scenario << ": the bodies at the end:" << bodies << "\n";
+}
+
 const std::vector<Outcome>& DevOutcomes() {
     static const std::vector<Outcome> outcomes = [] {
         std::vector<Outcome> all;
@@ -1837,6 +1899,7 @@ void CheckWantedFrames(const Scenario& scene, const Outcome& out) {
 // What the development side did and left, against the scene's own expectations (Wanted). The frames of the scene are checked by
 // CheckWantedFrames; this is what the bodies and the record were left with.
 void CheckSceneOutcome(const Scenario& scene, const Outcome& out) {
+    const int failures_before = failures;
     const auto& want = scene.wanted;
     const auto name = scene.name;
     Expect(BeginsOf(out) == want.begins, name + ": the writes that reached the bodies, in order");
@@ -1857,9 +1920,10 @@ void CheckSceneOutcome(const Scenario& scene, const Outcome& out) {
     for (const auto& [code, value] : want.b_values) Expect(out.final_values[1].count(code) && out.final_values[1].at(code) == value, name + ": CAM-B holds the expected value of " + Hex4(code));
     Expect(out.forbidden == 0 && !out.overlap, name + ": no forbidden request reached a body and no two cameras were open at once");
     CheckWantedFrames(scene, out);
+    ExplainFailedScene(out, failures_before);
 }
 
-// Design 5(b) on the development side, past the ten: the block after the presses the scenes name (released by the planned values, kept by an
+// Design 5(b) on the development side, past the eleven: the block after the presses the scenes name (released by the planned values, kept by an
 // item that cannot be read), the confirmation that a fixing plan is offered while a mismatch holds, and what the bodies were left with.
 // The expectations are in FollowUps(), written from the rules of the controller.
 void DevFollowUps() {
@@ -1883,8 +1947,9 @@ void DevLiveScenes() {
 void DevScenes() {
     const auto scenarios = Scenarios();
     const auto& outcomes = DevOutcomes();
-    Expect(scenarios.size() == outcomes.size() && scenarios.size() == 10, "the catalog has its ten scenes");
+    Expect(scenarios.size() == outcomes.size() && scenarios.size() == 11, "the catalog has its eleven scenes");
     for (std::size_t i = 0; i < scenarios.size() && i < outcomes.size(); ++i) {
+        const int failures_before = failures;
         const auto& want = scenarios[i].wanted;
         const auto& out = outcomes[i];
         const auto name = scenarios[i].name;
@@ -1895,6 +1960,7 @@ void DevScenes() {
         if (!want.title_lacks.empty()) Expect(!Has(out.result_title, want.title_lacks), name + ": the result's title does not say " + want.title_lacks + " (is: " + out.result_title + ")");
         for (const auto& [code, value] : want.a_values) Expect(out.final_values[0].count(code) && out.final_values[0].at(code) == value, name + ": CAM-A holds the expected value of " + Hex4(code));
         for (const auto& [code, value] : want.b_values) Expect(out.final_values[1].count(code) && out.final_values[1].at(code) == value, name + ": CAM-B holds the expected value of " + Hex4(code));
+        ExplainFailedScene(out, failures_before);
     }
 }
 
@@ -1902,6 +1968,7 @@ void DevScenes() {
 void DevRules() {
     const auto& outcomes = DevOutcomes();
     for (const auto& out : outcomes) {
+        const int failures_before = failures;
         const auto name = out.scenario;
         const auto begins = BeginsOf(out);
         // Each item once, never again: no code is begun twice on a camera (no resend, no write back).
@@ -1942,13 +2009,27 @@ void DevRules() {
         Expect(paired && open.empty(), name + ": every camera that was opened was closed, one at a time");
         // The record has no identifier of a camera.
         for (const auto& line : out.journal) Expect(!Has(line, "usb#") && !Has(line, "vid_") && !Has(line, "ctx-"), name + ": the record holds no identifier");
-        // The picks named entries by place (design: never values).
-        for (const auto& pick : out.picks) Expect(Has(pick, "entry="), name + ": a pick names an entry");
+        // The picks named entries by place (design: never values). A "same as A" control belongs to one item and carries no camera, entry or value
+        // (wpd_settings_write_ui.hpp, the handler of kPanelSameBaseId: PanelPickSameAsA(item) and the log of the item and whether it was taken), so
+        // its line is the item and whether the press was taken, and nothing else.
+        for (const auto& pick : out.picks) {
+            if (pick.rfind("same as A ", 0) == 0) {
+                bool shaped = false;
+                for (std::size_t item = 0; item < kD810ChoiceItemCount; ++item)
+                    shaped = shaped || pick == "same as A " + ItemName(item) + " accepted=0" || pick == "same as A " + ItemName(item) + " accepted=1";
+                Expect(shaped, name + ": a same-as-A press names its item and whether it was taken, and no entry or value (is: " + pick + ")");
+            } else {
+                Expect(pick.rfind("pick ", 0) == 0 && Has(pick, "entry="), name + ": a pick names an entry");
+            }
+        }
+        ExplainFailedScene(out, failures_before);
     }
     // The failure scenes stop at the failing item, to both cameras: nothing after it, however much was planned.
     for (const auto& out : outcomes)
         if (out.scenario == "readback_differs" || out.scenario == "readback_unreadable" || out.scenario == "transfer_fails_after_send") {
+            const int failures_before = failures;
             Expect(BeginsOf(out) == std::vector<std::string>{"B 500f"}, out.scenario + ": after the first item failed, nothing more was sent to either camera");
+            ExplainFailedScene(out, failures_before);
         }
 }
 

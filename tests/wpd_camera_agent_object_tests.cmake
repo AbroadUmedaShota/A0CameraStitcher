@@ -80,7 +80,7 @@ function(a0_check_agent_object unit symbols out)
             set(allowed "${review}")
         elseif(name MATCHES "^[?]_Fiopen@")
             set(allowed "${stream_objects}")
-        elseif(name MATCHES "^(__std_fs_(create|rename|remove|copy|resize|change_permissions|set_).+|_?(fopen|wfopen|freopen|wfreopen|sopen|wsopen|open|wopen|creat|wcreat|rename|wrename|remove|wremove|unlink|wunlink|chmod|wchmod|utime|wutime)(_s)?|CopyFile.*|ReplaceFile.*|RemoveDirectory.*|SetFileAttributes.*|CreateHardLink.*|CreateSymbolicLink.*|DeviceIoControl|NtCreateFile|ZwCreateFile|NtSetInformationFile|ZwSetInformationFile)$")
+        elseif(name MATCHES "^(__std_fs_(create|rename|remove|copy|resize|change_permissions|set_).*|_?(fopen|wfopen|freopen|wfreopen|sopen|wsopen|open|wopen|creat|wcreat|rename|wrename|remove|wremove|unlink|wunlink|chmod|wchmod|utime|wutime)(_s)?|CopyFile.*|ReplaceFile.*|RemoveDirectory.*|SetFileAttributes.*|CreateHardLink.*|CreateSymbolicLink.*|DeviceIoControl|NtCreateFile|ZwCreateFile|NtSetInformationFile|ZwSetInformationFile)$")
             set(allowed "")
         endif()
         if(DEFINED allowed AND NOT unit IN_LIST allowed)
@@ -123,7 +123,7 @@ foreach(a0_name __imp_CreateFileW __imp_ReadFile __imp_WriteFile __imp_FlushFile
     a0_expect_object("${recalibration_disabled}" "${a0_name}" refused "the disabled recalibration unit")
 endforeach()
 foreach(a0_name __imp_MoveFileW __imp_MoveFileExW __imp_DeleteFileW __imp_SetEndOfFile __imp_SetFileInformationByHandle __imp_CopyFileW
-        __std_fs_remove __std_fs_create_directory __std_fs_rename __std_fs_copy_file _wfopen fopen "?_Fiopen@std@@YAPEAU_iobuf@@PEB_WHH@Z"
+        __std_fs_remove __std_fs_create_directory __std_fs_rename __std_fs_copy_file __std_fs_copy __std_fs_create __std_fs_resize __std_fs_change_permissions _wfopen fopen "?_Fiopen@std@@YAPEAU_iobuf@@PEB_WHH@Z"
         __imp_CreateHardLinkW __imp_DeviceIoControl)
     a0_expect_object("${settings_write}" "${a0_name}" refused "the unit of the option")
     a0_expect_object("${settings_write_disabled}" "${a0_name}" refused "the disabled unit")

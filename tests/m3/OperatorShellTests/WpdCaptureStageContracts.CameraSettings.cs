@@ -227,7 +227,7 @@ internal static partial class WpdCaptureStageContracts
         var confirm = panel.CommandOf(WpdV3CameraSettingsControl.ConfirmWrite);
         var discard = panel.CommandOf(WpdV3CameraSettingsControl.DiscardPlan);
         Check.True(panel.HasView && panel.ViewSerial == confirming.View!.Serial, "The confirmation is on the screen.");
-        Check.True(panel.ViewLines.SequenceEqual(confirming.View.Lines), "The lines of the confirmation are the Agent's.");
+        Check.True(panel.ViewLines.SequenceEqual(confirming.View!.Lines), "The lines of the confirmation are the Agent's.");
         Check.False(confirm.CanExecute(null), "The confirmation was not in view yet.");
         Check.True(discard.CanExecute(null), "Dropping the plan needs no more than the Agent's flag.");
         panel.ConfirmationSeen = true;
@@ -350,12 +350,12 @@ internal static partial class WpdCaptureStageContracts
             var combos = VisualDescendants<ComboBox>(window).Where(combo => combo.IsVisible &&
                 combo.DataContext is WpdCameraSettingsCellViewModel).ToArray();
             Check.Equal(10, combos.Length);
-            foreach (var combo in combos)
+            foreach (var dropDown in combos)
             {
-                var cell = (WpdCameraSettingsCellViewModel)combo.DataContext;
-                Check.Equal(cell.Entries.Count, combo.Items.Count);
-                Check.Equal(cell.SelectedIndex, combo.SelectedIndex);
-                Check.True(AutomationProperties.GetName(combo).EndsWith(cell.Alias, StringComparison.Ordinal),
+                var cell = (WpdCameraSettingsCellViewModel)dropDown.DataContext;
+                Check.Equal(cell.Entries.Count, dropDown.Items.Count);
+                Check.Equal(cell.SelectedIndex, dropDown.SelectedIndex);
+                Check.True(AutomationProperties.GetName(dropDown).EndsWith(cell.Alias, StringComparison.Ordinal),
                     "A drop-down is read out with the Agent's row label and camera name.");
             }
 

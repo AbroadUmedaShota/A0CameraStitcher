@@ -5,8 +5,8 @@
 # The idea is the one of the recording destination and of the focus press: the standard Agent has no settings write at all, and the opt-in
 # build gets it in a fixed file set, a fixed number of times, in one translation unit. Nothing that was forbidden is let go; what the opt-in
 # unit needs is counted where it stands and only then taken out of the text, so that every check that was there reads what remains.
-#   Files        the unit of the option reads exactly the files of settings_write_on_files (22), the other unit exactly settings_write_off_files
-#                (8). A file more or less is refused. No file of either unit has an #if (a0_check_files), and the #define / #undef lines of
+#   Files        the unit of the option reads exactly the files of settings_write_on_files (23), the other unit exactly settings_write_off_files
+#                (9). A file more or less is refused. No file of either unit has an #if (a0_check_files), and the #define / #undef lines of
 #                the files are counted (settings_write_defines).
 #   Names        the words of the shared write path (WpdSettings..., D810SettingsWrite..., kSetDevicePropValue) and the record-file and send calls
 #                of that path stand exactly as often as settings_write_names says, in the files it names. A word of those families that is not
@@ -24,6 +24,8 @@
 #                screen's entrances, and the whole functions of settings_write_pins (token by token, as the focus press). The disabled unit
 #                and the boundary header are fixed whole. These are read from the files, in both builds.
 #   Main         the one statement of the main that gives the boundary its inputs is a fixed text (settings_write_main_statement).
+#   Shared       the entrance over a given record and access, the extras, the capture hold read and the camera discovery stand at fixed files and counts
+#                over all of src; the classes that derive from the record or the camera access are a fixed list; no test source names the factory.
 # The first real build is the check of the first two parts (the text of the unit as the compiler passes it on): see the report.
 
 set(settings_write_enabled_unit wpd_agent_settings_write)
@@ -42,6 +44,7 @@ set(settings_write_all_parts "files;names;unit")
 # The files of the unit of the option (the closure of wpd_agent_settings_write.cpp) and of the disabled unit, as the preprocessor reads them.
 set(settings_write_on_files
     src/common/include/a0/common/protocol_json.hpp
+    src/phase0/include/a0/phase0/experimental/capture_stage_text.hpp
     src/phase0/include/a0/phase0/experimental/d810_capture_block_reader.hpp
     src/phase0/include/a0/phase0/experimental/d810_settings.hpp
     src/phase0/include/a0/phase0/experimental/d810_settings_choice.hpp
@@ -65,6 +68,7 @@ set(settings_write_on_files
     src/phase0/wpd_agent_settings_write.cpp)
 set(settings_write_off_files
     src/common/include/a0/common/protocol_json.hpp
+    src/phase0/include/a0/phase0/experimental/capture_stage_text.hpp
     src/phase0/include/a0/phase0/experimental/wpd_agent_settings_write.hpp
     src/phase0/include/a0/phase0/experimental/wpd_camera_agent_protocol.hpp
     src/phase0/include/a0/phase0/experimental/wpd_camera_agent_protocol_v2.hpp
@@ -94,6 +98,7 @@ set(settings_write_names
 # path|number of #define lines|number of #undef lines, of the raw text of every file of the unit of the option.
 set(settings_write_defines
     "src/common/include/a0/common/protocol_json.hpp|0|0"
+    "src/phase0/include/a0/phase0/experimental/capture_stage_text.hpp|0|0"
     "src/phase0/include/a0/phase0/experimental/d810_capture_block_reader.hpp|0|0"
     "src/phase0/include/a0/phase0/experimental/d810_settings.hpp|0|0"
     "src/phase0/include/a0/phase0/experimental/d810_settings_choice.hpp|0|0"
@@ -165,10 +170,22 @@ set(settings_write_cpp_calls
     "SendCommand|0"
     "CreateFileW|0"
     "WriteFile|0"
-    "FlushFileBuffers|0")
+    "FlushFileBuffers|0"
+    "MakeWpdAgentSettingsWriteOver|2"
+    "WpdAgentSettingsWriteExtras|4"
+    "extras_|4"
+    "Refresh|2"
+    "D810SettingsCloseWait|1"
+    "static_assert|24"
+    "EnumNumber|40"
+    "PipeItem|7"
+    "PipeStep|9"
+    "PipeRow|9"
+    "ScreenStep|8"
+    "kReadOnlyPanelRows|8")
 # The whole functions of the source of the unit of the option that decide, open, limit or answer for a write (pins; token by token,
 # a0_focus_canonical). Change a function, its source and this text together.
-set(settings_write_pin_count 15)
+set(settings_write_pin_count 17)
 set(settings_write_pin_1_label "the press")
 set(settings_write_pin_1_signature [==[WpdAgentSettingsWritePress Press(const WpdAgentV3Request& request, const Conditions& cond, Clock::time_point now) {]==])
 set(settings_write_pin_1_body [==[
@@ -179,8 +196,6 @@ set(settings_write_pin_1_body [==[
             out.refusal = code;
             return out;
         };
-        if (!screen_->Busy()) screen_->Refresh();
-        
         if (cond.capture_running) return refuse(Code::CaptureRunning);
         switch (request.settings_action) {
         case Action::Pick:
@@ -190,10 +205,10 @@ set(settings_write_pin_1_body [==[
             if (!screen_->PanelOpen() || screen_->PanelSerial() != request.seen_panel_serial) return refuse(Code::SeenSerialChanged);
             break;
         case Action::ConfirmWrite:
-            if (!(screen_->ConfirmationShown() && screen_->ViewSerial() == request.seen_view_serial)) return refuse(Code::SeenSerialChanged);
+            if (screen_->ConfirmationShown() && screen_->ViewSerial() != request.seen_view_serial) return refuse(Code::SeenSerialChanged);
             break;
         case Action::DiscardPlan:
-            if (!(screen_->View() && screen_->ViewSerial() == request.seen_view_serial)) return refuse(Code::SeenSerialChanged);
+            if (screen_->ConfirmationShown() && screen_->ViewSerial() != request.seen_view_serial) return refuse(Code::SeenSerialChanged);
             break;
         default: break;
         }
@@ -207,11 +222,11 @@ set(settings_write_pin_1_body [==[
         default: break;
         }
         if (request.settings_action == Action::CopyAToB || request.settings_action == Action::PlanPicks) {
+            if (!screen_->Busy()) screen_->Refresh();
             const auto block = screen_->Status().block;
             if (block == D810CaptureBlock::Unknown || block == D810CaptureBlock::Unconfirmed || block == D810CaptureBlock::Unreadable)
                 return refuse(Code::SettingsWriteHold);
         }
-
         auto host = Host(cond);
         const bool ready = host.ready;
         const auto camera = CameraOfAlias(request.camera_alias);
@@ -305,7 +320,7 @@ set(settings_write_pin_3_signature [==[D810SettingsHostConditions Host(const Con
 set(settings_write_pin_3_body [==[
         D810SettingsHostConditions host;
         host.close_failed = CloseFailed();
-        host.ready = cond.ready && !host.close_failed;
+        host.ready = cond.ready && !screen_->Busy() && !host.close_failed;
         host.shown = cond.shown;
         host.live_stoppable = cond.live_stoppable;
         host.live_stopped_and_closed = cond.live_stopped_and_closed;
@@ -326,21 +341,16 @@ set(settings_write_pin_4_body [==[
         stop_notice_ = std::move(stop);
     ]==])
 set(settings_write_pin_5_label "the constructor of the screen holder")
-set(settings_write_pin_5_signature [==[explicit Impl(std::shared_ptr<Shared> shared) : shared_(std::move(shared)) {]==])
+set(settings_write_pin_5_signature [==[Impl(std::shared_ptr<Shared> shared, D810SettingsJournal& journal, std::function<std::unique_ptr<D810SettingsCameraAccess>()> access, WpdAgentSettingsWriteExtras extras) : shared_(std::move(shared)), extras_(std::move(extras)) {]==])
 set(settings_write_pin_5_body [==[
-        if (auto file = OpenD810SettingsJournalIn(ProductD810SettingsWriteFolder())) journal_ = std::move(file);
-        else journal_ = std::make_unique<UnavailableJournal>();
-        controller_ = std::make_unique<D810SettingsWriteController>(*journal_, owner_);
+        controller_ = std::make_unique<D810SettingsWriteController>(journal, owner_);
         D810SettingsWriteScreen::Options options;
         options.log = [shared = shared_](const std::string& line) { shared->Say(line); };
-        screen_ = std::make_unique<D810SettingsWriteScreen>(
-            *controller_, [shared = shared_]() -> std::unique_ptr<D810SettingsCameraAccess> { return std::make_unique<AgentCameraAccess>(shared); },
-            std::move(options));
+        screen_ = std::make_unique<D810SettingsWriteScreen>(*controller_, std::move(access), std::move(options));
         const auto& status = screen_->Status();
         shared_->Say("settings_write_screen=1 enabled_rows=" + std::to_string(status.enabled_rows) + " " + D810StageMark(controller_->Table()) +
             " capture_block=" + D810CaptureBlockToken(status.block) + " capture_allowed=" + std::to_string(status.capture_allowed) +
             " setting_writes=0");
-        
         if (!status.capture_allowed) SetNotice(D810CaptureBlockText(status.block, status.chosen_history, status.history_damaged));
     ]==])
 set(settings_write_pin_6_label "holds capture")
@@ -348,15 +358,19 @@ set(settings_write_pin_6_signature [==[bool HoldsCapture() const {]==])
 set(settings_write_pin_6_body [==[ return screen_->Busy() || !screen_->Status().capture_allowed; ]==])
 set(settings_write_pin_7_label "close failed")
 set(settings_write_pin_7_signature [==[bool CloseFailed() const {]==])
-set(settings_write_pin_7_body [==[ return screen_->CloseFailed() || shared_->unconfirmed.load(); ]==])
+set(settings_write_pin_7_body [==[ return screen_->CloseFailed() || (extras_.camera_close_unconfirmed && extras_.camera_close_unconfirmed()); ]==])
 set(settings_write_pin_8_label "wait closed")
 set(settings_write_pin_8_signature [==[bool WaitClosed(std::chrono::milliseconds budget) {]==])
 set(settings_write_pin_8_body [==[
         screen_->Stop();
         const auto limit = Clock::now() + budget;
+        D810SettingsCloseWait close_wait;
         while (screen_->Busy()) {
             if (screen_->Poll()) break;
-            if (Clock::now() >= limit) return false;
+            const auto now = Clock::now();
+            const auto step = close_wait.Hold(true, now);
+            if (!step.log.empty()) shared_->Say(step.log);
+            if (now >= limit) return false;
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
         }
         return !CloseFailed();
@@ -459,14 +473,31 @@ set(settings_write_pin_15_signature [==[WpdAgentSettingsWriteBoundary MakeWpdAge
 set(settings_write_pin_15_body [==[
     if (lease.RecoveredAbandonedOwner()) return {};
     if (!parent_alive || !read_identity || !read_registration || !log) return {};
+    std::shared_ptr<D810SettingsJournal> journal;
+    if (auto file = OpenD810SettingsJournalIn(ProductD810SettingsWriteFolder())) journal = std::move(file);
+    else journal = std::make_shared<UnavailableJournal>();
+    auto shared = std::make_shared<Shared>();
+    shared->expires = expires;
+    shared->parent_alive = parent_alive;
+    shared->read_identity = std::move(read_identity);
+    shared->read_registration = std::move(read_registration);
+    shared->log = log;
+    WpdAgentSettingsWriteExtras extras;
+    extras.journal = journal;
+    extras.camera_close_unconfirmed = [shared] { return shared->unconfirmed.load(); };
+    return MakeWpdAgentSettingsWriteOver(
+        *journal, [shared]() -> std::unique_ptr<D810SettingsCameraAccess> { return std::make_unique<AgentCameraAccess>(shared); }, expires,
+        std::move(parent_alive), std::move(log), std::move(extras));
+    ]==])
+set(settings_write_pin_16_label "the entrance over a given record and access")
+set(settings_write_pin_16_signature [==[WpdAgentSettingsWriteBoundary MakeWpdAgentSettingsWriteOver(D810SettingsJournal& journal, std::function<std::unique_ptr<D810SettingsCameraAccess>()> access, std::chrono::steady_clock::time_point expires, std::function<bool()> parent_alive, std::function<void(std::string_view)> log, WpdAgentSettingsWriteExtras extras) {]==])
+set(settings_write_pin_16_body [==[
+    if (!access || !parent_alive || !log) return {};
     auto shared = std::make_shared<Shared>();
     shared->expires = expires;
     shared->parent_alive = std::move(parent_alive);
-    shared->read_identity = std::move(read_identity);
-    shared->read_registration = std::move(read_registration);
     shared->log = std::move(log);
-    const auto impl = std::make_shared<Impl>(std::move(shared));
-
+    const auto impl = std::make_shared<Impl>(std::move(shared), journal, std::move(access), std::move(extras));
     WpdAgentSettingsWriteBoundary boundary;
     boundary.state = [impl](const WpdAgentSettingsWriteConditions& cond) { return impl->State(cond); };
     boundary.press = [impl](const WpdAgentV3Request& request, const WpdAgentSettingsWriteConditions& cond, Clock::time_point now) {
@@ -475,6 +506,7 @@ set(settings_write_pin_15_body [==[
     boundary.live_stop_taken = [impl](Clock::time_point now) { impl->LiveStopTaken(now); };
     boundary.advance = [impl](const WpdAgentSettingsWriteConditions& cond, Clock::time_point now) { impl->Advance(cond, now); };
     boundary.clear_view = [impl] { impl->ClearView(); };
+    boundary.panel_open = [impl] { return impl->PanelOpen(); };
     boundary.busy = [impl] { return impl->Busy(); };
     boundary.holds_capture = [impl] { return impl->HoldsCapture(); };
     boundary.close_failed = [impl] { return impl->CloseFailed(); };
@@ -483,10 +515,47 @@ set(settings_write_pin_15_body [==[
     boundary.stop = [impl] { impl->Stop(); };
     boundary.wait_closed = [impl](std::chrono::milliseconds budget) { return impl->WaitClosed(budget); };
     return boundary;
-]==])
+    ]==])
+set(settings_write_pin_17_label "the panel that stands")
+set(settings_write_pin_17_signature [==[bool PanelOpen() const {]==])
+set(settings_write_pin_17_body [==[ return screen_->PanelOpen(); ]==])
 # Written with @SC@ for the semicolon: a CMake list would read it as the end of an element.
 set(settings_write_fixed_lines
-    [==[constexpr std::chrono::seconds kLongestWrite{120}@SC@]==])
+    [==[constexpr std::chrono::seconds kLongestWrite{120}@SC@]==]
+    # The orders of the pipe's enums and the screen's, fixed to each other (static_assert), the alias names, the number of read-only rows of the panel.
+    [==[template <typename Enum>
+constexpr std::size_t EnumNumber(Enum value) {
+    return static_cast<std::size_t>(value)@SC@
+}
+using PipeItem = WpdAgentV3CameraSettingsItem@SC@
+using PipeStep = WpdAgentV3CameraSettingsStep@SC@
+using PipeRow = WpdAgentV3CameraSettingsRowItem@SC@
+using ScreenStep = D810WriteScreenStep@SC@
+static_assert(EnumNumber(PipeItem::Iso) == EnumNumber(D810ChoiceItem::Iso), "item order: Iso")@SC@
+static_assert(EnumNumber(PipeItem::ShutterSpeed) == EnumNumber(D810ChoiceItem::ShutterSpeed), "item order: ShutterSpeed")@SC@
+static_assert(EnumNumber(PipeItem::Aperture) == EnumNumber(D810ChoiceItem::Aperture), "item order: Aperture")@SC@
+static_assert(EnumNumber(PipeItem::WhiteBalance) == EnumNumber(D810ChoiceItem::WhiteBalance), "item order: WhiteBalance")@SC@
+static_assert(EnumNumber(PipeItem::Metering) == EnumNumber(D810ChoiceItem::Metering), "item order: Metering")@SC@
+static_assert(EnumNumber(PipeItem::Metering) + 1U == kD810ChoiceItemCount, "item order: Metering is the last item")@SC@
+static_assert(kWpdAgentV3CameraSettingsItemNames.size() == kD810ChoiceItemCount, "item order: the number of items")@SC@
+static_assert(EnumNumber(ScreenStep::Idle) == EnumNumber(PipeStep::Idle), "step order: Idle")@SC@
+static_assert(EnumNumber(ScreenStep::ReadingForPlan) == EnumNumber(PipeStep::ReadingForPlan), "step order: ReadingForPlan")@SC@
+static_assert(EnumNumber(ScreenStep::Confirming) == EnumNumber(PipeStep::Confirming), "step order: Confirming")@SC@
+static_assert(EnumNumber(ScreenStep::Writing) == EnumNumber(PipeStep::Writing), "step order: Writing")@SC@
+static_assert(EnumNumber(ScreenStep::Rereading) == EnumNumber(PipeStep::Rereading), "step order: Rereading")@SC@
+static_assert(EnumNumber(ScreenStep::ReadingForPanel) == EnumNumber(PipeStep::ReadingForPanel), "step order: ReadingForPanel")@SC@
+static_assert(EnumNumber(ScreenStep::ReadingForChosen) == EnumNumber(PipeStep::ReadingForChosen), "step order: ReadingForChosen")@SC@
+static_assert(EnumNumber(PipeStep::ReadingForChosen) + 1U == kWpdAgentV3CameraSettingsStepNames.size(), "step order: the last step")@SC@
+constexpr std::size_t kReadOnlyPanelRows = 2@SC@
+static_assert(EnumNumber(PipeRow::ExposureMode) == 0U, "row order: ExposureMode")@SC@
+static_assert(EnumNumber(PipeRow::IsoAuto) == 1U, "row order: IsoAuto")@SC@
+static_assert(EnumNumber(PipeRow::Iso) == kReadOnlyPanelRows + EnumNumber(D810ChoiceItem::Iso), "row order: Iso")@SC@
+static_assert(EnumNumber(PipeRow::ShutterSpeed) == kReadOnlyPanelRows + EnumNumber(D810ChoiceItem::ShutterSpeed), "row order: ShutterSpeed")@SC@
+static_assert(EnumNumber(PipeRow::Aperture) == kReadOnlyPanelRows + EnumNumber(D810ChoiceItem::Aperture), "row order: Aperture")@SC@
+static_assert(EnumNumber(PipeRow::WhiteBalance) == kReadOnlyPanelRows + EnumNumber(D810ChoiceItem::WhiteBalance), "row order: WhiteBalance")@SC@
+static_assert(EnumNumber(PipeRow::Metering) == kReadOnlyPanelRows + EnumNumber(D810ChoiceItem::Metering), "row order: Metering")@SC@
+static_assert(EnumNumber(PipeRow::Metering) + 1U == kReadOnlyPanelRows + kD810ChoiceItemCount, "row order: Metering is the last row")@SC@
+static_assert(kWpdAgentV3CameraSettingsRowItemNames.size() == kReadOnlyPanelRows + kD810ChoiceItemCount, "row order: the number of rows")@SC@]==])
 # The call expressions of the record files and of the send in the text of their headers (the first number of a row: the header, 1 the write
 # header and 2 the camera access): each stands once.
 set(settings_write_expression_count 9)
@@ -510,109 +579,70 @@ set(settings_write_expression_9_header 2)
 set(settings_write_expression_9_text [==[s->device->SendCommand(0, request, &reply.results)]==])
 # The boundary header and the disabled source, whole (the text without comments, token by token).
 set(settings_write_header_text [==[#pragma once
-
-
-
-
-
-
-
-
-
 #include "a0/phase0/experimental/wpd_camera_agent_protocol_v3.hpp"
-
 #include <array>
 #include <chrono>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
-
 struct IPortableDevice;
-
 namespace a0::phase0 {
 class HardwareProcessLease;
-
 namespace experimental {
-
-
 struct WpdAgentSettingsWriteConditions {
-    
-    
     bool ready{};
-    
     bool shown{};
-    
     bool live_stoppable{};
-    
     bool live_stopped_and_closed{};
-    
     bool capture_running{};
-    
     bool capture_failed{};
-    
     bool closing{};
 };
-
-
 enum class WpdAgentSettingsWriteLive : unsigned char { None, StopLive, StartLive };
-
 struct WpdAgentSettingsWritePress {
-    
     std::optional<WpdAgentV3PressCode> refusal;
-    
-    
     WpdAgentSettingsWriteLive live{WpdAgentSettingsWriteLive::None};
 };
-
 struct WpdAgentSettingsWriteBoundary {
     using Clock = std::chrono::steady_clock;
-    
     std::function<WpdAgentV3CameraSettings(const WpdAgentSettingsWriteConditions&)> state;
-    
     std::function<WpdAgentSettingsWritePress(const WpdAgentV3Request&, const WpdAgentSettingsWriteConditions&, Clock::time_point)> press;
-    
     std::function<void(Clock::time_point)> live_stop_taken;
-    
     std::function<void(const WpdAgentSettingsWriteConditions&, Clock::time_point)> advance;
-    
     std::function<void()> clear_view;
-    
+    std::function<bool()> panel_open;
     std::function<bool()> busy;
-    
     std::function<bool()> holds_capture;
-    
     std::function<bool()> close_failed;
-    
     std::function<std::string()> busy_text;
-    
     std::function<bool(std::chrono::milliseconds close_budget)> lifetime_permits;
-    
     std::function<void()> stop;
-    
     std::function<bool(std::chrono::milliseconds budget)> wait_closed;
-
-    
     [[nodiscard]] bool supported() const noexcept {
         return static_cast<bool>(state) && static_cast<bool>(press) && static_cast<bool>(live_stop_taken) && static_cast<bool>(advance) &&
-            static_cast<bool>(clear_view) && static_cast<bool>(busy) && static_cast<bool>(holds_capture) && static_cast<bool>(close_failed) &&
-            static_cast<bool>(busy_text) && static_cast<bool>(lifetime_permits) && static_cast<bool>(stop) && static_cast<bool>(wait_closed);
+            static_cast<bool>(clear_view) && static_cast<bool>(panel_open) && static_cast<bool>(busy) && static_cast<bool>(holds_capture) &&
+            static_cast<bool>(close_failed) && static_cast<bool>(busy_text) && static_cast<bool>(lifetime_permits) && static_cast<bool>(stop) && static_cast<bool>(wait_closed);
     }
 };
-
-
-
 using WpdAgentSettingsWriteRegistration = std::function<std::optional<std::array<std::string, 2>>()>;
-
-
-
 WpdAgentSettingsWriteBoundary MakeWpdAgentSettingsWrite(
     const HardwareProcessLease& lease, std::chrono::steady_clock::time_point expires, std::function<bool()> parent_alive,
     std::function<std::string(IPortableDevice*)> read_identity, WpdAgentSettingsWriteRegistration read_registration,
     std::function<void(std::string_view)> log);
-
-} 
-} 
+class D810SettingsJournal;
+class D810SettingsCameraAccess;
+struct WpdAgentSettingsWriteExtras {
+    std::shared_ptr<D810SettingsJournal> journal;
+    std::function<bool()> camera_close_unconfirmed;
+};
+WpdAgentSettingsWriteBoundary MakeWpdAgentSettingsWriteOver(
+    D810SettingsJournal& journal, std::function<std::unique_ptr<D810SettingsCameraAccess>()> access,
+    std::chrono::steady_clock::time_point expires, std::function<bool()> parent_alive, std::function<void(std::string_view)> log,
+    WpdAgentSettingsWriteExtras extras = {});
+}
+}
 ]==])
 set(settings_write_disabled_text [==[#include "a0/phase0/experimental/wpd_agent_settings_write.hpp"
 
@@ -1043,6 +1073,185 @@ function(a0_settings_write_main text out)
     endif()
     set(${out} "${violations}" PARENT_SCOPE)
 endfunction()
+
+# ---------------------------------------------------------------------------------------------------------------------------
+# What the Agent shares of the settings write outside its own source (#351, #416): read over every C++ file of src, and of tests, as raw text
+# (comments taken out), in both builds.
+#   Entrances    the factory (MakeWpdAgentSettingsWrite), the entrance over a given record and access (MakeWpdAgentSettingsWriteOver), the extras
+#                that the boundary carries (WpdAgentSettingsWriteExtras), the read of the capture hold (ReadKnownSettingsWriteHold) and the discovery
+#                of the attached cameras (FindAttachedD810s) stand at the files of settings_write_entrance_rows and as often as it says. The entrance
+#                is named in the boundary header (its declaration) and in the unit of the option (its definition and the call of its factory) and
+#                nowhere else: not in the disabled unit, the main, the session or the product still. The extras stand in the boundary header and in
+#                the unit of the option only. A word of those families that a row does not name at its file is refused.
+#   Derived      a class that derives from the record (D810SettingsJournal) or from the camera access (D810SettingsCameraAccess) is one of
+#                settings_write_derived_rows; a class that is added, or one of them that stops deriving, is refused.
+#   Tests        no C++ file of tests names the factory: it opens the real record of the settings folder and looks for the real cameras. A test goes
+#                in through the entrance with its own record and access.
+set(settings_write_main_cpp src/phase0/wpd_camera_agent_main.cpp)
+set(settings_write_session_header src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v3_session.hpp)
+set(settings_write_still_header src/phase0/include/a0/phase0/experimental/wpd_agent_product_still.hpp)
+set(settings_write_attached_header src/phase0/include/a0/phase0/experimental/wpd_attached_d810s.hpp)
+set(settings_write_destination_cpp src/phase0/wpd_agent_recording_destination.cpp)
+set(settings_write_entrance_families "MakeWpdAgentSettingsWrite|WpdAgentSettingsWriteExtras|ReadKnownSettingsWriteHold|FindAttachedD810s")
+set(settings_write_derived_bases "D810SettingsJournal|D810SettingsCameraAccess")
+# identifier|path|count|path|count: every identifier that holds one of the words above, at its files, as often as listed.
+set(settings_write_entrance_rows
+    "MakeWpdAgentSettingsWrite|${settings_write_boundary_header}|1|${settings_write_enabled_cpp}|1|${settings_write_disabled_cpp}|1|${settings_write_main_cpp}|1"
+    "MakeWpdAgentSettingsWriteOver|${settings_write_boundary_header}|1|${settings_write_enabled_cpp}|2"
+    "WpdAgentSettingsWriteExtras|${settings_write_boundary_header}|2|${settings_write_enabled_cpp}|4"
+    "ReadKnownSettingsWriteHold|${settings_write_session_header}|2|${settings_write_still_header}|1|${settings_write_main_cpp}|1"
+    "FindAttachedD810s|${settings_write_attached_header}|1|${settings_write_destination_cpp}|1|${settings_write_enabled_cpp}|1")
+# class|base|path: the classes of src that derive from the record or from the camera access. The last three are the development window's own.
+set(settings_write_derived_rows
+    "UnavailableJournal|D810SettingsJournal|${settings_write_enabled_cpp}"
+    "AgentCameraAccess|D810SettingsCameraAccess|${settings_write_enabled_cpp}"
+    "D810SettingsFileJournal|D810SettingsJournal|${settings_write_write_header}"
+    "WpdSettingsWriteCameraAccess|D810SettingsCameraAccess|${settings_write_access_header}"
+    "D810TrackedCameraAccess|D810SettingsCameraAccess|src/phase0/include/a0/phase0/experimental/d810_settings_write_screen.hpp"
+    "UnavailableSettingsWriteJournal|D810SettingsJournal|src/phase0/experimental/wpd_settings_write_ui.hpp"
+    "NoCameraSettingsAccess|D810SettingsCameraAccess|src/phase0/experimental/wpd_settings_write_ui.hpp"
+    "BlockingSettingsAccess|D810SettingsCameraAccess|src/phase0/experimental/wpd_settings_write_ui.hpp")
+
+# The C++ files under `folders` (relative to the repository root) that name a word of `families` (a regular expression), as sections of the caller:
+# ${prefix}_COUNT, ${prefix}_PATH_<i> (relative to the repository root), ${prefix}_TEXT_<i> (comments taken out) and ${prefix}_SCANNED, the number of
+# files that were read. A file that names none of the words is read and not kept.
+function(a0_settings_write_mentions prefix families folders)
+    set(count 0)
+    set(scanned 0)
+    string(LENGTH "${root_path}/" prefix_length)
+    foreach(folder IN LISTS folders)
+        file(GLOB_RECURSE found "${root_path}/${folder}/*.hpp" "${root_path}/${folder}/*.cpp" "${root_path}/${folder}/*.h")
+        foreach(path IN LISTS found)
+            math(EXPR scanned "${scanned}+1")
+            file(READ "${path}" raw)
+            if(NOT raw MATCHES "${families}")
+                continue()
+            endif()
+            string(REPLACE "\r\n" "\n" raw "${raw}")
+            a0_strip_comments("${raw}" stripped)
+            string(SUBSTRING "${path}" ${prefix_length} -1 relative)
+            math(EXPR count "${count}+1")
+            set(${prefix}_PATH_${count} "${relative}" PARENT_SCOPE)
+            set(${prefix}_TEXT_${count} "${stripped}" PARENT_SCOPE)
+        endforeach()
+    endforeach()
+    set(${prefix}_COUNT ${count} PARENT_SCOPE)
+    set(${prefix}_SCANNED ${scanned} PARENT_SCOPE)
+endfunction()
+
+# The identifiers that hold a word of `families`, counted at each file of the sections `prefix`, against `rows` (identifier|path|count|path|count). A
+# listed identifier at another number, and one that no row names at that file, are refused (as a0_settings_write_names does for the shared write path).
+function(a0_settings_write_mention_counts prefix families rows out)
+    set(violations "")
+    set(found_keys "")
+    if(${prefix}_COUNT GREATER 0)
+        foreach(section RANGE 1 ${${prefix}_COUNT})
+            set(relative "${${prefix}_PATH_${section}}")
+            string(REGEX MATCHALL "[A-Za-z0-9_]*(${families})[A-Za-z0-9_]*" identifiers "${${prefix}_TEXT_${section}}")
+            foreach(identifier IN LISTS identifiers)
+                string(MAKE_C_IDENTIFIER "${identifier}@${relative}" key)
+                if(NOT DEFINED swm_${key})
+                    set(swm_${key} 0)
+                    set(swm_name_${key} "${identifier}")
+                    set(swm_path_${key} "${relative}")
+                    list(APPEND found_keys "${key}")
+                endif()
+                math(EXPR swm_${key} "${swm_${key}}+1")
+            endforeach()
+        endforeach()
+    endif()
+    set(expected_keys "")
+    foreach(row IN LISTS ${rows})
+        string(REPLACE "|" ";" fields "${row}")
+        list(GET fields 0 identifier)
+        list(LENGTH fields field_count)
+        math(EXPR last "${field_count}-2")
+        foreach(index RANGE 1 ${last} 2)
+            math(EXPR count_index "${index}+1")
+            list(GET fields ${index} relative)
+            list(GET fields ${count_index} wanted)
+            string(MAKE_C_IDENTIFIER "${identifier}@${relative}" key)
+            list(APPEND expected_keys "${key}")
+            set(seen 0)
+            if(DEFINED swm_${key})
+                set(seen ${swm_${key}})
+            endif()
+            if(NOT seen EQUAL wanted)
+                get_filename_component(file_name "${relative}" NAME)
+                list(APPEND violations "${identifier} stands ${seen} times in ${file_name} (exactly ${wanted})")
+            endif()
+        endforeach()
+    endforeach()
+    foreach(key IN LISTS found_keys)
+        if(NOT key IN_LIST expected_keys)
+            get_filename_component(file_name "${swm_path_${key}}" NAME)
+            list(APPEND violations "${swm_name_${key}} stands in ${file_name}, which is not allowed it")
+        endif()
+    endforeach()
+    set(${out} "${violations}" PARENT_SCOPE)
+endfunction()
+
+# The classes that derive from the record or from the camera access, in the sections `prefix`, against settings_write_derived_rows.
+function(a0_settings_write_derived prefix out)
+    set(violations "")
+    set(found "")
+    if(${prefix}_COUNT GREATER 0)
+        foreach(section RANGE 1 ${${prefix}_COUNT})
+            set(relative "${${prefix}_PATH_${section}}")
+            string(REGEX MATCHALL "(class|struct)[ \t\r\n]+[A-Za-z0-9_]+[ \t\r\n]*(final)?[ \t\r\n]*:[^{;]*(${settings_write_derived_bases})" heads
+                "${${prefix}_TEXT_${section}}")
+            foreach(head IN LISTS heads)
+                string(REGEX MATCH "^(class|struct)[ \t\r\n]+[A-Za-z0-9_]+" opening "${head}")
+                string(REGEX REPLACE "^(class|struct)[ \t\r\n]+" "" class_name "${opening}")
+                string(REGEX MATCH "(${settings_write_derived_bases})$" base "${head}")
+                list(APPEND found "${class_name}|${base}|${relative}")
+            endforeach()
+        endforeach()
+    endif()
+    foreach(item IN LISTS found)
+        if(NOT item IN_LIST settings_write_derived_rows)
+            string(REPLACE "|" ";" fields "${item}")
+            list(GET fields 0 class_name)
+            list(GET fields 1 base)
+            list(GET fields 2 relative)
+            get_filename_component(file_name "${relative}" NAME)
+            list(APPEND violations "${class_name} derives from ${base} in ${file_name}, which is not on the list of the derived classes")
+        endif()
+    endforeach()
+    foreach(row IN LISTS settings_write_derived_rows)
+        if(NOT row IN_LIST found)
+            string(REPLACE "|" ";" fields "${row}")
+            list(GET fields 0 class_name)
+            list(GET fields 1 base)
+            list(GET fields 2 relative)
+            get_filename_component(file_name "${relative}" NAME)
+            list(APPEND violations "${class_name} no longer derives from ${base} in ${file_name}, which is on the list of the derived classes")
+        endif()
+    endforeach()
+    set(${out} "${violations}" PARENT_SCOPE)
+endfunction()
+
+# The sources of the tests do not name the factory (the sections `prefix` hold the files of tests that name MakeWpdAgentSettingsWrite or a longer name).
+function(a0_settings_write_tests_violations prefix out)
+    set(violations "")
+    if(${prefix}_SCANNED LESS 100)
+        list(APPEND violations "only ${${prefix}_SCANNED} C++ files of tests were read: the check of the factory may be blind")
+    endif()
+    if(${prefix}_COUNT GREATER 0)
+        foreach(section RANGE 1 ${${prefix}_COUNT})
+            a0_identifiers_with("${${prefix}_TEXT_${section}}" "MakeWpdAgentSettingsWrite" exact others)
+            if(exact GREATER 0)
+                get_filename_component(file_name "${${prefix}_PATH_${section}}" NAME)
+                list(APPEND violations "the test source ${file_name} names the factory MakeWpdAgentSettingsWrite ${exact} times (never: it opens the real record and looks for the real cameras)")
+            endif()
+        endforeach()
+    endif()
+    set(${out} "${violations}" PARENT_SCOPE)
+endfunction()
+
+# The sections of src and of tests that name these words, read once for the checks and for the copies that are changed on purpose.
+a0_settings_write_mentions(swm_src "${settings_write_entrance_families}|${settings_write_derived_bases}" src)
+a0_settings_write_mentions(swm_tests "MakeWpdAgentSettingsWrite" tests)
 
 # The sections of the files of both units, made of the files themselves (also in the build that compiles one of them only): the raw checks
 # read these, and the copies that are changed on purpose are made of them.
