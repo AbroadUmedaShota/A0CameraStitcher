@@ -533,6 +533,17 @@ public:
         return boundaries_.settings_write.state(SettingsConditions());
     }
 
+    // The optional seamView operation (#351, #418): every Agent has it. It returns the answer that the last capture made once, when it saved and
+    // verified its composite (WpdAgentStillCaptureCompletion::seam_view), and nothing else: it does not read a file, touch a camera, a hold,
+    // the Live View or a capture, and it changes no state of the session. Not present while a capture runs, and not present for a result that
+    // is not the one that the answer was made for (the run id of the answer is the run id of the result that State shows).
+    bool SupportsSeamView() const noexcept { return true; }
+
+    WpdAgentV3SeamView SeamView() const {
+        if (capture_ || !seam_view_ || !capture_result_ || capture_result_->run_id != seam_view_->run_id) return {};
+        return *seam_view_;
+    }
+
     WpdAgentV3RecordingDestinationPreparation RecordingDestinationPreparation() {
         using Status = WpdAgentV3RecordingDestinationPreparationStatus;
         using wpd_agent_v3_session_detail::PreparationResultText;
@@ -1044,6 +1055,8 @@ private:
             return Code::CompositeNotReady;
         }
         capture_.emplace(ActiveCapture{*id, deadline, WpdAgentStillClock::now() + kWpdAgentStillCloseBudget, std::move(*job)});
+        // A new capture has begun: the answer of the last one is gone, whatever this one comes to.
+        seam_view_.reset();
         LogWpdCapture(boundaries_.capture_log, {{"stage", "request"}, {"outcome", "accepted"}});
         LogWpdCapture(boundaries_.capture_log, {{"stage", "live_stop"}, {"outcome", "requested"}});
         WpdAgentV2Request stop;
@@ -1146,6 +1159,7 @@ private:
             catch (...) {}
         }
         capture_result_ = std::move(completion.result);
+        seam_view_ = std::move(completion.seam_view);
         capture_.reset();
         LogWpdCapture(boundaries_.capture_log, {{"stage", "finish"},
             {"camera_side", WpdAgentV3CameraSideName(capture_result_->camera_side)},
@@ -1250,6 +1264,8 @@ private:
     CameraHoldSession holds_;
     std::optional<ActiveCapture> capture_;
     std::optional<WpdAgentV3Result> capture_result_;
+    // The answer to seamView for the composite of capture_result_ (the last capture's), made by the capture; empty for any other result.
+    std::optional<WpdAgentV3SeamView> seam_view_;
     bool capture_close_unconfirmed_{false};
     bool preparation_attempted_{};
     bool preparation_close_unconfirmed_{};

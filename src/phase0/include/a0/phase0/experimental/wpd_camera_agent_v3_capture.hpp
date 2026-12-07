@@ -2,6 +2,7 @@
 
 #include "a0/phase0/experimental/capture_stage_text.hpp"
 #include "a0/phase0/experimental/pair_review_registration.hpp"
+#include "a0/phase0/experimental/seam_view.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_capture_job.hpp"
 #include "a0/phase0/experimental/wpd_still_persist.hpp"
 
@@ -15,6 +16,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 namespace a0::phase0::experimental {
 
@@ -435,6 +437,66 @@ inline void AddComposite(WpdAgentV3Result& result, const m2::SavedStillReview& s
     for (auto& [code, sentence] : notes) AddRow(result, "warningNote", FitPipeText(std::move(sentence)));
 }
 
+// A list of sentences of the seam view, each fitted to the pipe's rules. The list is cut at kWpdAgentV3MaxRows, as the rows of a result are
+// (AddRow): what is cut stays in the record and the log, and the status line of the numbers says so when the record has more than one warning.
+// `keep_empty`: an empty line stays empty (the numbers use empty lines as spaces); the other lists have none.
+[[nodiscard]] inline std::vector<std::string> FitPipeLines(const std::vector<std::string>& source, bool keep_empty) {
+    std::vector<std::string> fitted;
+    for (const auto& line : source) {
+        if (fitted.size() >= kWpdAgentV3MaxRows) break;
+        fitted.push_back(keep_empty && line.empty() ? std::string{} : FitPipeText(line));
+    }
+    return fitted;
+}
+
+// The answer to seamView for a saved composite (#351, #418): what the shared MakeSeamView makes of it, carried field for field with every
+// sentence fitted to the pipe's rules (a sentence that the rules refuse says kUnshowableText, so that one sentence cannot make the whole answer
+// unwritable). `run_id` and the digest of the JPEG are the capture result's own, so that the client shows the window only for the result it
+// shows. `estimate_button`: the value that the rows of the result were made with, so that the numbers say what the result says.
+// Empty when the report is not one that the window shows, when the answer would break CheckWpdAgentV3SeamView, or when anything throws: the
+// window is a help to look at the picture, and a failure of it may not change the result of the capture.
+[[nodiscard]] inline std::optional<WpdAgentV3SeamView> MakeSeamViewAnswer(
+    const m2::SavedStillReview& saved, std::string_view run_id, bool estimate_button) noexcept {
+    try {
+        const auto shared = MakeSeamView(saved, estimate_button);
+        if (!shared.usable) return std::nullopt;
+        WpdAgentV3SeamView answer;
+        answer.present = true;
+        answer.run_id = std::string(run_id);
+        answer.jpeg_sha256 = saved.jpeg_sha256;
+        answer.width = shared.width;
+        answer.height = shared.height;
+        answer.seam.available = shared.seam_available;
+        if (shared.seam_available) {
+            answer.seam.column = shared.column;
+            answer.seam.point = {Measure(shared.point.x), Measure(shared.point.y)};
+            for (std::size_t slot = 0; slot < shared.crops.size(); ++slot) {
+                const auto& crop = shared.crops[slot];
+                answer.seam.crops.push_back({static_cast<WpdAgentV3SeamCropSlot>(slot), crop.left, crop.top, crop.width, crop.height,
+                    crop.seam_index, FitPipeText(crop.label)});
+            }
+        } else {
+            answer.seam.reason = FitPipeText(shared.unavailable_reason);
+        }
+        answer.cell = {shared.cell.width, shared.cell.height, shared.cell.gap};
+        answer.title = FitPipeText(shared.title);
+        answer.help = FitPipeLines(shared.help, false);
+        answer.summary = FitPipeLines(shared.summary, false);
+        answer.lines = FitPipeLines(shared.lines, true);
+        const auto& labels = shared.labels;
+        answer.labels = {FitPipeText(labels.open), FitPipeText(labels.fit), FitPipeText(labels.actual), FitPipeText(labels.twice),
+            FitPipeText(labels.to_seam), FitPipeText(labels.seam_show), FitPipeText(labels.seam_hide), FitPipeText(labels.crops),
+            FitPipeText(labels.crops_back)};
+        const auto& notices = shared.notices;
+        answer.notices = {FitPipeText(notices.initial), FitPipeText(notices.seam_shown), FitPipeText(notices.seam_hidden),
+            FitPipeText(notices.crops_shown), FitPipeText(notices.crops_back), FitPipeText(notices.crops_unavailable)};
+        if (CheckWpdAgentV3SeamView(answer) != nullptr) return std::nullopt;
+        return answer;
+    } catch (...) {
+        return std::nullopt;
+    }
+}
+
 inline ResultReason CompositionRefusal(const std::optional<m2::FixedCompositeSkip>& skip) {
     using Skip = m2::FixedCompositeSkip;
     if (skip == Skip::condition_absent || skip == Skip::condition_invalid ||
@@ -442,8 +504,11 @@ inline ResultReason CompositionRefusal(const std::optional<m2::FixedCompositeSki
     return ResultReason::CoverageShort;
 }
 
+// `seam_view`: the one place where the answer to seamView of the saved composite is made (the end of the saved branch below); it stays empty
+// for every other end.
 inline void Compose(const WpdAgentStillCaptureRequest& request, const records::RecordRun& run,
-    const VerifiedStillPair& pair, WpdAgentV3Result& result, const WpdAgentStillCaptureBoundaries& io) {
+    const VerifiedStillPair& pair, WpdAgentV3Result& result, std::optional<WpdAgentV3SeamView>& seam_view,
+    const WpdAgentStillCaptureBoundaries& io) {
     if (!request.setup.selection.loaded ||
         !std::holds_alternative<m2::LoadedFixedCompositeConditionV3>(*request.setup.selection.loaded)) {
         LogWpdCapture(io.log, {{"stage", "merge"}, {"outcome", "skipped"}, {"reason", "no_condition"}});
@@ -488,8 +553,11 @@ inline void Compose(const WpdAgentStillCaptureRequest& request, const records::R
         AddComposite(next, saved, request.setup.estimate_button);
         result = std::move(next);
         if (io.verified_review) io.verified_review(*saved.fixed_composite_registration);
+        // Made last, from the verified report and the result's own run id, with the value the rows of the result were made with.
+        seam_view = MakeSeamViewAnswer(saved, result.run_id, request.setup.estimate_button);
         LogWpdCapture(io.log, {{"stage", "merge"}, {"outcome", "saved"}});
     } catch (...) {
+        seam_view.reset();
         LogWpdCapture(io.log, {{"stage", "merge"}, {"outcome", "failed"}, {"reason", "save_unavailable"}});
         try { (void)RemoveReportlessComposite(parameters.output_directory); } catch (...) {}
         AppendRows(result, ResultReason::SaveUnavailable);
@@ -577,7 +645,7 @@ inline WpdAgentStillCaptureCompletion RunWpdAgentStillCapture(
         }
         if (pair.published) {
             control.stage.store(WpdAgentV3CaptureStatus::Composing);
-            Compose(request, run, pair, result, io);
+            Compose(request, run, pair, result, completion.seam_view, io);
         } else {
             if (held == HeldPairCaptureResult::record_unwritable) {
                 failure = ResultReason::SaveUnavailable;

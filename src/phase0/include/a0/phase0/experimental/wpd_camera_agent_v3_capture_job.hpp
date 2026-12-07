@@ -124,6 +124,9 @@ struct WpdAgentStillCaptureCompletion {
     // The two verified originals of a pair capture that was complete and published, for the tilt against the mat (display only). Empty for
     // every other end of a capture.
     std::vector<MatTiltSource> mat_tilt_sources;
+    // The answer to seamView for the composite that this capture saved and verified (#351, #418), made once with the result. Empty for every
+    // other end of a capture, and when the composite cannot be shown by the seam window. Memory only: nothing reads it from a file.
+    std::optional<WpdAgentV3SeamView> seam_view;
 };
 
 // Once a press freezes the displayed position, the worker owns the capture
