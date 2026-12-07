@@ -234,7 +234,7 @@ endforeach()
 # The tests of the one-button recalibration do not call the product's boundaries of the desk: they work out the known folder and so read the
 # real settings folder. They may name the function (the sinks test checks its type).
 foreach(relative tests/agent_stage4_recalibration_tests.cpp tests/agent_stage4_live_agreement_tests.cpp tests/agent_stage4_session_tests.cpp
-        tests/agent_recalibration_sinks_tests.cpp)
+        tests/agent_recalibration_sinks_tests.cpp tests/agent_recalibration_mark_tests.cpp)
     if(EXISTS "${root_path}/${relative}")
         a0_read_source("${relative}" source)
         a0_count("${source}" "MakeWpdAgentProductRecalibrationBoundaries[ \t\n]*[(]" product_calls)

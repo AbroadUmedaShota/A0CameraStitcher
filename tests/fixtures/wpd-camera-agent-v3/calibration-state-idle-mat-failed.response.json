@@ -24,8 +24,12 @@
     ],
     "rows": [
       {
-        "kind": "notice",
+        "kind": "warning",
         "text": "校正用の撮影ができませんでした。前の校正のままです。"
+      },
+      {
+        "kind": "warning",
+        "text": "撮影できませんでした。もう一度撮影してください"
       }
     ],
     "busy": false,

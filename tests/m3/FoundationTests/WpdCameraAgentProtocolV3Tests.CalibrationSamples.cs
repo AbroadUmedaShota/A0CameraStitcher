@@ -333,7 +333,7 @@ static partial class WpdCameraAgentProtocolV3Tests
         Check.Equal(15, invalid);
         Check.Equal(2, readRefusals);
         Check.Equal(9, pressAccepts);
-        Check.Equal(29, pressRefusals);
+        Check.Equal(30, pressRefusals);
 
         // What the samples cover: every phase, every verdict, every mark, every action and every code of the press, and a refusal of
         // every kind (the Agent's own, the form of the request, the ledger, an Agent without the recalibration).
