@@ -53,12 +53,15 @@ internal static class WpdCalibrationContracts
         Rows = chip.Length > 0 ? new[] { Row("chip", chip) } : [],
     };
 
+    // The verdict and the kind go together as the agreement says: a kind other than none exactly when the verdict is usableUnverified.
     internal static WpdV3CalibrationOutcome Outcome(int outcomeId = 7, string runId = "run-1-1",
-        IReadOnlyList<WpdV3OutcomeImage>? images = null, WpdV3SeamColumns? seam = null) => new()
+        IReadOnlyList<WpdV3OutcomeImage>? images = null, WpdV3SeamColumns? seam = null,
+        WpdV3OutcomeVerdict verdict = WpdV3OutcomeVerdict.Usable,
+        WpdV3UnverifiedKind unverifiedKind = WpdV3UnverifiedKind.None) => new()
     {
         OutcomeId = outcomeId,
-        Verdict = WpdV3OutcomeVerdict.Usable,
-        UnverifiedKind = WpdV3UnverifiedKind.None,
+        Verdict = verdict,
+        UnverifiedKind = unverifiedKind,
         RunId = runId,
         Images = images ?? [],
         SeamColumns = seam,
@@ -98,7 +101,8 @@ internal static class WpdCalibrationContracts
         yield return ("computing", Make(WpdV3CalibrationPhase.Computing, 4, busy: true, choices: [Choice(WpdV3RecalibrationAction.Abort)]));
         yield return ("result", Make(WpdV3CalibrationPhase.Result, 4, outcome: Outcome(),
             choices: [Choice(WpdV3RecalibrationAction.Use), Choice(WpdV3RecalibrationAction.Retake), Choice(WpdV3RecalibrationAction.Quit, safe: true)]));
-        yield return ("result-unchecked", Make(WpdV3CalibrationPhase.Result, 5, outcome: Outcome(9),
+        yield return ("result-unchecked", Make(WpdV3CalibrationPhase.Result, 5,
+            outcome: Outcome(9, verdict: WpdV3OutcomeVerdict.UsableUnverified, unverifiedKind: WpdV3UnverifiedKind.Unchecked),
             choices: [Choice(WpdV3RecalibrationAction.UseUnchecked), Choice(WpdV3RecalibrationAction.Retake), Choice(WpdV3RecalibrationAction.Quit, safe: true)]));
         yield return ("committing", Make(WpdV3CalibrationPhase.Committing, 5, busy: true, outcome: Outcome(9)));
         yield return ("composing", Make(WpdV3CalibrationPhase.Composing, 5, busy: true));
@@ -669,7 +673,8 @@ internal static class WpdCalibrationContracts
             }
 
             var result = Make(WpdV3CalibrationPhase.Result, 4,
-                choices: [Choice(WpdV3RecalibrationAction.Use), Choice(WpdV3RecalibrationAction.Quit, safe: true)],
+                choices: [Choice(WpdV3RecalibrationAction.Use), Choice(WpdV3RecalibrationAction.Retake),
+                    Choice(WpdV3RecalibrationAction.Quit, safe: true)],
                 outcome: Outcome(7, RunId,
                     [Named(WpdV3OutcomePart.Sample, sampleBytes), Named(WpdV3OutcomePart.SeamCrops, cropsBytes)],
                     new WpdV3SeamColumns { NewPx = 250, PreviousPx = 500 }));
