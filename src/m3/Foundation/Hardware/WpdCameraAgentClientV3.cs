@@ -110,6 +110,23 @@ public interface IWpdSeamViewClient
 }
 
 /// <summary>
+/// The one-button recalibration of an Agent built with it (#351, #439, optional). The first read tells whether the Agent has it: a
+/// refusal with <c>UnsupportedOperation</c> means this Agent has no recalibration, and the app shows none. A press names an action
+/// of a choice the Agent sent and the serials of the answer that was on the screen; it never carries a value.
+/// </summary>
+public interface IWpdCalibrationClient
+{
+    /// <summary>The state of the flow. It changes nothing in the Agent.</summary>
+    Task<WpdV3Reply<WpdV3Calibration>> ReadCalibrationAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// One press of a choice of the flow, made by a person. The answer comes when the Agent has taken the press (or refused it);
+    /// what it did is read from the next <see cref="ReadCalibrationAsync"/>.
+    /// </summary>
+    Task<WpdV3Reply<WpdV3PressResult>> RecalibrationAsync(WpdV3RecalibrationPress press, CancellationToken cancellationToken = default);
+}
+
+/// <summary>
 /// Typed client for <c>a0.camera-agent.wpd-dual.v3</c> (Issue #351, stage 3). One call sends exactly one request.
 /// Nothing here retries and nothing sends a press again: a press whose answer did not come is read from
 /// <c>state</c> and, if the person wants it, done again by the person with a new press ID. This class never makes
@@ -141,7 +158,8 @@ public interface IWpdSeamViewClient
 /// </para>
 /// </remarks>
 public sealed class WpdCameraAgentClientV3 :
-    IWpdCameraAgentClientV3, IWpdRecordingDestinationPreparationClient, IWpdCameraSettingsClient, IWpdSeamViewClient
+    IWpdCameraAgentClientV3, IWpdRecordingDestinationPreparationClient, IWpdCameraSettingsClient, IWpdSeamViewClient,
+    IWpdCalibrationClient
 {
     /// <summary>Longest wait for hello, state, a frame, a hand step and a return to the automatic position. A frame is already in the Agent's memory.</summary>
     public static readonly TimeSpan DefaultRequestTimeout = TimeSpan.FromSeconds(5);
@@ -459,6 +477,36 @@ public sealed class WpdCameraAgentClientV3 :
             _requestTimeout,
             json => WpdCameraAgentProtocolV3Codec.DeserializeSeamViewResponse(json, requestId),
             cancellationToken);
+    }
+
+    public Task<WpdV3Reply<WpdV3Calibration>> ReadCalibrationAsync(CancellationToken cancellationToken = default)
+    {
+        _ = RequireTrustedHello();
+        var requestId = _requestIdFactory();
+        var request = WpdCameraAgentProtocolV3Codec.CreateCalibrationRequest(requestId);
+        return ExchangeAsync(
+            request,
+            _requestTimeout,
+            json => WpdCameraAgentProtocolV3Codec.DeserializeCalibrationResponse(json, requestId),
+            cancellationToken);
+    }
+
+    /// <summary>
+    /// The press is checked before a press ID is made. The Agent answers when it has taken the press: a shot, a computation and the
+    /// writing of a decision go on afterwards and are read from <see cref="ReadCalibrationAsync"/>, so every action waits as a pair
+    /// capture does.
+    /// </summary>
+    public Task<WpdV3Reply<WpdV3PressResult>> RecalibrationAsync(
+        WpdV3RecalibrationPress press,
+        CancellationToken cancellationToken = default)
+    {
+        var hello = RequireTrustedHello();
+        WpdCameraAgentProtocolV3Codec.ValidateRecalibrationPress(press);
+        var requestId = _requestIdFactory();
+        var pressId = NewUnusedPressId();
+        var request = WpdCameraAgentProtocolV3Codec.CreateRecalibrationPressRequest(requestId, pressId, press);
+        var sent = new WpdV3PressResult { Press = WpdV3Press.Recalibration, PressId = pressId, Recalibration = press };
+        return ExchangePressAsync(request, _stage3PressTimeout, requestId, sent, hello, cancellationToken);
     }
 
     /// <summary>
