@@ -201,7 +201,7 @@ Issue: #351（ADR-0050 の段 3）· 土台: `docs/HARDWARE_CAMERA_AGENT_WPD_DUA
 | `cell` | 上中下の 1 つの升の大きさ `width`・`height` と、升の間 `gap`（画素。共有の部品の 481・640・8） |
 | `title` | 窓の題。組の番号は入れない |
 | `help` | 題の下の案内（共有の部品は 2 行） |
-| `summary` | 画像の上の行 |
+| `summary` | 画像の上の行。1 行目は必ず「未確認」の文（`AgentUnconfirmedRowText()`。ライブの合成の帯と、撮影結果の `unconfirmed` の行と同じ字）。2 行目が検査用の窓と同じ行（保存 JPEG の大きさ・水準・取付） |
 | `lines` | 数字の欄。空の行は空の文字列 |
 | `labels` | ボタンの文: `open`（入口）・`fit`（全体表示）・`actual`（100%）・`twice`（200%）・`toSeam`（継ぎ目へ）・`seamShow`・`seamHide`・`crops`（継ぎ目の上・中・下）・`cropsBack`（全体表示に戻る） |
 | `notices` | 画像の下の案内: `initial`・`seamShown`・`seamHidden`・`cropsShown`・`cropsBack`・`cropsUnavailable` |
@@ -213,6 +213,7 @@ Issue: #351（ADR-0050 の段 3）· 土台: `docs/HARDWARE_CAMERA_AGENT_WPD_DUA
 欄の名前と並びは、共有の `SeamView`（`usable`・`width`・`height`・`seam_available`・`unavailable_reason`・`column`・`point`・`crops`・`cell`・`title`・`help`・`summary`・`lines`・`labels`・`notices`）から機械的に写した物。`usable` が偽の時は、`present` 偽で返す（※仮定。写す側は後の票 A3）。
 
 - 文は全部、共有の部品が作った物をそのまま載せる（Agent の通信の層でも WPF でも文を作らない）。文は台の名前（`CAM-A` など）を入れない（`IsWpdAgentV3DisplayText` の決まり）。時刻・日付・パス・識別子・run id の形も入れない。1 つの文は 512 バイトまで、並び（`help`・`summary`・`lines`）は 16 まで、答え全体は 1 MiB まで。上限は変えない。文が決まりを外れると答え全体が書けない（Agent は `AgentFailure`）ので、Agent は文を `FitPipeText` に通してから渡す
+- `summary` の 1 行目（ADR-0050 (b)）: 見る合成は固定の合成条件で描いた未確認の合成なので、窓の上に必ず「未確認」と出す。文は新しく作らず、ライブの合成の帯と撮影結果の `unconfirmed` の行が呼ぶ `AgentUnconfirmedRowText()` を共有の `MakeSeamView` が 1 行目に置く（帯・結果・窓の 3 か所が同じ関数）。継ぎ目を見られない答え（`seam.available` 偽）にも置く。`present` が真の答えで 1 行目がこの文でない（空・2 行目以降にある・別の文）時は、Agent は答えを書かず（書く側の検査 `CheckWpdAgentV3SeamView`）、C++ の読み手も不正な応答にする。撮影用アプリ（C#）は文を知らず、見本の `summary` の 1 行目をそのまま窓の上に出す。検査用の窓 StillReview の題・文・行は変えない（開発用の窓に「未確認」を出すかは別の話）。1 行足すので `summary` は 2 行で、上限の 16 に当たらない
 - 共有の `SeamViewPanelLines` は、警告が多いと 16 行を超えうる。Agent の答えでは、警告でない行（状態の行・手の位置の行・空行・明るさの行・色の行）を全部残し、収まらない分は警告の行の後ろの方から落とす（行の数は 16 以下）。警告の行の範囲は共有の `MakeSeamViewPanel`（`SeamView` の `warnings_first`・`warnings_count`）が返す。状態の行は警告が 2 件以上の時に既存の「全件は記録とログにあります」の語尾を付ける。StillReview は全部の行を出す
 - client の検証（WPF と C++ の読み手が同じ物を見る）: `present` を含む欄の過不足、`runId` と `jpegSha256` の形、大きさと升の範囲（`width`・`height`・升は 1〜65,535、`gap` は 0〜65,535）、`column` が画像の中、`point` の書き方、範囲が 3 つで上中下の順・画像の中・`seamIndex` が範囲の中、文の規則（`reason`・`title`・`help`・`summary`・`labels`・`notices`・各 `label` は空でなく、`lines` だけ空の行を許す）。1 つでも外れたら不正な応答。範囲外の数・負の数・小数の大きさ・文字列の数は、型の不一致として同じく断る
 - 断りは、要求の形の符号（`RequestTooLarge`・`MalformedEnvelope`・`UnexpectedField`・`InvalidFieldType`・`WpdDualProtocolRequired`・`InvalidRequestId`）と `UnsupportedOperation`・`AgentFailure` だけ。ほかの符号は不正な応答
