@@ -67,9 +67,14 @@ internal sealed class WpdAgentTalkV3(
         IHardwareCameraAgentTransport transport)
     {
         var client = createClient(transport);
-        return client is IWpdRecordingDestinationPreparationClient preparation
-            ? new RecordingDestinationPressTrackingClient(run, client, preparation, answerTimes)
-            : new PressTrackingClient(run, client, answerTimes);
+        // The optional parts of the client stay reachable through the wrapper that counts the presses, each only when the client has it.
+        return (client as IWpdRecordingDestinationPreparationClient, client as IWpdCameraSettingsClient) switch
+        {
+            ({ } preparation, { } settings) => new PreparationAndCameraSettingsPressTrackingClient(run, client, preparation, settings, answerTimes),
+            ({ } preparation, null) => new RecordingDestinationPressTrackingClient(run, client, preparation, answerTimes),
+            (null, { } settings) => new CameraSettingsPressTrackingClient(run, client, settings, answerTimes),
+            _ => new PressTrackingClient(run, client, answerTimes),
+        };
     }
 
     public bool IsDistrusted(IWpdCameraAgentClientV3 client) => client.IsDistrusted;
@@ -217,7 +222,7 @@ internal sealed class WpdAgentTalkV3(
         }
     }
 
-    private sealed class RecordingDestinationPressTrackingClient(WpdAgentRun<IWpdCameraAgentClientV3> run,
+    private class RecordingDestinationPressTrackingClient(WpdAgentRun<IWpdCameraAgentClientV3> run,
         IWpdCameraAgentClientV3 inner, IWpdRecordingDestinationPreparationClient preparation, WpdAgentAnswerTimes times)
         : PressTrackingClient(run, inner, times), IWpdRecordingDestinationPreparationClient
     {
@@ -227,5 +232,28 @@ internal sealed class WpdAgentTalkV3(
 
         public Task<WpdV3Reply<WpdV3PressResult>> PrepareRecordingDestinationAsync(CancellationToken cancellationToken = default) =>
             SendAsync(WpdV3Press.PrepareRecordingDestination, () => preparation.PrepareRecordingDestinationAsync(cancellationToken));
+    }
+
+    private sealed class CameraSettingsPressTrackingClient(WpdAgentRun<IWpdCameraAgentClientV3> run,
+        IWpdCameraAgentClientV3 inner, IWpdCameraSettingsClient settings, WpdAgentAnswerTimes times)
+        : PressTrackingClient(run, inner, times), IWpdCameraSettingsClient
+    {
+        public Task<WpdV3Reply<WpdV3CameraSettings>> ReadCameraSettingsAsync(CancellationToken cancellationToken = default) =>
+            settings.ReadCameraSettingsAsync(cancellationToken);
+
+        public Task<WpdV3Reply<WpdV3PressResult>> CameraSettingsAsync(WpdV3CameraSettingsPress press, CancellationToken cancellationToken = default) =>
+            SendAsync(WpdV3Press.CameraSettings, () => settings.CameraSettingsAsync(press, cancellationToken));
+    }
+
+    private sealed class PreparationAndCameraSettingsPressTrackingClient(WpdAgentRun<IWpdCameraAgentClientV3> run,
+        IWpdCameraAgentClientV3 inner, IWpdRecordingDestinationPreparationClient preparation, IWpdCameraSettingsClient settings,
+        WpdAgentAnswerTimes times)
+        : RecordingDestinationPressTrackingClient(run, inner, preparation, times), IWpdCameraSettingsClient
+    {
+        public Task<WpdV3Reply<WpdV3CameraSettings>> ReadCameraSettingsAsync(CancellationToken cancellationToken = default) =>
+            settings.ReadCameraSettingsAsync(cancellationToken);
+
+        public Task<WpdV3Reply<WpdV3PressResult>> CameraSettingsAsync(WpdV3CameraSettingsPress press, CancellationToken cancellationToken = default) =>
+            SendAsync(WpdV3Press.CameraSettings, () => settings.CameraSettingsAsync(press, cancellationToken));
     }
 }

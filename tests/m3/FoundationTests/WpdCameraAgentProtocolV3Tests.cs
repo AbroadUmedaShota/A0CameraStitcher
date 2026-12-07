@@ -395,7 +395,8 @@ static class WpdCameraAgentProtocolV3Tests
         // The enums keep the order of the wire names, so that an index can be turned into the enum.
         // The preparation press is an opt-in extension outside the seven required wire names.
         AssertEnumFollows<WpdV3Press>(WpdCameraAgentProtocolV3.PressNames.Required
-            .Append(nameof(WpdV3Press.PrepareRecordingDestination)).ToArray());
+            .Append(nameof(WpdV3Press.PrepareRecordingDestination))
+            .Append(WpdCameraAgentProtocolV3.PressNames.CameraSettings).ToArray());
         AssertEnumFollows<WpdV3StepDirection>(WpdCameraAgentProtocolV3.DirectionNames);
         AssertEnumFollows<WpdV3StepSize>(WpdCameraAgentProtocolV3.StepSizeNames);
         AssertEnumFollows<WpdV3CompositeStatus>(WpdCameraAgentProtocolV3.CompositeStatuses);
@@ -425,6 +426,208 @@ static class WpdCameraAgentProtocolV3Tests
             Check.Equal(detail, own!);
         }
 
+        return Task.CompletedTask;
+    }
+
+    // ---- the camera settings (optional, #416) -------------------------------------------------------
+
+    // The section `cameraSettings` of the index: the tables, then every sample read (and every request written) by the codec.
+    // An Agent without the settings refuses the operation and the press as unknown, which the client reads as refusals.
+    public static Task CameraSettingsSamplesAreReadAndWrittenAsync()
+    {
+        using var document = JsonDocument.Parse(Read("index.json"));
+        var section = document.RootElement.GetProperty("cameraSettings");
+        Check.SequenceEqual(WpdCameraAgentProtocolV3.CameraSettingsActions, IndexList(section, "actions"));
+        Check.SequenceEqual(WpdCameraAgentProtocolV3.CameraSettingsItems, IndexList(section, "items"));
+        Check.SequenceEqual(WpdCameraAgentProtocolV3.CameraSettingsRowItems, IndexList(section, "rowItems"));
+        Check.SequenceEqual(WpdCameraAgentProtocolV3.CameraSettingsSteps, IndexList(section, "steps"));
+        Check.SequenceEqual(WpdCameraAgentProtocolV3.CameraSettingsControls, IndexList(section, "controls"));
+        Check.SequenceEqual(WpdCameraAgentProtocolV3.CameraSettingsPressCodes, IndexList(section, "pressCodes"));
+        Check.Equal(WpdCameraAgentProtocolV3.MaximumCameraSettingsEntry, section.GetProperty("limits").GetProperty("maxEntry").GetInt32());
+        Check.Equal(WpdCameraAgentProtocolV3.MaximumCameraSettingsViewLines, section.GetProperty("limits").GetProperty("maxViewLines").GetInt32());
+        AssertEnumFollows<WpdV3CameraSettingsAction>(WpdCameraAgentProtocolV3.CameraSettingsActions);
+        AssertEnumFollows<WpdV3CameraSettingsItem>(WpdCameraAgentProtocolV3.CameraSettingsItems);
+        AssertEnumFollows<WpdV3CameraSettingsRowItem>(WpdCameraAgentProtocolV3.CameraSettingsRowItems);
+        AssertEnumFollows<WpdV3CameraSettingsStep>(WpdCameraAgentProtocolV3.CameraSettingsSteps);
+        AssertEnumFollows<WpdV3CameraSettingsControl>(WpdCameraAgentProtocolV3.CameraSettingsControls);
+        Check.True(WpdCameraAgentProtocolV3.CameraSettingsPressCodes.All(code => WpdCameraAgentProtocolV3.PressNotAllowedCodes.Contains(code)),
+            "The settings press uses codes of the fixed refusal table only.");
+        Check.False(WpdCameraAgentProtocolV3.PressNames.Required.Contains(WpdCameraAgentProtocolV3.PressNames.CameraSettings),
+            "The settings press is outside the fixed press table.");
+
+        var hello = Hello();
+        var cases = 0;
+        foreach (var item in section.GetProperty("cases").EnumerateArray())
+        {
+            cases++;
+            var id = item.GetProperty("id").GetString()!;
+            var accept = item.GetProperty("kind").GetString() == "accept";
+            var resultCode = item.GetProperty("resultCode").GetString()!;
+            var requestFile = item.GetProperty("request").GetString()!;
+            var response = Read(item.GetProperty("response").GetString()!);
+            var requestId = RequestIdOf(requestFile);
+            if (item.GetProperty("operation").GetString() == "cameraSettings")
+            {
+                Check.Equal(Compact(Read(requestFile)), WpdCameraAgentProtocolV3Codec.CreateCameraSettingsRequest(requestId));
+                var reply = WpdCameraAgentProtocolV3Codec.DeserializeCameraSettingsResponse(response, requestId, Registered);
+                Check.True(reply.Succeeded == accept, $"{id}: read as an {(accept ? "acceptance" : "refusal")}.");
+                if (!accept)
+                {
+                    Check.Equal(resultCode, reply.Refusal!.ResultCode);
+                }
+
+                continue;
+            }
+
+            var payload = Node(requestFile)["payload"]!.AsObject();
+            var pressId = payload["pressId"]!.GetValue<string>();
+            var press = CameraSettingsPressOf(payload);
+            if (press is null)
+            {
+                // A request the client cannot make (a value, an entry past the list, an item other than the five): the Agent's
+                // refusal is read against the press the client would have sent.
+                press = WpdCameraSettingsPresses.Pick("CAM-B", WpdV3CameraSettingsItem.Iso, 2, 1);
+            }
+            else
+            {
+                Check.Equal(Compact(Read(requestFile)),
+                    WpdCameraAgentProtocolV3Codec.CreateCameraSettingsPressRequest(requestId, pressId, press, Registered));
+            }
+
+            var sent = new WpdV3PressResult { Press = WpdV3Press.CameraSettings, PressId = pressId, CameraSettings = press };
+            var answer = WpdCameraAgentProtocolV3Codec.DeserializePressResponse(response, requestId, sent, hello);
+            Check.True(answer.Succeeded == accept, $"{id}: read as an {(accept ? "acceptance" : "refusal")}.");
+            if (!accept)
+            {
+                Check.Equal(resultCode, answer.Refusal!.ResultCode);
+                if (item.TryGetProperty("sessionCode", out var code))
+                {
+                    Check.Equal(code.GetString()!, answer.Refusal.Code!);
+                    Check.Equal(hello.PressRefusals.Single(row => row.Code == code.GetString()).Text, answer.Refusal.Text!);
+                }
+            }
+        }
+
+        Check.Equal(15, cases);
+        return Task.CompletedTask;
+    }
+
+    // The press a sample request stands for, or null when the client cannot make it.
+    private static WpdV3CameraSettingsPress? CameraSettingsPressOf(JsonObject payload)
+    {
+        if (payload.ContainsKey("value"))
+        {
+            return null;
+        }
+
+        var action = WpdCameraAgentProtocolV3.CameraSettingsActions.ToList().IndexOf(payload["action"]!.GetValue<string>());
+        var itemIndex = payload.TryGetPropertyValue("item", out var item) ? WpdCameraAgentProtocolV3.CameraSettingsItems.ToList().IndexOf(item!.GetValue<string>()) : 0;
+        var entry = payload.TryGetPropertyValue("entry", out var entryNode) ? entryNode!.GetValue<int>() : 0;
+        if (action < 0 || itemIndex < 0 || entry > WpdCameraAgentProtocolV3.MaximumCameraSettingsEntry)
+        {
+            return null;
+        }
+
+        int Serial(string name) => payload[name]!.GetValue<int>();
+        return (WpdV3CameraSettingsAction)action switch
+        {
+            WpdV3CameraSettingsAction.Pick => WpdCameraSettingsPresses.Pick(
+                payload["cameraAlias"]!.GetValue<string>(), (WpdV3CameraSettingsItem)itemIndex, entry, Serial("seenPanelSerial")),
+            WpdV3CameraSettingsAction.PickSameAsA => WpdCameraSettingsPresses.PickSameAsA((WpdV3CameraSettingsItem)itemIndex, Serial("seenPanelSerial")),
+            WpdV3CameraSettingsAction.CancelPicks => WpdCameraSettingsPresses.CancelPicks(Serial("seenPanelSerial")),
+            WpdV3CameraSettingsAction.PlanPicks => WpdCameraSettingsPresses.PlanPicks(Serial("seenPanelSerial")),
+            WpdV3CameraSettingsAction.ConfirmWrite => WpdCameraSettingsPresses.ConfirmWrite(Serial("seenViewSerial")),
+            WpdV3CameraSettingsAction.DiscardPlan => WpdCameraSettingsPresses.DiscardPlan(Serial("seenViewSerial")),
+            WpdV3CameraSettingsAction.OpenPanel => WpdCameraSettingsPresses.OpenPanel(),
+            WpdV3CameraSettingsAction.ClosePanel => WpdCameraSettingsPresses.ClosePanel(),
+            WpdV3CameraSettingsAction.CopyAToB => WpdCameraSettingsPresses.CopyAToB(),
+            _ => WpdCameraSettingsPresses.Reread(),
+        };
+    }
+
+    // A settings press has no place for a value, and the client writes only the fields of its action.
+    public static Task CameraSettingsPressCarriesNoValueAsync()
+    {
+        var properties = typeof(WpdV3CameraSettingsPress).GetProperties(BindingFlags.Public | BindingFlags.Instance)
+            .Where(property => property.Name != "EqualityContract").Select(property => property.Name).OrderBy(name => name, StringComparer.Ordinal);
+        Check.SequenceEqual(new[] { "Action", "CameraAlias", "Entry", "Item", "SeenPanelSerial", "SeenViewSerial" }, properties);
+
+        var presses = new[]
+        {
+            WpdCameraSettingsPresses.OpenPanel(), WpdCameraSettingsPresses.ClosePanel(),
+            WpdCameraSettingsPresses.Pick("CAM-A", WpdV3CameraSettingsItem.Metering, WpdCameraAgentProtocolV3.MaximumCameraSettingsEntry, int.MaxValue),
+            WpdCameraSettingsPresses.PickSameAsA(WpdV3CameraSettingsItem.WhiteBalance, 1), WpdCameraSettingsPresses.CancelPicks(1),
+            WpdCameraSettingsPresses.PlanPicks(1), WpdCameraSettingsPresses.CopyAToB(), WpdCameraSettingsPresses.ConfirmWrite(1),
+            WpdCameraSettingsPresses.DiscardPlan(1), WpdCameraSettingsPresses.Reread(),
+        };
+        Check.Equal(WpdCameraAgentProtocolV3.CameraSettingsActions.Count, presses.Select(press => press.Action).Distinct().Count());
+        const string PressId = "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1";
+        foreach (var press in presses)
+        {
+            var json = JsonNode.Parse(WpdCameraAgentProtocolV3Codec.CreateCameraSettingsPressRequest("wd-7300", PressId, press, Registered))!;
+            var names = json["payload"]!.AsObject().Select(field => field.Key).ToList();
+            var allowed = new[] { "press", "pressId", "action", "cameraAlias", "item", "entry", "seenPanelSerial", "seenViewSerial" };
+            Check.True(names.All(allowed.Contains), $"{press.Action}: only the fields of the agreement are written.");
+            Check.Equal(WpdCameraAgentProtocolV3.CameraSettingsActions[(int)press.Action], json["payload"]!["action"]!.GetValue<string>());
+        }
+
+        // A press whose fields are not those of its action, an unregistered camera, a list place past the longest list, an item
+        // other than the five, a serial of 0: the client refuses to write it, with the code the Agent would answer.
+        var pick = WpdCameraSettingsPresses.Pick("CAM-B", WpdV3CameraSettingsItem.Iso, 2, 1);
+        Violates("UnexpectedField", () => WpdCameraAgentProtocolV3Codec.CreateCameraSettingsPressRequest("wd-7300", PressId, pick with { SeenViewSerial = 1 }, Registered));
+        Violates("UnexpectedField", () => WpdCameraAgentProtocolV3Codec.CreateCameraSettingsPressRequest("wd-7300", PressId, pick with { Entry = null }, Registered));
+        Violates("UnexpectedField", () => WpdCameraAgentProtocolV3Codec.CreateCameraSettingsPressRequest(
+            "wd-7300", PressId, WpdCameraSettingsPresses.OpenPanel() with { CameraAlias = "CAM-B" }, Registered));
+        Violates("UnknownCameraAlias", () => WpdCameraAgentProtocolV3Codec.CreateCameraSettingsPressRequest("wd-7300", PressId, pick with { CameraAlias = "CAM-C" }, Registered));
+        Violates("InvalidFieldType", () => WpdCameraAgentProtocolV3Codec.CreateCameraSettingsPressRequest(
+            "wd-7300", PressId, pick with { Entry = WpdCameraAgentProtocolV3.MaximumCameraSettingsEntry + 1 }, Registered));
+        Violates("InvalidFieldType", () => WpdCameraAgentProtocolV3Codec.CreateCameraSettingsPressRequest("wd-7300", PressId, pick with { Entry = -1 }, Registered));
+        Violates("InvalidFieldType", () => WpdCameraAgentProtocolV3Codec.CreateCameraSettingsPressRequest(
+            "wd-7300", PressId, pick with { Item = (WpdV3CameraSettingsItem)5 }, Registered));
+        Violates("InvalidFieldType", () => WpdCameraAgentProtocolV3Codec.CreateCameraSettingsPressRequest("wd-7300", PressId, pick with { SeenPanelSerial = 0 }, Registered));
+        Violates("UnknownPress", () => WpdCameraAgentProtocolV3Codec.CreateCameraSettingsPressRequest(
+            "wd-7300", PressId, pick with { Action = (WpdV3CameraSettingsAction)10 }, Registered));
+        return Task.CompletedTask;
+    }
+
+    // A settings state broken in one place is a violation; one sentence may name a camera and be 512 bytes, not 513.
+    public static Task BrokenCameraSettingsStatesAreViolationsAsync()
+    {
+        const string Sample = "camera-settings-confirming.response.json";
+        Check.True(WpdCameraAgentProtocolV3Codec.DeserializeCameraSettingsResponse(Read(Sample), "wd-0901", Registered).Succeeded,
+            "The confirming sample is read.");
+        void Broken(string name, Action<JsonObject> edit) =>
+            Check.Throws<HardwareProtocolViolationException>(() =>
+                WpdCameraAgentProtocolV3Codec.DeserializeCameraSettingsResponse(Mutate(Sample, edit), "wd-0901", Registered));
+        Broken("unknown step", root => Put(root, "step", "sending"));
+        Broken("busy while confirming", root => Put(root, "busy", true));
+        Broken("confirming without its confirmation", root => Put(root, "view.confirmation", false));
+        Broken("seven controls", root => root["payload"]!["controls"]!.AsArray().RemoveAt(7));
+        Broken("controls out of order", root => Put(root, "controls[0].control", "closePanel"));
+        Broken("a value on a control", root => root["payload"]!["controls"]![0]!.AsObject()["value"] = 200);
+        Broken("rows out of order", root => Put(root, "panel.rows[2].item", "shutterSpeed"));
+        Broken("a third camera", root => root["payload"]!["panel"]!["rows"]![2]!["cameras"]!.AsArray().Add(
+            root["payload"]!["panel"]!["rows"]![2]!["cameras"]![0]!.DeepClone()));
+        Broken("cells out of order", root => Put(root, "panel.rows[2].cameras[0].alias", "CAM-B"));
+        Broken("a value on a pickable row", root => Put(root, "panel.rows[2].cameras[0].value", "200"));
+        Broken("a drop-down on a read-only row", root => Put(root, "panel.rows[0].cameras[0].selected", 0));
+        Broken("same-as-A on a read-only row", root => Put(root, "panel.rows[0].sameAsA",
+            root["payload"]!["panel"]!["rows"]![2]!["sameAsA"]!.DeepClone()));
+        Broken("a shown entry outside the list", root => Put(root, "panel.rows[2].cameras[0].selected", 6));
+        Broken("a value behind an entry", root => root["payload"]!["panel"]!["rows"]![2]!["cameras"]![0]!["entries"]![0]!.AsObject()["value"] = 64);
+        Broken("a difference that is not a mark", root => Put(root, "panel.rows[2].difference", "!="));
+        Broken("a panel serial of 0", root => Put(root, "panel.serial", 0));
+        Broken("a view serial of 0", root => Put(root, "view.serial", 0));
+        Broken("a time in the notice", root => Put(root, "notice", "12:30"));
+        Broken("a path in a line", root => Put(root, "view.lines[0]", "C:/Users/a"));
+        Broken("a sentence of 513 bytes", root => Put(root, "notice", new string('\u3042', 171)));
+        Broken("an empty offer", root => Put(root, "offer", string.Empty));
+        Check.True(WpdCameraAgentProtocolV3Codec.DeserializeCameraSettingsResponse(
+            Mutate(Sample, root => Put(root, "notice", new string('\u3042', 170) + "aa")), "wd-0901", Registered).Succeeded,
+            "A sentence of 512 bytes is read.");
+        var state = WpdCameraAgentProtocolV3Codec.DeserializeCameraSettingsResponse(Read(Sample), "wd-0901", Registered).Value!;
+        Check.True(state.Panel!.Headers[1].StartsWith("CAM-A", StringComparison.Ordinal), "A sentence of the panel names the camera.");
+        Check.Equal(state.View!.Serial, WpdCameraSettingsPresses.Of(WpdV3CameraSettingsControl.ConfirmWrite, state).SeenViewSerial!.Value);
         return Task.CompletedTask;
     }
 

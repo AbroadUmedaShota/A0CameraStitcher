@@ -129,6 +129,7 @@ static class WpdCameraAgentClientV3Tests
             WpdV3Press.ReleaseCameraHold => client.ReleaseCameraHoldAsync(1, cancellationToken),
             WpdV3Press.ApproveCaptureSettings => client.ApproveCaptureSettingsAsync(1, cancellationToken),
             WpdV3Press.PrepareRecordingDestination => client.PrepareRecordingDestinationAsync(cancellationToken),
+            WpdV3Press.CameraSettings => client.CameraSettingsAsync(WpdCameraSettingsPresses.OpenPanel(), cancellationToken),
             _ => throw new InvalidOperationException("No such press."),
         };
 
@@ -166,6 +167,8 @@ static class WpdCameraAgentClientV3Tests
             yield return (press.ToString(), client => client.FocusAsync(press, "CAM-B"));
         yield return ("frame", client => client.GetFrameAsync("CAM-A"));
         yield return ("compositeFrame", client => client.GetCompositeFrameAsync());
+        yield return ("cameraSettings", client => ((IWpdCameraSettingsClient)client).ReadCameraSettingsAsync());
+        yield return ("CameraSettings", client => ((IWpdCameraSettingsClient)client).CameraSettingsAsync(WpdCameraSettingsPresses.Reread()));
     }
 
     // ---- the samples ------------------------------------------------------------------------------
@@ -617,6 +620,67 @@ static class WpdCameraAgentClientV3Tests
         Check.Equal(sent, transport2.Requests.Count);
     }
 
+    // ---- the camera settings (optional, #416) -------------------------------------------------------
+
+    // An Agent without the settings refuses the read: a refusal, not a fault of the Agent. One with them answers the screen,
+    // and a press of it is one request with a new press ID, refused before a press ID is made when its fields are wrong.
+    public static async Task CameraSettingsAreReadAndPressedAsync()
+    {
+        foreach (var offered in new[] { false, true })
+        {
+            var ids = new CountingPressIds();
+            var transport = new ScriptedTransport(request =>
+            {
+                var requestId = JsonNode.Parse(request)!["requestId"]!.GetValue<string>();
+                if (OperationOf(request) != "cameraSettings")
+                {
+                    return AnswerLikeAnAgent(request);
+                }
+
+                return WpdCameraAgentProtocolV3Tests.Mutate(
+                    offered ? "camera-settings-panel-opened.response.json" : "camera-settings-unsupported.response.json",
+                    root => root["requestId"] = requestId);
+            });
+            var client = await AcceptedClientAsync(transport, pressIdFactory: ids.Next);
+            IWpdCameraSettingsClient settings = client;
+            var reply = await settings.ReadCameraSettingsAsync();
+            Check.False(client.IsDistrusted, "Reading the settings screen does not distrust the Agent.");
+            if (!offered)
+            {
+                Check.Equal("UnsupportedOperation", reply.Refusal!.ResultCode);
+                continue;
+            }
+
+            var state = reply.Value!;
+            Check.Equal(1, state.Panel!.Serial);
+            var before = transport.Requests.Count;
+            var pick = WpdCameraSettingsPresses.Pick("CAM-B", WpdV3CameraSettingsItem.Iso, 2, state.Panel.Serial);
+            var answer = await settings.CameraSettingsAsync(pick);
+            Check.True(answer.Succeeded && answer.Value!.CameraSettings == pick, "The pick is taken and repeated.");
+            Check.Equal(before + 1, transport.Requests.Count);
+            Check.Equal(1, ids.Count);
+            var written = JsonNode.Parse(transport.Requests[^1])!["payload"]!.AsObject();
+            Check.False(written.ContainsKey("value"), "A pick carries no value.");
+            Check.Equal(2, written["entry"]!.GetValue<int>());
+
+            // Wrong fields are refused before a press ID is made and before anything is written.
+            foreach (var wrong in new[]
+            {
+                pick with { CameraAlias = "CAM-Z" },
+                pick with { Entry = WpdCameraAgentProtocolV3.MaximumCameraSettingsEntry + 1 },
+                pick with { SeenViewSerial = 1 },
+                WpdCameraSettingsPresses.ConfirmWrite(0),
+            })
+            {
+                await Check.ThrowsAsync<HardwareProtocolViolationException>(() => settings.CameraSettingsAsync(wrong));
+            }
+
+            Check.Equal(1, ids.Count);
+            Check.Equal(before + 1, transport.Requests.Count);
+            Check.False(client.IsDistrusted, "A press the client refused to write is not the Agent's fault.");
+        }
+    }
+
     public static async Task APressThatIsNotSentDoesNotUseAPressIdAsync()
     {
         // Every fault of the arguments is found before a press ID is made and before anything is written, and the
@@ -761,7 +825,8 @@ static class WpdCameraAgentClientV3Tests
             requestTimeout: quick,
             pressTimeout: long5,
             stage3PressTimeout: long5,
-            quickCalls: ["state", "StepPosition", "ReturnToAutomatic", "AutoAdjust", "AutoFocus", "FocusNear", "FocusFar", "frame", "compositeFrame"]);
+            quickCalls: ["state", "StepPosition", "ReturnToAutomatic", "AutoAdjust", "AutoFocus", "FocusNear", "FocusFar", "frame", "compositeFrame",
+                "cameraSettings", "CameraSettings"]);
         await CheckWaitsAsync(
             "start and stop",
             requestTimeout: long5,
@@ -837,6 +902,8 @@ static class WpdCameraAgentClientV3Tests
         "AutoFocus" or "FocusNear" or "FocusFar" => client.FocusAsync(Enum.Parse<WpdV3Press>(name), "CAM-B", token),
         "frame" => client.GetFrameAsync("CAM-A", token),
         "compositeFrame" => client.GetCompositeFrameAsync(token),
+        "cameraSettings" => ((IWpdCameraSettingsClient)client).ReadCameraSettingsAsync(token),
+        "CameraSettings" => ((IWpdCameraSettingsClient)client).CameraSettingsAsync(WpdCameraSettingsPresses.Reread(), token),
         _ => throw new InvalidOperationException("No such call."),
     };
 
