@@ -34,6 +34,27 @@ if(A0_BUILD_WPD_CAMERA_AGENT_SETTINGS_WRITE)
 else()
     set(A0_WPD_CAMERA_AGENT_SETTINGS_WRITE_SOURCE src/phase0/wpd_agent_settings_write_disabled.cpp)
 endif()
+# The one-button recalibration (A0_BUILD_WPD_CAMERA_AGENT_RECALIBRATION; #351, #439). As for the settings write, exactly one of two translation
+# units is on the allowlist: the standard build has the disabled unit (an empty boundary), the opt-in build the unit that puts the desk of the
+# calibration behind that boundary. The four libraries of the calibration and their sources are on the allowlists of the opt-in build only;
+# the standard build keeps two of them among the libraries it must not reach (step 7).
+if(A0_BUILD_WPD_CAMERA_AGENT_RECALIBRATION)
+    set(A0_WPD_CAMERA_AGENT_RECALIBRATION_SOURCE src/phase0/wpd_agent_recalibration.cpp)
+    set(A0_WPD_CAMERA_AGENT_RECALIBRATION_LIBRARIES
+        a0_m2_fixed_composite_recalibration a0_m2_recalibration_mat a0_recalibration_grid_reading a0_phase0_record_store_settings)
+    set(A0_WPD_CAMERA_AGENT_RECALIBRATION_LIBRARY_SOURCES
+        src/m2/fixed_composite_recalibration.cpp
+        src/m2/recalibration_mat.cpp
+        src/m2/recalibration_grid_reading.cpp
+        src/phase0/record_store/settings_root.cpp
+        src/phase0/record_store/settings_publish.cpp)
+    set(A0_WPD_CAMERA_AGENT_RECALIBRATION_FORBIDDEN_LIBRARIES "")
+else()
+    set(A0_WPD_CAMERA_AGENT_RECALIBRATION_SOURCE src/phase0/wpd_agent_recalibration_disabled.cpp)
+    set(A0_WPD_CAMERA_AGENT_RECALIBRATION_LIBRARIES "")
+    set(A0_WPD_CAMERA_AGENT_RECALIBRATION_LIBRARY_SOURCES "")
+    set(A0_WPD_CAMERA_AGENT_RECALIBRATION_FORBIDDEN_LIBRARIES a0_m2_fixed_composite_recalibration a0_recalibration_grid_reading)
+endif()
 # The focus press (A0_BUILD_WPD_CAMERA_AGENT_LIVE_FOCUS). No source and no definition: one of two folders is put on the Agent's include
 # path, and the main reads its two headers (an empty one and the product camera in the standard build; the focus turn, the session's focus
 # entrance and the product camera with its turn in the other). Step 8 below checks that the Agent has exactly the folder of its option.
@@ -50,7 +71,8 @@ set(A0_WPD_CAMERA_AGENT_ALLOWED_SOURCES
     src/phase0/hardware_process_lease.cpp
     src/phase0/wpd_identity.cpp
     ${A0_WPD_CAMERA_AGENT_RECORDING_DESTINATION_SOURCE}
-    ${A0_WPD_CAMERA_AGENT_SETTINGS_WRITE_SOURCE})
+    ${A0_WPD_CAMERA_AGENT_SETTINGS_WRITE_SOURCE}
+    ${A0_WPD_CAMERA_AGENT_RECALIBRATION_SOURCE})
 # The Live View lanes and the capture-only review, geometry and trusted record store libraries.
 set(A0_WPD_CAMERA_AGENT_ALLOWED_LIBRARIES a0_wpd_live_view_transfer a0_wpd_live_view_codec
     a0_m2_fixed_composite_v2 a0_m2_fixed_composite a0_m2_rig_profile_v2 a0_m2_seam_blend a0_m2_fixed_composite_maps a0_m2_registration_pose
@@ -58,7 +80,8 @@ set(A0_WPD_CAMERA_AGENT_ALLOWED_LIBRARIES a0_wpd_live_view_transfer a0_wpd_live_
     a0_phase0_base a0_phase0_record_store a0_phase0_record_store_system_root
     a0_m2_still_review a0_m2_still_review_folder_existing a0_m2_review_io a0_m2_setup a0_m2_overlap_estimation
     a0_m2_capture_registration a0_m2_content_registration a0_m2_seam_gate a0_m2_parallax_correction
-    a0_m2_fast_seam_measurer a0_m2_registration_gate a0_m2_grid_sheet_tilt)
+    a0_m2_fast_seam_measurer a0_m2_registration_gate a0_m2_grid_sheet_tilt
+    ${A0_WPD_CAMERA_AGENT_RECALIBRATION_LIBRARIES})
 set(A0_WPD_CAMERA_AGENT_ALLOWED_LIBRARY_SOURCES
     src/phase0/experimental/wpd_live_view_transfer.cpp
     src/phase0/experimental/wpd_live_view_codec.cpp
@@ -101,7 +124,8 @@ set(A0_WPD_CAMERA_AGENT_ALLOWED_LIBRARY_SOURCES
     src/m2/registration_gate.cpp
     src/m2/grid_sheet_tilt.cpp
     src/m2/grid_sheet_tilt_lattice.cpp
-    src/m2/grid_sheet_tilt_ridge.cpp)
+    src/m2/grid_sheet_tilt_ridge.cpp
+    ${A0_WPD_CAMERA_AGENT_RECALIBRATION_LIBRARY_SOURCES})
 # The one target without sources that the Agent may link: the measured folder of the Live View map S of its build folder (the generated header
 # of the values given to this build folder, or of the nominal S when none are given). It is let through only in the form
 # cmake/a0_live_view_map.cmake gives it (step 6).
@@ -419,7 +443,7 @@ function(a0_wpd_camera_agent_assert_isolated target)
 
     # 7. The product review uses the pinned existing-folder reservation and the system record root.
     a0_assert_no_link_dependency("${target}"
-        FORBIDDEN_LIBRARIES a0_m2_offline_stitcher a0_m2_fixed_composite_recalibration a0_recalibration_grid_reading
+        FORBIDDEN_LIBRARIES a0_m2_offline_stitcher ${A0_WPD_CAMERA_AGENT_RECALIBRATION_FORBIDDEN_LIBRARIES}
             a0_phase0_core a0_phase0_record_store_caller a0_phase0_record_store_test_root
             a0_m2_fixed_composite_condition_writer a0_m2_still_review_folder_reserve a0_m2_still_review_test_hooks
             a0_m2_document_correction

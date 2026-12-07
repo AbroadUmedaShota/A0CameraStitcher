@@ -35,6 +35,7 @@
 #include "a0/phase0/experimental/wpd_agent_log_line.hpp"
 #include "a0/phase0/experimental/wpd_agent_paths.hpp"
 #include "a0/phase0/experimental/wpd_agent_product_still.hpp"
+#include "a0/phase0/experimental/wpd_agent_recalibration.hpp"
 #include "a0/phase0/experimental/wpd_agent_recording_destination.hpp"
 #include "a0/phase0/experimental/wpd_agent_settings_write.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_dispatcher.hpp"
@@ -362,6 +363,9 @@ int Serve(const AgentArguments& arguments, HANDLE parent, const HardwareProcessL
             }
         },
         [](std::string_view line) { Log(line); });
+    // The one-button recalibration (an empty boundary in the standard build, and for a lease this process does not hold): the operation
+    // `calibration` and the press `Recalibration` exist only when it is there.
+    boundaries.recalibration = MakeWpdAgentRecalibration(lease, root, start + budget, parent_alive, [](std::string_view line) { Log(line); });
     // The focus entrance (nothing in the standard build). The settings write of the development window runs only under the lease this
     // process holds for its whole life; wmain does not reach Serve with a lease taken over from an abandoned owner, so this is true here
     // (the invariant of HeldByThisProcess, not a lookup at the time of the press).

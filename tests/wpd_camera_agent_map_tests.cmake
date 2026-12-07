@@ -28,6 +28,11 @@
 if(NOT DEFINED SETTINGS_WRITE_ENABLED)
     set(SETTINGS_WRITE_ENABLED OFF)
 endif()
+# The one-button recalibration (#351, #439; -DRECALIBRATION_ENABLED): the standard build links the disabled object of it and no symbol of the
+# calibration's parts (recalibration_symbols); the opt-in build links the enabled object and not the disabled one.
+if(NOT DEFINED RECALIBRATION_ENABLED)
+    set(RECALIBRATION_ENABLED OFF)
+endif()
 foreach(required MAP AGENT_PP WORK_DIR)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "wpd camera agent map check: ${required} is not given")
@@ -60,6 +65,13 @@ set(forbidden_symbols
 set(settings_write_symbols WpdSettings D810SettingsWrite)
 if(NOT SETTINGS_WRITE_ENABLED)
     list(APPEND forbidden_symbols ${settings_write_symbols})
+endif()
+# The names of the calibration's parts (the flow, the job, the confirmation, the reader of the mark, the desk, its sinks and the layer of the
+# boundary over it): forbidden symbols in the standard build.
+set(recalibration_symbols RecalibrationFlowApply RunRecalibrationJobCore RunRecalibrationConfirmCore ReadRecalibrationMark
+    WpdAgentRecalibrationDesk WpdAgentRecalibrationOver WpdAgentRecalibrationRecordSink WpdAgentRecalibrationConfirmSink)
+if(NOT RECALIBRATION_ENABLED)
+    list(APPEND forbidden_symbols ${recalibration_symbols})
 endif()
 set(settings_write_alternatives "WpdSettings|D810SettingsWrite|kSetDevicePropValue")
 set(settings_write_object_regex "[ \t]wpd_agent_settings_write([.]cpp)?[.]obj[ \t]*$")
@@ -168,6 +180,21 @@ function(a0_check_map text engaged out)
     # build is not asked to show them (the source checks read that build's text); the standard build must not show any of them.
     if(NOT LIVE_FOCUS_ENABLED AND "${text}" MATCHES "AdmitFocus|ProductLiveFocusTurn|ProductLiveFocusBetweenFrames|BuildLiveFocusRequest|RunLiveFocus|InstallProductLiveFocus")
         list(APPEND violations "the standard build links the focus press")
+    endif()
+    # The one-button recalibration: the object of the option is linked, and not the other one (the main calls the factory in both builds).
+    set(recalibration_enabled_line "${line_start}[ :]wpd_agent_recalibration([.]cpp)?[.]obj")
+    set(recalibration_disabled_line "${line_start}[ :]wpd_agent_recalibration_disabled([.]cpp)?[.]obj")
+    if(RECALIBRATION_ENABLED)
+        if(NOT lower MATCHES "${recalibration_enabled_line}" OR lower MATCHES "${recalibration_disabled_line}")
+            list(APPEND violations "the opt-in recalibration build must link only its enabled recalibration implementation")
+        endif()
+    else()
+        if(lower MATCHES "${recalibration_enabled_line}")
+            list(APPEND violations "the standard build links the one-button recalibration")
+        endif()
+        if(NOT lower MATCHES "${recalibration_disabled_line}")
+            list(APPEND violations "the standard build must link its disabled recalibration implementation")
+        endif()
     endif()
     string(REGEX MATCHALL "${line_start}${forbidden_object_regex}" development_lines "${lower}")
     if(development_lines)
@@ -286,6 +313,19 @@ else()
             "${base}\n 0001:00000000       ${a0_destination_symbol} 0000000140000000 f   wpd_camera_agent_main.obj\n"
             "links recording destination preparation hardware access")
     endforeach()
+endif()
+# The one-button recalibration: the object of the other option added, or the object of the option removed.
+if(RECALIBRATION_ENABLED)
+    a0_expect_blind("the disabled recalibration object added to the opt-in build"
+        "${base}\n 0001:00000000       ?Other@@YAXXZ 0000000140000000 f   wpd_agent_recalibration_disabled.obj\n" "only its enabled recalibration implementation")
+    string(REGEX REPLACE "wpd_agent_recalibration([.]cpp)?[.]obj" "wpd_agent_recalibration_other.obj" without_recalibration "${base}")
+    a0_expect_blind("the enabled recalibration object removed from the opt-in build" "${without_recalibration}" "only its enabled recalibration implementation")
+else()
+    a0_expect_blind("the enabled recalibration object added to the standard build"
+        "${base}\n 0001:00000000       ?Other@@YAXXZ 0000000140000000 f   wpd_agent_recalibration.obj\n" "the standard build links the one-button recalibration")
+    string(REGEX REPLACE "wpd_agent_recalibration_disabled([.]cpp)?[.]obj" "wpd_agent_recalibration_other.obj" without_recalibration "${base}")
+    a0_expect_blind("the disabled recalibration object removed from the standard build" "${without_recalibration}"
+        "must link its disabled recalibration implementation")
 endif()
 # The camera settings write (the standard build: no symbol of its words, the enabled object, or the factory from another object; the opt-in
 # build: the disabled object, a symbol of its words from another object, and the factory from another object). The same symbols from the
