@@ -709,10 +709,11 @@ const std::vector<HandMove> kTwelvePixelsAndTwoTenthsOfADegree{{WpdAgentV2Direct
 // ---------------------------------------------------------------------------------------------------------------------
 // The desk of the calibration on the Agent's sinks, driven as the host drives it.
 // ---------------------------------------------------------------------------------------------------------------------
+// A tick has no verified report: a calibration composite is never given to the live view (R0 5.2, ShouldApplyVerifiedReview), so there is
+// nothing of it to keep.
 struct Ticks {
     int resume_live = 0;
     std::optional<std::pair<WpdAgentV3Result, WpdAgentCapturePurpose>> composed;
-    bool verified_review = false;
     bool condition_written = false;
 };
 struct DeskSinks {
@@ -792,7 +793,6 @@ public:
             auto tick = desk->Advance(facts);
             if (tick.resume_live) ++ticks.resume_live;
             if (tick.composed) ticks.composed = std::move(tick.composed);
-            if (tick.verified_review) ticks.verified_review = true;
             if (tick.condition_written) ticks.condition_written = true;
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
         }
@@ -816,11 +816,46 @@ private:
     std::vector<std::string> log_;
 };
 
-bool OffersAction(const WpdAgentV4Calibration& state, WpdAgentV4CalibrationAction action) {
-    return std::ranges::any_of(state.choices, [&](const WpdAgentV4CalibrationChoice& choice) { return choice.action == action; });
+bool OffersAction(const WpdAgentV3Calibration& state, WpdAgentV3RecalibrationAction action) {
+    return std::ranges::any_of(state.choices, [&](const WpdAgentV3CalibrationChoice& choice) { return choice.action == action; });
 }
 bool HasRow(const std::vector<WpdAgentV3Row>& rows, RecalibrationRowKind kind, const std::string& text) {
     return std::ranges::any_of(rows, [&](const WpdAgentV3Row& row) { return row.kind == RecalibrationRowKindCode(kind) && row.text == text; });
+}
+// A failed shot is said by `warning` rows at the head of the calibration's rows: first the calibration's sentence that the shot could not be
+// taken (the V3 document, calibration: after a failed shot), never by a notice.
+void ExpectShotFailedRows(const std::vector<WpdAgentV3Row>& rows, const std::string& name) {
+    Expect(!rows.empty() && rows.front().kind == RecalibrationRowKindCode(RecalibrationRowKind::warning) && rows.front().text == RecalibrationShotFailedText(),
+        name + ": the first row is the warning that the shot could not be taken");
+    Expect(!HasRow(rows, RecalibrationRowKind::notice, RecalibrationShotFailedText()), name + ": the failed shot is not said as a notice");
+}
+// The rows of a composite that the desk made after a decision, or of a drawing pair that only a deadline stopped (R0 5.2): it says once that
+// it is unconfirmed, it has one `calibration` row in the sentence given, a `calibrationMark` row exactly when the mark at the composing was
+// unchecked, lineNotMet or unknown, and the four kinds that the limit of the rows never drops come first, in the order result, unconfirmed,
+// calibrationMark, calibration.
+void ExpectDeskCompositeRows(const WpdAgentV3Result& result, const std::string& calibration_sentence, bool mark_expected, const std::string& name) {
+    std::size_t unconfirmed = 0;
+    std::size_t calibration = 0;
+    std::size_t mark = 0;
+    bool calibration_words = true;
+    bool in_order = true;
+    int last_rank = -1;
+    for (const auto& row : result.rows) {
+        if (row.kind == "unconfirmed") ++unconfirmed;
+        if (row.kind == "calibrationMark") ++mark;
+        if (row.kind == "calibration") {
+            ++calibration;
+            calibration_words = calibration_words && row.text == calibration_sentence;
+        }
+        const int rank = wpd_agent_recalibration_desk_detail::ResultRowRank(row.kind);
+        in_order = in_order && rank >= last_rank;
+        last_rank = rank;
+    }
+    Expect(!result.rows.empty() && result.rows.front().kind == "result", name + ": the result's own sentence is the first row");
+    Expect(unconfirmed == 1, name + ": the composite says once that it is unconfirmed");
+    Expect(calibration == 1 && calibration_words, name + ": one calibration row, in the sentence of the calibration's end");
+    Expect(mark == (mark_expected ? 1U : 0U), name + (mark_expected ? ": the row of an unchecked calibration is there, once" : ": no row of an unchecked calibration"));
+    Expect(in_order, name + ": the kept rows come first, in the order result, unconfirmed, calibrationMark, calibration");
 }
 std::string SampleJpegSha256(const records::RecordRun& run) {
     const auto report = run.Path() / "review" / "uncalibrated-review.json";
@@ -987,8 +1022,8 @@ void TestAfterTheCalibration(const Cases& cases, bool rendered) {
     host.EndShot(*drawing.taken.completion.calibration);
     Expect(host.PumpTo(RecalibrationPhase::result), name + ": the job ends in a result");
     const auto state = host.desk->StateOf(host.facts);
-    const bool use_offered = OffersAction(state, WpdAgentV4CalibrationAction::Use);
-    const bool unchecked_offered = OffersAction(state, WpdAgentV4CalibrationAction::UseUnchecked);
+    const bool use_offered = OffersAction(state, WpdAgentV3RecalibrationAction::Use);
+    const bool unchecked_offered = OffersAction(state, WpdAgentV3RecalibrationAction::UseUnchecked);
     Expect(use_offered || unchecked_offered, name + ": the result offers a calibration to use");
     if (!rendered) Expect(unchecked_offered && !use_offered, name + ": a flat pair gives a result that is not checked, so only 'use unchecked' is offered");
     if (rendered && !use_offered)
@@ -1016,6 +1051,16 @@ void TestAfterTheCalibration(const Cases& cases, bool rendered) {
     const auto expected_mark = use_offered ? RecalibrationMarkState::checked : RecalibrationMarkState::unchecked;
     Expect(host.desk->MarkInForce() == expected_mark, name + ": the desk reads the mark of the new revision");
     Expect(ReadRecalibrationMarkFromFolders(house.Settings(), house.Folder() / "earlier-records", kHash) == expected_mark, name + ": the shared reader gives the same mark");
+    // The composite after the decision (R0 5.2): its calibration row is the first line of the notice that the written revision left on the idle
+    // screen, and the row of an unchecked calibration is there exactly when the new mark is on that side.
+    Expect(host.ticks.composed.has_value() && host.ticks.composed->second == WpdAgentCapturePurpose::calibration_decided,
+        name + ": the pair of the drawing is composed after the decision, for the purpose calibration_decided");
+    if (host.ticks.composed) {
+        const auto idle = host.desk->StateOf(host.facts);
+        Expect(!idle.rows.empty() && idle.rows.front().kind == RecalibrationRowKindCode(RecalibrationRowKind::notice), name + ": the idle screen says that a revision was written");
+        ExpectDeskCompositeRows(host.ticks.composed->first, idle.rows.empty() ? std::string{} : idle.rows.front().text, RecalibrationMarkIsUnchecked(expected_mark),
+            name + ", the decided composite");
+    }
 
     // 4. Live starts again, as the host does: the hand position is dropped and the picture is drawn at the new revision's own position.
     Expect(StartAndDraw(agent).has_value(), name + ": a picture is drawn at the new revision");
@@ -1227,8 +1272,8 @@ void TestDecidedCompositeAtAHandPosition(const Cases& cases) {
             if (round.way == Way::not_written) {
                 // The calibration is used: whichever of the two decisions the result offers (a checked one, or one that is not checked).
                 const auto state = host.desk->StateOf(host.facts);
-                const bool use = OffersAction(state, WpdAgentV4CalibrationAction::Use);
-                const bool use_unchecked = OffersAction(state, WpdAgentV4CalibrationAction::UseUnchecked);
+                const bool use = OffersAction(state, WpdAgentV3RecalibrationAction::Use);
+                const bool use_unchecked = OffersAction(state, WpdAgentV3RecalibrationAction::UseUnchecked);
                 Expect(use || use_unchecked, label + ": the result offers a calibration to use");
                 if (!use && !use_unchecked) break;
                 decision = use ? RecalibrationDecision::use : RecalibrationDecision::use_unchecked;
@@ -1241,6 +1286,18 @@ void TestDecidedCompositeAtAHandPosition(const Cases& cases) {
         const auto expected_purpose = round.way == Way::deadline ? WpdAgentCapturePurpose::calibration_drawing : WpdAgentCapturePurpose::calibration_decided;
         Expect(host.ticks.composed.has_value() && host.ticks.composed->second == expected_purpose && host.ticks.composed->first.kind == WpdAgentV3ResultKind::Composite,
             label + ": a composite was made of the drawing's pair");
+        // Its rows (R0 5.2): the calibration row is the first line of the notice that the end of the calibration left on the idle screen (the
+        // quit, the reason that nothing was written, or that nothing was calibrated), and the mark of revision 1 (not calibrated) adds no row.
+        {
+            const auto idle = host.desk->StateOf(host.facts);
+            const std::string notice = idle.rows.empty() ? std::string{} : idle.rows.front().text;
+            Expect(!idle.rows.empty() && idle.rows.front().kind == RecalibrationRowKindCode(RecalibrationRowKind::notice), label + ": the idle screen says how the calibration ended");
+            if (round.way == Way::quit) Expect(notice == RecalibrationQuitText(), label + ": the idle screen says that the calibration was quit");
+            if (round.way == Way::deadline) Expect(notice == RecalibrationNotCalibratedText(false), label + ": the idle screen says that nothing was calibrated");
+            Expect(!RecalibrationMarkIsUnchecked(host.desk->MarkInForce()), label + ": the mark in force is not on the side of unchecked");
+            if (host.ticks.composed)
+                ExpectDeskCompositeRows(host.ticks.composed->first, notice, RecalibrationMarkIsUnchecked(host.desk->MarkInForce()), label);
+        }
 
         // The same originals as an ordinary pair capture, from the same position.
         const auto decided = shot.run ? SampleJpegSha256(*shot.run) : std::string{};
@@ -1312,7 +1369,7 @@ void TestAStoppedFirstShot(const Cases& cases) {
     Expect(taken.completion.calibration.has_value() && taken.completion.calibration->end == WpdAgentCalibrationShotEnd::failed && !taken.completion.calibration->run.has_value(),
         name + ": a stop of the capture makes the shot a failure, and no originals are kept for the desk");
     Expect(host.desk->Phase() == RecalibrationPhase::idle, name + ": the flow is idle: a first shot that did not end whole is not a pair to calibrate from");
-    Expect(HasRow(host.desk->StateOf(host.facts).rows, RecalibrationRowKind::notice, RecalibrationShotFailedText()), name + ": the notice says that the shot could not be taken");
+    ExpectShotFailedRows(host.desk->StateOf(host.facts).rows, name);
     Expect(world.SettingsUntouched(), name + ": the settings are as they were");
     Expect(host.desk->Judge(RecalibrationFlowEvent::Open(), host.facts).accepted, name + ": the way in is open again");
     Expect(!host.desk->Judge(RecalibrationFlowEvent::Shoot(RecalibrationShot::drawing, host.Serial()), host.facts).accepted, name + ": no pair on the mat is kept to shoot the drawing after");
@@ -1331,7 +1388,7 @@ void TestAStoppedSecondShot(const Cases& cases) {
         name + ": a stop of the capture makes the second shot a failure (it is not a shot that only a deadline stopped)");
     Expect(host.desk->Phase() == RecalibrationPhase::idle, name + ": the flow is idle, with no composite and no job");
     Expect(!host.ticks.composed.has_value(), name + ": nothing was composed");
-    Expect(HasRow(host.desk->StateOf(host.facts).rows, RecalibrationRowKind::notice, RecalibrationShotFailedText()), name + ": the notice says that the shot could not be taken");
+    ExpectShotFailedRows(host.desk->StateOf(host.facts).rows, name);
     Expect(world.SettingsUntouched(), name + ": the settings are as they were");
     Expect(host.desk->Judge(RecalibrationFlowEvent::Open(), host.facts).accepted, name + ": the way in is open again");
 }
@@ -1343,9 +1400,9 @@ void TestAnUnusableResult(const Cases& cases, const std::string& name, DeskSinks
     std::optional<records::RecordRun> drawing_run;
     Expect(world.ToResult(host, &drawing_run), name + ": the flow reaches a result");
     const auto state = host.desk->StateOf(host.facts);
-    Expect(state.outcome.has_value() && state.outcome->verdict == WpdAgentV4Verdict::Unusable, name + ": the result is a calibration that cannot be used");
-    Expect(!OffersAction(state, WpdAgentV4CalibrationAction::Use) && !OffersAction(state, WpdAgentV4CalibrationAction::UseUnchecked) &&
-            OffersAction(state, WpdAgentV4CalibrationAction::Retake) && OffersAction(state, WpdAgentV4CalibrationAction::Quit),
+    Expect(state.outcome.has_value() && state.outcome->verdict == WpdAgentV3Verdict::Unusable, name + ": the result is a calibration that cannot be used");
+    Expect(!OffersAction(state, WpdAgentV3RecalibrationAction::Use) && !OffersAction(state, WpdAgentV3RecalibrationAction::UseUnchecked) &&
+            OffersAction(state, WpdAgentV3RecalibrationAction::Retake) && OffersAction(state, WpdAgentV3RecalibrationAction::Quit),
         name + ": only retake and quit are offered");
     const auto serial = host.Serial();
     const auto outcome = host.OutcomeId();
@@ -1368,7 +1425,7 @@ void TestAConfirmationThatFails(const Cases& cases, const std::string& name, Des
     QuietWorld world(cases.flat);
     DeskHost host(world.house, world.condition_sha256, StandInComputation(), sinks);
     Expect(world.ToResult(host), name + ": the flow reaches a result");
-    Expect(OffersAction(host.desk->StateOf(host.facts), WpdAgentV4CalibrationAction::UseUnchecked), name + ": 'use unchecked' is offered");
+    Expect(OffersAction(host.desk->StateOf(host.facts), WpdAgentV3RecalibrationAction::UseUnchecked), name + ": 'use unchecked' is offered");
     Expect(host.PressDecide(RecalibrationDecision::use_unchecked), name + ": the decision is taken");
     Expect(host.PumpTo(RecalibrationPhase::idle), name + ": the flow ends after the composite");
     Expect(!host.ticks.condition_written, name + ": no revision was written");
