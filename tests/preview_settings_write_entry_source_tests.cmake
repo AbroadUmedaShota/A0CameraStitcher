@@ -13,7 +13,10 @@
 #     `#if defined(A0_ENABLE_WPD_SETTINGS_WRITE)` and not in its #else. The tests' access (tests/d810_settings_write_test_access.hpp)
 #     is included only by wpd_dual_preview_main.cpp, inside both that branch and `#if defined(A0_SETTINGS_WRITE_TEST_TABLES)`.
 #  4. The shared parts hold no conditional compilation and no #error, and no file under src defines D810SettingsWriteTestAccess.
-#  5. The check is not blind: copies with one forbidden include or one missing guard fail.
+#  5. The window part, before its camera-free smokes, keeps no decision or word of its own about the panel's Live stop and
+#     restart, the controls, the drop-down entries, the lines after a press or the closing wait: it calls the shared functions and
+#     holds none of their words or log lines (the smokes after the marker may still look for the words).
+#  6. The check is not blind: copies with one forbidden include, one missing guard or one word put back fail.
 # The camera agent's own units (src/phase0/*.cpp) are outside this check; tests/wpd_camera_agent_source_tests.cmake looks after them.
 # -DSOURCE_ROOT=<repository root>
 cmake_minimum_required(VERSION 3.25)
@@ -185,7 +188,69 @@ if(all_violations)
     message(FATAL_ERROR "settings write entry source check:\n  ${shown}")
 endif()
 
-# 5. The check is not blind.
+# 5. The window part calls the shared decisions and keeps none of their words.
+set(window_moved_words
+    "閉じてライブに戻る" "設定の画面は開きませんでした" "件を書き込む…" "件を取り消しました" "撮影を止めている間は、設定の画面を開くために"
+    "今は設定の画面を開けません" "止まったら、両台の設定を読んで" "ライブは止まったままです" "終わりを待っています" "応答がありません"
+    "CAM-B に書いています（項目ごとに1回だけ）" "読めません" "カメラの設定（" "B を A に揃える" "A と同じにする" "変更を取り消す" "設定を読み直す"
+    "settings_write_ui_pick item=" "settings_write_ui_pick_same_as_a" "settings_write_ui_panel_live_stop=1" "settings_write_ui_panel_live_restart=1"
+    "settings_write_ui_panel_open_given_up=1" "settings_write_window_stuck=1" "SendCommand")
+set(window_shared_calls
+    "D810SettingsControls(" "settings_panel_live.PressOpen(" "settings_panel_live.PressClose(" "settings_panel_live.PendingTick("
+    "settings_panel_live.Settle(" "D810PanelCellEntries(" "D810PanelShownEntry(" "settings_write_close_wait.Hold("
+    "WpdSettingsWriteCameraAccess>(" "D810PanelCancelText(" "D810ConfirmStartedText(" "D810PanelPickLog(" "D810PanelSameAsALog(")
+set(window_smoke_marker "// --- Camera-free contract of the screen in the product build")
+# The code of the window part before its smokes, without the comments of the lines.
+function(window_code text out)
+    string(FIND "${text}" "${window_smoke_marker}" cut)
+    if(cut EQUAL -1)
+        set(${out} "" PARENT_SCOPE)
+        return()
+    endif()
+    string(SUBSTRING "${text}" 0 ${cut} head)
+    string(REPLACE "\r\n" "\n" head "${head}")
+    string(REPLACE ";" "@SC@" head "${head}")
+    string(REPLACE "[" "@LB@" head "${head}")
+    string(REPLACE "]" "@RB@" head "${head}")
+    string(REPLACE "\n" ";" lines "${head}")
+    set(kept "")
+    foreach(line IN LISTS lines)
+        string(FIND "${line}" "//" at)
+        if(NOT at EQUAL -1)
+            string(SUBSTRING "${line}" 0 ${at} line)
+        endif()
+        string(APPEND kept "${line}\n")
+    endforeach()
+    set(${out} "${kept}" PARENT_SCOPE)
+endfunction()
+function(check_window_moved text out)
+    window_code("${text}" code)
+    set(violations "")
+    if(code STREQUAL "")
+        list(APPEND violations "${window_part}: the smoke marker was not found: the check may be blind")
+    endif()
+    foreach(word IN LISTS window_moved_words)
+        string(FIND "${code}" "${word}" at)
+        if(NOT at EQUAL -1)
+            list(APPEND violations "${window_part} keeps a moved word or line of its own: ${word}")
+        endif()
+    endforeach()
+    foreach(call IN LISTS window_shared_calls)
+        string(FIND "${code}" "${call}" at)
+        if(at EQUAL -1)
+            list(APPEND violations "${window_part} does not call ${call}")
+        endif()
+    endforeach()
+    set(${out} "${violations}" PARENT_SCOPE)
+endfunction()
+file(READ "${experimental}/${window_part}" window_text)
+check_window_moved("${window_text}" window_violations)
+if(window_violations)
+    string(REPLACE ";" "\n  " shown "${window_violations}")
+    message(FATAL_ERROR "settings write entry source check:\n  ${shown}")
+endif()
+
+# 6. The check is not blind.
 file(READ "${experimental}/wpd_dual_preview_ui.hpp" ui_text)
 check_includes("wpd_dual_preview_ui.hpp" "${ui_text}\n#include \"a0/phase0/experimental/wpd_settings_write.hpp\"\n" mutated)
 if(NOT mutated)
@@ -212,4 +277,19 @@ check_unconditional("wpd_settings_write.hpp" "${write_text}\n#if defined(A0_SETT
 if(NOT conditional)
     message(FATAL_ERROR "settings write entry source check: the check did not see an #if put back into a shared part")
 endif()
-message(STATUS "settings write entry source check: ${scanned_count} files; the shared parts are read through the entry alone")
+string(REPLACE "${window_smoke_marker}" "void injected(){Log(\"settings_write_ui_panel_live_restart=1\");}\n${window_smoke_marker}" window_put_back "${window_text}")
+check_window_moved("${window_put_back}" put_back)
+if(NOT put_back)
+    message(FATAL_ERROR "settings write entry source check: the check did not see a moved log line put back into the window part")
+endif()
+string(REPLACE "${window_smoke_marker}" "// 閉じてライブに戻る\n${window_smoke_marker}" window_comment "${window_text}")
+check_window_moved("${window_comment}" in_comment)
+if(in_comment)
+    message(FATAL_ERROR "settings write entry source check: the check stopped at a moved word in a comment: ${in_comment}")
+endif()
+string(REPLACE "D810SettingsControls(" "OwnControls(" window_own "${window_text}")
+check_window_moved("${window_own}" own)
+if(NOT own)
+    message(FATAL_ERROR "settings write entry source check: the check did not see the window stop calling D810SettingsControls")
+endif()
+message(STATUS "settings write entry source check: ${scanned_count} files; the shared parts are read through the entry alone, and the window part calls them")
