@@ -20,7 +20,14 @@
 # the main unit must show the gate type.
 #
 # -DMAP=<A0CameraStitcher.WpdCameraAgent.map> -DAGENT_PP=<the preprocessed main unit> -DWORK_DIR=<temporary folder>
-# -DRECORDING_DESTINATION_ENABLED, -DLIVE_FOCUS_ENABLED: the two opt-in parts of the dedicated Agent build (both OFF in the standard build).
+# -DRECORDING_DESTINATION_ENABLED, -DLIVE_FOCUS_ENABLED, -DSETTINGS_WRITE_ENABLED: the three opt-in parts of the dedicated Agent build (all OFF
+# in the standard build).
+# The camera settings write (#351, #416): the standard build links the disabled object of it and no symbol of its words (WpdSettings...,
+# D810SettingsWrite...); the opt-in build links the enabled object, and every symbol that names one of those words comes from that object
+# alone, like the estimate from the main object. The factory is the anchor of both: it is seen, and from the object of the option.
+if(NOT DEFINED SETTINGS_WRITE_ENABLED)
+    set(SETTINGS_WRITE_ENABLED OFF)
+endif()
 foreach(required MAP AGENT_PP WORK_DIR)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "wpd camera agent map check: ${required} is not given")
@@ -33,7 +40,7 @@ foreach(input MAP AGENT_PP)
 endforeach()
 
 set(forbidden_symbols
-    AllowedD810PreviewRequest AdmitD810PreviewDispatch DispatchAfPoint PreviewFocus AllowedWpdStillRequest WpdSettings LiveCaptureProbe
+    AllowedD810PreviewRequest AdmitD810PreviewDispatch DispatchAfPoint PreviewFocus AllowedWpdStillRequest LiveCaptureProbe
     PreviewSessionOwner DeleteRecoveredObject NikonSdk Maid DefaultIdentityMapPath EnvironmentValue RealEnvironmentVariable
     ApplyTimeoutEnvironmentOverrides
     # Functions that read the environment. The Agent never reads it; a symbol of one of them in the map means the Agent or something it
@@ -48,6 +55,15 @@ set(forbidden_symbols
     WriteFixedCompositeCondition CopyFixedCompositeProfile
     # The writing half of the identity map (wpd_identity_write.cpp), by its decorated names.
     ?Save@IdentityMap@phase0@a0@@ ?Bind@IdentityMap@phase0@a0@@)
+# The words of the camera settings write (the shared write path of the development preview and the Agent's unit of the option): forbidden
+# symbols in the standard build, allowed from the object of the option only in the opt-in build.
+set(settings_write_symbols WpdSettings D810SettingsWrite)
+if(NOT SETTINGS_WRITE_ENABLED)
+    list(APPEND forbidden_symbols ${settings_write_symbols})
+endif()
+set(settings_write_alternatives "WpdSettings|D810SettingsWrite|kSetDevicePropValue")
+set(settings_write_object_regex "[ \t]wpd_agent_settings_write([.]cpp)?[.]obj[ \t]*$")
+set(settings_write_disabled_regex "[ \t]wpd_agent_settings_write_disabled([.]cpp)?[.]obj[ \t]*$")
 # Object files that must not be linked (lower case; the object column of the map is `library:object` or `object`).
 set(forbidden_object_regex "[ :](wpd_transport|nikon_[a-z0-9_]*|wpd_dual_preview_[a-z0-9_]*|wpd_settings_[a-z0-9_]*|wpd_recalibration_[a-z0-9_]*|caller_paths|record_root_test_seam|still_review_folder_reserve|still_review_test_hooks|offline_stitcher)([.]cpp)?[.]obj")
 # The condition and identity writers are absent; the content estimator is used for still capture.
@@ -102,6 +118,51 @@ function(a0_check_map text engaged out)
         endif()
     elseif(lower MATCHES "${recording_destination_object}" OR lower MATCHES "wpdrecordingdestinationport|recordingdestinationcameraaccess")
         list(APPEND violations "the standard build links recording destination preparation hardware access")
+    endif()
+    # The camera settings write (#351, #416). The factory (MakeWpdAgentSettingsWrite) is the anchor: the main calls it in both builds, so a map
+    # without it proves nothing about where the settings write comes from. The objects are named in the map by their own source.
+    set(settings_write_enabled_line "${line_start}[ :]wpd_agent_settings_write([.]cpp)?[.]obj")
+    set(settings_write_disabled_line "${line_start}[ :]wpd_agent_settings_write_disabled([.]cpp)?[.]obj")
+    string(REGEX MATCHALL "\n[^\n]*MakeWpdAgentSettingsWrite[^\n]*" factory_lines "${estimate_text}")
+    if(NOT factory_lines)
+        list(APPEND violations "the factory of the settings write is not in the map: the check of where its symbols come from may be blind")
+    endif()
+    if(SETTINGS_WRITE_ENABLED)
+        if(NOT lower MATCHES "${settings_write_enabled_line}" OR lower MATCHES "${settings_write_disabled_line}")
+            list(APPEND violations "the opt-in settings write build must link only its enabled settings write implementation")
+        endif()
+        # Every line that names a word of the settings write ends with the object of the option (the lines hold no list syntax: ; [ ] are
+        # replaced above and a line with a backslash is read with it turned into /).
+        string(REGEX MATCHALL "\n[^\n]*(${settings_write_alternatives})[^\n]*" settings_write_lines "${estimate_text}")
+        set(settings_write_reported "")
+        foreach(line IN LISTS settings_write_lines)
+            if(NOT line MATCHES "${settings_write_object_regex}")
+                string(REGEX MATCH "${settings_write_alternatives}" symbol "${line}")
+                if(NOT symbol IN_LIST settings_write_reported)
+                    list(APPEND settings_write_reported "${symbol}")
+                    list(APPEND violations "the map names ${symbol} from an object other than the settings write source")
+                endif()
+            endif()
+        endforeach()
+        foreach(line IN LISTS factory_lines)
+            if(NOT line MATCHES "${settings_write_object_regex}")
+                list(APPEND violations "the factory of the settings write comes from an object other than the settings write source")
+                break()
+            endif()
+        endforeach()
+    else()
+        if(lower MATCHES "${settings_write_enabled_line}")
+            list(APPEND violations "the standard build links the camera settings write")
+        endif()
+        if(NOT lower MATCHES "${settings_write_disabled_line}")
+            list(APPEND violations "the standard build must link its disabled settings write implementation")
+        endif()
+        foreach(line IN LISTS factory_lines)
+            if(NOT line MATCHES "${settings_write_disabled_regex}")
+                list(APPEND violations "the factory of the settings write comes from an object other than the disabled settings write source")
+                break()
+            endif()
+        endforeach()
     endif()
     # The focus press is linked only in the build with A0_BUILD_WPD_CAMERA_AGENT_LIVE_FOCUS=ON. Its functions are inline, so the focus
     # build is not asked to show them (the source checks read that build's text); the standard build must not show any of them.
@@ -224,6 +285,66 @@ else()
         a0_expect_blind("a recording destination symbol added to the standard build (${a0_destination_symbol})"
             "${base}\n 0001:00000000       ${a0_destination_symbol} 0000000140000000 f   wpd_camera_agent_main.obj\n"
             "links recording destination preparation hardware access")
+    endforeach()
+endif()
+# The camera settings write (the standard build: no symbol of its words, the enabled object, or the factory from another object; the opt-in
+# build: the disabled object, a symbol of its words from another object, and the factory from another object). The same symbols from the
+# object of the option are not reported.
+string(REGEX REPLACE "MakeWpdAgentSettingsWrite" "MakeWpdAgentSettingsWrit" without_factory "${base}")
+a0_expect_blind("the factory of the settings write removed" "${without_factory}" "factory of the settings write is not in the map")
+if(SETTINGS_WRITE_ENABLED)
+    a0_expect_blind("the disabled settings write object added to the opt-in build"
+        "${base}\n 0001:00000000       ?Other@@YAXXZ 0000000140000000 f   wpd_agent_settings_write_disabled.obj\n" "only its enabled settings write implementation")
+    string(REGEX REPLACE "wpd_agent_settings_write([.]cpp)?[.]obj" "wpd_agent_settings_other.obj" without_settings_write "${base}")
+    a0_expect_blind("the enabled settings write object removed from the opt-in build" "${without_settings_write}" "only its enabled settings write implementation")
+    foreach(a0_settings_object "wpd_camera_agent_main.obj" "a0_phase0_core.lib:wpd_settings_write_helper.obj" "wpd_agent_settings_write_disabled.obj"
+            "wpd_agent_recording_destination.obj")
+        foreach(a0_settings_symbol "?Open@WpdSettingsWriteSession@experimental@phase0@a0@@QEAAXXZ|WpdSettings"
+                "?Execute@D810SettingsWriteController@experimental@phase0@a0@@QEAAXXZ|D810SettingsWrite"
+                "?kSetDevicePropValue@experimental@phase0@a0@@3KB|kSetDevicePropValue")
+            string(REPLACE "|" ";" a0_settings_fields "${a0_settings_symbol}")
+            list(GET a0_settings_fields 0 a0_settings_symbol_text)
+            list(GET a0_settings_fields 1 a0_settings_word)
+            a0_expect_blind("${a0_settings_word} from ${a0_settings_object}"
+                "${base}\n 0001:00000000       ${a0_settings_symbol_text} 0000000140000000 f   ${a0_settings_object}\n"
+                "names ${a0_settings_word} from an object other than the settings write source")
+        endforeach()
+    endforeach()
+    a0_expect_blind("the factory of the settings write from another object"
+        "${base}\n 0001:00000000       ?MakeWpdAgentSettingsWrite@experimental@phase0@a0@@YAXXZ 0000000140000000 f   wpd_camera_agent_main.obj\n"
+        "factory of the settings write comes from an object other than the settings write source")
+    set(a0_settings_from_object "${base}")
+    foreach(a0_settings_symbol "?Open@WpdSettingsWriteSession@experimental@phase0@a0@@QEAAXXZ 0000000140000000 f   wpd_agent_settings_write.cpp.obj"
+            "?Execute@D810SettingsWriteController@experimental@phase0@a0@@QEAAXXZ 0000000140000000 f i wpd_agent_settings_write.obj"
+            "$unwind$?Open@WpdSettingsWriteSession@experimental@phase0@a0@@QEAAXXZ 0000000140000000     wpd_agent_settings_write.cpp.obj")
+        string(APPEND a0_settings_from_object "\n 0001:00000000       ${a0_settings_symbol}\n")
+    endforeach()
+    a0_check_map("${a0_settings_from_object}" ${engaged} a0_settings_object_violations)
+    # Only what the real map already reports may stand (the real map is reported above on its own).
+    foreach(a0_settings_violation IN LISTS a0_settings_object_violations)
+        if(a0_settings_violation MATCHES "from an object other than the settings write source" AND NOT a0_settings_violation IN_LIST violations)
+            list(APPEND failures "the map check reports the settings write from the object of its option (${a0_settings_violation})")
+        endif()
+    endforeach()
+else()
+    a0_expect_blind("the enabled settings write object added to the standard build"
+        "${base}\n 0001:00000000       ?Other@@YAXXZ 0000000140000000 f   wpd_agent_settings_write.cpp.obj\n" "standard build links the camera settings write")
+    string(REGEX REPLACE "wpd_agent_settings_write_disabled([.]cpp)?[.]obj" "wpd_agent_settings_other.obj" without_disabled_settings_write "${base}")
+    a0_expect_blind("the disabled settings write object removed from the standard build" "${without_disabled_settings_write}"
+        "must link its disabled settings write implementation")
+    a0_expect_blind("the factory of the settings write from the enabled object in the standard build"
+        "${base}\n 0001:00000000       ?MakeWpdAgentSettingsWrite@experimental@phase0@a0@@YAXXZ 0000000140000000 f   wpd_agent_settings_write.obj\n"
+        "factory of the settings write comes from an object other than the disabled settings write source")
+    foreach(a0_settings_symbol "?Open@WpdSettingsWriteSession@experimental@phase0@a0@@QEAAXXZ|WpdSettings"
+            "?Execute@D810SettingsWriteController@experimental@phase0@a0@@QEAAXXZ|D810SettingsWrite"
+            "?Admit@D810SettingsWriteGate@experimental@phase0@a0@@QEAAXXZ|D810SettingsWrite")
+        string(REPLACE "|" ";" a0_settings_fields "${a0_settings_symbol}")
+        list(GET a0_settings_fields 0 a0_settings_symbol_text)
+        list(GET a0_settings_fields 1 a0_settings_word)
+        foreach(a0_settings_object "wpd_agent_settings_write_disabled.cpp.obj" "wpd_camera_agent_main.obj")
+            a0_expect_blind("${a0_settings_word} added to the standard build (${a0_settings_object})"
+                "${base}\n 0001:00000000       ${a0_settings_symbol_text} 0000000140000000 f   ${a0_settings_object}\n" "names ${a0_settings_word}")
+        endforeach()
     endforeach()
 endif()
 if(NOT LIVE_FOCUS_ENABLED)

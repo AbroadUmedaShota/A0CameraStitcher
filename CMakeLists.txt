@@ -242,16 +242,11 @@ endif()
 # operator's confirmation; ADR-0038, ADR-0041, #351, #416). OFF by default: the standard Agent builds the disabled translation unit, which
 # returns an empty boundary, so it has no operation, no press and none of the shared settings parts. ON builds the translation unit that
 # puts the settings screen of the development preview behind that boundary. The two translation units are the only switch: no source file
-# of the Agent has a conditional compilation for it. The entries of cmake/a0_wpd_camera_agent_isolation.cmake for the two files and the
-# source checks of the ON build belong to the isolation change that follows (until then the Agent refuses to configure).
+# of the Agent has a conditional compilation for it. The unit of the option is chosen in cmake/a0_wpd_camera_agent_isolation.cmake, which
+# puts it on the allowlist; the source, map and object checks read the unit of the option (-DSETTINGS_WRITE_ENABLED below).
 option(A0_BUILD_WPD_CAMERA_AGENT_SETTINGS_WRITE "Enable the operator-confirmed camera settings write in the dedicated WPD Agent build" OFF)
 if(A0_BUILD_WPD_CAMERA_AGENT_SETTINGS_WRITE AND NOT A0_BUILD_WPD_CAMERA_AGENT)
     message(FATAL_ERROR "The camera settings write requires the WPD Camera Agent build.")
-endif()
-if(A0_BUILD_WPD_CAMERA_AGENT_SETTINGS_WRITE)
-    set(A0_WPD_CAMERA_AGENT_SETTINGS_WRITE_SOURCE src/phase0/wpd_agent_settings_write.cpp)
-else()
-    set(A0_WPD_CAMERA_AGENT_SETTINGS_WRITE_SOURCE src/phase0/wpd_agent_settings_write_disabled.cpp)
 endif()
 # The focus press of the operator screen (AF, and one fixed fine step near or far, on the camera the operator chose; ADR-0036 decision 2,
 # ADR-0050 decision 9). OFF by default: the standard Agent reads src/phase0/agent_live_focus/off and has no focus drive at all, and its
@@ -3342,6 +3337,12 @@ endif()
 #    estimate's path name nothing of the way to the camera (the frame, hand lane, placement and stage 2 hand headers included).
 #  - wpd_camera_agent_estimate_header_contracts: the estimate header holds its nine directives and its three definitions only, the body of
 #    its entrance is the fixed one, and it names no word of the file system or the record writer; it reads that one file.
+#  - wpd_camera_agent_settings_write_binary_contracts: the strings of the built Agent hold the lines of the camera settings write in the
+#    opt-in build and none in the standard one, and the development preview's lines of that write in neither.
+#  The camera settings write of the Agent (A0_BUILD_WPD_CAMERA_AGENT_SETTINGS_WRITE) is read by the source, map and object checks through
+#  -DSETTINGS_WRITE_ENABLED: its files, words, counts and whole functions (tests/wpd_camera_agent_settings_write_source.cmake and the blind
+#  copies in tests/wpd_camera_agent_settings_write_blind.cmake), the one object that may hold its symbols and record-file calls, and the
+#  isolation check that refuses the units of the wrong option.
 if(BUILD_TESTING AND A0_BUILD_WPD_CAMERA_AGENT AND MSVC)
     set(a0_agent_check_dir "${CMAKE_BINARY_DIR}/wpd_camera_agent_source_check")
     set(a0_agent_definitions "$<TARGET_PROPERTY:A0CameraStitcher.WpdCameraAgent,COMPILE_DEFINITIONS>")
@@ -3387,6 +3388,7 @@ if(BUILD_TESTING AND A0_BUILD_WPD_CAMERA_AGENT AND MSVC)
             "-DUNIT_COUNT=${a0_agent_unit_count}"
             "-DRECORDING_DESTINATION_ENABLED=${A0_BUILD_WPD_CAMERA_AGENT_RECORDING_DESTINATION}"
             "-DLIVE_FOCUS_ENABLED=${A0_BUILD_WPD_CAMERA_AGENT_LIVE_FOCUS}"
+            "-DSETTINGS_WRITE_ENABLED=${A0_BUILD_WPD_CAMERA_AGENT_SETTINGS_WRITE}"
             "-DBINARY_ROOT=${CMAKE_BINARY_DIR}"
             "-DPRODUCT_PP=${a0_agent_check_dir}/product_path.i"
             "-DCAMERA_HEADER=${CMAKE_SOURCE_DIR}/${A0_WPD_CAMERA_AGENT_CAMERA_HEADER}"
@@ -3399,6 +3401,7 @@ if(BUILD_TESTING AND A0_BUILD_WPD_CAMERA_AGENT AND MSVC)
             "-DAGENT_PP=${a0_agent_check_dir}/agent_main.i"
             "-DRECORDING_DESTINATION_ENABLED=${A0_BUILD_WPD_CAMERA_AGENT_RECORDING_DESTINATION}"
             "-DLIVE_FOCUS_ENABLED=${A0_BUILD_WPD_CAMERA_AGENT_LIVE_FOCUS}"
+            "-DSETTINGS_WRITE_ENABLED=${A0_BUILD_WPD_CAMERA_AGENT_SETTINGS_WRITE}"
             "-DWORK_DIR=${a0_agent_check_dir}/map_copies"
             -P "${CMAKE_SOURCE_DIR}/tests/wpd_camera_agent_map_tests.cmake")
     # The check reads the whole map once and again for every blindness copy, so its time follows the size of the map: the map of a Debug build
@@ -3423,6 +3426,7 @@ if(BUILD_TESTING AND A0_BUILD_WPD_CAMERA_AGENT AND MSVC)
             "-DBINARY_ROOT=${CMAKE_BINARY_DIR}"
             "-DCONFIG=$<CONFIG>"
             "-DOBJECT_UNITS=${a0_agent_object_units}"
+            "-DSETTINGS_WRITE_ENABLED=${A0_BUILD_WPD_CAMERA_AGENT_SETTINGS_WRITE}"
             -P "${CMAKE_SOURCE_DIR}/tests/wpd_camera_agent_object_tests.cmake")
     set_tests_properties(wpd_camera_agent_object_contracts PROPERTIES TIMEOUT 900)
     add_test(NAME wpd_camera_agent_entry_contracts
@@ -3445,4 +3449,17 @@ if(BUILD_TESTING AND A0_BUILD_WPD_CAMERA_AGENT AND MSVC)
             "-DSOURCE_ROOT=${CMAKE_SOURCE_DIR}"
             -P "${CMAKE_SOURCE_DIR}/tests/wpd_camera_agent_estimate_header_tests.cmake")
     set_tests_properties(wpd_camera_agent_estimate_header_contracts PROPERTIES TIMEOUT 300)
+    # The strings of the built Agent: the camera settings write has its own lines in the opt-in build and none in the standard one, and the
+    # development preview's strings of that write stand in neither (#351, #416). It reads the executable, so it runs after the build.
+    if(A0_BUILD_WPD_CAMERA_AGENT_SETTINGS_WRITE)
+        set(a0_settings_write_expect present)
+    else()
+        set(a0_settings_write_expect absent)
+    endif()
+    add_test(NAME wpd_camera_agent_settings_write_binary_contracts
+        COMMAND "${CMAKE_COMMAND}"
+            "-DBINARY=$<TARGET_FILE:A0CameraStitcher.WpdCameraAgent>"
+            "-DEXPECT=${a0_settings_write_expect}"
+            -P "${CMAKE_SOURCE_DIR}/tests/wpd_camera_agent_settings_write_binary_tests.cmake")
+    set_tests_properties(wpd_camera_agent_settings_write_binary_contracts PROPERTIES TIMEOUT 300)
 endif()

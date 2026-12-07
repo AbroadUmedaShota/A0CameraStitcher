@@ -1,6 +1,11 @@
 cmake_minimum_required(VERSION 3.24)
 # Read each object that can reach the product Agent, even if the linker discarded
 # a function. The preprocessed source check separately verifies call counts and modes.
+# -DSETTINGS_WRITE_ENABLED: the opt-in build of the camera settings write (#351, #416). Its unit is on the lists of the record files and of the
+# folder below in that build only, and in neither build is it allowed a move, a delete, a stream, a copy or a resize.
+if(NOT DEFINED SETTINGS_WRITE_ENABLED)
+    set(SETTINGS_WRITE_ENABLED OFF)
+endif()
 foreach(required DUMPBIN BINARY_ROOT CONFIG OBJECT_UNITS)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "Agent object check: ${required} is required")
@@ -17,6 +22,20 @@ set(open_objects "${lease};${main};${record}/agent_records;${record}/record_writ
 set(read_objects "${lease};${main};${record}/agent_records;${review}")
 set(write_objects "${lease};${main};${record}/record_write;${review}")
 set(stream_objects "${identity};${main};${record}/original_persist;a0_m2_fixed_composite_v2/fixed_composite_condition_v2;a0_m2_fixed_composite_v2/fixed_composite_condition_v3")
+# The camera settings write: the unit of the option reads and appends its record files and makes its folder (the shared write path, as
+# often as tests/wpd_camera_agent_settings_write_source.cmake counts), and asks for the known folder through wpd_agent_paths.hpp. The disabled
+# unit is on no list.
+set(settings_write "A0CameraStitcher.WpdCameraAgent/wpd_agent_settings_write")
+set(settings_write_disabled "A0CameraStitcher.WpdCameraAgent/wpd_agent_settings_write_disabled")
+set(folder_objects "${lease};${main};${root}")
+set(directory_objects "${lease};${record}/record_paths")
+if(SETTINGS_WRITE_ENABLED)
+    set(open_objects "${open_objects};${settings_write}")
+    set(read_objects "${read_objects};${settings_write}")
+    set(write_objects "${write_objects};${settings_write}")
+    set(folder_objects "${folder_objects};${settings_write}")
+    set(directory_objects "${directory_objects};${settings_write}")
+endif()
 
 function(a0_check_agent_object unit symbols out)
     set(violations "")
@@ -38,9 +57,9 @@ function(a0_check_agent_object unit symbols out)
         elseif(name MATCHES "^(WriteFile(Ex|Gather)?|FlushFileBuffers)$")
             set(allowed "${write_objects}")
         elseif(name MATCHES "^SHGetKnownFolderPath$")
-            set(allowed "${lease};${main};${root}")
+            set(allowed "${folder_objects}")
         elseif(name MATCHES "^CreateDirectory(Ex|Transacted)?[AW]?$")
-            set(allowed "${lease};${record}/record_paths")
+            set(allowed "${directory_objects}")
         elseif(name MATCHES "^MoveFile(Ex|Transacted|WithProgress)?[AW]?$")
             set(allowed "${record}/record_write")
         elseif(name MATCHES "^SetEndOfFile$")
@@ -77,6 +96,32 @@ if(main_result OR NOT unexpected MATCHES "CreateFileW" OR NOT private MATCHES "p
     message(FATAL_ERROR "Agent object check: the synthetic symbol table did not distinguish allowed and forbidden references")
 endif()
 
+# The units of the camera settings write, with synthetic symbol tables (both builds): the unit of the option has the record-file calls and
+# the folder only in the opt-in build; neither unit has any other file function; the disabled unit has none.
+function(a0_expect_object unit name wanted label)
+    a0_check_agent_object("${unit}" "00A 00000000 UNDEF notype () External | ${name}" result)
+    if(wanted STREQUAL "refused" AND NOT result MATCHES "unapproved external")
+        message(FATAL_ERROR "Agent object check: ${label}: ${name} from ${unit} is not refused")
+    endif()
+    if(wanted STREQUAL "allowed" AND result)
+        message(FATAL_ERROR "Agent object check: ${label}: ${name} from ${unit} is refused (${result})")
+    endif()
+endfunction()
+foreach(a0_name __imp_CreateFileW __imp_ReadFile __imp_WriteFile __imp_FlushFileBuffers __imp_CreateDirectoryW __imp_SHGetKnownFolderPath)
+    if(SETTINGS_WRITE_ENABLED)
+        a0_expect_object("${settings_write}" "${a0_name}" allowed "the unit of the option")
+    else()
+        a0_expect_object("${settings_write}" "${a0_name}" refused "the standard build holds no settings write unit")
+    endif()
+    a0_expect_object("${settings_write_disabled}" "${a0_name}" refused "the disabled unit")
+endforeach()
+foreach(a0_name __imp_MoveFileW __imp_MoveFileExW __imp_DeleteFileW __imp_SetEndOfFile __imp_SetFileInformationByHandle __imp_CopyFileW
+        __std_fs_remove __std_fs_create_directory __std_fs_rename __std_fs_copy_file _wfopen fopen "?_Fiopen@std@@YAPEAU_iobuf@@PEB_WHH@Z"
+        __imp_CreateHardLinkW __imp_DeviceIoControl)
+    a0_expect_object("${settings_write}" "${a0_name}" refused "the unit of the option")
+    a0_expect_object("${settings_write_disabled}" "${a0_name}" refused "the disabled unit")
+endforeach()
+
 string(REPLACE "|" ";" units "${OBJECT_UNITS}")
 foreach(entry IN LISTS units)
     string(REGEX MATCH "^([^/]+)/([^/]+)[.]cpp$" descriptor "${entry}")
@@ -111,4 +156,10 @@ foreach(entry IN LISTS units)
         message(FATAL_ERROR "Agent object check: ${unit}: ${violations}")
     endif()
 endforeach()
+if(SETTINGS_WRITE_ENABLED AND NOT "${OBJECT_UNITS}" MATCHES "A0CameraStitcher[.]WpdCameraAgent/wpd_agent_settings_write[.]cpp")
+    message(FATAL_ERROR "Agent object check: the opt-in build has no object of the settings write unit to inspect")
+endif()
+if(NOT SETTINGS_WRITE_ENABLED AND NOT "${OBJECT_UNITS}" MATCHES "A0CameraStitcher[.]WpdCameraAgent/wpd_agent_settings_write_disabled[.]cpp")
+    message(FATAL_ERROR "Agent object check: the standard build has no object of the disabled settings write unit to inspect")
+endif()
 message(STATUS "Agent object check: inspected every object and the synthetic symbol table")
