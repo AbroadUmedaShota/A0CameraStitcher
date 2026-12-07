@@ -1653,6 +1653,20 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME d810_settings_write_contracts COMMAND a0_d810_settings_write_tests)
     set_tests_properties(d810_settings_write_contracts PROPERTIES TIMEOUT 600)
+    # The development preview and the operator app's Camera Agent make the same plan, writes, record, panel, controls and sentences for the
+    # camera settings write (#416, #351). The development side is assembled without a window over the synthetic bodies of
+    # tests/settings_write_fake_bodies.hpp; the operator side is an insertion slot (RunOperator) that is not wired yet: the agreement test fails
+    # until it is, and is never skipped. The first test needs no operator side. Argument 1 is the repository root (the window's source is read).
+    add_executable(a0_settings_write_dev_operator_agreement_tests tests/settings_write_dev_operator_agreement_tests.cpp)
+    target_compile_definitions(a0_settings_write_dev_operator_agreement_tests PRIVATE A0_ENABLE_WPD_SETTINGS_WRITE=1)
+    target_include_directories(a0_settings_write_dev_operator_agreement_tests PRIVATE src/phase0/include src/common/include tests)
+    target_link_libraries(a0_settings_write_dev_operator_agreement_tests PRIVATE a0_wpd_live_view_transfer ole32 shell32 PortableDeviceGuids)
+    if(MSVC)
+        target_compile_options(a0_settings_write_dev_operator_agreement_tests PRIVATE /W4 /permissive- /EHsc /utf-8)
+    endif()
+    add_test(NAME settings_write_dev_assembly_contracts COMMAND a0_settings_write_dev_operator_agreement_tests "${CMAKE_SOURCE_DIR}" dev)
+    add_test(NAME settings_write_dev_operator_agreement COMMAND a0_settings_write_dev_operator_agreement_tests "${CMAKE_SOURCE_DIR}" agreement)
+    set_tests_properties(settings_write_dev_assembly_contracts settings_write_dev_operator_agreement PROPERTIES TIMEOUT 600)
     # The sentences of the shared settings parts as the v3 pipe carries them (#416): every one fits the 512 bytes of a pipe sentence
     # and its text rules. It reads the screen header itself (its literals), so a new sentence is checked without a change here.
     add_executable(a0_settings_write_wire_text_tests tests/settings_write_wire_text_tests.cpp)
