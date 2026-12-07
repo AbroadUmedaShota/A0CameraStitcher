@@ -3298,12 +3298,13 @@ endif()
 #    and tests/wpd_camera_agent_product_path_probe.cpp (the product camera, its core and its gate), with the definitions, include paths and
 #    options of the Agent target. They run on every build, so the text that the checks read is never older than the headers.
 #  - wpd_camera_agent_source_contracts: forbidden words, #if, environment and registry reads, and the one send port behind the gate, over all
-#    of those translation units.
+#    of those translation units; the names of the estimate of the live C at their fixed paths and counts only (the main gives its entrance).
 #  - wpd_camera_agent_map_contracts: the linker map of the Agent holds no development, SDK, card-deletion or environment-reading symbol, no
-#    condition writer or development capture path, and holds the stage 3 dispatcher.
+#    condition writer or development capture path, the estimate of the live C from the main object only, and holds the stage 3 dispatcher.
 #  - wpd_camera_agent_entry_contracts: three options only, arguments checked before the lease, the stage 3 dispatcher and session in the
 #    main; bad invocations exit with 2.
-#  - wpd_camera_agent_session_contracts: the session source does not call a function that sends to the camera.
+#  - wpd_camera_agent_session_contracts: the session source does not call a function that sends to the camera, and the files of the
+#    estimate's path name nothing of the way to the camera.
 if(BUILD_TESTING AND A0_BUILD_WPD_CAMERA_AGENT AND MSVC)
     set(a0_agent_check_dir "${CMAKE_BINARY_DIR}/wpd_camera_agent_source_check")
     set(a0_agent_definitions "$<TARGET_PROPERTY:A0CameraStitcher.WpdCameraAgent,COMPILE_DEFINITIONS>")
