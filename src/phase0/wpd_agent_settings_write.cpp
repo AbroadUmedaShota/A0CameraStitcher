@@ -396,7 +396,8 @@ private:
     D810SettingsHostConditions Host(const Conditions& cond) const {
         D810SettingsHostConditions host;
         host.close_failed = CloseFailed();
-        host.ready = cond.ready && !host.close_failed;
+        // As the preview's CanReadSettings: no read or write of this screen runs, no camera failed to close, and what the session knows.
+        host.ready = cond.ready && !screen_->Busy() && !host.close_failed;
         host.shown = cond.shown;
         host.live_stoppable = cond.live_stoppable;
         host.live_stopped_and_closed = cond.live_stopped_and_closed;
