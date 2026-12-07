@@ -130,6 +130,8 @@ Stage2View StageTwoViewOf(const WpdAgentV3StatePayload& fixture) {
         switch (fixture.placement.source) {
         case WpdAgentV3PlacementSource::FixedCondition: placement.source = LivePlacementSource::fixed_condition; break;
         case WpdAgentV3PlacementSource::Manual: placement.source = LivePlacementSource::manual; break;
+        case WpdAgentV3PlacementSource::AutoStart: placement.source = LivePlacementSource::auto_start; break;
+        case WpdAgentV3PlacementSource::AutoButton: placement.source = LivePlacementSource::auto_button; break;
         default: placement.source = LivePlacementSource::after_capture; break;
         }
         placement.serial = fixture.placement.serial;
@@ -465,7 +467,8 @@ public:
         request.press_id = std::string(32 - id.size(), '0') + id;
         if (press == Press::ReleaseCameraHold) request.seen_hold_serial = serial;
         else if (press == Press::ApproveCaptureSettings) request.seen_settings_serial = serial;
-        else if (press == Press::CapturePair || press == Press::ReturnToAutomatic || press == Press::StepPosition)
+        else if (press == Press::CapturePair || press == Press::ReturnToAutomatic || press == Press::StepPosition ||
+            press == Press::AutoAdjust)
             request.seen_serial = serial;
         const auto received = ParseWpdAgentV3Response(dispatcher_->Handle(BuildWpdAgentV3Request(request)),
             Expect::ForPress(request.request_id, WpdAgentV3PressPayloadOf(request)));
@@ -694,6 +697,8 @@ void AgreeLive() {
         rig.ReleaseHolds();
         rig.Approve(SameSettings());
         rig.Agree("state-live-ready.response.json");
+        // The same live after the estimate button: the stage 2 view says the position came from it (auto-button, serial 1).
+        rig.Agree("state-live-auto-adjusted.response.json");
         agreed += rig.agreed_fixtures;
     }
 }

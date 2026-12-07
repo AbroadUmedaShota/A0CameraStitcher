@@ -214,6 +214,8 @@ struct SessionFacts {
     bool settings_mismatch{};
     bool hold_unreadable{};
     bool hold_move_fails{};
+    // No condition is read, or it has no live estimate: AutoAdjust is refused with autoAdjustUnavailable.
+    bool no_live_estimate{};
     std::uint32_t placement{};
     std::uint32_t settings{};
     std::vector<std::uint32_t> holds;
@@ -227,7 +229,8 @@ SessionFacts Facts(std::string_view precondition, std::string_view example) {
     facts.rebaking = precondition == "liveRebaking";
     facts.settings_write_hold = precondition == "liveSettingsWriteHold";
     facts.settings_mismatch = precondition == "endedSettingsMismatch";
-    facts.placement = facts.manual ? 2U : 0U;
+    facts.no_live_estimate = precondition == "liveNoLiveEstimate";
+    facts.placement = facts.manual ? 2U : precondition == "liveAutoAdjusted" ? 1U : 0U;
     if (precondition == "liveSettingsPending") facts.settings = 73519U;
     if (facts.settings_mismatch) facts.settings = 90246U;
     if (precondition == "held") facts.holds = {48172U};
@@ -266,6 +269,12 @@ std::optional<Code> RefusalOf(const SessionFacts& facts, const WpdAgentV3Request
     case Press::ReturnToAutomatic:
         if (!facts.live) return Code::LiveNotRunning;
         if (!facts.manual) return Code::NoManualPosition;
+        break;
+    case Press::AutoAdjust:
+        // The order of the stage 3 session: a capture (above), a stopped live, then no estimate to ask for. A stale seenSerial
+        // is not a refusal: the press is taken and the composite rows say it, as for a hand step.
+        if (!facts.live) return Code::LiveNotRunning;
+        if (facts.no_live_estimate) return Code::AutoAdjustUnavailable;
         break;
     case Press::ReleaseCameraHold:
         if (facts.live) return Code::LiveRunning;
@@ -410,7 +419,7 @@ void CheckCases(const JsonValue& index, const fs::path& fixtures, const std::vec
             Check(false, id, error.what());
         }
     }
-    Check(accepts == 46 && refusals == 28 && reader_cases == 2, "fixture case counts");
+    Check(accepts == 48 && refusals == 30 && reader_cases == 2, "fixture case counts");
 }
 
 void CheckVersions(const JsonValue& index, const fs::path& fixtures, const fs::path& old_fixtures,
@@ -455,6 +464,40 @@ void CheckClientValidation(const fs::path& fixtures, const std::vector<std::stri
         const auto unknown = ParseWpdAgentV3Request(Write(request), aliases);
         Check(!unknown.ok && unknown.rejection == Rejection::UnknownCameraAlias, file, "registered cameras only");
     }
+    // The estimate button carries the press id and the seen serial, and nothing a person or a screen could set: a number, a
+    // position, a step, a time or a camera is an extra field.
+    {
+        const auto base = Parse(ReadFile(fixtures / "press-auto-adjust.request.json"));
+        for (const auto& [field, value] : {std::pair{"step", Value(JsonKind::number, "10")}, std::pair{"waitMs", Value(JsonKind::number, "500")},
+                 std::pair{"x", Value(JsonKind::number, "1")}, std::pair{"cameraAlias", Value(JsonKind::string, "CAM-B")}}) {
+            auto request = base;
+            At(request, {"payload"}).object[field] = value;
+            const auto extra = ParseWpdAgentV3Request(Write(request), aliases);
+            Check(!extra.ok && extra.rejection == Rejection::UnexpectedField, "AutoAdjust takes no value", field);
+        }
+        auto missing = base;
+        At(missing, {"payload"}).object.erase("seenSerial");
+        const auto without = ParseWpdAgentV3Request(Write(missing), aliases);
+        Check(!without.ok && without.rejection == Rejection::UnexpectedField, "AutoAdjust needs the seen serial");
+        auto typed = base;
+        At(typed, {"payload", "seenSerial"}) = Value(JsonKind::string, "0");
+        const auto wrong = ParseWpdAgentV3Request(Write(typed), aliases);
+        Check(!wrong.ok && wrong.rejection == Rejection::InvalidFieldType, "the seen serial of AutoAdjust is a number");
+        const auto parsed = ParseWpdAgentV3Request(Write(base), aliases);
+        Check(parsed.ok && parsed.request.press == Press::AutoAdjust && parsed.request.seen_serial == 0U && parsed.request.camera_alias.empty(),
+            "AutoAdjust reads its seen serial only");
+        bool refused_code = false;
+        try {
+            (void)BuildWpdAgentV3PressNotAllowed("wd-0016", Press::AutoAdjust, Code::FocusUnavailable);
+        } catch (const WpdAgentBuildError&) {
+            refused_code = true;
+        }
+        Check(refused_code, "AutoAdjust is refused only with its own codes");
+        Check(BuildWpdAgentV3PressNotAllowed("wd-0016", Press::AutoAdjust, Code::AutoAdjustUnavailable)
+                  .ends_with(R"("payload":{"detail":"the press is not allowed in the current state","code":"autoAdjustUnavailable"}})"),
+            "the refusal of AutoAdjust carries autoAdjustUnavailable");
+    }
+
     const auto hello_request = ParseWpdAgentV3Request(ReadFile(fixtures / "hello.request.json"), aliases);
     const auto hello = Expect(hello_request.request, aliases);
     const auto capture_request = ParseWpdAgentV3Request(ReadFile(fixtures / "refuse-capture-live-not-running.request.json"), aliases);
@@ -529,6 +572,34 @@ void CheckClientValidation(const fs::path& fixtures, const std::vector<std::stri
         {"payload", "capture", "result"}, JsonValue{});
     mutate("state-live-manual.response.json", state, "10 return to automatic requires a manual position",
         {"payload", "placement", "source"}, Value(JsonKind::string, "fixed-condition"));
+    // Check 16: the estimate button is offered only to a running live outside a capture.
+    for (const char* file : {"state-initial.response.json", "state-capture-capturing.response.json"}) {
+        CheckMutation(fixtures, file, state, "16 AutoAdjust needs a running live outside a capture",
+            [](JsonValue& root) {
+                auto& row = At(root, {"payload", "presses", "10"}).object;
+                Check(row.at("press").string == "AutoAdjust", "the eleventh press is AutoAdjust");
+                row.at("allowed") = Value(JsonKind::boolean, {}, true);
+                row.at("reason") = Value(JsonKind::string);
+            });
+    }
+    // The two positions from the estimate read back, and a source that is not one of the six is not.
+    for (const char* source : {"auto-start", "auto-button"}) {
+        auto shown = Parse(ReadFile(fixtures / "state-live-auto-adjusted.response.json"));
+        At(shown, {"payload", "placement", "source"}) = Value(JsonKind::string, source);
+        const auto read = ParseWpdAgentV3Response(Write(shown), state);
+        const auto* payload = read.ok ? std::get_if<WpdAgentV3StatePayload>(&read.response.payload) : nullptr;
+        Check(payload && WpdAgentV3PlacementSourceName(payload->placement.source) == source, "an estimated position reads back", source);
+    }
+    mutate("state-live-auto-adjusted.response.json", state, "10 a placement source is one of the six",
+        {"payload", "placement", "source"}, Value(JsonKind::string, "auto"));
+    // An Agent or a sample of the table of ten presses (before AutoAdjust) is not this agreement: its hello and its state are
+    // refused, so the client stops at the hello and uses no Agent of the other table.
+    CheckMutation(fixtures, "hello.response.json", hello, "the hello of the table of ten presses",
+        [](JsonValue& root) { At(root, {"payload", "presses"}).array.pop_back(); });
+    CheckMutation(fixtures, "hello.response.json", hello, "the hello of the sixteen refusal codes",
+        [](JsonValue& root) { At(root, {"payload", "pressRefusals"}).array.pop_back(); });
+    CheckMutation(fixtures, "state-live.response.json", state, "the state of the table of ten presses",
+        [](JsonValue& root) { At(root, {"payload", "presses"}).array.pop_back(); });
     mutate("state-live.response.json", state, "11 unread settings have no serial",
         {"payload", "settings", "settingsSerial"}, Value(JsonKind::number, "1"));
     mutate("state-live-manual.response.json", state, "12 absent photo tilt cannot be old",
@@ -670,6 +741,15 @@ void CheckFocusPressLedger(const std::vector<std::string>& aliases) {
         Check(ledger.Remember(Press::FocusNear, PressId(0x200000U + i)) == Outcome::Fresh, "fill focus ledger");
     }
     Check(ledger.FocusSize() == 65536U, "focus ledger capacity");
+    // The estimate button is in the step table: a press of it while an estimate runs is taken and does nothing, and many of them
+    // leave the control table to the capture and the start.
+    const auto control_before = ledger.ControlSize();
+    const auto step_before = ledger.StepSize();
+    Check(ledger.Remember(Press::AutoAdjust, PressId(0x300000U)) == Outcome::Fresh && ledger.StepSize() == step_before + 1U &&
+        ledger.ControlSize() == control_before, "AutoAdjust is remembered in the step table");
+    Check(ledger.Remember(Press::StepPosition, PressId(0x300000U)) == Outcome::AlreadySeen &&
+        ledger.Remember(Press::StartLive, PressId(0x300000U)) == Outcome::AlreadySeen,
+        "an AutoAdjust id is single-use across the tables");
     press.press = Press::FocusFar;
     press.press_id = PressId(3);
     Check(WpdAgentV3JudgePress(press, ledger, aliases, busy).rejection == Rejection::PressIdTableFull,

@@ -239,6 +239,15 @@ std::optional<std::string_view> ExpectedPressReason(const JsonValue& state, std:
         }
         return PressRefusalText("focusUnavailable");
     }
+    if (name == "AutoAdjust") {
+        // The estimate button, in the session's order after a capture: a stopped live, then no estimate to ask for. In the fixtures
+        // every read condition has a live estimate and the Agent has the estimate, so no estimate is "no condition read" (placement
+        // none). An estimate that runs, a position from the photos that waits to be drawn and a hand that moves do not refuse the
+        // row: the press is taken and the composite rows say it, as in the development preview.
+        if (!AllCameras(state, "live")) return PressRefusalText("liveNotRunning");
+        if (StringField(Field(state, "placement"), "source") == "none") return PressRefusalText("autoAdjustUnavailable");
+        return std::string_view{};
+    }
     throw std::runtime_error("unknown press in fixture");
 }
 
@@ -365,7 +374,7 @@ void CheckPressRefusals(const fs::path& root) {
     const auto index = ReadFixture(root / "index.json");
     const auto& codes = Field(index, "pressNotAllowedCodes").array;
     const auto& refusals = Field(Field(hello, "payload"), "pressRefusals").array;
-    Require(codes.size() == 16 && refusals.size() == codes.size(), "wrong fixture refusal count");
+    Require(codes.size() == 17 && refusals.size() == codes.size(), "wrong fixture refusal count");
     Require(text::kPressRefusals.size() == codes.size(), "wrong generated refusal count");
     for (std::size_t i = 0; i < codes.size(); ++i) {
         const auto& entry = text::kPressRefusals[i];
