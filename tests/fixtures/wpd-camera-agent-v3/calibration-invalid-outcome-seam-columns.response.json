@@ -1,0 +1,96 @@
+{
+  "schemaVersion": "a0.camera-agent.wpd-dual.v3",
+  "simulation": false,
+  "marker": "WpdDual",
+  "requestId": "wd-0910",
+  "success": true,
+  "resultCode": "Calibration",
+  "payload": {
+    "phase": "result",
+    "flowSerial": 481265,
+    "entryRows": [
+      {
+        "kind": "text",
+        "text": "校正は、カメラを設置した後、カメラを動かした後、アプリが勧めた時に行います。図面を替えるたびには要りません。"
+      },
+      {
+        "kind": "text",
+        "text": "校正の間は、カメラの高さ・ピントリング・ズームに触らないでください。"
+      },
+      {
+        "kind": "text",
+        "text": "校正の直後の水準器は前の値のままです。新しくするには、図面を外してマットだけで 1 回撮ってください。"
+      }
+    ],
+    "rows": [
+      {
+        "kind": "head",
+        "text": "この校正は使えます"
+      },
+      {
+        "kind": "number",
+        "text": "A に対する B の位置の変化: 図面の右へ約 0.4 mm、上下は上へ約 0.1 mm、回り 約 0.1°（画面で見て時計回り）"
+      },
+      {
+        "kind": "number",
+        "text": "重なりの幅: いちばん狭い行で約 20 mm"
+      },
+      {
+        "kind": "number",
+        "text": "継ぎ目のずれ: 基準内（最大 0.4 px、基準 1 px）"
+      },
+      {
+        "kind": "warning",
+        "text": "確定すると、前の校正へは今はボタンで戻せません（もう一度校正が要ります）。"
+      }
+    ],
+    "busy": false,
+    "choices": [
+      {
+        "action": "use",
+        "label": "この校正を使う",
+        "enabled": true,
+        "reason": "",
+        "safe": false
+      },
+      {
+        "action": "retake",
+        "label": "撮り直す",
+        "enabled": true,
+        "reason": "",
+        "safe": false
+      },
+      {
+        "action": "quit",
+        "label": "やめる（前の校正のまま）",
+        "enabled": true,
+        "reason": "",
+        "safe": true
+      }
+    ],
+    "outcome": {
+      "outcomeId": 733140,
+      "verdict": "usable",
+      "unverifiedKind": "none",
+      "runId": "run-222-2",
+      "images": [
+        {
+          "part": "seamCrops",
+          "sha256": "9f2b6d1e0a7c4835b1d9e6f40a2c7b5d8e13f6a49c0b7d2e5f81a3c6b9d04e72",
+          "bytes": 644
+        }
+      ],
+      "seamColumns": {
+        "newPx": 16,
+        "previousPx": 17
+      }
+    },
+    "inForce": {
+      "sequence": 3,
+      "mark": "checked",
+      "chip": "",
+      "rows": []
+    },
+    "suggest": null
+  }
+}
