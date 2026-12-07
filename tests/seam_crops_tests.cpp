@@ -12,6 +12,7 @@
 #include "a0/phase0/experimental/seam_crops_export.hpp"
 #include "a0/phase0/experimental/live_registration_display.hpp"
 #include "a0/phase0/experimental/pair_review_registration.hpp"
+#include "a0/phase0/experimental/seam_view.hpp"
 #include "a0/phase0/experimental/still_review_launch.hpp"
 #include "a0/phase0/phase0.hpp"
 #include "registered_review_fixture.hpp"
@@ -20,6 +21,7 @@
 #include <wincodec.h>
 #include <wrl/client.h>
 #include <algorithm>
+#include <array>
 #include <fstream>
 #include <functional>
 #include <iostream>
@@ -233,6 +235,44 @@ void WriteJpeg(const fs::path& path,const BgrImage& image){
     Hr(frame->WritePixels(image.height,image.width*3,static_cast<UINT>(image.bgr.size()),const_cast<BYTE*>(image.bgr.data())));Hr(frame->Commit());Hr(encoder->Commit());
 }
 
+// The plan of the crops is where ExtractSeamCrops cuts them, for the same reports; the focus point of the command that goes to the seam; the cell
+// that the export and the seam window share.
+void Plan(){
+    const auto composite=Pattern(200,120);
+    std::vector<std::uint32_t> varying(120);
+    for(size_t row=0;row<varying.size();++row)varying[row]=static_cast<std::uint32_t>(60+row/4);
+    const std::vector<std::pair<SavedStillReview,std::array<std::uint32_t,2>>> cases{
+        {FixedRecord(200,120,100),{41,40}},{FixedRecord(200,120,100),{41,500}},{FixedRecord(200,120,3),{41,30}},{LensRecord(200,120,77),{21,30}},
+        {SearchedRecord(200,120,varying),{41,40}}};
+    for(const auto& [record,cell]:cases){
+        const auto plan=PlanSeamCrops(record,200,120,cell[0],cell[1]);
+        const auto crops=ExtractSeamCrops(record,composite,cell[0],cell[1]);
+        Check(plan.has_value() && crops.has_value());
+        if(!plan || !crops)continue;
+        for(size_t i=0;i<3;++i){
+            const auto& rect=plan->crop[i];const auto& crop=crops->crop[i];
+            Check(rect.left==crop.left && rect.top==crop.top && rect.width==crop.image.width && rect.height==crop.image.height &&
+                rect.seam_column==crop.seam_column && rect.center_index==crop.center_index);
+        }
+    }
+    // What has no plan has no crops.
+    Check(!PlanSeamCrops(FixedRecord(200,120,200),200,120,41,40) && !PlanSeamCrops(SearchedRecord(200,120,{}),200,120,41,40));
+    Check(!PlanSeamCrops(FixedRecord(200,120,100),200,120,0,40) && !PlanSeamCrops(FixedRecord(200,120,100),200,120,41,0) && !PlanSeamCrops(FixedRecord(200,120,100),200,0,41,40));
+    // The cell is the export's: 481 x 640 with a gap of 8.
+    Check(kSeamCropCellWidth==481 && kSeamCropCellHeight==640 && kSeamCropCellGap==8);
+    Check(px::kSeamCropExportWidth==kSeamCropCellWidth && px::kSeamCropExportHeight==kSeamCropCellHeight && px::kSeamCropExportGap==kSeamCropCellGap);
+    // The seam at the middle row of a report that records it, else the middle of the overlap (width of A and the translation of B).
+    auto searched=SearchedRecord(200,120,std::vector<std::uint32_t>(120,10));searched.blend->seam_x[60]=77;searched.source_width=150;searched.translation_x=30;
+    auto focus=SeamFocusPoint(searched);Check(focus.x==77.5 && focus.y==60.0);
+    focus=OverlapCentrePoint(searched);Check(focus.x==90.0 && focus.y==60.0);
+    auto fixed=FixedRecord(200,120,100);fixed.source_width=150;fixed.translation_x=-10;
+    focus=SeamFocusPoint(fixed);Check(focus.x==70.0 && focus.y==60.0);
+    auto empty=SearchedRecord(200,120,{});empty.source_width=150;empty.translation_x=30;
+    focus=SeamFocusPoint(empty);Check(focus.x==90.0 && focus.y==60.0);
+    // The label over a crop.
+    Check(px::seam_view_text::CropLabel(0,0,640,481)=="上 行 0〜639 / 中央の列 481");
+    Check(px::seam_view_text::CropLabel(1,30,40,100)=="中 行 30〜69 / 中央の列 100" && px::seam_view_text::CropLabel(2,5,1,7)=="下 行 5〜5 / 中央の列 7");
+}
 void Png(const fs::path& root){
     const auto composite=Pattern(120,90);
     const auto crops=ExtractSeamCrops(FixedRecord(120,90,60),composite,31,30);
@@ -611,6 +651,47 @@ fs::path AsV8(const fs::path& root,const StillReviewResult& made,const std::stri
     fs::copy_file(made.jpeg,folder/"uncalibrated-review.jpg",fs::copy_options::overwrite_existing);
     return folder/"uncalibrated-review.json";
 }
+// MakeSeamView of a registered report written by the real writer: the plan, the focus point, the sentences and the numbers panel of the
+// window's own functions, and what it says of a report that has no seam column or is not registered.
+void SeamViewOfRegistered(const fs::path& report){
+    const auto saved=LoadSavedStillReview(report);
+    Check(saved.fixed_composite_registration.has_value() && saved.blend.has_value());
+    if(!saved.fixed_composite_registration || !saved.blend)return;
+    const auto& registration=*saved.fixed_composite_registration;
+    const auto view=px::MakeSeamView(saved,true);
+    Check(view.usable && view.seam_available && view.unavailable_reason.empty());
+    Check(view.width==saved.width && view.height==saved.height);
+    Check(view.cell.width==px::kSeamCropExportWidth && view.cell.height==px::kSeamCropExportHeight && view.cell.gap==px::kSeamCropExportGap);
+    Check(view.column==registration.seam_column && SeamColumnAtRow(saved,saved.height/2)==view.column);
+    const auto focus=SeamFocusPoint(saved);
+    Check(view.point.x==focus.x && view.point.y==focus.y && focus.x==registration.seam_column+0.5 && focus.y==saved.height/2.0);
+    const auto plan=PlanSeamCrops(saved,saved.width,saved.height,view.cell.width,view.cell.height);
+    Check(plan.has_value());
+    if(plan)for(size_t i=0;i<3;++i){
+        const auto& crop=view.crops[i];const auto& rect=plan->crop[i];
+        Check(crop.slot==static_cast<SeamCropSlot>(i) && crop.left==rect.left && crop.top==rect.top && crop.width==rect.width && crop.height==rect.height && crop.seam_index==rect.center_index);
+        Check(crop.left+crop.seam_index==registration.seam_column && crop.label==px::seam_view_text::CropLabel(i,rect.top,rect.height,rect.seam_column));
+    }
+    // The sentences: the title says what the JPEG did not use, with no pair id; the two lines; the summary; the panel starts with the status lines.
+    Check(view.title==px::seam_view_text::WindowTitle(px::HandPositionNotUsed(registration)) && (saved.pair_id.empty() || view.title.find(saved.pair_id)==std::string::npos));
+    Check(view.help==std::vector<std::string>{std::string(px::seam_view_text::kHelpLine),std::string(px::seam_view_text::kSecondHelpLine)});
+    Check(view.summary==std::vector<std::string>{px::SeamViewSummaryLine(saved)});
+    StillReviewResult shown;shown.fixed_composite_registration=registration;
+    const auto described=px::DescribeRegistrationReview(shown);
+    Check(view.lines==px::SeamViewPanelLines(saved,true) && view.lines.size()>described.status.size() && !described.status.empty());
+    Check(std::equal(described.status.begin(),described.status.end(),view.lines.begin()));
+    Check(std::find(view.lines.begin(),view.lines.end(),px::SeamViewBrightnessLine(*saved.blend))!=view.lines.end());
+    for(const auto& warning:described.warnings)Check(std::find(view.lines.begin(),view.lines.end(),warning)!=view.lines.end());
+    Check(view.labels.fit=="全体表示" && view.labels.crops_back=="全体表示に戻る" && view.notices.crops_back=="全体表示に戻しました。");
+    // A report that records no seam column: usable, but no seam and no crops, and the reason is said.
+    auto linear=saved;linear.blend.reset();
+    const auto none=px::MakeSeamView(linear,true);
+    Check(none.usable && !none.seam_available && none.unavailable_reason==px::seam_view_text::kNoticeCropsUnavailable && none.crops[0].width==0 && !none.lines.empty());
+    // A report that is not v8 or v9: nothing of the numbers, only the fixed words.
+    auto plain=saved;plain.fixed_composite_registration.reset();
+    const auto bare=px::MakeSeamView(plain,true);
+    Check(!bare.usable && !bare.seam_available && bare.lines.empty() && bare.title.empty() && bare.labels.open==px::seam_view_text::kButtonOpen);
+}
 void Registered(const fs::path& root,const fs::path& inspector,const fs::path& fixture){
     namespace rf=registered_review_fixture;
     fs::create_directories(root);
@@ -627,6 +708,7 @@ void Registered(const fs::path& root,const fs::path& inspector,const fs::path& f
         hand_request.fixed_composite_registration->confirmed_position=rf::HandPosition(settings);
         const auto by_hand=WriteUncalibratedStillReview(hand_request);
         Check(ReadBytes(made.jpeg)!=ReadBytes(by_hand.jpeg));   // the position changed the saved JPEG: the two cases do not show the same picture
+        SeamViewOfRegistered(made.report);SeamViewOfRegistered(by_hand.report);
         const std::vector<fs::path> guarded{settings.folder,fixture};
         OneRegistered(root,inspector,made.report,turned,name,{"v11",false},guarded);
         OneRegistered(root,inspector,by_hand.report,turned,name+"-hand",{"v11",true},guarded);
@@ -989,7 +1071,7 @@ int main(int argc,char** argv){
             Check(argc==4);
             OpenSection(root/"open",fs::path(argv[1]),fs::path(argv[2]));
         }else{
-        Rows();Columns();Pixels();
+        Rows();Columns();Pixels();Plan();
         Png(root);
         RealReview(root/"real",argc>1?fs::path(argv[1]):fs::path());
         if(argc>2)Registered(root/"registered",fs::path(argv[1]),fs::path(argv[2]));
