@@ -111,13 +111,13 @@ set(settings_write_on_raw_changes
     [==[an include taken out of the settings write source~~raw~~cpp~~~~#include <thread>~~~~directive '#include <thread>' 0 times]==]
     [==[a call of a write entrance of the controller in the source~~raw~~cpp~~void injected(){controller_->WriteSteps()@SC@}~~~~~~WriteSteps stands 1 times in the settings write source]==]
     [==[the confirmation asked twice~~raw~~cpp~~~~screen_->ConfirmShownPlan(ready)~~screen_->ConfirmShownPlan(ready) && screen_->ConfirmShownPlan(ready)~~ConfirmShownPlan stands 2 times in the settings write source]==]
-    [==[the press that ignores a running capture~~raw~~cpp~~~~if (cond.capture_running) return refuse(Code::CaptureRunning);~~~~the press is not the fixed function]==]
+    [==[the press that ignores a running capture~~raw~~cpp~~~~if (cond.capture_running) return refuse(Code::CaptureRunning)@SC@~~~~the press is not the fixed function]==]
     [==[a second press function~~raw~~cpp~~WpdAgentSettingsWritePress Press(const WpdAgentV3Request& request, const Conditions& cond, Clock::time_point now) { return {}@SC@ }~~~~~~the press is defined 2 times]==]
-    [==[the lookup of the cameras that keeps a foreign camera~~raw~~cpp~~~~if (index > 1U) continue;~~~~the lookup of the cameras is not the fixed function]==]
+    [==[the lookup of the cameras that keeps a foreign camera~~raw~~cpp~~~~if (index > 1U) continue@SC@~~~~the lookup of the cameras is not the fixed function]==]
     [==[the discovery that opens a camera for writing~~raw~~cpp~~~~OpenDevice(candidate, GENERIC_READ)~~OpenDevice(candidate, GENERIC_READ | GENERIC_WRITE)~~the lookup of the cameras is not the fixed function]==]
-    [==[the factory without the check of the lease~~raw~~cpp~~~~if (lease.RecoveredAbandonedOwner()) return {};~~~~the factory is not the fixed function]==]
-    [==[the lifetime check that always allows~~raw~~cpp~~~~return Clock::now() + kLongestWrite + close_budget < shared_->expires;~~return true;~~lifetime permits is not the fixed function]==]
-    [==[the record that cannot be written made to succeed~~raw~~cpp~~~~bool Append(const std::string&) override { return false; }~~bool Append(const std::string&) override { return true; }~~the record that cannot be written is not the fixed function]==]
+    [==[the factory without the check of the lease~~raw~~cpp~~~~if (lease.RecoveredAbandonedOwner()) return {}@SC@~~~~the factory is not the fixed function]==]
+    [==[the lifetime check that always allows~~raw~~cpp~~~~return Clock::now() + kLongestWrite + close_budget < shared_->expires@SC@~~return true@SC@~~lifetime permits is not the fixed function]==]
+    [==[the record that cannot be written made to succeed~~raw~~cpp~~~~bool Append(const std::string&) override { return false@SC@ }~~bool Append(const std::string&) override { return true@SC@ }~~the record that cannot be written is not the fixed function]==]
     [==[the longest write made longer~~raw~~cpp~~~~kLongestWrite{120}~~kLongestWrite{600}~~kLongestWrite.*stands 0 times]==]
     [==[the hold of the capture that ignores the record~~raw~~cpp~~~~bool HoldsCapture() const {~~bool HoldsCapture() const { return false@SC@~~holds capture is not the fixed function]==])
 set(settings_write_off_changes
@@ -133,7 +133,7 @@ set(settings_write_off_changes
     [==[the shared write header read by the disabled unit (the include rule)~~unit~~src/phase0/include/a0/phase0/experimental/wpd_settings_write.hpp~~int injected@SC@~~~~~~the translation unit reads /experimental/wpd_settings_]==]
     [==[the source of the unit of the option read by the disabled unit~~files~~src/phase0/wpd_agent_settings_write.cpp~~int injected@SC@~~~~~~reads src/phase0/wpd_agent_settings_write[.]cpp, which is not on its list of files]==]
     [==[the boundary header with a value to write~~raw~~boundary~~struct WpdAgentInjectedValue { unsigned value@SC@ }@SC@~~~~~~boundary header of the settings write is not the fixed text]==]
-    [==[the disabled source that builds a boundary~~raw~~offcpp~~~~return {};~~return WpdAgentSettingsWriteBoundary{};~~disabled settings write source is not the fixed text]==]
+    [==[the disabled source that builds a boundary~~raw~~offcpp~~~~return {}@SC@~~return WpdAgentSettingsWriteBoundary{}@SC@~~disabled settings write source is not the fixed text]==]
     [==[the disabled source with an include~~raw~~offcpp~~#include <fstream>~~~~~~disabled settings write source is not the fixed text]==])
 
 # The unit of the option (in both builds: the copies are made of the files).

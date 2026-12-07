@@ -484,8 +484,9 @@ set(settings_write_pin_15_body [==[
     boundary.wait_closed = [impl](std::chrono::milliseconds budget) { return impl->WaitClosed(budget); };
     return boundary;
 ]==])
+# Written with @SC@ for the semicolon: a CMake list would read it as the end of an element.
 set(settings_write_fixed_lines
-    [==[constexpr std::chrono::seconds kLongestWrite{120};]==])
+    [==[constexpr std::chrono::seconds kLongestWrite{120}@SC@]==])
 # The call expressions of the record files and of the send in the text of their headers (the first number of a row: the header, 1 the write
 # header and 2 the camera access): each stands once.
 set(settings_write_expression_count 9)
