@@ -716,6 +716,7 @@ namespace wpd_agent_v3_detail {
                left.size == right.size && left.seen_serial == right.seen_serial;
     case WpdAgentV3Press::CapturePair:
     case WpdAgentV3Press::ReturnToAutomatic:
+    case WpdAgentV3Press::AutoAdjust:
         return left.seen_serial == right.seen_serial;
     case WpdAgentV3Press::ReleaseCameraHold:
         return left.seen_hold_serial == right.seen_hold_serial;

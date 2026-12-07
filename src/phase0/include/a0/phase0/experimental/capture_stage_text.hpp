@@ -281,7 +281,10 @@ struct Refusal {
     std::string_view text;
 };
 
-inline constexpr std::array<Refusal, 16> kPressRefusals{{
+// The sentence of autoAdjustUnavailable is the development preview's sentence for an estimate button that its condition turns off
+// (LiveEstimateRefusedText(LiveAskResult::disabled) of live_registration_display.hpp), byte for byte; the test of this table compares
+// the two.
+inline constexpr std::array<Refusal, 17> kPressRefusals{{
     {"liveNotRunning", "ライブは動いていません"},
     {"liveRunning", "ライブを止めてから押してください"},
     {"captureRunning", "撮影中は押せません"},
@@ -298,6 +301,7 @@ inline constexpr std::array<Refusal, 16> kPressRefusals{{
     {"holdMoveFailed", "記録を動かせませんでした。止めたままにします"},
     {"noManualPosition", "手で直した位置はありません"},
     {"focusUnavailable", "今はピントを合わせられません。フォーカス欄の理由を確認してください"},
+    {"autoAdjustUnavailable", "この固定の合成条件では、映像からの自動調整は無効です"},
 }};
 
 enum class StateReason {

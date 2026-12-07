@@ -96,6 +96,9 @@ public static class WpdCameraAgentProtocolV3
         public const string FocusNear = "FocusNear";
         public const string FocusFar = "FocusFar";
 
+        /// <summary>The estimate button of the development preview: one estimate of the position from the Live View. It carries no value.</summary>
+        public const string AutoAdjust = "AutoAdjust";
+
         /// <summary>Optional and not in <see cref="Required"/>: <c>hello</c> and <c>state</c> do not report it.</summary>
         public const string PrepareRecordingDestination = "PrepareRecordingDestination";
 
@@ -112,6 +115,7 @@ public static class WpdCameraAgentProtocolV3
             AutoFocus,
             FocusNear,
             FocusFar,
+            AutoAdjust,
         ]);
     }
 
@@ -209,6 +213,7 @@ public static class WpdCameraAgentProtocolV3
         "holdMoveFailed",
         "noManualPosition",
         "focusUnavailable",
+        "autoAdjustUnavailable",
     ]);
 
     private static readonly IReadOnlyList<string> FocusCodes =
@@ -235,6 +240,7 @@ public static class WpdCameraAgentProtocolV3
                 "settingsWriteHold",
             ]),
             [PressNames.ReturnToAutomatic] = Array.AsReadOnly(["liveNotRunning", "captureRunning", "noManualPosition"]),
+            [PressNames.AutoAdjust] = Array.AsReadOnly(["liveNotRunning", "captureRunning", "autoAdjustUnavailable"]),
             [PressNames.ReleaseCameraHold] = Array.AsReadOnly(
             [
                 "liveRunning",
@@ -257,8 +263,9 @@ public static class WpdCameraAgentProtocolV3
 
     public static IReadOnlyList<string> CompositeStatuses { get; } = Array.AsReadOnly(["unavailable", "drawn", "notBuilt"]);
 
+    /// <summary>The two positions from the Live View estimate follow the first four, in the spelling of the report.</summary>
     public static IReadOnlyList<string> PlacementSources { get; } =
-        Array.AsReadOnly(["none", "fixed-condition", "manual", "after-capture"]);
+        Array.AsReadOnly(["none", "fixed-condition", "manual", "after-capture", "auto-start", "auto-button"]);
 
     public static IReadOnlyList<string> LevelMarks { get; } = Array.AsReadOnly(["none", "collecting", "bodyUnverified"]);
 
@@ -367,7 +374,7 @@ public static class WpdCameraAgentProtocolV3
     ]);
 }
 
-/// <summary>The presses of stage 3. The ten presses of the table are in the order of the <c>hello</c> table.</summary>
+/// <summary>The presses of stage 3. The eleven presses of the table are in the order of the <c>hello</c> table.</summary>
 public enum WpdV3Press
 {
     StartLive,
@@ -380,8 +387,9 @@ public enum WpdV3Press
     AutoFocus,
     FocusNear,
     FocusFar,
+    AutoAdjust,
 
-    // Not in the hello table; it stays after the ten presses of the table.
+    // Not in the hello table; it stays after the eleven presses of the table.
     PrepareRecordingDestination,
 }
 
@@ -428,6 +436,12 @@ public enum WpdV3PlacementSource
     FixedCondition,
     Manual,
     AfterCapture,
+
+    /// <summary>Estimated from the Live View when the live started.</summary>
+    AutoStart,
+
+    /// <summary>Estimated from the Live View when the estimate button (AutoAdjust) was pressed.</summary>
+    AutoButton,
 }
 
 public enum WpdV3LevelMark
@@ -861,7 +875,7 @@ public sealed record WpdV3PressResult
     /// <summary>StepPosition only.</summary>
     public WpdV3StepSize? Size { get; init; }
 
-    /// <summary>StepPosition, CapturePair and ReturnToAutomatic: the placement serial of the picture that was on the screen.</summary>
+    /// <summary>StepPosition, CapturePair, ReturnToAutomatic and AutoAdjust: the placement serial of the picture that was on the screen.</summary>
     public int? SeenSerial { get; init; }
 
     /// <summary>ReleaseCameraHold only: the <c>holdSerial</c> of the hold that was on the screen.</summary>
@@ -1116,6 +1130,22 @@ public static partial class WpdCameraAgentProtocolV3Codec
         return Serialize(requestId, WpdCameraAgentProtocolV3.Operations.Press, writer =>
         {
             writer.WriteString("press", WpdCameraAgentProtocolV3.PressNames.ReturnToAutomatic);
+            writer.WriteString("pressId", pressId);
+            writer.WriteNumber("seenSerial", seenSerial);
+        });
+    }
+
+    /// <summary>
+    /// The estimate button (AutoAdjust). <paramref name="seenSerial"/> is the placement serial of the composite picture on
+    /// the screen, read as a hand step reads it. Nothing else is written: no amount, no position and no time.
+    /// </summary>
+    public static string CreateAutoAdjustRequest(string requestId, string pressId, int seenSerial)
+    {
+        ValidateSeenSerial(seenSerial);
+        RequirePressId(pressId);
+        return Serialize(requestId, WpdCameraAgentProtocolV3.Operations.Press, writer =>
+        {
+            writer.WriteString("press", WpdCameraAgentProtocolV3.PressNames.AutoAdjust);
             writer.WriteString("pressId", pressId);
             writer.WriteNumber("seenSerial", seenSerial);
         });
@@ -1611,6 +1641,7 @@ public static partial class WpdCameraAgentProtocolV3Codec
                 break;
             case WpdV3Press.CapturePair:
             case WpdV3Press.ReturnToAutomatic:
+            case WpdV3Press.AutoAdjust:
                 mismatch |= ReadInt(fields["seenSerial"], "seenSerial") != sent.SeenSerial;
                 break;
             case WpdV3Press.ReleaseCameraHold:
@@ -1741,7 +1772,7 @@ public static partial class WpdCameraAgentProtocolV3Codec
                 sent.CameraAlias is not null && IsValidAlias(sent.CameraAlias) && sent.SeenSerial is >= 0 &&
                 sent.Direction is { } sentDirection && Enum.IsDefined(sentDirection) &&
                 sent.Size is { } sentSize && Enum.IsDefined(sentSize),
-            WpdV3Press.CapturePair or WpdV3Press.ReturnToAutomatic => sent.SeenSerial is >= 0,
+            WpdV3Press.CapturePair or WpdV3Press.ReturnToAutomatic or WpdV3Press.AutoAdjust => sent.SeenSerial is >= 0,
             WpdV3Press.ReleaseCameraHold => sent.SeenHoldSerial is >= 1,
             WpdV3Press.ApproveCaptureSettings => sent.SeenSettingsSerial is >= 1,
             _ => false,
@@ -1758,7 +1789,7 @@ public static partial class WpdCameraAgentProtocolV3Codec
         WpdV3Press.StartLive or WpdV3Press.StopLive or WpdV3Press.PrepareRecordingDestination => ["press", "pressId"],
         WpdV3Press.AutoFocus or WpdV3Press.FocusNear or WpdV3Press.FocusFar => ["press", "pressId", "cameraAlias"],
         WpdV3Press.StepPosition => ["press", "pressId", "cameraAlias", "direction", "size", "seenSerial"],
-        WpdV3Press.CapturePair or WpdV3Press.ReturnToAutomatic => ["press", "pressId", "seenSerial"],
+        WpdV3Press.CapturePair or WpdV3Press.ReturnToAutomatic or WpdV3Press.AutoAdjust => ["press", "pressId", "seenSerial"],
         WpdV3Press.ReleaseCameraHold => ["press", "pressId", "seenHoldSerial"],
         WpdV3Press.ApproveCaptureSettings => ["press", "pressId", "seenSettingsSerial"],
         _ => throw Violation(WpdCameraAgentProtocolV3.RefusalCodes.UnknownPress, "The press is not in the stage 3 table."),
@@ -2546,6 +2577,13 @@ public static partial class WpdCameraAgentProtocolV3Codec
              !state.Cameras.All(camera => camera.State == WpdCameraState.Live)))
         {
             throw Violation("InvalidPayload", "ReturnToAutomatic is allowed only for a hand-moved position, with all cameras live and no capture running.");
+        }
+
+        // Check 16: the estimate button is for a running live, outside a capture.
+        if (state.Presses[(int)WpdV3Press.AutoAdjust].Allowed &&
+            (captureRunning || !state.Cameras.All(camera => camera.State == WpdCameraState.Live)))
+        {
+            throw Violation("InvalidPayload", "AutoAdjust is allowed only with all cameras live and no capture running.");
         }
 
         // Check 11: the serial of the settings is 0 exactly when they were not read.

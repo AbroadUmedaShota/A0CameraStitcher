@@ -54,8 +54,11 @@ namespace a0::phase0::experimental {
 //     (fail closed), except a StopLive, which is not remembered but is still to
 //     be judged, so that a full table never keeps the live or the shutters that
 //     were not sent yet from being stopped.
-//   - StepPosition: at most kWpdAgentV3StepLedgerCapacity, in a table of its
-//     own. When it is full a StepPosition is refused and nothing is forgotten.
+//   - StepPosition and AutoAdjust: at most kWpdAgentV3StepLedgerCapacity, in a
+//     table of their own. When it is full only these two are refused and
+//     nothing is forgotten. AutoAdjust is here because a press of it while an
+//     estimate runs is taken and does nothing: many of them must not fill the
+//     control table that a capture and a start need.
 //   - the focus presses (AutoFocus, FocusNear, FocusFar): at most
 //     kWpdAgentV3FocusLedgerCapacity, in a table of their own, like
 //     StepPosition. A focus press can be refused often (a frame in transfer,
@@ -83,7 +86,7 @@ public:
         if (!IsWpdAgentPressId(press_id)) return Outcome::Invalid;
         std::string key(press_id);
         if (control_.contains(key) || step_.contains(key) || focus_.contains(key)) return Outcome::AlreadySeen;
-        if (press == WpdAgentV3Press::StepPosition) {
+        if (press == WpdAgentV3Press::StepPosition || press == WpdAgentV3Press::AutoAdjust) {
             if (step_.size() >= kWpdAgentV3StepLedgerCapacity) return Outcome::TableFull;
             step_.insert(std::move(key));
             return Outcome::Fresh;

@@ -97,8 +97,14 @@ enum class WpdAgentV3Press {
     AutoFocus,
     FocusNear,
     FocusFar,
+    // The estimate button: one estimate of the position from the Live View
+    // frames, the same as the development preview's button. It
+    // carries no value: only the press id and the seen serial.
+    AutoAdjust,
     // Outside the fixed press table of hello and state: optional, see
-    // kWpdAgentV3PrepareRecordingDestinationPressName.
+    // kWpdAgentV3PrepareRecordingDestinationPressName. It stays after the
+    // presses of the table, so its number follows the last of them; on the
+    // wire it is its name only.
     PrepareRecordingDestination,
 };
 
@@ -120,11 +126,17 @@ enum class WpdAgentV3PressCode {
     HoldMoveFailed,
     NoManualPosition,
     FocusUnavailable,
+    // AutoAdjust only: no estimate can be asked for (no condition is read,
+    // the condition has no live estimate, or the Agent has no estimate).
+    AutoAdjustUnavailable,
 };
 
 enum class WpdAgentV3FocusStatus { Idle, Running, Completed, Refused, Uncertain };
 
-enum class WpdAgentV3PlacementSource { None, FixedCondition, Manual, AfterCapture };
+// AutoStart and AutoButton (a position estimated from the Live View when the
+// live started, or when the button was pressed) follow the four of the first
+// table, in the spelling of the report's ConfirmedPositionSource.
+enum class WpdAgentV3PlacementSource { None, FixedCondition, Manual, AfterCapture, AutoStart, AutoButton };
 enum class WpdAgentV3RecordingDestinationPreparationStatus { Idle, Running, Finished };
 enum class WpdAgentV3CaptureStatus { None, StoppingLive, Capturing, Composing, Ended };
 enum class WpdAgentV3ResultKind { Composite, OriginalsOnly, None };
@@ -220,19 +232,20 @@ inline constexpr std::string_view kWpdAgentV3ResultRecordingDestinationPreparati
     "RecordingDestinationPreparation";
 inline constexpr std::string_view kWpdAgentV3PrepareRecordingDestinationPressName =
     "PrepareRecordingDestination";
-// The fixed press table: the seven presses of v2 and the three focus presses.
-// PrepareRecordingDestination is not in it.
-inline constexpr std::array<std::string_view, 10> kWpdAgentV3PressNames{
+// The fixed press table: the seven presses of v2, the three focus presses and
+// the estimate button, added at the end so that the presses before it keep
+// their places. PrepareRecordingDestination is not in it.
+inline constexpr std::array<std::string_view, 11> kWpdAgentV3PressNames{
     "StartLive", "StopLive", "StepPosition", "CapturePair", "ReturnToAutomatic", "ReleaseCameraHold",
-    "ApproveCaptureSettings", "AutoFocus", "FocusNear", "FocusFar"};
-inline constexpr std::array<std::string_view, 16> kWpdAgentV3PressCodeNames{
+    "ApproveCaptureSettings", "AutoFocus", "FocusNear", "FocusFar", "AutoAdjust"};
+inline constexpr std::array<std::string_view, 17> kWpdAgentV3PressCodeNames{
     "liveNotRunning", "liveRunning", "captureRunning", "seenSerialChanged", "compositeNotReady",
     "cameraHold", "holdRecordUnreadable", "settingsWriteHold", "settingsMismatch",
     "settingsSerialChanged", "noSettingsToApprove", "holdChanged", "holdNotFound", "holdMoveFailed",
-    "noManualPosition", "focusUnavailable"};
+    "noManualPosition", "focusUnavailable", "autoAdjustUnavailable"};
 inline constexpr std::array<std::string_view, 5> kWpdAgentV3FocusStatusNames{"idle", "running", "completed", "refused", "uncertain"};
-inline constexpr std::array<std::string_view, 4> kWpdAgentV3PlacementSourceNames{
-    "none", "fixed-condition", "manual", "after-capture"};
+inline constexpr std::array<std::string_view, 6> kWpdAgentV3PlacementSourceNames{
+    "none", "fixed-condition", "manual", "after-capture", "auto-start", "auto-button"};
 inline constexpr std::array<std::string_view, 5> kWpdAgentV3CaptureStatusNames{
     "none", "stoppingLive", "capturing", "composing", "ended"};
 inline constexpr std::array<std::string_view, 3> kWpdAgentV3ResultKindNames{
@@ -339,11 +352,17 @@ A0_WPD_AGENT_V3_NAMES(WpdAgentV3PhotoTiltFigure, kWpdAgentV3PhotoTiltFigureNames
     return {};
 }
 
-inline constexpr std::array<WpdAgentV3Press, 10> kWpdAgentV3Presses{
+inline constexpr std::array<WpdAgentV3Press, 11> kWpdAgentV3Presses{
     WpdAgentV3Press::StartLive,        WpdAgentV3Press::StopLive,
     WpdAgentV3Press::StepPosition,     WpdAgentV3Press::CapturePair,
     WpdAgentV3Press::ReturnToAutomatic, WpdAgentV3Press::ReleaseCameraHold,
-    WpdAgentV3Press::ApproveCaptureSettings, WpdAgentV3Press::AutoFocus, WpdAgentV3Press::FocusNear, WpdAgentV3Press::FocusFar};
+    WpdAgentV3Press::ApproveCaptureSettings, WpdAgentV3Press::AutoFocus, WpdAgentV3Press::FocusNear, WpdAgentV3Press::FocusFar,
+    WpdAgentV3Press::AutoAdjust};
+// The name table and the press table are the same list in the same order, and
+// the press outside the table follows them (its name is looked up apart).
+static_assert(kWpdAgentV3Presses.size() == kWpdAgentV3PressNames.size());
+static_assert(static_cast<std::size_t>(WpdAgentV3Press::AutoAdjust) + 1U == kWpdAgentV3Presses.size());
+static_assert(static_cast<std::size_t>(WpdAgentV3Press::PrepareRecordingDestination) == kWpdAgentV3Presses.size());
 
 // The hold kinds that stand for every camera (alias null, one at most).
 [[nodiscard]] constexpr bool IsWpdAgentV3GroupHoldKind(WpdAgentV3HoldKind kind) noexcept {
@@ -372,6 +391,7 @@ inline constexpr std::array<C, 7> kCapturePairCodes{
     C::CameraHold,     C::HoldRecordUnreadable, C::SettingsWriteHold};
 inline constexpr std::array<C, 4> kFocusCodes{C::LiveNotRunning, C::CaptureRunning, C::SettingsWriteHold, C::FocusUnavailable};
 inline constexpr std::array<C, 3> kReturnCodes{C::LiveNotRunning, C::CaptureRunning, C::NoManualPosition};
+inline constexpr std::array<C, 3> kAutoAdjustCodes{C::LiveNotRunning, C::CaptureRunning, C::AutoAdjustUnavailable};
 inline constexpr std::array<C, 6> kReleaseCodes{C::LiveRunning,  C::CaptureRunning, C::HoldRecordUnreadable,
                                                 C::HoldChanged,  C::HoldNotFound,   C::HoldMoveFailed};
 inline constexpr std::array<C, 4> kApproveCodes{C::CaptureRunning, C::SettingsMismatch, C::SettingsSerialChanged,
@@ -394,6 +414,7 @@ inline constexpr std::array<C, 5> kPrepareRecordingDestinationCodes{
     case WpdAgentV3Press::FocusNear:
     case WpdAgentV3Press::FocusFar: return kFocusCodes;
     case WpdAgentV3Press::ReturnToAutomatic: return kReturnCodes;
+    case WpdAgentV3Press::AutoAdjust: return kAutoAdjustCodes;
     case WpdAgentV3Press::ReleaseCameraHold: return kReleaseCodes;
     case WpdAgentV3Press::ApproveCaptureSettings: return kApproveCodes;
     case WpdAgentV3Press::PrepareRecordingDestination: return kPrepareRecordingDestinationCodes;
@@ -573,7 +594,7 @@ inline void RequireBuild(bool allowed) {
 // The presses that carry the serial of the picture on the screen.
 [[nodiscard]] constexpr bool PressHasSeenSerial(WpdAgentV3Press press) noexcept {
     return press == WpdAgentV3Press::StepPosition || press == WpdAgentV3Press::CapturePair ||
-           press == WpdAgentV3Press::ReturnToAutomatic;
+           press == WpdAgentV3Press::ReturnToAutomatic || press == WpdAgentV3Press::AutoAdjust;
 }
 
 } // namespace wpd_agent_v3_detail
@@ -593,8 +614,9 @@ struct WpdAgentV3Request {
     // StepPosition only
     WpdAgentV2Direction direction{WpdAgentV2Direction::Left};
     WpdAgentV2StepSize size{WpdAgentV2StepSize::Fine};
-    // StepPosition, CapturePair and ReturnToAutomatic: the serial of the picture
-    // on the screen (0 to 2,147,483,647). Whether it is stale is for the session.
+    // StepPosition, CapturePair, ReturnToAutomatic and AutoAdjust: the serial of
+    // the picture on the screen (0 to 2,147,483,647). Whether it is stale is for
+    // the session.
     std::uint32_t seen_serial{0};
     // ReleaseCameraHold: the holdSerial of the row whose button was pressed (1 to 2,147,483,647).
     std::uint32_t seen_hold_serial{0};
@@ -648,6 +670,7 @@ namespace wpd_agent_v3_detail {
         return HasExactKeys(payload, {"press", "pressId", "cameraAlias", "direction", "size", "seenSerial"});
     case WpdAgentV3Press::CapturePair:
     case WpdAgentV3Press::ReturnToAutomatic:
+    case WpdAgentV3Press::AutoAdjust:
         return HasExactKeys(payload, {"press", "pressId", "seenSerial"});
     case WpdAgentV3Press::ReleaseCameraHold:
         return HasExactKeys(payload, {"press", "pressId", "seenHoldSerial"});
@@ -1472,6 +1495,12 @@ namespace wpd_agent_v3_detail {
     if (return_row != nullptr && return_row->allowed &&
         (state.placement.source != WpdAgentV3PlacementSource::Manual || !live || running)) {
         return "ReturnToAutomatic is allowed without a hand-set position, a running live or outside a capture";
+    }
+
+    // Check 16: AutoAdjust.
+    const WpdAgentV3PressStatus* auto_adjust_row = PressRow(state, WpdAgentV3Press::AutoAdjust);
+    if (auto_adjust_row != nullptr && auto_adjust_row->allowed && (!live || running)) {
+        return "AutoAdjust is allowed without a running live or while a capture runs";
     }
 
     // Check 11: the settings.
