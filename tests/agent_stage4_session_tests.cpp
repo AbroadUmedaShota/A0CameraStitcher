@@ -20,6 +20,7 @@
 //    a composite made while the calibration in force is unchecked carries the row, the record and the log line of the development window's pair
 //    capture, with the mark fixed when the capture was pressed. The made-up job hands the run itself, so this says nothing of whether the real
 //    pair capture hands its run to the completion (agent_stage4_live_agreement_tests.cpp holds that).
+#include "a0/phase0/experimental/agent_stage2_condition.hpp"
 #include "a0/phase0/experimental/wpd_agent_recalibration_over.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_dispatcher.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_response_reader.hpp"
