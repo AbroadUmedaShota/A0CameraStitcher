@@ -45,6 +45,9 @@ struct FactoryStage {
     StillCloseProgress PollStillClose() { return StillCloseProgress::failed; }
     std::optional<View> FreezeStillView(std::uint32_t) { return std::nullopt; }
     bool ReturnToAutomatic(std::uint32_t) { return false; }
+    bool EstimateConnected() const { return false; }
+    bool EstimateAvailable() const { return false; }
+    bool AskEstimate(std::uint32_t) { return false; }
     void EndStillClose() {}
 };
 
@@ -762,7 +765,8 @@ void EveryWarningOfTheRecordReachesTheResult() {
             "the deadline is one more warning");
         CheckResultRules(late, "a late result with every warning of the record");
 
-        // The rows: the status lines of the operator app (the window's without the button "自動調整"), the tolerance, the notes. The result rows fit the limit.
+        // The rows: the status lines of an Agent without the estimate (the window's without the button "自動調整"; the default of AddComposite, see
+        // RegistrationRowsFollowTheEstimateButton), the tolerance, the notes. The result rows fit the limit.
         std::vector<std::string> status;
         for (auto& line : RegistrationStatusLines(*saved.fixed_composite_registration, false)) {
             auto fitted = capture_detail::FitPipeTextOrEmpty(std::move(line));
@@ -825,11 +829,14 @@ void EveryWarningOfTheRecordReachesTheResult() {
     }
 }
 
-// The operator app has no button "自動調整" and makes no estimate: no row and no warning of a composite result names it, whatever the record says of the
-// position the JPEG was made with. The window's sentences (the default of the shared functions) still do, so the argument is what keeps them out.
+// The registration rows of a composite result name the button "自動調整" exactly when the Agent has it (the setup's estimate_button, which the
+// product sets from the stage 2 session's EstimateConnected, #437). With it, the rows are the development window's status lines as they are,
+// and they name the button where the window's do; without it (an Agent with no entrance of the estimate), no row and no warning names it,
+// whatever the record says of the position the JPEG was made with. The window's sentences of the same record do name it, so the flag is what
+// keeps it out. The warnings never depend on the flag.
 bool NamesTheEstimateButton(const std::string& text) { return text.find("自動調整") != std::string::npos; }
 
-void NoRowNamesTheEstimateButton() {
+void RegistrationRowsFollowTheEstimateButton() {
     namespace capture_detail = wpd_agent_still_capture_detail;
     namespace gate_state = m2::registration_gate;
     namespace content = m2::content_registration;
@@ -882,31 +889,44 @@ void NoRowNamesTheEstimateButton() {
                 record.registration.registration.state = content::RegistrationState::verified;
                 record.registration.registration.exceeded = {content::EnvelopeComponent::position};
             }
-            auto result = NewResult();
-            capture_detail::AddComposite(result, saved);
-            const auto what = std::string(item.what);
-            // The rows are the status lines of the operator app; the sentence of the position is among them (the test would hold for a record that
-            // says nothing otherwise), and the request to adjust again is, where the record asks for it.
-            std::vector<std::string> expected;
-            for (auto& line : RegistrationStatusLines(record, false)) {
-                auto fitted = capture_detail::FitPipeTextOrEmpty(std::move(line));
-                if (!fitted.empty()) expected.push_back(std::move(fitted));
-            }
-            const auto lines = RowTexts(result, "registration");
-            Require(!lines.empty() && lines == expected, "the registration rows are the status lines of the operator app", what);
-            const auto position_line = capture_detail::FitPipeTextOrEmpty(ConfirmedPositionText(record, false));
-            Require(!position_line.empty() && std::ranges::find(lines, position_line) != lines.end(),
-                "the sentence of the position is in the registration rows", what);
-            if (item.gate_failed || item.beyond) {
-                Require(std::ranges::any_of(lines, [](const auto& line) { return line.find("合わせ直してください") != std::string::npos; }),
-                    "the request to adjust again is in the registration rows", what);
-            }
-            // The window's sentences of the same record do name the button, so that the argument is what keeps it out of the rows.
+            const auto fitted_lines = [&](bool estimate_button) {
+                std::vector<std::string> fitted;
+                for (auto& line : RegistrationStatusLines(record, estimate_button)) {
+                    auto one = capture_detail::FitPipeTextOrEmpty(std::move(line));
+                    if (!one.empty()) fitted.push_back(std::move(one));
+                }
+                return fitted;
+            };
+            // The window's sentences of the same record (the default of the shared functions) name the button: the cases test something.
             const auto window_lines = RegistrationStatusLines(record);
-            Require(std::ranges::any_of(window_lines, NamesTheEstimateButton), "the window's sentences of the same record name the button", what);
-            for (const auto& row : result.rows) Require(!NamesTheEstimateButton(row.text), "no row names the button", what + " / " + row.kind);
-            for (const auto& warning : result.warnings) Require(!NamesTheEstimateButton(warning.text), "no warning names the button", what);
-            CheckResultRules(result, what);
+            Require(std::ranges::any_of(window_lines, NamesTheEstimateButton), "the window's sentences of the same record name the button",
+                item.what);
+            for (const bool estimate_button : {false, true}) {
+                auto result = NewResult();
+                capture_detail::AddComposite(result, saved, estimate_button);
+                const auto what = std::string(item.what) + (estimate_button ? " / with the button" : " / without the button");
+                // The rows are the status lines for this Agent; the sentence of the position is among them (the test would hold for a record
+                // that says nothing otherwise), and the request to adjust again is, where the record asks for it.
+                const auto lines = RowTexts(result, "registration");
+                Require(!lines.empty() && lines == fitted_lines(estimate_button), "the registration rows are the status lines of this Agent", what);
+                const auto position_line = capture_detail::FitPipeTextOrEmpty(ConfirmedPositionText(record, estimate_button));
+                Require(!position_line.empty() && std::ranges::find(lines, position_line) != lines.end(),
+                    "the sentence of the position is in the registration rows", what);
+                if (item.gate_failed || item.beyond) {
+                    Require(std::ranges::any_of(lines, [](const auto& line) { return line.find("合わせ直してください") != std::string::npos; }),
+                        "the request to adjust again is in the registration rows", what);
+                }
+                if (estimate_button) {
+                    // With the button: the window's status lines as they are, naming the button where the window's do.
+                    Require(lines == fitted_lines(true) && std::ranges::any_of(lines, NamesTheEstimateButton),
+                        "an Agent with the button says the window's sentences, which name it", what);
+                } else {
+                    for (const auto& row : result.rows)
+                        Require(!NamesTheEstimateButton(row.text), "no row names the button", what + " / " + row.kind);
+                }
+                for (const auto& warning : result.warnings) Require(!NamesTheEstimateButton(warning.text), "no warning names the button", what);
+                CheckResultRules(result, what);
+            }
         }
     }
 }
@@ -943,7 +963,7 @@ int main() {
         PreflightApprovalAndVerifiedCapture();
         ProjectVerifiedComposite();
         EveryWarningOfTheRecordReachesTheResult();
-        NoRowNamesTheEstimateButton();
+        RegistrationRowsFollowTheEstimateButton();
         FitPipeTextKeepsTheRules();
     } catch (const std::exception& error) {
         std::cerr << "Stage 3 capture contracts: " << error.what() << '\n';

@@ -748,70 +748,8 @@ void LaneWaitsForItsCheck(const fs::path& folder) {
 }
 
 // ---- The estimate of the live C (#437) ----
-// The entrance of these scenes stands in for the estimate (the Agent's main gives the real one; this test links no estimator, see
-// MapOfThisExecutable). Its n-th call answers one usable position: the job's base pose moved by n times kScriptedStepMm along x, with a level
-// surface, so that every estimate is told apart from the ones before it. It records why each job ran. While `held`, a call waits inside, as an
-// estimate that takes a while, until it is released or the worker is stopped; a stopped call answers as the estimate does (the reason "stopped").
-using Pose = a0::m2::experimental::content_registration::PoseParameters;
-constexpr double kScriptedStepMm = 0.05;
-struct ScriptedEstimate {
-    std::atomic<int> calls{0};
-    std::atomic<bool> held{false}, hold_expired{false};
-    std::mutex mutex;
-    std::vector<std::optional<LiveFullReason>> reasons;
-    std::optional<LiveFullReason> Reason(int call) {
-        std::lock_guard lock(mutex);
-        if (call < 1 || static_cast<std::size_t>(call) > reasons.size()) return std::nullopt;
-        return reasons[static_cast<std::size_t>(call) - 1];
-    }
-};
-LiveEstimatorEntrance ScriptedEntrance(const std::shared_ptr<ScriptedEstimate>& script) {
-    return [script](const LiveEstimatorInputs& in) {
-        LiveEstimateOutcome outcome;
-        int call = 0;
-        {
-            std::lock_guard lock(script->mutex);
-            script->reasons.push_back(in.job ? in.job->full_reason : std::optional<LiveFullReason>{});
-            call = ++script->calls;
-        }
-        const auto limit = Clock::now() + kCheckHoldLimit;
-        while (script->held) {
-            if (in.stop && in.stop()) {
-                outcome.reasons.emplace_back(kLiveEstimateStoppedReason);
-                return outcome;
-            }
-            if (Clock::now() >= limit) {
-                script->hold_expired = true;
-                break;
-            }
-            std::this_thread::sleep_for(std::chrono::milliseconds(2));
-        }
-        if (!in.job) {
-            outcome.reasons.emplace_back("no-job");
-            return outcome;
-        }
-        outcome.usable = true;
-        outcome.pose = in.job->base_pose;
-        outcome.pose.tx_mm += kScriptedStepMm * call;
-        return outcome;
-    };
-}
-// The position that the n-th call answers for a condition of base pose `base`.
-m2::RegisteredMapping ScriptedMapping(const Pose& base, int call) {
-    m2::RegisteredMapping mapping{base, {}, std::nullopt};
-    mapping.pose.tx_mm += kScriptedStepMm * call;
-    return mapping;
-}
-Pose BasePoseOf(const fs::path& folder) {
-    const auto source = LoadFixedPreviewSource(AgentConditionFile(folder), kHash);
-    Expect(source.loaded_v3.has_value() && source.loaded_v3->condition.registration.live.has_value(), "the condition has registration.live");
-    return source.loaded_v3 ? source.loaded_v3->condition.base_pose : Pose{};
-}
-WpdAgentStage2Boundaries EstimateBoundaries(const fs::path& folder, const std::shared_ptr<ScriptedEstimate>& script) {
-    auto boundaries = Boundaries(folder);
-    boundaries.live_estimate = ScriptedEntrance(script);
-    return boundaries;
-}
+// The scripted entrance of the estimate (ScriptedEstimate, ScriptedEntrance, ScriptedMapping, BasePoseOf, EstimateBoundaries) is in
+// agent_stage2_harness.hpp, which the capture agreement of stage 3 shares.
 // Waits until P came from `source` with `serial`, no estimate is asked for or runs, the hand lane is quiet, and the picture on the pipe was drawn with
 // that P. (The v2 placement of the state says nothing of an estimate's position, so P is read from the machine.)
 bool EstimateSettledAt(Agent& agent, LivePlacementSource source, std::uint64_t serial) {
@@ -981,6 +919,36 @@ void EstimatePressedAgainWhileItRuns(const fs::path& live_folder) {
     script->held = false;
     CHECK(EstimateSettledAt(agent, LivePlacementSource::auto_button, 3));
     CHECK(StaysAt(agent, *script, 2));
+    CHECK(!script->hold_expired);
+}
+
+// While the stage 3 session holds the frames of the estimate (a focus press owns a camera, HoldEstimateFrames), a press of "自動調整" is taken and its
+// estimate waits: the entrance is not called, P stays, C goes on being drawn. Once the frames are given back, the estimate runs once.
+void EstimateWaitsWhileTheFramesAreHeld(const fs::path& live_folder) {
+    ClearLog();
+    const auto base = BasePoseOf(live_folder);
+    auto script = std::make_shared<ScriptedEstimate>();
+    Agent agent(EstimateBoundaries(live_folder, script));
+    CHECK(StartLive(agent));
+    CHECK(EstimateSettledAt(agent, LivePlacementSource::auto_start, 2));
+    agent.session.HoldEstimateFrames(true);
+    CHECK(agent.session.AskEstimate(2));
+    CHECK(StaysAt(agent, *script, 1));
+    auto view = agent.session.PlacementView();
+    CHECK(view && view->source == LivePlacementSource::auto_start && view->serial == 2 && view->activity == LivePlacementActivity::requested);
+    const auto before = CompositeFrame(agent);
+    CHECK(before.has_value());
+    CHECK(PumpUntil(agent, [&] {
+        const auto picture = CompositeFrame(agent);
+        return picture && before && picture->frame_number != before->frame_number && picture->placement_serial == 2;
+    }, 5000));
+    agent.session.HoldEstimateFrames(false);
+    CHECK(EstimateSettledAt(agent, LivePlacementSource::auto_button, 3));
+    CHECK(script->calls == 2 && script->Reason(2) == LiveFullReason::button);
+    view = agent.session.PlacementView();
+    CHECK(view && SameMappingBits(view->mapping, ScriptedMapping(base, 2)));
+    CHECK(StaysAt(agent, *script, 2));
+    StopAndWait(agent);
     CHECK(!script->hold_expired);
 }
 
@@ -1623,6 +1591,9 @@ void Sources(const fs::path& root) {
         Count(composite_source, "if (config_.live_estimate) {") == 1);
     CHECK(Count(session_source, "if(runtime_->Enabled())lane.live_estimate=boundaries_.live_estimate;") == 1 &&
         Count(session_source, "boundaries_.live_estimate") == 3);
+    // The frames of the estimate are held only where the worker asks whether a pair is ready (ReadFrameTimes); C's frames (ReadFrames) never are.
+    CHECK(Count(session_source, "if(estimate_frames_held_.load())return times;") == 1 && Count(session_source, "estimate_frames_held_") == 3 &&
+        Count(session_source, "void HoldEstimateFrames(bool held) noexcept {estimate_frames_held_.store(held);}") == 1);
     CHECK(Count(session_source, "AgentHandSessionEnds(") == 1 && Count(session_source, ".Drain(") == 0 && Count(session_source, "SetNotice(") == 0);
     // The order of the development preview's session start: the hand lane ends the session before (the check that runs is waited for, what
     // waited is dropped and the sentence is said again) before the machine is copied, and both before the condition is read; the new
@@ -1794,6 +1765,8 @@ int main(int argc, char* argv[]) {
         EstimateWhenTheConditionChanges(live);
         step("estimate pressed again while it runs");
         EstimatePressedAgainWhileItRuns(live);
+        step("estimate waits while the frames are held");
+        EstimateWaitsWhileTheFramesAreHeld(live);
         step("estimate replaces a hand position");
         EstimateReplacesAHandPosition(live);
         step("estimate during a pair capture");

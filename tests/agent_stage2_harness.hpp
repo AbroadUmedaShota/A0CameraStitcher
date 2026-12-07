@@ -715,4 +715,70 @@ std::string Source(const fs::path& root, const std::string& relative) {
     Expect(!text.empty(), "the source is read: " + relative);
     return StripComments(text);
 }
+// ---------------------------------------------------------------------------------------------------------------------
+// The estimate of the live C (#437) for the scenes that estimate: an entrance of the tests stands in for the estimate (the Agent's main gives
+// the real one; these tests link no estimator, see MapOfThisExecutable of agent_stage2_host_tests.cpp). Its n-th call answers one usable
+// position: the job's base pose moved by n times kScriptedStepMm along x, with a level surface, so that every estimate is told apart from the
+// ones before it. It records why each job ran. While `held`, a call waits inside, as an
+// estimate that takes a while, until it is released or the worker is stopped; a stopped call answers as the estimate does (the reason "stopped").
+using Pose = a0::m2::experimental::content_registration::PoseParameters;
+constexpr double kScriptedStepMm = 0.05;
+struct ScriptedEstimate {
+    std::atomic<int> calls{0};
+    std::atomic<bool> held{false}, hold_expired{false};
+    std::mutex mutex;
+    std::vector<std::optional<LiveFullReason>> reasons;
+    std::optional<LiveFullReason> Reason(int call) {
+        std::lock_guard lock(mutex);
+        if (call < 1 || static_cast<std::size_t>(call) > reasons.size()) return std::nullopt;
+        return reasons[static_cast<std::size_t>(call) - 1];
+    }
+};
+LiveEstimatorEntrance ScriptedEntrance(const std::shared_ptr<ScriptedEstimate>& script) {
+    return [script](const LiveEstimatorInputs& in) {
+        LiveEstimateOutcome outcome;
+        int call = 0;
+        {
+            std::lock_guard lock(script->mutex);
+            script->reasons.push_back(in.job ? in.job->full_reason : std::optional<LiveFullReason>{});
+            call = ++script->calls;
+        }
+        const auto limit = Clock::now() + kCheckHoldLimit;
+        while (script->held) {
+            if (in.stop && in.stop()) {
+                outcome.reasons.emplace_back(kLiveEstimateStoppedReason);
+                return outcome;
+            }
+            if (Clock::now() >= limit) {
+                script->hold_expired = true;
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        if (!in.job) {
+            outcome.reasons.emplace_back("no-job");
+            return outcome;
+        }
+        outcome.usable = true;
+        outcome.pose = in.job->base_pose;
+        outcome.pose.tx_mm += kScriptedStepMm * call;
+        return outcome;
+    };
+}
+// The position that the n-th call answers for a condition of base pose `base`.
+m2::RegisteredMapping ScriptedMapping(const Pose& base, int call) {
+    m2::RegisteredMapping mapping{base, {}, std::nullopt};
+    mapping.pose.tx_mm += kScriptedStepMm * call;
+    return mapping;
+}
+Pose BasePoseOf(const fs::path& folder) {
+    const auto source = LoadFixedPreviewSource(AgentConditionFile(folder), kHash);
+    Expect(source.loaded_v3.has_value() && source.loaded_v3->condition.registration.live.has_value(), "the condition has registration.live");
+    return source.loaded_v3 ? source.loaded_v3->condition.base_pose : Pose{};
+}
+WpdAgentStage2Boundaries EstimateBoundaries(const fs::path& folder, const std::shared_ptr<ScriptedEstimate>& script) {
+    auto boundaries = Boundaries(folder);
+    boundaries.live_estimate = ScriptedEntrance(script);
+    return boundaries;
+}
 }  // namespace
