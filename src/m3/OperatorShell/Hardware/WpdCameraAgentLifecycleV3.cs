@@ -71,8 +71,12 @@ internal sealed class WpdAgentTalkV3(
         // Four optional parts make sixteen shapes. The first three make eight (below); the calibration is the fourth, and each of the eight has
         // a twin that also carries it. Reading the seam view or the calibration is not a press and is passed through as the settings read is;
         // the press of the calibration is counted like every other press.
+        // The calibration part is held by a wrapper that remembers when the Agent answered the read as unsupported, so the shutdown does
+        // not ask an Agent again about what it said it does not have (the client of the product always has the part; the Agent may not).
         var calibration = client as IWpdCalibrationClient;
-        return calibration is null ? WithoutCalibration(run, client) : WithCalibration(run, client, calibration);
+        return calibration is null
+            ? WithoutCalibration(run, client)
+            : WithCalibration(run, client, new CalibrationAnswerMemory(calibration));
     }
 
     private PressTrackingClient WithoutCalibration(WpdAgentRun<IWpdCameraAgentClientV3> run, IWpdCameraAgentClientV3 client) =>
@@ -192,10 +196,33 @@ internal sealed class WpdAgentTalkV3(
 
     // A calibration that waits for a person at its result has written nothing and writes nothing before a decision, so the Agent can be
     // left (the shutdown of the version four Agent did the same). One that shoots, computes, writes or composes keeps the shutdown
-    // waiting. Only an Agent that has the calibration is asked, and the read is not a press.
+    // waiting. Only an Agent that has the calibration is asked, and the read is not a press. An Agent that has answered the read as
+    // unsupported, at any time since it was connected, is not asked in the shutdown at all: its wire stays as it was before the calibration.
     private static async Task<bool> WaitsAtCalibrationResultAsync(IWpdCameraAgentClientV3 client, CancellationToken token) =>
         client is IWpdCalibrationClient calibration &&
+        client is not ICalibrationPart { Calibration: CalibrationAnswerMemory { SaidUnsupported: true } } &&
         await calibration.ReadCalibrationAsync(token).ConfigureAwait(false) is { Value.Phase: WpdV3CalibrationPhase.Result };
+
+    // Passes the calibration part through and remembers one thing: that the Agent refused the read as unsupported. The press is passed
+    // through untouched (the twin that holds this counts it).
+    private sealed class CalibrationAnswerMemory(IWpdCalibrationClient inner) : IWpdCalibrationClient
+    {
+        private volatile bool _saidUnsupported;
+
+        public bool SaidUnsupported => _saidUnsupported;
+
+        public async Task<WpdV3Reply<WpdV3Calibration>> ReadCalibrationAsync(CancellationToken cancellationToken = default)
+        {
+            var reply = await inner.ReadCalibrationAsync(cancellationToken).ConfigureAwait(false);
+            if (reply.Value is null && reply.Refusal?.ResultCode == WpdCameraAgentProtocolV3.RefusalCodes.UnsupportedOperation)
+                _saidUnsupported = true;
+            return reply;
+        }
+
+        public Task<WpdV3Reply<WpdV3PressResult>> RecalibrationAsync(WpdV3RecalibrationPress press,
+            CancellationToken cancellationToken = default) =>
+            inner.RecalibrationAsync(press, cancellationToken);
+    }
 
     private static async Task<bool> SendStopAsync(IWpdCameraAgentClientV3 client, CancellationToken token)
     {

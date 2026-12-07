@@ -97,6 +97,7 @@ public sealed class WpdCalibrationViewModel : ObservableObject
     private bool? _supported;
     private int _firstReadFailures;
     private bool _readOwed;
+    private bool _lastReadActive;
     private bool _entranceShown;
     private WpdV3Calibration? _calibration;
     private WpdV3Calibration? _sentAgainst;
@@ -124,6 +125,12 @@ public sealed class WpdCalibrationViewModel : ObservableObject
     /// <summary>Told when a press did not simply go through. The stage that owns the screen words it and stops trusting the Agent.</summary>
     internal Func<WpdCalibrationPressProblem, WpdV3Refusal?, Task>? ProblemReported { get; set; }
 
+    /// <summary>
+    /// Raised once when a read answers a flow that is not idle after the last answer that was read was idle: the flow has started. A lost
+    /// state and a read that came back do not raise it again, because the last answer that was read is kept through both.
+    /// </summary>
+    internal event Action? FlowStarted;
+
     // The calibration as the Agent said it, for the stage of an Agent that speaks this agreement and has the calibration only.
     private WpdV3Calibration? Flow => _supported == true && _stage == WpdCameraAgentProtocolV3.Stage ? _calibration : null;
 
@@ -135,6 +142,21 @@ public sealed class WpdCalibrationViewModel : ObservableObject
 
     /// <summary>True when the flow is not idle: the action zone shows the calibration in place of the capture buttons.</summary>
     public bool IsActive => Flow is { Phase: not WpdV3CalibrationPhase.Idle };
+
+    /// <summary>
+    /// True when this Agent has the calibration and there is no answer of it on the screen now (the state was lost, or the read that follows
+    /// its return did not answer yet). The capture buttons are not shown then either, because the flow may be open.
+    /// </summary>
+    public bool IsAnswerPending => _supported == true && Flow is null;
+
+    /// <summary>
+    /// True while the flow is open: it is not idle, or no answer is on the screen and the last answer that was read was not idle. The result
+    /// that was held stays hidden through it, also while the state is lost and comes back.
+    /// </summary>
+    public bool IsFlowOpen => IsActive || (IsAnswerPending && _lastReadActive);
+
+    /// <summary>True while a press of this screen is under way: no other press of the stage is sent beside it.</summary>
+    internal bool IsPressing => _pressing;
 
     /// <summary>The Agent's own flag for the phases in which it works (shooting, computing, committing, composing).</summary>
     public bool Busy => Flow?.Busy == true;
@@ -244,7 +266,14 @@ public sealed class WpdCalibrationViewModel : ObservableObject
             return;
         }
 
+        var shown = Flow;
         _stage = agentStage;
+        if (ReferenceEquals(shown, Flow))
+        {
+            // The stage decides nothing that is shown (an Agent without the calibration has no flow in either case).
+            return;
+        }
+
         RebuildChoices();
         LoadImagesOfTheOutcome();
         Notify();
@@ -261,10 +290,20 @@ public sealed class WpdCalibrationViewModel : ObservableObject
             return;
         }
 
+        // The read owed after the state came back is the read of the time the Agent is connected (the first of the times that the remarks of
+        // this class name): the answer that was on the screen is gone, and the next one is read once without waiting for a press or a page.
+        var shown = Flow;
+        var waitedForAnswer = _sentAgainst is not null;
         _stage = null;
         _calibration = null;
         _sentAgainst = null;
         _readOwed = _supported == true;
+        if (shown is null && !waitedForAnswer)
+        {
+            // Nothing that is shown or pressed depends on what was dropped, so nothing is told.
+            return;
+        }
+
         RebuildChoices();
         LoadImagesOfTheOutcome();
         Notify();
@@ -327,6 +366,8 @@ public sealed class WpdCalibrationViewModel : ObservableObject
         _firstReadFailures = 0;
         _readOwed = false;
         _calibration = answer;
+        var started = answer.Phase != WpdV3CalibrationPhase.Idle && !_lastReadActive;
+        _lastReadActive = answer.Phase != WpdV3CalibrationPhase.Idle;
         if (!ReferenceEquals(answer, _sentAgainst))
         {
             _sentAgainst = null;
@@ -335,12 +376,17 @@ public sealed class WpdCalibrationViewModel : ObservableObject
         RebuildChoices();
         LoadImagesOfTheOutcome();
         Notify();
+        if (started)
+        {
+            FlowStarted?.Invoke();
+        }
     }
 
     private void MarkUnsupported()
     {
         _supported = false;
         _readOwed = false;
+        _lastReadActive = false;
         _calibration = null;
         _sentAgainst = null;
         RebuildChoices();

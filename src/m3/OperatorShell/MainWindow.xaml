@@ -1449,7 +1449,7 @@
                                                     <ItemsControl Grid.Row="2" Grid.ColumnSpan="2" Margin="0,8,0,0" ItemsSource="{Binding CompositeRows}"
                                                                   ItemTemplate="{StaticResource WpdCaptureRowTemplate}" />
                                                 </Grid>
-                                                <Grid Visibility="{Binding IsResultVisible, Converter={StaticResource BoolToVisibilityConverter}}">
+                                                <Grid Visibility="{Binding IsResultPanelVisible, Converter={StaticResource BoolToVisibilityConverter}}">
                                                     <Grid.RowDefinitions>
                                                         <RowDefinition Height="Auto" />
                                                         <RowDefinition Height="*" />
@@ -2341,7 +2341,8 @@
                                                                             CommandParameter="{Binding Calibration.OpenChoice.CommandParameter}"
                                                                             ToolTip="{Binding Calibration.OpenChoice.Reason}" ToolTipService.ShowOnDisabled="True"
                                                                             AutomationProperties.HelpText="{Binding Calibration.OpenChoice.Reason}"
-                                                                            AutomationProperties.AutomationId="WpdCalibrationOpenFromSuggestion" />
+                                                                            AutomationProperties.AutomationId="WpdCalibrationOpenFromSuggestion"
+                                                                            Visibility="{Binding Calibration.IsOffered, Converter={StaticResource BoolToVisibilityConverter}}" />
                                                                 </StackPanel>
                                                                 <ItemsControl ItemsSource="{Binding CaptureRows}"
                                                                               ItemTemplate="{StaticResource WpdCaptureRowTemplate}" Margin="0,0,0,6" />
@@ -2362,11 +2363,12 @@
                                                                         </DataTemplate>
                                                                     </ItemsControl.ItemTemplate>
                                                                 </ItemsControl>
+                                                                <!-- ライブのボタンは校正の間も出す。本体の上限でライブが止まった時に、人がここから戻す。押せるかどうかはカメラ用プログラムが決める。 -->
+                                                                <Button Content="{Binding LiveAction}" Command="{Binding LiveCommand}" ToolTip="{Binding LiveReason}"
+                                                                        ToolTipService.ShowOnDisabled="True" Margin="0,0,0,8"
+                                                                        AutomationProperties.HelpText="{Binding LiveReason}" />
                                                                 <!-- 校正のページが開いている間は、撮影のボタン類を出さない。 -->
                                                                 <StackPanel Visibility="{Binding IsCaptureControlsVisible, Converter={StaticResource BoolToVisibilityConverter}}">
-                                                                    <Button Content="{Binding LiveAction}" Command="{Binding LiveCommand}" ToolTip="{Binding LiveReason}"
-                                                                            ToolTipService.ShowOnDisabled="True" Margin="0,0,0,8"
-                                                                            AutomationProperties.HelpText="{Binding LiveReason}" />
                                                                     <Button Content="撮影" Command="{Binding CaptureCommand}" Style="{StaticResource PrimaryActionButtonStyle}"
                                                                             AutomationProperties.AutomationId="WpdCapturePair" />
                                                                     <TextBlock Text="{Binding CaptureReason}" TextWrapping="Wrap" Margin="0,6,0,0"
