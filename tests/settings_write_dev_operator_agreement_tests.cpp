@@ -1506,7 +1506,7 @@ public:
         Reply reply;
         reply.success = parsed.response.success;
         if (!reply.success) {
-            if (const auto* refusal = std::get_if<WpdAgentV3RefusalPayload>(&parsed.response.payload)) reply.code = std::string(WpdAgentV3PressCodeName(refusal->code));
+            if (const auto* refusal = std::get_if<WpdAgentV3RefusalPayload>(&parsed.response.payload); refusal != nullptr && refusal->code) reply.code = std::string(WpdAgentV3PressCodeName(*refusal->code));
             else reply.code = parsed.response.result_code;
         }
         return reply;
